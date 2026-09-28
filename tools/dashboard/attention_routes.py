@@ -141,6 +141,7 @@ class AttentionRouteRuntime:
     enrollment_desk: Any | None = None
     crosstalk_desk: Any | None = None
     jira_write_desk: Any | None = None
+    commit_sign_desk: Any | None = None
 
     def __post_init__(self) -> None:
         if self.operator_result_projectors is None:
@@ -224,6 +225,29 @@ def session_requester_view(requester: Mapping[str, Any]) -> dict[str, str]:
 
 def pending_session_approval(session: Mapping[str, Any], actor: HumanApprovalActor) -> dict | None:
     """Project an existing Central request into the session viewer's opener."""
+    return _pending_for_decider(session, actor.decider_ref)
+
+
+def pending_session_approval_for_fleet(request: Request, session: Mapping[str, Any]) -> dict | None:
+    """The session viewer's pending Central request, asked by one of the
+    operator's own machines.
+
+    A session on another of the operator's machines is read through that
+    machine (the session route is forwarded), so the caller here is the
+    operator's machine, proved by the fleet handshake, not a cookie. The
+    decider is the operator's personal root: the same on every machine of
+    the fleet, so a remote session shows its pending approval exactly as a
+    local one does. Any other caller gets None."""
+    from tools.dashboard.approval_service import resolve_personal_root_public_key
+    forwarded = (getattr(request, "scope", None) or {}).get(remote_api.SCOPE_KEY) is not None
+    if not forwarded:
+        return None
+    if api_auth.principal_from_request(request).kind is not api_auth.ApiPrincipalKind.REMOTE_MACHINE:
+        return None
+    return _pending_for_decider(session, resolve_personal_root_public_key())
+
+
+def _pending_for_decider(session: Mapping[str, Any], decider_ref: str) -> dict | None:
     from tools.dashboard.approval_service import canonical_session_requester_id
     from tools.dashboard.org_identity import resolve_session_org
 
@@ -240,7 +264,7 @@ def pending_session_approval(session: Mapping[str, Any], actor: HumanApprovalAct
         requester = payload.get("requester_ref", {})
         if (status.resolution is None and requester.get("kind") == "session"
                 and requester.get("id") in identities
-                and payload.get("decider") == {"kind": "person", "id": actor.decider_ref}):
+                and payload.get("decider") == {"kind": "person", "id": decider_ref}):
             approval_id = status.request.approval_id
             found.append((item.occurred_at, approval_id,
                           {"id": approval_id, "kind": payload["kind"], "attention_id": approval_id}))
@@ -257,6 +281,7 @@ def build_production_runtime() -> AttentionRouteRuntime:
     from tools.dashboard import visitor_approvals as visitor
     from tools.dashboard import jira_central
     from tools.dashboard import vault_seal_central as vault_seal
+    from tools.dashboard import commit_sign_central as commit_sign
     dashboard_approval_runtime = dashboard_access_central.build_approval_runtime()
     approval_registry = build_production_registry(runtimes={
         dashboard_access_central.KIND: dashboard_approval_runtime,
@@ -268,6 +293,7 @@ def build_production_runtime() -> AttentionRouteRuntime:
         visitor.KIND: visitor.build_approval_runtime(),
         jira_central.KIND: jira_central.build_approval_runtime(),
         vault_seal.KIND: vault_seal.build_approval_runtime(),
+        commit_sign.KIND: commit_sign.build_approval_runtime(),
         **{kind: link_approval_central.build_approval_runtime(kind) for kind in link_approval_central.KINDS},
     })
     approval_waiters = ApprovalWaitHub()
@@ -306,6 +332,8 @@ def build_production_runtime() -> AttentionRouteRuntime:
     jira_coordinator = jira_central.JiraWriteCoordinator(desk=jira_desk, approvals=approvals)
     link_desk = link_approval_central.LinkApprovalDesk(approvals=approvals)
     vault_seal_coordinator = vault_seal.VaultSealCoordinator(approvals=approvals)
+    # Nothing to perform: the operator's browser produces the signature.
+    commit_sign_desk = commit_sign.CommitSignDesk(approvals=approvals)
     # The kinds that act when a decision arrives; each ignores other kinds' ids.
     reconcilers = mailbox_central.ReconcilerGroup(
         coordinator, email_coordinator, vault_coordinator, crosstalk_coordinator, jira_coordinator,
@@ -327,6 +355,7 @@ def build_production_runtime() -> AttentionRouteRuntime:
                 ),
                 visitor.KIND: visitor.build_http_adapter(visitor_desk),
                 vault_seal.KIND: vault_seal.build_http_adapter(),
+                commit_sign.KIND: commit_sign.build_http_adapter(commit_sign_desk),
                 vault_open_central.KIND: vault_open_central.build_http_adapter(
                     vault_delivery, reconcile=vault_coordinator.reconcile_exact,
                 ),
@@ -349,6 +378,7 @@ def build_production_runtime() -> AttentionRouteRuntime:
             visitor.KIND: visitor.inbox_text,
             jira_central.KIND: jira_central.inbox_text,
             vault_seal.KIND: vault_seal.inbox_text,
+            commit_sign.KIND: commit_sign.inbox_text,
             **{kind: link_approval_central.inbox_text for kind in link_approval_central.KINDS},
         },
         approval_http=approval_http,
@@ -362,6 +392,7 @@ def build_production_runtime() -> AttentionRouteRuntime:
                                     visitor.KIND: visitor_desk.operator_result,
                                     jira_central.KIND: jira_desk.operator_result,
                                     vault_seal.KIND: vault_seal.project_result,
+                                    commit_sign.KIND: commit_sign_desk.operator_result,
                                     **{kind: link_desk.operator_result
                                        for kind in link_approval_central.KINDS}},
         vault_open_delivery=vault_delivery,
@@ -369,6 +400,7 @@ def build_production_runtime() -> AttentionRouteRuntime:
         enrollment_desk=enrollment_desk,
         crosstalk_desk=crosstalk_desk,
         jira_write_desk=jira_desk,
+        commit_sign_desk=commit_sign_desk,
     )
 
 
@@ -808,6 +840,44 @@ async def api_attention_jira_write_content(request: Request):
     return Response(body, headers=headers)
 
 
+@remote_api.remote(remote_api.FLEET, forward_guard=_operator_guard)
+async def api_attention_commit_sign_diff(request: Request):
+    """The diff of one commit_sign item, from its frozen payload's parent and
+    tree, plus the exact bytes to sign (operator only). See
+    commit_sign_central.CommitSignDesk.diff.
+
+    The worktree is on the session's machine. Reviewing on another of the
+    operator's machines, this one forwards the read there after its own
+    operator check; the far side accepts only that forwarded fleet caller."""
+    forwarded = (request.scope or {}).get(remote_api.SCOPE_KEY) is not None
+    if forwarded:
+        principal = api_auth.principal_from_request(request)
+        if principal.kind is not api_auth.ApiPrincipalKind.REMOTE_MACHINE:
+            return _no_store({"error": "operator authority required"}, status_code=403)
+    else:
+        denied = _operator_guard(request)
+        if denied is not None:
+            return denied
+    desk = _runtime.commit_sign_desk
+    if desk is None:
+        return _no_store({"error": "not_found"}, status_code=404)
+    try:
+        result = await asyncio.to_thread(desk.diff, request.path_params["attention_id"])
+    except Exception as exc:
+        code = getattr(exc, "code", "unavailable")
+        machine = getattr(exc, "machine", "")
+        if code == "elsewhere" and machine and not forwarded:
+            target = await asyncio.to_thread(remote_api.resolve, machine)
+            if target is not None and target[0] == remote_api.FLEET:
+                return await remote_api.forward(request, target)
+            # The session's machine is not reachable from here right now.
+            return _no_store({"error": "unreachable"}, status_code=503)
+        status_code = {"not_found": 404, "unavailable": 410}.get(code, 503)
+        return _no_store({"error": code if status_code != 503 else "unavailable"},
+                         status_code=status_code)
+    return _no_store(result)
+
+
 async def api_attention_vault_open_bootstrap(request: Request):
     """The factor ceremony and open bundle for one vault_open item (operator
     only, on the accepting machine, while it is pending or granted and not
@@ -966,6 +1036,11 @@ routes = [
     Route(
         "/api/attention/items/{attention_id:path}/jira-write-content",
         api_attention_jira_write_content,
+        methods=["GET"],
+    ),
+    Route(
+        "/api/attention/items/{attention_id:path}/commit-sign-diff",
+        api_attention_commit_sign_diff,
         methods=["GET"],
     ),
     Route(

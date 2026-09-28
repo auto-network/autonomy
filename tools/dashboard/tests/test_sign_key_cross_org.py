@@ -57,6 +57,15 @@ def _verify_cookie(value):
     return {"sid": "browser-1"} if value == "valid-cookie" else None
 
 
+def _pending_commit(monkeypatch, org):
+    """The pending commit_sign item the operator is reviewing names the org."""
+    from tools.dashboard import attention_routes
+    desk = SimpleNamespace(sign_key_org=lambda attention_id: org,
+                           session_machine=lambda attention_id: "")
+    monkeypatch.setattr(attention_routes, "approval_runtime",
+                        lambda: SimpleNamespace(commit_sign_desk=desk))
+
+
 def _global_request():
     return SimpleNamespace(
         state=SimpleNamespace(
@@ -67,7 +76,7 @@ def _global_request():
         ),
         method="GET",
         url=SimpleNamespace(path="/api/sign-key"),
-        query_params={},
+        query_params={"attention": "attention-1"},
     )
 
 
@@ -89,7 +98,7 @@ def sign_key_client(monkeypatch):
     monkeypatch.setattr(unlock_routes, "human_auth_enrolled", lambda: True)
     assert unlock_routes.gate_enforced() is True
 
-    monkeypatch.setattr(settings_ops, "_resolve_settings_caller", lambda _: "anchore")
+    _pending_commit(monkeypatch, "anchore")
     monkeypatch.setattr(settings_ops, "read_set_key", read_set_key)
     app = Starlette(
         routes=[Route("/api/sign-key", get_sign_key, methods=["GET"])],
@@ -125,7 +134,8 @@ def test_sign_key_refuses_non_global_callers_before_storage_read(
     sign_key_client, headers, cookies, status,
 ):
     client, reads = sign_key_client
-    response = client.get("/api/sign-key", headers=headers, cookies=cookies)
+    response = client.get("/api/sign-key?attention=attention-1", headers=headers,
+                          cookies=cookies)
 
     assert response.status_code == status
     assert "PRIVATE KEY" not in response.text
@@ -143,11 +153,12 @@ def test_sign_key_preserves_global_operator_read(
     sign_key_client, headers, cookies,
 ):
     client, reads = sign_key_client
-    response = client.get("/api/sign-key", headers=headers, cookies=cookies)
+    response = client.get("/api/sign-key?attention=attention-1", headers=headers,
+                          cookies=cookies)
 
     assert response.status_code == 200
     assert response.text == ARMORED
-    # The caller's organization names the row; the operator's own database
+    # The pending commit's organization names the row; the operator's own database
     # holds it; no peer database is consulted for a signing key.
     assert reads == [(SIGN_KEY_SET_ID, "anchore", "personal", [])]
 
@@ -212,7 +223,7 @@ def test_get_sign_key_serves_the_operators_personal_key(tmp_path, monkeypatch):
         SIGN_KEY_SET_ID, 1, "anchore",
         {"armored_private_key": ARMORED}, org="personal", state="raw",
     )
-    monkeypatch.setattr(settings_ops, "_resolve_settings_caller", lambda _: "anchore")
+    _pending_commit(monkeypatch, "anchore")
     from tools.dashboard.approvals_routes import get_sign_key
 
     resp = asyncio.run(get_sign_key(_global_request()))
@@ -228,7 +239,7 @@ def test_get_sign_key_404_when_no_personal_key(tmp_path, monkeypatch):
     monkeypatch.setenv("AUTONOMY_ORGS_DIR", str(tmp_path / "orgs"))
     monkeypatch.delenv("GRAPH_DB", raising=False)
     GraphDB.create_org_db("personal", type_="personal").close()
-    monkeypatch.setattr(settings_ops, "_resolve_settings_caller", lambda _: "anchore")
+    _pending_commit(monkeypatch, "anchore")
     from tools.dashboard.approvals_routes import get_sign_key
 
     resp = asyncio.run(get_sign_key(_global_request()))

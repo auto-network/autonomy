@@ -2117,27 +2117,6 @@
           },
           decision: (self, req) => _signDashboardAccessDecision(self, req),
         },
-        commit_sign: {
-          async open(self, r) {
-            // Render the pending commit in THIS overlay, in sign mode.
-            self.signPassphrase = ''; self.signing = false; self.signError = null;
-            self.signPrompt = false; self.signRemember = false;
-            self.signHasRemembered = !!(await self._rememberedPassphrase());
-            const parsed = _parseCommitPayload(new TextDecoder().decode(_b64ToBytes(r.request.payload_b64)));
-            self.selectedCommit = {
-              row: { session_name: r.session, repo_name: r.request.repo, session_live: true },
-              commit: {
-                sha: null, subject: parsed.subject, body: parsed.body, author: parsed.author,
-                files: r.files || [], patch: r.patch || '',
-                stats: _commitStats({ files: r.files || [] }),
-              },
-              patchFiles: _patchIndex(r.patch || ''),
-              commitIndex: 0, position: 1, total: 1, pr: null,
-              signMode: true, approvalId: r.id, payloadB64: r.request.payload_b64,
-            };
-            self.showDiff = true;
-          },
-        },
       },
 
       // Ids we have seen decided, by anyone on any client. The server round-trip
@@ -2196,6 +2175,52 @@
         }
       },
 
+      // Open a Central commit_sign item (auto-fkhq0.8) in the sign-mode commit
+      // overlay. The commit shown and signed is the one the server froze: the
+      // diff is computed from its parent -> tree and payload_b64 is exactly the
+      // bytes to sign. It signs from any of the operator's machines: when the
+      // session is on another one, that machine answers for the diff (the
+      // dashboard forwards the read). Sign is disabled only when the commit
+      // truly cannot be shown -- its tree is gone, or the session's machine is
+      // unreachable right now -- and says which; Decline stays.
+      async openCentralCommitSign(attentionId) {
+        const itemUrl = '/api/attention/items/' + encodeURIComponent(attentionId);
+        const detail = await (await fetch(itemUrl)).json().catch(() => ({}));
+        const review = (detail && detail.review && detail.review.safe_review) || {};
+        const result = detail && detail.review && detail.review.application_result;
+        let diff = null, blocked = '';
+        const machine = review.machine_label || 'The session\'s machine';
+        if (result && result.state && result.state !== 'pending') {
+          blocked = 'This signature request is no longer pending.';
+        } else {
+          const resp = await fetch(itemUrl + '/commit-sign-diff');
+          const body = await resp.json().catch(() => ({}));
+          if (resp.status === 503 && body.error === 'unreachable') {
+            blocked = machine + ' can\'t be reached right now, so the commit can\'t be shown. Open it again once it\'s back online.';
+          } else if (resp.status === 410) blocked = 'The commit is no longer available to review, so it cannot be signed.';
+          else if (!resp.ok) blocked = 'The commit could not be loaded.';
+          else diff = body;
+        }
+        const lines = Array.isArray(review.message_lines) ? review.message_lines : [];
+        this.signPassphrase = ''; this.signing = false; this.signError = null;
+        this.signPrompt = false; this.signRemember = false;
+        this.signHasRemembered = !!(await this._rememberedPassphrase());
+        const files = (diff && diff.files) || [];
+        this.selectedCommit = {
+          row: { session_name: review.requester_label || '', repo_name: review.repo || '', session_live: true },
+          commit: {
+            sha: null, subject: review.subject || lines[0] || '', body: lines.slice(1).join('\n').replace(/^\n+/, ''),
+            author: review.author || '', files, patch: (diff && diff.patch) || '',
+            stats: _commitStats({ files }),
+          },
+          patchFiles: _patchIndex((diff && diff.patch) || ''),
+          commitIndex: 0, position: 1, total: 1, pr: null,
+          signMode: true, attentionId, approvalId: attentionId,
+          payloadB64: (diff && diff.payload_b64) || '', signBlocked: blocked,
+        };
+        this.showDiff = true;
+      },
+
       // The pinned Sign button. If a passphrase is already remembered for this
       // session, sign in one tap; otherwise reveal the passphrase entry step.
       async onSignTap() {
@@ -2216,15 +2241,15 @@
       // Do the actual signing with a given passphrase. Returns true on success.
       async _doSign(passphrase) {
         const sc = this.selectedCommit;
-        if (!sc || !sc.signMode) return false;
+        if (!sc || !sc.signMode || sc.signBlocked || !sc.payloadB64) return false;
         this.signing = true; this.signError = null;
         try {
           const openpgp = await this._ensureOpenpgp();
-          // Name the APPROVAL, not the organization: the server reads which
-          // org from the request being signed, so the browser cannot select
-          // somebody else's key and cannot get it wrong.
-          const keyResp = await _approvalFetch('/api/sign-key?approval='
-            + encodeURIComponent(sc.approvalId));
+          // Name the Central ITEM, not the organization: the server resolves
+          // the pending commit_sign approval and its org, so the browser
+          // cannot select somebody else's key and cannot get it wrong.
+          const keyResp = await fetch('/api/sign-key?attention='
+            + encodeURIComponent(sc.attentionId));
           const encArmored = await keyResp.text();
           if (!keyResp.ok || !encArmored
               || encArmored.indexOf('PRIVATE KEY') < 0) {
@@ -2245,13 +2270,16 @@
           const bytes = _b64ToBytes(sc.payloadB64);   // sign the EXACT bytes
           const message = await openpgp.createMessage({ binary: bytes });
           const sig = await openpgp.sign({ message, signingKeys: priv, detached: true, format: 'armored' });
-          const resp = await _approvalFetch('/api/approvals/' + encodeURIComponent(sc.approvalId) + '/decision', {
+          const resp = await fetch('/api/attention/items/' + encodeURIComponent(sc.attentionId) + '/approval-decision', {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ approved: true, signature: sig }),
+            body: JSON.stringify({ outcome: 'granted', decision: { signature: sig } }),
           });
-          if (!resp.ok) throw new Error('the dashboard rejected the signature');
+          const decided = await resp.json().catch(() => ({}));
+          if (!resp.ok || !decided.resolution || decided.resolution.outcome !== 'granted') {
+            throw new Error('the dashboard rejected the signature');
+          }
           this.signPrompt = false;
-          this._markApprovalDecided(sc.approvalId);
+          this._markApprovalDecided(sc.attentionId);
           _toast('Commit signed', 'success');
           return true;
         } catch (e) {
@@ -2405,8 +2433,25 @@
       // shell rather than in the per-kind handlers.
       async declineApproval() {
         const req = this.approvalRequest;
-        const id = (req && req.id) ||
-          (this.selectedCommit && this.selectedCommit.approvalId);
+        const sc = !req && this.selectedCommit && this.selectedCommit.signMode ? this.selectedCommit : null;
+        if (sc && sc.attentionId) {
+          // A Central commit_sign item: Decline is the Central decision.
+          this.signError = null;
+          try {
+            const resp = await fetch('/api/attention/items/' + encodeURIComponent(sc.attentionId) + '/approval-decision', {
+              method: 'POST', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ outcome: 'declined', decision: {} }),
+            });
+            const decided = await resp.json().catch(() => ({}));
+            if (!resp.ok || !decided.resolution || decided.resolution.outcome !== 'declined') {
+              this.signError = 'The decline was not recorded. Try again.';
+              return;
+            }
+          } catch (e) { this.signError = 'The decline was not recorded. Try again.'; return; }
+          this._markApprovalDecided(sc.attentionId);
+          return;
+        }
+        const id = req && req.id;
         if (!id) return;
         const kindDef = req && this._approvalKinds[req.kind];
         if (kindDef && kindDef.cleanup) {
@@ -3015,6 +3060,9 @@
 
       async _handleDeeplink() {
         const params = new URLSearchParams(window.location.search);
+        // A Central commit_sign item opens here, in the commit-review overlay.
+        const attention = params.get('attention');
+        if (attention) { await this.openCentralCommitSign(attention); return; }
         const target = params.get('session');
         if (!target) return;
         let matches = this.rows.filter((r) => r.session_name === target);

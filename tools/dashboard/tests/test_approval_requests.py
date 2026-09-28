@@ -15,6 +15,14 @@ from tools.dashboard import attention_routes
 from tools.dashboard.event_bus import event_bus
 
 
+@pytest.fixture(autouse=True)
+def _legacy_example_kind(monkeypatch):
+    """The legacy rendezvous refuses a kind nothing can review, so the
+    stand-in kind these tests exercise is registered (an identity GET
+    enrichment), as a real legacy kind is."""
+    monkeypatch.setitem(approvals_routes.ENRICH, "legacy_example", lambda row: {})
+
+
 @pytest.fixture
 def client(tmp_path, monkeypatch):
     monkeypatch.setattr(ar, "DB_PATH", tmp_path / "approval_requests.db")
@@ -26,10 +34,11 @@ def client(tmp_path, monkeypatch):
 COMMIT_PAYLOAD = b"tree abc\nauthor Dev <d@x> 1 +0000\ncommitter Dev <d@x> 1 +0000\n\nfix\n"
 
 
-def _create_commit_sign(client, session="auto-1"):
-    """Create a commit_sign request exactly the way the shim does."""
+def _create_example(client, session="auto-1"):
+    """Create a request on the legacy rendezvous (commit_sign itself is a
+    Central approval now: tests/test_commit_sign_central.py)."""
     r = client.post("/api/approvals", json={
-        "kind": "commit_sign", "session": session,
+        "kind": "legacy_example", "session": session,
         "request": {"repo": "repo",
                     "payload_b64": base64.b64encode(COMMIT_PAYLOAD).decode("ascii")},
     })
@@ -37,15 +46,15 @@ def _create_commit_sign(client, session="auto-1"):
     return r.json()["id"]
 
 
-def test_commit_sign_flow(client):
-    """The signing flow on the generic primitive: byte-exact payload round trip,
-    result NULL while pending, approve carries the armored signature."""
-    rid = _create_commit_sign(client)
+def test_legacy_flow_carries_the_verdict_body(client):
+    """The generic primitive: byte-exact payload round trip, result NULL while
+    pending, the approval carries the decision body."""
+    rid = _create_example(client)
     d = client.get(f"/api/approvals/{rid}").json()
-    assert d["kind"] == "commit_sign" and d["session"] == "auto-1"
+    assert d["kind"] == "legacy_example" and d["session"] == "auto-1"
     assert base64.b64decode(d["request"]["payload_b64"]) == COMMIT_PAYLOAD
     assert d["result"] is None                       # the shim's PENDING state
-    assert ar.pending_for_session("auto-1") == {"id": rid, "kind": "commit_sign"}
+    assert ar.pending_for_session("auto-1") == {"id": rid, "kind": "legacy_example"}
     sig = "-----BEGIN PGP SIGNATURE-----\nx\n-----END PGP SIGNATURE-----"
     ok = client.post(f"/api/approvals/{rid}/decision",
                      json={"approved": True, "signature": sig})
@@ -60,7 +69,7 @@ def test_commit_sign_flow(client):
 def test_decline_is_kind_agnostic(client):
     """Decline is the same {approved: false} for every kind; the shim maps a
     non-approved result to DECLINED and fails the commit."""
-    rid = _create_commit_sign(client)
+    rid = _create_example(client)
     client.post(f"/api/approvals/{rid}/decision", json={"approved": False})
     d = client.get(f"/api/approvals/{rid}").json()
     assert d["result"] == {"approved": False}
@@ -68,7 +77,7 @@ def test_decline_is_kind_agnostic(client):
 
 
 def test_first_writer_wins(client):
-    rid = _create_commit_sign(client)
+    rid = _create_example(client)
     assert client.post(f"/api/approvals/{rid}/decision",
                        json={"approved": True, "signature": "SIG"}).json() == {"ok": True}
     # a second decision on an already-decided request does nothing
@@ -84,8 +93,8 @@ def test_first_writer_wins(client):
 def test_oldest_pending_first(client):
     """pending_for_session returns the OLDEST pending request so blocked
     requesters are served in order."""
-    first = _create_commit_sign(client)
-    second = _create_commit_sign(client)
+    first = _create_example(client)
+    second = _create_example(client)
     assert ar.pending_for_session("auto-1")["id"] == first
     client.post(f"/api/approvals/{first}/decision", json={"approved": False})
     assert ar.pending_for_session("auto-1")["id"] == second
@@ -106,7 +115,7 @@ def test_validation_and_unknown(client):
     assert client.post("/api/approvals", json={"kind": "k", "session": {"s": 1},
                                                "request": {"a": 1}}).status_code == 400
     # decision: approved must be a boolean
-    rid = _create_commit_sign(client)
+    rid = _create_example(client)
     assert client.post(f"/api/approvals/{rid}/decision",
                        json={"approved": "yes"}).status_code == 400
     assert client.post(f"/api/approvals/{rid}/decision",
@@ -197,7 +206,7 @@ def test_pending_count_can_filter_one_external_application(tmp_path):
 
 def test_commit_sign_diff_from_parent_and_tree(tmp_path):
     """The live diff-tree of a not-yet-committed change (parent + tree), the way
-    the commit_sign enricher renders a pending request for the overlay."""
+    the commit_sign review renders a pending request."""
     import subprocess
     from agents import workspace_manager as wm
     wt = tmp_path / "auto-1" / "repo"
@@ -215,15 +224,10 @@ def test_commit_sign_diff_from_parent_and_tree(tmp_path):
     statuses = {(f["status"], f["path"]) for f in d["files"]}
     assert ("M", "f1") in statuses and ("A", "f2") in statuses
     assert "B" in d["patch"] and "f2" in d["patch"]
-
-
-def test_get_degrades_without_worktree(client):
-    """When the worktree/tree isn't reachable, GET still returns 200 with an
-    empty diff (never 500) — the payload is enough to review the message."""
-    rid = _create_commit_sign(client)
-    d = client.get(f"/api/approvals/{rid}").json()
-    assert d["files"] == [] and d["patch"] == ""   # no worktree in this test -> graceful
-    assert base64.b64decode(d["request"]["payload_b64"]) == COMMIT_PAYLOAD
+    # A tree that is not in the repository is an error, never an empty diff
+    # (which would read as "no changes" to someone about to sign it).
+    with pytest.raises(wm.WorkspaceError):
+        wm.sign_request_diff("auto-1", "repo", parent, "0" * 40, worktrees_dir=tmp_path)
 
 
 def test_byte_exact_round_trip_hostile_payload(client):
@@ -233,7 +237,7 @@ def test_byte_exact_round_trip_hostile_payload(client):
                "committer Dév <d@x> 1 +0000\n\nfix \U0001f510\n").encode("utf-8")
     assert payload.endswith(b"\n") and any(b >= 0x80 for b in payload)
     r = client.post("/api/approvals", json={
-        "kind": "commit_sign", "session": "auto-1",
+        "kind": "legacy_example", "session": "auto-1",
         "request": {"repo": "repo",
                     "payload_b64": base64.b64encode(payload).decode("ascii")},
     })
@@ -258,7 +262,7 @@ def test_wait_get_wakes_on_decision(tmp_path, monkeypatch):
     async def scenario():
         async with _async_client() as c:
             r = await c.post("/api/approvals", json={
-                "kind": "commit_sign", "session": "auto-1",
+                "kind": "legacy_example", "session": "auto-1",
                 "request": {"repo": "repo",
                             "payload_b64": base64.b64encode(COMMIT_PAYLOAD).decode("ascii")},
             })
@@ -288,7 +292,7 @@ def test_wait_get_times_out_pending_and_decided_returns_immediately(tmp_path, mo
     async def scenario():
         async with _async_client() as c:
             r = await c.post("/api/approvals", json={
-                "kind": "commit_sign", "session": "auto-1",
+                "kind": "legacy_example", "session": "auto-1",
                 "request": {"repo": "repo",
                             "payload_b64": base64.b64encode(COMMIT_PAYLOAD).decode("ascii")},
             })
@@ -423,7 +427,7 @@ def test_sse_events_on_create_and_decision(tmp_path, monkeypatch):
         try:
             async with _async_client() as c:
                 r = await c.post("/api/approvals", json={
-                    "kind": "commit_sign", "session": "auto-9",
+                    "kind": "legacy_example", "session": "auto-9",
                     "request": {"repo": "repo",
                                 "payload_b64": base64.b64encode(COMMIT_PAYLOAD).decode("ascii")},
                 })
@@ -435,9 +439,9 @@ def test_sse_events_on_create_and_decision(tmp_path, monkeypatch):
                 if topic.startswith("approval:"):
                     events.append((topic, data))
             assert ("approval:pending",
-                    {"id": rid, "kind": "commit_sign", "session": "auto-9"}) in events
+                    {"id": rid, "kind": "legacy_example", "session": "auto-9"}) in events
             assert ("approval:decided",
-                    {"id": rid, "kind": "commit_sign", "session": "auto-9"}) in events
+                    {"id": rid, "kind": "legacy_example", "session": "auto-9"}) in events
         finally:
             event_bus.unsubscribe(queue)
 
@@ -453,7 +457,7 @@ def test_get_names_the_requesting_session_with_its_working_title(client, monkeyp
         dashboard_db, "get_session",
         lambda name: {"tmux_name": name, "label": "Release notes"} if name == "auto-2" else None,
     )
-    rid = _create_commit_sign(client, session="auto-2")
+    rid = _create_example(client, session="auto-2")
     d = client.get(f"/api/approvals/{rid}").json()
     assert d["session"] == "auto-2"
     assert d["session_label"] == "auto-2 · Release notes"
@@ -475,7 +479,7 @@ def test_only_the_operator_decides(tmp_path, monkeypatch):
 
     monkeypatch.setattr(ar, "DB_PATH", tmp_path / "approval_requests.db")
     client = TestClient(Starlette(routes=approvals_routes.ROUTES))
-    rid = _create_commit_sign(client)
+    rid = _create_example(client)
     monkeypatch.setattr(attention_routes, "operator_mutation_guard",
                         lambda request: JSONResponse({"error": "operator_required"}, status_code=403))
     r = client.post(f"/api/approvals/{rid}/decision", json={"approved": False})

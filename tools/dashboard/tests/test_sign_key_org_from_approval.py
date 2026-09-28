@@ -1,22 +1,25 @@
-"""The sign-key route resolves the organization from the request being signed.
+"""The sign-key route resolves the organization from the commit being signed.
 
 The operator's browser carries no organization -- it owns them all, and the
-cookie that proves that says nothing about which. So resolving "the caller's
-org" returned nothing and the route took a 404 branch before looking anything
-up. Four signing attempts failed that way, each surfaced to the operator as
-"no signing key is configured", which named the wrong problem and made the
-next attempt look identical to the last.
+cookie that proves that says nothing about which. The organization comes from
+the pending commit_sign Central approval the operator is reviewing (named by
+its attention item): server-owned, frozen from the requesting session's
+record, and not a selector the browser can aim elsewhere. Once the review is
+over -- signed, declined, expired -- the encrypted key is no longer served.
 
-The organization comes from the approval row instead: server-owned, already
-shown to the operator, and not a selector the browser can aim elsewhere.
+Any of the operator's machines serves it, wherever the session runs. A machine
+that holds no key for the organization asks the session's machine for it.
 """
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 
 from tools.dashboard import approvals_routes as ar
+from tools.dashboard import attention_routes
+from tools.dashboard.commit_sign_central import CommitSignError
 from tools.graph import settings_ops
 
 
@@ -25,6 +28,23 @@ class _Req:
         self.query_params = qp or {}
         self.headers = {}
         self.method = "GET"
+        self.scope = {}
+
+
+class _Desk:
+    def __init__(self, outcome, machine=""):
+        self.outcome = outcome
+        self.machine = machine
+        self.asked = []
+
+    def session_machine(self, attention_id):
+        return self.machine
+
+    def sign_key_org(self, attention_id):
+        self.asked.append(attention_id)
+        if isinstance(self.outcome, str) and self.outcome.startswith("!"):
+            raise CommitSignError(self.outcome[1:])
+        return self.outcome
 
 
 @pytest.fixture(autouse=True)
@@ -33,56 +53,83 @@ def _authorized(monkeypatch):
                         lambda request: None)
 
 
-def test_the_org_comes_from_the_approval(monkeypatch):
-    monkeypatch.setattr(ar.ar, "get", lambda rid: {"id": rid, "session": "auto-x"})
-    monkeypatch.setattr(ar, "_org_for_approval", lambda rid: "anchore")
+def _desk(monkeypatch, outcome, machine=""):
+    desk = _Desk(outcome, machine)
+    monkeypatch.setattr(attention_routes, "approval_runtime",
+                        lambda: SimpleNamespace(commit_sign_desk=desk))
+    return desk
+
+
+def test_the_org_comes_from_the_pending_commit(monkeypatch):
+    desk = _desk(monkeypatch, "anchore")
     seen = {}
 
     def fake_read(set_id, key, *, org, peers):
-        seen["key"], seen["org"] = key, org
+        seen["key"], seen["org"], seen["peers"] = key, org, peers
         return {"payload": {"armored_private_key": "-----BEGIN PGP PRIVATE KEY BLOCK-----x"}}
 
     monkeypatch.setattr(settings_ops, "read_set_key", fake_read)
-
-    resp = asyncio.run(ar.get_sign_key(_Req({"approval": "abc"})))
-
+    resp = asyncio.run(ar.get_sign_key(_Req({"attention": "attention-1"})))
     assert resp.status_code == 200
-    assert seen == {"key": "anchore", "org": "personal"}, (
-        "the key is looked up by the approval's org, in the operator's store")
+    assert desk.asked == ["attention-1"]
+    assert seen == {"key": "anchore", "org": "personal", "peers": []}
 
 
-def test_a_request_that_names_no_organization_says_so(monkeypatch):
-    """Not 404. "No key configured" sent the operator looking for a missing
-    row when the request simply had not said which key it wanted."""
-    monkeypatch.setattr(ar, "_org_for_approval", lambda rid: None)
-    monkeypatch.setattr(settings_ops, "_resolve_settings_caller",
-                        lambda org: None)
+@pytest.mark.parametrize("outcome,status,text", [
+    ("!not_found", 404, b"no such commit"),
+    ("!not_pending", 409, b"no longer waiting"),
+])
+def test_only_a_pending_commit_serves_the_key(monkeypatch, outcome, status, text):
+    _desk(monkeypatch, outcome)
+    monkeypatch.setattr(settings_ops, "read_set_key",
+                        lambda *a, **k: pytest.fail("the key must not be read"))
+    resp = asyncio.run(ar.get_sign_key(_Req({"attention": "attention-1"})))
+    assert resp.status_code == status and text in resp.body
 
+
+def test_a_request_that_names_no_commit_says_so(monkeypatch):
+    _desk(monkeypatch, "anchore")
     resp = asyncio.run(ar.get_sign_key(_Req()))
-
     assert resp.status_code == 400
-    assert b"which organization" in resp.body
+    assert b"?attention=" in resp.body
 
 
 def test_a_missing_key_names_the_org_and_where_to_put_it(monkeypatch):
-    monkeypatch.setattr(ar, "_org_for_approval", lambda rid: "blindhash")
-    monkeypatch.setattr(settings_ops, "read_set_key",
-                        lambda *a, **k: None)
-
-    resp = asyncio.run(ar.get_sign_key(_Req({"approval": "abc"})))
-
+    _desk(monkeypatch, "blindhash")
+    monkeypatch.setattr(settings_ops, "read_set_key", lambda *a, **k: None)
+    resp = asyncio.run(ar.get_sign_key(_Req({"attention": "attention-1"})))
     assert resp.status_code == 404
     assert b"blindhash" in resp.body, "the org has to be named to be actionable"
 
 
 def test_the_browser_cannot_select_an_organization(monkeypatch):
-    """?org= is deliberately not honoured. require_global_api_authority tells
-    handlers not to re-parse caller-controlled organization selectors, and a
-    selector for somebody's private key is the last place to start."""
-    monkeypatch.setattr(ar, "_org_for_approval", lambda rid: None)
-    monkeypatch.setattr(settings_ops, "_resolve_settings_caller",
-                        lambda org: None)
+    """?org= is deliberately not honoured, and neither is the old ?approval=."""
+    _desk(monkeypatch, "anchore")
+    for params in ({"org": "anchore"}, {"approval": "abc"}):
+        assert asyncio.run(ar.get_sign_key(_Req(params))).status_code == 400
 
-    resp = asyncio.run(ar.get_sign_key(_Req({"org": "anchore"})))
 
-    assert resp.status_code == 400
+def test_a_machine_without_the_key_asks_the_sessions_machine(monkeypatch):
+    _desk(monkeypatch, "anchore", machine="p" * 64)
+    monkeypatch.setattr(settings_ops, "read_set_key", lambda *a, **k: None)
+    monkeypatch.setattr(ar.remote_api, "resolve", lambda named: ("fleet", named))
+    forwarded = []
+
+    async def forward(request, target):
+        forwarded.append(target)
+        return ar.PlainTextResponse("-----BEGIN PGP PRIVATE KEY BLOCK-----there")
+
+    monkeypatch.setattr(ar.remote_api, "forward", forward)
+    resp = asyncio.run(ar.get_sign_key(_Req({"attention": "attention-1"})))
+    assert resp.status_code == 200 and b"there" in resp.body
+    assert forwarded == [("fleet", "p" * 64)]
+
+
+def test_a_machine_with_the_key_serves_it_whatever_machine_the_session_is_on(monkeypatch):
+    _desk(monkeypatch, "anchore", machine="p" * 64)
+    monkeypatch.setattr(settings_ops, "read_set_key", lambda *a, **k: {
+        "payload": {"armored_private_key": "-----BEGIN PGP PRIVATE KEY BLOCK-----here"}})
+    monkeypatch.setattr(ar.remote_api, "forward",
+                        lambda *a, **k: pytest.fail("the key is here; nothing is forwarded"))
+    resp = asyncio.run(ar.get_sign_key(_Req({"attention": "attention-1"})))
+    assert resp.status_code == 200 and b"here" in resp.body

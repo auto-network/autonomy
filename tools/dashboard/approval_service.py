@@ -503,16 +503,24 @@ class ApprovalService:
         body: Mapping[str, Any],
         *,
         operator_org: str | None = None,
+        stable_approval_id: str | None = None,
     ) -> ApprovalRecord:
+        """Create a requester's approval.
+
+        ``stable_approval_id`` is for a kind whose HTTP adapter derives a
+        deterministic id server-side from the authenticated requester and the
+        exact request (never from the body): a retry of the same request then
+        converges on the existing approval, and a different one conflicts.
+        """
         registration = self._registration(kind)
         safe_body = self._validate_outer(body)
         requester = self._requester_from_principal(registration, principal)
-        approval_id = self._id_factory()
+        approval_id = stable_approval_id if stable_approval_id is not None else self._id_factory()
         if not isinstance(approval_id, str) or not _SOURCE_ID_RE.fullmatch(approval_id):
             raise ApprovalServiceError("invalid_request", "approval ID generator failed")
         return self._create(
             registration, requester, safe_body, approval_id=approval_id,
-            producer_id=None, stable_retry=False,
+            producer_id=None, stable_retry=stable_approval_id is not None,
             requester_principal_kind=principal.kind.value,
             requester_org=principal.org,
             operator_org=operator_org,

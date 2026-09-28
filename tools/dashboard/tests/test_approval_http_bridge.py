@@ -227,16 +227,16 @@ def test_production_composition_shares_one_service_and_activates_dashboard_acces
     assert runtime.approval_http.registry.approvals is runtime.approvals.registry
     assert set(runtime.approval_http.registry.adapters) == {
         "dashboard_access", "email_send", "vault_open", "link_publish", "link_revoke",
-        "visitor_token", "jira_write", "vault_seal"}
+        "visitor_token", "jira_write", "vault_seal", "commit_sign"}
     assert set(PRODUCTION_KIND_INVENTORY) == set(PRODUCTION_APPROVAL_REGISTRY.kinds)
     for kind, registration in PRODUCTION_APPROVAL_REGISTRY.kinds.items():
         assert runtime.approval_http.claims_kind(kind) is (
             kind in {"dashboard_access", "fleet_machine_admission", "email_send", "vault_open",
                      "link_publish", "link_revoke", "external_service_access",
-                     "mcp_crosstalk", "visitor_token", "jira_write", "vault_seal"})
+                     "mcp_crosstalk", "visitor_token", "jira_write", "vault_seal", "commit_sign"})
         assert runtime.approval_http.migrated_kind(kind) is (
             kind in {"dashboard_access", "email_send", "vault_open", "link_publish",
-                     "link_revoke", "visitor_token", "jira_write", "vault_seal"})
+                     "link_revoke", "visitor_token", "jira_write", "vault_seal", "commit_sign"})
         assert registration.runtime is None
 
 
@@ -292,7 +292,7 @@ def test_reserved_ids_and_stable_derivation_are_deterministic():
         central_stable_approval_id("n" * 65, "source-request-1")
     with pytest.raises(ValueError, match="reserved central approval id"):
         asyncio.run(approvals_routes.open_approval(
-            kind="commit_sign",
+            kind="mcp_peer_link",
             session="legacy-session",
             request_payload={"operation": "test"},
             request_id="central-" + "a" * 32,

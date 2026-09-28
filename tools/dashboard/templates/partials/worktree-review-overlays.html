@@ -34,16 +34,21 @@
            data-testid="sign-footer">
         <div class="mx-auto max-w-6xl">
           <template x-if="!signPrompt">
+            <div>
             <div class="flex items-center gap-3">
               <button type="button"
                       class="h-12 flex-1 rounded-2xl bg-indigo-600 text-base font-semibold text-white transition hover:bg-indigo-500 disabled:cursor-wait disabled:opacity-50"
-                      :disabled="signing" @click="onSignTap()" data-testid="sign-commit-button">
+                      :disabled="signing || !!selectedCommit.signBlocked" @click="onSignTap()" data-testid="sign-commit-button">
                 <span x-show="!signing">Sign</span>
                 <span x-show="signing" x-cloak>Signing…</span>
               </button>
               <button type="button"
                       class="h-12 rounded-2xl border border-white/10 px-5 text-sm font-semibold text-slate-300 disabled:opacity-50"
                       :disabled="signing" @click="declineApproval()" data-testid="sign-cancel-button">Decline</button>
+            </div>
+              <template x-if="selectedCommit.signBlocked || signError">
+                <p class="mt-2 text-sm text-rose-300" data-testid="sign-blocked" x-text="selectedCommit.signBlocked || signError"></p>
+              </template>
             </div>
           </template>
           <template x-if="signPrompt">

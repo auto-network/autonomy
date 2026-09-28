@@ -13,9 +13,18 @@ const VIEWER_JS = path.join(__dirname, '../static/js/pages/session-viewer.js');
 describe('approvals on another machine', () => {
   it('no approval call in the overlay bypasses _approvalFetch', () => {
     const src = fs.readFileSync(WORKTREES_JS, 'utf8');
-    assert.doesNotMatch(src, /[^_A-Za-z]fetch\(\s*'\/api\/(approvals|sign-key)/);
-    assert.ok((src.match(/_approvalFetch\(/g) || []).length >= 7);
+    assert.doesNotMatch(src, /[^_A-Za-z]fetch\(\s*'\/api\/approvals/);
+    assert.ok((src.match(/_approvalFetch\(/g) || []).length >= 6);
     assert.match(src, /openApprovalRequest\(id, options\) \{\s*_approvalMachine = \(options && options\.machine\) \|\| '';/);
+  });
+
+  // A commit to sign is a Central item (auto-fkhq0.8): it is synced to every
+  // machine, so the review names the item, and the dashboard itself forwards
+  // the diff (and the key, when it holds none) to the session's machine.
+  it('a commit to sign names the Central item, never a machine', () => {
+    const src = fs.readFileSync(WORKTREES_JS, 'utf8');
+    assert.match(src, /fetch\('\/api\/sign-key\?attention='/);
+    assert.doesNotMatch(src, /Sign this on /);
   });
 
   it('the viewer opens a remote session\'s approval on its machine', () => {

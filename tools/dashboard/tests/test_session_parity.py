@@ -318,44 +318,127 @@ def test_this_machines_own_address_is_the_local_session(test_app, monkeypatch, t
     assert not problems, "\n".join(problems)
 
 
-# ── approvals: a request is read, signed for and decided where it was made ─
+# ── approvals: a commit from a session on another machine is signed here ──
 
 
-def test_an_approval_is_read_and_decided_from_another_machine(test_app, monkeypatch):
-    """Operator, 2026-10-05: a commit-signing request from an SJC session had
-    to be signed on SJC. The overlay now reads it, fetches the signing key
-    for it and posts the decision with ?_machine= (approvals_routes: fleet
-    @remote); each call must cross and answer exactly as it does locally."""
+def test_a_commit_from_another_machines_session_is_signed_here(test_app, monkeypatch):
+    """Operator, 2026-10-05 and 2026-10-08: a commit-signing request from an
+    SJC session must be signable from Home -- Central approvals, and feature
+    parity for remote sessions. The request is a Central approval (synced to
+    every machine); from Home the operator opens it, sees the diff (read from
+    the worktree on SJC), gets the key, and signs. Only the diff crosses; the
+    decision is made here and reaches the requester on SJC. The session
+    viewer shows the remote session's pending approval as it does a local
+    one."""
     import base64
-    import time
+    import contextvars
 
-    from tools.dashboard.dao import approval_requests
+    from tools.dashboard import api_auth, attention_routes, approval_service
+    from tools.dashboard import commit_sign_central as cs
+    from tools.dashboard import session_control_client as scc
+    from tools.dashboard.approval_http_bridge import (
+        ApprovalHttpBridge, ApprovalHttpRegistry, ApprovalWaitHub,
+    )
+    from tools.dashboard.approval_kind_registry import build_production_registry
+    from tools.dashboard.approval_service import (
+        ApprovalService, HumanApprovalActor, InMemoryApprovalStore,
+    )
+    from tools.dashboard.approvals_routes import SIGN_KEY_SET_ID
+    from tools.dashboard.tests.parity_sim import SJC_PUB
+    from tools.graph import settings_ops
 
+    root = "c" * 64
+    sig = "-----BEGIN PGP SIGNATURE-----\n\niQEz\n=abcd\n-----END PGP SIGNATURE-----\n"
     sim = ParitySim(test_app, monkeypatch).install()
-    approval_requests.init_db()
-    payload = b"tree 0000\nauthor A <a@x> 0 +0000\ncommitter A <a@x> 0 +0000\n\nparity\n"
-    rid = approval_requests.create(
-        kind="commit_sign", session=SESSION, created_at=time.time(),
-        request={"repo": "autonomy", "org": "autonomy",
-                 "payload_b64": base64.b64encode(payload).decode()})
+    # A call that crossed runs as SJC would.
+    there = contextvars.ContextVar("on_sjc", default=False)
+    crossing = scc.request_streamed
+
+    async def at_sjc(*args, **kwargs):
+        token = there.set(True)
+        try:
+            return await crossing(*args, **kwargs)
+        finally:
+            there.reset(token)
+
+    monkeypatch.setattr(scc, "request_streamed", at_sjc)
+    destination = lambda: ("S" if there.get() else "H") * 43  # noqa: E731
+    registry = build_production_registry(runtimes={cs.KIND: cs.build_approval_runtime(
+        destination_resolver=destination, machine_label=lambda: "SJC",
+        machine_pub=lambda: SJC_PUB, worktree_exists=lambda s, r: True,
+        session_org=lambda s: "autonomy", open_count=lambda r: 0, existing=lambda a: False)})
+    approvals = ApprovalService(registry=registry, store=InMemoryApprovalStore(),
+                                personal_root_resolver=lambda: root,
+                                session_label_resolver=lambda s: s)
+    read_on = []
+
+    def diff(session, repo, parent, tree):
+        read_on.append("SJC" if there.get() else "Home")
+        return {"files": [{"status": "M", "path": "a.py"}], "patch": "diff --git a/a.py b/a.py"}
+
+    desk = cs.CommitSignDesk(approvals=approvals, destination_resolver=destination, diff=diff)
+    bridge = ApprovalHttpBridge(
+        approvals=approvals,
+        registry=ApprovalHttpRegistry(approvals=registry,
+                                      adapters={cs.KIND: cs.build_http_adapter(desk)}),
+        wait_hub=ApprovalWaitHub())
+    previous = attention_routes.configure_runtime(attention_routes.AttentionRouteRuntime(
+        approvals=approvals, hub=attention_routes.PrivateAttentionHub(),
+        inbox_texts={cs.KIND: cs.inbox_text}, approval_http=bridge,
+        operator_result_projectors={cs.KIND: desk.operator_result}, commit_sign_desk=desk))
+    monkeypatch.setattr(attention_routes, "resolve_human_approval_actor",
+                        lambda request: HumanApprovalActor._verified(root))
+    monkeypatch.setattr(approval_service, "resolve_personal_root_public_key", lambda: root)
+    real_read = settings_ops.read_set_key
+
+    def read_set_key(set_id, key, **kw):
+        if set_id != SIGN_KEY_SET_ID:
+            return real_read(set_id, key, **kw)
+        # Only SJC holds this organization's key in this test: Home must ask.
+        return ({"payload": {"armored_private_key": "-----BEGIN PGP PRIVATE KEY BLOCK-----sjc"}}
+                if there.get() else None)
+
+    monkeypatch.setattr(settings_ops, "read_set_key", read_set_key)
+    payload = (b"tree " + b"a" * 40 + b"\nparent " + b"b" * 40 +
+               b"\nauthor A <a@x> 0 +0000\ncommitter A <a@x> 0 +0000\n\nparity\n")
+    requester = api_auth.ApiPrincipal(api_auth.ApiPrincipalKind.LOCAL_SESSION, subject=SESSION)
+    token = there.set(True)          # the session on SJC asks
+    try:
+        rid = bridge.create(cs.KIND, requester,
+                            {"repo": "autonomy", "payload_b64": base64.b64encode(payload).decode()})
+    finally:
+        there.reset(token)
 
     async def go():
-        problems = []
-        for method, template, body in (
-                ("GET", f"/api/approvals/{rid}?{{m}}", None),
-                ("GET", f"/api/sign-key?approval={rid}&{{m}}", None),
-                ("POST", f"/api/approvals/{rid}/decision?{{m}}",
-                 {"signature": "-----BEGIN PGP SIGNATURE-----\nnot valid\n"})):
-            # A browser's mutation carries its page's origin (operator_mutation_guard).
-            local, remote = await sim.both(method, template, body=body,
-                                           headers={"origin": "https://localhost"})
-            problems += [f"{method} {template}: {d}" for d in sim.differences(local, remote)]
-            if method == "GET" and "approvals" in template:
-                assert local.status == 200 and local.json["kind"] == "commit_sign", local
-        return problems
+        out = {}
+        before = len(sim.calls)
+        out["viewer"] = await sim.call("GET", "/api/session/{s}", "remote")
+        out["item"] = await sim.call("GET", f"/api/attention/items/{rid}", "local")
+        out["diff"] = await sim.call("GET", f"/api/attention/items/{rid}/commit-sign-diff", "local")
+        out["key"] = await sim.call("GET", f"/api/sign-key?attention={rid}", "local")
+        crossed = len(sim.calls) - before
+        out["decision"] = await sim.call(
+            "POST", f"/api/attention/items/{rid}/approval-decision", "local",
+            body={"outcome": "granted", "decision": {"signature": sig}},
+            headers={"origin": "https://localhost"})
+        out["decision_crossed"] = len(sim.calls) - before - crossed
+        return out
 
-    problems = asyncio.run(go())
-    assert not problems, "\n".join(problems)
+    try:
+        got = asyncio.run(go())
+    finally:
+        attention_routes.configure_runtime(previous)
+    assert got["viewer"].status == 200, got["viewer"]
+    assert (got["viewer"].json["pending_approval"] or {}).get("attention_id") == rid, got["viewer"]
+    assert got["item"].status == 200, got["item"]
+    assert got["item"].json["review"]["application_result"]["state"] == "pending", got["item"]
+    assert got["diff"].status == 200 and got["diff"].json["files"][0]["path"] == "a.py", got["diff"]
+    assert read_on == ["SJC"], "the diff is read from the worktree on SJC"
+    assert got["key"].status == 200 and b"sjc" in got["key"].body, got["key"]
+    assert got["decision"].status == 200, got["decision"]
+    assert got["decision"].json["resolution"]["outcome"] == "granted"
+    assert got["decision_crossed"] == 0, "the decision is made here, not forwarded"
+    assert bridge.envelope(rid, requester)["result"] == {"approved": True, "signature": sig}
 
 
 def test_only_the_operator_here_may_send_a_decision_there(test_app, monkeypatch):

@@ -837,7 +837,6 @@ COMMIT_SIGN_SHIM = os.environ.get("COMMIT_SIGN_SHIM", "/usr/local/bin/commit-sig
 def configure_commit_signing(
     worktree: Path,
     *,
-    session_name: str,
     repo_slug: str,
     org: str | None = None,
     workspace_id: str | None = None,
@@ -849,8 +848,8 @@ def configure_commit_signing(
     git config so an ordinary ``git commit`` routes through the signing shim (the
     operator reviews + signs in their browser; the agent never sees a key):
     ``commit.gpgSign true``, ``gpg.program`` -> the shim, the org signing identity
-    for GitHub "Verified", and ``autonomy.sign.session``/``repo`` for the shim to
-    read. Returns True if signing was configured. Idempotent and best-effort —
+    for GitHub "Verified", and ``autonomy.sign.repo`` for the shim to read (the
+    requesting session is the shim's bearer). Returns True if signing was configured. Idempotent and best-effort —
     never raises into worktree setup.
     """
     try:
@@ -872,7 +871,6 @@ def configure_commit_signing(
         cfg: list[tuple[str, str]] = [
             ("commit.gpgSign", "true"),
             ("gpg.program", shim_path),
-            ("autonomy.sign.session", session_name),
             # Worktree dir name — the dashboard locates the worktree by it.
             ("autonomy.sign.repo", Path(worktree).name),
         ]
@@ -1166,7 +1164,6 @@ def prepare_session_mounts(
                 _repo_slug = _worktree_basename(repo.url)
             configure_commit_signing(
                 worktree,
-                session_name=session_name,
                 repo_slug=_repo_slug,
                 org=getattr(workspace, "graph_project", None),
                 workspace_id=getattr(workspace, "workspace_id", None)
@@ -4823,9 +4820,14 @@ def sign_request_diff(
     written its tree object, so the change can be diffed live from the payload's
     parent and tree — the same subprocess-git-on-the-worktree pattern the commit
     overlay already uses. Returns ``{"files": [{"status","path"}], "patch": str}``.
-    A root commit (no parent) diffs against the empty tree.
+    A root commit (no parent) diffs against the empty tree. Raises
+    WorkspaceError when the worktree or the tree object is gone: an empty diff
+    would read as "no changes" to someone about to sign it.
     """
     worktree = _session_worktree_path(session_name, repo_name, worktrees_dir=worktrees_dir)
+    rc_tree, _, _ = _git_output(["cat-file", "-e", f"{tree_sha}^{{tree}}"], worktree)
+    if rc_tree != 0:
+        raise WorkspaceError(f"tree {tree_sha} is not in {repo_name}")
     base = parent_sha or _EMPTY_TREE
     # per-file add/delete counts, so the overlay's "+N -N" summary renders
     counts: dict[str, tuple[int, int]] = {}

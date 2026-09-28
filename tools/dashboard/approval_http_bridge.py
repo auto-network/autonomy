@@ -70,6 +70,7 @@ class CanonicalLegacyDecision:
 RequestProjector = Callable[[Mapping[str, Any]], Mapping[str, Any]]
 ResultProjector = Callable[[ApprovalStatus], Mapping[str, Any] | None]
 LegacyDecisionMapper = Callable[[Mapping[str, Any]], CanonicalLegacyDecision]
+StableIdBuilder = Callable[[api_auth.ApiPrincipal, Mapping[str, Any]], str]
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,6 +79,9 @@ class ApprovalHttpKindAdapter:
     request_projector: RequestProjector
     result_projector: ResultProjector
     legacy_decision_mapper: LegacyDecisionMapper
+    #: Optional: a deterministic approval id from the authenticated requester
+    #: and the exact request, so a retried create converges.
+    stable_id_builder: StableIdBuilder | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.kind, str) or not _KIND_RE.fullmatch(self.kind):
@@ -288,10 +292,17 @@ class ApprovalHttpBridge:
         adapter = self.registry.adapter_for_create(kind)
         if adapter is None:
             raise ApprovalHttpBridgeError("kind_disabled")
+        stable_id = None
+        if adapter.stable_id_builder is not None:
+            try:
+                stable_id = adapter.stable_id_builder(principal, request_payload)
+            except (ApprovalServiceError, ApprovalHttpBridgeError, ValueError) as exc:
+                raise ApprovalHttpBridgeError("invalid_request") from exc
         try:
             row = self.approvals.create_from_principal(
                 kind, principal, request_payload,
-                **({"operator_org": operator_org} if operator_org else {}))
+                **({"operator_org": operator_org} if operator_org else {}),
+                **({"stable_approval_id": stable_id} if stable_id is not None else {}))
         except ApprovalServiceError as exc:
             raise ApprovalHttpBridgeError(
                 exc.code, public_detail=getattr(exc, "public_detail", None)) from exc

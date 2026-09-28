@@ -409,6 +409,15 @@
         if (!item) return;
         if (this._sharedApprovalItem && this._sharedApprovalItem.id === item.id) return true;
         item.decisionError = '';
+        // A commit signature is reviewed in the Worktrees commit overlay (the
+        // diff is the decision), which reads this item (auto-fkhq0.8).
+        if (item.rendererId === 'approval.commit_sign.review') {
+          const href = '/worktrees?attention=' + encodeURIComponent(item.id);
+          this.inboxOpen = false;
+          if (typeof window.navigateTo === 'function') window.navigateTo(href);
+          else window.location.assign(href);
+          return true;
+        }
         // Migrated reviews never flash the legacy right-hand detail panel.
         const shared = SHARED_REVIEWS.has(item.rendererId);
         this.selectedItem = shared ? null : item;

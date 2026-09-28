@@ -5,9 +5,7 @@ some ``kind``, the operator's browser reviews it and POSTs a decision, the
 requester consumes the result. Kind-specific behavior lives in small
 registries — server-side ``ENRICH`` below for GETs whose stored request isn't
 self-describing, and the overlay's per-kind client handlers — never in columns
-or per-kind routes. There is no blanket auth requirement because existing
-self-authenticating kinds such as ``commit_sign`` validate their resulting
-signature. Sensitive kinds may register a decision authorizer;
+or per-kind routes. Sensitive kinds may register a decision authorizer;
 ``dashboard_access`` requires a live operator session as well as a
 personal-root signature.
 
@@ -21,7 +19,6 @@ until the decision lands or the window elapses.
 from __future__ import annotations
 
 import asyncio
-import base64
 import time
 
 from starlette.requests import Request
@@ -51,8 +48,8 @@ from tools.graph.schemas import commit_signing_key as _sign_key_schema  # noqa: 
 
 # The per-org signing key lives in this Setting as a passphrase-encrypted armored
 # private key. The browser fetches it, decrypts locally, and signs; the server
-# only ever holds (and serves) the ENCRYPTED blob. Kind-specific helper for
-# ``commit_sign``.
+# only ever holds (and serves) the ENCRYPTED blob. Served for a pending
+# ``commit_sign`` Central approval (commit_sign_central.py).
 SIGN_KEY_SET_ID = _sign_key_schema.SIGN_KEY_SET_ID
 
 
@@ -99,9 +96,8 @@ def _org_for_approval(rid: str) -> str | None:
         return None
 
 
-# A request from a session on another of the operator's machines is decided
-# where it was made: ?_machine= runs this route there (the operator's own
-# machines only; the signature is still produced in the operator's browser).
+# The operator's own machines may ask each other for the key (the fallback
+# below); the signature is still produced in the operator's browser.
 @remote_api.remote("fleet")
 async def get_sign_key(request: Request) -> PlainTextResponse:
     """GET /api/sign-key -> the operator's passphrase-encrypted armored private
@@ -121,27 +117,39 @@ async def get_sign_key(request: Request) -> PlainTextResponse:
 
     from tools.graph import settings_ops
 
-    # Which key, from the thing being signed. The operator's browser sends no
-    # organization -- it has none, it owns them all -- so resolving the caller
-    # returned nothing and this took its 404 branch before looking anything
-    # up. Four signing attempts failed that way, each reported to the operator
-    # as "no signing key is configured", which named the wrong problem.
-    approval_id = request.query_params.get("approval")
-    org = _org_for_approval(approval_id) if approval_id else None
-    if not org:
-        org = settings_ops._resolve_settings_caller(None)
-    if not org or org == "personal":
+    # Which key, from the thing being signed: the commit_sign item the
+    # operator is reviewing. The organization is the one frozen in that
+    # Central approval (from the requesting session's record), and only while
+    # it is pending -- never a browser-chosen organization, and never after
+    # the review is over. Any of the operator's machines may serve it: the
+    # operator signs wherever they are, whichever machine the session is on.
+    attention_id = request.query_params.get("attention")
+    desk = attention_routes.approval_runtime().commit_sign_desk
+    if not attention_id or desk is None:
         return PlainTextResponse(
-            "this request does not say which organization to sign for: pass "
-            "?approval=<id> so the organization can be read from the request "
-            "being signed",
-            status_code=400,
+            "pass ?attention=<id> of the commit being signed", status_code=400)
+    try:
+        org = await asyncio.to_thread(desk.sign_key_org, attention_id)
+    except Exception as exc:
+        code = getattr(exc, "code", "unavailable")
+        return PlainTextResponse(
+            {"not_found": "no such commit to sign",
+             "not_pending": "this commit is no longer waiting to be signed",
+             }.get(code, "the signing request is unavailable"),
+            status_code={"not_found": 404, "not_pending": 409}.get(code, 503),
         )
 
     row = settings_ops.read_set_key(
         SIGN_KEY_SET_ID, org, org="personal", peers=[],
     )
     armored = (row or {}).get("payload", {}).get("armored_private_key")
+    if not armored and (getattr(request, "scope", None) or {}).get(remote_api.SCOPE_KEY) is None:
+        # This machine holds no key for the organization; the session's
+        # machine signs for it, so its key is read there.
+        machine = await asyncio.to_thread(desk.session_machine, attention_id)
+        target = await asyncio.to_thread(remote_api.resolve, machine) if machine else None
+        if target is not None and target[0] == remote_api.FLEET:
+            return await remote_api.forward(request, target)
     if not armored:
         return PlainTextResponse(
             f"no signing key is configured for {org!r} — add one at "
@@ -149,40 +157,6 @@ async def get_sign_key(request: Request) -> PlainTextResponse:
             status_code=404,
         )
     return PlainTextResponse(armored)
-
-
-def _tree_and_parent(payload: bytes) -> tuple[str | None, str | None]:
-    """Pull the tree SHA and first parent SHA out of the commit payload headers
-    (headers end at the first blank line)."""
-    tree = parent = None
-    for line in payload.decode("utf-8", "replace").splitlines():
-        if line == "":
-            break
-        if line.startswith("tree "):
-            tree = line[5:].strip()
-        elif line.startswith("parent ") and parent is None:
-            parent = line[7:].strip()
-    return tree, parent
-
-
-def _enrich_commit_sign(row: dict) -> dict:
-    """``files``/``patch``: the live diff-tree of the pending commit (parent ->
-    tree) so the commit overlay can render it. Needed because the stored request
-    isn't self-describing — the diff lives in the worktree. Empty if the
-    worktree/tree is gone (e.g. the agent moved on)."""
-    req = row["request"]
-    payload = base64.b64decode(req.get("payload_b64", ""))
-    tree, parent = _tree_and_parent(payload)
-    files, patch = [], ""
-    if tree:
-        try:
-            from agents.workspace_manager import sign_request_diff
-            d = sign_request_diff(row["session"], req.get("repo", ""), parent, tree)
-            files, patch = d["files"], d["patch"]
-        except Exception:
-            pass  # worktree/tree unavailable -> render without diff
-    return {"files": files, "patch": patch,
-            "org": _org_for_approval(row.get("id")) }
 
 
 from tools.dashboard import dashboard_access_approvals as _dashboard_access
@@ -203,7 +177,6 @@ AUTHORIZE_DECISION = {
 # Per-kind GET enrichment — the only kind-specific hook on the server side of
 # the primitive. A kind whose stored request is self-describing needs no entry.
 ENRICH = {
-    "commit_sign": _enrich_commit_sign,
     **_dashboard_access.ENRICH,
     **_mcp_peer.ENRICH,
 }
@@ -222,8 +195,7 @@ _decision_waiters: dict[str, asyncio.Event] = {}
 # outcome, not just the verdict. The decision body is passed through so
 # kinds whose approval carries client-produced material (e.g. the signed
 # registry envelope for link_publish) can consume it. A decline never
-# executes anything. Kinds without an executor (commit_sign: the browser
-# itself produces the signature) store the verdict body directly.
+# executes anything. Kinds without an executor store the verdict body directly.
 EXECUTORS: dict = {
     **_dashboard_access.EXECUTORS,
     **_mcp_peer.EXECUTORS,
@@ -233,8 +205,7 @@ EXECUTORS: dict = {
 def push_eligible_kind(kind: str) -> bool:
     """Whether this registered approval kind may mint an OS interruption."""
     return (
-        kind == "commit_sign"
-        or kind in PREPARE_CREATE
+        kind in PREPARE_CREATE
         or kind in AUTHORIZE_DECISION
         or kind in ENRICH
         or kind in EXECUTORS
@@ -600,9 +571,8 @@ async def create_approval(request: Request) -> JSONResponse:
     return _central_no_store({"id": approval_id})
 
 
-# A request from a session on another of the operator's machines is decided
-# where it was made: ?_machine= runs this route there (the operator's own
-# machines only; the signature is still produced in the operator's browser).
+# The operator's own machines may ask each other for the key (the fallback
+# below); the signature is still produced in the operator's browser.
 @remote_api.remote("fleet")
 async def get_approval(request: Request) -> JSONResponse:
     approval_id = request.path_params["id"]

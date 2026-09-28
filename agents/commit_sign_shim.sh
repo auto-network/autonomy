@@ -27,10 +27,9 @@ done
 # Reach the dashboard at the same URL every other call in this container uses:
 # GRAPH_API (host.docker.internal on the bridge network, localhost on host net).
 DASH="${AUTONOMY_DASHBOARD:-${GRAPH_API:-https://localhost:8080}}"
-# session + repo are written into the worktree's git config by worktree setup;
-# fall back to the session env var for session.
-SESSION="$(git config --get autonomy.sign.session 2>/dev/null || true)"
-[ -z "$SESSION" ] && SESSION="${AUTONOMY_SESSION:-}"
+# The repo is written into the worktree's git config by worktree setup. The
+# requesting session is the bearer below: the dashboard derives it, and the
+# organization, from the token, never from anything this script sends.
 REPO="$(git config --get autonomy.sign.repo 2>/dev/null || true)"
 # The /api/approvals rendezvous is default-deny like every other /api route, so
 # the signing request must carry the session bearer (the same credential every
@@ -44,7 +43,11 @@ payload="$(mktemp)" || fail "commit signing: could not create temp file"
 trap 'rm -f "$payload"' EXIT
 cat > "$payload"   # the EXACT commit bytes (no $(...) stripping)
 
-[ -s "$payload" ] && [ -n "$SESSION" ] || fail "commit signing: missing payload or session"
+[ -s "$payload" ] && [ -n "$REPO" ] || fail "commit signing: missing payload or repo"
+# The whole commit object rides the approval request, which is bounded; a
+# larger commit (almost always a very long message) cannot be signed.
+[ "$(wc -c < "$payload")" -le 11776 ] \
+  || fail "commit signing: this commit object is over 11776 bytes and cannot be sent for signing; shorten the commit message."
 
 # Enforce the sign-off trailer when the policy requires it (signoff_and_gpg).
 # The commit-msg hook normally adds it automatically; this is the un-bypassable
@@ -59,10 +62,10 @@ fi
 # base64-encoded inside the kind-specific request JSON.
 req="$(mktemp)" || fail "commit signing: could not create temp file"
 trap 'rm -f "$payload" "$req"' EXIT
-python3 - "$SESSION" "$REPO" "$payload" > "$req" <<'PY' || fail "commit signing: could not build the request"
+python3 - "$REPO" "$payload" > "$req" <<'PY' || fail "commit signing: could not build the request"
 import base64, json, sys
-session, repo, path = sys.argv[1:4]
-print(json.dumps({"kind": "commit_sign", "session": session, "request": {
+repo, path = sys.argv[1:3]
+print(json.dumps({"kind": "commit_sign", "request": {
     "repo": repo,
     "payload_b64": base64.b64encode(open(path, "rb").read()).decode("ascii"),
 }}))
