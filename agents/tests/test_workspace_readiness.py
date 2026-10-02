@@ -198,7 +198,7 @@ def test_missing_capability_contract_is_one_specialized_factor(org):
     assert not any(f.kind == "missing_reference" for f in result.blocking)
     assert [f.kind for f in result.blocking] == [
         "missing_capability_install",
-        "missing_capability_contract_version",
+        "missing_capability_contract",
     ]
 
 

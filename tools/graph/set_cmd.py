@@ -842,15 +842,19 @@ def _report_effective_value(set_id: str, key: str, org, written: dict) -> None:
     wrong teaches the reader that silence means agreement, and silence is
     exactly what the failing case produced.
     """
+    # Read back the way ``graph set read`` does -- through the client --
+    # so the two can never disagree. A local settings_ops read sees the
+    # process's own store, which in a session container is not the store the
+    # write just went to, and reported every successful write as unresolved.
     try:
-        from tools.graph import settings_ops
-        row = settings_ops.read_set_key(set_id, key, org=org)
+        members = get_client().read_set(set_id, org=org).members
     except Exception:
         return
-    if row is None:
+    member = next((m for m in members if m.key == key), None)
+    if member is None:
         print("      effective: nothing — this key does not resolve")
         return
-    effective = row.get("payload")
+    effective = member.payload
     if effective == written:
         print("      effective: exactly what you wrote")
         return

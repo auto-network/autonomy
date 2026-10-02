@@ -2070,6 +2070,9 @@ class CheckFinding:
     #: thing to fix. Empty means the finding is its own thing, identified by
     #: (kind, subject).
     thing: str = ""
+    #: Exact commands that repair it, when the hook that found it can name
+    #: them. A reader given these has nothing left to work out.
+    fix: tuple[str, ...] = ()
 
 
 @dataclass
@@ -2599,6 +2602,7 @@ def check_setting(
                         description=str(getattr(issue, "description", "") or ""),
                         help=str(getattr(issue, "help", "") or ""),
                         thing=str(getattr(issue, "thing", "") or ""),
+                        fix=tuple(getattr(issue, "fix", ()) or ()),
                         **_remediation_kwargs(field_spec, issue=issue),
                     ))
                 if _passed is not None and not declared_findings:

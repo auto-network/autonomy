@@ -256,7 +256,7 @@ def test_a_capability_with_two_broken_edges_is_one_thing_with_both_reasons(org):
     assert thing["name"] == "browser"
     assert sorted(thing["needed_by"]) == ["Alpha", "Beta"]
     assert {r["kind"] for r in thing["reasons"]} == {
-        "missing_capability_install", "missing_capability_contract_version"}
+        "missing_capability_install", "missing_capability_contract"}
     assert all(r["what"] for r in thing["reasons"])
     rows = org_readiness("anchore")
     assert [_workspace_unresolved(w) for w in rows] == [1, 1]

@@ -133,6 +133,40 @@ def test_worker_first_message_appends_one_sentence_for_degraded_workspace(monkey
     )
 
 
+def test_worker_first_message_carries_the_repair_when_it_is_known(monkeypatch):
+    """The notice is the whole answer: a reader should not have to run the
+    doctor, or anything else, to learn what to run."""
+    from tools.dashboard import server
+
+    fix = (
+        "graph set add autonomy.capability.contract#1 --key browser "
+        "--from agents/capabilities/browser/contract.json",
+        "graph set add autonomy.capability.impl#2 --key autonomy/browser "
+        "--from agents/capabilities/browser/manifest.json",
+    )
+    proj = _project()
+    proj.capability_issues = tuple(
+        CapabilityChainIssue(
+            kind=kind, detail="missing", field="version", subject=subject,
+            looked_in="capability rows", thing="capability:browser",
+            name="browser", fix=fix,
+        )
+        for kind, subject in (
+            ("missing_capability_contract", "browser@1"),
+            ("missing_capability_implementation", "autonomy/browser@1"),
+        )
+    )
+    monkeypatch.setattr(server, "_resolve_primer_sync", lambda _primer: "# Task")
+
+    message, _ = server._render_worker_first_message(
+        tmux_name="auto-life", proj=proj, primer_url="graph://task",
+    )
+
+    assert "1 capability unavailable (browser)" in message
+    assert f"```bash\n{fix[0]}\n{fix[1]}\n```" in message
+    assert "`graph workspace doctor --workspace blindhash-operations`" in message
+
+
 def test_worker_first_message_is_unchanged_without_startup_issues(monkeypatch):
     from tools.dashboard import server
 

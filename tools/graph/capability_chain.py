@@ -14,8 +14,19 @@ capability and proceeds.
 
 from __future__ import annotations
 
+import json
+import shlex
 from dataclasses import dataclass, field, replace
+from pathlib import Path
 from typing import Any, Mapping
+
+#: The checked-in capability packages. A missing contract or implementation
+#: row is almost always a package whose declaration was never written to
+#: Settings; the package file IS that row's payload, so the repair is one
+#: command naming it -- and a reader handed the command has nothing left to
+#: work out.
+_REPO = Path(__file__).resolve().parents[2]
+_PACKAGES = _REPO / "agents" / "capabilities"
 
 
 @dataclass(frozen=True)
@@ -39,12 +50,18 @@ class CapabilityChainIssue:
     name: str = ""
     description: str = ""
     help: str = ""
+    #: Exact commands that repair the whole chain, when the missing rows can
+    #: be written from checked-in package files. Every issue of one chain
+    #: carries the same list: they are one thing to fix. Empty means no
+    #: package declares what is missing, and the reader has to choose.
+    fix: tuple[str, ...] = ()
 
 
 def _describe(
     issues: list[CapabilityChainIssue],
     contract_key: str,
     contract: Mapping[str, Any] | None,
+    fix: tuple[str, ...] = (),
 ) -> tuple[CapabilityChainIssue, ...]:
     """Stamp each issue with the capability it belongs to and what it is."""
     summary = (contract or {}).get("summary")
@@ -56,9 +73,102 @@ def _describe(
             description=issue.description or (
                 summary if isinstance(summary, str) else ""
             ),
+            fix=fix,
         )
         for issue in issues
     )
+
+
+def _package_files(filename: str) -> list[tuple[str, dict]]:
+    """Every checked-in ``<package>/<filename>``, repo-relative, parsed."""
+    out: list[tuple[str, dict]] = []
+    for path in sorted(_PACKAGES.glob(f"*/{filename}")):
+        try:
+            data = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        if isinstance(data, dict):
+            out.append((str(path.relative_to(_REPO)), data))
+    return out
+
+
+def _package_file(filename: str, name: Any, version: Any) -> str | None:
+    for path, data in _package_files(filename):
+        if (data.get("name"), data.get("version")) == (name, version):
+            return path
+    return None
+
+
+def _latest_revision(set_id: str) -> int:
+    try:
+        from tools.graph.schemas import get_schema
+    except Exception:
+        return 1
+    found = [r for r in range(1, 12) if get_schema(set_id, r) is not None]
+    return max(found) if found else 1
+
+
+def _set_add(set_id: str, key: str, source: str) -> str:
+    return f"graph set add {set_id}#{_latest_revision(set_id)} --key {key} {source}"
+
+
+def _repair_commands(
+    contract_key: str,
+    resolved_version: Any,
+    contract: Mapping[str, Any] | None,
+    install: Mapping[str, Any] | None,
+    implementation: Mapping[str, Any] | None,
+) -> tuple[str, ...]:
+    """The ``graph set add`` commands that write every missing row.
+
+    Only rows that are absent are repaired here: a row that exists but
+    disagrees is a choice between two declarations, not a missing one. All
+    or nothing -- half a repair printed as if it were the repair sends the
+    reader back to investigate after running it.
+    """
+    commands: list[str] = []
+    impl_name = install.get("implementation") if install else None
+    impl_version = install.get("implementation_version") if install else None
+    version = resolved_version if isinstance(resolved_version, int) else None
+
+    if install is None:
+        offers = [
+            (data, ref)
+            for _path, data in _package_files("manifest.json")
+            for ref in data.get("implements") or ()
+            if isinstance(ref, Mapping)
+            and ref.get("contract") == contract_key
+            and (version is None or ref.get("version") == version)
+        ]
+        if len(offers) != 1:
+            return ()
+        data, ref = offers[0]
+        impl_name, impl_version = data.get("name"), data.get("version")
+        version = ref.get("version")
+        payload = {
+            "contract": contract_key, "contract_version": version,
+            "implementation": impl_name, "implementation_version": impl_version,
+        }
+        commands.append(_set_add(
+            "autonomy.org.capability.install", contract_key,
+            f"--inline {shlex.quote(json.dumps(payload))}",
+        ))
+
+    if contract is None:
+        path = _package_file("contract.json", contract_key, version)
+        if path is None:
+            return ()
+        commands.append(_set_add(
+            "autonomy.capability.contract", contract_key, f"--from {path}"))
+
+    if implementation is None:
+        path = _package_file("manifest.json", impl_name, impl_version)
+        if path is None:
+            return ()
+        commands.append(_set_add(
+            "autonomy.capability.impl", str(impl_name), f"--from {path}"))
+
+    return tuple(commands)
 
 
 @dataclass(frozen=True)
@@ -128,9 +238,9 @@ def validate_capability_chain(
         subject = f"{contract_key}@{resolved_version}"
         if contract is None:
             issues.append(CapabilityChainIssue(
-                "missing_capability_contract_version",
-                f"enabled contract requires {subject}, but no such contract row resolves",
-                "contract_version",
+                "missing_capability_contract",
+                f"no {subject} row in autonomy.capability.contract",
+                "version",
                 subject,
                 "the organization's visible capability contracts",
                 set_id="autonomy.capability.contract",
@@ -193,14 +303,13 @@ def validate_capability_chain(
     elif install is not None:
         if implementation is None:
             issues.append(CapabilityChainIssue(
-                "missing_capability_implementation_version",
-                f"organization installation pins {impl_subject}, but that version does "
-                "not resolve",
-                "implementation_version",
+                "missing_capability_implementation",
+                f"no {impl_subject} row in autonomy.capability.impl",
+                "version",
                 impl_subject,
                 "the organization's visible capability implementations",
-                set_id="autonomy.org.capability.install",
-                key=contract_key,
+                set_id="autonomy.capability.impl",
+                key=impl_name,
             ))
         elif (implementation.get("name"), implementation.get("version")) != (
             impl_name, impl_version
@@ -242,7 +351,10 @@ def validate_capability_chain(
     if issues or install is None or implementation is None or not isinstance(
         resolved_version, int
     ):
-        return None, _describe(issues, contract_key, contract)
+        fix = _repair_commands(
+            contract_key, resolved_version, contract, install, implementation,
+        ) if issues else ()
+        return None, _describe(issues, contract_key, contract, fix)
     return CapabilityChain(
         contract=contract_key,
         contract_version=resolved_version,

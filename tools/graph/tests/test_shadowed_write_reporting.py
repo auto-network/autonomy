@@ -302,3 +302,23 @@ def test_it_is_printed_even_when_nothing_is_wrong(orgs, capsys):
         "probe.shadow.value", "quiet", "acme", {"v": "x"})
 
     assert capsys.readouterr().out.strip(), "a silent success is the old behaviour"
+
+
+def test_the_read_back_asks_where_the_write_went(orgs, capsys, monkeypatch):
+    """A session container writes through the dashboard and has no local
+    store of its own. Reading the local store back reported every
+    successful write there as unresolved -- the report has to ask the same
+    client the write and ``graph set read`` use."""
+    from types import SimpleNamespace
+
+    member = SimpleNamespace(key="remote", payload={"v": "mine"})
+    client = SimpleNamespace(
+        read_set=lambda set_id, org=None: SimpleNamespace(members=[member]))
+    monkeypatch.setattr(set_cmd, "get_client", lambda: client)
+
+    set_cmd._report_effective_value(
+        "probe.shadow.value", "remote", "acme", {"v": "mine"})
+
+    out = capsys.readouterr().out
+    assert "exactly what you wrote" in out
+    assert "does not resolve" not in out

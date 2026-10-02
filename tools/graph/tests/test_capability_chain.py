@@ -114,3 +114,63 @@ def test_an_unresolved_contract_still_names_the_capability():
     assert issues
     assert all(issue.name == "test_execution" and issue.description == ""
                for issue in issues)
+
+
+_BROWSER_INSTALL = {
+    "contract": "browser", "contract_version": 1,
+    "implementation": "autonomy/browser", "implementation_version": 1,
+}
+
+
+def test_missing_rows_carry_the_commands_that_write_them_from_the_package():
+    # The state of 2026-10-02: installed and enabled, but neither the
+    # contract nor the implementation row was ever written.
+    chain, issues = validate_capability_chain(
+        contract_key="browser",
+        enable={"contract": "browser"},
+        contract=None,
+        install=_BROWSER_INSTALL,
+        implementation=None,
+    )
+    assert chain is None
+    assert [issue.kind for issue in issues] == [
+        "missing_capability_contract", "missing_capability_implementation",
+    ]
+    assert issues[1].set_id == "autonomy.capability.impl"
+    assert issues[1].key == "autonomy/browser"
+    fix = issues[0].fix
+    assert all(issue.fix == fix for issue in issues)
+    assert len(fix) == 2
+    assert fix[0].startswith("graph set add autonomy.capability.contract#")
+    assert fix[0].endswith(
+        "--key browser --from agents/capabilities/browser/contract.json")
+    assert fix[1].startswith("graph set add autonomy.capability.impl#")
+    assert fix[1].endswith(
+        "--key autonomy/browser --from agents/capabilities/browser/manifest.json")
+
+
+def test_missing_install_is_written_from_the_one_package_implementing_it():
+    _chain, issues = validate_capability_chain(
+        contract_key="browser",
+        enable={"contract": "browser"},
+        contract={"name": "browser", "version": 1},
+        install=None,
+        implementation=None,
+    )
+    fix = issues[0].fix
+    assert fix[0].startswith("graph set add autonomy.org.capability.install#")
+    assert '"implementation": "autonomy/browser"' in fix[0]
+    assert fix[1].endswith("--from agents/capabilities/browser/manifest.json")
+
+
+def test_no_package_no_commands():
+    # Half a repair printed as the repair is worse than none.
+    _chain, issues = validate_capability_chain(
+        contract_key="browser",
+        enable={"contract": "browser"},
+        contract=None,
+        install={**_BROWSER_INSTALL, "implementation": "acme/nowhere"},
+        implementation=None,
+    )
+    assert issues
+    assert all(issue.fix == () for issue in issues)

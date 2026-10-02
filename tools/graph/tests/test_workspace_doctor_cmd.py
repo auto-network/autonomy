@@ -70,7 +70,9 @@ def _flat(text):
 def test_each_thing_says_what_it_is_where_it_comes_from_and_how_to_get_it():
     text = _flat(render(_report()))
 
-    assert "✗ browser — No organization installation" in text
+    # The headline names every state the thing is in, not only the first.
+    assert ("✗ browser — No organization installation; "
+            "Contract version is unavailable") in text
     assert "A shared, visible browser for a session." in text
     # Both broken edges of the one capability are listed under it.
     assert "has no organization installation" in text
@@ -86,7 +88,7 @@ def test_each_thing_says_what_it_is_where_it_comes_from_and_how_to_get_it():
 def test_blocking_comes_before_advisory_and_workspaces_are_sorted():
     text = render(_report())
 
-    assert text.index("Blocks launch") < text.index("Advisory")
+    assert text.index("Not ready") < text.index("Advisory")
     assert text.index("✗ browser") < text.index("✗ Docker login")
     listing = text[text.index("\nWorkspaces\n"):]
     assert listing.index("docs") < listing.index("widgets-ng") < listing.index("widgets-ui")
@@ -109,3 +111,47 @@ def test_exit_status_follows_workspace_readiness():
              "workspaces": [{"id": "docs", "ready": True, "unresolved": 0}]}
     assert not blocks(ready)
     assert "Advisory" in render(ready)
+
+
+def _missing_rows_report():
+    contract = ("graph set add autonomy.capability.contract#1 --key browser "
+                "--from agents/capabilities/browser/contract.json")
+    impl = ("graph set add autonomy.capability.impl#2 --key autonomy/browser "
+            "--from agents/capabilities/browser/manifest.json")
+    return {
+        "org": "acme", "asked_in": "a container, which cannot see the host",
+        "things": [{
+            "kind": "missing_capability_contract", "severity": "blocking",
+            "subject": "browser@1", "name": "browser", "thing": "capability:browser",
+            "reasons": [
+                {"kind": "missing_capability_contract", "subject": "browser@1",
+                 "what": "no browser@1 row in autonomy.capability.contract",
+                 "severity": "blocking"},
+                {"kind": "missing_capability_implementation",
+                 "subject": "autonomy/browser@1",
+                 "what": "no autonomy/browser@1 row in autonomy.capability.impl",
+                 "severity": "blocking"},
+            ],
+            "needed_by": ["Dev"], "set_id": "autonomy.capability.contract",
+            "key": "browser", "field": "version",
+            "remediation_id": "capability.install-chain.v1",
+            "fix": [contract, impl],
+        }],
+        "workspaces": [{"id": "dev", "name": "Dev", "ready": False, "unresolved": 1}],
+    }, contract, impl
+
+
+def test_missing_rows_print_the_exact_commands_unwrapped():
+    report, contract, impl = _missing_rows_report()
+    text = render(report)
+
+    assert "✗ browser — Contract row missing; Implementation row missing" in text
+    # Whole lines, copyable as printed -- never wrapped.
+    lines = [line.strip() for line in text.splitlines()]
+    assert contract in lines
+    assert impl in lines
+    # The commands replace the generic advice and the row coordinates.
+    assert "Repair capability installation chain" not in text
+    assert "Comes from" not in text
+    # A frame that changes nothing about the answer is not printed.
+    assert "cannot see the host" not in text

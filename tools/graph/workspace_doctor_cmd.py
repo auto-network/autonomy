@@ -26,9 +26,11 @@ KIND_LABELS = {
     "unpopulated_path": "Present, but empty",
     "invalid_mount": "Mount declaration is unusable",
     "missing_capability_install": "No organization installation",
+    "missing_capability_contract": "Contract row missing",
     "missing_capability_contract_version": "Contract version is unavailable",
     "capability_contract_version_mismatch": "Contract version does not match",
     "capability_install_contract_version_mismatch": "Install version does not match",
+    "missing_capability_implementation": "Implementation row missing",
     "missing_capability_implementation_version": "Implementation version is unavailable",
     "capability_implementation_contract_mismatch": "Implementation contract does not match",
     "missing_vault_credential": "Not in the vault",
@@ -44,6 +46,14 @@ KIND_LABELS = {
 
 _WIDTH = 76
 _LABEL = 13
+
+#: Findings whose answer depends on which machine asked. Only these make the
+#: "checked on" frame worth printing; for anything else it is noise that
+#: reads as a reason to doubt the result.
+_FRAME_KINDS = {
+    "missing_path", "unpopulated_path", "invalid_mount",
+    "machine_mount_elsewhere", "unanswerable_here",
+}
 
 
 def _section(thing: dict) -> str:
@@ -75,6 +85,12 @@ def _how(thing: dict) -> str:
     return f"{spec.label}: {spec.description}"
 
 
+def _labels(thing: dict) -> str:
+    """Every distinct state the thing is in, not just its first finding's."""
+    kinds = [r.get("kind") for r in thing.get("reasons") or []] or [thing.get("kind")]
+    return "; ".join(dict.fromkeys(KIND_LABELS.get(k, k) for k in kinds))
+
+
 def _origin(thing: dict) -> str:
     where = thing.get("set_id") or ""
     if thing.get("key"):
@@ -103,14 +119,16 @@ def render(report: dict) -> str:
     )
     spaces = report.get("workspaces") or []
     ready = sum(1 for w in spaces if w.get("ready"))
+    head = f"Workspace doctor · org {report.get('org')}"
+    if any(t.get("kind") in _FRAME_KINDS for t in things):
+        head += f" · checked on {report.get('asked_in') or 'this process'}"
     out = [
-        f"Workspace doctor · org {report.get('org')} · "
-        f"checked on {report.get('asked_in') or 'this process'}",
+        head,
         f"{len(spaces)} workspace{'' if len(spaces) == 1 else 's'}: "
         f"{ready} ready, {len(spaces) - ready} not ready",
     ]
     heads = {
-        "blocking": "Blocks launch — fix each of these",
+        "blocking": "Not ready — fix each of these",
         "unanswerable": "Not answered — ask where the answer lives",
         "advisory": "Advisory — workspaces still launch without these",
     }
@@ -121,14 +139,20 @@ def render(report: dict) -> str:
         out += ["", f"{heads[section]} ({len(group)})"]
         for t in group:
             mark = "-" if section == "advisory" else "✗"
-            out.append(f"  {mark} {_title(t)} — "
-                       f"{KIND_LABELS.get(t.get('kind'), t.get('kind'))}")
+            out.append(f"  {mark} {_title(t)} — {_labels(t)}")
             _pair(out, "What it is", t.get("description") or "")
             reasons = t.get("reasons") or [
                 {"kind": t.get("kind"), "what": t.get("what")}]
             for i, r in enumerate(reasons):
                 _pair(out, "Why" if i == 0 else "", r.get("what") or "")
             _pair(out, "Needed by", ", ".join(t.get("needed_by") or []))
+            fix = t.get("fix") or []
+            if fix:
+                # Printed whole, never wrapped: a command split across lines
+                # cannot be copied, and these exist to be run as written.
+                out.append(f"      {'Fix':<{_LABEL}}run, then re-run this doctor:")
+                out.extend(f"        {command}" for command in fix)
+                continue
             _pair(out, "Comes from", _origin(t))
             _pair(out, "How to get", _how(t))
             _pair(out, "Checked in", t.get("looked_in") or "")

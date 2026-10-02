@@ -207,11 +207,13 @@ _spec(
     "capability.install-chain.v1", (
         "capability_contract_key_mismatch",
         "missing_capability_install",
+        "missing_capability_contract",
         "missing_capability_contract_version",
         "capability_contract_version_mismatch",
         "capability_install_contract_version_mismatch",
         "capability_install_contract_mismatch",
         "invalid_capability_implementation_pin",
+        "missing_capability_implementation",
         "missing_capability_implementation_version",
         "capability_implementation_contract_mismatch",
         "capability_implementation_contract_version_mismatch",

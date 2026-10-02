@@ -10574,10 +10574,30 @@ def _append_workspace_startup_notice(message: str | None, proj) -> str | None:
         subject_text += f", +{len(labels) - len(shown)} more"
     scope = f" ({subject_text})" if subject_text else ""
     noun = "capability" if len(names) == 1 else "capabilities"
-    notice = (
-        f"Startup degraded: {len(names)} {noun} unavailable{scope}; "
-        f"diagnose with `graph workspace doctor --workspace {proj.id}`."
-    )
+    doctor = f"`graph workspace doctor --workspace {proj.id}`"
+    # The repair, when the chain validator could name it, travels in the
+    # notice itself: a reader handed only "diagnose with ..." has to go and
+    # work out what a command already knew.
+    fixes = list(dict.fromkeys(
+        command for issue in issues for command in (getattr(issue, "fix", ()) or ())
+    ))
+    fixed = {
+        getattr(issue, "thing", "") or getattr(issue, "subject", "")
+        for issue in issues if getattr(issue, "fix", ())
+    }
+    if fixes and fixed == set(names):
+        commands = "\n".join(fixes)
+        notice = (
+            f"Startup degraded: {len(names)} {noun} unavailable{scope}: "
+            f"Settings rows are missing in this organization. "
+            f"To repair, run:\n\n```bash\n{commands}\n```\n\n"
+            f"then confirm with {doctor}."
+        )
+    else:
+        notice = (
+            f"Startup degraded: {len(names)} {noun} unavailable{scope}; "
+            f"diagnose with {doctor}."
+        )
     return f"{message.rstrip()}\n\n{notice}"
 
 
@@ -25020,6 +25040,7 @@ def _finding_json(finding) -> dict:
         "remediation_id": remediation_id,
         "remediation_params": dict(remediation_params),
         "thing": getattr(finding, "thing", ""),
+        "fix": list(getattr(finding, "fix", ()) or ()),
     }
 
 
@@ -25081,7 +25102,7 @@ def _things_missing(rows) -> list[dict]:
                 thing["severity"] = "blocking"
             # Prefer a declaration that actually carries display metadata:
             # two rows can name the same file and only one describe it.
-            for richer in ("name", "description", "help", "field_description"):
+            for richer in ("name", "description", "help", "field_description", "fix"):
                 if not thing.get(richer) and data.get(richer):
                     thing[richer] = data[richer]
             if not thing.get("remediation_id") and data.get("remediation_id"):
