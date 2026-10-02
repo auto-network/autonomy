@@ -269,7 +269,16 @@ def render_caddyfile(
             ])
         else:
             lines.extend(render_gate(route))
-        lines.append("\thandle_errors {")
+        # Brand only upstream failures (5xx). The server's ``strict_sni_host``
+        # answers 421 Misdirected Request when a browser reuses one HTTP/2
+        # connection for every hostname its certificate covers (every Service
+        # of a persona shares the wildcard) and the connection's SNI names a
+        # different Service. A 421 tells the browser to retry on a fresh
+        # connection, which it does; a blanket ``handle_errors`` turned that
+        # 421 into this 502 page, and the browser showed it instead of
+        # retrying. Seen live 2026-10-02: oss-insights-ui answered with this
+        # page on a connection opened for collector-pipeline.
+        lines.append("\thandle_errors 5xx {")
         _static_response(
             lines,
             "This service is temporarily unavailable",

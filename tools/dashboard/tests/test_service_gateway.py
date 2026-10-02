@@ -82,6 +82,18 @@ def test_active_route_brands_transport_failure_without_changing_upstream():
     assert " 502" in rendered
 
 
+def test_transport_failure_page_leaves_misdirected_requests_unbranded():
+    """A browser reusing one HTTP/2 connection for two Services under the
+    same wildcard certificate gets Caddy's 421 from ``strict_sni_host``; it
+    retries on a fresh connection only if the 421 reaches it unchanged. The
+    branded 502 page must therefore cover upstream failures alone."""
+    rendered = service_gateway.render_caddyfile([_route()])
+
+    assert "handle_errors 5xx {" in rendered
+    assert "\thandle_errors {" not in rendered
+    assert "strict_sni_host on" in rendered
+
+
 def test_each_persona_hostname_uses_its_own_certificate_pair():
     other = "app.persona-other.serve.auto.network"
     rendered = service_gateway.render_caddyfile(
