@@ -247,16 +247,19 @@ def check_identity(report: dict) -> None:
             state.selected_machine_id is not None
             and state.selected_machine_id == local_id
         )
+        # NOT a serving fact (auto-clune.7): this flag elects ONE machine for
+        # fleet-singleton housekeeping (credential/usage refresh, settings
+        # signing), never who may serve the tunnel. Reported, never warned --
+        # a machine that is not the elected owner is normal, not a problem.
+        # Serving is answered by "Serving readiness/liveness" sections below.
         _line(
-            "tunnel-server state",
+            "single-owner housekeeping election (does NOT gate serving)",
             f"allowed={state.allowed} managed={state.managed} "
             f"reason={state.reason!r} active_machines={state.active_machine_count}",
-            warn=not state.allowed,
         )
         _line(
-            "this machine is the selected server",
+            "this machine is the elected housekeeping owner",
             is_selected,
-            warn=not is_selected and state.managed,
         )
         report["is_selected_server"] = is_selected
     except Exception as exc:
@@ -2192,6 +2195,11 @@ def _probe_candidates(scope: str, now: float) -> list[dict]:
     except Exception:
         return out
     from tools.dashboard.link_approvals import is_published_grant
+    # Every published grant with a channel key is a candidate, invites included
+    # (review of c5e6272a): a live, non-expired invite on a dead tunnel IS a
+    # serving failure and must be probed, and an invite-only org must still get
+    # a serving check. The lifecycle distinction (expired/revoked) is drawn at
+    # probe time from the relay's close code, not pre-filtered away by type.
     for member in members:
         if not is_published_grant(member.payload):
             continue  # no token to dial: in flight or a failed publish
@@ -2236,28 +2244,91 @@ def check_serving_liveness(report: dict) -> None:
                   f"cannot probe: {binding_error or 'no registry binding'}", warn=True)
             results[scope] = {"probed": False, "detail": binding_error}
             continue
-        grant = candidates[0]
-        try:
-            result = asyncio.run(probe_link(
-                relay_url=registry_to_relay_ws(binding["registry_url"]),
-                token=grant["token"],
-                link_pub=grant["channel_pub"],
-                org_uuid=binding["org_uuid"],
-                operation="context" if grant.get("target_type") == "org:join" else "head",
-            ))
-        except Exception as exc:  # noqa: BLE001
-            result = {"live": False, "status": None,
-                      "detail": f"the serving probe could not run: {exc!r}"}
-        results[scope] = {"probed": True, **result, "token_prefix": grant["token"][:8]}
-        live = bool(result.get("live"))
-        _line(
-            f"{scope}: serving liveness",
-            f"{'LIVE' if live else 'NOT LIVE'} (link {grant['token'][:8]}..., "
-            f"{len(candidates)} live grant(s), status={result.get('status')}): "
-            f"{result.get('detail')}",
-            fail=not live,
+        from tools.network.relaykit.close_codes import (
+            CLOSE_LINK_EXPIRED, CLOSE_LINK_REVOKED,
         )
-        if not live:
+
+        def _recorded_expiry_past(grant: dict) -> bool:
+            """True only when the grant's OWN recorded expiry (meta.ttl over
+            issued_at) is in the past -- the link's lifecycle. A relay 404 on a
+            grant that is NOT past its recorded expiry is a real serving fault
+            (content not cached/revoked), not a lapse."""
+            import calendar
+            from tools.dashboard import link_serving
+            meta = grant.get("meta") or {}
+            ttl = meta.get("ttl")
+            issued_at = grant.get("issued_at")
+            if not isinstance(ttl, int) or ttl <= 0 or not isinstance(issued_at, str):
+                return False
+            try:
+                issued = calendar.timegm(time.strptime(issued_at, link_serving._ISO_FORMAT))
+            except ValueError:
+                return False
+            return now >= issued + ttl
+
+        # Probe candidates until one is LIVE or a genuine serving FAILURE. A link
+        # refused for its OWN lifecycle -- relay close 4422 (expired) / 4423
+        # (revoked), or a 404 whose grant is past its recorded expiry -- is
+        # "lapsed": skipped, reported only if nothing else gives a real signal.
+        # So an expired invite never hides a dead tunnel behind it, and a 404 on
+        # a still-valid grant stays a FAILURE (review of c5e6272a: a 404 means
+        # "handshake succeeded, token resolves to nothing: not cached, revoked,
+        # or expired" -- "not cached" on a live grant is a real fault).
+        verdict = None        # (kind, grant, result); kind in {"live","fail"}
+        lapsed_seen = None    # (grant, result): a lifecycle lapse, fallback only
+        for grant in candidates:
+            try:
+                result = asyncio.run(probe_link(
+                    relay_url=registry_to_relay_ws(binding["registry_url"]),
+                    token=grant["token"],
+                    link_pub=grant["channel_pub"],
+                    org_uuid=binding["org_uuid"],
+                    operation=("context"
+                               if grant.get("target_type") in ("org:join", "org:follow")
+                               else "head"),
+                ))
+            except Exception as exc:  # noqa: BLE001
+                result = {"live": False, "status": None,
+                          "detail": f"the serving probe could not run: {exc!r}"}
+            if result.get("live"):
+                verdict = ("live", grant, result)
+                break
+            lapsed = (result.get("close_code") in (CLOSE_LINK_EXPIRED, CLOSE_LINK_REVOKED)
+                      or (result.get("status") == 404 and _recorded_expiry_past(grant)))
+            if lapsed:
+                if lapsed_seen is None:
+                    lapsed_seen = (grant, result)
+                continue
+            verdict = ("fail", grant, result)
+            break
+        if verdict is None:          # every candidate lapsed
+            verdict = ("lapsed", lapsed_seen[0], lapsed_seen[1])
+        kind, grant, result = verdict
+        results[scope] = {"probed": True, **result, "token_prefix": grant["token"][:8]}
+        if kind == "live":
+            _line(
+                f"{scope}: serving liveness",
+                f"LIVE (link {grant['token'][:8]}..., {len(candidates)} live "
+                f"grant(s), status={result.get('status')}): {result.get('detail')}",
+            )
+        elif kind == "lapsed":
+            _line(
+                f"{scope}: serving liveness",
+                f"NOT EXERCISED (every probe-able link has expired or been revoked "
+                f"at the relay -- link lifecycle, not a serving fault; serving itself "
+                f"was not tested; last link {grant['token'][:8]}...): "
+                f"{result.get('detail')}",
+            )
+        else:  # fail
+            detail = result.get("detail")
+            if result.get("status") == 404:
+                detail = f"tunnel up, content not served -- {detail}"
+            _line(
+                f"{scope}: serving liveness",
+                f"NOT LIVE (link {grant['token'][:8]}..., {len(candidates)} live "
+                f"grant(s), status={result.get('status')}): {detail}",
+                fail=True,
+            )
             # The connector's own account of its tunnel, beside the verdict,
             # so the reason is on the same screen as the failure.
             try:

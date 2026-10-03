@@ -7,6 +7,7 @@ they ask the worker over HTTP and say UNKNOWN when it cannot be asked.
 from __future__ import annotations
 
 import time
+from types import SimpleNamespace
 
 from tools.network import fleet_doctor
 
@@ -152,3 +153,125 @@ def test_a_held_org_sync_certificate_prints_its_expiry(monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "dynbench: org sync channel: held: persona abababababab via serving key " \
            "cdcdcdcdcdcd, expires in 10d; key held" in out
+
+
+def test_probe_candidates_includes_invites(monkeypatch):
+    """Review of c5e6272a: redemption tokens (org:join/org:follow) are NOT
+    pre-filtered. A live invite on a dead tunnel is a real serving failure and
+    must be probed; the lifecycle distinction is drawn from the relay's close
+    code at probe time, not skipped by type here."""
+    from tools.dashboard import link_serving
+    members = [
+        SimpleNamespace(key="k1", payload={"target_type": "org:join", "channel_pub": "c1"}),
+        SimpleNamespace(key="k2", payload={"target_type": "note", "channel_pub": "c3"}),
+    ]
+    monkeypatch.setattr(
+        "tools.graph.settings_ops.read_owned_set",
+        lambda *a, **k: SimpleNamespace(members=members),
+    )
+    monkeypatch.setattr("tools.dashboard.link_approvals.is_published_grant", lambda p: True)
+    monkeypatch.setattr(
+        link_serving, "_grant_valid",
+        lambda payload, key, now: {**payload, "token": key, "channel_pub": payload.get("channel_pub")},
+    )
+    out = fleet_doctor._probe_candidates("autonomy", time.time())
+    kinds = {g.get("target_type") for g in out}
+    assert kinds == {"org:join", "note"}, f"invites must be probed too, got {kinds}"
+
+
+def test_expired_link_is_not_a_serving_failure(monkeypatch, capsys):
+    """A link the relay refuses as expired (close 4422) is the link's lifecycle,
+    not a serving outage. It must not read as [FAIL]; serving was not exercised."""
+    from tools.dashboard import link_serving_supervisor as sup
+
+    monkeypatch.setattr(sup, "_discover_startup_orgs", lambda: ["autonomy"])
+    monkeypatch.setattr(sup, "serve_cert_state", lambda org, now=None: {"status": "ok"})
+    monkeypatch.setattr(
+        fleet_doctor, "_probe_candidates",
+        lambda scope, now: [{"token": "dd" * 16, "channel_pub": "zz", "target_type": "note"}],
+    )
+    monkeypatch.setattr(
+        "tools.dashboard.link_approvals._load_binding",
+        lambda org: ({"registry_url": "https://registry.example", "org_uuid": "u-" + org}, None),
+    )
+
+    async def probe_link(*, relay_url, token, link_pub, org_uuid, operation):
+        return {"live": False, "status": None, "close_code": 4422,
+                "detail": "close 4422 (link expired)"}
+    monkeypatch.setattr("tools.dashboard.link_probe.probe_link", probe_link)
+
+    report: dict = {}
+    fleet_doctor.check_serving_liveness(report)
+    out = capsys.readouterr().out
+    assert "[FAIL]" not in out, out
+    assert "NOT EXERCISED" in out
+    assert "not a serving fault" in out
+
+
+def _live_env(monkeypatch, candidates, probe_impl):
+    from tools.dashboard import link_serving_supervisor as sup
+    monkeypatch.setattr(sup, "_discover_startup_orgs", lambda: ["autonomy"])
+    monkeypatch.setattr(sup, "serve_cert_state", lambda org, now=None: {"status": "ok"})
+    monkeypatch.setattr(fleet_doctor, "_probe_candidates", lambda scope, now: candidates)
+    monkeypatch.setattr(
+        "tools.dashboard.link_approvals._load_binding",
+        lambda org: ({"registry_url": "https://registry.example", "org_uuid": "u-" + org}, None),
+    )
+    monkeypatch.setattr("tools.dashboard.link_probe.probe_link", probe_impl)
+    monkeypatch.setattr(sup, "control", lambda org, op, args, timeout=12.0: {"tunnel": None})
+
+
+def test_404_on_unexpired_grant_is_a_failure(monkeypatch, capsys):
+    """A relay 404 ('handshake ok; token resolves to nothing') on a grant that is
+    NOT past its recorded expiry is a real serving fault (content not cached /
+    revoked), reported FAIL, not 'NOT EXERCISED' (review of c5e6272a)."""
+    async def probe(*, relay_url, token, link_pub, org_uuid, operation):
+        return {"live": False, "status": 404,
+                "detail": "the serving tunnel is reachable but the link is not served"}
+    _live_env(monkeypatch,
+              [{"token": "ee" * 16, "channel_pub": "z", "target_type": "note",
+                "meta": {}, "issued_at": "2026-01-01T00:00:00Z"}],  # no ttl -> unexpired
+              probe)
+    fleet_doctor.check_serving_liveness({})
+    out = capsys.readouterr().out
+    assert "[FAIL] autonomy: serving liveness" in out, out
+    assert "tunnel up, content not served" in out
+    assert "NOT EXERCISED" not in out
+
+
+def test_live_invite_on_dead_tunnel_is_probed_and_fails(monkeypatch, capsys):
+    """An org:join invite is no longer skipped: a live (unexpired) invite whose
+    tunnel is unreachable (status None, no lifecycle close) is probed and
+    reported as a serving FAILURE, not hidden (review of c5e6272a)."""
+    probed = {}
+    async def probe(*, relay_url, token, link_pub, org_uuid, operation):
+        probed["token"] = token
+        return {"live": False, "status": None,
+                "detail": "the serving tunnel is not reachable (connector offline)"}
+    _live_env(monkeypatch,
+              [{"token": "ff" * 16, "channel_pub": "z", "target_type": "org:join"}],
+              probe)
+    fleet_doctor.check_serving_liveness({})
+    out = capsys.readouterr().out
+    assert probed.get("token") == "ff" * 16, "the invite must be probed, not skipped"
+    assert "[FAIL] autonomy: serving liveness" in out, out
+
+
+def test_lapsed_link_does_not_hide_a_later_real_failure(monkeypatch, capsys):
+    """A lifecycle-lapsed candidate (close 4423 revoked) is skipped, and a later
+    candidate on a dead tunnel is still probed and reported FAIL -- the lapse must
+    not mask a real serving outage."""
+    async def probe(*, relay_url, token, link_pub, org_uuid, operation):
+        if token.startswith("a1"):
+            return {"live": False, "status": None, "close_code": 4423,
+                    "detail": "close 4423 (link revoked)"}
+        return {"live": False, "status": None, "detail": "the serving tunnel is not reachable"}
+    _live_env(monkeypatch,
+              [{"token": "a1" * 16, "channel_pub": "z1", "target_type": "org:follow"},
+               {"token": "b2" * 16, "channel_pub": "z2", "target_type": "note"}],
+              probe)
+    fleet_doctor.check_serving_liveness({})
+    out = capsys.readouterr().out
+    assert "[FAIL] autonomy: serving liveness" in out, out
+    assert "b2b2b2b2" in out            # the real failure (second link) is reported
+    assert "NOT EXERCISED" not in out
