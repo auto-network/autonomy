@@ -575,27 +575,58 @@ def _harness_usage_rows(harness: str) -> list[dict]:
     return payloads
 
 
-def _token_headroom_score(payload: dict) -> float:
-    """Return min(short headroom, long headroom) for max-min ranking.
+#: The span over which an account's remaining weekly allowance is judged:
+#: one short window. Headroom that resets sooner than this is still counted
+#: over this span, so a sliver of allowance about to reset does not outrank
+#: an account that can carry a whole session.
+_PACE_SPAN_S = 5 * 3600
+#: A long window without a ``resets_at`` is treated as a full week away.
+_LONG_WINDOW_S = 7 * 24 * 3600
 
-    A token's score is the smaller of its two window headrooms — the
-    bottleneck. Picking ``max(score)`` is the max-min rule from the
-    design note: choose the credential with the most slack on its
-    tightest window.
+
+def _window_headroom(window: Any, *, now_epoch: int) -> float:
+    """Percent left in *window*; a window whose ``resets_at`` has passed is
+    empty again, whatever its last reading said."""
+    if not isinstance(window, dict):
+        return 0.0
+    resets_at = window.get("resets_at")
+    if isinstance(resets_at, (int, float)) and resets_at <= now_epoch:
+        return 100.0
+    used = window.get("used_percent")
+    if not isinstance(used, (int, float)):
+        return 0.0
+    return max(0.0, 100.0 - float(used))
+
+
+def _token_headroom_score(payload: dict, *, now_epoch: int | None = None) -> tuple[float, float]:
+    """The ranking key of an account's reading: (pace, bottleneck); the
+    picker takes the largest.
+
+    *pace* is the share of the long-window headroom that must be spent in
+    the next short window for none of it to be lost at the reset,
+    ``long headroom × span / max(time to reset, span)``, capped by the
+    short window's own headroom. Weekly allowance resets unused, so an
+    account whose week ends in six hours with 16% left is spent before one
+    with 15% left for three more days (operator 2026-10-03).
+
+    *bottleneck* is the smaller of the two headrooms (the earlier max-min
+    rule). It decides between accounts with the same pace, such as two
+    fresh accounts whose weeks end together.
     """
+    import time as _time
+
+    now = int(_time.time()) if now_epoch is None else now_epoch
     windows = payload.get("windows") if isinstance(payload, dict) else None
     if not isinstance(windows, dict):
-        return 0.0
-    short = windows.get("short") if isinstance(windows.get("short"), dict) else {}
-    long_ = windows.get("long") if isinstance(windows.get("long"), dict) else {}
-
-    def _headroom(window: dict) -> float:
-        used = window.get("used_percent")
-        if not isinstance(used, (int, float)):
-            return 0.0
-        return max(0.0, 100.0 - float(used))
-
-    return min(_headroom(short), _headroom(long_))
+        return 0.0, 0.0
+    short = _window_headroom(windows.get("short"), now_epoch=now)
+    long_window = windows.get("long")
+    long_ = _window_headroom(long_window, now_epoch=now)
+    resets_at = long_window.get("resets_at") if isinstance(long_window, dict) else None
+    to_reset = (resets_at - now if isinstance(resets_at, (int, float)) and resets_at > now
+                else _LONG_WINDOW_S)
+    pace = long_ * _PACE_SPAN_S / max(to_reset, _PACE_SPAN_S)
+    return min(short, pace), min(short, long_)
 
 
 def _is_usage_stale(payload: dict, *, now: datetime) -> bool:
@@ -678,8 +709,8 @@ def choose(harness: str, *, account_id: str | None = None, alias: str | None = N
 
     Candidates are the accounts whose recorded credential state is ok and
     not expired. An explicit *account_id* is that account or a refusal; an
-    *alias* is that alias when it names one; otherwise the most remaining
-    headroom when every candidate has a fresh reading (skipping exhausted
+    *alias* is that alias when it names one; otherwise the weekly headroom
+    closest to resetting unused (``_token_headroom_score``) when every candidate has a fresh reading (skipping exhausted
     ones), else a uniform random pick. ``(None, None)`` when nothing fits.
     The caller then reads the chosen account's one credential."""
     from tools.graph import harness_credentials as hv
@@ -796,7 +827,8 @@ def _decide(harness: str, accounts: list, *, prefer_alias: str | None,
         elif all(a.id in usage_by_org for a in accounts):
             chosen, method = max(
                 accounts,
-                key=lambda a: (_token_headroom_score(usage_by_org.get(a.id, {})), a.id),
+                key=lambda a: (_token_headroom_score(usage_by_org.get(a.id, {}),
+                                                     now_epoch=int(now.timestamp())), a.id),
             ), "headroom"
         else:
             chosen, method = rng.choice(accounts), "random"
@@ -829,7 +861,7 @@ def _resolve_credentials_via_substrate(
     after validation). ``None`` when no launchable account exists.
 
     Selection: ``prefer_alias`` wins when it names an account; otherwise
-    max-min headroom over the usage readings when every account has a
+    the headroom ranking of ``_token_headroom_score`` when every account has a
     fresh one, else a uniform random pick. Accounts whose reading says
     exhausted are skipped while any other remains. No launchable account
     is a refusal with the remedy logged; nothing interactive runs here.
@@ -904,8 +936,8 @@ def _resolve_credentials(
       1. ``CLAUDE_CODE_OAUTH_TOKEN`` env var (legacy compat — operator
          override, returned without an alias).
       2. Substrate-backed picker over ``dashboard.claude.setup_tokens``
-         rows. ``prefer_alias`` wins when matched; otherwise max-min
-         over harness usage if every token has fresh telemetry, else
+         rows. ``prefer_alias`` wins when matched; otherwise the
+         headroom ranking over harness usage if every token has fresh telemetry, else
          uniform random pick. Empty rows trigger ``graph claude
          install`` and a re-read.
 

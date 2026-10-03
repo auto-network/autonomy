@@ -1378,6 +1378,69 @@ class TestSubstrateCredentialsPicker:
         assert selection["reading"]["windows"]["short"]["used_percent"] == 5.0
         assert "raw-B" not in repr(selection)
 
+    def _pick(self, monkeypatch, usage):
+        monkeypatch.setattr(session_launcher, "_setup_token_rows", lambda: [
+            _setup_token_row("org-A", "raw-A"), _setup_token_row("org-B", "raw-B")])
+        monkeypatch.setattr(session_launcher, "_credentials_rows", lambda: [
+            _credentials_row("org-A", "gmail"), _credentials_row("org-B", "auto-network")])
+        monkeypatch.setattr(session_launcher, "_claude_usage_rows", lambda: usage)
+        result = session_launcher._resolve_credentials_via_substrate(prefer_alias=None)
+        assert result["selection"]["method"] == "headroom"
+        return result["alias"]
+
+    @staticmethod
+    def _windows(payload, now, *, short_reset_h, long_reset_h):
+        t = int(now.timestamp())
+        payload["windows"]["short"]["resets_at"] = t + int(short_reset_h * 3600)
+        payload["windows"]["long"]["resets_at"] = t + int(long_reset_h * 3600)
+        return payload
+
+    def test_weekly_headroom_about_to_reset_is_spent_first(self, monkeypatch, freeze_now):
+        """Operator 2026-10-03: the readings that day. gmail's week ends in
+        six hours with 14% left; auto-network has 15% for 2.7 more days.
+        The old max-min rule chose auto-network (15 > 14) and let gmail's
+        allowance reset unused."""
+        usage = [
+            self._windows(_usage_payload("org-A", "gmail", short_pct=9.0, long_pct=86.0),
+                          freeze_now, short_reset_h=2, long_reset_h=6),
+            self._windows(_usage_payload("org-B", "auto-network", short_pct=6.0, long_pct=85.0),
+                          freeze_now, short_reset_h=2, long_reset_h=64),
+        ]
+        assert self._pick(monkeypatch, usage) == "gmail"
+
+    def test_a_sliver_before_reset_does_not_outrank_a_working_account(
+            self, monkeypatch, freeze_now):
+        """Headroom resetting within one short window is judged over that
+        window: 2% left in 30 minutes loses to 40% left over three days."""
+        usage = [
+            self._windows(_usage_payload("org-A", "gmail", short_pct=10.0, long_pct=98.0),
+                          freeze_now, short_reset_h=2, long_reset_h=0.5),
+            self._windows(_usage_payload("org-B", "auto-network", short_pct=10.0, long_pct=60.0),
+                          freeze_now, short_reset_h=2, long_reset_h=72),
+        ]
+        assert self._pick(monkeypatch, usage) == "auto-network"
+
+    def test_a_nearly_full_short_window_caps_the_pace(self, monkeypatch, freeze_now):
+        """An expiring week cannot be spent faster than the short window
+        allows: 1% of the short window left loses to a fresh account."""
+        usage = [
+            self._windows(_usage_payload("org-A", "gmail", short_pct=99.0, long_pct=50.0),
+                          freeze_now, short_reset_h=4, long_reset_h=8),
+            self._windows(_usage_payload("org-B", "auto-network", short_pct=0.0, long_pct=0.0),
+                          freeze_now, short_reset_h=5, long_reset_h=160),
+        ]
+        assert self._pick(monkeypatch, usage) == "auto-network"
+
+    def test_a_long_window_already_reset_counts_as_empty(self, monkeypatch, freeze_now):
+        """A reading taken before its long window reset no longer binds."""
+        usage = [
+            self._windows(_usage_payload("org-A", "gmail", short_pct=10.0, long_pct=95.0),
+                          freeze_now, short_reset_h=2, long_reset_h=-1),
+            self._windows(_usage_payload("org-B", "auto-network", short_pct=10.0, long_pct=50.0),
+                          freeze_now, short_reset_h=2, long_reset_h=100),
+        ]
+        assert self._pick(monkeypatch, usage) == "gmail"
+
     def test_a_repeats_pick_across_calls(self, monkeypatch, freeze_now):
         """Same usage state → same pick. Determinism (no rng involvement)."""
         tokens = [
