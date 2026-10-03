@@ -80,6 +80,10 @@ class RemoteRule:
     session_field: str | None = None
     check_is_runner: bool = False
     check_is_owner: bool = False
+    #: How a caller that addressed a session as ``name@machine`` sees the
+    #: far route's reply: ``present(request, address, target, record,
+    #: pieces) -> Response``. None relays it as it arrives.
+    present: object = None
 
 
 @dataclass(frozen=True)
@@ -125,14 +129,11 @@ def _org_runner(named: str) -> dict | None:
     return hits[0] if len(hits) == 1 else None
 
 
-def target_of(request: Request) -> tuple[str, object] | None:
-    """Where the request runs: None (here), ("fleet", machine_pub), ("org",
-    runner target) or ("unknown", name)."""
+def resolve(named: str) -> tuple[str, object] | None:
+    """Where a request naming *named* runs: None (this machine),
+    ("fleet", machine_pub), ("org", runner target) or ("unknown", name)."""
     from tools.dashboard import session_control_client
 
-    named = request.headers.get(TARGET_HEADER) or request.query_params.get(TARGET_PARAM)
-    if not named:
-        return None
     machine = session_control_client.resolve_machine(named)
     if machine is not None:
         return None if machine == _local_pub() else (FLEET, machine)
@@ -140,6 +141,13 @@ def target_of(request: Request) -> tuple[str, object] | None:
     if runner is not None:
         return ORG, runner
     return "unknown", named
+
+
+def target_of(request: Request) -> tuple[str, object] | None:
+    """Where the request runs, from ``X-Autonomy-Machine`` or ``_machine``
+    (see :func:`resolve`); None when it names nothing."""
+    named = request.headers.get(TARGET_HEADER) or request.query_params.get(TARGET_PARAM)
+    return resolve(named) if named else None
 
 
 def authorize_forward(request: Request, target: tuple[str, object]) -> Response | None:
@@ -188,37 +196,83 @@ def _reply_headers(headers) -> dict:
     return out
 
 
-async def forward(request: Request, target: tuple[str, object]) -> Response:
+async def call(target: tuple[str, object], method: str, path: str, *, query: str = "",
+               body: bytes = b"", headers: dict | None = None,
+               timeout: float = DISPATCH_TIMEOUT_S + 5):
+    """Run *method* *path* on *target* through the ``api`` operation:
+    ``(record, pieces)``, the reply record (``result: {status, headers}``,
+    or a typed refusal) and the response body as it arrives (None on a
+    refusal). The one way this machine calls a route on another."""
     from tools.dashboard import member_message_client, session_control_client
 
     kind, where = target
-    if kind == "unknown":
-        return _refuse("unknown-machine", 404,
-                       f"{where!r} is neither a machine of this fleet nor an "
-                       "organization's runner")
-    body = await request.body()
-    query = [(k, v) for k, v in parse_qsl(request.url.query, keep_blank_values=True)
-             if k != TARGET_PARAM]
-    payload = {
-        "method": request.method, "path": request.url.path, "query": urlencode(query),
-        "headers": {k: v for k, v in request.headers.items() if k in REQUEST_HEADERS},
-        "body": base64.b64encode(body).decode("ascii"),
-    }
+    payload = {"method": method, "path": path, "query": query,
+               "headers": {k: v for k, v in (headers or {}).items() if k in REQUEST_HEADERS},
+               "body": base64.b64encode(body).decode("ascii")}
     if kind == FLEET:
-        reply, pieces = await session_control_client.request_streamed(
-            where, "api", payload, timeout=DISPATCH_TIMEOUT_S + 5)
-    else:
-        reply, pieces = await member_message_client.request_streamed(
-            where, "api", payload, timeout=DISPATCH_TIMEOUT_S + 5)
-    if not reply.get("ok") or pieces is None:
+        return await session_control_client.request_streamed(
+            where, "api", payload, timeout=timeout)
+    return await member_message_client.request_streamed(where, "api", payload, timeout=timeout)
+
+
+async def call_json(target: tuple[str, object], method: str, path: str,
+                    body: dict | None = None, *, timeout: float = DISPATCH_TIMEOUT_S + 5):
+    """:func:`call` for a JSON route whose reply this machine reads whole:
+    ``(status, data, record)``; *status* is None when the call was refused,
+    and *record* then names why."""
+    raw = json.dumps(body).encode() if body is not None else b""
+    record, pieces = await call(
+        target, method, path, body=raw, timeout=timeout,
+        headers={"content-type": "application/json"} if body is not None else None)
+    if not record.get("ok") or pieces is None:
         if pieces is not None:
             await pieces.cancel()
-        refusal = reply.get("refusal") if not reply.get("ok") else REPLY_NOT_STREAMED
-        status = 404 if refusal == ROUTE_NOT_REMOTE else 502
-        return JSONResponse({"error": reply.get("detail") or refusal,
-                             "refusal": refusal, "at": reply.get("at")},
-                            status_code=status)
-    result = reply.get("result") or {}
+        if record.get("ok"):
+            record = {"v": 1, "ok": False, "refusal": REPLY_NOT_STREAMED, "at": "peer"}
+        return None, None, record
+    out = bytearray()
+    async for piece, _end in pieces:
+        out += piece
+    try:
+        data = json.loads(out) if out else None
+    except ValueError:
+        data = None
+    return int((record.get("result") or {}).get("status") or 502), data, record
+
+
+def refused_response(record: dict) -> JSONResponse:
+    """A refused call as this machine's HTTP reply."""
+    refusal = record.get("refusal")
+    status = 404 if refusal in (ROUTE_NOT_REMOTE, NO_SUCH_SESSION) else 502
+    return JSONResponse({"error": record.get("detail") or refusal,
+                         "refusal": refusal, "at": record.get("at")}, status_code=status)
+
+
+async def forward(request: Request, target: tuple[str, object], *,
+                  present=None, address: str | None = None) -> Response:
+    """Run *request* on *target* and answer with its response as it
+    arrives (or as *present* renders it, for a ``name@machine`` address)."""
+    kind, where = target
+    if kind == "unknown":
+        detail = f"{where!r} is neither a machine of this fleet nor an organization's runner"
+        if present is not None:
+            return await present(request, address, target, {
+                "v": 1, "ok": False, "refusal": "unknown-machine", "detail": detail,
+                "at": "local"}, None)
+        return _refuse("unknown-machine", 404, detail)
+    query = [(k, v) for k, v in parse_qsl(request.url.query, keep_blank_values=True)
+             if k != TARGET_PARAM]
+    record, pieces = await call(target, request.method, request.url.path,
+                                query=urlencode(query), body=await request.body(),
+                                headers=dict(request.headers))
+    if present is not None:
+        return await present(request, address, target, record, pieces)
+    if not record.get("ok") or pieces is None:
+        if pieces is not None:
+            await pieces.cancel()
+        return refused_response(record if not record.get("ok") else
+                                {"refusal": REPLY_NOT_STREAMED, "at": "peer"})
+    result = record.get("result") or {}
     return StreamingResponse(_relayed(pieces), status_code=int(result.get("status") or 502),
                              headers=_reply_headers(result.get("headers")))
 
@@ -283,12 +337,12 @@ def _matched_endpoint(scope, routes=None):
 
 
 def remote(*kinds: str, session_field: str | None = None,
-           check_is_runner: bool = False, check_is_owner: bool = False):
+           check_is_runner: bool = False, check_is_owner: bool = False, present=None):
     if not kinds or any(k not in (FLEET, ORG) for k in kinds):
         raise ValueError("remote() takes 'fleet' and/or 'org'")
     if check_is_owner and not session_field:
         raise ValueError("check_is_owner needs session_field")
-    rule = RemoteRule(tuple(kinds), session_field, check_is_runner, check_is_owner)
+    rule = RemoteRule(tuple(kinds), session_field, check_is_runner, check_is_owner, present)
 
     def decorate(fn):
         @functools.wraps(fn)
@@ -297,6 +351,16 @@ def remote(*kinds: str, session_field: str | None = None,
             if caller is None:
                 if not (hasattr(request, "headers") and hasattr(request, "query_params")):
                     return await fn(request)    # a direct call, not an HTTP request
+                addressed = await _addressed(request, rule)
+                if addressed is not None:
+                    # ``name@machine``: the same route, run on that machine.
+                    request, address, machine = addressed
+                    target = await asyncio.to_thread(resolve, machine)
+                    if target is None:
+                        return await fn(request)
+                    refused = authorize_forward(request, target)
+                    return refused if refused is not None else await forward(
+                        request, target, present=rule.present, address=address)
                 target = await asyncio.to_thread(target_of, request)
                 if target is not None:
                     refused = authorize_forward(request, target)
@@ -309,6 +373,50 @@ def remote(*kinds: str, session_field: str | None = None,
         return endpoint
 
     return decorate
+
+
+async def _addressed(request: Request, rule: RemoteRule):
+    """``(request naming the bare session, address, machine)`` when the
+    request's session field holds ``name@machine``, else None. The session
+    field is a path parameter or a JSON body field; the request handed back
+    names ``name`` there, so the route runs unchanged on either machine."""
+    field = rule.session_field
+    if not field:
+        return None
+    path_params = getattr(request, "path_params", None) or {}
+    value = path_params.get(field)
+    body = None
+    if value is None:
+        try:
+            body = json.loads(await request.body() or b"{}")
+        except ValueError:
+            return None
+        value = body.get(field) if isinstance(body, dict) else None
+    if not isinstance(value, str) or "@" not in value:
+        return None
+    name, _, machine = value.rpartition("@")
+    if not name or not machine:
+        return None
+    scope = dict(request.scope)
+    raw_body = await request.body()
+    if field in path_params:
+        scope["path_params"] = {**path_params, field: name}
+        segments = scope["path"].split("/")
+        scope["path"] = "/".join(name if seg == value else seg for seg in segments)
+        scope["raw_path"] = scope["path"].encode("utf-8")
+    else:
+        body[field] = name
+        raw_body = json.dumps(body).encode("utf-8")
+    sent = False
+
+    async def receive():
+        nonlocal sent
+        if not sent:
+            sent = True
+            return {"type": "http.request", "body": raw_body, "more_body": False}
+        return {"type": "http.disconnect"}
+
+    return Request(scope, receive), value, machine
 
 
 async def _session_name(request: Request, field: str) -> str | None:

@@ -57,6 +57,8 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
+from tools.dashboard import remote_api
+
 from tools.data_paths import resolve_store
 # Safe at module scope: api_auth imports only starlette, and defers its one
 # unlock_routes import into the call. The reverse edge is what is circular.
@@ -3782,11 +3784,15 @@ def _remote_access_through_gateway(request: Request) -> JSONResponse | None:
 def _remote_access_machine(request: Request, body: dict | None = None) -> tuple[str | None, JSONResponse | None]:
     """The machine a remote-access request is about: ``machine`` in the query
     (GET/DELETE) or the body (POST) names another active fleet machine, whose
-    dashboard performs the operation over session-control (auto-fnj20).
-    Returns (machine, None) for a peer, (None, None) for this machine, and a
-    refusal for a machine this fleet does not know."""
-    from tools.dashboard import remote_access_ops
+    dashboard runs this same route through the remote API (auto-fnj20,
+    graph://9642ab99-bae T5a). Returns (machine_pub, None) for a peer,
+    (None, None) for this machine, and a refusal for a machine this fleet
+    does not know."""
+    from tools.dashboard import session_control_client
 
+    if request.scope.get(remote_api.SCOPE_KEY) is not None:
+        # Arrived through the remote API: it was addressed to this machine.
+        return None, None
     machine = (body or {}).get("machine") if isinstance(body, dict) else None
     if machine is None:
         machine = request.query_params.get("machine")
@@ -3794,21 +3800,50 @@ def _remote_access_machine(request: Request, body: dict | None = None) -> tuple[
         return None, None
     if not isinstance(machine, str):
         return None, _service_publication_error("unknown_fields")
-    local = remote_access_ops.is_this_machine(machine)
+    local = _is_this_machine(machine)
     if local is None:
         return None, _service_publication_error("unknown_machine", 404)
-    return (None if local else machine), None
+    return (None if local else session_control_client.resolve_machine(machine)), None
 
 
-def _forwarded(reply: dict) -> JSONResponse:
-    """A fleet peer's session-control reply as this route's response."""
-    if reply.get("ok") is True:
-        return JSONResponse({"ok": True, **(reply.get("result") or {})}, headers={"Cache-Control": "no-store"})
-    code = str(reply.get("refusal") or "peer_unavailable")
-    status = {"unknown_credential": 404, "not_published": 409, "invalid_credential": 400}.get(code, 502)
-    return _service_publication_error(code, status, str(reply.get("detail") or ""))
+def _is_this_machine(machine: str | None) -> bool | None:
+    """True when *machine* names this machine, False when it names another
+    active fleet machine, None when it names nothing this fleet knows."""
+    from tools.dashboard import session_control_client, session_presence
+
+    if not machine:
+        return True
+    local = session_presence.local_machine()
+    if local is not None and machine == local.machine_pub:
+        return True
+    pub = session_control_client.resolve_machine(machine)
+    if pub is None:
+        return None
+    return local is not None and pub == local.machine_pub
 
 
+async def _forwarded(request: Request, machine_pub: str) -> Response:
+    """Run this same route on the fleet machine *machine_pub* through the
+    remote API. The request still names that machine, which there is the
+    machine itself, so its dashboard performs the operation; it decides on
+    the machine the handshake proved, never a body field."""
+    from tools.dashboard import remote_api
+
+    return await remote_api.forward(request, (remote_api.FLEET, machine_pub))
+
+
+def _opener(request: Request) -> str:
+    """Who opened an enrollment: the fleet machine the remote API's
+    handshake proved, else the local operator."""
+    from tools.dashboard.api_auth import ApiPrincipalKind
+
+    principal = principal_from_request(request)
+    if principal.kind is ApiPrincipalKind.REMOTE_MACHINE:
+        return f"fleet:{(principal.subject or '')[:12]}"
+    return str(getattr(principal, "subject", None) or "operator")
+
+
+@remote_api.remote("fleet")
 async def post_remote_access_enrollment_open(request: Request) -> JSONResponse:
     """POST /api/network/remote-access/enrollment/open — mint a fresh one-time
     gate enrollment token (F3/F4): operator authority, never through the
@@ -3816,7 +3851,7 @@ async def post_remote_access_enrollment_open(request: Request) -> JSONResponse:
     _org, refused = _remote_access_org(request)
     if refused is not None:
         return refused
-    from tools.dashboard import passkey_gate, remote_access, remote_access_ops
+    from tools.dashboard import passkey_gate, remote_access
 
     refused = _remote_access_through_gateway(request)
     if refused is not None:
@@ -3826,13 +3861,11 @@ async def post_remote_access_enrollment_open(request: Request) -> JSONResponse:
     if refused is not None:
         return refused
     if machine is not None:
-        return _forwarded(await remote_access_ops.forward(machine, remote_access_ops.OPEN_OP))
+        return await _forwarded(request, machine)
     recorded = remote_access.current() or {}
     if recorded.get("mode") != "autonomy":
         return _service_publication_error("not_published", 409)
-    principal = principal_from_request(request)
-    minted = await asyncio.to_thread(
-        passkey_gate.open_enrollment, opened_by=str(getattr(principal, "subject", None) or "operator"))
+    minted = await asyncio.to_thread(passkey_gate.open_enrollment, opened_by=_opener(request))
     return JSONResponse({
         "ok": True,
         "enrollment_url": f"{recorded['origin']}/oauth2/enroll?token={minted['token']}",
@@ -3840,11 +3873,12 @@ async def post_remote_access_enrollment_open(request: Request) -> JSONResponse:
     })
 
 
+@remote_api.remote("fleet")
 async def post_remote_access_enrollment_close(request: Request) -> JSONResponse:
     _org, refused = _remote_access_org(request)
     if refused is not None:
         return refused
-    from tools.dashboard import passkey_gate, remote_access_ops
+    from tools.dashboard import passkey_gate
 
     refused = _remote_access_through_gateway(request)
     if refused is not None:
@@ -3853,7 +3887,7 @@ async def post_remote_access_enrollment_close(request: Request) -> JSONResponse:
     if refused is not None:
         return refused
     if machine is not None:
-        return _forwarded(await remote_access_ops.forward(machine, remote_access_ops.CLOSE_OP))
+        return await _forwarded(request, machine)
     await asyncio.to_thread(passkey_gate.close_enrollment)
     return JSONResponse({"ok": True})
 
@@ -3871,6 +3905,7 @@ async def _optional_json(request: Request) -> dict | None:
     return body if isinstance(body, dict) else None
 
 
+@remote_api.remote("fleet")
 async def delete_remote_access_gate_passkey(request: Request) -> JSONResponse:
     """DELETE /api/network/remote-access/gate/passkeys/{credential_id} —
     revoke one gate passkey (U4): operator authority, never through the
@@ -3880,7 +3915,7 @@ async def delete_remote_access_gate_passkey(request: Request) -> JSONResponse:
     _org, refused = _remote_access_org(request)
     if refused is not None:
         return refused
-    from tools.dashboard import passkey_gate, remote_access_ops
+    from tools.dashboard import passkey_gate
 
     refused = _remote_access_through_gateway(request)
     if refused is not None:
@@ -3890,8 +3925,7 @@ async def delete_remote_access_gate_passkey(request: Request) -> JSONResponse:
     if refused is not None:
         return refused
     if machine is not None:
-        return _forwarded(await remote_access_ops.forward(
-            machine, remote_access_ops.REVOKE_OP, {"credential_id": credential_id}))
+        return await _forwarded(request, machine)
     try:
         saved = await asyncio.to_thread(passkey_gate.revoke_credential, credential_id)
     except passkey_gate.GateRefusal as exc:
@@ -3945,12 +3979,13 @@ async def post_remote_access_gate_sign_count(request: Request) -> JSONResponse:
     return JSONResponse({"ok": True})
 
 
+@remote_api.remote("fleet")
 async def get_remote_access_status(request: Request) -> JSONResponse:
     """The staged progress onboarding polls every few seconds."""
     _org, refused = _remote_access_org(request)
     if refused is not None:
         return refused
-    from tools.dashboard import remote_access, remote_access_ops
+    from tools.dashboard import remote_access
 
     recorded = remote_access.current() or {}
     local = not remote_access.request_came_through_gateway(
@@ -3961,7 +3996,7 @@ async def get_remote_access_status(request: Request) -> JSONResponse:
     if machine is not None:
         if not local:
             return _service_publication_error("through_gateway", 403)
-        return _forwarded(await remote_access_ops.forward(machine, remote_access_ops.STATUS_OP))
+        return await _forwarded(request, machine)
     return JSONResponse({"ok": True, "status": await remote_access.status(enrollment_link=local)},
                         headers={"Cache-Control": "no-store"})
 

@@ -5,9 +5,9 @@ The pair and its handshake live in the personal connector
 with them, over the local stream it holds to that connector
 (tools/dashboard/connector_link.py, graph://9642ab99-bae T8):
 
-* :func:`request` sends one op to another fleet machine and returns the
-  reply record ``{"v", "ok", "result"}`` or a typed refusal
-  ``{"v", "ok": false, "refusal", "detail"}``. It never raises for a
+* :func:`request_streamed` sends the remote API's ``api`` op to another
+  fleet machine (remote_api.call is its caller) and returns the reply record
+  and the rest of a streamed reply, or a typed refusal. It never raises for a
   refusal, so an old relay, an offline machine or an unarmed peer all read
   the same way.
 * :func:`answer` executes a request another machine sent here, through
@@ -43,8 +43,6 @@ _inbound_slots: asyncio.Semaphore | None = None
 CONNECTOR_CALL_FAILED = "connector-call-failed"
 #: The personal connector answered but did not run the request.
 CONNECTOR_REFUSED = "connector-refused-request"
-#: A caller that wants one reply record got a streamed reply.
-REPLY_STREAMED = "reply-streamed"
 NO_SUCH_SESSION = "no-such-session"
 OP_TOO_LARGE = "op-too-large"
 #: Largest text a remote send may paste (graph://7eb29bc8-31a §9.2).
@@ -123,25 +121,6 @@ def canonical_address(address: str, **resolve) -> str | None:
     return f"{name}@{machine_pub}" if machine_pub else None
 
 
-async def request(machine: str, op: str, body: dict | None = None, *,
-                  timeout: float = 15.0, stream: bool = False) -> dict:
-    """Send *op* to the fleet machine named *machine*; the reply record.
-
-    ``stream`` asks for a reply that carries a file (``output``,
-    a large ``tail``): the personal connector writes it under
-    data/session-transfer and ``result.file`` names it; the caller owns
-    deleting it."""
-    machine_pub = await asyncio.to_thread(resolve_machine, machine)
-    if machine_pub is None:
-        return refusal(UNKNOWN_MACHINE,
-                       f"{machine!r} is not an active machine of this fleet", at="local")
-    args = {"machine_pub": machine_pub, "op": op, "body": body or {},
-            "timeout": timeout}
-    if stream:
-        args["stream"] = True
-    return await peer_request("personal", args, timeout=timeout + (120.0 if stream else 10.0))
-
-
 async def request_streamed(machine: str, op: str, body: dict | None = None, *,
                            timeout: float = 15.0):
     """Like :func:`request`, for an op whose reply may stream (``api``):
@@ -184,18 +163,6 @@ async def peer_request_streamed(scope: str, args: dict, *, timeout: float):
     return envelope["reply"], rest
 
 
-async def peer_request(scope: str, args: dict, *, timeout: float) -> dict:
-    """:func:`peer_request_streamed` for an op whose reply is one record. A
-    reply that keeps going is not what this caller asked for: it is
-    cancelled and refused."""
-    record, rest = await peer_request_streamed(scope, args, timeout=timeout)
-    if rest is not None:
-        await rest.cancel()
-        return refusal(REPLY_STREAMED, f"{args.get('op')!r} answered with a streamed reply",
-                       at="local")
-    return record
-
-
 # ── inbound ─────────────────────────────────────────────────────────────────
 
 #: op name -> async handler(body, peer_machine_pub) -> reply record.
@@ -228,36 +195,6 @@ async def dispatch(op: str, body: dict, peer_machine_pub: str) -> dict:
         return refusal(OP_FAILED, f"{type(exc).__name__}: {exc}")
 
 
-def status_op(limits_provider: Callable[[], dict]) -> OpHandler:
-    """``status``: who this machine is and what it is running."""
-
-    async def status(_body: dict, _peer: str) -> dict:
-        from tools.dashboard import session_presence
-        from tools.dashboard.dao import dashboard_db
-
-        machine = await asyncio.to_thread(session_presence.local_machine)
-        live = await asyncio.to_thread(dashboard_db.get_live_sessions)
-        names = await asyncio.to_thread(session_presence._machine_names)
-        try:
-            limits = await asyncio.to_thread(limits_provider)
-        except Exception:
-            limits = {}
-        from tools.dashboard import machine_resources
-
-        resources = await asyncio.to_thread(machine_resources.sample)
-        return ok({
-            "machine_pub": machine.machine_pub if machine else None,
-            "machine_id": machine.machine_id if machine else None,
-            "label": names.get(machine.machine_id) if machine else None,
-            "active": len(live),
-            "live_sessions": len(live),
-            "resources": resources,
-            "dispatch_limits": limits,
-        })
-
-    return status
-
-
 #: The ONLY fields of a session:registry row that leave this machine over its
 #: subscription (remote_sessions): what an Active card renders. An allow-list,
 #: so a column added to the row later (a host path, an error text, a
@@ -272,88 +209,11 @@ SESSIONS_ROW_FIELDS = (
 
 
 
-_OPERATION_ID = re.compile(r"[0-9a-f]{32}")
 LAUNCH_REFUSED = "launch-refused"
 #: The operation id already launched a session that has since ended.
 LAUNCH_OP_SPENT = "launch-op-spent"
 WORKSPACE_UNAVAILABLE = "workspace-unavailable"
 WORKSPACE_CONFIG_ERROR = "workspace-config-error"
-
-
-def launch_op(create: Callable[[dict], Awaitable[object]]) -> OpHandler:
-    """``launch``: start a workspace session HERE for another fleet machine
-    (graph://7eb29bc8-31a §9.2, §9.4).
-
-    *create* is the dashboard's own session-create path for a parsed body
-    (server._create_session_from_body), so a remote launch is exactly a local
-    create. Authorization is the handshake: *peer* is an active roster machine
-    of this fleet, and it -- never a body field -- is what gets recorded as
-    ``home_machine`` / ``launched_by``. ``operation_id`` makes a retry return
-    the session it already started.
-
-    The provenance is handed to *create*, which records it right after
-    registering the session and before enqueueing its launch, so the
-    session's primer and env see it and a retry finds its operation id.
-    """
-    lock = asyncio.Lock()
-
-    async def launch(body: dict, peer: str) -> dict:
-        from tools.dashboard import session_presence
-        from tools.dashboard.dao import dashboard_db
-
-        operation_id = body.get("operation_id")
-        project = body.get("project")
-        if not isinstance(operation_id, str) or not _OPERATION_ID.fullmatch(operation_id):
-            return refusal("bad-operation-id", "operation_id must be 32 hex")
-        if not isinstance(project, str) or not project:
-            return refusal("missing-project", "project is required")
-        if not _HEX64.fullmatch(peer or ""):
-            return refusal("no-authenticated-peer", "no authenticated peer")
-        machine = await asyncio.to_thread(session_presence.local_machine)
-        names = await asyncio.to_thread(session_presence._machine_names)
-        here = {
-            "machine_pub": machine.machine_pub if machine else None,
-            "machine": names.get(machine.machine_id) if machine else None,
-        }
-        async with lock:
-            existing = await asyncio.to_thread(
-                dashboard_db.session_for_launch_op, operation_id)
-            if existing is not None:
-                state = existing.get("state")
-                if state in ("FAILED", "ENDED"):
-                    # The operation already ran and its session is gone. Say
-                    # so, so the caller mints a new operation id; never
-                    # relaunch silently under the old one.
-                    return refusal(
-                        LAUNCH_OP_SPENT,
-                        f"operation {operation_id} already launched "
-                        f"{existing['tmux_name']}, now {state}; retry with a "
-                        f"new operation_id")
-                return ok({"tmux_name": existing["tmux_name"], **here,
-                           "repeated": True})
-            request = {"type": "container", "project": project}
-            for name in ("primer", "model", "harness", "account", "account_org"):
-                if isinstance(body.get(name), str) and body[name]:
-                    request[name] = body[name]
-            response = await create(request, provenance={
-                "launched_by": f"machine:{peer}", "home_machine": peer,
-                "launch_op_id": operation_id,
-            })
-            status = getattr(response, "status_code", 500)
-            try:
-                import json as _json
-                data = _json.loads(getattr(response, "body", b"{}") or b"{}")
-            except ValueError:
-                data = {}
-            if status != 202 or not data.get("tmux_name"):
-                error = str(data.get("error") or f"create returned {status}")
-                reason = {"unknown-project": WORKSPACE_UNAVAILABLE,
-                          "workspace-config-error": WORKSPACE_CONFIG_ERROR,
-                          }.get(data.get("code"), LAUNCH_REFUSED)
-                return refusal(reason, error)
-        return ok({"tmux_name": data["tmux_name"], **here})
-
-    return launch
 
 
 async def answer(item: dict) -> dict:
@@ -367,15 +227,10 @@ async def answer(item: dict) -> dict:
                               str(item.get("peer_machine_pub") or ""))
 
 
-def install(limits_provider: Callable[[], dict],
-            create: Callable[[dict], Awaitable[object]] | None = None,
-            ops: dict[str, OpHandler] | None = None,
-            ) -> None:
-    """Register the built-in ops, plus the server-owned *ops*, and answer
-    the personal connector's requests with them (worker activation)."""
-    register_op("status", status_op(limits_provider))
-    if create is not None:
-        register_op("launch", launch_op(create))
-    for name, handler in (ops or {}).items():
+def install(ops: dict[str, OpHandler]) -> None:
+    """Register the server-owned *ops* -- the remote API's ``api``, and the
+    live-event ``subscribe`` until graph://9642ab99-bae T5b -- and answer the
+    personal connector's requests with them (worker activation)."""
+    for name, handler in ops.items():
         register_op(name, handler)
     connector_link.register("session-control", answer)

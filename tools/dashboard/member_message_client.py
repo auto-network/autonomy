@@ -5,12 +5,9 @@ connector (tools/network/member_message.py); this module is what the
 dashboard does with them over the local stream it holds to that connector
 (tools/dashboard/connector_link.py), one connector per organization:
 
-* :func:`request` sends one op to a co-member's session, addressed by the
-  organization roster row (organization, persona, serving machine), and
-  returns the reply record ``{"v", "ok", "result"}`` or a typed refusal
-  ``{"v", "ok": false, "refusal", "detail", "at"}``. It never raises for
-  a refusal: an old relay, an offline machine, a member the receiver does
-  not confirm, all read the same way.
+* :func:`request_streamed` sends the remote API's ``api`` op to a
+  co-member's machine, addressed by the organization roster row
+  (organization, persona, serving machine); remote_api.call is its caller.
 * :func:`answer` executes a request a co-member sent here, through
   :data:`OPS`, as the organization connector hands it over. The handler
   receives WHAT THE ORG HELLO PROVED (organization genesis, persona,
@@ -45,7 +42,6 @@ from tools.dashboard.session_control_client import (  # noqa: F401
     OP_FAILED,
     UNKNOWN_OP,
     ok,
-    peer_request,
     peer_request_streamed,
     refusal,
 )
@@ -122,19 +118,6 @@ def resolve_target(name: str, machine: str, *, rows: list[dict] | None = None) -
 # ── outbound ────────────────────────────────────────────────────────────────
 
 
-async def request(target: dict, op: str, body: dict | None = None, *,
-                  timeout: float = 15.0) -> dict:
-    """Send *op* to the co-member session *target* (a :func:`resolve_target`
-    row); the reply record."""
-    genesis = await asyncio.to_thread(genesis_of, target["org"])
-    if genesis is None:
-        return refusal(UNKNOWN_TARGET, f"no ledger for organization {target['org']!r}", at="local")
-    return await peer_request(target["org"], {
-        "genesis": genesis, "persona_pub": target["persona_pub"],
-        "machine_pub": target["machine_pub"], "op": op, "body": body or {},
-        "timeout": timeout}, timeout=timeout + 10.0)
-
-
 async def request_streamed(target: dict, op: str, body: dict | None = None, *,
                            timeout: float = 15.0):
     """Like :func:`request`, for an op whose reply may stream (``api``):
@@ -152,25 +135,33 @@ async def request_streamed(target: dict, op: str, body: dict | None = None, *,
 async def remote_crosstalk(name: str, machine: str, text: str, *,
                            from_session: str, from_label: str) -> dict:
     """Deliver a CrossTalk *text* to session *name* on another machine: the
-    operator's own fleet machine over session-control/1 when *machine* is
-    one, else a co-member's machine over member-message/1. The reply record;
-    a machine neither path knows is UNKNOWN_TARGET."""
-    from tools.dashboard import session_control_client
+    operator's own fleet machine when *machine* is one, else a co-member's
+    machine. Either way the far machine's ``/api/crosstalk/send`` runs
+    through the remote API (graph://9642ab99-bae T5a) and builds the envelope
+    from who the handshake proved. A reply record; a machine neither path
+    knows is UNKNOWN_TARGET."""
+    from tools.dashboard import remote_api, session_control_client
 
-    if await asyncio.to_thread(session_control_client.resolve_machine, machine) is not None:
-        return await session_control_client.request(machine, "send", {
-            "tmux_name": name, "kind": "crosstalk", "text": text,
-            "from_session": from_session, "from_label": from_label,
-        })
-    target = await asyncio.to_thread(resolve_target, name, machine)
-    if target is None:
-        return refusal(UNKNOWN_TARGET,
-                       f"{name}@{machine} is not a session of this fleet or of a co-member",
-                       at="local")
-    return await request(target, "send", {
-        "tmux_name": name, "text": text,
-        "from_session": from_session, "from_label": from_label,
-    })
+    machine_pub = await asyncio.to_thread(session_control_client.resolve_machine, machine)
+    if machine_pub is not None:
+        target = (remote_api.FLEET, machine_pub)
+    else:
+        member = await asyncio.to_thread(resolve_target, name, machine)
+        if member is None:
+            return refusal(UNKNOWN_TARGET,
+                           f"{name}@{machine} is not a session of this fleet or of a co-member",
+                           at="local")
+        target = (remote_api.ORG, member)
+    status, data, record = await remote_api.call_json(target, "POST", "/api/crosstalk/send", {
+        "target": name, "message": text,
+        "from_session": from_session, "from_label": from_label})
+    if status is None:
+        return record
+    data = data if isinstance(data, dict) else {}
+    if status == 200 and data.get("delivered"):
+        return ok(data)
+    return refusal(str(data.get("refusal") or "crosstalk-failed"),
+                   str(data.get("error") or status), at="peer")
 
 
 # ── inbound ─────────────────────────────────────────────────────────────────

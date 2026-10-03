@@ -176,7 +176,7 @@ def _wiring(monkeypatch):
     sse_state["sent"] = 0
 
 
-async def _exercise(monkeypatch, target):
+async def _exercise(monkeypatch, target, pairs=None):
     """The T4 claims through the caller's @remote routes, *target* being
     where remote_api.target_of says each request runs."""
     monkeypatch.setattr(remote_api, "target_of", lambda request: target)
@@ -195,6 +195,9 @@ async def _exercise(monkeypatch, target):
     body = first + await asyncio.wait_for(_drain(pieces), 30)
     await task
     assert hashlib.sha256(body).digest() == hashlib.sha256(BIG).digest()
+    if pairs is not None:
+        # All of it rode ONE peer connection: the relay's own pair count.
+        assert pairs() == 1
 
     # A server-sent event stream arrives event by event while it is still
     # being produced; the caller going away stops the route on the far side.
@@ -218,11 +221,11 @@ async def _exercise(monkeypatch, target):
 def test_a_large_body_and_an_sse_stream_arrive_streamed_in_the_fleet_scope(monkeypatch):
     root = KeyPair.generate()
     port = _free_port()
-    with _live_registry(port):
-        asyncio.run(_fleet(root, port, monkeypatch))
+    with _live_registry(port) as app:
+        asyncio.run(_fleet(root, port, monkeypatch, app.state.directed_streams))
 
 
-async def _fleet(root, port, monkeypatch):
+async def _fleet(root, port, monkeypatch, relay):
     _register(port, root)
     machine_a, machine_b = KeyPair.generate(), KeyPair.generate()
     id_a, id_b = "a1" * 32, "b1" * 32
@@ -244,7 +247,8 @@ async def _fleet(root, port, monkeypatch):
     monkeypatch.setattr(sup, "local_stream_endpoint", lambda scope: (path_a, AUTH))
     monkeypatch.setattr(scc, "resolve_machine", lambda name: name)
     try:
-        await _exercise(monkeypatch, (remote_api.FLEET, machine_b.public_hex))
+        await _exercise(monkeypatch, (remote_api.FLEET, machine_b.public_hex),
+                        pairs=lambda: relay.snapshot()["pairs"])
     finally:
         await connector_link.Holder(lambda: []).stop()
         await dashboard_b.close()
@@ -258,11 +262,11 @@ async def _fleet(root, port, monkeypatch):
 def test_a_large_body_and_an_sse_stream_arrive_streamed_in_the_org_scope(monkeypatch):
     root = KeyPair.generate()
     port = _free_port()
-    with _live_registry(port):
-        asyncio.run(_org(root, port, monkeypatch))
+    with _live_registry(port) as app:
+        asyncio.run(_org(root, port, monkeypatch, app.state.directed_streams))
 
 
-async def _org(root, port, monkeypatch):
+async def _org(root, port, monkeypatch, relay):
     _register(port, root)
     alice, bob = KeyPair.generate(), KeyPair.generate()
     members = [alice.public_hex, bob.public_hex]
@@ -287,7 +291,8 @@ async def _org(root, port, monkeypatch):
     monkeypatch.setattr(mmc, "slug_of", lambda genesis: "acme")
     try:
         await _exercise(monkeypatch, (remote_api.ORG, {"org": "acme", "persona_pub": bob.public_hex,
-                                          "machine_pub": node_b.machine.public_hex}))
+                                          "machine_pub": node_b.machine.public_hex}),
+                        pairs=lambda: relay.snapshot()["pairs"])
     finally:
         await connector_link.Holder(lambda: []).stop()
         await dashboard_b.close()

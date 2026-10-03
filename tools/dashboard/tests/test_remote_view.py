@@ -1,7 +1,9 @@
 """Watching a remote session in Home's viewer (graph://7eb29bc8-31a §9.6,
-bead auto-fd68i): tails of ``<name>@<machine>`` run on the far machine with
-the viewer's query and come back addressed to the Home address; a watcher
-republishes new entries on Home's bus while the session is viewed."""
+bead auto-fd68i, graph://9642ab99-bae T5a): the tail of ``<name>@<machine>``
+runs the same route on the far machine through the remote API with the
+viewer's query, and comes back addressed to the Home address, with what only
+Home knows (the machine's display name, whether it answered, whether new
+entries arrive over its subscription)."""
 
 from __future__ import annotations
 
@@ -11,9 +13,13 @@ import json
 import pytest
 from starlette.responses import JSONResponse
 
-from tools.dashboard import api_auth, remote_view, server
+from starlette.applications import Starlette
+from starlette.routing import Route
+
+from tools.dashboard import api_auth, remote_api, remote_view, server
 from tools.dashboard import session_control_client as scc
-from tools.network import session_control
+from tools.dashboard import session_presence
+from tools.dashboard.tests import remote_loopback as loop
 
 PEER = "a1" * 32
 ADDRESS = "auto-9@sjc-2"
@@ -29,66 +35,22 @@ def test_rewrite_identity_names_the_home_address():
     assert "session" not in out["entries"][1]
 
 
-def test_the_tail_op_runs_the_local_tail_with_the_viewers_query(monkeypatch):
+# ── Home: the viewer's tail, through the remote API ─────────────────────────
+
+
+@pytest.fixture
+def far(monkeypatch):
+    """The far machine PEER answering the tail route; returns what it saw."""
     seen = {}
 
-    async def fake_tail(request):
-        seen["params"] = dict(request.path_params)
-        seen["query"] = dict(request.query_params)
-        return JSONResponse({"session_id": "auto-9", "entries": [{"n": 1}]})
-
-    monkeypatch.setattr(server, "api_session_tail", fake_tail)
-    reply = asyncio.run(server._inbound_session_tail(
-        {"session_id": "auto-9", "project": "p",
-         "query": {"after_file": "s1", "after": "10"}}, PEER))
-    assert reply == {"v": 1, "ok": True,
-                     "result": {"tail": {"session_id": "auto-9", "entries": [{"n": 1}]}}}
-    assert seen == {"params": {"project": "p", "session_id": "auto-9"},
-                    "query": {"after_file": "s1", "after": "10"}}
-
-
-def test_a_large_tail_streams_and_unknown_query_keys_are_refused(tmp_path, monkeypatch):
-    monkeypatch.setattr(session_control, "_data_root", lambda: tmp_path)
-
-    async def big_tail(request):
-        return JSONResponse({"entries": [{"x": "y" * 300_000}]})
-
-    monkeypatch.setattr(server, "api_session_tail", big_tail)
-    reply = asyncio.run(server._inbound_session_tail(
-        {"session_id": "auto-9", "project": "p", "query": {"tail_entries": "100"}}, PEER))
-    staged = reply["result"]["stream_file"]
-    assert reply["result"]["stream_delete"] is True
-    assert json.loads(open(staged).read())["entries"][0]["x"].startswith("yyy")
-    bad = asyncio.run(server._inbound_session_tail(
-        {"session_id": "auto-9", "project": "p", "query": {"secret": "1"}}, PEER))
-    assert bad["refusal"] == "invalid-query"
-
-
-def test_a_missing_session_is_no_such_session(monkeypatch):
-    async def missing(request):
-        return JSONResponse({"error": "not found"}, status_code=404)
-
-    monkeypatch.setattr(server, "api_session_tail", missing)
-    reply = asyncio.run(server._inbound_session_tail(
-        {"session_id": "auto-9", "project": "p", "query": {}}, PEER))
-    assert reply["refusal"] == scc.NO_SUCH_SESSION
-
-
-# ── Home: the viewer's routes ───────────────────────────────────────────────
-
-
-class _Req:
-    def __init__(self, path_params, query=None):
-        self.path_params = path_params
-        self.query_params = query or {}
-
-
-def test_the_viewers_tail_is_proxied_and_rewritten(monkeypatch):
-    async def fake_fetch(machine, name, project, query, *, timeout=20.0):
-        assert (machine, name, project, query) == ("sjc-2", "auto-9", "p",
-                                                   {"tail_entries": "100"})
-        return {"v": 1, "ok": True, "tail": {"session_id": "auto-9", "entries": [],
-                                             "chain": ["s1"], "offset": 42}}
+    @remote_api.remote("fleet", "org", session_field="session_id")
+    async def tail(request):
+        seen.setdefault("calls", []).append(
+            (dict(request.path_params), dict(request.query_params)))
+        if request.path_params["session_id"] != "auto-9":
+            return JSONResponse({"error": "not found"}, status_code=404)
+        return JSONResponse(seen.get("reply") or {
+            "session_id": "auto-9", "entries": [], "chain": ["s1"], "offset": 42})
 
     class Subscriptions:
         def connected(self, machine_pub):
@@ -96,29 +58,86 @@ def test_the_viewers_tail_is_proxied_and_rewritten(monkeypatch):
 
     from tools.dashboard import fleet_machines
 
-    monkeypatch.setattr(scc, "resolve_machine", lambda name: PEER)
+    app = Starlette(routes=[Route("/api/session/{project}/{session_id}/tail", tail)])
+    monkeypatch.setattr(scc, "resolve_machine",
+                        lambda name, **_: PEER if name in ("sjc-2", PEER) else None)
+    monkeypatch.setattr(session_presence, "local_machine", lambda: None)
     monkeypatch.setattr(fleet_machines, "label_for", lambda pub: "sjc-2")
     monkeypatch.setattr(api_auth, "require_global_api_authority", lambda r: None)
-    monkeypatch.setattr(remote_view, "fetch_tail", fake_fetch)
     monkeypatch.setattr(server, "_remote_subscriptions", Subscriptions())
-    response = asyncio.run(server.api_session_tail(_Req(
-        {"project": "p", "session_id": ADDRESS},
-        {"tail_entries": "100", "ignored": "x"})))
-    assert response.status_code == 200
-    body = json.loads(response.body)
+    loop.install(monkeypatch, app)
+    return seen
+
+
+def _tail(path):
+    status, _headers, raw = asyncio.run(loop.http(server.app, "GET", path))
+    return status, json.loads(raw)
+
+
+def test_the_viewers_tail_runs_there_with_its_query_and_is_rewritten(far):
+    status, body = _tail(f"/api/session/p/{ADDRESS}/tail?tail_entries=100")
+    assert status == 200
+    assert far["calls"] == [({"project": "p", "session_id": "auto-9"},
+                             {"tail_entries": "100"})]
     # Opened by display name, named by key -- as forwarded events name it
     # (auto-37b1t).
     assert body["session_id"] == body["machine_address"] == f"auto-9@{PEER}"
     assert (body["machine"], body["machine_pub"]) == ("sjc-2", PEER)   # display, key
     assert body["live_updates"] is True     # new entries arrive over the subscription
+    assert (body["chain"], body["offset"]) == (["s1"], 42)
 
 
-def test_the_viewers_tail_needs_global_authority(monkeypatch):
+def test_a_large_tail_arrives_whole(far):
+    far["reply"] = {"session_id": "auto-9", "entries": [{"x": "y" * 600_000}]}
+    status, body = _tail(f"/api/session/p/{ADDRESS}/tail?tail_entries=100")
+    assert status == 200 and len(body["entries"][0]["x"]) == 600_000
+
+
+def test_a_missing_remote_session_is_404(far):
+    status, body = _tail("/api/session/p/auto-8@sjc-2/tail")
+    assert (status, body["refusal"]) == (404, scc.NO_SUCH_SESSION)
+
+
+def test_an_unreachable_machine_reads_as_unreachable_not_as_an_error(far, monkeypatch):
+    loop.refusing(monkeypatch, {"v": 1, "ok": False, "refusal": "destination-slot-absent",
+                                "at": "local"})
+    monkeypatch.setattr(remote_view, "unreachable_since", lambda machine: 123.0)
+    status, body = _tail(f"/api/session/p/{ADDRESS}/tail")
+    assert status == 200 and body["machine_reachable"] is False
+    assert body["machine_unreachable"] == {"machine": "sjc-2", "since": 123.0}
+
+
+def test_a_timeout_keeps_the_view_and_says_so(far, monkeypatch):
+    loop.refusing(monkeypatch, {"v": 1, "ok": False, "refusal": "reply-timeout", "at": "local"})
+    status, body = _tail(f"/api/session/p/{ADDRESS}/tail")
+    assert status == 200 and body["machine_timed_out"]["reason"] == "reply-timeout"
+    assert "is_live" not in body
+
+
+def test_a_machine_without_remote_sessions_enabled_says_so_in_the_viewer(far, monkeypatch):
+    loop.refusing(monkeypatch, {"v": 1, "ok": False, "refusal": "session-control-not-granted",
+                                "detail": "scope", "at": "peer"})
+    status, body = _tail(f"/api/session/p/{ADDRESS}/tail")
+    assert status == 200 and body["machine_not_enabled"] == {
+        "machine": "sjc-2", "reason": "session-control-not-granted",
+        "detail": "scope", "at": "peer"}
+    assert "machine_unreachable" not in body
+
+
+def test_the_viewers_tail_needs_global_authority(far, monkeypatch):
     monkeypatch.setattr(api_auth, "require_global_api_authority",
                         lambda r: JSONResponse({}, status_code=403))
-    response = asyncio.run(server.api_session_tail(_Req(
-        {"project": "p", "session_id": ADDRESS})))
-    assert response.status_code == 403
+    status, _body = _tail(f"/api/session/p/{ADDRESS}/tail")
+    assert status == 403 and "calls" not in far
+
+
+# ── Home: the viewer's page ─────────────────────────────────────────────────
+
+
+class _Req:
+    def __init__(self, path_params, query=None):
+        self.path_params = path_params
+        self.query_params = query or {}
 
 
 def test_the_viewer_page_redirects_a_remote_address_to_its_project(monkeypatch):
@@ -152,20 +171,3 @@ def test_the_viewer_page_turns_a_display_name_address_into_the_key(monkeypatch):
     assert unknown.status_code == 200
     local = asyncio.run(server.page_session_view(_Req({"project": "p", "session_id": "auto-9"})))
     assert local.status_code == 200
-
-
-def test_an_attachment_url_with_the_address_goes_to_the_remote_machine(tmp_path, monkeypatch):
-    received = tmp_path / "copy"
-    received.write_text("img")
-    asked = []
-
-    async def fake_request(machine, op, body=None, *, timeout=15.0, stream=False):
-        asked.append((machine, op, body))
-        return {"v": 1, "ok": True, "result": {"file": str(received)}}
-
-    monkeypatch.setattr(scc, "request", fake_request)
-    monkeypatch.setattr(api_auth, "require_global_api_authority", lambda r: None)
-    response = asyncio.run(server.api_session_output(_Req(
-        {"tmux_name": ADDRESS, "path": "shot.png"})))
-    assert response.status_code == 200
-    assert asked == [("sjc-2", "output", {"tmux_name": "auto-9", "path": "shot.png"})]

@@ -2,8 +2,8 @@
 (graph://7eb29bc8-31a §6.2, §9.6, bead auto-fd68i).
 
 The viewer addresses a remote session as ``<name>@<machine>`` end to end:
-its page and its tail requests, which api_session_tail proxies over
-session-control's ``tail`` op. New entries arrive as ``session:messages``
+its page and its tail requests, which run api_session_tail on that machine
+through the remote API (remote_api, graph://9642ab99-bae T5a). New entries arrive as ``session:messages``
 over the machine's standing subscription (remote_sessions), not from here.
 """
 
@@ -12,13 +12,9 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
-#: Query keys the tail op forwards; every tail mode the viewer uses.
-TAIL_QUERY_KEYS = ("tail_lines", "tail_entries", "before", "before_file",
-                   "after_file", "after")
 
 
 #: Refusals that mean the MACHINE cannot be reached right now (as opposed to
@@ -26,7 +22,7 @@ TAIL_QUERY_KEYS = ("tail_lines", "tail_entries", "before", "before_file",
 #: One entry per failure path (tools/network/session_control.py codes).
 UNREACHABLE_REFUSALS = frozenset({
     "destination-slot-absent", "slot-lookup-failed",
-    "handshake-timeout", "reply-timeout", "stream-chunk-timeout",
+    "handshake-timeout", "reply-timeout", "reply-lost",
     "peer-closed-in-handshake",
     "personal-connector-unavailable", "connector-call-failed",
     "connector-refused-request", "session-control-failed",
@@ -35,8 +31,7 @@ UNREACHABLE_REFUSALS = frozenset({
 #: the next. The viewer says so, keeps what it shows and retries; it never
 #: reads a slow answer as a machine that is gone.
 TIMEOUT_REFUSALS = frozenset({
-    "handshake-timeout", "reply-timeout", "stream-chunk-timeout",
-    "transfer-deadline-exceeded",
+    "handshake-timeout", "reply-timeout", "remote-dispatch-timeout",
 })
 #: Refusals that mean the machine answered but remote sessions are not
 #: ENABLED between the two: a relay or connector without the capability, a
@@ -94,25 +89,27 @@ def rewrite_identity(data: dict, address: str) -> dict:
     return data
 
 
-async def fetch_tail(machine: str, name: str, project: str, query: dict,
-                     *, timeout: float = 20.0) -> dict:
-    """The far machine's tail response, or a refusal record."""
-    from tools.dashboard import session_control_client
-
-    reply = await session_control_client.request(
-        machine, "tail", {"session_id": name, "project": project, "query": query},
-        timeout=timeout, stream=True)
-    if not reply.get("ok"):
-        return reply
-    result = reply.get("result") or {}
-    if "file" in result:
-        path = Path(result["file"])
-        try:
-            data = json.loads(await asyncio.to_thread(path.read_bytes))
-        finally:
-            path.unlink(missing_ok=True)
-    else:
-        data = result.get("tail")
-    if not isinstance(data, dict):
-        return {"v": 1, "ok": False, "refusal": "tail-missing", "detail": "the reply carried no tail", "at": "local"}
+async def read_tail(record: dict, pieces) -> dict:
+    """The far machine's tail, from its api_session_tail reply through the
+    remote API (remote_api.call): ``{ok: true, tail}``, or a refusal record
+    naming why there is none."""
+    if not record.get("ok") or pieces is None:
+        if pieces is not None:
+            await pieces.cancel()
+        return record if not record.get("ok") else {
+            "v": 1, "ok": False, "refusal": "remote-reply-not-streamed", "at": "peer"}
+    raw = bytearray()
+    async for piece, _end in pieces:
+        raw += piece
+    status = int((record.get("result") or {}).get("status") or 502)
+    if status == 404:
+        return {"v": 1, "ok": False, "refusal": "no-such-session", "at": "peer"}
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        data = None
+    if status != 200 or not isinstance(data, dict):
+        detail = (data or {}).get("error") if isinstance(data, dict) else raw[:300].decode(
+            "utf-8", "replace")
+        return {"v": 1, "ok": False, "refusal": "tail-failed", "detail": detail, "at": "peer"}
     return {"v": 1, "ok": True, "tail": data}

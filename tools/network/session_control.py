@@ -20,10 +20,9 @@ REQUEST_ID_PREFIX and the STREAM_FINAL flag); ``cancel {id}`` stops one::
     reply    {"v": 1, "ok": true, "result": {...}}
            | {"v": 1, "ok": false, "refusal": "<typed reason>", "detail": "..."}
 
-Until stage 2 of the plan moves them, tail and output still use a transfer
-pair of their own (``request(stream=True)``) and live events a subscription
-channel of their own; the chunked replies on the peer connection are read by
-:meth:`_PeerConnection.stream`.
+Every remote operation is the remote API's ``api`` op, whose reply streams
+as chunks on the peer connection (graph://9642ab99-bae T4, T5a); until T5b,
+live events still use a subscription channel of their own.
 
 The channel lives in this connector process, but the operations belong to the
 dashboard (its lifecycle worker, its session store). The two processes talk
@@ -47,7 +46,6 @@ import asyncio
 import contextlib
 import json
 import logging
-import os
 import secrets
 import time
 from typing import Any, Awaitable, Callable, Optional
@@ -92,17 +90,6 @@ INBOUND_REPLY_TIMEOUT_S = 30.0
 #: a request is refused.
 INBOUND_QUEUE_LIMIT = 64
 
-#: A reply may stream one local file after its JSON header
-#: (graph://7eb29bc8-31a §9.2 ``output``): records cap at
-#: MAX_RECORD_BYTES, so the dashboard names a file and this process streams
-#: it in chunks. Bounded per transfer.
-STREAM_CHUNK_BYTES = 192 * 1024
-MAX_STREAM_BYTES = 64 * 1024 * 1024
-#: Ceiling on one whole transfer, whatever its size.
-TRANSFER_DEADLINE_CAP_S = 600
-#: Seconds an incoming transfer file may sit before a later transfer sweeps it.
-TRANSFER_RETENTION_S = 3600
-
 # Typed refusals (graph://7eb29bc8-31a §9.2). One code per failure path, so
 # a refusal names the check that failed. Relay admission reasons arrive
 # verbatim from the relay; handshake checks carry FleetHandshakeRefused's
@@ -124,10 +111,6 @@ HANDSHAKE_TIMEOUT = "handshake-timeout"
 # REPLY_TIMEOUT, REPLY_LOST, CLOSED_AT_SEND and REPLY_MALFORMED are the
 # message session's own (relaykit.message_session), imported above.
 REPLY_NOT_JSON = "reply-not-json"
-STREAM_CHUNK_TIMEOUT = "stream-chunk-timeout"
-TRANSFER_DEADLINE = "transfer-deadline-exceeded"
-STREAM_TOO_LARGE = "stream-too-large"
-STREAM_SHORT = "stream-ended-short"
 FAILED = "session-control-failed"                   # an exception no path above names
 # The target, answering:
 DASHBOARD_UNAVAILABLE = "session-control-dashboard-unavailable"
@@ -136,7 +119,6 @@ INCOMING_TOO_LARGE = "incoming-request-too-large"
 REQUEST_NOT_JSON = "request-not-json"
 REQUEST_MALFORMED = "request-malformed"
 REPLY_TOO_LARGE = "reply-too-large"
-FILE_NOT_STREAMABLE = "file-not-streamable"
 CTL_REQUEST_MALFORMED = "ctl-request-malformed"     # dashboard -> connector, local stream
 #: A pre-handshake refusal record whose code is not one a target can send.
 PEER_REFUSED = "peer-refused"
@@ -190,129 +172,6 @@ def parse_request(raw: bytes) -> dict:
     ):
         raise SessionControlError(REQUEST_MALFORMED, "not a session-control request")
     return {"op": request["op"], "body": request.get("body") or {}}
-
-
-def _data_root():
-    from pathlib import Path
-
-    from tools.data_paths import DATA_ROOT
-
-    return Path(DATA_ROOT)
-
-
-def transfer_dir():
-    """Where streamed transfers land and where the dashboard stages the
-    files it asks this process to stream."""
-    path = _data_root() / "session-transfer"
-    path.mkdir(parents=True, exist_ok=True)
-    return path
-
-
-def stream_path_allowed(path) -> bool:  # a check only; streaming uses open_streamable
-    """A file the dashboard may ask this process to stream: a regular file
-    under data/agent-runs or data/host-uploads (session output) or
-    data/session-transfer (staged transfers)."""
-    from pathlib import Path
-
-    try:
-        resolved = Path(path).resolve(strict=True)
-    except (OSError, RuntimeError):
-        return False
-    if not resolved.is_file():
-        return False
-    root = _data_root().resolve()
-    for allowed in (root / "agent-runs", root / "host-uploads",
-                    root / "session-transfer"):
-        try:
-            resolved.relative_to(allowed)
-            return True
-        except ValueError:
-            continue
-    return False
-
-
-def _sweep_transfers(now: float | None = None) -> None:
-    now = time.time() if now is None else now
-    with contextlib.suppress(OSError):
-        for entry in transfer_dir().iterdir():
-            with contextlib.suppress(OSError):
-                if entry.is_file() and now - entry.stat().st_mtime > TRANSFER_RETENTION_S:
-                    entry.unlink()
-
-
-def _within_roots(path) -> bool:
-    from pathlib import Path
-
-    root = _data_root().resolve()
-    for allowed in (root / "agent-runs", root / "host-uploads",
-                    root / "session-transfer"):
-        try:
-            Path(path).relative_to(allowed)
-            return True
-        except ValueError:
-            continue
-    return False
-
-
-def open_streamable(path) -> tuple[int, int] | None:
-    """Open *path* ONCE for streaming and prove what was opened.
-
-    The session controls its own output tree, so a check on a path followed
-    by an open of that path is a race it can win by swapping in a symlink.
-    Instead: resolve, refuse a final-component symlink (O_NOFOLLOW), then
-    check the OPEN descriptor -- its real path (/proc/self/fd) must lie under
-    an allowed root, it must be a regular file no larger than
-    MAX_STREAM_BYTES. Returns ``(fd, size)``, the size read from the fd, or
-    None; the caller owns closing the fd.
-    """
-    import stat
-    from pathlib import Path
-
-    try:
-        resolved = Path(path).resolve(strict=True)
-    except (OSError, RuntimeError):
-        return None
-    if not _within_roots(resolved):
-        return None
-    try:
-        # O_NONBLOCK: a FIFO planted in a session's output would otherwise
-        # block this open (and the event loop) until someone writes to it;
-        # non-blocking it returns at once and S_ISREG below refuses it.
-        fd = os.open(resolved, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
-                     | getattr(os, "O_CLOEXEC", 0))
-    except OSError:
-        return None
-    try:
-        info = os.fstat(fd)
-        real = Path(os.readlink(f"/proc/self/fd/{fd}"))
-        if (not stat.S_ISREG(info.st_mode) or info.st_size > MAX_STREAM_BYTES
-                or not _within_roots(real)):
-            os.close(fd)
-            return None
-    except OSError:
-        os.close(fd)
-        return None
-    return fd, info.st_size
-
-
-async def _stream_reply(header: dict, fd: int, size: int, path, delete: bool):
-    """The streamed reply: the JSON header, then exactly *size* bytes read
-    from the already-verified descriptor *fd*."""
-    try:
-        yield encode(header)
-        remaining = size
-        while remaining > 0:
-            chunk = await asyncio.to_thread(
-                os.read, fd, min(STREAM_CHUNK_BYTES, remaining))
-            if not chunk:
-                break
-            remaining -= len(chunk)
-            yield chunk
-    finally:
-        os.close(fd)
-        if delete:
-            with contextlib.suppress(OSError):
-                os.unlink(path)
 
 
 def session_authenticator(runtime) -> FleetAuthenticator:
@@ -721,20 +580,6 @@ async def _serve(endpoint: FleetStreamEndpoint, scope: Scope, serving: dict,
             except SessionControlError as exc:
                 await reply.rest.cancel()
                 return encode(refusal(exc.refusal, exc.detail))
-        result = reply.get("result") if reply.get("ok") else None
-        if isinstance(result, dict) and "stream_file" in result:
-            result = dict(result)
-            path = result.pop("stream_file")
-            delete = bool(result.pop("stream_delete", False))
-            opened = open_streamable(path)
-            if opened is None:
-                if delete:
-                    with contextlib.suppress(OSError):
-                        os.unlink(path)
-                return encode(refusal(FILE_NOT_STREAMABLE, "the file cannot be streamed"))
-            fd, size = opened
-            header = {**reply, "result": {**result, "stream": {"size": size}}}
-            return _stream_reply(header, fd, size, path, delete)
         try:
             return encode(reply)
         except SessionControlError as exc:
@@ -782,72 +627,6 @@ async def _serve(endpoint: FleetStreamEndpoint, scope: Scope, serving: dict,
 
 
 # ── outbound: this machine asks another ───────────────────────────────────────
-
-
-async def _receive_stream(channel, timeout: float) -> dict:
-    """Read a (possibly streamed) reply: the header, then any file chunks
-    into a transfer file whose path is returned as ``result.file``."""
-    import hashlib
-
-    stream = channel.recv_message_stream()
-    try:
-        first, final = await asyncio.wait_for(stream.__anext__(), timeout)
-    except asyncio.TimeoutError:
-        raise SessionControlError(REPLY_TIMEOUT, f"no reply within {timeout}s") from None
-    header = _decode_reply(first)
-    result = header.get("result")
-    if isinstance(result, dict):
-        # ``file`` and ``sha256`` are set by THIS receiver, below, to name
-        # the transfer it wrote. A peer's header may not name a local file:
-        # the callers open ``result.file``, serve it, and delete it.
-        result.pop("file", None)
-        result.pop("sha256", None)
-    announced = ((result or {}).get("stream") or {}).get("size")
-    if final or not header.get("ok") or announced is None:
-        return header
-    _sweep_transfers()
-    target = transfer_dir() / f"in-{secrets.token_hex(16)}"
-    digest, size = hashlib.sha256(), 0
-    # One deadline for the whole transfer, not only per chunk: a sender that
-    # drips a chunk just inside the per-chunk timeout must not hold the pair
-    # and its budget open indefinitely. timeout + 1 s per 64 KiB, capped.
-    loop = asyncio.get_running_loop()
-    deadline = loop.time() + min(
-        timeout + int(announced) / (64 * 1024), TRANSFER_DEADLINE_CAP_S)
-    try:
-        with open(target, "wb") as fh:
-            while True:
-                remaining = deadline - loop.time()
-                if remaining <= 0:
-                    raise SessionControlError(
-                        TRANSFER_DEADLINE, "transfer exceeded its deadline")
-                try:
-                    chunk, final = await asyncio.wait_for(
-                        stream.__anext__(), min(timeout, remaining))
-                except asyncio.TimeoutError:
-                    if loop.time() >= deadline:
-                        raise SessionControlError(
-                            TRANSFER_DEADLINE,
-                            "transfer exceeded its deadline") from None
-                    raise SessionControlError(
-                        STREAM_CHUNK_TIMEOUT,
-                        f"no stream chunk within {min(timeout, remaining):.0f}s") from None
-                size += len(chunk)
-                if size > MAX_STREAM_BYTES or size > int(announced):
-                    raise SessionControlError(STREAM_TOO_LARGE, "stream exceeds its size")
-                digest.update(chunk)
-                await asyncio.to_thread(fh.write, chunk)
-                if final:
-                    break
-        if size != int(announced):
-            raise SessionControlError(STREAM_SHORT, "stream ended short")
-    except BaseException:
-        with contextlib.suppress(OSError):
-            target.unlink()
-        raise
-    header["result"] = {**header["result"], "file": str(target),
-                        "sha256": digest.hexdigest()}
-    return header
 
 
 def _decode_reply(raw: bytes) -> dict:
@@ -1255,13 +1034,13 @@ async def _exchange(channel, record: bytes, timeout: float) -> dict:
 
 async def request(connector, runtime, *, machine_pub: str, op: str,
                   body: dict, timeout: float = 15.0,
-                  resolve_slot=None, stream: bool = False,
+                  resolve_slot=None,
                   scope: Scope = PERSONAL, persona_pub: Optional[str] = None,
                   ) -> "dict | StreamedReply":
     """Send one request to the machine *machine_pub* in *scope* and return
-    its reply record (a StreamedReply when the peer streams it): a fleet machine in the personal scope, or a
-    co-member's serving machine (whose member is *persona_pub*) in an
-    organization's. Every failure is a typed refusal record, never a raise,
+    its reply record (a StreamedReply when the peer streams it): a fleet
+    machine in the personal scope, or a co-member's serving machine (whose
+    member is *persona_pub*) in an organization's. Every failure is a typed refusal record, never a raise,
     so an old relay ("unknown control op") or an unarmed peer reads the same
     way as any other refusal. A refusal carries ``at``: ``local`` when this
     machine decided it, ``peer`` when the target did.
@@ -1272,41 +1051,26 @@ async def request(connector, runtime, *, machine_pub: str, op: str,
     try:
         record = encode({"v": SESSION_CONTROL_VERSION, "op": op, "body": body},
                         too_large=REQUEST_TOO_LARGE)
-        if stream:
-            # A transfer gets its own channel, so it never holds up the
-            # small requests queued on the shared one.
-            started = time.monotonic()
-            steps: dict = {}
-            async with _open_channel(connector, runtime, machine_pub, timeout,
-                                     resolve_slot, steps) as (channel, _endpoint, _reached):
-                opened = time.monotonic()
-                await channel.send_message(record)
-                reply = await _receive_stream(channel, timeout)
-            logger.info("session-control request op=%s to=%s channel=transfer "
-                        "open_ms=%.0f %s exchange_ms=%.0f", op, machine_pub[:12],
-                        (opened - started) * 1000, _steps(steps),
-                        (time.monotonic() - opened) * 1000)
-        else:
-            entry = await _connection_for(machine_pub, scope.name)
-            started = time.monotonic()
-            steps = {}
-            reused = await entry.ensure_open(connector, runtime, machine_pub, timeout,
-                                             resolve_slot, steps, scope, persona_pub)
-            if reused:
-                # Our own credential is checked on every request; opening a
-                # connection checks it anyway.
-                scope.authenticator(runtime)
-            # The connection reached the member addressed, stated outright
-            # rather than implied by the relay slot.
-            scope.check_target(entry.reached, persona_pub)
-            opened = time.monotonic()
-            reply = await entry.exchange(record, timeout)
-            logger.info(
-                "%s request op=%s to=%s channel=%s in_flight=%d "
-                "open_ms=%.0f %s exchange_ms=%.0f", scope.inbound, op, machine_pub[:12],
-                "reused" if reused else "new", len(entry.pending),
-                (opened - started) * 1000, _steps(steps),
-                (time.monotonic() - opened) * 1000)
+        entry = await _connection_for(machine_pub, scope.name)
+        started = time.monotonic()
+        steps = {}
+        reused = await entry.ensure_open(connector, runtime, machine_pub, timeout,
+                                         resolve_slot, steps, scope, persona_pub)
+        if reused:
+            # Our own credential is checked on every request; opening a
+            # connection checks it anyway.
+            scope.authenticator(runtime)
+        # The connection reached the member addressed, stated outright
+        # rather than implied by the relay slot.
+        scope.check_target(entry.reached, persona_pub)
+        opened = time.monotonic()
+        reply = await entry.exchange(record, timeout)
+        logger.info(
+            "%s request op=%s to=%s channel=%s in_flight=%d "
+            "open_ms=%.0f %s exchange_ms=%.0f", scope.inbound, op, machine_pub[:12],
+            "reused" if reused else "new", len(entry.pending),
+            (opened - started) * 1000, _steps(steps),
+            (time.monotonic() - opened) * 1000)
         if not isinstance(reply, StreamedReply) and reply.get("ok") is False \
                 and "at" not in reply:
             reply = {**reply, "at": "peer"}
@@ -1558,7 +1322,6 @@ async def handle_dashboard(connector, runtime, op: str, args: Any):
             connector, runtime, machine_pub=machine_pub, op=request_op,
             body=args.get("body") if isinstance(args.get("body"), dict) else {},
             timeout=float(args.get("timeout") or 15.0),
-            stream=bool(args.get("stream")) and scope is PERSONAL,
             scope=scope, persona_pub=persona_pub,
         )
         if isinstance(reply, StreamedReply):

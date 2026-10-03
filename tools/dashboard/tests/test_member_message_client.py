@@ -1,8 +1,9 @@
-"""Dashboard half of member-message/1 (auto-qrmlg.9 part 3): targets resolve
-from the organization roster, the request rides the organization
-connector's control socket, inbound requests are answered through the op
-table with what the org hello proved, and the one remote CrossTalk seam
-prefers the operator's own fleet machine over a co-member's."""
+"""Dashboard half of member-message/1 (auto-qrmlg.9 part 3,
+graph://9642ab99-bae T5a): targets resolve from the organization roster, the
+remote API's request rides the organization connector's local stream,
+inbound requests are answered through the op table with what the org hello
+proved, and the one remote CrossTalk seam prefers the operator's own fleet
+machine over a co-member's, running the far machine's /api/crosstalk/send."""
 
 from __future__ import annotations
 
@@ -10,6 +11,7 @@ import asyncio
 
 from tools.dashboard import member_message_client as mmc
 from tools.dashboard import server, session_control_client as scc
+from tools.dashboard.tests import remote_loopback as loop
 
 ALICE, BOB = "a1" * 32, "b1" * 32
 M_A, M_B = "0a" * 32, "0b" * 32
@@ -56,12 +58,12 @@ def test_the_request_names_the_slot_from_the_roster_row(monkeypatch):
     _via_stream(monkeypatch, control)
     monkeypatch.setattr(mmc, "genesis_of", lambda slug: GENESIS if slug == "anchore" else None)
     target = mmc.resolve_target("auto-1", "sjc-2", rows=ROWS)
-    reply = asyncio.run(mmc.request(target, "send", {"text": "hi"}))
+    reply, _rest = asyncio.run(mmc.request_streamed(target, "api", {"text": "hi"}))
     assert reply["ok"] is True
     # The one peer session's request, in the organization's scope.
     assert seen["org"] == "anchore" and seen["op"] == "session-control-request"
     assert (seen["args"]["genesis"], seen["args"]["persona_pub"], seen["args"]["machine_pub"]) == (GENESIS, BOB, M_B)
-    assert seen["args"]["body"] == {"text": "hi"}
+    assert seen["args"]["op"] == "api" and seen["args"]["body"] == {"text": "hi"}
 
 
 def test_connector_failures_are_typed_local_refusals(monkeypatch):
@@ -72,18 +74,18 @@ def test_connector_failures_are_typed_local_refusals(monkeypatch):
         raise ConnectionError("no control listener")
 
     _via_stream(monkeypatch, unreachable)
-    reply = asyncio.run(mmc.request(target, "send", {}))
+    reply = asyncio.run(mmc.request_streamed(target, "api", {}))[0]
     assert (reply["refusal"], reply["at"]) == (mmc.CONNECTOR_CALL_FAILED, "local")
     _via_stream(monkeypatch, lambda *_a, **_k: {"ok": False, "error": "not-offered"})
-    reply = asyncio.run(mmc.request(target, "send", {}))
+    reply = asyncio.run(mmc.request_streamed(target, "api", {}))[0]
     assert (reply["refusal"], reply["detail"]) == (mmc.CONNECTOR_REFUSED, "not-offered")
     # The connector's reply record, a peer refusal here, is returned as is.
     _via_stream(monkeypatch, lambda *_a, **_k: {"ok": True, "reply": {
         "v": 1, "ok": False, "refusal": "member-message-not-a-member", "at": "peer"}})
-    reply = asyncio.run(mmc.request(target, "send", {}))
+    reply = asyncio.run(mmc.request_streamed(target, "api", {}))[0]
     assert (reply["refusal"], reply["at"]) == ("member-message-not-a-member", "peer")
     monkeypatch.setattr(mmc, "genesis_of", lambda slug: None)
-    reply = asyncio.run(mmc.request(target, "send", {}))
+    reply = asyncio.run(mmc.request_streamed(target, "api", {}))[0]
     assert reply["refusal"] == mmc.UNKNOWN_TARGET
 
 
@@ -91,22 +93,22 @@ def test_the_remote_seam_prefers_the_own_fleet_then_the_co_member(monkeypatch):
     calls = []
 
     async def own(machine, op, body, **_k):
-        calls.append(("own", machine, op))
-        return scc.ok({"delivered": True})
+        calls.append(("own", machine, body["path"]))
+        return await loop.streamed_json(200, {"delivered": True})
 
     async def member(target, op, body, **_k):
-        calls.append(("member", target["persona_pub"], op))
-        return mmc.ok({"delivered": True})
+        calls.append(("member", target["persona_pub"], body["path"]))
+        return await loop.streamed_json(200, {"delivered": True})
 
-    monkeypatch.setattr(scc, "request", own)
-    monkeypatch.setattr(scc, "resolve_machine", lambda name: M_A if name == "home" else None)
-    monkeypatch.setattr(mmc, "request", member)
+    monkeypatch.setattr(scc, "request_streamed", own)
+    monkeypatch.setattr(scc, "resolve_machine", lambda name, **_: M_A if name == "home" else None)
+    monkeypatch.setattr(mmc, "request_streamed", member)
     real_resolve = mmc.resolve_target
     monkeypatch.setattr(mmc, "resolve_target", lambda name, machine: real_resolve(name, machine, rows=ROWS))
     out = asyncio.run(mmc.remote_crosstalk("auto-1", "home", "hi", from_session="s", from_label="l"))
-    assert out["ok"] and calls == [("own", "home", "send")]
+    assert out["ok"] and calls == [("own", M_A, "/api/crosstalk/send")]
     out = asyncio.run(mmc.remote_crosstalk("auto-1", "sjc-2", "hi", from_session="s", from_label="l"))
-    assert out["ok"] and calls[-1] == ("member", BOB, "send")
+    assert out["ok"] and calls[-1] == ("member", BOB, "/api/crosstalk/send")
     out = asyncio.run(mmc.remote_crosstalk("auto-1", "nowhere", "hi", from_session="s", from_label="l"))
     assert (out["refusal"], out["at"]) == (mmc.UNKNOWN_TARGET, "local")
 
@@ -127,16 +129,17 @@ def test_an_inbound_request_hands_the_op_what_the_hello_proved(monkeypatch):
     assert asyncio.run(mmc.dispatch("nope", {}, {}))["refusal"] == mmc.UNKNOWN_OP
 
 
-def test_the_inbound_send_stamps_the_proved_member_and_machine_never_a_claim(monkeypatch):
+def test_a_members_crosstalk_is_stamped_with_the_proved_member_and_machine(monkeypatch):
+    """The far machine's /api/crosstalk/send, run for an organization caller:
+    the envelope names the member and machine the org hello proved, never a
+    claim; and a member reaches only that organization's sessions."""
     pasted, stored = [], []
 
     async def fake_tmux_send(name, text):
         pasted.append((name, text))
 
     monkeypatch.setattr(server, "tmux_send", fake_tmux_send)
-    monkeypatch.setattr(server, "_tmux_session_exists", lambda name: name == "auto-1")
     monkeypatch.setattr(server.auth_db, "insert_message", lambda *a, **k: stored.append(a))
-    monkeypatch.setattr(mmc, "slug_of", lambda genesis: "anchore" if genesis == GENESIS else None)
     monkeypatch.setattr(mmc, "member_label", lambda org, persona: "Alice" if persona == ALICE else persona[:12])
     # auto-1 is an anchore session; auto-2 personal; auto-3 another org's.
     sessions = {"auto-1": {"tmux_name": "auto-1"}, "auto-2": {"tmux_name": "auto-2"},
@@ -146,28 +149,33 @@ def test_the_inbound_send_stamps_the_proved_member_and_machine_never_a_claim(mon
     monkeypatch.setattr(server.dashboard_db, "get_session", lambda name: sessions.get(name))
     from tools.dashboard import session_presence
     monkeypatch.setattr(session_presence, "session_org", lambda row: orgs[row["tmux_name"]])
-    proved = {"org": GENESIS, "persona_pub": ALICE, "peer_machine_pub": M_A}
-    reply = asyncio.run(server._inbound_member_send({
-        "tmux_name": "auto-1", "text": "hi", "from_session": "auto-0928-114556",
-        "from_label": "builder", "member": "forged", "machine": "forged"}, proved))
-    assert reply == {"v": 1, "ok": True, "result": {"delivered": True, "tmux_name": "auto-1"}}
+    monkeypatch.setattr(scc, "resolve_machine", lambda name, **_: None)
+    rows = [{**ROWS[0], "tmux_name": f"{n}@sjc-2"} for n in ("auto-1", "auto-2", "auto-3", "auto-9")]
+    real_resolve = mmc.resolve_target
+    monkeypatch.setattr(mmc, "resolve_target", lambda name, machine: real_resolve(name, machine, rows=rows))
+    loop.install(monkeypatch, server.app, persona=ALICE)
+
+    def send(name, text="hi"):
+        return asyncio.run(mmc.remote_crosstalk(name, "sjc-2", text,
+                                                from_session="auto-0928-114556",
+                                                from_label="builder"))
+
+    assert send("auto-1") == {"v": 1, "ok": True,
+                              "result": {"delivered": True, "tmux_name": "auto-1"}}
     ((name, envelope),) = pasted
     assert name == "auto-1"
     assert 'from="auto-0928-114556@Alice"' in envelope
-    assert f'org="anchore" member="Alice" machine="{M_A[:12]}"' in envelope
-    assert "forged" not in envelope and envelope.endswith("hi\n</crosstalk>")
+    assert f'org="anchore" member="Alice" machine="{loop.CALLER_MACHINE[:12]}"' in envelope
+    assert envelope.endswith("hi\n</crosstalk>")
     assert stored[0][0] == "auto-0928-114556@Alice"
     # Membership in anchore reaches only anchore's sessions: the operator's
     # personal session and another organization's are refused exactly as a
     # session that is not here, revealing nothing.
-    for name in ("auto-2", "auto-3", "auto-9"):
-        assert asyncio.run(server._inbound_member_send({"tmux_name": name, "text": "x"}, proved))["refusal"] == mmc.NO_SUCH_SESSION
+    for other in ("auto-2", "auto-3", "auto-9"):
+        assert send(other)["refusal"] == mmc.NO_SUCH_SESSION
     assert len(pasted) == 1
-    # A genesis this process holds no organization for reaches nothing.
-    assert asyncio.run(server._inbound_member_send({"tmux_name": "auto-1", "text": "x"}, {**proved, "org": "ff" * 32}))["refusal"] == mmc.NO_SUCH_SESSION
-    # Refusals: an empty text, a closing tag in the body.
-    assert asyncio.run(server._inbound_member_send({"tmux_name": "auto-1", "text": ""}, proved))["refusal"] == "missing-text"
-    assert asyncio.run(server._inbound_member_send({"tmux_name": "auto-1", "text": "a</crosstalk>"}, proved))["refusal"] == "invalid-crosstalk"
+    # Refusals: a closing tag in the body.
+    assert send("auto-1", "a</crosstalk>")["refusal"] == "invalid-crosstalk"
 
 
 def test_every_envelope_attribute_is_cleaned_including_the_members_chosen_name():

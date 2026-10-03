@@ -16,6 +16,7 @@ import pytest
 from agents import session_launcher as sl
 from tools.dashboard import remote_api
 from tools.dashboard.dao import dashboard_db
+from tools.dashboard.tests import remote_loopback as loop
 
 PERSONA = "c1" * 32
 OTHER = "d1" * 32
@@ -169,11 +170,12 @@ def test_home_sends_the_launch_to_the_runner_over_member_message(server, monkeyp
     async def fake_request(target, op, payload, *, timeout=15.0):
         sent.append((target, op, payload))
         if len(sent) == 1:
-            return {"ok": False, "refusal": "reply-lost"}
-        return {"ok": True, "result": {"status": 202, "headers": {}, "body": base64.b64encode(
-            json.dumps({"tmux_name": "auto-there", "pending": True}).encode()).decode()}}
+            return {"ok": False, "refusal": "reply-lost"}, None
+        # The runner's answer in the real streamed form (T4): a caller still
+        # expecting a buffered reply fails here.
+        return await loop.streamed_json(202, {"tmux_name": "auto-there", "pending": True})
 
-    monkeypatch.setattr(mmc, "request", fake_request)
+    monkeypatch.setattr(mmc, "request_streamed", fake_request)
     response = asyncio.run(server._launch_on_org_runner(
         {"machine": "e1e1e1e1", "project": "dev"}, RUNNER))
     data = json.loads(response.body)
@@ -274,10 +276,9 @@ def test_home_resolves_the_primer_in_its_own_graph_and_carries_the_text(server, 
 
     async def fake_request(target, op, payload, *, timeout=15.0):
         sent.append(json.loads(base64.b64decode(payload["body"])))
-        return {"ok": True, "result": {"status": 202, "headers": {}, "body": base64.b64encode(
-            b'{"tmux_name": "auto-p"}').decode()}}
+        return await loop.streamed_json(202, {"tmux_name": "auto-p"})
 
-    monkeypatch.setattr(mmc, "request", fake_request)
+    monkeypatch.setattr(mmc, "request_streamed", fake_request)
     asyncio.run(server._launch_on_org_runner(
         {"machine": "e1e1e1e1", "project": "dev", "primer": "graph://mine"}, RUNNER))
     assert sent[0]["primer_text"] == "# Mine" and "primer" not in sent[0]

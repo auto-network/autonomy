@@ -62,8 +62,8 @@ def test_unknown_or_ambiguous_names_resolve_to_nothing():
 
 def test_request_to_an_unknown_machine_is_refused_without_the_connector(monkeypatch):
     monkeypatch.setattr(scc, "resolve_machine", lambda name: None)
-    reply = asyncio.run(scc.request("nowhere", "status"))
-    assert reply["refusal"] == scc.UNKNOWN_MACHINE
+    reply, rest = asyncio.run(scc.request_streamed("nowhere", "api"))
+    assert reply["refusal"] == scc.UNKNOWN_MACHINE and rest is None
 
 
 def test_a_connector_that_cannot_be_reached_is_a_typed_refusal(monkeypatch):
@@ -73,14 +73,14 @@ def test_a_connector_that_cannot_be_reached_is_a_typed_refusal(monkeypatch):
         raise ConnectionError("no control listener")
 
     _via_stream(monkeypatch, unreachable)
-    reply = asyncio.run(scc.request("sjc-2", "status"))
+    reply, _rest = asyncio.run(scc.request_streamed("sjc-2", "api"))
     assert (reply["refusal"], reply["at"]) == (scc.CONNECTOR_CALL_FAILED, "local")
 
 
 def test_a_connector_that_answers_without_running_the_request_is_its_own_code(monkeypatch):
     monkeypatch.setattr(scc, "resolve_machine", lambda name: B)
     _via_stream(monkeypatch, lambda *_a, **_k: {"ok": False, "error": "busy"})
-    reply = asyncio.run(scc.request("sjc-2", "status"))
+    reply, _rest = asyncio.run(scc.request_streamed("sjc-2", "api"))
     assert (reply["refusal"], reply["detail"]) == (scc.CONNECTOR_REFUSED, "busy")
 
 
@@ -94,8 +94,8 @@ def test_the_connector_reply_record_is_returned_as_is(monkeypatch):
                                       "refusal": "destination-slot-absent"}}
 
     _via_stream(monkeypatch, control)
-    reply = asyncio.run(scc.request("sjc-2", "status", {"x": 1}))
-    assert reply == {"v": 1, "ok": False, "refusal": "destination-slot-absent"}
+    reply, rest = asyncio.run(scc.request_streamed("sjc-2", "api", {"x": 1}))
+    assert reply == {"v": 1, "ok": False, "refusal": "destination-slot-absent"} and rest is None
     assert seen["op"] == "session-control-request"
     assert seen["args"]["machine_pub"] == B and seen["args"]["body"] == {"x": 1}
 
@@ -115,9 +115,13 @@ def test_install_answers_the_personal_connectors_requests(monkeypatch):
 
     monkeypatch.setattr(connector_link, "_handlers", {})
     monkeypatch.setattr(scc, "OPS", {})
-    scc.install(lambda: {})
+
+    async def api(body, peer):
+        return scc.ok({})
+
+    scc.install({"api": api})
     assert connector_link._handlers == {"session-control": scc.answer}
-    assert "status" in scc.OPS
+    assert scc.OPS == {"api": api}
 
 
 def test_unknown_and_failing_ops_are_typed_refusals(monkeypatch):
@@ -127,26 +131,6 @@ def test_unknown_and_failing_ops_are_typed_refusals(monkeypatch):
     monkeypatch.setitem(scc.OPS, "boom", boom)
     assert asyncio.run(scc.dispatch("nope", {}, A))["refusal"] == scc.UNKNOWN_OP
     assert asyncio.run(scc.dispatch("boom", {}, A))["refusal"] == scc.OP_FAILED
-
-
-def test_status_reports_identity_live_count_and_dispatch_limits(monkeypatch):
-    from tools.dashboard import session_presence
-    from tools.dashboard.dao import dashboard_db
-
-    monkeypatch.setattr(session_presence, "local_machine",
-                        lambda: session_presence.LocalMachine(B, "b2" * 32))
-    monkeypatch.setattr(session_presence, "_machine_names", lambda: NAMES)
-    monkeypatch.setattr(dashboard_db, "get_live_sessions",
-                        lambda: [{"tmux_name": "auto-1"}, {"tmux_name": "auto-2"}])
-    from tools.dashboard import machine_resources
-
-    monkeypatch.setattr(machine_resources, "sample", lambda: {"ram_free_gb": 4.0})
-    status = scc.status_op(lambda: {"bead_max_concurrent": 2})
-    reply = asyncio.run(status({}, A))
-    assert reply == {"v": 1, "ok": True, "result": {
-        "machine_pub": B, "machine_id": "b2" * 32, "label": "sjc-2",
-        "active": 2, "live_sessions": 2, "resources": {"ram_free_gb": 4.0},
-        "dispatch_limits": {"bead_max_concurrent": 2}}}
 
 
 def test_no_more_than_the_bound_run_at_once(monkeypatch):

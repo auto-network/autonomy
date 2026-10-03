@@ -5,7 +5,6 @@ viewer's explicit unreachable signal."""
 from __future__ import annotations
 
 import asyncio
-import json
 
 import pytest
 
@@ -16,7 +15,6 @@ from tools.dashboard import (
     server,
     session_presence,
 )
-from tools.dashboard import session_control_client as scc
 from tools.dashboard.dao import dashboard_db
 
 HOME = session_presence.LocalMachine("a1" * 32, "a2" * 32)
@@ -86,14 +84,24 @@ def test_an_unlimited_cgroup_leaves_meminfo(tmp_path):
 # ── the ops ─────────────────────────────────────────────────────────────────
 
 
-def test_status_carries_live_sessions_and_resources(monkeypatch):
+def test_status_is_the_far_machines_own_route_through_the_remote_api(monkeypatch):
+    from tools.dashboard import api_auth
+    from tools.dashboard.tests import remote_loopback as loop
+
     monkeypatch.setattr(session_presence, "local_machine", lambda: HOME)
     monkeypatch.setattr(session_presence, "_machine_names", lambda: NAMES)
     monkeypatch.setattr(dashboard_db, "get_live_sessions", lambda: [{}, {}, {}])
     monkeypatch.setattr(machine_resources, "sample", lambda: {"ram_free_gb": 1.5})
-    reply = asyncio.run(scc.status_op(lambda: {})({}, SJC))
-    assert reply["result"]["live_sessions"] == 3
-    assert reply["result"]["resources"] == {"ram_free_gb": 1.5}
+    monkeypatch.setattr(api_auth, "require_global_api_authority", lambda request: None)
+    monkeypatch.setattr(server, "_resolved_dispatch_limits", lambda: {"bead_max_concurrent": 2})
+    calls = []
+    loop.install(monkeypatch, server.app, calls=calls)
+    reply = asyncio.run(fleet_machines.remote_status(SJC))
+    assert reply == {"v": 1, "ok": True, "result": {
+        "machine_pub": HOME.machine_pub, "machine_id": HOME.machine_id, "label": "home",
+        "active": 3, "live_sessions": 3, "resources": {"ram_free_gb": 1.5},
+        "dispatch_limits": {"bead_max_concurrent": 2}}}
+    assert calls == [("fleet", SJC, "GET", "/api/machine/status")]
 
 
 def test_the_subscription_ships_only_allow_listed_card_fields():
@@ -122,11 +130,11 @@ def home(monkeypatch):
 
     state = SimpleNamespace(calls=[], replies={})
 
-    async def fake_request(machine, op, body=None, *, timeout=15.0, stream=False):
-        state.calls.append((machine, op))
-        return state.replies[op]
+    async def fake_status(machine, *, timeout=15.0):
+        state.calls.append((machine, "status"))
+        return state.replies["status"]
 
-    monkeypatch.setattr(scc, "request", fake_request)
+    monkeypatch.setattr(fleet_machines, "remote_status", fake_status)
     return state
 
 
@@ -200,93 +208,17 @@ def test_no_other_machine_means_only_this_one(monkeypatch):
     assert [t["label"] for t in targets] == ["home"]
 
 
-# ── the viewer's unreachable signal ─────────────────────────────────────────
-
-
-class _Req:
-    def __init__(self, path_params, query=None):
-        self.path_params = path_params
-        self.query_params = query or {}
-
-
-def test_an_unreachable_machine_yields_an_explicit_viewer_state(monkeypatch):
-    from tools.dashboard import api_auth
-
-    async def down(machine, name, project, query, *, timeout=20.0):
-        return {"v": 1, "ok": False, "refusal": "destination-slot-absent"}
-
-    monkeypatch.setattr(api_auth, "require_global_api_authority", lambda r: None)
-    monkeypatch.setattr(remote_view, "fetch_tail", down)
-    monkeypatch.setattr(remote_view, "unreachable_since", lambda m: 1_800_000_000)
-    response = asyncio.run(server.api_session_tail(_Req(
-        {"project": "p", "session_id": "auto-9@sjc-2"}, {"tail_entries": "100"})))
-    assert response.status_code == 200
-    data = json.loads(response.body)
-    assert data["entries"] == [] and data["is_live"] is False
-    assert data["machine_unreachable"] == {"machine": "sjc-2", "since": 1_800_000_000}
-
-
-def test_one_timed_out_request_is_a_timeout_not_an_unreachable_machine(monkeypatch):
-    """A reply that ran out of time said "unreachable" with 0 entries; the
-    viewer then hid everything it showed (remote-sessions item 3)."""
-    from tools.dashboard import api_auth
-
-    async def slow(machine, name, project, query, *, timeout=20.0):
-        return {"v": 1, "ok": False, "refusal": "reply-timeout",
-                "detail": "no reply within 20.0s"}
-
-    monkeypatch.setattr(api_auth, "require_global_api_authority", lambda r: None)
-    monkeypatch.setattr(remote_view, "fetch_tail", slow)
-    response = asyncio.run(server.api_session_tail(_Req(
-        {"project": "p", "session_id": "auto-9@sjc-2"}, {"tail_entries": "100"})))
-    assert response.status_code == 200
-    data = json.loads(response.body)
-    assert data["machine_timed_out"] == {"machine": "sjc-2", "reason": "reply-timeout",
-                                         "detail": "no reply within 20.0s"}
-    assert "machine_unreachable" not in data
-    assert data["machine_reachable"] is True
-    assert "is_live" not in data        # says nothing about the session
+# ── the viewer's refusal states ─────────────────────────────────────────────
 
 
 def test_which_refusals_are_timeouts():
-    for code in ("reply-timeout", "handshake-timeout", "stream-chunk-timeout",
-                 "transfer-deadline-exceeded"):
+    for code in ("reply-timeout", "handshake-timeout", "remote-dispatch-timeout"):
         assert remote_view.refusal_state(code) == "timeout"
-    # this machine's own control call to its connector ran out of time
+    # this machine's own call to its connector ran out of time
     assert remote_view.refusal_state(
         "connector-call-failed", "TimeoutError: timed out") == "timeout"
     assert remote_view.refusal_state(
         "connector-call-failed", "ConnectionRefusedError: no listener") == "unreachable"
     assert remote_view.refusal_state("destination-slot-absent") == "unreachable"
+    assert remote_view.refusal_state("reply-lost") == "unreachable"
     assert remote_view.refusal_state("session-control-not-granted") == "not_enabled"
-
-
-def test_a_missing_session_on_a_reachable_machine_is_still_404(monkeypatch):
-    from tools.dashboard import api_auth
-
-    async def missing(machine, name, project, query, *, timeout=20.0):
-        return {"v": 1, "ok": False, "refusal": "no-such-session"}
-
-    monkeypatch.setattr(api_auth, "require_global_api_authority", lambda r: None)
-    monkeypatch.setattr(remote_view, "fetch_tail", missing)
-    response = asyncio.run(server.api_session_tail(_Req(
-        {"project": "p", "session_id": "auto-9@sjc-2"})))
-    assert response.status_code == 404
-
-
-
-def test_a_machine_without_remote_sessions_enabled_says_so_in_the_viewer(monkeypatch):
-    from tools.dashboard import api_auth
-
-    async def not_enabled(machine, name, project, query, *, timeout=20.0):
-        return {"v": 1, "ok": False, "refusal": "session-control-not-granted",
-                "detail": "scope", "at": "peer"}
-
-    monkeypatch.setattr(api_auth, "require_global_api_authority", lambda r: None)
-    monkeypatch.setattr(remote_view, "fetch_tail", not_enabled)
-    data = json.loads(asyncio.run(server.api_session_tail(_Req(
-        {"project": "p", "session_id": "auto-9@sjc-2"}))).body)
-    assert data["machine_not_enabled"] == {
-        "machine": "sjc-2", "reason": "session-control-not-granted",
-        "detail": "scope", "at": "peer"}
-    assert "machine_unreachable" not in data

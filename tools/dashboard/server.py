@@ -4136,149 +4136,16 @@ async def api_terminal_kill(request):
     Only a name that neither tmux nor dashboard.db knows is not_found.
     Unknown-to-the-DB tmux sessions fall back to a direct kill.
     """
+    # ``<name>@<machine>`` never reaches here: @remote runs this same route
+    # on that machine (graph://9642ab99-bae T5a).
     name = request.path_params["id"]
-    if "@" in name:
-        # <name>@<machine>: stop a session on another fleet machine over
-        # session-control/1 (graph://7eb29bc8-31a §9.2). Operator authority.
-        refused = api_auth.require_global_api_authority(request)
-        if refused is not None:
-            return refused
-        from tools.dashboard import session_control_client
-
-        target, _, machine = name.rpartition("@")
-        name = await asyncio.to_thread(
-            session_control_client.canonical_address, name) or name
-        reply = await session_control_client.request(
-            machine, "stop", {"tmux_name": target})
-        if not reply.get("ok"):
-            return JSONResponse(
-                {"status": "refused", "id": name, "refusal": reply.get("refusal"),
-                 "error": reply.get("detail") or reply.get("refusal")},
-                status_code=404 if reply.get("refusal") == "no-such-session" else 409)
-        return JSONResponse({**(reply.get("result") or {}), "id": name},
-                            status_code=202)
     payload, status = await _stop_session(name)
     return JSONResponse(payload, status_code=status)
 
 
-async def _inbound_session_send(body: dict, peer: str) -> dict:
-    """session-control ``send`` (graph://7eb29bc8-31a §9.2): paste text into
-    a session HERE for another machine of this fleet.
-
-    ``kind`` "input" pastes the text as typed (the operator's viewer input);
-    "crosstalk" wraps it in a CrossTalk envelope whose ``from`` is the
-    claimed sending session ADDRESSED AT THE HANDSHAKE-PROVED MACHINE, so the
-    machine is never a body claim. The peer is logged for audit.
-    """
-    from tools.dashboard import session_control_client as scc
-    from tools.dashboard import session_presence
-
-    name, text = body.get("tmux_name"), body.get("text")
-    kind = body.get("kind") or "input"
-    if not isinstance(name, str) or not name:
-        return scc.refusal("invalid-tmux-name", "tmux_name is required")
-    if not isinstance(text, str) or not text:
-        return scc.refusal("missing-text", "text is required")
-    if kind not in ("input", "crosstalk"):
-        return scc.refusal("unknown-send-kind", f"unknown send kind {kind!r}")
-    if len(text.encode("utf-8")) > scc.MAX_SEND_BYTES:
-        return scc.refusal("text-too-large", f"text over {scc.MAX_SEND_BYTES} bytes")
-    if not await asyncio.to_thread(_tmux_session_exists, name):
-        return scc.refusal(scc.NO_SUCH_SESSION, name)
-    roster = await asyncio.to_thread(session_presence._active_roster) or {}
-    names = await asyncio.to_thread(session_presence._machine_names)
-    peer_label = names.get(roster.get(peer, "")) or peer[:12]
-    if kind == "crosstalk":
-        error = _validate_crosstalk_message(text)
-        if error:
-            return scc.refusal("invalid-crosstalk", error)
-        from tools.graph.schemas.personal_session_presence import is_tmux_name
-
-        claimed = body.get("from_session")
-        # The receiver owns the envelope's shape: only a tmux-name-shaped
-        # claim reaches an attribute, never a quote or a newline.
-        claimed = claimed if is_tmux_name(claimed) else "unknown"
-        label = str(body.get("from_label") or claimed)[:200].replace('"', "'")
-        sender = f"{claimed}@{peer_label}"
-        iso_now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        payload = (
-            f'<crosstalk from="{sender}"\n'
-            f'           label="{label}"\n'
-            f'           machine="{peer_label}"\n'
-            f'           timestamp="{iso_now}">\n'
-            f'{text}\n'
-            f'</crosstalk>'
-        )
-    else:
-        sender, payload = f"operator@{peer_label}", text
-    await tmux_send(name, payload)
-    await asyncio.to_thread(
-        auth_db.insert_message, sender, sender, name, None, None, text, time.time())
-    logger.info("session-control send kind=%s to=%s from_machine=%s",
-                kind, name, peer[:16])
-    return scc.ok({"delivered": True, "tmux_name": name})
-
-
-async def _inbound_member_send(body: dict, proved: dict) -> dict:
-    """member-message ``send``: paste a co-member's CrossTalk into a session
-    HERE. The envelope's ``from`` is the claimed sending session ADDRESSED
-    AT THE MEMBER AND MACHINE THE ORG HELLO PROVED (auto-qrmlg.9); the
-    organization, member and machine are never body claims."""
-    from tools.dashboard import member_message_client as mmc
-    from tools.dashboard import session_presence
-
-    name, text = body.get("tmux_name"), body.get("text")
-    if not isinstance(name, str) or not name:
-        return mmc.refusal("invalid-tmux-name", "tmux_name is required")
-    if not isinstance(text, str) or not text:
-        return mmc.refusal("missing-text", "text is required")
-    if len(text.encode("utf-8")) > mmc.MAX_SEND_BYTES:
-        return mmc.refusal("text-too-large", f"text over {mmc.MAX_SEND_BYTES} bytes")
-    error = _validate_crosstalk_message(text)
-    if error:
-        return mmc.refusal("invalid-crosstalk", error)
-    if not await asyncio.to_thread(_tmux_session_exists, name):
-        return mmc.refusal(mmc.NO_SUCH_SESSION, name)
-    # Membership in an organization reaches only THAT organization's
-    # sessions: never the operator's personal sessions, never another
-    # organization's. Refused as no-such-session, so a co-member learns
-    # nothing about sessions outside the organization (review of d31083b1).
-    org = await asyncio.to_thread(mmc.slug_of, proved["org"])
-    row = await asyncio.to_thread(dashboard_db.get_session, name)
-    if org is None or row is None or session_presence.session_org(row) != org:
-        return mmc.refusal(mmc.NO_SUCH_SESSION, name)
-    member = await asyncio.to_thread(mmc.member_label, org, proved["persona_pub"])
-    payload = mmc.render_member_envelope(
-        claimed_session=str(body.get("from_session") or ""),
-        label=str(body.get("from_label") or ""), org=org, member=member,
-        machine=proved["peer_machine_pub"][:12], text=text)
-    sender = f"{body.get('from_session') or 'unknown'}@{member}"
-    await tmux_send(name, payload)
-    await asyncio.to_thread(
-        auth_db.insert_message, sender, sender, name, None, None, text, time.time())
-    logger.info("member-message send to=%s org=%s from_member=%s from_machine=%s",
-                name, org, proved["persona_pub"][:12], proved["peer_machine_pub"][:12])
-    return mmc.ok({"delivered": True, "tmux_name": name})
-
-
-async def _inbound_session_stop(body: dict, peer: str) -> dict:
-    """session-control ``stop``: stop a session HERE for another machine of
-    this fleet (the handshake-proved *peer*, logged for audit)."""
-    from tools.dashboard import session_control_client as scc
-
-    name = body.get("tmux_name")
-    if not isinstance(name, str) or not name:
-        return scc.refusal("invalid-tmux-name", "tmux_name is required")
-    payload, _status = await _stop_session(name)
-    if payload.get("status") == "not_found":
-        return scc.refusal(scc.NO_SUCH_SESSION, name)
-    logger.info("session-control stop %s from_machine=%s", name, peer[:16])
-    return scc.ok(payload)
-
-
 async def _stop_session(name: str) -> tuple[dict, int]:
-    """Stop *name* on THIS machine (api_terminal_kill's body; also the
-    executor of an inbound session-control ``stop``)."""
+    """Stop *name* on THIS machine (api_terminal_kill's body, whoever called
+    it: the local viewer, or another machine through the remote API)."""
     if not _tmux_session_exists(name) and not dashboard_db.session_exists(name):
         return {"status": "not_found", "id": name}, 200
 
@@ -5048,8 +4915,16 @@ def _dashboard_envelope(text: str) -> str:
     )
 
 
+@remote_api.remote("fleet", "org")
 async def api_crosstalk_send(request):
-    """POST /api/crosstalk/send — deliver a plain-text message to a peer session."""
+    """POST /api/crosstalk/send — deliver a plain-text message to a peer session.
+
+    Called through the remote API (graph://9642ab99-bae T5a) it delivers a
+    CrossTalk another machine sent to a session HERE
+    (:func:`_crosstalk_from_remote`)."""
+    caller = request.scope.get(remote_api.SCOPE_KEY) if hasattr(request, "scope") else None
+    if caller is not None:
+        return await _crosstalk_from_remote(request, caller)
     sender, err = _crosstalk_auth(request)
     if err:
         return err
@@ -5110,9 +4985,9 @@ async def api_crosstalk_send(request):
                              "target": target, "group": slug, "members": delivered})
 
     # <name>@<machine>, or a name that lives only on another fleet machine:
-    # deliver over session-control/1 (graph://7eb29bc8-31a §9.2) when the
-    # machine is the operator's own, else over member-message/1 to the
-    # co-member's machine (auto-qrmlg.9). The far machine builds the
+    # that machine's /api/crosstalk/send runs through the remote API -- the
+    # operator's own machine over session-control/1, a co-member's over
+    # member-message/1 (graph://9642ab99-bae T5a). The far machine builds the
     # envelope and stamps what its handshake proved.
     remote = await _remote_crosstalk_target(target)
     if isinstance(remote, JSONResponse):
@@ -5210,6 +5085,75 @@ async def api_crosstalk_send(request):
         "harness": sender_harness,
         "model": sender_model or None,
     })
+
+
+async def _crosstalk_from_remote(request, caller) -> JSONResponse:
+    """A CrossTalk another machine sent to session ``target`` HERE, through
+    the remote API. The envelope's ``from`` is the claimed sending session
+    ADDRESSED AT WHO THE HANDSHAKE PROVED, never a body claim: a fleet
+    machine by its label, an organization member by their name in that
+    organization and their serving machine. A member reaches only that
+    organization's sessions: never the operator's personal sessions, never
+    another organization's, refused as no-such-session so nothing about
+    them is learned (review of d31083b1)."""
+    from tools.dashboard import member_message_client as mmc
+    from tools.dashboard import session_presence
+    from tools.graph.schemas.personal_session_presence import is_tmux_name
+
+    def refuse(code: str, detail: str, status: int) -> JSONResponse:
+        return JSONResponse({"error": detail, "refusal": code}, status_code=status)
+
+    try:
+        body = await request.json()
+    except Exception:
+        return refuse("invalid-json", "invalid JSON body", 400)
+    body = body if isinstance(body, dict) else {}
+    name, text = body.get("target"), body.get("message")
+    if not isinstance(name, str) or not is_tmux_name(name):
+        return refuse("invalid-tmux-name", "target is required", 400)
+    if not isinstance(text, str) or not text:
+        return refuse("missing-text", "message is required", 400)
+    if len(text.encode("utf-8")) > mmc.MAX_SEND_BYTES:
+        return refuse("text-too-large", f"message over {mmc.MAX_SEND_BYTES} bytes", 413)
+    error = _validate_crosstalk_message(text)
+    if error:
+        return refuse("invalid-crosstalk", error, 400)
+    if not await asyncio.to_thread(_tmux_session_exists, name):
+        return refuse(mmc.NO_SUCH_SESSION, name, 404)
+    claimed = body.get("from_session")
+    # The receiver owns the envelope's shape: only a tmux-name-shaped claim
+    # reaches an attribute, never a quote or a newline.
+    claimed = claimed if is_tmux_name(claimed) else "unknown"
+    label = str(body.get("from_label") or claimed)
+    if caller.kind == remote_api.ORG:
+        row = await asyncio.to_thread(dashboard_db.get_session, name)
+        if row is None or session_presence.session_org(row) != caller.org:
+            return refuse(mmc.NO_SUCH_SESSION, name, 404)
+        member = await asyncio.to_thread(mmc.member_label, caller.org, caller.persona)
+        envelope = mmc.render_member_envelope(
+            claimed_session=claimed, label=label, org=caller.org, member=member,
+            machine=caller.machine_pub[:12], text=text)
+        sender = f"{claimed}@{member}"
+    else:
+        roster = await asyncio.to_thread(session_presence._active_roster) or {}
+        names = await asyncio.to_thread(session_presence._machine_names)
+        machine = names.get(roster.get(caller.machine_pub, "")) or caller.machine_pub[:12]
+        sender = f"{claimed}@{machine}"
+        iso_now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        envelope = (
+            f'<crosstalk from="{sender}"\n'
+            f'           label="{label[:200].replace(chr(34), chr(39))}"\n'
+            f'           machine="{machine}"\n'
+            f'           timestamp="{iso_now}">\n'
+            f'{text}\n'
+            f'</crosstalk>'
+        )
+    await tmux_send(name, envelope)
+    await asyncio.to_thread(
+        auth_db.insert_message, sender, sender, name, None, None, text, time.time())
+    logger.info("remote crosstalk to=%s from=%s caller=%s %s", name, sender,
+                caller.kind, (caller.persona or caller.machine_pub)[:12])
+    return JSONResponse({"delivered": True, "tmux_name": name})
 
 
 async def _remote_crosstalk_target(target: str):
@@ -7266,30 +7210,26 @@ def _parse_and_enrich_segments(
 _remote_subscriptions = None
 
 
-async def _remote_session_tail(request, project: str, address: str):
-    """The tail of ``<name>@<machine>``, a session on another fleet machine
-    (graph://7eb29bc8-31a §9.6): the far machine runs its own tail with the
-    viewer's exact query, the identity fields are rewritten to the address,
-    and new entries arrive over the machine's subscription (remote_sessions).
-    The address names the machine by its key, ``machine_pub``; its display
-    name is looked up for the viewer and never used as a key."""
-    from tools.dashboard import fleet_machines, remote_view, session_control_client
+async def _present_remote_tail(request, address: str, target, record: dict, pieces):
+    """How the viewer sees the tail of ``<name>@<machine>``, a session on
+    another fleet machine (graph://7eb29bc8-31a §9.6): the far machine ran
+    this same route (api_session_tail, through the remote API) with the
+    viewer's exact query; here its identity fields are rewritten to the
+    address, and this machine adds what only it knows -- the machine's
+    display name, whether it answered, and whether new entries arrive over
+    its subscription (remote_sessions). The address names the machine by its
+    key, ``machine_pub``; its display name is looked up for the viewer and
+    never used as a key."""
+    from tools.dashboard import fleet_machines, remote_view
 
-    refused = api_auth.require_global_api_authority(request)
-    if refused is not None:
-        return refused
     name, _, machine = address.rpartition("@")
-    if not _TMUX_NAME_RE.match(name or "") or not machine:
-        return JSONResponse({"error": "invalid session address"}, status_code=400)
-    machine_pub = await asyncio.to_thread(session_control_client.resolve_machine, machine)
+    machine_pub = target[1] if target[0] == remote_api.FLEET else None
     display = (await asyncio.to_thread(fleet_machines.label_for, machine_pub)
                if machine_pub else machine)
     if machine_pub:
         # Forwarded events name the session by its key: so does the tail.
         address = f"{name}@{machine_pub}"
-    query = {k: str(v) for k, v in request.query_params.items()
-             if k in remote_view.TAIL_QUERY_KEYS}
-    reply = await remote_view.fetch_tail(machine, name, project, query)
+    reply = await remote_view.read_tail(record, pieces)
     if not reply.get("ok"):
         refusal = reply.get("refusal")
         state = remote_view.refusal_state(refusal, reply.get("detail"))
@@ -7341,49 +7281,7 @@ async def _remote_session_tail(request, project: str, address: str):
     return JSONResponse(data)
 
 
-async def _inbound_session_tail(body: dict, peer: str) -> dict:
-    """session-control ``tail``: run this machine's own api_session_tail
-    for another machine of this fleet with the viewer's query, so every tail
-    mode behaves exactly as it does locally. Large replies stream."""
-    from urllib.parse import urlencode
-
-    from starlette.requests import Request as _Request
-
-    from tools.dashboard import remote_view
-    from tools.dashboard import session_control_client as scc
-    from tools.network.session_control import transfer_dir
-
-    name, project, query = body.get("session_id"), body.get("project"), body.get("query")
-    if not isinstance(name, str) or not _TMUX_NAME_RE.match(name):
-        return scc.refusal("invalid-session-id", "session_id")
-    if not isinstance(project, str) or not _TMUX_NAME_RE.match(project):
-        return scc.refusal("invalid-project", "project")
-    if not isinstance(query, dict) or any(
-            k not in remote_view.TAIL_QUERY_KEYS or not isinstance(v, str)
-            for k, v in query.items()):
-        return scc.refusal("invalid-query", "query")
-    scope = {
-        "type": "http", "method": "GET", "headers": [],
-        "path": f"/api/session/{project}/{name}/tail",
-        "query_string": urlencode(query).encode(),
-        "path_params": {"project": project, "session_id": name},
-    }
-    response = await api_session_tail(_Request(scope))
-    if response.status_code == 404:
-        return scc.refusal(scc.NO_SUCH_SESSION, name)
-    if response.status_code != 200:
-        return scc.refusal("tail-failed", response.body.decode("utf-8", "replace")[:300])
-    raw = bytes(response.body)
-    if len(raw) <= 192 * 1024:
-        return scc.ok({"tail": json.loads(raw)})
-    import secrets as _secrets
-
-    staged = transfer_dir() / f"tail-{_secrets.token_hex(16)}.json"
-    await asyncio.to_thread(staged.write_bytes, raw)
-    return scc.ok({"stream_file": str(staged), "stream_delete": True})
-
-
-@remote_api.remote("fleet", "org", session_field="session_id")
+@remote_api.remote("fleet", "org", session_field="session_id", present=_present_remote_tail)
 async def api_session_tail(request):
     """Tail JSONL entries for any session by project/session_id.
 
@@ -7393,8 +7291,6 @@ async def api_session_tail(request):
     """
     project = request.path_params["project"]
     session_id = request.path_params["session_id"]
-    if "@" in session_id:
-        return await _remote_session_tail(request, project, session_id)
     tail_lines_raw = request.query_params.get("tail_lines")
     tail_entries_raw = request.query_params.get("tail_entries")
     before_raw = request.query_params.get("before")
@@ -7834,33 +7730,6 @@ async def api_session_send(request):
     if not message:
         return JSONResponse({"error": "message is required"}, status_code=400)
 
-    machine = (body.get("machine") or "").strip()
-    if not machine and "@" in tmux_session:
-        tmux_session, _, machine = tmux_session.rpartition("@")
-    if machine:
-        # The viewer's input for a session on another fleet machine
-        # (graph://7eb29bc8-31a §9.2): operator authority, pasted as typed.
-        refused = api_auth.require_global_api_authority(request)
-        if refused is not None:
-            return refused
-        from tools.dashboard import session_control_client
-
-        reply = await session_control_client.request(machine, "send", {
-            "tmux_name": tmux_session, "kind": "input", "text": message})
-        if not reply.get("ok"):
-            status = 404 if reply.get("refusal") == "no-such-session" else 502
-            return JSONResponse(
-                {"error": reply.get("detail") or reply.get("refusal"),
-                 "refusal": reply.get("refusal")}, status_code=status)
-        # The same success shape as a local send: the outbox reads ``ok``,
-        # and without it every delivered remote message showed as failed
-        # until its transcript echo arrived.
-        resp = {"ok": True, "status": "sent", "tmux_session": tmux_session,
-                "machine": machine, "last_input_at": time.time()}
-        if body.get("client_id"):
-            resp["client_id"] = body["client_id"]
-        return JSONResponse(resp)
-
     try:
         exists = _tmux_session_exists(tmux_session)
     except FileNotFoundError:
@@ -8279,6 +8148,7 @@ async def api_session_share(request):
     return JSONResponse({"ok": True, "id": sid}, status_code=201)
 
 
+@remote_api.remote("fleet", "org", session_field="tmux_name")
 async def api_session_output(request):
     """GET /api/session/{tmux_name}/output/{path:path}
 
@@ -8294,13 +8164,10 @@ async def api_session_output(request):
     validate ``tmux_name`` shape so the glob below can't be coerced into
     matching unrelated run directories via metacharacters.
     """
+    # ``<name>@<machine>`` (a remote session's attachment tiles) never
+    # reaches here: @remote runs this same route on that machine.
     tmux_name = request.path_params["tmux_name"]
     rel_path = request.path_params["path"]
-    machine = request.query_params.get("m")
-    if "@" in tmux_name:
-        # <name>@<machine>: the address a remote session's viewer uses for
-        # its attachment tiles (graph://7eb29bc8-31a §9.6).
-        tmux_name, _, machine = tmux_name.rpartition("@")
 
     if not _TMUX_NAME_RE.match(tmux_name):
         return JSONResponse({"error": "invalid session name"}, status_code=400)
@@ -8314,33 +8181,6 @@ async def api_session_output(request):
     # Cross-org guard BEFORE the run-dir glob/stat/read (auto-49esb): a cross-org
     # session's files are refused as the same 404 a session with no run dir
     # returns, so existence never leaks.
-    if machine:
-        # A file from a session on another fleet machine
-        # (graph://7eb29bc8-31a §9.2 ``output``), streamed over
-        # session-control/1 into data/session-transfer, served once, removed.
-        refused = api_auth.require_global_api_authority(request)
-        if refused is not None:
-            return refused
-        from starlette.background import BackgroundTask
-        from tools.dashboard import session_control_client
-
-        reply = await session_control_client.request(
-            machine, "output", {"tmux_name": tmux_name, "path": rel_path},
-            timeout=60.0, stream=True)
-        result = reply.get("result") or {}
-        if not reply.get("ok") or not result.get("file"):
-            status = 404 if reply.get("refusal") in (
-                "no-such-session", "file-not-found") else 502
-            return JSONResponse({"error": reply.get("detail") or reply.get("refusal"),
-                                 "refusal": reply.get("refusal")}, status_code=status)
-        received = Path(result["file"])
-        mime, _ = mimetypes.guess_type(rel_path)
-        return FileResponse(
-            received, media_type=mime or "application/octet-stream",
-            headers={"Cache-Control": "no-store"},
-            background=BackgroundTask(lambda: received.unlink(missing_ok=True)),
-        )
-
     if _session_hidden_cross_org(request, dashboard_db.get_session(tmux_name)):
         return JSONResponse({"error": "session run dir not found"}, status_code=404)
 
@@ -8384,31 +8224,6 @@ def _resolve_session_output(tmux_name: str, rel_path: str) -> "Path | None":
         if candidate.is_file():
             return candidate
     return None
-
-
-async def _inbound_session_output(body: dict, peer: str) -> dict:
-    """session-control ``output``: stream one file from a session's
-    /workspace/output HERE to another machine of this fleet. The connector
-    streams it; this only authorizes and resolves."""
-    from tools.dashboard import session_control_client as scc
-    from tools.network.session_control import MAX_STREAM_BYTES
-
-    name, rel_path = body.get("tmux_name"), body.get("path")
-    if not isinstance(name, str) or not _TMUX_NAME_RE.match(name):
-        return scc.refusal("invalid-tmux-name", "tmux_name")
-    if (not isinstance(rel_path, str) or not rel_path or rel_path.startswith("/")
-            or ".." in Path(rel_path).parts):
-        return scc.refusal("invalid-path", "path")
-    candidate = await asyncio.to_thread(_resolve_session_output, name, rel_path)
-    if candidate is None:
-        return scc.refusal("file-not-found", f"{name}:{rel_path}")
-    size = candidate.stat().st_size
-    if size > MAX_STREAM_BYTES:
-        return scc.refusal("file-too-large", f"{size} bytes")
-    logger.info("session-control output %s:%s (%d bytes) to machine=%s",
-                name, rel_path, size, peer[:16])
-    return scc.ok({"name": candidate.name, "size": size,
-                   "stream_file": str(candidate)})
 
 
 async def api_session_label(request):
@@ -11115,15 +10930,16 @@ async def api_session_create(request):
     Host sessions return immediately, like workspace sessions.
 
     ``machine`` (optional): a fleet machine name or machine_pub. When it names
-    another machine, the create becomes a ``launch`` request over
-    session-control/1 (graph://7eb29bc8-31a §9.4) and that machine runs it
-    through this same path; only workspace (``project``) sessions, and only
-    with global operator authority. When it names an organization's runner,
-    this machine fills the launch's credentials from its own vault and sends
-    it to the runner over member-message/1 (auto-1qj12).
+    another machine, that machine runs this same route through the remote
+    API (graph://7eb29bc8-31a §9.4, graph://9642ab99-bae T5a); only workspace
+    (``project``) sessions, and only with global operator authority. When it
+    names an organization's runner, this machine fills the launch's
+    credentials from its own vault and sends it to the runner the same way
+    (auto-1qj12).
 
-    Called by an organization member through the remote API, it runs that
-    member's launch on this runner (:func:`_create_org_member_session`).
+    Called through the remote API, it runs the caller's launch here: an
+    organization member's on this runner (:func:`_create_org_member_session`),
+    or another fleet machine's (:func:`_create_fleet_caller_session`).
     """
     body = {}
     try:
@@ -11135,6 +10951,8 @@ async def api_session_create(request):
     caller = request.scope.get(remote_api.SCOPE_KEY) if hasattr(request, "scope") else None
     if caller is not None and caller.kind == remote_api.ORG:
         return await _create_org_member_session(body, caller)
+    if caller is not None:
+        return await _create_fleet_caller_session(body, caller)
     machine = body.get("machine")
     if machine:
         return await _create_remote_session(request, body)
@@ -11184,34 +11002,101 @@ async def _create_remote_session(request, body: dict):
         "account_org": body.get("account_org"),
         "operation_id": operation_id or _secrets.token_hex(16),
     }
-    reply = await session_control_client.request(
-        str(body["machine"]), "launch", launch, timeout=20.0)
-    if reply.get("refusal") in ("reply-timeout", "handshake-timeout"):
+    target = (remote_api.FLEET, machine_pub)
+    status, data, record = await remote_api.call_json(
+        target, "POST", "/api/session/create", launch)
+    if status is None and record.get("refusal") in (
+            "reply-timeout", "handshake-timeout", "reply-lost"):
         # The far machine may have launched and only the reply was lost:
         # ask once more with the SAME id, which returns that session.
-        reply = await session_control_client.request(
-            str(body["machine"]), "launch", launch, timeout=20.0)
-    if not reply.get("ok"):
+        status, data, record = await remote_api.call_json(
+            target, "POST", "/api/session/create", launch)
+    if status is None:
         from tools.dashboard import remote_view
 
         return JSONResponse(
-            {"error": reply.get("detail") or reply.get("refusal"),
-             "refusal": reply.get("refusal"), "at": reply.get("at"),
+            {"error": record.get("detail") or record.get("refusal"),
+             "refusal": record.get("refusal"), "at": record.get("at"),
              "machine": body["machine"]},
             status_code=502 if remote_view.refusal_state(
-                reply.get("refusal"), reply.get("detail")) in ("unreachable", "timeout")
+                record.get("refusal"), record.get("detail")) in ("unreachable", "timeout")
             else 409)
-    result = reply.get("result") or {}
+    data = data if isinstance(data, dict) else {}
+    if status != 202:
+        return JSONResponse({**data, "at": "peer", "machine": body["machine"]},
+                            status_code=status)
     return JSONResponse({
-        "tmux_name": result.get("tmux_name"),
+        "tmux_name": data.get("tmux_name"),
         "label": "",
         "type": "container",
         "pending": True,
-        "machine": result.get("machine") or body["machine"],
-        "machine_pub": result.get("machine_pub"),
+        "machine": data.get("machine") or body["machine"],
+        "machine_pub": data.get("machine_pub"),
         "operation_id": launch["operation_id"],
-        **({"repeated": True} if result.get("repeated") else {}),
+        **({"repeated": True} if data.get("repeated") else {}),
     }, status_code=202)
+
+
+_fleet_launch_lock: asyncio.Lock | None = None
+
+
+async def _create_fleet_caller_session(body: dict, caller) -> JSONResponse:
+    """A launch another machine of this fleet sent through the remote API
+    (graph://7eb29bc8-31a §9.4): exactly a local create, recorded as launched
+    by the machine the handshake proved -- ``caller.machine_pub``, never a
+    body field -- as ``launched_by`` / ``home_machine``. The same
+    ``operation_id`` returns the session it already started; one whose
+    session has ended is spent, so the caller mints a new one rather than
+    relaunching silently under the old id."""
+    global _fleet_launch_lock
+    from tools.dashboard import session_control_client as scc
+    from tools.dashboard import session_presence
+
+    def refuse(code: str, error: str, status: int) -> JSONResponse:
+        return JSONResponse({"error": error, "refusal": code}, status_code=status)
+
+    operation_id, project = body.get("operation_id"), body.get("project")
+    if not isinstance(operation_id, str) or not re.fullmatch(r"[0-9a-f]{32}", operation_id):
+        return refuse("bad-operation-id", "operation_id must be 32 lowercase hex", 400)
+    if not isinstance(project, str) or not project:
+        return refuse("missing-project", "project is required", 400)
+    if body.get("type", "container") != "container":
+        return refuse("launch-refused", "a remote launch is a workspace container", 400)
+    machine = await asyncio.to_thread(session_presence.local_machine)
+    names = await asyncio.to_thread(session_presence._machine_names)
+    here = {"machine_pub": machine.machine_pub if machine else None,
+            "machine": names.get(machine.machine_id) if machine else None}
+    if _fleet_launch_lock is None:
+        _fleet_launch_lock = asyncio.Lock()
+    async with _fleet_launch_lock:
+        existing = await asyncio.to_thread(dashboard_db.session_for_launch_op, operation_id)
+        if existing is not None:
+            if existing.get("state") in ("FAILED", "ENDED"):
+                return refuse(scc.LAUNCH_OP_SPENT,
+                              f"operation {operation_id} already launched "
+                              f"{existing['tmux_name']}, now {existing.get('state')}; "
+                              "retry with a new operation_id", 409)
+            return JSONResponse({"tmux_name": existing["tmux_name"], **here,
+                                 "repeated": True}, status_code=202)
+        launch = {"type": "container", "project": project}
+        for name in ("primer", "model", "harness", "account", "account_org"):
+            if isinstance(body.get(name), str) and body[name]:
+                launch[name] = body[name]
+        response = await _create_session_from_body(launch, provenance={
+            "launched_by": f"machine:{caller.machine_pub}",
+            "home_machine": caller.machine_pub, "launch_op_id": operation_id})
+    status = getattr(response, "status_code", 500)
+    try:
+        data = json.loads(getattr(response, "body", b"{}") or b"{}")
+    except ValueError:
+        data = {}
+    if status != 202 or not data.get("tmux_name"):
+        code = {"unknown-project": scc.WORKSPACE_UNAVAILABLE,
+                "workspace-config-error": scc.WORKSPACE_CONFIG_ERROR,
+                }.get(data.get("code"), scc.LAUNCH_REFUSED)
+        return refuse(code, str(data.get("error") or f"create returned {status}"), 409)
+    logger.info("fleet launch %s for machine %s", data["tmux_name"], caller.machine_pub[:12])
+    return JSONResponse({"tmux_name": data["tmux_name"], **here}, status_code=202)
 
 
 def _member_launch_credentials(proj, harness: str, model: str | None,
@@ -11349,30 +11234,24 @@ async def _launch_on_org_runner(body: dict, runner: dict) -> JSONResponse:
         launch["account"], launch["account_org"] = body["account"], body["account_org"]
     if primer_text:
         launch["primer_text"] = primer_text
-    payload = {"method": "POST", "path": "/api/session/create", "query": "",
-               "headers": {"content-type": "application/json"},
-               "body": base64.b64encode(json.dumps(launch).encode()).decode("ascii")}
-    del launch, carried
-    timeout = remote_api.DISPATCH_TIMEOUT_S + 5
-    reply = await member_message_client.request(runner, "api", payload, timeout=timeout)
-    if reply.get("refusal") in ("reply-timeout", "handshake-timeout", "reply-lost"):
+    del carried
+    target = (remote_api.ORG, runner)
+    status, data, record = await remote_api.call_json(
+        target, "POST", "/api/session/create", launch)
+    if status is None and record.get("refusal") in (
+            "reply-timeout", "handshake-timeout", "reply-lost"):
         # The runner may have launched and only the reply was lost: the same
         # operation_id returns that session.
-        reply = await member_message_client.request(runner, "api", payload, timeout=timeout)
-    del payload
-    if not reply.get("ok"):
-        return JSONResponse({"error": reply.get("detail") or reply.get("refusal"),
-                             "refusal": reply.get("refusal"), "at": reply.get("at"),
+        status, data, record = await remote_api.call_json(
+            target, "POST", "/api/session/create", launch)
+    del launch
+    if status is None:
+        return JSONResponse({"error": record.get("detail") or record.get("refusal"),
+                             "refusal": record.get("refusal"), "at": record.get("at"),
                              "machine": runner["machine_pub"]}, status_code=502)
-    result = reply.get("result") or {}
-    try:
-        data = json.loads(base64.b64decode(result.get("body") or ""))
-    except ValueError:
-        data = {}
-    status = int(result.get("status") or 502)
+    data = data if isinstance(data, dict) else {}
     if status != 202:
-        return JSONResponse({**(data if isinstance(data, dict) else {}),
-                             "at": "peer", "machine": runner["machine_pub"]},
+        return JSONResponse({**data, "at": "peer", "machine": runner["machine_pub"]},
                             status_code=status)
     return JSONResponse({"tmux_name": data.get("tmux_name"), "label": "", "type": "container",
                          "pending": True, "org": runner["org"],
@@ -11529,8 +11408,9 @@ async def _create_org_member_session(body: dict, caller) -> JSONResponse:
 async def _create_session_from_body(body: dict, request=None, provenance=None,
                                     *, workspace_org=None, carried=None, primer_text=None):
     """api_session_create for an already-parsed body, on THIS machine. Also
-    the executor of an inbound session-control ``launch`` (``request`` None:
-    a remote launch is always a workspace session, which never reads it).
+    the executor of a fleet machine's launch through the remote API
+    (``request`` None: a remote launch is always a workspace session, which
+    never reads it).
 
     ``provenance`` ({launched_by, home_machine, launch_op_id}) is recorded on
     the session row as soon as it is registered, before the lifecycle job is
@@ -15208,19 +15088,52 @@ async def api_sessions_presence(request):
 
 
 async def api_remote_machine_status(request):
-    """``status`` of another fleet machine over session-control/1
-    (graph://7eb29bc8-31a §9.2). Global authority only: driving the
-    operator's machines is the operator's authority, never an org session's.
-    Refusals are 200 with ``ok: false`` and a typed ``refusal``."""
+    """The status of another fleet machine: its ``GET /api/machine/status``
+    through the remote API (graph://9642ab99-bae T5a). Global authority
+    only: driving the operator's machines is the operator's authority, never
+    an org session's. Refusals are 200 with ``ok: false`` and a typed
+    ``refusal``."""
     refused = api_auth.require_global_api_authority(request)
     if refused is not None:
         return refused
-    from tools.dashboard import session_control_client
+    from tools.dashboard import fleet_machines, session_control_client as scc
 
     started = time.monotonic()
-    reply = await session_control_client.request(
-        request.path_params["machine"], "status", {})
+    named = request.path_params["machine"]
+    pub = await asyncio.to_thread(scc.resolve_machine, named)
+    reply = (await fleet_machines.remote_status(pub) if pub is not None else scc.refusal(
+        scc.UNKNOWN_MACHINE, f"{named!r} is not an active machine of this fleet", at="local"))
     return JSONResponse({**reply, "elapsed_ms": int((time.monotonic() - started) * 1000)})
+
+
+@remote_api.remote("fleet")
+async def api_machine_status(request):
+    """GET /api/machine/status -- who this machine is and what it is
+    running: its fleet identity and label, its live session count, its
+    resources and its dispatch limits. Another fleet machine reads it
+    through the remote API (the machine chooser, graph://7eb29bc8-31a §9.2)."""
+    refused = api_auth.require_global_api_authority(request)
+    if refused is not None:
+        return refused
+    from tools.dashboard import machine_resources, session_presence
+
+    machine = await asyncio.to_thread(session_presence.local_machine)
+    live = await asyncio.to_thread(dashboard_db.get_live_sessions)
+    names = await asyncio.to_thread(session_presence._machine_names)
+    try:
+        limits = await asyncio.to_thread(_resolved_dispatch_limits)
+    except Exception:
+        limits = {}
+    resources = await asyncio.to_thread(machine_resources.sample)
+    return JSONResponse({
+        "machine_pub": machine.machine_pub if machine else None,
+        "machine_id": machine.machine_id if machine else None,
+        "label": names.get(machine.machine_id) if machine else None,
+        "active": len(live),
+        "live_sessions": len(live),
+        "resources": resources,
+        "dispatch_limits": limits,
+    })
 
 
 async def page_search(request):
@@ -23109,6 +23022,7 @@ routes = [
     Route("/api/dao/recent_sessions", api_dao_recent_sessions),
     Route("/api/dao/session_status", api_dao_session_status),
     Route("/api/fleet/remote/{machine}/status", api_remote_machine_status),
+    Route("/api/machine/status", api_machine_status),
     Route("/api/fleet/launch-targets", api_fleet_launch_targets),
     Route("/api/sessions/presence", api_sessions_presence),
     Route("/api/worktrees", api_worktrees),
@@ -24572,36 +24486,25 @@ async def _activate_worker(reason: str) -> None:
             _session_presence_writer.start()
         except Exception:
             logger.exception("session presence writer failed to start")
-        # session-control/1 inbound: answer other fleet machines' requests
-        # (graph://7eb29bc8-31a §9.1), registered at activation, before this
-        # dashboard attaches to its connectors below.
+        # Requests other machines send here (graph://9642ab99-bae T5a): every
+        # remote operation is a call to an @remote route through the remote
+        # API's one ``api`` op, from a fleet machine (session-control/1) or a
+        # co-member (member-message/1); ``subscribe`` remains until the live
+        # event stream moves onto ``api`` (T5b). Registered at activation,
+        # before this dashboard attaches to its connectors below.
         try:
-            from tools.dashboard import (
-                remote_access_ops, remote_sessions, session_control_client)
+            from tools.dashboard import remote_sessions, session_control_client
             global _remote_subscriptions
-            session_control_client.install(
-                _resolved_dispatch_limits, _create_session_from_body,
-                ops={"send": _inbound_session_send, "stop": _inbound_session_stop,
-                     "output": _inbound_session_output,
-                     "tail": _inbound_session_tail,
-                     "subscribe": remote_sessions.subscribe_op(event_bus),
-                     # The remote API's one generic op (remote_api, b76a496e).
-                     "api": remote_api.fleet_op(app),
-                     # Remote access recovery from another fleet machine
-                     # (auto-fnj20): re-open enrollment, revoke a passkey.
-                     **remote_access_ops.ops()})
+            session_control_client.install({
+                "api": remote_api.fleet_op(app),
+                "subscribe": remote_sessions.subscribe_op(event_bus)})
             _remote_subscriptions = remote_sessions.Subscriptions(event_bus)
             _remote_subscriptions.start()
         except Exception:
             logger.exception("session-control inbound ops failed to install")
-        # member-message/1 inbound: answer co-members' messages to sessions
-        # here (auto-qrmlg.9).
         try:
             from tools.dashboard import member_message_client
-            member_message_client.install(
-                {"send": _inbound_member_send,
-                 # The remote API for organization members (remote_api).
-                 "api": remote_api.org_op(app)})
+            member_message_client.install({"api": remote_api.org_op(app)})
         except Exception:
             logger.exception("member-message inbound ops failed to install")
         # The local stream to each connector (graph://9642ab99-bae T8):

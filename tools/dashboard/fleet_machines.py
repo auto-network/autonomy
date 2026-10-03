@@ -32,13 +32,28 @@ _cache: dict[tuple[str, str], tuple[float, dict]] = {}
 _inflight: dict[tuple[str, str], asyncio.Future] = {}
 
 
-async def _ask(pub: str, op: str, *, now=None) -> dict:
-    """session-control *op* to *pub*, cached for CACHE_TTL_S, single-flight."""
+async def remote_status(pub: str, *, timeout: float = STATUS_TIMEOUT_S) -> dict:
+    """Machine *pub*'s ``GET /api/machine/status`` through the remote API
+    (graph://9642ab99-bae T5a), as a reply record: ``{ok: true, result}`` or
+    a typed refusal."""
+    from tools.dashboard import remote_api, session_control_client as scc
+
+    status, data, record = await remote_api.call_json(
+        (remote_api.FLEET, pub), "GET", "/api/machine/status", timeout=timeout)
+    if status is None:
+        return record
+    if status != 200 or not isinstance(data, dict):
+        return scc.refusal("status-failed", str((data or {}).get("error")
+                                                if isinstance(data, dict) else status),
+                           at="peer")
+    return scc.ok(data)
+
+
+async def _ask(pub: str, *, now=None) -> dict:
+    """Machine *pub*'s status, cached for CACHE_TTL_S, single-flight."""
     import time
 
-    from tools.dashboard import session_control_client
-
-    key = (pub, op)
+    key = (pub, "status")
     current = time.monotonic() if now is None else now
     hit = _cache.get(key)
     if hit is not None and current - hit[0] < CACHE_TTL_S:
@@ -49,8 +64,7 @@ async def _ask(pub: str, op: str, *, now=None) -> dict:
     future = asyncio.get_running_loop().create_future()
     _inflight[key] = future
     try:
-        reply = await session_control_client.request(
-            pub, op, {}, timeout=STATUS_TIMEOUT_S)
+        reply = await remote_status(pub)
         _cache[key] = (time.monotonic(), reply)
         future.set_result(reply)
         return reply
@@ -111,7 +125,7 @@ async def launch_targets() -> list[dict]:
 
     async def ask(pub: str) -> dict:
         label = _label(pub, roster, names)
-        reply = await _ask(pub, "status")
+        reply = await _ask(pub)
         base = {"machine_pub": pub, "label": label, "local": False}
         if not reply.get("ok"):
             return {**base, **machine_state(reply), "refusal": reply.get("refusal"),

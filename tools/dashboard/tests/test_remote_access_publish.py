@@ -135,7 +135,7 @@ def remote_api(tmp_path, monkeypatch):
                                verify_cookie=_verify_cookie, cookie_name=COOKIE)],
     )
     with TestClient(app, base_url="http://localhost:80") as client:
-        yield SimpleNamespace(client=client, service=service, remote_access=remote_access,
+        yield SimpleNamespace(client=client, app=app, service=service, remote_access=remote_access,
                               containers=containers, converged=converged, gateway=gateway,
                               certificates=certificates)
     GraphDB.close_all_pooled()
@@ -451,53 +451,74 @@ def test_reopen_and_close_enrollment_from_the_local_listener(remote_api):
 
 @pytest.fixture
 def fleet_peer(remote_api, monkeypatch):
-    """Another active machine of the fleet, reached over session-control."""
-    from tools.dashboard import remote_access_ops
+    """Another active machine of the fleet, reached through the remote API
+    (graph://9642ab99-bae T5a). In process the far machine is this same app,
+    dispatched as the fleet machine its handshake would have proved."""
+    from tools.dashboard import network_routes as nr
+    from tools.dashboard import session_control_client as scc
+    from tools.dashboard.tests import remote_loopback as loop
 
     PEER = "b1" * 32
     calls: list[tuple] = []
-    replies: dict[str, dict] = {}
-    monkeypatch.setattr(remote_access_ops, "is_this_machine",
+    monkeypatch.setattr(nr, "_is_this_machine",
                         lambda machine: None if machine == "nowhere" else machine != PEER)
-
-    async def forward(machine, op, body=None):
-        calls.append((machine, op, body or {}))
-        return replies.get(op, {"v": 1, "ok": True, "result": {}})
-    monkeypatch.setattr(remote_access_ops, "forward", forward)
-    return SimpleNamespace(pub=PEER, calls=calls, replies=replies)
+    monkeypatch.setattr(scc, "resolve_machine", lambda name, **_: PEER if name == PEER else None)
+    loop.install(monkeypatch, remote_api.app, calls=calls)
+    return SimpleNamespace(pub=PEER, calls=calls, caller=loop.CALLER_MACHINE)
 
 
 def test_a_fleet_machine_performs_the_operations_on_the_owning_machine(remote_api, fleet_peer):
-    from tools.dashboard import remote_access_ops
+    """Each operation runs its own route on the owning machine through the
+    remote API, which records the machine the handshake proved as the
+    opener, never a body field."""
+    from tools.dashboard import passkey_gate
 
     client = remote_api.client
-    fleet_peer.replies[remote_access_ops.STATUS_OP] = {"v": 1, "ok": True, "result": {"status": {"mode": "autonomy", "enrolled": 1}}}
-    status = client.get("/api/network/remote-access/status", params={"machine": fleet_peer.pub}, headers=_headers())
-    assert status.status_code == 200 and status.json()["status"] == {"mode": "autonomy", "enrolled": 1}
-    fleet_peer.replies[remote_access_ops.OPEN_OP] = {"v": 1, "ok": True, "result": {
-        "enrollment_url": "https://dashboard.peer.serve.auto.network/oauth2/enroll?token=t", "expires_at": 1}}
-    opened = client.post("/api/network/remote-access/enrollment/open", json={"machine": fleet_peer.pub}, headers=_headers())
-    assert opened.status_code == 200 and opened.json()["enrollment_url"].endswith("token=t")
-    closed = client.post("/api/network/remote-access/enrollment/close", json={"machine": fleet_peer.pub}, headers=_headers())
-    assert closed.status_code == 200
-    fleet_peer.replies[remote_access_ops.REVOKE_OP] = {"v": 1, "ok": False, "refusal": "unknown_credential"}
-    revoked = client.delete("/api/network/remote-access/gate/passkeys/bm9wZQ", params={"machine": fleet_peer.pub}, headers=_headers())
-    assert revoked.status_code == 404 and revoked.json()["error"] == "unknown_credential"
-    assert [c[:2] for c in fleet_peer.calls] == [
-        (fleet_peer.pub, remote_access_ops.STATUS_OP), (fleet_peer.pub, remote_access_ops.OPEN_OP),
-        (fleet_peer.pub, remote_access_ops.CLOSE_OP), (fleet_peer.pub, remote_access_ops.REVOKE_OP)]
-    assert fleet_peer.calls[-1][2] == {"credential_id": "bm9wZQ"}
-    # A peer that does not answer is a typed refusal, not a success.
-    fleet_peer.replies[remote_access_ops.OPEN_OP] = {"v": 1, "ok": False, "refusal": "personal-connector-unavailable", "detail": "down"}
-    down = client.post("/api/network/remote-access/enrollment/open", json={"machine": fleet_peer.pub}, headers=_headers())
-    assert down.status_code == 502 and down.json()["error"] == "personal-connector-unavailable"
+    machine = {"machine": fleet_peer.pub}
+    refused = client.post("/api/network/remote-access/enrollment/open", json=machine,
+                          headers=_headers())
+    assert refused.status_code == 409 and refused.json()["error"] == "not_published"
+    row = _publish(client, mode="autonomy").json()["remote_access"]
+    _enroll(remote_api)
+    status = client.get("/api/network/remote-access/status", params=machine, headers=_headers())
+    assert status.status_code == 200 and status.json()["status"]["enrolled"] == 1
+    opened = client.post("/api/network/remote-access/enrollment/open", json=machine,
+                         headers=_headers())
+    assert opened.status_code == 200
+    assert opened.json()["enrollment_url"].startswith(row["origin"] + "/oauth2/enroll?token=")
+    assert passkey_gate.record()["enrollment"]["opened_by"] == "fleet:" + fleet_peer.caller[:12]
+    closed = client.post("/api/network/remote-access/enrollment/close", json=machine,
+                         headers=_headers())
+    assert closed.status_code == 200 and passkey_gate.enrollment_state()["open"] is False
+    unknown = client.delete("/api/network/remote-access/gate/passkeys/bm9wZQ", params=machine,
+                            headers=_headers())
+    assert unknown.status_code == 404 and unknown.json()["error"] == "unknown_credential"
+    revoked = client.delete("/api/network/remote-access/gate/passkeys/Y3JlZC0x", params=machine,
+                            headers=_headers())
+    assert revoked.status_code == 200 and revoked.json()["enrolled"] == 0
+    assert [c[3] for c in fleet_peer.calls] == [
+        "/api/network/remote-access/enrollment/open", "/api/network/remote-access/status",
+        "/api/network/remote-access/enrollment/open", "/api/network/remote-access/enrollment/close",
+        "/api/network/remote-access/gate/passkeys/bm9wZQ",
+        "/api/network/remote-access/gate/passkeys/Y3JlZC0x"]
     # A machine this fleet does not know.
-    nowhere = client.post("/api/network/remote-access/enrollment/open", json={"machine": "nowhere"}, headers=_headers())
+    nowhere = client.post("/api/network/remote-access/enrollment/open", json={"machine": "nowhere"},
+                          headers=_headers())
     assert nowhere.status_code == 404 and nowhere.json()["error"] == "unknown_machine"
     # Naming this machine is the local path, not a forward.
-    _publish(client, mode="autonomy")
-    own = client.post("/api/network/remote-access/enrollment/open", json={"machine": "this-machine"}, headers=_headers())
-    assert own.status_code == 200 and len(fleet_peer.calls) == 5
+    own = client.post("/api/network/remote-access/enrollment/open",
+                      json={"machine": "this-machine"}, headers=_headers())
+    assert own.status_code == 200 and len(fleet_peer.calls) == 6
+
+
+def test_a_peer_that_does_not_answer_is_a_typed_refusal(remote_api, fleet_peer, monkeypatch):
+    from tools.dashboard.tests import remote_loopback as loop
+
+    loop.refusing(monkeypatch, {"v": 1, "ok": False, "refusal": "connector-call-failed",
+                                "detail": "down", "at": "local"})
+    down = remote_api.client.post("/api/network/remote-access/enrollment/open",
+                                  json={"machine": fleet_peer.pub}, headers=_headers())
+    assert down.status_code == 502 and down.json()["refusal"] == "connector-call-failed"
 
 
 def test_the_fleet_peer_path_is_still_refused_through_the_relay_route(remote_api, fleet_peer):
@@ -511,27 +532,3 @@ def test_the_fleet_peer_path_is_still_refused_through_the_relay_route(remote_api
         r = call()
         assert r.status_code == 403 and r.json()["error"] == "through_gateway"
     assert fleet_peer.calls == []
-
-
-def test_the_owning_machine_answers_a_fleet_peer_by_its_proven_identity(remote_api):
-    """The inbound ops: the peer the handshake proved is the recorded opener;
-    a machine not on the relay refuses to open; revoke maps its refusals."""
-    from tools.dashboard import passkey_gate, remote_access_ops
-
-    PEER = "c1" * 32
-    ops = remote_access_ops.ops()
-    refused = asyncio.run(ops[remote_access_ops.OPEN_OP]({}, PEER))
-    assert refused["ok"] is False and refused["refusal"] == "not_published"
-    row = _publish(remote_api.client, mode="autonomy").json()["remote_access"]
-    _enroll(remote_api)
-    opened = asyncio.run(ops[remote_access_ops.OPEN_OP]({}, PEER))
-    assert opened["ok"] is True and opened["result"]["enrollment_url"].startswith(row["origin"] + "/oauth2/enroll?token=")
-    assert passkey_gate.record()["enrollment"]["opened_by"] == "fleet:" + PEER[:12]
-    status = asyncio.run(ops[remote_access_ops.STATUS_OP]({}, PEER))
-    assert status["result"]["status"]["enrollment_url"] == opened["result"]["enrollment_url"]
-    assert asyncio.run(ops[remote_access_ops.CLOSE_OP]({}, PEER))["ok"] is True
-    assert passkey_gate.enrollment_state()["open"] is False
-    assert asyncio.run(ops[remote_access_ops.REVOKE_OP]({}, PEER))["refusal"] == "invalid_credential"
-    assert asyncio.run(ops[remote_access_ops.REVOKE_OP]({"credential_id": "bm9wZQ"}, PEER))["refusal"] == "unknown_credential"
-    revoked = asyncio.run(ops[remote_access_ops.REVOKE_OP]({"credential_id": "Y3JlZC0x"}, PEER))
-    assert revoked == {"v": 1, "ok": True, "result": {"enrolled": 0}}
