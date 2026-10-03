@@ -117,7 +117,7 @@
          :href="typeof workspaceStatusHref === 'function' ? workspaceStatusHref(s) : '/worktrees'"
          :title="typeof workspaceStatusTooltip === 'function' ? workspaceStatusTooltip(s) : 'Workspace has tracked changes'"
          @click.stop
-         class="text-xs text-amber-400 hover:text-amber-200 px-1"
+         class="sc-workspace-changes text-xs text-amber-400 hover:text-amber-200 px-1"
          style="display:none;">⌥</a>
       <!-- Merged org-glyph + actions button: paints org.color only when favicon is null.
            Enabled when showSessionActions is available and the session is either live or
@@ -247,7 +247,7 @@
          :href="typeof workspaceStatusHref === 'function' ? workspaceStatusHref(s) : '/worktrees'"
          :title="typeof workspaceStatusTooltip === 'function' ? workspaceStatusTooltip(s) : 'Workspace has tracked changes'"
          @click.stop
-         class="text-xs text-amber-400 hover:text-amber-200 px-1"
+         class="sc-workspace-changes text-xs text-amber-400 hover:text-amber-200 px-1"
          style="display:none;">⌥</a>
       <span class="sc-t3">
         <span class="sc-t3-val" :class="ctxWarn(s) ? 'warn' : ''" x-text="turnsStr(s)"></span>

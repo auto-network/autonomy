@@ -2,7 +2,9 @@
    Used by partials/dropdown-toggle.html. Originates from design
    acb2829b-4fc0-46fd-b1ff-060a2359dd3d (revision b39626f2). */
 
-.sort-wrap { position: relative; display: inline-block; }
+/* inline-flex, not inline-block: a block box lays the inline-flex button on
+   its inherited line box baseline, sitting it 1.5px low in the row. */
+.sort-wrap { position: relative; display: inline-flex; align-items: center; }
 
 .sort-toggle {
   display: inline-flex;
@@ -199,13 +201,6 @@
    so right:0 would push the menu past the left edge of the viewport.
    Anchor to the left instead and cap width to keep the menu on-screen. */
 @media (max-width: 767px) {
-  /* The page shell keeps a desktop-sized right gutter for general content.
-     This toolbar owns a right-aligned 18rem menu, so it needs the usable
-     viewport width rather than that inset content width: otherwise its +
-     control is aligned too far left and the menu falls off the left edge. */
-  .sessions-page-toolbar {
-    width: calc(100vw - 2rem - env(safe-area-inset-left) - env(safe-area-inset-right));
-  }
   .sort-toggle { padding: 6px 12px; font-size: 12px; }
   .sort-menu {
     left: 0;

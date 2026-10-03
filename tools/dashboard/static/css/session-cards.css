@@ -279,6 +279,28 @@
   -webkit-tap-highlight-color: transparent;
 }
 .sc-actions:hover { color: #e2e8f0; }
+/* The org glyph is the face of the session-actions button, and 16px is far
+   too small to tap. An invisible ::before grows the hit area to ~44px
+   without moving the glyph or the row. It reaches less far left, where the
+   row's other controls sit, and those controls are lifted above it, so a
+   tap on the Resume pill, the workspace-changes mark or a mission badge
+   reaches that control, never the menu. The button can no longer clip its
+   children (overflow clips hit-testing too), so the image rounds its own
+   corners instead. */
+button.sc-org.sc-actions {
+  position: relative;
+  z-index: 1;
+  overflow: visible;
+}
+button.sc-org.sc-actions .sc-org-img { border-radius: inherit; }
+.sc-resume-pill,
+.sc-workspace-changes,
+.sc-session-contribution { position: relative; z-index: 2; }
+button.sc-org.sc-actions::before {
+  content: '';
+  position: absolute;
+  top: -14px; right: -14px; bottom: -14px; left: -10px;
+}
 
 /* Title row */
 .sc-title {

@@ -896,6 +896,120 @@ class TestDesktopToolbarLayout:
             ab_raw("set", "viewport", "1440", "900")
 
 
+class TestPageGutterAndRowAlignment:
+    """One page gutter on both sides; controls in a row share a centerline."""
+
+    @pytest.mark.parametrize("width", [390, 1440])
+    def test_toolbar_and_cards_share_both_edges(self, h, width):
+        ab_raw("set", "viewport", str(width), "900")
+        edges = ab_eval_until("""
+            var toolbar = document.querySelector('[data-testid="sessions-page-toolbar"]');
+            var launch = toolbar && toolbar.querySelector('[data-testid="session-launch-dropdown"] > button');
+            var card = document.querySelector('[data-session-id="auto-test-alpha"]');
+            if (!toolbar || !launch || !card || !card.offsetWidth) return null;
+            var content = document.getElementById('content').getBoundingClientRect();
+            var tr = toolbar.getBoundingClientRect(), lr = launch.getBoundingClientRect();
+            var cr = card.getBoundingClientRect();
+            var cs = getComputedStyle(document.getElementById('content'));
+            return {toolbarLeft: tr.left, cardLeft: cr.left, toolbarRight: tr.right,
+                    cardRight: cr.right, launchRight: lr.right, contentLeft: content.left,
+                    padLeft: parseFloat(cs.paddingLeft), padRight: parseFloat(cs.paddingRight)};
+        """, lambda r: r is not None)
+        assert edges is not None
+        assert edges["padLeft"] == edges["padRight"], f"Asymmetric page gutter: {edges}"
+        assert abs(edges["toolbarLeft"] - edges["cardLeft"]) <= 1, edges
+        assert abs(edges["toolbarRight"] - edges["cardRight"]) <= 1, edges
+        if width < 768:
+            # Mobile: the narrow gutter the + button used to sit at alone.
+            assert edges["padLeft"] == 8, edges
+            assert abs(edges["launchRight"] - edges["cardRight"]) <= 1, (
+                "The create button does not share the cards' right edge: %s" % edges
+            )
+
+    def test_section_header_controls_share_a_centerline(self, h):
+        ab_raw("set", "viewport", "1440", "900")
+        rows = ab_eval_until("""
+            var heads = Array.from(document.querySelectorAll('h2'))
+              .filter(function (x) { return /Active Sessions|Recent Sessions/.test(x.textContent); });
+            if (heads.length < 2) return null;
+            return heads.map(function (head) {
+              var row = head.parentElement;
+              return Array.from(row.querySelectorAll('h2, .sort-toggle, button'))
+                .filter(function (e) { return e.offsetHeight && e.getClientRects().length; })
+                .map(function (e) { var b = e.getBoundingClientRect(); return b.top + b.height / 2; });
+            });
+        """, lambda r: r is not None)
+        assert rows is not None
+        for centers in rows:
+            assert max(centers) - min(centers) <= 0.5, f"Row controls are misaligned: {centers}"
+
+
+class TestCardActionsTapTarget:
+    def test_org_glyph_button_has_a_finger_sized_hit_area(self, h):
+        ab_raw("set", "viewport", "390", "900")
+        hits = ab_eval_until("""
+            var card = document.querySelector('[data-session-id="auto-test-alpha"]');
+            // A card renders one actions button per zoom layout; test the visible one.
+            var btn = card && Array.from(card.querySelectorAll('[data-testid="session-actions-btn"]'))
+              .find(function (b) { return b.offsetWidth; });
+            if (!btn) return null;
+            btn.scrollIntoView({block: 'center'});
+            var r = btn.getBoundingClientRect(), cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+            function hit(dx, dy) {
+              var e = document.elementFromPoint(cx + dx, cy + dy);
+              return !!(e && e.closest('[data-testid="session-actions-btn"]'));
+            }
+            return {glyph: r.width, up: hit(0, -18), down: hit(0, 18), right: hit(16, 0),
+                    left: hit(-14, 0)};
+        """, lambda r: r is not None)
+        assert hits is not None
+        assert hits["glyph"] <= 16, "The visible glyph should not have grown"
+        assert all(hits[k] for k in ("up", "down", "right", "left")), (
+            f"Taps near the org glyph miss the actions button: {hits}"
+        )
+
+    @pytest.mark.parametrize("zoom", ["compact", "normal"])
+    def test_resume_pill_right_edge_resumes(self, h, zoom):
+        """The enlarged hit area must not swallow the Resume pill beside it."""
+        ab_raw("set", "viewport", "390", "900")
+        result = ab_eval_until("""
+            var root = document.querySelector('[x-data="sessionsPage()"]');
+            var d = root && root._x_dataStack && root._x_dataStack[0];
+            if (!d || !d.recent.length) return null;
+            if (!window.__resumeSpy) {
+              window.__resumeSpy = {calls: 0};
+              d.resumeSession = function () { window.__resumeSpy.calls++; };
+            }
+            d.setZoom('%s');
+            d.recent.forEach(function (s) { s.resumable = true; });
+            var pill = Array.from(document.querySelectorAll('[data-testid="sc-resume-pill"]'))
+              .find(function (p) { return p.offsetWidth; });
+            if (!pill) return null;
+            pill.scrollIntoView({block: 'center'});
+            var r = pill.getBoundingClientRect();
+            var target = document.elementFromPoint(r.right - 1, r.top + r.height / 2);
+            var before = window.__resumeSpy.calls;
+            if (target) target.click();
+            var sheet = Alpine.store('actionSheet');
+            return {onPill: !!(target && target.closest('[data-testid="sc-resume-pill"]')),
+                    resumed: window.__resumeSpy.calls > before,
+                    menuOpened: !!(sheet && sheet.open)};
+        """ % zoom, lambda r: r is not None)
+        try:
+            assert result is not None, "No visible Resume pill on a resumable recent card"
+            assert result["onPill"] and result["resumed"], (
+                f"A tap on the Resume pill's right edge did not resume: {result}"
+            )
+            assert not result["menuOpened"], f"The tap opened the actions menu: {result}"
+        finally:
+            ab_eval("""
+                if (window.actionSheet) window.actionSheet.dismiss();
+                var d = document.querySelector('[x-data="sessionsPage()"]')._x_dataStack[0];
+                d.setZoom('normal');
+                return true;
+            """)
+
+
 class TestRecentSessions:
     """Recent sessions section shows historical sessions."""
 

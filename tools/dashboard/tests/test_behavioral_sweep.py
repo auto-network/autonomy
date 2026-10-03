@@ -12272,6 +12272,39 @@ class TestCoordinatorBoard:
         ids = [p["id"] for p in json.loads(body).get("plugins", [])]
         assert "coordinator-board" in ids
 
+    def test_mobile_tab_bar_stays_inside_the_page_gutter(self, browser, sweep_server):
+        """The sticky tab bar bleeds to the page edge with .page-bleed, which
+        follows --page-gutter; a hard-coded breakout wider than the mobile
+        gutter scrolls main sideways."""
+        _navigate_and_check("/sessions", "", wait_ms=600)
+        subprocess.run(["agent-browser", "set", "viewport", "390", "844"],
+                       capture_output=True, timeout=10)
+        time.sleep(0.5)
+        try:
+            result = _navigate_and_check("/coordinator", """
+                var main = document.getElementById('content');
+                var nav = document.querySelector('[data-testid="coordinator-fragment-root"] nav');
+                r.fragment_visible = !!document.querySelector('[data-testid="coordinator-fragment-root"]');
+                r.scroll_width = main.scrollWidth;
+                r.client_width = main.clientWidth;
+                if (nav) {
+                  var b = nav.getBoundingClientRect();
+                  r.nav_left = b.left; r.nav_right = b.right; r.viewport = window.innerWidth;
+                }
+            """, wait_ms=1500)
+        finally:
+            subprocess.run(["agent-browser", "set", "viewport", "1280", "900"],
+                           capture_output=True, timeout=10)
+            time.sleep(0.3)
+        assert result.get("fragment_visible"), f"Coordinator board did not render: {result}"
+        assert result.get("nav_left") is not None, f"Tab bar not found: {result}"
+        assert result["scroll_width"] <= result["client_width"], (
+            f"main scrolls horizontally at 390px: {result}"
+        )
+        assert result["nav_left"] >= 0 and result["nav_right"] <= result["viewport"], (
+            f"Tab bar overshoots the viewport: {result}"
+        )
+
     def test_dead_facade_endpoints_404(self, browser, sweep_server):
         """Acceptance #1 — the v1 ``/api/coordinator/*`` facade is gone.
 
