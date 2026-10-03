@@ -712,8 +712,13 @@ def choose(harness: str, *, account_id: str | None = None, alias: str | None = N
     *alias* is that alias when it names one; otherwise the weekly headroom
     closest to resetting unused (``_token_headroom_score``) when every candidate has a fresh reading (skipping exhausted
     ones), else a uniform random pick. ``(None, None)`` when nothing fits.
-    The caller then reads the chosen account's one credential."""
+    The caller then reads the chosen account's one credential.
+
+    An organization's shared accounts (*org*) are chosen by *account_id*
+    only: with no account named there is no pick, for every harness."""
     from tools.graph import harness_credentials as hv
+    if org is not None and not account_id:
+        return None, None
     accounts = hv.list_public(harness, org=org)
     if not accounts and org is None:
         # A dashboard that hot-reloaded this code has not run the startup
@@ -2466,8 +2471,10 @@ def launch_session(
     elif harness in ("codex", "grok"):
         from tools.graph import harness_credentials as _hv
         _chosen, _sel = choose(harness, account_id=account_id, org=account_org)
-        if _chosen is None and account_id:
-            print(f"  ERROR: account-not-launchable: {harness} account {account_id} "
+        if _chosen is None and (account_id or account_org):
+            print(f"  ERROR: account-not-launchable: {harness} account "
+                  f"{account_id or '(none named)'}"
+                  f"{' of organization ' + account_org if account_org else ''} "
                   f"is not a launchable account here (session '{name}')",
                   file=sys.stderr)
             return None

@@ -126,13 +126,13 @@ class _Registered(Exception):
     """The launch got past every refusal and began registering."""
 
 
-def _launch(monkeypatch, body, principal=None, workspace_org="autonomy"):
+def _launch(monkeypatch, body, principal=None, workspace_org="autonomy", harness="claude"):
     """Run a local launch of an *workspace_org* workspace as *principal* and
     return the refusal response, or ``"registered"`` once it gets past them."""
     from tools.dashboard import server
 
     monkeypatch.setattr(server.workspace_settings, "get_workspace",
-                        lambda p: SimpleNamespace(id=p, harness="claude",
+                        lambda p: SimpleNamespace(id=p, harness=harness,
                                                   graph_project=workspace_org))
     monkeypatch.setattr(harness_accounts, "check_account", lambda *a, **k: None)
 
@@ -171,6 +171,26 @@ def test_the_workspaces_own_organization_and_personal_accounts_still_launch(monk
     assert _launch(monkeypatch, {"account": "O1", "account_org": "autonomy"},
                    principal=OPERATOR) == "registered"
     assert _launch(monkeypatch, {"account": "A"}, principal=_org("beta")) == "registered"
+
+
+@pytest.mark.parametrize("harness", ["claude", "codex", "grok"])
+def test_an_organization_named_without_an_account_is_refused(monkeypatch, harness):
+    """Re-review of f5bfe6b80: account_org alone skipped the check, and the
+    Codex/Grok launcher then auto-picked from that organization's shared
+    accounts. Shared accounts are explicit-only, even the workspace's own."""
+    for org in ("beta", "autonomy"):
+        refused = _launch(monkeypatch, {"account_org": org}, harness=harness)
+        assert refused.status_code == 403, (harness, org)
+        assert json.loads(refused.body)["refusal"] == "account-not-launchable"
+
+
+@pytest.mark.parametrize("harness", ["claude", "codex", "grok"])
+def test_choose_never_auto_picks_from_a_named_organization(monkeypatch, harness):
+    def listed(*_a, **_k):
+        raise AssertionError("an organization's accounts were listed for an auto-pick")
+
+    monkeypatch.setattr(hv, "list_public", listed)
+    assert sl.choose(harness, org="beta") == (None, None)
 
 
 # ── the launcher honours the choice strictly ───────────────────────────────
