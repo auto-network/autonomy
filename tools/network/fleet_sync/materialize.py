@@ -67,7 +67,8 @@ class MaterializationReport:
     #: against its own signing key; never stored, never forwarded),
     #: ``settings_signature_pending`` (no organization genesis known to this
     #: store yet, so the record could not be rebuilt; parked for the drain),
-    #: and ``secondary_identity_conflict`` (see SecondaryIdentityConflict).
+    #: ``secondary_identity_conflict`` (see SecondaryIdentityConflict), and
+    #: ``settings_permanent_row`` (a tombstone for a permanent row, not applied).
     #: Named ``rejected_signatures`` for its original signed-settings use;
     #: the field now carries every reasoned rejection.
     rejected_signatures: tuple[tuple[str, tuple, str], ...] = ()
@@ -252,6 +253,60 @@ def _edge_id(mutation: Mutation) -> str:
     ).hexdigest()[:32]
 
 
+def _settings_tombstone_target(mutation: Mutation) -> tuple[str, list[object]]:
+    """The WHERE clause selecting the stored row a settings tombstone deletes.
+
+    The fifth logical address component is a synthetic row role; a SIGNED
+    row's address carries a sixth, its signer slot (the terminal persona),
+    and the tombstone must delete that slot only. Zipping the five-column
+    policy key strictly against the six-part address raised ValueError on the
+    first tombstone of a signed row (live 2026-09-29 18:37Z: SJC-2's autonomy
+    pull failed every round behind Home's deletion of one signed row)."""
+    address = tuple(mutation.address)
+    if len(address) not in (5, 6):
+        raise MaterializationError(
+            f"settings tombstone address has {len(address)} parts: {address!r}"
+        )
+    role = str(address[4])
+    if role != "base":
+        try:
+            row_id = role.rsplit(":", 1)[1]
+        except IndexError as exc:
+            raise MaterializationError(
+                f"invalid settings tombstone role: {role}"
+            ) from exc
+        return "id=?", [row_id]
+    clauses = ["set_id=?", "schema_revision=?", '"key"=?', "publication_state=?",
+               "supersedes IS NULL", "excludes IS NULL"]
+    params: list[object] = list(address[:4])
+    if len(address) == 6:
+        clauses.append("terminal_persona=?")
+        params.append(address[5])
+    else:
+        clauses.append("terminal_persona IS NULL")
+    return " AND ".join(clauses), params
+
+
+def _tombstones_permanent_row(conn: sqlite3.Connection, mutation: Mutation) -> bool:
+    """Whether a settings tombstone would delete a row its schema declares
+    permanent (``@append_only_log(permanent=True)``, auto-fiavo).
+
+    The set and revision are read from the STORED row the tombstone selects,
+    which is the base address itself for the base form and the row named by
+    id for a patch: a tombstone for a row not stored here deletes nothing, so
+    it is unaffected. The writer refuses these deletions; this is the same
+    refusal at ingest, so a peer running older code cannot remove one."""
+    from tools.graph import schemas
+
+    where, params = _settings_tombstone_target(mutation)
+    for set_id, revision in conn.execute(
+        "SELECT set_id, schema_revision FROM settings WHERE " + where, params,
+    ):
+        if schemas.declared_permanent(str(set_id), int(revision)):
+            return True
+    return False
+
+
 def _delete(conn: sqlite3.Connection, mutation: Mutation) -> None:
     policy = TABLE_POLICIES[mutation.table]
     if policy.kind in {PolicyKind.IMMUTABLE, PolicyKind.IMMUTABLE_PRUNABLE}:
@@ -270,37 +325,8 @@ def _delete(conn: sqlite3.Connection, mutation: Mutation) -> None:
         return
     row = _row(mutation)
     if mutation.table == "settings":
-        # The fifth logical address component is a synthetic row role; a
-        # SIGNED row's address carries a sixth, its signer slot (the
-        # terminal persona), and the tombstone must delete that slot only.
-        # Zipping the five-column policy key strictly against the six-part
-        # address raised ValueError on the first tombstone of a signed row
-        # (live 2026-09-29 18:37Z: SJC-2's autonomy pull failed every round
-        # behind Home's deletion of one signed row).
-        address = tuple(mutation.address)
-        if len(address) not in (5, 6):
-            raise MaterializationError(
-                f"settings tombstone address has {len(address)} parts: {address!r}"
-            )
-        role = str(address[4])
-        if role != "base":
-            try:
-                row_id = role.rsplit(":", 1)[1]
-            except IndexError as exc:
-                raise MaterializationError(
-                    f"invalid settings tombstone role: {role}"
-                ) from exc
-            conn.execute("DELETE FROM settings WHERE id=?", (row_id,))
-            return
-        clauses = ["set_id=?", "schema_revision=?", '"key"=?', "publication_state=?",
-                   "supersedes IS NULL", "excludes IS NULL"]
-        params: list[object] = list(address[:4])
-        if len(address) == 6:
-            clauses.append("terminal_persona=?")
-            params.append(address[5])
-        else:
-            clauses.append("terminal_persona IS NULL")
-        conn.execute("DELETE FROM settings WHERE " + " AND ".join(clauses), params)
+        where, params = _settings_tombstone_target(mutation)
+        conn.execute("DELETE FROM settings WHERE " + where, params)
         return
     # Tombstones carry no values, so their logical address supplies keys.
     if not row:
@@ -639,6 +665,10 @@ def _payload_is_genesis(payload: object) -> bool:
 SIGNATURE_FINAL_REASONS = ("settings_signature_invalid", "settings_signer_stale")
 SIGNER_PENDING_PREFIX = "settings_signer_"
 UNSIGNED_REASON = "settings_unsigned"
+#: A tombstone that would delete a row its schema declares permanent
+#: (``@append_only_log(permanent=True)``: the fleet rosters). Final: the row
+#: stays, and the tombstone is never applied or retried.
+PERMANENT_ROW_REASON = "settings_permanent_row"
 #: THIS code could not rebuild the envelope (EnvelopeFormatError): a
 #: receiver whose encoder is behind the writer's, not a bad signature.
 #: Drainable: a code update turns it into a landing. Live 2026-09-29
@@ -826,6 +856,12 @@ def materialize(
             )
             for mutation in ordered:
                 if mutation.tombstone:
+                    if table == "settings" and _tombstones_permanent_row(conn, mutation):
+                        rejected.append((
+                            mutation.table, tuple(mutation.address),
+                            PERMANENT_ROW_REASON,
+                        ))
+                        continue
                     _delete(conn, mutation)
                     deleted += 1
                     continue
