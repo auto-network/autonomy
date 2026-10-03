@@ -55,8 +55,9 @@ def test_the_request_names_the_slot_from_the_roster_row(monkeypatch):
     target = mmc.resolve_target("auto-1", "sjc-2", rows=ROWS)
     reply = asyncio.run(mmc.request(target, "send", {"text": "hi"}))
     assert reply["ok"] is True
-    assert seen["org"] == "anchore" and seen["op"] == "member-message-request"
-    assert (seen["args"]["genesis"], seen["args"]["persona_pub"], seen["args"]["machine"]) == (GENESIS, BOB, M_B)
+    # The one peer session's request, in the organization's scope.
+    assert seen["org"] == "anchore" and seen["op"] == "session-control-request"
+    assert (seen["args"]["genesis"], seen["args"]["persona_pub"], seen["args"]["machine_pub"]) == (GENESIS, BOB, M_B)
     assert seen["args"]["body"] == {"text": "hi"}
 
 

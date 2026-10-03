@@ -33,36 +33,29 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-import time
 from datetime import datetime, timezone
 from typing import Awaitable, Callable
 
+# The one peer session's records, codes and request (graph://9642ab99-bae
+# T3); the codes are re-exported for this module's callers.
+from tools.dashboard.session_control_client import (  # noqa: F401
+    CONNECTOR_CALL_FAILED,
+    CONNECTOR_REFUSED,
+    NO_SUCH_SESSION,
+    OP_FAILED,
+    UNKNOWN_OP,
+    ok,
+    peer_request,
+    refusal,
+)
+
 logger = logging.getLogger(__name__)
 
-VERSION = 1
 _HEX64 = re.compile(r"[0-9a-f]{64}")
 #: Largest text a member send may paste.
 MAX_SEND_BYTES = 256 * 1024
 
-CONNECTOR_CALL_FAILED = "connector-call-failed"     # this dashboard could not reach the org connector's local stream
-CONNECTOR_REFUSED = "connector-refused-request"     # the connector answered but did not run the request
 UNKNOWN_TARGET = "unknown-target"                   # no co-member roster row names that session on that machine
-NO_SUCH_SESSION = "no-such-session"
-UNKNOWN_OP = "unknown-op"
-OP_FAILED = "op-failed"
-
-
-def refusal(reason: str, detail: str = "", *, at: str | None = None) -> dict:
-    out = {"v": VERSION, "ok": False, "refusal": reason}
-    if detail:
-        out["detail"] = detail[:300]
-    if at is not None:
-        out["at"] = at
-    return out
-
-
-def ok(result: dict) -> dict:
-    return {"v": VERSION, "ok": True, "result": result}
 
 
 # ── organizations and targets ──────────────────────────────────────────────
@@ -135,26 +128,10 @@ async def request(target: dict, op: str, body: dict | None = None, *,
     genesis = await asyncio.to_thread(genesis_of, target["org"])
     if genesis is None:
         return refusal(UNKNOWN_TARGET, f"no ledger for organization {target['org']!r}", at="local")
-    args = {"genesis": genesis, "persona_pub": target["persona_pub"],
-            "machine": target["machine_pub"], "op": op, "body": body or {},
-            "timeout": timeout}
-    started = time.monotonic()
-    try:
-        from tools.dashboard import connector_link
-
-        reply = await connector_link.call(
-            target["org"], "member-message-request", args, timeout=timeout + 10.0)
-    except Exception as exc:
-        return refusal(CONNECTOR_CALL_FAILED, f"{type(exc).__name__}: {exc}", at="local")
-    finally:
-        logger.info("member-message request op=%s org=%s to=%s@%s total_ms=%.0f",
-                    op, target["org"], target["persona_pub"][:12], target["machine_pub"][:12],
-                    (time.monotonic() - started) * 1000)
-    if not (isinstance(reply, dict) and reply.get("ok") is True
-            and isinstance(reply.get("reply"), dict)):
-        detail = reply.get("error") if isinstance(reply, dict) else repr(reply)
-        return refusal(CONNECTOR_REFUSED, str(detail), at="local")
-    return reply["reply"]
+    return await peer_request(target["org"], {
+        "genesis": genesis, "persona_pub": target["persona_pub"],
+        "machine_pub": target["machine_pub"], "op": op, "body": body or {},
+        "timeout": timeout}, timeout=timeout + 10.0)
 
 
 async def remote_crosstalk(name: str, machine: str, text: str, *,

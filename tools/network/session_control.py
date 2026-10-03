@@ -1,10 +1,17 @@
-"""session-control/1: remote session control between the operator's machines.
+"""The one peer session: requests to the operator's machines and to co-members.
 
-Connector-side half (graph://7eb29bc8-31a §9.1, bead auto-99ioi). A
-session-control pair is a relay-brokered directed pair of its own capability;
-inside it the fleet handshake runs with a ``session:control`` delegation
-(FleetAuthenticator(scope="session:control")), and then the pair is the ONE
-peer connection to that machine (graph://9642ab99-bae): every request on it
+Connector-side half (graph://7eb29bc8-31a §9.1, bead auto-99ioi). A peer
+connection is a relay-brokered directed pair of its scope's capability with
+that scope's handshake inside it (:class:`Scope`, graph://9642ab99-bae T3):
+
+* the personal scope (:data:`PERSONAL`): ``session-control/1`` pairs on the
+  personal tunnel, the fleet handshake with a ``session:control`` delegation
+  (FleetAuthenticator(scope="session:control"));
+* an organization's scope (member_message.OrgScope): ``member-message/1``
+  pairs on that organization's tunnel, the org hello, confirmed membership.
+
+Either way the pair is the ONE peer connection to that machine in that
+scope (graph://9642ab99-bae): every request on it
 is an id-tagged record, any number in flight, and its reply is one or more
 id-tagged chunks, the last carrying the ``end`` flag (relaykit connector
 REQUEST_ID_PREFIX and the STREAM_FINAL flag); ``cancel {id}`` stops one::
@@ -50,6 +57,7 @@ from tools.network.fleet_sync_channel import (
     HANDSHAKE_REFUSALS,
     FleetAuthenticator,
     FleetHandshakeRefused,
+    HandshakeError,
     authenticate_fleet_transport,
     serve_fleet_transport,
 )
@@ -73,6 +81,9 @@ from tools.network.relaykit.fleet_stream import (
 logger = logging.getLogger("fleet.session_control")
 
 SESSION_CONTROL_VERSION = 1
+#: The personal scope's pool key: the operator's own fleet. An organization's
+#: connections are keyed by its genesis (member_message.OrgScope).
+SCOPE_PERSONAL = "personal"
 #: Largest request or reply body, JSON-encoded.
 MAX_RECORD_BYTES = 256 * 1024
 #: How long an inbound request waits for the dashboard to answer it.
@@ -334,6 +345,82 @@ def session_authenticator(runtime) -> FleetAuthenticator:
     )
 
 
+# ── scopes ───────────────────────────────────────────────────────────────────
+
+
+class Scope:
+    """What differs between the scopes one peer session serves
+    (graph://9642ab99-bae T3): the relay capability its pairs ride, the
+    authenticator its handshake runs, how a target's slot is found, and what
+    the serving side admits on each request. Everything else -- the pool,
+    the connection, ids, chunked replies, the broker, revocation -- is one
+    code path.
+
+    This is the personal scope: the operator's own machines, admitted by the
+    fleet handshake with a ``session:control`` delegation. The organization
+    scope (member_message.OrgScope) is the other: co-members, admitted by
+    the org hello with confirmed membership.
+    """
+
+    #: The pool key's scope part.
+    name = SCOPE_PERSONAL
+    #: The connector attribute holding this capability's pair adapter.
+    adapter = "session_streams"
+    #: The dashboard handler that answers this scope's inbound requests.
+    inbound = "session-control"
+    not_negotiated = NOT_NEGOTIATED
+    #: What a target may say in place of its hello.
+    peer_refusal_codes = PEER_REFUSAL_CODES
+    #: The code for an exception no other path names.
+    failed = FAILED
+    #: The code a non-typed handshake failure is reported with; None: the
+    #: pair closes without one.
+    hello_refused: Optional[str] = None
+
+    def authenticator(self, runtime):
+        return session_authenticator(runtime)
+
+    async def slot(self, connector, runtime, machine_pub: str, persona_pub: Optional[str],
+                   timeout: float, resolve_slot=None) -> tuple[str, str]:
+        """``(persona_pub, slot machine)`` to open the pair to."""
+        if resolve_slot is None:
+            from tools.network.fleet_relay_carrier import resolve_peer_slot as resolve_slot
+        try:
+            slot, _source = await resolve_slot(connector, runtime, machine_pub, timeout=timeout)
+        except ConnectionError as exc:
+            # PeerSlotError names its reason; any other ConnectionError is
+            # the relay's slot list failing to load.
+            raise SessionControlError(
+                getattr(exc, "reason", None) or SLOT_LOOKUP_FAILED, str(exc)) from exc
+        return slot
+
+    def reached(self, authenticator, machine_pub: str) -> Optional[str]:
+        """Whom the handshake proved beyond the machine (an org persona)."""
+        return None
+
+    def check_target(self, reached: Optional[str], persona_pub: Optional[str]) -> None:
+        """Refuse a request addressed to someone other than the connection
+        reached. The personal scope addresses machines only."""
+
+    # The serving side.
+
+    def serving(self, runtime) -> dict:
+        """What serve_fleet_transport admits a hello with, for an offer that
+        arrives now; raises SessionControlError to refuse the pair."""
+        return {"authenticator": session_authenticator(runtime)}
+
+    def admit(self, runtime, client_pub: str, extra: dict) -> dict:
+        """Check, on each request, that the sender is still admitted: this
+        machine's own grant and the sender's roster membership, from the live
+        runtime. Returns what the handshake proved beyond the machine, for
+        the dashboard; raises a typed refusal."""
+        session_authenticator(runtime).authorize(client_pub)
+        return {}
+
+
+PERSONAL = Scope()
+
+
 # ── inbound: pairs another machine opened to this one ─────────────────────────
 
 
@@ -427,7 +514,8 @@ class InboundBroker:
         self._reply_timeout = reply_timeout
 
     async def submit(self, op: str, body: dict, *, peer_machine_pub: str,
-                     timing: Optional[dict] = None, **proved) -> dict:
+                     timing: Optional[dict] = None, capability: Optional[str] = None,
+                     **proved) -> dict:
         """Hand one request to the dashboard and wait for its reply. *proved*
         carries what the pair's hello proved beyond the machine (a
         member-message pair adds ``org`` and ``persona_pub``). *timing*, when
@@ -437,7 +525,7 @@ class InboundBroker:
             return refusal(BUSY, "too many requests waiting for the dashboard")
         self._in_flight += 1
         try:
-            return await (self._link or dashboard).call(self.capability, {
+            return await (self._link or dashboard).call(capability or self.capability, {
                 "id": secrets.token_hex(16), "op": op, "body": body,
                 "peer_machine_pub": peer_machine_pub, "received_at": time.time(),
                 **proved,
@@ -451,24 +539,24 @@ inbound = InboundBroker("session-control")
 
 
 def session_control_offer_handler(
-    runtime, broker: InboundBroker = inbound,
+    runtime, broker: InboundBroker = inbound, scope: Scope = PERSONAL,
 ) -> Callable[[FleetStreamEndpoint], Awaitable[bool]]:
-    """The connector's ``session_control_offer``: accept an inbound pair only
-    while this process holds a session:control credential, then serve the
-    session:control handshake and one request on it."""
+    """A connector's offer handler for *scope*'s pairs: accept an inbound
+    pair only while this process can admit the scope's hello, then serve the
+    handshake and every request on the connection."""
     tasks: set = set()
 
     async def on_offer(endpoint: FleetStreamEndpoint) -> bool:
         try:
-            authenticator = session_authenticator(runtime)
+            serving = scope.serving(runtime)
         except SessionControlError as exc:
             # Accept the pair only to say why, in place of a hello: a bare
             # decline reaches the requester as a reset with no reason.
-            logger.info("session-control offer refused: %s", exc.refusal)
+            logger.info("%s offer refused: %s", scope.inbound, exc.refusal)
             task = asyncio.create_task(
                 _refuse_pair(endpoint, exc.refusal, exc.detail))
         else:
-            task = asyncio.create_task(_serve(endpoint, authenticator, broker, runtime))
+            task = asyncio.create_task(_serve(endpoint, scope, serving, broker, runtime))
         tasks.add(task)
         task.add_done_callback(tasks.discard)
         return True
@@ -502,8 +590,9 @@ async def _refuse_pair(endpoint: FleetStreamEndpoint, code: str, detail: str) ->
             await endpoint.close()
 
 
-#: Served connections: endpoint -> the peer machine its requests proved.
-_served: dict[FleetStreamEndpoint, str] = {}
+#: Served connections: endpoint -> (the peer machine its requests proved,
+#: its scope, what its handshake proved beyond the machine).
+_served: dict[FleetStreamEndpoint, tuple] = {}
 _revocation_task: Optional[asyncio.Task] = None
 #: How often the serving side re-checks that each connected peer is still
 #: admitted (lifecycle rule 8). The runtime's roster has no change event; a
@@ -514,12 +603,12 @@ REVOCATION_CHECK_S = 5.0
 async def _close_revoked(runtime) -> int:
     """Close every served connection whose peer is no longer admitted."""
     closed = 0
-    for endpoint, client_pub in list(_served.items()):
+    for endpoint, (client_pub, scope, extra) in list(_served.items()):
         try:
-            session_authenticator(runtime).authorize(client_pub)
+            scope.admit(runtime, client_pub, extra)
         except (SessionControlError, FleetHandshakeRefused) as exc:
-            logger.info("session-control connection from %s closed: no longer admitted (%s)",
-                        client_pub[:12], getattr(exc, "refusal", exc))
+            logger.info("%s connection from %s closed: no longer admitted (%s)",
+                        scope.inbound, client_pub[:12], getattr(exc, "refusal", exc))
             _served.pop(endpoint, None)
             with contextlib.suppress(Exception):
                 await endpoint.close()
@@ -541,7 +630,7 @@ def _watch_revocations(runtime) -> None:
     _revocation_task = asyncio.get_running_loop().create_task(loop())
 
 
-async def _serve(endpoint: FleetStreamEndpoint, authenticator: FleetAuthenticator,
+async def _serve(endpoint: FleetStreamEndpoint, scope: Scope, serving: dict,
                  broker: InboundBroker, runtime=None) -> None:
     await endpoint.ready.wait()
     if endpoint.closed.is_set():
@@ -555,35 +644,32 @@ async def _serve(endpoint: FleetStreamEndpoint, authenticator: FleetAuthenticato
         hello_sent = True
         await endpoint.send(message)
 
-    async def handler(_token, message, client_pub, **_extra):
-        # The sender is the machine the handshake proved, never a field of
-        # the request.
+    async def handler(_token, message, client_pub, **extra):
+        # The sender is who the handshake proved, never a field of the
+        # request.
         try:
             request = parse_request(message)
-            # A channel stays open across requests: this machine's own grant
-            # and the sender's roster membership are checked on each one, not
-            # only at the handshake, and a failure is answered by its code.
-            # Built from the live runtime each time: the one made at the
-            # offer holds the roster and grant as they were then.
-            (session_authenticator(runtime) if runtime is not None
-             else authenticator).authorize(client_pub)
+            # A channel stays open across requests: the sender's admission is
+            # checked on each one, not only at the handshake, from the live
+            # runtime, and a failure is answered by its code.
+            proved = scope.admit(runtime, client_pub, extra)
         except (SessionControlError, FleetHandshakeRefused) as exc:
             return encode(refusal(exc.refusal, exc.detail))
         if endpoint not in _served:
-            _served[endpoint] = client_pub
+            _served[endpoint] = (client_pub, scope, extra)
             _watch_revocations(runtime)
-        if request["op"] == "subscribe":
+        if request["op"] == "subscribe" and scope is PERSONAL:
             return await _accept_subscription(request, client_pub, broker, endpoint)
         submitted = time.monotonic()
         timing: dict = {}
         reply = await broker.submit(
             request["op"], request["body"], peer_machine_pub=client_pub,
-            timing=timing)
-        # wait_ms: queued until this machine's dashboard picked it up (None:
-        # never); run_ms: picked up until answered. A stall names its cause.
-        logger.info("session-control served op=%s from=%s dashboard_ms=%.0f "
-                    "wait_ms=%s run_ms=%s ok=%s",
-                    request["op"], client_pub[:12],
+            timing=timing, capability=scope.inbound, **proved)
+        # wait_ms: until the request was written to the dashboard's stream
+        # (None: no dashboard took it); run_ms: written until answered.
+        logger.info("%s served op=%s from=%s dashboard_ms=%.0f "
+                    "wait_ms=%s run_ms=%s ok=%s", scope.inbound,
+                    request["op"], (proved.get("persona_pub") or client_pub)[:12],
                     (time.monotonic() - submitted) * 1000,
                     timing.get("wait_ms"), timing.get("run_ms"), reply.get("ok"))
         result = reply.get("result") if reply.get("ok") else None
@@ -606,22 +692,39 @@ async def _serve(endpoint: FleetStreamEndpoint, authenticator: FleetAuthenticato
             return encode(refusal(exc.refusal, exc.detail))
 
     async def close(**_kwargs):
+        # A close with a code ends a connection whose peer is no longer
+        # admitted, right after its request was refused. The refusal must
+        # reach the peer first: a reset can overtake data at the relay, so
+        # half-close (ordered after the data) and give the peer the linger
+        # to read it and close its end, as a pre-handshake refusal does.
+        with contextlib.suppress(Exception):
+            await endpoint.half_close()
+            await asyncio.wait_for(endpoint.closed.wait(), REFUSAL_LINGER_S)
         await endpoint.close()
 
     try:
         await serve_fleet_transport(
             token=endpoint.session, recv=endpoint.recv, send=send,
-            handler=handler, close=close, authenticator=authenticator,
+            handler=handler, close=close, **serving,
         )
-    except FleetHandshakeRefused as exc:
-        # The requester's hello failed one of our checks: tell it which.
-        logger.info("session-control hello refused: %s", exc.refusal)
-        if not hello_sent and not endpoint.closed.is_set():
-            await _send_refusal(endpoint, exc.refusal, exc.detail)
+    except HandshakeError as exc:
+        # The requester's hello failed one of our checks: tell it which. A
+        # typed fleet refusal keeps its code; an org-hello refusal (no
+        # channel for the org, a persona not in the adopted member set, a
+        # stale proof) is the scope's hello_refused, with the check's words.
+        code = getattr(exc, "refusal", None) or scope.hello_refused
+        if code is None:
+            logger.warning("%s pair %s ended with an error", scope.inbound,
+                           endpoint.pair_id[:8], exc_info=True)
+        else:
+            detail = getattr(exc, "detail", None) or str(exc)
+            logger.info("%s hello refused: %s", scope.inbound, code)
+            if not hello_sent and not endpoint.closed.is_set():
+                await _send_refusal(endpoint, code, detail)
     except (FleetStreamClosed, ConnectionError):
         pass
     except Exception:
-        logger.warning("session-control pair %s ended with an error",
+        logger.warning("%s pair %s ended with an error", scope.inbound,
                        endpoint.pair_id[:8], exc_info=True)
     finally:
         _served.pop(endpoint, None)
@@ -754,10 +857,11 @@ class _PeerRefusal(SessionControlError):
 
 @contextlib.asynccontextmanager
 async def _open_channel(connector, runtime, machine_pub: str, timeout: float,
-                        resolve_slot=None, timing: Optional[dict] = None):
+                        resolve_slot=None, timing: Optional[dict] = None, *,
+                        scope: "Scope" = None, persona_pub: Optional[str] = None):
     """Open a directed stream to *machine_pub* through this connector's relay
-    tunnel and run the session:control handshake on it; yields the
-    authenticated channel and resets the stream on exit. Failures raise
+    tunnel and run *scope*'s handshake on it (personal by default); yields
+    ``(channel, endpoint, reached)`` and resets the stream on exit. Failures raise
     SessionControlError (decided here), _PeerRefusal (the target's refusal)
     or FleetHandshakeRefused (our check of the target's hello).
 
@@ -775,14 +879,15 @@ async def _open_channel(connector, runtime, machine_pub: str, timeout: float,
         timing[f"{name}_ms"] = round((now - mark) * 1000)
         step, mark = next_step, now
 
+    scope = PERSONAL if scope is None else scope
     try:
         async with _open_channel_steps(connector, runtime, machine_pub, timeout,
-                                       resolve_slot, done) as opened:
+                                       resolve_slot, done, scope, persona_pub) as opened:
             yield opened
     except BaseException as exc:
         if step != "open":
-            logger.info("session-control open to=%s failed at=%s after_ms=%.0f %s reason=%s",
-                        machine_pub[:12], step, (time.monotonic() - mark) * 1000,
+            logger.info("%s open to=%s failed at=%s after_ms=%.0f %s reason=%s",
+                        scope.inbound, machine_pub[:12], step, (time.monotonic() - mark) * 1000,
                         _steps(timing),
                         getattr(exc, "refusal", None) or type(exc).__name__)
         raise
@@ -790,32 +895,25 @@ async def _open_channel(connector, runtime, machine_pub: str, timeout: float,
 
 @contextlib.asynccontextmanager
 async def _open_channel_steps(connector, runtime, machine_pub: str, timeout: float,
-                              resolve_slot, done):
-    adapter = getattr(connector, "session_streams", None)
+                              resolve_slot, done, scope: "Scope", persona_pub: Optional[str]):
+    adapter = getattr(connector, scope.adapter, None)
     if adapter is None:
-        # The relay did not negotiate session-control/1 on this tunnel,
+        # The relay did not negotiate the scope's capability on this tunnel,
         # which is what a relay that predates it looks like.
         raise SessionControlError(
-            NOT_NEGOTIATED, "the relay did not negotiate session-control/1")
-    authenticator = session_authenticator(runtime)
-    if resolve_slot is None:
-        from tools.network.fleet_relay_carrier import resolve_peer_slot as resolve_slot
-    try:
-        (persona_pub, slot_machine), _source = await resolve_slot(
-            connector, runtime, machine_pub, timeout=timeout)
-    except ConnectionError as exc:
-        # PeerSlotError names its reason; any other ConnectionError is
-        # the relay's slot list failing to load.
-        raise SessionControlError(
-            getattr(exc, "reason", None) or SLOT_LOOKUP_FAILED, str(exc)) from exc
+            scope.not_negotiated, f"the relay did not negotiate {scope.inbound}/1")
+    authenticator = scope.authenticator(runtime)
+    slot_persona, slot_machine = await scope.slot(
+        connector, runtime, machine_pub, persona_pub, timeout, resolve_slot)
     done("slot", "pair")
     try:
         endpoint = await adapter.open(
-            persona_pub, slot_machine,
+            slot_persona, slot_machine,
             claimed_machine_pub=authenticator.machine_pub, timeout=timeout)
     except FleetStreamRefused as exc:
-        # The relay's own admission reason, verbatim; a relay that
-        # predates session-control/1 says "unknown control op".
+        # The relay's own admission reason, verbatim: destination-slot-absent
+        # (the peer is offline), the caps; a relay that predates the
+        # capability says "unknown control op".
         raise SessionControlError(exc.reason) from exc
     except FleetStreamClosed as exc:
         # Admitted by the relay, then declined by the peer's connector
@@ -825,7 +923,8 @@ async def _open_channel_steps(connector, runtime, machine_pub: str, timeout: flo
     try:
         try:
             channel = await asyncio.wait_for(authenticate_fleet_transport(
-                _RefusalAwareTransport(endpoint), authenticator=authenticator,
+                _RefusalAwareTransport(endpoint, codes=scope.peer_refusal_codes),
+                authenticator=authenticator,
                 expected_machine_pub=machine_pub, session=endpoint.session,
             ), timeout)
         except asyncio.TimeoutError:
@@ -834,7 +933,7 @@ async def _open_channel_steps(connector, runtime, machine_pub: str, timeout: flo
         except FleetStreamClosed as exc:
             raise SessionControlError(PEER_CLOSED_IN_HANDSHAKE, str(exc)) from exc
         done("handshake", "open")
-        yield channel, endpoint
+        yield channel, endpoint, scope.reached(authenticator, machine_pub)
     finally:
         with contextlib.suppress(Exception):
             await endpoint.close()
@@ -854,8 +953,6 @@ async def _open_channel_steps(connector, runtime, machine_pub: str, timeout: flo
 
 #: Peer connections in the pool, all scopes together (lifecycle rule 1).
 POOL_CAP = 255
-#: The scope this module's connections belong to: the operator's own fleet.
-SCOPE_PERSONAL = "personal"
 POOL_FULL = "pool-full"                            # every connection is busy at the cap
 RELAY_PAIR_CAP = "relay-pair-cap"                  # the relay would refuse another pair in this scope
 #: Default for the caller-side idle close (Settings: autonomy.network.peer-connections).
@@ -878,6 +975,8 @@ class _PeerConnection:
             self._send, usable=self.usable,
             closed=(FleetStreamClosed, ConnectionError), error=SessionControlError)
         self.ending: Optional[str] = None          # "done" | "lost"
+        #: Whom the handshake proved beyond the machine (an org persona).
+        self.reached: Optional[str] = None
 
     @property
     def pending(self) -> dict:
@@ -903,7 +1002,8 @@ class _PeerConnection:
         return bool(self.pending)
 
     async def ensure_open(self, connector, runtime, machine_pub, timeout, resolve_slot,
-                          timing: dict) -> bool:
+                          timing: dict, scope: "Scope" = None,
+                          persona_pub: Optional[str] = None) -> bool:
         """Open the connection if it is not; True when it was already open."""
         async with self._open_lock:
             if self.usable():
@@ -911,9 +1011,9 @@ class _PeerConnection:
             await self._teardown()
             stack = contextlib.AsyncExitStack()
             try:
-                self.channel, self.endpoint = await stack.enter_async_context(
+                self.channel, self.endpoint, self.reached = await stack.enter_async_context(
                     _open_channel(connector, runtime, machine_pub, timeout, resolve_slot,
-                                  timing))
+                                  timing, scope=scope, persona_pub=persona_pub))
             except BaseException:
                 await stack.aclose()
                 raise
@@ -935,6 +1035,9 @@ class _PeerConnection:
                 logger.info("session-control connection to %s lost: %s",
                             self.key[0][:12], type(exc).__name__)
             self.router.fail(REPLY_LOST, f"the connection was lost: {exc}")
+            # Lost (lifecycle rule 7): close this end now, so the pair is
+            # released at once and the next call opens a new connection.
+            await self._teardown()
 
     async def stream(self, record: bytes) -> Reply:
         """Send one request; its reply, chunk by chunk, read by id from this
@@ -970,11 +1073,16 @@ _pool: dict[tuple[str, str], _PeerConnection] = {}
 def _scope_cap(scope: str) -> tuple[int, str]:
     """How many connections this scope may hold, and the refusal at it: the
     pool cap, or the relay's pair cap per tunnel when lower (lifecycle rule
-    10: until that is decided, refuse where the relay would)."""
-    from tools.network.relaykit.fleet_stream_wire import SESSION_PAIRS_PER_TUNNEL
+    10: until that is decided, refuse where the relay would). *scope* is a
+    pool key's scope part: ``personal``, or an organization's genesis."""
+    from tools.network.relaykit.fleet_stream_wire import (
+        MEMBER_PAIRS_PER_TUNNEL,
+        SESSION_PAIRS_PER_TUNNEL,
+    )
 
-    if SESSION_PAIRS_PER_TUNNEL < POOL_CAP:
-        return SESSION_PAIRS_PER_TUNNEL, RELAY_PAIR_CAP
+    pairs = SESSION_PAIRS_PER_TUNNEL if scope == SCOPE_PERSONAL else MEMBER_PAIRS_PER_TUNNEL
+    if pairs < POOL_CAP:
+        return pairs, RELAY_PAIR_CAP
     return POOL_CAP, POOL_FULL
 
 
@@ -1089,16 +1197,19 @@ async def _exchange(channel, record: bytes, timeout: float) -> dict:
 
 async def request(connector, runtime, *, machine_pub: str, op: str,
                   body: dict, timeout: float = 15.0,
-                  resolve_slot=None, stream: bool = False) -> dict:
-    """Send one request to the fleet machine *machine_pub* and return its
-    reply record. Every failure is a typed refusal record, never a raise, so
-    an old relay ("unknown control op") or an unarmed peer reads the same way
-    as any other refusal. A refusal carries ``at``: ``local`` when this
+                  resolve_slot=None, stream: bool = False,
+                  scope: Scope = PERSONAL, persona_pub: Optional[str] = None) -> dict:
+    """Send one request to the machine *machine_pub* in *scope* and return
+    its reply record: a fleet machine in the personal scope, or a
+    co-member's serving machine (whose member is *persona_pub*) in an
+    organization's. Every failure is a typed refusal record, never a raise,
+    so an old relay ("unknown control op") or an unarmed peer reads the same
+    way as any other refusal. A refusal carries ``at``: ``local`` when this
     machine decided it, ``peer`` when the target did.
 
     Requests share one peer connection per (peer, scope) and run
-    concurrently on it (id-tagged), so the relay open and the fleet handshake
-    are paid once and no request waits for another."""
+    concurrently on it (id-tagged), so the relay open and the handshake are
+    paid once and no request waits for another."""
     try:
         record = encode({"v": SESSION_CONTROL_VERSION, "op": op, "body": body},
                         too_large=REQUEST_TOO_LARGE)
@@ -1108,7 +1219,7 @@ async def request(connector, runtime, *, machine_pub: str, op: str,
             started = time.monotonic()
             steps: dict = {}
             async with _open_channel(connector, runtime, machine_pub, timeout,
-                                     resolve_slot, steps) as (channel, _endpoint):
+                                     resolve_slot, steps) as (channel, _endpoint, _reached):
                 opened = time.monotonic()
                 await channel.send_message(record)
                 reply = await _receive_stream(channel, timeout)
@@ -1117,20 +1228,23 @@ async def request(connector, runtime, *, machine_pub: str, op: str,
                         (opened - started) * 1000, _steps(steps),
                         (time.monotonic() - opened) * 1000)
         else:
-            entry = await _connection_for(machine_pub)
+            entry = await _connection_for(machine_pub, scope.name)
             started = time.monotonic()
             steps = {}
             reused = await entry.ensure_open(connector, runtime, machine_pub, timeout,
-                                             resolve_slot, steps)
+                                             resolve_slot, steps, scope, persona_pub)
             if reused:
-                # Our own grant is checked on every request; opening a
+                # Our own credential is checked on every request; opening a
                 # connection checks it anyway.
-                session_authenticator(runtime)
+                scope.authenticator(runtime)
+            # The connection reached the member addressed, stated outright
+            # rather than implied by the relay slot.
+            scope.check_target(entry.reached, persona_pub)
             opened = time.monotonic()
             reply = await entry.exchange(record, timeout)
             logger.info(
-                "session-control request op=%s to=%s channel=%s in_flight=%d "
-                "open_ms=%.0f %s exchange_ms=%.0f", op, machine_pub[:12],
+                "%s request op=%s to=%s channel=%s in_flight=%d "
+                "open_ms=%.0f %s exchange_ms=%.0f", scope.inbound, op, machine_pub[:12],
                 "reused" if reused else "new", len(entry.pending),
                 (opened - started) * 1000, _steps(steps),
                 (time.monotonic() - opened) * 1000)
@@ -1145,7 +1259,7 @@ async def request(connector, runtime, *, machine_pub: str, op: str,
         # Our check of the target's hello failed; the code says which check.
         return refusal(exc.refusal, exc.detail, at="local")
     except Exception as exc:  # nothing above names it
-        return refusal(FAILED, f"{type(exc).__name__}: {exc}", at="local")
+        return refusal(scope.failed, f"{type(exc).__name__}: {exc}", at="local")
 
 
 # ── subscriptions: one channel that stays open ────────────────────────────────
@@ -1277,7 +1391,7 @@ async def _hold_subscription(connector, runtime, machine_pub: str, persona: str,
     try:
         record = encode({"v": SESSION_CONTROL_VERSION, "op": "subscribe",
                          "body": {"persona": persona}})
-        async with _open_channel(connector, runtime, machine_pub, timeout) as (channel, _endpoint):
+        async with _open_channel(connector, runtime, machine_pub, timeout) as (channel, _endpoint, _reached):
             await channel.send_message(record)
             stream = channel.recv_message_stream()
             try:
@@ -1360,20 +1474,32 @@ async def _collect(wait_s: float) -> list:
 
 async def handle_dashboard(connector, runtime, op: str, args: Any) -> dict:
     """The op the dashboard calls this module with over its local stream
-    (relaykit.local_stream): an outbound request. Requests peers send here
-    go the other way, as the connector's own calls on the same stream
-    (:class:`DashboardLink`)."""
+    (relaykit.local_stream): an outbound request, to a fleet machine, or --
+    when ``genesis`` and ``persona_pub`` name an organization member -- to a
+    co-member's serving machine. Requests peers send here go the other way,
+    as the connector's own calls on the same stream (:class:`DashboardLink`)."""
     args = args if isinstance(args, dict) else {}
     if op == "session-control-request":
         machine_pub, request_op = args.get("machine_pub"), args.get("op")
-        if not isinstance(machine_pub, str) or not isinstance(request_op, str):
+        genesis, persona_pub = args.get("genesis"), args.get("persona_pub")
+        if (not isinstance(machine_pub, str) or not isinstance(request_op, str)
+                or (genesis is not None and not (isinstance(genesis, str)
+                                                 and isinstance(persona_pub, str)))):
             return {"ok": True, "reply": refusal(
-                CTL_REQUEST_MALFORMED, "machine_pub and op are required", at="local")}
+                CTL_REQUEST_MALFORMED, "machine_pub and op are required, and an "
+                "organization request names genesis and persona_pub", at="local")}
+        if genesis is None:
+            scope = PERSONAL
+        else:
+            from tools.network.member_message import OrgScope
+
+            scope = OrgScope(genesis)
         reply = await request(
             connector, runtime, machine_pub=machine_pub, op=request_op,
             body=args.get("body") if isinstance(args.get("body"), dict) else {},
             timeout=float(args.get("timeout") or 15.0),
-            stream=bool(args.get("stream")),
+            stream=bool(args.get("stream")) and scope is PERSONAL,
+            scope=scope, persona_pub=persona_pub,
         )
         return {"ok": True, "reply": reply}
     return {"ok": False, "error": f"unknown session-control op {op!r}"}

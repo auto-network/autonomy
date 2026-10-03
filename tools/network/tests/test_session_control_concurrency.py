@@ -193,7 +193,9 @@ def test_the_serving_side_closes_a_connection_whose_peer_is_no_longer_admitted(m
             self.closed = True
 
     kept, revoked = Endpoint(), Endpoint()
-    monkeypatch.setattr(session_control, "_served", {kept: "aa" * 32, revoked: "bb" * 32})
+    personal = session_control.PERSONAL
+    monkeypatch.setattr(session_control, "_served", {kept: ("aa" * 32, personal, {}),
+                                                     revoked: ("bb" * 32, personal, {})})
 
     class Auth:
         def authorize(self, pub):

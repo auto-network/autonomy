@@ -1,83 +1,41 @@
-"""member-message/1: one member's sealed message to a co-member's session.
+"""member-message/1: the organization scope of the one peer session.
 
-Connector-side half (graph://bace7454-c77 "The seam", bead auto-qrmlg.9).
-A member-message pair is a relay-brokered directed pair of its own
-capability (part 1, relay); inside it the ORG hello runs — the persona
-certificate over the serving machine key plus the membership proof against
-the adopted checkpoint, mutual, exactly what the organization sync
-responder serves (fleet_relay_carrier) — and then the pair carries exactly
-one request and its reply as JSON records, the same shape session-control/1
-uses::
+A co-member's dashboard reaches a session on this machine over the same peer
+session the operator's own machines use (``session_control``,
+graph://9642ab99-bae T3): one connection per (serving machine, organization),
+id-tagged requests, chunked replies, the broker that hands each request to
+the dashboard over its local stream. Only the parameters below differ, and
+:class:`OrgScope` carries them:
 
-    request  {"v": 1, "op": "send", "body": {...}}
-    reply    {"v": 1, "ok": true, "result": {...}}
-           | {"v": 1, "ok": false, "refusal": "<typed reason>", "detail": "..."}
+* the pairs ride the ORGANIZATION tunnel under their own relay capability
+  (``member-message/1``, graph://bace7454-c77 part 1), addressed to the exact
+  (persona, serving machine) slot of the member;
+* inside the pair the ORG hello runs -- the persona certificate over the
+  serving machine key plus the membership proof against the adopted
+  checkpoint, mutual, exactly what the organization sync responder serves
+  (fleet_relay_carrier);
+* on every request the serving side admits only a CONFIRMED current member,
+  and the dashboard receives WHO the hello proved: the organization, the
+  persona and the serving machine, never a claim from the body.
 
-The relay and this process never read the body: what it carries (a sealed,
-signed message) is the dashboard's to build and to open (part 3). What THIS
-half proves is WHO: the request the dashboard receives names the org the
-pair was admitted in and the persona and serving machine the org hello
-proved for the peer, never a claim from the body.
-
-The channel lives in the ORG connector process (one tunnel per org); the
-dashboard reaches it over the local stream it holds to that connector
-(relaykit.local_stream), as session control does the personal connector:
-
-* OUTBOUND: the dashboard calls ``member-message-request`` — resolve the org
-  channel, open the pair to the exact (persona, serving machine) slot, run the
-  org hello as initiator, send the request, return the reply (:func:`request`).
-* INBOUND: an accepted pair's request is handed to the dashboard at once over
-  the same stream (:data:`inbound`), and the dashboard's answer is the reply.
-
-Every failure is a typed refusal record, never a hang: a relay or a peer
-that predates the capability answers "not negotiated"; an offline peer is
-the relay's destination-slot-absent within the open deadline.
+The relay and the connector never read the body: what it carries (a sealed,
+signed message) is the dashboard's to build and to open (part 3). Every
+failure is a typed refusal record, never a hang.
 """
 
 from __future__ import annotations
 
-import asyncio
-import contextlib
 import logging
-import time
-from typing import Any, Awaitable, Callable, Optional
+from typing import Optional
 
-from tools.network.fleet_sync_channel import (
-    FleetHandshakeRefused,
-    HandshakeError,
-    authenticate_fleet_transport,
-    serve_fleet_transport,
-)
-from tools.network.relaykit.fleet_stream import (
-    FleetStreamClosed,
-    FleetStreamEndpoint,
-    FleetStreamRefused,
-)
 from tools.network.session_control import (
-    HANDSHAKE_TIMEOUT,
-    INBOUND_REPLY_TIMEOUT_S,
-    PEER_CLOSED_AT_OPEN,
-    PEER_CLOSED_IN_HANDSHAKE,
-    REQUEST_TOO_LARGE,
-    InboundBroker,
+    Scope,
     SessionControlError,
-    _exchange,
-    _NotSent,
-    _PeerRefusal,
-    _RefusalAwareTransport,
-    _refuse_pair,
-    _send_refusal,
-    encode,
-    parse_request,
-    refusal,
 )
 
 logger = logging.getLogger(__name__)
 
-VERSION = 1
-#: A pair that opens but never completes the hello and exchange is cut here.
-OPEN_DEADLINE_S = 10.0
-
+# Typed refusals, as the session-control ones: each names its check.
 NOT_NEGOTIATED = "member-message-not-negotiated"     # the relay offered no member-message/1 on this tunnel
 UNARMED = "member-message-unarmed"                   # no fleet runtime armed in this process
 NO_ORG_CHANNEL = "member-message-no-org-channel"     # this process holds no org hello for the organization
@@ -110,195 +68,72 @@ def org_authenticator(runtime, genesis: str):
     return channel
 
 
-# ── inbound: pairs a co-member's machine opened to this one ────────────────
+class OrgScope(Scope):
+    """An organization's scope of the peer session. *genesis* names the
+    organization a caller addresses; the serving side's instance
+    (:data:`ORG_SERVING`) has none, because the org hello says which
+    organization each pair was admitted in."""
 
-inbound = InboundBroker("member-message")
+    adapter = "member_streams"
+    inbound = "member-message"
+    not_negotiated = NOT_NEGOTIATED
+    peer_refusal_codes = PEER_REFUSAL_CODES
+    failed = FAILED
+    hello_refused = ORG_HELLO_REFUSED
 
+    def __init__(self, genesis: Optional[str]):
+        self.genesis = genesis
+        self.name = genesis or "organization"
 
-def member_message_offer_handler(
-    runtime, broker: InboundBroker = inbound,
-) -> Callable[[FleetStreamEndpoint], Awaitable[bool]]:
-    """The connector's ``member_message_offer``: accept an inbound pair only
-    while this process is armed, then serve the ORG hello and one request."""
-    tasks: set = set()
+    def authenticator(self, runtime):
+        return org_authenticator(runtime, self.genesis)
 
-    async def on_offer(endpoint: FleetStreamEndpoint) -> bool:
+    async def slot(self, connector, runtime, machine_pub: str, persona_pub: Optional[str],
+                   timeout: float, resolve_slot=None) -> tuple[str, str]:
+        # The member's slot is named outright by the roster row the
+        # dashboard addressed: its persona and serving machine.
+        if not persona_pub:
+            raise MemberMessageError(WRONG_MEMBER, "no member persona addressed")
+        return persona_pub, machine_pub
+
+    def reached(self, authenticator, machine_pub: str) -> Optional[str]:
+        # The hello proved the machine (expected_machine_pub); this is the
+        # persona it proved for that machine.
+        admitted = authenticator.admitted(machine_pub)
+        return admitted.persona_pub if admitted is not None else None
+
+    def check_target(self, reached: Optional[str], persona_pub: Optional[str]) -> None:
+        if reached is None or reached != persona_pub:
+            raise MemberMessageError(
+                WRONG_MEMBER, "the target's hello proved a persona other than the one addressed")
+
+    def serving(self, runtime) -> dict:
         scheduler = getattr(runtime, "scheduler", None)
         if scheduler is None:
-            logger.info("member-message offer refused: %s", UNARMED)
-            task = asyncio.create_task(_refuse_pair(endpoint, UNARMED, "this process is not armed"))
-        else:
-            task = asyncio.create_task(_serve(endpoint, scheduler, broker))
-        tasks.add(task)
-        task.add_done_callback(tasks.discard)
-        return True
+            raise MemberMessageError(UNARMED, "this process is not armed")
+        return {"authenticator": scheduler.authenticator,
+                "org_channel_for": scheduler._org_channel_for_genesis}
 
-    return on_offer
-
-
-async def _serve(endpoint: FleetStreamEndpoint, scheduler, broker: InboundBroker) -> None:
-    await endpoint.ready.wait()
-    if endpoint.closed.is_set():
-        return
-    hello_sent = False
-
-    async def send(message: bytes) -> None:
-        nonlocal hello_sent
-        hello_sent = True
-        await endpoint.send(message)
-
-    async def handler(_token, message, client_pub, **extra):
-        # Only the org hello admits a member message: a personal-roster
+    def admit(self, runtime, client_pub: str, extra: dict) -> dict:
+        # Only the org hello admits a member's request: a personal-roster
         # hello (the operator's own machine) has session control for that,
         # and a follow admission never reaches a pair.
         admitted_org = extra.get("admitted_org")
         if admitted_org is None:
-            return encode(refusal(NOT_ORG_ADMITTED, "the pair was not admitted by the organization hello"))
-        try:
-            request = parse_request(message)
-        except SessionControlError as exc:
-            return encode(refusal(exc.refusal, exc.detail))
+            raise MemberMessageError(
+                NOT_ORG_ADMITTED, "the pair was not admitted by the organization hello")
+        scheduler = getattr(runtime, "scheduler", None)
+        if scheduler is None:
+            raise MemberMessageError(UNARMED, "this process is not armed")
         channel = scheduler._org_channel_for_genesis(admitted_org)
         peer = channel.admitted(client_pub) if channel is not None else None
         # Membership must be CONFIRMED: is_member answers None when this
         # node cannot tell (no member list adopted yet), and "cannot tell"
-        # never admits a message as a member's (review of 02ed8f96).
+        # never admits a request as a member's (review of 02ed8f96).
         if peer is None or channel.is_member(peer.persona_pub) is not True:
-            return encode(refusal(NOT_A_MEMBER, "the peer is not a confirmed current member"))
-        submitted = time.monotonic()
-        # The dashboard receives WHO the org hello proved: the organization,
-        # the persona and the serving machine — never anything the body says.
-        reply = await broker.submit(
-            request["op"], request["body"], peer_machine_pub=client_pub,
-            org=admitted_org, persona_pub=peer.persona_pub,
-        )
-        logger.info(
-            "member-message served op=%s org=%s from=%s dashboard_ms=%.0f ok=%s",
-            request["op"], admitted_org[:12], peer.persona_pub[:12],
-            (time.monotonic() - submitted) * 1000, reply.get("ok"),
-        )
-        try:
-            return encode(reply)
-        except SessionControlError as exc:
-            return encode(refusal(exc.refusal, exc.detail))
-
-    async def close(**_kwargs):
-        await endpoint.close()
-
-    try:
-        await asyncio.wait_for(serve_fleet_transport(
-            token=endpoint.session, recv=endpoint.recv, send=send,
-            handler=handler, close=close,
-            authenticator=scheduler.authenticator,
-            org_channel_for=scheduler._org_channel_for_genesis,
-        ), OPEN_DEADLINE_S + INBOUND_REPLY_TIMEOUT_S)   # hello, then one dashboard answer
-    except HandshakeError as exc:
-        # Our check of the requester's hello failed: a typed fleet refusal
-        # keeps its code; an org-hello refusal (no channel for the org, a
-        # persona not in the adopted member set, a stale proof) is named
-        # by ORG_HELLO_REFUSED with the check's own words as the detail.
-        code = getattr(exc, "refusal", None) or ORG_HELLO_REFUSED
-        detail = getattr(exc, "detail", None) or str(exc)
-        logger.info("member-message hello refused: %s (%s)", code, detail)
-        if not hello_sent and not endpoint.closed.is_set():
-            await _send_refusal(endpoint, code, detail)
-    except (FleetStreamClosed, ConnectionError, asyncio.TimeoutError):
-        pass
-    except Exception:
-        logger.warning("member-message pair %s ended with an error", endpoint.pair_id[:8], exc_info=True)
-    finally:
-        with contextlib.suppress(Exception):
-            await endpoint.close()
+            raise MemberMessageError(NOT_A_MEMBER, "the peer is not a confirmed current member")
+        return {"org": admitted_org, "persona_pub": peer.persona_pub}
 
 
-# ── outbound: one request to a co-member's session ─────────────────────────
-
-
-async def request(connector, runtime, *, genesis: str, persona_pub: str,
-                  machine: str, op: str, body: dict,
-                  timeout: float = OPEN_DEADLINE_S) -> dict:
-    """Send one request to the co-member session at the exact slot
-    (*persona_pub*, *machine*) in organization *genesis* and return its
-    reply record. Every failure is a typed refusal record, never a raise;
-    ``at`` is ``local`` when this side decided it, ``peer`` when the target
-    did."""
-    try:
-        record = encode({"v": VERSION, "op": op, "body": body}, too_large=REQUEST_TOO_LARGE)
-        adapter = getattr(connector, "member_streams", None)
-        if adapter is None:
-            # The relay did not negotiate member-message/1 on this tunnel:
-            # a relay that predates the op, seen as a typed refusal.
-            raise MemberMessageError(NOT_NEGOTIATED, "the relay did not negotiate member-message/1")
-        authenticator = org_authenticator(runtime, genesis)
-        started = time.monotonic()
-        try:
-            endpoint = await adapter.open(
-                persona_pub, machine, claimed_machine_pub=authenticator.machine_pub, timeout=timeout)
-        except FleetStreamRefused as exc:
-            # The relay's own admission reason, verbatim: destination-slot-absent
-            # (the peer is offline), the caps, a peer that did not negotiate.
-            raise MemberMessageError(exc.reason) from exc
-        except FleetStreamClosed as exc:
-            raise MemberMessageError(PEER_CLOSED_AT_OPEN, str(exc)) from exc
-        try:
-            try:
-                channel = await asyncio.wait_for(authenticate_fleet_transport(
-                    _RefusalAwareTransport(endpoint, codes=PEER_REFUSAL_CODES),
-                    authenticator=authenticator, expected_machine_pub=machine,
-                    session=endpoint.session,
-                ), timeout)
-            except asyncio.TimeoutError:
-                raise MemberMessageError(HANDSHAKE_TIMEOUT, f"no handshake within {timeout}s") from None
-            except FleetStreamClosed as exc:
-                raise MemberMessageError(PEER_CLOSED_IN_HANDSHAKE, str(exc)) from exc
-            # The hello proved the machine (expected_machine_pub); the persona
-            # it proved for that machine must be the member addressed, stated
-            # outright rather than implied by the relay slot.
-            reached = authenticator.admitted(machine)
-            if reached is None or reached.persona_pub != persona_pub:
-                raise MemberMessageError(
-                    WRONG_MEMBER, "the target's hello proved a persona other than the one addressed")
-            try:
-                reply = await _exchange(channel, record, timeout)
-            except _NotSent as exc:
-                raise MemberMessageError(PEER_CLOSED_IN_HANDSHAKE, "the channel closed at send") from exc
-            logger.info(
-                "member-message request op=%s org=%s to=%s total_ms=%.0f ok=%s", op,
-                genesis[:12], persona_pub[:12], (time.monotonic() - started) * 1000, reply.get("ok"),
-            )
-        finally:
-            with contextlib.suppress(Exception):
-                await endpoint.close()
-        if reply.get("ok") is False and "at" not in reply:
-            reply = {**reply, "at": "peer"}
-        return reply
-    except _PeerRefusal as exc:
-        return refusal(exc.refusal, exc.detail, at="peer")
-    except SessionControlError as exc:
-        return refusal(exc.refusal, exc.detail, at="local")
-    except FleetHandshakeRefused as exc:
-        return refusal(exc.refusal, exc.detail, at="local")
-    except Exception as exc:  # nothing above names it
-        return refusal(FAILED, f"{type(exc).__name__}: {exc}", at="local")
-
-
-# ── the dashboard's op, over its local stream ──────────────────────────────
-
-
-async def handle_dashboard(connector, runtime, op: str, args: Any) -> dict:
-    """The op the dashboard calls this half with over its local stream
-    (relaykit.local_stream): an outbound request. Requests co-members send
-    here go the other way, as this connector's calls on the same stream."""
-    if op == "member-message-request":
-        try:
-            genesis, persona_pub, machine = (str(args["genesis"]), str(args["persona_pub"]), str(args["machine"]))
-            inner_op, body = str(args["op"]), dict(args.get("body") or {})
-        except (KeyError, TypeError, ValueError):
-            return {"ok": True, "reply": refusal(
-                "ctl-request-malformed", "genesis, persona_pub, machine, op and body are required", at="local")}
-        reply = await request(
-            connector, runtime, genesis=genesis, persona_pub=persona_pub, machine=machine,
-            op=inner_op, body=body, timeout=float(args.get("timeout") or OPEN_DEADLINE_S),
-        )
-        return {"ok": True, "reply": reply}
-    return {"ok": False, "error": f"unknown member-message op {op!r}"}
+#: The organization connector's serving scope.
+ORG_SERVING = OrgScope(None)

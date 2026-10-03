@@ -153,6 +153,32 @@ class TaggedRequests:
         # single-threaded: it refuses ids.
         self._refuse_ids = refuse_ids
         self.in_flight: dict[bytes, asyncio.Task] = {}
+        #: Set when a handler raised an error that ends the channel.
+        self._fatal: Optional[asyncio.Future] = None
+
+    async def until_fatal(self, awaitable):
+        """Await *awaitable* (the carrier's next receive) unless a request's
+        handler ends the channel first, in which case its error is raised
+        here, in the carrier's loop, which closes the channel by it."""
+        if self._fatal is None:
+            self._fatal = asyncio.get_running_loop().create_future()
+        if self._fatal.done():
+            if not isinstance(awaitable, asyncio.Future):
+                with contextlib.suppress(Exception):
+                    awaitable.close()
+            raise self._fatal.exception()
+        task = asyncio.ensure_future(awaitable)
+        try:
+            await asyncio.wait({task, self._fatal}, return_when=asyncio.FIRST_COMPLETED)
+        except BaseException:
+            task.cancel()
+            raise
+        if task.done():
+            return task.result()
+        task.cancel()
+        with contextlib.suppress(BaseException):
+            await task
+        raise self._fatal.exception()
 
     async def send_response(self, response, request_id: bytes | None = None) -> None:
         from tools.network.relaykit.connector import tag_message
@@ -178,6 +204,7 @@ class TaggedRequests:
 
     async def _serve(self, request_id: bytes, body: bytes) -> None:
         from tools.network.relaykit.connector import (
+            REFUSAL_PEER_NOT_ADMITTED,
             REFUSAL_REQUEST_FAILED,
             REFUSAL_REQUEST_UNANSWERED,
             tag_message,
@@ -191,6 +218,18 @@ class TaggedRequests:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
+                if getattr(exc, "close_code", None) is not None:
+                    # The sender is no longer admitted (a removed member):
+                    # refuse this request by name, then end the channel
+                    # with the error's close code, as an untagged message
+                    # always has.
+                    await uninterrupted(self.send_response(_channel_refusal(
+                        REFUSAL_PEER_NOT_ADMITTED, str(exc)[:200]), request_id))
+                    if self._fatal is None:
+                        self._fatal = asyncio.get_running_loop().create_future()
+                    if not self._fatal.done():
+                        self._fatal.set_exception(exc)
+                    return
                 logger.warning("channel request failed: %s", type(exc).__name__,
                                exc_info=True)
                 response = _channel_refusal(REFUSAL_REQUEST_FAILED, type(exc).__name__)
@@ -249,6 +288,8 @@ class TaggedRequests:
 
     async def aclose(self) -> None:
         """Cancel every request still being served and wait for them."""
+        if self._fatal is not None and self._fatal.done():
+            self._fatal.exception()     # retrieved: the carrier raised it
         tasks = list(self.in_flight.values())
         for task in tasks:
             task.cancel()

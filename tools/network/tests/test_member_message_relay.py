@@ -1,9 +1,10 @@
 """member-message/1 end to end on a real relay with two real ORGANIZATION
-connectors (graph://bace7454-c77, bead auto-qrmlg.9 part 2): the pair is
-brokered under its own capability, the ORG hello inside it proves which
-member on which machine is asking, the request the destination's broker
-receives names the organization, persona and machine the hello proved,
-and every failure is a typed refusal, never a hang."""
+connectors (graph://bace7454-c77, bead auto-qrmlg.9 part 2), served by the
+one peer session in its organization scope (graph://9642ab99-bae T3): the
+pair is brokered under its own capability, the ORG hello inside it proves
+which member on which machine is asking, the request the destination's
+broker receives names the organization, persona and machine the hello
+proved, and every failure is a typed refusal, never a hang."""
 
 from __future__ import annotations
 
@@ -15,6 +16,7 @@ import pytest
 from tools.network import fleet_roster, member_message, session_control
 from tools.network.fleet_sync_channel import FleetAuthenticator
 from tools.network.idkit import KeyPair, Subject, issue_cert
+from tools.network.relaykit import connector as relay_connector
 from tools.network.relaykit.connector import TunnelConnector
 from tools.network.relaykit.fleet_stream_wire import (
     CAP_FLEET_DIRECTED_STREAM,
@@ -54,12 +56,26 @@ async def _connector(port, root, node: Node, runtime, broker, *, caps):
     connector = TunnelConnector(
         f"ws://127.0.0.1:{port}", ORG, serve_key, cert, machine_key=node.machine,
         caps=caps,
-        member_message_offer=member_message.member_message_offer_handler(runtime, broker),
+        member_message_offer=session_control.session_control_offer_handler(
+            runtime, broker, scope=member_message.ORG_SERVING),
         min_backoff=0.05, max_backoff=0.2,
     )
     task = asyncio.create_task(connector.run())
     await asyncio.wait_for(connector.connected.wait(), 10)
     return connector, task
+
+
+def _request(connector, runtime, *, genesis, persona_pub, machine, **kwargs):
+    """A member request, on the shared peer session in the org's scope."""
+    return session_control.request(
+        connector, runtime, machine_pub=machine, scope=member_message.OrgScope(genesis),
+        persona_pub=persona_pub, **kwargs)
+
+
+async def _fresh_connections():
+    """Close every idle peer connection, so the next request runs a new
+    hello rather than reusing the admitted one."""
+    await session_control.close_idle(period=-1)
 
 
 async def _answer(broker):
@@ -101,7 +117,7 @@ async def _scenario(root, port, relay_broker):
         # claim from the body. The relay counted a member-message pair.
         answering = asyncio.create_task(_answer(broker_b))
         started = time.monotonic()
-        reply = await member_message.request(
+        reply = await _request(
             a, runtime_a, op="send", body={"sealed": "..."}, timeout=5, **to_b)
         elapsed = time.monotonic() - started
         await answering
@@ -110,39 +126,51 @@ async def _scenario(root, port, relay_broker):
             "op": "send", "body": {"sealed": "..."}, "org": GENESIS,
             "persona": alice.public_hex, "machine": node_a.machine.public_hex}
         assert elapsed < 3.0
-        # One request, one pair: it closes after the reply (the reset reaches
-        # the relay a moment after the requester has its record).
-        for _ in range(50):
-            if relay_broker.snapshot()["pairs"] == 0:
-                break
-            await asyncio.sleep(0.02)
-        assert relay_broker.snapshot()["pairs"] == 0
+        # One peer connection per (member's machine, organization): it stays
+        # open after the reply, and the next request rides it.
+        assert relay_broker.snapshot()["pairs"] == 1
 
-        # The same op the dashboard calls on its local stream, end to end.
+        # The same op the dashboard calls on its local stream, end to end,
+        # on the same connection.
         answering = asyncio.create_task(_answer(broker_b))
-        ctl = await member_message.handle_dashboard(a, runtime_a, "member-message-request", {
-            **to_b, "op": "send", "body": {"n": 2}, "timeout": 5})
+        ctl = await session_control.handle_dashboard(a, runtime_a, "session-control-request", {
+            "genesis": GENESIS, "persona_pub": bob.public_hex,
+            "machine_pub": node_b.machine.public_hex,
+            "op": "send", "body": {"n": 2}, "timeout": 5})
         await answering
         assert ctl["ok"] is True and ctl["reply"]["result"]["body"] == {"n": 2}
+        assert ctl["reply"]["result"]["persona"] == alice.public_hex
+        assert relay_broker.snapshot()["pairs"] == 1
 
         # A member whose machine is not serving is the relay's own refusal.
-        reply = await member_message.request(
+        reply = await _request(
             a, runtime_a, op="send", body={}, timeout=5,
             genesis=GENESIS, persona_pub=bob.public_hex, machine="cc" * 32)
         assert reply["ok"] is False and reply["at"] == "local"
         assert "absent" in reply["refusal"], reply
 
         # An organization this process holds no org hello for: decided here.
-        reply = await member_message.request(
+        reply = await _request(
             a, runtime_a, op="send", body={}, timeout=5,
             genesis="genesis-" + "ff" * 28, persona_pub=bob.public_hex,
             machine=node_b.machine.public_hex)
         assert (reply["refusal"], reply["at"]) == (member_message.NO_ORG_CHANNEL, "local")
 
-        # Bob's node adopts a checkpoint that removes Alice: her org hello is
-        # refused THERE, by the membership check, in place of Bob's hello.
+        # Bob's node adopts a checkpoint that removes Alice. On the open
+        # connection her next request is refused THERE by the per-message
+        # membership check, and Bob's side closes the connection (4417); a
+        # new connection's org hello is refused by it in place of Bob's hello.
         node_b.adopt(1, [bob.public_hex])
-        reply = await member_message.request(
+        reply = await _request(
+            a, runtime_a, op="send", body={}, timeout=5, **to_b)
+        assert (reply["ok"], reply["refusal"], reply["at"]) == (
+            False, relay_connector.REFUSAL_PEER_NOT_ADMITTED, "peer"), reply
+        for _ in range(100):
+            if relay_broker.snapshot()["pairs"] == 0:
+                break
+            await asyncio.sleep(0.02)
+        assert relay_broker.snapshot()["pairs"] == 0
+        reply = await _request(
             a, runtime_a, op="send", body={}, timeout=5, **to_b)
         assert (reply["ok"], reply["refusal"], reply["at"]) == (
             False, member_message.ORG_HELLO_REFUSED, "peer"), reply
@@ -153,7 +181,7 @@ async def _scenario(root, port, relay_broker):
         # adoption). Cannot-tell is refused as not-a-member; the broker
         # receives nothing.
         node_b.auth.is_member = lambda persona: None
-        reply = await member_message.request(
+        reply = await _request(
             a, runtime_a, op="send", body={}, timeout=5, **to_b)
         assert (reply["ok"], reply["refusal"], reply["at"]) == (
             False, member_message.NOT_A_MEMBER, "peer"), reply
@@ -164,7 +192,7 @@ async def _scenario(root, port, relay_broker):
         # addressed: Bob's machine proving Bob's persona under Carol's name
         # is refused here before any request is sent.
         carol = KeyPair.generate().public_hex
-        reply = await member_message.request(
+        reply = await _request(
             a, runtime_a, op="send", body={}, timeout=5,
             genesis=GENESIS, persona_pub=carol, machine=node_b.machine.public_hex)
         assert reply["ok"] is False and reply["at"] == "local"
@@ -172,8 +200,9 @@ async def _scenario(root, port, relay_broker):
 
         # A destination holding no org channel for the organization refuses
         # by name in place of its hello.
+        await _fresh_connections()
         runtime_b.scheduler._org_channel_for_genesis = lambda org: None
-        reply = await member_message.request(
+        reply = await _request(
             a, runtime_a, op="send", body={}, timeout=5, **to_b)
         assert (reply["ok"], reply["refusal"], reply["at"]) == (
             False, member_message.ORG_HELLO_REFUSED, "peer"), reply
@@ -182,9 +211,10 @@ async def _scenario(root, port, relay_broker):
             lambda org: node_b.auth if org == GENESIS else None)
 
         # An unarmed destination refuses before any hello.
+        await _fresh_connections()
         armed = runtime_b.scheduler
         runtime_b.scheduler = None
-        reply = await member_message.request(
+        reply = await _request(
             a, runtime_a, op="send", body={}, timeout=5, **to_b)
         assert (reply["ok"], reply["refusal"], reply["at"]) == (
             False, member_message.UNARMED, "peer"), reply
@@ -192,8 +222,9 @@ async def _scenario(root, port, relay_broker):
 
         # A request the dashboard never answers is a typed timeout at the
         # peer, and the requester learns it rather than hanging.
+        await _fresh_connections()
         broker_b._reply_timeout = 0.3
-        reply = await member_message.request(
+        reply = await _request(
             a, runtime_a, op="send", body={}, timeout=5, **to_b)
         assert (reply["ok"], reply["refusal"], reply["at"]) == (
             False, session_control.DASHBOARD_UNAVAILABLE, "peer"), reply
@@ -211,18 +242,35 @@ def test_a_connector_without_the_capability_is_refused_by_name():
     node = Node(alice, [alice.public_hex])
     runtime = Runtime(node, KeyPair.generate(), ())
     connector = type("C", (), {"member_streams": None})()
-    reply = asyncio.run(member_message.request(
+    reply = asyncio.run(_request(
         connector, runtime, genesis=GENESIS, persona_pub=alice.public_hex,
         machine="aa" * 32, op="send", body={}))
     assert (reply["refusal"], reply["at"]) == (member_message.NOT_NEGOTIATED, "local")
 
 
-def test_the_dashboards_op_refuses_malformed_and_unknown_requests():
+def test_the_dashboards_op_refuses_a_malformed_organization_request():
     async def scenario():
         connector, runtime = object(), object()
-        malformed = await member_message.handle_dashboard(
-            connector, runtime, "member-message-request", {"genesis": GENESIS})
+        malformed = await session_control.handle_dashboard(
+            connector, runtime, "session-control-request",
+            {"genesis": GENESIS, "machine_pub": "aa" * 32, "op": "send"})
         assert malformed["reply"]["refusal"] == "ctl-request-malformed"
-        for gone in ("member-message-next", "member-message-reply", "member-message-bogus"):
-            assert (await member_message.handle_dashboard(connector, runtime, gone, {}))["ok"] is False
+        for gone in ("member-message-request", "member-message-next", "member-message-reply"):
+            assert (await session_control.handle_dashboard(connector, runtime, gone, {}))["ok"] is False
     asyncio.run(scenario())
+
+
+def test_an_org_callers_identity_comes_only_from_the_org_hello():
+    """What the dashboard receives as WHO is the scope's admission of the
+    hello: a personal-roster hello is not an org admission, and nothing in
+    the request body is consulted."""
+    alice = KeyPair.generate()
+    node = Node(alice, [alice.public_hex])
+    runtime = Runtime(node, KeyPair.generate(), ())
+    scope = member_message.ORG_SERVING
+    with pytest.raises(member_message.MemberMessageError) as raised:
+        scope.admit(runtime, node.machine.public_hex, {})
+    assert raised.value.refusal == member_message.NOT_ORG_ADMITTED
+    node.auth.admitted = lambda pub: type("P", (), {"persona_pub": alice.public_hex})()
+    proved = scope.admit(runtime, node.machine.public_hex, {"admitted_org": GENESIS})
+    assert proved == {"org": GENESIS, "persona_pub": alice.public_hex}

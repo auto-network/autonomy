@@ -1729,14 +1729,16 @@ def _make_ice_serving_connector(
             stream_kwargs["session_control_offer"] = (
                 session_control_offer_handler(_fleet_rt))
         else:
-            # member-message/1 (graph://bace7454-c77, auto-qrmlg.9): one
-            # member's sealed message to a co-member's session rides the
-            # ORGANIZATION tunnel, admitted by the org hello inside the pair.
-            from tools.network.member_message import member_message_offer_handler
+            # member-message/1 (graph://bace7454-c77, auto-qrmlg.9): a
+            # co-member's requests to sessions here ride the ORGANIZATION
+            # tunnel, admitted by the org hello inside the pair, and are
+            # served by the same peer session as session control (T3).
+            from tools.network.member_message import ORG_SERVING
+            from tools.network.session_control import session_control_offer_handler
 
             stream_kwargs["caps"] = caps + ("member-message/1",)
             stream_kwargs["member_message_offer"] = (
-                member_message_offer_handler(_fleet_rt))
+                session_control_offer_handler(_fleet_rt, scope=ORG_SERVING))
     # Per-link serving (graph://807b4e11-3e9): resolve the link's channel
     # signing key from the vault so the handshake is authenticated by that key
     # instead of the org-root serve cert. A link with no channel key (legacy,
@@ -2383,7 +2385,7 @@ def local_stream_path_for(ctl_path: str) -> str:
 
 async def _dashboard_request(connector, _token: str, body: bytes) -> bytes:
     """Answer one request the dashboard sent on the local stream: a
-    session-control or member-message op (``{op, args}`` -> reply record)."""
+    session-control op, in either scope (``{op, args}`` -> reply record)."""
     import json as _json
 
     try:
@@ -2395,32 +2397,16 @@ async def _dashboard_request(connector, _token: str, body: bytes) -> bytes:
         return _json.dumps({"ok": False, "error": "not a local-stream request"}).encode()
     from tools.network.fleet_relay_sync import connector_runtime
 
-    caps = getattr(connector, "_caps", ())
     try:
         if op.startswith("session-control-"):
-            # session-control/1 (graph://7eb29bc8-31a §9.1): only the
-            # personal connector offers the capability.
+            # The one peer session (graph://9642ab99-bae T3): a request to a
+            # fleet machine on the personal connector, or to a co-member on
+            # an organization connector. A connector whose relay did not
+            # negotiate the scope's capability refuses it by name.
             from tools.network import session_control
 
-            if "session-control/1" not in caps:
-                reply = {"ok": False, "error_kind": "not-offered",
-                         "error": "session-control is served by the "
-                                  "personal connector only"}
-            else:
-                reply = await session_control.handle_dashboard(
-                    connector, connector_runtime, op, args)
-        elif op.startswith("member-message-"):
-            # member-message/1 (auto-qrmlg.9): on the ORG connector whose
-            # tunnel the pair rides.
-            from tools.network import member_message
-
-            if "member-message/1" not in caps:
-                reply = {"ok": False, "error_kind": "not-offered",
-                         "error": "member messages are served by an "
-                                  "organization connector only"}
-            else:
-                reply = await member_message.handle_dashboard(
-                    connector, connector_runtime, op, args)
+            reply = await session_control.handle_dashboard(
+                connector, connector_runtime, op, args)
         else:
             reply = {"ok": False, "error": f"unknown local-stream op {op!r}"}
     except Exception as exc:

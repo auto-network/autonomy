@@ -7,8 +7,8 @@ in its ``.ctl`` descriptor (relaykit.local_stream); this module connects to
 it, authenticates with the descriptor's secret, and then:
 
 * :func:`call` sends one op to the connector (``session-control-request``,
-  ``member-message-request``, the live-event subscription's ops) and returns
-  its reply record. Any number are in flight at once on the one stream.
+  to a fleet machine or a co-member) and returns its reply record. Any
+  number are in flight at once on the one stream.
 * every request the connector sends (a request a peer sent this machine) is
   answered by the handler registered for its capability (:func:`register`),
   each as its own task, so a slow one delays nothing else.

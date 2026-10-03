@@ -153,6 +153,11 @@ REFUSAL_REQUEST_ID_IN_USE = "channel-request-id-in-use"
 REFUSAL_REQUEST_FAILED = "channel-request-failed"
 REFUSAL_REQUEST_UNANSWERED = "channel-request-unanswered"
 REFUSAL_IDS_UNSUPPORTED = "channel-request-ids-unsupported"
+#: The sender is no longer admitted (its handler raised an error carrying a
+#: transport ``close_code``, such as a removed org member's
+#: MembershipStaleError): this request is refused, then the channel closes
+#: with that code.
+REFUSAL_PEER_NOT_ADMITTED = "channel-peer-not-admitted"
 
 
 def split_request_id(message: bytes) -> tuple[bytes | None, bytes]:
@@ -274,15 +279,15 @@ async def _serve_channel_records(
             receive_timeout = (None if in_flight else
                                getattr(channel_handler, "receive_timeout", None))
             if receive_timeout is None:
-                record = await recv()
+                record = await tagged.until_fatal(recv())
             else:
                 timeout = receive_timeout()
                 if inspect.isawaitable(timeout):
                     raise TypeError("channel receive timeout must be synchronous")
-                record = (
-                    await recv()
+                record = await tagged.until_fatal(
+                    recv()
                     if timeout is None
-                    else await asyncio.wait_for(recv(), timeout=timeout)
+                    else asyncio.wait_for(recv(), timeout=timeout)
                 )
             if record is None:
                 return

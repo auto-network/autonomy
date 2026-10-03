@@ -137,18 +137,27 @@ async def request(machine: str, op: str, body: dict | None = None, *,
             "timeout": timeout}
     if stream:
         args["stream"] = True
+    return await peer_request("personal", args, timeout=timeout + (120.0 if stream else 10.0))
+
+
+async def peer_request(scope: str, args: dict, *, timeout: float) -> dict:
+    """Send one request through *scope*'s connector (``personal``, or an
+    organization slug) on the one peer session: ``args`` names the machine,
+    the op and body, and for an organization the member (``genesis``,
+    ``persona_pub``). The reply record, or a typed local refusal when the
+    connector could not run it."""
     started = time.monotonic()
     try:
-        reply = await connector_link.call(
-            "personal", "session-control-request", args,
-            timeout=timeout + (120.0 if stream else 10.0))
+        reply = await connector_link.call(scope, "session-control-request", args,
+                                          timeout=timeout)
     except Exception as exc:
         return refusal(CONNECTOR_CALL_FAILED, f"{type(exc).__name__}: {exc}", at="local")
     finally:
         # With the connector's own line (lock, open, exchange), the rest of
         # this is the local stream.
-        logger.info("session-control request op=%s to=%s total_ms=%.0f",
-                    op, machine_pub[:12], (time.monotonic() - started) * 1000)
+        logger.info("peer request scope=%s op=%s to=%s total_ms=%.0f", scope,
+                    args.get("op"), str(args.get("machine_pub"))[:12],
+                    (time.monotonic() - started) * 1000)
     if not (isinstance(reply, dict) and reply.get("ok") is True
             and isinstance(reply.get("reply"), dict)):
         detail = reply.get("error") if isinstance(reply, dict) else repr(reply)
