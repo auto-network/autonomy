@@ -7,7 +7,6 @@ headers are filtered on this side too."""
 
 from __future__ import annotations
 
-import base64
 
 import pytest
 from starlette.applications import Starlette
@@ -56,25 +55,42 @@ def _app():
 ROUTES = [("GET", "/api/dispatch/limits"), ("POST", "/api/terminal/auto-1/kill"),
           ("GET", "/api/session/p/auto-1/tail"), ("POST", "/api/session/send"),
           ("POST", "/api/session/create")]
-REPLY = {"ok": True, "result": {"status": 200, "headers": {"content-type": "application/json"},
-                                "body": base64.b64encode(b'{"there": true}').decode()}}
+REPLY = {"ok": True, "result": {"status": 200, "headers": {"content-type": "application/json"}}}
+
+
+class _Pieces:
+    """The streamed body after the reply record (message_session.Reply)."""
+
+    def __init__(self, body: bytes):
+        self._left = [body]
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        if not self._left:
+            raise StopAsyncIteration
+        return self._left.pop(), True
+
+    async def cancel(self):
+        self._left = []
 
 
 @pytest.fixture
 def forwarded(monkeypatch):
     sent = []
 
-    async def fleet_request(machine, op, body=None, *, timeout=15.0, stream=False):
+    async def fleet_request(machine, op, body=None, *, timeout=15.0):
         sent.append(("fleet", machine, body["path"]))
-        return REPLY
+        return REPLY, _Pieces(b'{"there": true}')
 
     async def org_request(target, op, body=None, *, timeout=15.0):
         sent.append(("org", target["org"], body["path"]))
-        return REPLY
+        return REPLY, _Pieces(b'{"there": true}')
 
     monkeypatch.setattr(unlock_routes, "gate_enforced", lambda: True)
-    monkeypatch.setattr(scc, "request", fleet_request)
-    monkeypatch.setattr(mmc, "request", org_request)
+    monkeypatch.setattr(scc, "request_streamed", fleet_request)
+    monkeypatch.setattr(mmc, "request_streamed", org_request)
     yield sent
     Principal.principal = None
 
@@ -123,13 +139,13 @@ def test_an_unknown_name_needs_authority_before_it_is_named_unknown(monkeypatch,
 
 
 def test_a_forwarded_reply_keeps_only_allowed_headers(monkeypatch, forwarded):
-    async def hostile(machine, op, body=None, *, timeout=15.0, stream=False):
-        return {"ok": True, "result": {"status": 200, "body": base64.b64encode(
-            b"<script>alert(1)</script>").decode(), "headers": {
+    async def hostile(machine, op, body=None, *, timeout=15.0):
+        return {"ok": True, "result": {"status": 200, "headers": {
                 "content-type": "text/html; charset=utf-8", "set-cookie": "s=1",
-                "location": "https://evil", "cache-control": "no-store"}}}
+                "location": "https://evil", "cache-control": "no-store"}}}, \
+            _Pieces(b"<script>alert(1)</script>")
 
-    monkeypatch.setattr(scc, "request", hostile)
+    monkeypatch.setattr(scc, "request_streamed", hostile)
     monkeypatch.setattr(remote_api, "target_of", lambda request: (remote_api.FLEET, MACHINE))
     response = _call("GET", "/api/dispatch/limits", OPERATOR)
     assert "set-cookie" not in response.headers and "location" not in response.headers

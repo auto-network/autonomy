@@ -24,7 +24,10 @@ def _via_stream(monkeypatch, control):
         assert scope == "personal"
         return control(op, args, timeout=timeout)
 
-    monkeypatch.setattr(connector_link, "call", call)
+    async def stream(scope, op, args, *, timeout):
+        return await call(scope, op, args, timeout=timeout), None
+
+    monkeypatch.setattr(connector_link, "stream", stream)
 
 
 def test_a_name_resolves_to_its_roster_machine():

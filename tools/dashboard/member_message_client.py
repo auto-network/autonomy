@@ -46,6 +46,7 @@ from tools.dashboard.session_control_client import (  # noqa: F401
     UNKNOWN_OP,
     ok,
     peer_request,
+    peer_request_streamed,
     refusal,
 )
 
@@ -129,6 +130,20 @@ async def request(target: dict, op: str, body: dict | None = None, *,
     if genesis is None:
         return refusal(UNKNOWN_TARGET, f"no ledger for organization {target['org']!r}", at="local")
     return await peer_request(target["org"], {
+        "genesis": genesis, "persona_pub": target["persona_pub"],
+        "machine_pub": target["machine_pub"], "op": op, "body": body or {},
+        "timeout": timeout}, timeout=timeout + 10.0)
+
+
+async def request_streamed(target: dict, op: str, body: dict | None = None, *,
+                           timeout: float = 15.0):
+    """Like :func:`request`, for an op whose reply may stream (``api``):
+    ``(record, rest)`` (session_control_client.peer_request_streamed)."""
+    genesis = await asyncio.to_thread(genesis_of, target["org"])
+    if genesis is None:
+        return refusal(UNKNOWN_TARGET, f"no ledger for organization {target['org']!r}",
+                       at="local"), None
+    return await peer_request_streamed(target["org"], {
         "genesis": genesis, "persona_pub": target["persona_pub"],
         "machine_pub": target["machine_pub"], "op": op, "body": body or {},
         "timeout": timeout}, timeout=timeout + 10.0)

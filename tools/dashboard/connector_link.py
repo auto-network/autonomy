@@ -70,7 +70,12 @@ async def _answer(scope: str, _token: str, body: bytes) -> bytes:
     if handler is None:
         return json.dumps({"v": 1, "ok": False, "refusal": "not-served",
                            "detail": f"this dashboard does not serve {capability!r}"}).encode()
-    return json.dumps(await handler(request)).encode("utf-8")
+    reply = await handler(request)
+    if isinstance(reply, dict):
+        return json.dumps(reply).encode("utf-8")
+    # A streamed reply (remote_api's ASGI response): its messages go out as
+    # one chunked reply, the first a reply record, as they are produced.
+    return reply
 
 
 class _Link:
@@ -147,6 +152,27 @@ async def call(scope: str, op: str, args: dict, *, timeout: float) -> dict:
     if not isinstance(reply, dict):
         raise MessageSessionError("reply-malformed", "not a record")
     return reply
+
+
+async def stream(scope: str, op: str, args: dict, *, timeout: float):
+    """Like :func:`call`, for a reply that may be chunked: ``(record, rest)``
+    where *record* is the connector's first message decoded and *rest* the
+    rest of the reply (``message_session.Reply``: ``(chunk, end)`` in order,
+    ``cancel()`` to stop it), or None when the reply was that one message.
+    *timeout* bounds the first message only: a streamed reply lasts as long
+    as its source."""
+    stream_ = await _link(scope).ensure()
+    reply = await stream_.stream(json.dumps({"op": op, "args": args}).encode("utf-8"))
+    first, end = await reply.next(timeout)
+    try:
+        record = json.loads(first)
+    except ValueError as exc:
+        await reply.cancel()
+        raise MessageSessionError("reply-not-json", str(exc)) from exc
+    if not isinstance(record, dict):
+        await reply.cancel()
+        raise MessageSessionError("reply-malformed", "not a record")
+    return record, (None if end else reply)
 
 
 class Holder:

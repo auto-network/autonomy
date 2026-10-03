@@ -36,7 +36,7 @@ from dataclasses import dataclass
 from urllib.parse import parse_qsl, urlencode
 
 from starlette.requests import Request
-from starlette.responses import JSONResponse, Response
+from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import Match
 
 logger = logging.getLogger(__name__)
@@ -51,18 +51,27 @@ REQUEST_HEADERS = ("content-type", "accept", "range")
 #: Response headers that come back.
 RESPONSE_HEADERS = ("content-type", "cache-control", "content-range",
                     "content-disposition")
-#: Largest body in either direction until replies stream (auto-ij6bo).
-MAX_BODY_BYTES = 180 * 1024
+#: How long a forwarded request may take to START its response. The body
+#: then streams for as long as the response lasts (a server-sent event
+#: stream has no end of its own).
 DISPATCH_TIMEOUT_S = 30.0
+#: The largest piece of a response body one reply message carries (below the
+#: peer connection's 256 KiB record bound), and how many pieces wait for the
+#: connection before the app is held back.
+BODY_PIECE_BYTES = 192 * 1024
+BODY_QUEUE_PIECES = 8
 
 ROUTE_NOT_REMOTE = "route-not-remote"
 SCOPE_REFUSED = "remote-scope-refused"
 NO_SUCH_SESSION = "no-such-session"
 RUNNER_NOT_OFFERED = "runner-not-offered"
 NOT_OWNER = "not-owner"
-BODY_TOO_LARGE = "remote-body-too-large"
 BAD_REQUEST = "remote-request-malformed"
 DISPATCH_TIMEOUT = "remote-dispatch-timeout"
+DISPATCH_FAILED = "remote-dispatch-failed"
+#: The far machine answered with one message, not a streamed response: it
+#: predates streamed api replies (graph://9642ab99-bae T4).
+REPLY_NOT_STREAMED = "remote-reply-not-streamed"
 
 
 @dataclass(frozen=True)
@@ -188,8 +197,6 @@ async def forward(request: Request, target: tuple[str, object]) -> Response:
                        f"{where!r} is neither a machine of this fleet nor an "
                        "organization's runner")
     body = await request.body()
-    if len(body) > MAX_BODY_BYTES:
-        return _refuse(BODY_TOO_LARGE, 413)
     query = [(k, v) for k, v in parse_qsl(request.url.query, keep_blank_values=True)
              if k != TARGET_PARAM]
     payload = {
@@ -198,20 +205,34 @@ async def forward(request: Request, target: tuple[str, object]) -> Response:
         "body": base64.b64encode(body).decode("ascii"),
     }
     if kind == FLEET:
-        reply = await session_control_client.request(where, "api", payload,
-                                                     timeout=DISPATCH_TIMEOUT_S + 5)
+        reply, pieces = await session_control_client.request_streamed(
+            where, "api", payload, timeout=DISPATCH_TIMEOUT_S + 5)
     else:
-        reply = await member_message_client.request(where, "api", payload,
-                                                    timeout=DISPATCH_TIMEOUT_S + 5)
-    if not reply.get("ok"):
-        status = 404 if reply.get("refusal") == ROUTE_NOT_REMOTE else 502
-        return JSONResponse({"error": reply.get("detail") or reply.get("refusal"),
-                             "refusal": reply.get("refusal"), "at": reply.get("at")},
+        reply, pieces = await member_message_client.request_streamed(
+            where, "api", payload, timeout=DISPATCH_TIMEOUT_S + 5)
+    if not reply.get("ok") or pieces is None:
+        if pieces is not None:
+            await pieces.cancel()
+        refusal = reply.get("refusal") if not reply.get("ok") else REPLY_NOT_STREAMED
+        status = 404 if refusal == ROUTE_NOT_REMOTE else 502
+        return JSONResponse({"error": reply.get("detail") or refusal,
+                             "refusal": refusal, "at": reply.get("at")},
                             status_code=status)
     result = reply.get("result") or {}
-    return Response(content=base64.b64decode(result.get("body") or ""),
-                    status_code=int(result.get("status") or 502),
-                    headers=_reply_headers(result.get("headers")))
+    return StreamingResponse(_relayed(pieces), status_code=int(result.get("status") or 502),
+                             headers=_reply_headers(result.get("headers")))
+
+
+async def _relayed(pieces):
+    """The remote response's body, piece by piece as it arrives. If the
+    caller goes away first, the reply is cancelled, and with it the app on
+    the far machine."""
+    try:
+        async for piece, _end in pieces:
+            if piece:
+                yield piece
+    finally:
+        await pieces.cancel()
 
 
 class RemoteTargetGuard:
@@ -330,8 +351,10 @@ async def enforce(rule: RemoteRule, request: Request, caller: RemoteCaller) -> R
 # ── the receiver's side: the ``api`` op ────────────────────────────────────
 
 
-async def dispatch(app, payload: dict, caller: RemoteCaller) -> dict:
-    """Run one forwarded request through *app* as *caller*; the reply record."""
+async def dispatch(app, payload: dict, caller: RemoteCaller):
+    """Run one forwarded request through *app* as *caller*: a refusal record,
+    or, once the app has started its response, that response streamed
+    (:class:`_StreamedResponse`)."""
     from tools.dashboard import session_control_client as scc
 
     method, path = payload.get("method"), payload.get("path")
@@ -359,41 +382,123 @@ async def dispatch(app, payload: dict, caller: RemoteCaller) -> dict:
     if caller.kind not in rule.kinds:
         return scc.refusal(SCOPE_REFUSED, f"{method} {path} is not open to a {caller.kind} caller")
 
-    sent = {"status": 500, "headers": {}, "body": bytearray()}
-    delivered = False
-
-    async def receive():
-        nonlocal delivered
-        if delivered:
-            await asyncio.sleep(3600)
-        delivered = True
-        return {"type": "http.request", "body": body, "more_body": False}
-
-    async def send(message):
-        if message["type"] == "http.response.start":
-            sent["status"] = message["status"]
-            sent["headers"] = {k.decode("latin-1"): v.decode("latin-1")
-                               for k, v in message.get("headers") or []
-                               if k.decode("latin-1").lower() in RESPONSE_HEADERS}
-        elif message["type"] == "http.response.body":
-            sent["body"] += message.get("body") or b""
-            if len(sent["body"]) > MAX_BODY_BYTES:
-                raise _TooLarge()
-
-    try:
-        await asyncio.wait_for(app(scope, receive, send), DISPATCH_TIMEOUT_S)
-    except _TooLarge:
-        return scc.refusal(BODY_TOO_LARGE, "the reply is too large until replies stream")
-    except asyncio.TimeoutError:
-        return scc.refusal(DISPATCH_TIMEOUT, f"no reply within {DISPATCH_TIMEOUT_S:.0f}s")
+    reply = _StreamedResponse(app, scope, body)
+    refused = await reply.start()
     logger.info("remote api %s %s from %s %s -> %s", method, path, caller.kind,
-                (caller.persona or caller.machine_pub)[:12], sent["status"])
-    return scc.ok({"status": sent["status"], "headers": sent["headers"],
-                   "body": base64.b64encode(bytes(sent["body"])).decode("ascii")})
+                (caller.persona or caller.machine_pub)[:12],
+                refused.get("refusal") if refused is not None else reply.status)
+    return refused if refused is not None else reply
 
 
-class _TooLarge(Exception):
-    pass
+class _StreamedResponse:
+    """One forwarded request's ASGI response, sent as it is produced: a
+    chunked reply on the peer session (graph://9642ab99-bae T2, T4). The
+    first message is the reply record ``{v, ok: true, result: {status,
+    headers}}``; every later message is a bounded piece of the body, in
+    order; the reply ends when the response does (``end``). It is a live
+    reply: each piece is sent as soon as the app produces it, so a
+    server-sent event reaches the caller at once. Cancelling it -- the caller
+    went away -- cancels the app."""
+
+    live = True
+
+    def __init__(self, app, scope: dict, body: bytes):
+        self._app, self._scope, self._body = app, scope, body
+        self._started: asyncio.Future | None = None
+        #: Body pieces in order; None marks the end, an exception a failure.
+        self._pieces: asyncio.Queue = asyncio.Queue(maxsize=BODY_QUEUE_PIECES)
+        self._gone = asyncio.Event()
+        self._task: asyncio.Task | None = None
+        self.status = 500
+        self.headers: dict = {}
+
+    async def start(self) -> dict | None:
+        """Run the app until it starts its response; None when it has, a
+        refusal record when it failed or did not start in time."""
+        from tools.dashboard import session_control_client as scc
+
+        self._started = asyncio.get_running_loop().create_future()
+        self._task = asyncio.get_running_loop().create_task(self._run())
+        try:
+            await asyncio.wait_for(asyncio.shield(self._started), DISPATCH_TIMEOUT_S)
+        except asyncio.TimeoutError:
+            await self._stop()
+            return scc.refusal(DISPATCH_TIMEOUT, f"no response within {DISPATCH_TIMEOUT_S:.0f}s")
+        except Exception as exc:
+            await self._stop()
+            return scc.refusal(DISPATCH_FAILED, type(exc).__name__)
+        return None
+
+    async def _run(self) -> None:
+        delivered = False
+
+        async def receive():
+            nonlocal delivered
+            if not delivered:
+                delivered = True
+                return {"type": "http.request", "body": self._body, "more_body": False}
+            await self._gone.wait()
+            return {"type": "http.disconnect"}
+
+        async def send(message):
+            if message["type"] == "http.response.start":
+                self.status = message["status"]
+                self.headers = {k.decode("latin-1"): v.decode("latin-1")
+                                for k, v in message.get("headers") or []
+                                if k.decode("latin-1").lower() in RESPONSE_HEADERS}
+                if not self._started.done():
+                    self._started.set_result(None)
+            elif message["type"] == "http.response.body":
+                piece = message.get("body") or b""
+                for at in range(0, len(piece), BODY_PIECE_BYTES):
+                    await self._pieces.put(piece[at:at + BODY_PIECE_BYTES])
+                if not message.get("more_body", False):
+                    await self._pieces.put(None)
+
+        try:
+            await self._app(self._scope, receive, send)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            if not self._started.done():
+                self._started.set_exception(exc)
+            else:
+                await self._pieces.put(exc)
+            return
+        if not self._started.done():
+            self._started.set_exception(RuntimeError("the app sent no response"))
+        await self._pieces.put(None)
+
+    def __aiter__(self):
+        return self._messages()
+
+    async def _messages(self):
+        from tools.dashboard import session_control_client as scc
+
+        try:
+            yield json.dumps(scc.ok({"status": self.status, "headers": self.headers})).encode()
+            while True:
+                piece = await self._pieces.get()
+                if piece is None:
+                    return
+                if isinstance(piece, Exception):
+                    raise piece
+                if piece:
+                    yield piece
+        finally:
+            await self._stop()
+
+    async def _stop(self) -> None:
+        """The reply ended, or the caller went away: the app sees the
+        client disconnect, and is cancelled if it does not finish."""
+        self._gone.set()
+        task = self._task
+        if task is not None and not task.done():
+            try:
+                await asyncio.wait_for(asyncio.shield(task), 1.0)
+            except (asyncio.TimeoutError, Exception):
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
 
 
 def fleet_op(app):

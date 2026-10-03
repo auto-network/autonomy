@@ -67,16 +67,50 @@ APP = Starlette(routes=[
 ], middleware=[Middleware(remote_api.RemoteTargetGuard)])
 
 
+async def _collect(reply):
+    """A dispatch result as the caller sees it: a refusal record as is, a
+    streamed response as its record with the body joined in."""
+    if isinstance(reply, dict):
+        return reply
+    messages = [m async for m in reply]
+    record = json.loads(messages[0])
+    return {**record, "result": {**record["result"], "body": b"".join(messages[1:])}}
+
+
 def _dispatch(method, path, caller, body=b"", headers=None):
     payload = {"method": method, "path": path, "query": "",
                "headers": headers or {}, "body": base64.b64encode(body).decode()}
-    return asyncio.run(remote_api.dispatch(APP, payload, caller))
+
+    async def run():
+        return await _collect(await remote_api.dispatch(APP, payload, caller))
+
+    return asyncio.run(run())
 
 
 def _result(reply):
     assert reply["ok"], reply
     r = reply["result"]
-    return r["status"], json.loads(base64.b64decode(r["body"]))
+    return r["status"], json.loads(r["body"])
+
+
+class _Pieces:
+    """The rest of a streamed reply, as message_session.Reply presents it."""
+
+    def __init__(self, *pieces):
+        self._pieces = list(pieces)
+        self.cancelled = False
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        if not self._pieces:
+            raise StopAsyncIteration
+        piece = self._pieces.pop(0)
+        return piece, not self._pieces
+
+    async def cancel(self):
+        self.cancelled = True
 
 
 FLEET = remote_api.RemoteCaller("fleet", machine_pub=MACHINE)
@@ -144,14 +178,14 @@ def test_launch_needs_a_live_runner_offer(monkeypatch):
 def test_the_caller_forwards_to_the_named_machine_and_relays_the_reply(monkeypatch):
     sent = []
 
-    async def fake_request(machine, op, body=None, *, timeout=15.0, stream=False):
+    async def fake_request(machine, op, body=None, *, timeout=15.0):
         sent.append((machine, op, body["method"], body["path"], body["query"]))
         return {"v": 1, "ok": True, "result": {
-            "status": 200, "headers": {"content-type": "application/json"},
-            "body": base64.b64encode(b'{"there": true}').decode()}}
+            "status": 200, "headers": {"content-type": "application/json"}}}, \
+            _Pieces(b'{"there": ', b"true}", b"")
 
     monkeypatch.setattr(remote_api, "target_of", lambda request: ("fleet", MACHINE))
-    monkeypatch.setattr(scc, "request", fake_request)
+    monkeypatch.setattr(scc, "request_streamed", fake_request)
     with TestClient(APP) as client:
         response = client.get("/api/limits?_machine=sjc-2&x=1")
     assert response.status_code == 200 and response.json() == {"there": True}
@@ -201,11 +235,11 @@ def test_an_org_runner_target_forwards_over_member_message(monkeypatch):
     async def fake_request(target, op, body=None, *, timeout=15.0):
         sent.append((target, op, body["method"], body["path"]))
         return {"v": 1, "ok": True, "result": {
-            "status": 200, "headers": {"content-type": "application/json"},
-            "body": base64.b64encode(b'{"runner": true}').decode()}}
+            "status": 200, "headers": {"content-type": "application/json"}}}, \
+            _Pieces(b'{"runner": true}')
 
     monkeypatch.setattr(remote_api, "target_of", lambda request: ("org", runner))
-    monkeypatch.setattr(mmc, "request", fake_request)
+    monkeypatch.setattr(mmc, "request_streamed", fake_request)
     with TestClient(APP) as client:
         response = client.post("/api/terminal/auto-9/kill", headers={"X-Autonomy-Machine": MACHINE})
     assert response.json() == {"runner": True}
@@ -228,12 +262,15 @@ def test_the_org_op_runs_as_the_member_the_hello_proved(monkeypatch):
     proved = {"org": "g", "persona_pub": PERSONA, "peer_machine_pub": MACHINE}
     payload = {"method": "POST", "path": "/api/terminal/auto-theirs/kill", "query": "",
                "headers": {}, "body": ""}
-    reply = asyncio.run(op(payload, proved))
+    async def run(body, who):
+        return await _collect(await op(body, who))
+
+    reply = asyncio.run(run(payload, proved))
     assert _result(reply)[1]["refusal"] == remote_api.NOT_OWNER
     # A fleet-only route is not open to a member.
-    reply = asyncio.run(op({**payload, "method": "GET", "path": "/api/limits"}, proved))
+    reply = asyncio.run(run({**payload, "method": "GET", "path": "/api/limits"}, proved))
     assert reply["refusal"] == remote_api.SCOPE_REFUSED
-    assert asyncio.run(op(payload, {**proved, "org": "unknown"}))["refusal"] == "unknown-organization"
+    assert asyncio.run(run(payload, {**proved, "org": "unknown"}))["refusal"] == "unknown-organization"
 
 
 def _sessions(monkeypatch, rows):  # noqa: F811 -- same helper, visible above
@@ -261,3 +298,29 @@ def test_only_the_exact_machine_parameter_names_a_target():
     assert names("_machine=sjc-2") and names("a=1&_machine=x")
     assert not names("foo_machine=x") and not names("sub_machine=y&z=1")
 
+
+
+def test_a_peer_that_answers_with_one_message_is_refused_not_relayed(monkeypatch):
+    """A far machine that predates streamed replies answers with one record
+    (its body inline): the caller says so rather than serving a body it
+    never received."""
+    async def old_peer(machine, op, body=None, *, timeout=15.0):
+        return {"v": 1, "ok": True, "result": {"status": 200, "headers": {}, "body": "e30="}}, None
+
+    monkeypatch.setattr(remote_api, "target_of", lambda request: ("fleet", MACHINE))
+    monkeypatch.setattr(scc, "request_streamed", old_peer)
+    with TestClient(APP) as client:
+        response = client.get("/api/limits?_machine=sjc-2")
+    assert (response.status_code, response.json()["refusal"]) == (502, remote_api.REPLY_NOT_STREAMED)
+
+
+def test_a_route_that_does_not_start_its_response_in_time_is_refused(monkeypatch):
+    monkeypatch.setattr(remote_api, "DISPATCH_TIMEOUT_S", 0.2)
+
+    async def stuck(scope, receive, send):
+        await asyncio.sleep(5)
+
+    async def run():
+        return await remote_api._StreamedResponse(stuck, {}, b"").start()
+
+    assert asyncio.run(run())["refusal"] == remote_api.DISPATCH_TIMEOUT

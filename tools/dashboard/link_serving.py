@@ -2411,6 +2411,8 @@ async def _dashboard_request(connector, _token: str, body: bytes) -> bytes:
             reply = {"ok": False, "error": f"unknown local-stream op {op!r}"}
     except Exception as exc:
         reply = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+    if not isinstance(reply, dict):
+        return reply        # a streamed reply, relayed as it arrives
     return _json.dumps(reply).encode("utf-8")
 
 

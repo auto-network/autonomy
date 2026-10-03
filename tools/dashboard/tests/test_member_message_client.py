@@ -31,7 +31,10 @@ def _via_stream(monkeypatch, control):
     async def call(scope, op, args, *, timeout):
         return control(scope, op, args, timeout=timeout)
 
-    monkeypatch.setattr(connector_link, "call", call)
+    async def stream(scope, op, args, *, timeout):
+        return await call(scope, op, args, timeout=timeout), None
+
+    monkeypatch.setattr(connector_link, "stream", stream)
 
 
 def test_a_target_resolves_by_machine_label_pub_or_prefix():
