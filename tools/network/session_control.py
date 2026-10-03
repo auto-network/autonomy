@@ -54,6 +54,15 @@ from tools.network.fleet_sync_channel import (
     serve_fleet_transport,
 )
 from tools.network.relaykit.frames import VIEWER_KIND_RECORD, tag_viewer_message
+from tools.network.relaykit.message_session import (
+    CLOSED_AT_SEND,
+    REPLY_LOST,
+    REPLY_MALFORMED,
+    REPLY_TIMEOUT,
+    MessageSessionError,
+    Reply,
+    ReplyRouter,
+)
 from tools.network.relaykit.viewer import read_viewer_record
 from tools.network.relaykit.fleet_stream import (
     FleetStreamClosed,
@@ -100,11 +109,9 @@ REQUEST_TOO_LARGE = "request-too-large"
 PEER_CLOSED_AT_OPEN = "peer-closed-at-open"         # peer connector declined the pair
 PEER_CLOSED_IN_HANDSHAKE = "peer-closed-in-handshake"  # closed with no typed refusal
 HANDSHAKE_TIMEOUT = "handshake-timeout"
-REPLY_TIMEOUT = "reply-timeout"
-REPLY_LOST = "reply-lost"                           # sent, then the channel closed: outcome unknown
-CLOSED_AT_SEND = "channel-closed-at-send"           # a new channel closed before the request left
+# REPLY_TIMEOUT, REPLY_LOST, CLOSED_AT_SEND and REPLY_MALFORMED are the
+# message session's own (relaykit.message_session), imported above.
 REPLY_NOT_JSON = "reply-not-json"
-REPLY_MALFORMED = "reply-malformed"
 STREAM_CHUNK_TIMEOUT = "stream-chunk-timeout"
 TRANSFER_DEADLINE = "transfer-deadline-exceeded"
 STREAM_TOO_LARGE = "stream-too-large"
@@ -129,13 +136,8 @@ PEER_REFUSAL_CODES = frozenset({UNARMED, NOT_GRANTED}) | HANDSHAKE_REFUSALS
 OP_TOO_LARGE = "op-too-large"
 
 
-class SessionControlError(Exception):
+class SessionControlError(MessageSessionError):
     """A request that did not produce a reply, with its typed reason."""
-
-    def __init__(self, refusal: str, detail: str = ""):
-        super().__init__(f"{refusal}: {detail}" if detail else refusal)
-        self.refusal = refusal
-        self.detail = detail
 
 
 def encode(record: dict, *, too_large: str = REPLY_TOO_LARGE) -> bytes:
@@ -817,60 +819,10 @@ RELAY_PAIR_CAP = "relay-pair-cap"                  # the relay would refuse anot
 IDLE_CLOSE_S_DEFAULT = 900.0
 
 
-class _Reply:
-    """One reply in progress on a peer connection: its chunks in order, as
-    the connection's reader routes them by id, until the one carrying the
-    ``end`` flag or a failure of the connection."""
-
-    def __init__(self, connection: "_PeerConnection", request_id: bytes):
-        self._connection = connection
-        self.request_id = request_id
-        self._items: asyncio.Queue = asyncio.Queue()
-        self.ended = False
-
-    def _put(self, body: bytes, final: bool) -> None:
-        self._items.put_nowait((body, final))
-
-    def _fail(self, exc: Exception) -> None:
-        self._items.put_nowait(exc)
-
-    async def next(self, timeout: Optional[float], *, code: str = REPLY_TIMEOUT,
-                   detail: str = "") -> tuple[bytes, bool]:
-        """The next ``(chunk, end)``; on *timeout* the reply is cancelled and
-        *code* raised."""
-        if self.ended:
-            raise SessionControlError(REPLY_MALFORMED, "the reply already ended")
-        try:
-            item = await asyncio.wait_for(self._items.get(), timeout)
-        except asyncio.TimeoutError:
-            await self.cancel()
-            raise SessionControlError(code, detail or f"no reply within {timeout}s") from None
-        if isinstance(item, Exception):
-            self.ended = True
-            raise item
-        body, final = item
-        self.ended = final
-        return body, final
-
-    async def cancel(self) -> None:
-        """Stop this reply: its state here is dropped at once, and the peer
-        is told ``cancel {id}`` so it stops producing it and frees its own."""
-        if self.ended:
-            return
-        self.ended = True
-        await self._connection._cancel(self.request_id)
-
-    def __aiter__(self):
-        return self
-
-    async def __anext__(self) -> tuple[bytes, bool]:
-        if self.ended:
-            raise StopAsyncIteration
-        return await self.next(None)
-
-
 class _PeerConnection:
-    """One authenticated connection to one peer in one scope."""
+    """One authenticated connection to one peer in one scope; its requests
+    and their replies are the calling half of a message session
+    (:class:`message_session.ReplyRouter`)."""
 
     def __init__(self, key: tuple[str, str]):
         self.key = key
@@ -879,15 +831,26 @@ class _PeerConnection:
         self._stack: Optional[contextlib.AsyncExitStack] = None
         self._reader: Optional[asyncio.Task] = None
         self._open_lock = asyncio.Lock()
-        #: request id -> the reply its chunks are routed to. A reply in
-        #: progress, chunked or not, keeps the connection busy (lifecycle
-        #: rules 4 and 6).
-        self.pending: dict[bytes, _Reply] = {}
-        #: Ids in send order: an untagged reply (a peer from before ids)
-        #: answers the oldest.
-        self._order: list[bytes] = []
-        self.last_activity = time.monotonic()
+        self.router = ReplyRouter(
+            self._send, usable=self.usable,
+            closed=(FleetStreamClosed, ConnectionError), error=SessionControlError)
         self.ending: Optional[str] = None          # "done" | "lost"
+
+    @property
+    def pending(self) -> dict:
+        """Request id -> its reply in progress (lifecycle rules 4 and 6)."""
+        return self.router.pending
+
+    @property
+    def last_activity(self) -> float:
+        return self.router.last_activity
+
+    @last_activity.setter
+    def last_activity(self, value: float) -> None:
+        self.router.last_activity = value
+
+    async def _send(self, message: bytes) -> None:
+        await self.channel.send_message(message)
 
     def usable(self) -> bool:
         return (self.channel is not None and not self.endpoint.closed.is_set()
@@ -917,24 +880,10 @@ class _PeerConnection:
             return False
 
     async def _read(self) -> None:
-        from tools.network.relaykit.connector import split_request_id
-
         try:
             while True:
                 message, final = await self.channel.recv_message_with_final()
-                self.last_activity = time.monotonic()
-                request_id, body = split_request_id(message)
-                if request_id is None:
-                    if not self._order:
-                        continue
-                    request_id = self._order[0]
-                    final = True
-                reply = self.pending.get(request_id)
-                if reply is None:
-                    continue        # cancelled, or ended: nothing waits for it
-                if final:
-                    self._forget(request_id)
-                reply._put(body, final)
+                self.router.route(message, final)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -942,61 +891,21 @@ class _PeerConnection:
                 self.ending = "lost"
                 logger.info("session-control connection to %s lost: %s",
                             self.key[0][:12], type(exc).__name__)
-            self._fail_pending(REPLY_LOST, f"the connection was lost: {exc}")
+            self.router.fail(REPLY_LOST, f"the connection was lost: {exc}")
 
-    def _forget(self, request_id: bytes) -> None:
-        self.pending.pop(request_id, None)
-        if request_id in self._order:
-            self._order.remove(request_id)
-
-    def _fail_pending(self, code: str, detail: str) -> None:
-        pending, self.pending, self._order = self.pending, {}, []
-        for reply in pending.values():
-            reply._fail(SessionControlError(code, detail))
-
-    async def stream(self, record: bytes) -> _Reply:
+    async def stream(self, record: bytes) -> Reply:
         """Send one request; its reply, chunk by chunk, read by id from this
         connection while every other reply interleaves with it."""
-        from tools.network.relaykit.connector import tag_message
-
-        request_id = secrets.token_bytes(8)
-        reply = _Reply(self, request_id)
-        self.pending[request_id] = reply
-        self._order.append(request_id)
-        self.last_activity = time.monotonic()
-        try:
-            await self.channel.send_message(tag_message(request_id, record))
-        except (FleetStreamClosed, ConnectionError) as exc:
-            self._forget(request_id)
-            raise SessionControlError(CLOSED_AT_SEND, f"the connection closed: {exc}") from exc
-        return reply
-
-    async def _cancel(self, request_id: bytes) -> None:
-        from tools.network.relaykit.connector import tag_cancel
-
-        if request_id not in self.pending:
-            return
-        self._forget(request_id)
-        self.last_activity = time.monotonic()
-        if self.usable():
-            with contextlib.suppress(FleetStreamClosed, ConnectionError):
-                await self.channel.send_message(tag_cancel(request_id))
+        return await self.router.stream(record)
 
     async def exchange(self, record: bytes, timeout: float) -> dict:
-        """Send one request whose reply is one chunk, and return it decoded.
-        A reply that keeps going is not what this caller asked for: it is
-        cancelled and reported."""
-        reply = await self.stream(record)
-        raw, final = await reply.next(timeout)
-        if not final:
-            await reply.cancel()
-            raise SessionControlError(REPLY_MALFORMED, "a chunked reply to a plain request")
-        return _decode_reply(raw)
+        """Send one request whose reply is one chunk, and return it decoded."""
+        return _decode_reply(await self.router.exchange(record, timeout))
 
     async def close(self, ending: str = "done") -> None:
         if self.ending is None:
             self.ending = ending
-        self._fail_pending(REPLY_LOST, f"the connection was closed ({self.ending})")
+        self.router.fail(REPLY_LOST, f"the connection was closed ({self.ending})")
         await self._teardown()
 
     async def _teardown(self) -> None:

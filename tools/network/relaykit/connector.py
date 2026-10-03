@@ -70,6 +70,7 @@ from .frames import (
     tag_viewer_message,
     encode_frame,
 )
+from .message_session import TaggedRequests
 from .stream_adapter import StreamAdapter
 from .stream_wire import CAP_TLS_STREAM
 from .fleet_stream import FleetStreamAdapter
@@ -184,90 +185,9 @@ def tag_cancel(request_id: bytes) -> bytes:
     return CANCEL_PREFIX + request_id
 
 
-async def _uninterrupted(coro):
-    """Run *coro* to completion even when the current task is cancelled
-    meanwhile, then let the cancellation through. A message's sealed records
-    take consecutive sequence numbers and must all be sent: a cancel that
-    landed between two of them would tear the receiver's framing."""
-    inner = asyncio.ensure_future(coro)
-    try:
-        return await asyncio.shield(inner)
-    except asyncio.CancelledError:
-        if not inner.done():
-            with contextlib.suppress(BaseException):
-                await inner
-        raise
-
-
-def _channel_refusal(code: str, detail: str = "") -> bytes:
-    """A typed refusal the loop itself answers a tagged request with (the
-    session-control refusal shape)."""
-    return json.dumps({"v": 1, "ok": False, "refusal": code, "detail": detail,
-                       "at": "peer"}).encode("utf-8")
-
-
 async def echo_handler(token: str, message: bytes) -> bytes:
     """Reference handler: byte-exact echo (what the soak test asserts)."""
     return message
-
-
-def _message_bytes(value) -> bytes:
-    if not isinstance(value, (bytes, bytearray, memoryview)):
-        raise TypeError("channel handler messages must be bytes-like")
-    return bytes(value)
-
-
-async def _response_messages(response):
-    """Yield ``(message, stream_final)`` with one-message lookahead.
-
-    The record format marks the last *real* message in an exchange, so an
-    iterator needs one bounded item of lookahead rather than an artificial
-    empty terminator. Peak send-side plaintext retained here is therefore
-    approximately twice the largest yielded message; streaming handlers MUST
-    yield bounded messages (attachment v1 yields one 1 MiB application chunk).
-    Closing the iterator in ``finally`` releases an open file/generator when
-    transport send is cancelled or fails.
-    """
-    if isinstance(response, (bytes, bytearray, memoryview)):
-        yield _message_bytes(response), True
-        return
-    if not hasattr(response, "__aiter__"):
-        raise TypeError(
-            "channel handler response must be bytes-like or an async iterator"
-        )
-
-    iterator = aiter(response)
-    if getattr(response, "live", False):
-        # A live response (a subscription) has no last message of its own:
-        # each one is sent as it is produced (lookahead would hold every
-        # event until the next one arrived). Untagged, the exchange ends
-        # with the channel, exactly as before ids; tagged, send_response
-        # follows the last one with the explicit empty ``end``.
-        try:
-            async for message in iterator:
-                yield _message_bytes(message), False
-        finally:
-            close = getattr(iterator, "aclose", None)
-            if close is not None:
-                await close()
-        return
-    try:
-        try:
-            current = _message_bytes(await anext(iterator))
-        except StopAsyncIteration as exc:
-            raise ValueError("channel handler stream must yield at least one message") from exc
-        while True:
-            try:
-                following = _message_bytes(await anext(iterator))
-            except StopAsyncIteration:
-                yield current, True
-                return
-            yield current, False
-            current = following
-    finally:
-        close = getattr(iterator, "aclose", None)
-        if close is not None:
-            await close()
 
 
 async def serve_established_channel(
@@ -328,11 +248,6 @@ async def _serve_channel_records(
     # it, so each MESSAGE is sent under this lock; replies to concurrent
     # requests interleave between messages, never inside one.
     send_lock = asyncio.Lock()
-    in_flight: dict[bytes, asyncio.Task] = {}
-    stateful = factory is not None
-    # Peer pairs default to MAX_REQUESTS_IN_FLIGHT (read at call time, so a
-    # test can shrink it); a caller serving public viewers passes its own.
-    cap = MAX_REQUESTS_IN_FLIGHT if max_in_flight is None else max_in_flight
 
     async def send_message(response_message: bytes, stream_final: bool) -> None:
         async with send_lock:
@@ -341,55 +256,14 @@ async def _serve_channel_records(
             ):
                 await send(out)
 
-    async def send_response(response, request_id: bytes | None = None) -> None:
-        live = bool(getattr(response, "live", False))
-        response_messages = _response_messages(response)
-        try:
-            async for response_message, stream_final in response_messages:
-                if request_id is None:
-                    await send_message(response_message, stream_final)
-                else:
-                    # A tagged reply can be cancelled by its requester: the
-                    # message under way is still sent whole.
-                    await _uninterrupted(send_message(
-                        tag_message(request_id, response_message), stream_final))
-        finally:
-            await response_messages.aclose()
-        if request_id is not None and live:
-            # A tagged live reply has no last message of its own: its
-            # requester reads by id and needs the explicit empty ``end``.
-            # An untagged one is unchanged: it ends with the channel.
-            await _uninterrupted(send_message(tag_message(request_id, b""), True))
-
-    async def serve_tagged(request_id: bytes, body: bytes) -> None:
-        try:
-            try:
-                response = handler(token, body)
-                if inspect.isawaitable(response):
-                    response = await response
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                logger.warning("channel request failed: %s", type(exc).__name__,
-                               exc_info=True)
-                response = _channel_refusal(REFUSAL_REQUEST_FAILED, type(exc).__name__)
-            if response is None:
-                response = _channel_refusal(REFUSAL_REQUEST_UNANSWERED)
-            try:
-                await send_response(response, request_id)
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                # The reply broke mid-stream (its source failed; the channel
-                # itself may be gone). Its requester needs an ``end`` to
-                # know it is over: an empty final message, which a reader
-                # that announced a size sees as a short stream.
-                logger.warning("channel reply %s ended with an error: %s",
-                               request_id.hex(), type(exc).__name__, exc_info=True)
-                with contextlib.suppress(Exception):
-                    await _uninterrupted(send_message(tag_message(request_id, b""), True))
-        finally:
-            in_flight.pop(request_id, None)
+    # Peer pairs default to MAX_REQUESTS_IN_FLIGHT (read at call time, so a
+    # test can shrink it); a caller serving public viewers passes its own.
+    tagged = TaggedRequests(
+        send_message, handler, token=token,
+        cap=MAX_REQUESTS_IN_FLIGHT if max_in_flight is None else max_in_flight,
+        refuse_ids=factory is not None,
+    )
+    in_flight = tagged.in_flight
 
     try:
         while True:
@@ -415,37 +289,16 @@ async def _serve_channel_records(
             message = crypto.open_record(record)
             if message is None:
                 continue
-            cancel_id = split_cancel_id(message)
-            if cancel_id is not None:
-                # ``cancel {id}``: stop that reply. Nothing more is sent for
-                # the id; the requester dropped its state when it asked.
-                task = in_flight.get(cancel_id)
-                if task is not None:
-                    task.cancel()
-                continue
-            request_id, body = split_request_id(message)
-            if request_id is not None:
-                # A tagged request goes to the stateless handler as its own
-                # task. A channel with per-channel state (ICE signalling)
-                # keeps that state single-threaded: it refuses ids.
-                if stateful:
-                    await send_response(_channel_refusal(REFUSAL_IDS_UNSUPPORTED), request_id)
-                elif len(in_flight) >= cap:
-                    await send_response(_channel_refusal(
-                        REFUSAL_REQUESTS_AT_CAP,
-                        f"{cap} requests already in flight"), request_id)
-                elif request_id in in_flight:
-                    await send_response(_channel_refusal(REFUSAL_REQUEST_ID_IN_USE), request_id)
-                else:
-                    in_flight[request_id] = asyncio.get_running_loop().create_task(
-                        serve_tagged(request_id, body))
+            # A tagged request (or ``cancel``) goes to the stateless handler
+            # as its own task; an untagged one is served here, in order.
+            if await tagged.accept(message):
                 continue
             response = channel_handler(token, message)
             if inspect.isawaitable(response):
                 response = await response
             if response is None:
                 continue
-            await send_response(response)
+            await tagged.send_response(response)
             # A stateful capability can transfer ownership only after every
             # encrypted record in its response has actually reached the
             # transport.  Keep this hook synchronous: after the final send
@@ -460,11 +313,7 @@ async def _serve_channel_records(
                 if close_after_response:
                     return
     finally:
-        tasks = list(in_flight.values())
-        for task in tasks:
-            task.cancel()
-        if tasks:
-            await asyncio.gather(*tasks, return_exceptions=True)
+        await tagged.aclose()
         close = getattr(channel_handler, "aclose", None)
         if close is not None:
             result = close()

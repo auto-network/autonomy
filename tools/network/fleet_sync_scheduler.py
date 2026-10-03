@@ -3522,7 +3522,7 @@ class FleetSyncScheduler:
                 error_code = ""
                 # The channel server marks a streamed record final only
                 # when the generator yields the next one or ENDS (one-
-                # message lookahead, relaykit connector._response_messages).
+                # message lookahead, relaykit message_session.response_messages).
                 # Everything that used to run here after the done frame
                 # (served-ack prune, the telemetry write) held that frame
                 # back for as long as it took; on home's autonomy store the
