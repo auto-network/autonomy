@@ -3090,6 +3090,40 @@ def add_setting(
     return sid
 
 
+def append_once(
+    set_id: str,
+    schema_revision: int,
+    key: str,
+    payload: dict,
+    *,
+    org: "str | None | _CallerOrgSentinel",
+    state: str = "raw",
+) -> str:
+    """Append one content-addressed entry to an ``@append_only_log``, idempotently.
+
+    For logs whose key is the entry's own content id (the fleet rosters): a
+    key already stored holds this very entry, so storing it again returns that
+    row's id rather than failing the one-live-base index. A concurrent writer
+    that wins the index between the probe and the insert is resolved the same
+    way. Nothing is ever rewritten, so this is safe on a permanent log.
+    """
+    org = _resolve_org_arg(org)
+    if _access_pattern_for(set_id, schema_revision) != "append_only_log":
+        raise ValueError(f"{set_id} does not declare 'append_only_log'")
+    existing = _existing_base_id(set_id, int(schema_revision), key, org)
+    if existing is not None:
+        return existing
+    try:
+        return add_setting(
+            set_id, schema_revision, key, payload, org=org, state=state,
+        )
+    except sqlite3.IntegrityError:
+        existing = _existing_base_id(set_id, int(schema_revision), key, org)
+        if existing is None:
+            raise
+        return existing
+
+
 def append_log_entries(
     set_id: str,
     schema_revision: int,

@@ -227,11 +227,12 @@ def _entry_from_payload(payload: dict) -> OrgRosterEntry:
 
 def store_entry(entry: OrgRosterEntry, *, org=None) -> str:
     """Persist one entry as a ``raw`` personal.db row, keyed by its content id.
-    Idempotent upsert; needs no seed. Returns the Setting id."""
+    Idempotent append to a permanent log; needs no seed. Returns the Setting
+    id."""
     from tools.graph import settings_ops
     from tools.graph.schemas.fleet_org_roster import FLEET_ORG_ROSTER_REVISION
 
-    return settings_ops.upsert_by_key(
+    return settings_ops.append_once(
         FLEET_ORG_ROSTER_SET_ID, FLEET_ORG_ROSTER_REVISION, entry.entry_id,
         _entry_payload(entry), org=org, state="raw",
     )

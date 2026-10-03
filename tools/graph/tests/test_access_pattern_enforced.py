@@ -365,3 +365,18 @@ def test_a_non_permanent_log_is_still_pruned_for_retention(orgs, operation):
     else:
         settings_ops.deprecate_setting(sid, org="acme")
         assert _stored(sid)["deprecated"] == 1
+
+
+def test_append_once_is_idempotent_on_a_content_addressed_key(orgs, emitted):
+    first = settings_ops.append_once(_PERMANENT, 1, "entry:9", {"v": "a"}, org="acme")
+    emitted.clear()
+    assert settings_ops.append_once(
+        _PERMANENT, 1, "entry:9", {"v": "a"}, org="acme") == first
+    assert emitted == []
+    assert len(settings_ops.read_set(_PERMANENT, org="acme", peers=[]).members) == 1
+
+
+def test_append_once_refuses_a_set_that_is_not_a_log(orgs):
+    with pytest.raises(ValueError, match="append_only_log"):
+        settings_ops.append_once(
+            "probe.pattern.per-entity", 1, "acme", {"v": "a"}, org="acme")

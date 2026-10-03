@@ -21,6 +21,12 @@ The key is the deterministic content id (the hash of the signed binding), so
 enrol/kick about one org coexist for the OR-set merge in
 :mod:`tools.network.fleet_org_roster`, which owns the signature + merge
 semantics; this schema only pins the stored shape and the band.
+
+Like the machine roster, the set is a permanent strict append-only log
+(auto-fiavo): a row is never rewritten, overridden, excluded, deprecated or
+deleted. Removing an org is itself an entry (a kick); a generic deletion would
+replicate as a tombstone to every fleet machine, and deleting a kick would
+bring the org back.
 """
 
 from __future__ import annotations
@@ -31,8 +37,8 @@ from tools.graph.schemas.registry import (
     SchemaValidationError,
     SettingSchema,
     field,
+    append_only_log,
     home,
-    keyed_per_entity,
     publication_band,
 )
 
@@ -58,7 +64,7 @@ SYNOPSIS = {
 
 @home("personal")
 @publication_band(max="raw")
-@keyed_per_entity(key_strategy="org_roster_entry_id")
+@append_only_log(key="org_roster_entry_id", strict=True, permanent=True)
 class FleetOrgRosterEntryV1(SettingSchema):
     """One organization's roster statement, personal-root-signed.
 
