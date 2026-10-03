@@ -122,6 +122,57 @@ def test_a_launch_naming_an_unknown_account_is_refused_before_anything_registers
     assert response.status_code == 409 and json.loads(response.body)["refusal"] == "account-not-found"
 
 
+class _Registered(Exception):
+    """The launch got past every refusal and began registering."""
+
+
+def _launch(monkeypatch, body, principal=None, workspace_org="autonomy"):
+    """Run a local launch of an *workspace_org* workspace as *principal* and
+    return the refusal response, or ``"registered"`` once it gets past them."""
+    from tools.dashboard import server
+
+    monkeypatch.setattr(server.workspace_settings, "get_workspace",
+                        lambda p: SimpleNamespace(id=p, harness="claude",
+                                                  graph_project=workspace_org))
+    monkeypatch.setattr(harness_accounts, "check_account", lambda *a, **k: None)
+
+    async def register_pending(*_a, **_k):
+        raise _Registered()
+
+    monkeypatch.setattr(server.session_monitor, "register_pending", register_pending)
+    request = None
+    if principal is not None:
+        request = SimpleNamespace(state=SimpleNamespace(api_principal=principal))
+    try:
+        return asyncio.run(server._create_session_from_body(dict(body, project="dev"), request))
+    except _Registered:
+        return "registered"
+
+
+def test_a_shared_account_launches_only_its_own_organizations_workspaces(monkeypatch):
+    """Review of 4a950ce42: an org-X launch on org Y's shared account would
+    spend Y's subscription and hand Y's sign-in to X's session."""
+    refused = _launch(monkeypatch, {"account": "O1", "account_org": "beta"})
+    assert refused.status_code == 403
+    assert json.loads(refused.body)["refusal"] == "account-not-launchable"
+
+
+def test_an_org_bound_caller_names_only_its_own_organizations_account(monkeypatch):
+    refused = _launch(monkeypatch, {"account": "O1", "account_org": "autonomy"},
+                      principal=_org("beta"))
+    assert refused.status_code == 403
+    assert json.loads(refused.body)["refusal"] == "account-not-launchable"
+
+
+def test_the_workspaces_own_organization_and_personal_accounts_still_launch(monkeypatch):
+    assert _launch(monkeypatch, {"account": "O1", "account_org": "autonomy"}) == "registered"
+    assert _launch(monkeypatch, {"account": "O1", "account_org": "autonomy"},
+                   principal=_org("autonomy")) == "registered"
+    assert _launch(monkeypatch, {"account": "O1", "account_org": "autonomy"},
+                   principal=OPERATOR) == "registered"
+    assert _launch(monkeypatch, {"account": "A"}, principal=_org("beta")) == "registered"
+
+
 # ── the launcher honours the choice strictly ───────────────────────────────
 
 

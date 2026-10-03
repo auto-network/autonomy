@@ -373,6 +373,7 @@
       launchAccountsState: {},
       launchTarget: null,
       launchNow: Date.now() / 1000,
+      launchAccountsTimeoutMs: 10000,
       recent: [],
       recentLoading: true,
       recentError: '',
@@ -1546,8 +1547,13 @@
       async _fetchAccountsFor(harness) {
         if (this.launchAccountsState[harness] === 'loading') return;
         this.launchAccountsState = Object.assign({}, this.launchAccountsState, {[harness]: 'loading'});
+        // A hung request ends as 'failed' (the launcher picks) instead of
+        // holding the step on "Checking accounts" (review of 4a950ce42).
+        var ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+        var timer = ctrl ? setTimeout(function() { ctrl.abort(); }, this.launchAccountsTimeoutMs) : null;
         try {
-          var res = await fetch('/api/harness/accounts?harness=' + encodeURIComponent(harness));
+          var res = await fetch('/api/harness/accounts?harness=' + encodeURIComponent(harness),
+                                ctrl ? {signal: ctrl.signal} : undefined);
           var data = await res.json().catch(function() { return {}; });
           if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
           this.launchAccounts = Object.assign({}, this.launchAccounts,
@@ -1555,6 +1561,8 @@
           this.launchAccountsState = Object.assign({}, this.launchAccountsState, {[harness]: 'ready'});
         } catch (e) {
           this.launchAccountsState = Object.assign({}, this.launchAccountsState, {[harness]: 'failed'});
+        } finally {
+          if (timer) clearTimeout(timer);
         }
         this._settleAccountStep(harness);
       },

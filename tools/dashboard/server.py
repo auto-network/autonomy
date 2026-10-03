@@ -11511,6 +11511,22 @@ async def _create_session_from_body(body: dict, request=None, provenance=None,
             # before anything is registered, never substituted at launch.
             from tools.dashboard import harness_accounts
 
+            # An organization's shared account runs only that organization's
+            # workspaces, and an org-bound caller names only its own
+            # organization's: never org X's session on org Y's subscription
+            # and sign-in (the runner path refuses the same, D10).
+            account_org = body.get("account_org") or None
+            if account_org:
+                principal = (api_auth.principal_from_request(request)
+                             if request is not None else None)
+                if account_org != getattr(proj, "graph_project", None) or (
+                        principal is not None and principal.org_bound
+                        and principal.org != account_org):
+                    return JSONResponse(
+                        {"error": f"an account shared by {account_org} launches only "
+                                  f"{account_org}'s workspaces, for its own members",
+                         "refusal": harness_accounts.ACCOUNT_NOT_LAUNCHABLE,
+                         "code": harness_accounts.ACCOUNT_NOT_LAUNCHABLE}, status_code=403)
             problem = await asyncio.to_thread(
                 harness_accounts.check_account,
                 body.get("harness") or proj.harness or "claude", str(body["account"]),

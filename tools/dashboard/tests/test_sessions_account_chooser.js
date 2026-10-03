@@ -129,6 +129,28 @@ describe('account chooser', () => {
     assert.equal(p.launchPanel, 'workspaces');
   });
 
+  it('gives up on a list that never answers and launches with the launcher\'s pick', async () => {
+    const closes = [];
+    const p = makeSessionsPage({
+      CustomEvent, AbortController,
+      fetch: (_url, init) => new Promise((_resolve, reject) => {
+        init.signal.addEventListener('abort', () => reject(new Error('aborted')));
+      }),
+    });
+    const launched = [];
+    p.__window.addEventListener('create-terminal', (e) => launched.push(e.detail));
+    p.__window.addEventListener('launch-menu-close', () => closes.push(true));
+    p.launchAccountsTimeoutMs = 20;
+    p.launchTargetsState = 'ready';
+    p.launchTargets = [HOME];
+    const pending = p._fetchAccountsFor('claude');
+    assert.equal(p.pickWorkspace(OPUS), false);
+    await pending;
+    assert.equal(p.launchAccountsState.claude, 'failed');
+    assert.deepEqual(plain(launched), [{ project: OPUS.id }]);
+    assert.equal(closes.length, 1);
+  });
+
   it('states each window\'s use, its reset, the reading\'s age and when it is used up', () => {
     const { p } = page([]);
     p.launchNow = 1000000;
