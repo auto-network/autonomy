@@ -53,7 +53,7 @@
                       @keydown="launchOrgKey($event)">
                 <span class="sc-org"
                       :class="group.org.favicon ? 'sc-org-favicon' : ''"
-                      :style="group.org.favicon ? '' : `background:${group.org.color}`">
+                      :style="group.org.favicon ? {} : { background: group.org.color }">
                   <template x-if="!group.org.favicon">
                     <svg class="sc-org-initial" width="16" height="16" viewBox="0 0 16 16" preserveAspectRatio="xMidYMid meet">
                       <text x="8" y="8" text-anchor="middle" dominant-baseline="central"
@@ -64,7 +64,7 @@
                   </template>
                   <img class="sc-org-img" :src="group.org.favicon" x-show="group.org.favicon" alt="">
                 </span>
-                <span class="launch-org-tab-name" :style="`color:${group.org.color}`"
+                <span class="launch-org-tab-name" :style="{ color: group.org.color }"
                       x-text="group.org.resolved ? group.org.name : '?'"></span>
               </button>
             </template>
