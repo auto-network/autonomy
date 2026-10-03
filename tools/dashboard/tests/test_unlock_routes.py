@@ -102,6 +102,7 @@ def _build_app():
         Route("/present/{rev}", _page),
         Route("/presentations", _page),
         Route("/pages/presentations", _fragment),
+        Route("/pages/design_studio", _fragment),
         Route("/api/graph/search", _agent_api),
         Route("/api/worktrees", _agent_api, methods=["GET", "POST"]),
         WebSocketRoute("/ws/terminal", _ws_echo),
@@ -1630,14 +1631,47 @@ def test_root_releasing_unlock_routes_are_public_exceptions():
         assert ("POST", path) in route_policy.PUBLIC_EXCEPTIONS, path
 
 
-# ── TEMPORARY: Design Studio render pages admit an agent bearer ────────────
-# (Removed with the Design-Studio-to-full-plugin migration.)
+# ── Plugin pages declared agent_pages admit a session bearer ──────────────
 
 
-@pytest.mark.parametrize("path", [
-    "/design/rev-1", "/present/deck-1", "/presentations", "/pages/presentations",
-])
-def test_design_render_admits_a_valid_agent_bearer(env, root, monkeypatch, path):
+@pytest.fixture
+def agent_pages(monkeypatch):
+    """The gate's agent pages as the shipped plugin manifests declare them."""
+    from pathlib import Path
+
+    from tools.dashboard.plugin_api import loader as plugin_loader
+
+    plugins_dir = Path(unlock_routes.__file__).parent / "plugins"
+
+    monkeypatch.setattr(unlock_routes, "_agent_page_prefixes", ())
+    monkeypatch.setattr(unlock_routes, "_agent_page_paths", frozenset())
+    unlock_routes.register_agent_pages(plugin_loader.load_all(plugins_dir=plugins_dir))
+
+
+_AGENT_PAGES = [
+    "/design/rev-1", "/pages/design_studio",
+    "/present/deck-1", "/presentations", "/pages/presentations",
+]
+
+
+def test_design_studio_and_present_declare_agent_pages(agent_pages):
+    """The two render surfaces an agent opens on its own work, and nothing
+    else, are declared in their manifests (no path list in the gate)."""
+    assert unlock_routes._agent_page_paths == {
+        "/pages/design_studio", "/pages/presentations"}
+    assert set(unlock_routes._agent_page_prefixes) == {
+        "/design", "/presentations", "/present"}
+
+
+def test_agent_pages_needs_a_page():
+    from tools.dashboard.plugin_api.manifest import PluginManifest
+
+    with pytest.raises(ValueError, match="agent_pages"):
+        PluginManifest(id="x", api_version=1, org="personal", agent_pages=True)
+
+
+@pytest.mark.parametrize("path", _AGENT_PAGES)
+def test_design_render_admits_a_valid_agent_bearer(env, root, monkeypatch, agent_pages, path):
     """An authenticated agent bearer (no operator cookie) reaches the /design
     render page — so an agent can view its OWN org's design. The design DATA
     stays org-scoped at the /api layer; the gate only opens the shell."""
@@ -1666,10 +1700,8 @@ def test_design_render_admits_a_valid_agent_bearer(env, root, monkeypatch, path)
     assert fragment.status_code == 401
 
 
-@pytest.mark.parametrize("path", [
-    "/design/rev-1", "/present/deck-1", "/presentations", "/pages/presentations",
-])
-def test_design_render_rejects_an_invalid_or_revoked_bearer(env, root, monkeypatch, path):
+@pytest.mark.parametrize("path", _AGENT_PAGES)
+def test_design_render_rejects_an_invalid_or_revoked_bearer(env, root, monkeypatch, agent_pages, path):
     from tools.dashboard.dao import auth_db
     _store_identity(env, root)
     env.cookies.clear()

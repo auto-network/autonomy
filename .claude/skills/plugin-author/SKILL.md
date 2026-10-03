@@ -36,6 +36,11 @@ tools/dashboard/plugins/<id>/
 - Required manifest fields: `id`, `api_version: 1`, `org`, `paths`
   (page URLs), `assets` (template/script), `nav.label`,
   `frontend.alpine_root`.
+- `agent_pages: true` when an agent must open the page in a browser on
+  its own work (Design Studio, Present): the page shell and its
+  `/pages/<id>` fragment then accept a session bearer as well as the
+  operator's cookie. Only for a shell that carries no data, and every
+  API read behind it must be org-scoped (`caller_org_scope_hides`).
 
 Verify before writing any code:
 

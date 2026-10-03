@@ -24,6 +24,10 @@ settings:
 frontend:
   alpine_root: designStudioPage
 
+# A session can open these pages with its own bearer to render what it
+# made; every read behind them is scoped to the caller's organization.
+agent_pages: true
+
 entrypoints:
   api: tools.dashboard.plugins.design_studio.entrypoints.api:routes
   badge_counter: tools.dashboard.plugins.design_studio.entrypoints.api:badge_counter

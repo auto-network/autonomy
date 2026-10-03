@@ -17,6 +17,10 @@ nav:
 frontend:
   alpine_root: presentationsPage
 
+# A session can open these pages with its own bearer to render what it
+# made; every read behind them is scoped to the caller's organization.
+agent_pages: true
+
 # Agent-facing publishing doc. Embedded into every session's workspace
 # primer while this plugin is enabled; also served at
 # GET /api/plugins/presentations/skill.

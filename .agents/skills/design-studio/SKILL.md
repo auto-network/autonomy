@@ -51,6 +51,20 @@ normal asynchronous transitions. Never add an in-design state switcher,
 timer, simulator button, annotation, or status label. Build responsive
 behavior with Tailwind's `md:` breakpoint.
 
+## View your own design in a browser
+
+Design Studio and Present pages accept your session's own bearer token, so
+no dashboard-session approval is needed to render or screenshot what you
+made. Pass it as a header scoped to the dashboard's origin on `open`:
+
+```bash
+agent-browser open "$GRAPH_API/design/<design_id>" --ignore-https-errors \
+  --headers "{\"Authorization\":\"Bearer $CROSSTALK_TOKEN\"}"
+```
+
+You see your organization's designs only. Other dashboard pages still need
+the operator's approval.
+
 ## Pull down and revise an existing design
 
 1. Pull the latest revision of the stable design into a working directory:

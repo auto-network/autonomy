@@ -152,6 +152,12 @@ class PluginManifest(BaseModel):
     # session while the plugin is enabled, and served at
     # GET /api/plugins/{id}/skill.
     skill: Optional[str] = None
+    # The page (its ``paths`` and its ``/pages/<id>`` fragment) opens for a
+    # valid session bearer, not only the operator's cookie, so an agent can
+    # point a browser at what it made. Only for a page whose shell carries no
+    # data: everything it shows comes from this plugin's API, which must scope
+    # every read to the caller's organization.
+    agent_pages: bool = False
 
     @property
     def has_page(self) -> bool:
@@ -166,4 +172,6 @@ class PluginManifest(BaseModel):
                 "a plugin with a page declares paths, assets, nav and "
                 "frontend together; a Settings-only plugin declares none"
             )
+        if self.agent_pages and not self.paths:
+            raise ValueError("agent_pages needs a page to open")
         return self

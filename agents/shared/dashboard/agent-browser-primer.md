@@ -9,6 +9,7 @@ It's a headless Chrome CLI purpose-built for AI agents (~200-500 tokens per snap
 - Dark color scheme, PNG screenshots to `/tmp/screenshots/`
 - Dashboard runs at `https://localhost:8080` (self-signed TLS)
 - Pass `--ignore-https-errors` on the `open` command only (not on subsequent commands, or you'll get warnings)
+- Design Studio (`/design/...`) and Present (`/present/...`, `/presentations`) open with your session bearer, no approval: add `--headers "{\"Authorization\":\"Bearer $CROSSTALK_TOKEN\"}"` to `open` with the dashboard URL (headers are scoped to that URL's origin)
 - If `/unlock` appears, follow `_queue` → held wait → `_proof`/redeem in `tools/dashboard/tests/test_dashboard_access_approvals.py`: retain the non-waiting GET's `staged` grant and the same ephemeral key through redemption, then install its cookie. Never create a replacement request automatically.
 - Element refs (e.g. `[1]`, `[2]`) invalidate on navigation — re-snapshot after navigating
 - One browser at a time. `open` refuses while another session name is alive: reuse it with `--session <name>`, close the others with `open --replace` (also the fix when a running daemon ignores new flags), or run alongside deliberately with `open --new`

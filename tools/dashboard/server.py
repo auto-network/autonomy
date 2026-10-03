@@ -302,6 +302,7 @@ from tools.dashboard.plugins.nexus.entrypoints import schemas as _nexus_schemas 
 PLUGIN_REGISTRY: list[plugin_loader.LoadedPlugin] = plugin_loader.load_all(
     plugins_dir=PLUGINS_DIR,
 )
+unlock_routes.register_agent_pages(PLUGIN_REGISTRY)
 
 
 def _build_plugin_jinja_loader(registry):

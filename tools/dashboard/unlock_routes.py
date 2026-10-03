@@ -1020,25 +1020,31 @@ def _cookie_from_scope(scope) -> str | None:
     return None
 
 
-# ── TEMPORARY: Design Studio render surfaces admit an agent bearer ─────────
-# REMOVE when Design Studio moves to the full plugin format — the plugin's own
-# page-auth covers this and this special case goes (operator ruling, folded
-# into the Design-Studio-to-plugin migration). The /design and /present RENDER
-# pages are the one browser surface an AGENT (org bearer, no operator cookie)
-# legitimately needs — to view its OWN org's design. The page shell carries no
-# org secret; the design DATA it fetches is org-scoped at the /api layer
+# ── Plugin pages a session bearer may open ─────────────────────────────────
+# A plugin whose manifest says ``agent_pages: true`` (Design Studio, Present)
+# opens its page shell and its ``/pages/<id>`` fragment for a valid session
+# bearer as well as the operator's cookie, so an agent can render what it
+# made without asking for a dashboard session. The shell carries no data;
+# the plugin's API scopes every read to the bearer's organization
 # (api_auth.caller_org_scope_hides). The ApiIdentityMiddleware does not
 # authenticate non-/api paths, so the human gate validates the bearer itself.
-_BEARER_ELIGIBLE_PAGE_PREFIXES = ("/design", "/present", "/presentations")
-# Present loads its actual viewer markup separately from the page shell.
-# This exact fragment contains no deck data; its API reads enforce org scope.
-_BEARER_ELIGIBLE_PAGE_PATHS = frozenset({"/pages/presentations"})
+_agent_page_prefixes: tuple[str, ...] = ()
+_agent_page_paths: frozenset[str] = frozenset()
+
+
+def register_agent_pages(plugins) -> None:
+    """Admit a session bearer to every page of the *plugins* whose manifest
+    declares ``agent_pages``; called once the plugin registry is loaded."""
+    global _agent_page_prefixes, _agent_page_paths
+    chosen = [p for p in plugins if p.manifest.agent_pages]
+    _agent_page_prefixes = tuple(path for p in chosen for path in p.paths)
+    _agent_page_paths = frozenset(f"/pages/{p.id}" for p in chosen)
 
 
 def _path_admits_agent_bearer(path: str) -> bool:
-    return path in _BEARER_ELIGIBLE_PAGE_PATHS or any(
+    return path in _agent_page_paths or any(
         path == p or path.startswith(p + "/")
-        for p in _BEARER_ELIGIBLE_PAGE_PREFIXES
+        for p in _agent_page_prefixes
     )
 
 
@@ -1102,10 +1108,7 @@ class HumanGateMiddleware:
             await self.app(scope, receive, send)
             return
 
-        # TEMPORARY (see _BEARER_ELIGIBLE_PAGE_PREFIXES): the design/present
-        # render pages admit an authenticated agent's bearer so an agent can
-        # view its own org's design without the operator cookie. Removed with
-        # the Design-Studio-to-plugin migration.
+        # A plugin page declared ``agent_pages`` admits a session bearer.
         if scope["type"] == "http" and _path_admits_agent_bearer(path) \
                 and _valid_bearer_session(scope):
             await self.app(scope, receive, send)
