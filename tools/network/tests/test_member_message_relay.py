@@ -28,6 +28,7 @@ from tools.network.tests.test_fleet_relay_carrier import (
     _register,
     _stop,
 )
+from tools.network.tests.dashboard_double import QueuedBroker
 
 
 class Runtime:
@@ -88,7 +89,7 @@ async def _scenario(root, port, relay_broker):
     )
     caps = (CAP_FLEET_DIRECTED_STREAM, CAP_MEMBER_MESSAGE)
     runtime_a, runtime_b = Runtime(node_a, root, roster), Runtime(node_b, root, roster)
-    broker_a, broker_b = session_control.InboundBroker(), session_control.InboundBroker()
+    broker_a, broker_b = QueuedBroker(), QueuedBroker()
     a, task_a = await _connector(port, root, node_a, runtime_a, broker_a, caps=caps)
     b, task_b = await _connector(port, root, node_b, runtime_b, broker_b, caps=caps)
     to_b = dict(genesis=GENESIS, persona_pub=bob.public_hex, machine=node_b.machine.public_hex)
@@ -117,9 +118,9 @@ async def _scenario(root, port, relay_broker):
             await asyncio.sleep(0.02)
         assert relay_broker.snapshot()["pairs"] == 0
 
-        # The same ctl op the dashboard drives, end to end through the broker.
+        # The same op the dashboard calls on its local stream, end to end.
         answering = asyncio.create_task(_answer(broker_b))
-        ctl = await member_message.handle_ctl(a, runtime_a, "member-message-request", {
+        ctl = await member_message.handle_dashboard(a, runtime_a, "member-message-request", {
             **to_b, "op": "send", "body": {"n": 2}, "timeout": 5})
         await answering
         assert ctl["ok"] is True and ctl["reply"]["result"]["body"] == {"n": 2}
@@ -216,28 +217,12 @@ def test_a_connector_without_the_capability_is_refused_by_name():
     assert (reply["refusal"], reply["at"]) == (member_message.NOT_NEGOTIATED, "local")
 
 
-def test_ctl_ops_are_the_broker_seen_from_the_dashboard():
+def test_the_dashboards_op_refuses_malformed_and_unknown_requests():
     async def scenario():
-        broker = session_control.InboundBroker()
         connector, runtime = object(), object()
-        assert (await member_message.handle_ctl(connector, runtime, "member-message-next",
-                                                {"wait": 0.05}, broker)) == {"ok": True, "request": None}
-        pending = asyncio.create_task(broker.submit(
-            "send", {"k": 1}, peer_machine_pub="aa" * 32, org=GENESIS, persona_pub="bb" * 32))
-        item = (await member_message.handle_ctl(connector, runtime, "member-message-next",
-                                                {"wait": 1}, broker))["request"]
-        assert (item["op"], item["org"], item["persona_pub"], item["peer_machine_pub"]) == (
-            "send", GENESIS, "bb" * 32, "aa" * 32)
-        answered = await member_message.handle_ctl(
-            connector, runtime, "member-message-reply",
-            {"id": item["id"], "reply": {"v": 1, "ok": True, "result": {}}}, broker)
-        assert answered == {"ok": True, "delivered": True}
-        assert (await pending)["ok"] is True
-        malformed = await member_message.handle_ctl(
-            connector, runtime, "member-message-request", {"genesis": GENESIS}, broker)
+        malformed = await member_message.handle_dashboard(
+            connector, runtime, "member-message-request", {"genesis": GENESIS})
         assert malformed["reply"]["refusal"] == "ctl-request-malformed"
-        assert (await member_message.handle_ctl(connector, runtime, "member-message-reply",
-                                                {"id": 1}, broker))["ok"] is False
-        assert (await member_message.handle_ctl(connector, runtime, "member-message-bogus",
-                                                {}, broker))["ok"] is False
+        for gone in ("member-message-next", "member-message-reply", "member-message-bogus"):
+            assert (await member_message.handle_dashboard(connector, runtime, gone, {}))["ok"] is False
     asyncio.run(scenario())

@@ -19,16 +19,16 @@ channel of their own; the chunked replies on the peer connection are read by
 :meth:`_PeerConnection.stream`.
 
 The channel lives in this connector process, but the operations belong to the
-dashboard (its lifecycle worker, its session store). Rather than a new
-connector-to-dashboard listener or credential, the dashboard's existing
-authenticated control socket is used in both directions:
+dashboard (its lifecycle worker, its session store). The two processes talk
+over the one local stream the dashboard holds to this connector
+(relaykit.local_stream, graph://9642ab99-bae T8), in both directions:
 
-* OUTBOUND: the dashboard calls ctl ``session-control-request``; this process
+* OUTBOUND: the dashboard calls ``session-control-request``; this process
   resolves the peer's slot, opens the pair, authenticates, sends the request
   and returns the reply (:func:`request`).
-* INBOUND: an accepted pair's request is parked in :data:`inbound`; the
-  dashboard long-polls ctl ``session-control-next``, executes the op itself,
-  and answers with ``session-control-reply`` (:class:`InboundBroker`).
+* INBOUND: an accepted pair's request is handed to the dashboard at once, as
+  this process's own request on the stream, and the dashboard's answer is the
+  reply (:class:`InboundBroker`, :class:`DashboardLink`).
 
 The destination is resolved from the ROSTER by durable machine_pub, never
 from a presence row or a display name.
@@ -77,7 +77,8 @@ SESSION_CONTROL_VERSION = 1
 MAX_RECORD_BYTES = 256 * 1024
 #: How long an inbound request waits for the dashboard to answer it.
 INBOUND_REPLY_TIMEOUT_S = 30.0
-#: Bound on requests parked for the dashboard; beyond it a request is refused.
+#: Bound on requests handed to the dashboard and not yet answered; beyond it
+#: a request is refused.
 INBOUND_QUEUE_LIMIT = 64
 
 #: A reply may stream one local file after its JSON header
@@ -125,7 +126,7 @@ REQUEST_NOT_JSON = "request-not-json"
 REQUEST_MALFORMED = "request-malformed"
 REPLY_TOO_LARGE = "reply-too-large"
 FILE_NOT_STREAMABLE = "file-not-streamable"
-CTL_REQUEST_MALFORMED = "ctl-request-malformed"     # dashboard -> connector bridge
+CTL_REQUEST_MALFORMED = "ctl-request-malformed"     # dashboard -> connector, local stream
 #: A pre-handshake refusal record whose code is not one a target can send.
 PEER_REFUSED = "peer-refused"
 #: What a target may say in place of its hello: its own not-armed/not-granted
@@ -336,75 +337,117 @@ def session_authenticator(runtime) -> FleetAuthenticator:
 # ── inbound: pairs another machine opened to this one ─────────────────────────
 
 
-class InboundBroker:
-    """Requests from peers, parked until the dashboard answers them."""
+class DashboardLink:
+    """This connector's end of the local stream to its dashboard
+    (relaykit.local_stream, graph://9642ab99-bae T8): the one way a request
+    a peer sent here reaches the dashboard, which executes it.
 
-    def __init__(self, *, limit: int = INBOUND_QUEUE_LIMIT,
+    It holds one stream at a time: a dashboard that connects (a reload's
+    successor) replaces the stream before it. With no dashboard attached
+    (stopped, crashed, or the moment of a worker hand-off) a request is
+    refused at once with DASHBOARD_UNAVAILABLE; nothing is held for later.
+    INBOUND_REPLY_TIMEOUT_S bounds a request the dashboard has taken."""
+
+    def __init__(self) -> None:
+        self.stream = None
+
+    def attach(self, stream) -> None:
+        """Hold *stream* (None: hold nothing). The stream it replaces is
+        closed, failing what was in flight on it."""
+        previous, self.stream = self.stream, stream
+        if previous is not None and previous is not stream:
+            asyncio.get_running_loop().create_task(previous.close())
+
+    async def hold(self, stream) -> None:
+        """Hold *stream* and run it until it ends."""
+        self.attach(stream)
+        try:
+            await stream.run()
+        finally:
+            if self.stream is stream:
+                self.stream = None
+
+    async def call(self, capability: str, item: dict, timeout: float,
+                   timing: Optional[dict] = None) -> dict:
+        """Hand *item* to the dashboard's *capability* handler and return its
+        reply record; a typed refusal when the dashboard cannot answer.
+        *timing*, when given, receives ``wait_ms`` (until the request was
+        written to the stream) and ``run_ms`` (written until answered)."""
+        started = time.monotonic()
+        stream = self.stream
+        if stream is None or stream.closed.is_set():
+            if timing is not None:
+                timing["wait_ms"] = timing["run_ms"] = None
+            return refusal(DASHBOARD_UNAVAILABLE, "no dashboard is attached to this connector")
+        record = json.dumps({"capability": capability, "request": item}).encode("utf-8")
+        written = None
+        try:
+            reply = await stream.stream(record)
+            written = time.monotonic()
+            raw, final = await reply.next(timeout)
+            if not final:
+                await reply.cancel()
+                raise MessageSessionError(REPLY_MALFORMED, "a chunked reply to an inbound request")
+        except MessageSessionError as exc:
+            if exc.refusal == REPLY_TIMEOUT:
+                return refusal(DASHBOARD_UNAVAILABLE, "the dashboard did not answer in time")
+            return refusal(DASHBOARD_UNAVAILABLE, exc.detail or exc.refusal)
+        finally:
+            if timing is not None:
+                done = time.monotonic()
+                timing["wait_ms"] = (None if written is None
+                                     else round((written - started) * 1000))
+                timing["run_ms"] = (None if written is None
+                                    else round((done - written) * 1000))
+        try:
+            decoded = json.loads(raw)
+        except ValueError:
+            decoded = None
+        if not isinstance(decoded, dict):
+            return refusal(DASHBOARD_UNAVAILABLE, "the dashboard's reply is not a record")
+        return decoded
+
+
+#: This connector process's link to its dashboard.
+dashboard = DashboardLink()
+
+
+class InboundBroker:
+    """Requests from peers, handed to the dashboard over the local stream
+    as they arrive, each answered on its own id."""
+
+    def __init__(self, capability: str = "session-control", *,
+                 link: DashboardLink | None = None,
+                 limit: int = INBOUND_QUEUE_LIMIT,
                  reply_timeout: float = INBOUND_REPLY_TIMEOUT_S):
-        self._queue: asyncio.Queue = asyncio.Queue()
-        self._waiting: dict[str, asyncio.Future] = {}
-        self._picked_up: dict[str, float] = {}     # request id -> monotonic
+        self.capability = capability
+        self._link = link
+        self._in_flight = 0
         self._limit = limit
         self._reply_timeout = reply_timeout
 
     async def submit(self, op: str, body: dict, *, peer_machine_pub: str,
                      timing: Optional[dict] = None, **proved) -> dict:
-        """Park one request and wait for the dashboard's reply. *proved*
+        """Hand one request to the dashboard and wait for its reply. *proved*
         carries what the pair's hello proved beyond the machine (a
         member-message pair adds ``org`` and ``persona_pub``). *timing*, when
-        given, receives ``wait_ms`` (parked until the dashboard picked it up;
-        None if it never did) and ``run_ms`` (picked up until answered)."""
-        if len(self._waiting) >= self._limit:
+        given, receives ``wait_ms`` (until the request was written to the
+        local stream) and ``run_ms`` (written until answered)."""
+        if self._in_flight >= self._limit:
             return refusal(BUSY, "too many requests waiting for the dashboard")
-        parked = time.monotonic()
-        request_id = secrets.token_hex(16)
-        future = asyncio.get_running_loop().create_future()
-        self._waiting[request_id] = future
-        self._queue.put_nowait({
-            "id": request_id, "op": op, "body": body,
-            "peer_machine_pub": peer_machine_pub, "received_at": time.time(),
-            **proved,
-        })
+        self._in_flight += 1
         try:
-            return await asyncio.wait_for(future, self._reply_timeout)
-        except asyncio.TimeoutError:
-            return refusal(DASHBOARD_UNAVAILABLE,
-                           "the dashboard did not answer in time")
+            return await (self._link or dashboard).call(self.capability, {
+                "id": secrets.token_hex(16), "op": op, "body": body,
+                "peer_machine_pub": peer_machine_pub, "received_at": time.time(),
+                **proved,
+            }, self._reply_timeout, timing)
         finally:
-            self._waiting.pop(request_id, None)
-            picked = self._picked_up.pop(request_id, None)
-            if timing is not None:
-                done = time.monotonic()
-                timing["wait_ms"] = (None if picked is None
-                                     else round((picked - parked) * 1000))
-                timing["run_ms"] = (None if picked is None
-                                    else round((done - picked) * 1000))
-
-    async def next(self, wait_s: float) -> Optional[dict]:
-        """The next request whose submitter is still waiting, or None."""
-        deadline = asyncio.get_running_loop().time() + max(0.0, wait_s)
-        while True:
-            remaining = deadline - asyncio.get_running_loop().time()
-            if remaining <= 0:
-                return None
-            try:
-                item = await asyncio.wait_for(self._queue.get(), remaining)
-            except asyncio.TimeoutError:
-                return None
-            if item["id"] in self._waiting:
-                self._picked_up[item["id"]] = time.monotonic()
-                return item
-
-    def reply(self, request_id: str, reply: dict) -> bool:
-        future = self._waiting.get(request_id)
-        if future is None or future.done():
-            return False
-        future.set_result(reply)
-        return True
+            self._in_flight -= 1
 
 
-#: This connector process's broker; the ctl ops read and answer it.
-inbound = InboundBroker()
+#: This connector process's session-control broker.
+inbound = InboundBroker("session-control")
 
 
 def session_control_offer_handler(
@@ -1315,16 +1358,11 @@ async def _collect(wait_s: float) -> list:
     return [item for item, _size in pending]
 
 
-def ctl_op(op: str) -> bool:
-    return op in ("session-control-request", "session-control-next",
-                  "session-control-reply", "session-control-subscribe",
-                  "session-control-events", "session-control-publish",
-                  "session-control-close-subscriptions", "session-control-end")
-
-
-async def handle_ctl(connector, runtime, op: str, args: Any,
-                     broker: InboundBroker = inbound) -> dict:
-    """The three ctl ops the dashboard drives this module with."""
+async def handle_dashboard(connector, runtime, op: str, args: Any) -> dict:
+    """The op the dashboard calls this module with over its local stream
+    (relaykit.local_stream): an outbound request. Requests peers send here
+    go the other way, as the connector's own calls on the same stream
+    (:class:`DashboardLink`)."""
     args = args if isinstance(args, dict) else {}
     if op == "session-control-request":
         machine_pub, request_op = args.get("machine_pub"), args.get("op")
@@ -1338,14 +1376,14 @@ async def handle_ctl(connector, runtime, op: str, args: Any,
             stream=bool(args.get("stream")),
         )
         return {"ok": True, "reply": reply}
-    if op == "session-control-next":
-        item = await broker.next(float(args.get("wait") or 20.0))
-        return {"ok": True, "request": item}
-    if op == "session-control-reply":
-        request_id, reply = args.get("id"), args.get("reply")
-        if not isinstance(request_id, str) or not isinstance(reply, dict):
-            return {"ok": False, "error": "id and reply are required"}
-        return {"ok": True, "delivered": broker.reply(request_id, reply)}
+    return {"ok": False, "error": f"unknown session-control op {op!r}"}
+
+
+async def handle_ctl(connector, runtime, op: str, args: Any) -> dict:
+    """The live-event subscription's ops, which the dashboard still drives
+    over the control socket until stage 2 replaces the subscription
+    (graph://9642ab99-bae T5b)."""
+    args = args if isinstance(args, dict) else {}
     if op == "session-control-subscribe":
         machine_pub, persona = args.get("machine_pub"), args.get("persona")
         if not isinstance(machine_pub, str) or not isinstance(persona, str):
@@ -1365,4 +1403,4 @@ async def handle_ctl(connector, runtime, op: str, args: Any,
         return {"ok": True}
     if op == "session-control-close-subscriptions":
         return {"ok": True, "closed": close_subscriptions()}
-    return {"ok": False, "error": f"unknown session-control ctl op {op!r}"}
+    return {"ok": False, "error": f"unknown session-control op {op!r}"}

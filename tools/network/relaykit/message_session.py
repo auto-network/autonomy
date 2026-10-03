@@ -311,21 +311,57 @@ class Reply:
         return await self.next(None)
 
 
+# ── whose request an id is ───────────────────────────────────────────────────
+# On a session where both sides call (the local stream now, the two-way peer
+# session of graph://9642ab99-bae T7 later), each side draws its request ids
+# from its own half of the id space: the top bit of the first id byte is
+# clear for one side (ID_HALF_LOW: the dashboard on the local stream, the
+# initiator on a peer connection) and set for the other (ID_HALF_HIGH: the
+# connector). A reader takes a tagged message whose id is in its own half as
+# a reply to its own request, and one in the other half as a new request.
+# ``cancel {id}`` names the canceller's own request and goes to the serving
+# half of the side that received it.
+ID_HALF_LOW = False
+ID_HALF_HIGH = True
+
+
+def new_request_id(high: bool) -> bytes:
+    raw = bytearray(secrets.token_bytes(8))
+    raw[0] = (raw[0] | 0x80) if high else (raw[0] & 0x7F)
+    return bytes(raw)
+
+
+def id_half(request_id: bytes) -> bool:
+    return bool(request_id[0] & 0x80)
+
+
+def is_reply(message: bytes, own_half: bool) -> bool:
+    """Whether a tagged *message* answers a request of the side whose ids
+    are in *own_half* (otherwise it is the other side's request, or a
+    cancel, for the serving half)."""
+    from tools.network.relaykit.connector import split_request_id
+
+    request_id, _body = split_request_id(message)
+    return request_id is not None and id_half(request_id) == own_half
+
+
 class ReplyRouter:
     """The calling half of one message session.
 
     *send_message(message)* sends one whole request message (or a
     ``cancel``); it raises one of *closed* when the carrier is gone.
-    *usable()* says whether the carrier can still send. The carrier's reader
-    hands every reply message to :meth:`route`, and calls :meth:`fail` when
-    the carrier is lost.
+    *usable()* says whether the carrier can still send. Its request ids are
+    drawn from *id_half*. The carrier's reader hands every reply message to
+    :meth:`route`, and calls :meth:`fail` when the carrier is lost.
     """
 
     def __init__(self, send_message: Callable[[bytes], Awaitable[None]], *,
                  usable: Callable[[], bool] = lambda: True,
                  closed: tuple = (ConnectionError,),
-                 error: type = MessageSessionError):
+                 error: type = MessageSessionError,
+                 id_half: bool = ID_HALF_LOW):
         self._send_message = send_message
+        self.id_half = id_half
         self._usable = usable
         self._closed = closed
         self.error = error
@@ -373,7 +409,7 @@ class ReplyRouter:
         every other reply interleaves with it."""
         from tools.network.relaykit.connector import tag_message
 
-        request_id = secrets.token_bytes(8)
+        request_id = new_request_id(self.id_half)
         reply = Reply(self, request_id)
         self.pending[request_id] = reply
         self._order.append(request_id)
@@ -383,6 +419,9 @@ class ReplyRouter:
         except self._closed as exc:
             self._forget(request_id)
             raise self.error(CLOSED_AT_SEND, f"the connection closed: {exc}") from exc
+        except BaseException:
+            self._forget(request_id)
+            raise
         return reply
 
     async def cancel(self, request_id: bytes) -> None:

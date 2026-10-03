@@ -55,6 +55,7 @@ import base64
 import binascii
 import calendar
 import contextlib
+import functools
 import io
 import json
 import logging
@@ -2228,41 +2229,20 @@ async def _serve_control_listener(connector, ctl_path: str,
                         reply = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
                 elif isinstance(request.get("op"), str) and request.get(
                     "op", "").startswith("session-control-"):
-                    # session-control/1 (graph://7eb29bc8-31a §9.1): the
-                    # dashboard's outbound requests and its long-poll for
-                    # inbound ones, over this same authenticated socket.
+                    # The live-event subscription's ops (session-control/1).
+                    # Requests and replies ride the local stream; these stay
+                    # here until the subscription is replaced (graph://
+                    # 9642ab99-bae T5b).
                     from tools.network import session_control
                     from tools.network.fleet_relay_sync import connector_runtime
 
                     if "session-control/1" not in getattr(connector, "_caps", ()):
-                        # Only the personal connector offers the capability;
-                        # on any other connector the branch does not exist.
                         reply = {"ok": False, "error_kind": "not-offered",
                                  "error": "session-control is served by the "
                                           "personal connector only"}
                     else:
                         try:
                             reply = await session_control.handle_ctl(
-                                connector, connector_runtime, request["op"],
-                                request.get("args") or {})
-                        except Exception as exc:
-                            reply = {"ok": False,
-                                     "error": f"{type(exc).__name__}: {exc}"}
-                elif isinstance(request.get("op"), str) and request.get(
-                    "op", "").startswith("member-message-"):
-                    # member-message/1 (auto-qrmlg.9): the dashboard's outbound
-                    # requests and its long-poll for inbound ones, on the ORG
-                    # connector whose tunnel the pair rides.
-                    from tools.network import member_message
-                    from tools.network.fleet_relay_sync import connector_runtime
-
-                    if "member-message/1" not in getattr(connector, "_caps", ()):
-                        reply = {"ok": False, "error_kind": "not-offered",
-                                 "error": "member messages are served by an "
-                                          "organization connector only"}
-                    else:
-                        try:
-                            reply = await member_message.handle_ctl(
                                 connector, connector_runtime, request["op"],
                                 request.get("args") or {})
                         except Exception as exc:
@@ -2364,16 +2344,88 @@ async def _serve_control_listener(connector, ctl_path: str,
     server = await asyncio.start_server(handle, "127.0.0.1", 0,
                                         limit=CONTROL_LINE_LIMIT)
     port = server.sockets[0].getsockname()[1]
+    # The local stream (graph://9642ab99-bae T8): the dashboard's one held
+    # connection to this connector, authenticated with the same secret, that
+    # carries session-control and member-message both ways. It reattaches
+    # after a dashboard reload; this process does not restart.
+    from tools.network import session_control
+    from tools.network.relaykit import local_stream
+
+    stream_path = local_stream_path_for(ctl_path)
+    stream_server = await local_stream.serve(
+        stream_path, auth, functools.partial(_dashboard_request, connector),
+        session_control.dashboard.hold)
     tmp = ctl_path + ".tmp"
     with open(tmp, "w") as fh:
-        _json.dump({"port": port, "auth": auth}, fh)
+        _json.dump({"port": port, "auth": auth, "stream": stream_path}, fh)
     _os.replace(tmp, ctl_path)
     try:
-        async with server:
+        async with server, stream_server:
             await server.serve_forever()
     finally:
         with contextlib.suppress(OSError):
             _os.remove(ctl_path)
+        with contextlib.suppress(OSError):
+            _os.remove(stream_path)
+
+
+def local_stream_path_for(ctl_path: str) -> str:
+    """Where this connector's local-stream socket listens: in the working
+    directory beside its ``.ctl``, under a short name, because an AF_UNIX
+    path is limited to 108 bytes and the ``.ctl`` name alone (an org uuid
+    and a 64-hex serving key) is about that long."""
+    import hashlib
+    import os as _os
+
+    digest = hashlib.sha256(ctl_path.encode("utf-8")).hexdigest()[:16]
+    return _os.path.join(_os.path.dirname(ctl_path) or ".", f"ls-{digest}.sock")
+
+
+async def _dashboard_request(connector, _token: str, body: bytes) -> bytes:
+    """Answer one request the dashboard sent on the local stream: a
+    session-control or member-message op (``{op, args}`` -> reply record)."""
+    import json as _json
+
+    try:
+        request = _json.loads(body)
+        op, args = request["op"], request.get("args") or {}
+        if not isinstance(op, str) or not isinstance(args, dict):
+            raise TypeError
+    except (ValueError, KeyError, TypeError):
+        return _json.dumps({"ok": False, "error": "not a local-stream request"}).encode()
+    from tools.network.fleet_relay_sync import connector_runtime
+
+    caps = getattr(connector, "_caps", ())
+    try:
+        if op.startswith("session-control-"):
+            # session-control/1 (graph://7eb29bc8-31a §9.1): only the
+            # personal connector offers the capability.
+            from tools.network import session_control
+
+            if "session-control/1" not in caps:
+                reply = {"ok": False, "error_kind": "not-offered",
+                         "error": "session-control is served by the "
+                                  "personal connector only"}
+            else:
+                reply = await session_control.handle_dashboard(
+                    connector, connector_runtime, op, args)
+        elif op.startswith("member-message-"):
+            # member-message/1 (auto-qrmlg.9): on the ORG connector whose
+            # tunnel the pair rides.
+            from tools.network import member_message
+
+            if "member-message/1" not in caps:
+                reply = {"ok": False, "error_kind": "not-offered",
+                         "error": "member messages are served by an "
+                                  "organization connector only"}
+            else:
+                reply = await member_message.handle_dashboard(
+                    connector, connector_runtime, op, args)
+        else:
+            reply = {"ok": False, "error": f"unknown local-stream op {op!r}"}
+    except Exception as exc:
+        reply = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+    return _json.dumps(reply).encode("utf-8")
 
 
 async def _run_connector_with_control(connector, ctl_path: str | None,

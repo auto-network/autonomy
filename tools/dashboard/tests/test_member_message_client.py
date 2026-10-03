@@ -22,6 +22,18 @@ ROWS = [
 ]
 
 
+
+def _via_stream(monkeypatch, control):
+    """Answer the dashboard's local-stream calls with *control(org, op,
+    args, timeout=)*, or raise what it raises."""
+    from tools.dashboard import connector_link
+
+    async def call(scope, op, args, *, timeout):
+        return control(scope, op, args, timeout=timeout)
+
+    monkeypatch.setattr(connector_link, "call", call)
+
+
 def test_a_target_resolves_by_machine_label_pub_or_prefix():
     for where in ("sjc-2", M_B, M_B[:12]):
         target = mmc.resolve_target("auto-1", where, rows=ROWS)
@@ -38,7 +50,7 @@ def test_the_request_names_the_slot_from_the_roster_row(monkeypatch):
         seen.update(org=org, op=op, args=args)
         return {"ok": True, "reply": {"v": 1, "ok": True, "result": {"delivered": True}}}
 
-    monkeypatch.setattr(mmc, "_control", control)
+    _via_stream(monkeypatch, control)
     monkeypatch.setattr(mmc, "genesis_of", lambda slug: GENESIS if slug == "anchore" else None)
     target = mmc.resolve_target("auto-1", "sjc-2", rows=ROWS)
     reply = asyncio.run(mmc.request(target, "send", {"text": "hi"}))
@@ -55,14 +67,14 @@ def test_connector_failures_are_typed_local_refusals(monkeypatch):
     def unreachable(*_a, **_k):
         raise ConnectionError("no control listener")
 
-    monkeypatch.setattr(mmc, "_control", unreachable)
+    _via_stream(monkeypatch, unreachable)
     reply = asyncio.run(mmc.request(target, "send", {}))
     assert (reply["refusal"], reply["at"]) == (mmc.CONNECTOR_CALL_FAILED, "local")
-    monkeypatch.setattr(mmc, "_control", lambda *_a, **_k: {"ok": False, "error": "not-offered"})
+    _via_stream(monkeypatch, lambda *_a, **_k: {"ok": False, "error": "not-offered"})
     reply = asyncio.run(mmc.request(target, "send", {}))
     assert (reply["refusal"], reply["detail"]) == (mmc.CONNECTOR_REFUSED, "not-offered")
     # The connector's reply record, a peer refusal here, is returned as is.
-    monkeypatch.setattr(mmc, "_control", lambda *_a, **_k: {"ok": True, "reply": {
+    _via_stream(monkeypatch, lambda *_a, **_k: {"ok": True, "reply": {
         "v": 1, "ok": False, "refusal": "member-message-not-a-member", "at": "peer"}})
     reply = asyncio.run(mmc.request(target, "send", {}))
     assert (reply["refusal"], reply["at"]) == ("member-message-not-a-member", "peer")
@@ -95,36 +107,20 @@ def test_the_remote_seam_prefers_the_own_fleet_then_the_co_member(monkeypatch):
     assert (out["refusal"], out["at"]) == (mmc.UNKNOWN_TARGET, "local")
 
 
-def test_the_pump_hands_the_op_what_the_hello_proved(monkeypatch):
-    replies, seen = [], {}
+def test_an_inbound_request_hands_the_op_what_the_hello_proved(monkeypatch):
+    seen = {}
 
     async def echo(body, proved):
         seen.update(body=body, proved=proved)
         return mmc.ok({"n": body["n"]})
 
     monkeypatch.setitem(mmc.OPS, "echo", echo)
-    pump = mmc.InboundPump("anchore", poll=lambda: {"ok": True, "request": {
+    reply = asyncio.run(mmc.answer({
         "id": "r1", "op": "echo", "body": {"n": 2, "persona_pub": "forged"},
-        "org": GENESIS, "persona_pub": ALICE, "peer_machine_pub": M_A}},
-        reply=lambda request_id, record: replies.append((request_id, record)))
-    assert asyncio.run(pump.once()) is True
+        "org": GENESIS, "persona_pub": ALICE, "peer_machine_pub": M_A}))
     assert seen["proved"] == {"org": GENESIS, "persona_pub": ALICE, "peer_machine_pub": M_A}
-    assert replies == [("r1", {"v": 1, "ok": True, "result": {"n": 2}})]
-    empty = mmc.InboundPump("anchore", poll=lambda: {"ok": True, "request": None},
-                            reply=lambda *a: replies.append(a))
-    assert asyncio.run(empty.once()) is False
+    assert reply == {"v": 1, "ok": True, "result": {"n": 2}}
     assert asyncio.run(mmc.dispatch("nope", {}, {}))["refusal"] == mmc.UNKNOWN_OP
-
-
-def test_pumps_follow_the_organizations_this_process_holds(monkeypatch):
-    started = []
-    monkeypatch.setattr(mmc.InboundPump, "start", lambda self: started.append(self.org))
-    orgs = ["anchore"]
-    pumps = mmc.Pumps(orgs=lambda: list(orgs))
-    assert pumps.refresh() == ["anchore"] and started == ["anchore"]
-    orgs.append("boatlore")
-    pumps.refresh()
-    assert started == ["anchore", "boatlore"] and set(pumps.pumps) == {"anchore", "boatlore"}
 
 
 def test_the_inbound_send_stamps_the_proved_member_and_machine_never_a_claim(monkeypatch):

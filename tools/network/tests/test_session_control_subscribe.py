@@ -20,6 +20,7 @@ from tools.network.tests.test_fleet_relay_carrier import (
     _stop,
 )
 from tools.network.tests.test_session_control_relay import Runtime, _connector
+from tools.network.tests.dashboard_double import QueuedBroker
 
 
 def test_one_subscription_carries_every_published_event_until_it_ends(monkeypatch):
@@ -53,7 +54,7 @@ async def _scenario(root, port, monkeypatch):
     caps = (CAP_FLEET_DIRECTED_STREAM, CAP_SESSION_CONTROL)
     runtime_a = Runtime(root, machine_a, id_a, roster)
     runtime_b = Runtime(root, machine_b, id_b, roster)
-    broker_a, broker_b = session_control.InboundBroker(), session_control.InboundBroker()
+    broker_a, broker_b = QueuedBroker(), QueuedBroker()
     a, task_a = await _connector(port, root, machine_a, runtime_a, broker_a, caps=caps)
     b, task_b = await _connector(port, root, machine_b, runtime_b, broker_b, caps=caps)
     try:
@@ -162,7 +163,7 @@ async def _lost_reply_scenario(root, port, monkeypatch):
     caps = (CAP_FLEET_DIRECTED_STREAM, CAP_SESSION_CONTROL)
     runtime_a = Runtime(root, machine_a, id_a, roster)
     runtime_b = Runtime(root, machine_b, id_b, roster)
-    broker_a, broker_b = session_control.InboundBroker(), session_control.InboundBroker()
+    broker_a, broker_b = QueuedBroker(), QueuedBroker()
     a, task_a = await _connector(port, root, machine_a, runtime_a, broker_a, caps=caps)
     b, task_b = await _connector(port, root, machine_b, runtime_b, broker_b, caps=caps)
     try:
@@ -182,22 +183,11 @@ async def _lost_reply_scenario(root, port, monkeypatch):
         await _stop(b, task_b)
 
 
-def test_the_broker_times_the_wait_for_pickup_apart_from_the_run():
-    """The served line says whether a request waited for this machine's
-    dashboard or ran long (auto-efp7c)."""
+def test_a_request_no_dashboard_took_has_no_wait_or_run_time():
+    """The served line says whether a request reached this machine's
+    dashboard at all (auto-efp7c): with none attached it never did."""
     async def run():
-        broker = session_control.InboundBroker()
-        timing = {}
-        submitted = asyncio.create_task(
-            broker.submit("tail", {}, peer_machine_pub="a1" * 32, timing=timing))
-        await asyncio.sleep(0.05)
-        item = await broker.next(1.0)
-        await asyncio.sleep(0.05)
-        broker.reply(item["id"], {"v": 1, "ok": True, "result": {}})
-        await submitted
-        assert timing["wait_ms"] >= 40 and timing["run_ms"] >= 40
-
-        never = session_control.InboundBroker(reply_timeout=0.05)
+        never = session_control.InboundBroker(link=session_control.DashboardLink())
         untouched = {}
         reply = await never.submit("tail", {}, peer_machine_pub="a1" * 32,
                                    timing=untouched)

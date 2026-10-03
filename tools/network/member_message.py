@@ -19,16 +19,15 @@ half proves is WHO: the request the dashboard receives names the org the
 pair was admitted in and the persona and serving machine the org hello
 proved for the peer, never a claim from the body.
 
-The channel lives in the ORG connector process (one tunnel per org), so the
-dashboard drives it over the connector's authenticated control socket, as
-session control does over the personal connector's:
+The channel lives in the ORG connector process (one tunnel per org); the
+dashboard reaches it over the local stream it holds to that connector
+(relaykit.local_stream), as session control does the personal connector:
 
-* OUTBOUND: ctl ``member-message-request`` — resolve the org channel, open the
-  pair to the exact (persona, serving machine) slot, run the org hello as
-  initiator, send the request, return the reply (:func:`request`).
-* INBOUND: an accepted pair's request is parked in :data:`inbound`; the
-  dashboard long-polls ctl ``member-message-next``, executes the op itself,
-  and answers with ``member-message-reply``.
+* OUTBOUND: the dashboard calls ``member-message-request`` — resolve the org
+  channel, open the pair to the exact (persona, serving machine) slot, run the
+  org hello as initiator, send the request, return the reply (:func:`request`).
+* INBOUND: an accepted pair's request is handed to the dashboard at once over
+  the same stream (:data:`inbound`), and the dashboard's answer is the reply.
 
 Every failure is a typed refusal record, never a hang: a relay or a peer
 that predates the capability answers "not negotiated"; an offline peer is
@@ -113,7 +112,7 @@ def org_authenticator(runtime, genesis: str):
 
 # ── inbound: pairs a co-member's machine opened to this one ────────────────
 
-inbound = InboundBroker()
+inbound = InboundBroker("member-message")
 
 
 def member_message_offer_handler(
@@ -283,12 +282,13 @@ async def request(connector, runtime, *, genesis: str, persona_pub: str,
         return refusal(FAILED, f"{type(exc).__name__}: {exc}", at="local")
 
 
-# ── the dashboard ↔ connector bridge (ctl socket ops) ───────────────────────
+# ── the dashboard's op, over its local stream ──────────────────────────────
 
 
-async def handle_ctl(connector, runtime, op: str, args: Any,
-                     broker: InboundBroker = inbound) -> dict:
-    """The three control ops the dashboard drives this half with."""
+async def handle_dashboard(connector, runtime, op: str, args: Any) -> dict:
+    """The op the dashboard calls this half with over its local stream
+    (relaykit.local_stream): an outbound request. Requests co-members send
+    here go the other way, as this connector's calls on the same stream."""
     if op == "member-message-request":
         try:
             genesis, persona_pub, machine = (str(args["genesis"]), str(args["persona_pub"]), str(args["machine"]))
@@ -301,12 +301,4 @@ async def handle_ctl(connector, runtime, op: str, args: Any,
             op=inner_op, body=body, timeout=float(args.get("timeout") or OPEN_DEADLINE_S),
         )
         return {"ok": True, "reply": reply}
-    if op == "member-message-next":
-        item = await broker.next(float(args.get("wait") or 20.0))
-        return {"ok": True, "request": item}
-    if op == "member-message-reply":
-        request_id, reply = args.get("id"), args.get("reply")
-        if not isinstance(request_id, str) or not isinstance(reply, dict):
-            return {"ok": False, "error": "id and reply are required"}
-        return {"ok": True, "delivered": broker.reply(request_id, reply)}
-    return {"ok": False, "error": f"unknown member-message ctl op {op!r}"}
+    return {"ok": False, "error": f"unknown member-message op {op!r}"}

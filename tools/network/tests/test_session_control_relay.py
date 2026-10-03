@@ -31,6 +31,7 @@ from tools.network.tests.test_fleet_relay_carrier import (
     _register,
     _stop,
 )
+from tools.network.tests.dashboard_double import QueuedBroker
 
 
 class Runtime:
@@ -120,7 +121,7 @@ async def _scenario(root, port, broker):
     caps = (CAP_FLEET_DIRECTED_STREAM, CAP_SESSION_CONTROL)
     runtime_a = Runtime(root, machine_a, id_a, roster)
     runtime_b = Runtime(root, machine_b, id_b, roster)
-    broker_a, broker_b = session_control.InboundBroker(), session_control.InboundBroker()
+    broker_a, broker_b = QueuedBroker(), QueuedBroker()
     a, task_a = await _connector(port, root, machine_a, runtime_a, broker_a, caps=caps)
     b, task_b = await _connector(port, root, machine_b, runtime_b, broker_b, caps=caps)
     try:
@@ -287,42 +288,18 @@ def test_a_relay_that_did_not_negotiate_the_capability_is_refused_by_name():
                      "at": "local"}
 
 
-# ── the ctl ops and the broker ──────────────────────────────────────────────
+# ── the broker ──────────────────────────────────────────────────────────────
 
 
-def test_broker_hands_one_request_to_the_dashboard_and_returns_its_reply():
+def test_with_no_dashboard_attached_a_request_is_refused_at_once():
     async def run():
-        broker = session_control.InboundBroker(reply_timeout=2)
-        waiting = asyncio.create_task(
-            broker.submit("status", {}, peer_machine_pub="aa" * 32))
-        polled = await session_control.handle_ctl(
-            None, None, "session-control-next", {"wait": 1}, broker)
-        item = polled["request"]
-        assert item["op"] == "status" and item["peer_machine_pub"] == "aa" * 32
-        answered = await session_control.handle_ctl(
-            None, None, "session-control-reply",
-            {"id": item["id"], "reply": {"v": 1, "ok": True, "result": {}}}, broker)
-        assert answered == {"ok": True, "delivered": True}
-        return await waiting
+        broker = session_control.InboundBroker(link=session_control.DashboardLink())
+        started = time.monotonic()
+        reply = await broker.submit("status", {}, peer_machine_pub="aa" * 32)
+        return reply, time.monotonic() - started
 
-    assert asyncio.run(run()) == {"v": 1, "ok": True, "result": {}}
-
-
-def test_an_unanswered_request_times_out_as_a_typed_refusal():
-    async def run():
-        broker = session_control.InboundBroker(reply_timeout=0.1)
-        return await broker.submit("status", {}, peer_machine_pub="aa" * 32)
-
-    assert asyncio.run(run())["refusal"] == session_control.DASHBOARD_UNAVAILABLE
-
-
-def test_an_empty_poll_returns_no_request():
-    async def run():
-        broker = session_control.InboundBroker()
-        return await session_control.handle_ctl(
-            None, None, "session-control-next", {"wait": 0.05}, broker)
-
-    assert asyncio.run(run()) == {"ok": True, "request": None}
+    reply, took = asyncio.run(run())
+    assert reply["refusal"] == session_control.DASHBOARD_UNAVAILABLE and took < 0.5
 
 
 @pytest.mark.parametrize("raw", [b"not json", b'{"v": 2, "op": "status"}',
@@ -360,9 +337,9 @@ async def _stream_scenario(root, port, source, payload, data_root):
     caps = (CAP_FLEET_DIRECTED_STREAM, CAP_SESSION_CONTROL)
     runtime_a = Runtime(root, machine_a, "a1" * 32, roster)
     runtime_b = Runtime(root, machine_b, "b1" * 32, roster)
-    broker_b = session_control.InboundBroker()
+    broker_b = QueuedBroker()
     a, task_a = await _connector(port, root, machine_a, runtime_a,
-                                 session_control.InboundBroker(), caps=caps)
+                                 QueuedBroker(), caps=caps)
     b, task_b = await _connector(port, root, machine_b, runtime_b, broker_b, caps=caps)
 
     async def answer(result):
@@ -626,7 +603,7 @@ async def _two(port, root, handler):
     runtime_a = Runtime(root, machine_a, id_a, roster)
     runtime_b = Runtime(root, machine_b, id_b, roster)
     a, task_a = await _connector(port, root, machine_a, runtime_a,
-                                 session_control.InboundBroker(), caps=caps)
+                                 QueuedBroker(), caps=caps)
     b, task_b = await _connector(port, root, machine_b, runtime_b, None, caps=caps,
                                  offer=_test_offer(runtime_b, handler))
     return a, task_a, b, task_b, runtime_a, machine_b

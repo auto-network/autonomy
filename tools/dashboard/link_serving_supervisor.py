@@ -760,9 +760,10 @@ class TunnelUnavailable(RuntimeError):
 #: scope -> its connector's ``.ctl`` descriptor path. Deriving it runs
 #: serve_cert_state() -- six SQLite opens, 22 executes, the Settings ledger:
 #: 18-20 ms of CPU per control call on SJC-2 and 10 ms on Home (cProfile,
-#: 2026-09-30), 95% of a control call, paid by every session-control poll and
-#: reply. The path is resolved once and again only when it stops working;
-#: the descriptor itself is read on every call, so a new port is seen at once.
+#: 2026-09-30), 95% of a control call, and once paid by every session-control
+#: poll and reply. The path is resolved once and again only when it stops
+#: working; the descriptor itself is read on every call, so a new port (or
+#: local-stream socket) is seen at once.
 _ctl_paths: dict[str, str] = {}
 
 
@@ -845,6 +846,32 @@ def control(org: str, op: str, args: dict, *, timeout: float = 12.0) -> dict:
     if reply.get("error_kind") == "no-tunnel":
         raise TunnelUnavailable(reply.get("error", "no live tunnel"), kind="no-tunnel")
     return reply
+
+
+def _read_stream_endpoint(ctl_path: str) -> tuple[str, str]:
+    try:
+        with open(ctl_path) as fh:
+            descriptor = json.load(fh)
+        return str(descriptor["stream"]), str(descriptor["auth"])
+    except (OSError, ValueError, KeyError) as exc:
+        raise _NotDelivered(
+            "the serving connector is not running (no local stream) — "
+            f"start serving and retry ({exc})", kind="no-listener") from exc
+
+
+def local_stream_endpoint(org: str) -> tuple[str, str]:
+    """``(socket path, auth secret)`` of *org*'s connector local stream
+    (relaykit.local_stream, graph://9642ab99-bae T8), from its ``.ctl``
+    descriptor. Raises :class:`TunnelUnavailable` when no connector is
+    running for it."""
+    _require_scope(org)
+    cached = _ctl_paths.get(org)
+    if cached is not None:
+        try:
+            return _read_stream_endpoint(cached)
+        except _NotDelivered:
+            pass    # the connector moved or is gone: resolve the path again
+    return _read_stream_endpoint(_resolve_ctl_path(org))
 
 
 def _materialize_cert(work_base: str, cert_wire: str) -> str:

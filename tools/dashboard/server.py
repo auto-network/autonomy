@@ -23215,8 +23215,8 @@ _mock_event_watcher_task: asyncio.Task | None = None
 _harness_usage_poller_task: asyncio.Task | None = None
 _software_update_poller_task: asyncio.Task | None = None
 _session_presence_writer = None
-_session_control_pump = None
-_member_message_pumps = None
+#: The dashboard's local streams to its connectors (connector_link, T8).
+_connector_links = None
 
 
 async def _software_update_poller() -> None:
@@ -24177,6 +24177,13 @@ async def _on_shutdown():
             await _remote_subscriptions.stop()
         except Exception:
             logger.debug("remote sessions stop failed", exc_info=True)
+    # Close the local streams: each connector keeps running and drops what
+    # was in flight on this dashboard's stream; the next dashboard attaches.
+    if _connector_links is not None:
+        try:
+            await _connector_links.stop()
+        except Exception:
+            logger.debug("connector links stop failed", exc_info=True)
     global _plain_listener
     if _plain_listener is not None:
         listener, _plain_listener = _plain_listener, None
@@ -24441,12 +24448,13 @@ async def _activate_worker(reason: str) -> None:
         except Exception:
             logger.exception("session presence writer failed to start")
         # session-control/1 inbound: answer other fleet machines' requests
-        # (graph://7eb29bc8-31a §9.1). One pump per machine, at activation.
+        # (graph://7eb29bc8-31a §9.1), registered at activation, before this
+        # dashboard attaches to its connectors below.
         try:
             from tools.dashboard import (
                 remote_access_ops, remote_sessions, session_control_client)
-            global _session_control_pump, _remote_subscriptions
-            _session_control_pump = session_control_client.install(
+            global _remote_subscriptions
+            session_control_client.install(
                 _resolved_dispatch_limits, _create_session_from_body,
                 ops={"send": _inbound_session_send, "stop": _inbound_session_stop,
                      "output": _inbound_session_output,
@@ -24460,18 +24468,27 @@ async def _activate_worker(reason: str) -> None:
             _remote_subscriptions = remote_sessions.Subscriptions(event_bus)
             _remote_subscriptions.start()
         except Exception:
-            logger.exception("session-control inbound pump failed to start")
+            logger.exception("session-control inbound ops failed to install")
         # member-message/1 inbound: answer co-members' messages to sessions
-        # here (auto-qrmlg.9). One pump per organization connector.
+        # here (auto-qrmlg.9).
         try:
             from tools.dashboard import member_message_client
-            global _member_message_pumps
-            _member_message_pumps = member_message_client.install(
+            member_message_client.install(
                 {"send": _inbound_member_send,
                  # The remote API for organization members (remote_api).
                  "api": remote_api.org_op(app)})
         except Exception:
-            logger.exception("member-message inbound pumps failed to start")
+            logger.exception("member-message inbound ops failed to install")
+        # The local stream to each connector (graph://9642ab99-bae T8):
+        # attached only now that both op tables are registered, so every
+        # request a connector hands over finds its op.
+        try:
+            from tools.dashboard import connector_link
+            global _connector_links
+            _connector_links = connector_link.Holder(connector_link.messaging_scopes)
+            _connector_links.start()
+        except Exception:
+            logger.exception("connector local streams failed to start")
 
     if _should_run_harness_usage_poller():
         # Fetches origin and may fast-forward the checkout: one worker only,

@@ -1,0 +1,268 @@
+"""The local stream between a dashboard and its connector (graph://9642ab99-bae T8).
+
+A connector end listening on a real AF_UNIX socket and a dashboard end that
+connects to it with the hello: concurrency and ordering in both directions,
+chunked replies interleaved with small requests, cancel, the id-half rule,
+the hello, and what a closed stream does to the replies still awaited.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import tempfile
+
+import pytest
+
+from tools.network.relaykit import local_stream, message_session
+from tools.network.relaykit.local_stream import (
+    MAX_FRAME_BYTES,
+    LocalStream,
+    LocalStreamRefused,
+)
+
+AUTH = "s3cret-from-the-ctl-descriptor"
+
+
+class _Chunks:
+    """A chunked reply: *count* messages, each naming its index."""
+
+    def __init__(self, tag: bytes, count: int, delay: float = 0.0, live: bool = False):
+        self.tag, self.count, self.delay, self.live = tag, count, delay, live
+        self.closed = asyncio.Event()
+
+    def __aiter__(self):
+        return self._gen()
+
+    async def _gen(self):
+        try:
+            for i in range(self.count):
+                if self.delay:
+                    await asyncio.sleep(self.delay)
+                yield self.tag + b":%d" % i
+            if self.live:
+                await asyncio.Event().wait()
+        finally:
+            self.closed.set()
+
+
+async def _pair(handler_a, handler_b, *, cap=local_stream.MAX_IN_FLIGHT):
+    """(dashboard end, connector end, tasks): *handler_a* answers the
+    connector's requests, *handler_b* the dashboard's."""
+    path = os.path.join(tempfile.mkdtemp(), "ls.sock")
+    held: asyncio.Queue = asyncio.Queue()
+
+    async def on_stream(stream):
+        stream.serving._cap = cap
+        await held.put(stream)
+        await stream.run()
+
+    server = await local_stream.serve(path, AUTH, handler_b, on_stream)
+    a = await LocalStream.connect(path, AUTH, handler_a, name="dashboard")
+    b = await asyncio.wait_for(held.get(), 2)
+    tasks = [asyncio.create_task(a.run())]
+    a._server = server
+    return a, b, tasks
+
+
+async def _stop(a, b, tasks):
+    await a.close()
+    await b.close()
+    for task in tasks:
+        task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
+    a._server.close()
+
+
+def test_a_slow_request_does_not_delay_fast_ones_in_either_direction():
+    async def scenario():
+        release = asyncio.Event()
+
+        async def handler(_token, body):
+            if body == b"slow":
+                await release.wait()
+            return b"re:" + body
+
+        a, b, tasks = await _pair(handler, handler)
+        try:
+            slow_ab = asyncio.create_task(a.request(b"slow", 5))
+            slow_ba = asyncio.create_task(b.request(b"slow", 5))
+            await asyncio.sleep(0.05)
+            fast = await asyncio.wait_for(asyncio.gather(
+                *[a.request(b"a%d" % i, 2) for i in range(10)],
+                *[b.request(b"b%d" % i, 2) for i in range(10)]), 2)
+            assert fast == [b"re:a%d" % i for i in range(10)] + [b"re:b%d" % i for i in range(10)]
+            assert not slow_ab.done() and not slow_ba.done()
+            release.set()
+            assert await slow_ab == b"re:slow" and await slow_ba == b"re:slow"
+        finally:
+            await _stop(a, b, tasks)
+
+    asyncio.run(scenario())
+
+
+def test_chunked_replies_interleave_and_each_arrives_in_order():
+    async def scenario():
+        async def handler(_token, body):
+            if body.startswith(b"big"):
+                return _Chunks(body, 200, delay=0.001)
+            return b"small:" + body
+
+        a, b, tasks = await _pair(handler, handler)
+        try:
+            big = [await a.stream(b"big%d" % n) for n in range(3)]
+            reverse = await b.stream(b"bigR")
+            smalls = await asyncio.wait_for(asyncio.gather(
+                *[a.request(b"%d" % i, 2) for i in range(20)]), 2)
+            assert smalls == [b"small:%d" % i for i in range(20)]
+            # Every small request finished while the chunked replies were
+            # still going.
+            assert not any(r.ended for r in big)
+
+            async def collect(reply):
+                return [chunk async for chunk, _end in reply]
+
+            got = await asyncio.wait_for(asyncio.gather(*map(collect, big + [reverse])), 5)
+            for name, chunks in zip([b"big0", b"big1", b"big2", b"bigR"], got):
+                assert chunks == [name + b":%d" % i for i in range(200)]
+        finally:
+            await _stop(a, b, tasks)
+
+    asyncio.run(scenario())
+
+
+def test_cancel_stops_a_live_reply_and_frees_its_state():
+    async def scenario():
+        live = _Chunks(b"ev", 3, live=True)
+
+        async def handler(_token, body):
+            return live if body == b"live" else b"ok"
+
+        a, b, tasks = await _pair(handler, handler)
+        try:
+            reply = await a.stream(b"live")
+            assert [await reply.next(2) for _ in range(3)] == [
+                (b"ev:0", False), (b"ev:1", False), (b"ev:2", False)]
+            await reply.cancel()
+            await asyncio.wait_for(live.closed.wait(), 2)
+            for _ in range(50):
+                if not b.serving.in_flight:
+                    break
+                await asyncio.sleep(0.01)
+            assert b.serving.in_flight == {} and a.router.pending == {}
+            # The stream still serves after the cancel.
+            assert await a.request(b"x", 2) == b"ok"
+        finally:
+            await _stop(a, b, tasks)
+
+    asyncio.run(scenario())
+
+
+def test_replies_still_awaited_fail_typed_when_the_other_side_closes():
+    async def scenario():
+        async def never(_token, _body):
+            await asyncio.Event().wait()
+
+        a, b, tasks = await _pair(never, never)
+        try:
+            pending = asyncio.create_task(a.request(b"x", 5))
+            await asyncio.sleep(0.05)
+            await b.close()
+            with pytest.raises(message_session.MessageSessionError) as raised:
+                await asyncio.wait_for(pending, 2)
+            assert raised.value.refusal == message_session.REPLY_LOST
+            await asyncio.wait_for(tasks[0], 2)        # a.run() returns on EOF
+            assert a.closed.is_set()
+            with pytest.raises(message_session.MessageSessionError) as raised:
+                await a.request(b"y", 1)
+            assert raised.value.refusal == message_session.CLOSED_AT_SEND
+        finally:
+            await _stop(a, b, tasks)
+
+    asyncio.run(scenario())
+
+
+def test_requests_beyond_the_cap_are_refused_typed():
+    async def scenario():
+        release = asyncio.Event()
+
+        async def handler(_token, _body):
+            await release.wait()
+            return b"done"
+
+        a, b, tasks = await _pair(handler, handler, cap=2)
+        try:
+            held = [asyncio.create_task(a.request(b"h", 5)) for _ in range(2)]
+            await asyncio.sleep(0.05)
+            refused = await a.request(b"third", 2)
+            assert b'"refusal": "channel-requests-at-cap"' in refused
+            release.set()
+            assert await asyncio.gather(*held) == [b"done", b"done"]
+        finally:
+            await _stop(a, b, tasks)
+
+    asyncio.run(scenario())
+
+
+def test_an_oversized_frame_is_refused_before_it_is_written():
+    async def scenario():
+        async def handler(_token, body):
+            return body
+
+        a, b, tasks = await _pair(handler, handler)
+        try:
+            with pytest.raises(message_session.MessageSessionError):
+                await a.request(b"x" * (MAX_FRAME_BYTES + 1), 2)
+            assert await a.request(b"fine", 2) == b"fine"
+        finally:
+            await _stop(a, b, tasks)
+
+    asyncio.run(scenario())
+
+
+def test_the_hello_with_the_wrong_secret_is_refused():
+    async def scenario():
+        async def handler(_token, body):
+            return body
+
+        path = os.path.join(tempfile.mkdtemp(), "ls.sock")
+        attached = []
+
+        async def on_stream(stream):
+            attached.append(stream)
+
+        server = await local_stream.serve(path, AUTH, handler, on_stream)
+        try:
+            assert oct(os.stat(path).st_mode & 0o777) == "0o600"
+            with pytest.raises(LocalStreamRefused):
+                await LocalStream.connect(path, "not-the-secret", handler)
+            assert attached == []
+        finally:
+            server.close()
+
+    asyncio.run(scenario())
+
+
+def test_each_side_draws_ids_from_its_own_half():
+    async def scenario():
+        async def echo(_token, body):
+            return body
+
+        a, b, tasks = await _pair(echo, echo)
+        try:
+            assert a.id_half is message_session.ID_HALF_LOW
+            assert b.id_half is message_session.ID_HALF_HIGH
+            ra = await a.stream(b"x")
+            rb = await b.stream(b"y")
+            assert ra.request_id[0] & 0x80 == 0 and rb.request_id[0] & 0x80 == 0x80
+            assert await ra.next(2) == (b"x", True) and await rb.next(2) == (b"y", True)
+            # An id from the other side's half is that side's request, never
+            # a reply, whatever this side has pending.
+            from tools.network.relaykit.connector import tag_message
+
+            assert message_session.is_reply(tag_message(ra.request_id, b""), False)
+            assert not message_session.is_reply(tag_message(rb.request_id, b""), False)
+        finally:
+            await _stop(a, b, tasks)
+
+    asyncio.run(scenario())

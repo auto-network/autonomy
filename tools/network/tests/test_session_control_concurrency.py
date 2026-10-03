@@ -23,6 +23,7 @@ from tools.network.relaykit.fleet_stream_wire import (
 )
 from tools.network.tests.test_fleet_relay_carrier import _free_port, _live_registry, _register, _stop
 from tools.network.tests.test_session_control_relay import Runtime, _connector
+from tools.network.tests.dashboard_double import QueuedBroker
 
 SLOW_S = 1.5
 
@@ -38,9 +39,9 @@ async def _pair(port, root):
     caps = (CAP_FLEET_DIRECTED_STREAM, CAP_SESSION_CONTROL)
     runtime_a = Runtime(root, machine_a, id_a, roster)
     runtime_b = Runtime(root, machine_b, id_b, roster)
-    broker_b = session_control.InboundBroker()
+    broker_b = QueuedBroker()
     a, task_a = await _connector(port, root, machine_a, runtime_a,
-                                 session_control.InboundBroker(), caps=caps)
+                                 QueuedBroker(), caps=caps)
     b, task_b = await _connector(port, root, machine_b, runtime_b, broker_b, caps=caps)
     return a, task_a, b, task_b, runtime_a, machine_b, broker_b
 

@@ -14,6 +14,19 @@ ROSTER = {A: "a2" * 32, B: "b2" * 32}
 NAMES = {"a2" * 32: "home", "b2" * 32: "sjc-2"}
 
 
+
+def _via_stream(monkeypatch, control):
+    """Answer the dashboard's local-stream calls with *control(op, args,
+    timeout=)*, or raise what it raises."""
+    from tools.dashboard import connector_link
+
+    async def call(scope, op, args, *, timeout):
+        assert scope == "personal"
+        return control(op, args, timeout=timeout)
+
+    monkeypatch.setattr(connector_link, "call", call)
+
+
 def test_a_name_resolves_to_its_roster_machine():
     assert scc.resolve_machine("sjc-2", roster=ROSTER, names=NAMES) == B
     assert scc.resolve_machine("SJC-2", roster=ROSTER, names=NAMES) == B
@@ -56,14 +69,14 @@ def test_a_connector_that_cannot_be_reached_is_a_typed_refusal(monkeypatch):
     def unreachable(*_a, **_k):
         raise ConnectionError("no control listener")
 
-    monkeypatch.setattr(scc, "_control", unreachable)
+    _via_stream(monkeypatch, unreachable)
     reply = asyncio.run(scc.request("sjc-2", "status"))
     assert (reply["refusal"], reply["at"]) == (scc.CONNECTOR_CALL_FAILED, "local")
 
 
 def test_a_connector_that_answers_without_running_the_request_is_its_own_code(monkeypatch):
     monkeypatch.setattr(scc, "resolve_machine", lambda name: B)
-    monkeypatch.setattr(scc, "_control", lambda *_a, **_k: {"ok": False, "error": "busy"})
+    _via_stream(monkeypatch, lambda *_a, **_k: {"ok": False, "error": "busy"})
     reply = asyncio.run(scc.request("sjc-2", "status"))
     assert (reply["refusal"], reply["detail"]) == (scc.CONNECTOR_REFUSED, "busy")
 
@@ -77,40 +90,31 @@ def test_the_connector_reply_record_is_returned_as_is(monkeypatch):
         return {"ok": True, "reply": {"v": 1, "ok": False,
                                       "refusal": "destination-slot-absent"}}
 
-    monkeypatch.setattr(scc, "_control", control)
+    _via_stream(monkeypatch, control)
     reply = asyncio.run(scc.request("sjc-2", "status", {"x": 1}))
     assert reply == {"v": 1, "ok": False, "refusal": "destination-slot-absent"}
     assert seen["op"] == "session-control-request"
     assert seen["args"]["machine_pub"] == B and seen["args"]["body"] == {"x": 1}
 
 
-def test_the_pump_answers_a_request_through_the_op_table(monkeypatch):
-    replies = []
-
+def test_an_inbound_request_is_answered_through_the_op_table(monkeypatch):
     async def echo(body, peer):
         return scc.ok({"body": body, "peer": peer})
 
     monkeypatch.setitem(scc.OPS, "echo", echo)
-    pump = scc.InboundPump(
-        poll=lambda: {"ok": True, "request": {
-            "id": "r1", "op": "echo", "body": {"n": 2}, "peer_machine_pub": A}},
-        reply=lambda request_id, record: replies.append((request_id, record)),
-    )
-    async def run():
-        assert await pump.once() is True
-        await pump.drain()
-
-    asyncio.run(run())
-    assert replies == [("r1", {"v": 1, "ok": True,
-                               "result": {"body": {"n": 2}, "peer": A}})]
+    reply = asyncio.run(scc.answer(
+        {"id": "r1", "op": "echo", "body": {"n": 2}, "peer_machine_pub": A}))
+    assert reply == {"v": 1, "ok": True, "result": {"body": {"n": 2}, "peer": A}}
 
 
-def test_an_empty_poll_answers_nothing():
-    replies = []
-    pump = scc.InboundPump(poll=lambda: {"ok": True, "request": None},
-                           reply=lambda *a: replies.append(a))
-    assert asyncio.run(pump.once()) is False
-    assert replies == []
+def test_install_answers_the_personal_connectors_requests(monkeypatch):
+    from tools.dashboard import connector_link
+
+    monkeypatch.setattr(connector_link, "_handlers", {})
+    monkeypatch.setattr(scc, "OPS", {})
+    scc.install(lambda: {})
+    assert connector_link._handlers == {"session-control": scc.answer}
+    assert "status" in scc.OPS
 
 
 def test_unknown_and_failing_ops_are_typed_refusals(monkeypatch):
@@ -142,94 +146,24 @@ def test_status_reports_identity_live_count_and_dispatch_limits(monkeypatch):
         "dispatch_limits": {"bead_max_concurrent": 2}}}
 
 
-def test_a_connector_that_refuses_at_once_is_not_polled_in_a_tight_loop(monkeypatch):
-    monkeypatch.setattr(scc, "UNAVAILABLE_BACKOFF_S", 0.5)
-    calls = []
-
-    def poll():
-        calls.append(1)
-        return {"ok": False, "error": "unknown op"}
-
-    async def run():
-        pump = scc.InboundPump(poll=poll, reply=lambda *a: None)
-        task = asyncio.create_task(pump.run())
-        await asyncio.sleep(1.0)
-        task.cancel()
-
-    asyncio.run(run())
-    assert len(calls) <= 2
-
-
-def test_a_slow_request_does_not_hold_back_the_next(monkeypatch):
-    """One at a time, one slow op stalled every request behind it past the
-    requester's timeout (SJC-2, 2026-09-30 19:45Z; auto-efp7c)."""
-    replies = []
-    release = None
-
-    async def slow(body, peer):
-        await release.wait()
-        return scc.ok({"slow": True})
-
-    async def quick(body, peer):
-        return scc.ok({"quick": True})
-
-    monkeypatch.setitem(scc.OPS, "slow", slow)
-    monkeypatch.setitem(scc.OPS, "quick", quick)
-    queue = [{"id": "r1", "op": "slow", "peer_machine_pub": A},
-             {"id": "r2", "op": "quick", "peer_machine_pub": A}]
-
-    async def run():
-        nonlocal release
-        release = asyncio.Event()
-        pump = scc.InboundPump(poll=lambda: {"ok": True, "request": queue.pop(0)},
-                               reply=lambda request_id, record: replies.append(request_id))
-        # One at a time, the first once() never returned while r1 ran.
-        assert await asyncio.wait_for(pump.once(), 2) is True
-        assert await asyncio.wait_for(pump.once(), 2) is True   # polled again while r1 runs
-        for _ in range(50):
-            if replies:
-                break
-            await asyncio.sleep(0.01)
-        assert replies == ["r2"]
-        release.set()
-        await pump.drain()
-        assert replies == ["r2", "r1"]
-
-    asyncio.run(run())
-
-
 def test_no_more_than_the_bound_run_at_once(monkeypatch):
     monkeypatch.setattr(scc, "INBOUND_CONCURRENCY", 2)
+    monkeypatch.setattr(scc, "_inbound_slots", None)
     running, peak = 0, 0
-    release = None
 
     async def hold(body, peer):
         nonlocal running, peak
         running += 1
         peak = max(peak, running)
-        await release.wait()
+        await asyncio.sleep(0.05)
         running -= 1
         return scc.ok({})
 
     monkeypatch.setitem(scc.OPS, "hold", hold)
-    polls = []
-
-    def poll():
-        polls.append(1)
-        return {"ok": True, "request": {"id": f"r{len(polls)}", "op": "hold",
-                                        "peer_machine_pub": A}}
 
     async def run():
-        nonlocal release
-        release = asyncio.Event()
-        pump = scc.InboundPump(poll=poll, reply=lambda *a: None)
-        task = asyncio.create_task(pump.run())
-        await asyncio.sleep(0.2)
-        assert len(polls) == 2 and running == 2    # the third poll waits for a slot
-        release.set()
-        await asyncio.sleep(0.2)
-        task.cancel()
-        await pump.stop()
+        return await asyncio.gather(*[scc.answer(
+            {"id": f"r{i}", "op": "hold", "peer_machine_pub": A}) for i in range(5)])
 
-    asyncio.run(run())
+    assert all(r["ok"] for r in asyncio.run(run()))
     assert peak == 2

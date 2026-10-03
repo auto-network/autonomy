@@ -2,15 +2,17 @@
 
 The pair and its handshake live in the personal connector
 (tools/network/session_control.py); this module is what the dashboard does
-with them, over the connector's existing authenticated control socket:
+with them, over the local stream it holds to that connector
+(tools/dashboard/connector_link.py, graph://9642ab99-bae T8):
 
 * :func:`request` sends one op to another fleet machine and returns the
   reply record ``{"v", "ok", "result"}`` or a typed refusal
   ``{"v", "ok": false, "refusal", "detail"}``. It never raises for a
   refusal, so an old relay, an offline machine or an unarmed peer all read
   the same way.
-* :class:`InboundPump` long-polls the connector for requests other machines
-  sent here, executes each through :data:`OPS`, and returns the reply.
+* :func:`answer` executes a request another machine sent here, through
+  :data:`OPS`; the connector hands it over on the stream as it arrives, and
+  each runs as its own task.
 
 Destinations are resolved from the ACTIVE ROSTER by durable machine_pub
 (a label is looked up through the machine-profile names, then checked against
@@ -25,20 +27,19 @@ import re
 import time
 from typing import Awaitable, Callable
 
+from tools.dashboard import connector_link
+
 logger = logging.getLogger(__name__)
 
 VERSION = 1
 _HEX64 = re.compile(r"[0-9a-f]{64}")
-#: ctl long-poll: how long the connector holds one ``session-control-next``.
-POLL_WAIT_S = 20.0
-#: Backoff while the personal connector is not reachable.
-UNAVAILABLE_BACKOFF_S = 5.0
-#: Inbound requests answered at once. One at a time let a single slow op, or
-#: a connector hiccup, stall every request queued behind it past the
+#: Inbound requests executed at once; the rest wait their turn here. One at a
+#: time let a single slow op stall every request behind it past the
 #: requester's timeout (SJC-2, 2026-09-30 19:45-19:52Z).
 INBOUND_CONCURRENCY = 8
+_inbound_slots: asyncio.Semaphore | None = None
 
-#: The dashboard could not reach its personal connector's control socket.
+#: The dashboard could not reach its personal connector's local stream.
 CONNECTOR_CALL_FAILED = "connector-call-failed"
 #: The personal connector answered but did not run the request.
 CONNECTOR_REFUSED = "connector-refused-request"
@@ -65,6 +66,9 @@ def ok(result: dict) -> dict:
 
 
 def _control(op: str, args: dict, *, timeout: float) -> dict:
+    """A control op on the personal connector's control socket: the live-event
+    subscription's ops (remote_sessions) until graph://9642ab99-bae T5b
+    replaces the subscription."""
     from tools.dashboard import link_serving_supervisor
 
     return link_serving_supervisor.control("personal", op, args, timeout=timeout)
@@ -135,14 +139,14 @@ async def request(machine: str, op: str, body: dict | None = None, *,
         args["stream"] = True
     started = time.monotonic()
     try:
-        reply = await asyncio.to_thread(
-            _control, "session-control-request", args,
+        reply = await connector_link.call(
+            "personal", "session-control-request", args,
             timeout=timeout + (120.0 if stream else 10.0))
     except Exception as exc:
         return refusal(CONNECTOR_CALL_FAILED, f"{type(exc).__name__}: {exc}", at="local")
     finally:
         # With the connector's own line (lock, open, exchange), the rest of
-        # this is the control socket and the thread hop.
+        # this is the local stream.
         logger.info("session-control request op=%s to=%s total_ms=%.0f",
                     op, machine_pub[:12], (time.monotonic() - started) * 1000)
     if not (isinstance(reply, dict) and reply.get("ok") is True
@@ -312,111 +316,26 @@ def launch_op(create: Callable[[dict], Awaitable[object]]) -> OpHandler:
     return launch
 
 
-class InboundPump:
-    """Long-poll the personal connector for inbound requests and answer them."""
-
-    def __init__(self, *, poll=None, reply=None) -> None:
-        self._poll = poll or (lambda: _control(
-            "session-control-next", {"wait": POLL_WAIT_S},
-            timeout=POLL_WAIT_S + 10.0))
-        self._reply = reply or (lambda request_id, record: _control(
-            "session-control-reply", {"id": request_id, "reply": record},
-            timeout=10.0))
-        self._task: asyncio.Task | None = None
-        self._slots = asyncio.Semaphore(INBOUND_CONCURRENCY)
-        self._answering: set[asyncio.Task] = set()
-
-    def start(self) -> None:
-        if self._task is None:
-            self._task = asyncio.get_running_loop().create_task(self.run())
-            self._task.add_done_callback(self._on_done)
-
-    @staticmethod
-    def _on_done(task: asyncio.Task) -> None:
-        if not task.cancelled():
-            logger.warning(
-                "session-control inbound pump stopped (%r); this machine no "
-                "longer answers remote session control", task.exception())
-
-    async def stop(self) -> None:
-        if self._task is not None:
-            self._task.cancel()
-            self._task = None
-        for task in list(self._answering):
-            task.cancel()
-
-    async def drain(self) -> None:
-        """Wait until every request taken so far has been answered."""
-        while self._answering:
-            await asyncio.gather(*list(self._answering), return_exceptions=True)
-
-    async def once(self) -> bool:
-        """One poll; True when a request was taken. It is answered in its own
-        task, so the next poll does not wait for it; a free slot is taken
-        first, so at most INBOUND_CONCURRENCY run at once and the rest wait
-        at the connector, where their wait is timed."""
-        await self._slots.acquire()
-        taken = False
-        try:
-            reply = await asyncio.to_thread(self._poll)
-            if not (isinstance(reply, dict) and reply.get("ok") is True):
-                # A connector that answers at once without the op (the window
-                # after a hot reload, before it restarts) must not be polled
-                # in a tight loop.
-                await asyncio.sleep(UNAVAILABLE_BACKOFF_S)
-                return False
-            item = reply.get("request")
-            if not isinstance(item, dict):
-                return False
-            task = asyncio.get_running_loop().create_task(self._answer(item))
-            taken = True
-            self._answering.add(task)
-            task.add_done_callback(self._answering.discard)
-            return True
-        finally:
-            if not taken:
-                self._slots.release()
-
-    async def _answer(self, item: dict) -> None:
-        try:
-            record = await dispatch(
-                str(item.get("op")), item.get("body") or {},
-                str(item.get("peer_machine_pub") or ""))
-            await asyncio.to_thread(self._reply, item["id"], record)
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            # The connector went away mid-answer; its requester times out.
-            logger.info("session-control reply for %s not delivered: %s",
-                        item.get("op"), exc)
-        finally:
-            self._slots.release()
-
-    async def run(self) -> None:
-        while True:
-            try:
-                await self.once()
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                # The connector restarts on every hot reload and is absent
-                # until the runtime is armed; wait and poll again.
-                logger.debug("session-control poll unavailable: %s", exc)
-                await asyncio.sleep(UNAVAILABLE_BACKOFF_S)
+async def answer(item: dict) -> dict:
+    """Execute one request another machine sent here: the connector hands
+    it over on the local stream with the machine its handshake proved."""
+    global _inbound_slots
+    if _inbound_slots is None:
+        _inbound_slots = asyncio.Semaphore(INBOUND_CONCURRENCY)
+    async with _inbound_slots:
+        return await dispatch(str(item.get("op")), item.get("body") or {},
+                              str(item.get("peer_machine_pub") or ""))
 
 
 def install(limits_provider: Callable[[], dict],
             create: Callable[[dict], Awaitable[object]] | None = None,
             ops: dict[str, OpHandler] | None = None,
-            ) -> InboundPump:
-    """Register the built-in ops, plus the server-owned *ops*, and start the
-    pump (worker activation)."""
+            ) -> None:
+    """Register the built-in ops, plus the server-owned *ops*, and answer
+    the personal connector's requests with them (worker activation)."""
     register_op("status", status_op(limits_provider))
     if create is not None:
         register_op("launch", launch_op(create))
     for name, handler in (ops or {}).items():
         register_op(name, handler)
-    pump = InboundPump()
-    pump.start()
-    return pump
-
+    connector_link.register("session-control", answer)
