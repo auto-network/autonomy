@@ -1915,3 +1915,22 @@ def test_a_scope_with_no_delegate_still_says_so(monkeypatch):
     with pytest.raises(sup.TunnelUnavailable) as err:
         sup.control("personal", "connector-status", {})
     assert err.value.kind == "no-delegate"
+
+
+def test_a_reconcile_failure_is_logged_once_and_its_recovery_once(caplog):
+    """bootstrap() and the watchdog swallowed every reconcile exception, so
+    Home's connectors stopped being reconciled with nothing in the log
+    (2026-10-03). A failure is now logged once per distinct error."""
+    import logging
+    from tools.dashboard import link_serving_supervisor as lss
+
+    sup = lss.ServingSupervisor.__new__(lss.ServingSupervisor)
+    caplog.set_level(logging.WARNING, logger=lss.__name__)
+    boom = RuntimeError("boom")
+    sup._report_failure("personal", boom)
+    sup._report_failure("personal", RuntimeError("boom"))
+    sup._report_failure("personal", None)
+    sup._report_failure("personal", None)
+    messages = [r.getMessage() for r in caplog.records]
+    assert messages == ["serving supervisor: reconcile failed for personal",
+                        "serving supervisor: personal reconciles again"]

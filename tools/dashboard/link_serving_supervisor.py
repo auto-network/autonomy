@@ -73,6 +73,8 @@ from tools.graph.schemas.network_identity import (
     SERVE_CERT_SCOPE,
 )
 
+logger = logging.getLogger(__name__)
+
 
 _PERSONA_PUB_RE = re.compile(r"^[0-9a-f]{64}$")
 CONNECTOR_STARTUP_TIMEOUT_S = 60.0
@@ -1273,8 +1275,26 @@ class ServingSupervisor:
             for org in list(self._managed):
                 try:
                     self._reconcile(org)
-                except Exception:
-                    pass  # one org's failure must not stall the others
+                    self._report_failure(org, None)
+                except Exception as exc:
+                    # One org's failure must not stall the others, but it
+                    # must be seen: a silent failure here is a connector that
+                    # never comes back.
+                    self._report_failure(org, exc)
+
+    def _report_failure(self, org: str, exc: BaseException | None) -> None:
+        """Log a reconcile failure for *org* once per distinct error, and its
+        recovery once, so the 20 s watchdog neither hides nor floods it."""
+        failures = self.__dict__.setdefault("_failures", {})
+        key = None if exc is None else f"{type(exc).__name__}: {exc}"
+        if failures.get(org) == key:
+            return
+        failures[org] = key
+        if exc is None:
+            logger.warning("serving supervisor: %s reconciles again", org or "personal")
+        else:
+            logger.error("serving supervisor: reconcile failed for %s", org or "personal",
+                         exc_info=exc)
 
     def start(self, org: str) -> dict:
         """Launch serving for an imminent first publish WITHOUT requiring a live
@@ -2358,7 +2378,8 @@ def bootstrap(orgs=None) -> ServingSupervisor:
     for org in orgs:
         try:
             supervisor.ensure(org)
-        except Exception:
-            pass
+            supervisor._report_failure(org, None)
+        except Exception as exc:
+            supervisor._report_failure(org, exc)
     supervisor.start_watchdog()
     return supervisor
