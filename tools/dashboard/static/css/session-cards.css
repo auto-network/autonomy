@@ -920,6 +920,21 @@ body.zoom-compact .sc-phase-chip {
 .lmt-track.lmt-warning { background: #4a3410; } .lmt-warning .lmt-fill { background: #f59e0b; }
 .lmt-track.lmt-danger  { background: #4c1d1d; } .lmt-danger  .lmt-fill { background: #ef4444; }
 .lmt-reason { margin-top: .25rem; font-size: .75rem; color: #9ca3af; }
+/* Account tiles in the chooser (auto-k784w, design eb841687): the same tile,
+   meters and tones as the machines; the launcher's preferred account is
+   first and lightly marked. */
+.lat-name { text-transform: none; }
+.launch-machine-tile.lat-preferred { border-color: #166534; }
+.lat-recommended { font-size: .625rem; font-weight: 600; padding: .0625rem .375rem; border-radius: .25rem;
+  background: #052e16; color: #86efac; white-space: nowrap; }
+.lat-source { margin-left: auto; font-size: .625rem; font-weight: 600; padding: .0625rem .375rem;
+  border-radius: .25rem; background: #1f2937; color: #9ca3af; white-space: nowrap; }
+.lat-source--org { background: #1e1b4b; color: #c4b5fd; }
+.lat-sub { margin: .125rem 0 .5rem; font-size: .6875rem; color: #9ca3af; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap; }
+.lat-age { margin-top: .4375rem; font-size: .6875rem; color: #6b7280; }
+.lat-age--stale { color: #fbbf24; }
+.lat-none { font-size: .75rem; color: #9ca3af; }
 
 /* Machine chooser: the machine list is still loading or could not be read */
 .lmt-status { margin: .25rem .75rem .5rem; font-size: .75rem; color: #9ca3af; }

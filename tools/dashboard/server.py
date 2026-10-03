@@ -3759,9 +3759,9 @@ async def api_projects(request):
 
     Each entry carries the fields the frontend needs for grouping, display,
     and routing: ``id``, ``name``, ``description``, ``graph_project`` (the
-    org the workspace belongs to), ``needs_nested_docker`` and
-    ``session_runtime``. The deprecated ``dind`` alias remains for older
-    dashboard clients.
+    org the workspace belongs to), ``harness`` (whose accounts the launch
+    chooser offers), ``needs_nested_docker`` and ``session_runtime``. The
+    deprecated ``dind`` alias remains for older dashboard clients.
     """
     try:
         projects = workspace_settings.load_workspaces()
@@ -3780,6 +3780,7 @@ async def api_projects(request):
             "description": p.description,
             "graph_project": slug,
             "org": org_cache[slug],
+            "harness": p.harness or "claude",
             "needs_nested_docker": p.needs_nested_docker,
             "session_runtime": p.session_runtime,
             "dind": p.needs_nested_docker,

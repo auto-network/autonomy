@@ -29,6 +29,7 @@ def test_api_projects_lists_all_workspaces(shipped_settings_orgs, test_app):
             "description",
             "graph_project",
             "dind",
+            "harness",
             "needs_nested_docker",
             "session_runtime",
             "org",
@@ -37,6 +38,8 @@ def test_api_projects_lists_all_workspaces(shipped_settings_orgs, test_app):
     assert by_id["autonomy"]["dind"] is False
     assert by_id["autonomy"]["session_runtime"] == "standard"
     assert by_id["autonomy"]["graph_project"] == "autonomy"
+    # The launch chooser offers this harness's accounts (auto-k784w).
+    assert by_id["autonomy"]["harness"] == "claude"
     assert by_id["widgets-v5"]["dind"] is True
     assert by_id["widgets-v5"]["session_runtime"] == "privileged"
     assert by_id["widgets-v5"]["graph_project"] == "anchore"

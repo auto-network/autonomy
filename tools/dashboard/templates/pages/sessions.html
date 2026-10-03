@@ -10,8 +10,8 @@
 
     <div class="sessions-org-filter" data-testid="org-filter"
          x-org-picker="{orgs: orgFilterList, value: selectedOrg, allowAll: true, allLabel: 'All Orgs', testId: 'org-filter-toggle', menuTestId: 'org-filter-menu', optionTestPrefix: 'org-filter-option-', onChange: slug => pickOrgFilter(slug)}"></div>
-    <div x-data="{ open: false }" class="relative sessions-launch-control" data-testid="session-launch-dropdown">
-      <button @click="open = !open; if (open) { _fetchProjects(); _fetchLaunchTargets(); launchPanel = 'workspaces'; }"
+    <div x-data="{ open: false }" @launch-menu-close.window="open = false" class="relative sessions-launch-control" data-testid="session-launch-dropdown">
+      <button @click="open = !open; if (open) openLaunchMenu()"
               class="w-8 h-8 flex items-center justify-center rounded-lg
                      bg-green-600 hover:bg-green-500 text-white text-lg font-bold
                      transition-colors">+</button>
@@ -22,11 +22,11 @@
            x-transition:leave="transition ease-in duration-75"
            x-transition:leave-start="opacity-100 scale-100"
            x-transition:leave-end="opacity-0 scale-95"
-           :class="launchPanel === 'machines' ? 'sessions-launch-menu--machines' : ''"
+           :class="launchPanel !== 'workspaces' ? 'sessions-launch-menu--machines' : ''"
            class="sessions-launch-menu absolute mt-1 w-72 bg-gray-800 border border-gray-700
                   rounded-lg shadow-lg overflow-hidden z-30">
 
-        <div x-show="launchPanel !== 'machines'" data-panel="workspaces">
+        <div x-show="launchPanel === 'workspaces'" data-panel="workspaces">
         <!-- Workspace groups follow the page-level org filter. Host Terminal
              stays outside this loop so it is available for every filter. -->
         <template x-for="group in visibleOrgGroups" :key="group.org.slug">
@@ -135,6 +135,61 @@
                   </div>
                 </template>
                 <div class="lmt-reason" x-show="!t.reachable" x-text="launchTargetStats(t)" :title="t.detail || ''"></div>
+              </button>
+            </template>
+            </div>
+          </div>
+        </div>
+
+        <!-- Account chooser (auto-k784w, design eb841687): after the machine,
+             when the workspace's harness has more than one account to launch
+             under. The launcher's own pick comes first. -->
+        <div x-show="launchPanel === 'accounts'" x-cloak data-panel="accounts"
+             data-testid="launch-account-chooser">
+          <div class="py-1">
+            <div class="px-3 py-1.5 flex items-center gap-2 text-[10px] font-semibold uppercase tracking-wider text-gray-300"
+                 data-testid="launch-account-header">
+              <button type="button" class="launch-back" @click.stop="accountBack()"
+                      aria-label="Back">&larr;</button>
+              <span x-text="launchWorkspace ? 'Launch ' + launchWorkspace.name + ' on ' + launchTargetLabel() + ' with' : ''"></span>
+            </div>
+            <div class="lmt-status" x-show="launchAccountsLoading()"
+                 data-testid="launch-accounts-loading">Checking accounts&hellip;</div>
+            <div class="launch-machine-tiles">
+            <template x-for="a in launchAccountChoices()" :key="a.account_id">
+              <button type="button" @click="if (launchWithAccount(a)) open = false"
+                      :disabled="a.exhausted"
+                      class="launch-machine-tile"
+                      :class="a.recommended && 'lat-preferred'"
+                      :data-testid="'launch-account-' + (a.alias || a.account_id)">
+                <div class="lmt-head">
+                  <span class="lmt-name lat-name" x-text="a.alias || a.email || a.account_id"></span>
+                  <span class="lat-recommended" x-show="a.recommended"
+                        data-testid="launch-account-recommended">Recommended</span>
+                  <span class="lat-source" :class="a.source !== 'personal' && 'lat-source--org'"
+                        x-text="accountSourceLabel(a)"></span>
+                </div>
+                <div class="lat-sub" x-show="a.plan_type || a.email"
+                     x-text="[a.plan_type, a.email].filter(Boolean).join(' \u00b7 ')"></div>
+                <template x-if="a.usage">
+                  <div>
+                    <template x-for="w in accountWindows(a)" :key="w.key">
+                      <div class="lmt-meter">
+                        <div class="lmt-meter-row">
+                          <span class="lmt-meter-label" x-text="w.label"></span>
+                          <span class="lmt-meter-value" x-text="accountWindowText(w)"></span>
+                        </div>
+                        <div class="lmt-track" :class="'lmt-' + accountMeterTone(w.used)">
+                          <div class="lmt-fill" :style="'width:' + Math.min(100, w.used) + '%'"></div>
+                        </div>
+                      </div>
+                    </template>
+                    <div class="lat-age" :class="accountReadingStale(a) && 'lat-age--stale'"
+                         x-show="accountReadingAge(a)" x-text="accountReadingAge(a)"></div>
+                  </div>
+                </template>
+                <div class="lat-none" x-show="!a.usage">No usage reading</div>
+                <div class="lmt-reason" x-show="a.exhausted" x-text="accountExhaustedText(a)"></div>
               </button>
             </template>
             </div>

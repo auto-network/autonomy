@@ -365,6 +365,14 @@
       launchTargetsError: '',
       launchPanel: 'workspaces',
       launchWorkspace: null,
+      // The account step (auto-k784w, design eb841687): each harness's
+      // accounts as GET /api/harness/accounts lists them, fetched when +
+      // opens; the machine the workspace is launching on (null = here); and
+      // the clock the reset countdowns read.
+      launchAccounts: {},
+      launchAccountsState: {},
+      launchTarget: null,
+      launchNow: Date.now() / 1000,
       recent: [],
       recentLoading: true,
       recentError: '',
@@ -1431,6 +1439,10 @@
             // Launch on another fleet machine (auto-mje3g): the dashboard
             // sends it there over session-control.
             if (detail.machine) body.machine = detail.machine;
+            // The account picked in the chooser: strict on the server, never
+            // substituted (auto-k784w). Absent, the launcher picks one.
+            if (detail.account) body.account = detail.account;
+            if (detail.accountOrg) body.account_org = detail.accountOrg;
             var res = await fetch('/api/session/create', {
               method: 'POST',
               headers: {'Content-Type': 'application/json'},
@@ -1499,11 +1511,187 @@
       // Launch the chosen workspace on this machine, from the chooser.
       launchHere() {
         if (!this.launchWorkspace) return false;
-        window.dispatchEvent(new CustomEvent('create-terminal',
-          {detail: {project: this.launchWorkspace.id}}));
+        return this._chooseAccount(null);
+      },
+
+      // ── The account step ──────────────────────────────────────────
+      // After the workspace (and machine), the account it runs under, shown
+      // only when that harness has more than one account to choose from.
+      // The picker's own preference comes first, lightly marked; picking
+      // nothing is never needed, the default is simply the top tile.
+
+      // + opened: the workspaces, the machines and every listed harness's
+      // accounts load together, so each step renders without waiting.
+      async openLaunchMenu() {
+        this.launchPanel = 'workspaces';
+        this.launchTarget = null;
+        this._fetchLaunchTargets();
+        await this._fetchProjects();
+        this._fetchLaunchAccounts();
+        if (!this._launchClock) {
+          var self = this;
+          this._launchClock = setInterval(function() {
+            if (self.launchPanel === 'accounts') self.launchNow = Date.now() / 1000;
+          }, 1000);
+        }
+      },
+
+      _fetchLaunchAccounts() {
+        var self = this;
+        var harnesses = {};
+        (this.projects || []).forEach(function(p) { harnesses[p.harness || 'claude'] = true; });
+        Object.keys(harnesses).forEach(function(h) { self._fetchAccountsFor(h); });
+      },
+
+      async _fetchAccountsFor(harness) {
+        if (this.launchAccountsState[harness] === 'loading') return;
+        this.launchAccountsState = Object.assign({}, this.launchAccountsState, {[harness]: 'loading'});
+        try {
+          var res = await fetch('/api/harness/accounts?harness=' + encodeURIComponent(harness));
+          var data = await res.json().catch(function() { return {}; });
+          if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+          this.launchAccounts = Object.assign({}, this.launchAccounts,
+            {[harness]: Array.isArray(data.accounts) ? data.accounts : []});
+          this.launchAccountsState = Object.assign({}, this.launchAccountsState, {[harness]: 'ready'});
+        } catch (e) {
+          this.launchAccountsState = Object.assign({}, this.launchAccountsState, {[harness]: 'failed'});
+        }
+        this._settleAccountStep(harness);
+      },
+
+      // The account step opened before its list arrived: with nothing to
+      // choose (one account, none, or the list unreadable) launch with the
+      // launcher's own pick, as if the step had been skipped.
+      _settleAccountStep(harness) {
+        var w = this.launchWorkspace;
+        if (this.launchPanel !== 'accounts' || !w || (w.harness || 'claude') !== harness) return;
+        var st = this.launchAccountsState[harness];
+        if (st === 'failed' || (st === 'ready' && this.launchAccountChoices().length <= 1)) {
+          if (this.launchWithAccount(null)) window.dispatchEvent(new CustomEvent('launch-menu-close'));
+        }
+      },
+
+      // The accounts the chosen workspace can launch under: its harness's
+      // launchable accounts, personal or shared by the workspace's own
+      // organization. Recommended first, used-up last, as the server sorts.
+      launchAccountChoices() {
+        var w = this.launchWorkspace;
+        if (!w) return [];
+        var org = w.graph_project || (w.org && w.org.slug) || '';
+        var harness = w.harness || 'claude';
+        var rows = this.launchAccounts[harness] || [];
+        return rows.filter(function(a) {
+          return a.launchable && (a.harness || harness) === harness
+            && (a.source === 'personal' || a.source === org);
+        });
+      },
+
+      launchAccountsLoading() {
+        var w = this.launchWorkspace;
+        var st = w && this.launchAccountsState[w.harness || 'claude'];
+        return !st || st === 'loading';
+      },
+
+      launchTargetLabel() {
+        if (this.launchTarget) return this.launchTarget.label;
+        var here = this._localMachineLabel();
+        return here || 'this machine';
+      },
+
+      // Returns true when the launch went out (the menu closes); false when
+      // the account step is showing.
+      _chooseAccount(target) {
+        this.launchTarget = target && !target.local ? target : null;
+        var w = this.launchWorkspace;
+        var st = this.launchAccountsState[(w && w.harness) || 'claude'];
+        // Never asked for (the list is requested when + opens), unreadable,
+        // or nothing to choose between: the launcher picks, no step.
+        if (!st || st === 'failed' || (st === 'ready' && this.launchAccountChoices().length <= 1)) {
+          return this.launchWithAccount(null);
+        }
+        this.launchNow = Date.now() / 1000;
+        this.launchPanel = 'accounts';
+        return false;
+      },
+
+      accountBack() {
+        this.launchPanel = this.remoteLaunchTargets.length ? 'machines' : 'workspaces';
+      },
+
+      launchWithAccount(a) {
+        if (!this.launchWorkspace) return false;
+        if (a && (a.exhausted || !a.launchable)) return false;
+        var detail = {project: this.launchWorkspace.id};
+        var t = this.launchTarget;
+        if (t) { detail.machine = t.machine_pub; detail.machineLabel = t.label; }
+        if (a) {
+          detail.account = a.account_id;
+          if (a.source && a.source !== 'personal') detail.accountOrg = a.source;
+        }
+        window.dispatchEvent(new CustomEvent('create-terminal', {detail: detail}));
         this.launchPanel = 'workspaces';
         this.launchWorkspace = null;
+        this.launchTarget = null;
         return true;
+      },
+
+      accountWindows(a) {
+        var u = (a && a.usage) || {};
+        var out = [];
+        if (u.short) out.push({key: 'short', label: '5-hour', used: Math.round(u.short.used_percent), resets_at: u.short.resets_at});
+        if (u.long) out.push({key: 'long', label: (a.harness === 'codex' ? 'Weekly' : '7-day'), used: Math.round(u.long.used_percent), resets_at: u.long.resets_at});
+        return out;
+      },
+
+      accountMeterTone(pct) {
+        return pct >= 90 ? 'danger' : (pct >= 70 ? 'warning' : 'accent');
+      },
+
+      accountWindowText(w) {
+        var text = w.used + '% used';
+        if (w.resets_at) text += ' \u00b7 resets in ' + this.accountCountdown(w.resets_at);
+        return text;
+      },
+
+      accountCountdown(at) {
+        var s = Math.max(0, Math.round(at - this.launchNow));
+        var d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60);
+        if (d) return d + 'd ' + h + 'h';
+        if (h) return h + 'h ' + m + 'm';
+        return m + 'm ' + (s % 60) + 's';
+      },
+
+      _accountReadAt(a) {
+        var at = a && a.usage && a.usage.as_of;
+        var t = at ? Date.parse(at) : NaN;
+        return isNaN(t) ? null : t / 1000;
+      },
+
+      accountReadingStale(a) {
+        var at = this._accountReadAt(a);
+        return at != null && (this.launchNow - at) > 15 * 60;
+      },
+
+      accountReadingAge(a) {
+        var at = this._accountReadAt(a);
+        if (at == null) return '';
+        var s = Math.max(0, Math.round(this.launchNow - at));
+        var ago = s < 60 ? s + 's' : (s < 3600 ? Math.floor(s / 60) + ' min'
+          : Math.floor(s / 3600) + 'h ' + Math.floor(s % 3600 / 60) + 'm');
+        return (this.accountReadingStale(a) ? 'Stale \u00b7 read ' : 'Read ') + ago + ' ago';
+      },
+
+      accountExhaustedText(a) {
+        var full = this.accountWindows(a).filter(function(w) { return w.used >= 100 && w.resets_at; });
+        if (!full.length) return 'Used up';
+        var at = Math.max.apply(null, full.map(function(w) { return w.resets_at; }));
+        return 'Used up \u00b7 resets in ' + this.accountCountdown(at);
+      },
+
+      accountSourceLabel(a) {
+        if (a.source === 'personal') return 'Personal';
+        var org = (this.orgFilterList || []).find(function(o) { return o && o.slug === a.source; });
+        return (org && org.name) || a.source;
       },
 
       // What a refused create says: the refusal code in words, which machine
@@ -1591,23 +1779,15 @@
           this.launchPanel = 'machines';
           return false;
         }
-        if (!this.remoteLaunchTargets.length) {
-          window.dispatchEvent(new CustomEvent('create-terminal', {detail: {project: p.id}}));
-          return true;
-        }
         this.launchWorkspace = p;
+        if (!this.remoteLaunchTargets.length) return this._chooseAccount(null);
         this.launchPanel = 'machines';
         return false;
       },
 
       launchOn(t) {
         if (!t.reachable || t.state === 'not_enabled' || !this.launchWorkspace) return false;
-        var detail = {project: this.launchWorkspace.id};
-        if (!t.local) { detail.machine = t.machine_pub; detail.machineLabel = t.label; }
-        window.dispatchEvent(new CustomEvent('create-terminal', {detail: detail}));
-        this.launchPanel = 'workspaces';
-        this.launchWorkspace = null;
-        return true;
+        return this._chooseAccount(t);
       },
 
       machineTitle(s) {
