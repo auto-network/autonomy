@@ -1,6 +1,9 @@
 // Shared organization identity picker. Pages own fetching, scope and persistence.
 // Plain JS: OrgPicker.mount(el, {orgs, value, onChange}) → update / destroy.
 // Alpine: x-org-picker="{orgs, value: selectedOrg, onChange: slug => setOrg(slug)}"
+// Also picks other identities shaped the same way (the sessions page's machine
+// filter): `label` names what is picked ("Organization" by default) and
+// `allIcon` is trusted SVG markup from the page for the "all" choice's glyph.
 (function (window) {
   'use strict';
   var document = window.document, active = null, sequence = 0;
@@ -20,6 +23,7 @@
       var slug = String(base.slug || id.slug || '');
       var name = String(id.name || slug);
       return Object.assign({}, entry, {
+        icon: null, // markup only ever comes from opts.allIcon, never from data
         slug: slug, name: name, color: id.color || '#64748b',
         initial: initial(id.initial || name),
         favicon: iconUrl(id.favicon), detail: String(entry.detail || entry.kind || ''),
@@ -38,6 +42,7 @@
     var mark = node('span', 'org-picker-glyph');
     mark.setAttribute('aria-hidden', 'true');
     mark.style.backgroundColor = org.color;
+    if (org.icon) { mark.innerHTML = org.icon; return mark; }
     var initial = node('span', 'org-picker-initial', org.initial);
     mark.append(initial);
     if (org.favicon) {
@@ -78,7 +83,8 @@
     this.orgs = normalize(this.opts.orgs);
     this.value = String(this.opts.value || '');
     this.choices = this.orgs.slice();
-    var all = {slug:'',name:this.opts.allLabel || 'All organizations',initial:'∞',color:'#334155',favicon:null};
+    var noun = this.opts.label || 'Organization';
+    var all = {slug:'',name:this.opts.allLabel || 'All organizations',initial:'∞',color:'#334155',favicon:null,icon:this.opts.allIcon || null};
     if (this.opts.allowAll) this.choices.unshift(all);
     var selected = this.choices.find(function (o) { return o.slug === this.value; }, this);
     if (!selected) selected = {slug:this.value,name:this.value || this.opts.placeholder || 'Choose organization',initial:initial(this.value),color:'#64748b'};
@@ -91,7 +97,8 @@
     this.trigger.classList.toggle('is-compact-mobile', !!this.opts.compactOnMobile);
     this.el.classList.toggle('is-compact-mobile', !!this.opts.compactOnMobile);
     this.trigger.title = selected.name;
-    this.trigger.setAttribute('aria-label', 'Organization: ' + selected.name);
+    this.trigger.setAttribute('aria-label', noun + ': ' + selected.name);
+    this.menu.setAttribute('aria-label', noun);
     this.trigger.disabled = this.orgs.length === 0;
     if (this.opts.testId) this.trigger.dataset.testid = this.opts.testId;
     if (this.opts.menuTestId) this.menu.dataset.testid = this.opts.menuTestId;

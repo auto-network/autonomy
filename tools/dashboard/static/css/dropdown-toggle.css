@@ -66,8 +66,24 @@
   flex: 0 1 auto;
   min-width: 0;
 }
+/* Two shrinkable pickers (org, machine): each sizes to its content and is
+   capped, so neither is shrunk below its own label from a fixed basis. */
 .sessions-org-filter {
-  flex: 0 1 240px;
+  flex: 0 1 auto;
+  max-width: 240px;
+  min-width: 0;
+}
+.sessions-machine-filter {
+  flex: 0 1 auto;
+  max-width: 200px;
+  min-width: 0;
+}
+.sessions-machine-filter .org-picker-trigger { height: 32px; }
+.sessions-toolbar-filters {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 1 auto;
   min-width: 0;
 }
 /* The filter is the shared x-org-picker (4c627dd8), whose trigger is 36px;
@@ -93,10 +109,47 @@
 .sessions-launch-control {
   flex: 0 0 auto;
 }
+/* Anchored at the create button's right edge: the filters to its left push
+   it rightward, and a left-anchored 18rem menu would run off a narrow
+   desktop viewport. */
 .sessions-launch-menu {
-  left: 0;
-  right: auto;
+  left: auto;
+  right: 0;
   max-width: calc(100vw - 24px);
+}
+
+/* Launch menu org strip (All Orgs only): one org's workspaces at a time.
+   The chosen glyph expands to its name; overflow scrolls sideways under a
+   right-edge fade that clears once the strip is scrolled to its end. */
+.launch-org-strip { border-bottom: 1px solid #374151; }
+.launch-org-strip-scroll {
+  display: flex; align-items: center; gap: 4px; padding: 8px 10px;
+  overflow-x: auto; scrollbar-width: none; scroll-snap-type: x proximity;
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent);
+          mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent);
+}
+.launch-org-strip-scroll.at-end { -webkit-mask-image: none; mask-image: none; }
+.launch-org-strip-scroll::-webkit-scrollbar { display: none; }
+.launch-org-tab {
+  flex: 0 0 auto; display: inline-flex; align-items: center; gap: 8px;
+  height: 36px; min-width: 36px; padding: 0 8px; border-radius: 8px;
+  border: 1px solid transparent; background: transparent; cursor: pointer;
+  scroll-snap-align: start; -webkit-tap-highlight-color: transparent;
+  transition: background-color .15s ease, border-color .15s ease;
+}
+.launch-org-tab:hover { background: #374151; }
+.launch-org-tab:focus-visible { outline: 2px solid #7dd3fc; outline-offset: 1px; }
+.launch-org-tab[aria-selected="true"] { background: #111827; border-color: #4b5563; cursor: default; }
+.launch-org-tab .sc-org,
+.launch-org-tab .sc-org-initial { width: 20px; height: 20px; }
+.launch-org-tab-name {
+  max-width: 0; overflow: hidden; white-space: nowrap; opacity: 0;
+  font-size: 10px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase;
+  transition: max-width .2s ease, opacity .15s ease;
+}
+.launch-org-tab[aria-selected="true"] .launch-org-tab-name { max-width: 12rem; opacity: 1; }
+@media (prefers-reduced-motion: reduce) {
+  .launch-org-tab, .launch-org-tab-name { transition: none; }
 }
 .sessions-org-filter .sort-toggle-icon {
   flex: 0 0 auto;
@@ -208,10 +261,10 @@
     max-width: calc(100vw - 24px);
     width: max-content;
   }
-  /* Use three deliberate tracks: zoom remains left, creation remains right,
-     and the selected organization sits in the exact middle space between
-     them.  `display: contents` lets the two action children participate in
-     the toolbar grid without changing the desktop markup or grouping. */
+  /* Three deliberate tracks: zoom stays left, creation stays right, and
+     the org + machine filter pair sits in the exact middle between them.
+     `display: contents` lets the action children join the toolbar grid
+     without changing the desktop markup or grouping. */
   .sessions-page-toolbar {
     display: grid;
     grid-template-columns: max-content minmax(0, 1fr) max-content;
@@ -220,12 +273,23 @@
   .sessions-toolbar-actions {
     display: contents;
   }
-  .sessions-org-filter {
+  .sessions-toolbar-filters {
     grid-column: 2;
     justify-self: center;
+    max-width: 100%;
+  }
+  .sessions-org-filter {
     width: fit-content;
     max-width: 100%;
     min-width: 0;
+  }
+  .sessions-toolbar-filters .sessions-machine-filter.org-picker {
+    flex: 0 0 32px;
+    width: 32px;
+    min-width: 32px;
+  }
+  .sessions-machine-filter .org-picker-trigger.is-compact-mobile {
+    width: 32px; min-width: 32px; padding: 0; justify-content: center;
   }
   .sessions-launch-control {
     grid-column: 3;

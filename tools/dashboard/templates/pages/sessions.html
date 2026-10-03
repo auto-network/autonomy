@@ -8,8 +8,16 @@
     {% include 'partials/zoom-toggle.html' %}
     <div class="sessions-toolbar-actions">
 
+    <!-- Org + machine filters travel as one group: side by side on desktop,
+         one centered pair on mobile. -->
+    <div class="sessions-toolbar-filters">
     <div class="sessions-org-filter" data-testid="org-filter"
          x-org-picker="{orgs: orgFilterList, value: selectedOrg, allowAll: true, allLabel: 'All Orgs', testId: 'org-filter-toggle', menuTestId: 'org-filter-menu', optionTestPrefix: 'org-filter-option-', onChange: slug => pickOrgFilter(slug)}"></div>
+    <!-- Machine filter: the shared picker over the machines running a live
+         session now (design ae94e7fd rev 2). Icon-only on mobile. -->
+    <div class="sessions-machine-filter" data-testid="machine-filter"
+         x-org-picker="{orgs: machineFilterList, value: effectiveMachine, allowAll: true, allLabel: 'All Machines', allIcon: machineAllIcon, label: 'Machine', compactOnMobile: true, testId: 'machine-filter-toggle', menuTestId: 'machine-filter-menu', optionTestPrefix: 'machine-filter-option-', onChange: key => pickMachineFilter(key)}"></div>
+    </div>
     <div x-data="{ open: false }" @launch-menu-close.window="open = false" class="relative sessions-launch-control" data-testid="session-launch-dropdown">
       <button @click="open = !open; if (open) openLaunchMenu()"
               class="w-8 h-8 flex items-center justify-center rounded-lg
@@ -27,12 +35,50 @@
                   rounded-lg shadow-lg overflow-hidden z-30">
 
         <div x-show="launchPanel === 'workspaces'" data-panel="workspaces">
-        <!-- Workspace groups follow the page-level org filter. Host Terminal
-             stays outside this loop so it is available for every filter. -->
+        <!-- Under All Orgs: one org at a time. The chosen org's glyph expands
+             to its name; the rest stay glyphs and scroll when they overflow.
+             A page-level org choice hides the strip (one group, as before). -->
+        <div x-show="launchOrgStrip" class="launch-org-strip" data-testid="launch-org-strip">
+          <div class="launch-org-strip-scroll" :class="launchStripAtEnd && 'at-end'"
+               role="tablist" aria-label="Organization"
+               data-testid="launch-org-strip-scroll"
+               @scroll.passive="_launchStripEdge($el)">
+            <template x-for="group in orgGroups" :key="group.org.slug">
+              <button type="button" class="launch-org-tab" role="tab"
+                      :aria-selected="String(group.org.slug === effectiveLaunchOrg)"
+                      :tabindex="group.org.slug === effectiveLaunchOrg ? 0 : -1"
+                      :title="group.org.name" :aria-label="group.org.name"
+                      :data-testid="'launch-org-tab-' + group.org.slug"
+                      @click.stop="pickLaunchOrg(group.org.slug, false)"
+                      @keydown="launchOrgKey($event)">
+                <span class="sc-org"
+                      :class="group.org.favicon ? 'sc-org-favicon' : ''"
+                      :style="group.org.favicon ? '' : `background:${group.org.color}`">
+                  <template x-if="!group.org.favicon">
+                    <svg class="sc-org-initial" width="16" height="16" viewBox="0 0 16 16" preserveAspectRatio="xMidYMid meet">
+                      <text x="8" y="8" text-anchor="middle" dominant-baseline="central"
+                            font-family="system-ui, -apple-system, 'Segoe UI', sans-serif"
+                            font-size="11" font-weight="700" fill="#ffffff"
+                            x-text="group.org.initial"></text>
+                    </svg>
+                  </template>
+                  <img class="sc-org-img" :src="group.org.favicon" x-show="group.org.favicon" alt="">
+                </span>
+                <span class="launch-org-tab-name" :style="`color:${group.org.color}`"
+                      x-text="group.org.resolved ? group.org.name : '?'"></span>
+              </button>
+            </template>
+          </div>
+        </div>
+        <!-- Workspace groups follow the page-level org filter (or the strip).
+             Host Terminal stays outside this loop so it is available for
+             every filter. -->
         <template x-for="group in visibleOrgGroups" :key="group.org.slug">
-          <div class="py-1" :data-testid="'org-group-' + group.org.slug">
-            <div class="px-3 py-1.5 flex items-center gap-2 text-[10px] font-semibold uppercase tracking-wider"
-                 :style="`color:${group.org.color}`"
+          <div class="py-1" :data-testid="'org-group-' + group.org.slug"
+               :role="launchOrgStrip ? 'tabpanel' : null">
+            <div x-show="!launchOrgStrip"
+                 class="px-3 py-1.5 flex items-center gap-2 text-[10px] font-semibold uppercase tracking-wider"
+                 :style="{ color: group.org.color }"
                  data-testid="org-header">
               <span class="sc-org"
                     :class="group.org.favicon ? 'sc-org-favicon' : ''"

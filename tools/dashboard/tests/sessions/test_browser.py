@@ -722,22 +722,29 @@ class TestMobileToolbarLayout:
             var zoom = toolbar.querySelector('.sc-zoom-bar');
             var org = toolbar.querySelector('[data-testid="org-filter"]');
             var launch = toolbar.querySelector('[data-testid="session-launch-dropdown"]');
+            var machine = toolbar.querySelector('[data-testid="machine-filter"]');
             var zr = zoom.getBoundingClientRect();
             var or = org.getBoundingClientRect();
             var lr = launch.getBoundingClientRect();
+            var mr = machine.getBoundingClientRect();
+            // Org + machine pickers are one pair, centered between zoom and create.
             return {
               orgWidth: or.width,
               orgHeight: or.height,
               launchHeight: lr.height,
               zoomHeight: zr.height,
-              centered: Math.abs((or.left + or.right) / 2 - (zr.right + lr.left) / 2),
+              machineWidth: mr.width,
+              sameRow: Math.abs((mr.top + mr.bottom) / 2 - (or.top + or.bottom) / 2) <= 1,
+              centered: Math.abs((or.left + mr.right) / 2 - (zr.right + lr.left) / 2),
             };
         """, lambda r: r["centered"] <= 1
                 and abs(r["orgHeight"] - r["launchHeight"]) <= 1)
         assert compact_state["orgWidth"] < 150, (
             "The picker was given a fixed mobile width instead of fitting the selected organization"
         )
-        assert compact_state["centered"] <= 1, "The picker was not centered between zoom and create"
+        assert compact_state["centered"] <= 1, "The picker pair was not centered between zoom and create"
+        assert compact_state["sameRow"], "The machine picker left the toolbar row"
+        assert compact_state["machineWidth"] <= 36, "The machine picker is not icon-only on mobile"
         assert abs(compact_state["orgHeight"] - compact_state["launchHeight"]) <= 1, (
             "The create button was taller than the organization picker"
         )
@@ -836,16 +843,21 @@ class TestDesktopToolbarLayout:
             var zoom = toolbar && toolbar.querySelector('.sc-zoom-bar');
             var org = toolbar && toolbar.querySelector('[data-testid="org-filter"]');
             var launch = toolbar && toolbar.querySelector('[data-testid="session-launch-dropdown"]');
+            var machine = toolbar && toolbar.querySelector('[data-testid="machine-filter"]');
             var actions = toolbar && toolbar.querySelector('.sessions-toolbar-actions');
-            if (!zoom || !org || !launch || !actions) return null;
+            if (!zoom || !org || !machine || !launch || !actions) return null;
             var zr = zoom.getBoundingClientRect();
             var or = org.getBoundingClientRect();
+            var mr = machine.getBoundingClientRect();
             var lr = launch.getBoundingClientRect();
             var ar = actions.getBoundingClientRect();
+            // Order: zoom | org, machine | create — the filter pair sits
+            // evenly between zoom and create.
             return {
               gap: ar.left - zr.right,
               leftGap: or.left - zr.right,
-              rightGap: lr.left - or.right,
+              rightGap: lr.left - mr.right,
+              ordered: or.right <= mr.left && mr.right <= lr.left,
               orgHeight: or.height,
               launchHeight: lr.height,
               zoomHeight: zr.height,
@@ -859,8 +871,9 @@ class TestDesktopToolbarLayout:
             "The organization and create-session controls were distributed across "
             "the desktop toolbar instead of remaining beside zoom."
         )
+        assert layout["ordered"], "Expected zoom, org, machine, create from left to right"
         assert abs(layout["leftGap"] - layout["rightGap"]) <= 1, (
-            "The organization picker was not centered between zoom and create"
+            "The org + machine filters were not centered between zoom and create"
         )
         assert abs(layout["orgHeight"] - layout["launchHeight"]) <= 1, (
             "The create button was taller than the organization picker"
@@ -942,6 +955,148 @@ class TestPageGutterAndRowAlignment:
         assert rows is not None
         for centers in rows:
             assert max(centers) - min(centers) <= 0.5, f"Row controls are misaligned: {centers}"
+
+
+class TestMachineFilter:
+    """The toolbar's machine picker lists machines running live sessions and
+    narrows the cards to one of them."""
+
+    def test_pick_a_machine_to_see_only_its_sessions(self, h):
+        ab_raw("set", "viewport", "1440", "900")
+        added = ab_eval("""
+            var st = Alpine.store('sessions');
+            var base = st['auto-test-alpha'];
+            if (!base) return null;
+            st['auto-test-remote@sjc'] = Object.assign({}, base, {
+              entries: [], label: 'Remote on SJC', machine: 'SJC',
+              machinePub: 'abc123', machineReachable: true,
+            });
+            var d = document.querySelector('[x-data="sessionsPage()"]')._x_dataStack[0];
+            d._updateFromStore();
+            return true;
+        """)
+        assert added, "Fixture session auto-test-alpha missing from the store"
+        try:
+            options = ab_eval_until("""
+                var t = document.querySelector('[data-testid="machine-filter-toggle"]');
+                if (!t || t.disabled) return null;
+                t.click();
+                var opts = Array.from(document.querySelectorAll('[data-testid^="machine-filter-option-"]'))
+                  .map(function (b) { return b.dataset.testid.replace('machine-filter-option-', ''); });
+                return opts.indexOf('SJC') === -1 ? null : opts;
+            """, lambda r: r is not None)
+            assert options and options[0] == "all" and "SJC" in options and "@local" in options, options
+            state = ab_eval_until("""
+                var opt = document.querySelector('[data-testid="machine-filter-option-SJC"]');
+                if (opt) opt.click();
+                var ids = Array.from(document.querySelectorAll('[data-testid="session-card"]'))
+                  .filter(function (c) { return c.offsetParent; })
+                  .map(function (c) { return c.dataset.sessionId; });
+                return ids.length === 1 ? ids : null;
+            """, lambda r: r is not None)
+            assert state == ["auto-test-remote@sjc"], f"SJC filter showed {state}"
+        finally:
+            ab_eval("""
+                var d = document.querySelector('[x-data="sessionsPage()"]')._x_dataStack[0];
+                d.pickMachineFilter('');
+                delete Alpine.store('sessions')['auto-test-remote@sjc'];
+                d._updateFromStore();
+                return true;
+            """)
+
+
+    def test_launching_tile_shows_under_any_machine_choice(self, h):
+        """A launch on a machine with nothing live has no option to reveal it
+        under, so Launching is exempt from the machine filter (auto-vd18w)."""
+        ab_raw("set", "viewport", "1440", "900")
+        ok = ab_eval("""
+            var st = Alpine.store('sessions');
+            var base = st['auto-test-alpha'];
+            if (!base) return null;
+            st['auto-test-remote@sjc'] = Object.assign({}, base, {
+              entries: [], label: 'Remote on SJC', machine: 'SJC',
+              machinePub: 'abc123', machineReachable: true,
+            });
+            st['pending-ghost@ashburn'] = Object.assign({}, base, {
+              entries: [], label: 'Ghost launch', machine: 'Ashburn',
+              _launching: true, startedAt: Date.now(),
+            });
+            var d = document.querySelector('[x-data="sessionsPage()"]')._x_dataStack[0];
+            d._updateFromStore();
+            d.pickMachineFilter('SJC');
+            return true;
+        """)
+        assert ok
+        try:
+            shown = ab_eval_until("""
+                var ids = Array.from(document.querySelectorAll('[data-testid="session-card"]'))
+                  .filter(function (c) { return c.offsetParent; })
+                  .map(function (c) { return c.dataset.sessionId; });
+                return ids.indexOf('auto-test-remote@sjc') === -1 ? null : ids;
+            """, lambda r: r is not None)
+            assert shown and "pending-ghost@ashburn" in shown, (
+                f"The launching tile was hidden by the SJC filter: {shown}"
+            )
+            assert "auto-test-alpha" not in shown, f"Local live card escaped the filter: {shown}"
+        finally:
+            ab_eval("""
+                var d = document.querySelector('[x-data="sessionsPage()"]')._x_dataStack[0];
+                d.pickMachineFilter('');
+                var st = Alpine.store('sessions');
+                delete st['auto-test-remote@sjc'];
+                delete st['pending-ghost@ashburn'];
+                d._updateFromStore();
+                return true;
+            """)
+
+
+class TestLaunchMenuOrgStrip:
+    """Under All Orgs the + menu lists one organization's workspaces at a time."""
+
+    def test_strip_switches_the_listed_organization(self, h):
+        ab_raw("set", "viewport", "390", "900")
+        seeded = ab_eval("""
+            var d = document.querySelector('[x-data="sessionsPage()"]')._x_dataStack[0];
+            d.selectedOrg = '';
+            d._fetchProjects = function () {};
+            d.orgGroups = [
+              {org: {slug: 'autonomy', name: 'Autonomy', color: '#6C63FF', initial: 'A', resolved: true},
+               projects: [{id: 'autonomy-developer', name: 'Developer', description: 'Core platform'}]},
+              {org: {slug: 'anchore', name: 'Anchore', color: '#2D7DD2', initial: 'A', resolved: true},
+               projects: [{id: 'ai-recon', name: 'AI Recon', description: 'Recon'},
+                          {id: 'enterprise-ng', name: 'Enterprise NG', description: 'NG'}]},
+            ];
+            d.launchOrg = 'autonomy';
+            document.querySelector('[data-testid="session-launch-dropdown"] > button').click();
+            return true;
+        """)
+        assert seeded
+        try:
+            first = ab_eval_until("""
+                var strip = document.querySelector('[data-testid="launch-org-strip"]');
+                if (!strip || !strip.offsetParent) return null;
+                var visible = function (sel) {
+                  return Array.from(document.querySelectorAll(sel)).filter(function (e) { return e.offsetParent; });
+                };
+                return {tabs: visible('[data-testid^="launch-org-tab-"]').length,
+                        workspaces: visible('[data-testid^="workspace-"]').map(function (b) { return b.dataset.testid; }),
+                        headers: visible('.sessions-launch-menu [data-testid="org-header"]').length};
+            """, lambda r: r is not None and r["workspaces"])
+            assert first == {"tabs": 2, "workspaces": ["workspace-autonomy-developer"], "headers": 0}, first
+            second = ab_eval_until("""
+                var tab = document.querySelector('[data-testid="launch-org-tab-anchore"]');
+                if (tab.getAttribute('aria-selected') !== 'true') tab.click();
+                var ws = Array.from(document.querySelectorAll('[data-testid^="workspace-"]'))
+                  .filter(function (e) { return e.offsetParent; }).map(function (b) { return b.dataset.testid; });
+                return ws.indexOf('workspace-ai-recon') === -1 ? null : ws;
+            """, lambda r: r is not None)
+            assert second == ["workspace-ai-recon", "workspace-enterprise-ng"], second
+        finally:
+            ab_eval("""
+                var b = document.querySelector('[data-testid="session-launch-dropdown"] > button');
+                if (document.querySelector('.sessions-launch-menu').offsetParent) b.click();
+                return true;
+            """)
 
 
 class TestCardActionsTapTarget:

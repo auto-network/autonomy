@@ -7,6 +7,10 @@
 
 (function () {
 
+  // The machine filter's key for "this dashboard's own machine": local
+  // sessions carry no s.machine, and a peer's label can never start with @.
+  var LOCAL_MACHINE_KEY = '@local';
+
   // ── Shared card helper methods ──────────────────────────────────────────
   // Exposed as window globals so both sessionsPage and designPage can use them.
   // The session-card.html partial references these by name.
@@ -660,11 +664,73 @@
       orgGroups: [],
 
       get visibleOrgGroups() {
-        var selectedOrg = this.selectedOrg;
+        var selectedOrg = this.selectedOrg || (this.launchOrgStrip ? this.effectiveLaunchOrg : '');
         if (!selectedOrg) return this.orgGroups;
         return this.orgGroups.filter(function(group) {
           return !!(group.org && group.org.slug === selectedOrg);
         });
+      },
+
+      // --- Launch menu org strip (design ae94e7fd rev 3) ---
+      // Under All Orgs the menu lists one organization's workspaces at a
+      // time: a strip of org glyphs (the chosen one expanded to its name)
+      // replaces the per-group headers, so the menu no longer grows with
+      // every org's catalog. A page-level org choice keeps today's single
+      // group. The strip opens on the org of the most recently active
+      // session, derived from live state rather than stored.
+      launchOrg: '',
+      launchStripAtEnd: true,
+
+      get launchOrgStrip() {
+        return !this.selectedOrg && this.orgGroups.length > 1;
+      },
+
+      get effectiveLaunchOrg() {
+        var groups = this.orgGroups;
+        var has = function(slug) { return groups.some(function(g) { return g.org && g.org.slug === slug; }); };
+        if (this.launchOrg && has(this.launchOrg)) return this.launchOrg;
+        var recent = this.interactive.slice().sort(function(a, b) {
+          return (b.last_activity || 0) - (a.last_activity || 0);
+        }).find(function(s) { return s.org && has(s.org.slug); });
+        if (recent) return recent.org.slug;
+        return groups.length ? groups[0].org.slug : '';
+      },
+
+      pickLaunchOrg(slug, focus) {
+        this.launchOrg = slug;
+        if (!focus) return;
+        var self = this;
+        this.$nextTick(function() {
+          var tab = self.$root.querySelector('[data-testid="launch-org-tab-' + slug + '"]');
+          if (tab) { tab.focus({preventScroll: true}); self._revealLaunchOrg(); }
+        });
+      },
+
+      launchOrgKey(event) {
+        var key = event.key;
+        if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].indexOf(key) === -1) return;
+        event.preventDefault();
+        var slugs = this.orgGroups.map(function(g) { return g.org.slug; });
+        var i = slugs.indexOf(this.effectiveLaunchOrg);
+        if (key === 'Home') i = 0;
+        else if (key === 'End') i = slugs.length - 1;
+        else i = (i + (key === 'ArrowRight' ? 1 : -1) + slugs.length) % slugs.length;
+        this.pickLaunchOrg(slugs[i], true);
+      },
+
+      // Keep the chosen tab in view and the overflow fade honest.
+      _revealLaunchOrg() {
+        var strip = this.$root.querySelector('[data-testid="launch-org-strip-scroll"]');
+        if (!strip) return;
+        var tab = strip.querySelector('[aria-selected="true"]');
+        if (tab && (tab.offsetLeft < strip.scrollLeft || tab.offsetLeft + tab.offsetWidth > strip.scrollLeft + strip.clientWidth)) {
+          strip.scrollLeft = Math.max(0, tab.offsetLeft - (strip.clientWidth - tab.offsetWidth) / 2);
+        }
+        this._launchStripEdge(strip);
+      },
+
+      _launchStripEdge(strip) {
+        this.launchStripAtEnd = strip.scrollLeft + strip.clientWidth >= strip.scrollWidth - 2;
       },
 
       // --- On-screen search (header search box, bound while on /sessions) ---
@@ -722,7 +788,7 @@
           if (id && !seen[id]) { seen[id] = true; ids.push(id); }
         }
         this.interactive.forEach(function(s) {
-          if (self._matchesOrg(s)) add(s.graph_source_id);
+          if (self._matchesOrg(s) && self._matchesMachine(s)) add(s.graph_source_id);
         });
         this._recentBase().forEach(function(s) { add(s.id); });
         return ids;
@@ -834,6 +900,66 @@
         return !!(s.org && s.org.slug === this.selectedOrg);
       },
 
+      // --- Machine filter (toolbar dropdown, between org + launch) ---
+      // '' means "All Machines". The options are exactly the machines with
+      // a live session right now (a session on this machine has no
+      // s.machine; a fleet peer's carries its label). A choice whose
+      // machine has gone quiet falls back to All rather than showing an
+      // empty list. Not persisted: it is a view of what is running now.
+      selectedMachine: '',
+      machineAllIcon: '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="2.5" width="11" height="4.5" rx="1.2"></rect><rect x="2.5" y="9" width="11" height="4.5" rx="1.2"></rect><path d="M5 4.75h.01M5 11.25h.01"></path></svg>',
+
+      get machineFilterList() {
+        var counts = {}, keys = [];
+        this.interactive.forEach(function(s) {
+          if (!s.is_live) return;
+          var key = s.machine || LOCAL_MACHINE_KEY;
+          if (!counts[key]) { counts[key] = 0; keys.push(key); }
+          counts[key]++;
+        });
+        var here = this._localMachineLabel() || 'This machine';
+        keys.sort(function(a, b) {
+          if (a === LOCAL_MACHINE_KEY) return -1;
+          if (b === LOCAL_MACHINE_KEY) return 1;
+          return a.localeCompare(b);
+        });
+        return keys.map(function(key) {
+          var name = key === LOCAL_MACHINE_KEY ? here : key;
+          var live = counts[key] + (counts[key] === 1 ? ' live session' : ' live sessions');
+          return {
+            slug: key, name: name, initial: name,
+            color: typeof window.machineColor === 'function' ? window.machineColor(name) : '#64748b',
+            detail: key === LOCAL_MACHINE_KEY ? 'This machine \u00b7 ' + live : live,
+          };
+        });
+      },
+
+      get effectiveMachine() {
+        var m = this.selectedMachine;
+        if (!m) return '';
+        return this.machineFilterList.some(function(o) { return o.slug === m; }) ? m : '';
+      },
+
+      pickMachineFilter(key) {
+        this.selectedMachine = key || '';
+      },
+
+      // Launching tiles and failed launches always show: a ghost or failed
+      // launch on a machine with nothing live has no option to reveal it
+      // under, and those are exactly the rows the operator must see
+      // (auto-vd18w).
+      _machineFilterExempt(s) {
+        if (this._isLaunching(s)) return true;
+        var L = window.Autonomy && window.Autonomy.lifecycle;
+        return !!(L && L.lifecycleState(s) === 'setup_failed');
+      },
+
+      _matchesMachine(s) {
+        var m = this.effectiveMachine;
+        if (!m || this._machineFilterExempt(s)) return true;
+        return m === LOCAL_MACHINE_KEY ? !s.machine : s.machine === m;
+      },
+
       // --- Card helper methods (referenced by session-card.html partial) ---
       borderCls: _borderCls,
       typeBadge: _typeBadge,
@@ -891,7 +1017,7 @@
       get launching() {
         var self = this;
         var arr = this.interactive.filter(function(s) {
-          return self._isLaunching(s) && self._matchesOrg(s) && self._matchesSearch(s);
+          return self._isLaunching(s) && self._matchesOrg(s) && self._matchesMachine(s) && self._matchesSearch(s);
         });
         arr.sort(function(a, b) { return (b.created_at || 0) - (a.created_at || 0); });
         return arr;
@@ -899,7 +1025,7 @@
       get activeInteractive() {
         var self = this;
         return this.interactive.filter(function(s) {
-          return !self._isLaunching(s) && self._matchesOrg(s) && self._matchesSearch(s);
+          return !self._isLaunching(s) && self._matchesOrg(s) && self._matchesMachine(s) && self._matchesSearch(s);
         });
       },
 
@@ -1070,7 +1196,7 @@
         var base = this.recentFilter === 'all'
           ? this.recent
           : this.recent.filter(function(s) { return self._matchesFilter(s, self.recentFilter); });
-        return base.filter(function(s) { return self._matchesOrg(s); });
+        return base.filter(function(s) { return self._matchesOrg(s) && self._matchesMachine(s); });
       },
 
       get filtered() {
@@ -1375,6 +1501,8 @@
         this._fetchProjects();
         // Fetch org list for the toolbar filter dropdown
         this._fetchOrgFilterList();
+        // Fleet machines: the machine filter names this machine from them
+        this._fetchLaunchTargets();
 
         // Handle new terminal creation from the + button dropdown.
         // Session creation goes through POST /api/session/create, which is the
@@ -1528,6 +1656,7 @@
         this.launchTarget = null;
         this._fetchLaunchTargets();
         await this._fetchProjects();
+        this.$nextTick(() => this._revealLaunchOrg());
         this._fetchLaunchAccounts();
         if (!this._launchClock) {
           var self = this;
