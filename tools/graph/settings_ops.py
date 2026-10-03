@@ -285,6 +285,25 @@ class ProtectedSettingError(PermissionError):
     without the internal identity-route capability. Surfaces as 403."""
 
 
+class PermanentSettingError(ProtectedSettingError):
+    """A deletion or deprecation targeted a row of a set whose schema declares
+    ``@append_only_log(permanent=True)``. Such rows are never removed; a set
+    that needs removal expresses it as a row of its own (the fleet roster's
+    signed KICK). A ProtectedSettingError, so it surfaces as 403 wherever that
+    does. Nothing is written and nothing is emitted for sync."""
+
+
+def _assert_not_permanent(set_id: str, revision: int, action: str) -> None:
+    """Refuse *action* on a row whose schema revision declares it permanent.
+
+    Read from the schema, never from a list of set names: permanence is a
+    property the set declares about its own rows."""
+    if schemas.declared_permanent(set_id, int(revision)):
+        raise PermanentSettingError(
+            f"{set_id}#{revision} is permanent: its rows are never {action}"
+        )
+
+
 class SettingsSignerRefused(PermissionError):
     """This process's signer may not sign the row it was asked to write
     (auto-qrmlg.6 S3): the organization's fold does not authorize its key
@@ -3032,6 +3051,7 @@ def add_setting(
             ).fetchone()
             if old is None:
                 raise LookupError(f"no live {set_id}/{key} row to replace")
+            _assert_not_permanent(old["set_id"], old["schema_revision"], "replaced")
             if old["publication_state"] != "raw":
                 raise ValueError(
                     f"can only replace raw Settings; {replaces!r} is "
@@ -4014,6 +4034,7 @@ def deprecate_setting(
         if pre is None:
             _reject_peer_setting_target(setting_id, org)
             raise LookupError(f"setting not found: {setting_id!r}")
+        _assert_not_permanent(pre["set_id"], pre["schema_revision"], "deprecated")
         expires_at = schemas.cache_expires_at(
             pre["set_id"], int(pre["schema_revision"]), now,
         )
@@ -4114,6 +4135,9 @@ def erase_payload_fields(
         if row is None:
             db.conn.rollback()
             raise LookupError(f"setting not found: {setting_id!r}")
+        if schemas.declared_permanent(row["set_id"], int(row["schema_revision"])):
+            db.conn.rollback()
+            _assert_not_permanent(row["set_id"], row["schema_revision"], "erased")
         try:
             payload = json.loads(row["payload"])
         except (TypeError, ValueError):
@@ -4258,6 +4282,7 @@ def remove_settings_by_key_prefix(
             (set_id, like),
         ).fetchall()
         for row in rows:
+            _assert_not_permanent(row["set_id"], row["schema_revision"], "deleted")
             deleted_keys.append((
                 row["set_id"], int(row["schema_revision"]), row["key"],
                 row["publication_state"], bool(row["deprecated"]),
@@ -4305,6 +4330,7 @@ def remove_setting(
         if not row:
             _reject_peer_setting_target(setting_id, org)
             raise LookupError(f"setting not found: {setting_id!r}")
+        _assert_not_permanent(row["set_id"], row["schema_revision"], "deleted")
         if row["publication_state"] != "raw":
             raise ValueError(
                 f"can only remove raw Settings; this is "
@@ -4352,6 +4378,8 @@ def remove_raw_settings(
                 raise LookupError(f"setting not found: {missing[0]!r}")
             for set_id in {row["set_id"] for row in rows}:
                 _guard_protected_set(set_id)
+            for row in rows:
+                _assert_not_permanent(row["set_id"], row["schema_revision"], "deleted")
             non_raw = [row for row in rows if row["publication_state"] != "raw"]
             if non_raw:
                 raise ValueError(

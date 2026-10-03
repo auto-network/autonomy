@@ -103,18 +103,19 @@ def test_a_forged_roster_row_is_refused_at_write(personal_store, monkeypatch):
     forged = fleet_roster._entry_payload(good)
     forged["machine_pub"] = KeyPair.generate().public_hex
     with pytest.raises(SchemaValidationError, match="does not verify"):
-        settings_ops.upsert_by_key(FLEET_ROSTER_SET_ID, FLEET_ROSTER_REVISION,
-                                   "f" * 64, forged, org=None, state="raw")
+        settings_ops.write_by_key(FLEET_ROSTER_SET_ID, FLEET_ROSTER_REVISION,
+                                  "f" * 64, forged, org=None, state="raw")
     assert fleet_roster.load_entries(org=None) == []
 
 
 def test_an_override_that_swaps_the_machine_is_refused(personal_store, monkeypatch):
-    from tools.graph.schemas.registry import SchemaValidationError
+    """Refused before validation now: the roster is a strict append-only log,
+    so no override layer is ever written over an entry (auto-fiavo)."""
     root = KeyPair.generate()
     _anchor(monkeypatch, root.public_hex)
     sid = fleet_roster.store_entry(
         fleet_roster.enroll(root, machine_pub=KeyPair.generate().public_hex), org=None)
-    with pytest.raises(SchemaValidationError, match="does not verify"):
+    with pytest.raises(ValueError, match="strict append-only"):
         settings_ops.override_setting(
             sid, {"machine_pub": KeyPair.generate().public_hex}, org=None, state="raw")
 

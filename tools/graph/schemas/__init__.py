@@ -42,6 +42,7 @@ from .registry import (
     # using these helpers / decorators.
     field,
     append_only_log,
+    declared_permanent,
     declared_strict_append_only,
     singleton,
     keyed_per_entity,
@@ -209,6 +210,7 @@ __all__ = [
     "SYNOPSIS_META_REVISION",
     "field",
     "append_only_log",
+    "declared_permanent",
     "declared_strict_append_only",
     "singleton",
     "keyed_per_entity",

@@ -57,6 +57,18 @@ def schemas():
         schema_revision = 1
         v: str = field(required=True, description="value")
 
+    @append_only_log(key="natural", strict=True, permanent=True)
+    class PermanentLog(SettingSchema):
+        set_id = "probe.pattern.permanent-log"
+        schema_revision = 1
+        v: str = field(required=True, description="value")
+
+    @append_only_log(key="natural", strict=True)
+    class RetainedLog(SettingSchema):
+        set_id = "probe.pattern.retained-log"
+        schema_revision = 1
+        v: str = field(required=True, description="value")
+
     @singleton(key="default")
     class Undeclared(SettingSchema):
         # Declares a pattern but stands in for the general case below.
@@ -64,7 +76,7 @@ def schemas():
         schema_revision = 1
         v: str = field(required=True, description="value")
 
-    return Replaced, PerEntity, Log, StrictLog, Undeclared
+    return Replaced, PerEntity, Log, StrictLog, PermanentLog, RetainedLog, Undeclared
 
 
 @pytest.fixture
@@ -238,3 +250,118 @@ def test_strict_append_only_still_allows_append_and_raw_prune(orgs):
     assert len(settings_ops.read_set(
         "probe.pattern.strict-log", org="acme", peers=[]
     ).members) == 1
+
+
+# ── a permanent log's rows are never deleted or deprecated ───
+
+
+_PERMANENT = "probe.pattern.permanent-log"
+
+
+def _permanent_row(key: str = "entry:1") -> str:
+    return settings_ops.append_log_entries(
+        _PERMANENT, 1, [(key, {"v": "a"})], org="acme",
+    )[0]
+
+
+def _stored(setting_id: str) -> dict | None:
+    db = GraphDB.open_org_db("acme")
+    try:
+        row = db.conn.execute(
+            "SELECT payload, deprecated, updated_at FROM settings WHERE id = ?",
+            (setting_id,),
+        ).fetchone()
+        return dict(row) if row is not None else None
+    finally:
+        db.close()
+
+
+@pytest.fixture
+def emitted():
+    events: list[str] = []
+    settings_ops.set_emit_hook(lambda **kw: events.append(kw["operation"]))
+    yield events
+    settings_ops.set_emit_hook(None)
+
+
+@pytest.mark.parametrize("operation", [
+    "remove", "remove_raw", "remove_by_prefix", "deprecate", "erase",
+])
+def test_permanent_log_refuses_deletion_and_deprecation(orgs, emitted, operation):
+    sid = _permanent_row()
+    before = _stored(sid)
+    emitted.clear()
+
+    with pytest.raises(settings_ops.PermanentSettingError, match="permanent"):
+        if operation == "remove":
+            settings_ops.remove_setting(sid, org="acme")
+        elif operation == "remove_raw":
+            settings_ops.remove_raw_settings([sid], org="acme")
+        elif operation == "remove_by_prefix":
+            settings_ops.remove_settings_by_key_prefix(
+                _PERMANENT, prefix="entry", org="acme")
+        elif operation == "deprecate":
+            settings_ops.deprecate_setting(sid, org="acme")
+        else:
+            settings_ops.erase_payload_fields(sid, ["v"], org="acme")
+
+    assert _stored(sid) == before
+    assert emitted == []
+
+
+def test_permanent_refusal_is_a_protected_setting_error(orgs):
+    """The HTTP surface maps ProtectedSettingError to 403 in one place."""
+    assert issubclass(
+        settings_ops.PermanentSettingError, settings_ops.ProtectedSettingError)
+
+
+def test_a_batch_containing_a_permanent_row_deletes_nothing(orgs):
+    ordinary = settings_ops.append_log_entries(
+        "probe.pattern.strict-log", 1, [(str(uuid.uuid4()), {"v": "a"})],
+        org="acme",
+    )[0]
+    permanent = _permanent_row()
+
+    with pytest.raises(settings_ops.PermanentSettingError):
+        settings_ops.remove_raw_settings([ordinary, permanent], org="acme")
+
+    assert _stored(ordinary) is not None
+    assert _stored(permanent) is not None
+
+
+@pytest.mark.parametrize("operation", ["override", "exclude"])
+def test_permanent_strict_log_refuses_layers(orgs, operation):
+    sid = _permanent_row()
+    with pytest.raises(ValueError, match="strict append-only"):
+        if operation == "override":
+            settings_ops.override_setting(sid, {"v": "b"}, org="acme")
+        else:
+            settings_ops.exclude_setting(sid, org="acme")
+    layers = settings_ops.layers_for(_PERMANENT, "entry:1", org="acme")
+    assert layers["overrides"] == [] and layers["base"] is not None
+
+
+def test_permanent_log_still_appends(orgs):
+    _permanent_row("entry:1")
+    _permanent_row("entry:2")
+    assert {m.key for m in settings_ops.read_set(
+        _PERMANENT, org="acme", peers=[]).members} == {"entry:1", "entry:2"}
+
+
+@pytest.mark.parametrize("operation", ["remove", "remove_by_prefix", "deprecate"])
+def test_a_non_permanent_log_is_still_pruned_for_retention(orgs, operation):
+    """Permanence is opt-in: an ordinary (even strict) log keeps its
+    retention path."""
+    sid = settings_ops.append_log_entries(
+        "probe.pattern.retained-log", 1, [("run:1", {"v": "a"})], org="acme",
+    )[0]
+    if operation == "remove":
+        settings_ops.remove_setting(sid, org="acme")
+        assert _stored(sid) is None
+    elif operation == "remove_by_prefix":
+        assert settings_ops.remove_settings_by_key_prefix(
+            "probe.pattern.retained-log", prefix="run", org="acme") == 1
+        assert _stored(sid) is None
+    else:
+        settings_ops.deprecate_setting(sid, org="acme")
+        assert _stored(sid)["deprecated"] == 1

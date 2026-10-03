@@ -15,6 +15,13 @@ machine all coexist, which is what the OR-set merge in
 semantics live in that module; this schema only pins the stored shape and the
 band.
 
+The set is a permanent strict append-only log: a row is never rewritten,
+overridden, excluded, deprecated or deleted (auto-fiavo). Removal from the
+fleet is itself an entry — the signed KICK, which the merge treats as
+absorbing — so the generic Settings routes have no legitimate use here. A
+deleted row would replicate as a tombstone to every fleet machine, and a
+deleted KICK would resurrect the machine it revoked.
+
 Revision 2 deliberately has no revision-1 upconverter: the old signature did
 not cover ``machine_id`` or standing, so manufacturing those fields during a
 read would create unsigned authority. No live roster rows existed when this
@@ -29,8 +36,8 @@ from tools.graph.schemas.registry import (
     SchemaValidationError,
     SettingSchema,
     field,
+    append_only_log,
     home,
-    keyed_per_entity,
     publication_band,
 )
 
@@ -70,7 +77,7 @@ def _hex(payload: dict, key: str, length: int, cls_name: str) -> str:
 
 @home("personal")
 @publication_band(max="raw")
-@keyed_per_entity(key_strategy="roster_entry_id")
+@append_only_log(key="roster_entry_id", strict=True, permanent=True)
 class FleetRosterEntryV2(SettingSchema):
     """One machine's roster statement, personal-root-signed.
 

@@ -481,6 +481,7 @@ def append_only_log(
     *,
     key: str | Callable[..., Any] = "uuid_v4",
     strict: bool = False,
+    permanent: bool = False,
 ) -> Any:
     """Schema decorator: declare append-only event log semantics.
 
@@ -493,6 +494,12 @@ def append_only_log(
     base deletion remains available for bounded retention; strictness is a
     guarantee that every live member is a complete base, not an instruction
     to retain every event forever.
+
+    ``permanent=True`` is that instruction: rows of the set are never deleted
+    or deprecated, so the generic removal routes refuse them and retention may
+    not prune them. It is orthogonal to ``strict`` — a set that also needs its
+    rows unhidden declares both. Removal in a permanent set is itself a row
+    the set's own semantics resolve (the fleet roster's signed KICK entry).
 
     The design signpost shows ``@append_only_log(key=uuid_v4)`` (a
     callable reference) as the canonical authoring shape. We normalize
@@ -513,7 +520,12 @@ def append_only_log(
             raise SchemaValidationError(
                 f"{target.__name__}: append_only_log strict must be a boolean"
             )
+        if not isinstance(permanent, bool):
+            raise SchemaValidationError(
+                f"{target.__name__}: append_only_log permanent must be a boolean"
+            )
         target._strict_append_only = strict
+        target._permanent_append_only = permanent
         return _claim_access_pattern(target, "append_only_log", key_name)
 
     if cls is None:
@@ -528,6 +540,16 @@ def declared_strict_append_only(set_id: str, revision: int) -> bool:
         schema is not None
         and getattr(schema, "_access_pattern", None) == "append_only_log"
         and getattr(schema, "_strict_append_only", False)
+    )
+
+
+def declared_permanent(set_id: str, revision: int) -> bool:
+    """Whether rows of this registered schema revision are never deleted."""
+    schema = get_schema(set_id, int(revision))
+    return bool(
+        schema is not None
+        and getattr(schema, "_access_pattern", None) == "append_only_log"
+        and getattr(schema, "_permanent_append_only", False)
     )
 
 
@@ -1656,6 +1678,7 @@ class SettingSchema:
     _access_pattern: str | None = None
     _key_strategy: str | None = None
     _strict_append_only: bool = False
+    _permanent_append_only: bool = False
     _org_writeback_key_strategy: str | None = None
 
     # ``@indexed_payload(*fields)``-only: the payload fields this set declares
@@ -1826,6 +1849,8 @@ class SettingSchema:
         payload["key_strategy"] = cls._key_strategy
         if cls._strict_append_only:
             payload["strict_append_only"] = True
+        if cls._permanent_append_only:
+            payload["permanent"] = True
         org_writeback = getattr(cls, "_org_writeback_key_strategy", None)
         if org_writeback is not None:
             payload["org_writeback_key_strategy"] = org_writeback

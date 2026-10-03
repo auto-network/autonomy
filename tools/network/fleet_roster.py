@@ -363,14 +363,35 @@ def store_entry(entry: RosterEntry, *, org=None) -> str:
     """Persist one entry as a ``raw`` personal.db row, keyed by its content id
     so every entry is its own member (enrol, kick and re-enrol coexist). The
     schema pins the band to ``raw``; this never writes higher. Returns the
-    Setting id."""
+    Setting id.
+
+    The set is a permanent append-only log, so an entry is appended, never
+    rewritten. Idempotent: the key is the entry's content id, so a key already
+    stored holds this very entry, and storing it again returns that row's id
+    (overlapping deliveries during enrollment do this routinely)."""
+    import sqlite3
+
     from tools.graph import settings_ops
     from tools.graph.schemas.fleet_roster import FLEET_ROSTER_REVISION
 
-    return settings_ops.upsert_by_key(
-        FLEET_ROSTER_SET_ID, FLEET_ROSTER_REVISION, entry.entry_id,
-        _entry_payload(entry), org=org, state="raw",
-    )
+    def _stored() -> str | None:
+        row = settings_ops.read_set_key(FLEET_ROSTER_SET_ID, entry.entry_id, org=org)
+        return row["id"] if row is not None else None
+
+    existing = _stored()
+    if existing is not None:
+        return existing
+    try:
+        return settings_ops.add_setting(
+            FLEET_ROSTER_SET_ID, FLEET_ROSTER_REVISION, entry.entry_id,
+            _entry_payload(entry), org=org, state="raw",
+        )
+    except sqlite3.IntegrityError:
+        # A concurrent store of the same entry won the one-live-base index.
+        existing = _stored()
+        if existing is None:
+            raise
+        return existing
 
 
 def load_entries(*, org=None) -> list[RosterEntry]:

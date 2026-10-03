@@ -465,6 +465,32 @@ def test_delete_canonical_blocked_400(graph_db_env, example_schema, client):
     assert r.status_code == 400
 
 
+@pytest.fixture
+def permanent_schema():
+    """A permanent append-only log, declared for this test only (auto-fiavo)."""
+    @schemas.append_only_log(key="natural", strict=True, permanent=True)
+    class PermanentV1(schemas.SettingSchema):
+        set_id = "autonomy.test.permanent"
+        schema_revision = 1
+    schemas.register_schema("autonomy.test.permanent", 1, PermanentV1)
+    return "autonomy.test.permanent"
+
+
+@pytest.mark.parametrize("method,suffix", [
+    ("delete", ""), ("post", "/deprecate"),
+])
+def test_removing_a_permanent_row_is_403(
+    graph_db_env, permanent_schema, client, method, suffix,
+):
+    sid = ops.add_setting(permanent_schema, 1, "k", {"x": 1}, org=ops.CALLER_ORG)
+    url = f"/api/graph/setting/{sid}{suffix}"
+    r = client.delete(url) if method == "delete" else client.post(url, json={})
+    assert r.status_code == 403
+    assert "permanent" in r.json()["error"]
+    row = ops.get_setting(sid, org=ops.CALLER_ORG)
+    assert row is not None and row.deprecated is False
+
+
 # ── Resolve / chain endpoints (auto-xhimi) ─────────────────
 
 

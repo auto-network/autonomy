@@ -50,7 +50,7 @@ def _store_delivered_roster(
     Each is independently personal-root-signed; verify each against the anchor
     and skip any that does not, so one malformed extra entry can never abort an
     otherwise-complete enrollment (``fleet_roster.resolve`` would drop it on
-    read regardless). ``store_entry`` is an idempotent upsert keyed by content
+    read regardless). ``store_entry`` is an idempotent append keyed by content
     id, so overlaps between the origin pair and the active roster are harmless.
     """
     for entry in (origin, delivery.roster_entry):

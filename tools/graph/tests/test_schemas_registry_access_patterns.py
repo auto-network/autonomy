@@ -20,6 +20,7 @@ from tools.graph.schemas.registry import (
     SchemaValidationError,
     SettingSchema,
     append_only_log,
+    declared_permanent,
     declared_strict_append_only,
     declared_org_writeback_key_strategy,
     derive_org_writeback_key,
@@ -85,6 +86,39 @@ def test_append_only_log_strict_mode_is_declared_and_exported():
     assert V1._strict_append_only is True
     assert declared_strict_append_only("x.strict", 1) is True
     assert V1.export_json_schema()["strict_append_only"] is True
+
+
+def test_append_only_log_permanent_is_declared_exported_and_orthogonal():
+    @append_only_log(permanent=True)
+    class V1(SettingSchema):
+        set_id = "x.permanent"
+        schema_revision = 1
+
+    assert V1._permanent_append_only is True
+    assert V1._strict_append_only is False
+    assert declared_permanent("x.permanent", 1) is True
+    assert declared_strict_append_only("x.permanent", 1) is False
+    exported = V1.export_json_schema()
+    assert exported["permanent"] is True
+    assert "strict_append_only" not in exported
+
+
+def test_append_only_log_is_not_permanent_by_default():
+    @append_only_log(strict=True)
+    class V1(SettingSchema):
+        set_id = "x.impermanent"
+        schema_revision = 1
+
+    assert declared_permanent("x.impermanent", 1) is False
+    assert "permanent" not in V1.export_json_schema()
+
+
+def test_append_only_log_permanent_must_be_a_boolean():
+    with pytest.raises(SchemaValidationError, match="permanent must be a boolean"):
+        @append_only_log(permanent="yes")
+        class V1(SettingSchema):
+            set_id = "x.permanent-bad"
+            schema_revision = 1
 
 
 def test_append_only_log_is_non_strict_by_default():
