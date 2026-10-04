@@ -917,6 +917,68 @@ def test_wait_for_setup_fails_when_container_dies_mid_setup(monkeypatch, tmp_pat
     assert "died during setup" in str(exc.value)
 
 
+def test_first_message_does_not_wait_for_setup(monkeypatch, tmp_path, caplog):
+    """The first message goes in while /startup.sh is still running; the
+    setup outcome is reported afterwards. Enterprise NG's setup held the
+    first message ~70 s after the composer was ready."""
+    import logging
+    import threading
+    from tools.dashboard import server
+
+    _init_db(tmp_path)
+    dashboard_db.insert_session(
+        tmux_name="auto-life",
+        session_type="container",
+        project="blindhash-operations",
+        harness="claude",
+    )
+    script = tmp_path / "startup.sh"
+    script.write_text("#!/bin/sh\n")
+    monkeypatch.setattr(server, "_REPO_ROOT", tmp_path)
+    monkeypatch.setattr(server.workspace_settings, "get_workspace", lambda _project_id: _project())
+    monkeypatch.setattr(
+        server.workspace_settings, "materialize_startup_script",
+        lambda _proj, _run_dir: script,
+    )
+    monkeypatch.setattr(server, "render_workspace_primer", lambda _proj, **_kw: "primer")
+    monkeypatch.setattr(server, "prepare_session_mounts", lambda *_a, **_kw: {})
+    monkeypatch.setattr(server, "launch_session", lambda **_kw: "echo launched")
+    monkeypatch.setattr(
+        server.subprocess, "run",
+        lambda cmd, **kw: SimpleNamespace(returncode=0, stderr=b""),
+    )
+    setup_may_finish = threading.Event()
+    setup_finished = threading.Event()
+
+    def setup_still_running(**_kwargs):
+        try:
+            assert setup_may_finish.wait(10)
+            raise RuntimeError("setup exited 1: poetry install failed")
+        finally:
+            setup_finished.set()
+
+    injected = []
+    monkeypatch.setattr(server, "_wait_for_setup_complete", setup_still_running)
+    monkeypatch.setattr(server, "_wait_for_prompt", lambda **_kwargs: None)
+    monkeypatch.setattr(server, "_render_worker_first_message", lambda **_kwargs: ("Hello", False))
+    monkeypatch.setattr(server, "_inject_echo_verified", lambda **kw: injected.append(kw["message"]))
+
+    server._run_project_session_start(
+        LifecycleJob("start", "auto-life", {"project_id": "blindhash-operations"}),
+        SessionLifecycleStateWriter(),
+    )
+
+    assert injected == ["Hello"]
+    assert dashboard_db.get_session("auto-life")["state"] == "ACTIVE"
+    with caplog.at_level(logging.WARNING, logger=server.logger.name):
+        setup_may_finish.set()
+        assert setup_finished.wait(10)
+        for thread in threading.enumerate():
+            if thread.name == "setup-watch-auto-life":
+                thread.join(10)
+    assert "setup failed tmux=auto-life: setup exited 1" in caplog.text
+
+
 def _start_until_waiting_ready_timeout(monkeypatch, tmp_path, server, capture):
     _init_db(tmp_path)
     dashboard_db.insert_session(

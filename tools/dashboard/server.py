@@ -9301,6 +9301,38 @@ def _wait_for_setup_complete(
     raise TimeoutError(f"setup timed out after {_LIFECYCLE_SETUP_TIMEOUT_S}s")
 
 
+def _watch_setup_in_background(
+    *,
+    tmux_name: str,
+    run_dir: Path,
+    startup_script: Path | None,
+) -> None:
+    """Report the startup script's outcome without holding the first message.
+
+    The harness starts beside /startup.sh, and the workspace primer tells the
+    agent to check ``.setup-exit`` before relying on what setup installs, so
+    the launch no longer waits for it: an Enterprise NG setup held the first
+    message ~70 s after the composer was ready. A failure is logged here.
+    """
+    if startup_script is None:
+        return
+
+    def _watch() -> None:
+        try:
+            _wait_for_setup_complete(
+                tmux_name=tmux_name,
+                run_dir=run_dir,
+                startup_script=startup_script,
+                deadline=time.monotonic() + _LIFECYCLE_SETUP_TIMEOUT_S,
+            )
+        except (RuntimeError, TimeoutError) as exc:
+            logger.warning("session_lifecycle: setup failed tmux=%s: %s", tmux_name, exc)
+        else:
+            logger.info("session_lifecycle: setup complete tmux=%s", tmux_name)
+
+    threading.Thread(target=_watch, name=f"setup-watch-{tmux_name}", daemon=True).start()
+
+
 def _read_harness_state(tmux_name: str) -> dict[str, Any]:
     row = dashboard_db.get_session(tmux_name)
     raw = (row or {}).get("harness_state") if row else None
@@ -10064,12 +10096,10 @@ def _run_project_session_start(job: LifecycleJob, writer: SessionLifecycleStateW
             loop=loop,
             harness=resolved_harness,
         )
-        setup_deadline = time.monotonic() + _LIFECYCLE_SETUP_TIMEOUT_S
-        _wait_for_setup_complete(
+        _watch_setup_in_background(
             tmux_name=tmux_name,
             run_dir=run_dir,
             startup_script=startup_script,
-            deadline=setup_deadline,
         )
 
         if launch_message:
@@ -10416,11 +10446,10 @@ def _run_session_resume_start(job: LifecycleJob, writer: SessionLifecycleStateWr
         writer.set_state(tmux_name, "setup")
         _register_resumed_session_from_worker(tmux_name=tmux_name, cfg=cfg, loop=loop)
         if startup_script is not None and run_dir is not None:
-            _wait_for_setup_complete(
+            _watch_setup_in_background(
                 tmux_name=tmux_name,
                 run_dir=run_dir,
                 startup_script=startup_script,
-                deadline=time.monotonic() + _LIFECYCLE_SETUP_TIMEOUT_S,
             )
 
         if launch_message:
