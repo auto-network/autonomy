@@ -53,6 +53,8 @@ from .registry import (
     # different questions and neither implies the other.
     home,
     declared_home,
+    declared_operator_writes,
+    operator_writes,
     declared_org_writeback_key_strategy,
     derive_org_writeback_key,
     readiness_gate,
@@ -126,6 +128,7 @@ from . import worktree_terminal_fire  # noqa: F401 — dashboard.worktree.termin
 from . import turn_correction  # noqa: F401 — autonomy.workspace.turn_correction#1
 from . import org_primer  # noqa: F401 — autonomy.org.primer#1
 from . import workspace_primer  # noqa: F401 — autonomy.workspace.primer#1
+from . import machine_primer  # noqa: F401 — autonomy.machine.primer#1
 from . import org_capability_primer  # noqa: F401 — autonomy.org.capability.primer#1
 from . import feature_flags  # noqa: F401 — dashboard.feature_flags#1
 from . import bootstrap_allowlist  # noqa: F401 — autonomy.org.bootstrap-allowlist#1
@@ -172,6 +175,8 @@ __all__ = [
     "normalize_remediation_ref",
     "home",
     "declared_home",
+    "declared_operator_writes",
+    "operator_writes",
     "declared_org_writeback_key_strategy",
     "derive_org_writeback_key",
     "readiness_gate",

@@ -39,6 +39,10 @@ from tools.graph.schemas.workspace_primer import (
     SCHEMA_REVISION as WORKSPACE_PRIMER_REVISION,
     SET_ID as WORKSPACE_PRIMER_SET_ID,
 )
+from tools.graph.schemas.machine_primer import (
+    SCHEMA_REVISION as MACHINE_PRIMER_REVISION,
+    SET_ID as MACHINE_PRIMER_SET_ID,
+)
 from tools.graph.commit_policy import (
     WorkspaceCapabilityContext,
     describe_commit_policy,
@@ -595,6 +599,15 @@ def render_workspace_primer(config: WorkspaceV1, *, host_terminal: bool = False,
             )
             if org_primer:
                 org = onboarding["org"]
+    # This machine's own blocks for the org (autonomy.machine.primer#1):
+    # machine-homed, so read from the machine store, never replicated.
+    machine_primer = _overlay_markdown(
+        config,
+        MACHINE_PRIMER_SET_ID,
+        MACHINE_PRIMER_REVISION,
+        org,
+        org="machine",
+    )
     capability_blocks = _capability_primer_blocks(config)
     plugin_blocks = _plugin_skill_blocks(config)
     turn_correction = _turn_correction_block(config)
@@ -617,6 +630,7 @@ def render_workspace_primer(config: WorkspaceV1, *, host_terminal: bool = False,
         org_mounts=org_mounts,
         workspace_primer=workspace_primer,
         org_primer=org_primer,
+        machine_primer=machine_primer,
         org=org,
         onboarding=onboarding,
         capability_blocks=capability_blocks,

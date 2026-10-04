@@ -173,6 +173,12 @@ These environment variables are already exported — **do not create a
 
 {{ org_primer.rstrip() }}
 {% endif %}
+{% if machine_primer %}
+
+## Machine Conventions ({{ org }}{% if where %} on {{ where.machine }}{% endif %})
+
+{{ machine_primer.rstrip() }}
+{% endif %}
 {% if workspace_primer %}
 
 {{ workspace_primer.rstrip() }}
@@ -609,12 +615,13 @@ Update `set-topics` again whenever the phase shifts noticeably (e.g. "exploring 
 
 This file is **rendered, not stored**. `~/.claude/CLAUDE.md` is a read-only mount, regenerated from source every time a session starts — editing it in place changes nothing and the next session sees the old text. Change the source layer instead.
 
-Five scopes compose session primers. Pick the one matching the content you're adding:
+Six scopes compose session primers. Pick the one matching the content you're adding:
 
 | Scope of the content | Source to edit |
 |---|---|
 | This workspace only (`{{ config.id }}`) | `autonomy.workspace.primer#1` Setting, key `{{ config.id }}` |
 | Every workspace `{{ org }}` owns | `autonomy.org.primer#1` Setting, key `{{ org }}` |
+| Every `{{ org }}` session started on this machine only | `autonomy.machine.primer#1` Setting, key `{{ org }}`, in this machine's own store — written from this machine's host terminal with `--org machine`, not from a container session; never replicates |
 | One enabled capability across `{{ org }}` | `autonomy.org.capability.primer#1` Setting, key `<implementation>` |
 | Every workspace on the platform | `agents/primers/workspace.md.j2` in the repo — a code change, not a Setting |
 | The host terminal only | `autonomy.workspace.primer#1` Setting, key `host` in `personal`; its welcome message is `dashboard.session.orientation#1`, key `host` in `personal` |

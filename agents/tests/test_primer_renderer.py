@@ -1529,3 +1529,74 @@ def test_the_primer_names_each_vault_link_by_path_never_a_value():
 
 def test_no_vault_links_and_no_env_render_no_environment_section():
     assert "## Environment (pre-configured by Autonomy)" not in render_workspace_primer(_cfg())
+
+
+# ── Machine primer layer (autonomy.machine.primer#1) ─────────────────
+
+from tools.graph.schemas.machine_primer import (  # noqa: E402
+    SCHEMA_REVISION as _MACHINE_PRIMER_REV,
+    SET_ID as _MACHINE_PRIMER_SET_ID,
+)
+
+
+def test_machine_overlay_renders_from_this_machines_store(_turn_correction_org_env):
+    """A block in the machine store for the workspace's org renders under
+    its own heading, naming the machine the session runs on."""
+    _write_overlay(
+        _MACHINE_PRIMER_SET_ID, _MACHINE_PRIMER_REV, "sample-org:merges",
+        {"markdown": "### Merges here\n\nUse the Worktrees merge path."},
+        org="machine",
+    )
+    out = render_workspace_primer(
+        _cfg(id="sample"), where={"machine": "SJC", "machine_pub": "ab" * 32, "remote": False})
+    assert "## Machine Conventions (sample-org on SJC)" in out
+    assert "Use the Worktrees merge path." in out
+
+
+def test_machine_overlay_is_keyed_by_org(_turn_correction_org_env):
+    """Another org's machine blocks never render in this org's primer."""
+    _write_overlay(
+        _MACHINE_PRIMER_SET_ID, _MACHINE_PRIMER_REV, "other-org",
+        {"markdown": "### Other org only\n\nnot for sample-org"},
+        org="machine",
+    )
+    out = render_workspace_primer(_cfg(id="sample", graph_project="sample-org"))
+    assert "## Machine Conventions" not in out
+    assert "not for sample-org" not in out
+
+
+def test_machine_overlay_follows_the_org_layer(_turn_correction_org_env):
+    _write_overlay(
+        _ORG_PRIMER_SET_ID, _ORG_PRIMER_REV, "sample-org",
+        {"markdown": "### House style\n\norg text"},
+    )
+    _write_overlay(
+        _MACHINE_PRIMER_SET_ID, _MACHINE_PRIMER_REV, "sample-org",
+        {"markdown": "### Here\n\nmachine text"},
+        org="machine",
+    )
+    out = render_workspace_primer(_cfg(id="sample"))
+    assert out.index("org text") < out.index("## Machine Conventions (sample-org)")
+    assert out.index("## Machine Conventions (sample-org)") < out.index("machine text")
+
+
+def test_disabled_machine_block_is_skipped(_turn_correction_org_env):
+    _write_overlay(
+        _MACHINE_PRIMER_SET_ID, _MACHINE_PRIMER_REV, "sample-org:parked",
+        {"markdown": "### Parked\n\nparked text", "enabled": False},
+        org="machine",
+    )
+    out = render_workspace_primer(_cfg(id="sample"))
+    assert "## Machine Conventions" not in out
+
+
+def test_machine_primer_lives_only_in_the_machine_store(_turn_correction_org_env):
+    """The home is enforced: an org database refuses the set, so it can
+    never replicate by being written to the wrong store."""
+    from tools.graph.schemas.registry import SchemaValidationError
+
+    with pytest.raises(SchemaValidationError):
+        _write_overlay(
+            _MACHINE_PRIMER_SET_ID, _MACHINE_PRIMER_REV, "sample-org",
+            {"markdown": "### Wrong store"}, org="sample-org",
+        )

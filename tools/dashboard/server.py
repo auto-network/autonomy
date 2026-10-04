@@ -187,6 +187,7 @@ from tools.dashboard import org_membership_routes
 from tools.dashboard import org_runners
 from tools.dashboard import remote_api
 from tools.dashboard import restricted_sets
+from tools.dashboard import settings_write_authority
 from tools.dashboard import web_push, web_push_routes
 from tools.dashboard import image_build_worker
 from tools.dashboard import web_gateway_supervisor
@@ -22978,18 +22979,18 @@ routes = [
     # Before {set_id}/{key}, or "contested" would be captured as a key.
     Route("/api/graph/settings/{set_id}/contested", restricted_sets.guard_read(api_graph_settings_contested), methods=["GET"]),
     Route("/api/graph/settings/{set_id}/{key}", restricted_sets.guard_read(api_graph_settings_get_by_key), methods=["GET"]),
-    Route("/api/graph/settings/{set_id}/migrate", api_graph_settings_migrate, methods=["POST"]),
+    Route("/api/graph/settings/{set_id}/migrate", settings_write_authority.guard_write(api_graph_settings_migrate, set_from="path"), methods=["POST"]),
     Route("/api/graph/settings/{set_id}", restricted_sets.guard_read(api_graph_settings_list), methods=["GET"]),
-    Route("/api/graph/setting", api_graph_setting_create, methods=["POST"]),
-    Route("/api/graph/setting/{id}/override", api_graph_setting_override, methods=["POST"]),
-    Route("/api/graph/setting/{id}/exclude", api_graph_setting_exclude, methods=["POST"]),
-    Route("/api/graph/setting/{id}/promote", api_graph_setting_promote, methods=["POST"]),
+    Route("/api/graph/setting", settings_write_authority.guard_write(api_graph_setting_create, set_from="body"), methods=["POST"]),
+    Route("/api/graph/setting/{id}/override", settings_write_authority.guard_write(api_graph_setting_override, set_from="row"), methods=["POST"]),
+    Route("/api/graph/setting/{id}/exclude", settings_write_authority.guard_write(api_graph_setting_exclude, set_from="row"), methods=["POST"]),
+    Route("/api/graph/setting/{id}/promote", settings_write_authority.guard_write(api_graph_setting_promote, set_from="row"), methods=["POST"]),
     Route("/api/graph/source/{id}/move", api_graph_source_move, methods=["POST"]),
     Route("/api/graph/source/{id}/promote", api_graph_source_promote, methods=["POST"]),
-    Route("/api/graph/setting/{id}/deprecate", api_graph_setting_deprecate, methods=["POST"]),
-    Route("/api/graph/setting/{id}/undeprecate", api_graph_setting_undeprecate, methods=["POST"]),
+    Route("/api/graph/setting/{id}/deprecate", settings_write_authority.guard_write(api_graph_setting_deprecate, set_from="row"), methods=["POST"]),
+    Route("/api/graph/setting/{id}/undeprecate", settings_write_authority.guard_write(api_graph_setting_undeprecate, set_from="row"), methods=["POST"]),
     Route("/api/graph/setting/{id}", restricted_sets.guard_read(api_graph_setting_get), methods=["GET"]),
-    Route("/api/graph/setting/{id}", api_graph_setting_delete, methods=["DELETE"]),
+    Route("/api/graph/setting/{id}", settings_write_authority.guard_write(api_graph_setting_delete, set_from="row"), methods=["DELETE"]),
     Route("/api/agent-actions/dispatch", api_agent_action_dispatch, methods=["POST"]),
     Route("/api/graph/{id}", api_graph_resolve),
     Route("/api/source/{id}", api_source_read),
