@@ -567,6 +567,8 @@ class LeaseAgent(BrowserController):
         self.cdp: Optional[Cdp] = None
         #: Last pointer position per page, so each move starts where the last ended.
         self._pointer: dict = {}
+        #: Fields a sign-in typed a secret into, to clear when it ends.
+        self._secret_fields: list = []
         self.page_target_id: Optional[str] = None
         self._playwright = None
         self._context = None
@@ -1084,6 +1086,8 @@ class LeaseAgent(BrowserController):
         if input_type not in allowed:
             return {"authenticated": False, "reason": "field-type"}
         value = credentials[field["value"]["secret"]] if secret else field["value"]["text"]
+        if secret:
+            self._secret_fields.append(locator)  # cleared after the sign-in
         self._human_click(page, locator, 5000)
         locator.focus(timeout=5000)
         if not locator.evaluate("el => el === document.activeElement"):
@@ -1131,6 +1135,7 @@ class LeaseAgent(BrowserController):
         origin = req["frame"] or req["origin"]
 
         tainted = False
+        self._secret_fields = []
         try:
             for index, step in enumerate(req["steps"]):
                 if index:
@@ -1176,7 +1181,15 @@ class LeaseAgent(BrowserController):
         finally:
             credentials.clear()
             if not handover:
+                # Every field that received a secret (a vaulted username too,
+                # not only password inputs), wherever the sign-in stopped.
+                for locator in self._secret_fields:
+                    try:
+                        locator.fill("", timeout=2000)
+                    except Exception:
+                        pass  # gone with the page: nothing left to clear
                 self.login_cleanup()
+            self._secret_fields = []
             if tainted:
                 try:
                     page.reload(wait_until="domcontentloaded", timeout=30_000)
