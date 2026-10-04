@@ -42,10 +42,19 @@ def test_an_address_is_canonical_by_key_however_its_machine_was_typed():
     renders (auto-37b1t)."""
     for typed in ("sjc-2", "SJC-2", B, B[:12]):
         assert scc.canonical_address(
-            f"auto-9@{typed}", roster=ROSTER, names=NAMES) == f"auto-9@{B}"
+            f"auto-9@{typed}", local_pub=A, roster=ROSTER, names=NAMES) == f"auto-9@{B}"
     assert scc.canonical_address("auto-9@nowhere", roster=ROSTER, names=NAMES) is None
     assert scc.canonical_address("auto-9", roster=ROSTER, names=NAMES) is None
     assert scc.canonical_address("@sjc-2", roster=ROSTER, names=NAMES) is None
+
+
+def test_an_address_on_this_machine_is_its_bare_name():
+    """A session this machine runs is keyed by its tmux name: its registry
+    rows and events carry that key, so a viewer opened by this machine's own
+    address would never be fed (a crosstalk sender's address names it so)."""
+    for typed in ("home", A, A[:12]):
+        assert scc.canonical_address(
+            f"host-1@{typed}", local_pub=A, roster=ROSTER, names=NAMES) == "host-1"
 
 
 def test_unknown_or_ambiguous_names_resolve_to_nothing():

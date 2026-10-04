@@ -1314,6 +1314,19 @@
         var runDir = cfgOpts.runDir || '';
         var tmuxSession = cfgOpts.tmuxSession || '';
         var isLiveHint = cfgOpts._isLive;
+        if (sessionId.indexOf('@') !== -1 && window.ownSessionKey) {
+          // Opened by this machine's own address: the session is local.
+          await window.remotePresenceReady;
+          var own = window.ownSessionKey(sessionId);
+          if (own !== sessionId) {
+            sessionId = own;
+            tmuxSession = window.ownSessionKey(tmuxSession);
+            if (this._mode === 'page') {
+              history.replaceState({}, '', '/session/'
+                + encodeURIComponent(project || 'session') + '/' + encodeURIComponent(own));
+            }
+          }
+        }
 
         // ── RunDir path: fetch dispatch tail to resolve identity ──
         if (runDir && !sessionId) {

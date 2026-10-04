@@ -1315,6 +1315,7 @@ window.ensureSessionMessages = function() {
       if (!res.ok) return;
       data = await res.json();
     } catch (e) { return; }
+    window.localMachinePub = data.machine_pub || null;
     var present = {};
     (data.sessions || []).forEach(function(r) { present[r.session_id] = true; _applyPresenceRow(r); });
     // A presence row that is gone (deprecated when the session ended) ends it.
@@ -1324,7 +1325,17 @@ window.ensureSessionMessages = function() {
     }
     _emitSessionStoreChanged('registry');
   };
-  window.loadRemotePresence();
+  // Resolved once this machine's key is known (window.ownSessionKey).
+  window.remotePresenceReady = window.loadRemotePresence();
+  // A session on THIS machine is keyed by its bare name, as its registry
+  // rows and events are; an address naming this machine (a crosstalk
+  // sender's, followed from another machine's transcript) is that session.
+  window.ownSessionKey = function(id) {
+    var text = String(id || '');
+    var pub = window.localMachinePub;
+    return pub && text.slice(-(pub.length + 1)) === '@' + pub
+      ? text.slice(0, -(pub.length + 1)) : text;
+  };
   if (window.dashboardEvents && window.dashboardEvents.onSettingChanged) {
     window.dashboardEvents.onSettingChanged(PRESENCE_SET_ID, window.loadRemotePresence);
   }

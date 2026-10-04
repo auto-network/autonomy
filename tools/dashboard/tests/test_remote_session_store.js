@@ -13,7 +13,7 @@ const vm = require('vm');
 const REPO_ROOT = process.env.REPO_ROOT || path.resolve(__dirname, '../../..');
 const STORE_JS = path.join(REPO_ROOT, 'tools/dashboard/static/js/lib/session-store.js');
 
-function makeStore(presence) {
+function makeStore(presence, localPub) {
   const stores = {};
   const alpine = {
     store(name, obj) {
@@ -26,7 +26,8 @@ function makeStore(presence) {
   const doc = { addEventListener(n, cb) { (docListeners[n] ||= []).push(cb); },
     visibilityState: 'visible', referrer: '' };
   const fetchFn = (url) => Promise.resolve({ ok: true, json: () => Promise.resolve(
-    url === '/api/sessions/presence' ? { sessions: presence ? presence() : [] } : []) });
+    url === '/api/sessions/presence'
+      ? { sessions: presence ? presence() : [], machine_pub: localPub || null } : []) });
   const sandbox = {
     window: {}, document: doc, Alpine: alpine, fetch: fetchFn, console,
     setTimeout, clearTimeout, setInterval, clearInterval,
@@ -125,3 +126,14 @@ describe('the machine subscription state', () => {
   });
 });
 
+
+describe('an address naming this machine', () => {
+  it('is the bare session name, once presence names this machine', async () => {
+    const HOME = 'a1'.repeat(32);
+    const { win } = makeStore(() => [PRESENCE], HOME);
+    await win.remotePresenceReady;
+    assert.equal(win.ownSessionKey('host-1@' + HOME), 'host-1');
+    assert.equal(win.ownSessionKey(KEY), KEY);
+    assert.equal(win.ownSessionKey('host-1'), 'host-1');
+  });
+});

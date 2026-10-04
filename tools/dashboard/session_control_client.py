@@ -99,17 +99,28 @@ def resolve_machine(name: str, *, roster: dict[str, str] | None = None,
 # ── outbound ────────────────────────────────────────────────────────────────
 
 
-def canonical_address(address: str, **resolve) -> str | None:
+def canonical_address(address: str, *, local_pub: str | None = None,
+                      **resolve) -> str | None:
     """``name@<machine_pub>`` for a session address on another fleet
     machine, however its machine was typed (key, key prefix or display
     name), or None when the machine is not an active roster machine. The
     key form is the one address that is stored, returned or navigated to;
-    a display name is only ever rendered."""
+    a display name is only ever rendered. A session on THIS machine
+    (*local_pub*, by default this machine's key) is keyed by its bare name,
+    as its registry rows and events are -- a crosstalk sender's address
+    names it that way."""
     name, _, machine = (address or "").rpartition("@")
     if not name or not machine:
         return None
     machine_pub = resolve_machine(machine, **resolve)
-    return f"{name}@{machine_pub}" if machine_pub else None
+    if machine_pub is None:
+        return None
+    if local_pub is None:
+        from tools.dashboard import session_presence
+
+        local = session_presence.local_machine()
+        local_pub = local.machine_pub if local else None
+    return name if machine_pub == local_pub else f"{name}@{machine_pub}"
 
 
 async def request_streamed(machine: str, op: str, body: dict | None = None, *,

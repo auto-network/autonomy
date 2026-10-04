@@ -12938,7 +12938,8 @@ async def page_session_view(request):
     if "@" in session_id and not os.environ.get("DASHBOARD_MOCK"):
         # A session on another fleet machine is stored under
         # <name>@<machine_pub> only; a display name typed into the URL
-        # would open a viewer no forwarded event ever reaches.
+        # would open a viewer no forwarded event ever reaches. One on this
+        # machine is stored under its bare name.
         from tools.dashboard import session_control_client
 
         canonical = await asyncio.to_thread(
@@ -15106,9 +15107,13 @@ async def api_sessions_presence(request):
     refused = api_auth.require_global_api_authority(request)
     if refused is not None:
         return refused
-    from tools.dashboard import fleet_machines
+    from tools.dashboard import fleet_machines, session_presence
 
-    return JSONResponse({"sessions": await asyncio.to_thread(fleet_machines.presence_rows)})
+    local = await asyncio.to_thread(session_presence.local_machine)
+    # This machine's key: an address naming it is one of its own sessions,
+    # which the viewer opens by its bare name.
+    return JSONResponse({"sessions": await asyncio.to_thread(fleet_machines.presence_rows),
+                         "machine_pub": local.machine_pub if local else None})
 
 
 
