@@ -257,12 +257,21 @@ class EventRow:
     gap: str | None = None
     #: Fields that name where the event came from on this row only.
     location: frozenset = frozenset()
+    #: The event is the far machine's state from before this machine
+    #: subscribed (the viewer's dashboard restarted since).
+    cached: bool = False
 
 
 EVENT_ROWS = [
     EventRow("status light, activity, attention, todos (registry row)",
              "session:registry",
              gap="registry rows are cut to SESSIONS_ROW_FIELDS (T5b)"),
+    # Operator, 2026-10-04: every SJC session sorted to the bottom of Home's
+    # list. A Home restart resubscribes, and SJC forwards no snapshot.
+    EventRow("session row after the viewer's dashboard restarts (sort, lights)",
+             "session:registry", cached=True,
+             gap="remote_sessions.forward drops the bus's cached snapshot (seq 0): a fresh "
+                 "subscriber gets no rows until SJC broadcasts a change (T5b, auto-1003-161250)"),
     EventRow("transcript: live entries", "session:messages",
              {"session_id": "{s}", "entries": [{"type": "assistant_text", "content": "live"}]}),
     EventRow("turn correction overlay (graph turn-correction)", "session:turn_corrections",
@@ -309,7 +318,7 @@ async def _event_board(sim: ParitySim) -> list[dict]:
             data = SessionMonitor().terminal_session_payload(SESSION)
         else:
             data = [row] if erow.data is None else _fill(erow.data, SESSION, uuid)
-        got = await EventLeg().cross(erow.topic, data)
+        got = await EventLeg().cross(erow.topic, data, cached=erow.cached)
         if erow.topic == "session:registry":
             # A Home viewer reads remote rows from session:remote-rows.
             remote = [d["rows"] for t, d in got if t == "session:remote-rows"]

@@ -433,8 +433,11 @@ class EventLeg:
 
         self.sjc, self.home = EventBus(), EventBus()
 
-    async def cross(self, topic: str, data) -> list[tuple[str, object]]:
-        """Publish (*topic*, *data*) on SJC; the events Home's bus carries."""
+    async def cross(self, topic: str, data, *, cached: bool = False) -> list[tuple[str, object]]:
+        """Publish (*topic*, *data*) on SJC; the events Home's bus carries.
+        *cached*: the event is SJC's current state from BEFORE Home
+        subscribed (Home's dashboard just restarted) -- what a viewer
+        opened now must still see."""
         import asyncio
 
         from tools.dashboard import remote_sessions
@@ -447,11 +450,14 @@ class EventLeg:
             return {"ok": True}
 
         home_q = self.home.subscribe()
+        if cached:
+            self.sjc.update_cache(topic, data)
         forwarder = asyncio.get_running_loop().create_task(
             remote_sessions.forward(self.sjc, "sub-parity", control=control))
         try:
             await asyncio.sleep(0)
-            await self.sjc.broadcast(topic, data, dedup=False)
+            if not cached:
+                await self.sjc.broadcast(topic, data, dedup=False)
             for _ in range(50):                 # forward hops through a thread
                 await asyncio.sleep(0.005)
                 if records:
