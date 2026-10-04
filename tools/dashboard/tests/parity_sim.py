@@ -523,6 +523,34 @@ class FakeTmux:
 # ── the transport seam ─────────────────────────────────────────────────────
 
 
+#: A request crosses as ONE message on the peer connection, and peer messages
+#: are bounded (fleet_stream_wire.FLEET_STREAM_MAX_MESSAGE); replies stream in
+#: pieces, requests do not. The loopback has no wire, so it enforces the bound
+#: itself -- without it a 1 MB attachment "worked" here and failed in
+#: production (operator, 2026-10-04).
+def _max_request_bytes() -> int:
+    from tools.network.relaykit.fleet_stream_wire import FLEET_STREAM_MAX_MESSAGE
+
+    return FLEET_STREAM_MAX_MESSAGE
+
+
+def _bound_requests(monkeypatch) -> None:
+    from tools.dashboard import member_message_client as mmc
+
+    for module in (scc, mmc):
+        inner = module.request_streamed
+
+        async def bounded(where, op, body=None, *, timeout=15.0, _inner=inner):
+            size = len(json.dumps({"op": op, "body": body or {}}).encode())
+            if size > _max_request_bytes():
+                return scc.refusal(scc.CONNECTOR_REFUSED,
+                                   f"request of {size} bytes exceeds the peer message bound "
+                                   f"of {_max_request_bytes()}", at="local"), None
+            return await _inner(where, op, body, timeout=timeout)
+
+        monkeypatch.setattr(module, "request_streamed", bounded)
+
+
 def _install_loopback(monkeypatch, app, calls: list) -> None:
     """Every remote call loops back into *app* as SJC answering.
 
@@ -535,6 +563,7 @@ def _install_loopback(monkeypatch, app, calls: list) -> None:
     from tools.dashboard.tests import remote_loopback
 
     remote_loopback.install(monkeypatch, app, calls=calls)
+    _bound_requests(monkeypatch)
     if not hasattr(scc, "peer_request"):
         return
     from tools.dashboard import server
