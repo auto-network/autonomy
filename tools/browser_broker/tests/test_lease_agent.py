@@ -620,3 +620,21 @@ def test_origins_with_a_backslash_or_userinfo_are_refused():
         assert lease_agent.exact_origin(value) is None
         assert not lease_agent.same_https_origin(value, ("https", "good.example", 443))
     assert lease_agent.exact_origin("https://good.example/x") == ("https", "good.example", 443)
+
+
+def test_the_username_may_be_a_vaulted_secret_but_the_password_is_required():
+    base = {"origin": "https://a.example", "function": "form-fill-submit",
+            "args": {"fields": [{"target": {"kind": "placeholder", "name": "Login ID"},
+                                 "value": {"secret": "username"}},
+                                {"target": {"kind": "label", "name": "Password"},
+                                 "value": {"secret": "password"}}],
+                     "submit": {"kind": "role", "role": "button", "name": "Log in"},
+                     "frame": "https://login.a.example"}}
+    parsed = lease_agent.parse_login_request(base)
+    assert parsed["frame"] == ("https", "login.a.example", 443)
+    only_username = {**base, "args": {**base["args"], "fields": base["args"]["fields"][:1]}}
+    with pytest.raises(BadRequest):
+        lease_agent.parse_login_request(only_username)
+    for frame in ("http://login.a.example", "not a url", 5):
+        with pytest.raises(BadRequest):
+            lease_agent.parse_login_request({**base, "args": {**base["args"], "frame": frame}})

@@ -331,8 +331,10 @@ LOGIN_FUNCTIONS = ("form-fill-submit", "form-fill-submit-steps")
 #: Seconds a whole sign-in may take: up to four pages typed at a person's
 #: pace, 20 s for each next page, 30 s for the outcome.
 LOGIN_SUBMIT_S = 170
-#: The one secret a login can reference: the vaulted password for the origin.
-LOGIN_SECRETS = ("password",)
+#: The secrets a login can reference, each its own audited vault row for the
+#: origin: the password (required) and, when the operator vaults it too, the
+#: username.
+LOGIN_SECRETS = ("password", "username")
 _IDENTIFIER_KINDS = ("label", "role", "placeholder", "name")
 #: A form field's name attribute, matched exactly; restricted so it can never
 #: carry selector syntax (CSS is not accepted).
@@ -372,7 +374,7 @@ def _parse_step(step: Any) -> dict:
         elif isinstance(value, dict) and set(value) == {"secret"} and value["secret"] in LOGIN_SECRETS:
             parsed_value = {"secret": value["secret"]}
         else:
-            raise BadRequest('a value is {"text": "..."} or {"secret": "password"}')
+            raise BadRequest('a value is {"text": "..."} or {"secret": "password"|"username"}')
         parsed_fields.append({"target": _parse_identifier(field["target"]), "value": parsed_value})
     check = step.get("check") or []
     if not isinstance(check, list) or len(check) > _MAX_CHECKS:
@@ -381,15 +383,18 @@ def _parse_step(step: Any) -> dict:
             "submit": _parse_identifier(step.get("submit"))}
 
 
-def _login_frame(page, origin: tuple):
-    """The frame the login runs in: the page itself when it is on the
-    login's origin, else the one frame on that exact origin (a sign-in form
-    embedded from the site's own login host, as Schwab does). None when no
-    frame, or more than one, is on that origin."""
-    if same_https_origin(page.url, origin):
+def _login_frame(page, req: dict):
+    """The frame the login runs in. The page itself must be on the login's
+    origin, the origin its record is stored under; when the record names a
+    ``frame`` origin (a form embedded from the site's login host), the login
+    runs in the one frame on that origin. None when the page is elsewhere or
+    no frame, or more than one, is on the frame origin."""
+    if not same_https_origin(page.url, req["origin"]):
+        return None
+    if req.get("frame") is None:
         return page.main_frame
     matches = [f for f in page.frames if f is not page.main_frame
-               and not f.is_detached() and same_https_origin(f.url, origin)]
+               and not f.is_detached() and same_https_origin(f.url, req["frame"])]
     return matches[0] if len(matches) == 1 else None
 
 
@@ -405,7 +410,9 @@ def parse_login_request(body: Any) -> dict:
     submit: target, success_text?}`` — fill, tick, click, on one page.
     ``form-fill-submit-steps``: ``{steps: [{fields, check?, submit}],
     success_text?}`` — the same, page after page (email, Next, password, Sign
-    in). A value is ``{"text": ...}`` or ``{"secret": "password"}``; the
+    in). Either may name ``frame``: the https origin of the frame that holds
+    the form, when the site embeds it from its login host; the page itself
+    must still be on ``origin``. A value is ``{"text": ...}`` or ``{"secret": "password"}``; the
     password must be used at least once."""
     if not isinstance(body, dict):
         raise BadRequest("body must be an object")
@@ -418,22 +425,29 @@ def parse_login_request(body: Any) -> dict:
     if not isinstance(args, dict):
         raise BadRequest("args must be an object")
     if function == "form-fill-submit":
-        if set(args) - {"fields", "check", "submit", "success_text"}:
-            raise BadRequest("form-fill-submit args are {fields, check?, submit, success_text?}")
-        steps = [_parse_step({k: v for k, v in args.items() if k != "success_text"})]
+        if set(args) - {"fields", "check", "submit", "success_text", "frame"}:
+            raise BadRequest("form-fill-submit args are {fields, check?, submit, success_text?, frame?}")
+        steps = [_parse_step({k: v for k, v in args.items() if k not in ("success_text", "frame")})]
     else:
-        if set(args) - {"steps", "success_text"}:
-            raise BadRequest("form-fill-submit-steps args are {steps, success_text?}")
+        if set(args) - {"steps", "success_text", "frame"}:
+            raise BadRequest("form-fill-submit-steps args are {steps, success_text?, frame?}")
         raw = args.get("steps")
         if not isinstance(raw, list) or not 1 <= len(raw) <= _MAX_STEPS:
             raise BadRequest(f"steps is a list of 1-{_MAX_STEPS} steps")
         steps = [_parse_step(step) for step in raw]
-    if not any("secret" in f["value"] for step in steps for f in step["fields"]):
+    if not any(f["value"].get("secret") == "password" for step in steps for f in step["fields"]):
         raise BadRequest("a login must type the password somewhere")
     success = args.get("success_text") or []
     if not isinstance(success, list) or not all(isinstance(t, str) and t for t in success):
         raise BadRequest("success_text must be a list of strings")
-    return {"origin": origin, "function": function, "steps": steps, "success_text": success[:5]}
+    frame = None
+    if "frame" in args:
+        raw = args["frame"]
+        frame = exact_origin(raw) if isinstance(raw, str) and raw.startswith("https://") else None
+        if frame is None or frame[0] != "https":
+            raise BadRequest("frame must be the https origin of the frame holding the form")
+    return {"origin": origin, "function": function, "steps": steps, "success_text": success[:5],
+            "frame": frame}
 
 
 # ── raw CDP, for the HTTP threads ──────────────────────────────────────
@@ -1023,7 +1037,7 @@ class LeaseAgent(BrowserController):
         """The page is on the login's exact HTTPS origin and every target of
         the FIRST step resolves to exactly one element. No secret exists yet."""
         page = self._need_page()
-        frame = _login_frame(page, req["origin"])
+        frame = _login_frame(page, req)
         if frame is None:
             return {"ok": False, "reason": "origin"}
         for spec in self._step_targets(req["steps"][0]):
@@ -1037,7 +1051,8 @@ class LeaseAgent(BrowserController):
         first = self._login_target(frame, step["fields"][0]["target"])
         deadline = time.monotonic() + 20
         while time.monotonic() < deadline:
-            if not same_https_origin(frame.url, req["origin"]):
+            if not same_https_origin(page.url, req["origin"]) \
+                    or not same_https_origin(frame.url, req["frame"] or req["origin"]):
                 return {"authenticated": False, "reason": "redirect-to-other-origin"}
             if first.count() == 1 and first.is_visible():
                 return None
@@ -1065,7 +1080,7 @@ class LeaseAgent(BrowserController):
             return {"authenticated": False, "reason": "form-action"}
         secret = "secret" in field["value"]
         input_type = (locator.get_attribute("type") or "text").lower()
-        allowed = {"password"} if secret else {"text", "email", "tel"}
+        allowed = {"password"} if field["value"].get("secret") == "password" else {"text", "email", "tel"}
         if input_type not in allowed:
             return {"authenticated": False, "reason": "field-type"}
         value = credentials[field["value"]["secret"]] if secret else field["value"]["text"]
@@ -1107,10 +1122,13 @@ class LeaseAgent(BrowserController):
         page = self._need_page()
         origin = req["origin"]
         handover = False
-        frame = _login_frame(page, origin)
+        frame = _login_frame(page, req)
         if frame is None:
             credentials.clear()
             return {"authenticated": False, "reason": "origin"}
+        # Field, form-action and frame checks run against the frame's origin;
+        # the page itself must stay on the record's origin throughout.
+        origin = req["frame"] or req["origin"]
 
         tainted = False
         try:
@@ -1182,7 +1200,8 @@ class LeaseAgent(BrowserController):
             # An embedded login frame is often removed once the sign-in
             # succeeds (the page moves on); from then on read the page itself.
             view = frame if not frame.is_detached() else page.main_frame
-            if view is frame and not same_https_origin(frame.url, origin):
+            if not same_https_origin(page.url, req["origin"]) or (
+                    view is frame and not same_https_origin(frame.url, req["frame"] or req["origin"])):
                 return {"authenticated": False, "reason": "redirect-to-other-origin"}
             try:
                 found = [t for t in req["success_text"]
@@ -1394,9 +1413,10 @@ class LeaseHandler(BaseHTTPRequestHandler):
                     return self._json(200, self.agent.submit_internal(
                         "login_check", {"req": req}, 30)["result"])
                 credentials = body.get("credentials")
-                if not isinstance(credentials, dict) or set(credentials) != set(LOGIN_SECRETS) \
+                if not isinstance(credentials, dict) or "password" not in credentials \
+                        or set(credentials) - set(LOGIN_SECRETS) \
                         or not all(isinstance(v, str) and v for v in credentials.values()):
-                    raise BadRequest('credentials must be {"password": "..."}')
+                    raise BadRequest('credentials must be {"password": "...", "username"?: "..."}')
                 try:
                     reply = self.agent.submit_internal(
                         "login_submit", {"req": req, "credentials": credentials}, LOGIN_SUBMIT_S)

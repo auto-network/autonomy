@@ -69,8 +69,11 @@ its arguments, in a sealed store (no site list in the clear):
   page after page (email, Next, password, Sign in).
 
 A target is `{kind: label|role|placeholder|name, name, role?}` (no CSS). A
-value is `{"text": "..."}` or `{"secret": "password"}`; the password must be
-used once. `workspaces` lists the `"<org>/<workspace>"` pairs that may use it.
+value is `{"text": "..."}`, `{"secret": "password"}` or `{"secret": "username"}`;
+the password must be used once. A vaulted username keeps the username out of
+the record and out of every agent's hands, like the password. A login is
+stored under the origin of the PAGE the browser is on; when the site embeds
+its form from another host, `args.frame` names that frame's https origin. `workspaces` lists the `"<org>/<workspace>"` pairs that may use it.
 
 1. Provisioning is the OPERATOR's: `POST /api/browser/logins` needs the
    operator's host terminal session; an agent session gets 403. Draft the

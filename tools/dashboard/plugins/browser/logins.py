@@ -99,6 +99,22 @@ def password_name(store, origin: str) -> str:
     return "k" + store.blind_index(origin).split(".", 1)[-1]  # <tag>.<blind>; neither half has a dot
 
 
+def secret_name(store, origin: str, secret: str) -> str:
+    """The audited vault row for one of an origin's secrets: the password's
+    row, or that name plus ``-username`` for a vaulted username."""
+    name = password_name(store, origin)
+    return name if secret == "password" else f"{name}-{secret}"
+
+
+def referenced_secrets(record: dict) -> list:
+    """The secrets a stored login types, password first."""
+    args = record.get("args") if isinstance(record, dict) else None
+    steps = (args or {}).get("steps") or [args or {}]
+    found = {f.get("value", {}).get("secret") for step in steps if isinstance(step, dict)
+             for f in step.get("fields") or [] if isinstance(f, dict) and isinstance(f.get("value"), dict)}
+    return [s for s in ("password", "username") if s in found]
+
+
 def read_password(name: str) -> str | None:
     """The password, released by the warm audited delegate (an audited
     reveal), or None when none is stored. Raises when the vault is cold."""

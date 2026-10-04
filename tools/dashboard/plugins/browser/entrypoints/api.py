@@ -359,24 +359,18 @@ def _grant_reply(principal, needed) -> tuple[int, dict]:
                            "in Central; retry after approval. The session never receives it."}
 
 
-def _page_origins(lease) -> list:
-    """The canonical https origins the lease's page is showing: the page's
-    own, then its frames' (a sign-in form may be embedded from the site's
-    login host). Read from the lease agent, never from the caller."""
+def _page_origin(lease) -> Optional[str]:
+    """The canonical https origin of the page the lease is showing, read from
+    the lease agent (never from the caller). The stored login is looked up by
+    this origin only; a form embedded from another host is named by the
+    record's ``frame`` argument, so a login never runs on a page that is not
+    the site's own (review of e421a130d)."""
     from tools.dashboard.plugins.browser import logins
 
-    origins = []
     status, reply = containers.agent_request(lease.address, lease.secret, "POST", "/command",
                                              {"op": "url", "args": {}}, timeout=15)
     url = reply.get("result") if status == 200 and isinstance(reply, dict) else None
-    status, framed = containers.agent_request(lease.address, lease.secret, "POST", "/command",
-                                              {"op": "frames", "args": {}}, timeout=15)
-    frames = framed.get("result") if status == 200 and isinstance(framed, dict) else None
-    for candidate in [url] + [f.get("url") for f in (frames or []) if isinstance(f, dict)]:
-        origin = logins.canonical_origin(candidate) if isinstance(candidate, str) else None
-        if origin and origin not in origins:
-            origins.append(origin)
-    return origins
+    return logins.canonical_origin(url) if isinstance(url, str) else None
 
 
 def _owned_lease(scope, lease_id: str):
@@ -406,8 +400,8 @@ def secure_login(authorization, lease_id: str, body) -> tuple[int, dict]:
     refusal = _command_refusal(lease)
     if refusal:
         raise _Reply(409, refusal)
-    origins = _page_origins(lease)
-    if not origins:
+    origin = _page_origin(lease)
+    if origin is None:
         return 200, {"authenticated": False, "human_required": False, "reason": "page-not-https"}
     try:
         login_store = _secrets_pool().submit(logins.open_store, scope.session).result(timeout=30)
@@ -418,31 +412,30 @@ def secure_login(authorization, lease_id: str, body) -> tuple[int, dict]:
                        scope.session, type(exc).__name__)
         return 200, {"authenticated": False, "human_required": False,
                      "reason": "store-unavailable"}
-    origin, record = None, None
-    for candidate in origins:  # the page's own origin first, then its frames'
-        found = _secrets_pool().submit(login_store.get, candidate).result(timeout=30)
-        if isinstance(found, dict):
-            origin, record = candidate, found
-            break
-    if record is None:
+    record = _secrets_pool().submit(login_store.get, origin).result(timeout=30)
+    if not isinstance(record, dict):
         return 200, {"authenticated": False, "human_required": False, "reason": "not-provisioned"}
     if not logins.allowed(record, scope.org, scope.workspace):
         return 200, {"authenticated": False, "human_required": False,
                      "reason": "workspace-not-allowed"}
-    try:
-        password = _secrets_pool().submit(
-            logins.read_password, logins.password_name(login_store, origin)).result(timeout=30)
-    except Exception as exc:
-        logger.warning("browser sign-in: password unavailable for %s: %s",
-                       scope.session, type(exc).__name__)
-        return 200, {"authenticated": False, "human_required": False,
-                     "reason": "credential-unavailable"}
-    if password is None:
-        return 200, {"authenticated": False, "human_required": False,
-                     "reason": "password-not-provisioned"}
+    credentials = {}
+    for secret in logins.referenced_secrets(record) or ["password"]:
+        try:
+            value = _secrets_pool().submit(
+                logins.read_password, logins.secret_name(login_store, origin, secret)).result(timeout=30)
+        except Exception as exc:
+            credentials.clear()
+            logger.warning("browser sign-in: %s unavailable for %s: %s",
+                           secret, scope.session, type(exc).__name__)
+            return 200, {"authenticated": False, "human_required": False,
+                         "reason": "credential-unavailable"}
+        if value is None:
+            credentials.clear()
+            return 200, {"authenticated": False, "human_required": False,
+                         "reason": f"{secret}-not-provisioned"}
+        credentials[secret] = value
+        del value
     page_work = {"origin": origin, "function": record.get("function"), "args": record.get("args")}
-    credentials = {"password": password}
-    del password
     try:
         return _sign_in(lease, page_work, epoch, credentials)
     finally:
@@ -484,7 +477,10 @@ def provision_login(principal, body) -> tuple[int, dict]:
     record = {"function": body["function"], "args": body["args"], "workspaces": sorted(set(workspaces))}
     outcome = _secrets_pool().submit(login_store.put, origin, record).result(timeout=30)
     name = logins.password_name(login_store, origin)
+    vault_rows = {secret: logins.secret_name(login_store, origin, secret)
+                  for secret in logins.referenced_secrets(record)}
     return 201, {"origin": origin, "stored": bool(outcome.won), "password_vault_name": name,
+                 "vault_rows": vault_rows,
                  "provision_password": (f"graph vault request {name} --personal --tier audited "
                                         "-m '<service> password for <username>'")}
 
@@ -504,11 +500,14 @@ def login_status(authorization, origin: str) -> tuple[int, dict]:
     record = _secrets_pool().submit(login_store.get, canonical).result(timeout=30)
     name = logins.password_name(login_store, canonical)
     stored = _secrets_pool().submit(_vault_name_exists, name).result(timeout=30)
+    secrets_stored = {secret: _secrets_pool().submit(
+        _vault_name_exists, logins.secret_name(login_store, canonical, secret)).result(timeout=30)
+        for secret in (logins.referenced_secrets(record) if isinstance(record, dict) else [])}
     return 200, {"origin": canonical, "login": isinstance(record, dict),
                  "allowed_here": isinstance(record, dict)
                  and logins.allowed(record, scope.org, scope.workspace),
                  "function": record.get("function") if isinstance(record, dict) else None,
-                 "password": stored, "password_vault_name": name}
+                 "password": stored, "password_vault_name": name, "secrets": secrets_stored}
 
 
 def _vault_name_exists(name: str) -> bool:
