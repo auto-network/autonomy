@@ -87,7 +87,8 @@ export async function openVaultCentralApproval(item, {
   // session's sign-ins and the session never receives it.
   const browser = review.deliver_to === 'browser';
   const credential = browser ? 'Browser sign-in store' : (review.target || 'Credential');
-  const duration = lifetime(review.ttl_seconds);
+  // The browser capability holds it until the session ends; no TTL applies.
+  const duration = browser ? lifetime(0) : lifetime(review.ttl_seconds);
   const machine = result?.machine_label || review.machine_label || '';
   const facts = browser ? [['Held by', 'Browser capability, for this session']] : [];
   facts.push(['Available', duration]);

@@ -253,6 +253,13 @@ def _ceremony_bootstrap(class_snapshot: dict, org: str | None) -> dict:
     }
 
 
+def _is_browser_store(set_id: str, key: str) -> bool:
+    from tools.dashboard.plugins.browser import logins
+    from tools.graph.schemas.vault_credential import VAULT_SECURED_SET_ID
+
+    return set_id == VAULT_SECURED_SET_ID and hmac.compare_digest(key, logins.store_address())
+
+
 def freeze_request(
     principal: api_auth.ApiPrincipal, request: dict, *, operator_org: str | None = None,
 ) -> tuple[dict, dict]:
@@ -286,6 +293,9 @@ def freeze_request(
     deliver_to = request.get("deliver_to", "session")
     if deliver_to not in DELIVERY_TARGETS:
         raise ValueError(f"vault_open deliver_to must be one of {DELIVERY_TARGETS}")
+    if deliver_to == "browser" and not _is_browser_store(set_id, key):
+        # The review says "browser sign-in store"; only that key may claim it.
+        raise ValueError("vault_open deliver_to browser is only for the browser sign-in store")
     ttl = request.get("ttl_seconds", DEFAULT_TTL_SECONDS)
     if isinstance(ttl, bool) or not isinstance(ttl, int) \
             or not MIN_TTL_SECONDS <= ttl <= MAX_TTL_SECONDS:

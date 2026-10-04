@@ -519,3 +519,21 @@ def test_deliver_to_is_the_session_or_the_browser_capability_only():
         approvals.freeze_request(principal, {"set_id": "autonomy.vault.secured",
                                              "key": "STOREADDR", "deliver_to": "elsewhere"})
     assert approvals.DELIVERY_TARGETS == ("session", "browser")
+
+
+def test_only_the_browser_sign_in_store_may_go_to_the_browser(monkeypatch):
+    """The review calls a browser release the sign-in store, so no other key may claim it."""
+    from tools.dashboard import api_auth
+    from tools.dashboard import vault_open_approvals as approvals
+    from tools.dashboard.plugins.browser import logins
+
+    monkeypatch.setattr(logins, "store_address", lambda: "STOREADDR")
+    principal = api_auth.ApiPrincipal(api_auth.ApiPrincipalKind.ORG_SESSION,
+                                      subject="auto-requester", org="personal")
+    with pytest.raises(ValueError, match="only for the browser sign-in store"):
+        approvals.freeze_request(principal, {"set_id": "autonomy.vault.secured",
+                                             "key": "github.token", "deliver_to": "browser"})
+    # The store itself passes this check and goes on to the requester proof.
+    with pytest.raises(PermissionError):
+        approvals.freeze_request(principal, {"set_id": "autonomy.vault.secured",
+                                             "key": "STOREADDR", "deliver_to": "browser"})

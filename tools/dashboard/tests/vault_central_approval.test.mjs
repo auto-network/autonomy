@@ -96,12 +96,13 @@ test('state wording for every delivery state',()=>{
 });
 
 test('a browser sign-in says the browser holds it and the session never receives it',async()=>{
-  const browser=item();browser.safeReview={...browser.safeReview,target:'autonomy.vault.secured/S6f8NRUl',deliver_to:'browser'};
+  const browser=item();browser.safeReview={...browser.safeReview,target:'autonomy.vault.secured/S6f8NRUl',deliver_to:'browser',ttl_seconds:3600};
   await openVaultCentralApproval(browser,opts);
   const text=document.querySelector('[data-testid=approval-dialog]').shadowRoot.textContent;
   assert.equal(q('#title').textContent,'Unlock browser sign-in?');
   assert.equal(q('#resource').textContent,'Browser sign-in store');
   assert.match(q('#facts').textContent,/Held byBrowser capability, for this session/);
+  assert.match(q('#facts').textContent,/AvailableUntil this session ends/);
   assert.match(q('#facts').textContent,/MachineHome/);
   assert.match(q('#consequence').textContent,/The session never receives this key/);
   assert.doesNotMatch(text,/Copies made by the session/);
