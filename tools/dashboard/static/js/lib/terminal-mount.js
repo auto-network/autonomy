@@ -212,8 +212,11 @@
         body: JSON.stringify(Object.assign({ id: attachment || id }, body)),
       });
     }
-    // Below the server's per-post input limit, so no batch is refused for size.
-    var MAX_BATCH = 64 * 1024;
+    // Characters per batch. 16K characters of 4-byte UTF-8 is 64 KiB, which
+    // stays under both the server's per-post limit and, base64 inside the
+    // forwarded request, the 256 KiB peer message bound -- a batch over it
+    // would come back 502 and be retried forever (review of de30f647a).
+    var MAX_BATCH = 16 * 1024;
     function flush() {
       timer = null;
       while (id && pending && inFlight < MAX_IN_FLIGHT) {

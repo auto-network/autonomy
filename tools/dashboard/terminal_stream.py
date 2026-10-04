@@ -149,7 +149,12 @@ async def write_numbered(att: Attachment, seq: int, data: bytes) -> str:
     ``att.next_seq`` afterwards is how far typing has got: every batch below
     it is in. A held batch leaves ``early`` only once its write succeeded,
     and every call tries the held ones again, so a failed write of a held
-    batch is retried, never lost (review of 0007)."""
+    batch is retried, never lost (review of 0007).
+
+    "Once" holds for whole writes. A write that times out partway (the pty
+    stopped accepting input) raises after some bytes went in, and its retry
+    types the batch from the start, so its first part can repeat. Not seen on
+    a real pty; not tracked."""
     async with att.lock:
         if seq < att.next_seq or seq in att.early:
             outcome = "duplicate"
