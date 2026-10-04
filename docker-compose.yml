@@ -538,8 +538,14 @@ services:
       WHISPER_MAX_CLIENTS: ${WHISPER_MAX_CLIENTS:-4}
       WHISPER_MAX_CONNECTION_TIME: ${WHISPER_MAX_CONNECTION_TIME:-86400}
     volumes:
-      # Read-only: the model is operator data, this service only consumes it.
-      - autonomy-data:/app/data:ro
+      # Read-only, and only the models directory: the model is operator data,
+      # this service only consumes it and needs nothing else on the volume.
+      - type: volume
+        source: autonomy-data
+        target: /app/data/models
+        read_only: true
+        volume:
+          subpath: models
     # Uses the GPU when the host has one. Without the nvidia container runtime
     # this reservation is unsatisfiable and the service will not start — drop
     # the block to run on CPU, which faster-whisper supports (slower).
@@ -600,15 +606,23 @@ services:
     logging:
       driver: json-file
       options: { max-size: "20m", max-file: "5" }
-    # Code (gateway + graph CLI) and data (binary, profiles, org DBs the
-    # graph reads). No docker socket: the relay launches nothing and
-    # decrypts nothing. Its two credentials (auto-5gdao) are the ONLY
+    # Code (gateway + graph CLI) and ONLY its own data directory (binary,
+    # profiles, gateway state). Every graph call it makes goes through the
+    # dashboard API (GRAPH_API), never the org databases, so the rest of the
+    # data volume (org DBs, vault, browser profiles, TLS keys) stays out of a
+    # process that holds an external tunnel. Verified 2026-10-04: search,
+    # read, sessions, tail and crosstalk all succeed with only this subpath.
+    # No docker socket: the relay launches nothing and decrypts nothing. Its two credentials (auto-5gdao) are the ONLY
     # key-cache content it sees: the dashboard releases them from the vault
     # into /run/autonomy-keycache/mcp-relay/, bound here read-only. Never the
     # key-cache root; never a fabricated disk-backed directory.
     volumes:
       - autonomy-code:/app
-      - autonomy-data:/app/data
+      - type: volume
+        source: autonomy-data
+        target: /app/data/services/mcp-relay
+        volume:
+          subpath: services/mcp-relay
       - type: bind
         source: /run/autonomy-keycache/mcp-relay
         target: /run/mcp-relay-secrets
