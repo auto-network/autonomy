@@ -283,8 +283,9 @@ class _Frame:
 
 
 class _Page:
-    def __init__(self, tid, url, visible=False, detached=False, closed=False):
+    def __init__(self, tid, url, visible=False, detached=False, closed=False, hung=False):
         self.tid, self.url, self.visible, self.closed = tid, url, visible, closed
+        self.hung = hung
         self.main_frame = _Frame(detached)
         self.fronted = False
 
@@ -330,9 +331,28 @@ class _Context:
         return page
 
 
+class _Cdp:
+    """Chrome's CDP as the agent now uses it for visibility and titles:
+    bounded calls, and the /json target list."""
+
+    def __init__(self, context):
+        self.context = context
+
+    def call(self, target_id, method, params=None, timeout=2.0):
+        page = next(p for p in self.context.pages if p.tid == target_id)
+        if page.hung:
+            raise TimeoutError(f"no reply in {timeout}s")  # a tab in a script loop
+        return {"result": {"result": {"value": page.evaluate("document.visibilityState")}}}
+
+    def targets(self):
+        return [{"id": p.tid, "title": p.title(), "url": p.url, "type": "page"}
+                for p in self.context.pages]
+
+
 def _agent(tmp_path, pages, current):
     agent = lease_agent.LeaseAgent(tmp_path / "profile", tmp_path / "downloads")
     agent._context = _Context(pages)
+    agent.cdp = _Cdp(agent._context)
     agent.page, agent.page_target_id = current, current.tid
     return agent
 
@@ -391,3 +411,16 @@ def test_tabs_lists_every_page_and_tab_selects_one(tmp_path):
         agent.select_tab({"index": 2})  # detached
     with pytest.raises(lease_agent.CommandError):
         agent.select_tab({"target_id": "D" * 32})
+
+
+def test_a_hung_tab_cannot_block_retargeting(tmp_path):
+    """Review of d168cd064: visibility is asked over CDP with a 0.3 s bound,
+    so a tab stuck in a script loop is skipped instead of freezing the
+    command thread (abort() could not free a Playwright evaluate)."""
+    gone = _Page("A" * 32, "https://a.example/", closed=True)
+    looping = _Page("B" * 32, "https://loop.example/", visible=True, hung=True)
+    front = _Page("C" * 32, "https://c.example/", visible=True)
+    agent = _agent(tmp_path, [gone, looping, front], gone)
+    assert agent._need_page() is front
+    assert [t["title"] for t in agent.tabs()] == [  # closed tabs are not listed
+        "title of https://loop.example/", "title of https://c.example/"]

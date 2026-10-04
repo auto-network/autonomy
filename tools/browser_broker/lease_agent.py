@@ -431,14 +431,28 @@ class LeaseAgent(BrowserController):
             return False
 
     def _visible_page(self, pages: list):
-        """The tab in front of the window (what the operator sees), if any."""
+        """The tab in front of the window (what the operator sees), if any.
+        Asked over CDP with a 0.3 s bound per tab, as health() does: a tab
+        stuck in a script loop must not block the command thread, and
+        abort() cannot free a Playwright evaluate (review of d168cd064)."""
         for page in pages:
             try:
-                if page.evaluate("document.visibilityState") == "visible":
+                reply = self.cdp.call(self._target_id(page), "Runtime.evaluate",
+                                      {"expression": "document.visibilityState",
+                                       "returnByValue": True}, timeout=0.3)
+                if reply.get("result", {}).get("result", {}).get("value") == "visible":
                     return page
             except Exception:
                 continue
         return None
+
+    def _titles(self) -> dict:
+        """target id -> title from Chrome's target list: no script runs in
+        the page, so a hung tab cannot stall tabs or tab."""
+        try:
+            return {t.get("id"): t.get("title", "") for t in self.cdp.targets()}
+        except Exception:
+            return {}
 
     def _need_page(self):
         """The page to run a command on, retargeted when the current one is
@@ -461,14 +475,12 @@ class LeaseAgent(BrowserController):
 
     def tabs(self) -> list:
         current = self._need_page()
+        titles = self._titles()
         out = []
         for index, page in enumerate(self._live_pages()[:MAX_TABS]):
-            try:
-                title = page.title()
-            except Exception:
-                title = ""
-            out.append({"index": index, "target_id": self._target_id(page), "url": page.url,
-                        "title": title, "current": page is current})
+            target_id = self._target_id(page)
+            out.append({"index": index, "target_id": target_id, "url": page.url,
+                        "title": titles.get(target_id, ""), "current": page is current})
         return out
 
     def select_tab(self, args: dict) -> dict:
@@ -486,7 +498,7 @@ class LeaseAgent(BrowserController):
         page.bring_to_front()
         self._select(page)
         return {"index": pages.index(page), "target_id": self.page_target_id,
-                "url": page.url, "title": page.title()}
+                "url": page.url, "title": self._titles().get(self.page_target_id, "")}
 
     def close(self) -> None:
         try:
