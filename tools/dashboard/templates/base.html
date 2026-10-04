@@ -1740,6 +1740,8 @@
     .sv-exp-stat-val.recent-green { color: #4ade80; }
     .sv-exp-stat-val.recent-amber { color: #facc15; }
     .sv-exp-stat-val.recent-red   { color: #f87171; }
+    .sv-exp-stat-val.sc-model-control { display: inline-flex; align-items: center; gap: 6px; }
+    .sv-exp-effort { font-size: 11px; color: #a5b4fc; }
     .sv-exp-stat-val.recent-gray  { color: #6b7280; }
     .sv-exp-stat-with-icon {
       display: flex;
@@ -2463,7 +2465,7 @@
                           class="send-to-session-button"
                           :data-testid="'agent-actions-send-to-session-' + (s.session_id || s.tmux_session)"
                           @click="sendToSession(s)">
-                    {% include "partials/session-card.html" %}
+                    {% with model_control = false %}{% include "partials/session-card.html" %}{% endwith %}
                   </button>
                 </template>
               </div>
@@ -2904,6 +2906,7 @@
   <script src="/static/js/surface-presence.js?v=__STATIC_VERSION__"></script>
   <script src="/static/js/style-picker.js?v=__STATIC_VERSION__"></script>
   <script src="/static/js/lib/session-store.js?v=__STATIC_VERSION__"></script>
+  <script src="/static/js/lib/session-model-picker.js?v=__STATIC_VERSION__"></script>
   <script src="/static/js/lib/refusal-text.js?v=__STATIC_VERSION__"></script>
   <script src="/static/js/lib/session-contributions.js?v=__STATIC_VERSION__"></script>
   <script src="/static/js/lib/feature-flags.js?v=__STATIC_VERSION__"></script>
@@ -2945,5 +2948,6 @@
   <script src="/static/js/components/agent-actions.js?v=__STATIC_VERSION__"></script>
   <script src="/static/js/components/test-harness.js?v=__STATIC_VERSION__"></script>
   <script src="/static/js/web-push-register.js?v=__STATIC_VERSION__"></script>
+  {% include 'partials/session-model-picker.html' %}
 </body>
 </html>

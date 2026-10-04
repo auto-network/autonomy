@@ -495,58 +495,6 @@ test('a board card opens on a small tail; the full-page viewer keeps its own', (
   assert.match(viewer, /_olderTailUrl\(cursor\) \{[\s\S]*?tail_entries=' \+ FAST_OPEN_TAIL_LINES/);
 });
 
-test('the model badge types the harness vocabulary and answers its confirmation', async () => {
-  const calls = [];
-  const fetchImpl = (url, opts) => {
-    calls.push({ url: String(url), body: opts && opts.body });
-    if (String(url).indexOf('/api/session-models') !== -1) {
-      return Promise.resolve({ ok: true, json: () => Promise.resolve({ harness: 'claude', models: [
-        { label: 'Opus', argument: 'opus', command: '/model', model: 'claude-opus-4-8', confirm_key: '' },
-        { label: 'Fable', argument: 'fable', command: '/model', model: 'claude-fable-5-1', confirm_key: '1' },
-      ] }) });
-    }
-    return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
-  };
-  const rows = [{ id: 's1', session_id: 's1', tmux_session: 's1', label: 'S1', is_live: true, topics: [],
-                  org: null, session_type: 'interactive', project: 'p', harness: 'claude', model: 'claude-opus-4-8' }];
-  const { board } = makeBoard({ rows, fetchImpl });
-  await board.openModelMenu('s1');
-  assert.deepEqual(plain(board.modelOptions).map((m) => m.label), ['Opus', 'Fable']);
-  // The running model is ticked and not selectable.
-  assert.equal(plain(board.modelOptions)[0].current, true);
-  assert.equal(plain(board.modelOptions)[1].current, false);
-
-  // A model that needs no confirmation sends exactly one message.
-  await board.chooseModel('s1', plain(board.modelOptions)[0]);
-  let sends = calls.filter((c) => c.url.indexOf('/api/session/send') !== -1);
-  assert.equal(sends.length, 1);
-  assert.deepEqual(JSON.parse(sends[0].body), { tmux_session: 's1', message: '/model opus' });
-
-  // Fable is accepted only as the bare name, and then asks to confirm — the
-  // versioned name was rejected in live use, and an unanswered prompt parks
-  // the session. Both facts are Settings data, not code.
-  calls.length = 0;
-  await board.chooseModel('s1', plain(board.modelOptions)[1]);
-  sends = calls.filter((c) => c.url.indexOf('/api/session/send') !== -1);
-  assert.equal(sends.length, 2, 'command then confirmation');
-  assert.deepEqual(JSON.parse(sends[0].body), { tmux_session: 's1', message: '/model fable' });
-  assert.deepEqual(JSON.parse(sends[1].body), { tmux_session: 's1', message: '1' });
-  assert.equal(board.modelMenuFor, '');
-});
-
-test('a harness with no known switch command gets no model menu', async () => {
-  const fetchImpl = () => Promise.resolve({ ok: true, json: () => Promise.resolve({ harness: 'codex', models: [] }) });
-  const rows = [{ id: 'c1', session_id: 'c1', tmux_session: 'c1', label: 'C1', is_live: true, topics: [],
-                  org: null, session_type: 'interactive', project: 'p', harness: 'codex', model: 'gpt-5.6-sol' }];
-  const { board } = makeBoard({ rows, fetchImpl });
-  await board.openModelMenu('c1');
-  assert.equal(board.modelMenuFor, '', 'never types an unverified command into a live agent');
-  // A dead session is not switchable either.
-  rows[0].is_live = false; rows[0].harness = 'claude';
-  await board.openModelMenu('c1');
-  assert.equal(board.modelMenuFor, '');
-});
-
 test('boards are layout only: a column moves between them without touching its group', () => {
   const grp = (slug) => ({ slug, name: slug, color: '', why: '' });
   const sessions = {

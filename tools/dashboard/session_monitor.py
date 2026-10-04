@@ -3648,6 +3648,7 @@ class SessionMonitor:
             projected_entry_count=(
                 int(row.get("entry_count") or 0) + int(window["raw_count"] or 0)
             ),
+            observed_effort=(window.get("harness_state_full") or {}).get("effort"),
         )
         ts.state_path, ts.state_offset = str(window["path"]), window["new_offset"]
         await self._graph_appender_tick(tmux_name, Path(window["path"]))
@@ -4112,6 +4113,7 @@ class SessionMonitor:
         observed_model: str | None = None,
         model_changed: bool = False,
         projected_entry_count: int | None = None,
+        observed_effort: str | None = None,
     ) -> None:
         """Dedup, enrich, and broadcast parsed entries from a session tail read.
 
@@ -4269,6 +4271,9 @@ class SessionMonitor:
                     "model": observed_model or (
                         updated.get("model") if updated else row.get("model")
                     ),
+                    # Same publish-before-persist reason as model: the
+                    # registry row learns a /effort change only afterwards.
+                    **({"effort": observed_effort} if observed_effort else {}),
                     "size_bytes": (
                         batch_path.stat().st_size
                         if batch_path is not None and batch_path.exists() else 0

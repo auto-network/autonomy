@@ -360,6 +360,20 @@
                      :class="window.SessionStats.ctxWarn({contextTokens: contextTokens}) ? 'warn' : ''"
                      x-text="window.SessionStats.ctxStr({contextTokens: contextTokens}) || '—'"></div>
               </div>
+              <template x-if="modelRow.harness">
+                <div class="sv-exp-stat-cell" data-testid="drawer-model-cell">
+                  <div class="sv-exp-stat-key">MODEL</div>
+                  <button type="button" class="sv-exp-stat-val sc-model-control"
+                          :disabled="!isLive" aria-label="Change session model" aria-haspopup="dialog"
+                          @click.stop="window.openSessionModelPicker(modelRow)"
+                          x-data="{ harness: null, model: null }"
+                          x-effect="harness = modelRow.harness; model = modelRow.model">
+                    {% include 'partials/session-harness-badge.html' %}
+                    <span class="sv-exp-effort" x-show="modelRow.harness_state.effort"
+                          x-text="modelRow.harness_state.effort"></span>
+                  </button>
+                </div>
+              </template>
               <template x-if="role">
                 <div class="sv-exp-stat-cell">
                   <div class="sv-exp-stat-key">ROLE</div>

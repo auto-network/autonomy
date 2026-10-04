@@ -1,0 +1,37 @@
+<div x-data="sessionModelPicker()" @session-model-picker.window="open($event.detail)" x-effect="observe()">
+  <dialog x-ref="dialog" class="session-model-dialog" @cancel.prevent="close()"
+          aria-labelledby="session-model-title" data-testid="session-model-picker">
+    <h2 id="session-model-title">Change model</h2>
+    <p x-text="row && (row.label || sessionId)"></p>
+    <p x-show="loading" role="status">Loading model choices…</p>
+    <template x-for="option in options" :key="option.argument">
+      <button type="button" class="session-model-choice"
+              :disabled="sending || !!pending || matches(option)"
+              @click="choose(option)" :data-model-choice="option.argument">
+        <span x-text="option.label"></span>
+        <span x-show="matches(option)">Current</span>
+      </button>
+    </template>
+    <template x-if="efforts.length">
+      <div data-testid="session-effort-choices">
+        <h3 class="session-model-subhead">Thinking</h3>
+        <div class="session-effort-row">
+          <template x-for="option in efforts" :key="option.argument">
+            <button type="button" class="session-effort-choice"
+                    :class="{ 'is-current': matches(option) }"
+                    :disabled="sending || !!pending || matches(option)"
+                    :aria-pressed="matches(option) ? 'true' : 'false'"
+                    @click="choose(option)" :data-effort-choice="option.argument"
+                    x-text="option.label"></button>
+          </template>
+        </div>
+        <p x-show="!observedEffort">Current level unknown until it is set here.</p>
+      </div>
+    </template>
+    <p x-show="options.length || efforts.length">Your harness may also save this choice as the default for new sessions.</p>
+    <p x-show="message" x-text="message" role="status" data-testid="model-switch-status"></p>
+    <p x-show="error" x-text="error" role="alert" data-testid="model-switch-error"></p>
+    <a x-show="row" :href="'/session/' + encodeURIComponent(sessionId)" @click="close()">Open session</a>
+    <button type="button" class="session-model-close" @click="close()">Close</button>
+  </dialog>
+</div>

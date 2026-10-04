@@ -243,4 +243,13 @@ class TestSessionModelsApi:
 
     def test_a_harness_with_no_rows_offers_nothing(self, test_client):
         for harness in ("codex", "", "made-up"):
-            assert test_client.get(f"/api/session-models?harness={harness}").json()["models"] == []
+            body = test_client.get(f"/api/session-models?harness={harness}").json()
+            assert body["models"] == [] and body["efforts"] == []
+
+    def test_claude_effort_levels_are_typed_arguments_not_a_slider(self, test_client):
+        # Bare `/effort` opens an arrow-key slider; `/effort high` sets it in
+        # one line (verified on Claude Code 2.1.284).
+        efforts = test_client.get("/api/session-models?harness=claude").json()["efforts"]
+        assert [e["argument"] for e in efforts] == ["low", "medium", "high", "xhigh", "max"]
+        assert all(e["command"] == "/effort" and e["confirm_key"] == "" for e in efforts)
+        assert test_client.get("/api/session-models?harness=grok").json()["efforts"] == []

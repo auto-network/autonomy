@@ -19,7 +19,13 @@
      gated on startup_visible, the inline .sc-action-inline button, and
      the .sc-message tone. Derivation lives in
      window.Autonomy.lifecycle.* — pure functions over the row shape.
+
+   model_control (default true): the model badge is a button opening the
+   shared model picker. Set false where the whole card is already a button
+   (a button may not contain another one).
 #}
+{% set _mc = model_control is not defined or model_control %}
+{% set _mc_tag = 'button' if _mc else 'span' %}
 <div class="session-card-wrap">
   <!-- Left strip is color-coded by organization (graph://497cdc20-d43 org.color
        Setting) so sessions from different orgs are visually distinguishable at
@@ -93,11 +99,13 @@
         </span>
       </template>
       <!-- Official provider icon + compact active model in one live badge. -->
-      <span class="sc-harness-wrap"
+      <{{ _mc_tag }} class="sc-harness-wrap{{ ' sc-model-control' if _mc else '' }}"
+            {%- if _mc %} type="button" :disabled="!s.is_live" aria-label="Change session model"
+            aria-haspopup="dialog" @click.prevent.stop="window.openSessionModelPicker(s)"{% endif %}
             x-data="{ harness: null, model: null }"
             x-effect="harness = s.harness; model = s.model">
         {% include 'partials/session-harness-badge.html' %}
-      </span>
+      </{{ _mc_tag }}>
       <!-- The machine a remote session runs on (auto-mje3g). Its
            reachability is the session's own status dot (grey when the
            machine cannot be reached), not a second indicator. -->
@@ -223,11 +231,13 @@
       <!-- Harness badge mirrored on the stats row for the same reason
            the role/type badges are duplicated: zoom modes hide one row
            or the other via CSS. -->
-      <span class="sc-harness-wrap"
+      <{{ _mc_tag }} class="sc-harness-wrap{{ ' sc-model-control' if _mc else '' }}"
+            {%- if _mc %} type="button" :disabled="!s.is_live" aria-label="Change session model"
+            aria-haspopup="dialog" @click.prevent.stop="window.openSessionModelPicker(s)"{% endif %}
             x-data="{ harness: null, model: null }"
             x-effect="harness = s.harness; model = s.model">
         {% include 'partials/session-harness-badge.html' %}
-      </span>
+      </{{ _mc_tag }}>
       <!-- The machine a remote session runs on (auto-mje3g). Its
            reachability is the session's own status dot (grey when the
            machine cannot be reached), not a second indicator. -->

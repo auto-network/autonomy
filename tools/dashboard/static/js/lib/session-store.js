@@ -1083,6 +1083,9 @@ window.ensureSessionMessages = function() {
     _applySessionEntryCount(store, data.entry_count);
     var modelChanged = data.model !== undefined && store.model !== data.model;
     if (data.model !== undefined) store.model = data.model;
+    if (data.effort && (store.harnessState || {}).effort !== data.effort) {
+      store.harnessState = Object.assign({}, store.harnessState, { effort: data.effort });
+    }
     if (data.size_bytes !== undefined) store.sizeMB = (data.size_bytes / 1048576).toFixed(1);
     store.lastActivity = Date.now() / 1000;
 

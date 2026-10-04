@@ -85,6 +85,7 @@ class SessionModelSwitchV1(SettingSchema):
     command: str = field(default="/model", description="The harness's in-session switch command.")
     model: str = field(default="", description="Resolved model id, used only to tick the one a session is already running.")
     confirm_key: str = field(default="", description="Sent after the command when that harness asks to confirm. Empty means no confirmation is expected.")
+    kind: str = field(default="model", enum=["model", "effort"], description="model switches the model; effort sets the thinking level (e.g. Claude's `/effort high`).")
     order: int = field(default=100, description="Menu order, ascending.")
     enabled: bool = field(default=True, description="Set false to hide a model without deleting its row.")
 
@@ -171,12 +172,20 @@ MODEL_SWITCH_DEFAULTS: list[dict] = [
      "model": "grok-4.6", "order": 10},
     {"key": "grok:grok-4.5", "harness": "grok", "label": "Grok 4.5", "argument": "grok-4.5",
      "model": "grok-4.5", "order": 20},
+    # Claude Code: `/effort <level>` takes the level as a plain argument and
+    # answers "Set effort level to <level>" at once (verified 2026-10-04 on
+    # 2.1.284). No arrow keys: bare `/effort` opens a slider; this does not.
+    *[{"key": f"claude:effort-{lv}", "harness": "claude", "kind": "effort",
+       "label": lv.capitalize() if lv != "xhigh" else "Extra high",
+       "command": "/effort", "argument": lv, "order": 10 * (i + 1)}
+      for i, lv in enumerate(("low", "medium", "high", "xhigh", "max"))],
 ]
 
 
-def list_model_switches(harness: str) -> list[dict]:
-    """Models the badge offers for ``harness``: the defaults, with any Settings
-    member of the same key overriding it, plus any the operator added."""
+def list_model_switches(harness: str, kind: str = "model") -> list[dict]:
+    """Choices the badge offers for ``harness`` — models, or with
+    ``kind="effort"`` thinking levels: the defaults, with any Settings member
+    of the same key overriding it, plus any the operator added."""
     harness = (harness or "").strip().lower()
     rows: dict[str, dict] = {}
     for d in MODEL_SWITCH_DEFAULTS:
@@ -190,6 +199,7 @@ def list_model_switches(harness: str) -> list[dict]:
         pass   # defaults still serve; a broken store must not hide the menu
     out = [r for r in rows.values()
            if (r.get("harness") or "").lower() == harness
+           and (r.get("kind") or "model") == kind
            and r.get("enabled", True)
            and (r.get("argument") or "").strip()]
     out.sort(key=lambda r: (r.get("order", 100), r.get("label", "")))

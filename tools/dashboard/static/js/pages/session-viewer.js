@@ -94,6 +94,14 @@
         // sessionKey is tmux_name — the stable identifier
         return this.sessionKey;
       },
+      // The row the shared model picker expects (same shape as a card's).
+      get modelRow() {
+        var s = Alpine.store('sessions')[this.sessionKey] || {};
+        return {
+          session_id: this.sessionKey, is_live: this.isLive, harness: s.harness || '',
+          model: s.model || '', harness_state: s.harnessState || {}, label: this._label,
+        };
+      },
       get _toolMap() {
         var s = Alpine.store('sessions')[this.sessionKey];
         return s ? s.toolMap : {};

@@ -4681,25 +4681,29 @@ async def api_session_models(request):
     the in-session command. Because the values are Settings, a name that
     turns out to be wrong is an edit, not a release.
 
-    A harness with no rows returns an empty list and the caller shows no menu.
+    ``efforts`` lists the thinking levels the same way (``kind: effort`` rows).
+    A harness with no rows returns empty lists and the caller shows no menu.
     """
     harness = (request.query_params.get("harness") or "").strip().lower()
-    try:
-        rows = session_board_settings.list_model_switches(harness)
-    except Exception as exc:
-        logger.warning("model switch list unavailable for %s: %s", harness, exc)
-        rows = []
-    models = [
-        {
-            "label": r.get("label") or r.get("argument"),
-            "argument": r.get("argument"),
-            "command": r.get("command") or "/model",
-            "model": r.get("model") or "",
-            "confirm_key": r.get("confirm_key") or "",
-        }
-        for r in rows
-    ]
-    return JSONResponse({"harness": harness, "models": models})
+
+    def choices(kind: str) -> list[dict]:
+        try:
+            rows = session_board_settings.list_model_switches(harness, kind)
+        except Exception as exc:
+            logger.warning("%s switch list unavailable for %s: %s", kind, harness, exc)
+            rows = []
+        return [
+            {
+                "label": r.get("label") or r.get("argument"),
+                "argument": r.get("argument"),
+                "command": r.get("command") or ("/effort" if kind == "effort" else "/model"),
+                "model": r.get("model") or "",
+                "confirm_key": r.get("confirm_key") or "",
+            }
+            for r in rows
+        ]
+
+    return JSONResponse({"harness": harness, "models": choices("model"), "efforts": choices("effort")})
 
 
 async def api_session_board_layout_get(request):

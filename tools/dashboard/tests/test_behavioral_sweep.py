@@ -12883,6 +12883,76 @@ HARNESS_API_BADGE_CHECKS = """
 """
 
 
+class TestSessionModelPicker:
+    """The ordinary card opens the same selector as the board; send is not proof."""
+
+    def test_card_selector_and_observed_confirmation(self, browser, sweep_server):
+        result = _navigate_and_eval_async("/sessions", """
+            const button = Array.from(document.querySelectorAll('.sc-model-control'))
+                .find(b => b.offsetParent !== null && b.querySelector('[data-harness="claude"]'));
+            r.has_control = !!button;
+            if (!button) return JSON.stringify(r);
+            button.click();
+            const dialog = document.querySelector('[data-testid="session-model-picker"]');
+            const picker = Alpine.$data(dialog);
+            for (let i = 0; i < 50 && picker.loading; i++) await new Promise(r => setTimeout(r, 20));
+            await Alpine.nextTick();
+            r.open = dialog.open;
+            r.choices = Array.from(dialog.querySelectorAll('[data-model-choice]')).map(b => b.textContent.trim());
+            const store = window.getSessionStore(picker.sessionId);
+            store.isLive = true; store.activityState = 'idle';
+            const originalFetch = window.fetch;
+            let fail = true, sent = null;
+            window.fetch = async (url, options) => {
+                if (url !== '/api/session/send') return originalFetch(url, options);
+                sent = JSON.parse(options.body);
+                return {ok: !fail, json: async () => fail ? {error: 'Test delivery refused'} : {ok: true}};
+            };
+            try {
+                const choice = dialog.querySelector('[data-model-choice="haiku"]');
+                choice.click();
+                for (let i = 0; i < 50 && picker.sending; i++) await new Promise(r => setTimeout(r, 20));
+                await Alpine.nextTick();
+                r.failure = dialog.querySelector('[role="alert"]').textContent;
+                fail = false; choice.click();
+                for (let i = 0; i < 50 && picker.sending; i++) await new Promise(r => setTimeout(r, 20));
+                await Alpine.nextTick();
+                r.pending = dialog.querySelector('[data-testid="model-switch-status"]').textContent;
+                r.sent = sent.message;
+                store.model = 'claude-haiku-4-5-20251001';
+                await Alpine.nextTick(); await Alpine.nextTick();
+                r.confirmed = dialog.querySelector('[data-testid="model-switch-status"]').textContent;
+                r.current = choice.textContent;
+            } finally {
+                window.fetch = originalFetch;
+                picker.close();
+            }
+        """)
+        assert result.get("has_control"), result
+        assert result.get("open"), result
+        assert any("Haiku" in choice for choice in result["choices"])
+        assert "Test delivery refused" in result["failure"]
+        assert "awaiting model confirmation" in result["pending"]
+        assert result["sent"] == "/model haiku"
+        assert "Confirmed" in result["confirmed"]
+        assert "Current" in result["current"]
+
+    def test_board_uses_shared_picker(self, browser, sweep_server):
+        result = _navigate_and_eval_async("/sessions/board", """
+            const badge = Array.from(document.querySelectorAll('.sb-card [data-testid="session-harness-badge"]'))
+                .find(b => b.offsetParent !== null);
+            r.has_badge = !!badge;
+            if (!badge) return JSON.stringify(r);
+            badge.click();
+            await Alpine.nextTick();
+            const dialog = document.querySelector('[data-testid="session-model-picker"]');
+            r.open = dialog.open;
+            Alpine.$data(dialog).close();
+        """)
+        assert result.get("has_badge"), result
+        assert result.get("open"), result
+
+
 class TestSessionHarnessBadge:
     """auto-ngis4 — canonical session-harness badge across every surface
     that renders a session, plus the API + CrossTalk envelope contracts.

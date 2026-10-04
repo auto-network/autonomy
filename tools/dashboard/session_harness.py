@@ -443,6 +443,9 @@ class ClaudeSessionHarness:
         current_state: dict[str, Any] | None,
     ) -> dict[str, Any] | None:
         updated_state = _update_last_user_message_at(raw_entry, current_state)
+        effort = _claude_effort_set(raw_entry)
+        if effort and (updated_state or {}).get("effort") != effort:
+            updated_state = {**(updated_state or {}), "effort": effort}
         return current_state if updated_state == (current_state or {}) else updated_state
 
     def read_screen_state(
@@ -451,6 +454,26 @@ class ClaudeSessionHarness:
         current_state: dict[str, Any] | None,
     ) -> tuple[dict[str, Any], list[dict]]:
         return _claude_read_screen_state(pane_text, current_state)
+
+
+# `/effort high` answers in the transcript at once, before any model turn:
+# <local-command-stdout>Set effort level to high (…): …</local-command-stdout>
+# A session launched without /effort has no recorded level; that stays unknown.
+_CLAUDE_EFFORT_SET_RE = re.compile(
+    r"<local-command-stdout>Set effort level to ([a-z]+)\b")
+
+
+def _claude_effort_set(raw_entry: dict) -> str | None:
+    if raw_entry.get("type") != "user":
+        return None
+    content = (raw_entry.get("message") or {}).get("content")
+    if isinstance(content, list):
+        content = " ".join(
+            b.get("text", "") for b in content if isinstance(b, dict))
+    if not isinstance(content, str):
+        return None
+    m = _CLAUDE_EFFORT_SET_RE.search(content)
+    return m.group(1) if m else None
 
 
 CLAUDE_HARNESS = ClaudeSessionHarness()
