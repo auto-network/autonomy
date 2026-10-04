@@ -1,91 +1,201 @@
 ---
 name: browser
-description: Start and drive a shared, visible Chrome that the operator can watch and take over (the dashboard's browser broker). Use when a person must see or act on the same page as the agent.
+description: Start and drive a shared, visible Chrome that the operator can watch and take over (the dashboard's browser broker), sign in to the operator's sites without seeing credentials, and pull original files out of it. Use when a person must see or act on the same page as the agent, or a site needs a real signed-in browser.
 ---
 
 # Browser broker (the `browser` capability)
 
 Lends your session a real, headed Chrome in its own capped container, driven
-by structured commands. The operator can watch it and take control from
-`/browser` (and from the globe on your session viewer). Your workspace needs
-the `browser` capability.
+by structured commands. The operator watches it and takes control from
+`/browser` and from the globe on your session viewer. Your workspace needs the
+`browser` capability; nothing else (the old `repl_login` capability and the
+JSON vault-row envelope are retired).
 
-Every call carries your session token (`Authorization: Bearer $CROSSTALK_TOKEN`)
-against `$GRAPH_API`. Runbook (enabling, operator view, limits, failure modes):
-graph://12bf59f5-813.
+Every call: `Authorization: Bearer $CROSSTALK_TOKEN` against `$GRAPH_API`. Your
+organization and workspace come from the token, never from a request field.
+Runbook (enabling, operator view, limits): graph://12bf59f5-813.
 
 ```text
-POST   /api/browser/leases                       {"adapter":"chrome-headed","profile":{"kind":"ephemeral"},"ttl_s":1800}
-                                                 profile may be {"kind":"persistent","store":"<name>"} (cookies survive)
-GET    /api/browser/leases/{lease}               state starting → ready; wait for ready before commands
-POST   /api/browser/leases/{lease}/commands      {"op":"goto","args":{"url":"https://..."}}
-POST   /api/browser/leases/{lease}/secure-login  {}  sign in at the page's origin with its stored login
-GET    /api/browser/leases/{lease}/files/{file}  bytes of a file a download or fetch saved
-POST   /api/browser/logins                       {"origin","function","args","workspaces"}  store a login
-GET    /api/browser/logins?origin=https://...    is a login (and its password) stored, usable here?
-DELETE /api/browser/leases/{lease}               release it when done
+POST   /api/browser/leases                        {"adapter":"chrome-headed","profile":{"kind":"ephemeral"},"ttl_s":1800}
+                                                  or "profile":{"kind":"persistent","store":"<name>"}
+GET    /api/browser/leases/{lease}                {state, health, ...}; wait for state "ready"
+POST   /api/browser/leases/{lease}/commands       {"op": ..., "args": {...}}
+POST   /api/browser/leases/{lease}/secure-login   {}
+GET    /api/browser/leases/{lease}/files/{file}   bytes of a file a download or fetch saved
+GET    /api/browser/logins?origin=<page origin>   readiness of the stored login (any session)
+POST   /api/browser/logins                        store a login (OPERATOR's host terminal only)
+DELETE /api/browser/leases/{lease}                release it
 ```
 
-Operations: `goto snapshot screenshot click fill type press wait url title
-text download tabs tab frames fetch`, each as `{"op": ..., "args": {...}}`: for example `goto {url}`,
-`click {target}`, `fill {target, value}`, `type {target, text}`, `press {key}`,
-`wait {text}`. `screenshot` returns `result.png_base64`. Target elements with a `{"ref"}` from `snapshot`, or
-`{"role","name"}`, `{"label"}`, `{"text"}`, `{"css"}`. No operation runs
-your own script.
+## Profiles and lifecycle
 
-Tabs: `tabs` lists every open tab (`index`, `target_id`, `url`, `title`,
-`current`); `tab {index}` or `tab {target_id}` switches to one. You have the
-same tabs the operator has. After the operator hands control back, your next
-command runs on the tab they left in front, and if your tab closes or its page
-detaches, commands move to the visible tab on their own. Don't ask the operator
-to close tabs: list them and switch.
+- **Persistent** (`{"kind":"persistent","store":"<name>"}`): cookies and
+  trusted-device state survive across leases. Use one store per institution
+  (`eversource`, `chase`, `finance`); a site may span several origins inside
+  it. A NEW lease on a store is NOT an empty profile.
+- **Ephemeral** (`{"kind":"ephemeral"}`): an empty profile, deleted with the
+  lease. Use it only for deliberate clean-state tests or inspection.
+- One lease per persistent store at a time (a second answers 409
+  `profile-busy`). Release inspection and old leases before starting their
+  replacements, so viewers don't pile up.
+- A lease ends at its time limit, when your session ends, or after the idle
+  limit with no command or operator input (machine setting
+  `autonomy.browser.defaults`).
+- An image rebuild reaches NEW leases only. Never restart a working signed-in
+  browser just to pick up a later fix.
 
-Answers to expect:
-- `409` while the operator holds control or a command is running: wait and retry.
-- `503 {reason}`: the broker is starting, at its lease limit, short of disk,
-  or Docker is down; the reason says which.
-- A lease ends at its time limit even if you never release it (ephemeral:
-  30 min), and after 10 min with no command or operator input.
-- A link whose key is in its `#fragment` must be opened with the fragment.
+## Commands
 
-Input arrives like a person's: clicks move the pointer along a path and
-hold the button, and `fill`/`type` send every key with a short gap. Expect a
-click to take about half a second and typing about 0.1 s per character.
+`goto snapshot screenshot click fill type press wait url title text download
+tabs tab frames fetch`, each `{"op": ..., "args": {...}}`. No operation runs
+your own script; nothing returns cookies, storage or headers.
 
-Files: `download {target}` clicks and catches a download; `frames` lists the
-page's frames (`name`, `url`) so you can find an embedded document such as an
-inline PDF, and `fetch {url}` GETs one exact URL on the page's own https origin
-through the browser's signed-in session. Both return `{file, size, sha256}`;
-get the bytes from `GET .../files/{file}`.
+- Targets: `{"ref": "e12"}` from the latest `snapshot` (refs inside an iframe
+  look like `f3e12`), `{"role","name"}`, `{"label"}`, `{"text"}`, `{"css"}`.
+  A ref is valid only for the page state it came from: snapshot again after
+  any navigation or re-render.
+- `wait` takes exactly one of `text`, `url`, `target`, `ms`. There is no
+  "page fully loaded" state, and `goto` returns at DOMContentLoaded. A click
+  or goto completing doesn't prove the app has finished rendering.
+- Input is paced like a person's: a click moves the pointer along a path and
+  holds the button (about 0.5 s); `fill` clicks the field, clears it with keys
+  and types every character; `type` and sign-in send each key 45–160 ms apart.
+- Tabs: `tabs` lists them (`index`, `target_id`, `url`, `title`, `current`);
+  `tab {index|target_id}` switches. After the operator returns control, your
+  next command follows the tab they left in front.
+- `snapshot` drops the values of text, search, combo and spin boxes. It does
+  NOT redact text a site writes into a label (a remembered login ID, say):
+  don't snapshot a populated login form.
+- Answers: `409` while the operator holds control or a command runs, wait and
+  retry; `503 {reason}` broker starting, at its lease limit, short of disk, or
+  Docker down.
+
+## Files
+
+- A download: `download {target}` → `{file, suggested_name, size, sha256}`.
+- An inline document (a PDF in an iframe): `frames` → `[{name, url}]`, then
+  `fetch {url}` with that exact URL. It must be https on the page's own origin;
+  no redirects followed, only 2xx saved, at most 100 MiB →
+  `{file, content_type, size, sha256}`.
+- Bytes: `GET /api/browser/leases/{lease}/files/{file}` (16-hex `file`;
+  404 unknown, 409 once the lease is releasing). Fetch them before releasing
+  the lease, and check size and sha256 against the receipt.
 
 ## Secure sign-in
 
-You never see the password. A login is stored per ORIGIN as a function plus
-its arguments, in a sealed store (no site list in the clear):
+The broker signs in for you; you never see the username or password.
 
-- `form-fill-submit` — `{fields: [{target, value}], check?: [target], submit:
-  target, success_text?: [..]}`, one page.
-- `form-fill-submit-steps` — `{steps: [{fields, check?, submit}], success_text?}`,
-  page after page (email, Next, password, Sign in).
+### How a login is stored
 
-A target is `{kind: label|role|placeholder|name, name, role?}` (no CSS). A
-value is `{"text": "..."}`, `{"secret": "password"}` or `{"secret": "username"}`;
-the password must be used once. A vaulted username keeps the username out of
-the record and out of every agent's hands, like the password. A login is
-stored under the origin of the PAGE the browser is on; when the site embeds
-its form from another host, `args.frame` names that frame's https origin. `workspaces` lists the `"<org>/<workspace>"` pairs that may use it.
+A login is keyed by the ORIGIN OF THE PAGE the browser is on, and is a
+function plus its arguments, kept in a sealed store (blind-index keys, sealed
+values: no list of sites exists in the clear):
 
-1. Provisioning is the OPERATOR's: `POST /api/browser/logins` needs the
-   operator's host terminal session; an agent session gets 403. Draft the
-   login (origin, function, args, workspaces) and ask the operator to store it.
-   The answer names `password_vault_name` and the `graph vault request` command
-   for the password, which the operator types in Central.
-2. Sign in: open the site's sign-in page, then `POST .../secure-login {}`. The
-   broker reads the page's origin, finds the login, types it, and answers
-   `{authenticated, human_required, reason}`. `human_required` means the site
-   asked for a verification code: the operator enters it in the viewer.
+```json
+{"origin": "https://www.chase.com",
+ "function": "form-fill-submit",
+ "args": {"fields": [{"target": {"kind": "label", "name": "Username"}, "value": {"secret": "username"}},
+                     {"target": {"kind": "name",  "name": "password"}, "value": {"secret": "password"}}],
+          "submit": {"kind": "role", "role": "button", "name": "Sign in"}},
+ "workspaces": ["personal/personal-finance"]}
+```
 
-The first store call in a session answers `202 {"reason":"approval-required",
-"approval_id"}`: the operator approves this session's use of the sign-in store
-in Central (once per session); retry after approval. The release is held by
-the browser capability, never by your session, and ends with your session.
+- `form-fill-submit`: `{fields, check?, submit, success_text?, frame?}`, one
+  page. `form-fill-submit-steps`: `{steps: [{fields, check?, submit}],
+  success_text?, frame?}`, page after page (username, Next, password, Sign in).
+- Targets: `{kind: "label"|"placeholder"|"name", name}` or `{kind: "role",
+  role, name}`. No CSS. Each must match exactly one element. A field needs no
+  name attribute and a login needs no HTML form: choose whatever is stable on
+  the EMPTY form. Labels can change (Eversource's changed with focus; Schwab's
+  embeds a remembered ID); name attributes and placeholders tend to hold.
+- Values: `{"secret": "password"}` (required, once), `{"secret": "username"}`,
+  or `{"text": "..."}` for non-secret fixed text. **Operator policy: vault
+  both the username and the password.** Neither goes in the record, a chat
+  message, a CLI argument or your output.
+- `frame`: when the site embeds its form from a login host, as Schwab embeds
+  `https://sws-gateway-nr.schwab.com` in `https://client.schwab.com`, the
+  record stays under the PAGE origin and `args.frame` names the frame's https
+  origin. The broker refuses unless the page is on the record's origin and
+  exactly one frame is on the frame origin. The frame is chosen once: a later
+  step that appears in a different frame is not followed.
+- `success_text`: optional, and dangerous if it can appear signed out. Add it
+  only for text you have seen on the signed-in page and confirmed absent from
+  the sign-in page. Never use an offer or interstitial page's text.
+- `workspaces`: the `"<org>/<workspace>"` pairs that may use it.
+
+### Provisioning (the operator's)
+
+1. Inspect the actual EMPTY sign-in form: main page or iframe (which origin),
+   targets, submit, single page or steps. Don't assume an email is the site's
+   login ID.
+2. Draft the record with secret references and send it to the operator's host
+   terminal. `POST /api/browser/logins` needs the operator's host session; your
+   session gets 403. Don't try to obtain elevated credentials. POST replaces
+   the whole record.
+3. The host's POST answers `201 {origin, stored, password_vault_name,
+   vault_rows: {password: "<row>", username: "<row>"}, provision_password}`.
+   For each entry in `vault_rows` the host runs `graph vault request <row>
+   --personal --tier audited -m "<service> <field>, used only at <origin>"`
+   and the operator types the value in Central's masked prompt. Never derive
+   or hardcode row names.
+4. Readiness: `GET /api/browser/logins?origin=<page origin>` →
+   `{origin, login, allowed_here, function, password, password_vault_name,
+   secrets: {username: bool, password: bool}}`. Ready means `login`,
+   `allowed_here` and every entry in `secrets` true. A missing deposit is
+   pending, not a failure.
+
+Any login-store call may first answer `202 {reason: "approval-required",
+approval_id}`: the operator approves, in Central and once per session, the
+release of the store's key to the browser capability. Your session never
+receives it, and it is dropped when the session ends. Retry after approval.
+That approval is separate from the credential deposits.
+
+### Signing in
+
+Open the site's sign-in page (dismiss a cookie dialog with a normal click),
+then `POST /api/browser/leases/{lease}/secure-login` with body exactly `{}`.
+The broker reads the page's origin itself, finds the login, checks, types,
+submits and answers `{authenticated, human_required, reason}`.
+
+- One attempt. Read the outcome before doing anything else. Don't retry
+  automatically.
+- `human_required: true` (`verification-required`): the site asked for a code
+  or identity check, and the lease is locked for the operator, who completes it
+  in the viewer. Don't resubmit.
+- `authenticated: true` (`password-field-gone` or `success-text`): the site
+  stopped asking for the password, on whatever page or origin it moved to
+  (Chase goes www → secure.chase.com). Confirm real account access afterwards;
+  a sign-out link alone isn't proof.
+- Other reasons: `not-provisioned`, `workspace-not-allowed`,
+  `username-not-provisioned`, `password-not-provisioned`,
+  `credential-unavailable`, `store-unavailable`, `page-not-https`,
+  `stored-login-invalid`, `origin` (page or frame not where the record says),
+  `locator` (a target didn't match exactly one element), `form-action`,
+  `field-type`, `focus`, `refused`, `next-step-timeout`, `timeout`, `error`.
+
+What the broker guarantees: before any secret exists it checks the page (and
+frame) origin and that every target matches exactly one element. Per field it
+re-checks the origin, that the form, and the submit button's formaction, post
+to that origin, that the password goes only into a password input and the
+username only into a text, email or tel input, and that focus stays on that
+field (a focus loss taints the attempt and reloads the page). Fields that
+received a secret are cleared when the attempt ends, unless the lease passed
+to the operator. It does NOT intercept or filter the site's network traffic
+(sign-ins legitimately call other origins, such as Eversource's Okta token
+exchange), and it cannot redact what a site itself displays.
+
+Chrome's own password manager is not disabled by policy. Never accept its
+"save password" offer, and don't use Chrome autofill as a sign-in mechanism.
+
+## Troubleshooting
+
+- `locator`: re-inspect the empty form; a label may have changed. Prefer the
+  name attribute or placeholder.
+- `origin` on an embedded form: the record needs `args.frame`, and the page
+  must be the record's origin.
+- A site's requests fail with no HTTP status (ERR_FAILED): note the times and
+  ask the operator to attach the network-only diagnostic listener; don't loop
+  retries.
+- A click that does nothing on a slow legacy page: the page's scripts may not
+  be wired up yet. Check the URL after the click, and if the page didn't move,
+  snapshot again and click once more.
