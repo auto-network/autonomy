@@ -8174,17 +8174,21 @@ async def api_session_uploads(request):
         return JSONResponse({"error": "invalid session name"}, status_code=400)
 
     def read() -> list[dict]:
+        # where_payload is an owned read only (peers=[]): this machine's
+        # rows, which is exactly the set the file is on.
         members = settings_ops.read_set(
-            SESSION_UPLOAD_SET_ID, org="machine",
+            SESSION_UPLOAD_SET_ID, org="machine", peers=[],
             where_payload={"target_session": tmux_name}).members
         return sorted(({"key": m.key, "payload": m.payload} for m in members),
                       key=lambda m: str((m["payload"] or {}).get("timestamp") or ""))
 
     try:
         uploads = await asyncio.to_thread(read)
-    except Exception:
+    except Exception as exc:
+        # Never an empty list: that reads as "no tiles", and hid exactly this.
         logger.warning("session uploads for %s unreadable", tmux_name, exc_info=True)
-        uploads = []
+        return JSONResponse({"error": f"uploads unreadable: {type(exc).__name__}"},
+                            status_code=500)
     return JSONResponse({"uploads": uploads})
 
 

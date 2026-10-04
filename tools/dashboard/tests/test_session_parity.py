@@ -47,20 +47,26 @@ class Row:
     #: Run before each view: the row changes state, and both views must
     #: start from the same one.
     before: object = None
+    #: What the local answer must contain (``(description, predicate)``):
+    #: two identically empty answers are "at parity" and still wrong. The
+    #: uploads route returned [] on both sides for a day because of this.
+    expect: tuple | None = None
 
 
 # Punch list: graph://3a26a5b9-dc2 t86 (auto-1003-225404), plan of record
 # graph://9642ab99-bae. Where T5a (auto-g3s4c) already fixes a row, the gap
 # says so; rebasing onto it must turn that row green.
 ROWS = [
-    Row("transcript: open", "GET", "/api/session/{p}/{s}/tail?tail_entries=50"),
+    Row("transcript: open", "GET", "/api/session/{p}/{s}/tail?tail_entries=50",
+        expect=("transcript entries", lambda j: len(j["entries"]) >= 3)),
     Row("transcript: older page", "GET",
         "/api/session/{p}/{s}/tail?tail_entries=2&before_file=test&before=400"),
     Row("transcript: forward poll", "GET",
         "/api/session/{p}/{s}/tail?after_file=test&after=0"),
     Row("session metadata", "GET", "/api/session/{s}",
         gap="needs T5a's name@machine rewrite in @remote"),
-    Row("session metadata (explicit target)", "GET", "/api/session/{n}?{m}"),
+    Row("session metadata (explicit target)", "GET", "/api/session/{n}?{m}",
+        expect=("the session", lambda j: j["session_uuid"] == f"uuid-{SESSION}")),
     Row("input: send", "POST", "/api/session/send",
         {"tmux_session": "{s}", "message": "hello from the viewer", "client_id": "c-1"},
         gap="pre-T5a bespoke remote send replies with an extra status field; "
@@ -81,14 +87,17 @@ ROWS = [
         gap="before T5a the output op is a staged-file transfer the simulator does not "
             "loop; T5a makes it an @remote route"),
     Row("turn corrections: list (explicit target)", "GET",
-        "/api/session/{n}/turn-corrections?{m}"),
+        "/api/session/{n}/turn-corrections?{m}",
+        expect=("both seeded corrections", lambda j: len(j["corrections"]) == 2)),
     Row("turn corrections: accept (explicit target)", "POST",
         f"/api/session/{{n}}/turn-corrections/{CORRECTION_ID}-b/accept?{{m}}",
         {"original_sha256": "0" * 64}, before=lambda: _seed_corrections()),
     Row("attachment & share tiles: list", "GET", "/api/session/{s}/uploads",
-        gap="needs T5a's name@machine rewrite in @remote"),
+        gap="needs T5a's name@machine rewrite in @remote",
+        expect=("the seeded share row", lambda j: [u["payload"]["filename"] for u in j["uploads"]] == ["share.txt"])),
     Row("attachment & share tiles: list (explicit target)", "GET",
-        "/api/session/{n}/uploads?{m}"),
+        "/api/session/{n}/uploads?{m}",
+        expect=("the seeded share row", lambda j: [u["payload"]["filename"] for u in j["uploads"]] == ["share.txt"])),
     Row("attachment tiles: record after send", "POST", "/api/session/{n}/uploads?{m}",
         {"uploads": [{"filename": "share.txt", "rel_path": "share.txt",
                       "timestamp": "2026-10-04T00:00:00Z"}]}),
@@ -151,6 +160,15 @@ async def _board(sim: ParitySim) -> list[dict]:
         local, remote = await sim.both(row.method, row.template, body=row.body,
                                        form=row.form, before=row.before)
         diffs = sim.differences(local, remote)
+        if row.expect is not None:
+            what, ok = row.expect
+            try:
+                good = bool(ok(local.json))
+            except Exception:
+                good = False
+            if not good:
+                diffs.insert(0, f"local answer wrong: expected {what}, got "
+                                f"{local.body[:120].decode('utf-8', 'replace')}")
         out.append({"row": row, "green": not diffs, "diffs": diffs,
                     "local": local.status, "remote": remote.status})
     return out
