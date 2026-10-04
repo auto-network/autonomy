@@ -8299,6 +8299,7 @@ async def api_session_label(request):
     return JSONResponse({"ok": True})
 
 
+@remote_api.remote("fleet", "org", session_field="tmux_name", check_is_owner=True)
 async def api_session_topics(request):
     """Set sub-topic status lines for a session card.
 
@@ -8336,6 +8337,7 @@ async def api_session_topics(request):
     return JSONResponse({"ok": True})
 
 
+@remote_api.remote("fleet", "org", session_field="tmux_name", check_is_owner=True)
 async def api_session_role(request):
     """Set or clear the explicit role for a session.
 

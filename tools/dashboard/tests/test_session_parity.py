@@ -54,8 +54,7 @@ class Row:
 
 
 # Punch list: graph://3a26a5b9-dc2 t86 (auto-1003-225404), plan of record
-# graph://9642ab99-bae. Where T5a (auto-g3s4c) already fixes a row, the gap
-# says so; rebasing onto it must turn that row green.
+# graph://9642ab99-bae.
 ROWS = [
     Row("transcript: open", "GET", "/api/session/{p}/{s}/tail?tail_entries=50",
         expect=("transcript entries", lambda j: len(j["entries"]) >= 3)),
@@ -63,29 +62,20 @@ ROWS = [
         "/api/session/{p}/{s}/tail?tail_entries=2&before_file=test&before=400"),
     Row("transcript: forward poll", "GET",
         "/api/session/{p}/{s}/tail?after_file=test&after=0"),
-    Row("session metadata", "GET", "/api/session/{s}",
-        gap="needs T5a's name@machine rewrite in @remote"),
+    Row("session metadata", "GET", "/api/session/{s}"),
     Row("session metadata (explicit target)", "GET", "/api/session/{n}?{m}",
         expect=("the session", lambda j: j["session_uuid"] == f"uuid-{SESSION}")),
     Row("input: send", "POST", "/api/session/send",
         {"tmux_session": "{s}", "message": "hello from the viewer", "client_id": "c-1"},
-        gap="pre-T5a bespoke remote send replies with an extra status field; "
-            "T5a runs the same route there"),
-    Row("control: ESC", "POST", "/api/session/{s}/interrupt", {},
-        gap="punch-list 3: /interrupt is not @remote"),
-    Row("control: Ctrl-B", "POST", "/api/session/{s}/background", {},
-        gap="punch-list 3: /background is not @remote"),
-    Row("control: rename label", "PUT", "/api/session/{s}/label", {"label": "renamed"},
-        gap="punch-list 3: /label is not @remote (and silently writes a phantom row)"),
-    Row("turn corrections: list", "GET", "/api/session/{s}/turn-corrections",
-        gap="needs T5a's name@machine rewrite in @remote"),
+        before=lambda: _clear_outbound()),
+    Row("control: ESC", "POST", "/api/session/{s}/interrupt", {}),
+    Row("control: Ctrl-B", "POST", "/api/session/{s}/background", {}),
+    Row("control: rename label", "PUT", "/api/session/{s}/label", {"label": "renamed"}),
+    Row("turn corrections: list", "GET", "/api/session/{s}/turn-corrections"),
     Row("turn corrections: dismiss", "POST",
         f"/api/session/{{s}}/turn-corrections/{CORRECTION_ID}/dismiss",
-        {"original_sha256": "0" * 64},
-        gap="needs T5a's name@machine rewrite in @remote"),
-    Row("attachment / share tile file", "GET", "/api/session/{s}/output/share.txt",
-        gap="before T5a the output op is a staged-file transfer the simulator does not "
-            "loop; T5a makes it an @remote route"),
+        {"original_sha256": "0" * 64}, before=lambda: _seed_corrections()),
+    Row("attachment / share tile file", "GET", "/api/session/{s}/output/share.txt"),
     Row("turn corrections: list (explicit target)", "GET",
         "/api/session/{n}/turn-corrections?{m}",
         expect=("both seeded corrections", lambda j: len(j["corrections"]) == 2)),
@@ -93,7 +83,6 @@ ROWS = [
         f"/api/session/{{n}}/turn-corrections/{CORRECTION_ID}-b/accept?{{m}}",
         {"original_sha256": "0" * 64}, before=lambda: _seed_corrections()),
     Row("attachment & share tiles: list", "GET", "/api/session/{s}/uploads",
-        gap="needs T5a's name@machine rewrite in @remote",
         expect=("the seeded share row", lambda j: [u["payload"]["filename"] for u in j["uploads"]] == ["share.txt"])),
     Row("attachment & share tiles: list (explicit target)", "GET",
         "/api/session/{n}/uploads?{m}",
@@ -101,8 +90,7 @@ ROWS = [
     Row("attachment tiles: record after send", "POST", "/api/session/{n}/uploads?{m}",
         {"uploads": [{"filename": "share.txt", "rel_path": "share.txt",
                       "timestamp": "2026-10-04T00:00:00Z"}]}),
-    Row("identity refresh", "POST", "/api/session/{s}/request-identity-refresh", {},
-        gap="needs T5a's name@machine rewrite in @remote"),
+    Row("identity refresh", "POST", "/api/session/{s}/request-identity-refresh", {}),
     Row("identity refresh (explicit target)", "POST",
         "/api/session/{n}/request-identity-refresh?{m}", {}),
     Row("composer: attach a file", "POST", "/api/upload",
@@ -112,16 +100,21 @@ ROWS = [
     Row("Design Studio / mission buttons", "POST", "/api/session-contributions",
         {"session_ids": ["{s}"]},
         gap="session-contributions resolves names on this machine only"),
-    Row("card: nag on", "PUT", "/api/session/{s}/nag", {"interval": 10},
-        gap="punch-list 5: needs T5a's name@machine rewrite; the card offers only Close"),
+    Row("card: nag on", "PUT", "/api/session/{s}/nag", {"interval": 10}),
     Row("card: nag on (explicit target)", "PUT", "/api/session/{n}/nag?{m}",
         {"enabled": True, "interval": 10}),
     Row("card: nag off (explicit target)", "DELETE", "/api/session/{n}/nag?{m}"),
-    Row("card: topics", "PUT", "/api/session/{s}/topics", {"topics": ["a", "b"]},
-        gap="not @remote"),
-    Row("card: role", "PUT", "/api/session/{s}/role", {"role": "builder"},
-        gap="not @remote"),
+    Row("card: topics", "PUT", "/api/session/{s}/topics", {"topics": ["a", "b"]}),
+    Row("card: role", "PUT", "/api/session/{s}/role", {"role": "builder"}),
 ]
+
+
+def _clear_outbound() -> None:
+    """The same client message id twice is a duplicate by design; each view
+    sends it as new."""
+    from tools.dashboard import pending_outbound
+
+    pending_outbound.clear_session(SESSION)
 
 
 def _seed_corrections() -> None:
@@ -240,8 +233,8 @@ EVENT_ROWS = [
              gap="approval:pending is not forwarded (T5b)"),
     # Last: it ends the session. Its event is the monitor's real terminal card.
     EventRow("session ended", "session:ended", "TERMINAL",
-             gap="Home republishes tmux_session as 'sse-ended:X@pub'; fixed by "
-                 "auto-1004-001157 0001 (Home 09383c770), green on rebase"),
+             gap="Home rewrites the ending's id ('sse-ended:X' locally) to X@machine; "
+                 "tmux_session is right since 09383c770 (asked auto-1004-001157)"),
 ]
 
 
