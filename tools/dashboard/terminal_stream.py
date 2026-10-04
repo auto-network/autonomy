@@ -36,7 +36,7 @@ import struct
 import subprocess
 import termios
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +56,13 @@ class Attachment:
     master_fd: int
     proc: subprocess.Popen
     read_only: bool
+    #: Numbered input: the next batch to apply, and batches that arrived
+    #: ahead of it. Lets the browser keep several posts in flight and retry
+    #: one whose answer it never saw, while each batch is typed exactly once
+    #: and in order.
+    next_seq: int = 0
+    early: dict = field(default_factory=dict)
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
 #: Open attachments on this machine, by id. Ids are 128-bit random: holding
@@ -128,6 +135,42 @@ async def write(att: Attachment, data: bytes, *, deadline_s: float = 2.0) -> Non
             if loop.time() > end:
                 raise TimeoutError("terminal input not accepted in time")
             await asyncio.sleep(0.005)
+
+
+#: How far ahead of the next expected batch an input may arrive. The browser
+#: keeps a handful in flight; anything further is a broken client.
+MAX_EARLY = 64
+
+
+async def write_numbered(att: Attachment, seq: int, data: bytes) -> str:
+    """Batch *seq* of this attachment's input: ``"typed"`` (it went in),
+    ``"duplicate"`` (already typed or already held -- a retry), ``"held"``
+    (it arrived before an earlier batch and is typed when that one is).
+    ``att.next_seq`` afterwards is how far typing has got: every batch below
+    it is in. A held batch leaves ``early`` only once its write succeeded,
+    and every call tries the held ones again, so a failed write of a held
+    batch is retried, never lost (review of 0007)."""
+    async with att.lock:
+        if seq < att.next_seq or seq in att.early:
+            outcome = "duplicate"
+        elif seq > att.next_seq:
+            if seq - att.next_seq > MAX_EARLY:
+                raise ValueError("input batch too far ahead")
+            att.early[seq] = data
+            outcome = "held"
+        else:
+            await write(att, data)
+            att.next_seq += 1
+            outcome = "typed"
+        try:
+            while att.next_seq in att.early:
+                await write(att, att.early[att.next_seq])
+                del att.early[att.next_seq]
+                att.next_seq += 1
+        except (OSError, TimeoutError):
+            logger.warning("terminal: held input for %s not written yet; next call retries",
+                           att.id[:8], exc_info=True)
+        return outcome
 
 
 def close(att: Attachment, *, wait: bool = True) -> None:

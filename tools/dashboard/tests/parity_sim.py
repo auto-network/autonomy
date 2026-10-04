@@ -534,10 +534,17 @@ class FakeTmux:
 #: pieces, requests do not. The loopback has no wire, so it enforces the bound
 #: itself -- without it a 1 MB attachment "worked" here and failed in
 #: production (operator, 2026-10-04).
+#: The real envelope (sealing, record framing, the connector's request
+#: wrapper) is larger than the {op, body} JSON measured here; this margin
+#: keeps the simulator from passing a request the wire would refuse (review
+#: of 59ac29f3e).
+ENVELOPE_MARGIN_BYTES = 4096
+
+
 def _max_request_bytes() -> int:
     from tools.network.relaykit.fleet_stream_wire import FLEET_STREAM_MAX_MESSAGE
 
-    return FLEET_STREAM_MAX_MESSAGE
+    return FLEET_STREAM_MAX_MESSAGE - ENVELOPE_MARGIN_BYTES
 
 
 def _bound_requests(monkeypatch) -> None:

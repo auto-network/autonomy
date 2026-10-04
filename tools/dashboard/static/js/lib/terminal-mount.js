@@ -187,43 +187,92 @@
   //   GET  /api/terminal/<s>/stream -- server-sent events: `attached` {id},
   //        `data` (base64 output), `exit`. One tmux attach per stream.
   //   POST /api/terminal/<s>/input  -- {id, data} keystrokes, {id, rows, cols}.
-  // Keystrokes are batched (~8 ms) and sent strictly in order. A dropped
-  // stream reconnects by itself (EventSource) as a fresh attach; tmux redraws.
+  // Keystrokes are batched (~8 ms), numbered, and typed exactly once in order
+  // with several posts in flight. A dropped stream reconnects by itself
+  // (EventSource) as a fresh attach; tmux redraws.
   // handlers: onOpen(info), onData(Uint8Array), onClose(reason), onStatus(s).
   window.openTerminalLink = function (tmuxName, handlers, dims) {
     handlers = handlers || {};
     var base = '/api/terminal/' + encodeURIComponent(tmuxName);
     var size = dims || { rows: 40, cols: 120 };
-    var id = null, closed = false, pending = '', timer = null, posting = false;
+    var id = null, closed = false, pending = '', timer = null;
     var es = null;
+    // Numbered input: batch n of an attachment is typed exactly once and in
+    // order (the server holds early arrivals and ignores repeats), so up to
+    // MAX_IN_FLIGHT posts run at once and a post whose answer was lost is
+    // simply sent again. Batches never confirmed when the attachment changes
+    // are carried to the next one.
+    var MAX_IN_FLIGHT = 4;
+    var nextSeq = 0, inFlight = 0, unacked = [];
 
-    function post(body) {
+    function post(body, attachment) {
       return fetch(base + '/input', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(Object.assign({ id: id }, body)),
+        body: JSON.stringify(Object.assign({ id: attachment || id }, body)),
       });
     }
+    // Below the server's per-post input limit, so no batch is refused for size.
+    var MAX_BATCH = 64 * 1024;
     function flush() {
       timer = null;
-      if (posting || !id || !pending) return;
-      var data = pending;
-      pending = '';
-      posting = true;
-      post({ data: data }).then(function (res) {
-        if (res && res.status === 404) {
+      while (id && pending && inFlight < MAX_IN_FLIGHT) {
+        var batch = { seq: nextSeq++, data: pending.slice(0, MAX_BATCH), id: id };
+        pending = pending.slice(MAX_BATCH);
+        unacked.push(batch);
+        send(batch);
+      }
+    }
+    function drop(batch) {
+      unacked = unacked.filter(function (b) { return b !== batch; });
+    }
+    function send(batch) {
+      inFlight++;
+      var retry = false;
+      post({ seq: batch.seq, data: batch.data }, batch.id).then(function (res) {
+        if (batch.id !== id) return;              // an earlier attachment's
+        if (res && res.ok) {
+          // Only what was TYPED is confirmed: every batch below the server's
+          // next_seq. A "held" batch stays until an earlier one lands.
+          return res.json().then(function (body) {
+            var typed = Number(body && body.next_seq);
+            if (!isFinite(typed)) { drop(batch); return; }
+            unacked = unacked.filter(function (b) { return b.seq >= typed; });
+          }, function () { drop(batch); });
+        }
+        var status = res ? res.status : 0;
+        if (status === 404) {
           // This attachment is unknown where the post landed (the dashboard
-          // process changed hands): keep the keystrokes, attach again, and
-          // send them on the new attachment.
-          pending = data + pending;
+          // process changed hands): attach again; unconfirmed input follows.
+          reconnect();
+        } else if (status >= 500) {
+          retry = true;
+        } else if (status === 403) {
+          drop(batch);                            // a read-only terminal
+        } else {
+          // Refused for good (4xx): drop it, and attach again so numbering
+          // restarts without a gap the next batches would wait behind.
+          drop(batch);
           reconnect();
         }
-      }).catch(function () {
-        pending = data + pending;   // not sent; the next attachment takes it
+      }, function () {
+        retry = batch.id === id;                  // the network: try again
       }).then(function () {
-        posting = false;
-        if (pending) flush();
+        inFlight--;
+        if (retry) {
+          setTimeout(function () { if (batch.id === id) send(batch); }, 150);
+        }
+        flush();
       });
+    }
+    function attached(newId) {
+      // Unconfirmed batches of the old attachment, then what is still
+      // waiting, become the new attachment's first input.
+      pending = unacked.map(function (b) { return b.data; }).join('') + pending;
+      unacked = [];
+      nextSeq = 0;
+      id = newId;
+      flush();
     }
     function reconnect() {
       if (closed) return;
@@ -238,10 +287,9 @@
       es.addEventListener('attached', function (e) {
         var info = {};
         try { info = JSON.parse(e.data); } catch (_) {}
-        id = info.id || null;
         if (handlers.onOpen) handlers.onOpen(info);
-        if (id) post({ rows: size.rows, cols: size.cols }).catch(function () {});
-        flush();
+        if (info.id) post({ rows: size.rows, cols: size.cols }, info.id).catch(function () {});
+        attached(info.id || null);
       });
       es.addEventListener('data', function (e) {
         if (handlers.onData) handlers.onData(b64Bytes(e.data));

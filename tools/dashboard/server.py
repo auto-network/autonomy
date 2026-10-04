@@ -12786,9 +12786,11 @@ async def api_terminal_stream(request):
 
 @remote_api.remote("fleet", "org", session_field="tmux_name")
 async def api_terminal_input(request):
-    """POST /api/terminal/{tmux_name}/input -- ``{id, data?, rows?, cols?}``:
-    keystrokes (UTF-8 text) and/or a resize for one attachment of this
-    session. A read-only attachment takes resizes only."""
+    """POST /api/terminal/{tmux_name}/input -- ``{id, seq?, data?, rows?,
+    cols?}``: keystrokes (UTF-8 text) and/or a resize for one attachment of
+    this session. With ``seq`` (0, 1, 2... per attachment) each batch is typed
+    exactly once and in order however posts arrive or are retried. A
+    read-only attachment takes resizes only."""
     from tools.dashboard import terminal_stream
 
     refused = _terminal_refused(request)
@@ -12815,9 +12817,15 @@ async def api_terminal_input(request):
         if len(raw) > terminal_stream.MAX_INPUT_BYTES:
             return JSONResponse({"error": "input too large"}, status_code=413)
         try:
-            await terminal_stream.write(att, raw)
+            if body.get("seq") is None:
+                await terminal_stream.write(att, raw)
+                return JSONResponse({"ok": True})
+            outcome = await terminal_stream.write_numbered(att, int(body["seq"]), raw)
+        except (TypeError, ValueError) as exc:
+            return JSONResponse({"error": f"bad input batch: {exc}"}, status_code=400)
         except (OSError, TimeoutError) as exc:
             return JSONResponse({"error": f"terminal input failed: {exc}"}, status_code=409)
+        return JSONResponse({"ok": True, "input": outcome, "next_seq": att.next_seq})
     return JSONResponse({"ok": True})
 
 

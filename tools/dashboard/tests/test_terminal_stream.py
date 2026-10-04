@@ -201,3 +201,64 @@ def test_only_the_owner_may_upload_into_an_org_session(monkeypatch):
     assert refused is not None and refused.status_code == 403
     assert json.loads(refused.body)["refusal"] == remote_api.NOT_OWNER
     assert asyncio.run(remote_api.enforce(rule, request, caller("owner-pub"))) is None
+
+
+def test_numbered_input_is_typed_once_and_in_order():
+    """Several posts in flight arrive in any order and may be retried; each
+    batch is typed exactly once, in order."""
+    import os
+    import time
+
+    async def go():
+        att = terminal_stream.open_attachment(SESSION, 24, 80, read_only=False,
+                                              argv=["sh", "-c", "stty -echo; cat"])
+        time.sleep(0.2)
+        try:
+            assert await terminal_stream.write_numbered(att, 1, b"B") == "held"
+            assert await terminal_stream.write_numbered(att, 0, b"A") == "typed"
+            assert await terminal_stream.write_numbered(att, 0, b"A") == "duplicate"
+            assert await terminal_stream.write_numbered(att, 1, b"B") == "duplicate"
+            assert await terminal_stream.write_numbered(att, 2, b"C\n") == "typed"
+            out, deadline = b"", time.time() + 5
+            while b"ABC" not in out and time.time() < deadline:
+                try:
+                    out += os.read(att.master_fd, 4096)
+                except BlockingIOError:
+                    await asyncio.sleep(0.02)
+            assert b"ABC" in out and out.count(b"A") == 1, out
+            with pytest.raises(ValueError):
+                await terminal_stream.write_numbered(att, 3 + terminal_stream.MAX_EARLY + 1, b"x")
+        finally:
+            terminal_stream.close(att)
+
+    asyncio.run(go())
+
+
+def test_a_held_batch_whose_write_fails_is_kept_and_retried(monkeypatch):
+    """Review of 0007: batch 1 held, batch 0 typed, the write of batch 1
+    raises -- batch 0 still answers "typed", batch 1 stays held, and the next
+    call types it."""
+    real_write = terminal_stream.write
+    fail = {"B": True}
+
+    async def flaky(att, data, **kw):
+        if data == b"B" and fail["B"]:
+            fail["B"] = False
+            raise OSError("pty full")
+        return await real_write(att, data, **kw)
+
+    monkeypatch.setattr(terminal_stream, "write", flaky)
+
+    async def go():
+        att = terminal_stream.open_attachment(SESSION, 24, 80, read_only=False,
+                                              argv=["sh", "-c", "stty -echo; cat"])
+        try:
+            assert await terminal_stream.write_numbered(att, 1, b"B") == "held"
+            assert await terminal_stream.write_numbered(att, 0, b"A") == "typed"
+            assert att.next_seq == 1 and 1 in att.early, "B kept after its failed write"
+            assert await terminal_stream.write_numbered(att, 1, b"B") == "duplicate"
+            assert att.next_seq == 2 and not att.early, "the retry typed it"
+        finally:
+            terminal_stream.close(att)
+
+    asyncio.run(go())
