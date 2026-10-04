@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Passkey diagnostics</title>
+<style>
+  body { font: 15px/1.4 -apple-system, system-ui, sans-serif; background: #0f1218; color: #e6e8ee; margin: 0; padding: 16px; }
+  h1 { font-size: 20px; margin: 0 0 8px; }
+  h2 { font-size: 16px; margin: 0 0 4px; }
+  p { color: #aab1c0; margin: 4px 0 12px; }
+  .card { border: 1px solid #2a3140; border-radius: 12px; padding: 12px; margin: 12px 0; }
+  .meta { color: #8a93a6; font-size: 13px; margin-bottom: 8px; }
+  button { font: inherit; background: #5b5fe8; color: #fff; border: 0; border-radius: 10px; padding: 10px 14px; }
+  button:disabled { opacity: .5; }
+  .out { margin-top: 10px; font-size: 13px; }
+  .line { display: flex; justify-content: space-between; gap: 12px; padding: 3px 0; border-bottom: 1px solid #1d2330; }
+  .k { color: #8a93a6; }
+  .v { font-family: ui-monospace, Menlo, monospace; text-align: right; word-break: break-all; }
+</style>
+</head>
+<body>
+<h1>Passkey diagnostics</h1>
+<p>Each button signs in with one passkey and compares the keys it produces with the keys stored when it was enrolled. Nothing is changed.</p>
+<div id="diag"></div>
+<script type="module" src="/static/js/passkey-diagnostics.js"></script>
+</body>
+</html>
