@@ -173,27 +173,80 @@ def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
+def _this_machine_id() -> str | None:
+    """This machine's fleet id, or None before it has one."""
+    from tools.dashboard import service_publication
+
+    try:
+        return service_publication._read_local_machine_id()
+    except Exception:
+        return None
+
+
+def _served_tailnet_names(cert_path=None) -> list[str]:
+    from tools.dashboard import tls_certificate
+
+    try:
+        facts = (tls_certificate.read_certificate(cert_path) if cert_path is not None
+                 else tls_certificate.read_certificate())
+    except Exception:
+        return []
+    return [name.rstrip(".").lower() for name in (facts.names if facts else ())
+            if name.endswith(".ts.net")]
+
+
+def _legacy_row_is_ours(payload: dict, cert_path=None) -> bool:
+    """Whether a row at the legacy shared key was written by THIS machine: its
+    Tailnet origin (or, for the relay mode, the local origin it was published
+    from) is a name this machine's own certificate serves. A row that cannot be
+    attributed — a local-mode address, another machine's name — is not ours."""
+    names = _served_tailnet_names(cert_path)
+    if not names:
+        return False
+    candidates = [payload.get("origin")]
+    if payload.get("mode") == "autonomy":
+        candidates = [payload.get("local_origin")]
+    return any(isinstance(origin, str) and _host_of(origin) in names for origin in candidates)
+
+
+def _read_row(key: str) -> dict | None:
+    from tools.graph import settings_ops
+    from tools.graph.schemas.dashboard_remote_access import REMOTE_ACCESS_SET_ID
+
+    row = settings_ops.read_set_key(REMOTE_ACCESS_SET_ID, key, org=None, peers=[])
+    if row is None or not isinstance(row.get("payload"), dict):
+        return None
+    return dict(row["payload"])
+
+
 def record(payload: dict) -> dict:
-    """Write the operator's remote-access row (personal-homed singleton)."""
+    """Write this machine's remote-access row, keyed by its fleet machine id
+    (the legacy shared key only before the machine has one)."""
     from tools.graph import settings_ops
     from tools.graph.schemas.dashboard_remote_access import (
         REMOTE_ACCESS_KEY, REMOTE_ACCESS_REVISION, REMOTE_ACCESS_SET_ID)
 
-    settings_ops.write_by_key(REMOTE_ACCESS_SET_ID, REMOTE_ACCESS_REVISION, REMOTE_ACCESS_KEY,
-                              payload, org=None)
+    settings_ops.write_by_key(REMOTE_ACCESS_SET_ID, REMOTE_ACCESS_REVISION,
+                              _this_machine_id() or REMOTE_ACCESS_KEY, payload, org=None)
     _invalidate_status()
     return dict(payload)
 
 
 def current() -> dict | None:
-    """The recorded remote-access row, or None before onboarding chose."""
-    from tools.graph import settings_ops
-    from tools.graph.schemas.dashboard_remote_access import REMOTE_ACCESS_KEY, REMOTE_ACCESS_SET_ID
+    """This machine's recorded remote-access row, or None before onboarding
+    chose. A legacy row at the shared key counts only when it is attributably
+    this machine's (:func:`_legacy_row_is_ours`): it replicated to every
+    machine, and on all but its writer it names another machine's origin."""
+    from tools.graph.schemas.dashboard_remote_access import REMOTE_ACCESS_KEY
 
-    row = settings_ops.read_set_key(REMOTE_ACCESS_SET_ID, REMOTE_ACCESS_KEY, org=None, peers=[])
-    if row is None or not isinstance(row.get("payload"), dict):
-        return None
-    return dict(row["payload"])
+    machine_id = _this_machine_id()
+    if machine_id is None:
+        return _read_row(REMOTE_ACCESS_KEY)
+    own = _read_row(machine_id)
+    if own is not None:
+        return own
+    legacy = _read_row(REMOTE_ACCESS_KEY)
+    return legacy if legacy is not None and _legacy_row_is_ours(legacy) else None
 
 
 # ── where a request came from ─────────────────────────────────────────────
@@ -630,6 +683,16 @@ def seed_origin_from_certificate(*, environ=None, cert_path=None) -> dict | None
     env = os.environ if environ is None else environ
     try:
         if current() is not None:
+            _adopt_legacy_row(cert_path)
+            return None
+        # A legacy shared row this machine cannot attribute may still be its
+        # own onboarding choice when it is a local or relay row: those carry
+        # no Tailnet name to tell whose they are. Seeding Tailscale would
+        # silently replace that choice, so leave it for onboarding to ask
+        # again. A Tailscale row whose name this certificate does not serve is
+        # provably another machine's, so this machine seeds its own origin.
+        legacy = _read_row(_legacy_key()) if _this_machine_id() is not None else None
+        if legacy is not None and legacy.get("mode") != "tailscale":
             return None
     except Exception:
         return None
@@ -653,6 +716,28 @@ def seed_origin_from_certificate(*, environ=None, cert_path=None) -> dict | None
                        "published_at": _utc_now()})
     except Exception:
         return None
+
+
+def _legacy_key() -> str:
+    from tools.graph.schemas.dashboard_remote_access import REMOTE_ACCESS_KEY
+
+    return REMOTE_ACCESS_KEY
+
+
+def _adopt_legacy_row(cert_path=None) -> dict | None:
+    """Copy the legacy shared row to this machine's own key when it is this
+    machine's (once, at startup), so the fleet can discover the origin under
+    the machine id. The legacy row is left in place: the other machines
+    already ignore it, and an unmigrated writer still reads it."""
+    from tools.graph.schemas.dashboard_remote_access import REMOTE_ACCESS_KEY
+
+    machine_id = _this_machine_id()
+    if machine_id is None or _read_row(machine_id) is not None:
+        return None
+    legacy = _read_row(REMOTE_ACCESS_KEY)
+    if legacy is None or not _legacy_row_is_ours(legacy, cert_path):
+        return None
+    return record(legacy)
 
 
 def _tailnet_origin_verified_or_false(origin: str, cert_path=None) -> bool:

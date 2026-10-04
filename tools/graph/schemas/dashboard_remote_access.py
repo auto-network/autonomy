@@ -1,9 +1,18 @@
-"""How the operator reaches this dashboard from elsewhere (graph://c9d72ea4-feb §10).
+"""How the operator reaches each dashboard from elsewhere (graph://c9d72ea4-feb §10).
 
-One row per operator, ``personal``-homed so every machine of the fleet sees
-the same answer: which reach mode onboarding chose (the Autonomy Network relay,
-Tailscale, or local only) and the origin every link to this dashboard should
-use (auto-w622e). For the relay mode the row also names the reservation the
+One row per MACHINE, keyed by its fleet ``machine_id``: which reach mode
+onboarding chose on that machine (the Autonomy Network relay, Tailscale, or
+local only) and the origin every link to that machine's dashboard should use
+(auto-w622e). The set is ``personal``-homed, so every machine of the fleet
+can discover every other machine's origin.
+
+This was ``@singleton(key="default")``, and that cardinality was the defect:
+the origin is a fact about ONE machine, but the row replicated fleet-wide, so
+each machine's write overwrote the others' and every machine linked to
+whichever origin was written last. A row still at ``default`` is a legacy row
+(or a machine not yet enrolled in a fleet); a machine adopts it only when its
+origin is one this machine's own certificate serves
+(tools/dashboard/remote_access.current). For the relay mode the row also names the reservation the
 dashboard is published under. The gate section (the passkey helper's
 enrollment state) is added by the helper's own bead; nothing here is a secret.
 """
@@ -19,12 +28,13 @@ from .registry import (
     SettingSchema,
     field,
     home,
+    keyed_per_entity,
     publication_band,
-    singleton,
 )
 
 REMOTE_ACCESS_SET_ID = "autonomy.dashboard.remote-access"
 REMOTE_ACCESS_REVISION = 1
+#: The key before a machine has a fleet id, and the legacy singleton key.
 REMOTE_ACCESS_KEY = "default"
 
 REACH_MODES = ("autonomy", "tailscale", "local")
@@ -38,16 +48,24 @@ SYNOPSIS = {
 # scheme://host[:port], the host a DNS name, an IPv4 literal or a bracketed IPv6 literal.
 _ORIGIN_RE = re.compile(r"^https?://(?:\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.\-]+)(?::\d{1,5})?$")
 _APP_LABEL_RE = re.compile(r"^(?![a-z0-9]{2}--)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
+_MACHINE_ID_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
 @home("personal")
 @publication_band(max="raw")
-@singleton(key=REMOTE_ACCESS_KEY)
+@keyed_per_entity(key_strategy="machine_id")
 class DashboardRemoteAccessV1(SettingSchema):
     """The reach mode onboarding recorded and the origin links must use."""
 
     set_id = REMOTE_ACCESS_SET_ID
     schema_revision = REMOTE_ACCESS_REVISION
+
+    @classmethod
+    def validate_member_key(cls, key: str) -> None:
+        if key != REMOTE_ACCESS_KEY and not _MACHINE_ID_RE.fullmatch(key or ""):
+            raise SchemaValidationError(
+                f"{cls.__name__}: key is the machine's 64-hex fleet machine_id "
+                f"(or {REMOTE_ACCESS_KEY!r} before it has one), got {key!r}")
 
     mode: str = field(required=True, description="autonomy (relay), tailscale, or local.")
     origin: str = field(
