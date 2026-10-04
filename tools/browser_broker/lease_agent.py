@@ -292,9 +292,14 @@ def validate_command(body: Any) -> tuple[str, dict]:
 def exact_origin(value: str) -> Optional[tuple[str, str, int]]:
     """``(scheme, host, port)`` of an origin or URL, or None. A bare hostname
     (how a credential's origin is stored) means ``https://<host>:443``."""
-    if not isinstance(value, str) or not value:
+    if not isinstance(value, str) or not value or "\\" in value:
+        # A backslash is a path separator to browsers (WHATWG) but not to
+        # urlparse: https://evil.example\@good.example/ is evil.example to
+        # Chrome and good.example here. Refuse rather than disagree.
         return None
     parsed = urlparse(value if "://" in value else f"https://{value}")
+    if parsed.username is not None or parsed.password is not None:
+        return None  # userinfo: never part of an origin we act on
     if not parsed.hostname or parsed.scheme not in ("http", "https"):
         return None
     try:
@@ -1092,7 +1097,7 @@ class LeaseAgent(BrowserController):
                     and not same_https_origin(request.url, origin):
                 route.abort()  # a submission (or navigation) to another origin
             else:
-                route.continue_()
+                route.fallback()  # any other handler, else the network
 
         page.route("**/*", guard)
         tainted = False
@@ -1120,6 +1125,13 @@ class LeaseAgent(BrowserController):
                 submit = self._login_target(page, step["submit"])
                 if submit.count() != 1:
                     return {"authenticated": False, "reason": "locator"}
+                # A submit button's formaction overrides its form's action.
+                submit_action = submit.evaluate(
+                    "el => el.hasAttribute('formaction') ? el.formAction"
+                    " : (el.form ? (el.form.getAttribute('action') === null ? location.href"
+                    " : el.form.action) : location.href)")
+                if not same_https_origin(submit_action, origin):
+                    return {"authenticated": False, "reason": "form-action"}
                 self._human_click(page, submit, 5000)
             outcome = self._login_wait(page, req)
             handover = outcome.get("human_required", False)

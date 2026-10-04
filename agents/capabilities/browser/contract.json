@@ -98,7 +98,7 @@
         },
         {
             "name": "provision_login",
-            "summary": "Store the login function for an origin in the sealed sign-in store: POST /api/browser/logins {origin, function, args, workspaces}. Returns the vault name the operator types the password into (graph vault request ... --personal --tier audited).",
+            "summary": "OPERATOR ONLY (the operator's host terminal session; agent sessions get 403): store the login function for an origin in the sealed sign-in store, POST /api/browser/logins {origin, function, args, workspaces}. Returns the vault name the password goes to.",
             "input_schema": {
                 "type": "object",
                 "properties": {

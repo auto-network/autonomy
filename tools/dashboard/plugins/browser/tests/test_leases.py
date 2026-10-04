@@ -815,8 +815,10 @@ def test_the_first_use_in_a_session_asks_the_operator(signin, monkeypatch):
     lease_id, _, _, state, reads, calls, _ = signin
     state["grant"] = False
     filed = []
+    monkeypatch.setattr(routes, "_session_principal",
+                        lambda auth, session: type("P", (), {"subject": session})())
     monkeypatch.setattr(routes, "_request_grant",
-                        lambda auth, scope, address: filed.append((scope.session, address)) or "apr-1")
+                        lambda principal, address: filed.append((principal.subject, address)) or "apr-1")
     status, body = _call(routes.secure_login, "owner", lease_id, {})
     assert status == 202 and body["reason"] == "approval-required" and body["approval_id"] == "apr-1"
     assert filed == [("auto-owner", "STOREADDR")] and reads == []
@@ -876,7 +878,9 @@ def test_provisioning_stores_the_login_and_names_the_password_row(signin):
     _, _, login_store, _, _, _, _ = signin
     body = {"origin": "https://www.eversource.com", "function": "form-fill-submit",
             "args": RECORD["args"], "workspaces": ["personal/personal-finance"]}
-    status, reply = _call(routes.provision_login, "owner", body)
+    from tools.dashboard import api_auth
+    operator = api_auth.ApiPrincipal(api_auth.ApiPrincipalKind.LOCAL_SESSION, subject="host-terminal")
+    status, reply = _call(routes.provision_login, operator, body)
     assert status == 201 and reply["stored"] is True
     assert reply["origin"] == "https://www.eversource.com:443"
     assert reply["password_vault_name"] == "kblind-www.eversource.com"
@@ -889,7 +893,7 @@ def test_provisioning_stores_the_login_and_names_the_password_row(signin):
                 {**body, "args": {"fields": [{"target": {"kind": "label", "name": "E"},
                                               "value": {"text": "u"}}],
                                   "submit": {"kind": "label", "name": "Go"}}}):
-        assert _call(routes.provision_login, "owner", bad)[0] == 400
+        assert _call(routes.provision_login, operator, bad)[0] == 400
 
 
 def _locked(ready_lease, holder, age_s):
@@ -981,3 +985,33 @@ def test_sign_in_keeps_the_lock_when_the_agent_unlock_is_unconfirmed(signin, mon
     monkeypatch.setattr(containers, "agent_request", no_unlock)
     _call(routes.secure_login, "owner", lease_id, {})
     assert (store.get(h).state, store.get(h).lock_holder) == ("locked", "privileged")
+
+
+
+@pytest.mark.parametrize("kind,org,expected", [
+    ("org_session", "personal", 403),      # an agent: never writes the allowlist that gates it
+    ("compatibility", None, 401),          # no credential
+    ("operator_cookie", None, 403),        # the operator, but no session to hold the release
+])
+def test_only_the_operators_host_session_may_provision(monkeypatch, kind, org, expected):
+    import asyncio
+
+    from starlette.requests import Request
+
+    from tools.dashboard import api_auth, unlock_routes
+
+    monkeypatch.setattr(unlock_routes, "gate_enforced", lambda: True)
+    called = []
+    monkeypatch.setattr(routes, "provision_login", lambda *a: called.append(a) or (201, {}))
+    principal = (api_auth.COMPATIBILITY_PRINCIPAL if kind == "compatibility" else
+                 api_auth.ApiPrincipal(api_auth.ApiPrincipalKind(kind),
+                                       subject=None if kind == "operator_cookie" else "auto-agent",
+                                       org=org))
+    scope = {"type": "http", "method": "POST", "path": "/api/browser/logins", "headers": [],
+             "query_string": b"", "state": {"api_principal": principal}}
+
+    async def receive():
+        return {"type": "http.request", "body": b"{}"}
+
+    response = asyncio.run(routes.post_login(Request(scope, receive)))
+    assert response.status_code == expected and called == []

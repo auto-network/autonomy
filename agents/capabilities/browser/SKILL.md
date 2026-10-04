@@ -72,10 +72,11 @@ A target is `{kind: label|role|placeholder|name, name, role?}` (no CSS). A
 value is `{"text": "..."}` or `{"secret": "password"}`; the password must be
 used once. `workspaces` lists the `"<org>/<workspace>"` pairs that may use it.
 
-1. Provision once: `POST /api/browser/logins` with the login. The answer names
-   `password_vault_name`; run the `provision_password` command it gives
-   (`graph vault request <name> --personal --tier audited -m "<service>
-   password for <username>"`) and the operator types the password in Central.
+1. Provisioning is the OPERATOR's: `POST /api/browser/logins` needs the
+   operator's host terminal session; an agent session gets 403. Draft the
+   login (origin, function, args, workspaces) and ask the operator to store it.
+   The answer names `password_vault_name` and the `graph vault request` command
+   for the password, which the operator types in Central.
 2. Sign in: open the site's sign-in page, then `POST .../secure-login {}`. The
    broker reads the page's origin, finds the login, types it, and answers
    `{authenticated, human_required, reason}`. `human_required` means the site

@@ -315,37 +315,42 @@ _PENDING_GRANTS: dict = {}
 _GRANT_REUSE_S = 900
 
 
-def _request_grant(authorization, scope, address: str) -> str:
-    """File (or reuse) the operator approval that releases the sign-in store's
-    sealed index to the browser capability for this session."""
-    filed = _PENDING_GRANTS.get(scope.session)
-    if filed and time.time() - filed[1] < _GRANT_REUSE_S:
-        return filed[0]
+def _session_principal(authorization, session: str):
+    """The vault_open requester for a session bearer (an org or local session)."""
     import hashlib
 
     from tools.dashboard import api_auth
-    from tools.dashboard.approvals_routes import _approval_http_bridge
     from tools.dashboard.dao import auth_db
-    from tools.graph.schemas.vault_credential import VAULT_SECURED_SET_ID
 
     resolved = auth_db.resolve_token(hashlib.sha256((authorization or "")[7:].encode()).hexdigest())
     token_org = resolved[1] if resolved else None
-    principal = api_auth.ApiPrincipal(
+    return api_auth.ApiPrincipal(
         api_auth.ApiPrincipalKind.ORG_SESSION if token_org else api_auth.ApiPrincipalKind.LOCAL_SESSION,
-        subject=scope.session, org=token_org or None)
+        subject=session, org=token_org or None)
+
+
+def _request_grant(principal, address: str) -> str:
+    """File (or reuse) the operator approval that releases the sign-in store's
+    sealed index to the browser capability for this session."""
+    filed = _PENDING_GRANTS.get(principal.subject)
+    if filed and time.time() - filed[1] < _GRANT_REUSE_S:
+        return filed[0]
+    from tools.dashboard.approvals_routes import _approval_http_bridge
+    from tools.graph.schemas.vault_credential import VAULT_SECURED_SET_ID
+
     approval_id = _approval_http_bridge().create(
         "vault_open", principal,
         {"set_id": VAULT_SECURED_SET_ID, "key": address, "deliver_to": "browser"})
-    _PENDING_GRANTS[scope.session] = (approval_id, time.time())
+    _PENDING_GRANTS[principal.subject] = (approval_id, time.time())
     return approval_id
 
 
-def _grant_reply(authorization, scope, needed) -> tuple[int, dict]:
+def _grant_reply(principal, needed) -> tuple[int, dict]:
     try:
-        approval_id = _request_grant(authorization, scope, needed.address)
+        approval_id = _request_grant(principal, needed.address)
     except Exception as exc:
         logger.warning("browser sign-in: store approval could not be filed for %s: %s",
-                       scope.session, type(exc).__name__)
+                       principal.subject, type(exc).__name__)
         return 200, {"authenticated": False, "human_required": False,
                      "reason": "approval-unavailable"}
     return 202, {"authenticated": False, "human_required": False, "reason": "approval-required",
@@ -398,7 +403,7 @@ def secure_login(authorization, lease_id: str, body) -> tuple[int, dict]:
     try:
         login_store = _secrets_pool().submit(logins.open_store, scope.session).result(timeout=30)
     except logins.GrantNeeded as needed:
-        return _grant_reply(authorization, scope, needed)
+        return _grant_reply(_session_principal(authorization, scope.session), needed)
     except Exception as exc:
         logger.warning("browser sign-in: store unavailable for %s: %s",
                        scope.session, type(exc).__name__)
@@ -430,15 +435,21 @@ def secure_login(authorization, lease_id: str, body) -> tuple[int, dict]:
         credentials.clear()
 
 
-def provision_login(authorization, body) -> tuple[int, dict]:
+def provision_login(principal, body) -> tuple[int, dict]:
     """Store (or replace) the login for an origin in the sealed sign-in store:
     ``{origin, function, args, workspaces}``. Returns the vault name the
     password goes to; the operator types it into Central's masked prompt via
-    ``graph vault request``. Nothing secret is in the body."""
+    ``graph vault request``. Nothing secret is in the body.
+
+    OPERATOR ONLY (post_login enforces global authority from a local host
+    session). The record's allowlist is what gates secure_login, and the
+    password's vault name is opaque: an agent that could write a record could
+    add itself to any stored origin, or bind a site it controls to a name the
+    operator is then asked to fill with a real password (review of 6747c5a6c,
+    host-0930-164613)."""
     from tools.browser_broker.lease_agent import BadRequest, parse_login_request
     from tools.dashboard.plugins.browser import logins
 
-    scope = _scope(authorization)
     if not isinstance(body, dict) or set(body) != {"origin", "function", "args", "workspaces"}:
         raise _Reply(400, {"error": "body is {origin, function, args, workspaces}"})
     origin = logins.canonical_origin(body["origin"]) if isinstance(body["origin"], str) else None
@@ -453,9 +464,9 @@ def provision_login(authorization, body) -> tuple[int, dict]:
             isinstance(w, str) and _WORKSPACE_REF_RE.fullmatch(w) for w in workspaces):
         raise _Reply(400, {"error": "workspaces is a list of 1-16 \"<org>/<workspace>\" strings"})
     try:
-        login_store = _secrets_pool().submit(logins.open_store, scope.session).result(timeout=30)
+        login_store = _secrets_pool().submit(logins.open_store, principal.subject).result(timeout=30)
     except logins.GrantNeeded as needed:
-        return _grant_reply(authorization, scope, needed)
+        return _grant_reply(principal, needed)
     record = {"function": body["function"], "args": body["args"], "workspaces": sorted(set(workspaces))}
     outcome = _secrets_pool().submit(login_store.put, origin, record).result(timeout=30)
     name = logins.password_name(login_store, origin)
@@ -475,7 +486,7 @@ def login_status(authorization, origin: str) -> tuple[int, dict]:
     try:
         login_store = _secrets_pool().submit(logins.open_store, scope.session).result(timeout=30)
     except logins.GrantNeeded as needed:
-        return _grant_reply(authorization, scope, needed)
+        return _grant_reply(_session_principal(authorization, scope.session), needed)
     record = _secrets_pool().submit(login_store.get, canonical).result(timeout=30)
     name = logins.password_name(login_store, canonical)
     stored = _secrets_pool().submit(_vault_name_exists, name).result(timeout=30)
@@ -565,11 +576,22 @@ async def post_secure_login(request: Request) -> JSONResponse:
 
 
 async def post_login(request: Request) -> JSONResponse:
+    """Provisioning is the operator's: a local host session (the operator's
+    terminal), never an organization session, and never the cookie alone,
+    which names no session to hold the store's release."""
+    from tools.dashboard import api_auth
+
+    if (denied := api_auth.require_global_api_authority(request)) is not None:
+        return denied
+    principal = api_auth.principal_from_request(request)
+    if principal.kind is not api_auth.ApiPrincipalKind.LOCAL_SESSION or not principal.subject:
+        return JSONResponse({"error": "provisioning a login needs the operator's host terminal "
+                                      "session bearer"}, status_code=403)
     try:
         body = await request.json()
     except ValueError:
         return JSONResponse({"error": "body is not JSON"}, status_code=400)
-    return await _serve(provision_login, request.headers.get("Authorization"), body)
+    return await _serve(provision_login, principal, body)
 
 
 async def get_login(request: Request) -> JSONResponse:

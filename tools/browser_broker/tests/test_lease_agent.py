@@ -609,3 +609,14 @@ def test_fetch_gets_only_the_pages_own_origin(tmp_path):
         with pytest.raises(lease_agent.CommandError):
             agent._fetch(Page(), {"url": url}, 5000)
     assert len(got) == 1
+
+
+
+def test_origins_with_a_backslash_or_userinfo_are_refused():
+    # WHATWG (Chrome) reads https://evil.example\@good.example/ as evil.example;
+    # urlparse reads good.example. Neither form is ever acted on.
+    for value in ("https://evil.example\\@good.example/x", "https://good.example\\x",
+                  "https://user:pw@good.example/", "https://user@good.example/"):
+        assert lease_agent.exact_origin(value) is None
+        assert not lease_agent.same_https_origin(value, ("https", "good.example", 443))
+    assert lease_agent.exact_origin("https://good.example/x") == ("https", "good.example", 443)
