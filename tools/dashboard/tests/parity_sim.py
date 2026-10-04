@@ -291,6 +291,66 @@ def _short(value) -> str:
     return text if len(text) <= 80 else text[:77] + "..."
 
 
+# ── live events ────────────────────────────────────────────────────────────
+
+
+class EventLeg:
+    """What one live event about a session becomes in a viewer on another
+    machine. Local view: the viewer's own bus delivers the event as
+    published. Remote view: the event is published on SJC's bus and crosses
+    by whatever path production uses; what Home's bus then carries is what a
+    Home viewer can show.
+
+    Today the path is the per-machine subscription (remote_sessions.forward
+    on SJC, Subscriptions._apply on Home), with only the connector channel
+    between them replaced. graph://9642ab99-bae T5b replaces that path with
+    a streamed api call to /api/events: swap :meth:`cross` and every event
+    row re-proves itself against the new path."""
+
+    def __init__(self):
+        from tools.dashboard.event_bus import EventBus
+
+        self.sjc, self.home = EventBus(), EventBus()
+
+    async def cross(self, topic: str, data) -> list[tuple[str, object]]:
+        """Publish (*topic*, *data*) on SJC; the events Home's bus carries."""
+        import asyncio
+
+        from tools.dashboard import remote_sessions
+
+        records: list[dict] = []
+
+        def control(op, args, *, timeout=10.0):
+            if op == "session-control-publish":
+                records.append(args["record"])
+            return {"ok": True}
+
+        home_q = self.home.subscribe()
+        forwarder = asyncio.get_running_loop().create_task(
+            remote_sessions.forward(self.sjc, "sub-parity", control=control))
+        try:
+            await asyncio.sleep(0)
+            await self.sjc.broadcast(topic, data, dedup=False)
+            for _ in range(50):                 # forward hops through a thread
+                await asyncio.sleep(0.005)
+                if records:
+                    break
+            subs = remote_sessions.Subscriptions(self.home, control=control)
+            subs._names = {SJC_PUB: NAMES[SJC_ID]}
+            for record in records:
+                await subs._apply({"machine_pub": SJC_PUB, "event": record}, "persona")
+        finally:
+            forwarder.cancel()
+            await asyncio.gather(forwarder, return_exceptions=True)
+        out = []
+        while not home_q.empty():
+            got_topic, got, seq = home_q.get_nowait()
+            if seq != 0 and got_topic != "session:remote-machines":
+                out.append((got_topic, got))
+        self.home.unsubscribe(home_q)
+        return out
+
+
 # ── the terminal ───────────────────────────────────────────────────────────
 
 

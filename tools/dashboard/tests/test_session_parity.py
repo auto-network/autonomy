@@ -148,6 +148,110 @@ def test_session_parity_board(test_app, monkeypatch, tmp_path):
     assert not problems, "\n".join(problems) + "\n\n" + report
 
 
+# ── live events: the lights, overlays and tiles that arrive by themselves ──
+
+
+@dataclass(frozen=True)
+class EventRow:
+    feature: str
+    topic: str
+    #: The event as SJC publishes it about the session (``{s}`` -> name,
+    #: ``{u}`` -> its uuid); None means "the session's real registry row".
+    data: object = None
+    gap: str | None = None
+
+
+EVENT_ROWS = [
+    EventRow("status light, activity, attention, todos (registry row)",
+             "session:registry",
+             gap="registry rows are cut to SESSIONS_ROW_FIELDS (T5b)"),
+    EventRow("transcript: live entries", "session:messages",
+             {"session_id": "{s}", "entries": [{"type": "assistant_text", "content": "live"}]}),
+    EventRow("turn correction overlay (graph turn-correction)", "session:turn_corrections",
+             {"session_id": "{s}", "session_uuid": "{u}",
+              "correction": {"target_message_id": "m1", "status": "pending"}},
+             gap="session:turn_corrections is not forwarded (T5b)"),
+    EventRow("share tile appears (graph share)", "setting.changed",
+             {"set_id": "dashboard.session.upload", "key": "{s}:share-1", "org": "machine",
+              "operation": "add"},
+             gap="share rows are machine-homed and setting.changed never crosses"),
+    EventRow("Design Studio / mission button appears", "session-contributions",
+             {"session_id": "{s}"},
+             gap="session-contributions is not forwarded (T5b)"),
+    EventRow("pending approval button", "approval:pending",
+             {"id": "ap-1", "kind": "dashboard-access", "session": "{s}"},
+             gap="approval:pending is not forwarded (T5b)"),
+    # Last: it ends the session. Its event is the monitor's real terminal card.
+    EventRow("session ended", "session:ended", "TERMINAL",
+             gap="Home republishes tmux_session as 'sse-ended:X@pub'; fixed by "
+                 "auto-1004-001157 0001 (Home 09383c770), green on rebase"),
+]
+
+
+def _fill(value, name: str, uuid: str):
+    import json
+
+    return json.loads(json.dumps(value).replace("{s}", name).replace("{u}", uuid))
+
+
+async def _event_board(sim: ParitySim) -> list[dict]:
+    from tools.dashboard.session_monitor import SessionMonitor
+    from tools.dashboard.tests.parity_sim import EventLeg
+
+    registry = SessionMonitor().get_registry()
+    row = next(r for r in registry if SESSION in (r.get("tmux_session"), r.get("session_id")))
+    uuid = f"uuid-{SESSION}"
+    out = []
+    for erow in EVENT_ROWS:
+        if erow.data == "TERMINAL":
+            from tools.dashboard.dao import dashboard_db
+
+            dashboard_db.mark_dead(SESSION)
+            data = SessionMonitor().terminal_session_payload(SESSION)
+        else:
+            data = [row] if erow.data is None else _fill(erow.data, SESSION, uuid)
+        got = await EventLeg().cross(erow.topic, data)
+        if erow.topic == "session:registry":
+            # A Home viewer reads remote rows from session:remote-rows.
+            remote = [d["rows"] for t, d in got if t == "session:remote-rows"]
+            remote = remote[0] if remote else None
+        else:
+            remote = next((d for t, d in got if t == erow.topic), None)
+        if remote is None:
+            diffs = [f"never reached Home (Home saw {[t for t, _ in got] or 'nothing'})"]
+        else:
+            diffs = list(_diff_events(sim, data, remote))
+        out.append({"row": erow, "green": not diffs, "diffs": diffs})
+    return out
+
+
+def _diff_events(sim, local, remote):
+    from tools.dashboard.tests.parity_sim import _diff
+
+    a, b = sim.normalize(local), sim.normalize(remote)
+    return _diff(a, b)
+
+
+def test_live_event_parity_board(test_app, monkeypatch):
+    sim = ParitySim(test_app, monkeypatch).install()
+    board = asyncio.run(_event_board(sim))
+    lines = ["| | live event | topic | gap / differences |", "|---|---|---|---|"]
+    for r in board:
+        why = r["row"].gap or ""
+        if r["diffs"]:
+            why = (why + ": " if why else "") + "; ".join(r["diffs"][:4])
+        lines.append(f"| {'🟢' if r['green'] else '🔴'} | {r['row'].feature} | "
+                     f"`{r['row'].topic}` | {why.replace('|', '/')} |")
+    lines.append(f"\n**{sum(r['green'] for r in board)}/{len(board)} live events at parity.**")
+    report = "\n".join(lines)
+    Path(os.environ.get("PARITY_EVENTS_REPORT") or "/tmp/parity-events.md").write_text(report + "\n")
+    problems = [f"REGRESSED {r['row'].feature}: {r['diffs']}"
+                for r in board if not r["green"] and not r["row"].gap]
+    problems += [f"NOW AT PARITY, delete its gap= ({r['row'].gap}): {r['row'].feature}"
+                 for r in board if r["green"] and r["row"].gap]
+    assert not problems, "\n".join(problems) + "\n\n" + report
+
+
 # ── the viewer cannot grow an uncovered call ──────────────────────────────
 
 VIEWER = Path(__file__).resolve().parents[1] / "static" / "js" / "pages" / "session-viewer.js"
