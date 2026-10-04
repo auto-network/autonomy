@@ -62,7 +62,10 @@ def test_runtime_available_none_on_bad_json_or_error(monkeypatch):
 # ── preflight aggregation ────────────────────────────────────────────────────
 
 def _fake_plan_and_topo():
-    return MountPlan(), object()  # topology is opaque; source resolution is patched
+    # Source resolution is patched; a containerized node with no volumes of
+    # its own sends every source to the daemon-frame probe.
+    from agents.mount_plan import NodeTopology
+    return MountPlan(), NodeTopology(is_host_process=False)
 
 
 def test_destination_conflict_names_missing_child_below_readonly_parent(tmp_path):
@@ -181,3 +184,28 @@ def test_preflight_unknowable_checks_never_add_problems(monkeypatch):
     monkeypatch.setattr("agents.secret_ramfs.daemon_missing", lambda paths: None)  # unknowable
     assert lp.preflight(image="autonomy-session-platform",
                         runtime_args=["--runtime=sysbox-runc"], plan=plan, topo=topo) == []
+
+
+def test_preflight_checks_sources_in_its_own_volumes_without_a_probe(tmp_path, monkeypatch):
+    """A source inside a volume the node mounts too is checked through that
+    mount; only the rest go to the daemon-frame probe container."""
+    from agents.mount_plan import NodeTopology, NodeVolume
+
+    (tmp_path / "data" / "worktrees" / "s1").mkdir(parents=True)
+    host = "/var/lib/docker/volumes/autonomy-data/_data"
+    topo = NodeTopology(is_host_process=False, volumes=(
+        NodeVolume("autonomy-data", str(tmp_path / "data"), host),))
+    monkeypatch.setattr(lp, "image_present", lambda image: True)
+    monkeypatch.setattr("agents.mount_plan.preflight_sources", lambda p, t: [
+        (f"{host}/worktrees/s1", "/workspace/repo"),
+        (f"{host}/worktrees/gone", "/workspace/other"),
+        ("/srv/elsewhere", "/srv"),
+    ])
+    probed = []
+    monkeypatch.setattr("agents.secret_ramfs.daemon_missing",
+                        lambda paths: probed.extend(paths) or [f"{host}/worktrees/gone"])
+
+    problems = lp.preflight(image="image", runtime_args=[], plan=MountPlan(), topo=topo)
+
+    assert probed == [f"{host}/worktrees/gone", "/srv/elsewhere"]
+    assert [p.name for p in problems] == [f"{host}/worktrees/gone"]

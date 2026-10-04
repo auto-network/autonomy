@@ -151,6 +151,24 @@ def destination_conflicts(plan) -> list[LaunchProblem]:
     return problems
 
 
+def _present_through_own_mount(host_path: str, topo) -> bool:
+    """True when *host_path* lies in a volume or bind this node also mounts
+    and exists there, so no probe container is needed for it. Nearly every
+    session mount is a subpath of the node's own data or code volume; the
+    probe container cost 1-6 s per launch. A path that is not visible, or
+    looks absent here (a symlink can resolve differently in the two frames),
+    is still checked in the daemon's frame."""
+    if topo.is_host_process:
+        return False
+    roots = [(v.host_source, v.mount_point) for v in topo.volumes if v.host_source]
+    roots += [(b.host_source, b.mount_point) for b in topo.binds]
+    for host_root, local_root in roots:
+        host_root = host_root.rstrip("/")
+        if host_path == host_root or host_path.startswith(host_root + "/"):
+            return Path(local_root + host_path[len(host_root):]).exists()
+    return False
+
+
 def preflight(*, image: str, runtime_args, plan, topo, credential_keys=()) -> list:
     """Every missing launch input, gathered into one list so the caller can
     report the whole picture and refuse once — not fail on the first and hide
@@ -189,7 +207,8 @@ def preflight(*, image: str, runtime_args, plan, topo, credential_keys=()) -> li
         ))
 
     pairs = preflight_sources(plan, topo)
-    missing = secret_ramfs.daemon_missing([s for s, _ in pairs])
+    unseen = [s for s, _ in pairs if not _present_through_own_mount(s, topo)]
+    missing = secret_ramfs.daemon_missing(unseen) if unseen else []
     if missing:
         absent = set(missing)
         for src, dest in pairs:
