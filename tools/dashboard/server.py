@@ -8156,6 +8156,89 @@ async def api_session_get(request):
 _TMUX_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 
 
+@remote_api.remote("fleet", "org", session_field="tmux_name")
+async def api_session_uploads(request):
+    """GET /api/session/{tmux_name}/uploads -- the session's viewer
+    attachments (operator uploads and ``graph share`` tiles), oldest first.
+
+    The rows are machine-homed (session_upload_settings: the row lives with
+    the file), so they are read where the session runs: a name@machine
+    address runs this route on that machine, whose output route then serves
+    the bytes. Returns ``{"uploads": [{key, payload}, ...]}``.
+    """
+    from tools.dashboard.session_upload_settings import SESSION_UPLOAD_SET_ID
+
+    tmux_name = request.path_params["tmux_name"]
+    if not _TMUX_NAME_RE.match(tmux_name):
+        return JSONResponse({"error": "invalid session name"}, status_code=400)
+
+    def read() -> list[dict]:
+        members = settings_ops.read_set(
+            SESSION_UPLOAD_SET_ID, org="machine",
+            where_payload={"target_session": tmux_name}).members
+        return sorted(({"key": m.key, "payload": m.payload} for m in members),
+                      key=lambda m: str((m["payload"] or {}).get("timestamp") or ""))
+
+    try:
+        uploads = await asyncio.to_thread(read)
+    except Exception:
+        logger.warning("session uploads for %s unreadable", tmux_name, exc_info=True)
+        uploads = []
+    return JSONResponse({"uploads": uploads})
+
+
+@remote_api.remote("fleet", "org", session_field="tmux_name")
+async def api_session_uploads_record(request):
+    """POST /api/session/{tmux_name}/uploads -- record the attachments a
+    viewer just sent, as tiles in the session's transcript.
+
+    Body: ``{"uploads": [{filename, rel_path, mime, size, timestamp}]}``,
+    ``rel_path`` as /api/upload returned it. Each row is written on the
+    machine where the session and the file are (a name@machine address runs
+    this route there) and only for a file that is really in the session's run
+    directory, so a tile never points at bytes that are somewhere else.
+    """
+    tmux_name = request.path_params["tmux_name"]
+    if not _TMUX_NAME_RE.match(tmux_name):
+        return JSONResponse({"error": "invalid session name"}, status_code=400)
+    try:
+        body = await request.json()
+        items = body["uploads"]
+        if not isinstance(items, list) or len(items) > 64:
+            raise TypeError
+        rows = []
+        for item in items:
+            rel_path = str(item["rel_path"])
+            if not rel_path or rel_path.startswith("/") or ".." in Path(rel_path).parts:
+                return JSONResponse({"error": "invalid rel_path"}, status_code=400)
+            rows.append({
+                "target_session": tmux_name, "rel_path": rel_path,
+                "filename": str(item.get("filename") or Path(rel_path).name),
+                "mime": str(item.get("mime") or ""), "size": int(item.get("size") or 0),
+                "timestamp": str(item.get("timestamp")
+                                 or datetime.now(timezone.utc).isoformat()),
+            })
+    except (ValueError, TypeError, KeyError):
+        return JSONResponse({"error": "invalid uploads payload"}, status_code=400)
+    missing = [r["rel_path"] for r in rows
+               if await asyncio.to_thread(_resolve_session_output, tmux_name, r["rel_path"])
+               is None]
+    if missing:
+        return JSONResponse({"error": "no such file in the session's run directory",
+                             "missing": missing}, status_code=404)
+    from tools.graph.schemas import SchemaValidationError
+    ids = []
+    try:
+        for row in rows:
+            ids.append(await asyncio.to_thread(
+                graph_ops.add_setting, _session_upload.SESSION_UPLOAD_SET_ID,
+                _session_upload.SCHEMA_REVISION, str(uuid.uuid4()), row,
+                org="machine", state="raw"))
+    except SchemaValidationError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    return JSONResponse({"ok": True, "ids": ids}, status_code=201)
+
+
 async def api_session_share(request):
     """Register a graph-share file using the existing persisted upload tile.
 
@@ -8576,6 +8659,7 @@ def _serialize_turn_correction(row: dict) -> dict:
     }
 
 
+@remote_api.remote("fleet", "org", session_field="session_id")
 async def api_session_turn_corrections_list(request):
     """GET /api/session/{session_id}/turn-corrections
 
@@ -9106,6 +9190,7 @@ async def api_session_turn_correction_suggest(request):
     )
 
 
+@remote_api.remote("fleet", "org", session_field="session_id", check_is_owner=True)
 async def api_session_turn_correction_accept(request):
     """POST /api/session/{session_id}/turn-corrections/{message_id}/accept
 
@@ -9116,6 +9201,7 @@ async def api_session_turn_correction_accept(request):
     return await _resolve_correction_transition(request, "accepted")
 
 
+@remote_api.remote("fleet", "org", session_field="session_id", check_is_owner=True)
 async def api_session_turn_correction_dismiss(request):
     """POST /api/session/{session_id}/turn-corrections/{message_id}/dismiss
 
@@ -23051,6 +23137,8 @@ routes = [
     Route("/api/session/{tmux_name}", api_session_get, methods=["GET"]),
     Route("/api/session/share", api_session_share, methods=["POST"]),
     Route("/api/session/{tmux_name}/output/{path:path}", api_session_output, methods=["GET"]),
+    Route("/api/session/{tmux_name}/uploads", api_session_uploads, methods=["GET"]),
+    Route("/api/session/{tmux_name}/uploads", api_session_uploads_record, methods=["POST"]),
     Route("/api/session/{tmux_name}/request-identity-refresh", api_session_request_identity_refresh, methods=["POST"]),
     Route("/api/session/{tmux_name}/interrupt", api_session_interrupt, methods=["POST"]),
     Route("/api/session/{tmux_name}/background", api_session_background, methods=["POST"]),

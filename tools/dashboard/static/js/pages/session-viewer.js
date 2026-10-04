@@ -2222,21 +2222,33 @@
         return this._resumeRefreshInFlight;
       },
 
+      // A session's attachment and `graph share` tiles live with their files,
+      // on the session's own machine: its /uploads route answers for it
+      // (name@machine reaches that machine), and its output route serves the
+      // bytes. Same path for every session; where it runs does not matter.
+      async _fetchUploads() {
+        var res = await fetch('/api/session/' + encodeURIComponent(this._tmuxSession) + '/uploads',
+                              { cache: 'no-store' });
+        if (!res.ok) return [];
+        var data = await res.json();
+        return (data && data.uploads) || [];
+      },
+
       async _initUploads() {
-        if (this._uploadProxy || !this._tmuxSession) return;
-        if (!window.Schema || typeof window.Schema.of !== 'function') return;
-        this._uploadProxy = await window.Schema.of('dashboard.session.upload');
-        var members = await this._uploadProxy.all();
-        var tmux = this._tmuxSession;
+        if (this._uploadsStarted || !this._tmuxSession) return;
+        this._uploadsStarted = true;
+        var members;
+        try {
+          members = await this._fetchUploads();
+        } catch (err) { members = []; }
         var store = window.getSessionStore(this.sessionKey);
         this._uploadSeen = new Set();
         store._pendingAttachments = [];
-        for (var i = 0; i < (members || []).length; i++) {
+        for (var i = 0; i < members.length; i++) {
           var m = members[i];
-          var p = m && m.payload;
-          if (!p || p.target_session !== tmux) continue;
+          if (!m || !m.payload) continue;
           this._uploadSeen.add(m.key);
-          store._pendingAttachments.push(this._buildUploadEntry(p));
+          store._pendingAttachments.push(this._buildUploadEntry(m.payload));
         }
         store._pendingAttachments.sort(function(a, b) {
           return (a.timestamp || '').localeCompare(b.timestamp || '');
@@ -2244,6 +2256,9 @@
         if ((store.loaded || store.entries.length > 0) && window.flushPendingSessionAttachments) {
           window.flushPendingSessionAttachments(store, 'fetch');
         }
+        // Live: a new row announces itself as setting.changed on the bus.
+        if (!window.Schema || typeof window.Schema.of !== 'function') return;
+        this._uploadProxy = await window.Schema.of('dashboard.session.upload');
         var self = this;
         this._uploadUnsub = this._uploadProxy.onChange(function() {
           self._handleNewUpload();
@@ -2251,23 +2266,19 @@
       },
 
       async _handleNewUpload() {
-        if (!this._uploadProxy || !this._tmuxSession) return;
+        if (!this._tmuxSession || !this._uploadSeen) return;
         var members;
         try {
-          members = await this._uploadProxy.all();
+          members = await this._fetchUploads();
         } catch (err) { return; }
         var store = window.getSessionStore && window.getSessionStore(this.sessionKey);
         if (!store) return;
-        var tmux = this._tmuxSession;
-        for (var i = 0; i < (members || []).length; i++) {
+        for (var i = 0; i < members.length; i++) {
           var m = members[i];
-          if (this._uploadSeen.has(m.key)) continue;
-          var p = m && m.payload;
-          if (!p || p.target_session !== tmux) continue;
+          if (!m || !m.payload || this._uploadSeen.has(m.key)) continue;
           this._uploadSeen.add(m.key);
-          var entry = this._buildUploadEntry(p);
           store._pendingAttachments = store._pendingAttachments || [];
-          store._pendingAttachments.push(entry);
+          store._pendingAttachments.push(this._buildUploadEntry(m.payload));
           window.flushPendingSessionAttachments(store, 'sse');
         }
       },
@@ -2281,7 +2292,9 @@
           filename: p.filename,
           mime: p.mime,
           size: p.size,
-          session: p.target_session,
+          // The address this viewer reaches the session by (name@machine
+          // for a session elsewhere), so the tile's file comes from there.
+          session: this._tmuxSession || p.target_session,
           alt: p.alt || '',
           caption: p.caption || '',
         };
@@ -2755,26 +2768,29 @@
           var ok = await sendPromise;
           if (ok) this._refetchAfterTimeout();
 
-          // Substrate write fires only after a tmux-accepted send — so the
-          // viewer tile only appears for attachments actually sent.
-          if (ok && this._uploadProxy && tmux) {
+          // Tiles are recorded only after a tmux-accepted send -- so the
+          // viewer tile only appears for attachments actually sent -- and on
+          // the session's own machine, where the files are.
+          var sent = this.attachments.filter(function(a) { return a.rel_path; });
+          if (ok && tmux && sent.length) {
             var ts = new Date().toISOString();
-            for (var si = 0; si < this.attachments.length; si++) {
-              var sa = this.attachments[si];
-              if (!sa.rel_path) continue;
-              try {
-                await this._uploadProxy.append({
-                  target_session: tmux,
-                  filename: sa.name,
-                  rel_path: sa.rel_path,
-                  mime: sa.mime || '',
-                  size: sa.size || 0,
-                  timestamp: ts,
-                });
-              } catch (err) {
-                console.warn('[sessionViewer] upload row write failed:', err);
-              }
+            try {
+              await fetch('/api/session/' + encodeURIComponent(tmux) + '/uploads', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ uploads: sent.map(function(a) {
+                  return { filename: a.name, rel_path: a.rel_path, mime: a.mime || '',
+                           size: a.size || 0, timestamp: ts };
+                }) }),
+              });
+            } catch (err) {
+              console.warn('[sessionViewer] upload tile record failed:', err);
             }
+          }
+          var failed = this.attachments.filter(function(a) { return a.error; }).length;
+          if (failed && window.showToast) {
+            window.showToast('Sent without ' + failed + (failed === 1
+              ? ' attachment that' : ' attachments that') + ' failed to upload', 'warning');
           }
           this.clearAttachments();
         } catch (e) {

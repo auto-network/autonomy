@@ -26,7 +26,8 @@ Use it from a test::
         assert parity.same(local, remote)
 
 ``{s}`` is the session address (bare for the local view, ``name@SJC_PUB``
-for the remote one); ``{p}`` is its project. ``parity.calls`` records every
+for the remote one); ``{p}`` is its project; ``{n}`` the bare name and
+``{m}`` an explicit ``_machine=`` target for the remote view only. ``parity.calls`` records every
 call that crossed to SJC, so a test can also assert that the remote view
 really went remote.
 """
@@ -58,8 +59,8 @@ LOCATION_FIELDS = frozenset({
     "machine_not_enabled", "machine_timed_out", "home_machine", "launched_by",
     # The remote tail's viewer fields (remote_view): where, and how reached.
     "machine_address", "machine_reachable", "live_updates",
-    # Clocks: two calls a few milliseconds apart.
-    "last_input_at",
+    # Clocks and fresh ids: two calls a few milliseconds apart.
+    "last_input_at", "ids", "created_at", "updated_at", "resolved_at",
 })
 
 
@@ -125,8 +126,14 @@ class ParitySim:
         return name if where == "local" else f"{name}@{SJC_PUB}"
 
     def path(self, template: str, where: str, name: str | None = None) -> str:
+        """``{s}`` the address, ``{p}`` the project, ``{n}`` the bare name,
+        ``{m}`` the explicit target (``_machine=<SJC>`` remotely, nothing
+        locally) -- the form any @remote route takes, beside the
+        name@machine form the viewer uses."""
         return (template.replace("{s}", self.address(where, name))
-                .replace("{p}", self.project))
+                .replace("{p}", self.project)
+                .replace("{n}", name or self.session)
+                .replace("{m}", "" if where == "local" else f"_machine={SJC_PUB}"))
 
     # ── calls ──────────────────────────────────────────────────────────────
 
@@ -151,18 +158,25 @@ class ParitySim:
             self.app, method, path, body=body, headers=headers)
         return Answer(status, hdrs, out)
 
-    async def both(self, method: str, template: str, **kw) -> tuple[Answer, Answer]:
+    async def both(self, method: str, template: str, *, before=None,
+                   **kw) -> tuple[Answer, Answer]:
         """The same call, local view first, then the remote view. Each
         answer carries ``effects``: what reached the session's terminal
         (FakeTmux) while it ran. The remote one carries ``crossed``: whether
-        it actually went to SJC."""
+        it actually went to SJC. Both views act on the SAME session, so a
+        call that changes state passes *before*, run ahead of each view to
+        put the state back."""
+        if before is not None:
+            before()
         self.tmux.log.clear()
         local = await self.call(method, template, "local", **kw)
         local.effects, local.crossed = list(self.tmux.log), False
+        if before is not None:
+            before()
         self.tmux.log.clear()
-        before = len(self.calls)
+        sent = len(self.calls)
         remote = await self.call(method, template, "remote", **kw)
-        remote.effects, remote.crossed = list(self.tmux.log), len(self.calls) > before
+        remote.effects, remote.crossed = list(self.tmux.log), len(self.calls) > sent
         return local, remote
 
     # ── comparison ─────────────────────────────────────────────────────────

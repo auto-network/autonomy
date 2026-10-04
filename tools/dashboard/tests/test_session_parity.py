@@ -21,6 +21,7 @@ fails for a session-scoped API path in the viewer that no row covers.
 from __future__ import annotations
 
 import asyncio
+import uuid
 import os
 import re
 from dataclasses import dataclass
@@ -43,6 +44,9 @@ class Row:
     gap: str | None = None
     #: A multipart body instead of JSON (``{s}`` becomes the address).
     form: dict | None = None
+    #: Run before each view: the row changes state, and both views must
+    #: start from the same one.
+    before: object = None
 
 
 # Punch list: graph://3a26a5b9-dc2 t86 (auto-1003-225404), plan of record
@@ -67,14 +71,26 @@ ROWS = [
     Row("control: rename label", "PUT", "/api/session/{s}/label", {"label": "renamed"},
         gap="punch-list 3: /label is not @remote (and silently writes a phantom row)"),
     Row("turn corrections: list", "GET", "/api/session/{s}/turn-corrections",
-        gap="turn-corrections routes are not @remote"),
+        gap="needs T5a's name@machine rewrite in @remote"),
     Row("turn corrections: dismiss", "POST",
         f"/api/session/{{s}}/turn-corrections/{CORRECTION_ID}/dismiss",
         {"original_sha256": "0" * 64},
-        gap="turn-corrections routes are not @remote"),
+        gap="needs T5a's name@machine rewrite in @remote"),
     Row("attachment / share tile file", "GET", "/api/session/{s}/output/share.txt",
         gap="before T5a the output op is a staged-file transfer the simulator does not "
             "loop; T5a makes it an @remote route"),
+    Row("turn corrections: list (explicit target)", "GET",
+        "/api/session/{n}/turn-corrections?{m}"),
+    Row("turn corrections: accept (explicit target)", "POST",
+        f"/api/session/{{n}}/turn-corrections/{CORRECTION_ID}-b/accept?{{m}}",
+        {"original_sha256": "0" * 64}, before=lambda: _seed_corrections()),
+    Row("attachment & share tiles: list", "GET", "/api/session/{s}/uploads",
+        gap="needs T5a's name@machine rewrite in @remote"),
+    Row("attachment & share tiles: list (explicit target)", "GET",
+        "/api/session/{n}/uploads?{m}"),
+    Row("attachment tiles: record after send", "POST", "/api/session/{n}/uploads?{m}",
+        {"uploads": [{"filename": "share.txt", "rel_path": "share.txt",
+                      "timestamp": "2026-10-04T00:00:00Z"}]}),
     Row("identity refresh", "POST", "/api/session/{s}/request-identity-refresh", {},
         gap="not @remote"),
     Row("composer: attach a file", "POST", "/api/upload",
@@ -93,6 +109,18 @@ ROWS = [
 ]
 
 
+def _seed_corrections() -> None:
+    """Both corrections pending again (a terminal one is kept by upsert)."""
+    from tools.dashboard.dao import dashboard_db
+
+    dashboard_db.delete_turn_corrections_for_session(f"uuid-{SESSION}")
+    for message_id, text in ((CORRECTION_ID, "What are the implications?"),
+                             (f"{CORRECTION_ID}-b", "And the next one?")):
+        dashboard_db.upsert_turn_correction(
+            f"uuid-{SESSION}", message_id, original_sha256="0" * 64,
+            corrected_text=text, mode="aggressive")
+
+
 def _seed(sim: ParitySim, monkeypatch, tmp_path: Path) -> None:
     from tools.dashboard import server
     from tools.dashboard.dao import dashboard_db
@@ -101,16 +129,21 @@ def _seed(sim: ParitySim, monkeypatch, tmp_path: Path) -> None:
     (runs / f"{SESSION}-20261004").mkdir(parents=True)
     (runs / f"{SESSION}-20261004" / "share.txt").write_text("a shared file\n")
     monkeypatch.setattr(server, "AGENT_RUNS_DIR", runs)
-    dashboard_db.upsert_turn_correction(
-        f"uuid-{SESSION}", CORRECTION_ID, original_sha256="0" * 64,
-        corrected_text="What are the implications?", mode="aggressive")
+    from tools.graph import ops as graph_ops
+
+    graph_ops.add_setting(
+        "dashboard.session.upload", 1, str(uuid.uuid4()),
+        {"target_session": SESSION, "rel_path": "share.txt", "filename": "share.txt",
+         "mime": "text/plain", "size": 14, "timestamp": "2026-10-04T00:00:00Z",
+         "alt": "", "caption": "a graph share"}, org="machine", state="raw")
+    _seed_corrections()
 
 
 async def _board(sim: ParitySim) -> list[dict]:
     out = []
     for row in ROWS:
         local, remote = await sim.both(row.method, row.template, body=row.body,
-                                       form=row.form)
+                                       form=row.form, before=row.before)
         diffs = sim.differences(local, remote)
         out.append({"row": row, "green": not diffs, "diffs": diffs,
                     "local": local.status, "remote": remote.status})

@@ -404,7 +404,39 @@ describe('session viewer first-visit head/tail inversion (auto-cq7yd)', () => {
   });
 
   it('hydrates uploaded screenshots into an already-loaded timeline chronologically', async () => {
-    const h = makeHarness({});
+    // Tiles come from the session's own /uploads route (rows live with their
+    // files, on the session's machine), not from this machine's whole set.
+    const uploads = [
+      {
+        key: 'upload-a',
+        payload: {
+          target_session: 'auto-test',
+          rel_path: '.uploads/a.png',
+          filename: 'a.png',
+          alt: 'Shared screenshot',
+          caption: 'Shared through the API',
+          mime: 'image/png',
+          size: 10,
+          timestamp: '2026-01-01T09:30:00Z',
+        },
+      },
+      {
+        key: 'upload-b',
+        payload: {
+          target_session: 'auto-test',
+          rel_path: '.uploads/b.png',
+          filename: 'b.png',
+          mime: 'image/png',
+          size: 20,
+          timestamp: '2026-01-01T09:30:00Z',
+        },
+      },
+    ];
+    const h = makeHarness({
+      '/api/session/auto-test/uploads': () => ({
+        ok: true, json: () => Promise.resolve({ uploads }),
+      }),
+    });
     const store = h.window.getSessionStore('auto-test');
     h.window.mergeSessionEntries(store, {
       seq: 10,
@@ -418,35 +450,8 @@ describe('session viewer first-visit head/tail inversion (auto-cq7yd)', () => {
     h.window.Schema = {
       of: async (setId) => {
         assert.equal(setId, 'dashboard.session.upload');
-        return {
-          all: async () => [
-            {
-              key: 'upload-a',
-              payload: {
-                target_session: 'auto-test',
-                rel_path: '.uploads/a.png',
-                filename: 'a.png',
-                alt: 'Shared screenshot',
-                caption: 'Shared through the API',
-                mime: 'image/png',
-                size: 10,
-                timestamp: '2026-01-01T09:30:00Z',
-              },
-            },
-            {
-              key: 'upload-b',
-              payload: {
-                target_session: 'auto-test',
-                rel_path: '.uploads/b.png',
-                filename: 'b.png',
-                mime: 'image/png',
-                size: 20,
-                timestamp: '2026-01-01T09:30:00Z',
-              },
-            },
-          ],
-          onChange: () => () => {},
-        };
+        return { all: async () => { throw new Error('tiles must not be read from the set'); },
+                 onChange: () => () => {} };
       },
     };
 

@@ -114,3 +114,18 @@ describe('an accepted upload', () => {
     assert.equal(viewer.buildComposerBody('x'), '/workspace/output/.uploads/note.txt\n\nx');
   });
 });
+
+describe("a session's attachment and share tiles", () => {
+  it("come from the session's own machine, and so do their files", () => {
+    const address = 'auto-9@' + 'b1'.repeat(32);
+    const viewer = harness(json(200, {}));
+    viewer.sessionKey = address;
+    viewer._tmuxSession = address;
+    // The rows are read by address: name@machine runs /uploads over there.
+    const src = fs.readFileSync(VIEWER_JS, 'utf8');
+    assert.match(src, /'\/api\/session\/' \+ encodeURIComponent\(this\._tmuxSession\) \+ '\/uploads'/);
+    const tile = viewer._buildUploadEntry({ target_session: 'auto-9', rel_path: 'share.png',
+      filename: 'share.png', mime: 'image/png', size: 3, timestamp: 't' });
+    assert.equal(tile.session, address, 'the tile src goes to name@machine');
+  });
+});
