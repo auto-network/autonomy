@@ -126,12 +126,20 @@ describe('remote card actions', () => {
     return { labels: Array.from(shown.actions, (a) => a.label), shown, calls };
   }
 
-  it('offer only Close for a live remote session, and Close stops it by its address', async () => {
+  it('offer a live remote session the same actions as a local one, each by its address', async () => {
+    // Nag, restart and kill are @remote routes (parity board).
     const card = { session_id: 'auto-9@sjc-2', is_live: true, machine: 'sjc-2', nag_enabled: false };
     const r = sheet(card);
-    assert.deepEqual(r.labels, ['Close Session']);
-    await r.shown.actions[0].handler();
-    assert.deepEqual(r.calls, [['/api/terminal/auto-9%40sjc-2/kill', 'POST']]);
+    assert.deepEqual(r.labels, ['Enable Nag (15m)', 'Restart Session', 'Close Session']);
+    await r.shown.actions[1].handler();
+    await r.shown.actions[2].handler();
+    assert.deepEqual(r.calls.slice(-2).map((c) => c[0]), [
+      '/api/session/auto-9%40sjc-2/restart', '/api/terminal/auto-9%40sjc-2/kill']);
+  });
+
+  it('offer only Open for an ended remote session (resume is not remote yet)', () => {
+    const r = sheet({ session_id: 'auto-9@sjc-2', is_live: false, machine: 'sjc-2' });
+    assert.deepEqual(r.labels, ['Open']);
   });
 
   it('keep nag and restart for a local session', () => {

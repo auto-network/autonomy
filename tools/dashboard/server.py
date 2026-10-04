@@ -12068,6 +12068,7 @@ async def api_session_retry(request):
     )
 
 
+@remote_api.remote("fleet", "org", session_field="tmux_name", check_is_owner=True)
 async def api_session_restart(request):
     """Gracefully stop and resume a live session as one lifecycle job.
 

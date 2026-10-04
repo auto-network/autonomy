@@ -113,6 +113,7 @@ ROWS = [
     Row("card: nag on (explicit target)", "PUT", "/api/session/{n}/nag?{m}",
         {"enabled": True, "interval": 10}),
     Row("card: nag off (explicit target)", "DELETE", "/api/session/{n}/nag?{m}"),
+    Row("card: restart", "POST", "/api/session/{s}/restart", {}),
     Row("card: topics", "PUT", "/api/session/{s}/topics", {"topics": ["a", "b"]}),
     Row("card: role", "PUT", "/api/session/{s}/role", {"role": "builder"}),
 ]

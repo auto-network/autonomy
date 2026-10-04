@@ -2239,22 +2239,13 @@
         var actions = [];
         var self = this;
 
-        if (s.machine) {
-          // A session on another fleet machine: only Close routes there
-          // (api_terminal_kill stops <name>@<machine> over session-control);
-          // nag and restart are this dashboard's own endpoints.
-          if (s.is_live) {
-            actions.push({
-              label: 'Close Session',
-              style: 'destructive',
-              handler: async function() {
-                await fetch('/api/terminal/' + encodeURIComponent(tmux) + '/kill', { method: 'POST' });
-              },
-            });
-          } else {
-            actions.push({ label: 'Open', handler: function() { self.navigate(s); } });
-          }
+        if (s.machine && !s.is_live) {
+          // An ended session on another machine: resume and its worktree
+          // are not reachable from here yet (punch-list 6).
+          actions.push({ label: 'Open', handler: function() { self.navigate(s); } });
         } else if (s.is_live) {
+          // Live, here or on another machine: nag, restart and close are
+          // @remote routes, so name@machine runs them where the session is.
           // ── Live session: nag toggle, nag presets, destructive close ──
           var nagLabel = s.nag_enabled ? 'Disable Nag' : 'Enable Nag (15m)';
           actions.push({
