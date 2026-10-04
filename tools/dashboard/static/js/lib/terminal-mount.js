@@ -195,7 +195,7 @@
     var base = '/api/terminal/' + encodeURIComponent(tmuxName);
     var size = dims || { rows: 40, cols: 120 };
     var id = null, closed = false, pending = '', timer = null, posting = false;
-    var es = new EventSource(base + '/stream?rows=' + size.rows + '&cols=' + size.cols);
+    var es = null;
 
     function post(body) {
       return fetch(base + '/input', {
@@ -210,39 +210,60 @@
       var data = pending;
       pending = '';
       posting = true;
-      post({ data: data }).catch(function () {}).then(function () {
+      post({ data: data }).then(function (res) {
+        if (res && res.status === 404) {
+          // This attachment is unknown where the post landed (the dashboard
+          // process changed hands): keep the keystrokes, attach again, and
+          // send them on the new attachment.
+          pending = data + pending;
+          reconnect();
+        }
+      }).catch(function () {
+        pending = data + pending;   // not sent; the next attachment takes it
+      }).then(function () {
         posting = false;
         if (pending) flush();
       });
     }
-
-    es.addEventListener('attached', function (e) {
-      var info = {};
-      try { info = JSON.parse(e.data); } catch (_) {}
-      id = info.id || null;
-      if (handlers.onOpen) handlers.onOpen(info);
-      if (id) post({ rows: size.rows, cols: size.cols }).catch(function () {});
-      flush();
-    });
-    es.addEventListener('data', function (e) {
-      if (handlers.onData) handlers.onData(b64Bytes(e.data));
-    });
-    es.addEventListener('exit', function () {
-      closed = true;
-      id = null;
-      es.close();
-      if (handlers.onClose) handlers.onClose('exit');
-    });
-    es.onerror = function () {
+    function reconnect() {
       if (closed) return;
-      id = null;               // that attachment is gone; the next one is announced
-      if (es.readyState === EventSource.CLOSED) {
+      id = null;
+      if (es) { try { es.close(); } catch (_) {} }
+      if (handlers.onStatus) handlers.onStatus('reconnecting');
+      connect();
+    }
+
+    function connect() {
+      es = new EventSource(base + '/stream?rows=' + size.rows + '&cols=' + size.cols);
+      es.addEventListener('attached', function (e) {
+        var info = {};
+        try { info = JSON.parse(e.data); } catch (_) {}
+        id = info.id || null;
+        if (handlers.onOpen) handlers.onOpen(info);
+        if (id) post({ rows: size.rows, cols: size.cols }).catch(function () {});
+        flush();
+      });
+      es.addEventListener('data', function (e) {
+        if (handlers.onData) handlers.onData(b64Bytes(e.data));
+      });
+      es.addEventListener('exit', function () {
         closed = true;
-        if (handlers.onClose) handlers.onClose('error');
-      } else if (handlers.onStatus) {
-        handlers.onStatus('reconnecting');
-      }
-    };
+        id = null;
+        es.close();
+        if (handlers.onClose) handlers.onClose('exit');
+      });
+      es.onerror = function () {
+        if (closed) return;
+        id = null;             // that attachment is gone; the next one is announced
+        if (es.readyState === EventSource.CLOSED) {
+          closed = true;
+          if (handlers.onClose) handlers.onClose('error');
+        } else if (handlers.onStatus) {
+          handlers.onStatus('reconnecting');
+        }
+      };
+    }
+    connect();
 
     return {
       send: function (data) {
@@ -258,7 +279,7 @@
       close: function () {
         closed = true;
         id = null;
-        try { es.close(); } catch (_) {}
+        try { if (es) es.close(); } catch (_) {}
       },
     };
   };
