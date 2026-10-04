@@ -366,3 +366,27 @@ test('leaving a screen closes the camera: back() stops the scan stream and detac
   assert.ok(removed, 'preview video detached');
   assert.equal(c._recoveryStream, null);
 });
+
+test('a duplicate-recipient refusal reads as plain words; other errors pass through', async () => {
+  const { plainRefusal } = await import('../static/js/factor-management.js');
+  assert.match(plainRefusal('root policy repeats one cryptographic recipient under multiple factor ids'),
+    /same key as a passkey you already have/);
+  assert.equal(plainRefusal('factor policy changed while you were editing'), 'factor policy changed while you were editing');
+  assert.equal(plainRefusal(undefined), undefined);
+});
+
+test('signalUnknownPasskey tells the browser a credential is gone, and is inert without support', async () => {
+  const { signalUnknownPasskey } = await import('../static/js/factor-management.js');
+  const calls = [];
+  const saved = globalThis.PublicKeyCredential;
+  globalThis.PublicKeyCredential = { signalUnknownCredential: async (o) => { calls.push(o); } };
+  try {
+    signalUnknownPasskey('sjc-2.example.ts.net', 'AAEC');
+    signalUnknownPasskey(null, 'AAEC');
+    assert.deepEqual(calls, [{ rpId: 'sjc-2.example.ts.net', credentialId: 'AAEC' }]);
+    globalThis.PublicKeyCredential = {};
+    signalUnknownPasskey('h', 'c');
+  } finally {
+    globalThis.PublicKeyCredential = saved;
+  }
+});

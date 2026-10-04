@@ -1352,9 +1352,11 @@ async def post_register_options(request: Request) -> JSONResponse:
     """Mint WebAuthn registration options (step 2, 'This device').
 
     Requires the personal identity to exist first — the flow order is
-    You → This device, and the identity's public key is the stable
-    WebAuthn user handle. The challenge, RP ID, and origin are frozen
-    here, server-side; the verify step accepts only this tuple.
+    You → This device. Each passkey gets a fresh random user handle; an
+    optional ``label`` (the device name) is appended to the user name the
+    operator's password manager shows, so entries stay distinguishable.
+    The challenge, RP ID, and origin are frozen here, server-side; the
+    verify step accepts only this tuple.
     """
     if _mock_mode():
         return JSONResponse({"ok": False,
@@ -1408,6 +1410,12 @@ async def post_register_options(request: Request) -> JSONResponse:
         except Exception:
             continue
 
+    display = personal.payload.get("display_name") or "you"
+    label = body.get("label")
+    if isinstance(label, str) and label.strip():
+        user_name = f"{display} ({label.strip()[:64]})"
+    else:
+        user_name = display
     options = generate_registration_options(
         rp_id=rp_id,
         rp_name=RP_NAME,
@@ -1416,8 +1424,8 @@ async def post_register_options(request: Request) -> JSONResponse:
         # same handle. Nothing server-side reads the handle back; sign-in
         # matches credential ids.
         user_id=secrets.token_bytes(32),
-        user_name=personal.payload.get("display_name") or "you",
-        user_display_name=personal.payload.get("display_name") or "you",
+        user_name=user_name,
+        user_display_name=user_name,
         # A passkey proper: discoverable on the device, user-verified
         # (Face ID / Touch ID / PIN) — this is the Gate-1 access factor.
         authenticator_selection=AuthenticatorSelectionCriteria(

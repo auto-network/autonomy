@@ -122,6 +122,26 @@ function orOfLeaves(ids) {
   const leaves = ids.map((id) => ({ op: 'factor', factor_id: id }));
   return leaves.length === 1 ? leaves[0] : { op: 'or', children: leaves };
 }
+// A refusal the operator can act on, in place of the policy validator's text.
+export function plainRefusal(error) {
+  if (typeof error === 'string' && error.includes('repeats one cryptographic recipient')) {
+    return 'This passkey unlocks with the same key as a passkey you already have, '
+      + 'so it cannot be added as a separate sign-in method.';
+  }
+  return error;
+}
+
+// Tell the browser's password manager a credential no longer exists, so its
+// passkey picker stops offering it. Best effort; absent on older browsers.
+export function signalUnknownPasskey(rpId, credentialId) {
+  try {
+    const PKC = globalThis.PublicKeyCredential;
+    if (rpId && credentialId && PKC && typeof PKC.signalUnknownCredential === 'function') {
+      PKC.signalUnknownCredential({ rpId, credentialId }).catch(() => {});
+    }
+  } catch (e) { /* best effort */ }
+}
+
 export function buildModelV3(view, status) {
   const factors = (view && view.factors) || [];
   const passwords = factors.filter((f) => f.type === 'password').map((f) => ({
@@ -836,13 +856,23 @@ export function credentialsPanel() {
     // the one write path: register staged credentials, preview the batch,
     // build + sign the candidate armor, commit the generation
     async _commitOps(ops, opened) {
+      const registered = [];
       for (const r of this.passkeys) {
-        if (r._enroll && !r._enroll.registered) await this._registerStaged(r, opened);
+        if (r._enroll && !r._enroll.registered) {
+          await this._registerStaged(r, opened);
+          registered.push(r);
+        }
       }
       const pv = await postJson('/api/identity/factor-policy/preview', {
         base_generation: this.generation, operations: ops,
       });
-      if (!pv.ok) throw new Error(pv.error || 'the staged changes were refused');
+      if (!pv.ok) {
+        // A refused batch must not leave the passkeys it just registered
+        // behind: remove their records, and tell this browser's password
+        // manager the credentials are gone so its picker drops them.
+        await this._unregisterStaged(registered);
+        throw new Error(plainRefusal(pv.error) || 'the staged changes were refused');
+      }
       const armor = await buildFactorPolicyArmor({
         rootSeed: opened.seed, rootPub: this.rootPub, generation: pv.generation,
         factors: pv.factors, access: pv.access, policy: pv.root_policy,
@@ -1141,6 +1171,18 @@ export function credentialsPanel() {
         this._recoveryVideo.remove(); this._recoveryVideo = null;
       }
       if (this._recoveryStream) { this._recoveryStream.getTracks().forEach((t) => t.stop()); this._recoveryStream = null; }
+    },
+    async _unregisterStaged(rows) {
+      for (const r of rows) {
+        const en = r._enroll;
+        try {
+          await fetch('/api/identity/passkey/' + encodeURIComponent(en.credId), {
+            method: 'DELETE', credentials: 'same-origin',
+          });
+        } catch (e) { /* the record stays; the next load shows it */ }
+        en.registered = false;
+        signalUnknownPasskey(en.minted && en.minted.rp_id, en.credId);
+      }
     },
     async _registerStaged(row, opened) {
       const en = row._enroll;
@@ -1450,7 +1492,7 @@ export function credentialsPanel() {
     // HOOK: phase A of enrollment — the physical ceremony, staged locally.
     // Phase B (root-signed statement + server registration) runs inside commit.
     async _createPasskey() {
-      const minted = await postJson('/api/identity/passkey/register-options', {});
+      const minted = await postJson('/api/identity/passkey/register-options', { label: this.thisDevice() });
       if (!minted.ok) throw new Error(minted.error || 'could not start enrollment');
       const pk = minted.options;
       pk.challenge = b64uToBytes(pk.challenge);

@@ -677,6 +677,14 @@ def test_options_user_handle_is_fresh_and_not_the_root_key(env, root):
     assert root.public_hex not in {h.hex() for h in handles}
 
 
+def test_options_user_name_carries_the_device_label(env, root):
+    _store_identity(env, root)
+    named = env.post("/api/identity/passkey/register-options", json={"label": "SJC"}).json()
+    assert named["options"]["user"]["name"] == "Alex (SJC)"
+    plain = env.post("/api/identity/passkey/register-options", json={}).json()
+    assert plain["options"]["user"]["name"] == "Alex"
+
+
 def test_options_rp_id_follows_ts_net_host(env, root):
     """The SAME dashboard must mint domain-bound credentials for the
     host the browser is actually on — localhost and the .ts.net name."""

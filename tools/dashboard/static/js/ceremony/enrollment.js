@@ -260,7 +260,7 @@ async function enrollPasskey({
     body: JSON.stringify(body || {}),
   });
 
-  const minted = await (await post('/api/identity/passkey/register-options', {})).json();
+  const minted = await (await post('/api/identity/passkey/register-options', label ? { label } : {})).json();
   if (!minted.ok) throw new Error(`register-options failed: ${minted.error || '?'}`);
   const pk = minted.options;
   pk.challenge = base64UrlToBytes(pk.challenge);
