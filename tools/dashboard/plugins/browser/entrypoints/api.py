@@ -144,7 +144,7 @@ def create_lease(authorization, body) -> tuple[int, dict]:
                 workspace=scope.workspace, profile=f"{kind}:{name or ''}", adapter=adapter,
                 expires_at=expires_at),
             caps=containers.Caps(limits["memory_mb"], limits["cpus"], limits["pids"]),
-            mount_argv=mount_argv, timezone=os.environ.get("TZ"))
+            mount_argv=mount_argv, timezone=os.environ.get("TZ"), gpu=limits["gpu"])
         address = containers.create_and_start(
             argv=argv, secret=secret, vnc_password=vnc_password, expires_at=expires_at,
             name=container_name,

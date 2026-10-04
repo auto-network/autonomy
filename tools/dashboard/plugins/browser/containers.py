@@ -98,7 +98,7 @@ class Caps:
 
 
 def create_args(*, name: str, lease_labels: dict[str, str], caps: Caps,
-                mount_argv: list[str], timezone: Optional[str]) -> list[str]:
+                mount_argv: list[str], timezone: Optional[str], gpu: str = "none") -> list[str]:
     """``docker create`` arguments for one lease container (no secrets)."""
     argv = ["create", "--name", name, "--network", NETWORK, "--restart", "no", "--rm",
             "--memory", f"{caps.memory_mb}m", "--memory-swap", f"{caps.memory_mb}m",
@@ -109,6 +109,13 @@ def create_args(*, name: str, lease_labels: dict[str, str], caps: Caps,
             "-e", "BROWSER_LEASE_EXPIRES_AT"]
     if timezone:
         argv += ["-e", f"TZ={timezone}"]
+    if gpu == "wsl":
+        # The host GPU through WSL2: the paravirtual GPU device, the driver
+        # libraries WSL provides, and Mesa's d3d12 driver (in the image).
+        # Bind sources resolve on the Docker host, which is the WSL2 VM.
+        argv += ["--device", "/dev/dxg", "-v", "/usr/lib/wsl:/usr/lib/wsl:ro",
+                 "-e", "BROWSER_GPU=wsl", "-e", "LD_LIBRARY_PATH=/usr/lib/wsl/lib",
+                 "-e", "GALLIUM_DRIVER=d3d12"]
     for key, value in sorted(lease_labels.items()):
         argv += ["--label", f"{key}={value}"]
     return argv + mount_argv + [IMAGE]

@@ -37,6 +37,12 @@ LIMITS: dict[str, tuple[int, int, int, str]] = {
     "download_max_age_d": (7, 1, 90, "Days after which a downloaded file is deleted regardless."),
 }
 PASSKEY_VAULT_SETS = ("audited", "secured")
+#: How lease Chrome renders WebGL. "none": software (SwiftShader), which every
+#: host supports. "wsl": the host GPU through WSL2 (/dev/dxg and /usr/lib/wsl
+#: mounted into the lease); only on a WSL2 Docker host. Tradeoff: page content
+#: then has a path to the host GPU driver.
+GPU_MODES = ("none", "wsl")
+DEFAULT_GPU = "none"
 DEFAULT_PASSKEY_VAULT_SET = "audited"
 
 
@@ -44,10 +50,13 @@ def resolved(payload: dict | None) -> dict:
     """The payload with every field present: stored values, else defaults."""
     out = {name: spec[0] for name, spec in LIMITS.items()}
     out["passkey_vault_set"] = DEFAULT_PASSKEY_VAULT_SET
+    out["gpu"] = DEFAULT_GPU
     for name, value in (payload or {}).items():
         if name in LIMITS and isinstance(value, int) and not isinstance(value, bool):
             out[name] = value
         elif name == "passkey_vault_set" and value in PASSKEY_VAULT_SETS:
+            out[name] = value
+        elif name == "gpu" and value in GPU_MODES:
             out[name] = value
     return out
 
@@ -76,6 +85,11 @@ class BrowserDefaultsV1(SettingSchema):
             "description": "Vault set a newly registered passkey goes to: audited or secured.",
             "default": DEFAULT_PASSKEY_VAULT_SET,
         },
+        "gpu": {
+            "type": "string",
+            "description": "How lease Chrome renders WebGL: none (software) or wsl (host GPU on a WSL2 host).",
+            "default": DEFAULT_GPU,
+        },
     }
 
     @classmethod
@@ -92,3 +106,6 @@ class BrowserDefaultsV1(SettingSchema):
         if vault_set is not None and vault_set not in PASSKEY_VAULT_SETS:
             raise SchemaValidationError(
                 f"{cls.__name__}: passkey_vault_set must be one of {PASSKEY_VAULT_SETS}")
+        gpu = payload.get("gpu")
+        if gpu is not None and gpu not in GPU_MODES:
+            raise SchemaValidationError(f"{cls.__name__}: gpu must be one of {GPU_MODES}")

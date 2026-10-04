@@ -27,6 +27,15 @@ unset vnc_password
 x11vnc -display :99 -rfbport 5900 -passwdfile rm:/tmp/lease/vncpass -forever -shared \
     -noxdamage -quiet >/tmp/lease/x11vnc.log 2>&1 &
 
+# A default audio device (a null sink and its monitor source), as a person's
+# desktop has: without one, Chrome lists no media devices at all. Daemonized,
+# so it is not a job `wait -n` watches: audio failing never ends the lease.
+pulseaudio -D -n --exit-idle-time=-1 --log-target=file:/tmp/lease/pulse.log \
+    -L module-null-sink \
+    -L "module-native-protocol-unix socket=/tmp/lease/pulse.sock auth-anonymous=1" \
+    || echo "lease: pulseaudio did not start; Chrome runs without audio devices" >&2
+export PULSE_SERVER=unix:/tmp/lease/pulse.sock
+
 python -m tools.browser_broker.lease_watchdog &
 BROWSER_LEASE_SECRET="$lease_secret" python -m tools.browser_broker.lease_agent &
 unset lease_secret

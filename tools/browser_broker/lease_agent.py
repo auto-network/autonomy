@@ -38,8 +38,10 @@ import base64
 import hashlib
 import hmac
 import json
+import math
 import os
 import queue
+import random
 import re
 import secrets
 import signal
@@ -88,13 +90,27 @@ ABORT_WAIT_S = 1.0
 MAX_TEXT_CHARS = 200_000
 MAX_BODY_BYTES = 1 << 20
 
-#: Chrome flags added to patchright's launch. --enable-unsafe-swiftshader:
-#: without it Chrome in the container has no WebGL context at all, a louder
-#: signal than a software renderer (auto-8q7oe.3). --hide-crash-restore-bubble:
+#: Chrome flags added to patchright's launch. --hide-crash-restore-bubble:
 #: Chrome under automation leaves the profile's exit type "Crashed" even after
 #: a clean close (measured: Browser.close, then the next start still offered
 #: "Restore pages?"), and that bubble covers the small VNC view.
-CHROME_ARGS = ("--enable-unsafe-swiftshader", "--hide-crash-restore-bubble")
+CHROME_ARGS = ("--hide-crash-restore-bubble",)
+#: Software WebGL (SwiftShader) unless the lease was given the host GPU.
+#: Without --enable-unsafe-swiftshader Chrome in the container has no WebGL
+#: context at all, a louder signal than a software renderer (auto-8q7oe.3).
+SOFTWARE_GL_ARGS = ("--enable-unsafe-swiftshader",)
+#: BROWSER_GPU=wsl: the dashboard mounted WSL2's GPU device and libraries, and
+#: Mesa's d3d12 driver renders OpenGL on the host GPU; ANGLE uses it. Measured
+#: on Home: WebGL reports "ANGLE (Microsoft Corporation, D3D12 (AMD Radeon(TM)
+#: Graphics), OpenGL 4.2)", which is what Chrome on a WSL2 desktop reports,
+#: in place of SwiftShader, a renderer no person's desktop uses.
+WSL_GPU_ARGS = ("--use-angle=gl", "--ignore-gpu-blocklist")
+GPU_ENV = "BROWSER_GPU"
+
+
+def chrome_args() -> tuple:
+    gpu = WSL_GPU_ARGS if os.environ.get(GPU_ENV) == "wsl" else SOFTWARE_GL_ARGS
+    return (*CHROME_ARGS, *gpu)
 #: Playwright passes --disable-dev-shm-usage by default; the lease gets a sized
 #: /dev/shm instead (design: "Resource limits").
 CHROME_IGNORED_DEFAULTS = ("--disable-dev-shm-usage",)
@@ -360,7 +376,7 @@ def launch_options(cdp_port: int, screen: str) -> dict:
         channel="chrome", headless=False, no_viewport=True, chromium_sandbox=True,
         accept_downloads=True, ignore_https_errors=False,
         ignore_default_args=list(CHROME_IGNORED_DEFAULTS),
-        args=[*CHROME_ARGS, *window_args(screen), f"--remote-debugging-port={cdp_port}"],
+        args=[*chrome_args(), *window_args(screen), f"--remote-debugging-port={cdp_port}"],
     )
 
 
@@ -370,6 +386,55 @@ def _free_loopback_port() -> int:
         return sock.getsockname()[1]
 
 
+# ── human-paced input ──────────────────────────────────────────────────
+#
+# The operator drives this browser through an agent for accessibility; the
+# input should arrive the way a person's does. Playwright's defaults do not:
+# a click teleports the pointer to the element's centre with zero hold time,
+# fill() inserts text with no key events at all, and type() sends keys with no
+# gap. Sites' bot scoring reads exactly those timings.
+
+#: Seconds between key presses, and the pointer's button hold.
+KEY_GAP_S = (0.045, 0.16)
+BUTTON_HOLD_S = (0.05, 0.12)
+#: Seconds between pointer movement steps.
+MOVE_STEP_S = (0.006, 0.016)
+
+_HOLDS_FOCUS = "el => el === document.activeElement || el.contains(document.activeElement)"
+#: A point at fractions (fx, fy) of the element's box, and whether the element
+#: itself (or a descendant) is what receives a click there. The same fractions
+#: of bounding_box() give the point in page coordinates, inside frames too.
+_HIT_TEST = """(el, [fx, fy]) => {
+  const r = el.getBoundingClientRect();
+  const hit = document.elementFromPoint(r.left + r.width * fx, r.top + r.height * fy);
+  return !!hit && (hit === el || el.contains(hit));
+}"""
+
+
+def _pause(low: float, high: float) -> None:
+    time.sleep(random.uniform(low, high))
+
+
+def pointer_path(start: tuple, end: tuple, rng=random) -> list:
+    """Points from start to end along a gently curved path, eased at both ends."""
+    (x0, y0), (x1, y1) = start, end
+    dx, dy = x1 - x0, y1 - y0
+    distance = math.hypot(dx, dy)
+    steps = max(8, min(40, int(distance / 25)))
+    bend = rng.uniform(-0.2, 0.2) * distance
+    # control point: the midpoint pushed sideways, perpendicular to the line
+    norm = distance or 1.0
+    cx, cy = x0 + dx / 2 - dy / norm * bend, y0 + dy / 2 + dx / norm * bend
+    points = []
+    for i in range(1, steps + 1):
+        t = i / steps
+        t = t * t * (3 - 2 * t)
+        u = 1 - t
+        points.append((u * u * x0 + 2 * u * t * cx + t * t * x1,
+                       u * u * y0 + 2 * u * t * cy + t * t * y1))
+    return points
+
+
 # ── the agent ──────────────────────────────────────────────────────────
 
 
@@ -377,6 +442,8 @@ class LeaseAgent(BrowserController):
     def __init__(self, profile_dir: Path = PROFILE_DIR, download_dir: Path = DOWNLOAD_DIR):
         super().__init__("lease", profile_dir, download_dir, start_url=None)
         self.cdp: Optional[Cdp] = None
+        #: Last pointer position per page, so each move starts where the last ended.
+        self._pointer: dict = {}
         self.page_target_id: Optional[str] = None
         self._playwright = None
         self._context = None
@@ -400,6 +467,12 @@ class LeaseAgent(BrowserController):
 
         self.profile_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.download_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        # A Chrome killed outright (OOM, host crash, docker kill) leaves its
+        # profile lock naming the old container's hostname, and the next start
+        # stops at "profile in use by another computer". Only this lease holds
+        # the profile (one container name per profile), so the lock is stale.
+        for name in ("SingletonLock", "SingletonCookie", "SingletonSocket"):
+            (self.profile_dir / name).unlink(missing_ok=True)
         port = _free_loopback_port()
         self._playwright = sync_playwright().start()
         self._context = self._playwright.chromium.launch_persistent_context(
@@ -598,6 +671,37 @@ class LeaseAgent(BrowserController):
         if self._abort.is_set():
             raise Aborted()
 
+    def _human_click(self, page, locator, timeout_ms: int) -> None:
+        """Move the pointer along a path to a point inside the element, then
+        press and release. An element that is disabled, or a point it would
+        not receive (covered, zero-sized), falls back to Playwright's click,
+        which waits for it or reports why.
+
+        Not ``click(trial=True)``: measured on patchright 1.63, a trial click
+        really clicks, so every click would have landed twice."""
+        self._bounded(lambda t: locator.wait_for(state="visible", timeout=t), timeout_ms)
+        self._bounded(lambda t: locator.scroll_into_view_if_needed(timeout=t), timeout_ms)
+        fx, fy = random.uniform(0.3, 0.7), random.uniform(0.3, 0.7)
+        box = locator.bounding_box()
+        if not box or not locator.is_enabled() or not locator.evaluate(_HIT_TEST, [fx, fy]):
+            self._bounded(lambda t: locator.click(timeout=t), timeout_ms)
+            return
+        target = (box["x"] + box["width"] * fx, box["y"] + box["height"] * fy)
+        start = self._pointer.get(id(page)) or (random.uniform(200, 900), random.uniform(150, 600))
+        for x, y in pointer_path(start, target):
+            page.mouse.move(x, y)
+            _pause(*MOVE_STEP_S)
+        self._pointer[id(page)] = target
+        page.mouse.down()
+        _pause(*BUTTON_HOLD_S)
+        page.mouse.up()
+
+    def _human_type(self, page, text: str) -> None:
+        for char in text:
+            self._check_abort()
+            page.keyboard.type(char)
+            _pause(*KEY_GAP_S)
+
     def _bounded(self, action: Callable[[int], Any], timeout_ms: int) -> Any:
         """Run ``action(attempt_ms)`` in attempts of at most ATTEMPT_MS until it
         succeeds, the command's timeout passes, or the command is aborted."""
@@ -749,20 +853,23 @@ class LeaseAgent(BrowserController):
             return text[:MAX_TEXT_CHARS]
         if op == "click":
             locator = self._locator(args["target"])
-            self._bounded(lambda t: locator.click(timeout=t), timeout)
+            self._human_click(page, locator, timeout)
             return {"clicked": True}
         if op == "fill":
             locator = self._locator(args["target"])
-            self._bounded(lambda t: locator.fill(args["value"], timeout=t), timeout)
+            self._human_click(page, locator, timeout)
+            if not locator.evaluate(_HOLDS_FOCUS):
+                self._bounded(lambda t: locator.focus(timeout=t), timeout)
+            page.keyboard.press("Control+A")
+            page.keyboard.press("Backspace")
+            self._human_type(page, args["value"])
             return {"filled": True, "characters": len(args["value"])}
         if op == "type":
             if "target" in args:
                 locator = self._locator(args["target"])
                 self._bounded(lambda t: locator.focus(timeout=t), timeout)
             text = args["text"]
-            for start in range(0, len(text), 16):
-                self._check_abort()
-                page.keyboard.type(text[start:start + 16])
+            self._human_type(page, text)
             return {"typed": True, "characters": len(text)}
         if op == "press":
             if "target" in args:
@@ -831,11 +938,17 @@ class LeaseAgent(BrowserController):
                     return {"authenticated": False, "reason": "field-type"}
                 # Type into THIS element, not whatever has focus: a page script
                 # that moves focus must not receive the secret.
-                locator.fill("", timeout=5000)
+                self._human_click(page, locator, 5000)
                 locator.focus(timeout=5000)
                 if not locator.evaluate("el => el === document.activeElement"):
                     return {"authenticated": False, "reason": "focus"}
-                locator.press_sequentially(credentials[key], timeout=15000)
+                page.keyboard.press("Control+A")
+                page.keyboard.press("Backspace")
+                for char in credentials[key]:
+                    # Each character goes to THIS element (press_sequentially
+                    # focuses it first), at a person's typing pace.
+                    locator.press_sequentially(char, timeout=5000)
+                    _pause(*KEY_GAP_S)
                 if not locator.evaluate("el => el === document.activeElement"):
                     # Part of the secret may have gone elsewhere: the reload in
                     # `finally` discards every typed value, wherever it landed.
@@ -843,7 +956,7 @@ class LeaseAgent(BrowserController):
                     return {"authenticated": False, "reason": "focus"}
             if not same_https_origin(page.url, origin):
                 return {"authenticated": False, "reason": "origin"}
-            self._login_locator(page, req["submit"]).click(timeout=5000)
+            self._human_click(page, self._login_locator(page, req["submit"]), 5000)
             outcome = self._login_wait(page, req)
             handover = outcome.get("human_required", False)
             return outcome
@@ -921,7 +1034,7 @@ class LeaseAgent(BrowserController):
     def _download(self, page, args: dict, timeout: int) -> dict:
         seen = len(self._downloads)
         locator = self._locator(args["target"])
-        self._bounded(lambda t: locator.click(timeout=t), timeout)
+        self._human_click(page, locator, timeout)
         deadline = time.monotonic() + timeout / 1000
         while len(self._downloads) == seen:
             self._check_abort()

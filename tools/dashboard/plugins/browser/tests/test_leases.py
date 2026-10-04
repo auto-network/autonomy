@@ -897,3 +897,28 @@ def test_a_credential_not_allowed_for_the_workspace_is_refused(signin, monkeypat
     monkeypatch.setattr(routes, "_vault_credential", refuse)
     assert _call(routes.secure_login, "owner", lease_id, LOGIN)[1]["reason"] == "credential-unavailable"
     assert calls == []
+
+
+def test_gpu_mode_adds_the_wsl_gpu_only_when_set():
+    labels = containers.labels(lease_hash="h" * 64, session="auto-1", org="autonomy",
+                               workspace="ws", profile="ephemeral:", adapter="chrome-headed",
+                               expires_at=1790000000)
+    common = dict(name="brw-e-0123456789abcdef", lease_labels=labels,
+                  caps=containers.Caps(2048, 2, 1024), mount_argv=[], timezone=None)
+    plain = containers.create_args(**common)
+    assert "/dev/dxg" not in plain and not any("BROWSER_GPU" in a for a in plain)
+    wsl = containers.create_args(**common, gpu="wsl")
+    joined = " ".join(wsl)
+    for expected in ("--device /dev/dxg", "-v /usr/lib/wsl:/usr/lib/wsl:ro", "-e BROWSER_GPU=wsl",
+                     "-e GALLIUM_DRIVER=d3d12"):
+        assert expected in joined
+    assert wsl[-1] == "autonomy-browser:local"
+
+
+def test_gpu_default_and_validation():
+    assert browser_defaults.resolved(None)["gpu"] == "none"
+    assert browser_defaults.resolved({"gpu": "wsl"})["gpu"] == "wsl"
+    assert browser_defaults.resolved({"gpu": "cuda"})["gpu"] == "none"
+    browser_defaults.BrowserDefaultsV1.validate({"gpu": "wsl"})
+    with pytest.raises(browser_defaults.SchemaValidationError):
+        browser_defaults.BrowserDefaultsV1.validate({"gpu": "cuda"})

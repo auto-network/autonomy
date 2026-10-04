@@ -498,3 +498,49 @@ def test_strip_is_a_noop_without_text_entry_fields():
 
 def test_strip_preserves_trailing_newline():
     assert _strip('- textbox "x": y\n').endswith('"x"\n')
+
+
+def test_chrome_uses_the_host_gpu_only_when_the_lease_was_given_it(monkeypatch):
+    monkeypatch.delenv("BROWSER_GPU", raising=False)
+    assert "--enable-unsafe-swiftshader" in lease_agent.chrome_args()
+    assert "--use-angle=gl" not in lease_agent.chrome_args()
+    monkeypatch.setenv("BROWSER_GPU", "wsl")
+    args = lease_agent.chrome_args()
+    assert "--use-angle=gl" in args and "--enable-unsafe-swiftshader" not in args
+    assert "--hide-crash-restore-bubble" in args
+
+
+def test_pointer_path_is_curved_eased_and_ends_on_target():
+    import random
+    rng = random.Random(7)
+    path = lease_agent.pointer_path((100.0, 100.0), (900.0, 500.0), rng)
+    assert 8 <= len(path) <= 40
+    assert path[-1] == pytest.approx((900.0, 500.0))
+    steps = [((b[0] - a[0]) ** 2 + (b[1] - a[1]) ** 2) ** 0.5 for a, b in zip(path, path[1:])]
+    # eased: the middle steps are longer than the first and last
+    assert max(steps) > 2 * steps[0] and max(steps) > 2 * steps[-1]
+    # a short hop still moves in several steps
+    assert len(lease_agent.pointer_path((10.0, 10.0), (12.0, 11.0), rng)) == 8
+
+
+def test_start_clears_a_stale_profile_lock(tmp_path, monkeypatch):
+    profile = tmp_path / "profile"
+    profile.mkdir()
+    (profile / "SingletonLock").symlink_to("deadhost-31")
+    (profile / "SingletonCookie").symlink_to("123")
+    agent = lease_agent.LeaseAgent(profile_dir=profile, download_dir=tmp_path / "dl")
+
+    class Stop(Exception):
+        pass
+
+    def no_browser():
+        raise Stop
+    import sys, types
+    fake = types.ModuleType("patchright.sync_api")
+    fake.sync_playwright = no_browser
+    monkeypatch.setitem(sys.modules, "patchright", types.ModuleType("patchright"))
+    monkeypatch.setitem(sys.modules, "patchright.sync_api", fake)
+    with pytest.raises(Stop):
+        agent.start()
+    assert not (profile / "SingletonLock").is_symlink()
+    assert not (profile / "SingletonCookie").is_symlink()
