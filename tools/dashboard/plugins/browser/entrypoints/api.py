@@ -359,15 +359,24 @@ def _grant_reply(principal, needed) -> tuple[int, dict]:
                            "in Central; retry after approval. The session never receives it."}
 
 
-def _page_origin(lease) -> Optional[str]:
-    """The canonical https origin of the page the lease is showing, read from
-    the lease agent (never from the caller)."""
+def _page_origins(lease) -> list:
+    """The canonical https origins the lease's page is showing: the page's
+    own, then its frames' (a sign-in form may be embedded from the site's
+    login host). Read from the lease agent, never from the caller."""
     from tools.dashboard.plugins.browser import logins
 
+    origins = []
     status, reply = containers.agent_request(lease.address, lease.secret, "POST", "/command",
                                              {"op": "url", "args": {}}, timeout=15)
     url = reply.get("result") if status == 200 and isinstance(reply, dict) else None
-    return logins.canonical_origin(url) if isinstance(url, str) else None
+    status, framed = containers.agent_request(lease.address, lease.secret, "POST", "/command",
+                                              {"op": "frames", "args": {}}, timeout=15)
+    frames = framed.get("result") if status == 200 and isinstance(framed, dict) else None
+    for candidate in [url] + [f.get("url") for f in (frames or []) if isinstance(f, dict)]:
+        origin = logins.canonical_origin(candidate) if isinstance(candidate, str) else None
+        if origin and origin not in origins:
+            origins.append(origin)
+    return origins
 
 
 def _owned_lease(scope, lease_id: str):
@@ -397,8 +406,8 @@ def secure_login(authorization, lease_id: str, body) -> tuple[int, dict]:
     refusal = _command_refusal(lease)
     if refusal:
         raise _Reply(409, refusal)
-    origin = _page_origin(lease)
-    if origin is None:
+    origins = _page_origins(lease)
+    if not origins:
         return 200, {"authenticated": False, "human_required": False, "reason": "page-not-https"}
     try:
         login_store = _secrets_pool().submit(logins.open_store, scope.session).result(timeout=30)
@@ -409,8 +418,13 @@ def secure_login(authorization, lease_id: str, body) -> tuple[int, dict]:
                        scope.session, type(exc).__name__)
         return 200, {"authenticated": False, "human_required": False,
                      "reason": "store-unavailable"}
-    record = _secrets_pool().submit(login_store.get, origin).result(timeout=30)
-    if not isinstance(record, dict):
+    origin, record = None, None
+    for candidate in origins:  # the page's own origin first, then its frames'
+        found = _secrets_pool().submit(login_store.get, candidate).result(timeout=30)
+        if isinstance(found, dict):
+            origin, record = candidate, found
+            break
+    if record is None:
         return 200, {"authenticated": False, "human_required": False, "reason": "not-provisioned"}
     if not logins.allowed(record, scope.org, scope.workspace):
         return 200, {"authenticated": False, "human_required": False,

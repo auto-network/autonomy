@@ -765,8 +765,8 @@ def test_sign_in_runs_the_steps_in_order_and_unlocks(signin, caplog):
     lease_id, h, _, _, reads, calls, _ = signin
     status, body = _call(routes.secure_login, "owner", lease_id, {})
     assert (status, body) == (200, {"authenticated": True, "human_required": False, "reason": "success-text"})
-    assert _paths(calls) == ["/command", "/lock", "/login/check", "/login/submit", "/lock"]
-    check, submit = calls[2][1], calls[3][1]
+    assert _paths(calls) == ["/command", "/command", "/lock", "/login/check", "/login/submit", "/lock"]
+    check, submit = calls[3][1], calls[4][1]
     assert check == {"origin": ORIGIN, "function": "form-fill-submit", "args": RECORD["args"]}
     assert submit["credentials"] == {"password": MARKER} and "credentials" not in check
     assert reads == ["kblind-login.example.com"]
@@ -787,14 +787,14 @@ def test_a_page_without_a_stored_login_gets_none(signin):
     lease_id, _, _, state, reads, calls, _ = signin
     state["page"] = "https://elsewhere.example/login"
     assert _call(routes.secure_login, "owner", lease_id, {})[1]["reason"] == "not-provisioned"
-    assert reads == [] and _paths(calls) == ["/command"]
+    assert reads == [] and _paths(calls) == ["/command", "/command"]
 
 
 def test_an_http_page_is_refused_before_anything_opens(signin):
     lease_id, _, _, state, reads, calls, _ = signin
     state["page"] = "http://login.example.com/signin"
     assert _call(routes.secure_login, "owner", lease_id, {})[1]["reason"] == "page-not-https"
-    assert reads == [] and _paths(calls) == ["/command"]
+    assert reads == [] and _paths(calls) == ["/command", "/command"]
 
 
 def test_a_workspace_not_on_the_allowlist_is_refused(signin):
@@ -1015,3 +1015,25 @@ def test_only_the_operators_host_session_may_provision(monkeypatch, kind, org, e
 
     response = asyncio.run(routes.post_login(Request(scope, receive)))
     assert response.status_code == expected and called == []
+
+
+def test_a_login_embedded_from_another_origin_is_found_by_the_frames_origin(signin, monkeypatch):
+    lease_id, _, login_store, state, reads, calls, _ = signin
+    login_store.records = {"https://login.bank.example:443": dict(RECORD)}
+    state["page"] = "https://client.bank.example/login"
+    state["passwords"]["kblind-login.bank.example"] = MARKER
+    real = containers.agent_request
+
+    def with_frames(address, secret, method, path, body=None, timeout=5):
+        if path == "/command" and body == {"op": "frames", "args": {}}:
+            calls.append((path, body))
+            return 200, {"ok": True, "result": [{"name": "", "url": "https://ads.example/x"},
+                                                {"name": "lms", "url": "https://login.bank.example/ui/#/login"}]}
+        return real(address, secret, method, path, body, timeout)
+
+    monkeypatch.setattr(containers, "agent_request", with_frames)
+    status, body = _call(routes.secure_login, "owner", lease_id, {})
+    assert body["authenticated"] is True
+    check = [b for p, b in calls if p == "/login/check"][0]
+    assert check["origin"] == "https://login.bank.example:443"
+    assert reads == ["kblind-login.bank.example"]

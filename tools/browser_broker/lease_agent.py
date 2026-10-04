@@ -381,6 +381,18 @@ def _parse_step(step: Any) -> dict:
             "submit": _parse_identifier(step.get("submit"))}
 
 
+def _login_frame(page, origin: tuple):
+    """The frame the login runs in: the page itself when it is on the
+    login's origin, else the one frame on that exact origin (a sign-in form
+    embedded from the site's own login host, as Schwab does). None when no
+    frame, or more than one, is on that origin."""
+    if same_https_origin(page.url, origin):
+        return page.main_frame
+    matches = [f for f in page.frames if f is not page.main_frame
+               and not f.is_detached() and same_https_origin(f.url, origin)]
+    return matches[0] if len(matches) == 1 else None
+
+
 class _Tainted(Exception):
     """A secret's field lost focus mid-typing: some of it may be elsewhere."""
 
@@ -1011,38 +1023,39 @@ class LeaseAgent(BrowserController):
         """The page is on the login's exact HTTPS origin and every target of
         the FIRST step resolves to exactly one element. No secret exists yet."""
         page = self._need_page()
-        if not same_https_origin(page.url, req["origin"]):
+        frame = _login_frame(page, req["origin"])
+        if frame is None:
             return {"ok": False, "reason": "origin"}
         for spec in self._step_targets(req["steps"][0]):
-            if self._login_target(page, spec).count() != 1:
+            if self._login_target(frame, spec).count() != 1:
                 return {"ok": False, "reason": "locator"}
         return {"ok": True}
 
-    def _await_step(self, page, req: dict, step: dict) -> Optional[dict]:
+    def _await_step(self, page, frame, req: dict, step: dict) -> Optional[dict]:
         """Between steps: wait up to 20 s for the next step's first field,
         watching for another origin, a verification request or a refusal."""
-        first = self._login_target(page, step["fields"][0]["target"])
+        first = self._login_target(frame, step["fields"][0]["target"])
         deadline = time.monotonic() + 20
         while time.monotonic() < deadline:
-            if not same_https_origin(page.url, req["origin"]):
+            if not same_https_origin(frame.url, req["origin"]):
                 return {"authenticated": False, "reason": "redirect-to-other-origin"}
             if first.count() == 1 and first.is_visible():
                 return None
-            body = page.locator("body").inner_text().lower()
+            body = frame.locator("body").inner_text().lower()
             if any(term in body for term in VERIFICATION_TERMS):
                 return {"authenticated": False, "human_required": True,
                         "reason": "verification-required"}
             if any(term in body for term in REFUSAL_TERMS):
                 return {"authenticated": False, "reason": "refused"}
-            page.wait_for_timeout(500)
+            frame.wait_for_timeout(500)
         return {"authenticated": False, "reason": "next-step-timeout"}
 
-    def _fill_field(self, page, origin: str, field: dict, credentials: dict) -> Optional[dict]:
+    def _fill_field(self, page, frame, origin: str, field: dict, credentials: dict) -> Optional[dict]:
         """One field: origin, uniqueness, form action, input type and focus
         checks, then typing at a person's pace into THIS element. Returns a
         refusal, or None on success. Raises _Tainted if a secret may have
         gone elsewhere."""
-        locator = self._login_target(page, field["target"])
+        locator = self._login_target(frame, field["target"])
         if locator.count() != 1:
             return {"authenticated": False, "reason": "locator"}
         action = locator.evaluate(
@@ -1073,14 +1086,14 @@ class LeaseAgent(BrowserController):
             return {"authenticated": False, "reason": "focus"}
         return None
 
-    def _tick(self, page, origin: str, spec: dict) -> Optional[dict]:
-        locator = self._login_target(page, spec)
+    def _tick(self, page, frame, origin: str, spec: dict) -> Optional[dict]:
+        locator = self._login_target(frame, spec)
         if locator.count() != 1:
             return {"authenticated": False, "reason": "locator"}
         if (locator.get_attribute("type") or "").lower() != "checkbox" \
                 and locator.get_attribute("role") != "checkbox":
             return {"authenticated": False, "reason": "not-a-checkbox"}
-        if not same_https_origin(page.url, origin):
+        if not same_https_origin(frame.url, origin):
             return {"authenticated": False, "reason": "origin"}
         if not locator.is_checked():
             self._human_click(page, locator, 5000)
@@ -1094,30 +1107,34 @@ class LeaseAgent(BrowserController):
         page = self._need_page()
         origin = req["origin"]
         handover = False
+        frame = _login_frame(page, origin)
+        if frame is None:
+            credentials.clear()
+            return {"authenticated": False, "reason": "origin"}
 
         tainted = False
         try:
             for index, step in enumerate(req["steps"]):
                 if index:
-                    waiting = self._await_step(page, req, step)
+                    waiting = self._await_step(page, frame, req, step)
                     if waiting is not None:
                         handover = waiting.get("human_required", False)
                         return waiting
                 for field in step["fields"]:
-                    if not same_https_origin(page.url, origin):
+                    if not same_https_origin(frame.url, origin):
                         return {"authenticated": False, "reason": "origin"}
                     if "secret" in field["value"] and field["value"]["secret"] not in credentials:
                         return {"authenticated": False, "reason": "field-not-provisioned"}
-                    refused = self._fill_field(page, origin, field, credentials)
+                    refused = self._fill_field(page, frame, origin, field, credentials)
                     if refused is not None:
                         return refused
                 for spec in step["check"]:
-                    refused = self._tick(page, origin, spec)
+                    refused = self._tick(page, frame, origin, spec)
                     if refused is not None:
                         return refused
-                if not same_https_origin(page.url, origin):
+                if not same_https_origin(frame.url, origin):
                     return {"authenticated": False, "reason": "origin"}
-                submit = self._login_target(page, step["submit"])
+                submit = self._login_target(frame, step["submit"])
                 if submit.count() != 1:
                     return {"authenticated": False, "reason": "locator"}
                 # A submit button's formaction overrides its form's action.
@@ -1128,7 +1145,7 @@ class LeaseAgent(BrowserController):
                 if not same_https_origin(submit_action, origin):
                     return {"authenticated": False, "reason": "form-action"}
                 self._human_click(page, submit, 5000)
-            outcome = self._login_wait(page, req)
+            outcome = self._login_wait(page, frame, req)
             handover = outcome.get("human_required", False)
             return outcome
         except _Tainted:
@@ -1148,7 +1165,7 @@ class LeaseAgent(BrowserController):
                 except Exception:
                     pass
 
-    def _login_wait(self, page, req: dict) -> dict:
+    def _login_wait(self, page, frame, req: dict) -> dict:
         """The outcome of a submitted sign-in, within 30 s.
 
         Success is the site no longer asking for the password: the password
@@ -1162,16 +1179,25 @@ class LeaseAgent(BrowserController):
         gone_since = None
         while time.monotonic() < deadline:
             page.wait_for_timeout(500)
-            if not same_https_origin(page.url, origin):
+            # An embedded login frame is often removed once the sign-in
+            # succeeds (the page moves on); from then on read the page itself.
+            view = frame if not frame.is_detached() else page.main_frame
+            if view is frame and not same_https_origin(frame.url, origin):
                 return {"authenticated": False, "reason": "redirect-to-other-origin"}
-            for text in req["success_text"]:
-                landmark = page.get_by_text(text, exact=False).first
-                if landmark.count() and landmark.is_visible():
-                    return {"authenticated": True, "reason": "success-text"}
-            body = page.locator("body").inner_text().lower()
+            try:
+                found = [t for t in req["success_text"]
+                         if view.get_by_text(t, exact=False).first.count()
+                         and view.get_by_text(t, exact=False).first.is_visible()]
+                body = view.locator("body").inner_text().lower()
+                password_visible = view.locator("input[type=password]:visible").count() > 0
+            except Exception:
+                if view is frame and frame.is_detached():
+                    continue  # the login frame went away mid-read; read the page next tick
+                raise
+            if found:
+                return {"authenticated": True, "reason": "success-text"}
             if any(term in body for term in VERIFICATION_TERMS):
                 return {"authenticated": False, "human_required": True, "reason": "verification-required"}
-            password_visible = page.locator("input[type=password]:visible").count() > 0
             if password_visible:
                 gone_since = None
                 if any(term in body for term in REFUSAL_TERMS):
