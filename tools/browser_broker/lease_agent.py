@@ -63,11 +63,18 @@ EXPIRY_FILE = Path("/tmp/lease/expiry")
 AGENT_PID_FILE = Path("/tmp/lease/agent.pid")
 
 #: The complete command surface. No operation evaluates caller-supplied
-#: script, and none returns cookies or storage contents.
+#: script, and none returns cookies or storage contents. ``tabs``/``tab``
+#: give the agent the same choice of top-level page the operator has in the
+#: viewer (operator ruling 2026-10-04: "There's no control that I should have
+#: that you shouldn't be able to do as well").
 OPS = frozenset({
     "goto", "snapshot", "screenshot", "click", "fill", "type", "press",
-    "wait", "url", "title", "text", "download",
+    "wait", "url", "title", "text", "download", "tabs", "tab",
 })
+
+#: CDP target ids are 32 upper-case hex characters.
+_TARGET_ID_RE = re.compile(r"[0-9A-Fa-f]{16,64}")
+MAX_TABS = 100
 
 ATTEMPT_MS = 500
 DEFAULT_TIMEOUT_MS = 30_000
@@ -174,6 +181,8 @@ def validate_command(body: Any) -> tuple[str, dict]:
         "title": set(),
         "text": {"target", "timeout_ms"},
         "download": {"target", "timeout_ms"},
+        "tabs": set(),
+        "tab": {"index", "target_id"},
     }[op]
     extra = set(args) - allowed
     if extra:
@@ -224,6 +233,20 @@ def validate_command(body: Any) -> tuple[str, dict]:
             out[kind] = _str(args, kind, limit=2048)
     elif op == "text" and "target" in args:
         out["target"] = parse_target(args["target"])
+    elif op == "tab":
+        given = [k for k in ("index", "target_id") if k in args]
+        if len(given) != 1:
+            raise BadRequest("tab needs exactly one of index or target_id")
+        if given[0] == "index":
+            index = args["index"]
+            if isinstance(index, bool) or not isinstance(index, int) or not 0 <= index < MAX_TABS:
+                raise BadRequest(f"index must be an integer in 0..{MAX_TABS - 1}")
+            out["index"] = index
+        else:
+            target_id = args["target_id"]
+            if not isinstance(target_id, str) or not _TARGET_ID_RE.fullmatch(target_id):
+                raise BadRequest("target_id must be a CDP target id from tabs")
+            out["target_id"] = target_id
     return op, out
 
 
@@ -357,6 +380,9 @@ class LeaseAgent(BrowserController):
         self._idle.set()
         self._shutdown = threading.Event()
         self._downloads: list = []
+        #: Set when the operator hands control back: the next command follows
+        #: the tab the operator left in front, not the one the agent last used.
+        self._follow_visible = threading.Event()
 
     # browser lifecycle
 
@@ -369,13 +395,98 @@ class LeaseAgent(BrowserController):
         self._playwright = sync_playwright().start()
         self._context = self._playwright.chromium.launch_persistent_context(
             str(self.profile_dir), **launch_options(port, os.environ.get("BROWSER_SCREEN", "")))
+        # Downloads are caught on every tab, including tabs the operator opens.
+        for page in self._context.pages:
+            self._watch(page)
+        self._context.on("page", self._watch)
         pages = self._context.pages
-        self.page = pages[0] if pages else self._context.new_page()
-        self.page.on("download", lambda download: self._downloads.append(download))
-        session = self._context.new_cdp_session(self.page)
-        self.page_target_id = session.send("Target.getTargetInfo")["targetInfo"]["targetId"]
-        session.detach()
+        self._select(pages[0] if pages else self._context.new_page())
         self.cdp = Cdp(port)
+
+    # page selection (command thread)
+
+    def _watch(self, page) -> None:
+        page.on("download", lambda download: self._downloads.append(download))
+
+    def _target_id(self, page) -> str:
+        session = self._context.new_cdp_session(page)
+        try:
+            return session.send("Target.getTargetInfo")["targetInfo"]["targetId"]
+        finally:
+            session.detach()
+
+    def _select(self, page) -> None:
+        """Make *page* the command channel's page; health and abort follow it."""
+        self.page = page
+        self.page_target_id = self._target_id(page)
+
+    def _live_pages(self) -> list:
+        return [p for p in self._context.pages if not p.is_closed()]
+
+    @staticmethod
+    def _usable(page) -> bool:
+        try:
+            return not page.is_closed() and not page.main_frame.is_detached()
+        except Exception:
+            return False
+
+    def _visible_page(self, pages: list):
+        """The tab in front of the window (what the operator sees), if any."""
+        for page in pages:
+            try:
+                if page.evaluate("document.visibilityState") == "visible":
+                    return page
+            except Exception:
+                continue
+        return None
+
+    def _need_page(self):
+        """The page to run a command on, retargeted when the current one is
+        gone (closed, or its frame detached, as a transient Google runner page
+        does) or when the operator has just handed control back. Retargets to
+        the visible tab, else the newest live tab, else a new tab."""
+        current = self.page
+        follow = self._follow_visible.is_set()
+        if current is not None and not follow and current in self._context.pages \
+                and self._usable(current):
+            return current
+        self._follow_visible.clear()
+        pages = [p for p in self._live_pages() if self._usable(p)]
+        chosen = self._visible_page(pages) or (pages[-1] if pages else None)
+        if chosen is None:
+            chosen = self._context.new_page()
+        if chosen is not current:
+            self._select(chosen)
+        return self.page
+
+    def tabs(self) -> list:
+        current = self._need_page()
+        out = []
+        for index, page in enumerate(self._live_pages()[:MAX_TABS]):
+            try:
+                title = page.title()
+            except Exception:
+                title = ""
+            out.append({"index": index, "target_id": self._target_id(page), "url": page.url,
+                        "title": title, "current": page is current})
+        return out
+
+    def select_tab(self, args: dict) -> dict:
+        pages = self._live_pages()
+        if "index" in args:
+            if args["index"] >= len(pages):
+                raise CommandError(f"no tab {args['index']}: {len(pages)} open (see tabs)")
+            page = pages[args["index"]]
+        else:
+            page = next((p for p in pages if self._target_id(p) == args["target_id"]), None)
+            if page is None:
+                raise CommandError("no open tab has that target_id (see tabs)")
+        if not self._usable(page):
+            raise CommandError("that tab's page is detached; choose another (see tabs)")
+        page.bring_to_front()
+        self._select(page)
+        return {"index": pages.index(page), "target_id": self.page_target_id,
+                "url": page.url, "title": page.title()}
 
     def close(self) -> None:
         try:
@@ -422,6 +533,9 @@ class LeaseAgent(BrowserController):
             self._locked.set()
             stopped = self.abort()
         else:
+            # Handing control back: the next command follows the operator's
+            # visible tab (resolved on the command thread, Playwright's own).
+            self._follow_visible.set()
             self._locked.clear()
             stopped = {"stopped": True, "running": not self._idle.is_set()}
         return {"locked": self._locked.is_set(), **stopped}
@@ -511,6 +625,10 @@ class LeaseAgent(BrowserController):
         return reply.get(timeout=timeout_s)
 
     def run(self, op: str, args: dict) -> Any:
+        if op == "tabs":
+            return self.tabs()
+        if op == "tab":
+            return self.select_tab(args)
         page = self._need_page()
         timeout = args["timeout_ms"]
         if op == "url":

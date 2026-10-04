@@ -26,10 +26,12 @@ def test_secret_check():
 
 
 def test_operation_list_is_exact_and_runs_no_script():
+    # tabs/tab joined 2026-10-04 by operator ruling: the agent has every page
+    # choice the operator has in the viewer. Still no script, cookies or CDP.
     assert OPS == {"goto", "snapshot", "screenshot", "click", "fill", "type", "press",
-                   "wait", "url", "title", "text", "download"}
+                   "wait", "url", "title", "text", "download", "tabs", "tab"}
     for op in ("eval", "evaluate", "script", "add_init_script", "cdp", "cookies",
-               "cookies_summary", "tabs", "query", "fetch_url"):
+               "cookies_summary", "query", "fetch_url"):
         with pytest.raises(BadRequest):
             validate_command({"op": op, "args": {}})
 
@@ -245,3 +247,147 @@ def test_login_request_accepts_only_semantic_locators_and_https():
     ):
         with pytest.raises(BadRequest):
             lease_agent.parse_login_request(bad)
+
+
+# ── tab control (operator ruling 2026-10-04) ─────────────────────────────
+
+
+@pytest.mark.parametrize("body", [
+    {"op": "tabs", "args": {"index": 0}},
+    {"op": "tab", "args": {}},
+    {"op": "tab", "args": {"index": 0, "target_id": "A" * 32}},
+    {"op": "tab", "args": {"index": -1}},
+    {"op": "tab", "args": {"index": True}},
+    {"op": "tab", "args": {"index": "1"}},
+    {"op": "tab", "args": {"index": lease_agent.MAX_TABS}},
+    {"op": "tab", "args": {"target_id": "abc; rm -rf /"}},
+])
+def test_malformed_tab_commands_are_refused(body):
+    with pytest.raises(BadRequest):
+        validate_command(body)
+
+
+def test_tab_commands_parse():
+    assert validate_command({"op": "tabs"})[0] == "tabs"
+    assert validate_command({"op": "tab", "args": {"index": 2}})[1]["index"] == 2
+    tid = "0123456789ABCDEF0123456789ABCDEF"
+    assert validate_command({"op": "tab", "args": {"target_id": tid}})[1]["target_id"] == tid
+
+
+class _Frame:
+    def __init__(self, detached=False):
+        self.detached = detached
+
+    def is_detached(self):
+        return self.detached
+
+
+class _Page:
+    def __init__(self, tid, url, visible=False, detached=False, closed=False):
+        self.tid, self.url, self.visible, self.closed = tid, url, visible, closed
+        self.main_frame = _Frame(detached)
+        self.fronted = False
+
+    def is_closed(self):
+        return self.closed
+
+    def evaluate(self, expression):
+        if self.main_frame.detached:
+            raise RuntimeError("Frame was detached")
+        return "visible" if self.visible else "hidden"
+
+    def title(self):
+        return f"title of {self.url}"
+
+    def bring_to_front(self):
+        self.fronted = True
+
+    def on(self, event, handler):
+        pass
+
+
+class _Session:
+    def __init__(self, page):
+        self.page = page
+
+    def send(self, method):
+        return {"targetInfo": {"targetId": self.page.tid}}
+
+    def detach(self):
+        pass
+
+
+class _Context:
+    def __init__(self, pages):
+        self.pages = pages
+
+    def new_cdp_session(self, page):
+        return _Session(page)
+
+    def new_page(self):
+        page = _Page("NEW" + "0" * 29, "about:blank", visible=True)
+        self.pages.append(page)
+        return page
+
+
+def _agent(tmp_path, pages, current):
+    agent = lease_agent.LeaseAgent(tmp_path / "profile", tmp_path / "downloads")
+    agent._context = _Context(pages)
+    agent.page, agent.page_target_id = current, current.tid
+    return agent
+
+
+def test_a_detached_page_is_replaced_by_the_visible_tab(tmp_path):
+    """The SJC-2 failure: the pinned page was a transient Google runner whose
+    frame detached; every command failed. Now the next command retargets."""
+    runner = _Page("A" * 32, "https://sodar.example/runner", detached=True)
+    hidden = _Page("B" * 32, "https://other.example/")
+    portal = _Page("C" * 32, "https://billing.example/", visible=True)
+    agent = _agent(tmp_path, [runner, hidden, portal], runner)
+    assert agent._need_page() is portal
+    assert agent.page_target_id == "C" * 32
+
+
+def test_with_nothing_visible_the_newest_live_tab_is_used(tmp_path):
+    closed = _Page("A" * 32, "https://a.example/", closed=True)
+    older = _Page("B" * 32, "https://b.example/")
+    newer = _Page("C" * 32, "https://c.example/")
+    agent = _agent(tmp_path, [closed, older, newer], closed)
+    assert agent._need_page() is newer
+
+
+def test_a_healthy_current_page_is_kept(tmp_path):
+    mine = _Page("A" * 32, "https://a.example/")
+    front = _Page("B" * 32, "https://b.example/", visible=True)
+    agent = _agent(tmp_path, [mine, front], mine)
+    assert agent._need_page() is mine  # no hand-back: the agent's own choice stands
+
+
+def test_handing_control_back_follows_the_operators_tab(tmp_path):
+    mine = _Page("A" * 32, "https://a.example/")
+    operators = _Page("B" * 32, "https://portal.example/", visible=True)
+    agent = _agent(tmp_path, [mine, operators], mine)
+    agent.set_locked(True)
+    agent.set_locked(False)
+    assert agent._need_page() is operators
+    operators.visible, mine.visible = False, True
+    assert agent._need_page() is operators  # followed once, then the choice is kept
+
+
+def test_tabs_lists_every_page_and_tab_selects_one(tmp_path):
+    a = _Page("A" * 32, "https://a.example/")
+    b = _Page("B" * 32, "https://b.example/")
+    gone = _Page("C" * 32, "https://c.example/", detached=True)
+    agent = _agent(tmp_path, [a, b, gone], a)
+    listed = agent.tabs()
+    assert [(t["index"], t["target_id"], t["current"]) for t in listed] == [
+        (0, "A" * 32, True), (1, "B" * 32, False), (2, "C" * 32, False)]
+    assert agent.select_tab({"index": 1})["target_id"] == "B" * 32
+    assert agent.page is b and b.fronted and agent.page_target_id == "B" * 32
+    assert agent.select_tab({"target_id": "A" * 32})["index"] == 0
+    with pytest.raises(lease_agent.CommandError):
+        agent.select_tab({"index": 5})
+    with pytest.raises(lease_agent.CommandError):
+        agent.select_tab({"index": 2})  # detached
+    with pytest.raises(lease_agent.CommandError):
+        agent.select_tab({"target_id": "D" * 32})

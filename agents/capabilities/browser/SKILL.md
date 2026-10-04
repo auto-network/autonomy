@@ -24,11 +24,18 @@ DELETE /api/browser/leases/{lease}               release it when done
 ```
 
 Operations: `goto snapshot screenshot click fill type press wait url title
-text download`, each as `{"op": ..., "args": {...}}`: for example `goto {url}`,
+text download tabs tab`, each as `{"op": ..., "args": {...}}`: for example `goto {url}`,
 `click {target}`, `fill {target, value}`, `type {target, text}`, `press {key}`,
 `wait {text}`. `screenshot` returns `result.png_base64`. Target elements with a `{"ref"}` from `snapshot`, or
 `{"role","name"}`, `{"label"}`, `{"text"}`, `{"css"}`. No operation runs
 your own script.
+
+Tabs: `tabs` lists every open tab (`index`, `target_id`, `url`, `title`,
+`current`); `tab {index}` or `tab {target_id}` switches to one. You have the
+same tabs the operator has. After the operator hands control back, your next
+command runs on the tab they left in front, and if your tab closes or its page
+detaches, commands move to the visible tab on their own. Don't ask the operator
+to close tabs: list them and switch.
 
 Answers to expect:
 - `409` while the operator holds control or a command is running: wait and retry.
