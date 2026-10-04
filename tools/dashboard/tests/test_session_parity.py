@@ -77,6 +77,10 @@ ROWS = [
         f"/api/session/{{s}}/turn-corrections/{CORRECTION_ID}/dismiss",
         {"original_sha256": "0" * 64}, before=lambda: _seed_corrections()),
     Row("attachment / share tile file", "GET", "/api/session/{s}/output/share.txt"),
+    # auto-1003-222821, 2026-10-04: an HTML file shared on SJC did not open in
+    # the operator's viewer on Home. A tile opens by its type (lightbox).
+    Row("share tile: an HTML file opens", "GET", "/api/session/{s}/output/poc.html"),
+    Row("share tile: an image shows", "GET", "/api/session/{s}/output/shot.png"),
     Row("turn corrections: list (explicit target)", "GET",
         "/api/session/{n}/turn-corrections?{m}",
         expect=("both seeded corrections", lambda j: len(j["corrections"]) == 2)),
@@ -178,6 +182,9 @@ def _seed(sim: ParitySim, monkeypatch, tmp_path: Path) -> None:
     runs = tmp_path / "agent-runs"
     (runs / f"{SESSION}-20261004").mkdir(parents=True)
     (runs / f"{SESSION}-20261004" / "share.txt").write_text("a shared file\n")
+    (runs / f"{SESSION}-20261004" / "poc.html").write_text("<!doctype html><h1>poc</h1>\n")
+    (runs / f"{SESSION}-20261004" / "shot.png").write_bytes(
+        b"\x89PNG\r\n\x1a\n" + bytes(32))
     monkeypatch.setattr(server, "AGENT_RUNS_DIR", runs)
     import importlib
 
@@ -349,9 +356,12 @@ EVENT_ROWS = [
     EventRow("turn correction overlay (graph turn-correction)", "session:turn_corrections",
              {"session_id": "{s}", "session_uuid": "{u}",
               "correction": {"target_message_id": "m1", "status": "pending"}}),
-    EventRow("share tile appears (graph share)", "setting.changed",
-             {"set_id": "dashboard.session.upload", "key": "{s}:share-1", "org": "machine",
-              "operation": "add"}),
+    # A real share: `graph share` stores a row under a generated uuid key (the
+    # schema enforces it), and the change event names only that key. An
+    # earlier version of this row used a made-up "<name>:<id>" key and passed
+    # while the operator saw no tile (auto-1003-222821, 2026-10-04).
+    EventRow("share tile appears (graph share)", "setting.changed", "SHARE",
+             location=frozenset({"session"})),
     EventRow("Design Studio / mission button appears", "session-contributions",
              {"session_id": "{s}"}),
     EventRow("pending approval button", "approval:pending",
@@ -384,7 +394,9 @@ async def _event_board(sim: ParitySim) -> list[dict]:
     uuid = f"uuid-{SESSION}"
     out = []
     for erow in EVENT_ROWS:
-        if erow.data == "TERMINAL":
+        if erow.data == "SHARE":
+            data = _share_event()
+        elif erow.data == "TERMINAL":
             from tools.dashboard.dao import dashboard_db
 
             dashboard_db.mark_dead(SESSION)
@@ -408,6 +420,32 @@ async def _event_board(sim: ParitySim) -> list[dict]:
             diffs = list(_diff_events(sim, data, remote, erow.location))
         out.append({"row": erow, "green": not diffs, "diffs": diffs})
     return out
+
+
+def _share_event() -> dict:
+    """What `graph share` stores and emits: a share row under a generated
+    key, and the setting.changed event naming that key (server
+    api_session_share -> the Settings change hook)."""
+    import importlib
+    import uuid as _uuid
+
+    from tools.dashboard import session_upload_settings
+    from tools.graph import ops as graph_ops
+
+    try:
+        importlib.reload(session_upload_settings)
+    except TypeError:
+        pass
+    key = str(_uuid.uuid4())
+    graph_ops.add_setting(
+        "dashboard.session.upload", 1, key,
+        {"target_session": SESSION, "rel_path": ".attachments/x/poc.html",
+         "filename": "poc.html", "mime": "text/html", "size": 7038,
+         "timestamp": "2026-10-04T20:50:00Z", "alt": "", "caption": ""},
+        org="machine", state="raw")
+    return {"set_id": "dashboard.session.upload", "schema_revision": 1, "key": key,
+            "org": "machine", "publication_state": "raw", "deprecated": False,
+            "operation": "add"}
 
 
 def _diff_events(sim, local, remote, location=frozenset()):

@@ -35,8 +35,10 @@ logger = logging.getLogger(__name__)
 TOPICS = ("session:registry", "session:messages", "session:ended",
           "session:turn_corrections", "session-contributions", "approval:pending",
           "setting.changed", "resources")
-#: The Settings set whose rows are a session's share tiles, keyed
-#: ``<tmux name>:<share id>``: its changes cross so a tile appears remotely.
+#: The Settings set whose rows are a session's share and attachment tiles.
+#: Its changes cross so a tile appears remotely. A row's key is a generated
+#: uuid (the schema enforces it) and the change event names only the key, so
+#: the host looks the row up and the event crosses carrying its session.
 SHARE_SET_ID = "dashboard.session.upload"
 REMOTE_ROWS_TOPIC = "session:remote-rows"
 #: Per-session CPU/RAM/disk from another machine: {machine_pub, sessions:
@@ -71,11 +73,27 @@ def _session_name(topic: str, data: dict):
     if topic == "approval:pending":
         return data.get("session")
     if topic == "setting.changed":
-        if data.get("set_id") != SHARE_SET_ID:
-            return None
-        key = data.get("key")
-        return key.split(":", 1)[0] if isinstance(key, str) and ":" in key else None
+        # The session the host found for the share row (peer_events).
+        return data.get("session") if data.get("set_id") == SHARE_SET_ID else None
     return data.get("tmux_session") or data.get("id")
+
+
+def _share_session(key) -> str | None:
+    """The session a share row of this machine belongs to: its payload's
+    ``target_session``; None when there is no such row."""
+    if not isinstance(key, str) or not key:
+        return None
+    from tools.graph import settings_ops
+
+    try:
+        members = settings_ops.read_set(SHARE_SET_ID, org="machine", peers=[],
+                                        key_equals=key).members
+    except Exception:
+        logger.debug("remote sessions: share row %s unreadable", key, exc_info=True)
+        return None
+    payload = members[0].payload if members else None
+    name = payload.get("target_session") if isinstance(payload, dict) else None
+    return name if isinstance(name, str) and name else None
 
 
 def project(topic: str, data):
@@ -104,6 +122,10 @@ async def peer_events(queue, *, unsubscribe):
     try:
         while True:
             topic, data, _seq = await queue.get()
+            if (topic == "setting.changed" and isinstance(data, dict)
+                    and data.get("set_id") == SHARE_SET_ID):
+                data = {**data, "session": await asyncio.to_thread(
+                    _share_session, data.get("key"))}
             payload = project(topic, data)
             if payload is not None:
                 yield {"event": topic, "data": json.dumps(payload)}
@@ -152,7 +174,7 @@ def addressed(topic: str, data, pub: str, machine: dict):
     if topic == "approval:pending":
         return topic, {**data, "session": address}
     if topic == "setting.changed":
-        return topic, {**data, "key": address + data["key"][len(name):]}
+        return topic, {**data, "session": address}
     # session:ended: keyed by the tmux name, as presence and the forwarded
     # rows are; the card's own id keeps its shape around the address.
     out = {**data, **machine, "tmux_session": address}

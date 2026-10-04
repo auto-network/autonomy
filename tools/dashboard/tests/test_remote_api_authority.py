@@ -168,3 +168,51 @@ def test_a_forwarded_reply_keeps_only_allowed_headers(monkeypatch, forwarded):
     assert response.headers["content-type"] == "application/octet-stream"
     assert response.headers["x-content-type-options"] == "nosniff"
     assert response.headers["cache-control"] == "no-store"
+
+
+def test_a_forwarded_type_is_kept_only_where_this_machine_sandboxes_it():
+    """Review of 0015: what the remote says about its own sandbox decides
+    nothing -- this machine's CSP middleware replaces every response's
+    policy. A non-passive type is kept only on a session-file path (which the
+    middleware here sandboxes); passive media everywhere; else octet-stream."""
+    reply = remote_api._reply_headers
+    hostile = {"content-type": "text/html; charset=utf-8",
+               "content-security-policy": "sandbox allow-scripts"}
+    assert reply(hostile, "/api/session/auto-9/tail")["content-type"] \
+        == "application/octet-stream", "a remote 'sandbox' on another path buys nothing"
+    assert "content-security-policy" not in reply(hostile, "/api/session/auto-9/tail")
+    assert reply(hostile, "/api/session/auto-9/output/poc.html")["content-type"] \
+        == "text/html; charset=utf-8"
+    assert reply({"content-type": "image/png"}, "/api/anything")["content-type"] == "image/png"
+    assert reply({"content-type": "video/mp4"}, "/api/anything")["content-type"] == "video/mp4"
+    assert reply({"content-type": "image/svg+xml"}, "/api/x")["content-type"] \
+        == "application/octet-stream", "SVG runs script: only where sandboxed here"
+
+
+def test_a_forwarded_session_file_leaves_under_this_machines_sandbox(monkeypatch, forwarded):
+    """End to end on this machine's app: a remote HTML file on an output path
+    keeps text/html, and the response the browser gets carries THIS
+    machine's sandbox, whatever the far side sent."""
+    from tools.dashboard import server
+
+    async def far(machine, op, body=None, *, timeout=15.0, request_body=None):
+        return {"ok": True, "result": {"status": 200, "headers": {
+                "content-type": "text/html; charset=utf-8",
+                "content-security-policy": "default-src *"}}}, _Pieces(b"<h1>poc</h1>")
+
+    monkeypatch.setattr(scc, "request_streamed", far)
+    monkeypatch.setattr(remote_api, "target_of", lambda request: (remote_api.FLEET, MACHINE))
+    # The operator's own browser: authority is not what is under test here.
+    monkeypatch.setattr(unlock_routes, "gate_enforced", lambda: False)
+    from starlette.applications import Starlette
+    from starlette.routing import Route
+    from starlette.testclient import TestClient
+
+    app = Starlette(routes=[Route("/api/session/{tmux_name}/output/{path:path}",
+                                  server.api_session_output)])
+    app.add_middleware(server._CSPMiddleware)
+    with TestClient(app) as client:
+        response = client.get("/api/session/auto-9/output/poc.html?_machine=" + MACHINE)
+    assert response.headers["content-type"].startswith("text/html")
+    assert server.SESSION_FILE_SANDBOX in response.headers["content-security-policy"]
+    assert "default-src *" not in response.headers["content-security-policy"]

@@ -8024,6 +8024,9 @@ async def api_session_get(request):
 
 
 _TMUX_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
+#: The sandbox every session file (but a PDF) is served under (_CSPMiddleware).
+SESSION_FILE_SANDBOX = ("sandbox allow-scripts allow-forms allow-popups allow-modals "
+                        "allow-downloads")
 
 
 @remote_api.remote("fleet", "org", session_field="tmux_name")
@@ -25178,7 +25181,7 @@ class _FleetJoiningMiddleware(BaseHTTPMiddleware):
 
 # Files a session shares are served from its output route and previewed in the
 # viewer's sandboxed same-origin frame; 'self' still refuses foreign embedders.
-_SESSION_OUTPUT_PATH = re.compile(r"^/api/session/[^/]+/output/")
+_SESSION_OUTPUT_PATH = remote_api.SESSION_OUTPUT_PATH
 
 
 class _CSPMiddleware(BaseHTTPMiddleware):
@@ -25208,7 +25211,17 @@ class _CSPMiddleware(BaseHTTPMiddleware):
         # and mission screens (the SPA hosts /missions/ documents in a
         # same-origin frame so entering/leaving a mission never unloads the
         # app; 'self' still refuses every foreign embedder).
-        if (request.url.path.startswith("/api/attachment/")
+        if (_SESSION_OUTPUT_PATH.match(request.url.path)
+                and not response.headers.get("content-type", "").startswith("application/pdf")):
+            # A session's file never runs AS this dashboard, framed or opened
+            # in a tab: a shared HTML page gets an opaque origin (its scripts
+            # run; nothing of this origin is reachable). The same policy lets
+            # another machine's file keep its type when forwarded here
+            # (remote_api._sandboxed). PDF is left out: a sandboxed document
+            # cannot host the browser's PDF viewer.
+            response.headers["Content-Security-Policy"] = (
+                self._CSP_FRAMEABLE + "; " + SESSION_FILE_SANDBOX)
+        elif (request.url.path.startswith("/api/attachment/")
                 or _SESSION_OUTPUT_PATH.match(request.url.path)
                 or request.url.path.startswith("/missions/")
                 or request.url.path.startswith("/api/mission/screen/")):

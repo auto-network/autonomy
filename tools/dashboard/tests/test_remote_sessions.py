@@ -35,11 +35,15 @@ def test_only_the_viewers_topics_about_this_machines_own_sessions_cross():
     assert project("session-contributions", {"session_id": f"auto-9@{SJC}"}) is None
     assert project("approval:pending", {"id": "ap", "session": "auto-1"})["session"] == "auto-1"
     assert project("approval:pending", {"id": "ap"}) is None      # not about a session
-    # Only share rows' changes cross, judged by the session their key names.
-    share = {"set_id": remote_sessions.SHARE_SET_ID, "key": "auto-1:share-1"}
+    # Only share rows' changes cross, judged by the session the host found for
+    # the row (peer_events looks it up: share keys are generated uuids).
+    share = {"set_id": remote_sessions.SHARE_SET_ID,
+             "key": "3f2c9e1a-0d4b-4c8e-9f1a-2b3c4d5e6f70", "session": "auto-1"}
     assert project("setting.changed", share) == share
-    assert project("setting.changed", {**share, "key": f"auto-9@{SJC}:s"}) is None
-    assert project("setting.changed", {"set_id": "dashboard.layout", "key": "auto-1:x"}) is None
+    assert project("setting.changed", {**share, "session": f"auto-9@{SJC}"}) is None
+    assert project("setting.changed", {**share, "session": None}) is None   # no such row
+    assert project("setting.changed", {"set_id": "dashboard.layout", "key": "k",
+                                       "session": "auto-1"}) is None
     # An ending is judged by its tmux name, not the card's source id.
     assert project("session:ended", {"id": "src-1", "tmux_session": "auto-1"}) is not None
     assert project("session:ended", {"id": "src-1", "tmux_session": f"auto-9@{SJC}"}) is None
@@ -87,9 +91,14 @@ def test_every_event_is_republished_under_the_machines_key():
         "session_id": f"auto-1@{SJC}"}
     assert addressed("approval:pending", {"id": "ap", "session": "auto-1"}, SJC, MACHINE)[1][
         "session"] == f"auto-1@{SJC}"
-    assert addressed("setting.changed", {"set_id": remote_sessions.SHARE_SET_ID,
-                                         "key": "auto-1:share-1"}, SJC, MACHINE)[1][
-        "key"] == f"auto-1@{SJC}:share-1"
+    crossed = addressed("setting.changed", {"set_id": remote_sessions.SHARE_SET_ID,
+                                            "key": "3f2c9e1a", "session": "auto-1"},
+                        SJC, MACHINE)[1]
+    assert (crossed["session"], crossed["key"]) == (f"auto-1@{SJC}", "3f2c9e1a")
+    # Another machine's per-session resources: its own topic, keys addressed.
+    topic, res = addressed("resources", {"auto-1": {"cpu_pct": 3}}, SJC, MACHINE)
+    assert topic == remote_sessions.REMOTE_RESOURCES_TOPIC
+    assert res == {"machine_pub": SJC, "sessions": {f"auto-1@{SJC}": {"cpu_pct": 3}}}
     _topic, msg = addressed("session:messages", {"session_id": "auto-1", "entries": []},
                             SJC, MACHINE)
     assert msg["session_id"] == f"auto-1@{SJC}"

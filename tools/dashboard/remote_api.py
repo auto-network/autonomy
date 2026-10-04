@@ -30,6 +30,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import json
+import re
 import logging
 from dataclasses import dataclass
 from urllib.parse import parse_qsl, urlencode
@@ -227,18 +228,39 @@ def authorize_forward(request: Request, target: tuple[str, object], *,
 #: is not among them), so a design's thumbnail renders from any machine.
 SAFE_CONTENT_TYPES = ("application/json", "text/plain", "text/event-stream",
                       "application/octet-stream", "image/png", "image/jpeg", "image/webp")
+#: Media that runs no script on this origin, shown as it is: a shared
+#: screenshot is an image here as it is on its own machine.
+PASSIVE_CONTENT_TYPES = ("image/png", "image/jpeg", "image/gif", "image/webp", "image/avif",
+                         "application/pdf")
+PASSIVE_PREFIXES = ("video/", "audio/")
 
 
-def _reply_headers(headers) -> dict:
+#: A session's own files (api_session_output). THIS machine's CSP middleware
+#: serves every response on these paths under a sandbox (but a PDF), so a
+#: forwarded file there keeps its type: it can only ever run as an opaque
+#: origin. The same pattern as server._SESSION_OUTPUT_PATH.
+SESSION_OUTPUT_PATH = re.compile(r"^/api/session/[^/]+/output/")
+
+
+def _reply_headers(headers, path: str = "") -> dict:
     """The remote reply's headers that may reach this origin: only
-    RESPONSE_HEADERS, with an unsafe content type replaced, plus nosniff."""
+    RESPONSE_HEADERS, plus nosniff. Its content type stays when it is safe or
+    passive media, or when *path* is a session file, which this machine's own
+    middleware sandboxes; any other type becomes application/octet-stream, so
+    a remote machine cannot serve HTML or script AS this dashboard's origin.
+    What the remote says about its own sandbox decides nothing: this
+    machine's middleware replaces every response's policy (review of 0015)."""
     out = {}
+    session_file = bool(SESSION_OUTPUT_PATH.match(path or ""))
     for key, value in (headers or {}).items() if isinstance(headers, dict) else ():
         name = str(key).lower()
         if name not in RESPONSE_HEADERS:
             continue
         value = str(value)
-        if name == "content-type" and value.split(";")[0].strip().lower() not in SAFE_CONTENT_TYPES:
+        kind = value.split(";")[0].strip().lower()
+        if name == "content-type" and not (
+                kind in SAFE_CONTENT_TYPES or kind in PASSIVE_CONTENT_TYPES
+                or kind.startswith(PASSIVE_PREFIXES) or session_file):
             value = "application/octet-stream"
         out[name] = value
     out["x-content-type-options"] = "nosniff"
@@ -331,7 +353,7 @@ async def forward(request: Request, target: tuple[str, object], *,
                                 {"refusal": REPLY_NOT_STREAMED, "at": "peer"})
     result = record.get("result") or {}
     return StreamingResponse(_relayed(pieces), status_code=int(result.get("status") or 502),
-                             headers=_reply_headers(result.get("headers")))
+                             headers=_reply_headers(result.get("headers"), request.url.path))
 
 
 def _body_of(request: Request):

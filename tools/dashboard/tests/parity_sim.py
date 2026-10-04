@@ -233,6 +233,12 @@ class ParitySim:
             out.append("remote view never reached SJC (ran here, on the address)")
         if getattr(local, "effects", None) != getattr(remote, "effects", None):
             out.append(f"terminal effects {local.effects} != {remote.effects}")
+        ltype = (local.headers or {}).get("content-type", "")
+        rtype = (remote.headers or {}).get("content-type", "")
+        if ltype.split(";")[0] != rtype.split(";")[0]:
+            # The browser acts on the type: a page in a frame, an image, a
+            # download. Same bytes with another type is another result.
+            out.append(f"content-type {ltype or '-'} != {rtype or '-'}")
         if local.status != remote.status:
             out.append(f"status {local.status} != {remote.status}: "
                        f"{remote.body[:200].decode('utf-8', 'replace')}")
