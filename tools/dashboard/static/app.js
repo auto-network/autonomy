@@ -525,7 +525,7 @@ function renderHarnessStripWindow(windowData, fallbackLabel) {
   return `<div class="${rowClass.join(' ')}">
     <span class="harness-strip-window">${_esc(label)}</span>
     <span class="harness-strip-rail"><span class="harness-strip-fill" style="width:${pct}%"></span></span>
-    <span class="harness-strip-reset" data-resets-at="${_esc(String((windowData && windowData.resets_at) || ''))}">${_esc(duration)}</span>
+    <span data-resets-at="${_esc(String((windowData && windowData.resets_at) || ''))}" class="harness-strip-reset">${_esc(duration)}</span>
   </div>`;
 }
 
