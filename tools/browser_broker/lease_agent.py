@@ -90,8 +90,11 @@ MAX_BODY_BYTES = 1 << 20
 
 #: Chrome flags added to patchright's launch. --enable-unsafe-swiftshader:
 #: without it Chrome in the container has no WebGL context at all, a louder
-#: signal than a software renderer (auto-8q7oe.3).
-CHROME_ARGS = ("--enable-unsafe-swiftshader",)
+#: signal than a software renderer (auto-8q7oe.3). --hide-crash-restore-bubble:
+#: Chrome under automation leaves the profile's exit type "Crashed" even after
+#: a clean close (measured: Browser.close, then the next start still offered
+#: "Restore pages?"), and that bubble covers the small VNC view.
+CHROME_ARGS = ("--enable-unsafe-swiftshader", "--hide-crash-restore-bubble")
 #: Playwright passes --disable-dev-shm-usage by default; the lease gets a sized
 #: /dev/shm instead (design: "Resource limits").
 CHROME_IGNORED_DEFAULTS = ("--disable-dev-shm-usage",)

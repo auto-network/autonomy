@@ -1,3 +1,4 @@
 {
-  "CommandLineFlagSecurityWarningsEnabled": false
+  "CommandLineFlagSecurityWarningsEnabled": false,
+  "MetricsReportingEnabled": false
 }

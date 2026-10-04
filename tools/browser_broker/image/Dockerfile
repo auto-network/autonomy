@@ -28,7 +28,8 @@ COPY tools/browser_broker/__init__.py tools/browser_broker/browser_controller.py
 COPY tools/browser_broker/image/entrypoint.sh /opt/lease/entrypoint.sh
 # Chrome's "unsupported command-line flag" bar is about the flag patchright adds
 # (--disable-blink-features=AutomationControlled, which keeps navigator.webdriver
-# false). This managed policy hides the bar and keeps the flag.
+# false). This managed policy hides the bar and keeps the flag. It also turns
+# Google usage and crash reporting off; the operator does not consent to it.
 COPY tools/browser_broker/image/chrome-policy.json /etc/opt/chrome/policies/managed/lease.json
 
 USER browser
