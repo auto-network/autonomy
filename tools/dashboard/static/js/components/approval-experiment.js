@@ -274,5 +274,7 @@ $('password-form').onsubmit=e=>{e.preventDefault();void verify('password')};$('p
 document.addEventListener('keydown',e=>{if(e.key==='Escape')close();if(e.key==='Tab'){const els=[...document.querySelectorAll('button,input,select,a[href]')].filter(n=>!n.disabled&&!n.closest('[hidden]')&&!n.closest('[inert]')&&n.getClientRects().length);const i=els.indexOf(document.activeElement);if(els.length&&((e.shiftKey&&i<=0)||(!e.shiftKey&&(i<0||i===els.length-1)))){e.preventDefault();(e.shiftKey?els.at(-1):els[0]).focus()}}});
 init(input);
 
- return {root,close(){if(phase==='executing')return false;dispose();return true},dispose,update(data){init(data)}};
+ return {root,close(){if(phase==='executing')return false;dispose();return true},
+ // Decided elsewhere: close only a review nobody has started acting on.
+ closeIdle(){if(phase!=='review')return false;dispose();return true},dispose,update(data){init(data)}};
 }

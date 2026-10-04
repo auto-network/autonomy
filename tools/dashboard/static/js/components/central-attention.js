@@ -221,7 +221,9 @@
           this.badgeCount = Number(this.counts.total_needs_attention || 0);
           if (this._sharedApprovalItem && !sameItem(this._sharedApprovalItem,
             this.items.find(item => item.id === this._sharedApprovalItem.id))) {
-            this._sharedApprovalDialog?.close();
+            // Only a dialog still at its review: an Approve in progress changes
+            // this same item, and its own sign step must not be cut off.
+            this._sharedApprovalDialog?.closeIdle?.();
           }
           if (this.selectedItem) {
             const current = this.items.find(item => item.id === this.selectedItem.id);

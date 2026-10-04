@@ -148,3 +148,14 @@ test('a link shows its address, and anything but http, https or mailto stays lit
   assert.match(body.textContent, /\[x\]\(javascript:alert\(1\)\)/);
   assert.equal(body.querySelectorAll('a').length, 1);
 });
+
+test('a decision elsewhere closes an untouched review, never one the operator is approving', async () => {
+  const r = {op: 'change_type', target: 'PLAT-42', issue_type: 'Task'};
+  const idle = await openJiraCentralApproval(item(r));
+  assert.equal(idle.closeIdle(), true);
+  assert.equal(document.querySelector('[data-testid=approval-dialog]'), null);
+  const busy = await openJiraCentralApproval(item(r));
+  q('#primary').click();                       // Approve: the authorization step is open
+  assert.equal(busy.closeIdle(), false);
+  assert.ok(document.querySelector('[data-testid=approval-dialog]'));
+});
