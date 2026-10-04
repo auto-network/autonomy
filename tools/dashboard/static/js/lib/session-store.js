@@ -1425,3 +1425,34 @@ window._diagSnapshotSessions = function(ids) {
   }
   return out;
 };
+
+// Worktree rows from the machine a session runs on. A session on another
+// machine (name@machine) is asked of that machine (/api/worktrees is
+// @remote), and its rows come back named by the address, so every per-row
+// call (changes, diffs, merge: /api/worktrees/{session}/...) runs there too.
+// *keys*: one session key or a list; rows of every named session.
+window.sessionWorktreeRows = async function (keys) {
+  keys = (Array.isArray(keys) ? keys : [keys]).map(String).filter(Boolean);
+  var byMachine = {};
+  keys.forEach(function (key) {
+    var at = key.lastIndexOf('@');
+    var machine = at > 0 ? key.slice(at + 1) : '';
+    (byMachine[machine] = byMachine[machine] || {})[at > 0 ? key.slice(0, at) : key] = key;
+  });
+  var lists = await Promise.all(Object.keys(byMachine).map(async function (machine) {
+    try {
+      var res = await fetch('/api/worktrees' + (machine ? '?_machine=' + encodeURIComponent(machine) : ''));
+      if (!res.ok) return [];
+      var rows = await res.json();
+      var names = byMachine[machine];
+      return (Array.isArray(rows) ? rows : []).filter(function (row) {
+        return Object.prototype.hasOwnProperty.call(names, row.session_name);
+      }).map(function (row) {
+        return machine ? Object.assign({}, row, { session_name: names[row.session_name] }) : row;
+      });
+    } catch (_) {
+      return [];
+    }
+  }));
+  return [].concat.apply([], lists);
+};

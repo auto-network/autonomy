@@ -1753,9 +1753,9 @@
           // back to a /worktrees navigation. Look the session up
           // unfiltered instead; the page-level rows/filter are untouched.
           try {
-            const resp = await fetch('/api/worktrees');
-            const allRows = _normalizeRows(await _jsonOrError(resp));
-            matches = allRows.filter((row) => row.session_name === sessionName);
+            // The session's own machine answers for a session elsewhere
+            // (name@machine); its rows come back named by the address.
+            matches = _normalizeRows(await window.sessionWorktreeRows(sessionName));
           } catch (_err) {
             return false;
           }
@@ -3007,7 +3007,13 @@
         const params = new URLSearchParams(window.location.search);
         const target = params.get('session');
         if (!target) return;
-        const matches = this.rows.filter((r) => r.session_name === target);
+        let matches = this.rows.filter((r) => r.session_name === target);
+        if (!matches.length && target.indexOf('@') > 0) {
+          // A session on another machine: its rows, from that machine,
+          // named by the address (every per-row call then runs there).
+          matches = _normalizeRows(await window.sessionWorktreeRows(target));
+          this.rows = this.rows.concat(matches);
+        }
         if (!matches.length) return;
         const withPrs = matches.find((r) => this.rowPrs(r).length > 0);
         if (withPrs) {

@@ -3237,9 +3237,8 @@
       async _refreshWorkspaceStatus() {
         if (!this.sessionKey) return;
         try {
-          var res = await fetch('/api/worktrees');
-          if (!res.ok) return;
-          this._applyWorkspaceRows(await res.json());
+          // From the session's own machine, named by this viewer's address.
+          this._applyWorkspaceRows(await window.sessionWorktreeRows(this.sessionKey));
         } catch (e) {
           // Best-effort; don't poison the session viewer on fetch failure.
         }

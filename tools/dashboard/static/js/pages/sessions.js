@@ -2196,6 +2196,9 @@
       // should reflect the union of dirty + commits-ahead.
       _applyWorkspaceRows(rows) {
         if (!Array.isArray(rows)) return;
+        // This machine's rows (pushed or fetched) plus the last rows of
+        // sessions elsewhere, from their own machines.
+        rows = rows.concat(this._remoteWorktreeRows || []);
         var by = {};
         for (var i = 0; i < rows.length; i++) {
           var r = rows[i];
@@ -2217,6 +2220,10 @@
           var rows = await fetch('/api/worktrees').then(function (r) {
             return r.ok ? r.json() : [];
           });
+          var store = (window.Alpine && Alpine.store('sessions')) || {};
+          var remote = Object.keys(store).filter(function (k) { return k.lastIndexOf('@') > 0; });
+          this._remoteWorktreeRows = remote.length && window.sessionWorktreeRows
+            ? await window.sessionWorktreeRows(remote) : [];
           this._applyWorkspaceRows(rows);
         } catch (_) {
           // Best-effort; sessions list shouldn't crash on a worktree fetch hiccup.

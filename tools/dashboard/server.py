@@ -14240,6 +14240,7 @@ def _worktree_org_session_filter(org: str):
     return _match
 
 
+@remote_api.remote("fleet")
 async def api_worktrees(request):
     org = _org_filter_param(request)
     if os.environ.get("DASHBOARD_MOCK"):
@@ -14338,6 +14339,7 @@ async def api_worktrees_refresh(request):
     return JSONResponse(_filter_worktree_payload_by_org(payload, org))
 
 
+@remote_api.remote("fleet", session_field="session")
 async def api_worktree_refresh(request):
     """Force-refresh a single worktree row's source_control snapshot.
 
@@ -14408,6 +14410,7 @@ async def api_worktree_refresh(request):
     return JSONResponse(_worktree_state_json(row))
 
 
+@remote_api.remote("fleet", session_field="session")
 async def api_worktree_invalidate(request):
     """Accept an authenticated, state-free advisory refresh hint.
 
@@ -14456,6 +14459,7 @@ async def api_worktree_invalidate(request):
         status_code=202,
     )
 
+@remote_api.remote("fleet", session_field="session")
 async def api_worktree_commit(request):
     session_name = request.path_params["session"]
     repo_name = request.path_params["repo"]
@@ -14480,6 +14484,7 @@ async def api_worktree_commit(request):
     return JSONResponse(_worktree_commit_json(commit, include_patch=True))
 
 
+@remote_api.remote("fleet", session_field="session")
 async def api_worktree_changes(request):
     session_name = request.path_params["session"]
     repo_name = request.path_params["repo"]
@@ -14502,6 +14507,7 @@ async def api_worktree_changes(request):
     return JSONResponse(_worktree_dirty_detail_json(detail))
 
 
+@remote_api.remote("fleet", session_field="session")
 async def api_worktree_integrated_diff(request):
     """Integrated PR diff for one worktree.
 
@@ -14650,6 +14656,7 @@ async def _deliver_merge_notification_and_timeline(
     )
 
 
+@remote_api.remote("fleet", session_field="session")
 async def api_worktree_commit_merge(request):
     session_name = request.path_params["session"]
     repo_name = request.path_params["repo"]
@@ -14692,6 +14699,7 @@ async def api_worktree_commit_merge(request):
         "message": result.get("message", ""),
     })
 
+@remote_api.remote("fleet", session_field="session")
 async def api_worktree_merge(request):
     session_name = request.path_params["session"]
     repo_name = request.path_params["repo"]
@@ -14761,6 +14769,7 @@ async def api_worktree_merge(request):
     })
 
 
+@remote_api.remote("fleet", session_field="session")
 async def api_worktree_cherry_pick(request):
     session_name = request.path_params["session"]
     repo_name = request.path_params["repo"]
@@ -14807,6 +14816,7 @@ async def api_worktree_cherry_pick(request):
     })
 
 
+@remote_api.remote("fleet", session_field="session")
 async def api_worktree_watch_set(request):
     """Persist the source_control nag mode for a worktree row.
 
@@ -14860,6 +14870,7 @@ async def api_worktree_watch_set(request):
     })
 
 
+@remote_api.remote("fleet", session_field="session")
 async def api_worktree_sync_base(request):
     session_name = request.path_params["session"]
     repo_name = request.path_params["repo"]
@@ -14919,6 +14930,7 @@ async def api_session_request_identity_refresh(request):
     return JSONResponse({"ok": True, "session": tmux_name})
 
 
+@remote_api.remote("fleet", session_field="session")
 async def api_worktree_cleanup(request):
     session_name = request.path_params["session"]
     force = False
@@ -14947,6 +14959,7 @@ async def api_worktree_cleanup(request):
     return JSONResponse({"ok": True, **_cleanup_result_json(result)})
 
 
+@remote_api.remote("fleet", session_field="session")
 async def api_worktree_discard(request):
     session_name = request.path_params["session"]
     repo_name = request.path_params["repo"]

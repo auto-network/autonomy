@@ -114,6 +114,12 @@ ROWS = [
     Row("card: nag on (explicit target)", "PUT", "/api/session/{n}/nag?{m}",
         {"enabled": True, "interval": 10}),
     Row("card: nag off (explicit target)", "DELETE", "/api/session/{n}/nag?{m}"),
+    # Worktrees: the test session has no git worktree, so these prove the
+    # route crosses and answers alike, not its content (the worktree tests
+    # cover content).
+    Row("worktree indicator: the session's machine's rows", "GET", "/api/worktrees?{m}"),
+    Row("worktree review: changes", "GET", "/api/worktrees/{s}/autonomy/changes"),
+    Row("worktree review: integrated diff", "GET", "/api/worktrees/{s}/autonomy/pr-diff"),
     Row("card: restart", "POST", "/api/session/{s}/restart", {}),
     Row("card: topics", "PUT", "/api/session/{s}/topics", {"topics": ["a", "b"]}),
     Row("card: role", "PUT", "/api/session/{s}/role", {"role": "builder"}),

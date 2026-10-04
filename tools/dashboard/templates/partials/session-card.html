@@ -113,7 +113,7 @@
            header anchor; shows when this session has commits-ahead
            or dirty files in any of its worktrees. Optional helpers —
            gracefully no-ops on surfaces that don't define them. -->
-      <a x-show="!s.machine && typeof hasWorkspaceChanges === 'function' && hasWorkspaceChanges(s)"
+      <a x-show="typeof hasWorkspaceChanges === 'function' && hasWorkspaceChanges(s)"
          :href="typeof workspaceStatusHref === 'function' ? workspaceStatusHref(s) : '/worktrees'"
          :title="typeof workspaceStatusTooltip === 'function' ? workspaceStatusTooltip(s) : 'Workspace has tracked changes'"
          @click.stop
@@ -243,7 +243,7 @@
            header anchor; shows when this session has commits-ahead
            or dirty files in any of its worktrees. Optional helpers —
            gracefully no-ops on surfaces that don't define them. -->
-      <a x-show="!s.machine && typeof hasWorkspaceChanges === 'function' && hasWorkspaceChanges(s)"
+      <a x-show="typeof hasWorkspaceChanges === 'function' && hasWorkspaceChanges(s)"
          :href="typeof workspaceStatusHref === 'function' ? workspaceStatusHref(s) : '/worktrees'"
          :title="typeof workspaceStatusTooltip === 'function' ? workspaceStatusTooltip(s) : 'Workspace has tracked changes'"
          @click.stop

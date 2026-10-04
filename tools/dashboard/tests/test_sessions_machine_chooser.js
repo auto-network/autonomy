@@ -157,9 +157,11 @@ describe('templates', () => {
     assert.match(card, /isLive: !!s\.is_live && s\.machine_reachable !== false/);
     assert.doesNotMatch(card, /sc-machine-dot/);
     assert.doesNotMatch(card, /is-unreachable/);
-    // Local-only card controls (worktree link, resume, retry) never render
-    // for a session on another machine.
-    assert.match(card, /x-show="!s\.machine && typeof hasWorkspaceChanges/);
+    // The worktree link renders for any session: a remote session's rows
+    // come from its own machine (sessionWorktreeRows). Resume and retry on
+    // the card stay local-only (the Recent list resumes by source id).
+    assert.match(card, /x-show="typeof hasWorkspaceChanges/);
+    assert.doesNotMatch(card, /!s\.machine && typeof hasWorkspaceChanges/);
     assert.equal((card.match(/x-if="!s\.machine && !s\.is_live && s\.resumable/g) || []).length, 2);
     assert.match(card, /x-if="!s\.machine && window\.Autonomy && window\.Autonomy\.lifecycle && window\.Autonomy\.lifecycle\.inlineAction/);
   });
