@@ -125,11 +125,22 @@ RUN userdel -r ubuntu 2>/dev/null; useradd -m -s /bin/bash -u 1000 agent \
     # setup warning when it's absent. Symlink it so the native-install path
     # resolves and the boot warning goes away.
     && ln -sf /usr/local/bin/claude /home/agent/.local/bin/claude \
-    && echo '{"numStartups":1,"hasCompletedOnboarding":true,"hasSeenTasksHint":true,"hasSeenStashHint":true,"remoteDialogSeen":true,"resumeReturnDismissed":true,"installMethod":"native","autoUpdates":false,"projects":{"/workspace/repo":{"hasTrustDialogAccepted":true,"effortCalloutV2Dismissed":true}}}' \
+    # Trust covers subfolders, so the /workspace entry spares every workspace
+    # (e.g. /workspace/enterprise_ng) Claude Code's folder-trust prompt, which
+    # cost 2 s per launch. GitHub's published host keys (api.github.com/meta,
+    # matched against a live scan 2026-10-04) spare session-entrypoint.sh its
+    # ssh-keyscan, 1.3 s before the harness starts.
+    && mkdir -p /home/agent/.ssh && chmod 700 /home/agent/.ssh \
+    && printf '%s\n' \
+       'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' \
+       'github.com ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBEmKSENjQEezOmxkZMy7opKgwFB9nkt5YRrYMjNuG5N87uRgg6CLrbo5wAdT/y6v0mKV0U2w0WZ2YB/++Tpockg=' \
+       'github.com ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQCj7ndNxQowgcQnjshcLrqPEiiphnt+VTTvDP6mHBL9j1aNUkY4Ue1gvwnGLVlOhGeYrnZaMgRK6+PKCUXaDbC7qtbW8gIkhL7aGCsOr/C56SJMy/BCZfxd1nWzAOxSDPgVsmerOBYfNqltV9/hWCqBywINIR+5dIg6JTJ72pcEpEjcYgXkE2YEFXV1JHnsKgbLWNlhScqb2UmyRkQyytRLtL+38TGxkxCflmO+5Z8CSSNY7GidjMIZ7Q4zMjA2n1nGrlTDkzwDCsw+wqFPGQA179cnfGWOWRVruj16z6XyvxvjJwbz0wQZ75XK5tKSb7FNyeIEs4TT4jk+S4dhPeAUC5y+bDYirYgM4GC7uEnztnZyaVWQ7B381AK4Qdrwt51ZqExKbQpTUNn+EjqoTwvqNj4kqx5QUCI0ThS/YkOxJCXmPUWZbhjpCg56i+2aB6CmK2JGhn57K5mj0MNdBXA4/WnwH6XoPWJzK5Nyu2zB3nAZp+S5hpQs+p1vN1/wsjk=' \
+       > /home/agent/.ssh/known_hosts && chmod 644 /home/agent/.ssh/known_hosts \
+    && echo '{"numStartups":1,"hasCompletedOnboarding":true,"hasSeenTasksHint":true,"hasSeenStashHint":true,"remoteDialogSeen":true,"resumeReturnDismissed":true,"installMethod":"native","autoUpdates":false,"projects":{"/workspace":{"hasTrustDialogAccepted":true,"effortCalloutV2Dismissed":true},"/workspace/repo":{"hasTrustDialogAccepted":true,"effortCalloutV2Dismissed":true}}}' \
        > /home/agent/.claude.json \
     && echo '{"skipDangerousModePermissionPrompt":true,"effortLevel":"high","disableArtifact":true,"permissions":{"deny":["AskUserQuestion","ExitPlanMode","Artifact","SendFeedback"]}}' \
        > /home/agent/.claude/settings.json \
-    && chown -R agent:agent /home/agent/.claude /home/agent/.codex /home/agent/.grok /home/agent/.agents /home/agent/.claude.json /home/agent/.local
+    && chown -R agent:agent /home/agent/.claude /home/agent/.codex /home/agent/.grok /home/agent/.agents /home/agent/.claude.json /home/agent/.local /home/agent/.ssh
 
 # ── Codex CLI + agent-browser (needs node + agent user to exist) ──
 # Codex is an npm package plus platform-specific optional dependency, not a
