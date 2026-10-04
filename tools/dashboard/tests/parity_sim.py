@@ -1,0 +1,306 @@
+"""The parity simulator: one session, viewed here and from another machine.
+
+The operator's rule (2026-10-04): there is no reason anyone should know or
+care where a session runs. This harness proves it the cheapest way there is.
+The REAL dashboard app plays both machines in one process, and only the
+transport between them is replaced (``remote_loopback``, the T5a helper; the
+transport itself is proven over a live relay in test_remote_api_streamed).
+
+* **Home** is this process's own identity (``local_machine``).
+* **SJC** is a second ACTIVE roster machine whose every remote call loops
+  back into the same app, as the session:control handshake would prove it.
+
+So a session ``X`` that lives in this app's database can be viewed two ways:
+as ``X`` (a local session) and as ``X@<SJC>`` (a session on another
+machine, reached through ``remote_api``, run there by the same route). Both
+views read the SAME underlying session, so after the address itself is
+normalized away, **any difference between the two answers is a parity bug**
+-- in the forwarder, in a route that is not ``@remote``, in a field the far
+side drops, in a viewer path that branches on the address.
+
+Use it from a test::
+
+    async def test_mine(parity):            # fixture in test_session_parity.py
+        local, remote = await parity.both("PUT", "/api/session/{s}/label",
+                                          body={"label": "x"})
+        assert parity.same(local, remote)
+
+``{s}`` is the session address (bare for the local view, ``name@SJC_PUB``
+for the remote one); ``{p}`` is its project. ``parity.calls`` records every
+call that crossed to SJC, so a test can also assert that the remote view
+really went remote.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass, field
+
+from tools.dashboard import session_control_client as scc
+from tools.dashboard import session_presence
+
+#: The two machines. Home is "this" process; SJC is the far one.
+HOME_PUB, HOME_ID = "a0" * 32, "machine-home"
+SJC_PUB, SJC_ID = "5c" * 32, "machine-sjc"
+NAMES = {HOME_ID: "Home", SJC_ID: "SJC"}
+
+#: The session every row is exercised against (seeded by conftest.test_db
+#: with a transcript), and its project.
+SESSION = "auto-test-designer"
+PROJECT = "autonomy"
+
+#: Fields that legitimately differ between the two views: they describe
+#: where the session runs, not what it is.
+LOCATION_FIELDS = frozenset({
+    "machine", "machine_pub", "machine_id", "machine_label", "local", "remote",
+    "is_remote", "reachable", "unreachable_since", "machine_unreachable",
+    "machine_not_enabled", "machine_timed_out", "home_machine", "launched_by",
+    # The remote tail's viewer fields (remote_view): where, and how reached.
+    "machine_address", "machine_reachable", "live_updates",
+    # Clocks: two calls a few milliseconds apart.
+    "last_input_at",
+})
+
+
+@dataclass
+class Answer:
+    """One HTTP answer, as the browser sees it."""
+
+    status: int | None
+    headers: dict
+    body: bytes
+
+    @property
+    def json(self):
+        try:
+            return json.loads(self.body or b"null")
+        except ValueError:
+            return None
+
+    def __repr__(self):  # pragma: no cover - diagnostics only
+        text = self.body[:300].decode("utf-8", "replace")
+        return f"Answer({self.status}, {text!r})"
+
+
+@dataclass
+class ParitySim:
+    app: object
+    monkeypatch: object
+    calls: list = field(default_factory=list)
+    session: str = SESSION
+    project: str = PROJECT
+
+    # ── setup ──────────────────────────────────────────────────────────────
+
+    def install(self) -> "ParitySim":
+        mp = self.monkeypatch
+        roster = {HOME_PUB: HOME_ID, SJC_PUB: SJC_ID}
+        mp.setattr(session_presence, "local_machine",
+                   lambda: session_presence.LocalMachine(HOME_PUB, HOME_ID))
+        mp.setattr(session_presence, "_active_roster", lambda: dict(roster))
+        mp.setattr(session_presence, "_machine_names", lambda: dict(NAMES))
+        mp.setattr(session_presence, "read_presence", self._presence)
+        _install_loopback(mp, self.app, self.calls)
+        self.tmux = FakeTmux().install(mp)
+        return self
+
+    def _presence(self, **_kwargs) -> list[dict]:
+        """Every live local session, as SJC's presence rows would list it:
+        built by the real row builder, so what crosses is what is checked."""
+        from tools.dashboard.dao import dashboard_db
+
+        live = dashboard_db.get_live_sessions()
+        out = []
+        for name, payload in session_presence.desired_rows(SJC_ID, live).items():
+            out.append({**payload, "tmux_name": name, "machine_pub": SJC_PUB,
+                        "machine": NAMES[SJC_ID], "local": False, "reachable": True,
+                        "unreachable_since": None})
+        return out
+
+    # ── addressing ─────────────────────────────────────────────────────────
+
+    def address(self, where: str, name: str | None = None) -> str:
+        name = name or self.session
+        return name if where == "local" else f"{name}@{SJC_PUB}"
+
+    def path(self, template: str, where: str, name: str | None = None) -> str:
+        return (template.replace("{s}", self.address(where, name))
+                .replace("{p}", self.project))
+
+    # ── calls ──────────────────────────────────────────────────────────────
+
+    async def call(self, method: str, template: str, where: str, *, body=None,
+                   headers: dict | None = None, name: str | None = None) -> Answer:
+        from tools.dashboard.tests import remote_loopback
+
+        if body is not None:
+            body = json.loads(json.dumps(body).replace("{s}", self.address(where, name)))
+        status, hdrs, raw = await remote_loopback.http(
+            self.app, method, self.path(template, where, name), body=body, headers=headers)
+        return Answer(status, hdrs, raw)
+
+    async def both(self, method: str, template: str, **kw) -> tuple[Answer, Answer]:
+        """The same call, local view first, then the remote view. Each
+        answer carries ``effects``: what reached the session's terminal
+        (FakeTmux) while it ran. The remote one carries ``crossed``: whether
+        it actually went to SJC."""
+        self.tmux.log.clear()
+        local = await self.call(method, template, "local", **kw)
+        local.effects, local.crossed = list(self.tmux.log), False
+        self.tmux.log.clear()
+        before = len(self.calls)
+        remote = await self.call(method, template, "remote", **kw)
+        remote.effects, remote.crossed = list(self.tmux.log), len(self.calls) > before
+        return local, remote
+
+    # ── comparison ─────────────────────────────────────────────────────────
+
+    def normalize(self, value):
+        """An answer with where-it-runs removed: the remote address becomes
+        the bare name, location fields go."""
+        text = json.dumps(value) if not isinstance(value, (bytes, str)) else (
+            value.decode("utf-8", "replace") if isinstance(value, bytes) else value)
+        text = re.sub(rf"@(?:{SJC_PUB}|SJC)\b", "", text)
+        try:
+            data = json.loads(text)
+        except ValueError:
+            return text
+        return _drop(data)
+
+    def differences(self, local: Answer, remote: Answer) -> list[str]:
+        """What differs, as short readable lines (empty when at parity). A
+        remote view that never left this machine is a difference however
+        alike the answers look: it acted on a session named ``X@SJC`` here,
+        which does not exist."""
+        out = []
+        if not getattr(remote, "crossed", True):
+            out.append("remote view never reached SJC (ran here, on the address)")
+        if getattr(local, "effects", None) != getattr(remote, "effects", None):
+            out.append(f"terminal effects {local.effects} != {remote.effects}")
+        if local.status != remote.status:
+            out.append(f"status {local.status} != {remote.status}: "
+                       f"{remote.body[:200].decode('utf-8', 'replace')}")
+            return out
+        a = self.normalize(local.json if local.json is not None else local.body)
+        b = self.normalize(remote.json if remote.json is not None else remote.body)
+        out.extend(_diff(a, b))
+        return out
+
+    def same(self, local: Answer, remote: Answer) -> bool:
+        return not self.differences(local, remote)
+
+
+def _drop(data):
+    if isinstance(data, dict):
+        return {k: _drop(v) for k, v in data.items() if k not in LOCATION_FIELDS}
+    if isinstance(data, list):
+        return [_drop(v) for v in data]
+    return data
+
+
+def _diff(a, b, at: str = "$") -> list[str]:
+    if type(a) is not type(b):
+        return [f"{at}: {_short(a)} != {_short(b)}"]
+    if isinstance(a, dict):
+        out = []
+        for key in sorted(set(a) | set(b), key=str):
+            if key not in b:
+                out.append(f"{at}.{key}: missing remotely ({_short(a[key])})")
+            elif key not in a:
+                out.append(f"{at}.{key}: only remote ({_short(b[key])})")
+            else:
+                out.extend(_diff(a[key], b[key], f"{at}.{key}"))
+        return out
+    if isinstance(a, list):
+        if len(a) != len(b):
+            return [f"{at}: {len(a)} items != {len(b)} items"]
+        out = []
+        for i, (x, y) in enumerate(zip(a, b)):
+            out.extend(_diff(x, y, f"{at}[{i}]"))
+        return out
+    return [] if a == b else [f"{at}: {_short(a)} != {_short(b)}"]
+
+
+def _short(value) -> str:
+    text = json.dumps(value) if not isinstance(value, str) else repr(value)
+    return text if len(text) <= 80 else text[:77] + "..."
+
+
+# ── the terminal ───────────────────────────────────────────────────────────
+
+
+class FakeTmux:
+    """The sessions' terminals: every live session row exists, and what is
+    typed or pasted into one is logged as ``(op, session, data)``. Anything
+    that is not tmux still runs for real."""
+
+    def __init__(self):
+        self.log: list[tuple] = []
+
+    def install(self, monkeypatch) -> "FakeTmux":
+        import subprocess as real
+        import types
+
+        from tools.dashboard import server
+        from tools.dashboard.dao import dashboard_db
+
+        def exists(name):
+            return dashboard_db.get_session(name) is not None
+
+        def run(argv, *args, **kwargs):
+            if not argv or argv[0] != "tmux":
+                return real.run(argv, *args, **kwargs)
+            words = [w for w in argv[1:] if w != "-S"]
+            if "send-keys" in words:
+                target = words[words.index("-t") + 1]
+                self.log.append(("keys", target, tuple(words[words.index("-t") + 2:])))
+                return real.CompletedProcess(argv, 0, b"", b"")
+            if "has-session" in words:
+                target = words[words.index("-t") + 1]
+                return real.CompletedProcess(argv, 0 if exists(target) else 1, b"", b"")
+            return real.CompletedProcess(argv, 0, b"", b"")
+
+        async def paste(name, message, *args, **kwargs):
+            self.log.append(("paste", name, message))
+
+        shim = types.SimpleNamespace(**{k: getattr(real, k) for k in dir(real)
+                                        if not k.startswith("__")})
+        shim.run = run
+        monkeypatch.setattr(server, "subprocess", shim)
+        monkeypatch.setattr(server, "_tmux_session_exists", exists)
+        monkeypatch.setattr(server, "tmux_send", paste)
+        return self
+
+
+# ── the transport seam ─────────────────────────────────────────────────────
+
+
+def _install_loopback(monkeypatch, app, calls: list) -> None:
+    """Every remote call loops back into *app* as SJC answering.
+
+    The ``api`` op goes through remote_loopback (T5a's helper: the caller's
+    remote_api and the target's streamed dispatch both real). Before T5a
+    merges, the per-op legacy path (``session_control_client.peer_request``
+    with ``send``/``stop``/``tail``) is looped into the legacy inbound
+    handlers too, so the simulator reads what production does today; T5a
+    deletes that path and with it this branch."""
+    from tools.dashboard.tests import remote_loopback
+
+    remote_loopback.install(monkeypatch, app, calls=calls)
+    if not hasattr(scc, "peer_request"):
+        return
+    from tools.dashboard import server
+
+    legacy = {"send": "_inbound_session_send", "stop": "_inbound_session_stop",
+              "tail": "_inbound_session_tail"}
+
+    async def peer_request(scope, args, *, timeout):
+        op = args.get("op")
+        calls.append(("fleet-legacy", args.get("machine_pub"), op, ""))
+        handler = getattr(server, legacy.get(op, ""), None)
+        if handler is None:
+            return scc.refusal(scc.UNKNOWN_OP, f"{op!r} is not simulated")
+        return await handler(args.get("body") or {}, remote_loopback.CALLER_MACHINE)
+
+    monkeypatch.setattr(scc, "peer_request", peer_request)
