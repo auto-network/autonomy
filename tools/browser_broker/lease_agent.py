@@ -1228,7 +1228,8 @@ class LeaseAgent(BrowserController):
         download. For documents a site shows inline (an iframe PDF) that never
         raise a download event. The caller receives no cookies or headers."""
         url = args["url"]
-        if not same_https_origin(url, page.url):
+        page_origin = exact_origin(page.url)
+        if page_origin is None or not same_https_origin(url, page_origin):
             raise CommandError("fetch is limited to the page's own https origin")
         response = page.request.get(url, timeout=timeout, max_redirects=0)
         if not 200 <= response.status < 300:

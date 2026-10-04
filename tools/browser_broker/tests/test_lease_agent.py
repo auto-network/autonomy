@@ -581,3 +581,31 @@ def test_start_clears_a_stale_profile_lock(tmp_path, monkeypatch):
         agent.start()
     assert not (profile / "SingletonLock").is_symlink()
     assert not (profile / "SingletonCookie").is_symlink()
+
+
+def test_fetch_gets_only_the_pages_own_origin(tmp_path):
+    agent = lease_agent.LeaseAgent(profile_dir=tmp_path / "p", download_dir=tmp_path)
+    got = []
+
+    class Response:
+        status, headers = 200, {"content-type": "application/pdf"}
+
+        def body(self):
+            return b"%PDF-1.7 stand-in"
+
+    class Request:
+        def get(self, url, **kw):
+            got.append((url, kw.get("max_redirects")))
+            return Response()
+
+    class Page:
+        url = "https://www.eversource.com/billing/view"
+        request = Request()
+
+    saved = agent._fetch(Page(), {"url": "https://www.eversource.com/__ImageGrabber.axd?id=1"}, 5000)
+    assert got == [("https://www.eversource.com/__ImageGrabber.axd?id=1", 0)]
+    assert (tmp_path / saved["file"]).read_bytes() == b"%PDF-1.7 stand-in"
+    for url in ("https://evil.example/x", "https://www.eversource.com:8443/x"):
+        with pytest.raises(lease_agent.CommandError):
+            agent._fetch(Page(), {"url": url}, 5000)
+    assert len(got) == 1
