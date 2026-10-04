@@ -169,6 +169,7 @@
     var pk = minted.options;
     var challengeText = pk.challenge;
     pk.challenge = b64uToBytes(pk.challenge);
+    var allowIds = (pk.allowCredentials || []).map(function (c) { return c.id; });
     (pk.allowCredentials || []).forEach(function (c) { c.id = b64uToBytes(c.id); });
     // Ask for the PRF eval in the SAME gesture: when this passkey is a root
     // factor, its PRF output re-derives the key that opens the armor, so one
@@ -176,7 +177,9 @@
     var enroll = null;
     try {
       enroll = await import('./ceremony/enrollment.js');
-      pk.extensions = Object.assign({}, pk.extensions, enroll.prfEvalExtension());
+      // Each passkey evaluates PRF on its own input; the status rows carry it.
+      pk.extensions = Object.assign({}, pk.extensions,
+        enroll.prfExtensionFor(_passkeyRecordsFor(allowIds)));
     } catch (e) { /* PRF is an optional enhancement; access unlock proceeds */ }
     var cred;
     try {
@@ -307,17 +310,29 @@
     if (prepared) await phases.submitSignon(prepared, window.fetch.bind(window));
   }
 
+  // The passkey records (credential_id + prf_input) for the given credential
+  // ids, from the status rows; an id the status does not list is treated as a
+  // legacy passkey.
+  function _passkeyRecordsFor(ids) {
+    return (ids || []).map(function (id) {
+      var known = (U.passkeys || []).find(function (p) { return p.credential_id === id; });
+      return known || { credential_id: id };
+    });
+  }
+
   // A WebAuthn PRF assertion on an enrolled passkey, for the passkey half of a
-  // combined (MFA) unlock. Reuses the enrollment ceremony's fixed PRF salt so
-  // the derived key matches what promotion published. Returns the 32-byte PRF
+  // combined (MFA) unlock. Asks for each passkey's own PRF input (legacy
+  // passkeys keep the fixed one) so the derived key matches what promotion
+  // published. Returns the 32-byte PRF
   // output, never sent anywhere — it only re-derives the armor-opening key.
   async function _prfAssert() {
     if (!window.PublicKeyCredential || !navigator.credentials) {
       throw new Error('this browser cannot use Face ID — open your dashboard where you enrolled it');
     }
     var enroll = await import('./ceremony/enrollment.js');
-    var allow = (U.passkeys || [])
-      .filter(function (p) { return p.credential_id && (!U.rpId || p.rp_id === U.rpId); })
+    var records = (U.passkeys || [])
+      .filter(function (p) { return p.credential_id && (!U.rpId || p.rp_id === U.rpId); });
+    var allow = records
       .map(function (p) { return { type: 'public-key', id: b64uToBytes(p.credential_id) }; });
     var asrt;
     try {
@@ -326,7 +341,7 @@
         rpId: U.rpId || undefined,
         allowCredentials: allow,
         userVerification: 'required',
-        extensions: enroll.prfEvalExtension(),
+        extensions: enroll.prfExtensionFor(records),
       } }); });
     } catch (e) {
       if (e && e.name === 'NotAllowedError') {

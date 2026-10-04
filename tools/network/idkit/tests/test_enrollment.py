@@ -118,6 +118,47 @@ def test_a_non_prf_statement_cannot_GROW_a_provisioning_key(root, plain_statemen
         verify(grown, root_pub=root.public_hex)
 
 
+PRF_INPUT = "5a" * 32
+
+
+def test_a_per_passkey_prf_input_is_signed_and_round_trips(root):
+    """Each passkey evaluates PRF on its own random, unpublished input; the
+    statement carries that input so every later get() asks for the same one."""
+    st = mint(root=root, provisioning_public_key=PROV, prf_input=PRF_INPUT, **_kw())
+    assert st.binding_dict()["prf_input"] == PRF_INPUT
+    assert verify(st.to_json(), root_pub=root.public_hex).prf_input == PRF_INPUT
+
+
+def test_a_legacy_statement_omits_prf_input(prf_statement):
+    assert "prf_input" not in prf_statement.binding_dict()
+    assert prf_statement.prf_input is None
+
+
+def test_a_legacy_statement_cannot_GROW_a_prf_input(root, prf_statement):
+    grown = prf_statement.to_dict()
+    grown["prf_input"] = PRF_INPUT
+    with pytest.raises(SignatureError):
+        verify(grown, root_pub=root.public_hex)
+
+
+def test_a_signed_prf_input_cannot_be_swapped_or_dropped(root):
+    st = mint(root=root, provisioning_public_key=PROV, prf_input=PRF_INPUT, **_kw())
+    swapped = st.to_dict()
+    swapped["prf_input"] = "6b" * 32
+    with pytest.raises(SignatureError):
+        verify(swapped, root_pub=root.public_hex)
+    dropped = st.to_dict()
+    del dropped["prf_input"]
+    with pytest.raises(SignatureError):
+        verify(dropped, root_pub=root.public_hex)
+
+
+@pytest.mark.parametrize("bad", ["not-hex", "AB" * 32, "ab" * 31, "", 7])
+def test_a_malformed_prf_input_is_refused(root, bad):
+    with pytest.raises(EnrollmentError, match="prf_input"):
+        mint(root=root, provisioning_public_key=PROV, prf_input=bad, **_kw())
+
+
 # ── every covered field, one at a time ──
 
 

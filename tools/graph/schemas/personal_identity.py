@@ -460,6 +460,16 @@ class PasskeyCredentialV1(SettingSchema):
         required=True,
         description="ISO-8601 UTC timestamp the credential was enrolled.",
     )
+    prf_input: str = field(
+        required=False,
+        description=(
+            "The PRF input this passkey is evaluated on (64 lowercase hex, 32 "
+            "bytes). Each passkey enrolled with one evaluates PRF on its own "
+            "random, unpublished input; absent means the legacy fixed input. A "
+            "convenience copy of the statement's signed prf_input — it must "
+            "match the statement exactly."
+        ),
+    )
     statement: dict = field(
         required=True,
         description=(
@@ -484,11 +494,16 @@ class PasskeyCredentialV1(SettingSchema):
         from tools.network.idkit.enrollment import PasskeyEnrollmentStatement
         from tools.network.idkit.errors import IdkitError
         try:
-            PasskeyEnrollmentStatement.from_dict(stmt)
+            parsed = PasskeyEnrollmentStatement.from_dict(stmt)
         except IdkitError as exc:
             raise SchemaValidationError(
                 f"{cls.__name__}: 'statement' is malformed: {exc}"
             ) from exc
+        if payload.get("prf_input") != parsed.prf_input:
+            raise SchemaValidationError(
+                f"{cls.__name__}: 'prf_input' must equal the statement's signed "
+                "prf_input (both absent for a legacy passkey)"
+            )
         cred = _require_str(payload, "credential_id", cls.__name__,
                             max_len=MAX_CREDENTIAL_ID_B64)
         if not _B64URL_RE.match(cred):

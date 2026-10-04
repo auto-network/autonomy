@@ -53,6 +53,7 @@ const st = await mintEnrollmentStatement(
     label: f.label ?? null,
     transports: f.transports ?? [],
     aaguid: f.aaguid ?? null,
+    prfInput: f.prf_input ?? null,
   },
   key,
 );
@@ -88,6 +89,7 @@ def _py(fields: dict) -> dict:
         label=fields.get("label"),
         transports=tuple(fields.get("transports") or ()),
         aaguid=fields.get("aaguid"),
+        prf_input=fields.get("prf_input"),
     )
     return st.to_dict()
 
@@ -157,8 +159,24 @@ def test_each_signed_field_changes_the_signature_on_both_sides():
         ("label", "Other device"),
         ("transports", ["internal"]),
         ("aaguid", "11111111-1111-1111-1111-111111111111"),
+        ("prf_input", "5a" * 32),
     ]:
         changed = _fields(**{field: value})
         py = _py(changed)
         assert py != base, f"python does not cover {field}"
         assert _js(changed) == py, f"implementations differ on {field}"
+
+
+def test_a_statement_with_its_own_prf_input_is_byte_identical():
+    """A new passkey evaluates PRF on its own random, unpublished input, which
+    the statement signs; both sides must bind it identically."""
+    fields = _fields(prf_input="5a" * 32)
+    js, py = _js(fields), _py(fields)
+    assert js["prf_input"] == "5a" * 32
+    assert js == py
+
+
+def test_a_legacy_statement_omits_prf_input_identically():
+    js, py = _js(_fields()), _py(_fields())
+    assert "prf_input" not in js
+    assert js == py

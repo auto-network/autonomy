@@ -22,7 +22,11 @@ import time
 
 from tools.dashboard import api_auth
 from tools.dashboard import vault_release_delivery
-from tools.dashboard.identity_routes import _passkey_rows, _personal_member
+from tools.dashboard.identity_routes import (
+    _passkey_prf_input,
+    _passkey_rows,
+    _personal_member,
+)
 from tools.dashboard.dao import dashboard_db
 from tools.graph import schemas, settings_ops
 from tools.graph.schemas.personal_identity import PASSKEY_SET_ID
@@ -177,12 +181,12 @@ def _ceremony_bootstrap(class_snapshot: dict, org: str | None) -> dict:
             payload = member.payload if isinstance(member.payload, dict) else {}
             if payload.get("credential_id") not in root_credential_ids:
                 continue
-            passkeys.append({
+            passkeys.append(_with_prf_input({
                 "credential_id": payload.get("credential_id"),
                 "label": payload.get("label"),
                 "rp_id": payload.get("rp_id"),
                 "transports": payload.get("transports") or [],
-            })
+            }, payload))
         pw_ids = [fid for fid, t in types.items() if t == "password"]
         pk_ids = [fid for fid, t in types.items() if t == "passkey"]
         methods = []
@@ -387,13 +391,23 @@ def _passkey_for_public_key(public_key: str) -> dict | None:
         if hmac.compare_digest(
             str(statement.get("provisioning_public_key") or ""), public_key,
         ):
-            return {
+            return _with_prf_input({
                 "credential_id": payload.get("credential_id"),
                 "label": payload.get("label"),
                 "rp_id": payload.get("rp_id"),
                 "transports": payload.get("transports") or [],
-            }
+            }, payload)
     return None
+
+
+def _with_prf_input(entry: dict, payload: dict) -> dict:
+    """Add the passkey's PRF input (from its signed statement) to a ceremony
+    bundle entry. Omitted for a legacy passkey, so a legacy bundle — and the
+    digest a staged request froze over it — is unchanged."""
+    prf_input = _passkey_prf_input(payload)
+    if prf_input is not None:
+        entry["prf_input"] = prf_input
+    return entry
 
 
 def _frozen_snapshot(staged: dict) -> dict:

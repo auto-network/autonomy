@@ -2,7 +2,7 @@
  *
  * For each passkey record whose rp_id is the site this page is open on, one
  * button asks the authenticator to sign in with THAT credential only, with the
- * same PRF input enrollment uses. From the PRF output it derives, in the
+ * same PRF input enrollment used for it (its own prf_input, or the legacy one). From the PRF output it derives, in the
  * browser, the two public keys enrollment derived at creation:
  *   - the vault provisioning key (VAULT_FACTOR_PURPOSE), stored in the
  *     passkey record's root-signed statement;
@@ -15,7 +15,7 @@
  */
 import * as primitives from './ceremony/primitives.js';
 import {
-  prfEvalExtension, prfOutputFromResults, deriveProvisioningKey,
+  prfExtensionFor, prfOutputFromResults, deriveProvisioningKey,
 } from './ceremony/enrollment.js';
 import { FACTOR_RECIPIENT_PURPOSE } from './ceremony/root-factor-policy.js';
 
@@ -62,7 +62,7 @@ export async function diagnose(passkey, rpId, credentials = navigator.credential
     rpId,
     allowCredentials: [{ type: 'public-key', id: b64uToBytes(passkey.credential_id) }],
     userVerification: 'required',
-    extensions: prfEvalExtension(),
+    extensions: prfExtensionFor([passkey]),
   } });
   if (!assertion) throw new Error('the sign-in was cancelled');
   const authData = new Uint8Array(assertion.response.authenticatorData);

@@ -78,6 +78,36 @@ test('both gathers both factor ids in one complete result', async () => {
   assert.deepEqual(gathered.openers, { 'pw-1': '', 'pk-1': '' });
 });
 
+test('a passkey factor with its own PRF input asks for exactly that input', async () => {
+  const ownInput = '5a'.repeat(32);
+  let assertionOptions;
+  const gathered = await gatherVaultOpeners(
+    { v: 1, policy: 'prf', factors: [{ ...passkeyFactor, prf_input: ownInput }] },
+    '',
+    {
+      credentials: {
+        get: async (options) => {
+          assertionOptions = options;
+          return {
+            rawId: credentialId,
+            getClientExtensionResults: () => ({
+              prf: { results: { first: new Uint8Array(32).fill(0x33).buffer } },
+            }),
+          };
+        },
+      },
+      cryptoApi: { getRandomValues: (array) => array.fill(7) },
+      currentHostname: 'dashboard.example.test',
+    },
+  );
+  assert.equal(
+    Buffer.from(assertionOptions.publicKey.extensions.prf.eval.first).toString('hex'),
+    ownInput,
+  );
+  assert.equal(assertionOptions.publicKey.extensions.prf.evalByCredential, undefined);
+  clearVaultOpeners(gathered);
+});
+
 test('a cancelled second factor posts no partial set and zeros the first', async () => {
   const passwordSeed = new Uint8Array(32).fill(0x44);
   const cancelled = new Error('cancel');
@@ -198,13 +228,15 @@ test('v3 armor: MFA policy opens with password + passkey PRF and yields only the
       passkeys: [{
         credential_id: b64u(credentialId), label: 'Test device',
         rp_id: 'dashboard.example.test', transports: ['internal'],
+        prf_input: '6b'.repeat(32),
       }],
     },
   };
+  let rootAssertionOptions;
   const gathered = await gatherVaultOpeners(ceremony, 'root password', {
     rootMethod: 'both',
     credentials: {
-      get: async () => ({
+      get: async (options) => (rootAssertionOptions = options, {
         rawId: credentialId,
         getClientExtensionResults: () => ({
           prf: { results: { first: prfSeed.buffer.slice(0) } },
@@ -219,6 +251,10 @@ test('v3 armor: MFA policy opens with password + passkey PRF and yields only the
     },
   });
 
+  assert.equal(
+    Buffer.from(rootAssertionOptions.publicKey.extensions.prf.eval.first).toString('hex'),
+    '6b'.repeat(32), 'the root passkey is asked for its own PRF input',
+  );
   assert.equal(openedWithRoot, Buffer.from(rootSeed).toString('hex'),
     'the v3 armor opened to the real root seed');
   assert.deepEqual(Object.keys(gathered.openers), ['personal-root-anchor-1'],

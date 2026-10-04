@@ -172,6 +172,11 @@ class PasskeyEnrollmentStatement:
     label: str | None = None  # what a HUMAN reads when choosing this device
     transports: tuple = ()
     aaguid: str | None = None
+    #: The PRF input this credential is evaluated on (64 hex = 32 bytes). Each
+    #: passkey enrolled with one evaluates PRF on its own random, unpublished
+    #: input; absent means the credential uses the fixed legacy input. Signed,
+    #: and omitted rather than nulled, so a row cannot swap or add one.
+    prf_input: str | None = None
 
     # ── the signed payload ──
 
@@ -204,6 +209,8 @@ class PasskeyEnrollmentStatement:
             payload["transports"] = list(self.transports)
         if self.aaguid is not None:
             payload["aaguid"] = self.aaguid
+        if self.prf_input is not None:
+            payload["prf_input"] = self.prf_input
         return payload
 
     def signing_input(self) -> bytes:
@@ -249,6 +256,7 @@ class PasskeyEnrollmentStatement:
             label=data.get("label"),
             transports=tuple(data.get("transports") or ()),
             aaguid=data.get("aaguid"),
+            prf_input=data.get("prf_input"),
         )
 
     @classmethod
@@ -286,6 +294,8 @@ def _validate(statement: PasskeyEnrollmentStatement) -> None:
         _require_text(t, f"transports[{i}]")
     if statement.aaguid is not None:
         _require_text(statement.aaguid, "aaguid")
+    if statement.prf_input is not None:
+        _require_hex(statement.prf_input, _HEX64, 64, "prf_input")
     ts, count = statement.created_hlc
     _require_int(ts, "created_hlc[0]")
     _require_int(count, "created_hlc[1]")
@@ -309,6 +319,7 @@ def mint(
     label: str | None = None,
     transports: tuple = (),
     aaguid: str | None = None,
+    prf_input: str | None = None,
 ) -> PasskeyEnrollmentStatement:
     """Sign a statement with the personal root. One static signature, at the
     enrollment ceremony — there is no re-signing and no counter."""
@@ -327,6 +338,7 @@ def mint(
         label=label,
         transports=tuple(transports),
         aaguid=aaguid,
+        prf_input=prf_input,
     )
     _validate(draft)
     signature = root.sign_hex(draft.signing_input())

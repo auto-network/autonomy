@@ -9,7 +9,7 @@
  * browser mints that the Python verifier cannot open is a passkey no operator
  * could ever promote.
  *
- * provisioning_public_key / label / transports / aaguid are OMITTED when absent,
+ * provisioning_public_key / label / transports / aaguid / prf_input are OMITTED when absent,
  * not carried as null — absence is part of what the root commits to, so a row
  * that later grows one of these no longer matches the signature.
  */
@@ -36,17 +36,81 @@ const ENROLLMENT_VERSION = 1;
 // derive_encapsulation_keypair (guarded by the cross-impl vector).
 const VAULT_FACTOR_PURPOSE = 'autonomy/vault-factor/v1';
 
-// The WebAuthn PRF eval salt. Fixed and domain-separated: the SAME salt at
-// enrollment (to publish the public half) and at every open (to re-derive the
-// private half), so a promoted passkey always reproduces the same key. One salt
-// today; a second, distinct salt would split root-access from vault-access if
-// that separation is ever chosen.
+// The LEGACY WebAuthn PRF input, used by every passkey enrolled before
+// per-passkey inputs. A new passkey instead evaluates PRF on its own random,
+// unpublished 32-byte input (newPrfInput), signed into its enrollment statement
+// as prf_input. Either way a passkey is asked for the SAME input at enrollment
+// (to publish the public half) and at every open (to re-derive the private
+// half), so it always reproduces the same key — prfExtensionFor picks it.
 const VAULT_FACTOR_PRF_SALT = textEncoder.encode('autonomy/vault-factor/prf/v1');
 
-/** The `extensions` object requesting the PRF eval — identical at create() and
- *  get(), so both paths produce the same output. */
+/** The `extensions` object requesting the PRF eval on the LEGACY input — the
+ *  input every passkey enrolled before per-passkey inputs uses. New callers
+ *  should use prfExtensionFor(), which also covers per-passkey inputs. */
 function prfEvalExtension() {
   return { prf: { eval: { first: VAULT_FACTOR_PRF_SALT } } };
+}
+
+function hexToBytes(hex) {
+  const out = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < out.length; i += 1) {
+    out[i] = parseInt(hex.substr(i * 2, 2), 16);
+  }
+  return out;
+}
+
+const PRF_INPUT_HEX = /^[0-9a-f]{64}$/;
+
+/** The PRF input bytes for one passkey record: its own signed `prf_input`
+ *  when it has one, else the legacy input. A malformed value is refused rather
+ *  than silently falling back — that would derive a different key. */
+function prfInputFor(passkey) {
+  const hex = passkey && passkey.prf_input;
+  if (hex == null || hex === '') return VAULT_FACTOR_PRF_SALT;
+  if (typeof hex !== 'string' || !PRF_INPUT_HEX.test(hex)) {
+    throw new Error('passkey prf_input must be 64 lowercase hex characters');
+  }
+  return hexToBytes(hex);
+}
+
+function credentialIdOf(passkey) {
+  if (!passkey) return null;
+  const id = passkey.credential_id || passkey.credentialId || passkey.id;
+  if (typeof id === 'string') return id;
+  if (id instanceof ArrayBuffer || ArrayBuffer.isView(id)) return bytesToB64u(id);
+  return null;
+}
+
+/** The `extensions` object for a create()/get() over `passkeys` (records that
+ *  carry `credential_id` and, for passkeys with their own input, `prf_input`).
+ *  Each passkey evaluates PRF on its own random, unpublished input; passkeys
+ *  without one use the legacy input.
+ *
+ *  - one passkey: `eval` carries exactly its input;
+ *  - several: `eval` carries the legacy input (covering every legacy passkey)
+ *    and `evalByCredential` maps each passkey that has its own input to it. */
+function prfExtensionFor(passkeys) {
+  const list = (Array.isArray(passkeys) ? passkeys : [passkeys]).filter(Boolean);
+  if (list.length === 1) {
+    return { prf: { eval: { first: prfInputFor(list[0]) } } };
+  }
+  const byCredential = {};
+  for (const passkey of list) {
+    if (passkey.prf_input == null || passkey.prf_input === '') continue;
+    const id = credentialIdOf(passkey);
+    if (!id) throw new Error('a passkey with its own prf_input needs a credential_id');
+    byCredential[id] = { first: prfInputFor(passkey) };
+  }
+  const prf = { eval: { first: VAULT_FACTOR_PRF_SALT } };
+  if (Object.keys(byCredential).length) prf.evalByCredential = byCredential;
+  return { prf };
+}
+
+/** A fresh random 32-byte PRF input for a new passkey: `{ bytes, hex }`. The
+ *  hex is what the enrollment statement signs as `prf_input`. */
+function newPrfInput() {
+  const bytes = webCrypto.getRandomValues(new Uint8Array(32));
+  return { bytes, hex: bytesToHex(bytes) };
 }
 
 function base64UrlToBytes(value) {
@@ -127,6 +191,7 @@ function bindingDict({
   label = null,
   transports = [],
   aaguid = null,
+  prfInput = null,
 }) {
   const payload = {
     version: ENROLLMENT_VERSION,
@@ -145,6 +210,7 @@ function bindingDict({
   if (label != null) payload.label = label;
   if (transports && transports.length) payload.transports = [...transports];
   if (aaguid != null) payload.aaguid = aaguid;
+  if (prfInput != null) payload.prf_input = prfInput;
   return payload;
 }
 
@@ -200,7 +266,10 @@ async function enrollPasskey({
   pk.challenge = base64UrlToBytes(pk.challenge);
   pk.user.id = base64UrlToBytes(pk.user.id);
   (pk.excludeCredentials || []).forEach((c) => { c.id = base64UrlToBytes(c.id); });
-  pk.extensions = prfEvalExtension();
+  // A new passkey evaluates PRF on its own random, unpublished input, signed
+  // into its statement so every later get() asks for the same one.
+  const prfInput = newPrfInput();
+  pk.extensions = { prf: { eval: { first: prfInput.bytes } } };
 
   const cred = await withSystemAuth(() => credentials.create({ publicKey: pk }));
   if (!cred) throw new Error('enrollment was cancelled');
@@ -215,7 +284,7 @@ async function enrollPasskey({
         rpId: minted.rp_id,
         allowCredentials: [{ type: 'public-key', id: cred.rawId }],
         userVerification: 'required',
-        extensions: prfEvalExtension(),
+        extensions: { prf: { eval: { first: prfInput.bytes } } },
       },
     }));
     return asrt.getClientExtensionResults();
@@ -242,6 +311,7 @@ async function enrollPasskey({
     provisioningPublicKey,
     label,
     transports,
+    prfInput: prfInput.hex,
   }, root.signingKey);
 
   const result = await (await post('/api/identity/passkey/register', {
@@ -260,6 +330,7 @@ async function enrollPasskey({
       },
     },
     statement,
+    prf_input: prfInput.hex,
   })).json();
   if (!result.ok) throw new Error(`register failed: ${result.error || '?'}`);
   return result;
@@ -303,6 +374,9 @@ export {
   bindingDict,
   mintEnrollmentStatement,
   prfEvalExtension,
+  prfExtensionFor,
+  prfInputFor,
+  newPrfInput,
   prfOutputFromResults,
   deriveProvisioningKey,
   evaluatePrf,

@@ -262,6 +262,14 @@ def _factor_recipient_metadata_key(factor_id: str, public_key: str) -> str:
     return hashlib.sha256(f"{factor_id}\n{public_key}".encode("utf-8")).hexdigest()
 
 
+def _passkey_prf_input(payload: dict) -> str | None:
+    """The PRF input a passkey row is evaluated on, read from its signed
+    statement (the row's convenience copy is required to match it). ``None``
+    means the legacy fixed input."""
+    value = (payload.get("statement") or {}).get("prf_input")
+    return value if isinstance(value, str) else None
+
+
 def _b64url(raw: bytes) -> str:
     return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
 
@@ -339,6 +347,9 @@ async def get_status(request: Request) -> JSONResponse:
         # uses it to seal the root to this passkey when promoting it.
         "provisioning_public_key":
             (m.payload.get("statement") or {}).get("provisioning_public_key"),
+        # The PRF input this passkey is evaluated on, from its signed
+        # statement; null for a passkey on the legacy input.
+        "prf_input": _passkey_prf_input(m.payload),
     } for m in passkeys]
     # The mutable Personal profile (autonomy.user#1) — the SAME serialized
     # shape GET /api/identity/profile returns. Additive: personal_identity
@@ -1004,6 +1015,7 @@ def _factor_policy_view(state: dict) -> dict:
                 "created_at": credential.get("created_at"),
                 "backup_eligible": credential.get("backup_eligible"),
                 "backed_up": credential.get("backed_up"),
+                "prf_input": _passkey_prf_input(credential),
                 "recipients": recipients,
             })
         factors.append(row)
@@ -1584,6 +1596,13 @@ async def post_register(request: Request) -> JSONResponse:
             "the enrollment statement does not match the registered credential "
             f"({_stmt_bad})"
         )}, status_code=400)
+    # The PRF input this passkey evaluates on is the statement's SIGNED value.
+    # A body that names a different one is refused rather than reconciled.
+    if "prf_input" in body and body.get("prf_input") != statement.prf_input:
+        return JSONResponse({"ok": False, "error": (
+            "the enrollment statement does not match the registered credential "
+            "(prf_input)"
+        )}, status_code=400)
 
     try:
         existing = {row.key for row in _passkey_rows()}
@@ -1618,6 +1637,8 @@ async def post_register(request: Request) -> JSONResponse:
     payload["backed_up"] = bool(
         getattr(verification, "credential_backed_up", False)
     )
+    if statement.prf_input is not None:
+        payload["prf_input"] = statement.prf_input
     payload["statement"] = statement.to_dict()
     try:
         with settings_ops.identity_write_context():

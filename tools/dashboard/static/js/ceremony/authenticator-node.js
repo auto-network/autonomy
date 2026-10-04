@@ -336,7 +336,11 @@ class VirtualAuthenticator {
       concatBytes(authenticatorData, clientDataHash),
     );
 
-    const salt = prfSalt(prf);
+    // Like a real authenticator: a per-credential input in evalByCredential
+    // takes precedence over the default eval.
+    const perCredential = prf && prf.evalByCredential
+      && prf.evalByCredential[credentialIdB64u];
+    const salt = prfSalt(perCredential || prf);
     let clientExtensionResults = {};
     if (salt) {
       const hmacKey = await cryptoApi.subtle.importKey(

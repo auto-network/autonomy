@@ -176,7 +176,7 @@ def _make_attestation(challenge_b64url: str, *, rp_id: str, origin: str,
     }
 
 
-def _statement_for(root, credential, opts):
+def _statement_for(root, credential, opts, *, prf_input=None):
     """The root-signed enrollment statement the register route requires, minted
     from a built attestation + its options — the test-side mirror of what the
     browser does. The tests hold the identity's root, so this verifies for real."""
@@ -193,12 +193,14 @@ def _statement_for(root, credential, opts):
         nonce=opts["nonce"],
         created_hlc=(0, 0),
         initial_sign_count=int.from_bytes(auth[33:37], "big"),
+        prf_input=prf_input,
     ).to_dict()
 
 
 def _enroll(
     client, root, *, host=HOST, label=None,
     cred_id=b"test-credential-0001", flags=0x45,
+    prf_input=None, body_prf_input=None,
 ):
     """Full happy-path ceremony against *host*; returns the verify response."""
     opts = client.post("/api/identity/passkey/register-options", json={},
@@ -209,7 +211,10 @@ def _enroll(
         body["options"]["challenge"], rp_id=body["rp_id"], origin=body["origin"],
         cred_id=cred_id, flags=flags)
     payload = {"credential": credential,
-               "statement": _statement_for(root, credential, body)}
+               "statement": _statement_for(root, credential, body,
+                                           prf_input=prf_input)}
+    if body_prf_input is not None:
+        payload["prf_input"] = body_prf_input
     if label is not None:
         payload["label"] = label
     return client.post("/api/identity/passkey/register", json=payload,
@@ -726,6 +731,65 @@ def test_register_happy_path_stores_credential(env, root):
     # The stored public key parses as COSE — usable for assertions later.
     cose = cbor2.loads(_b64url_decode(stored["public_key"]))
     assert cose[1] == 2 and cose[3] == -7
+
+
+PRF_INPUT = "5a" * 32
+
+
+def test_register_stores_the_passkeys_own_prf_input(env, root):
+    """A new passkey evaluates PRF on its own random, unpublished input; the
+    signed statement carries it and the row keeps a matching copy."""
+    _store_identity(env, root)
+    r = _enroll(env, root, prf_input=PRF_INPUT, body_prf_input=PRF_INPUT)
+    assert r.status_code == 200, r.text
+    stored = settings_ops.read_set(PASSKEY_SET_ID, org="personal").members[0].payload
+    assert stored["prf_input"] == PRF_INPUT
+    assert stored["statement"]["prf_input"] == PRF_INPUT
+    status = env.get("/api/identity/status").json()
+    assert [p["prf_input"] for p in status["passkeys"]] == [PRF_INPUT]
+
+
+def test_a_legacy_registration_stores_no_prf_input(env, root):
+    _store_identity(env, root)
+    r = _enroll(env, root)
+    assert r.status_code == 200, r.text
+    stored = settings_ops.read_set(PASSKEY_SET_ID, org="personal").members[0].payload
+    assert "prf_input" not in stored
+    assert "prf_input" not in stored["statement"]
+    status = env.get("/api/identity/status").json()
+    assert [p["prf_input"] for p in status["passkeys"]] == [None]
+
+
+@pytest.mark.parametrize("body_prf_input,signed", [
+    ("6b" * 32, PRF_INPUT),   # a different input than the one signed
+    (PRF_INPUT, None),        # an input the statement never signed
+])
+def test_register_refuses_a_prf_input_the_statement_does_not_sign(
+    env, root, body_prf_input, signed,
+):
+    _store_identity(env, root)
+    r = _enroll(env, root, prf_input=signed, body_prf_input=body_prf_input)
+    assert r.status_code == 400, r.text
+    assert "prf_input" in r.json()["error"]
+    assert settings_ops.read_set(PASSKEY_SET_ID, org="personal").members == []
+
+
+def test_a_passkey_row_whose_prf_input_differs_from_its_statement_is_invalid(env, root):
+    from tools.graph.schemas.personal_identity import PasskeyCredentialV1
+    from tools.graph.schemas.registry import SchemaValidationError
+
+    _store_identity(env, root)
+    assert _enroll(env, root, prf_input=PRF_INPUT).status_code == 200
+    payload = dict(settings_ops.read_set(PASSKEY_SET_ID, org="personal").members[0].payload)
+    PasskeyCredentialV1.validate(payload)
+    for bad in ("6b" * 32, None):
+        tampered = dict(payload)
+        if bad is None:
+            del tampered["prf_input"]
+        else:
+            tampered["prf_input"] = bad
+        with pytest.raises(SchemaValidationError, match="prf_input"):
+            PasskeyCredentialV1.validate(tampered)
 
 
 def test_register_ts_net_end_to_end(env, root):

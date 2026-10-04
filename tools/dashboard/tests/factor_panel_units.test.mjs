@@ -78,6 +78,14 @@ test('buildModelV3: one slot row per passkey recipient', () => {
   assert.ok(rows.every((r) => r.credId === 'credA'));
 });
 
+test('buildModelV3: each slot row carries its credential\'s PRF input', () => {
+  const view = orView();
+  view.factors.push(pkFactorView('pk.2', 'credB', [recipB], { prf_input: '5a'.repeat(32) }));
+  const m = buildModelV3(view, { rp_id: 'localhost' });
+  const byCred = Object.fromEntries(m.passkeys.map((k) => [k.credId, k.prfInput]));
+  assert.deepEqual(byCred, { credA: null, credB: '5a'.repeat(32) });
+});
+
 test('buildModelV3: a recipient-less factor renders one row at its server authority', () => {
   const view = orView();
   view.factors.push(pkFactorView('pk.2', 'credB', [], { root_role: 'none' }));

@@ -19,7 +19,7 @@
  * approval will share.
  */
 import * as primitives from './primitives.js';
-import { prfEvalExtension, prfOutputFromResults } from './enrollment.js';
+import { prfExtensionFor, prfOutputFromResults } from './enrollment.js';
 
 const STYLE = `
 .or-overlay{position:fixed;inset:0;z-index:1200;display:flex;align-items:center;justify-content:center;
@@ -129,10 +129,10 @@ async function getPrf(model, credentialIds = null, signal) {
   }
   const rpId = model.rpId;
   const wanted = credentialIds ? new Set(credentialIds) : null;
-  const allow = (model.passkeys || [])
+  const records = (model.passkeys || [])
     .filter((p) => p.credential_id && (!rpId || p.rp_id === rpId)
-      && (!wanted || wanted.has(p.credential_id)))
-    .map((p) => ({ type: 'public-key', id: b64u(p.credential_id) }));
+      && (!wanted || wanted.has(p.credential_id)));
+  const allow = records.map((p) => ({ type: 'public-key', id: b64u(p.credential_id) }));
   let asrt;
   try {
     const operation = () => navigator.credentials.get({
@@ -140,7 +140,7 @@ async function getPrf(model, credentialIds = null, signal) {
       publicKey: {
         challenge: crypto.getRandomValues(new Uint8Array(32)),
         rpId, allowCredentials: allow, userVerification: 'required',
-        extensions: prfEvalExtension(),
+        extensions: prfExtensionFor(records),
       },
     });
     const bracket = window.Autonomy && window.Autonomy.systemAuth;

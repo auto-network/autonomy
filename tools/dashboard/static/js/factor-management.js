@@ -24,7 +24,7 @@
  */
 import * as primitives from './ceremony/primitives.js';
 import {
-  prfEvalExtension, prfOutputFromResults, evaluatePrf, attestedCredential,
+  prfExtensionFor, newPrfInput, prfOutputFromResults, evaluatePrf, attestedCredential,
   deriveProvisioningKey, mintEnrollmentStatement,
 } from './ceremony/enrollment.js';
 
@@ -144,6 +144,8 @@ export function buildModelV3(view, status) {
       factorId: f.factor_id,
       factorLabel: f.label || 'Passkey',
       credId: f.credential_id,
+      // The PRF input this credential evaluates on (null = legacy input).
+      prfInput: f.prf_input || null,
       synced: !!f.backed_up,
       transports: f.transports || [],
       authority,
@@ -1154,6 +1156,7 @@ export function credentialsPanel() {
         provisioningPublicKey: en.provisioningPublicKey,
         label: row.label,
         transports: en.transports,
+        prfInput: en.prfInput || null,
       }, opened.signingKey);
       const result = await postJson('/api/identity/passkey/register', {
         label: row.label,
@@ -1171,6 +1174,7 @@ export function credentialsPanel() {
           },
         },
         statement,
+        ...(en.prfInput ? { prf_input: en.prfInput } : {}),
       });
       if (!result.ok) throw new Error(result.error || 'passkey registration was refused');
       en.registered = true;
@@ -1258,12 +1262,15 @@ export function credentialsPanel() {
         const pkFactors = this.envelope.factors.filter((f) => f.type === 'passkey'
           && needed.has(f.factor_id));
         const allow = pkFactors.map((f) => ({ type: 'public-key', id: b64uToBytes(f.credential_id) }));
+        const prfRecords = pkFactors.map((f) => ({
+          credential_id: f.credential_id, prf_input: this._prfInputOf(f.credential_id),
+        }));
         const asrt = await withSystemAuth(() => navigator.credentials.get({ publicKey: {
           challenge: crypto.getRandomValues(new Uint8Array(32)),
           rpId: this.currentRpId || undefined,
           allowCredentials: allow,
           userVerification: 'required',
-          extensions: prfEvalExtension(),
+          extensions: prfExtensionFor(prfRecords),
         } }));
         const prf = prfOutputFromResults(asrt.getClientExtensionResults());
         if (!prf) throw new Error('this passkey has no PRF and cannot authorize your root');
@@ -1348,6 +1355,15 @@ export function credentialsPanel() {
       const r = this.signedInRecipient();
       return !!r && k.recipientPub === r;
     },
+    // The PRF input a credential evaluates on: from the factor-policy view
+    // (prf_input, signed into its enrollment statement), or a passkey staged
+    // in this session. null means the legacy input.
+    _prfInputOf(credId) {
+      const view = (this._viewFactors || []).find((f) => f.credential_id === credId);
+      if (view && view.prf_input) return view.prf_input;
+      const row = (this.passkeys || []).find((x) => x.credId === credId && x.prfInput);
+      return row ? row.prfInput : null;
+    },
     // The physical half of a slot enrollment: one get()+PRF on the factor's
     // credential, staging its _addRecipient row. Returns the row, 'already',
     // or null (cancelled); throws on real errors. Used by the row action, the
@@ -1359,7 +1375,9 @@ export function credentialsPanel() {
         rpId: this.currentRpId || undefined,
         allowCredentials: [{ type: 'public-key', id: b64uToBytes(k.credId) }],
         userVerification: 'required',
-        extensions: prfEvalExtension(),
+        extensions: prfExtensionFor([{
+          credential_id: k.credId, prf_input: k.prfInput || this._prfInputOf(k.credId),
+        }]),
       } })).catch((e) => { if (e && e.name === 'NotAllowedError') return null; throw e; });
       if (!asrt) return null;
       const prf = prfOutputFromResults(asrt.getClientExtensionResults());
@@ -1380,6 +1398,7 @@ export function credentialsPanel() {
         factorId: k.factorId,
         factorLabel: k.factorLabel || k.label,
         credId: k.credId,
+        prfInput: k.prfInput || null,
         device: this.thisDevice(),
         synced: k.synced,
         label: this.thisDevice(),
@@ -1437,7 +1456,10 @@ export function credentialsPanel() {
       pk.challenge = b64uToBytes(pk.challenge);
       pk.user.id = b64uToBytes(pk.user.id);
       (pk.excludeCredentials || []).forEach((c) => { c.id = b64uToBytes(c.id); });
-      pk.extensions = prfEvalExtension();
+      // A new passkey evaluates PRF on its own random, unpublished input,
+      // signed into its enrollment statement at registration.
+      const prfInput = newPrfInput();
+      pk.extensions = prfExtensionFor([{ prf_input: prfInput.hex }]);
       const cred = await withSystemAuth(() => navigator.credentials.create({ publicKey: pk }));
       if (!cred) throw new Error('enrollment was cancelled');
       const createResults = (cred.getClientExtensionResults && cred.getClientExtensionResults()) || {};
@@ -1447,7 +1469,7 @@ export function credentialsPanel() {
           rpId: minted.rp_id,
           allowCredentials: [{ type: 'public-key', id: cred.rawId }],
           userVerification: 'required',
-          extensions: prfEvalExtension(),
+          extensions: prfExtensionFor([{ prf_input: prfInput.hex }]),
         } }));
         return asrt.getClientExtensionResults();
       });
@@ -1469,6 +1491,7 @@ export function credentialsPanel() {
         id: 'pk-new-' + (this._newId++),
         factorId,
         credId,
+        prfInput: prfInput.hex,
         device: this.thisDevice(),
         synced: backedUp,
         label: this.thisDevice(),
@@ -1489,6 +1512,7 @@ export function credentialsPanel() {
           prfSupported: !!prf || !!(createResults.prf && createResults.prf.enabled),
           recipient,
           provisioningPublicKey,
+          prfInput: prfInput.hex,
           registered: false,
         },
       });

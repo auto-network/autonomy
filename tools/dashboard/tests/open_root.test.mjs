@@ -136,13 +136,16 @@ test('shared view offers one passkey action and accepts the browser-selected alt
   for (const id of ids) factors.push({ factor_id: id, type: 'passkey', credential_id: enc(id),
     recipients: [{ recipient_public_key: await rootRecipientPub(id), label: id, created_at: '2026-09-12T00:00:00Z' }] });
   const policy = { op: 'or', children: ids.map(id => ({ op: 'factor', factor_id: id })) };
-  SERVER = { rootPub: root.rootPub, passkeys: ids.map(id => ({ credential_id: enc(id), rp_id: 'localhost' })),
+  // 'phone' was enrolled with its own PRF input; the others use the legacy one.
+  SERVER = { rootPub: root.rootPub, passkeys: ids.map(id => ({ credential_id: enc(id), rp_id: 'localhost',
+    ...(id === 'phone' ? { prf_input: '5a'.repeat(32) } : {}) })),
     factorPolicy: { armor_version: 3, factors: [] },
     armor: await buildFactorPolicyArmor({ rootSeed: root.seed, rootPub: root.rootPub, generation: 1, factors, access: ids, policy }) };
   const previous = navigator.credentials.get;
-  let allowed;
+  let allowed, extensions;
   navigator.credentials.get = async ({ publicKey }) => {
     allowed = publicKey.allowCredentials.map(item => String.fromCharCode(...item.id));
+    extensions = publicKey.extensions;
     const prf = prfFor('phone');
     return { rawId: new TextEncoder().encode('phone').buffer,
       getClientExtensionResults: () => ({ prf: { results: { first: prf.buffer } } }) };
@@ -154,6 +157,9 @@ test('shared view offers one passkey action and accepts the browser-selected alt
     await state.passkey();
     const opened = await promise;
     assert.deepEqual(allowed, ids);
+    assert.equal(new TextDecoder().decode(extensions.prf.eval.first), 'autonomy/vault-factor/prf/v1');
+    assert.deepEqual(Object.keys(extensions.prf.evalByCredential), [enc('phone')]);
+    assert.equal(bytesToHex(extensions.prf.evalByCredential[enc('phone')].first), '5a'.repeat(32));
     assert.equal(bytesToHex(opened.seed), bytesToHex(root.seed)); opened.seed.fill(0);
     assert.equal(document.querySelector('.or-overlay'), null);
   } finally { navigator.credentials.get = previous; }

@@ -55,3 +55,12 @@ test('reports a sign-in that returns no PRF output without deriving keys', async
   assert.equal(result.provisioning_public_key, null);
   assert.equal(result.recipient_public_key, null);
 });
+
+test('a passkey with its own PRF input is diagnosed on that input', async () => {
+  const calls = [];
+  await diagnose({ credential_id: 'AAEC', prf_input: '5a'.repeat(32) }, 'h.example.ts.net',
+    fakeCredentials(PRF, { calls }));
+  const ext = calls[0].publicKey.extensions;
+  assert.equal(Buffer.from(ext.prf.eval.first).toString('hex'), '5a'.repeat(32));
+  assert.equal(ext.prf.evalByCredential, undefined);
+});

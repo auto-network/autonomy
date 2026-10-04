@@ -11,7 +11,7 @@ import { openPasswordWrap } from './password-wrap.js';
 async function openVaultPasswordWrap(envelope, password) {
   return openPasswordWrap(envelope, password);
 }
-import { prfEvalExtension, prfOutputFromResults } from './enrollment.js';
+import { prfExtensionFor, prfOutputFromResults } from './enrollment.js';
 import { openRootAnchorEnvelope } from './root-anchor.js';
 
 function b64uToBytes(value) {
@@ -80,7 +80,7 @@ async function passkeySeed(factors, credentials, cryptoApi, currentHostname) {
             ? { transports: item.transports } : {}),
         })),
         userVerification: 'required',
-        extensions: prfEvalExtension(),
+        extensions: prfExtensionFor(passkeys),
       },
     }));
   } catch (error) {
@@ -122,7 +122,7 @@ async function rootPasskeyPrf(root, credentials, cryptoApi, currentHostname) {
             ? { transports: item.transports } : {}),
         })),
         userVerification: 'required',
-        extensions: prfEvalExtension(),
+        extensions: prfExtensionFor(passkeys),
       },
     }));
   } catch (error) {
