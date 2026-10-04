@@ -525,9 +525,18 @@ function renderHarnessStripWindow(windowData, fallbackLabel) {
   return `<div class="${rowClass.join(' ')}">
     <span class="harness-strip-window">${_esc(label)}</span>
     <span class="harness-strip-rail"><span class="harness-strip-fill" style="width:${pct}%"></span></span>
-    <span class="harness-strip-reset">${_esc(duration)}</span>
+    <span class="harness-strip-reset" data-resets-at="${_esc(String((windowData && windowData.resets_at) || ''))}">${_esc(duration)}</span>
   </div>`;
 }
+
+// Each countdown carries its reset timestamp; recompute the text from it so
+// the strip stays true between usage readings instead of freezing at render.
+setInterval(() => {
+  if (!harnessUsage) return;
+  harnessUsage.querySelectorAll('.harness-strip-reset[data-resets-at]').forEach((el) => {
+    el.textContent = formatHarnessUsageCountdown(el.dataset.resetsAt);
+  });
+}, 30000);
 
 function renderHarnessUsageDots(count, activeIndex) {
   if (count < 2) return '';
