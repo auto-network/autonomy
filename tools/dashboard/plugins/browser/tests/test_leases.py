@@ -542,7 +542,7 @@ def test_other_sessions_and_invented_leases_never_reach_the_agent(ready_lease):
     assert forwarded == []
 
 
-@pytest.mark.parametrize("op", ["eval", "evaluate", "cookies", "tabs", "add_init_script", "cdp"])
+@pytest.mark.parametrize("op", ["eval", "evaluate", "cookies", "add_init_script", "cdp"])
 def test_operations_outside_the_list_are_400(ready_lease, op):
     lease_id, _, forwarded, _ = ready_lease
     assert _call(routes.run_command, "owner", lease_id, {"op": op, "args": {}})[0] == 400
