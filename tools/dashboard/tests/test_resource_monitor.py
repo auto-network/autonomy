@@ -506,3 +506,24 @@ def test_unprivileged_container_is_not_exec_measured(monitor, tmp_path,
     row = {"tmux_name": name, "entry_count": 1, "created_at": time.time()}
     monitor._scan_disk(row, state, time.time(), force=True)
     assert not any(c[:2] == ["docker", "exec"] for c in execs)
+
+
+def test_resolve_container_without_graphdriver(monitor, tmp_path, monkeypatch):
+    """Docker's containerd image store reports no GraphDriver; the session
+    must still bind to its container cgroup, not fall back to the tmux pane."""
+    _make_v2_tree(tmp_path / "cg", f"system.slice/docker-{CID}.scope")
+    monkeypatch.setattr(_CgroupReader, "ROOT", tmp_path / "cg")
+
+    class R:
+        returncode = 0
+        stdout = json.dumps([{"Id": CID, "HostConfig": {"Privileged": True}}])
+        stderr = ""
+
+    monkeypatch.setattr("tools.dashboard.resource_monitor.subprocess.run",
+                        lambda cmd, **kw: R())
+    state = _SessionState()
+    monitor._resolve("auto-x", state)
+    assert state.kind == "container"
+    assert state.container_id == CID
+    assert state.privileged is True
+    assert state.upper_dir is None

@@ -386,7 +386,10 @@ class ResourceMonitor:
 
     # ── snapshot / restore (hot-reload continuity) ───────────────
 
-    _SNAPSHOT_VERSION = 1
+    #: 2: snapshots from version 1 carry CPU counters read from the tmux pane
+    #: of sessions that are now measured by container cgroup; a delta across
+    #: the two would draw one false spike, so version 1 is not restored.
+    _SNAPSHOT_VERSION = 2
     # Sessions whose last sample is older than this are not restored —
     # a snapshot from a long-dead process would splice stale points into
     # the sparkline as if they were adjacent to fresh ones.
@@ -631,24 +634,31 @@ class ResourceMonitor:
 
     def _resolve(self, name: str, state: _SessionState) -> None:
         """Bind a session to its measurement backend. One-time subprocess."""
+        # Parsed as JSON, not a -f template: under Docker's containerd image
+        # store the inspect output has no GraphDriver, a template naming it
+        # fails, and every container session fell through to its tmux pane
+        # below (the local `docker run` client: ~22 MB, 0% CPU).
         try:
-            out = subprocess.run(
-                ["docker", "inspect", "-f",
-                 "{{.Id}}\t{{.GraphDriver.Data.UpperDir}}"
-                 "\t{{.HostConfig.Privileged}}", name],
-                capture_output=True, text=True, timeout=10)
+            out = subprocess.run(["docker", "inspect", name],
+                                 capture_output=True, text=True, timeout=10)
         except (OSError, subprocess.TimeoutExpired):
             out = None
-        if out is not None and out.returncode == 0 and out.stdout.strip():
-            cid, _, rest = out.stdout.strip().partition("\t")
-            upper, _, privileged = rest.partition("\t")
+        info = None
+        if out is not None and out.returncode == 0:
+            try:
+                info = (json.loads(out.stdout) or [None])[0]
+            except ValueError:
+                info = None
+        if info and info.get("Id"):
+            cid = info["Id"]
+            upper = ((info.get("GraphDriver") or {}).get("Data") or {}).get("UpperDir")
             reader = _CgroupReader.probe(cid)
             if reader is not None:
                 state.kind = "container"
                 state.backend = reader.backend
                 state.container_id = cid
                 state.upper_dir = Path(upper) if upper else None
-                state.privileged = privileged == "true"
+                state.privileged = bool((info.get("HostConfig") or {}).get("Privileged"))
                 state.reader = reader
                 logger.info("resource_monitor: %s → container cgroup %s",
                             name, reader.backend)
