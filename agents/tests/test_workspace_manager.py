@@ -270,6 +270,41 @@ def test_ensure_managed_clone_clones_then_fetches(tmp_path, monkeypatch):
     assert second == first
 
 
+def test_ensure_managed_clone_fetches_one_clone_at_a_time(tmp_path, monkeypatch):
+    """Parallel launches of one workspace must not fetch into one clone at
+    once (git ref-lock races); different clones still fetch together."""
+    import threading
+    import time
+
+    repos_dir = tmp_path / "repos"
+    for name in ("a", "b"):
+        (repos_dir / name).mkdir(parents=True)
+    monkeypatch.setattr(wm, "managed_clone_path", lambda u, *, repos_dir: repos_dir / u)
+    monkeypatch.setattr(wm, "_repo_default_branch", lambda _p: None)
+    active: dict[str, int] = {"a": 0, "b": 0}
+    peak: dict[str, int] = {"a": 0, "b": 0}
+    guard = threading.Lock()
+
+    def fake_git(args, *, cwd=None, timeout=600):
+        with guard:
+            active[cwd.name] += 1
+            peak[cwd.name] = max(peak[cwd.name], active[cwd.name])
+        time.sleep(0.05)
+        with guard:
+            active[cwd.name] -= 1
+        return ""
+
+    monkeypatch.setattr(wm, "_run_git", fake_git)
+    threads = [threading.Thread(target=wm.ensure_managed_clone, args=(u,),
+                                kwargs={"repos_dir": repos_dir})
+               for u in ("a", "a", "a", "b")]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(5)
+    assert peak == {"a": 1, "b": 1}
+
+
 def test_prepare_session_mounts_writable_and_readonly(tmp_path, monkeypatch):
     upstream = _make_upstream(tmp_path)
     url = str(upstream)

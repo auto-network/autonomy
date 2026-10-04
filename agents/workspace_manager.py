@@ -289,6 +289,15 @@ def _node_ssh_key_released() -> bool:
     return os.path.isfile(os.path.join(root, "node-ssh", "id_ed25519"))
 
 
+_CLONE_LOCKS: dict[Path, threading.Lock] = {}
+_CLONE_LOCKS_GUARD = threading.Lock()
+
+
+def _clone_lock(clone_path: Path) -> threading.Lock:
+    with _CLONE_LOCKS_GUARD:
+        return _CLONE_LOCKS.setdefault(clone_path, threading.Lock())
+
+
 def ensure_managed_clone(
     url: str,
     *,
@@ -298,9 +307,15 @@ def ensure_managed_clone(
     """Clone ``url`` under ``repos_dir`` if missing, otherwise fetch + prune.
 
     Returns the path to the managed clone. Subsequent calls for the same URL
-    are idempotent (just a fetch).
+    are idempotent (just a fetch). Concurrent launches of one workspace take
+    turns per clone: two fetches into one repository race on its ref locks.
     """
     clone_path = managed_clone_path(url, repos_dir=repos_dir)
+    with _clone_lock(clone_path):
+        return _ensure_managed_clone_locked(url, clone_path, git_timeout=git_timeout)
+
+
+def _ensure_managed_clone_locked(url: str, clone_path: Path, *, git_timeout: int) -> Path:
     if clone_path.exists():
         logger.info("workspace: fetching %s", clone_path)
         _run_git(["fetch", "origin", "--prune"], cwd=clone_path, timeout=git_timeout)

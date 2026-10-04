@@ -107,6 +107,7 @@ def test_worker_runs_jobs_serially_on_background_thread(tmp_path):
 
     worker = SessionLifecycleWorker(
         handlers={"start": handle_start},
+        lanes=1,
         name="test-lifecycle",
     )
     worker.start()
@@ -155,7 +156,7 @@ def test_worker_marks_job_failed_when_handler_raises(tmp_path):
 
 
 def test_worker_backpressure_is_nonblocking():
-    worker = SessionLifecycleWorker(max_queue_size=1)
+    worker = SessionLifecycleWorker(max_queue_size=1, lanes=1)
     worker.enqueue(LifecycleJob("start", "auto-one"))
 
     started = time.monotonic()
@@ -168,6 +169,38 @@ def test_worker_backpressure_is_nonblocking():
 
     assert (time.monotonic() - started) < 0.1
     assert worker.try_enqueue(LifecycleJob("start", "auto-three")) is False
+
+
+def test_worker_runs_sessions_side_by_side_and_one_session_in_order(tmp_path):
+    """Two sessions' starts overlap; one session's jobs stay in order."""
+    _init_db(tmp_path)
+    both_running = threading.Barrier(2, timeout=5)
+    calls = []
+
+    def handle_start(job, _writer):
+        both_running.wait()   # times out on a single thread
+        calls.append((job.action, job.tmux_name))
+
+    def handle_stop(job, _writer):
+        calls.append((job.action, job.tmux_name))
+
+    worker = SessionLifecycleWorker(lanes=8, handlers={"start": handle_start, "stop": handle_stop})
+    names = [f"auto-{i}" for i in range(40)]
+    a = names[0]
+    b = next(n for n in names if worker._lane(n) is not worker._lane(a))
+    worker.start()
+    try:
+        worker.enqueue(LifecycleJob("start", a))
+        worker.enqueue(LifecycleJob("stop", a))
+        worker.enqueue(LifecycleJob("start", b))
+        deadline = time.monotonic() + 5
+        while len(calls) < 3 and time.monotonic() < deadline:
+            time.sleep(0.01)
+    finally:
+        worker.shutdown()
+
+    assert sorted(calls) == sorted([("start", a), ("stop", a), ("start", b)])
+    assert calls.index(("start", a)) < calls.index(("stop", a))
 
 
 def test_derive_lifecycle_state_coarse_mapping():

@@ -13,6 +13,7 @@ import logging
 import queue
 import threading
 import time
+import zlib
 from typing import Any, Callable, Literal
 
 logger = logging.getLogger(__name__)
@@ -384,21 +385,30 @@ LifecycleHandler = Callable[[LifecycleJob, SessionLifecycleStateWriter], None]
 
 
 class SessionLifecycleWorker:
-    """Single-thread lifecycle queue with nonblocking enqueue."""
+    """Lifecycle queue with nonblocking enqueue, run on parallel lanes.
+
+    A session's jobs always land on the same lane, so its start, stop and
+    retry stay in order; different sessions launch side by side. With one
+    thread, three Enterprise NG launches made 2 s apart finished 26 s, 42 s
+    and 58 s after their requests, the last one queued for 40 s.
+    """
 
     def __init__(
         self,
         *,
         max_queue_size: int = 64,
+        lanes: int = 8,
         state_writer: SessionLifecycleStateWriter | None = None,
         handlers: dict[LifecycleAction, LifecycleHandler] | None = None,
         name: str = "session-lifecycle",
     ) -> None:
-        self._queue: queue.Queue[LifecycleJob | object] = queue.Queue(maxsize=max_queue_size)
+        self._queues: list[queue.Queue[LifecycleJob | object]] = [
+            queue.Queue(maxsize=max_queue_size) for _ in range(max(1, lanes))
+        ]
         self._state_writer = state_writer or STATE_AUTHORITY
         self._handlers: dict[LifecycleAction, LifecycleHandler] = dict(handlers or {})
         self._name = name
-        self._thread: threading.Thread | None = None
+        self._threads: list[threading.Thread] = []
         self._stop_requested = threading.Event()
 
     @property
@@ -413,11 +423,11 @@ class SessionLifecycleWorker:
 
     @property
     def is_running(self) -> bool:
-        return self._thread is not None and self._thread.is_alive()
+        return any(thread.is_alive() for thread in self._threads)
 
     @property
     def queue_size(self) -> int:
-        return self._queue.qsize()
+        return sum(q.qsize() for q in self._queues)
 
     def register_handler(self, action: LifecycleAction, handler: LifecycleHandler) -> None:
         if self.is_running:
@@ -428,29 +438,39 @@ class SessionLifecycleWorker:
         if self.is_running:
             return
         self._stop_requested.clear()
-        self._thread = threading.Thread(
-            target=self._run,
-            name=self._name,
-            daemon=True,
-        )
-        self._thread.start()
+        self._threads = [
+            threading.Thread(
+                target=self._run,
+                args=(q,),
+                name=self._name if len(self._queues) == 1 else f"{self._name}-{i}",
+                daemon=True,
+            )
+            for i, q in enumerate(self._queues)
+        ]
+        for thread in self._threads:
+            thread.start()
 
     def shutdown(self, *, timeout: float = 5.0) -> None:
         self._stop_requested.set()
-        try:
-            self._queue.put_nowait(_STOP)
-        except queue.Full:
-            logger.warning("session_lifecycle: shutdown queue full; worker will stop after current jobs")
-        thread = self._thread
-        if thread is not None:
-            thread.join(timeout=timeout)
+        for q in self._queues:
+            try:
+                q.put_nowait(_STOP)
+            except queue.Full:
+                logger.warning("session_lifecycle: shutdown queue full; worker will stop after current jobs")
+        deadline = time.monotonic() + timeout
+        for thread in self._threads:
+            thread.join(timeout=max(0.0, deadline - time.monotonic()))
+
+    def _lane(self, tmux_name: str) -> queue.Queue[LifecycleJob | object]:
+        return self._queues[zlib.crc32(tmux_name.encode()) % len(self._queues)]
 
     def enqueue(self, job: LifecycleJob) -> None:
+        lane = self._lane(job.tmux_name)
         try:
-            self._queue.put_nowait(job)
+            lane.put_nowait(job)
         except queue.Full as exc:
             raise LifecycleQueueFull(
-                f"session lifecycle queue is full ({self._queue.maxsize})"
+                f"session lifecycle queue is full ({lane.maxsize})"
             ) from exc
 
     def try_enqueue(self, job: LifecycleJob) -> bool:
@@ -460,16 +480,16 @@ class SessionLifecycleWorker:
         except LifecycleQueueFull:
             return False
 
-    def _run(self) -> None:
+    def _run(self, lane: queue.Queue[LifecycleJob | object]) -> None:
         logger.info("session_lifecycle: worker started")
         while not self._stop_requested.is_set():
-            item = self._queue.get()
+            item = lane.get()
             try:
                 if item is _STOP:
                     return
                 self._handle_job(item)
             finally:
-                self._queue.task_done()
+                lane.task_done()
         logger.info("session_lifecycle: worker stopped")
 
     def _handle_job(self, job: LifecycleJob) -> None:
