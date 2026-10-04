@@ -553,13 +553,16 @@ def _bound_requests(monkeypatch) -> None:
     for module in (scc, mmc):
         inner = module.request_streamed
 
-        async def bounded(where, op, body=None, *, timeout=15.0, _inner=inner):
+        async def bounded(where, op, body=None, *, timeout=15.0, request_body=None,
+                          _inner=inner):
+            # The request record is one peer message, so it keeps the bound;
+            # a request body streams after it as chunks and has none.
             size = len(json.dumps({"op": op, "body": body or {}}).encode())
             if size > _max_request_bytes():
                 return scc.refusal(scc.CONNECTOR_REFUSED,
                                    f"request of {size} bytes exceeds the peer message bound "
                                    f"of {_max_request_bytes()}", at="local"), None
-            return await _inner(where, op, body, timeout=timeout)
+            return await _inner(where, op, body, timeout=timeout, request_body=request_body)
 
         monkeypatch.setattr(module, "request_streamed", bounded)
 

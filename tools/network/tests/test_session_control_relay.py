@@ -574,6 +574,11 @@ class _PlainCrypto:
     def open_record(self, record):
         return record
 
+    def open_stream_record(self, record):
+        from tools.network.relaykit.channel import OpenedRecord
+
+        return OpenedRecord(chunk=record, message_end=True, stream_final=True)
+
     def iter_seal_message(self, message, *, stream_final=True):
         yield message + (b"|end" if stream_final else b"|more")
 
@@ -646,6 +651,11 @@ def test_a_cancel_mid_chunk_never_tears_the_framing():
     class Crypto:
         def open_record(self, record):
             return record
+
+        def open_stream_record(self, record):
+            from tools.network.relaykit.channel import OpenedRecord
+
+            return OpenedRecord(chunk=record, message_end=True, stream_final=True)
 
         def iter_seal_message(self, message, *, stream_final=True):
             for i in range(1, PARTS + 1):

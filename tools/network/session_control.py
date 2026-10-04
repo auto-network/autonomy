@@ -354,7 +354,8 @@ class DashboardLink:
                 self.stream = None
 
     async def call(self, capability: str, item: dict, timeout: float,
-                   timing: Optional[dict] = None) -> "dict | StreamedReply":
+                   timing: Optional[dict] = None,
+                   request_body=None) -> "dict | StreamedReply":
         """Hand *item* to the dashboard's *capability* handler and return its
         reply record, or a StreamedReply when the dashboard streams it; a
         typed refusal when the dashboard cannot answer. *timeout* bounds the
@@ -370,9 +371,14 @@ class DashboardLink:
         record = json.dumps({"capability": capability, "request": item}).encode("utf-8")
         written = None
         try:
-            reply = await stream.stream(record)
+            reply = await stream.stream(record, request_body)
             written = time.monotonic()
-            raw, final = await reply.next(timeout)
+            try:
+                raw, final = await reply.next(timeout)
+            except asyncio.CancelledError:
+                # The peer's request was cancelled: so is the dashboard's.
+                await reply.cancel()
+                raise
         except MessageSessionError as exc:
             if exc.refusal == REPLY_TIMEOUT:
                 return refusal(DASHBOARD_UNAVAILABLE, "the dashboard did not answer in time")
@@ -417,7 +423,7 @@ class InboundBroker:
 
     async def submit(self, op: str, body: dict, *, peer_machine_pub: str,
                      timing: Optional[dict] = None, capability: Optional[str] = None,
-                     **proved) -> dict:
+                     request_body=None, **proved) -> dict:
         """Hand one request to the dashboard and wait for its reply. *proved*
         carries what the pair's hello proved beyond the machine (a
         member-message pair adds ``org`` and ``persona_pub``). *timing*, when
@@ -431,7 +437,7 @@ class InboundBroker:
                 "id": secrets.token_hex(16), "op": op, "body": body,
                 "peer_machine_pub": peer_machine_pub, "received_at": time.time(),
                 **proved,
-            }, self._reply_timeout, timing)
+            }, self._reply_timeout, timing, request_body)
         finally:
             self._in_flight -= 1
 
@@ -566,7 +572,8 @@ async def _serve(endpoint: FleetStreamEndpoint, scope: Scope, serving: dict,
         timing: dict = {}
         reply = await broker.submit(
             request["op"], request["body"], peer_machine_pub=client_pub,
-            timing=timing, capability=scope.inbound, **proved)
+            timing=timing, capability=scope.inbound,
+            request_body=getattr(message, "rest", None), **proved)
         # wait_ms: until the request was written to the dashboard's stream
         # (None: no dashboard took it); run_ms: written until answered.
         logger.info("%s served op=%s from=%s dashboard_ms=%.0f "
@@ -819,8 +826,8 @@ class _PeerConnection:
     def last_activity(self, value: float) -> None:
         self.router.last_activity = value
 
-    async def _send(self, message: bytes) -> None:
-        await self.channel.send_message(message)
+    async def _send(self, message: bytes, final: bool = True) -> None:
+        await self.channel.send_message(message, stream_final=final)
 
     def usable(self) -> bool:
         return (self.channel is not None and not self.endpoint.closed.is_set()
@@ -872,11 +879,18 @@ class _PeerConnection:
         connection while every other reply interleaves with it."""
         return await self.router.stream(record)
 
-    async def exchange(self, record: bytes, timeout: float) -> "dict | StreamedReply":
-        """Send one request; its reply record decoded, or a StreamedReply
-        when the peer streams the reply. *timeout* bounds the record only."""
-        reply = await self.router.stream(record)
-        raw, final = await reply.next(timeout)
+    async def exchange(self, record: bytes, timeout: float,
+                       request_body=None) -> "dict | StreamedReply":
+        """Send one request (and its *request_body*, if any); its reply
+        record decoded, or a StreamedReply when the peer streams the reply.
+        *timeout* bounds the record only. Cancelled meanwhile (the caller
+        went away), the request is cancelled at the peer too."""
+        reply = await self.router.stream(record, request_body)
+        try:
+            raw, final = await reply.next(timeout)
+        except asyncio.CancelledError:
+            await reply.cancel()
+            raise
         try:
             decoded = _decode_reply(raw)
         except SessionControlError:
@@ -1036,7 +1050,7 @@ async def request(connector, runtime, *, machine_pub: str, op: str,
                   body: dict, timeout: float = 15.0,
                   resolve_slot=None,
                   scope: Scope = PERSONAL, persona_pub: Optional[str] = None,
-                  ) -> "dict | StreamedReply":
+                  request_body=None) -> "dict | StreamedReply":
     """Send one request to the machine *machine_pub* in *scope* and return
     its reply record (a StreamedReply when the peer streams it): a fleet
     machine in the personal scope, or a co-member's serving machine (whose
@@ -1047,7 +1061,9 @@ async def request(connector, runtime, *, machine_pub: str, op: str,
 
     Requests share one peer connection per (peer, scope) and run
     concurrently on it (id-tagged), so the relay open and the handshake are
-    paid once and no request waits for another."""
+    paid once and no request waits for another. *request_body* (an async
+    iterator of bytes, such as a relayed request's body) follows the request
+    as chunks on its id."""
     try:
         record = encode({"v": SESSION_CONTROL_VERSION, "op": op, "body": body},
                         too_large=REQUEST_TOO_LARGE)
@@ -1064,7 +1080,7 @@ async def request(connector, runtime, *, machine_pub: str, op: str,
         # rather than implied by the relay slot.
         scope.check_target(entry.reached, persona_pub)
         opened = time.monotonic()
-        reply = await entry.exchange(record, timeout)
+        reply = await entry.exchange(record, timeout, request_body)
         logger.info(
             "%s request op=%s to=%s channel=%s in_flight=%d "
             "open_ms=%.0f %s exchange_ms=%.0f", scope.inbound, op, machine_pub[:12],
@@ -1296,12 +1312,14 @@ async def _collect(wait_s: float) -> list:
     return [item for item, _size in pending]
 
 
-async def handle_dashboard(connector, runtime, op: str, args: Any):
+async def handle_dashboard(connector, runtime, op: str, args: Any, request_body=None):
     """The op the dashboard calls this module with over its local stream
     (relaykit.local_stream): an outbound request, to a fleet machine, or --
     when ``genesis`` and ``persona_pub`` name an organization member -- to a
-    co-member's serving machine. Requests peers send here go the other way,
-    as the connector's own calls on the same stream (:class:`DashboardLink`)."""
+    co-member's serving machine; *request_body* is the body the dashboard
+    streams after it, relayed to the peer as it arrives. Requests peers send
+    here go the other way, as the connector's own calls on the same stream
+    (:class:`DashboardLink`)."""
     args = args if isinstance(args, dict) else {}
     if op == "session-control-request":
         machine_pub, request_op = args.get("machine_pub"), args.get("op")
@@ -1322,7 +1340,7 @@ async def handle_dashboard(connector, runtime, op: str, args: Any):
             connector, runtime, machine_pub=machine_pub, op=request_op,
             body=args.get("body") if isinstance(args.get("body"), dict) else {},
             timeout=float(args.get("timeout") or 15.0),
-            scope=scope, persona_pub=persona_pub,
+            scope=scope, persona_pub=persona_pub, request_body=request_body,
         )
         if isinstance(reply, StreamedReply):
             # Relayed to the dashboard as it arrives: the envelope first.

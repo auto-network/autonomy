@@ -2406,7 +2406,8 @@ async def _dashboard_request(connector, _token: str, body: bytes) -> bytes:
             from tools.network import session_control
 
             reply = await session_control.handle_dashboard(
-                connector, connector_runtime, op, args)
+                connector, connector_runtime, op, args,
+                request_body=getattr(body, "rest", None))
         else:
             reply = {"ok": False, "error": f"unknown local-stream op {op!r}"}
     except Exception as exc:

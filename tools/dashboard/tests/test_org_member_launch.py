@@ -167,8 +167,8 @@ def test_home_sends_the_launch_to_the_runner_over_member_message(server, monkeyp
                         lambda *_a: {"credentials": {"github.token": "v"},
                                                       "env": {}, "signins": {}})
 
-    async def fake_request(target, op, payload, *, timeout=15.0):
-        sent.append((target, op, payload))
+    async def fake_request(target, op, payload, *, timeout=15.0, request_body=None):
+        sent.append((target, op, {**payload, "body": request_body}))
         if len(sent) == 1:
             return {"ok": False, "refusal": "reply-lost"}, None
         # The runner's answer in the real streamed form (T4): a caller still
@@ -184,7 +184,7 @@ def test_home_sends_the_launch_to_the_runner_over_member_message(server, monkeyp
     target, op, payload = sent[0]
     assert (target, op, payload["method"], payload["path"]) == (
         RUNNER, "api", "POST", "/api/session/create")
-    launch = json.loads(base64.b64decode(payload["body"]))
+    launch = json.loads(payload["body"])
     assert launch["credentials"]["credentials"] == {"github.token": "v"}
     assert launch["operation_id"] == data["operation_id"] and "machine" not in launch
 
@@ -274,8 +274,8 @@ def test_home_resolves_the_primer_in_its_own_graph_and_carries_the_text(server, 
     monkeypatch.setattr(server, "_resolve_primer_sync",
                         lambda primer: "# Mine" if primer == "graph://mine" else None)
 
-    async def fake_request(target, op, payload, *, timeout=15.0):
-        sent.append(json.loads(base64.b64decode(payload["body"])))
+    async def fake_request(target, op, payload, *, timeout=15.0, request_body=None):
+        sent.append(json.loads(request_body))
         return await loop.streamed_json(202, {"tmux_name": "auto-p"})
 
     monkeypatch.setattr(mmc, "request_streamed", fake_request)

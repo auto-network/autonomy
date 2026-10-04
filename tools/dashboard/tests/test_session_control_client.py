@@ -24,7 +24,7 @@ def _via_stream(monkeypatch, control):
         assert scope == "personal"
         return control(op, args, timeout=timeout)
 
-    async def stream(scope, op, args, *, timeout):
+    async def stream(scope, op, args, *, timeout, request_body=None):
         return await call(scope, op, args, timeout=timeout), None
 
     monkeypatch.setattr(connector_link, "stream", stream)

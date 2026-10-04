@@ -80,11 +80,11 @@ class _Pieces:
 def forwarded(monkeypatch):
     sent = []
 
-    async def fleet_request(machine, op, body=None, *, timeout=15.0):
+    async def fleet_request(machine, op, body=None, *, timeout=15.0, request_body=None):
         sent.append(("fleet", machine, body["path"]))
         return REPLY, _Pieces(b'{"there": true}')
 
-    async def org_request(target, op, body=None, *, timeout=15.0):
+    async def org_request(target, op, body=None, *, timeout=15.0, request_body=None):
         sent.append(("org", target["org"], body["path"]))
         return REPLY, _Pieces(b'{"there": true}')
 
@@ -139,7 +139,7 @@ def test_an_unknown_name_needs_authority_before_it_is_named_unknown(monkeypatch,
 
 
 def test_a_forwarded_reply_keeps_only_allowed_headers(monkeypatch, forwarded):
-    async def hostile(machine, op, body=None, *, timeout=15.0):
+    async def hostile(machine, op, body=None, *, timeout=15.0, request_body=None):
         return {"ok": True, "result": {"status": 200, "headers": {
                 "content-type": "text/html; charset=utf-8", "set-cookie": "s=1",
                 "location": "https://evil", "cache-control": "no-store"}}}, \

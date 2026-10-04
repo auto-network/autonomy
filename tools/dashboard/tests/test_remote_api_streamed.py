@@ -79,11 +79,31 @@ async def events(request: Request):
     return StreamingResponse(gen(), media_type="text/event-stream")
 
 
+upload_state: dict = {"received": 0, "stopped": None}
+
+
+@remote_api.remote("fleet", "org")
+async def upload(request: Request):
+    digest, size = hashlib.sha256(), 0
+    try:
+        async for chunk in request.stream():
+            digest.update(chunk)
+            size += len(chunk)
+            upload_state["received"] = size
+    except BaseException:
+        upload_state["stopped"].set()
+        raise
+    return JSONResponse({"size": size, "sha256": digest.hexdigest()})
+
+
 APP = Starlette(routes=[Route("/api/t/big", big), Route("/api/t/small", small),
-                        Route("/api/t/events", events)])
+                        Route("/api/t/events", events),
+                        Route("/api/t/upload", upload, methods=["POST"])])
+UPLOAD = os.urandom(10 * 1024 * 1024 + 11)
 
 
-async def _asgi(app, path: str, *, disconnect: asyncio.Event | None = None):
+async def _asgi(app, path: str, *, disconnect: asyncio.Event | None = None,
+                method: str = "GET", body=None):
     """Drive *app* like an HTTP client: ``(status, headers, body pieces)``
     where pieces is a queue filled as the response body arrives (None at
     the end). Setting *disconnect* makes the client go away."""
@@ -92,8 +112,24 @@ async def _asgi(app, path: str, *, disconnect: asyncio.Event | None = None):
     sent = False
     disconnect = disconnect or asyncio.Event()
 
+    chunks = None
+    if isinstance(body, bytes):
+        chunks = iter([body[i:i + 65536] for i in range(0, len(body), 65536)])
+    elif body is not None:
+        chunks = body                      # an endless iterator: a client mid-upload
+
     async def receive():
         nonlocal sent
+        if chunks is not None and not sent:
+            if disconnect.is_set():
+                return {"type": "http.disconnect"}
+            try:
+                piece = next(chunks)
+            except StopIteration:
+                sent = True
+                return {"type": "http.request", "body": b"", "more_body": False}
+            await asyncio.sleep(0)
+            return {"type": "http.request", "body": piece, "more_body": True}
         if not sent:
             sent = True
             return {"type": "http.request", "body": b"", "more_body": False}
@@ -111,10 +147,15 @@ async def _asgi(app, path: str, *, disconnect: asyncio.Event | None = None):
                 await pieces.put(None)
 
     path, _, query = path.partition("?")
+    headers = [(b"host", b"caller")]
+    if isinstance(body, bytes):
+        headers.append((b"content-length", str(len(body)).encode()))
+    elif body is not None:
+        headers.append((b"transfer-encoding", b"chunked"))
     scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1",
-             "method": "GET", "scheme": "https", "path": path, "raw_path": path.encode(),
+             "method": method, "scheme": "https", "path": path, "raw_path": path.encode(),
              "root_path": "", "query_string": query.encode(),
-             "headers": [(b"host", b"caller")], "client": ("127.0.0.1", 1),
+             "headers": headers, "client": ("127.0.0.1", 1),
              "server": ("caller", 443), "app": app}
     task = asyncio.create_task(app(scope, receive, send))
     status, headers = await asyncio.wait_for(started, 15)
@@ -139,7 +180,8 @@ async def _caller_stream(connector, runtime):
     async def handle(_token, body):
         request = json.loads(body)
         reply = await session_control.handle_dashboard(
-            connector, runtime, request["op"], request["args"])
+            connector, runtime, request["op"], request["args"],
+            request_body=getattr(body, "rest", None))
         return reply if not isinstance(reply, dict) else json.dumps(reply).encode()
 
     async def hold(stream):
@@ -216,6 +258,46 @@ async def _exercise(monkeypatch, target, pairs=None):
     await asyncio.sleep(0.3)
     assert sse_state["sent"] == stopped_at
     await asyncio.wait_for(task, 5)
+
+    # A 10 MB request body arrives byte-exact, streamed as chunks on the
+    # request's id, while small requests answer, all on the one pair.
+    upload_state["stopped"] = asyncio.Event()
+    up = asyncio.create_task(_asgi(APP, "/api/t/upload", method="POST", body=UPLOAD))
+    smalls = await asyncio.wait_for(asyncio.gather(*[
+        _asgi(APP, f"/api/t/small?n=u{i}") for i in range(5)]), 10)
+    for i, (s_status, _h, s_pieces, s_task) in enumerate(smalls):
+        assert s_status == 200 and json.loads(await _drain(s_pieces)) == {"n": f"u{i}"}
+        await s_task
+    u_status, _h, u_pieces, u_task = await asyncio.wait_for(up, 60)
+    assert u_status == 200
+    assert json.loads(await _drain(u_pieces)) == {
+        "size": len(UPLOAD), "sha256": hashlib.sha256(UPLOAD).hexdigest()}
+    await u_task
+    if pairs is not None:
+        assert pairs() == 1
+
+    # A client that goes away mid-body cancels the upload on the far
+    # machine: the route stops reading, and the connection serves on.
+    def endless():
+        while True:
+            yield b"z" * 65536
+
+    upload_state["received"] = 0
+    gone = asyncio.Event()
+    cut = asyncio.create_task(_asgi(APP, "/api/t/upload", method="POST", body=endless(),
+                                    disconnect=gone))
+    for _ in range(500):
+        if upload_state["received"] > 1024 * 1024:
+            break
+        await asyncio.sleep(0.01)
+    assert upload_state["received"] > 1024 * 1024
+    gone.set()
+    await asyncio.wait_for(upload_state["stopped"].wait(), 10)
+    cut.cancel()
+    await asyncio.gather(cut, return_exceptions=True)
+    status, _h, pieces, task = await _asgi(APP, "/api/t/small?n=after")
+    assert status == 200 and json.loads(await _drain(pieces)) == {"n": "after"}
+    await task
 
 
 def test_a_large_body_and_an_sse_stream_arrive_streamed_in_the_fleet_scope(monkeypatch):

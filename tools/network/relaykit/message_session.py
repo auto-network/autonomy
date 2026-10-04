@@ -2,7 +2,10 @@
 
 A message session carries requests that each carry a request id, any number
 in flight, and replies that are one or more messages tagged with the same id,
-the last flagged ``end`` (graph://9642ab99-bae T1, T2). The message format is
+the last flagged ``end`` (graph://9642ab99-bae T1, T2). A request may carry
+a body the same way: its first message (the request record) and every body
+chunk after it share its id, and only the last carries ``end``; a request
+that is one message carries ``end`` on it. The message format is
 the connector's: ``tag_message`` / ``split_request_id`` for a request or a
 reply chunk, ``tag_cancel`` / ``split_cancel_id`` for ``cancel {id}``.
 
@@ -134,6 +137,62 @@ async def uninterrupted(coro):
         raise
 
 
+#: The largest body chunk one request message carries (below the peer
+#: connection's 256 KiB record bound, as reply chunks are).
+BODY_CHUNK_BYTES = 192 * 1024
+
+
+class RequestBody:
+    """The body of a request still arriving: its chunks in order, as the
+    carrier's reader hands them over, until the one carrying ``end``. A
+    request cancelled or a carrier lost before then ends it with an error."""
+
+    def __init__(self):
+        self._items: asyncio.Queue = asyncio.Queue()
+        self.ended = False
+
+    def _put(self, chunk: bytes, final: bool) -> None:
+        self._items.put_nowait((chunk, final))
+
+    def _fail(self, exc: Exception) -> None:
+        self._items.put_nowait(exc)
+
+    def __aiter__(self):
+        return self._chunks()
+
+    async def _chunks(self):
+        while not self.ended:
+            item = await self._items.get()
+            if isinstance(item, Exception):
+                self.ended = True
+                raise item
+            chunk, final = item
+            self.ended = final
+            if chunk:
+                yield chunk
+
+
+class Chunked(bytes):
+    """A request's first message whose body is still arriving: it is the
+    request record (bytes, so every handler reads it as before), and
+    ``rest`` is the body (:class:`RequestBody`), which a relay hands on to
+    its own request and an endpoint reads."""
+
+    rest: RequestBody
+
+
+async def body_chunks(body):
+    """*body* (bytes, or an async iterator of bytes) as bounded chunks."""
+    if isinstance(body, (bytes, bytearray, memoryview)):
+        body = bytes(body)
+        for at in range(0, len(body), BODY_CHUNK_BYTES):
+            yield body[at:at + BODY_CHUNK_BYTES]
+        return
+    async for piece in body:
+        for at in range(0, len(piece), BODY_CHUNK_BYTES):
+            yield bytes(piece[at:at + BODY_CHUNK_BYTES])
+
+
 class TaggedRequests:
     """The serving half of one message session.
 
@@ -153,6 +212,10 @@ class TaggedRequests:
         # single-threaded: it refuses ids.
         self._refuse_ids = refuse_ids
         self.in_flight: dict[bytes, asyncio.Task] = {}
+        #: request id -> its body still arriving. Kept until the body's
+        #: ``end`` (or a cancel), even when the reply already finished, so a
+        #: late chunk is never read as a new request.
+        self.incoming: dict[bytes, RequestBody] = {}
         #: Set when a handler raised an error that ends the channel.
         self._fatal: Optional[asyncio.Future] = None
 
@@ -251,9 +314,11 @@ class TaggedRequests:
         finally:
             self.in_flight.pop(request_id, None)
 
-    async def accept(self, message: bytes) -> bool:
-        """Take *message* if it is a tagged request or a ``cancel``; True
-        when it was taken. An untagged message is the carrier's to serve."""
+    async def accept(self, message: bytes, final: bool = True) -> bool:
+        """Take *message* if it is a tagged request, a chunk of one's body,
+        or a ``cancel``; True when it was taken. *final* is whether it
+        carried ``end``: a request without it has a body to follow. An
+        untagged message is the carrier's to serve."""
         from tools.network.relaykit.connector import (
             REFUSAL_IDS_UNSUPPORTED,
             REFUSAL_REQUEST_ID_IN_USE,
@@ -264,15 +329,31 @@ class TaggedRequests:
 
         cancel_id = split_cancel_id(message)
         if cancel_id is not None:
-            # ``cancel {id}``: stop that reply. Nothing more is sent for
-            # the id; the requester dropped its state when it asked.
+            # ``cancel {id}``: stop that reply, and the body still arriving.
+            # Nothing more is sent for the id; the requester dropped its
+            # state when it asked.
             task = self.in_flight.get(cancel_id)
             if task is not None:
                 task.cancel()
+            incoming = self.incoming.pop(cancel_id, None)
+            if incoming is not None:
+                incoming._fail(asyncio.CancelledError())
             return True
         request_id, body = split_request_id(message)
         if request_id is None:
             return False
+        incoming = self.incoming.get(request_id)
+        if incoming is not None:
+            # A chunk of a body still arriving.
+            incoming._put(body, final)
+            if final:
+                self.incoming.pop(request_id, None)
+            return True
+        if not final:
+            # A request whose body follows: the handler reads it as it comes.
+            incoming = self.incoming[request_id] = RequestBody()
+            body = Chunked(body)
+            body.rest = incoming
         if self._refuse_ids:
             await self.send_response(_channel_refusal(REFUSAL_IDS_UNSUPPORTED), request_id)
         elif len(self.in_flight) >= self._cap:
@@ -288,6 +369,9 @@ class TaggedRequests:
 
     async def aclose(self) -> None:
         """Cancel every request still being served and wait for them."""
+        incoming, self.incoming = self.incoming, {}
+        for body in incoming.values():
+            body._fail(ConnectionError("the carrier closed"))
         if self._fatal is not None and self._fatal.done():
             self._fatal.exception()     # retrieved: the carrier raised it
         tasks = list(self.in_flight.values())
@@ -310,6 +394,8 @@ class Reply:
         self.request_id = request_id
         self._items: asyncio.Queue = asyncio.Queue()
         self.ended = False
+        #: The task sending this request's body, while it does.
+        self._sending: Optional[asyncio.Task] = None
 
     def _put(self, body: bytes, final: bool) -> None:
         self._items.put_nowait((body, final))
@@ -338,6 +424,8 @@ class Reply:
     async def cancel(self) -> None:
         """Stop this reply: its state here is dropped at once, and the peer
         is told ``cancel {id}`` so it stops producing it and frees its own."""
+        if self._sending is not None and not self._sending.done():
+            self._sending.cancel()
         if self.ended:
             return
         self.ended = True
@@ -389,8 +477,9 @@ def is_reply(message: bytes, own_half: bool) -> bool:
 class ReplyRouter:
     """The calling half of one message session.
 
-    *send_message(message)* sends one whole request message (or a
-    ``cancel``); it raises one of *closed* when the carrier is gone.
+    *send_message(message, final)* sends one whole request message (or a
+    ``cancel``), *final* being whether it carries ``end``; it raises one of
+    *closed* when the carrier is gone.
     *usable()* says whether the carrier can still send. Its request ids are
     drawn from *id_half*. The carrier's reader hands every reply message to
     :meth:`route`, and calls :meth:`fail` when the carrier is lost.
@@ -445,9 +534,12 @@ class ReplyRouter:
             if reply is not None:
                 reply._fail(self.error(code, detail))
 
-    async def stream(self, record: bytes) -> Reply:
+    async def stream(self, record: bytes, body=None) -> Reply:
         """Send one request; its reply, chunk by chunk, read by id while
-        every other reply interleaves with it."""
+        every other reply interleaves with it. *body* (bytes, or an async
+        iterator of bytes, such as a relayed :class:`RequestBody`) follows
+        the record as bounded chunks on the same id, sent while the reply is
+        awaited; cancelling the reply stops it."""
         from tools.network.relaykit.connector import tag_message
 
         request_id = new_request_id(self.id_half)
@@ -456,14 +548,36 @@ class ReplyRouter:
         self._order.append(request_id)
         self.last_activity = time.monotonic()
         try:
-            await self._send_message(tag_message(request_id, record))
+            await self._send_message(tag_message(request_id, record), body is None)
         except self._closed as exc:
             self._forget(request_id)
             raise self.error(CLOSED_AT_SEND, f"the connection closed: {exc}") from exc
         except BaseException:
             self._forget(request_id)
             raise
+        if body is not None:
+            reply._sending = asyncio.get_running_loop().create_task(
+                self._send_body(request_id, body))
         return reply
+
+    async def _send_body(self, request_id: bytes, body) -> None:
+        """Send *body* as chunks of request *request_id*, the last an empty
+        ``end``. A source that fails, or a carrier that closes, stops it;
+        the receiver then has a body without its end, and the requester a
+        reply that fails or is cancelled."""
+        from tools.network.relaykit.connector import tag_message
+
+        try:
+            async for chunk in body_chunks(body):
+                await self._send_message(tag_message(request_id, chunk), False)
+                self.last_activity = time.monotonic()
+            await self._send_message(tag_message(request_id, b""), True)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.info("request body %s not sent whole: %s", request_id.hex(),
+                        type(exc).__name__)
+            await self.cancel(request_id)
 
     async def cancel(self, request_id: bytes) -> None:
         from tools.network.relaykit.connector import tag_cancel
@@ -474,7 +588,7 @@ class ReplyRouter:
         self.last_activity = time.monotonic()
         if self._usable():
             with contextlib.suppress(*self._closed):
-                await self._send_message(tag_cancel(request_id))
+                await self._send_message(tag_cancel(request_id), True)
 
     async def exchange(self, record: bytes, timeout: Optional[float]) -> bytes:
         """Send one request whose reply is one message, and return it. A

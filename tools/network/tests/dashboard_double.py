@@ -23,7 +23,7 @@ class _QueuedDashboard:
         self.waiting: dict[str, asyncio.Future] = {}
 
     async def call(self, capability: str, item: dict, timeout: float,
-                   timing: Optional[dict] = None) -> dict:
+                   timing: Optional[dict] = None, request_body=None) -> dict:
         future = asyncio.get_running_loop().create_future()
         self.waiting[item["id"]] = future
         self.queue.put_nowait(item)

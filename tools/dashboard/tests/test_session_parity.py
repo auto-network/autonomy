@@ -99,13 +99,13 @@ ROWS = [
         before=lambda: _clear_uploads(),
         expect=("the file in the session's run dir",
                 lambda j: j["ok"] and j["files"][0]["rel_path"].endswith("note.txt"))),
+    # Larger than one peer message (256 KiB): the body crosses as chunks on
+    # the request's id (graph://9642ab99-bae, streamed request bodies).
     Row("composer: attach a 1 MB screenshot", "POST", "/api/session/{s}/upload",
         form={"file": ("screenshot.png", bytes(range(256)) * 4096)},
         before=lambda: _clear_uploads(),
         expect=("the file in the session's run dir",
-                lambda j: j["ok"] and j["files"][0]["size"] == 1048576),
-        gap="a request crosses as one peer message, bounded at 256 KiB; request bodies "
-            "need to stream like replies do (connectivity plan, host-0930-141443)"),
+                lambda j: j["ok"] and j["files"][0]["size"] == 1048576)),
     # The client asks each machine for its own sessions (session-contributions.js).
     Row("Design Studio / mission buttons", "POST", "/api/session-contributions?{m}",
         {"session_ids": ["{n}"]},

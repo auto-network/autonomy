@@ -28,7 +28,6 @@ rules before the handler runs.
 from __future__ import annotations
 
 import asyncio
-import base64
 import functools
 import json
 import logging
@@ -197,22 +196,27 @@ def _reply_headers(headers) -> dict:
 
 
 async def call(target: tuple[str, object], method: str, path: str, *, query: str = "",
-               body: bytes = b"", headers: dict | None = None,
+               body=None, headers: dict | None = None,
                timeout: float = DISPATCH_TIMEOUT_S + 5):
     """Run *method* *path* on *target* through the ``api`` operation:
     ``(record, pieces)``, the reply record (``result: {status, headers}``,
     or a typed refusal) and the response body as it arrives (None on a
-    refusal). The one way this machine calls a route on another."""
+    refusal). *body* (bytes, or an async iterator of bytes) is the request
+    body, streamed after the request as bounded chunks on its id, so it has
+    no size limit of its own (graph://9642ab99-bae, streamed request bodies).
+    The one way this machine calls a route on another."""
     from tools.dashboard import member_message_client, session_control_client
 
     kind, where = target
     payload = {"method": method, "path": path, "query": query,
-               "headers": {k: v for k, v in (headers or {}).items() if k in REQUEST_HEADERS},
-               "body": base64.b64encode(body).decode("ascii")}
+               "headers": {k: v for k, v in (headers or {}).items() if k in REQUEST_HEADERS}}
+    if body == b"":
+        body = None
     if kind == FLEET:
         return await session_control_client.request_streamed(
-            where, "api", payload, timeout=timeout)
-    return await member_message_client.request_streamed(where, "api", payload, timeout=timeout)
+            where, "api", payload, timeout=timeout, request_body=body)
+    return await member_message_client.request_streamed(
+        where, "api", payload, timeout=timeout, request_body=body)
 
 
 async def call_json(target: tuple[str, object], method: str, path: str,
@@ -263,7 +267,7 @@ async def forward(request: Request, target: tuple[str, object], *,
     query = [(k, v) for k, v in parse_qsl(request.url.query, keep_blank_values=True)
              if k != TARGET_PARAM]
     record, pieces = await call(target, request.method, request.url.path,
-                                query=urlencode(query), body=await request.body(),
+                                query=urlencode(query), body=_body_of(request),
                                 headers=dict(request.headers))
     if present is not None:
         return await present(request, address, target, record, pieces)
@@ -275,6 +279,17 @@ async def forward(request: Request, target: tuple[str, object], *,
     result = record.get("result") or {}
     return StreamingResponse(_relayed(pieces), status_code=int(result.get("status") or 502),
                              headers=_reply_headers(result.get("headers")))
+
+
+def _body_of(request: Request):
+    """The request's body as it arrives, or None when it has none: a
+    request that may not carry one (GET, HEAD, OPTIONS) and declares none,
+    or one that declares a length of zero."""
+    length = request.headers.get("content-length")
+    if length == "0" or (request.method in ("GET", "HEAD", "OPTIONS") and length is None
+                         and "transfer-encoding" not in request.headers):
+        return None
+    return request.stream()
 
 
 async def _relayed(pieces):
@@ -398,15 +413,16 @@ async def _addressed(request: Request, rule: RemoteRule):
     if not name or not machine:
         return None
     scope = dict(request.scope)
-    raw_body = await request.body()
     if field in path_params:
+        # The session is in the path: the body passes through as it arrives
+        # (an upload of any size is never held here).
         scope["path_params"] = {**path_params, field: name}
         segments = scope["path"].split("/")
         scope["path"] = "/".join(name if seg == value else seg for seg in segments)
         scope["raw_path"] = scope["path"].encode("utf-8")
-    else:
-        body[field] = name
-        raw_body = json.dumps(body).encode("utf-8")
+        return Request(scope, request.receive), value, machine
+    body[field] = name
+    raw_body = json.dumps(body).encode("utf-8")
     sent = False
 
     async def receive():
@@ -459,19 +475,16 @@ async def enforce(rule: RemoteRule, request: Request, caller: RemoteCaller) -> R
 # ── the receiver's side: the ``api`` op ────────────────────────────────────
 
 
-async def dispatch(app, payload: dict, caller: RemoteCaller):
+async def dispatch(app, payload: dict, caller: RemoteCaller, request_body=None):
     """Run one forwarded request through *app* as *caller*: a refusal record,
     or, once the app has started its response, that response streamed
-    (:class:`_StreamedResponse`)."""
+    (:class:`_StreamedResponse`). *request_body* is the request's body as it
+    arrives (message_session.RequestBody), fed to the app's ``receive``."""
     from tools.dashboard import session_control_client as scc
 
     method, path = payload.get("method"), payload.get("path")
     if not isinstance(method, str) or not isinstance(path, str) or not path.startswith("/api/"):
         return scc.refusal(BAD_REQUEST, "method and an /api/ path are required")
-    try:
-        body = base64.b64decode(payload.get("body") or "")
-    except (ValueError, TypeError):
-        return scc.refusal(BAD_REQUEST, "body is not base64")
     headers = [(k.lower().encode("latin-1"), str(v).encode("latin-1"))
                for k, v in (payload.get("headers") or {}).items()
                if isinstance(k, str) and k.lower() in REQUEST_HEADERS]
@@ -490,7 +503,7 @@ async def dispatch(app, payload: dict, caller: RemoteCaller):
     if caller.kind not in rule.kinds:
         return scc.refusal(SCOPE_REFUSED, f"{method} {path} is not open to a {caller.kind} caller")
 
-    reply = _StreamedResponse(app, scope, body)
+    reply = _StreamedResponse(app, scope, request_body)
     refused = await reply.start()
     logger.info("remote api %s %s from %s %s -> %s", method, path, caller.kind,
                 (caller.persona or caller.machine_pub)[:12],
@@ -510,7 +523,9 @@ class _StreamedResponse:
 
     live = True
 
-    def __init__(self, app, scope: dict, body: bytes):
+    def __init__(self, app, scope: dict, body=None):
+        """*body*: the request body, as an async iterator of chunks, or
+        None for none."""
         self._app, self._scope, self._body = app, scope, body
         self._started: asyncio.Future | None = None
         #: Body pieces in order; None marks the end, an exception a failure.
@@ -538,13 +553,20 @@ class _StreamedResponse:
         return None
 
     async def _run(self) -> None:
+        chunks = aiter(self._body) if self._body is not None else None
         delivered = False
 
         async def receive():
-            nonlocal delivered
+            nonlocal delivered, chunks
+            if chunks is not None:
+                try:
+                    return {"type": "http.request", "body": await anext(chunks),
+                            "more_body": True}
+                except StopAsyncIteration:
+                    chunks = None
             if not delivered:
                 delivered = True
-                return {"type": "http.request", "body": self._body, "more_body": False}
+                return {"type": "http.request", "body": b"", "more_body": False}
             await self._gone.wait()
             return {"type": "http.disconnect"}
 
@@ -613,8 +635,8 @@ def fleet_op(app):
     """The session-control ``api`` op: the caller is the roster machine the
     session:control handshake proved."""
 
-    async def op(body: dict, peer: str) -> dict:
-        return await dispatch(app, body, RemoteCaller(FLEET, machine_pub=peer))
+    async def op(body: dict, peer: str, request_body=None) -> dict:
+        return await dispatch(app, body, RemoteCaller(FLEET, machine_pub=peer), request_body)
 
     return op
 
@@ -624,13 +646,13 @@ def org_op(app):
     the org hello proved (a confirmed member; the connector refuses others)."""
     from tools.dashboard import member_message_client as mmc
 
-    async def op(body: dict, proved: dict) -> dict:
+    async def op(body: dict, proved: dict, request_body=None) -> dict:
         slug = await asyncio.to_thread(mmc.slug_of, proved["org"])
         if slug is None:
             return mmc.refusal("unknown-organization", "no local store for that organization")
         return await dispatch(app, body, RemoteCaller(
             ORG, machine_pub=proved["peer_machine_pub"],
-            persona=proved["persona_pub"], org=slug))
+            persona=proved["persona_pub"], org=slug), request_body)
 
     return op
 

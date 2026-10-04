@@ -5,7 +5,6 @@ and session rules before the handler runs."""
 from __future__ import annotations
 
 import asyncio
-import base64
 import json
 
 from starlette.applications import Starlette
@@ -78,11 +77,13 @@ async def _collect(reply):
 
 
 def _dispatch(method, path, caller, body=b"", headers=None):
-    payload = {"method": method, "path": path, "query": "",
-               "headers": headers or {}, "body": base64.b64encode(body).decode()}
+    from tools.network.relaykit.message_session import body_chunks
+
+    payload = {"method": method, "path": path, "query": "", "headers": headers or {}}
 
     async def run():
-        return await _collect(await remote_api.dispatch(APP, payload, caller))
+        return await _collect(await remote_api.dispatch(
+            APP, payload, caller, body_chunks(body) if body else None))
 
     return asyncio.run(run())
 
@@ -178,7 +179,7 @@ def test_launch_needs_a_live_runner_offer(monkeypatch):
 def test_the_caller_forwards_to_the_named_machine_and_relays_the_reply(monkeypatch):
     sent = []
 
-    async def fake_request(machine, op, body=None, *, timeout=15.0):
+    async def fake_request(machine, op, body=None, *, timeout=15.0, request_body=None):
         sent.append((machine, op, body["method"], body["path"], body["query"]))
         return {"v": 1, "ok": True, "result": {
             "status": 200, "headers": {"content-type": "application/json"}}}, \
@@ -232,7 +233,7 @@ def test_an_org_runner_target_forwards_over_member_message(monkeypatch):
     runner = {"org": "alpha", "persona_pub": PERSONA, "machine_pub": MACHINE}
     sent = []
 
-    async def fake_request(target, op, body=None, *, timeout=15.0):
+    async def fake_request(target, op, body=None, *, timeout=15.0, request_body=None):
         sent.append((target, op, body["method"], body["path"]))
         return {"v": 1, "ok": True, "result": {
             "status": 200, "headers": {"content-type": "application/json"}}}, \
@@ -304,7 +305,7 @@ def test_a_peer_that_answers_with_one_message_is_refused_not_relayed(monkeypatch
     """A far machine that predates streamed replies answers with one record
     (its body inline): the caller says so rather than serving a body it
     never received."""
-    async def old_peer(machine, op, body=None, *, timeout=15.0):
+    async def old_peer(machine, op, body=None, *, timeout=15.0, request_body=None):
         return {"v": 1, "ok": True, "result": {"status": 200, "headers": {}, "body": "e30="}}, None
 
     monkeypatch.setattr(remote_api, "target_of", lambda request: ("fleet", MACHINE))

@@ -119,7 +119,7 @@ def resolve_target(name: str, machine: str, *, rows: list[dict] | None = None) -
 
 
 async def request_streamed(target: dict, op: str, body: dict | None = None, *,
-                           timeout: float = 15.0):
+                           timeout: float = 15.0, request_body=None):
     """Like :func:`request`, for an op whose reply may stream (``api``):
     ``(record, rest)`` (session_control_client.peer_request_streamed)."""
     genesis = await asyncio.to_thread(genesis_of, target["org"])
@@ -129,7 +129,7 @@ async def request_streamed(target: dict, op: str, body: dict | None = None, *,
     return await peer_request_streamed(target["org"], {
         "genesis": genesis, "persona_pub": target["persona_pub"],
         "machine_pub": target["machine_pub"], "op": op, "body": body or {},
-        "timeout": timeout}, timeout=timeout + 10.0)
+        "timeout": timeout}, timeout=timeout + 10.0, request_body=request_body)
 
 
 async def remote_crosstalk(name: str, machine: str, text: str, *,
@@ -180,11 +180,13 @@ def register_op(name: str, handler: OpHandler) -> None:
     OPS[name] = handler
 
 
-async def dispatch(op: str, body: dict, proved: dict) -> dict:
+async def dispatch(op: str, body: dict, proved: dict, request_body=None) -> dict:
     handler = OPS.get(op)
     if handler is None:
         return refusal(UNKNOWN_OP, f"{op!r} is not a member-message op here")
     try:
+        if request_body is not None:
+            return await handler(body, proved, request_body=request_body)
         return await handler(body, proved)
     except Exception as exc:
         logger.warning("member-message op %s failed", op, exc_info=True)
@@ -235,14 +237,14 @@ def render_member_envelope(*, claimed_session: str, label: str, org: str,
     )
 
 
-async def answer(item: dict) -> dict:
+async def answer(item: dict, request_body=None) -> dict:
     """Execute one request a co-member sent here, on WHAT THE ORG HELLO
     PROVED (organization genesis, persona, serving machine), never on a
     field of the body."""
     proved = {"org": str(item.get("org") or ""),
               "persona_pub": str(item.get("persona_pub") or ""),
               "peer_machine_pub": str(item.get("peer_machine_pub") or "")}
-    return await dispatch(str(item.get("op")), item.get("body") or {}, proved)
+    return await dispatch(str(item.get("op")), item.get("body") or {}, proved, request_body)
 
 
 def install(ops: dict[str, OpHandler]) -> None:

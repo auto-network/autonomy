@@ -64,30 +64,42 @@ def install(monkeypatch, app, *, persona: str = "pe" * 32, calls: list | None = 
     on CALLER_MACHINE in the target's organization. *calls* receives
     ``(kind, where, method, path)`` for each."""
 
-    async def fleet(machine, op, body=None, *, timeout=15.0):
+    async def fleet(machine, op, body=None, *, timeout=15.0, request_body=None):
         assert op == "api"
         if calls is not None:
             calls.append(("fleet", machine, body["method"], body["path"]))
         caller = remote_api.RemoteCaller(remote_api.FLEET, machine_pub=CALLER_MACHINE)
-        return await as_relayed(await remote_api.dispatch(app, body, caller))
+        return await as_relayed(await remote_api.dispatch(
+            app, body, caller, _chunks(request_body)))
 
-    async def org(target, op, body=None, *, timeout=15.0):
+    async def org(target, op, body=None, *, timeout=15.0, request_body=None):
         assert op == "api"
         if calls is not None:
             calls.append(("org", target["machine_pub"], body["method"], body["path"]))
         caller = remote_api.RemoteCaller(remote_api.ORG, machine_pub=CALLER_MACHINE,
                                          persona=persona, org=target["org"])
-        return await as_relayed(await remote_api.dispatch(app, body, caller))
+        return await as_relayed(await remote_api.dispatch(
+            app, body, caller, _chunks(request_body)))
 
     monkeypatch.setattr(scc, "request_streamed", fleet)
     monkeypatch.setattr(mmc, "request_streamed", org)
+
+
+def _chunks(body):
+    """The request body as the target receives it: bounded chunks, as the
+    peer session carries them (message_session.body_chunks)."""
+    if body is None:
+        return None
+    from tools.network.relaykit.message_session import body_chunks
+
+    return body_chunks(body)
 
 
 def refusing(monkeypatch, record: dict):
     """Every remote call is refused with *record* (an unreachable machine,
     a connector that is down)."""
 
-    async def refuse(_where, _op, _body=None, *, timeout=15.0):
+    async def refuse(_where, _op, _body=None, *, timeout=15.0, request_body=None):
         return record, None
 
     monkeypatch.setattr(scc, "request_streamed", refuse)
@@ -142,6 +154,6 @@ async def streamed_json(status: int, data) -> tuple:
     from starlette.responses import JSONResponse
 
     reply = remote_api._StreamedResponse(JSONResponse(data, status_code=status),
-                                         {"type": "http"}, b"")
+                                         {"type": "http"}, None)
     refused = await reply.start()
     return await as_relayed(refused if refused is not None else reply)

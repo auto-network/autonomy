@@ -266,3 +266,106 @@ def test_each_side_draws_ids_from_its_own_half():
             await _stop(a, b, tasks)
 
     asyncio.run(scenario())
+
+
+# ── request bodies as chunks on the request's id ────────────────────────────
+
+
+def test_a_10_mb_request_body_arrives_byte_exact_beside_small_requests():
+    import hashlib
+
+    body = os.urandom(10 * 1024 * 1024 + 3)
+    progress = []
+
+    async def handler(_token, message):
+        rest = getattr(message, "rest", None)
+        if rest is None:
+            return b"small:" + message
+        assert message == b"upload"            # the request record, as bytes
+        digest, size = hashlib.sha256(), 0
+        async for chunk in rest:
+            assert len(chunk) <= message_session.BODY_CHUNK_BYTES
+            digest.update(chunk)
+            size += len(chunk)
+            progress.append(size)
+        return f"{size}:{digest.hexdigest()}".encode()
+
+    async def scenario():
+        a, b, tasks = await _pair(handler, handler)
+        try:
+            upload = await a.stream(b"upload", body)
+            # Small requests answer while the body is still arriving.
+            smalls = await asyncio.wait_for(asyncio.gather(
+                *[a.request(b"%d" % i, 5) for i in range(5)]), 5)
+            assert smalls == [b"small:%d" % i for i in range(5)]
+            reply, final = await asyncio.wait_for(upload.next(30), 30)
+            assert final and reply == f"{len(body)}:{hashlib.sha256(body).hexdigest()}".encode()
+            assert b.serving.incoming == {} and b.serving.in_flight == {}
+        finally:
+            await _stop(a, b, tasks)
+
+    asyncio.run(scenario())
+
+
+def test_cancel_mid_body_frees_both_sides():
+    async def scenario():
+        got_some, stopped = asyncio.Event(), asyncio.Event()
+
+        async def handler(_token, message):
+            try:
+                async for _chunk in message.rest:
+                    got_some.set()
+            except asyncio.CancelledError:
+                stopped.set()
+                raise
+            return b"done"
+
+        async def endless():
+            while True:
+                yield b"x" * 65536
+                await asyncio.sleep(0.001)
+
+        a, b, tasks = await _pair(handler, handler)
+        try:
+            upload = await a.stream(b"upload", endless())
+            await asyncio.wait_for(got_some.wait(), 5)
+            await upload.cancel()
+            await asyncio.wait_for(stopped.wait(), 5)        # the far handler stopped
+            for _ in range(100):
+                if not b.serving.incoming and not b.serving.in_flight:
+                    break
+                await asyncio.sleep(0.01)
+            assert b.serving.incoming == {} and b.serving.in_flight == {}
+            assert a.router.pending == {}
+            assert upload._sending.done()                    # this side stopped sending
+
+        finally:
+            await _stop(a, b, tasks)
+
+    asyncio.run(scenario())
+
+
+def test_a_late_chunk_after_an_early_reply_is_not_a_new_request():
+    """The far side may answer before the body has all arrived (a refused
+    upload): the chunks still on their way belong to that request."""
+    calls = []
+
+    async def handler(_token, message):
+        calls.append(bytes(message))
+        return b"refused early"
+
+    async def scenario():
+        a, b, tasks = await _pair(handler, handler)
+        try:
+            upload = await a.stream(b"upload", b"y" * (1024 * 1024))
+            assert await upload.next(5) == (b"refused early", True)
+            await asyncio.wait_for(upload._sending, 5)
+            for _ in range(100):
+                if not b.serving.incoming:
+                    break
+                await asyncio.sleep(0.01)
+            assert calls == [b"upload"] and b.serving.incoming == {}
+        finally:
+            await _stop(a, b, tasks)
+
+    asyncio.run(scenario())

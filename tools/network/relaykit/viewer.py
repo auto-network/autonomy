@@ -196,9 +196,11 @@ class ViewerChannel:
             ws, token, link_pub=link_pub, org=org, now=now
         )
 
-    async def send_message(self, data: bytes) -> None:
+    async def send_message(self, data: bytes, stream_final: bool = True) -> None:
+        """Send one message; *stream_final* False leaves its exchange open
+        (a request whose body follows)."""
         async with self._send_lock:
-            for record in self._crypto.seal_message(data):
+            for record in self._crypto.seal_message(data, stream_final=stream_final):
                 await self._ws.send(record)
 
     async def recv_message_with_final(self) -> tuple[bytes, bool]:

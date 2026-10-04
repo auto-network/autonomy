@@ -269,6 +269,8 @@ async def _serve_channel_records(
         refuse_ids=factory is not None,
     )
     in_flight = tagged.in_flight
+    #: The message being reassembled from its records.
+    incoming = bytearray()
 
     try:
         while True:
@@ -291,12 +293,17 @@ async def _serve_channel_records(
                 )
             if record is None:
                 return
-            message = crypto.open_record(record)
-            if message is None:
+            opened = crypto.open_stream_record(record)
+            incoming.extend(opened.chunk)
+            if not opened.message_end:
                 continue
-            # A tagged request (or ``cancel``) goes to the stateless handler
-            # as its own task; an untagged one is served here, in order.
-            if await tagged.accept(message):
+            message, final = bytes(incoming), opened.stream_final
+            incoming.clear()
+            # A tagged request (a chunk of one's body, or ``cancel``) goes to
+            # the stateless handler as its own task; an untagged one is
+            # served here, in order. A request message without ``end`` has a
+            # body to follow (message_session.TaggedRequests).
+            if await tagged.accept(message, final):
                 continue
             response = channel_handler(token, message)
             if inspect.isawaitable(response):

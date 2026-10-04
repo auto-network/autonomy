@@ -218,6 +218,11 @@ def test_a_tagged_request_on_a_stateful_channel_is_refused():
         def open_record(self, record):
             return record
 
+        def open_stream_record(self, record):
+            from tools.network.relaykit.channel import OpenedRecord
+
+            return OpenedRecord(chunk=record, message_end=True, stream_final=True)
+
         def iter_seal_message(self, message, *, stream_final=True):
             yield message
 
@@ -276,6 +281,11 @@ def test_the_cap_is_enforced_per_channel():
     class Crypto:
         def open_record(self, record):
             return record
+
+        def open_stream_record(self, record):
+            from tools.network.relaykit.channel import OpenedRecord
+
+            return OpenedRecord(chunk=record, message_end=True, stream_final=True)
 
         def iter_seal_message(self, message, *, stream_final=True):
             yield message

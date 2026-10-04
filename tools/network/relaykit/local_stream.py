@@ -26,7 +26,9 @@ reply interleaved. The socket is private to the two processes, so nothing is
 sealed. Each message is one frame::
 
     length  u32 big-endian   bytes of message that follow the header
-    flags   u8               FLAG_END: the last message of its reply
+    flags   u8               FLAG_END: the last message of its reply, or of
+                             its request (a request without it has a body
+                             to follow, as chunks on its id)
     message length bytes
 
 Which messages are replies follows the message session's id rule
@@ -176,8 +178,8 @@ class LocalStream:
                 self._mark_closed()
                 raise LocalStreamClosed(f"{self.name}: {exc}") from exc
 
-    async def _send_request(self, message: bytes) -> None:
-        await self._write(message, 0)
+    async def _send_request(self, message: bytes, final: bool = True) -> None:
+        await self._write(message, FLAG_END if final else 0)
 
     async def _send_reply(self, message: bytes, end: bool) -> None:
         await self._write(message, FLAG_END if end else 0)
@@ -195,7 +197,7 @@ class LocalStream:
                 message, flags = frame
                 if is_reply(message, self.id_half):
                     self.router.route(message, bool(flags & FLAG_END))
-                elif not await self.serving.accept(message):
+                elif not await self.serving.accept(message, bool(flags & FLAG_END)):
                     # Every request on this stream carries an id; an
                     # untagged one has no reply to route back.
                     logger.warning("%s: untagged message on the local stream dropped",
@@ -215,9 +217,10 @@ class LocalStream:
     def _mark_closed(self) -> None:
         self.closed.set()
 
-    async def stream(self, record: bytes) -> Reply:
-        """Send one request; its reply, chunk by chunk, by id."""
-        return await self.router.stream(record)
+    async def stream(self, record: bytes, body=None) -> Reply:
+        """Send one request (with *body*, bytes or an async iterator of
+        bytes, as chunks after it); its reply, chunk by chunk, by id."""
+        return await self.router.stream(record, body)
 
     async def request(self, record: bytes, timeout: Optional[float]) -> bytes:
         """Send one request whose reply is one message, and return it."""

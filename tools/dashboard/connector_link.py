@@ -70,7 +70,9 @@ async def _answer(scope: str, _token: str, body: bytes) -> bytes:
     if handler is None:
         return json.dumps({"v": 1, "ok": False, "refusal": "not-served",
                            "detail": f"this dashboard does not serve {capability!r}"}).encode()
-    reply = await handler(request)
+    rest = getattr(body, "rest", None)
+    # A request whose body is still arriving hands the body on as it comes.
+    reply = await (handler(request) if rest is None else handler(request, request_body=rest))
     if isinstance(reply, dict):
         return json.dumps(reply).encode("utf-8")
     # A streamed reply (remote_api's ASGI response): its messages go out as
@@ -154,15 +156,17 @@ async def call(scope: str, op: str, args: dict, *, timeout: float) -> dict:
     return reply
 
 
-async def stream(scope: str, op: str, args: dict, *, timeout: float):
+async def stream(scope: str, op: str, args: dict, *, timeout: float, request_body=None):
     """Like :func:`call`, for a reply that may be chunked: ``(record, rest)``
     where *record* is the connector's first message decoded and *rest* the
     rest of the reply (``message_session.Reply``: ``(chunk, end)`` in order,
     ``cancel()`` to stop it), or None when the reply was that one message.
     *timeout* bounds the first message only: a streamed reply lasts as long
-    as its source."""
+    as its source. *request_body* (an async iterator of bytes) follows the
+    request as chunks on its id."""
     stream_ = await _link(scope).ensure()
-    reply = await stream_.stream(json.dumps({"op": op, "args": args}).encode("utf-8"))
+    reply = await stream_.stream(json.dumps({"op": op, "args": args}).encode("utf-8"),
+                                 request_body)
     first, end = await reply.next(timeout)
     try:
         record = json.loads(first)

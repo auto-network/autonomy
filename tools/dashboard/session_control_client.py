@@ -122,7 +122,7 @@ def canonical_address(address: str, **resolve) -> str | None:
 
 
 async def request_streamed(machine: str, op: str, body: dict | None = None, *,
-                           timeout: float = 15.0):
+                           timeout: float = 15.0, request_body=None):
     """Like :func:`request`, for an op whose reply may stream (``api``):
     ``(record, rest)``, *rest* the reply's remaining chunks or None
     (:func:`peer_request_streamed`)."""
@@ -132,10 +132,11 @@ async def request_streamed(machine: str, op: str, body: dict | None = None, *,
                        f"{machine!r} is not an active machine of this fleet", at="local"), None
     return await peer_request_streamed("personal", {
         "machine_pub": machine_pub, "op": op, "body": body or {}, "timeout": timeout,
-    }, timeout=timeout + 10.0)
+    }, timeout=timeout + 10.0, request_body=request_body)
 
 
-async def peer_request_streamed(scope: str, args: dict, *, timeout: float):
+async def peer_request_streamed(scope: str, args: dict, *, timeout: float,
+                                request_body=None):
     """Send one request through *scope*'s connector (``personal``, or an
     organization slug) on the one peer session: ``args`` names the machine,
     the op and body, and for an organization the member (``genesis``,
@@ -143,11 +144,14 @@ async def peer_request_streamed(scope: str, args: dict, *, timeout: float):
     record, or a typed local refusal when the connector could not run it;
     when the peer streamed its reply, *rest* yields the remaining chunks
     ``(chunk, end)`` in order, through every hop, and ``rest.cancel()``
-    stops it at its source. *timeout* bounds the reply record only."""
+    stops it at its source. *timeout* bounds the reply record only.
+    *request_body* (bytes, or an async iterator of bytes) is the request's
+    body, streamed after it as chunks on its id."""
     started = time.monotonic()
     try:
         envelope, rest = await connector_link.stream(
-            scope, "session-control-request", args, timeout=timeout)
+            scope, "session-control-request", args, timeout=timeout,
+            request_body=request_body)
     except Exception as exc:
         return refusal(CONNECTOR_CALL_FAILED, f"{type(exc).__name__}: {exc}", at="local"), None
     finally:
@@ -184,11 +188,13 @@ def register_op(name: str, handler: OpHandler) -> None:
     OPS[name] = handler
 
 
-async def dispatch(op: str, body: dict, peer_machine_pub: str) -> dict:
+async def dispatch(op: str, body: dict, peer_machine_pub: str, request_body=None) -> dict:
     handler = OPS.get(op)
     if handler is None:
         return refusal(UNKNOWN_OP, f"{op!r} is not a session-control op here")
     try:
+        if request_body is not None:
+            return await handler(body, peer_machine_pub, request_body=request_body)
         return await handler(body, peer_machine_pub)
     except Exception as exc:
         logger.warning("session-control op %s failed", op, exc_info=True)
@@ -216,15 +222,16 @@ WORKSPACE_UNAVAILABLE = "workspace-unavailable"
 WORKSPACE_CONFIG_ERROR = "workspace-config-error"
 
 
-async def answer(item: dict) -> dict:
+async def answer(item: dict, request_body=None) -> dict:
     """Execute one request another machine sent here: the connector hands
-    it over on the local stream with the machine its handshake proved."""
+    it over on the local stream with the machine its handshake proved, and
+    its body (*request_body*) as it arrives."""
     global _inbound_slots
     if _inbound_slots is None:
         _inbound_slots = asyncio.Semaphore(INBOUND_CONCURRENCY)
     async with _inbound_slots:
         return await dispatch(str(item.get("op")), item.get("body") or {},
-                              str(item.get("peer_machine_pub") or ""))
+                              str(item.get("peer_machine_pub") or ""), request_body)
 
 
 def install(ops: dict[str, OpHandler]) -> None:

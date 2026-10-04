@@ -33,7 +33,7 @@ def _via_stream(monkeypatch, control):
     async def call(scope, op, args, *, timeout):
         return control(scope, op, args, timeout=timeout)
 
-    async def stream(scope, op, args, *, timeout):
+    async def stream(scope, op, args, *, timeout, request_body=None):
         return await call(scope, op, args, timeout=timeout), None
 
     monkeypatch.setattr(connector_link, "stream", stream)

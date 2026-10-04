@@ -9,7 +9,6 @@ the real streamed reply end to end in process (remote_loopback)."""
 from __future__ import annotations
 
 import asyncio
-import base64
 import json
 
 import pytest
@@ -238,9 +237,10 @@ def test_a_lost_reply_is_retried_with_the_same_id_and_starts_one_session(remote,
     real = scc.request_streamed
     attempts = []
 
-    async def lossy(machine, op, body=None, *, timeout=15.0):
-        attempts.append(json.loads(base64.b64decode(body["body"])))
-        record, pieces = await real(machine, op, body, timeout=timeout)
+    async def lossy(machine, op, body=None, *, timeout=15.0, request_body=None):
+        attempts.append(json.loads(request_body))
+        record, pieces = await real(machine, op, body, timeout=timeout,
+                                    request_body=request_body)
         if len(attempts) == 1:
             # The far route ran; its reply never arrived.
             async for _piece in pieces:
