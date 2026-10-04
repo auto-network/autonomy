@@ -1087,7 +1087,9 @@ class LeaseAgent(BrowserController):
             return {"authenticated": False, "reason": "field-type"}
         value = credentials[field["value"]["secret"]] if secret else field["value"]["text"]
         if secret:
-            self._secret_fields.append(locator)  # cleared after the sign-in
+            # A handle to THIS element, not the locator: a locator is re-resolved
+            # when used and could empty a matching field on the next page.
+            self._secret_fields.append(locator.element_handle(timeout=5000))
         self._human_click(page, locator, 5000)
         locator.focus(timeout=5000)
         if not locator.evaluate("el => el === document.activeElement"):
@@ -1183,11 +1185,11 @@ class LeaseAgent(BrowserController):
             if not handover:
                 # Every field that received a secret (a vaulted username too,
                 # not only password inputs), wherever the sign-in stopped.
-                for locator in self._secret_fields:
+                for handle in self._secret_fields:
                     try:
-                        locator.fill("", timeout=2000)
+                        handle.fill("", timeout=2000)
                     except Exception:
-                        pass  # gone with the page: nothing left to clear
+                        pass  # the element is gone with its page: nothing to clear
                 self.login_cleanup()
             self._secret_fields = []
             if tainted:
