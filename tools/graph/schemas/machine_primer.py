@@ -14,10 +14,6 @@ are read from the org's own database with ``peers=[]``, and
 store. The primer is rendered on the machine the session runs on, so a
 session launched from another machine still gets this machine's blocks.
 
-Written only by the operator in person (``@operator_writes``): its text is
-folded into other sessions' primers, so an agent session -- of this org or
-any other -- must not be able to speak for the operator there.
-
 Keyed by the org the rendered workspace belongs to: the bare key
 ``<org>`` plus any number of named blocks ``<org>:<block-name>``, with the
 same ``enabled`` / ``order`` contract as ``autonomy.org.primer#1``.
@@ -28,13 +24,7 @@ from __future__ import annotations
 from typing import Any
 
 from .org_primer import _validate_primer_payload
-from .registry import (
-    SettingSchema,
-    home,
-    keyed_per_entity,
-    operator_writes,
-    publication_band,
-)
+from .registry import SettingSchema, home, keyed_per_entity, publication_band
 
 
 SET_ID = "autonomy.machine.primer"
@@ -59,7 +49,6 @@ SYNOPSIS = {
 
 @publication_band(min="raw", max="raw")
 @home("machine")
-@operator_writes
 @keyed_per_entity(key_strategy="org_slug[:block_name]")
 class MachinePrimerV1(SettingSchema):
     """Shape of an ``autonomy.machine.primer#1`` payload."""

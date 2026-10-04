@@ -53,8 +53,6 @@ from .registry import (
     # different questions and neither implies the other.
     home,
     declared_home,
-    declared_operator_writes,
-    operator_writes,
     declared_org_writeback_key_strategy,
     derive_org_writeback_key,
     readiness_gate,
@@ -175,8 +173,6 @@ __all__ = [
     "normalize_remediation_ref",
     "home",
     "declared_home",
-    "declared_operator_writes",
-    "operator_writes",
     "declared_org_writeback_key_strategy",
     "derive_org_writeback_key",
     "readiness_gate",

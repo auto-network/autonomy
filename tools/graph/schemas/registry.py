@@ -967,45 +967,6 @@ def declared_home(set_id: str) -> str | None:
     return seen.pop()
 
 
-def operator_writes(cls: type | None = None) -> Any:
-    """Schema decorator: only the operator in person writes this set.
-
-    The operator in person is the dashboard cookie or a host terminal
-    (``tools.dashboard.vault_routes.is_operator_terminal``); an agent
-    session's bearer, org-scoped or not, is refused. Use it for a set whose
-    rows instruct OTHER callers -- text folded into every session's primer,
-    say -- where any authenticated writer would otherwise speak for the
-    operator to sessions it has no standing in.
-
-    Enforced at the dashboard's Settings write routes (create, override,
-    exclude, promote, deprecate, undeprecate, delete, migrate). A process
-    with the database open directly is already on the host.
-
-    Usable as ``@operator_writes`` (bare) or ``@operator_writes()``.
-    """
-
-    def _wrap(target: type) -> type:
-        target._operator_writes = True
-        return target
-
-    if cls is None:
-        return _wrap
-    return _wrap(cls)
-
-
-@_per_set
-def declared_operator_writes(set_id: str) -> bool:
-    """Whether any registered revision of ``set_id`` reserves its writes to
-    the operator in person. Any one revision is enough: a row is addressed by
-    set, so a revision that drops the declaration must not open the rest."""
-    prefix = f"{set_id}#"
-    return any(
-        getattr(cls, "_operator_writes", False)
-        for key, cls in SCHEMAS.items()
-        if key.startswith(prefix)
-    )
-
-
 @_per_set
 def declared_org_writeback_key_strategy(set_id: str) -> str | None:
     """The cross-org personal-write namespace every revision agrees on.

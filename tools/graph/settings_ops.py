@@ -4043,25 +4043,6 @@ def promote_setting(
         _call_emit_hook(operation="promote", snapshot=snapshot, org=org)
 
 
-def setting_set_id(
-    setting_id: str,
-    *,
-    org: "str | None | _CallerOrgSentinel",
-) -> str | None:
-    """The set a stored row belongs to, in the store *org* resolves to, or
-    None when no row there has that id. For write routes that address a row
-    by id and must decide by its set before acting on it."""
-    org = _resolve_org_arg(org)
-    db = _open(org)
-    try:
-        row = db.conn.execute(
-            "SELECT set_id FROM settings WHERE id = ?", (setting_id,),
-        ).fetchone()
-    finally:
-        db.close()
-    return None if row is None else str(row["set_id"])
-
-
 def deprecate_setting(
     setting_id: str,
     *,
