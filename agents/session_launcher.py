@@ -2625,6 +2625,7 @@ def launch_session(
     # socket / unresolvable / subpath refusal returns here having written nothing
     # and minted nothing, so there is nothing to leak or clean up (auto-vm8qh
     # criterion 6). The validated argv is spliced into cmd at the emission point.
+    _lap("mount_plan_built")
     _topo = discover_topology()
     try:
         _mount_argv = mount_args(plan, _topo, _daemon_propagating(plan, _topo))
@@ -2636,6 +2637,7 @@ def launch_session(
         print(f"  ERROR: {_exc}", file=sys.stderr)
         return None
 
+    _lap("mount_args_validated")
     # Validation passed — NOW open the sign-ins from the vault, in memory only.
     # They are written nowhere on the host: delivery into the container's
     # private ramfs happens once it is running (auto-1cc4q). A vault account
@@ -2710,6 +2712,7 @@ def launch_session(
     # do not hand docker a doomed command. Each check fails OPEN if it cannot
     # run: docker stays the backstop, we lose only the naming, never a good
     # launch.
+    _lap("signins+vault+entrypoint")
     from agents import launch_preflight
     _problems = launch_preflight.preflight(
         image=image, runtime_args=runtime_args, plan=plan, topo=_topo,
@@ -2727,6 +2730,7 @@ def launch_session(
         )
         return None
 
+    _lap("preflight")
     dind_args: list[str] = []
     if resolved_runtime == "privileged":
         dind_volume = _ensure_dind_volume(name, (metadata or {}).get("org"))
