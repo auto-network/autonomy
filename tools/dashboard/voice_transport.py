@@ -17,7 +17,7 @@ _VOICE_INCOMING_MAX_MESSAGES = 64
 _VOICE_AUDIO_MAX_FRAME_BYTES = 64 * 1024
 
 async def serve_voice(
-    websocket: WebSocket, *, session_exists, commit_text,
+    websocket: WebSocket, *, commit_text,
     capture_enabled=lambda: False, open_capture=lambda bind: None,
     monotonic=time.monotonic, buffer_owner: str | None = None,
     incoming_max_messages: int = _VOICE_INCOMING_MAX_MESSAGES,
@@ -36,12 +36,11 @@ async def serve_voice(
     ``tmux_send`` integration on commit lands in S3-5.
 
     Query params:
-      bind — existing tmux session name (required)
+      bind — label of the operator's dictation buffer (required)
 
     Gate failures close the connection with WebSocket close code
     1008 (Policy Violation):
       - missing ``bind`` query param
-      - bound tmux session does not exist
       - ``voice.pipe_enabled`` feature flag is disabled
 
     Until WhisperLive (S3-4), binary audio frames are silently
@@ -56,7 +55,6 @@ async def serve_voice(
     from tools.dashboard import voice_whisperlive as voice_wl
     from tools.dashboard import feature_flags
 
-    _tmux_session_exists = session_exists
     _voice_audio_capture_enabled = capture_enabled
     _open_voice_audio_capture = open_capture
     _voice_flow_monotonic = monotonic
@@ -76,15 +74,6 @@ async def serve_voice(
     # tabs omit this query parameter and retain the old automatic reopen path
     # until they reload the versioned static bundle.
     audio_ready_required = websocket.query_params.get("audio_ack") == "1"
-
-    if not _tmux_session_exists(bind):
-        await websocket.send_json({
-            "type": "error",
-            "code": "session_not_found",
-            "message": f"tmux session {bind!r} does not exist",
-        })
-        await websocket.close(code=1008, reason="bind session not found")
-        return
 
     if not feature_flags.is_enabled("voice.pipe_enabled"):
         await websocket.send_json({

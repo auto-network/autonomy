@@ -103,7 +103,6 @@ def test_concurrent_streams_keep_transcripts_and_disconnects_independent(gateway
             self.ready = False
 
     monkeypatch.setattr(gateway.unlock_routes, "verify_session_token", lambda token: {"sid": token})
-    monkeypatch.setattr(gateway, "session_exists", lambda bind: True)
     monkeypatch.setattr(gateway.feature_flags, "is_enabled", lambda name: name == "voice.pipe_enabled")
     monkeypatch.setattr(voice_buffer, "MANAGER", voice_buffer.BufferManager())
     monkeypatch.setattr(voice_whisperlive, "WhisperLiveClient", Transcriber)

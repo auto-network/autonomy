@@ -50,14 +50,6 @@ def valid_origin(origin: str, host: str) -> bool:
         return False
 
 
-def session_exists(bind: str) -> bool:
-    # The persisted lifecycle table remains readable through dashboard downtime.
-    # No Docker socket or host tmux socket is granted to the voice service.
-    from tools.dashboard.dao.dashboard_db import get_session
-    row = get_session(bind)
-    return bool(row and row.get("state") not in {"ENDED", "FAILED"})
-
-
 async def commit_text(bind: str, text: str) -> None:
     # The dashboard mints it into its ramfs key cache; this container sees
     # only that subdirectory, read-only (docker-compose.yml, auto-es7ja).
@@ -100,12 +92,11 @@ async def voice_socket(websocket):
         )
         await websocket.close(code=4401)
         return
-    bind_exists = await asyncio.to_thread(session_exists, websocket.query_params.get("bind", ""))
     feature_flags.invalidate_cache(all_orgs=True)
     # Signed login sid isolates concurrent operators even when they choose the
     # same delivery session. Never accept the buffer owner from query parameters.
     await serve_voice(
-        websocket, session_exists=lambda bind: bind_exists, commit_text=commit_text,
+        websocket, commit_text=commit_text,
         buffer_owner=identity["sid"],
     )
 

@@ -85,11 +85,6 @@ def voice_route_env(test_client, monkeypatch):
     the stub via monkeypatch.setattr inside the test body."""
     from tools.dashboard import server, feature_flags, voice_buffer, voice_whisperlive
 
-    known_sessions = {"auto-test-designer", "auto-test-validator"}
-
-    def fake_tmux_exists(name):
-        return name in known_sessions
-
     flag_state = {"voice.pipe_enabled": True}
     flag_calls: list[str] = []
 
@@ -97,7 +92,6 @@ def voice_route_env(test_client, monkeypatch):
         flag_calls.append(name)
         return flag_state.get(name, False)
 
-    monkeypatch.setattr(server, "_tmux_session_exists", fake_tmux_exists)
     monkeypatch.setattr(feature_flags, "is_enabled", fake_is_enabled)
 
     # Each test gets a clean buffer manager so cross-test state can't
@@ -133,7 +127,6 @@ def voice_route_env(test_client, monkeypatch):
 
     return {
         "client": test_client,
-        "known_sessions": known_sessions,
         "flag_state": flag_state,
         "flag_calls": flag_calls,
         "manager": fresh_manager,
@@ -178,15 +171,17 @@ def test_ws_voice_rejects_missing_bind_param(voice_route_env):
             ws.receive_text()
 
 
-def test_ws_voice_rejects_unknown_session(voice_route_env):
+def test_ws_voice_accepts_a_session_on_another_machine(voice_route_env):
+    """``bind`` labels the buffer; the text is sent through /api/session/send.
+
+    A session on another machine (``name@machine``) is not in this machine's
+    session list, and dictation must still connect while viewing it.
+    """
     client = voice_route_env["client"]
-    with client.websocket_connect("/ws/voice?bind=session-does-not-exist") as ws:
-        err = ws.receive_json()
-        assert err["type"] == "error"
-        assert err["code"] == "session_not_found"
-        assert "session-does-not-exist" in err["message"]
-        with pytest.raises(Exception):
-            ws.receive_text()
+    with client.websocket_connect("/ws/voice?bind=auto-elsewhere%40571d62ab") as ws:
+        ws.send_text(json.dumps({"type": "start"}))
+        _receive_voice_state(ws)
+        ws.send_text(json.dumps({"type": "end"}))
 
 
 def test_ws_voice_rejects_when_flag_disabled(voice_route_env):

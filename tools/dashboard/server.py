@@ -12877,8 +12877,7 @@ async def ws_voice(websocket: WebSocket):
     from tools.dashboard.tmux_send import tmux_send_awaited
 
     await serve_voice(
-        websocket, session_exists=_tmux_session_exists,
-        commit_text=tmux_send_awaited,
+        websocket, commit_text=tmux_send_awaited,
         capture_enabled=_voice_audio_capture_enabled,
         open_capture=_open_voice_audio_capture,
         monotonic=_voice_flow_monotonic,
