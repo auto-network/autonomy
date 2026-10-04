@@ -1,6 +1,7 @@
 /**
  * mountTerminal — attach an xterm.js instance to a DOM container and bridge
- * it to the dashboard /ws/terminal endpoint.
+ * it to the session's terminal routes (openTerminalLink: an event stream out,
+ * input posts in -- the same for a session here or on another machine).
  *
  * Extracted from app.js renderTerminal() so the same bridge can be reused
  * by the session viewer's terminal-toggle overlay without duplicating the
@@ -16,7 +17,7 @@
  *   onStatus(state, message) — fires on 'connecting' | 'connected' |
  *     'disconnected' | 'error' transitions. Callers that want status pills
  *     pass a handler; others ignore.
- *   onOpen() — fires after the WebSocket opens and initial dimensions are
+ *   onOpen() — fires once the terminal stream is attached and initial dimensions are
  *     sent (the /terminal page uses it to refresh the pill bar).
  */
 /**
@@ -174,6 +175,94 @@
     };
   }
 
+  function b64Bytes(text) {
+    var raw = atob(text);
+    var out = new Uint8Array(raw.length);
+    for (var i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+    return out;
+  }
+
+  // A session's terminal over two plain HTTP routes, the same for a session
+  // here or on another machine (name@machine reaches that machine):
+  //   GET  /api/terminal/<s>/stream -- server-sent events: `attached` {id},
+  //        `data` (base64 output), `exit`. One tmux attach per stream.
+  //   POST /api/terminal/<s>/input  -- {id, data} keystrokes, {id, rows, cols}.
+  // Keystrokes are batched (~8 ms) and sent strictly in order. A dropped
+  // stream reconnects by itself (EventSource) as a fresh attach; tmux redraws.
+  // handlers: onOpen(info), onData(Uint8Array), onClose(reason), onStatus(s).
+  window.openTerminalLink = function (tmuxName, handlers, dims) {
+    handlers = handlers || {};
+    var base = '/api/terminal/' + encodeURIComponent(tmuxName);
+    var size = dims || { rows: 40, cols: 120 };
+    var id = null, closed = false, pending = '', timer = null, posting = false;
+    var es = new EventSource(base + '/stream?rows=' + size.rows + '&cols=' + size.cols);
+
+    function post(body) {
+      return fetch(base + '/input', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(Object.assign({ id: id }, body)),
+      });
+    }
+    function flush() {
+      timer = null;
+      if (posting || !id || !pending) return;
+      var data = pending;
+      pending = '';
+      posting = true;
+      post({ data: data }).catch(function () {}).then(function () {
+        posting = false;
+        if (pending) flush();
+      });
+    }
+
+    es.addEventListener('attached', function (e) {
+      var info = {};
+      try { info = JSON.parse(e.data); } catch (_) {}
+      id = info.id || null;
+      if (handlers.onOpen) handlers.onOpen(info);
+      if (id) post({ rows: size.rows, cols: size.cols }).catch(function () {});
+      flush();
+    });
+    es.addEventListener('data', function (e) {
+      if (handlers.onData) handlers.onData(b64Bytes(e.data));
+    });
+    es.addEventListener('exit', function () {
+      closed = true;
+      id = null;
+      es.close();
+      if (handlers.onClose) handlers.onClose('exit');
+    });
+    es.onerror = function () {
+      if (closed) return;
+      id = null;               // that attachment is gone; the next one is announced
+      if (es.readyState === EventSource.CLOSED) {
+        closed = true;
+        if (handlers.onClose) handlers.onClose('error');
+      } else if (handlers.onStatus) {
+        handlers.onStatus('reconnecting');
+      }
+    };
+
+    return {
+      send: function (data) {
+        if (closed) return;
+        pending += data;
+        if (!timer) timer = setTimeout(flush, 8);
+      },
+      resize: function (rows, cols) {
+        size = { rows: rows, cols: cols };
+        if (id) post({ rows: rows, cols: cols }).catch(function () {});
+      },
+      isOpen: function () { return !!id && !closed; },
+      close: function () {
+        closed = true;
+        id = null;
+        try { es.close(); } catch (_) {}
+      },
+    };
+  };
+
   window.mountTerminal = function (container, tmuxName, options) {
     options = options || {};
     var onStatus = options.onStatus || function () {};
@@ -204,36 +293,23 @@
     try { fitAddon.fit(); } catch (e) {}
     var removeTouchScrollBridge = installTouchScrollBridge(container, term);
 
-    var proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    var wsUrl = proto + '//' + location.host + '/ws/terminal?attach=' + encodeURIComponent(tmuxName);
-    var ws = new WebSocket(wsUrl);
+    var link = window.openTerminalLink(tmuxName, {
+      onOpen: function (info) {
+        onStatus('connected', info && info.read_only ? 'connected (read-only)' : 'connected');
+        try { onOpen(); } catch (e) {}
+        try { term.focus(); } catch (e) {}
+      },
+      onData: function (bytes) { term.write(bytes); },
+      onStatus: function (state) { onStatus(state, state + '...'); },
+      onClose: function () {
+        onStatus('disconnected', 'disconnected');
+        try {
+          term.write('\r\n\x1b[90m--- session ended ---\x1b[0m\r\n');
+        } catch (e) {}
+      },
+    }, fitAddon.proposeDimensions() || undefined);
 
-    ws.onopen = function () {
-      onStatus('connected', 'connected');
-      var dims = fitAddon.proposeDimensions();
-      if (dims) ws.send('\x1b[8;' + dims.rows + ';' + dims.cols + 't');
-      try { onOpen(); } catch (e) {}
-      try { term.focus(); } catch (e) {}
-    };
-
-    ws.onmessage = function (e) {
-      term.write(e.data);
-    };
-
-    ws.onclose = function () {
-      onStatus('disconnected', 'disconnected');
-      try {
-        term.write('\r\n\x1b[90m--- session ended ---\x1b[0m\r\n');
-      } catch (e) {}
-    };
-
-    ws.onerror = function () {
-      onStatus('error', 'error');
-    };
-
-    term.onData(function (data) {
-      if (ws.readyState === WebSocket.OPEN) ws.send(data);
-    });
+    term.onData(function (data) { link.send(data); });
 
     // ── Clipboard: selection → clipboard (Shift-select bypass of tmux mouse) ──
     function copyToClipboard(text) {
@@ -265,9 +341,7 @@
     function pasteFromClipboard() {
       if (!navigator.clipboard) return;
       navigator.clipboard.readText().then(function (text) {
-        if (text && ws.readyState === WebSocket.OPEN) {
-          ws.send(bracketPaste(text));
-        }
+        if (text) link.send(bracketPaste(text));
       }).catch(function (err) {
         console.warn('Clipboard read failed:', err && err.message);
       });
@@ -292,29 +366,26 @@
         if (!entry || entry.contentRect.width === 0 || entry.contentRect.height === 0) return;
         try { fitAddon.fit(); } catch (e) {}
         var dims = fitAddon.proposeDimensions();
-        if (dims && ws.readyState === WebSocket.OPEN) {
-          ws.send('\x1b[8;' + dims.rows + ';' + dims.cols + 't');
-        }
+        if (dims) link.resize(dims.rows, dims.cols);
       });
       resizeObs.observe(container);
     }
 
     return {
       term: term,
-      ws: ws,
+      link: link,
+      isOpen: function () { return link.isOpen(); },
       fitAddon: fitAddon,
       dispose: function () {
         try { removeTouchScrollBridge(); } catch (e) {}
         try { if (resizeObs) resizeObs.disconnect(); } catch (e) {}
-        try { ws.close(); } catch (e) {}
+        try { link.close(); } catch (e) {}
         try { term.dispose(); } catch (e) {}
       },
       fit: function () {
         try { fitAddon.fit(); } catch (e) {}
         var dims = fitAddon.proposeDimensions();
-        if (dims && ws.readyState === WebSocket.OPEN) {
-          ws.send('\x1b[8;' + dims.rows + ';' + dims.cols + 't');
-        }
+        if (dims) link.resize(dims.rows, dims.cols);
       },
     };
   };

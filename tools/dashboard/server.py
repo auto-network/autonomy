@@ -6,7 +6,6 @@ Every view the dashboard shows, an agent can also produce via CLI.
 
 import asyncio
 import contextlib
-import fcntl
 import functools
 import hashlib
 import hmac
@@ -14,16 +13,13 @@ import json
 import logging
 import mimetypes
 import os
-import pty
 import re
 import shlex
 import signal
 import sqlite3
 from tools.graph import sqlite_defaults
-import struct
 import subprocess
 import sys
-import termios
 import pickle
 import threading
 import weakref
@@ -71,7 +67,7 @@ from starlette.background import BackgroundTask
 from starlette.middleware import Middleware
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.middleware.gzip import GZipMiddleware
-from starlette.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
+from starlette.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response, StreamingResponse
 from starlette.routing import Route, Mount, WebSocketRoute
 from starlette.staticfiles import StaticFiles
 from starlette.templating import Jinja2Templates
@@ -12521,9 +12517,34 @@ async def api_upload(request):
     uploads = [u for u in uploads if u is not None]
     if not uploads:
         return JSONResponse({"error": "file field is required"}, status_code=400)
+    return await _store_uploads(uploads, target_dir_param=(form.get("path") or "").strip(),
+                                tmux_session=(form.get("tmux_session") or "").strip())
 
-    target_dir_param = (form.get("path") or "").strip()
-    tmux_session = (form.get("tmux_session") or "").strip()
+
+@remote_api.remote("fleet", "org", session_field="tmux_name", check_is_owner=True)
+async def api_session_upload(request):
+    """POST /api/session/{tmux_name}/upload -- attach files to a session.
+
+    Multipart, ``file`` (one or more); the same answer as /api/upload with
+    ``tmux_session``. The session is in the PATH so a name@machine address
+    runs this route on the session's machine (remote_api): the file lands in
+    the session's run directory there, where the session can read it.
+    """
+    try:
+        form = await _parse_form_data(request)
+    except Exception:
+        return JSONResponse({"error": "invalid multipart form"}, status_code=400)
+    uploads = [u for u in (form.getlist("file") if hasattr(form, "getlist")
+                           else [form.get("file")]) if u is not None]
+    if not uploads:
+        return JSONResponse({"error": "file field is required"}, status_code=400)
+    return await _store_uploads(uploads, target_dir_param="",
+                                tmux_session=request.path_params["tmux_name"])
+
+
+async def _store_uploads(uploads, *, target_dir_param: str, tmux_session: str):
+    """Write *uploads* to *target_dir_param* (repo-relative), else the
+    session's run directory, else data/uploads; the upload answer."""
     if target_dir_param:
         target_dir = (_REPO_ROOT / target_dir_param).resolve()
         if not str(target_dir).startswith(str(_REPO_ROOT)):
@@ -12694,156 +12715,110 @@ def _detect_terminal_type(tmux_name: str) -> dict:
     return {"cmd": detected_cmd, "env": detected_env}
 
 
-async def ws_terminal(websocket: WebSocket):
-    """WebSocket endpoint that bridges xterm.js to an existing tmux session.
-
-    This endpoint is ATTACH-ONLY — session creation happens via
-    POST /api/session/create.  Requests without `?attach=` are rejected.
-
-    The WebSocket just bridges PTY I/O and forwards resize events; the tmux
-    session persists across attaches so users can disconnect and reconnect.
-
-    Query params:
-      attach — existing tmux session name to attach to (required)
-    """
-    await websocket.accept()
-
-    params = websocket.query_params
-    attach = params.get("attach")
-    logger.info("ws_terminal: connect  attach=%s", attach)
-
-    if not attach:
-        await websocket.send_text(
-            "\r\n\x1b[31mws_terminal requires ?attach=<tmux_name>; "
-            "use POST /api/session/create to start a new session\x1b[0m\r\n",
-        )
-        await websocket.close()
-        return
-
-    if not _tmux_session_exists(attach):
-        await websocket.send_text(f"\r\n\x1b[31mSession '{attach}' not found\x1b[0m\r\n")
-        await websocket.close()
-        return
-    tmux_name = attach
-
-    # Ensure tmux mouse mode is on for reattached sessions so scroll
-    # wheel triggers tmux copy-mode (scrollback lives in tmux, not xterm.js).
-    # Users hold Shift to select text at the browser level.
-    await asyncio.to_thread(subprocess.run, tmux_route.argv(tmux_name, "set-option", "-t", tmux_name, "mouse", "on"),
-                    capture_output=True)
-    await asyncio.to_thread(subprocess.run, tmux_route.argv(tmux_name, "set-option", "-t", tmux_name, "set-clipboard", "on"),
-                    capture_output=True)
-    await asyncio.to_thread(subprocess.run, tmux_route.argv(tmux_name, "set-option", "-t", tmux_name, "allow-passthrough", "on"),
-                    capture_output=True)
-
-    # Ensure session is tracked in DB for sessions not yet registered
-    # (e.g. after a server restart where tmux outlived the monitor).
+async def _terminal_prepare(tmux_name: str) -> None:
+    """What attaching a viewer's terminal has always set up: tmux mouse,
+    clipboard and passthrough, and a monitor row for a session the dashboard
+    did not launch."""
+    for option, value in (("mouse", "on"), ("set-clipboard", "on"),
+                          ("allow-passthrough", "on")):
+        await asyncio.to_thread(
+            subprocess.run,
+            tmux_route.argv(tmux_name, "set-option", "-t", tmux_name, option, value),
+            capture_output=True)
     if not dashboard_db.session_exists(tmux_name):
         info = _detect_terminal_type(tmux_name)
         stype = "container" if info["env"] == "container" else "host"
         try:
             await session_monitor.register(
-                tmux_name=tmux_name,
-                session_type=stype,
-                project="unknown",
-            )
+                tmux_name=tmux_name, session_type=stype, project="unknown")
         except Exception:
             pass  # already exists
 
-    # Now attach to the tmux session via a PTY
-    master_fd, slave_fd = pty.openpty()
-    winsize = struct.pack("HHHH", 40, 120, 0, 0)
-    fcntl.ioctl(master_fd, termios.TIOCSWINSZ, winsize)
 
-    # Never fork this process on the event loop, and never with a Python
-    # callback in the child. ``preexec_fn=os.setsid`` forced CPython onto the
-    # fork() path with the GIL held for the whole fork: on 2026-09-29 22:14:51Z
-    # that fork of the 2 GB, 40-thread worker stalled and every thread of the
-    # dashboard was silent for eleven minutes until the operator restarted the
-    # container (auto-vrw8h-adjacent incident, /workspace/output/freeze-analysis.txt).
-    # ``start_new_session=True`` does the setsid in the child without Python, so
-    # CPython takes the vfork/posix_spawn path; ``to_thread`` keeps even a slow
-    # fork off the loop.
-    proc = await asyncio.to_thread(
-        subprocess.Popen,
-        tmux_route.argv(tmux_name, "attach-session", "-t", tmux_name),
-        stdin=slave_fd,
-        stdout=slave_fd,
-        stderr=slave_fd,
-        env={**os.environ, "TERM": "xterm-256color"},
-        start_new_session=True,
-        close_fds=True,
-    )
-    os.close(slave_fd)
+def _terminal_refused(request):
+    """A terminal is the operator's, never an agent's: a tmux client can open
+    windows outside its session (a host shell). A caller here needs global
+    operator authority -- the browser's dashboard session -- as /ws/terminal
+    did behind the human gate; a remote caller was decided before forwarding
+    (remote_api.authorize_forward) and arrives proved."""
+    if (getattr(request, "scope", None) or {}).get(remote_api.SCOPE_KEY) is not None:
+        return None
+    return api_auth.require_global_api_authority(request)
 
-    flags = fcntl.fcntl(master_fd, fcntl.F_GETFL)
-    fcntl.fcntl(master_fd, fcntl.F_SETFL, flags | os.O_NONBLOCK)
 
-    alive = True
+def _terminal_read_only(request) -> bool:
+    """An organization member's terminal is read-only (decision
+    graph://7b5284be-483); the operator's own machines get it whole."""
+    caller = (getattr(request, "scope", None) or {}).get(remote_api.SCOPE_KEY)
+    return caller is not None and caller.kind == remote_api.ORG
 
-    async def read_pty():
-        nonlocal alive
-        try:
-            while alive:
-                await asyncio.sleep(0.02)
-                try:
-                    data = os.read(master_fd, 65536)
-                    if data:
-                        await websocket.send_text(data.decode("utf-8", errors="replace"))
-                except BlockingIOError:
-                    continue
-                except OSError:
-                    break
-                if proc.poll() is not None:
-                    break
-        except Exception:
-            pass
-        alive = False
 
-    reader_task = asyncio.create_task(read_pty())
+@remote_api.remote("fleet", "org", session_field="tmux_name")
+async def api_terminal_stream(request):
+    """GET /api/terminal/{tmux_name}/stream?rows=&cols= -- the session's
+    terminal as server-sent events (terminal_stream): ``attached`` names the
+    attachment, ``data`` carries base64 output, ``exit`` ends it. Closing the
+    stream detaches; the tmux session keeps running."""
+    from tools.dashboard import terminal_stream
 
+    refused = _terminal_refused(request)
+    if refused is not None:
+        return refused
+    tmux_name = request.path_params["tmux_name"]
+    if not _TMUX_NAME_RE.match(tmux_name):
+        return JSONResponse({"error": "invalid session name"}, status_code=400)
     try:
-        while alive:
-            msg = await websocket.receive()
-            if msg["type"] == "websocket.disconnect":
-                break
-            if "text" in msg:
-                data = msg["text"]
-                if data.startswith("\x1b[8;"):
-                    try:
-                        parts = data[4:-1].split(";")
-                        rows, cols = int(parts[0]), int(parts[1])
-                        ws_bytes = struct.pack("HHHH", rows, cols, 0, 0)
-                        fcntl.ioctl(master_fd, termios.TIOCSWINSZ, ws_bytes)
-                        os.kill(proc.pid, signal.SIGWINCH)
-                    except (ValueError, IndexError, OSError):
-                        pass
-                else:
-                    try:
-                        os.write(master_fd, data.encode("utf-8"))
-                    except OSError:
-                        break
-            elif "bytes" in msg:
-                try:
-                    os.write(master_fd, msg["bytes"])
-                except OSError:
-                    break
-    except Exception:
-        pass
-    finally:
-        alive = False
-        reader_task.cancel()
-        # DON'T kill the tmux session — it persists for reconnection
-        # Just detach by killing the attach process
+        exists = await asyncio.to_thread(_tmux_session_exists, tmux_name)
+    except FileNotFoundError:
+        return JSONResponse({"error": "tmux is not available in this environment"},
+                            status_code=503)
+    if not exists:
+        return JSONResponse({"error": f"tmux session '{tmux_name}' not found"},
+                            status_code=404)
+    rows = terminal_stream.clamp(request.query_params.get("rows"), 40)
+    cols = terminal_stream.clamp(request.query_params.get("cols"), 120)
+    await _terminal_prepare(tmux_name)
+    att = await asyncio.to_thread(terminal_stream.open_attachment, tmux_name, rows, cols,
+                                  read_only=_terminal_read_only(request))
+    return StreamingResponse(terminal_stream.events(att), media_type="text/event-stream",
+                             headers={"cache-control": "no-store"})
+
+
+@remote_api.remote("fleet", "org", session_field="tmux_name")
+async def api_terminal_input(request):
+    """POST /api/terminal/{tmux_name}/input -- ``{id, data?, rows?, cols?}``:
+    keystrokes (UTF-8 text) and/or a resize for one attachment of this
+    session. A read-only attachment takes resizes only."""
+    from tools.dashboard import terminal_stream
+
+    refused = _terminal_refused(request)
+    if refused is not None:
+        return refused
+    tmux_name = request.path_params["tmux_name"]
+    try:
+        body = await request.json()
+    except ValueError:
+        body = None
+    if not isinstance(body, dict):
+        return JSONResponse({"error": "a JSON object is required"}, status_code=400)
+    att = terminal_stream.ATTACHMENTS.get(str(body.get("id") or ""))
+    if att is None or att.tmux_name != tmux_name:
+        return JSONResponse({"error": "no such terminal attachment"}, status_code=404)
+    if body.get("rows") is not None and body.get("cols") is not None:
+        terminal_stream.resize(att, terminal_stream.clamp(body["rows"], 40),
+                               terminal_stream.clamp(body["cols"], 120))
+    data = body.get("data")
+    if data:
+        if att.read_only or _terminal_read_only(request):
+            return JSONResponse({"error": "this terminal is read-only"}, status_code=403)
+        raw = str(data).encode("utf-8")
+        if len(raw) > terminal_stream.MAX_INPUT_BYTES:
+            return JSONResponse({"error": "input too large"}, status_code=413)
         try:
-            proc.terminate()
-            proc.wait(timeout=2)
-        except Exception:
-            pass
-        try:
-            os.close(master_fd)
-        except OSError:
-            pass
+            await terminal_stream.write(att, raw)
+        except (OSError, TimeoutError) as exc:
+            return JSONResponse({"error": f"terminal input failed: {exc}"}, status_code=409)
+    return JSONResponse({"ok": True})
 
 
 def _voice_audio_capture_enabled() -> bool:
@@ -22911,7 +22886,6 @@ routes = [
     # DASHBOARD_MOCK — suppressed in production (auto-1wwpf.6).
 
     # WebSocket
-    WebSocketRoute("/ws/terminal", ws_terminal),
     *([] if voice_service_config.enabled() else [WebSocketRoute("/ws/voice", ws_voice)]),
     *voice_commit_routes.ROUTES,
 
@@ -23047,6 +23021,8 @@ routes = [
     Route("/api/worktrees/{session}/cleanup", api_worktree_cleanup, methods=["POST"]),
     Route("/api/dao/bead/{id}", api_dao_bead),
     Route("/api/terminals", api_terminals),
+    Route("/api/terminal/{tmux_name}/stream", api_terminal_stream, methods=["GET"]),
+    Route("/api/terminal/{tmux_name}/input", api_terminal_input, methods=["POST"]),
     Route("/api/terminal/{id}/kill", api_terminal_kill, methods=["POST"]),
     Route("/api/terminal/{id}/rename", api_terminal_rename, methods=["POST"]),
     Route("/api/primer/{id}", api_primer),
@@ -23119,6 +23095,7 @@ routes = [
     Route("/api/session/{project}/{session_id}/send", api_session_send, methods=["POST"]),
     Route("/api/voiceover/ask", api_voiceover_ask, methods=["POST"]),
     Route("/api/upload", api_upload, methods=["POST"]),
+    Route("/api/session/{tmux_name}/upload", api_session_upload, methods=["POST"]),
     Route("/api/timeline", api_timeline),
     Route("/api/timeline/stats", api_timeline_stats),
     Route("/api/version", api_version),

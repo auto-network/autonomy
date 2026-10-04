@@ -748,9 +748,11 @@
 
           var form = new FormData();
           form.append('file', file);
-          form.append('tmux_session', tmux);
           (function (attId) {
-            _sendFetch('/api/upload', { method: 'POST', body: form })
+            // The session's own upload route: name@machine lands the file
+            // on the session's machine, where the session can read it.
+            _sendFetch('/api/session/' + encodeURIComponent(tmux) + '/upload',
+                       { method: 'POST', body: form })
               .then(function (r) { return r.json(); })
               .then(function (data) {
                 var found = self.attachments.find(function (a) { return a.id === attId; });

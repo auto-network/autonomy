@@ -158,6 +158,11 @@ class ParitySim:
             self.app, method, path, body=body, headers=headers)
         return Answer(status, hdrs, out)
 
+    async def open_stream(self, template: str, where: str, *, name: str | None = None):
+        """A GET whose response streams (server-sent events): a
+        :class:`Stream` to read events from as they arrive and close."""
+        return await Stream.open(self.app, self.path(template, where, name))
+
     async def both(self, method: str, template: str, *, before=None,
                    **kw) -> tuple[Answer, Answer]:
         """The same call, local view first, then the remote view. Each
@@ -214,6 +219,89 @@ class ParitySim:
 
     def same(self, local: Answer, remote: Answer) -> bool:
         return not self.differences(local, remote)
+
+
+class Stream:
+    """One streamed HTTP response read as it is produced, like a browser's
+    EventSource; ``close()`` is the browser going away."""
+
+    def __init__(self):
+        import asyncio
+
+        self.status = None
+        self.chunks: asyncio.Queue = asyncio.Queue()
+        self.gone = asyncio.Event()
+        self.task = None
+        self._text = ""
+
+    @classmethod
+    async def open(cls, app, path: str) -> "Stream":
+        import asyncio
+        from urllib.parse import urlsplit
+
+        self = cls()
+        started = asyncio.get_running_loop().create_future()
+        sent = False
+
+        async def receive():
+            nonlocal sent
+            if not sent:
+                sent = True
+                return {"type": "http.request", "body": b"", "more_body": False}
+            await self.gone.wait()
+            return {"type": "http.disconnect"}
+
+        async def send(message):
+            if message["type"] == "http.response.start":
+                self.status = message["status"]
+                if not started.done():
+                    started.set_result(None)
+            elif message["type"] == "http.response.body":
+                if message.get("body"):
+                    self.chunks.put_nowait(message["body"])
+                if not message.get("more_body"):
+                    self.chunks.put_nowait(None)
+
+        parts = urlsplit(path)
+        scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1",
+                 "method": "GET", "scheme": "https", "path": parts.path,
+                 "raw_path": parts.path.encode(), "root_path": "",
+                 "query_string": parts.query.encode(),
+                 "headers": [(b"host", b"localhost"), (b"accept", b"text/event-stream")],
+                 "client": ("127.0.0.1", 1), "server": ("localhost", 443)}
+        self.task = asyncio.get_running_loop().create_task(app(scope, receive, send))
+        await asyncio.wait_for(started, 10)
+        return self
+
+    async def event(self, timeout: float = 5.0) -> tuple[str, str] | None:
+        """The next server-sent event as (name, data); None at the end."""
+        import asyncio
+
+        while "\n\n" not in self._text:
+            chunk = await asyncio.wait_for(self.chunks.get(), timeout)
+            if chunk is None:
+                return None
+            self._text += chunk.decode("utf-8", "replace")
+        block, self._text = self._text.split("\n\n", 1)
+        name, data = "message", []
+        for line in block.splitlines():
+            if line.startswith("event:"):
+                name = line[6:].strip()
+            elif line.startswith("data:"):
+                data.append(line[5:].strip())
+            elif line.startswith(":"):
+                return await self.event(timeout)      # a keepalive comment
+        return name, "\n".join(data)
+
+    async def close(self) -> None:
+        import asyncio
+
+        self.gone.set()
+        if self.task is not None:
+            try:
+                await asyncio.wait_for(self.task, 5)
+            except Exception:
+                self.task.cancel()
 
 
 def _multipart(form: dict, address: str) -> tuple[bytes, str]:

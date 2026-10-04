@@ -1256,7 +1256,7 @@ async function renderStreamFragment() {
 // ── Chat With Panel ─────────────────────────────────────────
 
 let _chatWithTerm = null;
-let _chatWithWs = null;
+let _chatWithWs = null;   // the terminal link (openTerminalLink)
 let _chatWithFitAddon = null;
 let _chatWithResizeObs = null;
 let _chatWithCollapsed = false;
@@ -1314,50 +1314,39 @@ function connectChatWithTerminal(sessionName) {
   _chatWithResizeObs = new ResizeObserver(() => { if (_chatWithFitAddon) _chatWithFitAddon.fit(); });
   _chatWithResizeObs.observe(container);
 
-  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const wsUrl = `${proto}//${location.host}/ws/terminal?attach=${encodeURIComponent(sessionName)}`;
-  const ws = new WebSocket(wsUrl);
-  _chatWithWs = ws;
-
-  ws.onopen = () => {
+  const setStatus = (text, cls, showReconnect) => {
     if (page) {
-      page.setChatWithStatus('connected', 'text-xs text-green-400 ml-2');
-      page.setReconnectVisible(false);
+      page.setChatWithStatus(text, cls);
+      page.setReconnectVisible(showReconnect);
     } else {
       const statusEl = document.getElementById('chatwith-status');
       const reconnectBtn = document.getElementById('chatwith-reconnect-btn');
-      if (statusEl) { statusEl.textContent = 'connected'; statusEl.className = 'text-xs text-green-400 ml-2'; }
-      if (reconnectBtn) reconnectBtn.style.display = 'none';
-    }
-    const dims = fitAddon.proposeDimensions();
-    if (dims) ws.send(`\x1b[8;${dims.rows};${dims.cols}t`);
-    term.focus();
-  };
-  ws.onmessage = (e) => term.write(e.data);
-  ws.onclose = () => {
-    if (page) {
-      page.setChatWithStatus('disconnected', 'text-xs text-red-400 ml-2');
-      page.setReconnectVisible(true);
-    } else {
-      const statusEl = document.getElementById('chatwith-status');
-      const reconnectBtn = document.getElementById('chatwith-reconnect-btn');
-      if (statusEl) { statusEl.textContent = 'disconnected'; statusEl.className = 'text-xs text-red-400 ml-2'; }
-      if (reconnectBtn) reconnectBtn.style.display = '';
-    }
-    term.write('\r\n\x1b[90m--- disconnected ---\x1b[0m\r\n');
-  };
-  ws.onerror = () => {
-    if (page) {
-      page.setChatWithStatus('error', 'text-xs text-red-400 ml-2');
-      page.setReconnectVisible(true);
-    } else {
-      const statusEl = document.getElementById('chatwith-status');
-      const reconnectBtn = document.getElementById('chatwith-reconnect-btn');
-      if (statusEl) { statusEl.textContent = 'error'; statusEl.className = 'text-xs text-red-400 ml-2'; }
-      if (reconnectBtn) reconnectBtn.style.display = '';
+      if (statusEl) { statusEl.textContent = text; statusEl.className = cls; }
+      if (reconnectBtn) reconnectBtn.style.display = showReconnect ? '' : 'none';
     }
   };
-  term.onData((data) => { if (ws.readyState === WebSocket.OPEN) ws.send(data); });
+  const link = window.openTerminalLink(sessionName, {
+    onOpen: () => {
+      setStatus('connected', 'text-xs text-green-400 ml-2', false);
+      term.focus();
+    },
+    onData: (bytes) => term.write(bytes),
+    onStatus: (state) => setStatus(state + '...', 'text-xs text-yellow-400 ml-2', false),
+    onClose: () => {
+      setStatus('disconnected', 'text-xs text-red-400 ml-2', true);
+      term.write('\r\n\x1b[90m--- disconnected ---\x1b[0m\r\n');
+    },
+  }, fitAddon.proposeDimensions() || undefined);
+  _chatWithWs = link;
+  _chatWithResizeObs.disconnect();
+  _chatWithResizeObs = new ResizeObserver(() => {
+    if (!_chatWithFitAddon) return;
+    _chatWithFitAddon.fit();
+    const dims = _chatWithFitAddon.proposeDimensions();
+    if (dims) link.resize(dims.rows, dims.cols);
+  });
+  _chatWithResizeObs.observe(container);
+  term.onData((data) => link.send(data));
 }
 
 function toggleChatWithPanel() {
@@ -1468,8 +1457,8 @@ async function renderTerminal(cmd, attach) {
   await renderTerminalFragment();
 
   // If we already have an active connection to the requested session, just re-fit
-  if (attach && _activeTermInstance && _activeTermInstance.ws
-      && _activeTermInstance.ws.readyState === WebSocket.OPEN
+  if (attach && _activeTermInstance && _activeTermInstance.isOpen
+      && _activeTermInstance.isOpen()
       && activeTerminalId === attach) {
     _activeTermInstance.fit();
     try { _activeTermInstance.term.focus(); } catch (e) {}

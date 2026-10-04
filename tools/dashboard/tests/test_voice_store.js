@@ -893,9 +893,9 @@ describe('voice store attachments', () => {
     return h;
   }
 
-  it('uploads a picked file to /api/upload with the bound session and stores the returned path', async () => {
+  it("uploads a picked file to the bound session's upload route and stores the returned path", async () => {
     const h = boundStore(async function (url) {
-      if (url === '/api/upload') {
+      if (url === '/api/session/session-a/upload') {
         return { ok: true, async json() {
           return { ok: true, files: [{ path: '/tmp/shot.png', rel_path: '.uploads/shot.png', mime: 'image/png', size: 42 }] };
         } };
@@ -908,10 +908,10 @@ describe('voice store attachments', () => {
     assert.equal(h.store.attachmentsPending, true);
     assert.equal(h.store.canSend, false);
     await flush();
-    const up = h.fetchCalls.find((c) => c.url === '/api/upload');
-    assert.ok(up, 'posted to /api/upload');
+    // The session is in the path, so name@machine reaches the session's machine.
+    const up = h.fetchCalls.find((c) => c.url === '/api/session/session-a/upload');
+    assert.ok(up, "posted to the session's upload route");
     assert.equal(up.init.method, 'POST');
-    assert.equal(up.init.body.get('tmux_session'), 'session-a');
     assert.equal(h.store.attachments[0].path, '/tmp/shot.png');
     assert.equal(h.store.attachments[0].rel_path, '.uploads/shot.png');
     assert.equal(h.store.attachmentsPending, false);

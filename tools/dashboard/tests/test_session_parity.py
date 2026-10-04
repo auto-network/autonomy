@@ -93,10 +93,11 @@ ROWS = [
     Row("identity refresh", "POST", "/api/session/{s}/request-identity-refresh", {}),
     Row("identity refresh (explicit target)", "POST",
         "/api/session/{n}/request-identity-refresh?{m}", {}),
-    Row("composer: attach a file", "POST", "/api/upload",
-        form={"tmux_session": "{s}", "file": ("note.txt", b"attached from the viewer\n")},
-        gap="/api/upload is not @remote and refuses name@machine (400); the viewer's "
-            "composer then stays 'uploading' and Send is dead"),
+    Row("composer: attach a file", "POST", "/api/session/{s}/upload",
+        form={"file": ("note.txt", b"attached from the viewer\n")},
+        before=lambda: _clear_uploads(),
+        expect=("the file in the session's run dir",
+                lambda j: j["ok"] and j["files"][0]["rel_path"].endswith("note.txt"))),
     Row("Design Studio / mission buttons", "POST", "/api/session-contributions",
         {"session_ids": ["{s}"]},
         gap="session-contributions resolves names on this machine only"),
@@ -107,6 +108,16 @@ ROWS = [
     Row("card: topics", "PUT", "/api/session/{s}/topics", {"topics": ["a", "b"]}),
     Row("card: role", "PUT", "/api/session/{s}/role", {"role": "builder"}),
 ]
+
+
+def _clear_uploads() -> None:
+    """A second upload of one name gets a counter; each view uploads fresh."""
+    import shutil
+
+    from tools.dashboard import server
+
+    for run in server.AGENT_RUNS_DIR.glob(f"{SESSION}-*"):
+        shutil.rmtree(run / ".uploads", ignore_errors=True)
 
 
 def _clear_outbound() -> None:
@@ -209,6 +220,8 @@ class EventRow:
     #: ``{u}`` -> its uuid); None means "the session's real registry row".
     data: object = None
     gap: str | None = None
+    #: Fields that name where the event came from on this row only.
+    location: frozenset = frozenset()
 
 
 EVENT_ROWS = [
@@ -232,9 +245,10 @@ EVENT_ROWS = [
              {"id": "ap-1", "kind": "dashboard-access", "session": "{s}"},
              gap="approval:pending is not forwarded (T5b)"),
     # Last: it ends the session. Its event is the monitor's real terminal card.
-    EventRow("session ended", "session:ended", "TERMINAL",
-             gap="Home rewrites the ending's id ('sse-ended:X' locally) to X@machine; "
-                 "tmux_session is right since 09383c770 (asked auto-1004-001157)"),
+    # `id` is location-specific by design: the remote store ends a card by an
+    # id carrying @machine (auto-1004-001157, 2026-10-04); tmux_session is
+    # what must match.
+    EventRow("session ended", "session:ended", "TERMINAL", location=frozenset({"id"})),
 ]
 
 
@@ -270,15 +284,18 @@ async def _event_board(sim: ParitySim) -> list[dict]:
         if remote is None:
             diffs = [f"never reached Home (Home saw {[t for t, _ in got] or 'nothing'})"]
         else:
-            diffs = list(_diff_events(sim, data, remote))
+            diffs = list(_diff_events(sim, data, remote, erow.location))
         out.append({"row": erow, "green": not diffs, "diffs": diffs})
     return out
 
 
-def _diff_events(sim, local, remote):
+def _diff_events(sim, local, remote, location=frozenset()):
     from tools.dashboard.tests.parity_sim import _diff
 
     a, b = sim.normalize(local), sim.normalize(remote)
+    if location and isinstance(a, dict) and isinstance(b, dict):
+        a = {k: v for k, v in a.items() if k not in location}
+        b = {k: v for k, v in b.items() if k not in location}
     return _diff(a, b)
 
 

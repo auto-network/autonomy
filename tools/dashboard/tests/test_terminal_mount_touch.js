@@ -61,14 +61,15 @@ class FakeTerminal {
   dispose() {}
 }
 
-class FakeWebSocket {
+// The terminal's output stream (openTerminalLink); never attaches here.
+class FakeEventSource {
   constructor() {
     this.readyState = 0;
   }
+  addEventListener() {}
   close() {}
-  send() {}
 }
-FakeWebSocket.OPEN = 1;
+FakeEventSource.CLOSED = 2;
 
 class FakeWheelEvent {
   constructor(type, init) {
@@ -94,7 +95,8 @@ function mount() {
         proposeDimensions() { return null; }
       },
     },
-    WebSocket: FakeWebSocket,
+    EventSource: FakeEventSource,
+    fetch: () => Promise.resolve({ ok: true }),
     WheelEvent: FakeWheelEvent,
     window: {},
   };

@@ -200,7 +200,7 @@
                   <span class="sv-term-background-label">^B</span>
                 </button>
               </template>
-              <template x-if="!isRemote && _tmuxSession && isLive">
+              <template x-if="_tmuxSession && isLive">
                 <button class="sv-term-toggle"
                         :class="{ 'active': showTerminal }"
                         @click.stop="toggleTerminal()"

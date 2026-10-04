@@ -11,7 +11,8 @@ the pieces required to swap the chat body for a full-screen xterm view
   3. Entries/input are gated on `!showTerminal` so the toggle actually
      swaps surfaces.
   4. `/static/js/lib/terminal-mount.js` is served and exposes
-     `window.mountTerminal` that opens a /ws/terminal WebSocket.
+     `window.mountTerminal` over the terminal's HTTP routes (an event stream
+     out, input posts in: terminal_stream).
   5. The existing /terminal page still renders unchanged after the
      refactor extracted the xterm bridge into the shared helper.
 
@@ -114,7 +115,8 @@ def test_mount_terminal_lib_served(test_client):
     resp = test_client.get("/static/js/lib/terminal-mount.js")
     assert resp.status_code == 200
     assert 'mountTerminal' in resp.text
-    assert '/ws/terminal' in resp.text
+    assert "'/api/terminal/'" in resp.text
+    assert '/ws/terminal' not in resp.text
 
 
 def test_existing_terminal_page_still_works(test_client):

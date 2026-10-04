@@ -2650,11 +2650,14 @@
           var form = new FormData();
           form.append('file', file);
           var tmux = this._tmuxSession;
-          if (tmux) form.append('tmux_session', tmux);
+          // The session's own upload route: name@machine lands the file on
+          // the session's machine, where the session can read it.
+          var uploadUrl = tmux ? '/api/session/' + encodeURIComponent(tmux) + '/upload'
+                               : '/api/upload';
           var self = this;
           (function(attId) {
             var doFetch = (window.Autonomy && window.Autonomy.fetch) || fetch;
-            doFetch('/api/upload', { method: 'POST', body: form })
+            doFetch(uploadUrl, { method: 'POST', body: form })
               .then(function(r) { return r.json(); })
               .then(function(data) {
                 if (data.ok) {
@@ -2802,7 +2805,7 @@
       // ── Terminal toggle ──────────────────────────────────────────
 
       toggleTerminal() {
-        if (!this._tmuxSession || this.isRemote) return;  // guard: nothing to attach to here
+        if (!this._tmuxSession) return;  // guard: nothing to attach to
         this.showTerminal = !this.showTerminal;
         if (this.showTerminal) {
           var self = this;

@@ -38,7 +38,7 @@ function harness(uploadReply) {
     store(name, obj) { if (obj !== undefined) { stores[name] = obj; return obj; } return stores[name]; },
   };
   const fetchFn = (url) => {
-    if (String(url) === '/api/upload') return uploadReply();
+    if (/\/upload$/.test(String(url))) return uploadReply();
     return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve([]) });
   };
   class FormData { append() {} }
