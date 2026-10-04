@@ -59,11 +59,12 @@ The operator holds the organization `{{ onboarding.org }}`; whether they founded
 - `{{ m.path }}` — {{ m.kind }}, {{ '**read/write**' if m.writable else 'read-only' }}{{ ' — ' ~ m.description if m.description else '' }}
 {% endfor %}
 
-These are shared network storage, not local disk. They are exported NFSv4.2
-with `local_lock=none`, so locking is server-side: SQLite in rollback-journal
-mode with a single writer works. **WAL does not, at any NFS version** — the
-`-shm` file needs mmap coherence NFS cannot provide — and concurrent writers
-to one database remain a bad idea. Check the mount before relying on this.
+Where these live depends on the machine: on some they are shared network
+storage (NFSv4.2 with `local_lock=none`), on others plain local disk. Check
+with `findmnt -T <path>` before relying on either. On NFS, locking is
+server-side: SQLite in rollback-journal mode with a single writer works.
+**WAL does not, at any NFS version** — the `-shm` file needs mmap coherence
+NFS cannot provide — and concurrent writers to one database remain a bad idea.
 {% endif %}
 
 {% if not writable_repos %}
@@ -134,8 +135,10 @@ environment.
 
 ## Docker-in-Docker
 
-A full Docker daemon runs inside this container (storage driver `vfs`,
-`--tls=false`). Use `docker`, `docker compose`, etc. normally. The outer
+A full Docker daemon runs inside this container (`--tls=false`). Its
+storage driver is `overlay2` when the session has its own Docker volume and
+`vfs` (much slower: full copies, no layer sharing) otherwise; check with
+`docker info | grep -i 'storage driver'` rather than assuming. Use `docker`, `docker compose`, etc. normally. The outer
 host's Docker is not visible.
 
 ```bash
