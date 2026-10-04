@@ -424,3 +424,71 @@ describe('exec_command meta badges', () => {
     assert.equal(badges.some((badge) => badge.text === 'Running'), false);
   });
 });
+
+describe('Skill context tiles (graph://57193757-a3b)', () => {
+  const SKILL_ID = 'toolu_skill';
+  const skillUse = () => ({
+    type: 'tool_use', role: 'assistant', tool_name: 'Skill', tool_id: SKILL_ID,
+    input: { skill: 'workflow-authoring' }, timestamp: '2026-10-04T23:22:37.903Z',
+    entry_ref: ref(10),
+  });
+  const ack = () => ({
+    type: 'tool_result', role: 'tool', tool_id: SKILL_ID,
+    content: 'Launching skill: workflow-authoring', is_error: false,
+    timestamp: '2026-10-04T23:22:37.931Z', entry_ref: ref(20),
+  });
+  const body = () => ({
+    type: 'tool_result', role: 'tool', tool_id: SKILL_ID,
+    content: '# Workflow authoring reference\n', is_error: false,
+    result_kind: 'skill_context', estimated_tokens: 27100,
+    timestamp: '2026-10-04T23:22:37.928Z', entry_ref: ref(30),
+  });
+
+  for (const [label, batches] of [
+    ['ack then context', [[skillUse(), ack()], [body()]]],
+    ['context then ack', [[skillUse(), body()], [ack()]]],
+    ['replayed ack after context', [[skillUse(), ack(), body()], [ack()], [ack(), body()]]],
+  ]) {
+    it(`pairs the skill body as the Skill result: ${label}`, () => {
+      const h = makeHarness();
+      const store = h.win.getSessionStore('sess-skill-' + label);
+      for (const entries of batches) h.win.mergeSessionEntries(store, { chain: ['f'], entries });
+      assert.equal(store.resultMap[SKILL_ID].result_kind, 'skill_context');
+      assert.equal(store.entries.some((e) => e.type === 'user'), false);
+    });
+  }
+
+  it('renders the skill name, an approximate token badge, and only a Content view', () => {
+    const h = makeHarness();
+    const entry = skillUse();
+    const ctx = makeRendererContext(h.win, entry, body());
+    const R = h.win.SessionRenderer;
+    assert.equal(R.headline.call(ctx, entry), 'workflow-authoring');
+    assert.equal(R.metaDisplay.call(ctx, entry).some((b) => b.text === '~27.1k tokens'), true);
+    assert.equal(R.expandViewMode.call(ctx, 'k', entry), 'output');
+    R.toggleView.call(ctx, 'k', entry);
+    assert.equal(R.expandViewMode.call(ctx, 'k', entry), 'output');
+    assert.equal(R.expandContent.call(ctx, entry, 'k'), '# Workflow authoring reference\n');
+  });
+
+  it('a Skill with only the launch acknowledgement keeps ordinary behavior', () => {
+    const h = makeHarness();
+    const entry = skillUse();
+    const ctx = makeRendererContext(h.win, entry, ack());
+    const R = h.win.SessionRenderer;
+    assert.equal(R.skillContext.call(ctx, entry), null);
+    assert.equal(R.metaDisplay.call(ctx, entry).length, 0);
+    R.toggleView.call(ctx, 'k', entry);
+    assert.equal(R.expandViewMode.call(ctx, 'k', entry), 'input');
+  });
+
+  it('formats approximate token counts', () => {
+    const f = (n) => makeHarness().win.SessionRenderer.fmtApproxTokens(n);
+    assert.equal(f(999), '~999 tokens');
+    assert.equal(f(1000), '~1k tokens');
+    assert.equal(f(27100), '~27.1k tokens');
+    assert.equal(f(999949), '~999.9k tokens');
+    assert.equal(f(999950), '~1m tokens');
+    assert.equal(f(1250000), '~1.3m tokens');
+  });
+});

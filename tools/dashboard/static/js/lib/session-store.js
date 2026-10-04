@@ -757,6 +757,11 @@ function _registerToolResult(store, entry) {
   if (existing && existing.status === 'completed' && entry.status === 'running') {
     return;
   }
+  // A Skill's injected body outranks its "Launching skill" acknowledgement,
+  // whichever arrives first and however often either is replayed.
+  if (existing && existing.result_kind === 'skill_context' && entry.result_kind !== 'skill_context') {
+    return;
+  }
   if (!existing || existing.result_kind !== 'exec_command' || entry.result_kind === 'exec_command') {
     store.resultMap[entry.tool_id] = entry;
   }

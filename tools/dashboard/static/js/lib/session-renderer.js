@@ -144,6 +144,8 @@
           return (inp.pattern || '') + (inp.path ? ' in ' + this._smartPath(inp.path) : '');
         case 'Glob':
           return inp.pattern || '';
+        case 'Skill':
+          return inp.skill || '';
         case 'Agent':
           return inp.description || inp.prompt?.slice(0, 60) || '';
         case 'TaskCreate': {
@@ -305,6 +307,11 @@
           }
           break;
         }
+        case 'Skill': {
+          const approx = this.skillContext(entry) && this.fmtApproxTokens(result.estimated_tokens);
+          if (approx) badges.push({ text: approx, cls: 'sc-meta-gray' });
+          break;
+        }
         case 'TaskCreate':
           // Leading chip is the tool label; a status badge is redundant at creation.
           break;
@@ -331,7 +338,25 @@
       return !!(result && result.content);
     },
 
+    /** The injected skill body paired to this Skill tool_use, if any. */
+    skillContext(entry) {
+      if (!entry || entry.type !== 'tool_use') return null;
+      const result = this._resultMap[entry.tool_id];
+      return result && result.result_kind === 'skill_context' ? result : null;
+    },
+
+    /** Approximate token badge: ~N tokens, ~N.Nk tokens, ~N.Nm tokens. */
+    fmtApproxTokens(n) {
+      if (typeof n !== 'number' || !isFinite(n) || n < 0) return '';
+      const one = (v) => v.toFixed(1).replace(/\.0$/, '');
+      if (n < 1000) return '~' + Math.round(n) + ' tokens';
+      if (n < 999950) return '~' + one(n / 1000) + 'k tokens';
+      return '~' + one(n / 1000000) + 'm tokens';
+    },
+
     expandViewMode(idx, entry) {
+      // A loaded skill has one view: its content. Input is never addressable.
+      if (this.skillContext(entry)) return 'output';
       const stored = this._expandView[idx];
       if (stored) return stored;
       return this.hasOutput(entry) ? 'output' : 'input';
@@ -339,6 +364,7 @@
 
     toggleView(idx, entry) {
       if (!this.hasOutput(entry)) return; // no output → no toggle
+      if (this.skillContext(entry)) return; // single Content view
       const current = this.expandViewMode(idx, entry);
       this._expandView[idx] = current === 'output' ? 'input' : 'output';
       this._expandView = { ...this._expandView };

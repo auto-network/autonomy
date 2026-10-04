@@ -1109,6 +1109,40 @@ _IMAGE_PLACEHOLDER_RE = re.compile(
 )
 
 
+def _claude_skill_context(raw: dict, content_raw, timestamp: str) -> dict | None:
+    """The injected body of a Claude Skill load, as that Skill's tool result.
+
+    Claude Code writes a Skill tool_use, a "Launching skill: X" tool_result,
+    then the skill body as a separate type=user event marked isMeta,
+    turnCompanion and sourceToolUseID=<the Skill tool id>. Rendered as a user
+    turn, the body masquerades as operator input (graph://57193757-a3b).
+    Only an all-text companion qualifies; anything else keeps its existing
+    handling. The token figure is a byte/4 estimate, not a billed count.
+    """
+    tool_id = raw.get("sourceToolUseID")
+    if (
+        raw.get("isMeta") is not True
+        or raw.get("turnCompanion") is not True
+        or not isinstance(tool_id, str)
+        or not tool_id
+        or not isinstance(content_raw, list)
+        or not content_raw
+        or not all(isinstance(b, dict) and b.get("type") == "text" for b in content_raw)
+    ):
+        return None
+    content = "".join(b.get("text", "") for b in content_raw)
+    return {
+        "type": "tool_result",
+        "role": "tool",
+        "tool_id": tool_id,
+        "content": content,
+        "is_error": False,
+        "result_kind": "skill_context",
+        "estimated_tokens": -(-len(content.encode("utf-8")) // 4),
+        "timestamp": timestamp,
+    }
+
+
 def parse_claude_log_line(line: str) -> dict | list[dict] | None:
     try:
         raw = json.loads(line)
@@ -1181,6 +1215,9 @@ def parse_claude_log_line(line: str) -> dict | list[dict] | None:
 
     message = raw.get("message", {})
     content_raw = message.get("content", "")
+
+    if entry_type == "user" and (skill := _claude_skill_context(raw, content_raw, timestamp)):
+        return skill
 
     if entry_type == "user":
         text = ""

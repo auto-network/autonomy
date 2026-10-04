@@ -13,7 +13,8 @@
      isGroupItemExpanded(dEntry.key, subIdx), toggleGroupItemView(dEntry.key, subIdx),
      groupItemViewMode(dEntry.key, subIdx), groupItemExpandContent(item, dEntry.key, subIdx),
      toggleExpand(idx), metaDisplay(entry), isExpanded(idx), expandViewMode(idx),
-     toggleView(idx), expandContent(entry, idx), sysIconColor(entry), sysIcon(entry),
+     toggleView(idx), expandContent(entry, idx), skillContext(entry),
+     sysIconColor(entry), sysIcon(entry),
      resumeScroll()
 
    Descriptors are resolved via resolveEntry() at render time (no per-entry x-data scope).
@@ -212,13 +213,16 @@
                     <template x-if="!hasTodoAnnotation(resolveEntry(dEntry))">
                       <div>
                         <div class="sc-detail-tabs" @click="toggleView(dEntry.key, resolveEntry(dEntry))">
-                          <span class="sc-detail-tab"
-                                :class="expandViewMode(dEntry.key, resolveEntry(dEntry)) === 'input' ? 'sc-detail-tab-active' : ''"
-                                >Input</span>
+                          <!-- A loaded skill has one view, Content; it never offers Input -->
+                          <template x-if="!skillContext(resolveEntry(dEntry))">
+                            <span class="sc-detail-tab"
+                                  :class="expandViewMode(dEntry.key, resolveEntry(dEntry)) === 'input' ? 'sc-detail-tab-active' : ''"
+                                  >Input</span>
+                          </template>
                           <template x-if="hasOutput(resolveEntry(dEntry))">
                             <span class="sc-detail-tab"
                                   :class="expandViewMode(dEntry.key, resolveEntry(dEntry)) === 'output' ? 'sc-detail-tab-active' : ''"
-                                  >Output</span>
+                                  x-text="skillContext(resolveEntry(dEntry)) ? 'Content' : 'Output'"></span>
                           </template>
                         </div>
                         <template x-if="expandIsDiff(resolveEntry(dEntry), dEntry.key)">

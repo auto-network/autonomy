@@ -1407,3 +1407,67 @@ def test_sender_link_map_rebuilds_once_however_many_threads_ask(monkeypatch):
     release.set()
     rebuilder.join(3)
     assert len(builds) == 2
+
+
+# ── Skill load companion (graph://57193757-a3b) ──────────────────────
+# Claude Code 2.1.284 shape, captured from auto-1004-224603: Skill tool_use,
+# "Launching skill" tool_result, then the body as an isMeta user event.
+
+SKILL_TOOL_ID = "toolu_01D2as9p9hZna29PuMnyp8N4"
+
+
+def _skill_companion(content, **overrides):
+    raw = {
+        "parentUuid": "e0259add", "isSidechain": False, "type": "user",
+        "isMeta": True, "turnCompanion": True, "uuid": "60f502a5",
+        "timestamp": TS, "sourceToolUseID": SKILL_TOOL_ID,
+        "message": {"role": "user", "content": content},
+    }
+    raw.update(overrides)
+    return raw
+
+
+class TestSkillContext:
+    def test_companion_becomes_the_skill_result_not_a_user_turn(self):
+        body = "# Workflow authoring reference\n\nA workflow structures work…\n"
+        entry = _parse_jsonl_entry(_line(_skill_companion([{"type": "text", "text": body}])))
+        assert entry == {
+            "type": "tool_result",
+            "role": "tool",
+            "tool_id": SKILL_TOOL_ID,
+            "content": body,
+            "is_error": False,
+            "result_kind": "skill_context",
+            "estimated_tokens": -(-len(body.encode("utf-8")) // 4),
+            "timestamp": TS,
+        }
+
+    def test_text_blocks_concatenate_byte_for_byte(self):
+        entry = _parse_jsonl_entry(_line(_skill_companion([
+            {"type": "text", "text": "  a\r\n"}, {"type": "text", "text": "b  "},
+        ])))
+        assert entry["content"] == "  a\r\nb  "
+
+    @pytest.mark.parametrize("nbytes,tokens", [(1, 1), (4, 1), (5, 2), (108397, 27100)])
+    def test_estimate_is_ceil_bytes_over_four(self, nbytes, tokens):
+        entry = _parse_jsonl_entry(_line(_skill_companion([{"type": "text", "text": "x" * nbytes}])))
+        assert entry["estimated_tokens"] == tokens
+
+    @pytest.mark.parametrize("overrides", [
+        {"isMeta": False},
+        {"turnCompanion": False},
+        {"turnCompanion": "true"},
+        {"sourceToolUseID": ""},
+        {"sourceToolUseID": None},
+    ])
+    def test_unqualified_events_are_not_skill_context(self, overrides):
+        entry = _parse_jsonl_entry(_line(_skill_companion([{"type": "text", "text": "hi"}], **overrides)))
+        assert not (isinstance(entry, dict) and entry.get("result_kind") == "skill_context")
+
+    def test_mixed_text_and_image_companion_is_not_skill_context(self):
+        entry = _parse_jsonl_entry(_line(_skill_companion([
+            {"type": "text", "text": "see"},
+            {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AA=="}},
+        ])))
+        entries = entry if isinstance(entry, list) else [entry]
+        assert all(e is None or e.get("result_kind") != "skill_context" for e in entries)
