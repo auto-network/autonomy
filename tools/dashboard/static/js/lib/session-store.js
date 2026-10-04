@@ -1467,3 +1467,39 @@ window.sessionWorktreeRows = async function (keys) {
   }));
   return [].concat.apply([], lists);
 };
+
+// Per-session CPU/RAM/disk is one map per machine: this machine's on the
+// ``resources`` topic, another's on ``session:remote-resources`` named
+// name@machine. A machine's map replaces that machine's entries only.
+// The entries of *current* that *machine* ('' = this one) does not own:
+window.resourcesOutside = function (current, machine) {
+  machine = machine || '';
+  var out = {};
+  for (var key in (current || {})) {
+    var at = key.lastIndexOf('@');
+    if ((at > 0 ? key.slice(at + 1) : '') !== machine) out[key] = current[key];
+  }
+  return out;
+};
+
+// History for the sessions of other machines, from each machine (the
+// /api/resources route is @remote): [{machine, rows: {name@machine: sample}}].
+window.remoteResourceRows = async function () {
+  var store = (window.Alpine && Alpine.store('sessions')) || {};
+  var machines = {};
+  Object.keys(store).forEach(function (k) {
+    var at = k.lastIndexOf('@');
+    if (at > 0) machines[k.slice(at + 1)] = true;
+  });
+  return Promise.all(Object.keys(machines).map(async function (machine) {
+    var named = {};
+    try {
+      var res = await fetch('/api/resources?history=1&_machine=' + encodeURIComponent(machine));
+      if (res.ok) {
+        var rows = (await res.json()).sessions || {};
+        for (var name in rows) named[name + '@' + machine] = rows[name];
+      }
+    } catch (_) { /* its live pushes populate it */ }
+    return { machine: machine, rows: named };
+  }));
+};

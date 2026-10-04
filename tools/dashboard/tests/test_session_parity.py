@@ -120,6 +120,9 @@ ROWS = [
     Row("worktree indicator: the session's machine's rows", "GET", "/api/worktrees?{m}"),
     Row("worktree review: changes", "GET", "/api/worktrees/{s}/autonomy/changes"),
     Row("worktree review: integrated diff", "GET", "/api/worktrees/{s}/autonomy/pr-diff"),
+    Row("card: CPU/RAM/disk history (the session's machine's map)", "GET",
+        "/api/resources?history=1&{m}"),
+    Row("card: refresh disk usage", "POST", "/api/resources/{s}/refresh", {}),
     Row("card: restart", "POST", "/api/session/{s}/restart", {}),
     Row("card: topics", "PUT", "/api/session/{s}/topics", {"topics": ["a", "b"]}),
     Row("card: role", "PUT", "/api/session/{s}/role", {"role": "builder"}),
@@ -353,6 +356,11 @@ EVENT_ROWS = [
              {"session_id": "{s}"}),
     EventRow("pending approval button", "approval:pending",
              {"id": "ap-1", "kind": "dashboard-access", "session": "{s}"}),
+    # Per-session CPU/RAM/disk on cards (auto-1003-225404): one map per
+    # machine, republished on Home as session:remote-resources.
+    EventRow("card CPU, RAM and disk", "resources",
+             {"{s}": {"sampled_at": 1791079000.0, "cpu_pct": 42.5, "mem_bytes": 123456789,
+                      "disk_bytes": 1000}}),
     # Last: it ends the session. Its event is the monitor's real terminal card.
     # `id` is location-specific by design: the remote store ends a card by an
     # id carrying @machine (auto-1004-001157, 2026-10-04); tmux_session is
@@ -388,6 +396,10 @@ async def _event_board(sim: ParitySim) -> list[dict]:
             # A Home viewer reads remote rows from session:remote-rows.
             remote = [d["rows"] for t, d in got if t == "session:remote-rows"]
             remote = remote[0] if remote else None
+        elif erow.topic == "resources":
+            # A Home card reads another machine's map from session:remote-resources.
+            remote = next((d["sessions"] for t, d in got
+                           if t == "session:remote-resources"), None)
         else:
             remote = next((d for t, d in got if t == erow.topic), None)
         if remote is None:
@@ -430,20 +442,35 @@ def test_live_event_parity_board(test_app, monkeypatch):
 
 # ── the viewer cannot grow an uncovered call ──────────────────────────────
 
-VIEWER = Path(__file__).resolve().parents[1] / "static" / "js" / "pages" / "session-viewer.js"
-#: Session-scoped calls the viewer makes that the board does not cover yet,
-#: each with why. Shrink this list; never grow it without a row.
+STATIC = Path(__file__).resolve().parents[1] / "static" / "js" / "pages"
+#: The session viewer and the session cards (list and board).
+VIEWER_FILES = [STATIC / "session-viewer.js", STATIC / "sessions.js", STATIC / "sessions-board.js"]
+VIEWER = VIEWER_FILES[0]
+#: Session-addressed calls the viewer or a card makes that the board does not
+#: cover yet, each with why. Shrink this list; never grow it without a reason.
 UNCOVERED = {
-    "/resume": "resume pill: needs worktree/resume routes remote (punch-list 6)",
+    "/resume": "card resume pill: Recent rows resume by source id (/api/session/resume)",
+    "/kill": "covered by T5a's own tests (api_terminal_kill); no row yet",
+    "/dispatch-nag": "card dispatch-nag toggle: not @remote yet",
+    "/retry": "setup-failed Retry: not @remote yet (punch-list 6)",
+    "/group": "session board group move: membership is a fleet-wide setting; whether a "
+              "remote session is keyed name or name@machine is undecided",
 }
 
 
 def test_every_viewer_call_has_a_row():
-    src = VIEWER.read_text()
-    suffixes = set(re.findall(r"'/api/session/'\s*\+[^;]*?\+\s*'(/[a-z-]+)", src))
+    """Every session-addressed call in the viewer or a card (/api/session/,
+    /api/terminal/, /api/resources/ + the session + a suffix) has a row."""
+    found = set()
+    for path in VIEWER_FILES:
+        found |= set(re.findall(
+            r"'/api/(session|terminal|resources)/'\s*\+[^;]*?\+\s*'(/[a-z-]+)",
+            path.read_text()))
     covered = {re.sub(r"\{[^}]+\}", "", r.template.split("?")[0]).rstrip("/")
                for r in ROWS}
-    missing = sorted(s for s in suffixes
-                     if not any(c.endswith(s) or f"{s}/" in c + "/" for c in covered)
-                     and s not in UNCOVERED)
-    assert not missing, f"viewer calls with no parity row: {missing}"
+    missing = sorted(f"/api/{prefix}/<s>{suffix}" for prefix, suffix in found
+                     if not any(c.startswith(f"/api/{prefix}/") and
+                                (c.endswith(suffix) or f"{suffix}/" in c + "/")
+                                for c in covered)
+                     and suffix not in UNCOVERED)
+    assert not missing, f"viewer or card calls with no parity row: {missing}"

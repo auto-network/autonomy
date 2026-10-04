@@ -61,6 +61,7 @@ LOCATION_FIELDS = frozenset({
     "machine_address", "machine_reachable", "live_updates",
     # Clocks and fresh ids: two calls a few milliseconds apart.
     "last_input_at", "ids", "created_at", "updated_at", "resolved_at",
+    "timings_ms",
 })
 
 

@@ -429,8 +429,12 @@
       _diskRefreshing: {},      // tmux name → true while force-refresh runs
       _SPARK_SAMPLES: 100,      // client ring buffer cap (matches collector)
 
-      _applyResourceRows(rows) {
-        var next = {};
+      // *machine*: whose map *rows* is -- '' this machine, else a machine
+      // key (rows named name@machine). A map replaces that machine's
+      // entries only, so this machine's pushes and another's never erase
+      // each other.
+      _applyResourceRows(rows, machine) {
+        var next = window.resourcesOutside ? window.resourcesOutside(this.resources, machine) : {};
         for (var key in rows) {
           var r = rows[key];
           var prev = this.resources[key];
@@ -475,6 +479,11 @@
             this._applyResourceRows((await res.json()).sessions || {});
           }
         } catch (e) { /* SSE pushes will populate from here */ }
+        // Sessions elsewhere: each machine's history, from that machine.
+        var self = this;
+        (window.remoteResourceRows ? await window.remoteResourceRows() : []).forEach(function (m) {
+          self._applyResourceRows(m.rows, m.machine);
+        });
       },
 
       resourceFor(s) {
@@ -1492,8 +1501,13 @@
         // every subsequent point arrives on the 'resources' topic and is
         // appended to the client-side ring buffer.
         this._resourceHandler = function (rows) { self._applyResourceRows(rows); };
+        // Another machine's samples, republished here named name@machine.
+        this._remoteResourceHandler = function (data) {
+          if (data && data.machine_pub) self._applyResourceRows(data.sessions || {}, data.machine_pub);
+        };
         if (typeof window.registerHandler === 'function') {
           window.registerHandler('resources', this._resourceHandler);
+          window.registerHandler('session:remote-resources', this._remoteResourceHandler);
         }
         this._hydrateResources();
         // One-shot fallback for the cold-start window before the
@@ -2334,6 +2348,7 @@
         }
         if (this._resourceHandler && typeof window.unregisterHandler === 'function') {
           window.unregisterHandler('resources', this._resourceHandler);
+          window.unregisterHandler('session:remote-resources', this._remoteResourceHandler);
           this._resourceHandler = null;
         }
         if (this._onCreateTerminal) window.removeEventListener('create-terminal', this._onCreateTerminal);

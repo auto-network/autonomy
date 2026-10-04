@@ -4433,6 +4433,7 @@ def _session_hidden_cross_org(request, session_row) -> bool:
     return not (session_org and principal.org and session_org == principal.org)
 
 
+@remote_api.remote("fleet")
 async def api_resources(request):
     """GET /api/resources — per-session CPU/RAM/disk samples + collector health.
 
@@ -4445,6 +4446,7 @@ async def api_resources(request):
     return JSONResponse(resource_monitor.snapshot(include_history=include_history))
 
 
+@remote_api.remote("fleet", session_field="tmux_name")
 async def api_resources_refresh(request):
     """POST /api/resources/{tmux_name}/refresh — force a full disk re-measure.
 

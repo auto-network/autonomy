@@ -217,7 +217,13 @@
         };
         this.$refs.board.addEventListener('click', this._onSenderClick);
         this._resourceHandler = function (d) { if (d && typeof d === 'object') self._applyResourceRows(d.sessions || d); };
-        if (window.registerHandler) window.registerHandler('resources', this._resourceHandler);
+        this._remoteResourceHandler = function (d) {
+          if (d && d.machine_pub) self._applyResourceRows(d.sessions || {}, d.machine_pub);
+        };
+        if (window.registerHandler) {
+          window.registerHandler('resources', this._resourceHandler);
+          window.registerHandler('session:remote-resources', this._remoteResourceHandler);
+        }
         this._hydrateResources();
         // Commits land on the card that made them: /api/worktrees carries each
         // branch's session_name and its commits, and the collector re-broadcasts
@@ -261,6 +267,7 @@
         window.removeEventListener('sessions:registry-changed', this._onStoreChanged);
         window.removeEventListener('resize', this._onResize);
         if (window.unregisterHandler && this._resourceHandler) window.unregisterHandler('resources', this._resourceHandler);
+        if (window.unregisterHandler && this._remoteResourceHandler) window.unregisterHandler('session:remote-resources', this._remoteResourceHandler);
         if (window.unregisterHandler && this._worktreeHandler) window.unregisterHandler('worktrees', this._worktreeHandler);
         clearInterval(this._commitTimer);
       },
@@ -953,9 +960,15 @@
           var res = await fetch('/api/resources?history=1');
           if (res.ok) this._applyResourceRows((await res.json()).sessions || {});
         } catch (e) { /* SSE pushes will populate from here */ }
+        var self = this;
+        (window.remoteResourceRows ? await window.remoteResourceRows() : []).forEach(function (m) {
+          self._applyResourceRows(m.rows, m.machine);
+        });
       },
-      _applyResourceRows(rows) {
-        var next = {};
+      // *machine*: whose map *rows* is ('' this one); it replaces only that
+      // machine's entries (window.resourcesOutside).
+      _applyResourceRows(rows, machine) {
+        var next = window.resourcesOutside ? window.resourcesOutside(this.resources, machine) : {};
         for (var key in rows) {
           var r = rows[key], prev = this.resources[key], hist;
           if (r.history && r.history.length) {

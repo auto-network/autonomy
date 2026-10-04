@@ -34,11 +34,15 @@ logger = logging.getLogger(__name__)
 #: The topics a viewer or card shows, and so the ones that cross.
 TOPICS = ("session:registry", "session:messages", "session:ended",
           "session:turn_corrections", "session-contributions", "approval:pending",
-          "setting.changed")
+          "setting.changed", "resources")
 #: The Settings set whose rows are a session's share tiles, keyed
 #: ``<tmux name>:<share id>``: its changes cross so a tile appears remotely.
 SHARE_SET_ID = "dashboard.session.upload"
 REMOTE_ROWS_TOPIC = "session:remote-rows"
+#: Per-session CPU/RAM/disk from another machine: {machine_pub, sessions:
+#: {name@machine_pub: sample}}. Its own topic, because a ``resources`` event
+#: is one machine's whole map and replaces what a card holds for it.
+REMOTE_RESOURCES_TOPIC = "session:remote-resources"
 #: {machine_pub: connected}: whether each machine's event stream is live.
 REMOTE_MACHINES_TOPIC = "session:remote-machines"
 #: How often the caller re-reads presence to decide which streams to hold.
@@ -87,6 +91,9 @@ def project(topic: str, data):
         return rows if rows or not data else None
     if not isinstance(data, dict):
         return None
+    if topic == "resources":
+        # {tmux name: sample}: this machine's own sessions only.
+        return {name: sample for name, sample in data.items() if not _remote(name)}
     return None if _remote(_session_name(topic, data)) else data
 
 
@@ -130,6 +137,10 @@ def addressed(topic: str, data, pub: str, machine: dict):
         return REMOTE_ROWS_TOPIC, {"rows": rows}
     if not isinstance(data, dict):
         return None
+    if topic == "resources":
+        return REMOTE_RESOURCES_TOPIC, {
+            "machine_pub": pub,
+            "sessions": {_address(name, pub): sample for name, sample in data.items()}}
     name = _session_name(topic, data)
     if not name:
         return None
