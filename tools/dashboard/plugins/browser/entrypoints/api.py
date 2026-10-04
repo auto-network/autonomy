@@ -294,7 +294,8 @@ async def post_command(request: Request) -> JSONResponse:
 
 # ── password sign-in (auto-8q7oe.9) ────────────────────────────────────
 
-_TARGET_KEY_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,127}$")
+_WORKSPACE_REF_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}/[a-z0-9][a-z0-9._-]{0,127}$")
+_FILE_ID_RE = re.compile(r"^[0-9a-f]{16}$")
 #: Credentials are decrypted here, never on a request thread.
 _SECRETS = None
 
@@ -307,84 +308,201 @@ def _secrets_pool():
     return _SECRETS
 
 
-def _vault_credential(org: str, workspace: str, target_key: str) -> Optional[dict]:
-    """The sign-in credential from the vault, or None when none is stored.
-
-    The audited vault row ``<org>:<target_key>`` (``graph vault seal
-    <target_key> --org <org> --tier audited``) holds a JSON object: the
-    site's ``origin``, the ``workspaces`` allowed to use it, and the login
-    fields (``username``, ``password``, ...). Only that one row is opened, in
-    this process, by the warm audited delegate. Raises when the vault is
-    cold, the row is malformed, or *workspace* is not in its allowlist."""
-    import json
-
-    from tools.graph import settings_ops
-    from tools.graph.schemas.vault_credential import VAULT_AUDITED_SET_ID
-
-    row = settings_ops.read_set_key(VAULT_AUDITED_SET_ID, f"{org}:{target_key}",
-                                    org=None, peers=[])
-    if row is None:
-        return None
-    if row.get("vault_error") is not None:
-        raise RuntimeError("the vault is cold")
-    value = json.loads((row.get("payload") or {}).get("value") or "")
-    workspaces = value.pop("workspaces", None) if isinstance(value, dict) else None
-    if not isinstance(value, dict) or not isinstance(value.get("origin"), str) or not all(
-            isinstance(k, str) and isinstance(v, str) for k, v in value.items()):
-        raise ValueError("the vault credential is not a JSON object of strings with an origin")
-    if not isinstance(workspaces, list) or workspace not in workspaces:
-        value.clear()
-        raise PermissionError(f"the credential does not allow workspace {workspace!r}")
-    return value
+#: Pending store-grant approvals per session: (approval id, filed at). A
+#: retried secure_login or provisioning call reuses the open request instead
+#: of filing another for the operator to approve.
+_PENDING_GRANTS: dict = {}
+_GRANT_REUSE_S = 900
 
 
-def secure_login(authorization, lease_id: str, body) -> tuple[int, dict]:
-    """Sign in with a stored credential the caller never sees (the design's
-    seven steps: lock, check the page, decrypt, type, wait, clean up, unlock)."""
-    from tools.dashboard.capability_gate import capability_enabled
+def _request_grant(authorization, scope, address: str) -> str:
+    """File (or reuse) the operator approval that releases the sign-in store's
+    sealed index to the browser capability for this session."""
+    filed = _PENDING_GRANTS.get(scope.session)
+    if filed and time.time() - filed[1] < _GRANT_REUSE_S:
+        return filed[0]
+    import hashlib
 
-    scope = _scope(authorization)
-    if not capability_enabled(scope.org, scope.workspace, "repl_login"):
-        raise _Reply(403, {"error": f"workspace {scope.workspace!r} does not enable repl_login"})
+    from tools.dashboard import api_auth
+    from tools.dashboard.approvals_routes import _approval_http_bridge
+    from tools.dashboard.dao import auth_db
+    from tools.graph.schemas.vault_credential import VAULT_SECURED_SET_ID
+
+    resolved = auth_db.resolve_token(hashlib.sha256((authorization or "")[7:].encode()).hexdigest())
+    token_org = resolved[1] if resolved else None
+    principal = api_auth.ApiPrincipal(
+        api_auth.ApiPrincipalKind.ORG_SESSION if token_org else api_auth.ApiPrincipalKind.LOCAL_SESSION,
+        subject=scope.session, org=token_org or None)
+    approval_id = _approval_http_bridge().create(
+        "vault_open", principal,
+        {"set_id": VAULT_SECURED_SET_ID, "key": address, "deliver_to": "browser"})
+    _PENDING_GRANTS[scope.session] = (approval_id, time.time())
+    return approval_id
+
+
+def _grant_reply(authorization, scope, needed) -> tuple[int, dict]:
+    try:
+        approval_id = _request_grant(authorization, scope, needed.address)
+    except Exception as exc:
+        logger.warning("browser sign-in: store approval could not be filed for %s: %s",
+                       scope.session, type(exc).__name__)
+        return 200, {"authenticated": False, "human_required": False,
+                     "reason": "approval-unavailable"}
+    return 202, {"authenticated": False, "human_required": False, "reason": "approval-required",
+                 "approval_id": approval_id,
+                 "detail": "The operator must approve this session's use of the sign-in store "
+                           "in Central; retry after approval. The session never receives it."}
+
+
+def _page_origin(lease) -> Optional[str]:
+    """The canonical https origin of the page the lease is showing, read from
+    the lease agent (never from the caller)."""
+    from tools.dashboard.plugins.browser import logins
+
+    status, reply = containers.agent_request(lease.address, lease.secret, "POST", "/command",
+                                             {"op": "url", "args": {}}, timeout=15)
+    url = reply.get("result") if status == 200 and isinstance(reply, dict) else None
+    return logins.canonical_origin(url) if isinstance(url, str) else None
+
+
+def _owned_lease(scope, lease_id: str):
     lease = store.get(store.lease_hash(lease_id)) if _LEASE_RE.fullmatch(lease_id) else None
     if lease is None or lease.session != scope.session:
         raise _Reply(404, {"error": "not found"})
-    if not isinstance(body, dict) or set(body) - {"target_key", "fields", "submit", "success_text"}:
-        raise _Reply(400, {"error": "body is {target_key, fields, submit, success_text?}"})
-    target_key = body.get("target_key")
-    if not isinstance(target_key, str) or not _TARGET_KEY_RE.fullmatch(target_key):
-        raise _Reply(400, {"error": "target_key is invalid"})
+    return lease
+
+
+def secure_login(authorization, lease_id: str, body) -> tuple[int, dict]:
+    """Sign in at the page the lease is on, with the login stored for that
+    origin, in the caller's name and without the caller seeing anything
+    secret (the design's seven steps: lock, check the page, decrypt, type,
+    wait, clean up, unlock).
+
+    The body is ``{}``: the origin comes from the page, the login function
+    and its arguments from the sealed sign-in store, the password from the
+    audited vault. The first call in a session files an operator approval
+    for the store and returns 202 with its id."""
+    from tools.dashboard.plugins.browser import logins
+
+    scope = _scope(authorization)
+    lease = _owned_lease(scope, lease_id)
+    if body not in (None, {}):
+        raise _Reply(400, {"error": "body is {}: the origin is read from the page"})
     epoch = _epoch()
+    refusal = _command_refusal(lease)
+    if refusal:
+        raise _Reply(409, refusal)
+    origin = _page_origin(lease)
+    if origin is None:
+        return 200, {"authenticated": False, "human_required": False, "reason": "page-not-https"}
     try:
-        credentials = _secrets_pool().submit(
-            _vault_credential, scope.org, scope.workspace, target_key).result(timeout=30)
+        login_store = _secrets_pool().submit(logins.open_store, scope.session).result(timeout=30)
+    except logins.GrantNeeded as needed:
+        return _grant_reply(authorization, scope, needed)
     except Exception as exc:
-        logger.warning("secure-login: credential %s unavailable for %s: %s",
-                       target_key, scope.workspace, type(exc).__name__)
+        logger.warning("browser sign-in: store unavailable for %s: %s",
+                       scope.session, type(exc).__name__)
+        return 200, {"authenticated": False, "human_required": False,
+                     "reason": "store-unavailable"}
+    record = _secrets_pool().submit(login_store.get, origin).result(timeout=30)
+    if not isinstance(record, dict):
+        return 200, {"authenticated": False, "human_required": False, "reason": "not-provisioned"}
+    if not logins.allowed(record, scope.org, scope.workspace):
+        return 200, {"authenticated": False, "human_required": False,
+                     "reason": "workspace-not-allowed"}
+    try:
+        password = _secrets_pool().submit(
+            logins.read_password, logins.password_name(login_store, origin)).result(timeout=30)
+    except Exception as exc:
+        logger.warning("browser sign-in: password unavailable for %s: %s",
+                       scope.session, type(exc).__name__)
         return 200, {"authenticated": False, "human_required": False,
                      "reason": "credential-unavailable"}
-    if credentials is None:
-        return 200, {"authenticated": False, "human_required": False, "reason": "not-provisioned"}
+    if password is None:
+        return 200, {"authenticated": False, "human_required": False,
+                     "reason": "password-not-provisioned"}
+    page_work = {"origin": origin, "function": record.get("function"), "args": record.get("args")}
+    credentials = {"password": password}
+    del password
     try:
-        return _sign_in(lease, body, epoch, credentials)
+        return _sign_in(lease, page_work, epoch, credentials)
     finally:
         credentials.clear()
 
 
-def _sign_in(lease, body, epoch, credentials: dict) -> tuple[int, dict]:
-    from tools.browser_broker.lease_agent import exact_origin
+def provision_login(authorization, body) -> tuple[int, dict]:
+    """Store (or replace) the login for an origin in the sealed sign-in store:
+    ``{origin, function, args, workspaces}``. Returns the vault name the
+    password goes to; the operator types it into Central's masked prompt via
+    ``graph vault request``. Nothing secret is in the body."""
+    from tools.browser_broker.lease_agent import BadRequest, parse_login_request
+    from tools.dashboard.plugins.browser import logins
 
-    stored = credentials.pop("origin")
-    origin = exact_origin(stored)
-    if origin is None or origin[0] != "https":
-        return 200, {"authenticated": False, "human_required": False, "reason": "origin-not-https"}
-    page_work = {"origin": f"https://{origin[1]}:{origin[2]}", "fields": body.get("fields"),
-                 "submit": body.get("submit"), "success_text": body.get("success_text") or []}
+    scope = _scope(authorization)
+    if not isinstance(body, dict) or set(body) != {"origin", "function", "args", "workspaces"}:
+        raise _Reply(400, {"error": "body is {origin, function, args, workspaces}"})
+    origin = logins.canonical_origin(body["origin"]) if isinstance(body["origin"], str) else None
+    if origin is None:
+        raise _Reply(400, {"error": "origin must be an https origin"})
+    try:
+        parse_login_request({"origin": origin, "function": body["function"], "args": body["args"]})
+    except BadRequest as exc:
+        raise _Reply(400, {"error": str(exc)}) from exc
+    workspaces = body["workspaces"]
+    if not isinstance(workspaces, list) or not 1 <= len(workspaces) <= 16 or not all(
+            isinstance(w, str) and _WORKSPACE_REF_RE.fullmatch(w) for w in workspaces):
+        raise _Reply(400, {"error": "workspaces is a list of 1-16 \"<org>/<workspace>\" strings"})
+    try:
+        login_store = _secrets_pool().submit(logins.open_store, scope.session).result(timeout=30)
+    except logins.GrantNeeded as needed:
+        return _grant_reply(authorization, scope, needed)
+    record = {"function": body["function"], "args": body["args"], "workspaces": sorted(set(workspaces))}
+    outcome = _secrets_pool().submit(login_store.put, origin, record).result(timeout=30)
+    name = logins.password_name(login_store, origin)
+    return 201, {"origin": origin, "stored": bool(outcome.won), "password_vault_name": name,
+                 "provision_password": (f"graph vault request {name} --personal --tier audited "
+                                        "-m '<service> password for <username>'")}
+
+
+def login_status(authorization, origin: str) -> tuple[int, dict]:
+    """Whether a login is stored for an origin, and whether its password is."""
+    from tools.dashboard.plugins.browser import logins
+
+    scope = _scope(authorization)
+    canonical = logins.canonical_origin(origin or "")
+    if canonical is None:
+        raise _Reply(400, {"error": "origin must be an https origin"})
+    try:
+        login_store = _secrets_pool().submit(logins.open_store, scope.session).result(timeout=30)
+    except logins.GrantNeeded as needed:
+        return _grant_reply(authorization, scope, needed)
+    record = _secrets_pool().submit(login_store.get, canonical).result(timeout=30)
+    name = logins.password_name(login_store, canonical)
+    stored = _secrets_pool().submit(_vault_name_exists, name).result(timeout=30)
+    return 200, {"origin": canonical, "login": isinstance(record, dict),
+                 "allowed_here": isinstance(record, dict)
+                 and logins.allowed(record, scope.org, scope.workspace),
+                 "function": record.get("function") if isinstance(record, dict) else None,
+                 "password": stored, "password_vault_name": name}
+
+
+def _vault_name_exists(name: str) -> bool:
+    """Whether an audited vault row exists by name (the listing ``graph vault
+    list`` uses; the caller learns presence only)."""
+    from tools.graph import settings_ops
+    from tools.graph.schemas.vault_credential import VAULT_AUDITED_SET_ID
+
+    listed = settings_ops.read_set(VAULT_AUDITED_SET_ID, org=None, peers=[])
+    return any(m.key == name for m in listed.members)
+
+
+def _sign_in(lease, page_work, epoch, credentials: dict) -> tuple[int, dict]:
     from tools.browser_broker.lease_agent import BadRequest, parse_login_request
     try:
         parse_login_request(page_work)
     except BadRequest as exc:
-        raise _Reply(400, {"error": str(exc)}) from exc
+        return 200, {"authenticated": False, "human_required": False,
+                     "reason": "stored-login-invalid", "detail": str(exc)[:200]}
 
     # 1. Lock against the caller (row, then the agent; fail closed).
     refusal = _command_refusal(lease)
@@ -411,7 +529,7 @@ def _sign_in(lease, body, epoch, credentials: dict) -> tuple[int, dict]:
         #    opened from the vault before this call and is cleared by the caller.
         status, outcome = containers.agent_request(
             lease.address, lease.secret, "POST", "/login/submit",
-            {**page_work, "credentials": credentials}, timeout=95)
+            {**page_work, "credentials": credentials}, timeout=180)
         if status != 200:
             reason = "agent-error"
             return 502, {"authenticated": False, "human_required": False, "reason": reason}
@@ -444,6 +562,63 @@ async def post_secure_login(request: Request) -> JSONResponse:
         return JSONResponse({"error": "body is not JSON"}, status_code=400)
     return await _serve(secure_login, request.headers.get("Authorization"),
                         request.path_params["lease"], body)
+
+
+async def post_login(request: Request) -> JSONResponse:
+    try:
+        body = await request.json()
+    except ValueError:
+        return JSONResponse({"error": "body is not JSON"}, status_code=400)
+    return await _serve(provision_login, request.headers.get("Authorization"), body)
+
+
+async def get_login(request: Request) -> JSONResponse:
+    return await _serve(login_status, request.headers.get("Authorization"),
+                        request.query_params.get("origin", ""))
+
+
+def _file_source(authorization, lease_id: str, file_id: str):
+    scope = _scope(authorization)
+    lease = _owned_lease(scope, lease_id)
+    if not _FILE_ID_RE.fullmatch(file_id or ""):
+        raise _Reply(404, {"error": "not found"})
+    if not lease.address or lease.state in store.FINAL_STATES or lease.state == "releasing":
+        raise _Reply(409, {"error": "gone"})
+    import urllib.error
+    import urllib.request
+
+    req = urllib.request.Request(
+        f"http://{lease.address}:{containers.AGENT_PORT}/files/{file_id}",
+        headers={"X-Lease-Secret": lease.secret})
+    try:
+        response = urllib.request.urlopen(req, timeout=30)
+    except urllib.error.HTTPError as exc:
+        raise _Reply(404 if exc.code == 404 else 502, {"error": "no such file"}) from None
+    return response
+
+
+async def get_file(request: Request):
+    """A file a download or fetch command saved in the lease, streamed to
+    the lease's owner. The file id is the one the command returned."""
+    try:
+        response = await asyncio.to_thread(
+            _file_source, request.headers.get("Authorization"),
+            request.path_params["lease"], request.path_params["file_id"])
+    except _Reply as reply:
+        return JSONResponse(reply.payload, status_code=reply.status)
+    from starlette.responses import StreamingResponse
+
+    length = response.headers.get("Content-Length")
+
+    def chunks():
+        with response:
+            for chunk in iter(lambda: response.read(1 << 20), b""):
+                yield chunk
+
+    headers = {"Cache-Control": "no-store"}
+    if length:
+        headers["Content-Length"] = length
+    return StreamingResponse(chunks(), media_type="application/octet-stream", headers=headers)
 
 
 async def _serve(fn, *args) -> JSONResponse:
@@ -763,6 +938,9 @@ ROUTES = [
     Route("/api/browser/leases/{lease}", delete_lease, methods=["DELETE"]),
     Route("/api/browser/leases/{lease}/commands", post_command, methods=["POST"]),
     Route("/api/browser/leases/{lease}/secure-login", post_secure_login, methods=["POST"]),
+    Route("/api/browser/leases/{lease}/files/{file_id}", get_file, methods=["GET"]),
+    Route("/api/browser/logins", post_login, methods=["POST"]),
+    Route("/api/browser/logins", get_login, methods=["GET"]),
     Route("/api/browser/operator/leases", get_operator_leases, methods=["GET"]),
     Route("/api/browser/leases/{lease}/control", post_control, methods=["POST"]),
     WebSocketRoute("/ws/browser/{lease}/view", ws_view),

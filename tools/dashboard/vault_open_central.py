@@ -65,7 +65,7 @@ APPLICATION_SCOPE = "vault"
 RENDERER_ID = "approval.vault_open.review"
 CONSUMER_ID = "vault_open.local_delivery.v1"
 _DESTINATION_DOMAIN = b"dashboard.vault.open-delivery-destination.v1"
-_REQUEST_FIELDS = {"set_id", "key", "ttl_seconds"}
+_REQUEST_FIELDS = {"set_id", "key", "ttl_seconds", "deliver_to"}
 _HEX = frozenset("0123456789abcdef")
 
 #: Operator-facing delivery states (review.application_result.state).
@@ -128,7 +128,7 @@ def build_request_planner(
 ):
     def plan(context: ApprovalPlanningContext, body: Mapping[str, Any]) -> ApprovalRequestPlan:
         if not isinstance(body, Mapping) or not set(body) <= _REQUEST_FIELDS:
-            raise ValueError("vault_open accepts only set_id, key and ttl_seconds")
+            raise ValueError("vault_open accepts only set_id, key, ttl_seconds and deliver_to")
         principal = _principal(context)
         request, staged = freeze(
             principal, dict(body),
@@ -142,7 +142,11 @@ def build_request_planner(
             subject_ref=f"vault-open:{context.approval_id}",
             safe_review={
                 "title": "Release a vault item",
-                "detail": f"{label} wants {request['target']}, delivered to it on {machine}.",
+                "detail": (f"{label} wants {request['target']}, delivered to it on {machine}."
+                           if request.get("deliver_to", "session") == "session" else
+                           f"{label} wants {request['target']} for its browser sign-ins on "
+                           f"{machine}. The browser capability holds it for that session "
+                           "only; the session never receives it."),
                 "requester_label": label,
                 "target": request["target"],
                 "access": request["access"],
@@ -263,7 +267,9 @@ class VaultOpenDelivery:
 
     @staticmethod
     def _receipt(row: Mapping[str, Any], request: Mapping[str, Any]) -> dict:
-        return {"release_id": row["id"], "delivery": "session-ramfs",
+        return {"release_id": row["id"],
+                "delivery": "session-ramfs" if request.get("deliver_to", "session") == "session"
+                else "capability",
                 "path": row["container_path"],
                 "ttl_seconds": int(request.get("ttl_seconds") or 0)}
 

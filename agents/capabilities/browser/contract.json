@@ -6,29 +6,201 @@
         {
             "name": "lease",
             "summary": "Start a browser (ephemeral, or a persistent profile by name); release it with DELETE.",
-            "input_schema": {"type": "object", "properties": {
-                "adapter": {"type": "string", "enum": ["chrome-headed"]},
-                "profile": {"type": "object"},
-                "ttl_s": {"type": "integer", "minimum": 60}}, "required": ["adapter", "profile"]},
-            "output_schema": {"type": "object", "properties": {
-                "lease": {"type": "string"}, "state": {"type": "string"}, "expires_at": {"type": "number"}}}
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "adapter": {
+                        "type": "string",
+                        "enum": [
+                            "chrome-headed"
+                        ]
+                    },
+                    "profile": {
+                        "type": "object"
+                    },
+                    "ttl_s": {
+                        "type": "integer",
+                        "minimum": 60
+                    }
+                },
+                "required": [
+                    "adapter",
+                    "profile"
+                ]
+            },
+            "output_schema": {
+                "type": "object",
+                "properties": {
+                    "lease": {
+                        "type": "string"
+                    },
+                    "state": {
+                        "type": "string"
+                    },
+                    "expires_at": {
+                        "type": "number"
+                    }
+                }
+            }
         },
         {
             "name": "command",
-            "summary": "One structured command: goto, snapshot, screenshot, click, fill, type, press, wait, url, title, text, download. No caller-supplied script.",
-            "input_schema": {"type": "object", "properties": {
-                "op": {"type": "string"}, "args": {"type": "object"}}, "required": ["op"]},
-            "output_schema": {"type": "object", "properties": {
-                "ok": {"type": "boolean"}, "result": {}}}
+            "summary": "One structured command: goto, snapshot, screenshot, click, fill, type, press, wait, url, title, text, download, tabs, tab, frames, fetch. Input is paced like a person's. No caller-supplied script.",
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "op": {
+                        "type": "string"
+                    },
+                    "args": {
+                        "type": "object"
+                    }
+                },
+                "required": [
+                    "op"
+                ]
+            },
+            "output_schema": {
+                "type": "object",
+                "properties": {
+                    "ok": {
+                        "type": "boolean"
+                    },
+                    "result": {}
+                }
+            }
         },
         {
             "name": "secure_login",
-            "summary": "Sign in with a stored credential the caller never sees (also needs repl_login).",
-            "input_schema": {"type": "object", "properties": {
-                "target_key": {"type": "string"}, "fields": {"type": "object"},
-                "submit": {}, "success_text": {"type": "string"}}, "required": ["target_key", "fields", "submit"]},
-            "output_schema": {"type": "object", "properties": {
-                "ok": {"type": "boolean"}, "signed_in": {"type": "boolean"}}}
+            "summary": "Sign in at the page the lease is on with the login stored for that origin; the caller never sees the password. Body {}. The first call in a session may return 202 with an approval_id the operator approves in Central.",
+            "input_schema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            },
+            "output_schema": {
+                "type": "object",
+                "properties": {
+                    "authenticated": {
+                        "type": "boolean"
+                    },
+                    "human_required": {
+                        "type": "boolean"
+                    },
+                    "reason": {
+                        "type": "string"
+                    },
+                    "approval_id": {
+                        "type": "string"
+                    }
+                }
+            }
+        },
+        {
+            "name": "provision_login",
+            "summary": "Store the login function for an origin in the sealed sign-in store: POST /api/browser/logins {origin, function, args, workspaces}. Returns the vault name the operator types the password into (graph vault request ... --personal --tier audited).",
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "origin": {
+                        "type": "string"
+                    },
+                    "function": {
+                        "type": "string",
+                        "enum": [
+                            "form-fill-submit",
+                            "form-fill-submit-steps"
+                        ]
+                    },
+                    "args": {
+                        "type": "object"
+                    },
+                    "workspaces": {
+                        "type": "array",
+                        "items": {
+                            "type": "string"
+                        }
+                    }
+                },
+                "required": [
+                    "origin",
+                    "function",
+                    "args",
+                    "workspaces"
+                ]
+            },
+            "output_schema": {
+                "type": "object",
+                "properties": {
+                    "origin": {
+                        "type": "string"
+                    },
+                    "stored": {
+                        "type": "boolean"
+                    },
+                    "password_vault_name": {
+                        "type": "string"
+                    },
+                    "provision_password": {
+                        "type": "string"
+                    }
+                }
+            }
+        },
+        {
+            "name": "login_status",
+            "summary": "GET /api/browser/logins?origin=... : whether a login and its password are stored, and whether this workspace may use it.",
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "origin": {
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "origin"
+                ]
+            },
+            "output_schema": {
+                "type": "object",
+                "properties": {
+                    "login": {
+                        "type": "boolean"
+                    },
+                    "allowed_here": {
+                        "type": "boolean"
+                    },
+                    "password": {
+                        "type": "boolean"
+                    },
+                    "function": {
+                        "type": "string"
+                    }
+                }
+            }
+        },
+        {
+            "name": "file",
+            "summary": "GET /api/browser/leases/{lease}/files/{file_id}: the bytes of a file a download or fetch command saved.",
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "lease": {
+                        "type": "string"
+                    },
+                    "file_id": {
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "lease",
+                    "file_id"
+                ]
+            },
+            "output_schema": {
+                "type": "string",
+                "contentMediaType": "application/octet-stream"
+            }
         }
     ],
     "notes": "Served by the dashboard plugin `browser`. Runbook: graph://12bf59f5-813."

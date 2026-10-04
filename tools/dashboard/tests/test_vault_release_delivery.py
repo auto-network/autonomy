@@ -153,3 +153,23 @@ def test_one_delivery_writes_exactly_one_vault_audit_row(helper):
     rows = settings_ops.read_owned_set(VAULT_AUDIT_SET_ID, org="machine").members
     assert [m.key for m in rows] == ["release-1"]
     assert schemas.get_schema("autonomy.vault.release-lease", 1) is None
+
+
+def test_a_browser_capability_release_is_held_for_the_session_never_delivered_to_it(
+        helper, tmp_path, monkeypatch):
+    from tools.dashboard.plugins.browser import grants
+
+    monkeypatch.setattr(grants, "ROOT", tmp_path / "grants")
+    receipt = delivery.deliver_to_capability(_row(key="STOREADDR"), {"value": "ab" * 32},
+                                             "browser", now=100.0)
+    assert receipt == {"release_id": "release-1", "delivery": "capability",
+                       "path": "capability:browser", "ttl_seconds": 0}
+    assert helper == []  # nothing entered the session's ramfs
+    assert grants.held("auto-requester", "STOREADDR") == "ab" * 32
+    held = tmp_path / "grants" / "auto-requester" / "STOREADDR"
+    assert oct(held.stat().st_mode & 0o777) == "0o600"
+    record = vault_audit.get("release-1")
+    assert record["host_path"] == "capability:browser:auto-requester:STOREADDR"
+    assert "ab" * 32 not in json.dumps(record)
+    with pytest.raises(delivery.VaultDeliveryError):
+        delivery.deliver_to_capability(_row(), {"value": "x"}, "mailbox")

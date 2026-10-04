@@ -689,31 +689,62 @@ def test_a_failed_activation_is_retried_whole_and_then_adopts(db, monkeypatch):
     assert reconciler.epoch() == epoch and store.get(h).epoch == epoch  # adopted
 
 
-# ── password sign-in (auto-8q7oe.9) ────────────────────────────────────
+# ── password sign-in (auto-8q7oe.9, login functions auto-mzxhb) ─────────
 
 MARKER = "pw-MARKER-5c1e"
-LOGIN = {"target_key": "connector.example.login",
-         "fields": {"username": {"kind": "label", "name": "Email"},
-                    "password": {"kind": "label", "name": "Password"}},
-         "submit": {"kind": "role", "role": "button", "name": "Sign in"}}
+ORIGIN = "https://login.example.com:443"
+RECORD = {"function": "form-fill-submit",
+          "args": {"fields": [{"target": {"kind": "label", "name": "Email"},
+                               "value": {"text": "me@example.com"}},
+                              {"target": {"kind": "label", "name": "Password"},
+                               "value": {"secret": "password"}}],
+                   "submit": {"kind": "role", "role": "button", "name": "Sign in"}},
+          "workspaces": ["autonomy/ws"]}
+
+
+class FakeStore:
+    """The sealed sign-in store, as secure_login uses it."""
+
+    def __init__(self):
+        self.records = {ORIGIN: dict(RECORD)}
+
+    def get(self, origin):
+        return self.records.get(origin)
+
+    def put(self, origin, record):
+        self.records[origin] = record
+        return type("Outcome", (), {"won": True, "value": record})()
+
+    def blind_index(self, origin):
+        return "TAG.blind-" + origin.split("//")[1].split(":")[0]
 
 
 @pytest.fixture
 def signin(ready_lease, monkeypatch):
+    from tools.dashboard.plugins.browser import logins
+
     lease_id, h, _, _ = ready_lease
-    grants = {"browser": True, "repl_login": True}
-    monkeypatch.setattr("tools.dashboard.capability_gate.capability_enabled",
-                        lambda org, ws, cap: grants[cap])
-    decrypts = []
-    origin = {"value": "login.example.com"}
-    monkeypatch.setattr(routes, "_vault_credential", lambda org, ws, key: decrypts.append(key) or
-                        {"origin": origin["value"], "username": "me@example.com",
-                         "password": MARKER})
+    login_store = FakeStore()
+    state = {"page": "https://login.example.com/signin", "grant": True,
+             "passwords": {"kblind-login.example.com": MARKER}}
+    reads = []
+
+    def open_store(session):
+        if not state["grant"]:
+            raise logins.GrantNeeded("STOREADDR")
+        return login_store
+
+    monkeypatch.setattr(logins, "open_store", open_store)
+    monkeypatch.setattr(logins, "read_password",
+                        lambda name: reads.append(name) or state["passwords"].get(name))
     calls, script = [], {"check": (200, {"ok": True}),
                          "submit": (200, {"authenticated": True, "reason": "success-text"})}
 
     def agent_request(address, secret, method, path, body=None, timeout=5):
-        calls.append((path, dict(body or {})))
+        # A deep copy: the caller clears the credential once the call returns.
+        calls.append((path, json.loads(json.dumps(body or {}))))
+        if path == "/command" and body == {"op": "url", "args": {}}:
+            return 200, {"ok": True, "result": state["page"]}
         if path == "/lock":
             return 200, {"locked": body["locked"]}
         if path == "/login/check":
@@ -723,72 +754,142 @@ def signin(ready_lease, monkeypatch):
         return 200, {}
 
     monkeypatch.setattr(containers, "agent_request", agent_request)
-    signin_origin[0] = origin
-    return lease_id, h, grants, decrypts, calls, script
+    return lease_id, h, login_store, state, reads, calls, script
 
 
-#: The fixture's stored origin, for tests that change it.
-signin_origin = [None]
+def _paths(calls):
+    return [p for p, _ in calls]
 
 
 def test_sign_in_runs_the_steps_in_order_and_unlocks(signin, caplog):
-    lease_id, h, _, decrypts, calls, _ = signin
-    status, body = _call(routes.secure_login, "owner", lease_id, LOGIN)
+    lease_id, h, _, _, reads, calls, _ = signin
+    status, body = _call(routes.secure_login, "owner", lease_id, {})
     assert (status, body) == (200, {"authenticated": True, "human_required": False, "reason": "success-text"})
-    assert [p for p, _ in calls] == ["/lock", "/login/check", "/login/submit", "/lock"]
-    assert calls[1][1]["origin"] == "https://login.example.com:443" and "credentials" not in calls[1][1]
+    assert _paths(calls) == ["/command", "/lock", "/login/check", "/login/submit", "/lock"]
+    check, submit = calls[2][1], calls[3][1]
+    assert check == {"origin": ORIGIN, "function": "form-fill-submit", "args": RECORD["args"]}
+    assert submit["credentials"] == {"password": MARKER} and "credentials" not in check
+    assert reads == ["kblind-login.example.com"]
     assert store.get(h).state == "ready" and store.get(h).lock_holder is None
     assert MARKER not in json.dumps(body) and MARKER not in store.get(h).audit
     assert MARKER not in caplog.text
     assert "secure-login" in store.get(h).audit
 
 
+def test_the_origin_comes_from_the_page_never_the_caller(signin):
+    lease_id, _, _, _, reads, calls, _ = signin
+    for body in ({"origin": "https://evil.example"}, {"target_key": "x"}, {"fields": {}}):
+        assert _call(routes.secure_login, "owner", lease_id, body)[0] == 400
+    assert calls == [] and reads == []
+
+
+def test_a_page_without_a_stored_login_gets_none(signin):
+    lease_id, _, _, state, reads, calls, _ = signin
+    state["page"] = "https://elsewhere.example/login"
+    assert _call(routes.secure_login, "owner", lease_id, {})[1]["reason"] == "not-provisioned"
+    assert reads == [] and _paths(calls) == ["/command"]
+
+
+def test_an_http_page_is_refused_before_anything_opens(signin):
+    lease_id, _, _, state, reads, calls, _ = signin
+    state["page"] = "http://login.example.com/signin"
+    assert _call(routes.secure_login, "owner", lease_id, {})[1]["reason"] == "page-not-https"
+    assert reads == [] and _paths(calls) == ["/command"]
+
+
+def test_a_workspace_not_on_the_allowlist_is_refused(signin):
+    lease_id, _, login_store, _, reads, calls, _ = signin
+    login_store.records[ORIGIN]["workspaces"] = ["autonomy/other-ws"]
+    assert _call(routes.secure_login, "owner", lease_id, {})[1]["reason"] == "workspace-not-allowed"
+    assert reads == [] and "/login/submit" not in _paths(calls)
+
+
+def test_a_missing_password_is_reported(signin):
+    lease_id, _, _, state, _, calls, _ = signin
+    state["passwords"].clear()
+    assert _call(routes.secure_login, "owner", lease_id, {})[1]["reason"] == "password-not-provisioned"
+    assert "/lock" not in _paths(calls)
+
+
+def test_the_first_use_in_a_session_asks_the_operator(signin, monkeypatch):
+    lease_id, _, _, state, reads, calls, _ = signin
+    state["grant"] = False
+    filed = []
+    monkeypatch.setattr(routes, "_request_grant",
+                        lambda auth, scope, address: filed.append((scope.session, address)) or "apr-1")
+    status, body = _call(routes.secure_login, "owner", lease_id, {})
+    assert status == 202 and body["reason"] == "approval-required" and body["approval_id"] == "apr-1"
+    assert filed == [("auto-owner", "STOREADDR")] and reads == []
+    assert "/lock" not in _paths(calls)
+
+
 def test_a_wrong_page_never_receives_the_credential(signin):
-    lease_id, h, _, decrypts, calls, script = signin
+    lease_id, h, _, _, _, calls, script = signin
     script["check"] = (200, {"ok": False, "reason": "origin"})
-    assert _call(routes.secure_login, "owner", lease_id, LOGIN)[1] == {
+    assert _call(routes.secure_login, "owner", lease_id, {})[1] == {
         "authenticated": False, "human_required": False, "reason": "origin"}
-    assert "/login/submit" not in [p for p, _ in calls]
+    assert "/login/submit" not in _paths(calls)
     assert store.get(h).state == "ready"
 
 
 def test_a_verification_code_hands_the_lease_to_the_operator(signin):
-    lease_id, h, _, _, calls, script = signin
+    lease_id, h, _, _, _, calls, script = signin
     script["submit"] = (200, {"authenticated": False, "human_required": True, "reason": "verification-required"})
-    assert _call(routes.secure_login, "owner", lease_id, LOGIN)[1]["human_required"] is True
+    assert _call(routes.secure_login, "owner", lease_id, {})[1]["human_required"] is True
     assert (store.get(h).state, store.get(h).lock_holder) == ("locked", "human")
-    assert [p for p, _ in calls][-1] == "/login/submit"  # the agent stays locked
+    assert _paths(calls)[-1] == "/login/submit"  # the agent stays locked
     assert _call(routes.run_command, "owner", lease_id, {"op": "title"})[0] == 409
 
 
-def test_sign_in_requires_repl_login_and_ownership(signin):
-    lease_id, _, grants, decrypts, calls, _ = signin
-    assert _call(routes.secure_login, "other", lease_id, LOGIN)[0] == 404
-    grants["repl_login"] = False
-    assert _call(routes.secure_login, "owner", lease_id, LOGIN)[0] == 403
-    assert decrypts == [] and calls == []
+def test_sign_in_requires_ownership(signin):
+    lease_id, _, _, _, reads, calls, _ = signin
+    assert _call(routes.secure_login, "other", lease_id, {})[0] == 404
+    assert _call(routes.secure_login, "stranger", lease_id, {})[0] == 403
+    assert reads == [] and calls == []
 
 
 def test_sign_in_fails_closed_when_the_agent_does_not_lock(signin, monkeypatch):
-    lease_id, h, _, decrypts, _, _ = signin
-    monkeypatch.setattr(containers, "agent_request", lambda *a, **k: (404, {"error": "not found"}))
-    status, body = _call(routes.secure_login, "owner", lease_id, LOGIN)
+    lease_id, h, _, _, _, calls, _ = signin
+    real = containers.agent_request
+
+    def no_lock(address, secret, method, path, body=None, timeout=5):
+        if path == "/lock":
+            return 404, {"error": "not found"}
+        return real(address, secret, method, path, body, timeout)
+
+    monkeypatch.setattr(containers, "agent_request", no_lock)
+    status, body = _call(routes.secure_login, "owner", lease_id, {})
     assert status == 502 and store.get(h).state == "ready"
+    assert "/login/submit" not in _paths(calls)
 
 
-def test_sign_in_refuses_css_locators_and_unknown_keys(signin):
-    lease_id, _, _, decrypts, calls, _ = signin
-    bad = {**LOGIN, "fields": {"password": {"kind": "css", "name": "#pw"}}}
-    assert _call(routes.secure_login, "owner", lease_id, bad)[0] == 400
-    assert _call(routes.secure_login, "owner", lease_id, {**LOGIN, "origin": "https://evil"})[0] == 400
-    assert calls == []  # nothing reached the agent
+def test_a_stored_login_that_no_longer_parses_is_refused(signin):
+    lease_id, _, login_store, _, _, calls, _ = signin
+    login_store.records[ORIGIN]["args"] = {"fields": [{"target": {"kind": "css", "name": "#pw"},
+                                                       "value": {"secret": "password"}}],
+                                           "submit": {"kind": "label", "name": "Go"}}
+    assert _call(routes.secure_login, "owner", lease_id, {})[1]["reason"] == "stored-login-invalid"
+    assert "/lock" not in _paths(calls)
 
 
-def test_an_http_credential_origin_is_refused(signin, monkeypatch):
-    lease_id, _, _, decrypts, calls, _ = signin
-    signin_origin[0]["value"] = "http://login.example.com"
-    assert _call(routes.secure_login, "owner", lease_id, LOGIN)[1]["reason"] == "origin-not-https"
-    assert calls == []  # the credential never reached the agent
+def test_provisioning_stores_the_login_and_names_the_password_row(signin):
+    _, _, login_store, _, _, _, _ = signin
+    body = {"origin": "https://www.eversource.com", "function": "form-fill-submit",
+            "args": RECORD["args"], "workspaces": ["personal/personal-finance"]}
+    status, reply = _call(routes.provision_login, "owner", body)
+    assert status == 201 and reply["stored"] is True
+    assert reply["origin"] == "https://www.eversource.com:443"
+    assert reply["password_vault_name"] == "kblind-www.eversource.com"
+    assert "graph vault request kblind-www.eversource.com --personal --tier audited" in reply["provision_password"]
+    assert login_store.records["https://www.eversource.com:443"]["workspaces"] == ["personal/personal-finance"]
+    for bad in ({**body, "origin": "http://www.eversource.com"},
+                {**body, "function": "run-script"},
+                {**body, "workspaces": ["no-slash"]},
+                {**body, "password": "x"},
+                {**body, "args": {"fields": [{"target": {"kind": "label", "name": "E"},
+                                              "value": {"text": "u"}}],
+                                  "submit": {"kind": "label", "name": "Go"}}}):
+        assert _call(routes.provision_login, "owner", bad)[0] == 400
 
 
 def _locked(ready_lease, holder, age_s):
@@ -843,62 +944,6 @@ def test_an_unconfirmed_reclaim_keeps_the_lock(ready_lease, live, agent_calls, m
     assert (store.get(h).state, store.get(h).lock_holder) == ("locked", "privileged")
 
 
-def test_sign_in_keeps_the_lock_when_the_agent_unlock_is_unconfirmed(signin, monkeypatch):
-    lease_id, h, _, _, calls, _ = signin
-    real = containers.agent_request
-
-    def no_unlock(address, secret, method, path, body=None, timeout=5):
-        if path == "/lock" and body == {"locked": False}:
-            return 0, {}
-        return real(address, secret, method, path, body, timeout)
-
-    monkeypatch.setattr(containers, "agent_request", no_unlock)
-    _call(routes.secure_login, "owner", lease_id, LOGIN)
-    assert (store.get(h).state, store.get(h).lock_holder) == ("locked", "privileged")
-
-
-def test_the_credential_is_one_audited_vault_row_scoped_to_its_workspaces(monkeypatch):
-    """The sign-in credential is ``<org>:<target_key>`` in the audited vault:
-    a JSON object of strings with an ``origin`` and a ``workspaces``
-    allowlist. Only that row is read; another workspace is refused."""
-    import json as _json
-
-    from tools.graph import settings_ops
-
-    rows = {"acme:site.login": {"vault_error": None, "payload": {"value": _json.dumps(
-        {"origin": "login.example.com", "workspaces": ["ws-a"],
-         "username": "u", "password": "p"})}}}
-    asked = []
-
-    def read_set_key(set_id, key, *, org, peers=None):
-        asked.append(key)
-        return rows.get(key)
-
-    monkeypatch.setattr(settings_ops, "read_set_key", read_set_key)
-    monkeypatch.setattr(settings_ops, "read_set",
-                        lambda *a, **k: pytest.fail("must not open the whole vault"))
-    assert routes._vault_credential("acme", "ws-a", "site.login") == {
-        "origin": "login.example.com", "username": "u", "password": "p"}
-    assert asked == ["acme:site.login"]
-    with pytest.raises(PermissionError, match="ws-b"):
-        routes._vault_credential("acme", "ws-b", "site.login")
-    assert routes._vault_credential("other", "ws-a", "site.login") is None
-    rows["acme:site.login"]["vault_error"] = object()
-    with pytest.raises(RuntimeError, match="cold"):
-        routes._vault_credential("acme", "ws-a", "site.login")
-
-
-def test_a_credential_not_allowed_for_the_workspace_is_refused(signin, monkeypatch):
-    lease_id, _, _, _, calls, _ = signin
-
-    def refuse(org, ws, key):
-        raise PermissionError("not allowed")
-
-    monkeypatch.setattr(routes, "_vault_credential", refuse)
-    assert _call(routes.secure_login, "owner", lease_id, LOGIN)[1]["reason"] == "credential-unavailable"
-    assert calls == []
-
-
 def test_gpu_mode_adds_the_wsl_gpu_only_when_set():
     labels = containers.labels(lease_hash="h" * 64, session="auto-1", org="autonomy",
                                workspace="ws", profile="ephemeral:", adapter="chrome-headed",
@@ -922,3 +967,17 @@ def test_gpu_default_and_validation():
     browser_defaults.BrowserDefaultsV1.validate({"gpu": "wsl"})
     with pytest.raises(browser_defaults.SchemaValidationError):
         browser_defaults.BrowserDefaultsV1.validate({"gpu": "cuda"})
+
+
+def test_sign_in_keeps_the_lock_when_the_agent_unlock_is_unconfirmed(signin, monkeypatch):
+    lease_id, h, _, _, _, _, _ = signin
+    real = containers.agent_request
+
+    def no_unlock(address, secret, method, path, body=None, timeout=5):
+        if path == "/lock" and body == {"locked": False}:
+            return 0, {}
+        return real(address, secret, method, path, body, timeout)
+
+    monkeypatch.setattr(containers, "agent_request", no_unlock)
+    _call(routes.secure_login, "owner", lease_id, {})
+    assert (store.get(h).state, store.get(h).lock_holder) == ("locked", "privileged")

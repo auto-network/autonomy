@@ -46,7 +46,13 @@ from tools.vault.recipients import PERSONAL_ROOT_RECIPIENT
 MIN_TTL_SECONDS = 0
 MAX_TTL_SECONDS = 86400
 DEFAULT_TTL_SECONDS = 0
-_ALLOWED_REQUEST_FIELDS = {"set_id", "key", "ttl_seconds"}
+_ALLOWED_REQUEST_FIELDS = {"set_id", "key", "ttl_seconds", "deliver_to"}
+#: Where an opened value goes. "session": the requesting session's private
+#: ramfs (the default). "browser": the browser capability's per-session holder
+#: (tools/dashboard/plugins/browser/grants.py), for its sealed sign-in store —
+#: the session asks, the operator approves, and the session never holds the
+#: value; it ends with the session.
+DELIVERY_TARGETS = ("session", "browser")
 
 
 def _setting_route(
@@ -267,7 +273,7 @@ def freeze_request(
         raise PermissionError("vault_open requires an authenticated session bearer")
     if not isinstance(request, dict) or set(request) - _ALLOWED_REQUEST_FIELDS:
         raise ValueError(
-            "vault_open request accepts only set_id, key, and ttl_seconds"
+            "vault_open request accepts only set_id, key, ttl_seconds and deliver_to"
         )
     set_id = request.get("set_id")
     key = request.get("key")
@@ -277,6 +283,9 @@ def freeze_request(
         raise ValueError("vault_open key must be a short non-empty string")
     if schemas.declared_vault_tier(set_id) != "secured":
         raise ValueError(f"{set_id!r} is not a secured vault set")
+    deliver_to = request.get("deliver_to", "session")
+    if deliver_to not in DELIVERY_TARGETS:
+        raise ValueError(f"vault_open deliver_to must be one of {DELIVERY_TARGETS}")
     ttl = request.get("ttl_seconds", DEFAULT_TTL_SECONDS)
     if isinstance(ttl, bool) or not isinstance(ttl, int) \
             or not MIN_TTL_SECONDS <= ttl <= MAX_TTL_SECONDS:
@@ -333,8 +342,11 @@ def freeze_request(
             "label": str(launcher.get("label") or principal.subject)[:120],
         },
         "target": f"{set_id}/{routed_key}",
-        "delivery": "plaintext Setting value to the requesting session",
-        "release_mode": "delivered",
+        "delivery": ("plaintext Setting value to the requesting session"
+                     if deliver_to == "session" else
+                     "held by the browser capability for the requesting session until it ends"),
+        "release_mode": "delivered" if deliver_to == "session" else "capability",
+        "deliver_to": deliver_to,
         "access": str(
             (class_snapshot.get("governance") or {}).get("display_name")
             or class_snapshot.get("policy")
@@ -464,6 +476,8 @@ def open_and_deliver(release_id: str, request: dict, staged: dict,
             "session": (request.get("requester") or {}).get("session"),
             "request": request,
         }
+        if request.get("deliver_to", "session") == "browser":
+            return vault_release_delivery.deliver_to_capability(row, payload, "browser")
         return vault_release_delivery.deliver_payload(row, payload)
     finally:
         # Drop every nested value reference as soon as the ramfs writer

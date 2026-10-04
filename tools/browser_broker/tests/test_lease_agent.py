@@ -28,8 +28,10 @@ def test_secret_check():
 def test_operation_list_is_exact_and_runs_no_script():
     # tabs/tab joined 2026-10-04 by operator ruling: the agent has every page
     # choice the operator has in the viewer. Still no script, cookies or CDP.
+    # frames/fetch joined 2026-10-04 (auto-mzxhb): find an inline document and
+    # GET it on the page's own origin; still no caller script, cookies or CDP.
     assert OPS == {"goto", "snapshot", "screenshot", "click", "fill", "type", "press",
-                   "wait", "url", "title", "text", "download", "tabs", "tab"}
+                   "wait", "url", "title", "text", "download", "tabs", "tab", "frames", "fetch"}
     for op in ("eval", "evaluate", "script", "add_init_script", "cdp", "cookies",
                "cookies_summary", "query", "fetch_url"):
         with pytest.raises(BadRequest):
@@ -233,21 +235,56 @@ def test_an_http_credential_origin_never_matches():
     assert not lease_agent.same_https_origin("http://x.example/", ("http", "x.example", 80))
 
 
-def test_login_request_accepts_only_semantic_locators_and_https():
-    good = {"origin": "https://login.example.com:443",
-            "fields": {"username": {"kind": "label", "name": "Email"},
-                       "password": {"kind": "label", "name": "Password"}},
-            "submit": {"kind": "role", "role": "button", "name": "Sign in"}}
-    assert lease_agent.parse_login_request(good)["origin"] == ("https", "login.example.com", 443)
+LABEL = {"kind": "label", "name": "Email"}
+SUBMIT = {"kind": "role", "role": "button", "name": "Sign in"}
+PASSWORD_FIELD = {"target": {"kind": "label", "name": "Password"}, "value": {"secret": "password"}}
+
+
+def test_login_request_is_a_login_function_with_semantic_targets_on_https():
+    good = {"origin": "https://login.example.com:443", "function": "form-fill-submit",
+            "args": {"fields": [{"target": LABEL, "value": {"text": "me@example.com"}},
+                                PASSWORD_FIELD],
+                     "check": [{"kind": "label", "name": "Remember this device"}],
+                     "submit": SUBMIT, "success_text": ["Welcome"]}}
+    parsed = lease_agent.parse_login_request(good)
+    assert parsed["origin"] == ("https", "login.example.com", 443)
+    assert parsed["function"] == "form-fill-submit" and len(parsed["steps"]) == 1
+    assert parsed["steps"][0]["check"] == [{"kind": "label", "name": "Remember this device"}]
+    steps = {"origin": "https://login.example.com", "function": "form-fill-submit-steps",
+             "args": {"steps": [{"fields": [{"target": {"kind": "name", "name": "username"},
+                                             "value": {"text": "me"}}],
+                                 "submit": {"kind": "role", "role": "button", "name": "Next"}},
+                                {"fields": [PASSWORD_FIELD], "submit": SUBMIT}]}}
+    assert len(lease_agent.parse_login_request(steps)["steps"]) == 2
+    args = good["args"]
     for bad in (
         {**good, "origin": "http://login.example.com"},
-        {**good, "fields": {"password": {"kind": "css", "name": "#pw"}}},
-        {**good, "submit": {"kind": "role", "name": "Sign in"}},          # role without a role
-        {**good, "fields": {}},
-        {**good, "success_text": "Welcome"},
+        {**good, "function": "run-script"},
+        {**good, "args": {**args, "fields": [{"target": {"kind": "css", "name": "#pw"},
+                                              "value": {"secret": "password"}}]}},
+        {**good, "args": {**args, "submit": {"kind": "role", "name": "Sign in"}}},  # no role
+        {**good, "args": {**args, "fields": [{"target": LABEL, "value": {"text": "x"}}]}},  # no password
+        {**good, "args": {**args, "fields": [{"target": LABEL, "value": {"secret": "otp"}}]}},
+        {**good, "args": {**args, "fields": [{"target": {"kind": "name", "name": "a\"]"},
+                                              "value": {"secret": "password"}}]}},
+        {**good, "args": {**args, "success_text": "Welcome"}},
+        {**good, "args": {**args, "script": "x"}},
+        {**steps, "args": {"steps": []}},
     ):
         with pytest.raises(BadRequest):
             lease_agent.parse_login_request(bad)
+
+
+def test_fetch_takes_one_https_url_and_frames_takes_nothing():
+    assert validate_command({"op": "fetch", "args": {"url": "https://a.example/doc.pdf"}})[1]["url"] \
+        == "https://a.example/doc.pdf"
+    for bad in ({"op": "fetch", "args": {"url": "http://a.example/x"}},
+                {"op": "fetch", "args": {"url": "file:///etc/passwd"}},
+                {"op": "fetch", "args": {}},
+                {"op": "frames", "args": {"url": "x"}}):
+        with pytest.raises(BadRequest):
+            validate_command(bad)
+    assert validate_command({"op": "frames"})[0] == "frames"
 
 
 # ── tab control (operator ruling 2026-10-04) ─────────────────────────────

@@ -106,3 +106,21 @@ def test_legacy_shared_root_file_is_unlinked_at_deadline(monkeypatch, destroyed)
     assert destroyed == []   # legacy path uses unlink, not the container helper
     assert vault_audit.get("r")["shred_reason"] == "expired"
 
+
+
+def test_a_capability_held_release_is_destroyed_when_its_session_is_gone_or_ends(
+        tmp_path, monkeypatch):
+    from tools.dashboard.plugins.browser import grants
+
+    monkeypatch.setattr(grants, "ROOT", tmp_path / "grants")
+    for session in ("auto-gone", "auto-live", "auto-ended"):
+        grants.deliver(session, "STOREADDR", "ab" * 32)
+        _record(f"r-{session}", session,
+                host_path=f"capability:browser:{session}:STOREADDR",
+                container_path="capability:browser")
+    sweeper.sweep(session_exists=lambda s: s != "auto-gone", now=10)
+    assert grants.held("auto-gone", "STOREADDR") is None
+    assert grants.held("auto-live", "STOREADDR") == "ab" * 32
+    sweeper.on_session_end("auto-ended", now=20)
+    assert grants.held("auto-ended", "STOREADDR") is None
+    assert grants.held("auto-live", "STOREADDR") == "ab" * 32

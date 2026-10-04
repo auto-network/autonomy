@@ -150,3 +150,53 @@ def deliver_payload(
         "path": container_path,
         "ttl_seconds": int(ttl_seconds),
     }
+
+
+def deliver_to_capability(row: dict, payload: dict, capability: str, *,
+                          now: float | None = None) -> dict:
+    """Hand the released VALUE to a dashboard capability's per-session holder
+    instead of the session, and return a receipt.
+
+    Used for the browser capability's sealed sign-in store (operator ruling
+    2026-10-04): the session asks, the operator approves, and the capability
+    holds the value for that session in the dashboard's ramfs key cache. The
+    session never receives it, and it is deleted when the session ends. The
+    value-free ledger entry commits first, as for a session delivery.
+    """
+    if capability != "browser":
+        raise VaultDeliveryError(f"no capability holder named {capability!r}")
+    if not isinstance(payload, dict):
+        raise VaultDeliveryError("a vault Setting payload must be an object")
+    value = payload.get("value")
+    if not isinstance(value, str) or not value:
+        raise VaultDeliveryError("this Setting's payload does not carry a single non-empty 'value'")
+    release_id = _validated_component("release id", row.get("id"))
+    session = _validated_component("session", row.get("session"))
+    request = row.get("request") or {}
+    setting = request.get("setting") or {}
+    routed_key = setting.get("key")
+    if not isinstance(routed_key, str) or not routed_key:
+        raise VaultDeliveryError("vault release has no frozen Setting target")
+    credential_name = _validated_component("credential name", routed_key.rsplit(":", 1)[-1])
+    setting_name = request.get("target") or f"{setting.get('set_id')}/{routed_key}"
+    delivered_at_ms = int((time.time() if now is None else float(now)) * 1000)
+    locator = f"capability:{capability}"
+    vault_audit.record_release(
+        id=release_id,
+        session=session,
+        setting_name=setting_name,
+        release_mode="delivered",
+        expires_at=None,
+        container_path=locator,
+        host_path=f"{locator}:{session}:{credential_name}",
+        delivered_at=delivered_at_ms,
+    )
+    from tools.dashboard.plugins.browser import grants
+
+    try:
+        grants.deliver(session, credential_name, value)
+    except OSError as exc:
+        vault_audit.mark_shredded(release_id, reason="delivery_failed", now=delivered_at_ms)
+        raise VaultDeliveryError(f"capability delivery for {session!r} failed: {exc}") from exc
+    return {"release_id": release_id, "delivery": "capability", "path": locator,
+            "ttl_seconds": 0}

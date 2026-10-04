@@ -71,9 +71,13 @@ AGENT_PID_FILE = Path("/tmp/lease/agent.pid")
 #: that you shouldn't be able to do as well").
 OPS = frozenset({
     "goto", "snapshot", "screenshot", "click", "fill", "type", "press",
-    "wait", "url", "title", "text", "download", "tabs", "tab",
+    "wait", "url", "title", "text", "download", "tabs", "tab", "frames", "fetch",
 })
+#: Largest file ``fetch`` saves (bytes).
+MAX_FETCH_BYTES = 100 << 20
 
+#: A downloaded file's path on the lease agent: its 16-hex file id.
+_FILE_PATH_RE = re.compile(r"/files/([0-9a-f]{16})")
 #: CDP target ids are 32 upper-case hex characters.
 _TARGET_ID_RE = re.compile(r"[0-9A-Fa-f]{16,64}")
 MAX_TABS = 100
@@ -208,6 +212,8 @@ def validate_command(body: Any) -> tuple[str, dict]:
         "download": {"target", "timeout_ms"},
         "tabs": set(),
         "tab": {"index", "target_id"},
+        "frames": set(),
+        "fetch": {"url", "timeout_ms"},
     }[op]
     extra = set(args) - allowed
     if extra:
@@ -258,6 +264,11 @@ def validate_command(body: Any) -> tuple[str, dict]:
             out[kind] = _str(args, kind, limit=2048)
     elif op == "text" and "target" in args:
         out["target"] = parse_target(args["target"])
+    elif op == "fetch":
+        url = _str(args, "url", limit=4096)
+        if urlparse(url).scheme != "https":
+            raise BadRequest("fetch only accepts https URLs on the page's own origin")
+        out["url"] = url
     elif op == "tab":
         given = [k for k in ("index", "target_id") if k in args]
         if len(given) != 1:
@@ -304,27 +315,104 @@ REFUSAL_TERMS = ("incorrect", "invalid", "didn't match", "did not match", "try a
                  "not recognized", "wrong password")
 
 
+#: The login functions the deterministic routine ships with (operator design
+#: 2026-10-04, graph://5817b8f4-9bd). A site's sealed login setting names one
+#: and supplies its arguments; nothing else is ever executed.
+LOGIN_FUNCTIONS = ("form-fill-submit", "form-fill-submit-steps")
+#: Seconds a whole sign-in may take: up to four pages typed at a person's
+#: pace, 20 s for each next page, 30 s for the outcome.
+LOGIN_SUBMIT_S = 170
+#: The one secret a login can reference: the vaulted password for the origin.
+LOGIN_SECRETS = ("password",)
+_IDENTIFIER_KINDS = ("label", "role", "placeholder", "name")
+#: A form field's name attribute, matched exactly; restricted so it can never
+#: carry selector syntax (CSS is not accepted).
+_FIELD_NAME_RE = re.compile(r"[A-Za-z0-9_.:\[\]-]{1,128}")
+_MAX_STEPS, _MAX_FIELDS, _MAX_CHECKS = 4, 6, 4
+
+
+def _parse_identifier(spec: Any) -> dict:
+    """``{kind: label|role|placeholder|name, name, role?}``; CSS is refused."""
+    if not isinstance(spec, dict) or spec.get("kind") not in _IDENTIFIER_KINDS:
+        raise BadRequest("identifiers are {kind: label|role|placeholder|name, name, role?}; CSS is not accepted")
+    name = spec.get("name")
+    if not isinstance(name, str) or not name or len(name) > 200:
+        raise BadRequest("an identifier needs a name")
+    if spec["kind"] == "role":
+        if not isinstance(spec.get("role"), str) or not spec["role"]:
+            raise BadRequest("a role identifier needs a role")
+        return {"kind": "role", "role": spec["role"], "name": name}
+    if spec["kind"] == "name" and not _FIELD_NAME_RE.fullmatch(name):
+        raise BadRequest("a field name identifier is letters, digits and _.:[]- only")
+    return {"kind": spec["kind"], "name": name}
+
+
+def _parse_step(step: Any) -> dict:
+    if not isinstance(step, dict) or set(step) - {"fields", "check", "submit"}:
+        raise BadRequest("a step is {fields, check?, submit}")
+    fields = step.get("fields")
+    if not isinstance(fields, list) or not 1 <= len(fields) <= _MAX_FIELDS:
+        raise BadRequest(f"fields is a list of 1-{_MAX_FIELDS} {{target, value}}")
+    parsed_fields = []
+    for field in fields:
+        if not isinstance(field, dict) or set(field) != {"target", "value"}:
+            raise BadRequest("a field is {target, value}")
+        value = field["value"]
+        if isinstance(value, dict) and set(value) == {"text"} and isinstance(value["text"], str):
+            parsed_value = {"text": value["text"][:500]}
+        elif isinstance(value, dict) and set(value) == {"secret"} and value["secret"] in LOGIN_SECRETS:
+            parsed_value = {"secret": value["secret"]}
+        else:
+            raise BadRequest('a value is {"text": "..."} or {"secret": "password"}')
+        parsed_fields.append({"target": _parse_identifier(field["target"]), "value": parsed_value})
+    check = step.get("check") or []
+    if not isinstance(check, list) or len(check) > _MAX_CHECKS:
+        raise BadRequest(f"check is a list of up to {_MAX_CHECKS} checkbox identifiers")
+    return {"fields": parsed_fields, "check": [_parse_identifier(c) for c in check],
+            "submit": _parse_identifier(step.get("submit"))}
+
+
+class _Tainted(Exception):
+    """A secret's field lost focus mid-typing: some of it may be elsewhere."""
+
+
 def parse_login_request(body: Any) -> dict:
-    """The page-work part of a sign-in: origin, fields and submit as semantic
-    locators (label or role+name), optional success_text."""
+    """A sign-in's page work: the origin the page is on, the login function and
+    its arguments. Returns ``{origin, function, steps, success_text}``.
+
+    ``form-fill-submit``: ``{fields: [{target, value}], check?: [target],
+    submit: target, success_text?}`` — fill, tick, click, on one page.
+    ``form-fill-submit-steps``: ``{steps: [{fields, check?, submit}],
+    success_text?}`` — the same, page after page (email, Next, password, Sign
+    in). A value is ``{"text": ...}`` or ``{"secret": "password"}``; the
+    password must be used at least once."""
     if not isinstance(body, dict):
         raise BadRequest("body must be an object")
     origin = exact_origin(body.get("origin", ""))
     if origin is None or origin[0] != "https":
         raise BadRequest("origin must be an https origin")
-    fields, submit = body.get("fields"), body.get("submit")
-    if not isinstance(fields, dict) or not fields or len(fields) > 4:
-        raise BadRequest("fields must map 1-4 credential keys to locators")
-    for key, spec in list(fields.items()) + [("submit", submit)]:
-        if not isinstance(key, str) or not isinstance(spec, dict):
-            raise BadRequest("every locator must be an object")
-        if spec.get("kind") not in ("label", "role") or not isinstance(spec.get("name"), str) \
-                or not spec["name"] or (spec["kind"] == "role" and not isinstance(spec.get("role"), str)):
-            raise BadRequest("locators are {kind: label|role, name, role?}; CSS is not accepted")
-    success = body.get("success_text") or []
+    function, args = body.get("function"), body.get("args")
+    if function not in LOGIN_FUNCTIONS:
+        raise BadRequest(f"function is one of {list(LOGIN_FUNCTIONS)}")
+    if not isinstance(args, dict):
+        raise BadRequest("args must be an object")
+    if function == "form-fill-submit":
+        if set(args) - {"fields", "check", "submit", "success_text"}:
+            raise BadRequest("form-fill-submit args are {fields, check?, submit, success_text?}")
+        steps = [_parse_step({k: v for k, v in args.items() if k != "success_text"})]
+    else:
+        if set(args) - {"steps", "success_text"}:
+            raise BadRequest("form-fill-submit-steps args are {steps, success_text?}")
+        raw = args.get("steps")
+        if not isinstance(raw, list) or not 1 <= len(raw) <= _MAX_STEPS:
+            raise BadRequest(f"steps is a list of 1-{_MAX_STEPS} steps")
+        steps = [_parse_step(step) for step in raw]
+    if not any("secret" in f["value"] for step in steps for f in step["fields"]):
+        raise BadRequest("a login must type the password somewhere")
+    success = args.get("success_text") or []
     if not isinstance(success, list) or not all(isinstance(t, str) and t for t in success):
         raise BadRequest("success_text must be a list of strings")
-    return {"origin": origin, "fields": fields, "submit": submit, "success_text": success[:5]}
+    return {"origin": origin, "function": function, "steps": steps, "success_text": success[:5]}
 
 
 # ── raw CDP, for the HTTP threads ──────────────────────────────────────
@@ -882,28 +970,118 @@ class LeaseAgent(BrowserController):
             return self._wait(page, args, timeout)
         if op == "download":
             return self._download(page, args, timeout)
+        if op == "frames":
+            # The page's frames, so a caller can find an embedded document
+            # (an inline PDF viewer) and fetch it. URLs only; nothing runs.
+            main = page.main_frame
+            return [{"name": f.name, "url": f.url} for f in page.frames
+                    if f is not main and f.url and f.url != "about:blank"][:50]
+        if op == "fetch":
+            return self._fetch(page, args, timeout)
         raise CommandError(f"unknown operation: {op}")  # unreachable after validation
 
     # sign-in (auto-8q7oe.9) — run as jobs on the Playwright thread
 
-    def _login_locator(self, page, spec: dict):
+    def _login_target(self, page, spec: dict):
+        """The FULL locator for a login identifier, so a uniqueness check
+        counts every match (``_semantic_locator`` returns ``.first``, which
+        makes ``count() == 1`` pass whenever anything matches)."""
         kind, name = spec["kind"], spec["name"]
-        return self._semantic_locator(page, kind, name, spec.get("role"))
+        if kind == "label":
+            return page.get_by_label(name, exact=True)
+        if kind == "role":
+            return page.get_by_role(spec["role"], name=name, exact=True)
+        if kind == "placeholder":
+            return page.get_by_placeholder(name, exact=True)
+        return page.locator(f'[name="{name}"]')  # name is [A-Za-z0-9_.:\[\]-] only
+
+    def _step_targets(self, step: dict) -> list:
+        return [f["target"] for f in step["fields"]] + step["check"] + [step["submit"]]
 
     def login_check(self, req: dict) -> dict:
-        """Step 2: the page is on the credential's exact HTTPS origin and every
-        locator resolves to exactly one element. No secret exists yet."""
+        """The page is on the login's exact HTTPS origin and every target of
+        the FIRST step resolves to exactly one element. No secret exists yet."""
         page = self._need_page()
         if not same_https_origin(page.url, req["origin"]):
             return {"ok": False, "reason": "origin"}
-        for spec in list(req["fields"].values()) + [req["submit"]]:
-            if self._login_locator(page, spec).count() != 1:
+        for spec in self._step_targets(req["steps"][0]):
+            if self._login_target(page, spec).count() != 1:
                 return {"ok": False, "reason": "locator"}
         return {"ok": True}
 
+    def _await_step(self, page, req: dict, step: dict) -> Optional[dict]:
+        """Between steps: wait up to 20 s for the next step's first field,
+        watching for another origin, a verification request or a refusal."""
+        first = self._login_target(page, step["fields"][0]["target"])
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            if not same_https_origin(page.url, req["origin"]):
+                return {"authenticated": False, "reason": "redirect-to-other-origin"}
+            if first.count() == 1 and first.is_visible():
+                return None
+            body = page.locator("body").inner_text().lower()
+            if any(term in body for term in VERIFICATION_TERMS):
+                return {"authenticated": False, "human_required": True,
+                        "reason": "verification-required"}
+            if any(term in body for term in REFUSAL_TERMS):
+                return {"authenticated": False, "reason": "refused"}
+            page.wait_for_timeout(500)
+        return {"authenticated": False, "reason": "next-step-timeout"}
+
+    def _fill_field(self, page, origin: str, field: dict, credentials: dict) -> Optional[dict]:
+        """One field: origin, uniqueness, form action, input type and focus
+        checks, then typing at a person's pace into THIS element. Returns a
+        refusal, or None on success. Raises _Tainted if a secret may have
+        gone elsewhere."""
+        locator = self._login_target(page, field["target"])
+        if locator.count() != 1:
+            return {"authenticated": False, "reason": "locator"}
+        action = locator.evaluate(
+            "el => el.form ? (el.form.getAttribute('action') === null ? location.href"
+            " : el.form.action) : location.href")
+        if not same_https_origin(action, origin):
+            return {"authenticated": False, "reason": "form-action"}
+        secret = "secret" in field["value"]
+        input_type = (locator.get_attribute("type") or "text").lower()
+        allowed = {"password"} if secret else {"text", "email", "tel"}
+        if input_type not in allowed:
+            return {"authenticated": False, "reason": "field-type"}
+        value = credentials[field["value"]["secret"]] if secret else field["value"]["text"]
+        self._human_click(page, locator, 5000)
+        locator.focus(timeout=5000)
+        if not locator.evaluate("el => el === document.activeElement"):
+            return {"authenticated": False, "reason": "focus"}
+        page.keyboard.press("Control+A")
+        page.keyboard.press("Backspace")
+        for char in value:
+            # press_sequentially focuses THIS element first: a page script
+            # that moves focus must not receive the secret.
+            locator.press_sequentially(char, timeout=5000)
+            _pause(*KEY_GAP_S)
+        if not locator.evaluate("el => el === document.activeElement"):
+            if secret:
+                raise _Tainted()
+            return {"authenticated": False, "reason": "focus"}
+        return None
+
+    def _tick(self, page, origin: str, spec: dict) -> Optional[dict]:
+        locator = self._login_target(page, spec)
+        if locator.count() != 1:
+            return {"authenticated": False, "reason": "locator"}
+        if (locator.get_attribute("type") or "").lower() != "checkbox" \
+                and locator.get_attribute("role") != "checkbox":
+            return {"authenticated": False, "reason": "not-a-checkbox"}
+        if not same_https_origin(page.url, origin):
+            return {"authenticated": False, "reason": "origin"}
+        if not locator.is_checked():
+            self._human_click(page, locator, 5000)
+        return None if locator.is_checked() else {"authenticated": False, "reason": "check"}
+
     def login_submit(self, req: dict, credentials: dict) -> dict:
-        """Steps 4-6: re-check, type with real input events, submit, wait, and
-        clean up (unless the page asks for a verification code)."""
+        """Run the login function's steps: per step, fill each field and tick
+        each box with every guard, then submit; between steps wait for the
+        next page; finally wait for the outcome and clean up (unless the page
+        asks for a verification code, which passes to the operator)."""
         page = self._need_page()
         origin = req["origin"]
         handover = False
@@ -919,47 +1097,38 @@ class LeaseAgent(BrowserController):
         page.route("**/*", guard)
         tainted = False
         try:
-            for key, spec in req["fields"].items():
-                if key not in credentials:
-                    return {"authenticated": False, "reason": "field-not-provisioned"}
+            for index, step in enumerate(req["steps"]):
+                if index:
+                    waiting = self._await_step(page, req, step)
+                    if waiting is not None:
+                        handover = waiting.get("human_required", False)
+                        return waiting
+                for field in step["fields"]:
+                    if not same_https_origin(page.url, origin):
+                        return {"authenticated": False, "reason": "origin"}
+                    if "secret" in field["value"] and field["value"]["secret"] not in credentials:
+                        return {"authenticated": False, "reason": "field-not-provisioned"}
+                    refused = self._fill_field(page, origin, field, credentials)
+                    if refused is not None:
+                        return refused
+                for spec in step["check"]:
+                    refused = self._tick(page, origin, spec)
+                    if refused is not None:
+                        return refused
                 if not same_https_origin(page.url, origin):
                     return {"authenticated": False, "reason": "origin"}
-                locator = self._login_locator(page, spec)
-                if locator.count() != 1:
+                submit = self._login_target(page, step["submit"])
+                if submit.count() != 1:
                     return {"authenticated": False, "reason": "locator"}
-                action = locator.evaluate(
-                    "el => el.form ? (el.form.getAttribute('action') === null ? location.href"
-                    " : el.form.action) : location.href")
-                if not same_https_origin(action, origin):
-                    return {"authenticated": False, "reason": "form-action"}
-                input_type = (locator.get_attribute("type") or "text").lower()
-                allowed = {"password"} if key == "password" else {"text", "email", "tel"}
-                if input_type not in allowed:
-                    return {"authenticated": False, "reason": "field-type"}
-                # Type into THIS element, not whatever has focus: a page script
-                # that moves focus must not receive the secret.
-                self._human_click(page, locator, 5000)
-                locator.focus(timeout=5000)
-                if not locator.evaluate("el => el === document.activeElement"):
-                    return {"authenticated": False, "reason": "focus"}
-                page.keyboard.press("Control+A")
-                page.keyboard.press("Backspace")
-                for char in credentials[key]:
-                    # Each character goes to THIS element (press_sequentially
-                    # focuses it first), at a person's typing pace.
-                    locator.press_sequentially(char, timeout=5000)
-                    _pause(*KEY_GAP_S)
-                if not locator.evaluate("el => el === document.activeElement"):
-                    # Part of the secret may have gone elsewhere: the reload in
-                    # `finally` discards every typed value, wherever it landed.
-                    tainted = True
-                    return {"authenticated": False, "reason": "focus"}
-            if not same_https_origin(page.url, origin):
-                return {"authenticated": False, "reason": "origin"}
-            self._human_click(page, self._login_locator(page, req["submit"]), 5000)
+                self._human_click(page, submit, 5000)
             outcome = self._login_wait(page, req)
             handover = outcome.get("human_required", False)
             return outcome
+        except _Tainted:
+            # Part of the secret may have gone elsewhere: the reload in
+            # `finally` discards every typed value, wherever it landed.
+            tainted = True
+            return {"authenticated": False, "reason": "focus"}
         except Exception as exc:
             return {"authenticated": False, "reason": "error", "detail": _error_text(exc)[:120]}
         finally:
@@ -1053,6 +1222,27 @@ class LeaseAgent(BrowserController):
                 "size": destination.stat().st_size, "sha256": digest.hexdigest()}
 
 
+    def _fetch(self, page, args: dict, timeout: int) -> dict:
+        """GET one exact URL on the page's own HTTPS origin through the
+        browser's signed-in context and save the bytes as a file, like a
+        download. For documents a site shows inline (an iframe PDF) that never
+        raise a download event. The caller receives no cookies or headers."""
+        url = args["url"]
+        if not same_https_origin(url, page.url):
+            raise CommandError("fetch is limited to the page's own https origin")
+        response = page.request.get(url, timeout=timeout, max_redirects=0)
+        if not 200 <= response.status < 300:
+            raise CommandError(f"fetch returned HTTP {response.status}")
+        body = response.body()
+        if len(body) > MAX_FETCH_BYTES:
+            raise CommandError("fetched file is too large")
+        file_id = secrets.token_hex(8)
+        destination = self.download_dir / file_id
+        destination.write_bytes(body)
+        return {"file": file_id, "content_type": response.headers.get("content-type", "")[:100],
+                "size": len(body), "sha256": hashlib.sha256(body).hexdigest()}
+
+
 def _error_text(exc: BaseException) -> str:
     # Playwright errors carry a multi-line call log; the first line is the
     # error, the rest can quote page content.
@@ -1092,6 +1282,25 @@ class LeaseHandler(BaseHTTPRequestHandler):
         except BrokenPipeError:
             pass
 
+    def _send_file(self, path: Path) -> None:
+        """A downloaded or fetched file's bytes, to the dashboard only (this
+        port needs the lease secret)."""
+        try:
+            handle = path.open("rb")
+        except OSError:
+            return self._json(404, {"error": "no such file"})
+        with handle:
+            size = os.fstat(handle.fileno()).st_size
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(size))
+            self.end_headers()
+            try:
+                for chunk in iter(lambda: handle.read(1 << 20), b""):
+                    self.wfile.write(chunk)
+            except BrokenPipeError:
+                pass
+
     def _authorized(self) -> bool:
         if secret_ok(self.headers.get("X-Lease-Secret"), self.secret):
             return True
@@ -1110,6 +1319,9 @@ class LeaseHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         if not self._authorized():
             return
+        match = _FILE_PATH_RE.fullmatch(self.path)
+        if match:
+            return self._send_file(self.agent.download_dir / match.group(1))
         if self.path != "/health":
             return self._json(404, {"error": "not found"})
         report = self.agent.health()
@@ -1135,12 +1347,12 @@ class LeaseHandler(BaseHTTPRequestHandler):
                     return self._json(200, self.agent.submit_internal(
                         "login_check", {"req": req}, 30)["result"])
                 credentials = body.get("credentials")
-                if not isinstance(credentials, dict) or not all(
-                        isinstance(k, str) and isinstance(v, str) for k, v in credentials.items()):
-                    raise BadRequest("credentials must map keys to strings")
+                if not isinstance(credentials, dict) or set(credentials) != set(LOGIN_SECRETS) \
+                        or not all(isinstance(v, str) and v for v in credentials.values()):
+                    raise BadRequest('credentials must be {"password": "..."}')
                 try:
                     reply = self.agent.submit_internal(
-                        "login_submit", {"req": req, "credentials": credentials}, 90)
+                        "login_submit", {"req": req, "credentials": credentials}, LOGIN_SUBMIT_S)
                 finally:
                     credentials.clear()
                     body.clear()

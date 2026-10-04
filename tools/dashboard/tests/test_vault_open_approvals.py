@@ -507,3 +507,15 @@ def test_the_delivery_route_never_echoes_the_body(monkeypatch):
         assert key not in resp.text
     finally:
         attention_routes.configure_runtime(previous)
+
+
+def test_deliver_to_is_the_session_or_the_browser_capability_only():
+    from tools.dashboard import api_auth
+    from tools.dashboard import vault_open_approvals as approvals
+
+    principal = api_auth.ApiPrincipal(api_auth.ApiPrincipalKind.ORG_SESSION,
+                                      subject="auto-requester", org="personal")
+    with pytest.raises(ValueError, match="deliver_to"):
+        approvals.freeze_request(principal, {"set_id": "autonomy.vault.secured",
+                                             "key": "STOREADDR", "deliver_to": "elsewhere"})
+    assert approvals.DELIVERY_TARGETS == ("session", "browser")

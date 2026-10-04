@@ -42,6 +42,11 @@ SWEEP_INTERVAL_S = 30
 #: under it is a real on-disk file and gets a best-effort unlink; the
 #: ``container-ns:`` locators the current design records are not host paths.
 _LEGACY_HOST_PREFIX = "/run/autonomy-secrets/"
+#: Locator prefix of a release held by the browser capability for a session
+#: (vault_release_delivery.deliver_to_capability). Unlike a container's
+#: private mount, the holder does not die with the session, so a session that
+#: is gone or ended destroys it here too.
+CAPABILITY_HOST_PREFIX = "capability:browser:"
 
 
 def _destroy_delivered(rec: dict) -> None:
@@ -56,6 +61,12 @@ def _destroy_delivered(rec: dict) -> None:
     from agents.secret_ramfs import ProvisionError
 
     host_path = rec.get("host_path") or ""
+    if host_path.startswith(CAPABILITY_HOST_PREFIX):
+        # Held by a dashboard capability, not in a container: unlink it
+        # from the capability's holder in the key cache.
+        from tools.dashboard.plugins.browser import grants
+        grants.forget(rec["session"], posixpath.basename(host_path.rsplit(":", 1)[-1]))
+        return
     if host_path.startswith(_LEGACY_HOST_PREFIX):
         from pathlib import Path
         try:
@@ -106,7 +117,7 @@ def sweep(
         else:
             continue
         try:
-            if past_deadline:
+            if past_deadline or (rec.get("host_path") or "").startswith(CAPABILITY_HOST_PREFIX):
                 _destroy_delivered(rec)
                 destroyed += 1
         except Exception:
@@ -143,6 +154,12 @@ def on_session_end(session: str, *, now: int | None = None) -> dict:
                 Path(host_path).unlink()
             except (FileNotFoundError, OSError):
                 pass
+        if host_path.startswith(CAPABILITY_HOST_PREFIX):
+            try:
+                _destroy_delivered(rec)
+            except Exception:
+                logger.exception("vault: could not drop capability grant %s", rec["id"])
+                continue
         if vault_audit.mark_shredded(rec["id"], reason="session_end",
                                         now=stamp):
             closed += 1
