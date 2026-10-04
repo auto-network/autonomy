@@ -292,13 +292,16 @@ def test_launcher_probes_only_when_the_plan_has_an_rslave_bind(monkeypatch, capl
     assert "propagation probe unavailable" in caplog.text and "/srv/ws" in caplog.text
 
 
-def test_launcher_probes_propagation_once_per_source_set(monkeypatch):
-    """The probe is a privileged docker run (5.5 s of a measured launch); a
-    known answer is reused, an unrunnable probe is retried next launch."""
+def test_launcher_probes_propagation_once_per_source_set_and_boot(monkeypatch, tmp_path):
+    """The probe is a privileged docker run (5.5-37.6 s of measured launches);
+    a known answer is reused across reloads until the host reboots, and an
+    unrunnable probe is retried next launch."""
     from agents import mount_plan as mp
     from agents import session_launcher
 
-    monkeypatch.setattr(session_launcher, "_PROPAGATING_CACHE", {})
+    monkeypatch.setattr(session_launcher, "PROPAGATION_CACHE_FILE", tmp_path / "prop.json")
+    boot = ["boot-1"]
+    monkeypatch.setattr(session_launcher, "_boot_id", lambda: boot[0])
     answers = [None, {"/srv/ws"}]
     calls = []
     monkeypatch.setattr(secret_ramfs, "daemon_propagating",
@@ -307,7 +310,11 @@ def test_launcher_probes_propagation_once_per_source_set(monkeypatch):
     ws = mp.MountPlan()
     ws.set(mp.mount_spec("/srv/ws", mp.BindRefuseMissing("/workspace/ws")))
 
+    answers.append(set())
     assert session_launcher._daemon_propagating(ws, topo) == set()
     assert session_launcher._daemon_propagating(ws, topo) == {"/srv/ws"}
     assert session_launcher._daemon_propagating(ws, topo) == {"/srv/ws"}
     assert len(calls) == 2
+    boot[0] = "boot-2"   # the host rebooted: probe again
+    assert session_launcher._daemon_propagating(ws, topo) == set()
+    assert len(calls) == 3

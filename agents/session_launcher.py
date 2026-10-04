@@ -2195,7 +2195,39 @@ def _host_terminal_profile() -> tuple[dict, list[str]]:
 
 # ── Main Launch Function ──────────────────────────────────────────────────────
 
-_PROPAGATING_CACHE: dict[tuple, set] = {}
+#: Probe answers by source set, valid until the host reboots (keyed by its
+#: kernel boot id). On disk, so a dashboard reload does not pay the probe
+#: again: the first launch after one waited 37.6 s for it on a loaded node.
+PROPAGATION_CACHE_FILE = DATA_ROOT / "cache" / "mount-propagation.json"
+
+
+def _boot_id() -> str:
+    try:
+        return Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    except OSError:
+        return ""
+
+
+def _read_propagation_cache(boot_id: str) -> dict:
+    try:
+        data = json.loads(PROPAGATION_CACHE_FILE.read_text())
+    except (OSError, ValueError):
+        return {}
+    if not boot_id or data.get("boot_id") != boot_id:
+        return {}
+    return data.get("answers") or {}
+
+
+def _write_propagation_cache(boot_id: str, answers: dict) -> None:
+    if not boot_id:
+        return
+    try:
+        PROPAGATION_CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        tmp = PROPAGATION_CACHE_FILE.with_suffix(f".{os.getpid()}.tmp")
+        tmp.write_text(json.dumps({"boot_id": boot_id, "answers": answers}))
+        tmp.replace(PROPAGATION_CACHE_FILE)
+    except OSError:
+        logger.warning("could not record the mount-propagation answer", exc_info=True)
 
 
 def _daemon_propagating(plan, topo) -> set:
@@ -2205,19 +2237,21 @@ def _daemon_propagating(plan, topo) -> set:
     probe yields the empty set, so every bind is emitted private, which docker
     always accepts.
 
-    A probe answer is kept for the life of the process: on a containerized
-    node the probe is a privileged ``docker run`` that cost 5.5 s of an
-    Enterprise NG launch, and a host mount's propagation mode does not change
-    between launches. A dashboard reload starts with an empty cache."""
+    On a containerized node the probe is a privileged ``docker run`` (5.5 s
+    of an Enterprise NG launch, 37.6 s on a loaded node), and a host mount's
+    propagation mode does not change between launches, so a probe answer is
+    kept in :data:`PROPAGATION_CACHE_FILE` until the host reboots."""
     from agents.mount_plan import propagation_sources
     from agents import secret_ramfs
 
     sources = propagation_sources(plan, topo)
     if not sources:
         return set()
-    key = tuple(sorted(set(sources)))
-    if key in _PROPAGATING_CACHE:
-        return set(_PROPAGATING_CACHE[key])
+    key = "\n".join(sorted(set(sources)))
+    boot_id = _boot_id()
+    answers = _read_propagation_cache(boot_id)
+    if key in answers:
+        return set(answers[key])
     found = secret_ramfs.daemon_propagating(sources)
     if found is None:
         # Visible, so a lost NFS live-remount pickup has a findable cause.
@@ -2226,7 +2260,8 @@ def _daemon_propagating(plan, topo) -> set:
             "without rslave: %s", len(sources), ", ".join(sources),
         )
         return set()
-    _PROPAGATING_CACHE[key] = set(found)
+    answers[key] = sorted(found)
+    _write_propagation_cache(boot_id, answers)
     return found
 
 
