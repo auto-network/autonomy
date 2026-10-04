@@ -569,6 +569,11 @@ def _refresh_existing_worktree(
 #: writeback that the launch's first ``docker run`` then waits for. Taking a
 #: spare and switching it to the session branch measured 0.26 s.
 WORKTREE_SPARES_PER_CLONE = 2
+#: A refill waits this long after the launch that triggered it. A spare
+#: written during a launch is flushed by that launch's own ``docker run``
+#: (it took 6.5 s instead of 1.1 s when the refill started at once), and a
+#: burst of launches should drain the pool before anything refills it.
+SPARE_REFILL_DELAY_S = 45.0
 #: A spare still under construction this long after it started was left by a
 #: dashboard process that died mid-build.
 _SPARE_BUILD_STALE_S = 900.0
@@ -655,6 +660,9 @@ def refill_worktree_spares(
             _run_git(["update-index", "-q", "--refresh"], cwd=spare, timeout=git_timeout)
             _run_git(["worktree", "move", str(spare), str(ready / name)],
                      cwd=clone, timeout=60)
+            # Flush it now, on this thread, rather than leave gigabytes dirty
+            # for the next launch's docker run to wait on.
+            os.sync()
         except WorkspaceError:
             logger.warning("workspace: building a spare of %s failed", clone, exc_info=True)
             if spare.exists():
@@ -664,8 +672,12 @@ def refill_worktree_spares(
     return built
 
 
-def start_worktree_spare_refill(clone: Path, spares_dir: Path, *, git_timeout: int = 600) -> None:
-    """Refill *clone*'s spares on a daemon thread, at most one per clone."""
+def start_worktree_spare_refill(
+    clone: Path, spares_dir: Path, *, git_timeout: int = 600,
+    delay_s: float = SPARE_REFILL_DELAY_S,
+) -> None:
+    """Refill *clone*'s spares on a daemon thread after *delay_s*, at most
+    one pending refill per clone."""
     with _SPARE_GUARD:
         if clone in _SPARE_REFILLS:
             return
@@ -673,6 +685,7 @@ def start_worktree_spare_refill(clone: Path, spares_dir: Path, *, git_timeout: i
 
     def run() -> None:
         try:
+            time.sleep(delay_s)
             refill_worktree_spares(clone, spares_dir, git_timeout=git_timeout)
         except Exception:
             logger.exception("workspace: spare refill for %s failed", clone)
