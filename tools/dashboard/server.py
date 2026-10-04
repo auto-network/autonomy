@@ -8059,6 +8059,7 @@ async def api_session_background(request):
     return JSONResponse({"ok": True})
 
 
+@remote_api.remote("fleet", "org", session_field="tmux_name")
 async def api_session_get(request):
     """GET /api/session/{tmux_name} — return session details."""
     tmux_name = request.path_params["tmux_name"]
@@ -8541,6 +8542,7 @@ async def api_session_role(request):
     return JSONResponse({"ok": True})
 
 
+@remote_api.remote("fleet", "org", session_field="tmux_name", check_is_owner=True)
 async def api_session_nag(request):
     """Configure nag alerts for a session.
 
@@ -8572,6 +8574,7 @@ async def api_session_nag(request):
     return JSONResponse({"ok": True})
 
 
+@remote_api.remote("fleet", "org", session_field="tmux_name", check_is_owner=True)
 async def api_session_nag_delete(request):
     """Disable nag for a session.
 
@@ -14989,6 +14992,7 @@ async def api_worktree_sync_base(request):
     return JSONResponse({"ok": True, "state": _worktree_state_json(row)})
 
 
+@remote_api.remote("fleet", "org", session_field="tmux_name", check_is_owner=True)
 async def api_session_request_identity_refresh(request):
     """POST /api/session/{tmux_name}/request-identity-refresh
 

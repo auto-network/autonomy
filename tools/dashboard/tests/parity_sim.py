@@ -400,7 +400,9 @@ class FakeTmux:
             return real.CompletedProcess(argv, 0, b"", b"")
 
         async def paste(name, message, *args, **kwargs):
-            self.log.append(("paste", name, message))
+            # A CrossTalk envelope carries the second it was built.
+            self.log.append(("paste", name, re.sub(r'timestamp="[^"]*"', 'timestamp=""',
+                                                   str(message))))
 
         shim = types.SimpleNamespace(**{k: getattr(real, k) for k in dir(real)
                                         if not k.startswith("__")})
