@@ -9946,6 +9946,7 @@ def _run_project_session_start(job: LifecycleJob, writer: SessionLifecycleStateW
             refresh_existing_worktree=True,
             progress_callback=_on_repo_prepared,
             git_timeout=_LIFECYCLE_PREPARING_TIMEOUT_S,
+            worktree_spares=True,
         )
         _remaining_step_timeout(prepare_deadline, "preparing")
 

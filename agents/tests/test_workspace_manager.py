@@ -2629,3 +2629,43 @@ def test_target_branch_comes_from_the_managed_clone_when_the_host_checkout_names
         "sess", "autonomy", "session/sess",
         target_branch_and_head=("master", "abc"), clone=None,
     ) == "master"
+
+
+def test_new_session_branch_starts_from_a_ready_spare(tmp_path, monkeypatch):
+    """A complete spare worktree is moved into place and switched to the
+    session branch; with no spare left, the next launch checks out normally."""
+    upstream = _make_upstream(tmp_path)
+    repos_dir = tmp_path / "repos"
+    monkeypatch.setattr(
+        wm, "managed_clone_path",
+        lambda u, *, repos_dir=repos_dir: repos_dir / "local" / "upstream.git",
+    )
+    monkeypatch.setattr(wm.time, "sleep", lambda _s: None)
+    clone = wm.ensure_managed_clone(str(upstream), repos_dir=repos_dir)
+    spares = tmp_path / "worktree-spares"
+
+    assert wm.refill_worktree_spares(clone, spares, count=1) == 1
+    ready = wm._spare_root(spares, clone) / "ready"
+    (spare,) = list(ready.iterdir())
+
+    first = tmp_path / "worktrees" / "s1" / "upstream-s1"
+    first.parent.mkdir(parents=True)
+    wm.create_worktree(clone, first, "session/s1", spares_dir=spares)
+
+    assert not any(ready.iterdir())
+    assert (first / "README.md").read_text() == "hi\n"
+    head = subprocess.run(["git", "-C", str(first), "rev-parse", "--abbrev-ref", "HEAD"],
+                          capture_output=True, text=True, check=True).stdout.strip()
+    assert head == "session/s1"
+    base = subprocess.run(["git", "-C", str(clone), "rev-parse", wm._repo_integration_base_ref(clone)],
+                          capture_output=True, text=True, check=True).stdout.strip()
+    assert subprocess.run(["git", "-C", str(first), "rev-parse", "HEAD"],
+                          capture_output=True, text=True, check=True).stdout.strip() == base
+    # The registration keeps the spare's unique name; nothing else claims it.
+    assert wm._worktree_metadata_name(first) == spare.name
+
+    second = tmp_path / "worktrees" / "s2" / "upstream-s2"
+    second.parent.mkdir(parents=True)
+    wm.create_worktree(clone, second, "session/s2", spares_dir=spares)
+    assert (second / "README.md").exists()
+    assert wm._worktree_metadata_name(second) == "upstream-s2"

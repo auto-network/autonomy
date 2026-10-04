@@ -563,6 +563,126 @@ def _refresh_existing_worktree(
     _run_git(["clean", "-fd"], cwd=worktree_dir, timeout=git_timeout)
 
 
+#: Complete spare worktrees kept per managed clone, so a launch moves one
+#: into place instead of writing the whole tree. Enterprise's checkout is
+#: 7,138 files / 4.7 GB: 1.3 s to write with parallel workers, plus ~5 s of
+#: writeback that the launch's first ``docker run`` then waits for. Taking a
+#: spare and switching it to the session branch measured 0.26 s.
+WORKTREE_SPARES_PER_CLONE = 2
+#: A spare still under construction this long after it started was left by a
+#: dashboard process that died mid-build.
+_SPARE_BUILD_STALE_S = 900.0
+
+_SPARE_LOCKS: dict[Path, threading.Lock] = {}
+_SPARE_REFILLS: set[Path] = set()
+_SPARE_GUARD = threading.Lock()
+
+
+def _spare_lock(clone: Path) -> threading.Lock:
+    with _SPARE_GUARD:
+        return _SPARE_LOCKS.setdefault(clone, threading.Lock())
+
+
+def _spare_root(spares_dir: Path, clone: Path) -> Path:
+    import hashlib
+    digest = hashlib.sha1(str(clone).encode()).hexdigest()[:8]
+    return spares_dir / f"{clone.name}-{digest}"
+
+
+def _take_spare(clone: Path, spares_dir: Path, worktree_dir: Path) -> bool:
+    """Move a ready spare of *clone* to *worktree_dir*. False when none is
+    ready or the move fails (the caller then checks out normally)."""
+    ready = _spare_root(spares_dir, clone) / "ready"
+    with _spare_lock(clone):
+        try:
+            candidates = sorted(ready.iterdir())
+        except OSError:
+            return False
+        for spare in candidates:
+            rc, _, err = _git_output(
+                ["worktree", "move", str(spare), str(worktree_dir)], clone, timeout=60,
+            )
+            if rc == 0:
+                return True
+            logger.warning("workspace: could not take spare %s: %s", spare, err.strip())
+    return False
+
+
+def _remove_spare(clone: Path, spare: Path) -> None:
+    rc, _, _ = _git_output(["worktree", "remove", "--force", str(spare)], clone, timeout=60)
+    if rc != 0:
+        shutil.rmtree(spare, ignore_errors=True)
+        _git_output(["worktree", "prune"], clone, timeout=15)
+
+
+def refill_worktree_spares(
+    clone: Path,
+    spares_dir: Path,
+    *,
+    count: int = WORKTREE_SPARES_PER_CLONE,
+    git_timeout: int = 600,
+) -> int:
+    """Top *clone* up to *count* ready spares at its integration base. A
+    spare is a complete detached worktree built under ``building/`` and moved
+    to ``ready/`` only once finished. Returns the number built."""
+    root = _spare_root(spares_dir, clone)
+    building, ready = root / "building", root / "ready"
+    building.mkdir(parents=True, exist_ok=True)
+    ready.mkdir(parents=True, exist_ok=True)
+    now = time.time()
+    for leftover in building.iterdir():
+        try:
+            stale = now - leftover.stat().st_mtime > _SPARE_BUILD_STALE_S
+        except OSError:
+            continue
+        if stale:
+            _remove_spare(clone, leftover)
+    built = 0
+    while sum(1 for _ in ready.iterdir()) < count:
+        name = f"{clone.name.removesuffix('.git')}-spare-{os.urandom(4).hex()}"
+        spare = building / name
+        base_ref = _repo_integration_base_ref(clone)
+        try:
+            _run_git(
+                ["-c", "checkout.workers=0", "worktree", "add", "--detach", "-q",
+                 str(spare), base_ref],
+                cwd=clone, timeout=git_timeout,
+            )
+            # Refresh the index after the files' mtimes: entries written in
+            # the same instant as the index are "racily clean" and the first
+            # checkout re-hashes them all (3.7-9.9 s for enterprise).
+            time.sleep(1.1)
+            _run_git(["update-index", "-q", "--refresh"], cwd=spare, timeout=git_timeout)
+            _run_git(["worktree", "move", str(spare), str(ready / name)],
+                     cwd=clone, timeout=60)
+        except WorkspaceError:
+            logger.warning("workspace: building a spare of %s failed", clone, exc_info=True)
+            if spare.exists():
+                _remove_spare(clone, spare)
+            break
+        built += 1
+    return built
+
+
+def start_worktree_spare_refill(clone: Path, spares_dir: Path, *, git_timeout: int = 600) -> None:
+    """Refill *clone*'s spares on a daemon thread, at most one per clone."""
+    with _SPARE_GUARD:
+        if clone in _SPARE_REFILLS:
+            return
+        _SPARE_REFILLS.add(clone)
+
+    def run() -> None:
+        try:
+            refill_worktree_spares(clone, spares_dir, git_timeout=git_timeout)
+        except Exception:
+            logger.exception("workspace: spare refill for %s failed", clone)
+        finally:
+            with _SPARE_GUARD:
+                _SPARE_REFILLS.discard(clone)
+
+    threading.Thread(target=run, name=f"spares-{clone.name}", daemon=True).start()
+
+
 def create_worktree(
     managed_clone: Path,
     worktree_dir: Path,
@@ -570,12 +690,15 @@ def create_worktree(
     *,
     refresh_existing: bool = False,
     git_timeout: int = 600,
+    spares_dir: Path | None = None,
 ) -> Path:
     """Create a new worktree at ``worktree_dir`` on ``branch`` from the
     managed clone's current integration base.
 
     If the worktree already exists it is reused. Callers can request a safe
-    refresh of stale launch leftovers via ``refresh_existing=True``.
+    refresh of stale launch leftovers via ``refresh_existing=True``. With
+    *spares_dir*, a new branch starts from a ready spare when one exists
+    (:func:`refill_worktree_spares`).
     """
     if worktree_dir.exists():
         if not (worktree_dir / ".git").exists():
@@ -637,6 +760,15 @@ def create_worktree(
         )
     else:
         base_ref = _repo_integration_base_ref(managed_clone)
+        if spares_dir is not None and _take_spare(managed_clone, spares_dir, worktree_dir):
+            try:
+                _run_git([*parallel, "checkout", "-q", "-B", branch, base_ref],
+                         cwd=worktree_dir, timeout=git_timeout)
+                return worktree_dir
+            except WorkspaceError:
+                logger.warning("workspace: spare at %s could not switch to %s; "
+                               "checking out normally", worktree_dir, branch, exc_info=True)
+                _remove_spare(managed_clone, worktree_dir)
         _run_git(
             [*parallel, "worktree", "add", "-b", branch, str(worktree_dir), base_ref],
             cwd=managed_clone,
@@ -916,8 +1048,13 @@ def prepare_session_mounts(
     refresh_existing_worktree: bool = False,
     progress_callback: Callable[[int, int, str], None] | None = None,
     git_timeout: int = 600,
+    worktree_spares: bool = False,
 ) -> dict[str, str]:
     """Prepare clones + worktrees for ``workspace`` and return launch_session mounts.
+
+    ``worktree_spares`` starts new session branches from ready spare
+    worktrees under ``<worktrees_dir>/../worktree-spares`` and refills them
+    in the background afterwards.
 
     The returned dict maps host paths to ``container_path[:mode]`` strings,
     suitable for ``launch_session(mounts=...)``.
@@ -960,13 +1097,17 @@ def prepare_session_mounts(
             worktree = _session_worktree_dir(
                 worktrees_dir, session_name, _worktree_basename(repo.url),
             )
+            spares_dir = worktrees_dir.parent / "worktree-spares" if worktree_spares else None
             create_worktree(
                 clone,
                 worktree,
                 f"session/{session_name}",
                 refresh_existing=refresh_existing_worktree,
                 git_timeout=git_timeout,
+                spares_dir=spares_dir,
             )
+            if spares_dir is not None:
+                start_worktree_spare_refill(clone, spares_dir, git_timeout=git_timeout)
             if _local_workspace_target_for_clone(clone) is not None:
                 # API-managed repos have no operator-level Git config to
                 # inherit. Make a brand-new workspace commit-ready without
