@@ -94,3 +94,24 @@ test('state wording for every delivery state',()=>{
   assert.equal(vaultReviewState(null,['granted']).unavailable,'');
   assert.equal(vaultReviewState(null,['declined']).unavailable,'This request is no longer available.');
 });
+
+test('a browser sign-in says the browser holds it and the session never receives it',async()=>{
+  const browser=item();browser.safeReview={...browser.safeReview,target:'autonomy.vault.secured/S6f8NRUl',deliver_to:'browser'};
+  await openVaultCentralApproval(browser,opts);
+  const text=document.querySelector('[data-testid=approval-dialog]').shadowRoot.textContent;
+  assert.equal(q('#title').textContent,'Unlock browser sign-in?');
+  assert.equal(q('#resource').textContent,'Browser sign-in store');
+  assert.match(q('#facts').textContent,/Held byBrowser capability, for this session/);
+  assert.match(q('#facts').textContent,/MachineHome/);
+  assert.match(q('#consequence').textContent,/The session never receives this key/);
+  assert.doesNotMatch(text,/Copies made by the session/);
+  assert.doesNotMatch(text,/S6f8NRUl/);
+  q('#primary').click();
+  await until(()=>q('#result-title').textContent==='Browser sign-in unlocked');
+});
+
+test('a session release keeps its wording',async()=>{
+  await openVaultCentralApproval(item(),opts);
+  assert.equal(q('#resource').textContent,'autonomy:cosign-release-key');
+  assert.match(q('#consequence').textContent,/Copies made by the session are not revoked/);
+});

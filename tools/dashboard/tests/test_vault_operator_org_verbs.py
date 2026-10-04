@@ -285,3 +285,27 @@ def test_request_deposit_lands_in_the_org_row(store):
         requester_principal_kind=HOST.kind.value,
     )
     assert vault_seal_central.routed_key(bare, VAULT_SECURED_SET_ID, NAME) == NAME
+
+
+@pytest.mark.parametrize("deliver_to", ["session", "browser"])
+def test_the_review_carries_where_the_value_goes(monkeypatch, deliver_to):
+    """The dialog words a browser sign-in differently, so the review says which."""
+    from tools.dashboard import vault_open_central
+    from tools.dashboard.approval_kind_registry import ApprovalPlanningContext
+
+    def freeze(principal, body, **kw):
+        request = {"target": "autonomy.vault.secured/ADDR", "access": "read",
+                   "ttl_seconds": 0, "deliver_to": body.get("deliver_to", "session")}
+        return request, {}
+
+    monkeypatch.setattr(vault_open_central, "_requesting_session", lambda c: HOST.subject)
+    plan = vault_open_central.build_request_planner(
+        freeze=freeze, destination_resolver=lambda: "d" * 43, machine_label=lambda: "Home")
+    context = ApprovalPlanningContext(
+        approval_id="a", planning_time=0.0,
+        requester_ref={"kind": "session", "id": HOST.subject, "label": HOST.subject},
+        application_scope="x", requester_principal_kind=HOST.kind.value,
+    )
+    review = plan(context, {"set_id": VAULT_SECURED_SET_ID, "key": NAME,
+                            "deliver_to": deliver_to}).safe_review
+    assert review["deliver_to"] == deliver_to

@@ -83,11 +83,15 @@ export async function openVaultCentralApproval(item, {
   const label = review.requester_label || 'A session';
   const session = await requestingSession(label.split(' · ')[0], label);
   const organization = session.organization || null;
-  const credential = review.target || 'Credential';
+  // deliver_to=browser: the browser capability holds the value for the
+  // session's sign-ins and the session never receives it.
+  const browser = review.deliver_to === 'browser';
+  const credential = browser ? 'Browser sign-in store' : (review.target || 'Credential');
   const duration = lifetime(review.ttl_seconds);
   const machine = result?.machine_label || review.machine_label || '';
-  const facts = [['Available', duration]];
-  if (machine) facts.push(['Delivered from', machine]);
+  const facts = browser ? [['Held by', 'Browser capability, for this session']] : [];
+  facts.push(['Available', duration]);
+  if (machine) facts.push([browser ? 'Machine' : 'Delivered from', machine]);
 
   async function decide(outcome) {
     const response = await read(itemUrl + '/approval-decision', {
@@ -101,13 +105,17 @@ export async function openVaultCentralApproval(item, {
     retained: true,
     review: {
       kind: 'operation',
-      title: view.deliver ? 'Deliver credential' : 'Release credential',
-      intro: view.deliver ? 'You approved this release, but the credential was not delivered.' : '',
+      title: browser ? (view.deliver ? 'Finish unlocking browser sign-in' : 'Unlock browser sign-in')
+        : (view.deliver ? 'Deliver credential' : 'Release credential'),
+      intro: view.deliver ? (browser ? 'You approved this, but the browser did not receive the key.'
+        : 'You approved this release, but the credential was not delivered.') : '',
       organization: organization ? {name: organization.name, image: organization.favicon || organization.icon_data_uri || ''} : undefined,
       requester: {kind: 'Requesting session', name: session.name || label, byline: session.byline || '', href: session.href || localHref(item.requester?.href)},
-      target: {type: 'Credential', name: credential},
+      target: {type: browser ? 'Sign-in' : 'Credential', name: credential},
       facts,
-      consequence: 'Copies made by the session are not revoked when access ends.',
+      consequence: browser
+        ? 'The session never receives this key. The browser uses it to sign in at sites you have stored, and drops it when the session ends.'
+        : 'Copies made by the session are not revoked when access ends.',
       unavailable: view.unavailable,
     },
     authorize: async (options) => {
@@ -141,8 +149,8 @@ export async function openVaultCentralApproval(item, {
     decline: !view.deliver && !view.unavailable && (item.actions || []).includes('declined')
       ? async () => { await decide('declined'); onResolved(); } : null,
     result: {
-      working: 'Releasing credential…',
-      success: 'Credential released',
+      working: browser ? 'Unlocking browser sign-in…' : 'Releasing credential…',
+      success: browser ? 'Browser sign-in unlocked' : 'Credential released',
       copy: '',
       fact: {name: credential, byline: `${session.name || label} · ${duration}`, href: session.href, linkLabel: 'View requesting session'},
     },

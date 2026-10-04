@@ -152,6 +152,9 @@ def build_request_planner(
                 "access": request["access"],
                 "ttl_seconds": request["ttl_seconds"],
                 "machine_label": machine,
+                # The review words a browser sign-in differently: the session
+                # never receives the value, so no copy can outlive it.
+                "deliver_to": request.get("deliver_to", "session"),
             },
             request=request,
             staged={**staged, "result_destination_id": destination, "machine_label": machine},
@@ -379,7 +382,10 @@ class VaultOpenDelivery:
                 (request.get("requester") or {}).get("session"), approval_id,
                 status="released", summary=f"Vault secret released: {name}",
                 body=(f"The approved secret is at {receipt.get('path')}. It was written when "
-                      "the operator approved it, so its TTL clock has started."),
+                      "the operator approved it, so its TTL clock has started."
+                      if request.get("deliver_to", "session") == "session" else
+                      "The browser capability now holds it for your browser sign-ins. "
+                      "You never receive the value; it is dropped when this session ends."),
             )
             return {"receipt": dict(receipt)}
         finally:
