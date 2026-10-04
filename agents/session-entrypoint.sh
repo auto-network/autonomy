@@ -44,6 +44,21 @@ if [ -f "$SSH_KEY" ]; then
     export SSH_AUTH_SOCK SSH_AGENT_PID
 fi
 
+# Claude Code shows its folder-trust prompt for a git repository unless that
+# exact path is trusted: a trusted parent folder does not cover a repository
+# (checked 2026-10-04 with Claude Code v2.1.284). The prompt cost every
+# workspace launch 2 s, and a launch hangs when the dashboard's one confirm
+# keystroke is lost. Trust the session's working directory before the
+# harness starts, and before /startup.sh runs: a setup that writes
+# ~/.claude.json (claude mcp add, claude config ...) must not race this
+# read-modify-move. Best-effort: a failed edit leaves the file as it was.
+if [ -f "$HOME/.claude.json" ] && command -v jq >/dev/null 2>&1; then
+    jq --arg p "$PWD" '.projects[$p].hasTrustDialogAccepted = true' \
+        "$HOME/.claude.json" > "$HOME/.claude.json.tmp" 2>/dev/null \
+        && mv -f "$HOME/.claude.json.tmp" "$HOME/.claude.json" \
+        || rm -f "$HOME/.claude.json.tmp"
+fi
+
 if [ -f /startup.sh ]; then
     {
         # Dependency install / image pulls begin now.
