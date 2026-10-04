@@ -259,3 +259,24 @@ def test_launcher_probes_only_when_the_plan_has_an_rslave_bind(monkeypatch, capl
         assert session_launcher._daemon_propagating(ws, topo) == set()
     assert calls == [["/srv/ws"]]
     assert "propagation probe unavailable" in caplog.text and "/srv/ws" in caplog.text
+
+
+def test_launcher_probes_propagation_once_per_source_set(monkeypatch):
+    """The probe is a privileged docker run (5.5 s of a measured launch); a
+    known answer is reused, an unrunnable probe is retried next launch."""
+    from agents import mount_plan as mp
+    from agents import session_launcher
+
+    monkeypatch.setattr(session_launcher, "_PROPAGATING_CACHE", {})
+    answers = [None, {"/srv/ws"}]
+    calls = []
+    monkeypatch.setattr(secret_ramfs, "daemon_propagating",
+                        lambda paths: calls.append(list(paths)) or answers.pop(0))
+    topo = mp.NodeTopology(is_host_process=False)
+    ws = mp.MountPlan()
+    ws.set(mp.mount_spec("/srv/ws", mp.BindRefuseMissing("/workspace/ws")))
+
+    assert session_launcher._daemon_propagating(ws, topo) == set()
+    assert session_launcher._daemon_propagating(ws, topo) == {"/srv/ws"}
+    assert session_launcher._daemon_propagating(ws, topo) == {"/srv/ws"}
+    assert len(calls) == 2

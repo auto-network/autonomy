@@ -2200,18 +2200,29 @@ def _host_terminal_profile() -> tuple[dict, list[str]]:
 
 # ── Main Launch Function ──────────────────────────────────────────────────────
 
+_PROPAGATING_CACHE: dict[tuple, set] = {}
+
+
 def _daemon_propagating(plan, topo) -> set:
     """The plan's rslave bind sources whose daemon-frame mount is shared or
     slave, the only ones docker accepts ``bind-propagation=rslave`` for
     (auto-b0326). No probe runs when the plan has no such bind; an unrunnable
     probe yields the empty set, so every bind is emitted private, which docker
-    always accepts."""
+    always accepts.
+
+    A probe answer is kept for the life of the process: on a containerized
+    node the probe is a privileged ``docker run`` that cost 5.5 s of an
+    Enterprise NG launch, and a host mount's propagation mode does not change
+    between launches. A dashboard reload starts with an empty cache."""
     from agents.mount_plan import propagation_sources
     from agents import secret_ramfs
 
     sources = propagation_sources(plan, topo)
     if not sources:
         return set()
+    key = tuple(sorted(set(sources)))
+    if key in _PROPAGATING_CACHE:
+        return set(_PROPAGATING_CACHE[key])
     found = secret_ramfs.daemon_propagating(sources)
     if found is None:
         # Visible, so a lost NFS live-remount pickup has a findable cause.
@@ -2220,6 +2231,7 @@ def _daemon_propagating(plan, topo) -> set:
             "without rslave: %s", len(sources), ", ".join(sources),
         )
         return set()
+    _PROPAGATING_CACHE[key] = set(found)
     return found
 
 
