@@ -73,21 +73,22 @@ def test_seed_prefers_dashboard_domain_then_the_certificates_tailnet_name(tmp_pa
     monkeypatch.setattr(ra, "record", lambda payload: written.append(payload) or payload)
 
     row = ra.seed_origin_from_certificate(environ={"DASHBOARD_DOMAIN": "Desktop.tail1234.ts.net."})
-    assert row["mode"] == "tailscale" and row["origin"] == "https://desktop.tail1234.ts.net:8080"
+    assert row["mode"] == "tailscale" and row["origin"] == "https://desktop.tail1234.ts.net"
     assert row["origin_verified"] is False            # DASHBOARD_DOMAIN alone, no certificate to confirm it
-    # The published TLS port, not a constant (reviewer).
+    # Tailscale serves the dashboard on 443: the container listener port never
+    # enters the origin, whatever DASHBOARD_PORT says.
     row = ra.seed_origin_from_certificate(environ={"DASHBOARD_DOMAIN": "desktop.tail1234.ts.net", "DASHBOARD_PORT": "8443"})
-    assert row["origin"] == "https://desktop.tail1234.ts.net:8443"
+    assert row["origin"] == "https://desktop.tail1234.ts.net"
     row = ra.seed_origin_from_certificate(environ={"DASHBOARD_DOMAIN": "desktop.tail1234.ts.net", "DASHBOARD_PORT": "443"})
     assert row["origin"] == "https://desktop.tail1234.ts.net"
 
     cert = tmp_path / "tls.crt"
     _tailnet_certificate(cert, ["localhost", "node.tailabcd.ts.net"])
     row = ra.seed_origin_from_certificate(environ={}, cert_path=str(cert))
-    assert row["origin"] == "https://node.tailabcd.ts.net:8080"
+    assert row["origin"] == "https://node.tailabcd.ts.net"
     assert row["origin_verified"] is True             # the name came from the certificate itself (reviewer)
     row = ra.seed_origin_from_certificate(environ={"AUTONOMY_TLS_CERT": str(cert)})
-    assert row["origin"] == "https://node.tailabcd.ts.net:8080"
+    assert row["origin"] == "https://node.tailabcd.ts.net"
     assert len(written) == 5
 
 

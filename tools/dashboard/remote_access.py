@@ -409,6 +409,26 @@ def _tailnet_origin_verified(origin: str) -> bool:
         f"this node's certificate is for {', '.join(tailnet_names)}")
 
 
+def tailnet_origin(name: str) -> str:
+    """A dashboard's Tailnet origin: always the standard HTTPS port. Tailscale
+    serves every node's dashboard on 443; the container's own listener port
+    (DASHBOARD_PORT, never even passed into the Compose container) is not
+    where the operator reaches it, and stamping it into the origin put a
+    wrong port into every link and primer."""
+    return f"https://{name}"
+
+
+def _drop_listener_port(row: dict | None) -> dict | None:
+    """This machine's Tailscale row with the listener port the old seed
+    stamped (``:8080``) removed, or None when it needs no change."""
+    if not row or row.get("mode") != "tailscale":
+        return None
+    parts = urlsplit(str(row.get("origin") or ""))
+    if parts.scheme != "https" or parts.port != 8080 or not (parts.hostname or "").endswith(".ts.net"):
+        return None
+    return {**row, "origin": tailnet_origin(parts.hostname)}
+
+
 def suggested_tailnet_origin(environ=None) -> str | None:
     """The Tailnet origin this node would serve on, from the served
     certificate's .ts.net name and the published TLS port; None without one."""
@@ -421,8 +441,7 @@ def suggested_tailnet_origin(environ=None) -> str | None:
     name = facts.tailnet_name if facts else None
     if not name:
         return None
-    port = (env.get("DASHBOARD_PORT") or "8080").strip()
-    return f"https://{name}" if port == "443" else f"https://{name}:{port}"
+    return tailnet_origin(name)
 
 
 def _local_origin_of(request_origin: str | None) -> str | None:
@@ -675,7 +694,8 @@ def seed_origin_from_certificate(*, environ=None, cert_path=None) -> dict | None
     """Once at startup, on a node onboarded before the remote-access step
     existed: when no row is recorded, take the Tailnet name from
     DASHBOARD_DOMAIN or from the local certificate's .ts.net SAN and record
-    the Tailscale origin (https://<name>:8080), so links become absolute.
+    the Tailscale origin (https://<name>), so links become absolute. An own
+    Tailscale row still carrying the old listener port is corrected in place.
     Returns the row written, or None when nothing was seeded."""
     import os
     from pathlib import Path
@@ -684,6 +704,10 @@ def seed_origin_from_certificate(*, environ=None, cert_path=None) -> dict | None
     try:
         if current() is not None:
             _adopt_legacy_row(cert_path)
+            if _this_machine_id() is not None:
+                fixed = _drop_listener_port(_read_row(_this_machine_id()))
+                if fixed is not None:
+                    record(fixed)
             return None
         # A legacy shared row this machine cannot attribute may still be its
         # own onboarding choice when it is a local or relay row: those carry
@@ -704,10 +728,7 @@ def seed_origin_from_certificate(*, environ=None, cert_path=None) -> dict | None
         name = _tailnet_name_from_certificate(cert_path) or ""
     if not name or not name.endswith(".ts.net"):
         return None
-    port = (env.get("DASHBOARD_PORT") or "8080").strip()
-    if not port.isdigit() or not 0 < int(port) < 65536:
-        port = "8080"
-    origin = f"https://{name}" if port == "443" else f"https://{name}:{port}"
+    origin = tailnet_origin(name)
     # A name that came from the certificate itself is verified; one that came
     # from DASHBOARD_DOMAIN is checked against the certificate like a typed one.
     try:

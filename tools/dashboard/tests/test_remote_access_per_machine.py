@@ -157,6 +157,25 @@ def test_startup_seeds_its_own_origin_when_no_row_exists(ra, monkeypatch):
     assert ra._read_row(SJC)["origin"] == SJC_ORIGIN
 
 
+def test_startup_drops_the_old_listener_port_from_this_machines_tailnet_row(ra, monkeypatch):
+    _as(monkeypatch, ra, HOME, ["desktop.tail1234.ts.net"])
+    ra.record(_row(HOME_ORIGIN + ":8080"))
+    _as(monkeypatch, ra, SJC, ["sjc-2.tail1234.ts.net"])
+    ra.record(_row(SJC_ORIGIN + ":8080"))
+
+    _as(monkeypatch, ra, HOME, ["desktop.tail1234.ts.net"])
+    assert ra.seed_origin_from_certificate(environ={}) is None
+    assert ra._read_row(HOME)["origin"] == HOME_ORIGIN
+    assert ra._read_row(SJC)["origin"] == SJC_ORIGIN + ":8080", "only this machine's own row"
+
+
+def test_startup_moves_and_corrects_the_owners_legacy_tailnet_row(ra, monkeypatch):
+    _legacy(HOME_ORIGIN + ":8080")
+    _as(monkeypatch, ra, HOME, ["desktop.tail1234.ts.net"])
+    ra.seed_origin_from_certificate(environ={})
+    assert ra._read_row(HOME)["origin"] == HOME_ORIGIN
+
+
 def test_keys_are_machine_ids_or_the_pre_enrollment_key():
     importlib.import_module("tools.graph.schemas.dashboard_remote_access")
     validate_key("autonomy.dashboard.remote-access", 1, HOME)

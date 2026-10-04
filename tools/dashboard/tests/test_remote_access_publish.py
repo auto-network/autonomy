@@ -376,10 +376,10 @@ def test_status_before_recording_carries_what_the_question_needs(remote_api, mon
     facts = SimpleNamespace(names=("desktop.tail1234.ts.net",), tailnet_name="desktop.tail1234.ts.net")
     monkeypatch.setattr(tls_certificate, "read_certificate", lambda *a, **k: facts)
     monkeypatch.setattr(remote_api.remote_access, "bound_slug", lambda org: "jeremy")
-    monkeypatch.setenv("DASHBOARD_PORT", "8080")
+    monkeypatch.setenv("DASHBOARD_PORT", "8080")   # the container listener: never the Tailnet origin's port
     status = remote_api.client.get("/api/network/remote-access/status", headers=_headers()).json()["status"]
     assert status == {"mode": None, "origin": None, "recorded": False,
-                      "bound_label": "jeremy", "tailnet_origin": "https://desktop.tail1234.ts.net:8080"}
+                      "bound_label": "jeremy", "tailnet_origin": "https://desktop.tail1234.ts.net"}
 
 
 # ── the Remote access control: passkeys, revoke, and the fleet-peer path (auto-fnj20) ──
