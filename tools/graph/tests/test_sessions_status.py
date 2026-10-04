@@ -214,6 +214,62 @@ def test_resolve_tmux_name_uses_authenticated_graph_client(tmp_path, monkeypatch
     assert cli._LAST_TMUX_RESOLVED_ORG == "autonomy"
 
 
+def test_resolve_tmux_name_falls_back_to_exact_status_row(tmp_path, monkeypatch):
+    """A cross-org detail 404 still resolves through visible status metadata."""
+    from tools.graph import cli
+
+    (tmp_path / "tools" / "graph").mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(cli, "__file__", str(tmp_path / "tools" / "graph" / "cli.py"))
+    calls = []
+
+    class _Client:
+        def get_session_record(self, tmux_name):
+            calls.append(("detail", tmux_name))
+            raise LookupError("not found")
+
+        def list_session_status(self, *, remote=False):
+            calls.append(("status", remote))
+            return [
+                {
+                    "tmux_name": "auto-0827-115548@Home",
+                    "graph_source_id": "wrong-remote-row",
+                    "org": "personal",
+                },
+                {
+                    "tmux_name": "auto-0827-115548",
+                    "graph_source_id": "1234567890abcdef",
+                    "org": {"slug": "autonomy"},
+                },
+            ]
+
+    monkeypatch.setattr(cli, "get_client", lambda: _Client())
+
+    assert cli._resolve_tmux_name_to_source_id("auto-0827-115548") == "1234567890abcdef"
+    assert calls == [("detail", "auto-0827-115548"), ("status", False)]
+    assert cli._LAST_TMUX_RESOLVED_ORG == "autonomy"
+
+
+def test_resolve_tmux_name_status_fallback_preserves_a_real_miss(tmp_path, monkeypatch):
+    """A name absent from both detail and status remains unresolved."""
+    from tools.graph import cli
+
+    (tmp_path / "tools" / "graph").mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(cli, "__file__", str(tmp_path / "tools" / "graph" / "cli.py"))
+
+    class _Client:
+        def get_session_record(self, _tmux_name):
+            raise LookupError("not found")
+
+        def list_session_status(self, *, remote=False):
+            assert remote is False
+            return []
+
+    monkeypatch.setattr(cli, "get_client", lambda: _Client())
+
+    assert cli._resolve_tmux_name_to_source_id("auto-missing") is None
+    assert cli._LAST_TMUX_RESOLVED_ORG is None
+
+
 def test_looks_like_tmux_name_heuristic():
     """Hex-only source-id prefixes do NOT trigger tmux lookup."""
     from tools.graph import cli

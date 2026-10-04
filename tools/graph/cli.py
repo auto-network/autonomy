@@ -685,13 +685,40 @@ def _resolve_tmux_name_to_source_id(tmux_name: str) -> str | None:
         return None
     try:
         data = resolver(tmux_name)
+    except (LookupError, ValueError, OSError):
+        data = None
+    if data:
         org_val = data.get("org")
         if isinstance(org_val, dict):  # org-identity payload → slug
             org_val = org_val.get("slug")
         _LAST_TMUX_RESOLVED_ORG = org_val or None
         return data.get("graph_source_id") or None
+
+    # A session in another org is deliberately hidden by the detail endpoint
+    # as the same 404 as a nonexistent session.  The status surface already
+    # lists sessions the caller may coordinate and carries their repaired
+    # graph_source_id, so use that existing metadata seam for name resolution.
+    # This does not expose transcript content: the subsequent graph-source read
+    # still applies the caller's org/publication scope and prints its normal
+    # "outside this session's org scope" explanation.
+    status = getattr(client, "list_session_status", None)
+    if not callable(status):
+        return None
+    try:
+        rows = status(remote=False)
     except (LookupError, ValueError, OSError):
         return None
+    row = next(
+        (item for item in rows if item.get("tmux_name") == tmux_name),
+        None,
+    )
+    if not row:
+        return None
+    org_val = row.get("org")
+    if isinstance(org_val, dict):
+        org_val = org_val.get("slug")
+    _LAST_TMUX_RESOLVED_ORG = org_val or None
+    return row.get("graph_source_id") or None
 
 
 # Org of the most recently API-resolved tmux session (see
