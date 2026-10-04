@@ -97,6 +97,28 @@ def test_a_republished_event_is_not_forwarded_back():
     asyncio.run(run())
 
 
+def test_a_republished_ending_is_judged_by_its_tmux_name():
+    """A real ending card's id is its graph source id; the session it ends is
+    tmux_session, so that is what decides whether it is another machine's."""
+    async def run():
+        bus = EventBus()
+        sent = []
+
+        def control(op, args, **_kw):
+            sent.append(args["record"])
+            return {"ok": False, "error_kind": "subscription-not-found"}
+
+        task = asyncio.create_task(remote_sessions.forward(bus, "sub", control=control))
+        await asyncio.sleep(0)
+        await bus.broadcast("session:ended", {"id": "src-1", "tmux_session": f"auto-7@{SJC}"})
+        await bus.broadcast("session:ended", {"id": "src-2", "tmux_session": "auto-9"})
+        await asyncio.wait_for(task, 5)
+        assert sent == [{"topic": "session:ended",
+                         "data": {"id": "src-2", "tmux_session": "auto-9"}}]
+
+    asyncio.run(run())
+
+
 def test_the_host_serves_only_its_own_persona(monkeypatch):
     monkeypatch.setattr(remote_sessions, "_personal_persona", lambda: "p1")
     monkeypatch.setattr(remote_sessions, "forward", lambda *a, **k: asyncio.sleep(0))
@@ -155,7 +177,8 @@ def test_messages_and_endings_are_republished_under_the_key():
             "data": {"session_id": "auto-9", "entries": [{"type": "assistant"}],
                      "span": {"file": "f", "from": 0, "to": 9}}}}, "p")
         await subs._apply({"machine_pub": SJC, "event": {"topic": "session:ended",
-            "data": {"id": "auto-9", "tmux_session": "auto-9", "state": "FAILED"}}}, "p")
+            "data": {"id": "5f0c2a9e-graph-source", "tmux_session": "auto-9",
+                     "state": "FAILED"}}}, "p")
 
     asyncio.run(run())
     (t1, messages), (t2, ended) = bus.events

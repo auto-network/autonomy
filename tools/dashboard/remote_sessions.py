@@ -81,8 +81,16 @@ def _project(topic: str, data):
         return rows if rows or not data else None
     if not isinstance(data, dict):
         return None
-    key = "session_id" if topic == "session:messages" else "id"
-    return None if _remote(data.get(key)) else data
+    return None if _remote(_session_name(topic, data)) else data
+
+
+def _session_name(topic: str, data: dict):
+    """The tmux name an event is about. A ``session:ended`` card's ``id`` is
+    its graph source id (session_monitor.terminal_session_payload); the
+    session it ends is ``tmux_session``."""
+    if topic == "session:messages":
+        return data.get("session_id")
+    return data.get("tmux_session") or data.get("id")
 
 
 #: Attempts to end a subscription whose forwarding failed, one second apart.
@@ -313,7 +321,10 @@ class Subscriptions:
                 "session:messages",
                 remote_view.rewrite_identity(data, _address(data["session_id"], pub)),
                 dedup=False)
-        elif topic == "session:ended" and isinstance(data, dict) and data.get("id"):
-            address = _address(data["id"], pub)
+        elif topic == "session:ended" and isinstance(data, dict) and _session_name(topic, data):
+            # Keyed by the tmux name, as presence and the forwarded rows are:
+            # addressing the graph source id ended no session here, so a
+            # stopped remote card waited for its presence row to sync away.
+            address = _address(_session_name(topic, data), pub)
             await self._bus.broadcast("session:ended", {
                 **data, "id": address, "tmux_session": address, **machine})
