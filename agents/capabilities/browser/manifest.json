@@ -15,5 +15,25 @@
         "kind": "http",
         "entrypoint": "GET $GRAPH_API/api/browser/leases/brl_00000000000000000000000000000000 (404 = enabled, 403 = not granted)"
     },
-    "notes": "Broker-backed: the dashboard plugin `browser` (tools/dashboard/plugins/browser) runs each lease in its own capped Chrome container and serves the lease API over the session token. Nothing is mounted into the session and no credential enters it. Runbook: graph://12bf59f5-813. Design: graph://c330323d-986."
+    "notes": "Broker-backed: the dashboard plugin `browser` (tools/dashboard/plugins/browser) runs each lease in its own capped Chrome container and serves the lease API over the session token. Nothing is mounted into the session and no credential enters it. Runbook: graph://12bf59f5-813. Design: graph://c330323d-986.",
+    "host_install": {
+        "command": [
+            "bash",
+            "install/install.sh"
+        ],
+        "cwd": "agents/capabilities/browser",
+        "fingerprint_files": [
+            "tools/browser_broker/image/Dockerfile",
+            "tools/browser_broker/image/build.sh",
+            "tools/browser_broker/image/entrypoint.sh",
+            "tools/browser_broker/image/chrome-policy.json",
+            "tools/browser_broker/__init__.py",
+            "tools/browser_broker/browser_controller.py",
+            "tools/browser_broker/lease_agent.py",
+            "tools/browser_broker/lease_watchdog.py",
+            "agents/capabilities/browser/install/install.sh"
+        ],
+        "timeout_seconds": 1800,
+        "success_marker": "state/image-built"
+    }
 }
