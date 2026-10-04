@@ -72,6 +72,7 @@ def test_well_formed_commands_parse():
     assert validate_command({"op": "wait", "args": {"ms": 250}})[1]["ms"] == 250
     assert validate_command({"op": "text"})[1] == {"timeout_ms": 30_000}
     assert parse_target({"ref": "e12"}) == ("ref", "e12")
+    assert parse_target({"ref": "f10e142"}) == ("ref", "f10e142")
     assert parse_target({"css": "#main"}) == ("css", "#main")
 
 

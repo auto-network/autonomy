@@ -96,7 +96,8 @@ CHROME_ARGS = ("--enable-unsafe-swiftshader",)
 #: /dev/shm instead (design: "Resource limits").
 CHROME_IGNORED_DEFAULTS = ("--disable-dev-shm-usage",)
 
-_REF_RE = re.compile(r"^e[0-9]{1,6}$")
+# Snapshot refs inside an iframe carry the frame prefix the driver assigns: f3e12.
+_REF_RE = re.compile(r"^(?:f[0-9]{1,4})?e[0-9]{1,6}$")
 _KEY_RE = re.compile(r"^[A-Za-z0-9]+(\+[A-Za-z0-9]+)*$")
 _ROLE_RE = re.compile(r"^[a-z]{1,32}$")
 
@@ -148,9 +149,9 @@ def parse_target(spec: Any) -> tuple[str, ...]:
         raise BadRequest("target must be an object")
     keys = set(spec)
     if keys == {"ref"}:
-        ref = _str(spec, "ref", limit=8)
+        ref = _str(spec, "ref", limit=12)
         if not _REF_RE.fullmatch(ref):
-            raise BadRequest("ref must look like e12, from snapshot")
+            raise BadRequest("ref must look like e12 or f3e12, from snapshot")
         return ("ref", ref)
     if keys == {"role", "name"}:
         role = _str(spec, "role", limit=32)
