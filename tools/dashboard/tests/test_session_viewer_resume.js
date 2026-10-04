@@ -69,7 +69,7 @@ function makeHarness() {
     if (url === '/api/dao/active_sessions') {
       return Promise.resolve({ json: () => Promise.resolve([]) });
     }
-    if (url === '/api/session/resume') {
+    if (url === '/api/session/resume' || /^\/api\/session\/[^/]+\/resume$/.test(url)) {
       return Promise.resolve({
         ok: true,
         json: () => Promise.resolve({ tmux_name: 'auto-test', label: 'Widgets NG' }),
@@ -253,7 +253,7 @@ describe('session viewer resume catch-up (auto-16g9t wake protocol)', () => {
 });
 
 describe('session viewer cross-org resume', () => {
-  it('sends only the stable source id and leaves owner lookup to the server', async () => {
+  function primed() {
     const h = makeHarness();
     const { viewer } = primeViewer(h);
     viewer._setupWatchers = function() {};
@@ -264,14 +264,14 @@ describe('session viewer cross-org resume', () => {
       sessionUuid: '76b3e374-e2b9-4304-bbce-878580d68351',
       filePath: '/host/widgets-ng/session.jsonl',
     };
+    return { h, viewer };
+  }
 
+  it('resumes a named session by its name; its own machine supplies the rest', async () => {
+    const { h, viewer } = primed();
     await viewer.resumeFromViewer();
-
-    const call = h.requestCalls.find((entry) => entry.url === '/api/session/resume');
+    const call = h.requestCalls.find((entry) => entry.url === '/api/session/auto-test/resume');
     assert.ok(call, 'resume request was not sent');
-    assert.equal(call.options.headers['Content-Type'], 'application/json');
-    assert.deepEqual(JSON.parse(call.options.body), {
-      source_id: 'f919a3fe-39a9-4eb1-b9e7-3154a4dac34c',
-    });
+    assert.deepEqual(JSON.parse(call.options.body), {}, 'nothing for the caller to forge');
   });
 });

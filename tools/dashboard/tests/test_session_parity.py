@@ -21,6 +21,7 @@ fails for a session-scoped API path in the viewer that no row covers.
 from __future__ import annotations
 
 import asyncio
+import json
 import uuid
 import os
 import re
@@ -116,7 +117,19 @@ ROWS = [
     Row("card: restart", "POST", "/api/session/{s}/restart", {}),
     Row("card: topics", "PUT", "/api/session/{s}/topics", {"topics": ["a", "b"]}),
     Row("card: role", "PUT", "/api/session/{s}/role", {"role": "builder"}),
+    # Last: it ends the session first. A launch cannot finish in a test, so
+    # what is checked is that the session's own machine found it.
+    Row("card / viewer: resume an ended session", "POST", "/api/session/{s}/resume", {},
+        before=lambda: _end_session(),
+        expect=("the session found where it ran",
+                lambda j: "unknown session" not in json.dumps(j))),
 ]
+
+
+def _end_session() -> None:
+    from tools.dashboard.dao import dashboard_db
+
+    dashboard_db.mark_dead(SESSION)
 
 
 def _clear_uploads() -> None:

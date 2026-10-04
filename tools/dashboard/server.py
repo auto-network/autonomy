@@ -12149,7 +12149,30 @@ async def api_session_resume(request):
         body = await request.json()
     except Exception:
         return JSONResponse({"error": "invalid JSON body"}, status_code=400)
+    return await _resume_session(request, body)
 
+
+@remote_api.remote("fleet", "org", session_field="tmux_name", check_is_owner=True)
+async def api_session_resume_named(request):
+    """POST /api/session/{tmux_name}/resume -- resume the ended session
+    *tmux_name* from this machine's own record of it (its graph source, or
+    its transcript). The session is in the path, so name@machine resumes a
+    session on its own machine, where its transcript is."""
+    tmux_name = request.path_params["tmux_name"]
+    row = await asyncio.to_thread(dashboard_db.get_session, tmux_name)
+    if not row:
+        return JSONResponse({"error": f"unknown session '{tmux_name}'"}, status_code=404)
+    if row.get("graph_source_id"):
+        body = {"source_id": row["graph_source_id"]}
+    elif row.get("session_uuid") and row.get("jsonl_path"):
+        body = {"session_uuid": row["session_uuid"], "file_path": row["jsonl_path"]}
+    else:
+        return JSONResponse({"error": f"session '{tmux_name}' has nothing to resume from"},
+                            status_code=409)
+    return await _resume_session(request, body)
+
+
+async def _resume_session(request, body: dict):
     source_id = body.get("source_id")
     session_uuid = body.get("session_uuid")
     file_path = body.get("file_path")
@@ -23045,6 +23068,7 @@ routes = [
     Route("/api/session/resume", api_session_resume, methods=["POST"]),
     Route("/api/session/{tmux_name}/retry", api_session_retry, methods=["POST"]),
     Route("/api/session/{tmux_name}/restart", api_session_restart, methods=["POST"]),
+    Route("/api/session/{tmux_name}/resume", api_session_resume_named, methods=["POST"]),
     Route("/api/session/notify", api_session_notify, methods=["POST"]),
     Route("/api/agent-test/leases", api_agent_test_leases, methods=["POST"]),
     Route("/api/session/{tmux_name}", api_session_get, methods=["GET"]),

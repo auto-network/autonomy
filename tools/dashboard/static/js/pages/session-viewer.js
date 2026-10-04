@@ -1207,14 +1207,13 @@
         this.resumeStarting = true;
         this.resumeStartErr = '';
 
-        var body = m.sourceId
-          ? { source_id: m.sourceId }
-          : { session_uuid: m.sessionUuid, file_path: m.filePath };
+        // By name: the session's own machine resumes it from its own record
+        // (name@machine runs the route there), so nothing is sent to forge.
         try {
-          var res = await fetch('/api/session/resume', {
+          var res = await fetch('/api/session/' + encodeURIComponent(this._tmuxSession) + '/resume', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(body),
+            body: '{}',
           });
           if (!res.ok) {
             var err = await res.json().catch(function () { return {}; });
@@ -1228,6 +1227,10 @@
           // SSE updates. A generated name (dead row absent) re-points the
           // viewer at the fresh session.
           var newKey = data.tmux_name || this.sessionKey;
+          // The far machine answers with its own bare name: the session is
+          // still over there, at this viewer's @machine.
+          var at = String(this.sessionKey || '').lastIndexOf('@');
+          if (at > 0 && newKey.indexOf('@') === -1) newKey += this.sessionKey.slice(at);
           var store = window.getSessionStore(newKey);
           // Deliberately DO NOT set store._resuming / store._launching here.
           // Those are a crutch for the session-LIST create flow, which shows
