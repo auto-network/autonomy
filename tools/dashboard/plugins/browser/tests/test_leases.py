@@ -343,6 +343,30 @@ def test_activation_adopts_and_stops_orphans(db, monkeypatch):
     assert not store.transition(h, epoch=old, to="ready")
 
 
+def test_activation_rebroadcasts_session_globes(db, monkeypatch):
+    """A worker (re)activation re-announces the globe for each lease's session.
+
+    The globe is otherwise pushed only on create / release / lock, so a
+    dashboard reload re-adopts a running lease here but would leave the viewer's
+    icon dropped until the next such event (2026-10-04)."""
+    from tools.dashboard import event_bus
+    from tools.dashboard.plugin_api.session_contributions import SESSION_CONTRIBUTIONS_TOPIC
+
+    old = store.take_epoch()
+    h = _admit(old, session="auto-globe")
+    store.transition(h, epoch=old, to="starting", address="172.30.0.9")
+    listed = [containers.LeaseContainer("brw-e-x", h, "running", {})]
+    monkeypatch.setattr(containers, "ensure_network", lambda: None)
+    monkeypatch.setattr(containers, "list_containers", lambda: listed)
+    monkeypatch.setattr(containers, "stop", lambda name, *, lease_hash: None)
+
+    sent = []
+    monkeypatch.setattr(event_bus.event_bus, "broadcast_sync",
+                        lambda topic, data, **kw: sent.append((topic, data)))
+    reconciler.activate()
+    assert (SESSION_CONTRIBUTIONS_TOPIC, {"session_id": "auto-globe"}) in sent
+
+
 def test_a_record_whose_container_vanished_is_closed(db, live, monkeypatch):
     epoch = store.take_epoch()
     monkeypatch.setattr(reconciler, "_epoch", epoch)

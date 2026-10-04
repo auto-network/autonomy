@@ -210,7 +210,31 @@ def activate() -> int:
     _epoch = epoch_
     logger.info("browser broker: epoch %d, adopted %d lease(s), stopped %d orphan container(s)",
                 _epoch, adopted, orphans)
+    _rebroadcast_session_icons()
     return _epoch
+
+
+def _rebroadcast_session_icons() -> None:
+    """Re-announce the session-viewer globe for every session with a lease.
+
+    The globe is pushed only by create / release / lock-unlock
+    (api._refresh_session_icon). A worker (re)activation — every dashboard
+    reload — re-adopts running leases into the store here but never re-announces
+    them, so an active browser's globe vanishes from the viewer until the next
+    such event (operator-visible, 2026-10-04). Push it once per adoption; the
+    projection filters state and authority, so a bare re-pull signal is enough.
+    """
+    try:
+        from tools.dashboard import event_bus
+        from tools.dashboard.plugin_api.session_contributions import (
+            SESSION_CONTRIBUTIONS_TOPIC,
+        )
+        for session in {lease.session for lease in store.list_leases() if lease.session}:
+            event_bus.event_bus.broadcast_sync(
+                SESSION_CONTRIBUTIONS_TOPIC, {"session_id": session}, dedup=False)
+    except Exception:
+        logger.debug("browser broker: session-icon re-broadcast after activation failed",
+                     exc_info=True)
 
 
 def reconcile_once(now: Optional[float] = None) -> None:
