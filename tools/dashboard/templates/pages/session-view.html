@@ -488,7 +488,8 @@
           <!-- Attachment preview strip -->
           <div class="sv-attach-strip" x-show="attachments.length > 0">
             <template x-for="att in attachments" :key="att.id">
-              <div class="thumb-wrap">
+              <div class="thumb-wrap" :class="{ 'thumb-failed': att.error }"
+                   :title="att.error ? att.name + ': ' + att.error : att.name">
                 <template x-if="att.isImage && att.dataUrl">
                   <img :src="att.dataUrl">
                 </template>

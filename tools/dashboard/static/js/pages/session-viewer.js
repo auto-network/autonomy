@@ -2656,15 +2656,28 @@
                   }
                 } else {
                   console.warn('[sessionViewer] upload error:', data.error);
+                  self._failAttachment(attId, data.error || 'upload refused');
                 }
               })
-              .catch(function(e) { console.warn('[sessionViewer] upload failed:', e); })
-              .finally(function() {
-                var pending = self.attachments.some(function(a) { return !a.path; });
-                if (!pending) self.uploading = false;
-              });
+              .catch(function(e) {
+                console.warn('[sessionViewer] upload failed:', e);
+                self._failAttachment(attId, 'upload failed');
+              })
+              .finally(function() { self._settleUploading(); });
           })(id);
         }
+      },
+
+      // A refused or failed upload is marked on its chip, never left pending:
+      // a pending attachment holds `uploading`, and `uploading` holds Send.
+      _failAttachment(attId, error) {
+        var found = this.attachments.find(function(a) { return a.id === attId; });
+        if (found && !found.path) found.error = String(error);
+      },
+
+      // Uploading while any attachment has neither a path nor an error.
+      _settleUploading() {
+        this.uploading = this.attachments.some(function(a) { return !a.path && !a.error; });
       },
 
       // Contenteditable input handler — synchronous draft persistence.

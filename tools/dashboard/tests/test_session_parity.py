@@ -41,6 +41,8 @@ class Row:
     body: dict | None = None
     #: A known parity gap: the bead / punch-list item that owns it.
     gap: str | None = None
+    #: A multipart body instead of JSON (``{s}`` becomes the address).
+    form: dict | None = None
 
 
 # Punch list: graph://3a26a5b9-dc2 t86 (auto-1003-225404), plan of record
@@ -75,6 +77,13 @@ ROWS = [
             "loop; T5a makes it an @remote route"),
     Row("identity refresh", "POST", "/api/session/{s}/request-identity-refresh", {},
         gap="not @remote"),
+    Row("composer: attach a file", "POST", "/api/upload",
+        form={"tmux_session": "{s}", "file": ("note.txt", b"attached from the viewer\n")},
+        gap="/api/upload is not @remote and refuses name@machine (400); the viewer's "
+            "composer then stays 'uploading' and Send is dead"),
+    Row("Design Studio / mission buttons", "POST", "/api/session-contributions",
+        {"session_ids": ["{s}"]},
+        gap="session-contributions resolves names on this machine only"),
     Row("card: nag on", "PUT", "/api/session/{s}/nag", {"interval": 10},
         gap="punch-list 5: /nag is not @remote"),
     Row("card: topics", "PUT", "/api/session/{s}/topics", {"topics": ["a", "b"]},
@@ -100,7 +109,8 @@ def _seed(sim: ParitySim, monkeypatch, tmp_path: Path) -> None:
 async def _board(sim: ParitySim) -> list[dict]:
     out = []
     for row in ROWS:
-        local, remote = await sim.both(row.method, row.template, body=row.body)
+        local, remote = await sim.both(row.method, row.template, body=row.body,
+                                       form=row.form)
         diffs = sim.differences(local, remote)
         out.append({"row": row, "green": not diffs, "diffs": diffs,
                     "local": local.status, "remote": remote.status})
@@ -145,7 +155,6 @@ VIEWER = Path(__file__).resolve().parents[1] / "static" / "js" / "pages" / "sess
 #: each with why. Shrink this list; never grow it without a row.
 UNCOVERED = {
     "/resume": "resume pill: needs worktree/resume routes remote (punch-list 6)",
-    "/upload": "attachment upload lands on the viewing machine (no row yet)",
 }
 
 

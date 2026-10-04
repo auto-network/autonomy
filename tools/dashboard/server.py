@@ -12593,9 +12593,12 @@ async def api_upload(request):
 
         rel_path = ""
         if tmux_session and AGENT_RUNS_DIR in dest.parents:
-            rel_path_parts = dest.relative_to(_REPO_ROOT).parts
-            if len(rel_path_parts) > 3:
-                rel_path = "/".join(rel_path_parts[3:])
+            # <run dir>/<rel_path>, wherever DASHBOARD_AGENT_RUNS_DIR puts the
+            # runs: relative to the repository it raised for a data root
+            # outside the checkout.
+            rel_path_parts = dest.relative_to(AGENT_RUNS_DIR).parts
+            if len(rel_path_parts) > 1:
+                rel_path = "/".join(rel_path_parts[1:])
 
         results.append({
             "path": agent_path,

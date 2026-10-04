@@ -708,10 +708,13 @@
 
     removeAttachment(id) {
       this.attachments = this.attachments.filter(a => a.id !== id);
+      // Removing the last pending upload releases Send.
+      this.uploading = this.attachments.some(a => !a.path && !a.error);
     },
 
     clearAttachments() {
       this.attachments = [];
+      this.uploading = false;
     },
 
     // ── Turn-correction overlay (auto-edec1.4, delivery auto-hmow2) ────

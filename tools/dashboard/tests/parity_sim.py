@@ -131,14 +131,25 @@ class ParitySim:
     # ── calls ──────────────────────────────────────────────────────────────
 
     async def call(self, method: str, template: str, where: str, *, body=None,
-                   headers: dict | None = None, name: str | None = None) -> Answer:
+                   form: dict | None = None, headers: dict | None = None,
+                   name: str | None = None) -> Answer:
+        """One browser request. *body* is JSON; *form* is multipart
+        (``{field: str}`` or ``{field: (filename, bytes)}``). ``{s}`` in
+        either becomes the address."""
         from tools.dashboard.tests import remote_loopback
 
+        address = self.address(where, name)
+        path = self.path(template, where, name)
+        if form is not None:
+            raw, ctype = _multipart(form, address)
+            status, hdrs, out = await _raw_http(self.app, method, path, raw,
+                                                {**(headers or {}), "content-type": ctype})
+            return Answer(status, hdrs, out)
         if body is not None:
-            body = json.loads(json.dumps(body).replace("{s}", self.address(where, name)))
-        status, hdrs, raw = await remote_loopback.http(
-            self.app, method, self.path(template, where, name), body=body, headers=headers)
-        return Answer(status, hdrs, raw)
+            body = json.loads(json.dumps(body).replace("{s}", address))
+        status, hdrs, out = await remote_loopback.http(
+            self.app, method, path, body=body, headers=headers)
+        return Answer(status, hdrs, out)
 
     async def both(self, method: str, template: str, **kw) -> tuple[Answer, Answer]:
         """The same call, local view first, then the remote view. Each
@@ -189,6 +200,59 @@ class ParitySim:
 
     def same(self, local: Answer, remote: Answer) -> bool:
         return not self.differences(local, remote)
+
+
+def _multipart(form: dict, address: str) -> tuple[bytes, str]:
+    boundary = "parity-sim-boundary"
+    out = bytearray()
+    for field, value in form.items():
+        out += f"--{boundary}\r\n".encode()
+        if isinstance(value, tuple):
+            filename, data = value
+            out += (f'Content-Disposition: form-data; name="{field}"; '
+                    f'filename="{filename}"\r\nContent-Type: application/octet-stream'
+                    "\r\n\r\n").encode() + data + b"\r\n"
+        else:
+            text = str(value).replace("{s}", address)
+            out += (f'Content-Disposition: form-data; name="{field}"\r\n\r\n'
+                    f"{text}\r\n").encode()
+    out += f"--{boundary}--\r\n".encode()
+    return bytes(out), f"multipart/form-data; boundary={boundary}"
+
+
+async def _raw_http(app, method: str, path: str, raw: bytes, headers: dict):
+    """remote_loopback.http for a body that is not JSON."""
+    import asyncio
+    from urllib.parse import urlsplit
+
+    parts = urlsplit(path)
+    sent, out, finished = False, {"body": bytearray()}, asyncio.Event()
+
+    async def receive():
+        nonlocal sent
+        if not sent:
+            sent = True
+            return {"type": "http.request", "body": raw, "more_body": False}
+        await finished.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message):
+        if message["type"] == "http.response.start":
+            out["status"] = message["status"]
+            out["headers"] = {k.decode(): v.decode() for k, v in message.get("headers") or []}
+        elif message["type"] == "http.response.body":
+            out["body"] += message.get("body") or b""
+            if not message.get("more_body"):
+                finished.set()
+
+    hdrs = [(b"host", b"localhost")] + [(k.lower().encode(), v.encode())
+                                        for k, v in headers.items()]
+    await app({"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1",
+               "method": method, "scheme": "https", "path": parts.path,
+               "raw_path": parts.path.encode(), "root_path": "",
+               "query_string": parts.query.encode(), "headers": hdrs,
+               "client": ("127.0.0.1", 1), "server": ("localhost", 443)}, receive, send)
+    return out.get("status"), out.get("headers") or {}, bytes(out["body"])
 
 
 def _drop(data):
