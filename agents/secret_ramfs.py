@@ -206,17 +206,19 @@ def _container_image(container: str) -> str:
     return out.stdout.strip()
 
 
-def _deliver_script(filename: str, uid: int) -> str:
+def _deliver_script(sizes: dict, uid: int) -> str:
     """One shell script, run inside the TARGET container's mount namespace:
     ensure the private ramfs (mounting fresh, INCLUDING over an orphaned
     ``//deleted`` bind left by the retired shared-root design — the
     writability probe is what detects that state), verify it is ramfs and
-    not swappable tmpfs, then write stdin to the named file atomically at
-    0600. Fails closed at every step."""
+    not swappable tmpfs, then write each file atomically at 0600. *sizes*
+    maps filename to byte count; the files arrive concatenated on stdin in
+    that order and ``head -c`` (GNU, which reads no further than asked)
+    splits them. Fails closed at every step."""
     ramfs = f"{RAMFS_MAGIC:x}"
     tmpfs = f"{TMPFS_MAGIC:x}"
     p = SESSION_SECRET_DST
-    return (
+    script = (
         f'set -e; mkdir -p "{p}" 2>/dev/null || true; '
         f'm=$(stat -f -c %t "{p}" 2>/dev/null || echo none); '
         # A healthy private ramfs is writable; an orphaned deleted-root bind
@@ -231,11 +233,16 @@ def _deliver_script(filename: str, uid: int) -> str:
         f'*) echo "REFUSE: {p} is not ramfs (magic 0x$m)" >&2; exit 3 ;; '
         f'esac; '
         f'chown {int(uid)}:{int(uid)} "{p}"; chmod 0700 "{p}"; '
-        f'umask 077; cat > "{p}/{filename}.tmp"; '
-        f'chown {int(uid)}:{int(uid)} "{p}/{filename}.tmp"; '
-        f'chmod 0600 "{p}/{filename}.tmp"; '
-        f'mv -f "{p}/{filename}.tmp" "{p}/{filename}"'
+        f'umask 077; '
     )
+    for filename, size in sizes.items():
+        script += (
+            f'head -c {int(size)} > "{p}/{filename}.tmp"; '
+            f'chown {int(uid)}:{int(uid)} "{p}/{filename}.tmp"; '
+            f'chmod 0600 "{p}/{filename}.tmp"; '
+            f'mv -f "{p}/{filename}.tmp" "{p}/{filename}"; '
+        )
+    return script
 
 
 def deliver_secret_file(
@@ -255,23 +262,38 @@ def deliver_secret_file(
     nsenter). Returns the container-visible path. Raises
     :class:`ProvisionError` on any failure — the caller decides policy.
     """
+    return deliver_secret_files(container, {filename: data}, uid=uid, timeout=timeout)[0]
+
+
+def deliver_secret_files(
+    container: str,
+    files: dict,
+    *,
+    uid: int = SESSION_SECRET_UID,
+    timeout: int = 60,
+) -> list:
+    """:func:`deliver_secret_file` for several files in one helper run. Each
+    helper is a privileged ``docker run`` of about a second, and a launch
+    delivers four or more files before its harness can start. Returns the
+    container-visible paths in order; on failure none is guaranteed written."""
     _validated_name("container", container)
-    _validated_name("filename", filename)
+    for filename in files:
+        _validated_name("filename", filename)
     pid = _container_pid(container)
     image = _container_image(container)
     r = subprocess.run(
         ["docker", "run", "--rm", "-i", "--user", "0", "--privileged", "--pid=host",
          "--entrypoint", "nsenter", image,
          "-t", str(pid), "-m", "--", "sh", "-c",
-         _deliver_script(filename, uid)],
-        input=data, capture_output=True, timeout=timeout,
+         _deliver_script({f: len(d) for f, d in files.items()}, uid)],
+        input=b"".join(files.values()), capture_output=True, timeout=timeout,
     )
     if r.returncode != 0:
         raise ProvisionError(
             f"secret delivery into {container!r} failed (rc={r.returncode}): "
             f"{(r.stderr or r.stdout).decode(errors='replace').strip()}"
         )
-    return f"{SESSION_SECRET_DST}/{filename}"
+    return [f"{SESSION_SECRET_DST}/{filename}" for filename in files]
 
 
 def destroy_secret_file(

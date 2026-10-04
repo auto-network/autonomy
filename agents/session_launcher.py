@@ -1455,8 +1455,8 @@ def deliver_signins(container: str, payloads: dict[str, bytes], *,
                     wait_s: float = SIGNIN_CONTAINER_WAIT_S) -> list[str]:
     """Wait for *container* to be running, then write each sign-in into its
     private ramfs. Returns the filenames that could not be delivered (empty
-    on success). The buffers are wiped as each helper returns."""
-    from agents.secret_ramfs import ProvisionError, deliver_secret_file
+    on success). All of them go in one helper run."""
+    from agents.secret_ramfs import ProvisionError, deliver_secret_files
     deadline = time.monotonic() + wait_s
     while True:
         try:
@@ -1472,18 +1472,13 @@ def deliver_signins(container: str, payloads: dict[str, bytes], *,
                          "were not delivered", container)
             return sorted(payloads)
         time.sleep(0.5)
-    failed = []
-    for filename, content in payloads.items():
-        buf = bytearray(content)
-        try:
-            deliver_secret_file(container, filename, bytes(buf))
-        except (ProvisionError, OSError, subprocess.TimeoutExpired) as exc:
-            logger.error("session_launcher: sign-in %s not delivered into "
-                         "%s: %s", filename, container, exc)
-            failed.append(filename)
-        finally:
-            buf[:] = b"\x00" * len(buf)
-    return failed
+    try:
+        deliver_secret_files(container, payloads)
+    except (ProvisionError, OSError, subprocess.TimeoutExpired) as exc:
+        logger.error("session_launcher: sign-ins %s not delivered into "
+                     "%s: %s", ", ".join(sorted(payloads)), container, exc)
+        return sorted(payloads)
+    return []
 
 
 #: One JSON record per background delivery in flight, so a dashboard reload

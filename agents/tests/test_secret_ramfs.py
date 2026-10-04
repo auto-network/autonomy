@@ -54,7 +54,7 @@ def test_deliver_script_heals_an_orphaned_bind_and_refuses_tmpfs():
     """The script must mount a FRESH ramfs over both a non-ramfs path and an
     unwritable (orphaned ``//deleted``) ramfs, refuse tmpfs by magic, and
     write the file atomically at 0600."""
-    script = secret_ramfs._deliver_script("fleet-ssh-key", 1000)
+    script = secret_ramfs._deliver_script({"fleet-ssh-key": 12}, 1000)
     assert 'touch "/run/secrets/.w"' in script          # orphan probe
     assert "mount -t ramfs ramfs" in script
     assert f"{secret_ramfs.TMPFS_MAGIC:x}" in script    # refused by name
@@ -90,6 +90,37 @@ def test_deliver_pipes_plaintext_over_stdin_only(monkeypatch):
     assert "-t" in seen["cmd"] and "4242" in seen["cmd"]
     assert "nsenter" in seen["cmd"]
     assert "-i" in seen["cmd"]
+
+
+def test_deliver_files_writes_every_file_in_one_helper(monkeypatch):
+    """A launch's sign-ins go in one privileged helper run, concatenated on
+    stdin and split by byte count."""
+    runs = []
+
+    def fake_run(cmd, *, input=None, capture_output=None, timeout=None):
+        runs.append((cmd, input))
+
+        class R:
+            returncode = 0
+            stdout = b""
+            stderr = b""
+        return R()
+
+    monkeypatch.setattr(secret_ramfs.subprocess, "run", fake_run)
+    monkeypatch.setattr(secret_ramfs, "_container_pid", lambda c: 7)
+    monkeypatch.setattr(secret_ramfs, "_container_image", lambda c: "img")
+
+    paths = secret_ramfs.deliver_secret_files(
+        "auto-x", {"claude-signin": b"TOKEN-1", "vault.key": b"KEY-22"})
+
+    assert paths == ["/run/secrets/claude-signin", "/run/secrets/vault.key"]
+    assert len(runs) == 1
+    cmd, stdin = runs[0]
+    assert stdin == b"TOKEN-1KEY-22"
+    script = cmd[-1]
+    assert script.index('head -c 7 > "/run/secrets/claude-signin.tmp"') \
+        < script.index('head -c 6 > "/run/secrets/vault.key.tmp"')
+    assert not any(b"TOKEN" in str(tok).encode() for tok in cmd)
 
 
 def test_deliver_refuses_unsafe_names():
