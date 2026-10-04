@@ -52,7 +52,7 @@ export function mountApprovalExperiment(host,input,services=null){
    try{
     const decision=await services.authorize({signal:attempt.signal,view(state){
       if(attempt.signal.aborted||disposed)return;factorState=state;model.policy=state.policy;done=new Set(state.done);phase=state.busy?'verifying':'collecting';
-      if(!shown){shown=true;displayAuthorization()}renderAuth();status(state.busy?'Confirming your identity…':'',state.busy);$('error').hidden=!state.error;$('error').textContent=state.error||'';
+      if(!shown){shown=true;displayAuthorization()}renderAuth();status('');$('error').hidden=!state.error;$('error').textContent=state.error||'';
     },onAuthenticated(){if(attempt.signal.aborted||disposed)return;phase='executing';showResult(model.working,'',true);$('result-title').tabIndex=-1;$('result-title').focus({preventScroll:true})}},reviewSnapshot);
     if(attempt.signal.aborted||disposed)return;
     phase='executing';showResult(model.working,'',true);
@@ -269,7 +269,7 @@ for(const id of ['primary','secondary'])$(id).addEventListener('click',event=>{
  if(phase==='confirming'){event.stopImmediatePropagation();revertCachedAuthorization()}
 },true);
 $('preview-button').onclick=()=>{if(model.kind==='link'&&model.resultHref){close();window.top.location.href=model.resultHref}};
-async function verify(id){if(services){const value=$('password').value;$('password').blur();$('password').value='';if(id==='password')factorState?.password(value);else factorState?.passkey();return;}if(phase!=='collecting'||done.has(id))return;const t=token;$('error').hidden=true;phase='verifying';$('password').blur();$('password').value='';renderAuth();status('Confirming your identity…',true);await wait(650);if(t!==token)return;if(model.factorError?.[id]){phase='collecting';renderAuth();status('');$('error').textContent=model.factorError[id];$('error').hidden=false;return}done.add(id);if(satisfied()){await execute(t)}else{phase='collecting';renderAuth();status(id==='password'?'Password verified. Use your passkey to continue.':'Passkey verified. Enter your password to continue.')}}
+async function verify(id){if(services){const value=$('password').value;$('password').blur();$('password').value='';if(id==='password')factorState?.password(value);else factorState?.passkey();return;}if(phase!=='collecting'||done.has(id))return;const t=token;$('error').hidden=true;phase='verifying';$('password').blur();$('password').value='';renderAuth();await wait(650);if(t!==token)return;if(model.factorError?.[id]){phase='collecting';renderAuth();status('');$('error').textContent=model.factorError[id];$('error').hidden=false;return}done.add(id);if(satisfied()){await execute(t)}else{phase='collecting';renderAuth();status(id==='password'?'Password verified. Use your passkey to continue.':'Passkey verified. Enter your password to continue.')}}
 $('password-form').onsubmit=e=>{e.preventDefault();void verify('password')};$('passkey').onclick=()=>void verify('passkey');
 document.addEventListener('keydown',e=>{if(e.key==='Escape')close();if(e.key==='Tab'){const els=[...document.querySelectorAll('button,input,select,a[href]')].filter(n=>!n.disabled&&!n.closest('[hidden]')&&!n.closest('[inert]')&&n.getClientRects().length);const i=els.indexOf(document.activeElement);if(els.length&&((e.shiftKey&&i<=0)||(!e.shiftKey&&(i<0||i===els.length-1)))){e.preventDefault();(e.shiftKey?els.at(-1):els[0]).focus()}}});
 init(input);
