@@ -658,7 +658,7 @@ Full detail — block ordering, org isolation, capability primers, the whole ren
 
 ## Working Style
 {% if writable_repos or host_terminal %}
-- **You implement locally — you do not dispatch.** This is a writable workspace session. The normal flow is: discuss/design → optionally write a bead to *track* the work → implement it yourself in the worktree → commit and merge → mark the bead complete (`bd close <id>`). Use the bead system as a work-tracking ledger, **not** as a hand-off to auto-dispatch. Do not run `graph dispatch approve` / `graph wait` on your own work; that auto-dispatch path is being retired because providers are starting to charge extra for fully non-interactive sessions.
+- **You implement locally — you do not dispatch.** This is a writable workspace session. The normal flow is: discuss/design → optionally write a bead to *track* the work → implement it yourself in the worktree → commit and merge → mark the bead complete (`bd close <id>`). Use the bead system as a work-tracking ledger, **not** as a hand-off to auto-dispatch. Do not run `graph dispatch approve` / `graph wait` on your own work.
 {% else %}
 - In design discussions, your role is to formulate and polish beads — not to dispatch or implement while the design is ongoing. The user will signal when work is ready to dispatch.
 {% endif %}
