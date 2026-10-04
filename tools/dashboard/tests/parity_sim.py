@@ -140,8 +140,13 @@ class ParitySim:
     # ── addressing ─────────────────────────────────────────────────────────
 
     def address(self, where: str, name: str | None = None) -> str:
+        """``local``: the bare name; ``remote``: name@SJC; ``own``: name@Home
+        -- this machine's own address, as a crosstalk sender link from
+        another machine's transcript names a session here."""
         name = name or self.session
-        return name if where == "local" else f"{name}@{SJC_PUB}"
+        if where == "local":
+            return name
+        return f"{name}@{HOME_PUB}" if where == "own" else f"{name}@{SJC_PUB}"
 
     def path(self, template: str, where: str, name: str | None = None) -> str:
         """``{s}`` the address, ``{p}`` the project, ``{n}`` the bare name,

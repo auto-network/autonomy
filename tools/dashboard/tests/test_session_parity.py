@@ -176,8 +176,17 @@ def _seed(sim: ParitySim, monkeypatch, tmp_path: Path) -> None:
     (runs / f"{SESSION}-20261004").mkdir(parents=True)
     (runs / f"{SESSION}-20261004" / "share.txt").write_text("a shared file\n")
     monkeypatch.setattr(server, "AGENT_RUNS_DIR", runs)
+    import importlib
+
+    from tools.dashboard import session_upload_settings
     from tools.graph import ops as graph_ops
 
+    # Schemas register on import, and each test's registry isolation drops
+    # them again: register the upload schema for this test, whatever ran first.
+    try:
+        importlib.reload(session_upload_settings)
+    except TypeError:
+        pass        # still registered: this worker's first test imported it
     graph_ops.add_setting(
         "dashboard.session.upload", 1, str(uuid.uuid4()),
         {"target_session": SESSION, "rel_path": "share.txt", "filename": "share.txt",
@@ -235,6 +244,49 @@ def test_session_parity_board(test_app, monkeypatch, tmp_path):
     problems += [f"NOW AT PARITY, delete its gap= ({r['row'].gap}): {r['row'].feature}"
                  for r in fixed]
     assert not problems, "\n".join(problems) + "\n\n" + report
+
+
+# ── this machine's own address is the local session (da76dfbc0) ─────────
+
+#: Rows a viewer opened by name@<this machine> drives (send, controls, tiles).
+OWN_ADDRESS_ROWS = ("transcript: open", "session metadata", "input: send", "control: ESC",
+                    "control: rename label", "turn corrections: list",
+                    "attachment & share tiles: list", "attachment / share tile file")
+
+
+def test_this_machines_own_address_is_the_local_session(test_app, monkeypatch, tmp_path):
+    """Following a crosstalk sender link from another machine's transcript
+    opens a session HERE as name@<this machine>. Every call must answer as
+    the local session does, and none may leave the machine."""
+    sim = ParitySim(test_app, monkeypatch).install()
+    _seed(sim, monkeypatch, tmp_path)
+    rows = [r for r in ROWS if r.feature in OWN_ADDRESS_ROWS]
+    assert len(rows) == len(OWN_ADDRESS_ROWS)
+
+    async def go():
+        problems = []
+        for row in rows:
+            if row.before:
+                row.before()
+            sim.tmux.log.clear()
+            local = await sim.call(row.method, row.template, "local", body=row.body)
+            local.effects = list(sim.tmux.log)
+            if row.before:
+                row.before()
+            sim.tmux.log.clear()
+            sent = len(sim.calls)
+            own = await sim.call(row.method, row.template, "own", body=row.body)
+            own.effects = list(sim.tmux.log)
+            if len(sim.calls) > sent:
+                problems.append(f"{row.feature}: left the machine for its own address")
+            own.crossed = True       # it must NOT cross; checked above
+            diffs = sim.differences(local, own)
+            diffs = [d for d in diffs if "never reached SJC" not in d]
+            problems += [f"{row.feature}: {d}" for d in diffs]
+        return problems
+
+    problems = asyncio.run(go())
+    assert not problems, "\n".join(problems)
 
 
 # ── Design Studio: a design lives where its session made it ──────────────
