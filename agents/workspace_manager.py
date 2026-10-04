@@ -39,6 +39,7 @@ import os
 import re
 import shutil
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 import tempfile
 import threading
 import sys
@@ -927,13 +928,19 @@ def prepare_session_mounts(
         )
     mounts: dict[str, str] = {}
     total = len(workspace.repos)
-    for idx, repo in enumerate(workspace.repos):
+    # Fetch every repo at once: each fetch is ~1.2 s of network round trips,
+    # which ran one after another for Enterprise NG's three repos.
+    def _clone(repo) -> Path:
         _ensure_declared_local_repo(repo)
-        clone = ensure_managed_clone(
+        return ensure_managed_clone(
             repo.url,
             repos_dir=repos_dir,
             git_timeout=git_timeout,
         )
+
+    with ThreadPoolExecutor(max_workers=max(1, total)) as pool:
+        clones = list(pool.map(_clone, workspace.repos))
+    for idx, (repo, clone) in enumerate(zip(workspace.repos, clones)):
         if repo.writable:
             worktree = _session_worktree_dir(
                 worktrees_dir, session_name, _worktree_basename(repo.url),
