@@ -38,7 +38,7 @@ const VAULT_FACTOR_PURPOSE = 'autonomy/vault-factor/v1';
 
 // The LEGACY WebAuthn PRF input, used by every passkey enrolled before
 // per-passkey inputs. A new passkey instead evaluates PRF on its own random,
-// unpublished 32-byte input (newPrfInput), signed into its enrollment statement
+// random 32-byte per-passkey input (newPrfInput), signed into its enrollment statement
 // as prf_input. Either way a passkey is asked for the SAME input at enrollment
 // (to publish the public half) and at every open (to re-derive the private
 // half), so it always reproduces the same key — prfExtensionFor picks it.
@@ -83,7 +83,7 @@ function credentialIdOf(passkey) {
 
 /** The `extensions` object for a create()/get() over `passkeys` (records that
  *  carry `credential_id` and, for passkeys with their own input, `prf_input`).
- *  Each passkey evaluates PRF on its own random, unpublished input; passkeys
+ *  Each passkey evaluates PRF on its own random per-passkey input; passkeys
  *  without one use the legacy input.
  *
  *  - one passkey: `eval` carries exactly its input;
@@ -266,7 +266,7 @@ async function enrollPasskey({
   pk.challenge = base64UrlToBytes(pk.challenge);
   pk.user.id = base64UrlToBytes(pk.user.id);
   (pk.excludeCredentials || []).forEach((c) => { c.id = base64UrlToBytes(c.id); });
-  // A new passkey evaluates PRF on its own random, unpublished input, signed
+  // A new passkey evaluates PRF on its own random per-passkey input, signed
   // into its statement so every later get() asks for the same one.
   const prfInput = newPrfInput();
   pk.extensions = { prf: { eval: { first: prfInput.bytes } } };

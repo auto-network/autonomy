@@ -465,7 +465,7 @@ class PasskeyCredentialV1(SettingSchema):
         description=(
             "The PRF input this passkey is evaluated on (64 lowercase hex, 32 "
             "bytes). Each passkey enrolled with one evaluates PRF on its own "
-            "random, unpublished input; absent means the legacy fixed input. A "
+            "random per-passkey input; absent means the legacy fixed input. A "
             "convenience copy of the statement's signed prf_input — it must "
             "match the statement exactly."
         ),

@@ -122,7 +122,7 @@ PRF_INPUT = "5a" * 32
 
 
 def test_a_per_passkey_prf_input_is_signed_and_round_trips(root):
-    """Each passkey evaluates PRF on its own random, unpublished input; the
+    """Each passkey evaluates PRF on its own random per-passkey input; the
     statement carries that input so every later get() asks for the same one."""
     st = mint(root=root, provisioning_public_key=PROV, prf_input=PRF_INPUT, **_kw())
     assert st.binding_dict()["prf_input"] == PRF_INPUT

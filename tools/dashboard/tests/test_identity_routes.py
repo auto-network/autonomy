@@ -745,7 +745,7 @@ PRF_INPUT = "5a" * 32
 
 
 def test_register_stores_the_passkeys_own_prf_input(env, root):
-    """A new passkey evaluates PRF on its own random, unpublished input; the
+    """A new passkey evaluates PRF on its own random per-passkey input; the
     signed statement carries it and the row keeps a matching copy."""
     _store_identity(env, root)
     r = _enroll(env, root, prf_input=PRF_INPUT, body_prf_input=PRF_INPUT)

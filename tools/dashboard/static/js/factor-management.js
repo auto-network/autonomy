@@ -1498,7 +1498,7 @@ export function credentialsPanel() {
       pk.challenge = b64uToBytes(pk.challenge);
       pk.user.id = b64uToBytes(pk.user.id);
       (pk.excludeCredentials || []).forEach((c) => { c.id = b64uToBytes(c.id); });
-      // A new passkey evaluates PRF on its own random, unpublished input,
+      // A new passkey evaluates PRF on its own random per-passkey input,
       // signed into its enrollment statement at registration.
       const prfInput = newPrfInput();
       pk.extensions = prfExtensionFor([{ prf_input: prfInput.hex }]);

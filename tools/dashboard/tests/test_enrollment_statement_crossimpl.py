@@ -168,7 +168,7 @@ def test_each_signed_field_changes_the_signature_on_both_sides():
 
 
 def test_a_statement_with_its_own_prf_input_is_byte_identical():
-    """A new passkey evaluates PRF on its own random, unpublished input, which
+    """A new passkey evaluates PRF on its own random per-passkey input, which
     the statement signs; both sides must bind it identically."""
     fields = _fields(prf_input="5a" * 32)
     js, py = _js(fields), _py(fields)

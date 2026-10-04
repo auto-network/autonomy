@@ -173,7 +173,7 @@ class PasskeyEnrollmentStatement:
     transports: tuple = ()
     aaguid: str | None = None
     #: The PRF input this credential is evaluated on (64 hex = 32 bytes). Each
-    #: passkey enrolled with one evaluates PRF on its own random, unpublished
+    #: passkey enrolled with one evaluates PRF on its own random per-passkey
     #: input; absent means the credential uses the fixed legacy input. Signed,
     #: and omitted rather than nulled, so a row cannot swap or add one.
     prf_input: str | None = None
