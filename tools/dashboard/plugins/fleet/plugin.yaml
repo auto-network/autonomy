@@ -21,3 +21,7 @@ frontend:
 
 entrypoints:
   api: tools.dashboard.plugins.fleet.entrypoints.api:routes
+  # The Service icon on a session an active published link serves (the
+  # serving counterpart of the browser plugin's globe), and its live refresh.
+  session_contributions: tools.dashboard.plugins.fleet.entrypoints.serve_icon:session_contributions
+  background: tools.dashboard.plugins.fleet.entrypoints.serve_icon:tasks

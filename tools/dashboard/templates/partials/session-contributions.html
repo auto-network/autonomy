@@ -6,6 +6,8 @@
   <a class="sc-session-contribution"
      :class="item.kind === 'badge' ? 'sc-session-contribution--badge' : 'sc-session-contribution--action'"
      :href="item.href"
+     :target="item.new_tab ? '_blank' : null"
+     :rel="item.new_tab ? 'noopener' : null"
      :title="item.title"
      :aria-label="item.title || item.label"
      :style="window.Autonomy.sessionContributions.style(item)"

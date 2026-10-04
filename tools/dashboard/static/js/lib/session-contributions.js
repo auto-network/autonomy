@@ -117,6 +117,10 @@
     open(item) {
       var href = item && item.href;
       if (!href) return;
+      if (item.new_tab && typeof window.open === 'function') {
+        window.open(href, '_blank', 'noopener');
+        return;
+      }
       // A hard_reload contribution targets a server-rendered page the SPA
       // router does not own (a mission screen); routing it through
       // navigateTo renders the SPA's not-found over a URL that serves fine.
@@ -129,7 +133,7 @@
 
     click(event, item) {
       if (!item || !item.href) { if (event) event.preventDefault(); return; }
-      if (item.hard_reload) return;   // native anchor navigation
+      if (item.hard_reload || item.new_tab) return;   // native anchor navigation
       if (event) event.preventDefault();
       this.open(item);
     },

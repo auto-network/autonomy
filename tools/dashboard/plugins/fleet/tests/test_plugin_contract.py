@@ -21,4 +21,7 @@ def test_fleet_plugin_is_an_identity_menu_page_not_a_sidebar_app(monkeypatch):
         "/api/plugins/fleet/view",
         "/api/plugins/fleet/counters/reset",
         "/api/plugins/fleet/machines/{machine_id}/name",
+        "/api/plugins/fleet/serve/{reservation_id}/open",
     ]
+    assert plugin.session_contributions is not None
+    assert plugin.background is not None

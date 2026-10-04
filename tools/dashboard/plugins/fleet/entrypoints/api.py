@@ -9,7 +9,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from tools.dashboard import api_auth
-from tools.dashboard.plugins.fleet.entrypoints import projection
+from tools.dashboard.plugins.fleet.entrypoints import projection, serve_icon
 
 
 logger = logging.getLogger(__name__)
@@ -96,4 +96,5 @@ routes = [
         rename_machine,
         methods=["PATCH"],
     ),
+    Route(serve_icon.SERVE_OPEN_PATH, serve_icon.open_served, methods=["GET"]),
 ]

@@ -43,7 +43,7 @@ function load() {
   vm.createContext(sandbox);
   vm.runInContext(fs.readFileSync(SERVICE_JS, 'utf8'), sandbox, { filename: SERVICE_JS });
   Alpine.store('sessionContributions', { bySession: {} });
-  return { service: windowObj.Autonomy.sessionContributions, stores, requests };
+  return { service: windowObj.Autonomy.sessionContributions, stores, requests, window: windowObj };
 }
 
 describe('plugin buttons for sessions on several machines', () => {
@@ -59,5 +59,19 @@ describe('plugin buttons for sessions on several machines', () => {
     assert.equal(rows['auto-local'][0].href, '/design/rev-1?from_session=auto-local');
     assert.equal(rows[remote][0].href, `/design/rev-1?machine=${PUB}`,
       'the remote design opens on its own machine\'s data, never linked to a local session');
+  });
+
+  it('opens a new_tab item in its own tab, leaving the dashboard where it was', () => {
+    const h = load();
+    const opened = [];
+    const assigned = [];
+    h.window.open = (href, target, features) => { opened.push([href, target, features]); };
+    h.window.location = { assign: (href) => assigned.push(href) };
+    h.service.open({ href: '/api/plugins/fleet/serve/r/open?org=acme', hard_reload: true, new_tab: true });
+    assert.deepEqual(opened, [['/api/plugins/fleet/serve/r/open?org=acme', '_blank', 'noopener']]);
+    assert.deepEqual(assigned, []);
+    let prevented = false;
+    h.service.click({ preventDefault() { prevented = true; } }, { href: '/x', new_tab: true });
+    assert.equal(prevented, false, 'a card anchor with target=_blank navigates natively');
   });
 });

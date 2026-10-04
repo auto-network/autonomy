@@ -55,4 +55,8 @@ def normalize_descriptor(
         # browser navigate natively instead of handing the path to the SPA
         # router, which answers not-found for pages it does not own.
         "hard_reload": bool(raw.get("hard_reload")),
+        # True when the page belongs in its own tab (a published Service's
+        # public origin, reached through a plugin redirect route): the
+        # renderer opens it with window.open / target=_blank.
+        "new_tab": bool(raw.get("new_tab")),
     }

@@ -724,7 +724,7 @@ async def _refresh_session_icon(session: str | None) -> None:
     if not session:
         return
     try:
-        from tools.dashboard import event_bus
+        from tools.dashboard.event_bus import event_bus
         from tools.dashboard.plugin_api.session_contributions import SESSION_CONTRIBUTIONS_TOPIC
 
         await event_bus.broadcast(SESSION_CONTRIBUTIONS_TOPIC, {"session_id": session}, dedup=False)
