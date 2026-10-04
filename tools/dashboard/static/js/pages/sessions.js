@@ -1471,6 +1471,11 @@
           }
         }, 10000);
 
+        // The launch menu's account countdowns are computed from this clock
+        // and each window's reset timestamp, so it ticks for as long as the
+        // page is open, not only while one panel is showing.
+        this._launchClock = setInterval(function() { self.launchNow = Date.now() / 1000; }, 1000);
+
         // Workspace-changes status per session (drives the ⌥ indicator
         // on each session card). Pushed live via the ``worktrees`` SSE
         // topic — the bus replays cached state on registerHandler so
@@ -1658,12 +1663,6 @@
         await this._fetchProjects();
         this.$nextTick(() => this._revealLaunchOrg());
         this._fetchLaunchAccounts();
-        if (!this._launchClock) {
-          var self = this;
-          this._launchClock = setInterval(function() {
-            if (self.launchPanel === 'accounts') self.launchNow = Date.now() / 1000;
-          }, 1000);
-        }
       },
 
       _fetchLaunchAccounts() {
@@ -2324,6 +2323,7 @@
 
       destroy() {
         if (this._launchSweep) { clearInterval(this._launchSweep); this._launchSweep = null; }
+        if (this._launchClock) { clearInterval(this._launchClock); this._launchClock = null; }
         if (this._onStoreChanged) window.removeEventListener('sessions:store-changed', this._onStoreChanged);
         if (this._onRecentHistoryChanged) window.removeEventListener('recent-sessions:changed', this._onRecentHistoryChanged);
         if (this._onSessionsNavigated) window.removeEventListener('app:navigated', this._onSessionsNavigated);
