@@ -156,6 +156,13 @@ check('startup_state=preparing_workspace + in_planning_mode → preparing_worksp
         harness_state: { in_planning_mode: true },
       }) === 'preparing_workspace');
 
+// ── /startup.sh failed after the harness started: the row stays ACTIVE ──
+check('state=ACTIVE + startup_state=setup_failed → setup_failed (Retry offered)',
+      L.lifecycleState({ state: 'ACTIVE', is_live: true, startup_state: 'setup_failed' }) === 'setup_failed'
+      && L.inlineAction({ state: 'ACTIVE', startup_state: 'setup_failed' }).kind === 'retry');
+check('state=ACTIVE with no startup_state → ready',
+      L.lifecycleState({ state: 'ACTIVE', is_live: true, startup_state: null }) === 'ready');
+
 console.log('---');
 console.log(`${pass} passed, ${fail} failed`);
 process.exit(fail > 0 ? 1 : 0);

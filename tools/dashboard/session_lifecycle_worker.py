@@ -75,8 +75,8 @@ _LEGAL_TRANSITIONS: dict[str | None, frozenset[str]] = {
 # undercuts a worker deadline is unrepresentable. Keyed by the chip phase
 # (the value the row's startup_state carries while LAUNCHING/STOPPING).
 STEP_TIMEOUTS_S: dict[str, float] = {
-    # Queue wait before the worker picks the job up. Generous: launches
-    # serialize on one worker thread and may sit behind a slow setup.
+    # Queue wait before a lane picks the job up. Generous: sessions share
+    # eight lanes, so a job can still queue behind a slow launch on its lane.
     "requesting": 900.0,
     "preparing_workspace": 120.0,
     # A docker build of the workspace's Settings-sourced image, entered
@@ -354,6 +354,39 @@ class SessionLifecycleStateWriter:
             retryable=retryable,
             attempt=attempt,
         )
+
+    def record_setup_failure(self, tmux_name: str, *, reason: str) -> bool:
+        """Mark a live session whose /startup.sh failed after its harness
+        started: ``startup_state='setup_failed'`` plus the reason in
+        ``lifecycle_detail``, with the state left ACTIVE (the container is
+        still running). Written only while the row is ACTIVE, so a stop in
+        progress or finished is never overwritten. Returns True if written.
+        """
+        from tools.dashboard.dao import dashboard_db
+
+        detail = json.dumps({
+            "failed_phase": "setup",
+            "reason": reason,
+            "retryable": True,
+            "attempt": 1,
+            "last_progress_at": time.time(),
+        }, sort_keys=True)
+        conn = dashboard_db.get_conn()
+        cur = conn.execute(
+            "UPDATE tmux_sessions SET startup_state='setup_failed', lifecycle_detail=?"
+            " WHERE tmux_name=? AND state='ACTIVE'",
+            (detail, tmux_name),
+        )
+        conn.commit()
+        if cur.rowcount == 0:
+            return False
+        logger.info("session_lifecycle: setup failed on live session tmux=%s reason=%s",
+                    tmux_name, reason)
+        if self._on_transition is not None:
+            self._on_transition(LifecycleTransition(
+                tmux_name=tmux_name, state="ACTIVE", phase="setup_failed", reason=reason,
+            ))
+        return True
 
     def fail(
         self,

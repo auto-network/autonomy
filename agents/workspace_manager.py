@@ -661,8 +661,10 @@ def refill_worktree_spares(
             _run_git(["worktree", "move", str(spare), str(ready / name)],
                      cwd=clone, timeout=60)
             # Flush it now, on this thread, rather than leave gigabytes dirty
-            # for the next launch's docker run to wait on.
-            os.sync()
+            # for the next launch's docker run to wait on. syncfs of the
+            # spare's filesystem only: a global sync would also wait on NFS.
+            subprocess.run(["sync", "-f", str(ready / name)], timeout=git_timeout,
+                           capture_output=True)
         except WorkspaceError:
             logger.warning("workspace: building a spare of %s failed", clone, exc_info=True)
             if spare.exists():
@@ -782,6 +784,16 @@ def create_worktree(
                 logger.warning("workspace: spare at %s could not switch to %s; "
                                "checking out normally", worktree_dir, branch, exc_info=True)
                 _remove_spare(managed_clone, worktree_dir)
+                # checkout -B may have created the branch (at base_ref) before
+                # failing; attach to it rather than fail on "already exists".
+                rc, _, _ = _git_output(
+                    ["show-ref", "--verify", "--quiet", f"refs/heads/{branch}"],
+                    cwd=managed_clone,
+                )
+                if rc == 0:
+                    _run_git([*parallel, "worktree", "add", str(worktree_dir), branch],
+                             cwd=managed_clone, timeout=git_timeout)
+                    return worktree_dir
         _run_git(
             [*parallel, "worktree", "add", "-b", branch, str(worktree_dir), base_ref],
             cwd=managed_clone,

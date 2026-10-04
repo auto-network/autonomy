@@ -2669,3 +2669,37 @@ def test_new_session_branch_starts_from_a_ready_spare(tmp_path, monkeypatch):
     wm.create_worktree(clone, second, "session/s2", spares_dir=spares)
     assert (second / "README.md").exists()
     assert wm._worktree_metadata_name(second) == "upstream-s2"
+
+
+def test_spare_that_cannot_switch_falls_back_to_the_branch_it_created(tmp_path, monkeypatch):
+    """checkout -B can create the session branch and then fail; the normal
+    path must attach to that branch instead of failing on 'already exists'."""
+    upstream = _make_upstream(tmp_path)
+    repos_dir = tmp_path / "repos"
+    monkeypatch.setattr(
+        wm, "managed_clone_path",
+        lambda u, *, repos_dir=repos_dir: repos_dir / "local" / "upstream.git",
+    )
+    monkeypatch.setattr(wm.time, "sleep", lambda _s: None)
+    clone = wm.ensure_managed_clone(str(upstream), repos_dir=repos_dir)
+    spares = tmp_path / "worktree-spares"
+    wm.refill_worktree_spares(clone, spares, count=1)
+
+    real_run_git = wm._run_git
+
+    def checkout_creates_branch_then_fails(args, *, cwd=None, timeout=600):
+        if "checkout" in args and "-B" in args:
+            branch = args[args.index("-B") + 1]
+            real_run_git(["branch", branch], cwd=clone)
+            raise wm.WorkspaceError("simulated checkout failure")
+        return real_run_git(args, cwd=cwd, timeout=timeout)
+
+    monkeypatch.setattr(wm, "_run_git", checkout_creates_branch_then_fails)
+    target = tmp_path / "worktrees" / "s1" / "upstream-s1"
+    target.parent.mkdir(parents=True)
+    wm.create_worktree(clone, target, "session/s1", spares_dir=spares)
+
+    head = subprocess.run(["git", "-C", str(target), "rev-parse", "--abbrev-ref", "HEAD"],
+                          capture_output=True, text=True, check=True).stdout.strip()
+    assert head == "session/s1"
+    assert (target / "README.md").exists()

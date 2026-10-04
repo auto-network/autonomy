@@ -41,6 +41,8 @@
       return s.startup_state || (st === "STOPPING" ? "stopping" : "requesting");
     }
     if (st === "ACTIVE") {
+      // /startup.sh failed after the harness started; the session is live.
+      if (s.startup_state === "setup_failed") return "setup_failed";
       var hsA = s.harness_state || {};
       if (hsA.in_planning_mode) return "ready_with_planning";
       return "ready";

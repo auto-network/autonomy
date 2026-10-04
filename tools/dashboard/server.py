@@ -9306,13 +9306,17 @@ def _watch_setup_in_background(
     tmux_name: str,
     run_dir: Path,
     startup_script: Path | None,
+    writer: SessionLifecycleStateWriter,
 ) -> None:
     """Report the startup script's outcome without holding the first message.
 
     The harness starts beside /startup.sh, and the workspace primer tells the
     agent to check ``.setup-exit`` before relying on what setup installs, so
     the launch no longer waits for it: an Enterprise NG setup held the first
-    message ~70 s after the composer was ready. A failure is logged here.
+    message ~70 s after the composer was ready. A failure is recorded on the
+    still-ACTIVE row as ``startup_state='setup_failed'`` (the card shows
+    "Setup failed" with Retry) without a lifecycle transition: the container
+    keeps running, and a stop that killed it mid-setup must still end ENDED.
     """
     if startup_script is None:
         return
@@ -9327,6 +9331,7 @@ def _watch_setup_in_background(
             )
         except (RuntimeError, TimeoutError) as exc:
             logger.warning("session_lifecycle: setup failed tmux=%s: %s", tmux_name, exc)
+            writer.record_setup_failure(tmux_name, reason=str(exc))
         else:
             logger.info("session_lifecycle: setup complete tmux=%s", tmux_name)
 
@@ -10101,6 +10106,7 @@ def _run_project_session_start(job: LifecycleJob, writer: SessionLifecycleStateW
             tmux_name=tmux_name,
             run_dir=run_dir,
             startup_script=startup_script,
+            writer=writer,
         )
 
         if launch_message:
@@ -10451,6 +10457,7 @@ def _run_session_resume_start(job: LifecycleJob, writer: SessionLifecycleStateWr
                 tmux_name=tmux_name,
                 run_dir=run_dir,
                 startup_script=startup_script,
+                writer=writer,
             )
 
         if launch_message:
@@ -10746,6 +10753,12 @@ def _run_session_retry(job: LifecycleJob, writer: SessionLifecycleStateWriter) -
                 "session_lifecycle: retry pre-clean issue tmux=%s error=%s",
                 tmux_name, err,
             )
+    # A live session whose setup failed is retried from ACTIVE; ACTIVE never
+    # becomes LAUNCHING, so end it first and enter the start path the way a
+    # resume does (ENDED -> LAUNCHING). FAILED rows already move to LAUNCHING.
+    row = dashboard_db.get_session(tmux_name)
+    if row and row.get("state") == "ACTIVE":
+        writer.transition(tmux_name, "ENDED", cause="retry")
     _run_session_start(job, writer)
 
 

@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 import subprocess
 from types import SimpleNamespace
@@ -977,6 +978,66 @@ def test_first_message_does_not_wait_for_setup(monkeypatch, tmp_path, caplog):
             if thread.name == "setup-watch-auto-life":
                 thread.join(10)
     assert "setup failed tmux=auto-life: setup exited 1" in caplog.text
+    # The card shows it on the live row: still ACTIVE (the container runs),
+    # startup_state setup_failed, the reason in lifecycle_detail.
+    row = dashboard_db.get_session("auto-life")
+    assert row["state"] == "ACTIVE"
+    assert row["startup_state"] == "setup_failed"
+    detail = json.loads(row["lifecycle_detail"])
+    assert detail["failed_phase"] == "setup"
+    assert "poetry install failed" in detail["reason"]
+
+
+def test_retry_of_live_setup_failed_session_relaunches_cleanly(monkeypatch, tmp_path, caplog):
+    """Retry from ACTIVE + startup_state setup_failed ends the row first, so
+    the relaunch enters LAUNCHING (ACTIVE never becomes LAUNCHING) and every
+    launch-phase write lands."""
+    import logging
+    from tools.dashboard import server
+
+    _init_db(tmp_path)
+    dashboard_db.insert_session(
+        tmux_name="auto-life",
+        session_type="container",
+        project="blindhash-operations",
+        harness="claude",
+    )
+    seen = []
+    writer = SessionLifecycleStateWriter(on_transition=lambda t: seen.append(t.state))
+    writer.set_state("auto-life", "running")
+    assert writer.record_setup_failure("auto-life", reason="setup exited 1")
+    seen.clear()
+
+    monkeypatch.setattr(server, "_REPO_ROOT", tmp_path)
+    monkeypatch.setattr(server, "_teardown_stop_container_and_tmux", lambda _n: None)
+    monkeypatch.setattr(server, "_teardown_remove_watches", lambda _n: None)
+    monkeypatch.setattr(server.workspace_settings, "get_workspace", lambda _project_id: _project())
+    monkeypatch.setattr(
+        server.workspace_settings, "materialize_startup_script",
+        lambda _proj, _run_dir: None,
+    )
+    monkeypatch.setattr(server, "render_workspace_primer", lambda _proj, **_kw: "primer")
+    monkeypatch.setattr(server, "prepare_session_mounts", lambda *_a, **_kw: {})
+    monkeypatch.setattr(server, "launch_session", lambda **_kw: "echo launched")
+    monkeypatch.setattr(
+        server.subprocess, "run",
+        lambda cmd, **kw: SimpleNamespace(returncode=0, stderr=b""),
+    )
+    monkeypatch.setattr(server, "_wait_for_prompt", lambda **_kwargs: None)
+    monkeypatch.setattr(server, "_render_worker_first_message", lambda **_kwargs: ("Hello", False))
+    monkeypatch.setattr(server, "_inject_echo_verified", lambda **_kwargs: None)
+
+    with caplog.at_level(logging.WARNING):
+        server._run_session_retry(
+            LifecycleJob("retry", "auto-life", {"project_id": "blindhash-operations", "attempt": 2}),
+            writer,
+        )
+
+    assert "ILLEGAL transition refused" not in caplog.text
+    assert seen[0] == "ENDED" and "LAUNCHING" in seen and seen[-1] == "ACTIVE"
+    row = dashboard_db.get_session("auto-life")
+    assert row["state"] == "ACTIVE"
+    assert row["startup_state"] is None
 
 
 def _start_until_waiting_ready_timeout(monkeypatch, tmp_path, server, capture):

@@ -284,3 +284,37 @@ def test_revive_is_activity(tmp_path):
     _set_last_activity(1000.0)
     writer.set_state("auto-life", "running")
     assert _row()["last_activity"] > 1000.0
+
+
+def test_setup_failure_marks_a_live_session_without_ending_it(tmp_path):
+    _init_db(tmp_path)
+    _insert_session()
+    writer = SessionLifecycleStateWriter()
+    writer.set_state("auto-life", "running")
+
+    assert writer.record_setup_failure("auto-life", reason="setup exited 1") is True
+
+    row = _row()
+    assert row["state"] == "ACTIVE"
+    assert row["startup_state"] == "setup_failed"
+    assert row["ended_at"] is None
+    assert json.loads(row["lifecycle_detail"])["reason"] == "setup exited 1"
+
+
+def test_stop_during_setup_still_ends_ended(tmp_path):
+    """Stop kills the container mid-setup; the setup watcher then reports
+    'container died' and must not turn the stopping session into FAILED."""
+    _init_db(tmp_path)
+    _insert_session()
+    writer = SessionLifecycleStateWriter()
+    writer.set_state("auto-life", "running")
+    writer.transition("auto-life", "STOPPING", phase="stopping", cause="test")
+
+    assert writer.record_setup_failure("auto-life", reason="container died during setup") is False
+    assert writer.transition("auto-life", "ENDED", cause="test") is True
+
+    row = _row()
+    assert row["state"] == "ENDED"
+    assert row["startup_state"] != "setup_failed"
+    assert writer.record_setup_failure("auto-life", reason="late") is False
+    assert _row()["state"] == "ENDED"
