@@ -2570,3 +2570,27 @@ def test_remote_repo_entries_are_untouched(tmp_path):
     repo = RepoMount(host="github.com", repo="o/r",
                      mount="/workspace/r", writable=False)
     wm._ensure_declared_local_repo(repo)   # nothing to do, no exception
+
+
+def test_target_branch_comes_from_the_managed_clone_when_the_host_checkout_names_none(
+    tmp_path, monkeypatch,
+):
+    """SJC-2's code checkout is a detached reset with no main/master branch:
+    the target label must come from the worktree's managed clone (master),
+    not a guessed "main" that fails every git call on the worktree."""
+    clone = tmp_path / "autonomy.git"
+    subprocess.run(["git", "init", "-q", "-b", "master", str(clone)], check=True)
+    subprocess.run(
+        ["git", "-C", str(clone), "-c", "user.name=t", "-c", "user.email=t@t",
+         "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "base"],
+        check=True,
+    )
+    monkeypatch.setattr(wm, "_autonomy_target_branch_and_head", lambda: (None, None))
+    assert wm.worktree_target_branch_name(
+        "sess", "autonomy", "session/sess", clone=clone,
+    ) == "master"
+    # A host checkout that does name its branch still wins, with no clone git.
+    assert wm.worktree_target_branch_name(
+        "sess", "autonomy", "session/sess",
+        target_branch_and_head=("master", "abc"), clone=None,
+    ) == "master"

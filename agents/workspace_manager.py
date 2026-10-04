@@ -2233,13 +2233,21 @@ def worktree_target_branch_name(
         target_branch_and_head if target_branch_and_head is not None
         else _autonomy_target_branch_and_head()
     )
-    default_branch = resolved_target or "main"
-    if repo_name == "autonomy":
-        return default_branch
-    if clone is _TARGET_BRANCH_UNSET:
+    if clone is _TARGET_BRANCH_UNSET and (repo_name != "autonomy" or resolved_target is None):
         worktree = _session_worktree_dir(worktrees_dir, session_name, repo_name)
         clone = _find_managed_clone_for_worktree(worktree)
     clone_path = clone if isinstance(clone, Path) else None
+    # The host checkout names no main/master branch on a machine whose code is
+    # deployed as a detached reset (SJC-2): the worktree's own managed clone
+    # still carries the integration branch, so ask it before guessing "main",
+    # a branch that does not exist there and fails every git call on it.
+    default_branch = (
+        resolved_target
+        or (_repo_default_branch(clone_path) if clone_path is not None else None)
+        or "main"
+    )
+    if repo_name == "autonomy":
+        return default_branch
     if clone_target_memo is not None and clone_path is not None \
             and clone_path in clone_target_memo:
         has_local_target, local_default = clone_target_memo[clone_path]
