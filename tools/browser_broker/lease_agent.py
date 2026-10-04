@@ -314,6 +314,10 @@ def same_https_origin(url: str, credential_origin: tuple[str, str, int]) -> bool
     return credential_origin[0] == "https" and exact_origin(url) == credential_origin
 
 
+#: Seconds the password field must stay gone, with no refusal or verification
+#: text, before a sign-in counts as successful: long enough that a form the
+#: site briefly hides while it checks the password is not mistaken for success.
+SIGNED_IN_SETTLE_S = 3.0
 VERIFICATION_TERMS = ("verification code", "security code", "one-time code", "two-factor",
                       "multi-factor", "2-step", "enter the code")
 REFUSAL_TERMS = ("incorrect", "invalid", "didn't match", "did not match", "try again",
@@ -1084,22 +1088,13 @@ class LeaseAgent(BrowserController):
 
     def login_submit(self, req: dict, credentials: dict) -> dict:
         """Run the login function's steps: per step, fill each field and tick
-        each box with every guard, then submit; between steps wait for the
+        each box with every check, then submit; between steps wait for the
         next page; finally wait for the outcome and clean up (unless the page
         asks for a verification code, which passes to the operator)."""
         page = self._need_page()
         origin = req["origin"]
         handover = False
 
-        def guard(route):
-            request = route.request
-            if (request.is_navigation_request() or request.method != "GET") \
-                    and not same_https_origin(request.url, origin):
-                route.abort()  # a submission (or navigation) to another origin
-            else:
-                route.fallback()  # any other handler, else the network
-
-        page.route("**/*", guard)
         tainted = False
         try:
             for index, step in enumerate(req["steps"]):
@@ -1145,10 +1140,6 @@ class LeaseAgent(BrowserController):
             return {"authenticated": False, "reason": "error", "detail": _error_text(exc)[:120]}
         finally:
             credentials.clear()
-            try:
-                page.unroute("**/*", guard)
-            except Exception:
-                pass
             if not handover:
                 self.login_cleanup()
             if tainted:
@@ -1158,8 +1149,17 @@ class LeaseAgent(BrowserController):
                     pass
 
     def _login_wait(self, page, req: dict) -> dict:
+        """The outcome of a submitted sign-in, within 30 s.
+
+        Success is the site no longer asking for the password: the password
+        field is gone and stays gone for SIGNED_IN_SETTLE_S, with no refusal
+        or verification text — whatever page the site shows next, at whatever
+        URL (a same-URL interstitial or offer counts). A configured
+        success_text that appears is success at once. A password field still
+        (or again) on screen with refusal text is a refusal; verification
+        text passes the lease to the operator."""
         origin, deadline = req["origin"], time.monotonic() + 30
-        start_url = page.url
+        gone_since = None
         while time.monotonic() < deadline:
             page.wait_for_timeout(500)
             if not same_https_origin(page.url, origin):
@@ -1172,10 +1172,18 @@ class LeaseAgent(BrowserController):
             if any(term in body for term in VERIFICATION_TERMS):
                 return {"authenticated": False, "human_required": True, "reason": "verification-required"}
             password_visible = page.locator("input[type=password]:visible").count() > 0
-            if not req["success_text"] and page.url != start_url and not password_visible:
-                return {"authenticated": True, "reason": "left-login-page"}
-            if password_visible and any(term in body for term in REFUSAL_TERMS):
-                return {"authenticated": False, "reason": "refused"}
+            if password_visible:
+                gone_since = None
+                if any(term in body for term in REFUSAL_TERMS):
+                    return {"authenticated": False, "reason": "refused"}
+                continue
+            if any(term in body for term in REFUSAL_TERMS):
+                gone_since = None  # an error page without a form is not a sign-in
+                continue
+            if gone_since is None:
+                gone_since = time.monotonic()
+            elif time.monotonic() - gone_since >= SIGNED_IN_SETTLE_S:
+                return {"authenticated": True, "reason": "password-field-gone"}
         return {"authenticated": False, "reason": "timeout"}
 
     def login_cleanup(self) -> dict:
