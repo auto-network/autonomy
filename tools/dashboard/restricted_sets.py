@@ -41,7 +41,12 @@ def redact(value):
     if not isinstance(value, dict):
         return value
     out = {k: redact(v) for k, v in value.items()}
-    public = RESTRICTED.get(out.get("set_id"))
+    # Only a row's own string set_id can name a restricted set. A payload may
+    # carry a field that is merely CALLED set_id (a JSON schema's properties
+    # do: dashboard.plugin-owned-setting#1), and looking that dict up raised
+    # TypeError and turned the whole settings read into a 500 for agents.
+    set_id = out.get("set_id")
+    public = RESTRICTED.get(set_id) if isinstance(set_id, str) else None
     if public is not None and "payload" in out and not str(out.get("key", "")).endswith(public):
         out["payload"] = {"value": REDACTED} if isinstance(out["payload"], dict) else REDACTED
     return out
