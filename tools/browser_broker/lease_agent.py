@@ -319,7 +319,10 @@ def same_https_origin(url: str, credential_origin: tuple[str, str, int]) -> bool
 #: site briefly hides while it checks the password is not mistaken for success.
 SIGNED_IN_SETTLE_S = 3.0
 VERIFICATION_TERMS = ("verification code", "security code", "one-time code", "two-factor",
-                      "multi-factor", "2-step", "enter the code")
+                      "multi-factor", "2-step", "enter the code",
+                      # Chase after a good password (observed 2026-10-04):
+                      # "Confirm Your Identity / Let's make sure it's you".
+                      "confirm your identity", "make sure it's you", "make sure it’s you")
 REFUSAL_TERMS = ("incorrect", "invalid", "didn't match", "did not match", "try again",
                  "not recognized", "wrong password")
 
@@ -1207,17 +1210,26 @@ class LeaseAgent(BrowserController):
         URL (a same-URL interstitial or offer counts). A configured
         success_text that appears is success at once. A password field still
         (or again) on screen with refusal text is a refusal; verification
-        text passes the lease to the operator."""
+        text passes the lease to the operator. A move to another origin after
+        submitting is not a failure: the next page is judged the same way."""
         origin, deadline = req["origin"], time.monotonic() + 30
         gone_since = None
         while time.monotonic() < deadline:
             page.wait_for_timeout(500)
             # An embedded login frame is often removed once the sign-in
             # succeeds (the page moves on); from then on read the page itself.
-            view = frame if not frame.is_detached() else page.main_frame
-            if not same_https_origin(page.url, req["origin"]) or (
-                    view is frame and not same_https_origin(frame.url, req["frame"] or req["origin"])):
-                return {"authenticated": False, "reason": "redirect-to-other-origin"}
+            # Once the form is submitted, the password has gone to the site's
+            # own origin (form action and submitter checked before the click).
+            # Where the site sends the browser next — its secure host, an SSO
+            # hop, the account page — is judged like any page: Chase moves
+            # www.chase.com to secure.chase.com after a good password.
+            if frame.is_detached() or (frame is not page.main_frame
+                                       and not same_https_origin(frame.url, req["frame"] or req["origin"])):
+                view = page.main_frame
+            elif frame is page.main_frame:
+                view = page.main_frame
+            else:
+                view = frame
             try:
                 found = [t for t in req["success_text"]
                          if view.get_by_text(t, exact=False).first.count()
