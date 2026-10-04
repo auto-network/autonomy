@@ -1,225 +1,202 @@
-"""remote_sessions: the host forwards its session events on a subscription,
-and the subscriber republishes them addressed name@machine."""
+"""Live session events between fleet machines (graph://9642ab99-bae T5b):
+the host's ``/api/events`` serves a fleet caller only events about the
+sessions it runs, on the topics a viewer shows; the caller holds one
+streamed api call per machine exactly while presence shows a live session
+there (connection lifecycle rule 6), reconnects with backoff, and republishes
+every event under ``name@machine_pub``. The parity simulator
+(test_session_parity, live-event board) proves each topic end to end."""
 
 from __future__ import annotations
 
 import asyncio
+import json
+
+import pytest
 
 from tools.dashboard import remote_sessions
 from tools.dashboard.event_bus import EventBus
 
 SJC = "b1" * 32
+OTHER = "c1" * 32
+MACHINE = {"machine": "sjc-2", "machine_pub": SJC, "machine_reachable": True}
 
 
-def test_the_host_forwards_only_session_topics_cut_to_card_fields():
+# ── the host: what crosses ──────────────────────────────────────────────────
+
+
+def test_only_the_viewers_topics_about_this_machines_own_sessions_cross():
+    project = remote_sessions.project
+    assert project("worktree:changed", {"x": 1}) is None
+    assert project("session:messages", {"session_id": "auto-1", "entries": []}) == {
+        "session_id": "auto-1", "entries": []}
+    # A session another machine runs, republished here, never travels back.
+    assert project("session:messages", {"session_id": f"auto-9@{SJC}"}) is None
+    assert project("session:turn_corrections", {"session_id": "auto-1"}) == {"session_id": "auto-1"}
+    assert project("session-contributions", {"session_id": f"auto-9@{SJC}"}) is None
+    assert project("approval:pending", {"id": "ap", "session": "auto-1"})["session"] == "auto-1"
+    assert project("approval:pending", {"id": "ap"}) is None      # not about a session
+    # Only share rows' changes cross, judged by the session their key names.
+    share = {"set_id": remote_sessions.SHARE_SET_ID, "key": "auto-1:share-1"}
+    assert project("setting.changed", share) == share
+    assert project("setting.changed", {**share, "key": f"auto-9@{SJC}:s"}) is None
+    assert project("setting.changed", {"set_id": "dashboard.layout", "key": "auto-1:x"}) is None
+    # An ending is judged by its tmux name, not the card's source id.
+    assert project("session:ended", {"id": "src-1", "tmux_session": "auto-1"}) is not None
+    assert project("session:ended", {"id": "src-1", "tmux_session": f"auto-9@{SJC}"}) is None
+
+
+def test_registry_rows_cross_whole_and_only_this_machines_own():
+    rows = [{"session_id": "auto-1", "label": "x", "todos": [1], "group": "g",
+             "dispatch_nag_enabled": True},
+            {"session_id": f"auto-9@{SJC}", "label": "theirs"}]
+    assert remote_sessions.project("session:registry", rows) == [rows[0]]
+    assert remote_sessions.project("session:registry", []) == []
+
+
+def test_the_host_stream_is_the_projected_bus_cached_registry_first():
     async def run():
         bus = EventBus()
-        sent = []
+        await bus.broadcast("session:registry", [{"session_id": "auto-1"}])
+        queue = bus.subscribe()
+        out = remote_sessions.peer_events(queue, unsubscribe=bus.unsubscribe)
+        first = await anext(out)
+        await bus.broadcast("worktree:changed", {})
+        await bus.broadcast("session:messages", {"session_id": "auto-1", "entries": []})
+        second = await anext(out)
+        await out.aclose()
+        return first, second, len(bus._subscribers) if hasattr(bus, "_subscribers") else 0
 
-        def control(op, args, **_kw):
-            sent.append(args["record"])
-            if len(sent) == 3:
-                return {"ok": False, "error_kind": "subscription-not-found"}
-            return {"ok": True}
-
-        task = asyncio.create_task(remote_sessions.forward(bus, "sub", control=control))
-        await asyncio.sleep(0)
-        await bus.broadcast("setting.changed", {"set_id": "x"})
-        await bus.broadcast("session:registry", [{"session_id": "auto-9", "label": "L",
-                                                  "jsonl_path": "/secret"}])
-        await bus.broadcast("worktrees", [{"repo": "r"}])
-        await bus.broadcast("session:messages", {"session_id": "auto-9", "entries": [1]},
-                            dedup=False)
-        await bus.broadcast("session:ended", {"id": "auto-9"})
-        await asyncio.wait_for(task, 5)     # ends when the subscription is gone
-        assert [r["topic"] for r in sent] == [
-            "session:registry", "session:messages", "session:ended"]
-        assert sent[0]["data"] == [{"session_id": "auto-9", "label": "L"}]
-
-    asyncio.run(run())
+    first, second, _ = asyncio.run(run())
+    assert first == {"event": "session:registry", "data": json.dumps([{"session_id": "auto-1"}])}
+    assert second["event"] == "session:messages"
 
 
-def test_the_host_never_forwards_a_session_another_machine_runs():
-    """A subscriber republishes a far machine's events on its own bus as
-    name@machine. Forwarding those back bounced them between Home and SJC-2
-    without end, each pass adding another @machine (auto-8b1bm)."""
-    async def run():
-        bus = EventBus()
-        sent = []
-
-        def control(op, args, **_kw):
-            sent.append(args["record"])
-            if args["record"]["data"] == {"id": "auto-9"}:
-                return {"ok": False, "error_kind": "subscription-not-found"}
-            return {"ok": True}
-
-        task = asyncio.create_task(remote_sessions.forward(bus, "sub", control=control))
-        await asyncio.sleep(0)
-        await bus.broadcast("session:messages", {"session_id": f"auto-7@{SJC}",
-                                                 "entries": [1]}, dedup=False)
-        await bus.broadcast("session:ended", {"id": f"auto-7@{SJC}"})
-        await bus.broadcast("session:registry", [{"session_id": f"auto-7@{SJC}"}])
-        await bus.broadcast("session:registry", [{"session_id": f"auto-7@{SJC}"},
-                                                 {"session_id": "auto-9"}])
-        await bus.broadcast("session:messages", {"session_id": "auto-9"}, dedup=False)
-        await bus.broadcast("session:ended", {"id": "auto-9"})
-        await asyncio.wait_for(task, 5)
-        assert sent == [
-            {"topic": "session:registry", "data": [{"session_id": "auto-9"}]},
-            {"topic": "session:messages", "data": {"session_id": "auto-9"}},
-            {"topic": "session:ended", "data": {"id": "auto-9"}}]
-
-    asyncio.run(run())
+# ── the caller: addressing ──────────────────────────────────────────────────
 
 
-def test_a_republished_event_is_not_forwarded_back():
-    """End to end on one bus: what the subscriber republishes from SJC-2 is
-    not what the host forwards to SJC-2."""
-    subs, _ = _subscriptions()
-
-    async def run():
-        bus = EventBus()
-        subs._bus = bus
-        sent = []
-
-        def control(op, args, **_kw):
-            sent.append(args["record"])
-            return {"ok": False, "error_kind": "subscription-not-found"}
-
-        task = asyncio.create_task(remote_sessions.forward(bus, "sub", control=control))
-        await asyncio.sleep(0)
-        await subs._apply({"machine_pub": SJC, "event": {"topic": "session:messages",
-            "data": {"session_id": "auto-9", "entries": []}}}, "p")
-        await bus.broadcast("session:messages", {"session_id": "auto-1"}, dedup=False)
-        await asyncio.wait_for(task, 5)
-        assert sent == [{"topic": "session:messages", "data": {"session_id": "auto-1"}}]
-
-    asyncio.run(run())
-
-
-def test_a_republished_ending_is_judged_by_its_tmux_name():
-    """A real ending card's id is its graph source id; the session it ends is
-    tmux_session, so that is what decides whether it is another machine's."""
-    async def run():
-        bus = EventBus()
-        sent = []
-
-        def control(op, args, **_kw):
-            sent.append(args["record"])
-            return {"ok": False, "error_kind": "subscription-not-found"}
-
-        task = asyncio.create_task(remote_sessions.forward(bus, "sub", control=control))
-        await asyncio.sleep(0)
-        await bus.broadcast("session:ended", {"id": "src-1", "tmux_session": f"auto-7@{SJC}"})
-        await bus.broadcast("session:ended", {"id": "src-2", "tmux_session": "auto-9"})
-        await asyncio.wait_for(task, 5)
-        assert sent == [{"topic": "session:ended",
-                         "data": {"id": "src-2", "tmux_session": "auto-9"}}]
-
-    asyncio.run(run())
-
-
-def test_the_host_serves_only_its_own_persona(monkeypatch):
-    monkeypatch.setattr(remote_sessions, "_personal_persona", lambda: "p1")
-    monkeypatch.setattr(remote_sessions, "forward", lambda *a, **k: asyncio.sleep(0))
-    op = remote_sessions.subscribe_op(EventBus())
-
-    async def run():
-        assert (await op({"sub_id": "s", "persona": "p2"}, SJC))["refusal"] == \
-            remote_sessions.SUBSCRIBE_PERSONA_REFUSED
-        assert (await op({"persona": "p1"}, SJC))["refusal"] == \
-            remote_sessions.SUBSCRIBE_MALFORMED
-        assert (await op({"sub_id": "s", "persona": "p1"}, SJC))["ok"] is True
-
-    asyncio.run(run())
-
-
-class Bus:
-    def __init__(self):
-        self.events = []
-
-    async def broadcast(self, topic, data, dedup=True):
-        self.events.append((topic, data))
-
-    def broadcast_sync(self, topic, data, dedup=True):
-        self.events.append((topic, data))
-
-
-def _subscriptions():
-    bus = Bus()
-    subs = remote_sessions.Subscriptions(bus, control=lambda *a, **k: {"ok": True})
-    subs._names = {SJC: "sjc-2"}
-    return subs, bus
-
-
-def test_forwarded_rows_are_keyed_by_machine_pub_and_named_for_display():
-    subs, bus = _subscriptions()
-
-    async def run():
-        await subs._apply({"machine_pub": SJC, "subscribed": True}, "p")
-        await subs._apply({"machine_pub": SJC, "event": {"topic": "session:registry",
-            "data": [{"session_id": "auto-7", "startup_state": "harness_starting"}]}}, "p")
-
-    asyncio.run(run())
-    (topic, data), = [e for e in bus.events if e[0] == remote_sessions.REMOTE_ROWS_TOPIC]
+def test_every_event_is_republished_under_the_machines_key():
+    addressed = remote_sessions.addressed
+    topic, data = addressed("session:registry",
+                            [{"session_id": "auto-1", "tmux_session": "auto-1", "label": "x"}],
+                            SJC, MACHINE)
     assert topic == remote_sessions.REMOTE_ROWS_TOPIC
     (row,) = data["rows"]
-    assert (row["session_id"], row["machine"], row["machine_pub"], row["startup_state"]) == (
-        f"auto-7@{SJC}", "sjc-2", SJC, "harness_starting")
-    assert subs.connected(SJC)
+    assert row["session_id"] == row["tmux_session"] == f"auto-1@{SJC}"
+    assert (row["machine"], row["machine_pub"], row["label"]) == ("sjc-2", SJC, "x")
+    assert addressed("session:turn_corrections", {"session_id": "auto-1"}, SJC, MACHINE)[1] == {
+        "session_id": f"auto-1@{SJC}"}
+    assert addressed("approval:pending", {"id": "ap", "session": "auto-1"}, SJC, MACHINE)[1][
+        "session"] == f"auto-1@{SJC}"
+    assert addressed("setting.changed", {"set_id": remote_sessions.SHARE_SET_ID,
+                                         "key": "auto-1:share-1"}, SJC, MACHINE)[1][
+        "key"] == f"auto-1@{SJC}:share-1"
+    _topic, msg = addressed("session:messages", {"session_id": "auto-1", "entries": []},
+                            SJC, MACHINE)
+    assert msg["session_id"] == f"auto-1@{SJC}"
 
 
-def test_messages_and_endings_are_republished_under_the_key():
-    subs, bus = _subscriptions()
+def test_an_ending_keeps_its_card_id_shape_around_the_address():
+    _topic, ended = remote_sessions.addressed(
+        "session:ended", {"id": "sse-ended:auto-1", "tmux_session": "auto-1"}, SJC, MACHINE)
+    assert ended["tmux_session"] == f"auto-1@{SJC}"
+    assert ended["id"] == f"sse-ended:auto-1@{SJC}"
+    assert ended["machine_pub"] == SJC
+    _topic, other = remote_sessions.addressed(
+        "session:ended", {"id": "src-77", "tmux_session": "auto-1"}, SJC, MACHINE)
+    assert other["id"] == "src-77"
+
+
+def test_server_sent_events_are_parsed_as_they_complete():
+    sse = remote_sessions._Sse()
+    assert list(sse.feed(b": ping\r\n\r\nevent: session:messages\r\ndata: {\"a\"")) == []
+    assert list(sse.feed(b": 1}\r\n\r\nevent: heartbeat\ndata: {}\n\n")) == [
+        ("session:messages", '{"a": 1}'), ("heartbeat", "{}")]
+
+
+# ── the caller: holding the streams (rule 6) ────────────────────────────────
+
+
+@pytest.fixture
+def holder(monkeypatch):
+    """A RemoteEvents whose presence the test sets, with every stream a
+    task that records its machine and then waits."""
+    from tools.dashboard import fleet_machines, session_presence
+
+    presence: list[dict] = []
+    monkeypatch.setattr(session_presence, "read_presence", lambda: list(presence))
+    monkeypatch.setattr(fleet_machines, "_context", lambda: (
+        session_presence.LocalMachine("a1" * 32, "id-home"),
+        {SJC: "id-sjc", OTHER: "id-other"}, {"id-sjc": "sjc-2"}, {}))
+    opened: list[str] = []
+
+    async def hold(self, pub):
+        opened.append(pub)
+        self._set_live(pub, True)
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(remote_sessions.RemoteEvents, "_hold", hold)
+    return presence, opened
+
+
+def _row(pub, local=False):
+    return {"tmux_name": "auto-1", "machine_pub": pub, "local": local}
+
+
+def test_a_stream_is_held_exactly_while_presence_shows_a_live_session_there(holder):
+    presence, opened = holder
 
     async def run():
-        await subs._apply({"machine_pub": SJC, "event": {"topic": "session:messages",
-            "data": {"session_id": "auto-9", "entries": [{"type": "assistant"}],
-                     "span": {"file": "f", "from": 0, "to": 9}}}}, "p")
-        await subs._apply({"machine_pub": SJC, "event": {"topic": "session:ended",
-            "data": {"id": "5f0c2a9e-graph-source", "tmux_session": "auto-9",
-                     "state": "FAILED"}}}, "p")
-
-    asyncio.run(run())
-    (t1, messages), (t2, ended) = bus.events
-    assert t1 == "session:messages" and messages["session_id"] == f"auto-9@{SJC}"
-    assert messages["span"] == {"file": "f", "from": 0, "to": 9}
-    assert t2 == "session:ended"
-    assert (ended["id"], ended["tmux_session"], ended["state"], ended["machine"]) == (
-        f"auto-9@{SJC}", f"auto-9@{SJC}", "FAILED", "sjc-2")
-
-
-def test_an_ended_subscription_this_machine_serves_stops_its_forwarder():
-    subs, _bus = _subscriptions()
-
-    async def run():
-        task = asyncio.create_task(asyncio.sleep(60))
-        remote_sessions._forwarders["s1"] = task
-        await subs._apply({"ended_sub_id": "s1"}, "p")
+        bus = EventBus()
+        machines = bus.subscribe()
+        events = remote_sessions.RemoteEvents(bus)
+        assert await events.once() == set() and opened == []          # nothing live
+        presence[:] = [_row("a1" * 32, local=True), _row(SJC), _row(SJC)]
+        assert await events.once() == {SJC}
         await asyncio.sleep(0)
-        assert task.cancelled() and "s1" not in remote_sessions._forwarders
+        assert opened == [SJC] and events.connected(SJC)
+        await events.once()                                            # still wanted: kept
+        assert opened == [SJC]
+        presence[:] = [_row("a1" * 32, local=True)]                    # its last session ended
+        await events.once()
+        assert not events.connected(SJC) and events._streams == {}
+        states = []
+        while not machines.empty():
+            topic, data, _seq = machines.get_nowait()
+            if topic == remote_sessions.REMOTE_MACHINES_TOPIC:
+                states.append(data[SJC])
+        await events.stop()
+        return states
 
-    asyncio.run(run())
+    assert asyncio.run(run()) == [True, False]
 
 
-def test_a_lost_subscription_resubscribes_and_a_refused_one_does_not(monkeypatch):
-    subs, _bus = _subscriptions()
-    again = []
+def test_a_lost_or_refused_stream_reconnects_with_backoff(monkeypatch):
+    from tools.dashboard import remote_api
 
-    async def later(pub, persona):
-        again.append(pub)
+    delays, calls = [], []
 
-    monkeypatch.setattr(subs, "_resubscribe_later", later)
+    async def refused(target, method, path, **_kw):
+        calls.append((target, method, path))
+        return {"v": 1, "ok": False, "refusal": "destination-slot-absent"}, None
+
+    async def sleep(delay):
+        delays.append(delay)
+        if len(delays) >= 7:
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(remote_api, "call", refused)
+    monkeypatch.setattr(remote_sessions.asyncio, "sleep", sleep)
 
     async def run():
-        await subs._apply({"machine_pub": SJC, "end": "subscription-lost",
-                             "refused": False}, "p")
-        await subs._apply({"machine_pub": SJC, "end": "peer-not-in-roster",
-                             "refused": True}, "p")
-        await asyncio.sleep(0)
+        events = remote_sessions.RemoteEvents(EventBus())
+        try:
+            await events._hold(SJC)
+        except asyncio.CancelledError:
+            pass
 
     asyncio.run(run())
-    assert again == [SJC]
+    assert calls[0] == ((remote_api.FLEET, SJC), "GET", "/api/events")
+    assert delays == [2.0, 4.0, 8.0, 16.0, 32.0, 60.0, 60.0]
 
 
 def test_presence_rows_are_keyed_by_machine_pub(monkeypatch):
@@ -232,57 +209,3 @@ def test_presence_rows_are_keyed_by_machine_pub(monkeypatch):
     (row,) = fleet_machines.presence_rows()
     assert (row["session_id"], row["machine"], row["machine_pub"], row["label"]) == (
         f"auto-9@{SJC}", "sjc-2", SJC, "Sweep")
-
-
-
-def test_a_forwarding_failure_ends_the_subscription_instead_of_leaving_it_open():
-    """Live 2026-09-30 04:03:44Z on SJC-2: one control-socket error stopped the
-    forwarder and left Home's subscription open with nothing feeding it."""
-    async def run():
-        bus = EventBus()
-        calls = []
-
-        def control(op, args, **_kw):
-            calls.append(op)
-            if op == "session-control-publish":
-                raise RuntimeError("serving connector closed the control connection")
-            return {"ok": True}
-
-        task = asyncio.create_task(remote_sessions.forward(bus, "sub", control=control))
-        await asyncio.sleep(0)
-        await bus.broadcast("session:ended", {"id": "auto-9"})
-        await asyncio.wait_for(task, 5)
-        assert calls == ["session-control-publish", "session-control-end"]
-
-    asyncio.run(run())
-
-
-def test_a_refused_event_ends_the_subscription_rather_than_being_dropped():
-    async def run():
-        bus = EventBus()
-        calls = []
-
-        def control(op, args, **_kw):
-            calls.append(op)
-            return {"ok": False, "error_kind": "event-too-large"} \
-                if op == "session-control-publish" else {"ok": True}
-
-        task = asyncio.create_task(remote_sessions.forward(bus, "sub", control=control))
-        await asyncio.sleep(0)
-        await bus.broadcast("session:ended", {"id": "auto-9"})
-        await asyncio.wait_for(task, 5)
-        assert calls == ["session-control-publish", "session-control-end"]
-
-    asyncio.run(run())
-
-
-def test_each_machines_subscription_state_is_published_as_it_changes():
-    subs, bus = _subscriptions()
-
-    async def run():
-        await subs._apply({"machine_pub": SJC, "subscribed": True}, "p")
-        await subs._apply({"machine_pub": SJC, "end": "subscription-lost", "refused": True}, "p")
-
-    asyncio.run(run())
-    states = [d for t, d in bus.events if t == remote_sessions.REMOTE_MACHINES_TOPIC]
-    assert states == [{SJC: True}, {SJC: False}]

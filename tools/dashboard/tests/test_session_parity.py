@@ -284,30 +284,23 @@ class EventRow:
 
 EVENT_ROWS = [
     EventRow("status light, activity, attention, todos (registry row)",
-             "session:registry",
-             gap="registry rows are cut to SESSIONS_ROW_FIELDS (T5b)"),
+             "session:registry"),
     # Operator, 2026-10-04: every SJC session sorted to the bottom of Home's
     # list. A Home restart resubscribes, and SJC forwards no snapshot.
     EventRow("session row after the viewer's dashboard restarts (sort, lights)",
-             "session:registry", cached=True,
-             gap="remote_sessions.forward drops the bus's cached snapshot (seq 0): a fresh "
-                 "subscriber gets no rows until SJC broadcasts a change (T5b, auto-1003-161250)"),
+             "session:registry", cached=True),
     EventRow("transcript: live entries", "session:messages",
              {"session_id": "{s}", "entries": [{"type": "assistant_text", "content": "live"}]}),
     EventRow("turn correction overlay (graph turn-correction)", "session:turn_corrections",
              {"session_id": "{s}", "session_uuid": "{u}",
-              "correction": {"target_message_id": "m1", "status": "pending"}},
-             gap="session:turn_corrections is not forwarded (T5b)"),
+              "correction": {"target_message_id": "m1", "status": "pending"}}),
     EventRow("share tile appears (graph share)", "setting.changed",
              {"set_id": "dashboard.session.upload", "key": "{s}:share-1", "org": "machine",
-              "operation": "add"},
-             gap="share rows are machine-homed and setting.changed never crosses"),
+              "operation": "add"}),
     EventRow("Design Studio / mission button appears", "session-contributions",
-             {"session_id": "{s}"},
-             gap="session-contributions is not forwarded (T5b)"),
+             {"session_id": "{s}"}),
     EventRow("pending approval button", "approval:pending",
-             {"id": "ap-1", "kind": "dashboard-access", "session": "{s}"},
-             gap="approval:pending is not forwarded (T5b)"),
+             {"id": "ap-1", "kind": "dashboard-access", "session": "{s}"}),
     # Last: it ends the session. Its event is the monitor's real terminal card.
     # `id` is location-specific by design: the remote store ends a card by an
     # id carrying @machine (auto-1004-001157, 2026-10-04); tmux_session is

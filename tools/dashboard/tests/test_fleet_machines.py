@@ -104,17 +104,6 @@ def test_status_is_the_far_machines_own_route_through_the_remote_api(monkeypatch
     assert calls == [("fleet", SJC, "GET", "/api/machine/status")]
 
 
-def test_the_subscription_ships_only_allow_listed_card_fields():
-    from tools.dashboard import remote_sessions
-
-    rows = [{"session_id": "auto-1", "label": "x", "topics": ["t"],
-             "harness_token": "org-uuid", "harness_token_alias": "work",
-             "jsonl_path": "/data/x.jsonl", "lifecycle_detail": "boom",
-             "brand_new_column": "secret"}]
-    assert remote_sessions._project("session:registry", rows) == [
-        {"session_id": "auto-1", "label": "x", "topics": ["t"]}]
-
-
 # ── Home: launch targets and remote rows ────────────────────────────────────
 
 

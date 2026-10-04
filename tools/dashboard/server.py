@@ -15389,6 +15389,7 @@ async def api_internal_restart_notice(request):
         "countdown_seconds": _RESTART_WARNING_SECONDS,
     })
 
+@remote_api.remote("fleet")
 async def api_events(request):
     """Server-Sent Events endpoint — global broadcast.
 
@@ -15412,10 +15413,19 @@ async def api_events(request):
     it would hand one org every other org's session metadata. A side-band
     service that legitimately needs this stream (the Mission Control relay
     connector) carries its own credential, not an agent session token.
+
+    Called by another fleet machine through the remote API, it streams only
+    the events about the sessions THIS machine runs, on the topics a viewer
+    shows (remote_sessions.peer_events, graph://9642ab99-bae T5b).
     """
     refused = api_auth.require_global_api_authority(request)
     if refused is not None:
         return refused
+    if request.scope.get(remote_api.SCOPE_KEY) is not None:
+        from tools.dashboard import remote_sessions
+
+        return EventSourceResponse(remote_sessions.peer_events(
+            event_bus.subscribe(), unsubscribe=event_bus.unsubscribe))
     client_id = request.query_params.get("client_id") or None
     queue = event_bus.subscribe(client_id=client_id)
 
@@ -24242,8 +24252,9 @@ async def _on_shutdown():
     # warn a browser, but still leave timing state for the next process.
     if _restart_notice_payload is None:
         _write_restart_notice({"started_at_ms": int(time.time() * 1000)})
-    # Close the subscription channels in both directions: peers reconnect to
-    # the next dashboard, and this one's own subscriptions end with it.
+    # End this dashboard's event streams from other machines; the next
+    # dashboard opens its own. Streams other machines hold here end with the
+    # local streams (connector_link) below.
     if _remote_subscriptions is not None:
         try:
             await _remote_subscriptions.stop()
@@ -24522,16 +24533,16 @@ async def _activate_worker(reason: str) -> None:
         # Requests other machines send here (graph://9642ab99-bae T5a): every
         # remote operation is a call to an @remote route through the remote
         # API's one ``api`` op, from a fleet machine (session-control/1) or a
-        # co-member (member-message/1); ``subscribe`` remains until the live
-        # event stream moves onto ``api`` (T5b). Registered at activation,
-        # before this dashboard attaches to its connectors below.
+        # co-member (member-message/1). Registered at activation, before this
+        # dashboard attaches to its connectors below.
         try:
             from tools.dashboard import remote_sessions, session_control_client
             global _remote_subscriptions
-            session_control_client.install({
-                "api": remote_api.fleet_op(app),
-                "subscribe": remote_sessions.subscribe_op(event_bus)})
-            _remote_subscriptions = remote_sessions.Subscriptions(event_bus)
+            session_control_client.install({"api": remote_api.fleet_op(app)})
+            # The other machines' live events (T5b), each a streamed api call
+            # to that machine's /api/events, held while presence shows a
+            # live session there.
+            _remote_subscriptions = remote_sessions.RemoteEvents(event_bus)
             _remote_subscriptions.start()
         except Exception:
             logger.exception("session-control inbound ops failed to install")

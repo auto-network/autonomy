@@ -2229,27 +2229,6 @@ async def _serve_control_listener(connector, ctl_path: str,
                         )
                     except Exception as exc:
                         reply = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
-                elif isinstance(request.get("op"), str) and request.get(
-                    "op", "").startswith("session-control-"):
-                    # The live-event subscription's ops (session-control/1).
-                    # Requests and replies ride the local stream; these stay
-                    # here until the subscription is replaced (graph://
-                    # 9642ab99-bae T5b).
-                    from tools.network import session_control
-                    from tools.network.fleet_relay_sync import connector_runtime
-
-                    if "session-control/1" not in getattr(connector, "_caps", ()):
-                        reply = {"ok": False, "error_kind": "not-offered",
-                                 "error": "session-control is served by the "
-                                          "personal connector only"}
-                    else:
-                        try:
-                            reply = await session_control.handle_ctl(
-                                connector, connector_runtime, request["op"],
-                                request.get("args") or {})
-                        except Exception as exc:
-                            reply = {"ok": False,
-                                     "error": f"{type(exc).__name__}: {exc}"}
                 elif request.get("op") == "fleet-relay-pull":
                     # DELEGATED pull (auto-ew9wf). The dashboard decided this
                     # peer's direct addresses are exhausted and minted the

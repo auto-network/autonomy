@@ -419,19 +419,17 @@ class EventLeg:
     """What one live event about a session becomes in a viewer on another
     machine. Local view: the viewer's own bus delivers the event as
     published. Remote view: the event is published on SJC's bus and crosses
-    by whatever path production uses; what Home's bus then carries is what a
-    Home viewer can show.
-
-    Today the path is the per-machine subscription (remote_sessions.forward
-    on SJC, Subscriptions._apply on Home), with only the connector channel
-    between them replaced. graph://9642ab99-bae T5b replaces that path with
-    a streamed api call to /api/events: swap :meth:`cross` and every event
-    row re-proves itself against the new path."""
+    by the path production uses -- Home holding a streamed remote-API call to
+    SJC's ``/api/events`` (remote_sessions.RemoteEvents, graph://9642ab99-bae
+    T5b), with only the transport replaced (remote_loopback). What Home's bus
+    then carries is what a Home viewer can show."""
 
     def __init__(self):
+        from tools.dashboard import server
         from tools.dashboard.event_bus import EventBus
 
-        self.sjc, self.home = EventBus(), EventBus()
+        # SJC is the app's own bus: its /api/events streams from it.
+        self.sjc, self.home = server.event_bus, EventBus()
 
     async def cross(self, topic: str, data, *, cached: bool = False) -> list[tuple[str, object]]:
         """Publish (*topic*, *data*) on SJC; the events Home's bus carries.
@@ -442,39 +440,35 @@ class EventLeg:
 
         from tools.dashboard import remote_sessions
 
-        records: list[dict] = []
-
-        def control(op, args, *, timeout=10.0):
-            if op == "session-control-publish":
-                records.append(args["record"])
-            return {"ok": True}
-
+        remote = remote_sessions.RemoteEvents(self.home)
+        remote._names = {SJC_PUB: NAMES[SJC_ID]}
         home_q = self.home.subscribe()
         if cached:
             self.sjc.update_cache(topic, data)
-        forwarder = asyncio.get_running_loop().create_task(
-            remote_sessions.forward(self.sjc, "sub-parity", control=control))
+        holder = asyncio.get_running_loop().create_task(remote._hold(SJC_PUB))
         try:
-            await asyncio.sleep(0)
-            if not cached:
-                await self.sjc.broadcast(topic, data, dedup=False)
-            for _ in range(50):                 # forward hops through a thread
-                await asyncio.sleep(0.005)
-                if records:
+            for _ in range(200):
+                if remote.connected(SJC_PUB):
                     break
-            subs = remote_sessions.Subscriptions(self.home, control=control)
-            subs._names = {SJC_PUB: NAMES[SJC_ID]}
-            for record in records:
-                await subs._apply({"machine_pub": SJC_PUB, "event": record}, "persona")
+                await asyncio.sleep(0.005)
+            await asyncio.sleep(0.02)
+            if not cached:
+                while not home_q.empty():      # what the stream opened with
+                    home_q.get_nowait()
+                await self.sjc.broadcast(topic, data, dedup=False)
+            out = []
+            for _ in range(100):
+                await asyncio.sleep(0.005)
+                while not home_q.empty():
+                    got_topic, got, seq = home_q.get_nowait()
+                    if seq != 0 and got_topic != remote_sessions.REMOTE_MACHINES_TOPIC:
+                        out.append((got_topic, got))
+                if out:
+                    break
         finally:
-            forwarder.cancel()
-            await asyncio.gather(forwarder, return_exceptions=True)
-        out = []
-        while not home_q.empty():
-            got_topic, got, seq = home_q.get_nowait()
-            if seq != 0 and got_topic != "session:remote-machines":
-                out.append((got_topic, got))
-        self.home.unsubscribe(home_q)
+            holder.cancel()
+            await asyncio.gather(holder, return_exceptions=True)
+            self.home.unsubscribe(home_q)
         return out
 
 

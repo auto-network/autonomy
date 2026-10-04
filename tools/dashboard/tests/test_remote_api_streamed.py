@@ -252,6 +252,13 @@ async def _exercise(monkeypatch, target, pairs=None):
         got += await asyncio.wait_for(pieces.get(), 5)
     assert got.startswith(b"data: 0\n\ndata: 1\n\ndata: 2\n\n")
     assert sse_state["sent"] < 50          # events arrive as produced, not at the end
+    # A request while the event stream is open rides the same connection
+    # (graph://9642ab99-bae T5b): the relay's own pair count.
+    s_status, _h, s_pieces, s_task = await _asgi(APP, "/api/t/small?n=sse")
+    assert s_status == 200 and json.loads(await _drain(s_pieces)) == {"n": "sse"}
+    await s_task
+    if pairs is not None:
+        assert pairs() == 1
     disconnect.set()
     await asyncio.wait_for(sse_state["cancelled"].wait(), 10)
     stopped_at = sse_state["sent"]

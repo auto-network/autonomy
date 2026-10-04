@@ -65,15 +65,6 @@ def ok(result: dict) -> dict:
     return {"v": VERSION, "ok": True, "result": result}
 
 
-def _control(op: str, args: dict, *, timeout: float) -> dict:
-    """A control op on the personal connector's control socket: the live-event
-    subscription's ops (remote_sessions) until graph://9642ab99-bae T5b
-    replaces the subscription."""
-    from tools.dashboard import link_serving_supervisor
-
-    return link_serving_supervisor.control("personal", op, args, timeout=timeout)
-
-
 # ── machine resolution ──────────────────────────────────────────────────────
 
 
@@ -201,20 +192,6 @@ async def dispatch(op: str, body: dict, peer_machine_pub: str, request_body=None
         return refusal(OP_FAILED, f"{type(exc).__name__}: {exc}")
 
 
-#: The ONLY fields of a session:registry row that leave this machine over its
-#: subscription (remote_sessions): what an Active card renders. An allow-list,
-#: so a column added to the row later (a host path, an error text, a
-#: credential id) never crosses by default.
-SESSIONS_ROW_FIELDS = (
-    "session_id", "project", "type", "is_live", "started_at", "label", "role",
-    "entry_count", "context_tokens", "last_activity", "last_input_at",
-    "last_message", "topics", "activity_state", "harness", "model", "resolved",
-    "startup_state", "state", "attention", "lifecycle_state", "phase_progress",
-    "org",
-)
-
-
-
 LAUNCH_REFUSED = "launch-refused"
 #: The operation id already launched a session that has since ended.
 LAUNCH_OP_SPENT = "launch-op-spent"
@@ -235,9 +212,8 @@ async def answer(item: dict, request_body=None) -> dict:
 
 
 def install(ops: dict[str, OpHandler]) -> None:
-    """Register the server-owned *ops* -- the remote API's ``api``, and the
-    live-event ``subscribe`` until graph://9642ab99-bae T5b -- and answer the
-    personal connector's requests with them (worker activation)."""
+    """Register the server-owned *ops* -- the remote API's ``api`` -- and
+    answer the personal connector's requests with them (worker activation)."""
     for name, handler in ops.items():
         register_op(name, handler)
     connector_link.register("session-control", answer)

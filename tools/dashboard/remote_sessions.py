@@ -1,59 +1,50 @@
 """Live session events between the operator's fleet machines.
 
-Each dashboard holds ONE subscription channel to every other active roster
-machine, opened at startup with the operator's persona and kept open
-(session-control ``subscribe``, tools/network/session_control.py). Over it:
+A machine's live events about the sessions it runs reach the operator's
+other machines as ONE streamed remote-API call to its ``GET /api/events``
+(graph://9642ab99-bae T5b), on the one peer connection to that machine:
 
-* HOST side (:func:`subscribe_op`): the machine running sessions forwards each
-  event of its own bus about the persona's sessions as it happens -- only
-  sessions it runs itself, never a ``name@machine`` one a subscriber
-  republished here --
-  ``session:registry`` (rows cut to SESSIONS_ROW_FIELDS), ``session:messages``
-  and ``session:ended``. Nothing else crosses. There is no snapshot.
-* SUBSCRIBER side (:class:`Subscriptions`): rewrites each session to
-  ``name@machine_pub`` -- the machine's key, never its display name -- and
-  republishes on this machine's bus: registry rows as
-  ``session:remote-rows``, messages and endings as themselves. Each updates
-  only the sessions it names. Which sessions exist is the synced presence
-  Settings' to say (``GET /api/sessions/presence``); nothing here keeps a
-  list of them.
+* HOST side (:func:`project`, :func:`peer_events`): ``/api/events`` called by
+  a fleet machine streams the events of this machine's own bus about the
+  sessions it runs itself -- never a ``name@machine`` session a caller
+  republished here, which would travel back where it came from -- on the
+  topics a viewer shows (:data:`TOPICS`). The stream opens with the bus's
+  cached registry, so a caller has the rows at once.
+* CALLER side (:class:`RemoteEvents`): holds that stream to a machine exactly
+  while the synced presence shows a live session of the operator there
+  (connection lifecycle rule 6), reconnecting with backoff when it is lost.
+  Each event is rewritten to ``name@machine_pub`` -- the machine's key, never
+  its display name -- and republished on this machine's bus: registry rows
+  as ``session:remote-rows``, every other topic as itself. Which sessions
+  exist is the presence Settings' to say (``GET /api/sessions/presence``);
+  nothing here keeps a list of them.
 
 A personal fleet has one persona -- the operator's root -- so a host serves
-every session it runs. Org personas wait for org admission on the channel.
+every session it runs to a fleet caller.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 
 logger = logging.getLogger(__name__)
 
-TOPICS = ("session:registry", "session:messages", "session:ended")
+#: The topics a viewer or card shows, and so the ones that cross.
+TOPICS = ("session:registry", "session:messages", "session:ended",
+          "session:turn_corrections", "session-contributions", "approval:pending",
+          "setting.changed")
+#: The Settings set whose rows are a session's share tiles, keyed
+#: ``<tmux name>:<share id>``: its changes cross so a tile appears remotely.
+SHARE_SET_ID = "dashboard.session.upload"
 REMOTE_ROWS_TOPIC = "session:remote-rows"
-#: {machine_pub: connected}: whether each machine's subscription is live.
+#: {machine_pub: connected}: whether each machine's event stream is live.
 REMOTE_MACHINES_TOPIC = "session:remote-machines"
-#: The event proxy's bound: a bus queue this far behind drops events.
-MAX_PENDING = 256
-#: ctl long-poll for received events.
-COLLECT_WAIT_S = 20.0
-RESUBSCRIBE_INITIAL_S = 2.0
-RESUBSCRIBE_MAX_S = 60.0
-
-SUBSCRIBE_PERSONA_REFUSED = "subscribe-persona-refused"
-SUBSCRIBE_MALFORMED = "subscribe-malformed"
-
-
-def _control(op: str, args: dict, *, timeout: float = 10.0) -> dict:
-    from tools.dashboard import session_control_client
-
-    return session_control_client._control(op, args, timeout=timeout)
-
-
-def _personal_persona() -> str | None:
-    from tools.network import fleet_tunnel_server
-
-    return fleet_tunnel_server._personal_root_pub()
+#: How often the caller re-reads presence to decide which streams to hold.
+PRESENCE_POLL_S = 5.0
+RECONNECT_INITIAL_S = 2.0
+RECONNECT_MAX_S = 60.0
 
 
 # ── host side ────────────────────────────────────────────────────────────────
@@ -61,22 +52,37 @@ def _personal_persona() -> str | None:
 
 def _remote(name) -> bool:
     """Whether *name* addresses a session another machine runs
-    (``name@machine``): a subscriber republished it on this bus, and
-    forwarding it would send it back where it came from -- each pass adding
-    another ``@machine``, without end."""
+    (``name@machine``): a caller republished it on this bus, and serving it
+    would send it back where it came from -- each pass adding another
+    ``@machine``, without end."""
     return not isinstance(name, str) or "@" in name
 
 
-def _project(topic: str, data):
-    """What crosses for one event, or None to drop it. Only this machine's
-    own sessions cross."""
-    from tools.dashboard.session_control_client import SESSIONS_ROW_FIELDS
+def _session_name(topic: str, data: dict):
+    """The tmux name an event is about. A ``session:ended`` card's ``id`` is
+    its graph source id (session_monitor.terminal_session_payload); the
+    session it ends is ``tmux_session``. A share row's key starts with it."""
+    if topic in ("session:messages", "session:turn_corrections", "session-contributions"):
+        return data.get("session_id")
+    if topic == "approval:pending":
+        return data.get("session")
+    if topic == "setting.changed":
+        if data.get("set_id") != SHARE_SET_ID:
+            return None
+        key = data.get("key")
+        return key.split(":", 1)[0] if isinstance(key, str) and ":" in key else None
+    return data.get("tmux_session") or data.get("id")
 
+
+def project(topic: str, data):
+    """What crosses for one event, or None to drop it: only events on
+    :data:`TOPICS` about this machine's own sessions."""
+    if topic not in TOPICS:
+        return None
     if topic == "session:registry":
         if not isinstance(data, list):
             return None
-        rows = [{k: row[k] for k in SESSIONS_ROW_FIELDS if k in row}
-                for row in data
+        rows = [row for row in data
                 if isinstance(row, dict) and not _remote(row.get("session_id"))]
         return rows if rows or not data else None
     if not isinstance(data, dict):
@@ -84,130 +90,104 @@ def _project(topic: str, data):
     return None if _remote(_session_name(topic, data)) else data
 
 
-def _session_name(topic: str, data: dict):
-    """The tmux name an event is about. A ``session:ended`` card's ``id`` is
-    its graph source id (session_monitor.terminal_session_payload); the
-    session it ends is ``tmux_session``."""
-    if topic == "session:messages":
-        return data.get("session_id")
-    return data.get("tmux_session") or data.get("id")
-
-
-#: Attempts to end a subscription whose forwarding failed, one second apart.
-END_ATTEMPTS = 3
-
-
-async def _end(control, sub_id: str) -> None:
-    """End subscription *sub_id* so its subscriber sees it lost and
-    subscribes again. A connector that never answers ends the channel itself
-    (its process or tunnel is gone)."""
-    for attempt in range(END_ATTEMPTS):
-        try:
-            await asyncio.to_thread(control, "session-control-end", {"sub_id": sub_id})
-            return
-        except Exception:
-            if attempt + 1 < END_ATTEMPTS:
-                await asyncio.sleep(1.0)
-    logger.warning("remote sessions: could not end subscription %s", sub_id[:8])
-
-
-async def forward(bus, sub_id: str, *, control=None) -> None:
-    """Publish this machine's session events on subscription *sub_id* until
-    the connector says it has ended."""
-    control = control or _control
-    queue = bus.subscribe()
+async def peer_events(queue, *, unsubscribe):
+    """The SSE messages of ``/api/events`` for a fleet machine: this bus's
+    events (from *queue*) as :func:`project` lets them cross, the cached
+    registry first."""
     try:
         while True:
-            topic, data, seq = await queue.get()
-            if topic not in TOPICS or seq == 0:
-                continue    # seq 0 is the bus's cached replay, not an event
-            if queue.qsize() > MAX_PENDING:
-                # Never drop an event: end the subscription, and the
-                # subscriber subscribes again.
-                await _end(control, sub_id)
-                return
-            payload = _project(topic, data)
-            if payload is None:
-                continue
-            reply = await asyncio.to_thread(
-                control, "session-control-publish",
-                {"sub_id": sub_id, "record": {"topic": topic, "data": payload}})
-            if not reply.get("ok"):
-                if reply.get("error_kind") == "event-too-large":
-                    # This one event never reaches the subscriber, even though
-                    # the subscription restarts: say which, so it is visible.
-                    logger.warning(
-                        "remote sessions: %s for %s is too large to forward; "
-                        "ending subscription %s", topic,
-                        payload.get("session_id") or payload.get("id")
-                        if isinstance(payload, dict) else "the registry", sub_id[:8])
-                # A subscription this event cannot cross ends, and its
-                # subscriber subscribes again.
-                if reply.get("error_kind") not in (
-                        "subscription-not-found", "subscription-behind"):
-                    await _end(control, sub_id)
-                return
-    except asyncio.CancelledError:
-        raise
-    except Exception:
-        # Never a subscription left open with nothing forwarding on it.
-        logger.warning("remote sessions: forwarding on %s failed; ending it",
-                       sub_id[:8], exc_info=True)
-        await _end(control, sub_id)
+            topic, data, _seq = await queue.get()
+            payload = project(topic, data)
+            if payload is not None:
+                yield {"event": topic, "data": json.dumps(payload)}
     finally:
-        bus.unsubscribe(queue)
+        unsubscribe(queue)
 
 
-#: sub_id -> the task forwarding this machine's events on that subscription.
-_forwarders: dict = {}
-
-
-def end_forwarder(sub_id: str) -> None:
-    """The connector says subscription *sub_id* ended: stop forwarding now."""
-    task = _forwarders.pop(sub_id, None)
-    if task is not None:
-        task.cancel()
-
-
-def subscribe_op(bus):
-    """The inbound ``subscribe`` op: the persona must be this machine's own
-    (a personal fleet; the peer is already a roster machine of it, proved by
-    the session:control handshake)."""
-    from tools.dashboard import session_control_client as scc
-
-    async def op(body: dict, peer: str) -> dict:
-        sub_id, persona = body.get("sub_id"), body.get("persona")
-        if not isinstance(sub_id, str) or not isinstance(persona, str):
-            return scc.refusal(SUBSCRIBE_MALFORMED, "sub_id and persona are required")
-        own = await asyncio.to_thread(_personal_persona)
-        if own is None or persona != own:
-            return scc.refusal(SUBSCRIBE_PERSONA_REFUSED,
-                               "this machine serves only its own persona's sessions")
-        task = asyncio.get_running_loop().create_task(forward(bus, sub_id))
-        _forwarders[sub_id] = task
-        task.add_done_callback(lambda _t: _forwarders.pop(sub_id, None))
-        logger.info("remote sessions: %s subscribed (%s)", peer[:12], sub_id[:8])
-        return scc.ok({"subscribed": True})
-
-    return op
-
-
-# ── subscriber side ──────────────────────────────────────────────────────────
+# ── caller side ──────────────────────────────────────────────────────────────
 
 
 def _address(name: str, machine_pub: str) -> str:
     return f"{name}@{machine_pub}"
 
 
-class Subscriptions:
-    """Holds this machine's subscriptions and republishes what they carry."""
+def addressed(topic: str, data, pub: str, machine: dict):
+    """``(topic, data)`` to republish here for an event machine *pub* sent,
+    its session named ``name@pub``; None when it names no session."""
+    from tools.dashboard import remote_view
 
-    def __init__(self, bus, *, control=None):
+    if topic == "session:registry":
+        if not isinstance(data, list):
+            return None
+        rows = []
+        for row in data:
+            if not isinstance(row, dict) or not row.get("session_id"):
+                continue
+            address = _address(row["session_id"], pub)
+            rows.append({**row, **machine, "session_id": address,
+                         **{k: address for k in ("tmux_session", "tmux_name")
+                            if row.get(k) == row["session_id"]}})
+        return REMOTE_ROWS_TOPIC, {"rows": rows}
+    if not isinstance(data, dict):
+        return None
+    name = _session_name(topic, data)
+    if not name:
+        return None
+    address = _address(name, pub)
+    if topic == "session:messages":
+        return topic, remote_view.rewrite_identity(data, address)
+    if topic in ("session:turn_corrections", "session-contributions"):
+        return topic, {**data, "session_id": address}
+    if topic == "approval:pending":
+        return topic, {**data, "session": address}
+    if topic == "setting.changed":
+        return topic, {**data, "key": address + data["key"][len(name):]}
+    # session:ended: keyed by the tmux name, as presence and the forwarded
+    # rows are; the card's own id keeps its shape around the address.
+    out = {**data, **machine, "tmux_session": address}
+    if isinstance(data.get("id"), str) and data["id"].endswith(name):
+        out["id"] = data["id"][:-len(name)] + address
+    return topic, out
+
+
+class _Sse:
+    """Server-sent event messages out of a byte stream, as they complete."""
+
+    def __init__(self):
+        self._buf = ""
+
+    def feed(self, chunk: bytes):
+        self._buf += chunk.decode("utf-8", "replace").replace("\r\n", "\n")
+        while "\n\n" in self._buf:
+            block, self._buf = self._buf.split("\n\n", 1)
+            event, data = "message", []
+            for line in block.split("\n"):
+                if line.startswith(":"):
+                    continue                    # a comment (keep-alive ping)
+                field, _, value = line.partition(":")
+                value = value[1:] if value.startswith(" ") else value
+                if field == "event":
+                    event = value
+                elif field == "data":
+                    data.append(value)
+            if data:
+                yield event, "\n".join(data)
+
+
+class RemoteEvents:
+    """This machine's streams of the operator's other machines' live events.
+
+    One stream per machine, held exactly while presence shows a live session
+    of the operator there (rule 6) and reopened with backoff when lost; its
+    events are republished on *bus* addressed to the machine
+    (:func:`addressed`)."""
+
+    def __init__(self, bus, *, interval: float = PRESENCE_POLL_S):
         self._bus = bus
-        self._control = control or _control
-        self._names: dict[str, str] = {}      # machine_pub -> display name
-        self._live: set[str] = set()          # machine_pubs with an open subscription
-        self._retry: dict[str, float] = {}    # machine_pub -> next backoff
+        self._interval = interval
+        self._streams: dict[str, asyncio.Task] = {}
+        self._live: set[str] = set()
+        self._names: dict[str, str] = {}
         self._task: asyncio.Task | None = None
 
     def connected(self, machine_pub: str | None) -> bool:
@@ -218,113 +198,96 @@ class Subscriptions:
             self._task = asyncio.get_running_loop().create_task(self._run())
 
     async def stop(self) -> None:
-        if self._task is not None:
-            self._task.cancel()
-            self._task = None
-        await asyncio.to_thread(self._control, "session-control-close-subscriptions", {})
+        tasks = [t for t in (self._task, *self._streams.values()) if t is not None]
+        self._task = None
+        self._streams.clear()
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+    def wanted(self) -> set[str]:
+        """The machines presence shows a live session of the operator on,
+        other than this one."""
+        from tools.dashboard import fleet_machines, session_presence
+
+        local, roster, names, _last = fleet_machines._context()
+        self._names = {pub: fleet_machines._label(pub, roster, names) for pub in roster}
+        here = local.machine_pub if local else None
+        return {row["machine_pub"] for row in session_presence.read_presence()
+                if not row.get("local") and row.get("machine_pub") not in (None, here)}
+
+    async def once(self) -> set[str]:
+        """Hold a stream to every wanted machine and none other."""
+        try:
+            wanted = await asyncio.to_thread(self.wanted)
+        except Exception:
+            logger.debug("remote sessions: presence unreadable", exc_info=True)
+            return set(self._streams)
+        for pub in wanted - set(self._streams):
+            self._streams[pub] = asyncio.get_running_loop().create_task(self._hold(pub))
+        for pub in set(self._streams) - wanted:
+            self._streams.pop(pub).cancel()
+            self._set_live(pub, False)
+        return wanted
 
     async def _run(self) -> None:
-        from tools.dashboard import fleet_machines
-
-        local, roster, names, _last = await asyncio.to_thread(fleet_machines._context)
-        persona = await asyncio.to_thread(_personal_persona)
-        if local is None or persona is None:
-            logger.info("remote sessions: no fleet identity; not subscribing")
-            return
-        self._names = {pub: fleet_machines._label(pub, roster, names)
-                       for pub in roster if pub != local.machine_pub}
-        self._publish_machines()
-        # The connector holds the channels. Until it answers -- at startup,
-        # and after it restarted, which ended every channel without a word --
-        # nothing is subscribed; on its first answer, subscribe to everyone.
-        stale = True
         while True:
-            try:
-                if stale:
-                    # A connector outlives dashboard reloads: drop the channels
-                    # an earlier dashboard left, both ways, before opening ours.
-                    await asyncio.to_thread(
-                        self._control, "session-control-close-subscriptions", {})
-                    for pub in self._names:
-                        await self._subscribe(pub, persona)
-                    stale = False
-                reply = await asyncio.to_thread(
-                    self._control, "session-control-events",
-                    {"wait": COLLECT_WAIT_S}, timeout=COLLECT_WAIT_S + 10.0)
-            except Exception:
-                if not stale:
-                    logger.info("remote sessions: the connector is not answering; "
-                                "resubscribing when it does")
-                    self._live.clear()
-                    self._publish_machines()
-                stale = True
-                await asyncio.sleep(RESUBSCRIBE_INITIAL_S)
-                continue
-            if not reply.get("ok"):
-                stale = True
-                await asyncio.sleep(RESUBSCRIBE_INITIAL_S)
-                continue
-            for item in reply.get("items") or []:
-                await self._apply(item, persona)
+            await self.once()
+            await asyncio.sleep(self._interval)
 
-    def _publish_machines(self) -> None:
-        """Each machine's subscription state: its sessions are shown
-        reachable exactly while it is live."""
-        self._bus.broadcast_sync(REMOTE_MACHINES_TOPIC,
-                                 {pub: pub in self._live for pub in self._names})
-
-    async def _subscribe(self, pub: str, persona: str) -> None:
-        await asyncio.to_thread(self._control, "session-control-subscribe",
-                                {"machine_pub": pub, "persona": persona})
-
-    async def _resubscribe_later(self, pub: str, persona: str) -> None:
-        delay = self._retry.get(pub, RESUBSCRIBE_INITIAL_S)
-        self._retry[pub] = min(delay * 2, RESUBSCRIBE_MAX_S)
-        await asyncio.sleep(delay)
-        await self._subscribe(pub, persona)
-
-    async def _apply(self, item: dict, persona: str) -> None:
-        if "ended_sub_id" in item:      # a subscription this machine serves
-            end_forwarder(item["ended_sub_id"])
+    def _set_live(self, pub: str, live: bool) -> None:
+        if (pub in self._live) == live:
             return
-        pub = item.get("machine_pub")
-        if pub not in self._names:
-            return
-        if item.get("subscribed"):
+        if live:
             self._live.add(pub)
-            self._publish_machines()
-            self._retry.pop(pub, None)
-            logger.info("remote sessions: subscribed to %s", self._names[pub])
-            return
-        if "end" in item:
+        else:
             self._live.discard(pub)
-            self._publish_machines()
-            logger.info("remote sessions: subscription to %s ended: %s %s",
-                        self._names[pub], item.get("end"), item.get("detail", ""))
-            if not item.get("refused"):
-                asyncio.get_running_loop().create_task(
-                    self._resubscribe_later(pub, persona))
-            return
-        event = item.get("event") or {}
-        topic, data = event.get("topic"), event.get("data")
-        machine = {"machine": self._names[pub], "machine_pub": pub,
-                   "machine_reachable": True}
-        if topic == "session:registry" and isinstance(data, list):
-            await self._bus.broadcast(REMOTE_ROWS_TOPIC, {"rows": [
-                {**row, **machine, "session_id": _address(row["session_id"], pub)}
-                for row in data if isinstance(row, dict) and row.get("session_id")]},
-                dedup=False)
-        elif topic == "session:messages" and isinstance(data, dict) and data.get("session_id"):
-            from tools.dashboard import remote_view
+        self._bus.broadcast_sync(REMOTE_MACHINES_TOPIC,
+                                 {p: p in self._live for p in {*self._streams, pub}})
 
-            await self._bus.broadcast(
-                "session:messages",
-                remote_view.rewrite_identity(data, _address(data["session_id"], pub)),
-                dedup=False)
-        elif topic == "session:ended" and isinstance(data, dict) and _session_name(topic, data):
-            # Keyed by the tmux name, as presence and the forwarded rows are:
-            # addressing the graph source id ended no session here, so a
-            # stopped remote card waited for its presence row to sync away.
-            address = _address(_session_name(topic, data), pub)
-            await self._bus.broadcast("session:ended", {
-                **data, "id": address, "tmux_session": address, **machine})
+    async def _hold(self, pub: str) -> None:
+        """Stream machine *pub*'s events until cancelled, reopening with
+        backoff whenever the stream ends or is refused."""
+        from tools.dashboard import remote_api
+
+        delay = RECONNECT_INITIAL_S
+        while True:
+            record, pieces = await remote_api.call(
+                (remote_api.FLEET, pub), "GET", "/api/events",
+                headers={"accept": "text/event-stream"})
+            if record.get("ok") and pieces is not None:
+                delay = RECONNECT_INITIAL_S
+                try:
+                    await self._stream(pub, pieces)
+                    why = "ended"
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    # The peer connection was lost under it (lifecycle rule 7).
+                    why = f"lost: {getattr(exc, 'refusal', None) or type(exc).__name__}"
+                finally:
+                    await pieces.cancel()
+                    self._set_live(pub, False)
+                logger.info("remote sessions: the event stream from %s %s",
+                            self._names.get(pub, pub[:12]), why)
+            else:
+                logger.info("remote sessions: no event stream from %s: %s %s",
+                            self._names.get(pub, pub[:12]), record.get("refusal"),
+                            record.get("detail", ""))
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, RECONNECT_MAX_S)
+
+    async def _stream(self, pub: str, pieces) -> None:
+        self._set_live(pub, True)
+        machine = {"machine": self._names.get(pub, pub[:12]), "machine_pub": pub,
+                   "machine_reachable": True}
+        sse = _Sse()
+        async for chunk, _end in pieces:
+            for topic, raw in sse.feed(chunk):
+                try:
+                    data = json.loads(raw)
+                except ValueError:
+                    continue
+                out = addressed(topic, data, pub, machine)
+                if out is not None:
+                    await self._bus.broadcast(out[0], out[1], dedup=False)

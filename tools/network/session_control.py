@@ -20,9 +20,9 @@ REQUEST_ID_PREFIX and the STREAM_FINAL flag); ``cancel {id}`` stops one::
     reply    {"v": 1, "ok": true, "result": {...}}
            | {"v": 1, "ok": false, "refusal": "<typed reason>", "detail": "..."}
 
-Every remote operation is the remote API's ``api`` op, whose reply streams
-as chunks on the peer connection (graph://9642ab99-bae T4, T5a); until T5b,
-live events still use a subscription channel of their own.
+Every remote operation, live events included, is the remote API's ``api``
+op, whose reply streams as chunks on the peer connection
+(graph://9642ab99-bae T4, T5a, T5b).
 
 The channel lives in this connector process, but the operations belong to the
 dashboard (its lifecycle worker, its session store). The two processes talk
@@ -566,8 +566,6 @@ async def _serve(endpoint: FleetStreamEndpoint, scope: Scope, serving: dict,
         if endpoint not in _served:
             _served[endpoint] = (client_pub, scope, extra)
             _watch_revocations(runtime)
-        if request["op"] == "subscribe" and scope is PERSONAL:
-            return await _accept_subscription(request, client_pub, broker, endpoint)
         submitted = time.monotonic()
         timing: dict = {}
         reply = await broker.submit(
@@ -1102,216 +1100,6 @@ async def request(connector, runtime, *, machine_pub: str, op: str,
         return refusal(scope.failed, f"{type(exc).__name__}: {exc}", at="local")
 
 
-# ── subscriptions: one channel that stays open ────────────────────────────────
-#
-# A machine subscribes to another once, with its persona, and the channel
-# stays open: the host's dashboard publishes each live session event on it as
-# it happens (graph bead "Live remote session events"). The channel ends only
-# when the subscriber closes it or it is lost; the subscriber then subscribes
-# again, and stops on a refusal.
-
-#: Bytes of events handed over by the host's dashboard for one subscription
-#: and not yet written to its channel. A channel this far behind is ended,
-#: and its subscriber reconnects.
-SUBSCRIPTION_QUEUE_BYTES = 8 * 1024 * 1024
-#: Bytes of received events waiting for this machine's dashboard to collect.
-RECEIVED_QUEUE_BYTES = 8 * 1024 * 1024
-#: Most received events handed to the dashboard per collect.
-COLLECT_BATCH = 256
-SUBSCRIPTION_NOT_FOUND = "subscription-not-found"  # publish to an ended subscription
-SUBSCRIPTION_BEHIND = "subscription-behind"        # the channel fell SUBSCRIPTION_QUEUE_BYTES behind
-SUBSCRIPTION_LOST = "subscription-lost"            # the channel ended under the subscriber
-EVENT_TOO_LARGE = "event-too-large"                # one event exceeds MAX_RECORD_BYTES
-
-#: sub_id -> queue of encoded records, for channels other machines opened here.
-_published: dict[str, asyncio.Queue] = {}
-#: sub_id -> bytes waiting in that queue.
-_published_bytes: dict[str, int] = {}
-#: machine_pub -> the task holding this machine's subscription to it.
-_subscribed: dict[str, asyncio.Task] = {}
-#: (item, size) received and not yet collected, and their total size.
-_received: asyncio.Queue = asyncio.Queue()
-_received_bytes = 0
-
-
-class _Live:
-    """A handler response that is a live sequence of messages: relaykit sends
-    each as it is produced instead of holding one back to mark the last."""
-
-    live = True
-
-    def __init__(self, iterator):
-        self._iterator = iterator
-
-    def __aiter__(self):
-        return self._iterator
-
-
-async def _subscription(sub_id: str, queue: asyncio.Queue, first: bytes, endpoint):
-    try:
-        yield first
-        while (record := await queue.get()) is not None:
-            _published_bytes[sub_id] = _published_bytes.get(sub_id, 0) - len(record)
-            yield record
-    finally:
-        _published.pop(sub_id, None)
-        _published_bytes.pop(sub_id, None)
-        # The subscription is the whole exchange: ending it ends the stream.
-        with contextlib.suppress(Exception):
-            asyncio.ensure_future(endpoint.close())
-
-
-async def _accept_subscription(request: dict, client_pub: str,
-                               broker: "InboundBroker", endpoint):
-    sub_id = secrets.token_hex(16)
-    queue: asyncio.Queue = asyncio.Queue()
-    _published[sub_id] = queue
-    # The dashboard learns the sub_id from this connector, never from the peer.
-    reply = await broker.submit("subscribe", {**request["body"], "sub_id": sub_id},
-                                peer_machine_pub=client_pub)
-    if not reply.get("ok"):
-        _published.pop(sub_id, None)
-        return encode(reply)
-    # The live response waits on the queue, not the stream, so it would see
-    # a closed stream only at its next send: end it the moment the stream
-    # closes (a subscriber whose connector restarted), not at the next event.
-    asyncio.ensure_future(endpoint.closed.wait()).add_done_callback(
-        lambda _done: _end_subscription(sub_id))
-    return _Live(_subscription(sub_id, queue, encode(reply), endpoint))
-
-
-def _end_subscription(sub_id: str) -> None:
-    queue = _published.pop(sub_id, None)
-    _published_bytes.pop(sub_id, None)
-    if queue is None:
-        return
-    while not queue.empty():
-        queue.get_nowait()
-    queue.put_nowait(None)
-    # The host dashboard's forwarder learns it from the events it already
-    # collects, so it stops now and not at its next event.
-    _deliver({"ended_sub_id": sub_id}, force=True)
-
-
-def publish(sub_id: str, record: dict) -> dict:
-    """The host dashboard hands one event to a subscription's channel."""
-    queue = _published.get(sub_id)
-    if queue is None:
-        return {"ok": False, "error_kind": SUBSCRIPTION_NOT_FOUND,
-                "error": "no such subscription"}
-    try:
-        data = encode(record, too_large=EVENT_TOO_LARGE)
-    except SessionControlError as exc:
-        return {"ok": False, "error_kind": exc.refusal, "error": exc.detail}
-    waiting = _published_bytes.get(sub_id, 0) + len(data)
-    if waiting > SUBSCRIPTION_QUEUE_BYTES:
-        _end_subscription(sub_id)
-        return {"ok": False, "error_kind": SUBSCRIPTION_BEHIND,
-                "error": f"{waiting} bytes behind; ended"}
-    _published_bytes[sub_id] = waiting
-    queue.put_nowait(data)
-    return {"ok": True}
-
-
-def _deliver(item: dict, size: int = 0, *, force: bool = False) -> bool:
-    """Queue *item* for the dashboard; False when that would exceed
-    RECEIVED_QUEUE_BYTES (only an end or a notice is *force*d past it)."""
-    global _received_bytes
-    if not force and _received_bytes + size > RECEIVED_QUEUE_BYTES:
-        return False
-    _received_bytes += size
-    _received.put_nowait((item, size))
-    return True
-
-
-async def _hold_subscription(connector, runtime, machine_pub: str, persona: str,
-                             timeout: float) -> None:
-    end = {"machine_pub": machine_pub, "end": SUBSCRIPTION_LOST, "at": "local",
-           "refused": False}
-    try:
-        record = encode({"v": SESSION_CONTROL_VERSION, "op": "subscribe",
-                         "body": {"persona": persona}})
-        async with _open_channel(connector, runtime, machine_pub, timeout) as (channel, _endpoint, _reached):
-            await channel.send_message(record)
-            stream = channel.recv_message_stream()
-            try:
-                first, _final = await asyncio.wait_for(stream.__anext__(), timeout)
-            except asyncio.TimeoutError:
-                raise SessionControlError(
-                    REPLY_TIMEOUT, f"no reply within {timeout}s") from None
-            ack = _decode_reply(first)
-            if not ack.get("ok"):
-                end.update(end=ack.get("refusal") or PEER_REFUSED, at="peer",
-                           detail=str(ack.get("detail", "")), refused=True)
-                return
-            _deliver({"machine_pub": machine_pub, "subscribed": True}, force=True)
-            async for message, final in stream:
-                if not _deliver({"machine_pub": machine_pub,
-                                 "event": json.loads(message)}, len(message)):
-                    # An event is never dropped: the subscription ends, and
-                    # the dashboard knows to subscribe again.
-                    raise SessionControlError(
-                        SUBSCRIPTION_BEHIND,
-                        f"the dashboard is {RECEIVED_QUEUE_BYTES} bytes behind")
-                if final:
-                    return
-    except asyncio.CancelledError:
-        end = None      # closed from this side: nothing to report
-        raise
-    except _PeerRefusal as exc:
-        end.update(end=exc.refusal, at="peer", detail=exc.detail,
-                   refused=exc.refusal in HANDSHAKE_REFUSALS)
-    except FleetHandshakeRefused as exc:
-        end.update(end=exc.refusal, detail=exc.detail, refused=True)
-    except SessionControlError as exc:
-        end.update(end=exc.refusal, detail=exc.detail)
-    except Exception as exc:
-        end.update(detail=f"{type(exc).__name__}: {exc}"[:300])
-    finally:
-        if end is not None:
-            _deliver(end, force=True)
-
-
-def subscribe(connector, runtime, machine_pub: str, persona: str,
-              timeout: float = 15.0) -> None:
-    """Hold one subscription to *machine_pub*, replacing any earlier one."""
-    old = _subscribed.pop(machine_pub, None)
-    if old is not None:
-        old.cancel()
-    task = asyncio.get_running_loop().create_task(
-        _hold_subscription(connector, runtime, machine_pub, persona, timeout))
-    _subscribed[machine_pub] = task
-
-    def forget(done, key=machine_pub):
-        if _subscribed.get(key) is done:
-            _subscribed.pop(key, None)
-
-    task.add_done_callback(forget)
-
-
-def close_subscriptions() -> int:
-    """End every subscription channel this connector holds, both ways."""
-    closed = len(_published) + len(_subscribed)
-    for sub_id in list(_published):
-        _end_subscription(sub_id)
-    for task in list(_subscribed.values()):
-        task.cancel()
-    _subscribed.clear()
-    return closed
-
-
-async def _collect(wait_s: float) -> list:
-    global _received_bytes
-    try:
-        pending = [await asyncio.wait_for(_received.get(), max(0.0, wait_s))]
-    except asyncio.TimeoutError:
-        return []
-    while not _received.empty() and len(pending) < COLLECT_BATCH:
-        pending.append(_received.get_nowait())
-    _received_bytes -= sum(size for _item, size in pending)
-    return [item for item, _size in pending]
-
-
 async def handle_dashboard(connector, runtime, op: str, args: Any, request_body=None):
     """The op the dashboard calls this module with over its local stream
     (relaykit.local_stream): an outbound request, to a fleet machine, or --
@@ -1346,31 +1134,4 @@ async def handle_dashboard(connector, runtime, op: str, args: Any, request_body=
             # Relayed to the dashboard as it arrives: the envelope first.
             return reply.relay(json.dumps({"ok": True, "reply": reply.record}).encode("utf-8"))
         return {"ok": True, "reply": reply}
-    return {"ok": False, "error": f"unknown session-control op {op!r}"}
-
-
-async def handle_ctl(connector, runtime, op: str, args: Any) -> dict:
-    """The live-event subscription's ops, which the dashboard still drives
-    over the control socket until stage 2 replaces the subscription
-    (graph://9642ab99-bae T5b)."""
-    args = args if isinstance(args, dict) else {}
-    if op == "session-control-subscribe":
-        machine_pub, persona = args.get("machine_pub"), args.get("persona")
-        if not isinstance(machine_pub, str) or not isinstance(persona, str):
-            return {"ok": False, "error": "machine_pub and persona are required"}
-        subscribe(connector, runtime, machine_pub, persona,
-                  timeout=float(args.get("timeout") or 15.0))
-        return {"ok": True}
-    if op == "session-control-events":
-        return {"ok": True, "items": await _collect(float(args.get("wait") or 20.0))}
-    if op == "session-control-publish":
-        sub_id, record = args.get("sub_id"), args.get("record")
-        if not isinstance(sub_id, str) or not isinstance(record, dict):
-            return {"ok": False, "error": "sub_id and record are required"}
-        return publish(sub_id, record)
-    if op == "session-control-end":
-        _end_subscription(str(args.get("sub_id") or ""))
-        return {"ok": True}
-    if op == "session-control-close-subscriptions":
-        return {"ok": True, "closed": close_subscriptions()}
     return {"ok": False, "error": f"unknown session-control op {op!r}"}

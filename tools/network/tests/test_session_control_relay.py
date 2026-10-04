@@ -724,3 +724,61 @@ def test_a_cancel_mid_chunk_never_tears_the_framing():
     assert all(o.startswith(relay_connector.tag_message(b"1" * 8, b"chunk2")) for o in ones[-PARTS:])
     twos = [out for out in sent if relay_connector.split_request_id(out)[0] == b"2" * 8]
     assert [o.split(b"|")[1:] for o in twos] == [[b"1/3", b"1"], [b"2/3", b"1"], [b"3/3", b"1"]]
+
+
+# ── a request is never sent twice; a request no dashboard took ──────────────
+
+
+def test_a_request_the_host_received_is_never_sent_twice(monkeypatch):
+    """The channel closes after the host received a request and before it
+    replied: the requester reports the reply lost and does not resend it."""
+    root = KeyPair.generate()
+    port = _free_port()
+    with _live_registry(port):
+        asyncio.run(_lost_reply_scenario(root, port, monkeypatch))
+
+
+async def _lost_reply_scenario(root, port, monkeypatch):
+    monkeypatch.setattr(session_control, "_pool", {})
+    _register(port, root)
+    machine_a, machine_b = KeyPair.generate(), KeyPair.generate()
+    id_a, id_b = "a1" * 32, "b1" * 32
+    roster = (
+        fleet_roster.enroll(root, machine_id=id_a, machine_pub=machine_a.public_hex, seq=0),
+        fleet_roster.enroll(root, machine_id=id_b, machine_pub=machine_b.public_hex, seq=0),
+    )
+    caps = (CAP_FLEET_DIRECTED_STREAM, CAP_SESSION_CONTROL)
+    runtime_a = Runtime(root, machine_a, id_a, roster)
+    runtime_b = Runtime(root, machine_b, id_b, roster)
+    broker_a, broker_b = QueuedBroker(), QueuedBroker()
+    a, task_a = await _connector(port, root, machine_a, runtime_a, broker_a, caps=caps)
+    b, task_b = await _connector(port, root, machine_b, runtime_b, broker_b, caps=caps)
+    try:
+        asking = asyncio.create_task(session_control.request(
+            a, runtime_a, machine_pub=machine_b.public_hex, op="send",
+            body={"text": "hi"}, timeout=5))
+        item = await broker_b.next(10)
+        assert item["op"] == "send"
+        # The host has the request; its channel goes before it answers.
+        entry = session_control._pool[(machine_b.public_hex, session_control.SCOPE_PERSONAL)]
+        await entry.endpoint.close()
+        reply = await asyncio.wait_for(asking, 10)
+        assert (reply["refusal"], reply["at"]) == (session_control.REPLY_LOST, "local")
+        assert await broker_b.next(1) is None        # never sent a second time
+    finally:
+        await _stop(a, task_a)
+        await _stop(b, task_b)
+
+
+def test_a_request_no_dashboard_took_has_no_wait_or_run_time():
+    """The served line says whether a request reached this machine's
+    dashboard at all (auto-efp7c): with none attached it never did."""
+    async def run():
+        never = session_control.InboundBroker(link=session_control.DashboardLink())
+        untouched = {}
+        reply = await never.submit("tail", {}, peer_machine_pub="a1" * 32,
+                                   timing=untouched)
+        assert reply["refusal"] == session_control.DASHBOARD_UNAVAILABLE
+        assert untouched == {"wait_ms": None, "run_ms": None}
+
+    asyncio.run(run())
