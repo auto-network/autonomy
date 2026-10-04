@@ -424,3 +424,76 @@ def test_a_hung_tab_cannot_block_retargeting(tmp_path):
     assert agent._need_page() is front
     assert [t["title"] for t in agent.tabs()] == [  # closed tabs are not listed
         "title of https://loop.example/", "title of https://c.example/"]
+
+
+# ── snapshot must not emit field values (incident 2026-10-04) ─────────────
+
+_strip = lease_agent.LeaseAgent._strip_field_values
+
+
+def test_strip_keeps_structure_drops_inline_value():
+    snap = ('- heading "Sign in"\n'
+            '- textbox "Email" [ref=e1]: person@example.com\n'
+            '- button "Log in"')
+    out = _strip(snap)
+    assert "person@example.com" not in out
+    assert '- textbox "Email" [ref=e1]' in out
+    assert '- heading "Sign in"' in out and '- button "Log in"' in out
+
+
+def test_strip_placeholder_value_on_child_line():
+    # Playwright 1.63's most common shape: the value is a - text: child.
+    snap = ('- textbox "Password" [ref=e2]:\n'
+            '  - /placeholder: Enter password\n'
+            '  - text: hunter2\n'
+            '- button "Log in"')
+    out = _strip(snap)
+    assert "hunter2" not in out
+    assert '- textbox "Password" [ref=e2]' in out
+    assert '- button "Log in"' in out
+
+
+def test_strip_unnamed_field():
+    out = _strip('- textbox [ref=e5]: s3kret')
+    assert "s3kret" not in out and '- textbox [ref=e5]' in out
+
+
+def test_strip_quoted_key_with_colon_in_name():
+    snap = "- 'textbox \"Password: required\" [ref=e2]': hunter2"
+    out = _strip(snap)
+    assert "hunter2" not in out
+    assert 'textbox "Password: required"' in out  # the key is preserved
+
+
+def test_strip_contenteditable_subtree():
+    snap = ('- textbox "Body" [ref=e9]:\n'
+            '  - paragraph:\n'
+            '    - text: secret body\n'
+            '- link "Home"')
+    out = _strip(snap)
+    assert "secret body" not in out
+    assert '- textbox "Body" [ref=e9]' in out and '- link "Home"' in out
+
+
+def test_strip_long_name_omitted_inline_value():
+    # createKey omits a name over 900 chars -> unnamed node with inline value.
+    secret = "z" * 32
+    out = _strip(f"- textbox [ref=e1]: {secret}")
+    assert secret not in out and '- textbox [ref=e1]' in out
+
+
+def test_strip_escaped_and_show_password_values():
+    snap = ('- textbox "Password": "@Pa\\\\ss\\"9"\n'
+            '- searchbox "Find": plain text')
+    out = _strip(snap)
+    assert "@Pa" not in out and "plain text" not in out
+    assert '- textbox "Password"' in out and '- searchbox "Find"' in out
+
+
+def test_strip_is_a_noop_without_text_entry_fields():
+    snap = '- heading "Hello"\n- link "Docs"\n- button "Go"'
+    assert _strip(snap) == snap
+
+
+def test_strip_preserves_trailing_newline():
+    assert _strip('- textbox "x": y\n').endswith('"x"\n')

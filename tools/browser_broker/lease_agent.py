@@ -76,6 +76,11 @@ OPS = frozenset({
 _TARGET_ID_RE = re.compile(r"[0-9A-Fa-f]{16,64}")
 MAX_TABS = 100
 
+#: aria-snapshot roles that carry a user-entered value (a password may be any
+#: of them). :meth:`LeaseAgent._strip_field_values` keeps the node's key and
+#: drops its value, inline or in child lines.
+_FIELD_ROLES = ("textbox", "searchbox", "combobox", "spinbutton")
+
 ATTEMPT_MS = 500
 DEFAULT_TIMEOUT_MS = 30_000
 MAX_TIMEOUT_MS = 60_000
@@ -616,6 +621,81 @@ class LeaseAgent(BrowserController):
             return self._semantic_locator(page, "role", target[2], target[1])
         return self._semantic_locator(page, kind, target[1])
 
+    @classmethod
+    def _field_key(cls, line):
+        """``(indent, key)`` without the value, when *line* is a text-entry node
+        header; else None. The role begins the key (Playwright createKey), quoted
+        or not, with the name optional (empty / >900 chars / a regex form give no
+        name). Attribute groups and a value colon never appear inside an unquoted
+        key, because a name needing ``: `` forces the whole key to be quoted."""
+        m = re.match(r"^(\s*)-\s+(.*)$", line)
+        if m is None:
+            return None
+        indent, rest = m.group(1), m.group(2)
+        if rest.startswith("'"):
+            j = 1
+            while j < len(rest):
+                if rest[j] == "'":
+                    if rest[j + 1:j + 2] == "'":
+                        j += 2
+                        continue
+                    break
+                j += 1
+            else:
+                return None  # unterminated quote: not a key we understand
+            key = rest[:j + 1]
+            role = key[1:-1].replace("''", "'").split(" ", 1)[0]
+            return (indent, key) if role in _FIELD_ROLES else None
+        role = rest.split(" ", 1)[0].split('"', 1)[0].rstrip(":")
+        if role not in _FIELD_ROLES:
+            return None
+        idx = rest.find(": ")
+        if idx != -1:
+            return indent, rest[:idx]           # inline value after the key
+        return indent, rest[:-1] if rest.endswith(":") else rest  # value is in child lines
+
+    @classmethod
+    def _strip_field_values(cls, snapshot):
+        """Remove the entered value from every text-entry node of an aria snapshot.
+
+        ``aria_snapshot`` serializes a field's value either inline
+        (``- textbox "Label": value``) or on child lines (a placeholder puts it
+        on a ``- text:`` child). The value is the field's contents and can be a
+        password -- browser autofill, or a show-password toggle that makes the
+        input ``type=text``. Returning it put the plaintext into the command
+        response and the caller's transcript, a secret an ordinary session must
+        never read, though the command API has no password op (incident
+        2026-10-04). We keep only each field node's key (role, name, ref) and drop
+        its value, inline or in the whole child subtree. Structural, so there is
+        no value-escaping, unnamed-field, quoted-key, type-toggle, contenteditable
+        or read-timing bypass (reviews of 239aa09e7 / cc9f8d62d).
+
+        Residual (low): a password input nested inside a ``<label>`` that labels
+        another control contributes its value to THAT control's accessible name
+        (Playwright embeddedInLabel). Line stripping cannot reach a value folded
+        into another node's name; a page with that structure is the only gap."""
+        if not isinstance(snapshot, str) or not snapshot:
+            return snapshot
+        lines = snapshot.splitlines()
+        out: list[str] = []
+        i = 0
+        while i < len(lines):
+            line = lines[i]
+            i += 1
+            parsed = cls._field_key(line)
+            if parsed is None:
+                out.append(line)
+                continue
+            indent, key = parsed
+            out.append(f"{indent}- {key}")  # key kept; inline value (if any) dropped
+            base = len(indent)
+            # Drop the whole child subtree: placeholder/text/value nodes and any
+            # contenteditable content, so a child-line value cannot survive.
+            while i < len(lines) and lines[i].strip() and (
+                    len(lines[i]) - len(lines[i].lstrip())) > base:
+                i += 1
+        return "\n".join(out) + ("\n" if snapshot.endswith("\n") else "")
+
     def run_internal(self, op: str, payload: dict) -> Any:
         """Broker-only jobs (never caller commands): sign-in page work."""
         if op == "login_check":
@@ -652,7 +732,7 @@ class LeaseAgent(BrowserController):
             self._check_abort()
             return {"url": page.url, "title": page.title()}
         if op == "snapshot":
-            return page.locator(":root").aria_snapshot(mode="ai")
+            return self._strip_field_values(page.locator(":root").aria_snapshot(mode="ai"))
         if op == "screenshot":
             png = page.screenshot(full_page=args["full_page"])
             return {"png_base64": base64.b64encode(png).decode(), "bytes": len(png)}
