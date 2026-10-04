@@ -81,7 +81,10 @@ class StubSampler:
         return self.samples.pop(0) if self.samples else None
 
 
-def test_a_spike_writes_one_episode_naming_process_thread_and_stack(tmp_path):
+def test_a_spike_writes_one_episode_naming_process_thread_and_stack(tmp_path, monkeypatch):
+    # The stack lines exist only under a GIL (cross_thread_frames_safe);
+    # this test reads its own thread, so it pins that branch on any build.
+    monkeypatch.setattr(pt, "cross_thread_frames_safe", lambda: True)
     dump = tmp_path / "perf-spikes.log"
     t = pt.Telemetry(sampler=StubSampler([_sample(2.8), _sample(2.9), _sample(0.2)]), dump_path=dump,
                      loop_thread_ident=lambda: threading.get_ident())
@@ -363,3 +366,25 @@ def test_gc_timing_records_collections_by_generation_and_thread(monkeypatch, cap
     if pt._gc_callback in gc.callbacks:
         gc.callbacks.remove(pt._gc_callback)
     monkeypatch.setattr(pt, "_gc_installed", False)
+
+
+def test_no_thread_reads_another_threads_frames_without_a_gil(tmp_path, monkeypatch):
+    """Free-threaded CPython can free a frame while another thread reads it:
+    the 20 Hz stack sampler segfaulted the dashboard worker (SJC-2 x7 and
+    Home, 2026-10-03). Without a GIL no StackSampler is built and a spike
+    dump never calls sys._current_frames()."""
+    monkeypatch.setattr(pt.sys, "_is_gil_enabled", lambda: False, raising=False)
+    assert pt.cross_thread_frames_safe() is False
+
+    def _forbidden():
+        raise AssertionError("sys._current_frames() read without a GIL")
+    monkeypatch.setattr(pt.sys, "_current_frames", _forbidden)
+
+    monkeypatch.setattr(pt, "STACK_HZ", 20.0)
+    assert pt._stack_sampler() is None
+
+    dump = tmp_path / "perf-spikes.log"
+    t = pt.Telemetry(sampler=StubSampler([_sample(2.8), _sample(2.9)]), dump_path=dump,
+                     loop_thread_ident=lambda: threading.get_ident())
+    t.tick(); t.tick()
+    assert "SPIKE" in dump.read_text()

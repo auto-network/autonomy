@@ -71,6 +71,16 @@ _CLK_TCK = os.sysconf("SC_CLK_TCK") if hasattr(os, "sysconf") else 100
 #: threads at 56% all caught idle), so every thread is sampled this often and
 #: the samples of the last seconds are what a spike dump attributes.
 STACK_HZ = float(os.environ.get("DASHBOARD_PERF_STACK_HZ", "20"))
+
+
+def cross_thread_frames_safe() -> bool:
+    """Whether another thread's live frames may be read here. Only under a GIL:
+    on free-threaded CPython the owning thread runs at the same time and can
+    free a frame mid-read. sys._current_frames() walked that way segfaulted
+    the dashboard worker in the perf-stack-samp thread (SJC-2, seven times on
+    2026-10-03, found by host-1003-184330 from the kernel log; Home at
+    20:42Z), and each crash came back with the vault locked."""
+    return getattr(sys, "_is_gil_enabled", lambda: True)()
 STACK_WINDOW_S = 10
 
 
@@ -702,7 +712,10 @@ def render_dump(s: Sample, reasons: list[str], idents: dict[int, int],
     for tid, (name, ratio) in sorted(s.threads.items(), key=lambda kv: kv[1][1], reverse=True)[:MAX_STACKS]:
         if ratio >= HOT_RATIO:
             hot.append(tid)
-    current = frames if frames is not None else sys._current_frames()
+    if frames is not None:
+        current = frames
+    else:
+        current = sys._current_frames() if cross_thread_frames_safe() else {}
     # Per pool: how many busy threads, their total CPU, and which repository
     # function each one is in right now. This is the line that names a spike
     # spread over a to_thread pool.
@@ -909,6 +922,12 @@ def telemetry() -> Telemetry | None:
     return _telemetry
 
 
+def _stack_sampler() -> "StackSampler | None":
+    """The 20 Hz stack sampler, or None when it is off (``DASHBOARD_PERF_STACK_HZ=0``)
+    or when no GIL makes reading other threads' frames safe."""
+    return StackSampler() if STACK_HZ > 0 and cross_thread_frames_safe() else None
+
+
 def start(*, heartbeat_age: Callable[[], float], loop_thread_ident: Callable[[], int | None],
           log_dir: Path) -> Telemetry | None:
     """Start the one-second sampler and the metrics listener, once per worker.
@@ -917,7 +936,7 @@ def start(*, heartbeat_age: Callable[[], float], loop_thread_ident: Callable[[],
     if _started or os.environ.get("DASHBOARD_PERF_TELEMETRY", "on").lower() in ("0", "off", "false"):
         return _telemetry
     _started = True
-    stacks = StackSampler() if STACK_HZ > 0 else None
+    stacks = _stack_sampler()
     jobs = JobStats()
     _telemetry = Telemetry(sampler=Sampler(), dump_path=Path(log_dir) / "perf-spikes.log",
                            heartbeat_age=heartbeat_age, loop_thread_ident=loop_thread_ident,

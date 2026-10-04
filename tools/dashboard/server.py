@@ -23322,7 +23322,11 @@ def _loop_stall_sampler():
             if stalled < _STALL_SAMPLE_S:
                 tracker.idle(hb, now)
                 continue
-            frame = sys._current_frames().get(tid)
+            # The loop thread's frames are read only under a GIL (see
+            # perf_telemetry.cross_thread_frames_safe); without one the stall
+            # is still timed and logged, just without its stack.
+            frame = (sys._current_frames().get(tid)
+                     if perf_telemetry.cross_thread_frames_safe() else None)
             frames = stall_report.frames_from(frame) if frame is not None else []
             tracker.observe(hb, now, stalled, frames)
         except Exception:
