@@ -222,6 +222,21 @@ def test_a_remote_create_requires_global_authority(remote, monkeypatch):
     assert sent == []
 
 
+def test_a_session_principal_reaching_the_remote_create_directly_is_refused(db):
+    """Session bearers are routed to their own launch path before this one;
+    the remote create stays a fail-closed backstop for them."""
+    from types import SimpleNamespace
+
+    request = SimpleNamespace(
+        method="POST", url=SimpleNamespace(path="/api/session/create"),
+        state=SimpleNamespace(api_principal=api_auth.ApiPrincipal(
+            api_auth.ApiPrincipalKind.ORG_SESSION, subject="auto-x", org="alpha")))
+    response = asyncio.run(server._create_remote_session(
+        request, {"machine": "sjc-2", "project": "p"}))
+    assert response.status_code == 403
+    assert json.loads(response.body)["error"] == "global operator authority required"
+
+
 def test_a_caller_operation_id_is_used_and_a_bad_one_refused(remote):
     op_id = "ab" * 16
     status, data = _post({"machine": "sjc-2", "project": "p", "operation_id": op_id})

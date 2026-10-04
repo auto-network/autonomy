@@ -28,6 +28,8 @@ curl -sk -X POST https://localhost:8080/api/session/create -H 'Content-Type: app
 # → {"tmux_name":"auto-MMDD-HHMMSS", ...}
 ```
 
+**From a container session** (your own `CROSSTALK_TOKEN` bearer, `-H "Authorization: Bearer $CROSSTALK_TOKEN"`, `$GRAPH_API`), the create needs no operator authority but is narrower: only a workspace of **your own organization**, here or on a runner it declared (`"machine"`), always on **your own credential** — the same harness and account you were started with. `account`, `account_org`, `alias` and `credentials` are refused (`credential-not-selectable`), and a workspace of another harness is refused (`credential-not-held`: a Claude coordinator cannot launch Codex validators this way; ask the operator or use a host coordinator). A session started on a runner from a member's carried credentials launches children only on that runner. Fleet machines still need the operator.
+
 **Workspace sessions do NOT apply a graph-note primer** — they get the workspace primer. So deliver the task by CrossTalk AFTER launch (wait ~15–20s for the container to come up and go from `launch`→`thinking`):
 
 ```bash

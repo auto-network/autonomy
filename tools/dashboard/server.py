@@ -9390,11 +9390,14 @@ def _wait_for_prompt(
     raise TimeoutError(f"waiting_ready timed out after {_LIFECYCLE_WAITING_READY_TIMEOUT_S}s")
 
 
-def _resolve_primer_sync(primer: str) -> str | None:
+def _resolve_primer_sync(primer: str, org: str | None = None) -> str | None:
+    """A ``graph://`` primer's text. *org* scopes the read to that
+    organization (own surface, peers published/canonical only); None reads
+    globally, as an operator's launch always has."""
     graph_id = primer.removeprefix("graph://") if primer.startswith("graph://") else primer
     if not graph_id:
         return None
-    payload = graph_ops.read_source_full(graph_id, max_chars=50000)
+    payload = graph_ops.read_source_full(graph_id, max_chars=50000, org=org)
     if payload is None:
         return None
     src = payload.get("source") or {}
@@ -10948,7 +10951,7 @@ async def _recover_stuck_lifecycle_rows() -> None:
             logger.exception("startup_recovery: sweep failed for %s", tmux_name)
 
 
-@remote_api.remote("fleet", "org", check_is_runner=True)
+@remote_api.remote("fleet", "org", check_is_runner=True, org_bound_forward=False)
 async def api_session_create(request):
     """Create a new session (container, project, or host) and return its tmux name.
 
@@ -10984,6 +10987,12 @@ async def api_session_create(request):
     Called through the remote API, it runs the caller's launch here: an
     organization member's on this runner (:func:`_create_org_member_session`),
     or another fleet machine's (:func:`_create_fleet_caller_session`).
+
+    A session's own bearer launches only through
+    :func:`_session_caller_create`: a workspace of its organization, here or
+    on that organization's runner, on the session's own credential. It never
+    forwards by header (``org_bound_forward=False``), whose body a runner
+    would trust as this machine's member.
     """
     body = {}
     try:
@@ -10997,6 +11006,10 @@ async def api_session_create(request):
         return await _create_org_member_session(body, caller)
     if caller is not None:
         return await _create_fleet_caller_session(body, caller)
+    principal = (api_auth.principal_from_request(request)
+                 if hasattr(request, "state") else None)
+    if principal is not None and principal.kind == api_auth.ApiPrincipalKind.ORG_SESSION:
+        return await _session_caller_create(request, body, principal)
     machine = body.get("machine")
     if machine:
         return await _create_remote_session(request, body)
@@ -11079,6 +11092,295 @@ async def _create_remote_session(request, body: dict):
         "operation_id": launch["operation_id"],
         **({"repeated": True} if data.get("repeated") else {}),
     }, status_code=202)
+
+
+#: Request fields that would select a launch's credential. A session's own
+#: launch never names one: its child runs on the session's own credential.
+_SESSION_CALLER_CREDENTIAL_FIELDS = ("credentials", "account", "account_org", "alias")
+
+
+async def _session_caller_create(request, body: dict, principal) -> JSONResponse:
+    """api_session_create for a session's own bearer (``ORG_SESSION``): a
+    workspace session of the caller's organization, without operator
+    authority, on this machine or on a runner the organization declared --
+    always on the PARENT's own credential, which the server works out from
+    the parent's row (and, on a runner, the parent's own container). The
+    body never selects it. Every other target needs global authority, as
+    before.
+
+    * The parent launched from this machine's vault: the child reopens the
+      same vault account (:func:`_pinned_vault_account`), here or carried to
+      the runner (:func:`_launch_on_org_runner`).
+    * The parent carried in by a member on this runner: the child is the
+      same member's carried launch, its credentials read back from the
+      parent's private ramfs (:func:`_parent_carried`). It launches only
+      here: another runner would credit the child to this runner's owner.
+    """
+    import secrets as _secrets
+
+    from tools.dashboard import org_runners, session_presence
+    from tools.dashboard import session_control_client as scc
+
+    def refuse(code: str, detail: str, status: int) -> JSONResponse:
+        return JSONResponse({"error": detail, "refusal": code}, status_code=status)
+
+    def needs_authority() -> JSONResponse:
+        return api_auth.require_global_api_authority(request) or refuse(
+            "launch-refused", "global operator authority required", 403)
+
+    project = body.get("project")
+    if body.get("type", "container") != "container" or not isinstance(project, str) \
+            or not project:
+        # The operator's host terminal and the generic container take this
+        # machine's own Claude credentials: operator launches only.
+        return needs_authority()
+    if any(name in body for name in _SESSION_CALLER_CREDENTIAL_FIELDS):
+        return refuse("credential-not-selectable",
+                      "a session launches only on its own credential; "
+                      "credentials, account, account_org and alias are not accepted", 403)
+    parent = await asyncio.to_thread(dashboard_db.get_session, principal.subject or "")
+    # The raw slug, not the roster-filtered session_presence.session_org:
+    # a personal-org session's token says org="personal" and must match its
+    # own row. An unknown or "machine" parent still never matches.
+    from tools.dashboard.org_identity import UNKNOWN_SLUG, session_org_slug
+    parent_org = (session_org_slug(parent)
+                  if parent is not None and parent.get("state") not in ("ENDED", "FAILED")
+                  else None)
+    if not parent_org or parent_org in (UNKNOWN_SLUG, "machine") \
+            or parent_org != principal.org:
+        return refuse("parent-unknown", "the calling session is not a live session of "
+                      "its organization here", 403)
+    operation_id = body.get("operation_id")
+    if operation_id is not None and not (
+            isinstance(operation_id, str) and re.fullmatch(r"[0-9a-f]{32}", operation_id)):
+        return refuse("bad-operation-id", "operation_id must be 32 lowercase hex", 400)
+    try:
+        proj = (await asyncio.to_thread(
+            workspace_settings._workspaces_in_org, principal.org))[project]
+    except KeyError:
+        return refuse(scc.WORKSPACE_UNAVAILABLE,
+                      f"organization {principal.org} has no workspace {project!r}", 404)
+    except workspace_settings.WorkspaceSettingsError as exc:
+        return refuse(scc.WORKSPACE_CONFIG_ERROR, str(exc), 500)
+
+    # Where: here, or a runner of the caller's own organization. A fleet
+    # machine, another organization's runner, or an unknown name needs
+    # global authority (the authorize_forward rule).
+    local = await asyncio.to_thread(session_presence.local_machine)
+    local_pub = local.machine_pub if local is not None else None
+    runner = None
+    machine = body.get("machine")
+    if machine:
+        machine_pub = await asyncio.to_thread(scc.resolve_machine, str(machine))
+        if machine_pub is None:
+            runner = await asyncio.to_thread(remote_api._org_runner, str(machine))
+            if runner is not None and local_pub and runner["machine_pub"] == local_pub:
+                runner = None
+            elif runner is None or runner.get("org") != principal.org:
+                return needs_authority()
+        elif machine_pub != local_pub:
+            return needs_authority()
+
+    # The primer is read HERE, in the caller's organization: the lifecycle
+    # worker would read a graph:// primer with no organization, i.e. every
+    # organization's notes. Only the text travels on.
+    primer_text = body.get("primer_text")
+    if body.get("primer"):
+        primer_text = await asyncio.to_thread(
+            _resolve_primer_sync, str(body["primer"]), org=principal.org)
+        if not primer_text:
+            return refuse("primer-unresolved",
+                          f"primer {body['primer']!r} could not be read in {principal.org}", 400)
+    if primer_text is not None:
+        if not isinstance(primer_text, str) or not primer_text:
+            return refuse("request-malformed", "primer_text must be non-empty text", 400)
+        if len(primer_text.encode()) > MAX_CARRIED_PRIMER_BYTES:
+            return refuse("primer-too-large", "the primer is larger than "
+                          f"{MAX_CARRIED_PRIMER_BYTES} bytes", 413)
+
+    harness = body.get("harness") or proj.harness or "claude"
+    launch = {"type": "container", "project": project}
+    for name in ("model", "harness"):
+        if isinstance(body.get(name), str) and body[name]:
+            launch[name] = body[name]
+    op = operation_id or _secrets.token_hex(16)
+
+    if parent.get("owner_persona"):
+        # Carried in by a member: no vault here holds the parent's credential.
+        if runner is not None:
+            return refuse("carried-session-launches-here-only",
+                          "a session started with a member's carried credentials launches "
+                          "children only on the runner it runs on", 409)
+        if not await asyncio.to_thread(org_runners.offered_here, principal.org):
+            return refuse(remote_api.RUNNER_NOT_OFFERED,
+                          "this machine does not offer itself to that organization", 403)
+        return await _carried_child_create(parent, principal, launch, harness, op, primer_text)
+
+    pinned = _pinned_vault_account(parent, harness)
+    if isinstance(pinned, JSONResponse):
+        return pinned
+    account, account_org = pinned
+    launch["account"] = account
+    if account_org:
+        launch["account_org"] = account_org
+    if runner is not None:
+        launch["operation_id"] = op
+        return await _launch_on_org_runner(launch, runner, primer_text=primer_text,
+                                           primer_org=principal.org)
+    # A local child is an ordinary local session (resumable, restartable);
+    # its op id is recorded, but local children are not deduplicated by it.
+    return await _create_session_from_body(
+        launch, request,
+        provenance={"launched_by": f"session:{parent['tmux_name']}",
+                    "home_machine": local_pub, "launch_op_id": op,
+                    "owner_persona": None},
+        workspace_org=principal.org, primer_text=primer_text)
+
+
+def _parent_selection(parent: dict) -> dict:
+    """The parent row's account-selection record (auto-dgr2c), or {}."""
+    try:
+        sel = json.loads(parent.get("account_selection") or "{}")
+    except (TypeError, ValueError):
+        return {}
+    return sel if isinstance(sel, dict) else {}
+
+
+def _pinned_vault_account(parent: dict, harness: str):
+    """``(account, account_org)``: the vault account a session launched from
+    this machine's vault was started with, which its child reopens exactly
+    (the launcher's chooser is strict for a named account); or a refusal.
+    A vault account belongs to one harness, so a child of another harness
+    would need a credential the parent does not hold."""
+    sel = _parent_selection(parent)
+    parent_harness = parent.get("harness") or "claude"
+    if harness != parent_harness or sel.get("harness", harness) != harness:
+        return JSONResponse(
+            {"error": f"this session holds no {harness} credential",
+             "refusal": "credential-not-held"}, status_code=409)
+    account = sel.get("account_id")
+    if not isinstance(account, str) or not account:
+        return JSONResponse(
+            {"error": "the calling session's own account is not recorded",
+             "refusal": "parent-credential-unknown"}, status_code=409)
+    source = sel.get("source")
+    account_org = source if isinstance(source, str) and source not in ("", "personal") \
+        else None
+    return account, account_org
+
+
+def _parent_carried(parent: dict, org: str) -> "session_launcher.CarriedCredentials | str":
+    """What a member carried in to start *parent* on this runner, read back
+    from the parent container's private ramfs under the filenames the
+    launcher delivered (``env.<NAME>``, ``vault.<entry>``, sign-ins), mapped
+    to the parent workspace's keys; or a refusal detail. The runner never
+    opens its own vault for it, and nothing comes from the request.
+
+    The values are the parent's ramfs as it is now, not as delivered: a
+    harness that refreshes its sign-in by rename leaves the newer token in
+    the container layer, so the child starts with the launch-time one (and
+    prompts for sign-in if the provider rotated it). Values are never
+    logged; :class:`CarriedCredentials`' repr names keys only."""
+    from agents import secret_ramfs
+    from agents import session_launcher as sl
+
+    try:
+        proj = workspace_settings._workspaces_in_org(org)[parent.get("project")]
+    except (KeyError, workspace_settings.WorkspaceSettingsError):
+        return f"the calling session's workspace {parent.get('project')!r} is not in {org}"
+    container = parent["tmux_name"]
+
+    def read(filename: str) -> bytes | None:
+        return secret_ramfs.read_secret_file(
+            container, filename, uid=secret_ramfs.SESSION_SECRET_UID) or None
+
+    credentials: dict[str, str] = {}
+    env: dict[str, str] = {}
+    signins: dict[str, bytes] = {}
+    _keys, host_names, _refusals = sl.carried_requirements(
+        proj.env, proj.env_from_host, proj.capabilities)
+    try:
+        bindings: list[tuple[str, str]] = []
+        for name, source in (proj.env or {}).items():
+            parsed = sl.parse_workspace_env_source(source) if isinstance(source, str) else None
+            if parsed is not None and parsed.kind == "credential" and parsed.valid:
+                bindings.append((name, parsed.locator))
+        for cap in proj.capabilities or ():
+            for name, source in getattr(cap, "env_bindings", {}).items():
+                if isinstance(source, str):
+                    parsed = sl.parse_capability_env_source(source)
+                    if parsed.kind == "credential" and parsed.valid:
+                        bindings.append((name, parsed.locator))
+        for name, key in bindings:
+            value = read(f"{sl.ENV_FILE_PREFIX}{name}")
+            if value is not None:
+                credentials[key] = value.decode("utf-8")
+        for link in getattr(proj, "vault_links", ()) or ():
+            value = read(f"{sl.VAULT_LINK_FILE_PREFIX}{link.vault}")
+            if value is not None:
+                credentials[link.key] = value.decode("utf-8")
+        if sl.GROK_API_KEY_ENV not in (proj.env or {}):
+            # A grok (xai mode) parent's key: the launcher injected the
+            # carried grok.api-key as env.XAI_API_KEY only when it held one.
+            value = read(f"{sl.ENV_FILE_PREFIX}{sl.GROK_API_KEY_ENV}")
+            if value is not None:
+                credentials[sl.GROK_VAULT_KEY] = value.decode("utf-8")
+        for name in dict.fromkeys([*host_names, "CLAUDE_CODE_OAUTH_TOKEN"]):
+            value = read(f"{sl.ENV_FILE_PREFIX}{name}")
+            if value is not None:
+                env[name] = value.decode("utf-8")
+        for filename in (sl.CLAUDE_BUNDLE_FILENAME, sl.CODEX_AUTH_FILENAME,
+                         sl.GROK_AUTH_FILENAME):
+            value = read(filename)
+            if value is not None:
+                signins[filename] = value
+    except secret_ramfs.ProvisionError as exc:
+        return f"the calling session's credentials could not be read back: {exc}"
+    except UnicodeDecodeError:
+        return "a credential the calling session holds is not text"
+    return sl.CarriedCredentials(credentials, env, signins)
+
+
+async def _carried_child_create(parent: dict, principal, launch: dict, harness: str,
+                                op: str, primer_text: str | None) -> JSONResponse:
+    """A child of a session a member carried in to this runner: the same
+    member's carried launch (:func:`_create_org_member_session`), carrying
+    exactly what the parent holds, owned by that member. A workspace key the
+    parent never held refuses there (credential-refused)."""
+    import base64
+
+    from agents import session_launcher as sl
+
+    carried = await asyncio.to_thread(_parent_carried, parent, principal.org)
+    if isinstance(carried, str):
+        return JSONResponse({"error": carried, "refusal": "credential-refused"},
+                            status_code=403)
+    signin = {"codex": sl.CODEX_AUTH_FILENAME, "grok": sl.GROK_AUTH_FILENAME}.get(harness)
+    sel = _parent_selection(parent)
+    source = sel.get("source")
+    shared = (isinstance(source, str) and source not in ("", "personal")
+              and isinstance(sel.get("account_id"), str) and sel["account_id"])
+    grok_key = harness == "grok" and sl.GROK_VAULT_KEY in carried.credentials
+    if signin and signin not in carried.signins and not shared and not grok_key:
+        # The member path checks only Claude's; for a child a missing
+        # sign-in always means it is not the parent's credential.
+        return JSONResponse({"error": f"this session holds no {harness} sign-in",
+                             "refusal": "credential-refused"}, status_code=403)
+    child = {**launch, "harness": harness, "operation_id": op,
+             "credentials": {
+                 "credentials": carried.credentials, "env": carried.env,
+                 "signins": {name: base64.b64encode(value).decode("ascii")
+                             for name, value in carried.signins.items()}}}
+    if shared:
+        # The organization's shared account (D10): opened from this runner's
+        # replica of the organization vault, as for the parent.
+        child["account"], child["account_org"] = sel["account_id"], source
+    if primer_text:
+        child["primer_text"] = primer_text
+    del carried
+    member = remote_api.RemoteCaller(remote_api.ORG, machine_pub=parent.get("home_machine"),
+                                     persona=parent["owner_persona"], org=principal.org)
+    return await _create_org_member_session(child, member)
 
 
 _fleet_launch_lock: asyncio.Lock | None = None
@@ -11221,12 +11523,17 @@ def _member_launch_credentials(proj, harness: str, model: str | None,
                         for name, value in signins.items()}}
 
 
-async def _launch_on_org_runner(body: dict, runner: dict) -> JSONResponse:
+async def _launch_on_org_runner(body: dict, runner: dict, *, primer_text: str | None = None,
+                                primer_org: str | None = None) -> JSONResponse:
     """The ``machine`` branch of api_session_create when it names an
     organization's runner (auto-1qj12): the launch carries this member's own
     credentials and goes to the runner over member-message/1 as the remote
     API's ``api`` op, where @remote and the runner's launch handler decide.
-    The request body holds secrets: it is never logged."""
+    The request body holds secrets: it is never logged.
+
+    ``primer_text`` is a primer the caller already resolved (a session's
+    launch resolves it in the session's organization); ``primer_org`` scopes
+    a ``graph://`` primer resolved here to that organization."""
     import base64
     import secrets as _secrets
 
@@ -11235,11 +11542,12 @@ async def _launch_on_org_runner(body: dict, runner: dict) -> JSONResponse:
     if body.get("type", "container") != "container" or not body.get("project"):
         return JSONResponse({"error": "a launch on a runner needs a workspace project "
                                       "(type 'container')"}, status_code=400)
-    primer_text = None
     if body.get("primer"):
         # Resolved HERE, in this member's own graph: the runner would resolve
         # a graph:// primer in its owner's graph, so only the text travels.
-        primer_text = await asyncio.to_thread(_resolve_primer_sync, str(body["primer"]))
+        primer_text = await asyncio.to_thread(
+            _resolve_primer_sync, str(body["primer"]),
+            **({"org": primer_org} if primer_org else {}))
         if not primer_text:
             return JSONResponse({"error": f"primer {body['primer']!r} could not be read here",
                                  "refusal": "primer-unresolved", "at": "local"}, status_code=400)

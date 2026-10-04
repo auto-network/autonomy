@@ -83,6 +83,10 @@ class RemoteRule:
     #: far route's reply: ``present(request, address, target, record,
     #: pieces) -> Response``. None relays it as it arrives.
     present: object = None
+    #: Whether an organization-bound caller here may forward to a runner of
+    #: its own organization (:func:`authorize_forward`). False keeps the
+    #: route's forward to callers with global authority.
+    org_bound_forward: bool = True
 
 
 @dataclass(frozen=True)
@@ -149,7 +153,8 @@ def target_of(request: Request) -> tuple[str, object] | None:
     return resolve(named) if named else None
 
 
-def authorize_forward(request: Request, target: tuple[str, object]) -> Response | None:
+def authorize_forward(request: Request, target: tuple[str, object], *,
+                      org_bound: bool = True) -> Response | None:
     """Whether THIS caller may send the request to *target*, decided before
     anything is forwarded (auto-3s3gi). The receiver runs the route as this
     machine -- a fleet target with the operator's global authority, an org
@@ -158,14 +163,16 @@ def authorize_forward(request: Request, target: tuple[str, object]) -> Response 
 
     * a fleet machine, or an unknown name: global operator authority;
     * an org runner: global authority, or an organization-bound principal of
-      that runner's organization.
+      that runner's organization -- unless *org_bound* is False (a route whose
+      forwarded body the runner would trust as this machine's member, such as
+      a session launch's credentials), which needs global authority too.
 
     ``None`` means authorized; otherwise the same refusal the handler would
     give (401 for compatibility traffic, 403 for an org-bound caller)."""
     from tools.dashboard import api_auth
 
     kind, where = target
-    if kind == ORG:
+    if kind == ORG and org_bound:
         principal = api_auth.principal_from_request(request)
         if principal.org_bound and principal.org and principal.org == where.get("org"):
             return None
@@ -352,12 +359,14 @@ def _matched_endpoint(scope, routes=None):
 
 
 def remote(*kinds: str, session_field: str | None = None,
-           check_is_runner: bool = False, check_is_owner: bool = False, present=None):
+           check_is_runner: bool = False, check_is_owner: bool = False, present=None,
+           org_bound_forward: bool = True):
     if not kinds or any(k not in (FLEET, ORG) for k in kinds):
         raise ValueError("remote() takes 'fleet' and/or 'org'")
     if check_is_owner and not session_field:
         raise ValueError("check_is_owner needs session_field")
-    rule = RemoteRule(tuple(kinds), session_field, check_is_runner, check_is_owner, present)
+    rule = RemoteRule(tuple(kinds), session_field, check_is_runner, check_is_owner, present,
+                      org_bound_forward)
 
     def decorate(fn):
         @functools.wraps(fn)
@@ -373,12 +382,14 @@ def remote(*kinds: str, session_field: str | None = None,
                     target = await asyncio.to_thread(resolve, machine)
                     if target is None:
                         return await fn(request)
-                    refused = authorize_forward(request, target)
+                    refused = authorize_forward(request, target,
+                                                org_bound=rule.org_bound_forward)
                     return refused if refused is not None else await forward(
                         request, target, present=rule.present, address=address)
                 target = await asyncio.to_thread(target_of, request)
                 if target is not None:
-                    refused = authorize_forward(request, target)
+                    refused = authorize_forward(request, target,
+                                                org_bound=rule.org_bound_forward)
                     return refused if refused is not None else await forward(request, target)
                 return await fn(request)
             refused = await enforce(rule, request, caller)

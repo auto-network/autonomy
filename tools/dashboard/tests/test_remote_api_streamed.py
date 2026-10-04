@@ -214,7 +214,7 @@ def _wiring(monkeypatch):
     monkeypatch.setattr(scc, "_inbound_slots", None)
     connector_link.register("session-control", scc.answer)
     connector_link.register("member-message", mmc.answer)
-    monkeypatch.setattr(remote_api, "authorize_forward", lambda request, target: None)
+    monkeypatch.setattr(remote_api, "authorize_forward", lambda request, target, **_: None)
     sse_state["sent"] = 0
 
 

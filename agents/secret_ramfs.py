@@ -329,6 +329,72 @@ def destroy_secret_file(
         )
 
 
+#: The largest delivered file :func:`read_secret_file` hands back.
+MAX_SECRET_READ_BYTES = 1024 * 1024
+
+
+def read_secret_file(
+    container: str, filename: str, *, uid: int = SESSION_SECRET_UID, timeout: int = 10,
+) -> bytes | None:
+    """Read ONE delivered file back from *container*'s private ramfs: the
+    credential a session was started with, for a child it launches on this
+    runner (the runner keeps no copy after delivery).
+
+    Same helper launch as :func:`destroy_secret_file`, addressed by exact
+    (container, filename), never enumerating or mounting. The read itself
+    runs as the session uid (``nsenter -S/-G``), not root: ``/run/secrets``
+    and its files belong to the session, which may have replaced any entry
+    with a symlink, FIFO or device, so a root read could hand back a file
+    the session cannot read. Only a regular, non-symlink file is read, and
+    at most ``MAX_SECRET_READ_BYTES``. The values returned are therefore
+    ones the session could already read -- what it holds now, not a
+    runner-verified copy of what was delivered.
+
+    None when the container is gone or the file is absent. Raises
+    :class:`ProvisionError` for anything else (not a regular file, too
+    large, the helper failed); the error never carries file content.
+    """
+    _validated_name("container", container)
+    _validated_name("filename", filename)
+    try:
+        pid = _container_pid(container)
+    except ProvisionError:
+        return None  # container gone -> its private mount and files with it
+    image = _container_image(container)
+    path = f"{SESSION_SECRET_DST}/{filename}"
+    script = (
+        f'f="{path}"; [ -e "$f" ] || [ -L "$f" ] || exit 2; '
+        f'[ -f "$f" ] && [ ! -L "$f" ] || exit 5; '
+        f'exec head -c {MAX_SECRET_READ_BYTES + 1} -- "$f"'
+    )
+    try:
+        r = subprocess.run(
+            ["docker", "run", "--rm", "--user", "0", "--privileged", "--pid=host",
+             "--entrypoint", "nsenter", image,
+             "-t", str(pid), "-m", "-S", str(int(uid)), "-G", str(int(uid)),
+             "--", "sh", "-c", script],
+            capture_output=True, timeout=timeout,
+        )
+    except subprocess.TimeoutExpired:
+        raise ProvisionError(
+            f"secret read of {filename!r} in {container!r} timed out") from None
+    if r.returncode == 2:
+        return None
+    if r.returncode == 5:
+        raise ProvisionError(
+            f"secret read refused: {filename!r} in {container!r} is not a regular file")
+    if r.returncode != 0:
+        raise ProvisionError(
+            f"secret read of {filename!r} in {container!r} failed (rc={r.returncode}): "
+            f"{(r.stderr or b'').decode(errors='replace').strip()[:200]}"
+        )
+    if len(r.stdout) > MAX_SECRET_READ_BYTES:
+        raise ProvisionError(
+            f"secret read refused: {filename!r} in {container!r} exceeds "
+            f"{MAX_SECRET_READ_BYTES} bytes")
+    return r.stdout
+
+
 def daemon_missing(paths: list) -> "list | None":
     """The subset of *paths* that do NOT exist in the frame the Docker daemon
     binds a ``--mount`` source from — or ``None`` if the check could not be run,

@@ -132,6 +132,22 @@ def test_an_org_session_reaches_only_its_own_orgs_runner(monkeypatch, forwarded)
     assert forwarded == [("org", "x-org", "/api/session/send")]
 
 
+def test_an_org_session_cannot_forward_a_session_launch_to_its_own_runner(
+        monkeypatch, forwarded):
+    """A forwarded launch body reaches the runner as this machine's member,
+    whose ``credentials`` the runner trusts: a session launches on a runner
+    only through the body ``machine``, on its own credential. Other routes
+    still forward to the session's own organization's runner."""
+    runner = {"org": "x-org", "persona_pub": "c1" * 32, "machine_pub": MACHINE}
+    monkeypatch.setattr(remote_api, "target_of", lambda request: (remote_api.ORG, runner))
+    response = _call("POST", "/api/session/create", _org("x-org"))
+    assert response.status_code == 403 and forwarded == []
+    assert _call("POST", "/api/session/send", _org("x-org")).status_code == 200
+    assert forwarded == [("org", "x-org", "/api/session/send")]
+    assert _call("POST", "/api/session/create", OPERATOR).status_code == 200
+    assert forwarded[-1] == ("org", "x-org", "/api/session/create")
+
+
 def test_an_unknown_name_needs_authority_before_it_is_named_unknown(monkeypatch, forwarded):
     monkeypatch.setattr(remote_api, "target_of", lambda request: ("unknown", "nowhere"))
     assert _call("GET", "/api/dispatch/limits", _org("alpha")).status_code == 403
