@@ -1399,7 +1399,11 @@ async def post_register_options(request: Request) -> JSONResponse:
     options = generate_registration_options(
         rp_id=rp_id,
         rp_name=RP_NAME,
-        user_id=bytes.fromhex(personal.payload["root_pub"]),
+        # A fresh, unpublished user handle for every passkey, never the root
+        # public key: no other relying party can register a passkey under the
+        # same handle. Nothing server-side reads the handle back; sign-in
+        # matches credential ids.
+        user_id=secrets.token_bytes(32),
         user_name=personal.payload.get("display_name") or "you",
         user_display_name=personal.payload.get("display_name") or "you",
         # A passkey proper: discoverable on the device, user-verified

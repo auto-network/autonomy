@@ -657,6 +657,21 @@ def test_options_rp_id_localhost(env, root):
     assert sel["userVerification"] == "required"
 
 
+def test_options_user_handle_is_fresh_and_not_the_root_key(env, root):
+    """Every enrollment gets its own random user handle, never the public
+    root key, so no other relying party can register under the same handle."""
+    import base64
+
+    _store_identity(env, root)
+    handles = []
+    for _ in range(2):
+        user_id = env.post("/api/identity/passkey/register-options", json={}).json()["options"]["user"]["id"]
+        handles.append(base64.urlsafe_b64decode(user_id + "=" * (-len(user_id) % 4)))
+    assert len(handles[0]) == 32 and len(handles[1]) == 32
+    assert handles[0] != handles[1]
+    assert root.public_hex not in {h.hex() for h in handles}
+
+
 def test_options_rp_id_follows_ts_net_host(env, root):
     """The SAME dashboard must mint domain-bound credentials for the
     host the browser is actually on — localhost and the .ts.net name."""
