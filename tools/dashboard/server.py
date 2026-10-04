@@ -13118,7 +13118,13 @@ def _terminal_refused(request):
     operator authority -- the browser's dashboard session -- as /ws/terminal
     did behind the human gate; a remote caller was decided before forwarding
     (remote_api.authorize_forward) and arrives proved."""
-    if (getattr(request, "scope", None) or {}).get(remote_api.SCOPE_KEY) is not None:
+    caller = (getattr(request, "scope", None) or {}).get(remote_api.SCOPE_KEY)
+    if caller is not None:
+        # A fleet machine forwarding for an organization-bound caller (an
+        # agent's bearer) gets no terminal, as that bearer gets none locally
+        # (decision graph://ed11c7dc-c52).
+        if caller.kind == remote_api.FLEET and caller.org:
+            return api_auth.require_global_api_authority(request)
         return None
     return api_auth.require_global_api_authority(request)
 
@@ -13628,6 +13634,9 @@ async def api_design_create(request):
     return JSONResponse({"id": rev_id}, status_code=201)
 
 
+# Readable from another machine, limited to the caller's organization
+# (decision graph://ed11c7dc-c52): the handler hides other organizations'.
+@remote_api.remote("fleet", "org", org_scoped=True)
 async def api_design_poll(request):
     """Poll design revision status. 202 while pending, 200 with results when completed."""
     rev_id, err = _resolve_design_id_or_error(request.path_params["id"])
@@ -13654,7 +13663,9 @@ async def api_design_poll(request):
     })
 
 
-@remote_api.remote("fleet")
+# Readable from another machine, limited to the caller's organization
+# (decision graph://ed11c7dc-c52): the handler hides other organizations'.
+@remote_api.remote("fleet", "org", org_scoped=True)
 async def api_design_get(request):
     """Get full design revision data for gallery rendering."""
     rev_id, err = _resolve_design_id_or_error(request.path_params["id"])

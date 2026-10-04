@@ -419,6 +419,12 @@ class ApiIdentityMiddleware:
 
         caller = request.scope.get(remote_api.SCOPE_KEY)
         if caller is not None:
+            if caller.kind == remote_api.FLEET and caller.org:
+                # A fleet machine forwarding for an organization-bound caller
+                # of its own: limited to that organization, never global
+                # (decision graph://ed11c7dc-c52).
+                return ApiPrincipal(ApiPrincipalKind.REMOTE_MEMBER, subject=caller.machine_pub,
+                                    org=caller.org), caller.org
             if caller.kind == remote_api.FLEET:
                 return ApiPrincipal(ApiPrincipalKind.REMOTE_MACHINE,
                                     subject=caller.machine_pub), header_org

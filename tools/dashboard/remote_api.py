@@ -87,12 +87,24 @@ class RemoteRule:
     #: its own organization (:func:`authorize_forward`). False keeps the
     #: route's forward to callers with global authority.
     org_bound_forward: bool = True
+    #: The handler scopes everything it reads or does by the caller's
+    #: organization (``caller_org_scope_hides``) and never reads a fleet
+    #: caller as the operator, so an organization-scoped forward from a fleet
+    #: machine may run it (decision graph://ed11c7dc-c52). Opt-in only: a
+    #: route without it is the operator's, whatever else it admits. A route
+    #: that also names a session (``session_field``) is checked against that
+    #: session's organization in :func:`enforce`.
+    org_scoped: bool = False
 
 
 @dataclass(frozen=True)
 class RemoteCaller:
     """Who the handshake proved: ``fleet`` (a roster machine of this
-    operator) or ``org`` (a confirmed member persona of ``org``)."""
+    operator) or ``org`` (a confirmed member persona of ``org``). A ``fleet``
+    caller with an ``org`` is that machine forwarding for an
+    organization-bound caller of its own (an agent's session bearer): it runs
+    limited to that organization, never with the operator's authority
+    (decision graph://ed11c7dc-c52)."""
 
     kind: str
     machine_pub: str
@@ -153,8 +165,32 @@ def target_of(request: Request) -> tuple[str, object] | None:
     return resolve(named) if named else None
 
 
+def scoped_fleet_allowed(rule: RemoteRule | None) -> bool:
+    """Whether an organization-scoped forward from a fleet machine may run a
+    route with *rule*: one that declared ``org_scoped`` (never a launch or
+    runner route). Opt-in, so a handler that reads a fleet caller as the
+    operator (the terminal, CrossTalk delivery, session create) is never
+    reached this way by omission."""
+    return (rule is not None and rule.org_scoped and ORG in rule.kinds
+            and rule.org_bound_forward and not rule.check_is_runner)
+
+
+def acting_org_for(request: Request, target: tuple[str, object]) -> str | None:
+    """The organization a forward to a fleet machine is limited to: the
+    caller's, when it is organization-bound; None for the operator."""
+    from tools.dashboard import api_auth
+
+    if target[0] != FLEET:
+        return None
+    principal = api_auth.principal_from_request(request)
+    if principal.global_authority or not principal.org_bound:
+        return None
+    return principal.org or None
+
+
 def authorize_forward(request: Request, target: tuple[str, object], *,
-                      org_bound: bool = True) -> Response | None:
+                      org_bound: bool = True,
+                      rule: RemoteRule | None = None) -> Response | None:
     """Whether THIS caller may send the request to *target*, decided before
     anything is forwarded (auto-3s3gi). The receiver runs the route as this
     machine -- a fleet target with the operator's global authority, an org
@@ -166,6 +202,10 @@ def authorize_forward(request: Request, target: tuple[str, object], *,
       that runner's organization -- unless *org_bound* is False (a route whose
       forwarded body the runner would trust as this machine's member, such as
       a session launch's credentials), which needs global authority too.
+    * a fleet machine, for an organization-bound principal: when the route
+      (*rule*) admits a scoped forward (:func:`scoped_fleet_allowed`). The
+      forward then carries the principal's organization and the far machine
+      runs it limited to that organization (decision graph://ed11c7dc-c52).
 
     ``None`` means authorized; otherwise the same refusal the handler would
     give (401 for compatibility traffic, 403 for an org-bound caller)."""
@@ -176,14 +216,17 @@ def authorize_forward(request: Request, target: tuple[str, object], *,
         principal = api_auth.principal_from_request(request)
         if principal.org_bound and principal.org and principal.org == where.get("org"):
             return None
+    if kind == FLEET and acting_org_for(request, target) and scoped_fleet_allowed(rule):
+        return None
     return api_auth.require_global_api_authority(request)
 
 
 #: Reply content types a forwarded response may keep; any other becomes
 #: application/octet-stream, so a remote machine cannot serve HTML or script
-#: on this dashboard's origin.
+#: on this dashboard's origin. Raster images carry no script (SVG, which can,
+#: is not among them), so a design's thumbnail renders from any machine.
 SAFE_CONTENT_TYPES = ("application/json", "text/plain", "text/event-stream",
-                      "application/octet-stream")
+                      "application/octet-stream", "image/png", "image/jpeg", "image/webp")
 
 
 def _reply_headers(headers) -> dict:
@@ -204,7 +247,7 @@ def _reply_headers(headers) -> dict:
 
 async def call(target: tuple[str, object], method: str, path: str, *, query: str = "",
                body=None, headers: dict | None = None,
-               timeout: float = DISPATCH_TIMEOUT_S + 5):
+               timeout: float = DISPATCH_TIMEOUT_S + 5, acting_org: str | None = None):
     """Run *method* *path* on *target* through the ``api`` operation:
     ``(record, pieces)``, the reply record (``result: {status, headers}``,
     or a typed refusal) and the response body as it arrives (None on a
@@ -217,6 +260,8 @@ async def call(target: tuple[str, object], method: str, path: str, *, query: str
     kind, where = target
     payload = {"method": method, "path": path, "query": query,
                "headers": {k: v for k, v in (headers or {}).items() if k in REQUEST_HEADERS}}
+    if acting_org and kind == FLEET:
+        payload["acting_org"] = acting_org
     if body == b"":
         body = None
     if kind == FLEET:
@@ -260,7 +305,8 @@ def refused_response(record: dict) -> JSONResponse:
 
 
 async def forward(request: Request, target: tuple[str, object], *,
-                  present=None, address: str | None = None) -> Response:
+                  present=None, address: str | None = None,
+                  acting_org: str | None = None) -> Response:
     """Run *request* on *target* and answer with its response as it
     arrives (or as *present* renders it, for a ``name@machine`` address)."""
     kind, where = target
@@ -275,7 +321,7 @@ async def forward(request: Request, target: tuple[str, object], *,
              if k != TARGET_PARAM]
     record, pieces = await call(target, request.method, request.url.path,
                                 query=urlencode(query), body=_body_of(request),
-                                headers=dict(request.headers))
+                                headers=dict(request.headers), acting_org=acting_org)
     if present is not None:
         return await present(request, address, target, record, pieces)
     if not record.get("ok") or pieces is None:
@@ -360,13 +406,15 @@ def _matched_endpoint(scope, routes=None):
 
 def remote(*kinds: str, session_field: str | None = None,
            check_is_runner: bool = False, check_is_owner: bool = False, present=None,
-           org_bound_forward: bool = True):
+           org_bound_forward: bool = True, org_scoped: bool = False):
     if not kinds or any(k not in (FLEET, ORG) for k in kinds):
         raise ValueError("remote() takes 'fleet' and/or 'org'")
     if check_is_owner and not session_field:
         raise ValueError("check_is_owner needs session_field")
+    if org_scoped and ORG not in kinds:
+        raise ValueError("org_scoped needs the 'org' kind")
     rule = RemoteRule(tuple(kinds), session_field, check_is_runner, check_is_owner, present,
-                      org_bound_forward)
+                      org_bound_forward, org_scoped)
 
     def decorate(fn):
         @functools.wraps(fn)
@@ -383,14 +431,16 @@ def remote(*kinds: str, session_field: str | None = None,
                     if target is None:
                         return await fn(request)
                     refused = authorize_forward(request, target,
-                                                org_bound=rule.org_bound_forward)
+                                                org_bound=rule.org_bound_forward, rule=rule)
                     return refused if refused is not None else await forward(
-                        request, target, present=rule.present, address=address)
+                        request, target, present=rule.present, address=address,
+                        acting_org=acting_org_for(request, target))
                 target = await asyncio.to_thread(target_of, request)
                 if target is not None:
                     refused = authorize_forward(request, target,
-                                                org_bound=rule.org_bound_forward)
-                    return refused if refused is not None else await forward(request, target)
+                                                org_bound=rule.org_bound_forward, rule=rule)
+                    return refused if refused is not None else await forward(
+                        request, target, acting_org=acting_org_for(request, target))
                 return await fn(request)
             refused = await enforce(rule, request, caller)
             return refused if refused is not None else await fn(request)
@@ -462,7 +512,24 @@ async def enforce(rule: RemoteRule, request: Request, caller: RemoteCaller) -> R
     """The one enforcement point, before the handler runs."""
     if caller.kind not in rule.kinds:
         return _refuse(SCOPE_REFUSED, 403, "this route is not open to this caller")
+    if caller.kind == FLEET and caller.org is None:
+        return None
     if caller.kind == FLEET:
+        # A fleet machine forwarding for an organization-bound caller: only
+        # routes that admit it, and only that organization's sessions. No
+        # runner check (this is the operator's own machine) and no owner
+        # check (the session's owner is the same operator).
+        if not scoped_fleet_allowed(rule):
+            return _refuse(SCOPE_REFUSED, 403,
+                           "this route is not open to an organization-scoped caller")
+        if rule.session_field:
+            from tools.dashboard import session_presence
+            from tools.dashboard.dao import dashboard_db
+
+            name = await _session_name(request, rule.session_field)
+            row = await asyncio.to_thread(dashboard_db.get_session, name) if name else None
+            if row is None or session_presence.session_org(row) != caller.org:
+                return _refuse(NO_SUCH_SESSION, 404, name or "no session named")
         return None
     if rule.check_is_runner:
         from tools.dashboard import org_runners
@@ -513,6 +580,9 @@ async def dispatch(app, payload: dict, caller: RemoteCaller, request_body=None):
         return scc.refusal(ROUTE_NOT_REMOTE, f"{method} {path} cannot run remotely")
     if caller.kind not in rule.kinds:
         return scc.refusal(SCOPE_REFUSED, f"{method} {path} is not open to a {caller.kind} caller")
+    if caller.kind == FLEET and caller.org and not scoped_fleet_allowed(rule):
+        return scc.refusal(SCOPE_REFUSED,
+                           f"{method} {path} is not open to an organization-scoped caller")
 
     reply = _StreamedResponse(app, scope, request_body)
     refused = await reply.start()
@@ -647,7 +717,10 @@ def fleet_op(app):
     session:control handshake proved."""
 
     async def op(body: dict, peer: str, request_body=None) -> dict:
-        return await dispatch(app, body, RemoteCaller(FLEET, machine_pub=peer), request_body)
+        acting = body.get("acting_org") if isinstance(body, dict) else None
+        org = acting if isinstance(acting, str) and acting else None
+        return await dispatch(app, body, RemoteCaller(FLEET, machine_pub=peer, org=org),
+                              request_body)
 
     return op
 

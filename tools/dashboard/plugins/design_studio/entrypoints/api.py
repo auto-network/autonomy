@@ -11,6 +11,8 @@ from typing import Any
 from urllib.parse import quote
 
 from starlette.requests import Request
+
+from tools.dashboard import remote_api
 from starlette.responses import FileResponse, JSONResponse
 from starlette.routing import Route
 
@@ -449,6 +451,10 @@ def _summarize(series: list[dict]) -> dict:
     }
 
 
+# Readable from the operator's other machines and organization members'
+# dashboards, limited to the caller's organization (decision
+# graph://ed11c7dc-c52): the handler hides other organizations' designs.
+@remote_api.remote("fleet", "org", org_scoped=True)
 async def list_designs(request: Request) -> JSONResponse:
     query = (request.query_params.get("q") or "").strip()
     statuses = _status_filter(request.query_params.get("status"))
@@ -483,7 +489,10 @@ async def list_designs(request: Request) -> JSONResponse:
     })
 
 
-@remote_api.remote("fleet")
+# Readable from the operator's other machines and organization members'
+# dashboards, limited to the caller's organization (decision
+# graph://ed11c7dc-c52): the handler hides other organizations' designs.
+@remote_api.remote("fleet", "org", org_scoped=True)
 async def get_design_series(request: Request) -> JSONResponse:
     design_id = request.path_params["design_id"]
     rows = [
@@ -524,6 +533,10 @@ def _share_state(series: dict, revisions: list[dict]) -> dict:
         return {"shared": False, "grants": [], "error": "share state unavailable"}
 
 
+# A design's thumbnail, from any of the operator's machines or an organization
+# member's dashboard, limited to the caller's organization (decision
+# graph://ed11c7dc-c52): the handler hides other organizations'.
+@remote_api.remote("fleet", "org", org_scoped=True)
 async def get_revision_thumbnail(request: Request):
     revision_id = request.path_params["revision_id"]
     # Org-scope: another org's thumbnail is the same 404 as a missing one.
