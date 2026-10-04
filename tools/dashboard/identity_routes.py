@@ -55,6 +55,7 @@ import logging
 import os
 import re
 import secrets
+import uuid
 import tempfile
 import time
 
@@ -1761,7 +1762,7 @@ async def post_ceremony_error(request: Request) -> JSONResponse:
             with settings_ops.identity_write_context():
                 settings_ops.append_log_entries(
                     CLIENT_ERROR_SET_ID, CLIENT_ERROR_REVISION,
-                    [(secrets.token_hex(16), entry)], org=None,
+                    [(str(uuid.uuid4()), entry)], org=None,
                 )
                 members = list(settings_ops.read_owned_set(
                     CLIENT_ERROR_SET_ID, org=None).members)
