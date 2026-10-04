@@ -156,11 +156,16 @@ describe('templates', () => {
     assert.match(card, /x-if="!s\.machine && window\.Autonomy && window\.Autonomy\.lifecycle && window\.Autonomy\.lifecycle\.inlineAction/);
   });
 
-  it('the viewer hides Escape, Ctrl-B and the terminal for a remote session', () => {
+  it('the viewer hides only the terminal for a remote session', () => {
+    // Escape, Ctrl-B and the label are @remote routes: name@machine reaches
+    // the session's own machine (parity board, test_session_parity.py). The
+    // terminal needs a two-way stream no route provides yet.
     const view = fs.readFileSync(SESSIONS_HTML.replace('sessions.html', 'session-view.html'), 'utf8');
-    assert.equal((view.match(/x-if="!isRemote && _tmuxSession && isLive/g) || []).length, 3);
+    assert.equal((view.match(/x-if="!isRemote && _tmuxSession && isLive/g) || []).length, 1);
+    assert.match(view, /x-if="!isRemote && _tmuxSession && isLive">\s*<button class="sv-term-toggle"\s*:class/);
     const js = fs.readFileSync(SESSIONS_HTML.replace('templates/pages/sessions.html', 'static/js/pages/session-viewer.js'), 'utf8');
-    assert.equal((js.match(/\|\| this\.isRemote\) return;/g) || []).length, 4);
+    assert.equal((js.match(/this\.isRemote\) return;/g) || []).length, 1);
+    assert.match(js, /this\._tmuxSession \|\| this\.isRemote\) return;  \/\/ guard: nothing to attach to here/);
   });
 });
 

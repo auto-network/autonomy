@@ -7871,6 +7871,7 @@ async def api_agent_test_leases(request):
     return JSONResponse(result, status_code=status_code)
 
 
+@remote_api.remote("fleet", "org", session_field="tmux_name", check_is_owner=True)
 async def api_session_interrupt(request):
     """Send Escape key to a tmux session to interrupt a running tool.
 
@@ -7898,6 +7899,7 @@ async def api_session_interrupt(request):
     return JSONResponse({"ok": True})
 
 
+@remote_api.remote("fleet", "org", session_field="tmux_name", check_is_owner=True)
 async def api_session_background(request):
     """Send Ctrl-B to a tmux session to background a running task.
 
@@ -8226,6 +8228,7 @@ def _resolve_session_output(tmux_name: str, rel_path: str) -> "Path | None":
     return None
 
 
+@remote_api.remote("fleet", "org", session_field="tmux_name", check_is_owner=True)
 async def api_session_label(request):
     """Set or clear the user-facing label for a session.
 

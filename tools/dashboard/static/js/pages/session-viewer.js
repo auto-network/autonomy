@@ -2604,9 +2604,8 @@
 
       saveLabel(event) {
         var store = Alpine.store('sessions')[this.sessionKey];
-        // Label, Escape, Ctrl-B and the terminal are this dashboard's own
-        // tmux endpoints; a session on another fleet machine has none here.
-        if (!store || !this.sessionKey || !store.isLive || this.isRemote) return;
+        // name@machine reaches the session's own machine (@remote route).
+        if (!store || !this.sessionKey || !store.isLive) return;
         var newLabel = (event.target.textContent || '').trim();
         if (newLabel === this.sessionKey) newLabel = '';
         if (newLabel === (store.label || '')) return;
@@ -2861,7 +2860,7 @@
 
       async interrupt() {
         var tmux = this._tmuxSession;
-        if (!tmux || this.isRemote) return;
+        if (!tmux) return;
         try {
           await fetch('/api/session/' + encodeURIComponent(tmux) + '/interrupt', {
             method: 'POST',
@@ -2877,7 +2876,7 @@
 
       async background() {
         var tmux = this._tmuxSession;
-        if (!tmux || this.isRemote) return;
+        if (!tmux) return;
         try {
           await fetch('/api/session/' + encodeURIComponent(tmux) + '/background', {
             method: 'POST',
