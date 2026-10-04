@@ -14,7 +14,7 @@ from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse
 from starlette.routing import Route
 
-from tools.dashboard import api_auth
+from tools.dashboard import api_auth, remote_api
 
 _CATALOG_CACHE_TTL_SECONDS = 10
 _SCREENSHOT_CACHE_TTL_SECONDS = 10
@@ -483,6 +483,7 @@ async def list_designs(request: Request) -> JSONResponse:
     })
 
 
+@remote_api.remote("fleet")
 async def get_design_series(request: Request) -> JSONResponse:
     design_id = request.path_params["design_id"]
     rows = [

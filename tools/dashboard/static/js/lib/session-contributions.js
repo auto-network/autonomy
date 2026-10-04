@@ -27,6 +27,40 @@
     return out;
   }
 
+  // {id: rows} for *ids*, all on *machine* ('' = this one); null on failure.
+  // Remote rows' links open on that machine's data (?machine=).
+  async function fetchBatch(ids, machine) {
+    var bare = ids.map(function (id) { return machine ? id.slice(0, id.lastIndexOf('@')) : id; });
+    var fetcher = (window.Autonomy && window.Autonomy.fetch) || window.fetch;
+    var response = await fetcher('/api/session-contributions'
+                                 + (machine ? '?_machine=' + encodeURIComponent(machine) : ''), {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({session_ids: bare}),
+    });
+    if (!response.ok) return null;
+    var body = await response.json();
+    var sessions = body && body.sessions && typeof body.sessions === 'object' ? body.sessions : {};
+    var out = {};
+    ids.forEach(function (id, i) {
+      var rows = Array.isArray(sessions[bare[i]]) ? sessions[bare[i]] : [];
+      out[id] = machine ? rows.map(function (row) { return onMachine(row, machine); }) : rows;
+    });
+    return out;
+  }
+
+  // from_session names a session on THIS machine to the page it opens; for
+  // a session elsewhere it would name the wrong one, so it is dropped.
+  function onMachine(row, machine) {
+    if (!row || typeof row.href !== 'string' || row.href.charAt(0) !== '/') return row;
+    var q = row.href.indexOf('?');
+    var pathPart = q === -1 ? row.href : row.href.slice(0, q);
+    var params = new URLSearchParams(q === -1 ? '' : row.href.slice(q + 1));
+    params.delete('from_session');
+    params.set('machine', machine);
+    return Object.assign({}, row, { href: pathPart + '?' + params.toString() });
+  }
+
   var api = {
     async load(sessionIds, options) {
       var force = !!(options && options.force);
@@ -36,23 +70,26 @@
       if (!ids.length) return;
       ids.forEach(function (id) { inFlight[id] = true; });
       try {
-        var fetcher = (window.Autonomy && window.Autonomy.fetch) || window.fetch;
-        var response = await fetcher('/api/session-contributions', {
-          method: 'POST',
-          headers: {'Content-Type': 'application/json'},
-          body: JSON.stringify({session_ids: ids}),
+        // A session elsewhere (name@machine) is asked of its own machine:
+        // its designs and links live there. One request per machine.
+        var byMachine = {};
+        ids.forEach(function (id) {
+          var at = id.lastIndexOf('@');
+          var machine = at > 0 ? id.slice(at + 1) : '';
+          (byMachine[machine] = byMachine[machine] || []).push(id);
         });
-        if (!response.ok) return;
-        var body = await response.json();
-        var sessions = body && body.sessions && typeof body.sessions === 'object'
-          ? body.sessions
-          : {};
+        var results = await Promise.all(Object.keys(byMachine).map(function (machine) {
+          return fetchBatch(byMachine[machine], machine);
+        }));
         var target = store();
         if (!target) return;
         var next = Object.assign({}, target.bySession || {});
-        ids.forEach(function (id) {
-          next[id] = Array.isArray(sessions[id]) ? sessions[id] : [];
-          loaded[id] = true;
+        results.forEach(function (got) {
+          if (!got) return;
+          Object.keys(got).forEach(function (id) {
+            next[id] = got[id];
+            loaded[id] = true;
+          });
         });
         target.bySession = next;
       } catch (_) {

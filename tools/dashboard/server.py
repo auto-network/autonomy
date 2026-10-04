@@ -13269,6 +13269,7 @@ async def api_design_poll(request):
     })
 
 
+@remote_api.remote("fleet")
 async def api_design_get(request):
     """Get full design revision data for gallery rendering."""
     rev_id, err = _resolve_design_id_or_error(request.path_params["id"])
@@ -22682,6 +22683,7 @@ async def api_plugins(request):
     return JSONResponse({"plugins": out})
 
 
+@remote_api.remote("fleet")
 async def api_session_contributions(request):
     """Aggregate enabled plugin chrome for a batch of session ids.
 

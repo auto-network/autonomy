@@ -104,7 +104,25 @@ class ParitySim:
         mp.setattr(session_presence, "read_presence", self._presence)
         _install_loopback(mp, self.app, self.calls)
         self.tmux = FakeTmux().install(mp)
+        self._signed_in(mp)
         return self
+
+    @staticmethod
+    def _signed_in(monkeypatch) -> None:
+        """The browser is the operator, signed in to this dashboard (a
+        dashboard-session cookie); routes that need a credential get it.
+        A remote call keeps the principal its handshake proved."""
+        from tools.dashboard import api_auth
+
+        real = api_auth.principal_from_request
+        operator = api_auth.ApiPrincipal(api_auth.ApiPrincipalKind.OPERATOR_COOKIE,
+                                         subject="operator")
+
+        def principal(request):
+            got = real(request)
+            return operator if got.kind is api_auth.ApiPrincipalKind.COMPATIBILITY else got
+
+        monkeypatch.setattr(api_auth, "principal_from_request", principal)
 
     def _presence(self, **_kwargs) -> list[dict]:
         """Every live local session, as SJC's presence rows would list it:
@@ -153,7 +171,8 @@ class ParitySim:
                                                 {**(headers or {}), "content-type": ctype})
             return Answer(status, hdrs, out)
         if body is not None:
-            body = json.loads(json.dumps(body).replace("{s}", address))
+            body = json.loads(json.dumps(body).replace("{s}", address)
+                              .replace("{n}", name or self.session))
         status, hdrs, out = await remote_loopback.http(
             self.app, method, path, body=body, headers=headers)
         return Answer(status, hdrs, out)

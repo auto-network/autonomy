@@ -10,6 +10,21 @@
     return /^[A-Za-z0-9._-]{1,160}$/.test(value) ? value : '';
   }
 
+  // A design lives in the database of the machine whose session made it.
+  // ?machine=<machine> (a session elsewhere's Design Studio button) reads it
+  // there: the page loads here, its data comes from that machine (@remote).
+  function _machineFromQuery() {
+    var value = new URLSearchParams(window.location.search || '').get('machine') || '';
+    value = value.trim();
+    return /^[A-Za-z0-9._-]{1,128}$/.test(value) ? value : '';
+  }
+
+  function _onMachine(url) {
+    var machine = _machineFromQuery();
+    if (!machine) return url;
+    return url + (url.indexOf('?') === -1 ? '?' : '&') + '_machine=' + encodeURIComponent(machine);
+  }
+
   function _revisionIdFromPath() {
     var m = window.location.pathname.match(/^\/design\/(.+)$/);
     return m ? m[1] : '';
@@ -282,7 +297,7 @@
           var gen = ++this._loadGen;
           this.state = 'loading';
           try {
-            var resp = await fetch('/api/design/' + this.revisionId + '/full');
+            var resp = await fetch(_onMachine('/api/design/' + this.revisionId + '/full'));
             if (this._destroyed || gen !== this._loadGen) return;  // navigated/destroyed mid-fetch
             var data = await resp.json();
             if (this._destroyed || gen !== this._loadGen) return;
@@ -425,7 +440,7 @@
           var gen = ++this._seriesGen;
           try {
             var fetcher = (window.Autonomy && window.Autonomy.fetch) || window.fetch;
-            var res = await fetcher('/api/design-studio/designs/' + encodeURIComponent(this.designId));
+            var res = await fetcher(_onMachine('/api/design-studio/designs/' + encodeURIComponent(this.designId)));
             if (this._destroyed || gen !== this._seriesGen || !res.ok) return;
             var data = await res.json();
             if (this._destroyed || gen !== this._seriesGen) return;
@@ -557,7 +572,7 @@
           if (newRevisionId === this.revisionId) return;
           var gen = ++this._loadGen;
           try {
-            var resp = await fetch('/api/design/' + newRevisionId + '/full');
+            var resp = await fetch(_onMachine('/api/design/' + newRevisionId + '/full'));
             if (this._destroyed || gen !== this._loadGen) return;  // navigated/destroyed mid-fetch
             var data = await resp.json();
             if (this._destroyed || gen !== this._loadGen) return;
@@ -593,9 +608,10 @@
 
             // Update URL without navigation
             var nextPath = '/design/' + newRevisionId;
-            if (this.linkedSessionMode) {
-              nextPath += '?from_session=' + encodeURIComponent(this.linkedSessionId);
-            }
+            var nextQuery = new URLSearchParams();
+            if (this.linkedSessionMode) nextQuery.set('from_session', this.linkedSessionId);
+            if (_machineFromQuery()) nextQuery.set('machine', _machineFromQuery());
+            if (nextQuery.toString()) nextPath += '?' + nextQuery.toString();
             history.pushState({}, '', nextPath);
           } catch (e) {
             console.error('[designPage] revision swap failed', e);

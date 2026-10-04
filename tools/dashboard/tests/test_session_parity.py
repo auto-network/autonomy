@@ -98,9 +98,10 @@ ROWS = [
         before=lambda: _clear_uploads(),
         expect=("the file in the session's run dir",
                 lambda j: j["ok"] and j["files"][0]["rel_path"].endswith("note.txt"))),
-    Row("Design Studio / mission buttons", "POST", "/api/session-contributions",
-        {"session_ids": ["{s}"]},
-        gap="session-contributions resolves names on this machine only"),
+    # The client asks each machine for its own sessions (session-contributions.js).
+    Row("Design Studio / mission buttons", "POST", "/api/session-contributions?{m}",
+        {"session_ids": ["{n}"]},
+        expect=("an entry for the session", lambda j: SESSION in j["sessions"])),
     Row("card: nag on", "PUT", "/api/session/{s}/nag", {"interval": 10}),
     Row("card: nag on (explicit target)", "PUT", "/api/session/{n}/nag?{m}",
         {"enabled": True, "interval": 10}),
@@ -207,6 +208,33 @@ def test_session_parity_board(test_app, monkeypatch, tmp_path):
     problems += [f"NOW AT PARITY, delete its gap= ({r['row'].gap}): {r['row'].feature}"
                  for r in fixed]
     assert not problems, "\n".join(problems) + "\n\n" + report
+
+
+# ── Design Studio: a design lives where its session made it ──────────────
+
+
+def test_a_design_reads_the_same_from_another_machine(test_app, monkeypatch):
+    """The design page loads here and reads its data from the design's
+    machine (?machine= -> _machine=, @remote): the revision with its HTML
+    variants, and the design's revision list."""
+    sim = ParitySim(test_app, monkeypatch).install()
+
+    async def go():
+        made = await sim.call("POST", "/api/design", "local", body={
+            "title": "Parity design", "description": "made on SJC",
+            "variants": [{"id": "main", "html": "<section><h1>parity</h1></section>"}],
+            "creator_session_id": SESSION})
+        assert made.status == 201, made
+        rev = made.json["id"]
+        full = await sim.both("GET", f"/api/design/{rev}/full?{{m}}")
+        series = await sim.both("GET", f"/api/design-studio/designs/{rev}?{{m}}")
+        return full, series
+
+    (lf, rf), (ls, rs) = asyncio.run(go())
+    assert lf.status == 200 and "parity" in lf.body.decode()
+    assert sim.differences(lf, rf) == []
+    assert ls.status == 200 and rs.crossed
+    assert sim.differences(ls, rs) == []
 
 
 # ── live events: the lights, overlays and tiles that arrive by themselves ──
