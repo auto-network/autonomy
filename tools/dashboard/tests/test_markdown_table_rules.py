@@ -13,7 +13,7 @@ from pathlib import Path
 
 DASH = Path(__file__).resolve().parents[1]
 BASE = (DASH / "templates" / "base.html").read_text()
-CARDS = (DASH / "static" / "css" / "session-cards.css").read_text()
+TABLES = (DASH / "static" / "css" / "md-table.css").read_text()
 CHIPS = (DASH / "static" / "css" / "session-chips.css").read_text()
 LIGHTBOX = (DASH / "templates" / "partials" / "session-lightbox.html").read_text()
 MARKDOWN = (DASH / "static" / "js" / "markdown.js").read_text()
@@ -28,11 +28,11 @@ def _rule(css: str, selector: str) -> str:
 def test_markdown_tables_are_not_forced_to_full_width():
     assert "width: 100%" not in _rule(BASE, ".markdown-body table")
     assert "width: 100%" not in _rule(CHIPS, ".sc-va-lightbox-md table")
-    assert "width: auto" in _rule(CARDS, ".md-table .md-table-scroll > table")
+    assert "width: auto" in _rule(TABLES, ".md-table .md-table-scroll > table")
 
 
 def test_table_cells_break_only_between_words():
-    cells = _rule(CARDS, ".md-table .md-table-scroll > table th,\n.md-table .md-table-scroll > table td")
+    cells = _rule(TABLES, ".md-table .md-table-scroll > table th,\n.md-table .md-table-scroll > table td")
     assert "overflow-wrap: normal" in cells and "word-break: normal" in cells
     assert "vertical-align: top" in cells
 
