@@ -341,6 +341,9 @@ VIRTUAL_AUTHENTICATOR = {"protocol": "ctap2", "transport": "internal", "hasResid
 #: Seconds a whole sign-in may take: up to four pages typed at a person's
 #: pace, 20 s for each next page, 30 s for the outcome.
 LOGIN_SUBMIT_S = 170
+#: Seconds an enrollment's authenticator stays attached while the caller
+#: drives the page; after that it is removed and finish reports expired.
+ENROLL_WINDOW_S = 180
 #: The secrets a login can reference, each its own audited vault row for the
 #: origin: the password (required) and, when the operator vaults it too, the
 #: username.
@@ -588,6 +591,7 @@ class LeaseAgent(BrowserController):
         self._secret_fields: list = []
         #: (CDP session, authenticator id) while a passkey enrollment is open.
         self._enrolling = None
+        self._enroll_deadline = 0.0
         self.page_target_id: Optional[str] = None
         self._playwright = None
         self._context = None
@@ -950,6 +954,7 @@ class LeaseAgent(BrowserController):
 
     def run_internal(self, op: str, payload: dict) -> Any:
         """Broker-only jobs (never caller commands): sign-in page work."""
+        self._expire_enrollment()
         if op == "login_check":
             return self.login_check(payload["req"])
         if op == "login_submit":
@@ -1011,20 +1016,27 @@ class LeaseAgent(BrowserController):
                 return {"authenticated": True, "reason": "passkey-asserted"}
         return {"authenticated": False, "reason": "passkey-asserted-timeout" if asserted else "passkey-not-requested"}
 
+    def _expire_enrollment(self) -> None:
+        if self._enrolling and time.monotonic() > self._enroll_deadline:
+            held, self._enrolling = self._enrolling, None
+            self._drop_authenticator(held)
+
     def passkey_enroll_start(self) -> dict:
         """Give the page an empty virtual authenticator, so the site's passkey
         enrollment (the operator or the caller clicks it) creates the key
         there instead of anywhere Chrome would keep it."""
         self._drop_authenticator(self._enrolling)
         self._enrolling = self._authenticator(self._need_page())
-        return {"ready": True}
+        self._enroll_deadline = time.monotonic() + ENROLL_WINDOW_S
+        return {"ready": True, "window_s": ENROLL_WINDOW_S}
 
     def passkey_enroll_finish(self) -> dict:
         """The one credential the enrollment created, for the dashboard to
         seal; the authenticator is removed on every path."""
+        self._expire_enrollment()
         held, self._enrolling = self._enrolling, None
         if not held:
-            return {"enrolled": False, "reason": "not-started"}
+            return {"enrolled": False, "reason": "not-started-or-expired"}
         try:
             session, authenticator_id = held
             found = session.send("WebAuthn.getCredentials", {"authenticatorId": authenticator_id})
@@ -1086,8 +1098,8 @@ class LeaseAgent(BrowserController):
             return outcome
         except _Tainted:
             return {"authenticated": False, "reason": "focus"}
-        except Exception as exc:
-            return {"authenticated": False, "reason": "error", "detail": _error_text(exc)[:120]}
+        except Exception:
+            return {"authenticated": False, "reason": "error"}  # no CDP text echoed
         finally:
             credential.clear()
             credentials.clear()
@@ -1111,6 +1123,7 @@ class LeaseAgent(BrowserController):
         return reply.get(timeout=timeout_s)
 
     def run(self, op: str, args: dict) -> Any:
+        self._expire_enrollment()
         if op == "tabs":
             return self.tabs()
         if op == "tab":

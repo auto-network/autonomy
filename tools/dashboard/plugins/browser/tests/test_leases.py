@@ -1072,6 +1072,30 @@ def test_a_passkey_is_enrolled_sealed_and_preferred_at_sign_in(signin, monkeypat
     assert "PRIVKEY-MARKER" not in json.dumps(body) and "PRIVKEY-MARKER" not in store.get(h).audit
     # the password path stays available on request
     assert _call(routes.secure_login, "owner", lease_id, {"method": "password"})[1]["reason"] == "success-text"
+    # a changed record (another workspace added) orphans the passkey
+    login_store.records[ORIGIN] = {**login_store.records[ORIGIN],
+                                   "workspaces": ["autonomy/ws", "autonomy/intruder"]}
+    assert _call(routes.secure_login, "owner", lease_id, {})[1]["reason"] == "passkey-record-changed"
+
+
+def test_enrollment_refuses_a_passkey_made_for_another_site(signin, monkeypatch):
+    from tools.dashboard.plugins.browser import logins
+
+    lease_id, _, login_store, _, _, calls, _ = signin
+    monkeypatch.setattr(logins, "store_secret", lambda name, value: pytest.fail("must not seal"))
+    real = containers.agent_request
+
+    def agent(address, secret, method, path, body=None, timeout=5):
+        if path == "/passkey/enroll/finish":
+            return 200, {"enrolled": True, "credential": {"credential_id": "C", "rp_id": "evil.example",
+                                                          "private_key": "K"}}
+        return real(address, secret, method, path, body, timeout)
+
+    monkeypatch.setattr(containers, "agent_request", agent)
+    steps = [{"fields": [], "submit": {"kind": "role", "role": "button", "name": "Passkey"}}]
+    assert _call(routes.passkey_enroll, "owner", lease_id, {"action": "finish", "steps": steps})[1] == {
+        "enrolled": False, "reason": "rp-id-not-this-site"}
+    assert ORIGIN + "#passkey" not in login_store.records
 
 
 def test_a_passkey_needs_an_allowed_login_record_for_the_site(signin):

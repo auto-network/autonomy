@@ -566,6 +566,11 @@ def _passkey_sign_in(lease, epoch, login_store, origin, record, passkey, scope) 
     this one sign-in."""
     from tools.dashboard.plugins.browser import logins
 
+    # The passkey belongs to the record it was enrolled under: any change to
+    # that record (another workspace, other steps) orphans it until it is
+    # enrolled again, as a changed record's password rows go empty.
+    if passkey.get("record_digest") != logins.record_digest(origin, record):
+        return 200, {"authenticated": False, "human_required": False, "reason": "passkey-record-changed"}
     try:
         private_key = _secrets_pool().submit(logins.read_password, passkey["vault_name"]).result(timeout=30)
     except Exception as exc:
@@ -717,12 +722,18 @@ def passkey_enroll(authorization, lease_id: str, body) -> tuple[int, dict]:
     credential = reply.get("credential") if status == 200 and reply.get("enrolled") else None
     if not isinstance(credential, dict):
         return 200, {"enrolled": False, "reason": (reply or {}).get("reason", "agent-error")}
+    host = origin.split("//", 1)[1].rsplit(":", 1)[0]
+    rp_id = str(credential.get("rp_id") or "")
+    if not rp_id or not (host == rp_id or host.endswith("." + rp_id)) or "." not in rp_id:
+        credential.clear()
+        return 200, {"enrolled": False, "reason": "rp-id-not-this-site"}
     try:
-        name = logins.passkey_vault_name(login_store, origin, credential["credential_id"])
+        digest = logins.record_digest(origin, record)
+        name = logins.passkey_vault_name(login_store, origin, f'{digest}|{credential["credential_id"]}')
         _secrets_pool().submit(logins.store_secret, name, credential["private_key"]).result(timeout=30)
         item = {"credential_id": credential["credential_id"], "rp_id": credential["rp_id"],
                 "user_handle": credential.get("user_handle"), "steps": args["steps"],
-                "frame": args.get("frame"), "vault_name": name}
+                "frame": args.get("frame"), "vault_name": name, "record_digest": digest}
         _secrets_pool().submit(login_store.put, logins.passkey_item(origin), item).result(timeout=30)
     finally:
         credential.clear()
