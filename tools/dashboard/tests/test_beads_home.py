@@ -149,3 +149,135 @@ def test_a_machine_without_a_tracker_claims_nothing(monkeypatch):
     monkeypatch.setattr(beads_home, "_has_tracker_service", lambda: False)
     assert beads_home.claim_existing() == []
 
+
+
+# ── bd in a session with no tracker: POST /api/beads/bd ──────────────────
+
+
+@pytest.mark.parametrize("args, ok", [
+    (["show", "auto-1", "--json"], True),
+    (["close", "auto-1", "-r", "done"], True),
+    (["update", "auto-1", "--body-file", "-"], True),
+    (["update", "auto-1", "--body-file=-"], True),
+    (["update", "auto-1", "--body-file", "/etc/passwd"], False),
+    (["comment", "auto-1", "--file=/root/x"], False),
+    (["show", "auto-1", "--db", "/tmp/other.db"], False),
+    (["list", "-C", "/"], False),
+    (["create", "x", "--actor", "operator"], False),
+    (["list", "--global"], False),
+    (["sql", "select 1"], False),
+    (["init"], False),
+    ([], False),
+    # Review of 2484521a7: what a token denylist missed.
+    (["update", "auto-1", "--metadata", "@/etc/passwd"], False),
+    (["update", "auto-1", "--metadata=@/etc/passwd"], False),
+    (["update", "auto-1", "--set-metadata", "k=@/x"], False),
+    (["list", "-C/tmp/x"], False),
+    (["update", "auto-1", "--", "--title", "x"], False),
+    (["create", "x", "-f", "/etc/passwd"], False),
+    (["create", "x", "--graph", "/tmp/g.json"], False),
+    (["create", "x", "--repo", "/other"], False),
+    (["create", "x", "--force"], False),
+    (["create", "x", "--event-actor", "operator"], False),
+    (["comments", "add", "auto-1", "-a", "operator", "hi"], False),
+    (["comments", "add", "auto-1", "--file", "/etc/passwd"], False),
+    (["close", "auto-1", "--reason-file", "/etc/passwd"], False),
+    (["dep", "add", "auto-1", "--file", "/x"], False),
+    (["show", "auto-1", "--watch"], False),          # unknown here: refused
+    (["comment", "auto-1", "@/etc/passwd"], False),
+    # What an agent does.
+    (["create", "Fix it", "-p", "1", "-l", "org:autonomy", "-d", "desc"], True),
+    (["update", "auto-1", "-s", "in_progress", "--add-label", "x"], True),
+    (["comments", "add", "auto-1", "looks good"], True),
+    (["label", "add", "auto-1", "pillar:relay"], True),
+    (["dep", "add", "auto-1", "auto-2"], True),
+    (["list", "--json", "-n", "20", "--status=open"], True),
+    (["close", "auto-1", "--reason=done", "--json"], True),
+])
+def test_bd_through_the_dashboard_refuses_what_could_reach_past_the_tracker(args, ok):
+    from tools.dashboard import server
+
+    assert (server._bd_args_refusal(args) is None) is ok, args
+
+
+def test_bd_runs_where_the_tracker_is_as_the_caller(sim, monkeypatch):
+    _place(monkeypatch, SJC_PUB)
+    from tools.dashboard import server
+
+    ran = []
+
+    async def fake_run(cmd, timeout=30, stdin_data=None, beads_dir=None):
+        ran.append((cmd, stdin_data))
+        return "closed auto-1\n", "", 0
+
+    monkeypatch.setattr(server, "run_cli", fake_run)
+
+    async def go():
+        before = len(sim.calls)
+        got = await sim.call("POST", "/api/beads/bd", "local",
+                             body={"args": ["close", "auto-1", "-r", "done"]})
+        return got, sim.calls[before:]
+
+    got, crossed = asyncio.run(go())
+    assert got.status == 200 and got.json == {"stdout": "closed auto-1\n", "stderr": "",
+                                              "truncated": False, "rc": 0}
+    assert [c[3] for c in crossed] == ["/api/beads/bd"], "ran on the tracker's machine"
+    # --actor precedes the caller's arguments (nothing after it can unmake it).
+    cmd = ran[0][0]
+    assert cmd[0] == "bd" and cmd[1] == "--actor" and cmd[2].startswith("session:"), cmd
+    assert cmd[3:] == ["close", "auto-1", "-r", "done"]
+
+
+def test_the_bd_shim_uses_the_dashboard_when_there_is_no_tracker(tmp_path):
+    """tools/beads/bd, run for real: no metadata.json in BEADS_DIR, so the
+    command goes to GRAPH_API's /api/beads/bd with the session's token and
+    stdin, and bd's output and exit code come back as bd's."""
+    import http.server
+    import os
+    import subprocess
+    import threading
+    from pathlib import Path
+
+    seen = {}
+
+    class Stub(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            seen["path"] = self.path
+            seen["auth"] = self.headers.get("Authorization")
+            seen["body"] = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            out = json.dumps({"stdout": "auto-1 closed\n", "stderr": "", "rc": 3}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(out)))
+            self.end_headers()
+            self.wfile.write(out)
+
+        def log_message(self, *a):
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Stub)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    shim = Path(__file__).resolve().parents[2] / "beads" / "bd"
+    real = tmp_path / "bin" / "bd"
+    real.parent.mkdir()
+    real.write_text("#!/bin/sh\necho REAL BD RAN; exit 9\n")
+    real.chmod(0o755)
+    (tmp_path / "beads").mkdir()
+    # The bead-writing-guide gate stays in front: this session has read it.
+    (tmp_path / ".graph" / "reads").mkdir(parents=True)
+    (tmp_path / ".graph" / "reads" / "294ae4a8-read").write_text("")
+    env = {**os.environ, "BEADS_DIR": str(tmp_path / "beads"),
+           "GRAPH_API": f"http://127.0.0.1:{server.server_address[1]}",
+           "CROSSTALK_TOKEN": "tok-123", "PATH": f"{real.parent}:{os.environ['PATH']}",
+           "HOME": str(tmp_path)}
+    try:
+        done = subprocess.run(["bash", str(shim), "update", "auto-1", "--body-file", "-"],
+                              input="new body\n", capture_output=True, text=True, env=env,
+                              timeout=30)
+    finally:
+        server.shutdown()
+    assert "REAL BD RAN" not in done.stdout, "no tracker here: the real bd is not used"
+    assert done.stdout == "auto-1 closed\n" and done.returncode == 3
+    assert seen["path"] == "/api/beads/bd" and seen["auth"] == "Bearer tok-123"
+    assert seen["body"] == {"args": ["update", "auto-1", "--body-file", "-"],
+                            "stdin": "new body\n"}

@@ -32,6 +32,58 @@ _real_bd() {
 
 REAL_BD="$(_real_bd)"
 
+# ── A session with no tracker of its own ─────────────────────────────
+# On a machine that holds no bead tracker (SJC, 2026-10-05), the same
+# command runs through the dashboard (POST /api/beads/bd), which runs it
+# where the caller organization's tracker is, as this session, limited to
+# its organization. Output and exit code are bd's own.
+_local_tracker() { [ -f "${BEADS_DIR:-/data/.beads}/metadata.json" ]; }
+
+_BD_REMOTE_PY='
+import json, os, ssl, sys, urllib.request, urllib.error
+args = sys.argv[1:]
+stdin = None
+for i, a in enumerate(args):
+    flag, _, value = a.partition("=")
+    if flag in ("--body-file", "--design-file", "--file", "-F"):
+        value = value or (args[i + 1] if i + 1 < len(args) else "")
+        if value == "-":
+            stdin = sys.stdin.read()
+api = os.environ.get("GRAPH_API", "https://localhost:8080").rstrip("/")
+req = urllib.request.Request(
+    api + "/api/beads/bd", method="POST",
+    data=json.dumps({"args": args, "stdin": stdin}).encode(),
+    headers={"Content-Type": "application/json",
+             "Authorization": "Bearer " + os.environ.get("CROSSTALK_TOKEN", "")})
+ctx = ssl._create_unverified_context()
+try:
+    with urllib.request.urlopen(req, context=ctx, timeout=60) as resp:
+        out = json.load(resp)
+except urllib.error.HTTPError as e:
+    detail = e.read().decode("utf-8", "replace")
+    try:
+        detail = json.loads(detail).get("error") or detail
+    except Exception:
+        pass
+    sys.stderr.write("bd (through the dashboard): " + str(detail) + "\n")
+    sys.exit(1)
+except Exception as e:
+    sys.stderr.write("bd (through the dashboard): " + str(e) + "\n")
+    sys.exit(1)
+sys.stdout.write(out.get("stdout") or "")
+sys.stderr.write(out.get("stderr") or "")
+sys.exit(int(out.get("rc") or 0))
+'
+
+# bd itself: the real binary on this machine's tracker, else the dashboard.
+bd_run() {
+    if _local_tracker; then
+        "$REAL_BD" "$@"
+    else
+        python3 -c "$_BD_REMOTE_PY" "$@"
+    fi
+}
+
 # ── Bead-writing-guide gate ──────────────────────────────────────────
 # Creating a bead, or rewriting its text, requires having read the bead
 # writing guide in this container (the same marker mechanism the graph
@@ -73,7 +125,9 @@ if [ -n "$BEAD_GUIDE_NOTE" ]; then
 fi
 
 if [ "${1:-}" != "close" ]; then
-    exec "$REAL_BD" "$@"
+    _local_tracker && exec "$REAL_BD" "$@"
+    bd_run "$@"
+    exit $?
 fi
 
 shift  # drop `close`
@@ -108,7 +162,7 @@ fi
 blocked=0
 for id in "${ids[@]:-}"; do
     [ -z "$id" ] && continue
-    labels="$("$REAL_BD" show "$id" --json 2>/dev/null | python3 -c '
+    labels="$(bd_run show "$id" --json 2>/dev/null | python3 -c '
 import json, sys
 try:
     rows = json.load(sys.stdin)
@@ -132,7 +186,7 @@ except Exception:
     if printf '%s' "$reason" | grep -qiE "$proof_re"; then
         continue
     fi
-    if "$REAL_BD" show "$id" 2>/dev/null | grep -qiE "$proof_re"; then
+    if bd_run show "$id" 2>/dev/null | grep -qiE "$proof_re"; then
         continue
     fi
     echo "bd-close gate: REFUSING to close $id" >&2
@@ -151,4 +205,6 @@ if [ "$blocked" -eq 1 ]; then
     exit 2
 fi
 
-exec "$REAL_BD" close "${passthru[@]}"
+_local_tracker && exec "$REAL_BD" close "${passthru[@]}"
+bd_run close "${passthru[@]}"
+exit $?

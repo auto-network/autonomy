@@ -865,6 +865,193 @@ async def api_vault_organizations(request):
     return JSONResponse(report)
 
 
+#: `bd` through the dashboard (POST /api/beads/bd), for a session whose
+#: machine has no tracker. A per-subcommand ALLOWLIST of flags (review of
+#: 2484521a7: a denylist missed `--metadata @file`, `-C<dir>` and a bare
+#: `--`): every flag must be listed for its exact subcommand, so a flag bd
+#: adds later is refused until someone lists it. Values marked FILE accept
+#: only "-" (the content comes as stdin). Nothing that reads or writes a
+#: file on the holding machine (--metadata/--set-metadata take @file,
+#: -f/--file, --reason-file, --graph, --repo), picks another database
+#: (--db, -C, --global), or speaks for someone else (--actor,
+#: --event-actor, comments add --author) is listed.
+_V, _F, _B = "value", "file", "bool"
+_BD_GLOBAL = {"--json": _B, "-q": _B, "--quiet": _B}
+_BD_FILTERS = {
+    "-a": _V, "--assignee": _V, "--closed-after": _V, "--closed-before": _V,
+    "--created-after": _V, "--created-before": _V, "--desc-contains": _V,
+    "--has-metadata-key": _V, "-l": _V, "--label": _V, "--label-any": _V, "-n": _V,
+    "--limit": _V, "--metadata-field": _V, "--notes-contains": _V, "--priority-max": _V,
+    "--priority-min": _V, "--sort": _V, "-s": _V, "--status": _V, "-t": _V, "--type": _V,
+    "--updated-after": _V, "--updated-before": _V, "--empty-description": _B,
+    "--no-assignee": _B, "--no-labels": _B, "--long": _B,
+}
+_BD_FLAGS = {
+    ("show",): {"--as-of": _V, "--id": _V, "--children": _B, "--current": _B,
+                "--include-comments": _B, "--include-dependents": _B, "--local-time": _B,
+                "--long": _B, "--refs": _B, "--short": _B, "--thread": _B},
+    ("list",): {**_BD_FILTERS, "--defer-after": _V, "--defer-before": _V, "--due-after": _V,
+                "--due-before": _V, "--exclude-label": _V, "--exclude-type": _V, "--id": _V,
+                "--label-pattern": _V, "--label-regex": _V, "--mol-type": _V, "--offset": _V,
+                "--parent": _V, "-p": _V, "--priority": _V, "--spec": _V, "--title": _V,
+                "--title-contains": _V, "--wisp-type": _V, "--all": _B, "--deferred": _B,
+                "--flat": _B, "--include-gates": _B, "--include-infra": _B,
+                "--include-templates": _B, "--no-pager": _B, "--no-parent": _B,
+                "--no-pinned": _B, "--overdue": _B, "--pinned": _B, "--pretty": _B,
+                "--ready": _B, "-r": _B, "--reverse": _B, "--skip-labels": _B, "--tree": _B},
+    ("ready",): {"-a": _V, "--assignee": _V, "--exclude-label": _V, "--exclude-type": _V,
+                 "--has-metadata-key": _V, "-l": _V, "--label": _V, "--label-any": _V,
+                 "-n": _V, "--limit": _V, "--metadata-field": _V, "--mol": _V,
+                 "--mol-type": _V, "--offset": _V, "--parent": _V, "-p": _V, "--priority": _V,
+                 "-s": _V, "--sort": _V, "-t": _V, "--type": _V, "--claim": _B,
+                 "--explain": _B, "--gated": _B, "--include-deferred": _B,
+                 "--include-ephemeral": _B, "--plain": _B, "--pretty": _B, "-u": _B,
+                 "--unassigned": _B},
+    ("search",): {**_BD_FILTERS, "--external-contains": _V, "--query": _V, "-r": _B,
+                  "--reverse": _B},
+    ("blocked",): {"--parent": _V},
+    ("stats",): {"--all": _B, "--assigned": _B, "--no-activity": _B},
+    ("count",): {**_BD_FILTERS, "--id": _V, "-p": _V, "--priority": _V, "--title": _V,
+                 "--title-contains": _V, "--include-infra": _B, "--by-assignee": _B,
+                 "--by-label": _B, "--by-priority": _B, "--by-status": _B, "--by-type": _B},
+    ("children",): {"--pretty": _B},
+    ("create",): {"--acceptance": _V, "--append-notes": _V, "-a": _V, "--assignee": _V,
+                  "--body-file": _F, "--context": _V, "--defer": _V, "--deps": _V,
+                  "-d": _V, "--description": _V, "--design": _V, "--design-file": _F,
+                  "--due": _V, "-e": _V, "--estimate": _V, "--external-ref": _V, "-l": _V,
+                  "--labels": _V, "--mol-type": _V, "--notes": _V, "--parent": _V, "-p": _V,
+                  "--priority": _V, "--spec-id": _V, "--title": _V, "-t": _V, "--type": _V,
+                  "--waits-for": _V, "--waits-for-gate": _V, "--wisp-type": _V,
+                  "--dry-run": _B, "--ephemeral": _B, "--no-history": _B,
+                  "--no-inherit-labels": _B, "--silent": _B, "--stdin": _B, "--validate": _B},
+    ("update",): {"--acceptance": _V, "--add-label": _V, "--append-notes": _V, "-a": _V,
+                  "--assignee": _V, "--body-file": _F, "--defer": _V, "-d": _V,
+                  "--description": _V, "--design": _V, "--design-file": _F, "--due": _V,
+                  "-e": _V, "--estimate": _V, "--external-ref": _V, "--notes": _V,
+                  "--parent": _V, "-p": _V, "--priority": _V, "--remove-label": _V,
+                  "--set-labels": _V, "--spec-id": _V, "-s": _V, "--status": _V,
+                  "--title": _V, "-t": _V, "--type": _V, "--unset-metadata": _V,
+                  "--allow-empty-description": _B, "--claim": _B, "--ephemeral": _B,
+                  "--history": _B, "--no-history": _B, "--persistent": _B, "--stdin": _B},
+    ("close",): {"-r": _V, "--reason": _V, "--suggest-next": _B},
+    ("reopen",): {"-r": _V, "--reason": _V},
+    ("comment",): {"--stdin": _B},
+    ("comments",): {"--local-time": _B},
+    ("comments", "add"): {},
+    ("label", "add"): {}, ("label", "remove"): {}, ("label", "list"): {},
+    ("dep",): {"-b": _V, "--blocks": _V, "--no-cycle-check": _B},
+    ("dep", "add"): {"--blocked-by": _V, "--depends-on": _V, "-t": _V, "--type": _V,
+                     "--no-cycle-check": _B},
+    ("dep", "remove"): {}, ("dep", "list"): {}, ("dep", "relate"): {}, ("dep", "cycles"): {},
+}
+BD_PASSTHROUGH_WRITE = frozenset({"create", "update", "close", "reopen", "comment",
+                                  "comments", "label", "dep"})
+_BD_MAX_ARGS, _BD_MAX_BYTES = 64, 256 * 1024
+#: The most of bd's stdout or stderr an answer carries.
+_BD_MAX_OUTPUT = 1024 * 1024
+
+
+def _bd_command(args) -> "tuple[tuple, str | None]":
+    """``(subcommand path, refusal)`` for *args* (refusal None: allowed)."""
+    if not isinstance(args, list) or not args or len(args) > _BD_MAX_ARGS \
+            or not all(isinstance(a, str) for a in args):
+        return (), "args must be a non-empty list of at most 64 strings"
+    if sum(len(a) for a in args) > _BD_MAX_BYTES:
+        return (), "args too large"
+    path = (args[0],)
+    if len(args) > 1 and (args[0], args[1]) in _BD_FLAGS:
+        path = (args[0], args[1])
+    if path not in _BD_FLAGS:
+        return (), f"bd {args[0]!r} is not available through the dashboard"
+    allowed = {**_BD_GLOBAL, **_BD_FLAGS[path]}
+    rest = list(args[len(path):])
+    i = 0
+    while i < len(rest):
+        arg = rest[i]
+        if arg == "--":
+            return path, "a bare '--' is not allowed"
+        if arg.startswith("@"):
+            return path, "an argument starting with '@' is not allowed"
+        if arg.startswith("-") and arg != "-":
+            if arg.startswith("--"):
+                flag, eq, value = arg.partition("=")
+                attached = value if eq else None
+            else:
+                flag, attached = arg[:2], (arg[2:] or None)
+            kind = allowed.get(flag)
+            if kind is None:
+                return path, f"{flag} is not available for bd {' '.join(path)}"
+            if kind == _B:
+                if attached is not None:
+                    return path, f"{flag} takes no value"
+            else:
+                if attached is None:
+                    if i + 1 >= len(rest):
+                        return path, f"{flag} needs a value"
+                    i += 1
+                    attached = rest[i]
+                if kind == _F and attached != "-":
+                    return path, f"{flag} takes only '-' (send the content as stdin)"
+                if attached.startswith("@"):
+                    return path, f"{flag}: a value starting with '@' is not allowed"
+        i += 1
+    return path, None
+
+
+def _bd_args_refusal(args) -> "str | None":
+    return _bd_command(args)[1]
+
+
+@remote_api.remote("fleet", "org", org_scoped=True)
+async def api_beads_bd(request):
+    """POST /api/beads/bd -- ``{"args": [...], "stdin"?: str}``: run one `bd`
+    command against the caller organization's tracker, wherever it lives
+    (autonomy.beads.tracker-home), as the caller (--actor). For a session on
+    a machine without a tracker: its `bd` shim (tools/beads/bd) sends its
+    command here. Only BD_PASSTHROUGH subcommands, never a flag that picks
+    another database or reads a file here. Answers ``{stdout, stderr, rc}``.
+    """
+    elsewhere = await beads_home.forward_if_elsewhere(request)
+    if elsewhere is not None:
+        return elsewhere
+    try:
+        body = await request.json()
+    except Exception:
+        body = None
+    if not isinstance(body, dict):
+        return JSONResponse({"error": "a JSON object is required"}, status_code=400)
+    args, stdin = body.get("args"), body.get("stdin")
+    refusal = _bd_args_refusal(args)
+    if refusal is None and stdin is not None and (not isinstance(stdin, str)
+                                                 or len(stdin) > _BD_MAX_BYTES):
+        refusal = "stdin must be a string of at most 256 KiB"
+    if refusal is not None:
+        return JSONResponse({"error": refusal}, status_code=400)
+    if args[0] in BD_PASSTHROUGH_WRITE:
+        org = api_auth.organization_scope_from_request(request)
+        try:
+            from tools.beads_provision import beads_dir_for_write
+            bd_dir = await asyncio.to_thread(beads_dir_for_write, org)
+        except Exception as exc:
+            return JSONResponse({"error": f"no bead tracker for this organization: {exc}"},
+                                status_code=409)
+        kwargs = {"beads_dir": bd_dir} if bd_dir is not None else {}
+    else:
+        kwargs, refused = _beads_request_dir(request)
+        if refused is not None:
+            return refused
+    principal = api_auth.principal_from_request(request)
+    # --actor before the caller's arguments: nothing after it can make it a
+    # positional (review of 2484521a7).
+    actor = (["--actor", f"session:{principal.subject}"]
+             if args[0] in BD_PASSTHROUGH_WRITE and principal.subject else [])
+    stdout, stderr, rc = await run_cli(["bd", *actor, *args], timeout=30, stdin_data=stdin,
+                                       **kwargs)
+    return JSONResponse({"stdout": stdout[:_BD_MAX_OUTPUT], "stderr": stderr[:_BD_MAX_OUTPUT],
+                         "truncated": len(stdout) > _BD_MAX_OUTPUT or len(stderr) > _BD_MAX_OUTPUT,
+                         "rc": rc})
+
+
 @remote_api.remote("fleet", "org", org_scoped=True)
 async def api_beads_ready(request):
     # The caller organization's tracker may live on another machine
@@ -23437,6 +23624,7 @@ routes = [
     Route("/api/beads/ready", api_beads_ready),
     Route("/api/beads/list", api_beads_list),
     Route("/api/beads/search", api_beads_search),
+    Route("/api/beads/bd", api_beads_bd, methods=["POST"]),
     Route("/api/bead/{id}", api_bead_show),
     Route("/api/bead/{id}/tree", api_bead_tree),
     Route("/api/bead/{id}/deps", api_bead_deps),
