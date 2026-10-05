@@ -184,6 +184,7 @@ from tools.dashboard import network_routes
 from tools.dashboard import org_membership_routes
 from tools.dashboard import org_runners
 from tools.dashboard import remote_api
+from tools.dashboard import beads_home  # noqa: E402
 from tools.dashboard import restricted_sets
 from tools.dashboard import web_push, web_push_routes
 from tools.dashboard import image_build_worker
@@ -864,10 +865,36 @@ async def api_vault_organizations(request):
     return JSONResponse(report)
 
 
+@remote_api.remote("fleet", "org", org_scoped=True)
 async def api_beads_ready(request):
+    # The caller organization's tracker may live on another machine
+    # (autonomy.beads.tracker-home): run this there.
+    elsewhere = await beads_home.forward_if_elsewhere(request)
+    if elsewhere is not None:
+        return elsewhere
     if os.environ.get("DASHBOARD_MOCK"):
         return JSONResponse(dao_beads.get_open_beads())
-    return JSONResponse(await run_cli_json(["bd", "ready", "--json"], empty=[]))
+    kwargs, refused = _beads_request_dir(request)
+    if refused is not None:
+        return JSONResponse([]) if refused.status_code == 404 else refused
+    return JSONResponse(await run_cli_json(["bd", "ready", "--json"], empty=[], **kwargs))
+
+def _beads_request_dir(request):
+    """``(kwargs, refusal)`` for a bead READ: the caller's organization's
+    tracker (``{"beads_dir": dir}``), the shared tracker for the operator
+    (``{}``), or a refusal -- an organization-bound caller never falls back to
+    the shared database (as /api/beads/list). ``refusal`` is a response:
+    403 for a widened org, 404 for an organization with no tracker here."""
+    org, refused = _beads_request_org(request)
+    if refused is not None:
+        return None, refused
+    from tools.data_paths import org_beads_dir
+    bd_dir = org_beads_dir(org)
+    if org is not None and bd_dir is None:
+        return None, JSONResponse({"error": "no bead tracker for this organization"},
+                                  status_code=404)
+    return ({"beads_dir": bd_dir} if bd_dir is not None else {}), None
+
 
 def _beads_request_org(request):
     """Return one selected tracker org without letting a bearer widen scope.
@@ -907,7 +934,13 @@ async def _hydrate_bead_dependencies(rows, *, beads_dir=None):
         row["dependencies"] = grouped.get(row["id"], [])
 
 
+@remote_api.remote("fleet", "org", org_scoped=True)
 async def api_beads_list(request):
+    # The caller organization's tracker may live on another machine
+    # (autonomy.beads.tracker-home): run this there.
+    elsewhere = await beads_home.forward_if_elsewhere(request)
+    if elsewhere is not None:
+        return elsewhere
     org, refused = _beads_request_org(request)
     if refused is not None:
         return refused
@@ -925,20 +958,39 @@ async def api_beads_list(request):
     await _hydrate_bead_dependencies(rows, beads_dir=bd_dir)
     return JSONResponse(rows)
 
+@remote_api.remote("fleet", "org", org_scoped=True)
 async def api_bead_show(request):
+    # The caller organization's tracker may live on another machine
+    # (autonomy.beads.tracker-home): run this there.
+    elsewhere = await beads_home.forward_if_elsewhere(request)
+    if elsewhere is not None:
+        return elsewhere
     bead_id = request.path_params["id"]
     if os.environ.get("DASHBOARD_MOCK"):
         bead = dao_beads.get_bead(bead_id)
         if not bead:
             return JSONResponse({"error": "bead not found"}, status_code=404)
         return JSONResponse(bead)
-    return JSONResponse(await run_cli_json(["bd", "show", bead_id, "--json"]))
+    kwargs, refused = _beads_request_dir(request)
+    if refused is not None:
+        return refused
+    return JSONResponse(await run_cli_json(["bd", "show", bead_id, "--json"], **kwargs))
 
+@remote_api.remote("fleet", "org", org_scoped=True)
 async def api_bead_tree(request):
+    # The caller organization's tracker may live on another machine
+    # (autonomy.beads.tracker-home): run this there.
+    elsewhere = await beads_home.forward_if_elsewhere(request)
+    if elsewhere is not None:
+        return elsewhere
     bead_id = request.path_params["id"]
     if os.environ.get("DASHBOARD_MOCK"):
         return JSONResponse(dao_beads.get_bead_deps(bead_id))
-    return JSONResponse(await run_cli_json(["bd", "dep", "tree", bead_id, "--json"], empty=[]))
+    kwargs, refused = _beads_request_dir(request)
+    if refused is not None:
+        return refused
+    return JSONResponse(await run_cli_json(["bd", "dep", "tree", bead_id, "--json"], empty=[],
+                                           **kwargs))
 
 
 def _blocking_bead_edges(value) -> list[dict]:
@@ -959,8 +1011,14 @@ def _blocking_bead_edges(value) -> list[dict]:
     ]
 
 
+@remote_api.remote("fleet", "org", org_scoped=True)
 async def api_bead_deps(request):
     """Return both blockers (down) and dependents (up) for a bead."""
+    # The caller organization's tracker may live on another machine
+    # (autonomy.beads.tracker-home): run this there.
+    elsewhere = await beads_home.forward_if_elsewhere(request)
+    if elsewhere is not None:
+        return elsewhere
     bead_id = request.path_params["id"]
     org, refused = _beads_request_org(request)
     if refused is not None:
@@ -980,8 +1038,14 @@ async def api_bead_deps(request):
     return JSONResponse({"blockers": blockers, "dependents": dependents})
 
 
+@remote_api.remote("fleet", "org", org_scoped=True)
 async def api_beads_search(request):
     """Search beads by title and description. Falls back to issues.jsonl if bd unavailable."""
+    # The caller organization's tracker may live on another machine
+    # (autonomy.beads.tracker-home): run this there.
+    elsewhere = await beads_home.forward_if_elsewhere(request)
+    if elsewhere is not None:
+        return elsewhere
     q = request.query_params.get("q", "").strip().lower()
     if not q:
         return JSONResponse({"error": "missing q parameter"})
@@ -997,7 +1061,10 @@ async def api_beads_search(request):
         return JSONResponse(results)
 
     # Try bd search first
-    stdout, stderr, rc = await run_cli(["bd", "search", q, "--json"], timeout=10)
+    kwargs, refused = _beads_request_dir(request)
+    if refused is not None:
+        return refused
+    stdout, stderr, rc = await run_cli(["bd", "search", q, "--json"], timeout=10, **kwargs)
     if rc == 0 and stdout.strip():
         try:
             results = json.loads(stdout)
@@ -18995,6 +19062,7 @@ async def api_graph_comment_integrate(request):
     })
 
 
+@remote_api.remote("fleet", "org", org_scoped=True)
 async def api_graph_bead(request):
     """Create a bead (via ``bd`` subprocess for the tracker side) + link
     provenance edge via direct ops call.
@@ -19003,6 +19071,11 @@ async def api_graph_bead(request):
     system (Dolt-backed) and owns bead lifecycle; only the graph edge
     goes through ops.
     """
+    # The caller organization's tracker may live on another machine
+    # (autonomy.beads.tracker-home): run this there.
+    elsewhere = await beads_home.forward_if_elsewhere(request)
+    if elsewhere is not None:
+        return elsewhere
     body = await request.json()
 
     title = body.get("title", "")
@@ -24928,6 +25001,18 @@ async def _activate_worker(reason: str) -> None:
             _session_presence_writer.start()
         except Exception:
             logger.exception("session presence writer failed to start")
+        # Record this machine for every organization whose bead tracker it
+        # already holds and nobody has recorded (autonomy.beads.tracker-home),
+        # so the operator's other machines forward bead routes here.
+        async def _claim_bead_trackers():
+            try:
+                from tools.dashboard import beads_home
+                claimed = await asyncio.to_thread(beads_home.claim_existing)
+                if claimed:
+                    logger.info("beads home: recorded this machine for %s", ", ".join(claimed))
+            except Exception:
+                logger.warning("beads home: startup claim failed", exc_info=True)
+        asyncio.get_running_loop().create_task(_claim_bead_trackers())
         # Requests other machines send here (graph://9642ab99-bae T5a): every
         # remote operation is a call to an @remote route through the remote
         # API's one ``api`` op, from a fleet machine (session-control/1) or a

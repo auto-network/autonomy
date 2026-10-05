@@ -141,6 +141,7 @@ from . import jira_write  # noqa: F401 — autonomy.machine.jira-write#1
 from . import link_operation  # noqa: F401 — autonomy.machine.link-operation#1
 from . import sealed_row  # noqa: F401 — autonomy.sealed-settings.row#1
 from . import commit_signing_key  # noqa: F401 — autonomy.commit.signing-key#1
+from . import beads_tracker_home  # noqa: F401 — autonomy.beads.tracker-home#1
 from . import credential_file  # noqa: F401 — autonomy.credential-file#1
 from . import fleet_roster  # noqa: F401 — autonomy.fleet.roster#2
 from . import fleet_org_roster  # noqa: F401 — autonomy.fleet.org-roster#1

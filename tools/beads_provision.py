@@ -249,6 +249,19 @@ def beads_dir_for_write(org: str | None):
     final = _orgs_root() / str(org)
     if (final / "metadata.json").is_file():
         return final
+    # One tracker per organization: never provision a second one here when
+    # another of the operator's machines holds it (its bead routes forward
+    # there instead; autonomy.beads.tracker-home).
+    try:
+        from tools.dashboard import beads_home
+
+        holder = beads_home.elsewhere(str(org))
+    except Exception:
+        holder = None
+    if holder:
+        raise BeadsProvisionError(
+            f"{org!r}'s bead tracker is on machine {holder[:12]}; "
+            "it is not provisioned again here")
     from agents.mount_plan import _own_container_id
     if not _own_container_id():
         logger.warning(
@@ -256,7 +269,14 @@ def beads_dir_for_write(org: str | None):
             "the shared tracker. A node provisions instead.", org,
         )
         return None
-    return ensure_org_beads_dir(str(org))
+    made = ensure_org_beads_dir(str(org))
+    try:
+        from tools.dashboard import beads_home
+
+        beads_home.record(str(org), "provisioned")
+    except Exception:
+        logger.warning("beads: could not record %r's tracker placement", org, exc_info=True)
+    return made
 
 
 def main(argv=None) -> int:
