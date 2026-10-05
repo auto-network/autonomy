@@ -96,6 +96,12 @@ class RemoteRule:
     #: that also names a session (``session_field``) is checked against that
     #: session's organization in :func:`enforce`.
     org_scoped: bool = False
+    #: ``guard(request) -> Response | None``, run on the CALLING machine
+    #: before anything is forwarded. The decorator forwards before the
+    #: handler runs, so a route whose own check must hold for a forwarded
+    #: call too (the operator's same-origin mutation guard) names it here;
+    #: the far side then knows the check ran where the caller is.
+    forward_guard: object = None
 
 
 @dataclass(frozen=True)
@@ -426,9 +432,14 @@ def _matched_endpoint(scope, routes=None):
 # ── the decorator ──────────────────────────────────────────────────────────
 
 
+def _forward_guarded(rule: RemoteRule, request: Request) -> Response | None:
+    """The route's own check, on the calling machine, before a forward."""
+    return rule.forward_guard(request) if rule.forward_guard is not None else None
+
+
 def remote(*kinds: str, session_field: str | None = None,
            check_is_runner: bool = False, check_is_owner: bool = False, present=None,
-           org_bound_forward: bool = True, org_scoped: bool = False):
+           org_bound_forward: bool = True, org_scoped: bool = False, forward_guard=None):
     if not kinds or any(k not in (FLEET, ORG) for k in kinds):
         raise ValueError("remote() takes 'fleet' and/or 'org'")
     if check_is_owner and not session_field:
@@ -436,7 +447,7 @@ def remote(*kinds: str, session_field: str | None = None,
     if org_scoped and ORG not in kinds:
         raise ValueError("org_scoped needs the 'org' kind")
     rule = RemoteRule(tuple(kinds), session_field, check_is_runner, check_is_owner, present,
-                      org_bound_forward, org_scoped)
+                      org_bound_forward, org_scoped, forward_guard)
 
     def decorate(fn):
         @functools.wraps(fn)
@@ -452,15 +463,17 @@ def remote(*kinds: str, session_field: str | None = None,
                     target = await asyncio.to_thread(resolve, machine)
                     if target is None:
                         return await fn(request)
-                    refused = authorize_forward(request, target,
-                                                org_bound=rule.org_bound_forward, rule=rule)
+                    refused = (_forward_guarded(rule, request) or
+                               authorize_forward(request, target,
+                                                 org_bound=rule.org_bound_forward, rule=rule))
                     return refused if refused is not None else await forward(
                         request, target, present=rule.present, address=address,
                         acting_org=acting_org_for(request, target))
                 target = await asyncio.to_thread(target_of, request)
                 if target is not None:
-                    refused = authorize_forward(request, target,
-                                                org_bound=rule.org_bound_forward, rule=rule)
+                    refused = (_forward_guarded(rule, request) or
+                               authorize_forward(request, target,
+                                                 org_bound=rule.org_bound_forward, rule=rule))
                     return refused if refused is not None else await forward(
                         request, target, acting_org=acting_org_for(request, target))
                 return await fn(request)

@@ -299,6 +299,74 @@ def test_this_machines_own_address_is_the_local_session(test_app, monkeypatch, t
     assert not problems, "\n".join(problems)
 
 
+# ── approvals: a request is read, signed for and decided where it was made ─
+
+
+def test_an_approval_is_read_and_decided_from_another_machine(test_app, monkeypatch):
+    """Operator, 2026-10-05: a commit-signing request from an SJC session had
+    to be signed on SJC. The overlay now reads it, fetches the signing key
+    for it and posts the decision with ?_machine= (approvals_routes: fleet
+    @remote); each call must cross and answer exactly as it does locally."""
+    import base64
+    import time
+
+    from tools.dashboard.dao import approval_requests
+
+    sim = ParitySim(test_app, monkeypatch).install()
+    approval_requests.init_db()
+    payload = b"tree 0000\nauthor A <a@x> 0 +0000\ncommitter A <a@x> 0 +0000\n\nparity\n"
+    rid = approval_requests.create(
+        kind="commit_sign", session=SESSION, created_at=time.time(),
+        request={"repo": "autonomy", "org": "autonomy",
+                 "payload_b64": base64.b64encode(payload).decode()})
+
+    async def go():
+        problems = []
+        for method, template, body in (
+                ("GET", f"/api/approvals/{rid}?{{m}}", None),
+                ("GET", f"/api/sign-key?approval={rid}&{{m}}", None),
+                ("POST", f"/api/approvals/{rid}/decision?{{m}}",
+                 {"signature": "-----BEGIN PGP SIGNATURE-----\nnot valid\n"})):
+            # A browser's mutation carries its page's origin (operator_mutation_guard).
+            local, remote = await sim.both(method, template, body=body,
+                                           headers={"origin": "https://localhost"})
+            problems += [f"{method} {template}: {d}" for d in sim.differences(local, remote)]
+            if method == "GET" and "approvals" in template:
+                assert local.status == 200 and local.json["kind"] == "commit_sign", local
+        return problems
+
+    problems = asyncio.run(go())
+    assert not problems, "\n".join(problems)
+
+
+def test_only_the_operator_here_may_send_a_decision_there(test_app, monkeypatch):
+    """Review of 830dc0efd: the decision is forwarded before its handler, so
+    the operator's same-origin mutation guard runs on THIS machine first. A
+    host-terminal agent (global authority, not the operator's browser) is
+    refused here, and nothing reaches the other machine."""
+    import time
+
+    from tools.dashboard import api_auth
+    from tools.dashboard.dao import approval_requests
+
+    sim = ParitySim(test_app, monkeypatch).install()
+    approval_requests.init_db()
+    rid = approval_requests.create(kind="commit_sign", session=SESSION,
+                                   created_at=time.time(), request={"repo": "autonomy"})
+    agent = api_auth.ApiPrincipal(api_auth.ApiPrincipalKind.LOCAL_SESSION, subject="host-x")
+    monkeypatch.setattr(api_auth, "principal_from_request", lambda request: agent)
+
+    async def go():
+        before = len(sim.calls)
+        got = await sim.call("POST", f"/api/approvals/{rid}/decision?{{m}}", "remote",
+                             body={"signature": "x"}, headers={"origin": "https://localhost"})
+        return got, sim.calls[before:]
+
+    got, crossed = asyncio.run(go())
+    assert got.status == 403 and "operator authority required" in got.body.decode(), got
+    assert crossed == [], "refused before anything was forwarded"
+
+
 # ── Design Studio: a design lives where its session made it ──────────────
 
 

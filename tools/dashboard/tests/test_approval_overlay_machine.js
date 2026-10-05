@@ -1,0 +1,25 @@
+// An approval from a session on another machine is read, signed for and
+// decided on that machine (operator, 2026-10-05): every approval call in the
+// review overlay goes through _approvalFetch, which adds _machine= for it,
+// and the viewer passes the session's machine when it opens one.
+const { describe, it } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const path = require('path');
+
+const WORKTREES_JS = path.join(__dirname, '../static/js/pages/worktrees.js');
+const VIEWER_JS = path.join(__dirname, '../static/js/pages/session-viewer.js');
+
+describe('approvals on another machine', () => {
+  it('no approval call in the overlay bypasses _approvalFetch', () => {
+    const src = fs.readFileSync(WORKTREES_JS, 'utf8');
+    assert.doesNotMatch(src, /[^_A-Za-z]fetch\(\s*'\/api\/(approvals|sign-key)/);
+    assert.ok((src.match(/_approvalFetch\(/g) || []).length >= 7);
+    assert.match(src, /openApprovalRequest\(id, options\) \{\s*_approvalMachine = \(options && options\.machine\) \|\| '';/);
+  });
+
+  it('the viewer opens a remote session\'s approval on its machine', () => {
+    const src = fs.readFileSync(VIEWER_JS, 'utf8');
+    assert.match(src, /machine: at > 0 \? key\.slice\(at \+ 1\) : '',/);
+  });
+});

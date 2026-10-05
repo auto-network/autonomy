@@ -2163,7 +2163,8 @@
         }
       },
 
-      async openApprovalRequest(id) {
+      async openApprovalRequest(id, options) {
+        _approvalMachine = (options && options.machine) || '';
         if (this._decidedApprovals && this._decidedApprovals.has(id)) return;
         if (this._sharedApprovalId === id || (this.approvalRequest && this.approvalRequest.id === id) ||
             (this.selectedCommit && this.selectedCommit.approvalId === id)) return;
@@ -2172,7 +2173,7 @@
         this._openingApprovals.add(id);
         this.detailLoading = true;
         try {
-          const r = await (await fetch('/api/approvals/' + encodeURIComponent(id))).json();
+          const r = await (await _approvalFetch('/api/approvals/' + encodeURIComponent(id))).json();
           if (r.result !== null) { this._markApprovalDecided(id); return; }
           const kind = this._approvalKinds[r.kind];
           if (!kind) throw new Error('unknown approval kind: ' + r.kind);
@@ -2218,7 +2219,7 @@
           // Name the APPROVAL, not the organization: the server reads which
           // org from the request being signed, so the browser cannot select
           // somebody else's key and cannot get it wrong.
-          const keyResp = await fetch('/api/sign-key?approval='
+          const keyResp = await _approvalFetch('/api/sign-key?approval='
             + encodeURIComponent(sc.approvalId));
           const encArmored = await keyResp.text();
           if (!keyResp.ok || !encArmored
@@ -2240,7 +2241,7 @@
           const bytes = _b64ToBytes(sc.payloadB64);   // sign the EXACT bytes
           const message = await openpgp.createMessage({ binary: bytes });
           const sig = await openpgp.sign({ message, signingKeys: priv, detached: true, format: 'armored' });
-          const resp = await fetch('/api/approvals/' + encodeURIComponent(sc.approvalId) + '/decision', {
+          const resp = await _approvalFetch('/api/approvals/' + encodeURIComponent(sc.approvalId) + '/decision', {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ approved: true, signature: sig }),
           });
@@ -2324,7 +2325,7 @@
         try {
           const extra = (kindDef && kindDef.decision)
             ? await kindDef.decision(this, req) : {};
-          const resp = await fetch('/api/approvals/' + encodeURIComponent(req.id) + '/decision', {
+          const resp = await _approvalFetch('/api/approvals/' + encodeURIComponent(req.id) + '/decision', {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ approved: true, ...extra }),
           });
@@ -2339,7 +2340,7 @@
             throw new Error(decisionResult.error || 'This approval is no longer available.');
           }
           if (req.gate2 || req.op === 'revoke' || req.awaitExecution) {
-            const outcomeResp = await fetch(
+            const outcomeResp = await _approvalFetch(
               '/api/approvals/' + encodeURIComponent(req.id) + '?wait=20');
             const outcome = await outcomeResp.json().catch(() => ({}));
             const execution = outcome.result && outcome.result.execution;
@@ -2376,7 +2377,7 @@
         this._markApprovalDecided(id);
         if (id) {
           try {
-            await fetch('/api/approvals/' + encodeURIComponent(id) + '/decision', {
+            await _approvalFetch('/api/approvals/' + encodeURIComponent(id) + '/decision', {
               method: 'POST', headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ approved: false }),
             });
@@ -2408,7 +2409,7 @@
           try { await kindDef.cleanup(this, req); } catch (e) { /* best-effort */ }
         }
         try {
-          await fetch('/api/approvals/' + encodeURIComponent(id) + '/decision', {
+          await _approvalFetch('/api/approvals/' + encodeURIComponent(id) + '/decision', {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ approved: false }),
           });
@@ -3076,11 +3077,23 @@
     return await window._worktreeReviewOverlay.openCommitOverlay(opts);
   };
 
-  window.openApprovalOverlay = async function (id) {
+  // The machine whose dashboard holds the approval being shown: '' for this
+  // one. A request from a session on another of the operator's machines is
+  // read and decided THERE (?_machine=, @remote routes); the signature is
+  // still made here, in the browser. Set each time a request is opened.
+  let _approvalMachine = '';
+  function _approvalFetch(url, init) {
+    if (_approvalMachine) {
+      url += (url.indexOf('?') === -1 ? '?' : '&') + '_machine=' + encodeURIComponent(_approvalMachine);
+    }
+    return fetch(url, init);
+  }
+
+  window.openApprovalOverlay = async function (id, options) {
     if (!window._worktreeReviewOverlay || typeof window._worktreeReviewOverlay.openApprovalRequest !== 'function') {
       return false;
     }
-    await window._worktreeReviewOverlay.openApprovalRequest(id);
+    await window._worktreeReviewOverlay.openApprovalRequest(id, options);
     return true;
   };
 })();

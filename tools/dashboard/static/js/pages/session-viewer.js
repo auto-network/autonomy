@@ -1858,8 +1858,12 @@
           const pending = this.pendingApproval;
           if(!pending) return;
           const open = pending.attention_id ? window.openCentralApproval : window.openApprovalOverlay;
+          // A session on another machine: its request is read and decided
+          // there (the overlay adds _machine=; the signature is made here).
+          const at = String(key || '').lastIndexOf('@');
           if(!open || await open(pending.attention_id || pending.id, {
             isCurrent: () => !this._approvalDestroyed && key === this.sessionKey,
+            machine: at > 0 ? key.slice(at + 1) : '',
           }) === false) {
             throw Error('This approval is no longer available.');
           }

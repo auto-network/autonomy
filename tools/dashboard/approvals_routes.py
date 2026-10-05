@@ -28,7 +28,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, PlainTextResponse
 from starlette.routing import Route
 
-from tools.dashboard import api_auth
+from tools.dashboard import api_auth, remote_api
 from tools.dashboard import attention_routes
 from tools.dashboard import web_push
 from tools.dashboard.approval_http_bridge import (
@@ -99,6 +99,10 @@ def _org_for_approval(rid: str) -> str | None:
         return None
 
 
+# A request from a session on another of the operator's machines is decided
+# where it was made: ?_machine= runs this route there (the operator's own
+# machines only; the signature is still produced in the operator's browser).
+@remote_api.remote("fleet")
 async def get_sign_key(request: Request) -> PlainTextResponse:
     """GET /api/sign-key -> the operator's passphrase-encrypted armored private
     commit-signing key for their organization, or 404 if none is configured.
@@ -596,6 +600,10 @@ async def create_approval(request: Request) -> JSONResponse:
     return _central_no_store({"id": approval_id})
 
 
+# A request from a session on another of the operator's machines is decided
+# where it was made: ?_machine= runs this route there (the operator's own
+# machines only; the signature is still produced in the operator's browser).
+@remote_api.remote("fleet")
 async def get_approval(request: Request) -> JSONResponse:
     approval_id = request.path_params["id"]
     if not has_central_approval_prefix(approval_id):
@@ -621,11 +629,27 @@ async def get_approval(request: Request) -> JSONResponse:
     return _central_no_store(envelope)
 
 
+def _forwarded_by_the_operator(request: Request) -> bool:
+    """A decision forwarded from another of the operator's machines: the
+    handshake proved the machine, and that machine ran
+    operator_mutation_guard (the route's forward_guard) before forwarding."""
+    principal = api_auth.principal_from_request(request)
+    return principal.kind is api_auth.ApiPrincipalKind.REMOTE_MACHINE
+
+
+# A request from a session on another of the operator's machines is decided
+# where it was made: ?_machine= runs this route there (the operator's own
+# machines only; the signature is still produced in the operator's browser).
+# The operator's own check runs on the CALLING machine before the forward --
+# the decorator forwards before this handler -- so a host-terminal agent
+# there cannot decide here (review of 830dc0efd).
+@remote_api.remote("fleet", forward_guard=attention_routes.operator_mutation_guard)
 async def decide_approval(request: Request) -> JSONResponse:
     approval_id = request.path_params["id"]
     # Only the operator decides, on either store: a session bearer must not
     # be able to answer its own or another session's request.
-    denied = attention_routes.operator_mutation_guard(request)
+    denied = (None if _forwarded_by_the_operator(request)
+              else attention_routes.operator_mutation_guard(request))
     if denied is not None:
         return denied
     if not has_central_approval_prefix(approval_id):
