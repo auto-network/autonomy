@@ -145,6 +145,21 @@ def _end_session() -> None:
     dashboard_db.mark_dead(SESSION)
 
 
+def _session_lookup_facts() -> str:
+    """Which database the session lookup read, and what it found."""
+    import os
+
+    from tools.dashboard import server
+    from tools.dashboard.dao import dashboard_db
+
+    row = server.session_monitor.get_one(SESSION)
+    direct = dashboard_db.get_session(SESSION)
+    path = (row or {}).get("jsonl_path")
+    return (f"lookup facts: DASHBOARD_DB={os.environ.get('DASHBOARD_DB')!r} "
+            f"monitor_row={'yes' if row else 'no'} direct_row={'yes' if direct else 'no'} "
+            f"jsonl_path={path!r} exists={bool(path) and os.path.exists(path)}")
+
+
 def _clear_uploads() -> None:
     """A second upload of one name gets a counter; each view uploads fresh."""
     import shutil
@@ -249,6 +264,10 @@ def test_session_parity_board(test_app, monkeypatch, tmp_path):
     Path(os.environ.get("PARITY_REPORT") or "/tmp/parity-board.md").write_text(report + "\n")
 
     regressed = [r for r in board if not r["green"] and not r["row"].gap]
+    if any(r["row"].feature.startswith("transcript") for r in regressed):
+        # Seen only under large parallel runs (2026-10-05): the session's own
+        # lookup answered "Session not found". Say what the lookup saw.
+        report += "\n\n" + _session_lookup_facts()
     fixed = [r for r in board if r["green"] and r["row"].gap]
     problems = [f"REGRESSED {r['row'].feature}: {r['diffs']}" for r in regressed]
     problems += [f"NOW AT PARITY, delete its gap= ({r['row'].gap}): {r['row'].feature}"
