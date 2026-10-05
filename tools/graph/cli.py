@@ -5942,10 +5942,18 @@ def cmd_session_auth(args):
             chunk = max(5, min(60, int(deadline - time.time())))
             try:
                 row, _ = _call(f"/api/approvals/{approval_id}?wait={chunk}")
-            except urllib.error.URLError as exc:
-                print(f"session-auth: lost the dashboard while waiting: {exc}; "
-                      f"{_cancel()}", file=sys.stderr)
-                sys.exit(1)
+            except urllib.error.HTTPError as exc:
+                if exc.code < 500:
+                    print(f"session-auth: the dashboard refused the wait: {exc}; "
+                          f"{_cancel()}", file=sys.stderr)
+                    sys.exit(1)
+                # A dashboard reloading its code answers 5xx for a moment;
+                # the request is still pending, so keep waiting for it.
+                time.sleep(2)
+                continue
+            except urllib.error.URLError:
+                time.sleep(2)
+                continue
             result = row.get("result")
             if result is not None:
                 break

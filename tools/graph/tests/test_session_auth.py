@@ -73,3 +73,31 @@ def test_session_about_to_end_asks_for_a_fresh_one(tmp_path, calls):
     with pytest.raises(SystemExit, match="asked for a new approval"):
         cli.cmd_session_auth(_args(tmp_path / "jar"))
     assert seen[-1][:2] == ("POST", "https://dash:8080/api/approvals")
+
+
+def test_a_reloading_dashboard_does_not_withdraw_the_request(tmp_path, monkeypatch, capsys):
+    """A 500 while the dashboard reloads used to cancel a request the operator
+    was about to approve (2026-10-05)."""
+    import urllib.error
+
+    monkeypatch.setattr(cli, "_resolve_crosstalk_token", lambda: "tok")
+    monkeypatch.setattr(cli, "_get_session_name", lambda: "auto-1")
+    monkeypatch.setattr(cli.time, "sleep", lambda s: None)
+    seen, waits = [], iter([urllib.error.HTTPError("u", 500, "reload", {}, None),
+                            urllib.error.URLError("refused"),
+                            {"result": {"approved": False}}])
+
+    def urlopen(req, timeout=None, context=None):
+        seen.append((req.get_method(), req.full_url))
+        if req.full_url.endswith("/api/approvals"):
+            return io.BytesIO(b'{"id": "central-x"}')
+        nxt = next(waits)
+        if isinstance(nxt, Exception):
+            raise nxt
+        return io.BytesIO(json.dumps(nxt).encode())
+
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    with pytest.raises(SystemExit) as code:
+        cli.cmd_session_auth(_args(tmp_path / "missing"))
+    assert code.value.code == 2                    # the operator's decline, not a lost dashboard
+    assert not any(url.endswith("/cancel") for _, url in seen)
