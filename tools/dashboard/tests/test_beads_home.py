@@ -121,3 +121,31 @@ def test_record_is_written_once(monkeypatch):
     assert beads_home.record("autonomy", "existing tracker") is True
     assert beads_home.record("autonomy", "existing tracker") is False
     assert rows == {"autonomy": HOME_PUB}
+
+
+def test_startup_claims_only_trackers_this_machine_holds(monkeypatch, tmp_path):
+    """Review of 0017: an organization that merely falls back to the shared
+    tracker is not claimed; its own dir, or the shared tracker's own
+    organization, is."""
+    from types import SimpleNamespace
+
+    from tools import data_paths
+    from tools.graph import org_ops
+
+    (tmp_path / ".beads" / "orgs" / "anchore").mkdir(parents=True)
+    (tmp_path / ".beads" / "orgs" / "anchore" / "metadata.json").write_text("{}")
+    (tmp_path / ".beads" / "metadata.json").write_text("{}")
+    monkeypatch.setattr(data_paths, "DATA_ROOT", tmp_path)
+    monkeypatch.setattr(beads_home, "_has_tracker_service", lambda: True)
+    monkeypatch.setattr(org_ops, "list_orgs", lambda: [SimpleNamespace(slug=s) for s in
+                                                       ("autonomy", "anchore", "widgets", "personal")])
+    recorded = []
+    monkeypatch.setattr(beads_home, "record", lambda org, by: recorded.append(org) or True)
+    assert sorted(beads_home.claim_existing()) == ["anchore", "autonomy"]
+    assert "widgets" not in recorded
+
+
+def test_a_machine_without_a_tracker_claims_nothing(monkeypatch):
+    monkeypatch.setattr(beads_home, "_has_tracker_service", lambda: False)
+    assert beads_home.claim_existing() == []
+

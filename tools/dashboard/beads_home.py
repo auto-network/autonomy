@@ -92,13 +92,17 @@ def claim_existing() -> list[str]:
     from tools import data_paths
     from tools.graph import org_ops
 
+    # Only what this machine really holds: an organization with its own
+    # tracker dir here, and the shared tracker's own organization. Another
+    # organization merely falling back to the shared tracker is not claimed,
+    # or the first machine to start would claim them all (review of 0017).
     shared = (data_paths.DATA_ROOT / ".beads" / "metadata.json").is_file()
     claimed = []
     for ref in org_ops.list_orgs():
         slug = ref.slug
         if slug in ("personal", "machine"):
             continue
-        if data_paths.org_beads_dir(slug) is None and not shared:
+        if data_paths.org_beads_dir(slug) is None and not (shared and slug == _default_org()):
             continue
         try:
             if record(slug, "existing tracker"):
