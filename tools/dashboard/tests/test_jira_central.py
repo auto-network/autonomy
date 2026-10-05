@@ -202,6 +202,16 @@ def test_a_write_that_could_never_run_is_refused_at_creation(env, request_body):
     assert not list((env.tmp / "jira-staging").glob("*.json"))
 
 
+def test_a_text_of_many_short_lines_reviews_as_a_prefix(env):
+    """auto-0930-182748's Confirm Plan: over 128 lines failed the approval
+    record's list limit and was refused as a bare invalid_request."""
+    text = "\n".join(f"- step {i}" for i in range(400))
+    aid = _create(env, {"op": "set_field", "key": "ENT-1", "field_name": "Confirm Plan",
+                        "body_markdown": text})
+    content = env.approvals.status(aid).request.payload["safe_review"]["content"]
+    assert content["complete"] is False and 0 < len(content["lines"]) <= 128
+
+
 def test_a_refusal_tells_the_requester_why(env):
     """auto-0930-182748 got a bare invalid_request for a Confirm Plan write and
     could not tell which field was wrong. The reason now reaches them."""

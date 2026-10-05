@@ -82,6 +82,7 @@ MAX_STAGED_BYTES_PER_REQUESTER = 100 * 1024 * 1024
 MAX_STAGED_BYTES_TOTAL = 250 * 1024 * 1024
 #: ApprovalRequestV1's own bound on safe_review, measured the same way.
 _SAFE_REVIEW_MAX_BYTES = 8192
+_SAFE_REVIEW_MAX_LIST = 128
 #: The Jira property a comment or created issue is tagged with.
 TAG_PROPERTY = "autonomy.approval"
 _DESTINATION_DOMAIN = b"dashboard.jira.write-destination.v1"
@@ -240,9 +241,12 @@ def _lines(text: str) -> list[str]:
 
 
 def _fits(review: dict) -> bool:
+    """Within the approval record's limits on the review: its encoded size,
+    one string's length, and one list's entries (a line each)."""
     encoded = json.dumps(review, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    return len(encoded) <= _SAFE_REVIEW_MAX_BYTES and all(
-        len(line) <= 4096 for line in (review.get("content") or {}).get("lines") or [])
+    lines = (review.get("content") or {}).get("lines") or []
+    return (len(encoded) <= _SAFE_REVIEW_MAX_BYTES and len(lines) <= _SAFE_REVIEW_MAX_LIST
+            and all(len(line) <= 4096 for line in lines))
 
 
 def _fact(label: str, value: Any) -> dict:

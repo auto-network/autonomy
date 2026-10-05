@@ -43,6 +43,7 @@ from tools.graph.schemas.central_attention import (
     ApprovalResolutionV1,
 )
 from tools.graph.schemas.personal_identity import PERSONAL_IDENTITY_SET_ID
+from tools.graph.schemas.registry import SchemaValidationError
 
 
 logger = logging.getLogger(__name__)
@@ -725,6 +726,10 @@ class ApprovalService:
                 payload["expires_at"] = expires_at
             try:
                 ApprovalRequestV1.validate(payload)
+            except SchemaValidationError as exc:
+                # Names the record field and the limit, never its content.
+                raise ApprovalServiceError(
+                    "invalid_request", str(exc), public_detail=str(exc)) from exc
             except Exception as exc:
                 raise ApprovalServiceError("invalid_request") from exc
             if existing is not None:
