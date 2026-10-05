@@ -2703,3 +2703,39 @@ def test_spare_that_cannot_switch_falls_back_to_the_branch_it_created(tmp_path, 
                           capture_output=True, text=True, check=True).stdout.strip()
     assert head == "session/s1"
     assert (target / "README.md").exists()
+
+
+def test_get_session_worktree_bundle_carries_exactly_the_ahead_commits(tmp_path, monkeypatch):
+    session = "sess-bundle"
+    worktrees_dir, clone, worktree = _make_writable_session_worktree(
+        tmp_path, session, monkeypatch, repo_name="autonomy",
+    )
+    subprocess.run(["git", "-C", str(worktree), "config", "user.email", "a@b"], check=True)
+    subprocess.run(["git", "-C", str(worktree), "config", "user.name", "Author"], check=True)
+    for name in ("one.txt", "two.txt"):
+        (worktree / name).write_text(name + "\n")
+        subprocess.run(["git", "-C", str(worktree), "add", name], check=True)
+        subprocess.run(
+            ["git", "-C", str(worktree), "-c", "commit.gpgsign=false", "commit", "-q", "-m", f"add {name}"],
+            check=True,
+        )
+    head = subprocess.run(
+        ["git", "-C", str(worktree), "rev-parse", "HEAD"], capture_output=True, text=True, check=True,
+    ).stdout.strip()
+
+    data = wm.get_session_worktree_bundle(session, "autonomy", worktrees_dir=worktrees_dir)
+
+    bundle = tmp_path / "x.bundle"
+    bundle.write_bytes(data)
+    heads = subprocess.run(
+        ["git", "-C", str(clone), "bundle", "list-heads", str(bundle)],
+        capture_output=True, text=True, check=True,
+    ).stdout
+    assert head in heads
+    ref = heads.split()[1]
+    subprocess.run(["git", "-C", str(clone), "fetch", "-q", str(bundle), ref], check=True)
+    log = subprocess.run(
+        ["git", "-C", str(clone), "log", "--format=%an|%s", "FETCH_HEAD", "-2"],
+        capture_output=True, text=True, check=True,
+    ).stdout.split("\n")
+    assert log[:2] == ["Author|add two.txt", "Author|add one.txt"]

@@ -4764,6 +4764,40 @@ def get_session_worktree_commit_detail(
     return commit
 
 
+def get_session_worktree_bundle(
+    session_name: str,
+    repo_name: str,
+    *,
+    worktrees_dir: Path = WORKTREES_DIR,
+) -> bytes:
+    """The worktree's ahead range (the dashboard's review base..branch) as a
+    git bundle, so another machine fetches exactly these commits, authors and
+    messages included, instead of a patch file handed around by hand."""
+    worktree, _clone, branch = _session_worktree_context(
+        session_name,
+        repo_name,
+        worktrees_dir=worktrees_dir,
+    )
+    base_ref = _worktree_dashboard_base_ref(worktree, repo_name)
+    if not base_ref:
+        raise WorkspaceError(f"worktree has no review base: {worktree}")
+    result = subprocess.run(
+        ["git", "-C", str(worktree), "bundle", "create", "-", f"{base_ref}..{branch}"],
+        capture_output=True,
+        timeout=120,
+    )
+    if result.returncode != 0:
+        detail = result.stderr.decode("utf-8", "replace").strip()
+        if "empty bundle" in detail:
+            raise WorktreeNothingAhead(f"no commits ahead of the review base: {session_name}/{repo_name}")
+        raise WorkspaceError(detail or f"bundle failed for {session_name}/{repo_name}")
+    return result.stdout
+
+
+class WorktreeNothingAhead(WorkspaceError):
+    """The worktree has no commits ahead of its review base: nothing to bundle."""
+
+
 _EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"  # git's canonical empty tree
 
 

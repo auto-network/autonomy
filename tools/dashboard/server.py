@@ -95,6 +95,8 @@ from agents.workspace_manager import (
     cleanup_session_worktrees,
     get_repo_commit_detail,
     get_session_worktree_commit_detail,
+    get_session_worktree_bundle,
+    WorktreeNothingAhead,
     get_session_worktree_dirty_detail,
     get_session_worktree_integrated_diff,
     cherry_pick_session_worktree,
@@ -14857,6 +14859,25 @@ async def api_worktree_commit(request):
 
 
 @remote_api.remote("fleet", session_field="session")
+async def api_worktree_bundle(request):
+    """GET /api/worktrees/{session}/{repo}/bundle -- the session's commits
+    ahead of its review base as a git bundle. With ``name@machine`` it runs on
+    the session's own machine, so the integrator fetches the real commits
+    across the fleet: ``curl … | git fetch /dev/stdin <branch>``."""
+    try:
+        data = await asyncio.to_thread(
+            get_session_worktree_bundle,
+            request.path_params["session"],
+            request.path_params["repo"],
+        )
+    except WorktreeNothingAhead as exc:
+        return JSONResponse({"error": str(exc), "ahead": 0}, status_code=409)
+    except WorkspaceError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=404)
+    return Response(data, media_type="application/octet-stream")
+
+
+@remote_api.remote("fleet", session_field="session")
 async def api_worktree_changes(request):
     session_name = request.path_params["session"]
     repo_name = request.path_params["repo"]
@@ -23441,6 +23462,7 @@ routes = [
     Route("/api/worktrees/refresh", api_worktrees_refresh, methods=["POST"]),
     Route("/api/worktrees/{session}/{repo}/commits/{sha}", api_worktree_commit, methods=["GET"]),
     Route("/api/worktrees/{session}/{repo}/changes", api_worktree_changes, methods=["GET"]),
+    Route("/api/worktrees/{session}/{repo}/bundle", api_worktree_bundle, methods=["GET"]),
     Route("/api/worktrees/{session}/{repo}/pr-diff", api_worktree_integrated_diff, methods=["GET"]),
     Route("/api/worktrees/{session}/{repo}/commits/{sha}/merge", api_worktree_commit_merge, methods=["POST"]),
     Route("/api/worktrees/{session}/{repo}/refresh", api_worktree_refresh, methods=["POST"]),
