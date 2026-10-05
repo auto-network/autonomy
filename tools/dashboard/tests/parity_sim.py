@@ -447,7 +447,12 @@ class EventLeg:
         """Publish (*topic*, *data*) on SJC; the events Home's bus carries.
         *cached*: the event is SJC's current state from BEFORE Home
         subscribed (Home's dashboard just restarted) -- what a viewer
-        opened now must still see."""
+        opened now must still see.
+
+        Deterministic under any load: SJC's stream delivers in order, so a
+        marker event published on SJC and seen arriving at Home bounds what
+        came before it. The first marker ends the stream's opening replay;
+        a marker published after the event under test ends its crossing."""
         import asyncio
 
         from tools.dashboard import remote_sessions
@@ -459,29 +464,55 @@ class EventLeg:
             self.sjc.update_cache(topic, data)
         holder = asyncio.get_running_loop().create_task(remote._hold(SJC_PUB))
         try:
-            for _ in range(200):
-                if remote.connected(SJC_PUB):
-                    break
-                await asyncio.sleep(0.005)
-            await asyncio.sleep(0.02)
-            if not cached:
-                while not home_q.empty():      # what the stream opened with
-                    home_q.get_nowait()
-                await self.sjc.broadcast(topic, data, dedup=False)
-            out = []
-            for _ in range(100):
-                await asyncio.sleep(0.005)
-                while not home_q.empty():
-                    got_topic, got, seq = home_q.get_nowait()
-                    if seq != 0 and got_topic != remote_sessions.REMOTE_MACHINES_TOPIC:
-                        out.append((got_topic, got))
-                if out:
-                    break
+            await _until(lambda: remote.connected(SJC_PUB), "the event stream to open")
+            opened = await self._through_marker(home_q)       # the opening replay
+            if cached:
+                return opened
+            await self.sjc.broadcast(topic, data, dedup=False)
+            return await self._through_marker(home_q)
         finally:
             holder.cancel()
             await asyncio.gather(holder, return_exceptions=True)
             self.home.unsubscribe(home_q)
-        return out
+
+    async def _through_marker(self, home_q, timeout: float = 30.0) -> list[tuple[str, object]]:
+        """Publish a marker on SJC; every event Home's bus carried before
+        the marker came back (markers and machine-state changes left out)."""
+        import asyncio
+        import uuid
+
+        from tools.dashboard import remote_sessions
+
+        marker = f"parity-marker-{uuid.uuid4().hex[:12]}"
+        await self.sjc.broadcast("session:messages", {"session_id": marker, "entries": []},
+                                 dedup=False)
+        out = []
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        while True:
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                raise AssertionError(f"the marker {marker} never crossed (got {out})")
+            got_topic, got, seq = await asyncio.wait_for(home_q.get(), remaining)
+            if seq == 0 or got_topic == remote_sessions.REMOTE_MACHINES_TOPIC:
+                continue
+            session = got.get("session_id") if isinstance(got, dict) else None
+            if isinstance(session, str) and session.startswith("parity-marker-"):
+                if session.startswith(marker):
+                    return out
+                continue                      # an earlier marker
+            out.append((got_topic, got))
+
+
+async def _until(check, what: str, timeout: float = 30.0) -> None:
+    import asyncio
+
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while not check():
+        if loop.time() > deadline:
+            raise AssertionError(f"timed out waiting for {what}")
+        await asyncio.sleep(0.005)
 
 
 # ── the terminal ───────────────────────────────────────────────────────────
