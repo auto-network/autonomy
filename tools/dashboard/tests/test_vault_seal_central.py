@@ -487,3 +487,50 @@ def test_a_helpers_error_is_not_presented_as_the_requesters_reason(personal_stor
     with pytest.raises(ApprovalServiceError) as info:
         approvals.create_from_principal(central.KIND, _org_principal(), dict(REQUEST))
     assert info.value.code == "invalid_request" and info.value.public_detail is None
+
+
+# ── a capability's presentation (personal-p26) ──────────────────────────
+
+BROWSER = {"kind": "browser_sign_in", "origin": "https://github.com:443", "frame": None,
+           "field": "password", "workspaces": ["autonomy-developer-opus"]}
+
+
+def test_the_browser_capability_presents_its_sign_in_secret(personal_store, monkeypatch):
+    from tools.dashboard import approvals_routes
+
+    approvals, bridge, _runtime = _composition()
+    monkeypatch.setattr(approvals_routes, "_approval_http_bridge", lambda: bridge)
+    approval_id = central.request_from_capability(
+        _org_principal(), name="kabc", tier="audited", description="browser sign-in",
+        presentation=BROWSER)
+    payload = approvals.store.get_request(approval_id).payload
+    ApprovalRequestV1.validate(payload)
+    assert payload["safe_review"]["presentation"] == BROWSER
+    # The deposit lands where any vault_seal of that name would.
+    assert payload["staged"]["key"] == "autonomy:kabc"
+
+
+def test_a_request_body_cannot_claim_the_presentation(personal_store):
+    approvals, _bridge, _runtime = _composition()
+    with pytest.raises(ApprovalServiceError, match="invalid_request") as info:
+        approvals.create_from_principal(central.KIND, _org_principal(),
+                                        {**REQUEST, "presentation": BROWSER})
+    assert "accepts only" in str(info.value.__cause__)
+    record = approvals.create_from_principal(central.KIND, _org_principal(), dict(REQUEST))
+    assert "presentation" not in record.payload["safe_review"]
+
+
+@pytest.mark.parametrize("change", [
+    {"kind": "other"}, {"origin": "http://github.com"}, {"frame": "javascript:x"},
+    {"field": "totp"}, {"workspaces": []}, {"workspaces": ["../x"]}, {"extra": 1},
+])
+def test_a_presentation_outside_its_shape_is_refused(personal_store, monkeypatch, change):
+    from tools.dashboard import approvals_routes
+
+    approvals, bridge, _runtime = _composition()
+    monkeypatch.setattr(approvals_routes, "_approval_http_bridge", lambda: bridge)
+    with pytest.raises(ValueError):
+        central.request_from_capability(
+            _org_principal(), name="kabc", tier="audited", description="d",
+            presentation={**BROWSER, **change})
+    assert approvals.store.get_request(APPROVAL_ID) is None

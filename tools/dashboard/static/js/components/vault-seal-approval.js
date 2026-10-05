@@ -18,11 +18,50 @@ export function releaseLabel(tier) {
   return tier === 'audited' ? 'Unattended, to authorized sessions' : 'Only with your approval, each time';
 }
 
+/* What the review says. A browser sign-in secret, filed by the browser
+ * capability on the server (never by a request body), names the site and how
+ * the value is used: only the browser broker reads it, at sign-in, so nothing
+ * here may suggest a session receives it (personal-p26). The username is
+ * itself vaulted, so the field being requested is shown, never a value. */
+export function vaultSealReview(review) {
+  const name = review.name || 'secret';
+  const p = review.presentation;
+  if (p && p.kind === 'browser_sign_in') {
+    const host = new URL(p.origin).host;
+    const field = p.field === 'username' ? 'username' : 'password';
+    const Field = field === 'username' ? 'Username' : 'Password';
+    return {
+      title: `Add ${field} for ${host}`, intro: '',
+      target: { type: 'Site', name: host },
+      facts: [
+        ['Site', p.frame ? `${p.origin} (form on ${p.frame})` : p.origin],
+        ['Used by', (p.workspaces || []).join(', ')],
+        ['Used for', "Typed into this site's sign-in form by the browser broker only"],
+      ],
+      technical: [['Vault key', review.key || name], ['Tier', review.tier || '']],
+      consequence: 'Sealed into your vault on this dashboard. No session ever receives it: only the browser broker reads it, at sign-in, on the site above.',
+      secretEntry: { label: Field, placeholder: `Type the ${field} for ${host}` },
+      success: `${Field} added`, receipt: `${host} · browser sign-in`,
+    };
+  }
+  const facts = [['Release', releaseLabel(review.tier)]];
+  if (review.replace) facts.push(['Replaces', 'the existing value under this name']);
+  return {
+    title: 'Vault a secret', intro: review.detail || '',
+    // The requester's own words: its https links open in a new tab (auto-1z8lf).
+    linkifyIntro: true,
+    target: { type: 'Secret', name, byline: review.key && review.key !== name ? 'Stored as ' + review.key : '' },
+    facts,
+    consequence: 'The value is sealed into your vault on this dashboard. The requesting session learns only that it exists until the vault releases it.',
+    secretEntry: { label: 'Secret value', placeholder: 'Paste or type the secret' },
+    success: 'Secret vaulted', receipt: releaseLabel(review.tier),
+  };
+}
+
 export function openVaultSealApproval(item, { onResolved, onClose }) {
   const review = item.safeReview || {};
   const path = '/api/attention/items/' + encodeURIComponent(item.id);
   const approvalId = review.approval_id;
-  const name = review.name || 'secret';
   const requester = {
     name: review.requester_label || 'Requesting session',
     href: localHref(item.requester && item.requester.href),
@@ -43,18 +82,10 @@ export function openVaultSealApproval(item, { onResolved, onClose }) {
     }
     return result;
   };
-  const facts = [['Release', releaseLabel(review.tier)]];
-  if (review.replace) facts.push(['Replaces', 'the existing value under this name']);
+  const shown = vaultSealReview(review);
   return openApprovalDialog({
     review: {
-      kind: 'vault-seal', title: 'Vault a secret',
-      intro: review.detail || '',
-      // The requester's own words: its https links open in a new tab (auto-1z8lf).
-      linkifyIntro: true,
-      target: { type: 'Secret', name, byline: review.key && review.key !== name ? 'Stored as ' + review.key : '' },
-      requester, facts,
-      consequence: 'The value is sealed into your vault on this dashboard. The requesting session learns only that it exists until the vault releases it.',
-      secretEntry: { label: 'Secret value', placeholder: 'Paste or type the secret' },
+      kind: 'vault-seal', ...shown, requester,
       unavailable: !approvalId || !item.actions.includes('granted') ? 'This request is no longer available.' : '',
     },
     async authorize(options, snapshot) {
@@ -70,8 +101,8 @@ export function openVaultSealApproval(item, { onResolved, onClose }) {
     execute: decision => decide('granted', decision),
     decline: item.actions.includes('declined') ? () => decide('declined', {}) : null,
     result: {
-      working: 'Sealing secret…', success: 'Secret vaulted', copy: '',
-      fact: { name, byline: releaseLabel(review.tier), href: requester.href, linkLabel: 'View requesting session' },
+      working: 'Sealing secret…', success: shown.success, copy: '',
+      fact: { name: shown.target.name, byline: shown.receipt, href: requester.href, linkLabel: 'View requesting session' },
     },
     onClose,
   });

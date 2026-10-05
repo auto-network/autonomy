@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import logging
 import re
+from contextvars import ContextVar
 from collections.abc import Mapping
 from typing import Any
 
@@ -150,6 +151,54 @@ def _one_line(value: Any) -> Any:
     return " · ".join(line for line in lines if line)
 
 
+#: How the review presents a request filed by a server-side capability (the
+#: browser's sign-in secrets). Set only by :func:`request_from_capability`
+#: around its own create; an /api/approvals body never reaches it, and a body
+#: field of that name is refused like any unknown field (personal-p26).
+_CAPABILITY_PRESENTATION: ContextVar[dict | None] = ContextVar(
+    "vault_seal_capability_presentation", default=None)
+_ORIGIN_RE = re.compile(r"^https://[a-z0-9.-]{1,253}(?::[0-9]{1,5})?$")
+_WORKSPACE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+
+
+def _browser_presentation(value: Any) -> dict:
+    """The one presentation a capability may set, validated field by field."""
+    if not isinstance(value, Mapping) or set(value) != {
+            "kind", "origin", "frame", "field", "workspaces"}:
+        raise ValueError("presentation carries kind, origin, frame, field and workspaces")
+    if value["kind"] != "browser_sign_in":
+        raise ValueError("presentation kind must be browser_sign_in")
+    for name in ("origin", "frame"):
+        if not (value[name] is None and name == "frame") and not (
+                isinstance(value[name], str) and _ORIGIN_RE.fullmatch(value[name])):
+            raise ValueError(f"presentation {name} must be an https origin")
+    if value["field"] not in ("username", "password"):
+        raise ValueError("presentation field must be username or password")
+    workspaces = value["workspaces"]
+    if (not isinstance(workspaces, (list, tuple)) or not 1 <= len(workspaces) <= 16
+            or not all(isinstance(w, str) and _WORKSPACE_RE.fullmatch(w) for w in workspaces)):
+        raise ValueError("presentation workspaces must be 1-16 workspace ids")
+    return {"kind": "browser_sign_in", "origin": value["origin"], "frame": value["frame"],
+            "field": value["field"], "workspaces": list(workspaces)}
+
+
+def request_from_capability(principal: api_auth.ApiPrincipal, *, name: str, tier: str,
+                            description: str, presentation: Mapping[str, Any]) -> str:
+    """File a vault_seal for a server-side capability, with its presentation.
+
+    The same request an agent files, plus how the review presents it; only
+    server code can call this, so no requester can dress its own request up
+    as the capability's."""
+    from tools.dashboard.approvals_routes import _approval_http_bridge
+
+    token = _CAPABILITY_PRESENTATION.set(_browser_presentation(presentation))
+    try:
+        return _approval_http_bridge().create(KIND, principal, {
+            "name": name, "tier": tier, "description": description, "replace": False})
+    finally:
+        _CAPABILITY_PRESENTATION.reset(token)
+
+
 def build_request_planner():
     def plan(context: ApprovalPlanningContext, body: Mapping[str, Any]) -> ApprovalRequestPlan:
         # The planner's OWN input checks raise ApprovalRequestRefused: each is
@@ -211,6 +260,9 @@ def build_request_planner():
             "tier_label": TIER_LABELS[tier],
             "replace": replace,
         }
+        presentation = _CAPABILITY_PRESENTATION.get()
+        if presentation is not None:
+            safe_review["presentation"] = presentation
         return ApprovalRequestPlan(
             subject_ref=f"vault-seal:{set_id}/{key}",
             safe_review=safe_review,

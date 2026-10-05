@@ -506,8 +506,9 @@ def provision_login(authorization, body) -> tuple[int, dict]:
 
 def _request_secret(principal, name: str, secret: str, origin: str, record: dict) -> str:
     """File the masked value request for one of a login's secrets, with text
-    the capability writes from the record (never the caller's words)."""
-    from tools.dashboard.approvals_routes import _approval_http_bridge
+    the capability writes from the record (never the caller's words) and the
+    browser sign-in presentation only this server-side call can set."""
+    from tools.dashboard import vault_seal_central
 
     field = "USERNAME (sign-in ID)" if secret == "username" else "PASSWORD"
     from tools.dashboard.plugins.browser import logins
@@ -517,9 +518,10 @@ def _request_secret(principal, name: str, secret: str, origin: str, record: dict
     where = f"{origin} (form on {frame})" if frame else origin
     description = (f"Site: {where} · browser sign-in {field} · typed only there by the browser "
                    f"broker · usable by {', '.join(record['workspaces'])} · no agent sees it")
-    return _approval_http_bridge().create(
-        "vault_seal", principal,
-        {"name": name, "tier": "audited", "description": description, "replace": False})
+    return vault_seal_central.request_from_capability(
+        principal, name=name, tier="audited", description=description,
+        presentation={"kind": "browser_sign_in", "origin": origin, "frame": frame,
+                      "field": secret, "workspaces": list(record["workspaces"])})
 
 
 def login_status(authorization, origin: str) -> tuple[int, dict]:

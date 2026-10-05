@@ -124,3 +124,21 @@ test('a link whose text could disguise its destination stays plain text',async()
   assert.deepEqual([...el.querySelectorAll('a')].map(a=>a.href),['https://github.com/settings/tokens']);
   assert.equal(el.textContent,text);
 });
+
+test('a browser sign-in secret names the site and that only the broker reads it (personal-p26)',async()=>{
+  const browser=item();browser.safeReview={...browser.safeReview,name:'kabc',key:'autonomy:kabc',
+    presentation:{kind:'browser_sign_in',origin:'https://github.com:443',frame:'https://auth.github.com:443',
+      field:'password',workspaces:['autonomy-developer-opus','anchore-dev']}};
+  open(browser);
+  const text=document.querySelector('[data-testid=approval-dialog]').shadowRoot.textContent;
+  assert.equal(q('#title').textContent,'Add password for github.com?');
+  assert.equal(q('#resource').textContent,'github.com');
+  assert.match(q('#facts').textContent,/Sitehttps:\/\/github.com:443 \(form on https:\/\/auth.github.com:443\)/);
+  assert.match(q('#facts').textContent,/Used byautonomy-developer-opus, anchore-dev/);
+  assert.match(q('#facts').textContent,/Used forTyped into this site's sign-in form by the browser broker only/);
+  assert.equal(q('#technical').open,false);
+  assert.match(q('#technical').textContent,/Vault keyautonomy:kabc/);
+  assert.match(q('#consequence').textContent,/No session ever receives it/);
+  assert.equal(q('#secret-label-text').textContent,'Password');
+  assert.doesNotMatch(text,/Unattended, to authorized sessions|learns only that it exists/);
+});
