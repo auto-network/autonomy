@@ -502,7 +502,9 @@ def _request_secret(principal, name: str, secret: str, origin: str, record: dict
     from tools.dashboard.approvals_routes import _approval_http_bridge
 
     field = "USERNAME (sign-in ID)" if secret == "username" else "PASSWORD"
-    description = (f"Browser sign-in {field} for {origin} · typed only on that site by the browser "
+    frame = (record.get("args") or {}).get("frame")
+    where = f"{origin} (form on {frame})" if frame else origin
+    description = (f"Site: {where} · browser sign-in {field} · typed only there by the browser "
                    f"broker · usable by {', '.join(record['workspaces'])} · no agent sees it")
     return _approval_http_bridge().create(
         "vault_seal", principal,

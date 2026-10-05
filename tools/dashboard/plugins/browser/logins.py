@@ -108,7 +108,9 @@ def record_digest(origin: str, record: dict) -> str:
     body = json.dumps({"origin": origin, "function": record.get("function"),
                        "args": record.get("args"), "workspaces": record.get("workspaces")},
                       sort_keys=True, separators=(",", ":"))
-    return hashlib.sha256(body.encode()).hexdigest()[:12]
+    # The full digest: a session that wrote a record knows its contents, so a
+    # truncated digest could be matched offline by a widened record.
+    return hashlib.sha256(body.encode()).hexdigest()
 
 
 def secret_name(store, origin: str, secret: str, record: dict | None = None) -> str:

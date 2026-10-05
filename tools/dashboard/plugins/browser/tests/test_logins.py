@@ -55,3 +55,8 @@ def test_grants_refuse_path_tricks_and_forget_cleanly(monkeypatch, tmp_path):
     assert oct((tmp_path / "auto-a").stat().st_mode & 0o777) == "0o700"
     grants.forget("auto-a", "STOREADDR")
     assert grants.held("auto-a", "STOREADDR") is None and not (tmp_path / "auto-a").exists()
+
+
+def test_the_record_digest_is_the_full_sha256():
+    record = {"function": "form-fill-submit", "args": {}, "workspaces": ["personal/x"]}
+    assert len(logins.record_digest("https://a.example:443", record)) == 64
