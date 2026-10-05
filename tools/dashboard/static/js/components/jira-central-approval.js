@@ -65,8 +65,11 @@ export function jiraReview(r) {
         result: {working: 'Creating ticket…', success: 'Ticket created', copy: `The ticket was created in ${r.project || key}.`}};
     }
     case 'set_field':
+      // The value is Markdown like a comment's, and often long: it reads in
+      // the review block, not squeezed into a table cell.
       return {review: {title: 'Update this issue', target: {name: key},
-        facts: [['Field', r.field || ''], ['New value', text(r)]]},
+        facts: [['Field', r.field || '']], reviewLabel: 'New value', reviewText: text(r),
+        reviewFormat: 'markdown'},
         result: {working: 'Updating issue…', success: 'Issue updated',
           copy: `The ${String(r.field || 'field').toLowerCase()} of ${key} was updated.`}};
     case 'change_type':

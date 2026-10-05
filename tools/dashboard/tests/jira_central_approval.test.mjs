@@ -41,7 +41,7 @@ const states = [
    'Create Jira ticket?', '', '', '', 'ProjectPLATSummaryReview the approval libraryIssue typeTask', null, null,
    ['Creating ticket…', 'Ticket created', 'The ticket was created in PLAT.']],
   [{op: 'set_field', target: 'PLAT-42', field: 'Summary', content: {complete: true, lines: ['Review approval library']}},
-   'Update this issue?', 'Review the change before continuing.', '', 'PLAT-42', 'FieldSummaryNew valueReview approval library', null, null,
+   'Update this issue?', 'Review the change before continuing.', '', 'PLAT-42', 'FieldSummary', null, null,
    ['Updating issue…', 'Issue updated', 'The summary of PLAT-42 was updated.']],
   [{op: 'change_type', target: 'PLAT-42', issue_type: 'Task'},
    'Change issue type?', 'Review the change before continuing.', '', 'PLAT-42', 'New typeTask', null, null,
@@ -158,4 +158,14 @@ test('a decision elsewhere closes an untouched review, never one the operator is
   q('#primary').click();                       // Approve: the authorization step is open
   assert.equal(busy.closeIdle(), false);
   assert.ok(document.querySelector('[data-testid=approval-dialog]'));
+});
+
+test('a field value is Markdown in the review block, not a table cell', async () => {
+  await withMarkdown();
+  const lines = ['## Prereqs', '', '- one `cmd`', '', '```bash', 'curl -s x', '```'];
+  await openJiraCentralApproval(item({op: 'set_field', target: 'PLAT-42', field: 'Confirm Plan', content: {complete: true, lines}}));
+  assert.equal(q('#facts').textContent.replace(/\s+/g, ''), 'FieldConfirmPlan');
+  assert.equal(q('#request-detail .eyebrow').textContent, 'New value');
+  const body = q('#request-detail .markdown');
+  assert.ok(body.querySelector('h2') && body.querySelector('li code') && body.querySelector('pre code'));
 });
