@@ -446,9 +446,10 @@ def parse_login_request(body: Any) -> dict:
     frame = None
     if "frame" in args:
         raw = args["frame"]
-        frame = exact_origin(raw) if isinstance(raw, str) and raw.startswith("https://") else None
+        bare = isinstance(raw, str) and re.fullmatch(r"https://[A-Za-z0-9.-]+(:[0-9]{1,5})?/?", raw)
+        frame = exact_origin(raw) if bare else None
         if frame is None or frame[0] != "https":
-            raise BadRequest("frame must be the https origin of the frame holding the form")
+            raise BadRequest("frame must be a bare https origin (no path, query or spaces)")
     return {"origin": origin, "function": function, "steps": steps, "success_text": success[:5],
             "frame": frame}
 

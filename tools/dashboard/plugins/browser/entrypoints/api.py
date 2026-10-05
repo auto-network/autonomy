@@ -502,7 +502,10 @@ def _request_secret(principal, name: str, secret: str, origin: str, record: dict
     from tools.dashboard.approvals_routes import _approval_http_bridge
 
     field = "USERNAME (sign-in ID)" if secret == "username" else "PASSWORD"
-    frame = (record.get("args") or {}).get("frame")
+    from tools.dashboard.plugins.browser import logins
+
+    raw_frame = (record.get("args") or {}).get("frame")
+    frame = logins.canonical_origin(raw_frame) if isinstance(raw_frame, str) else None
     where = f"{origin} (form on {frame})" if frame else origin
     description = (f"Site: {where} · browser sign-in {field} · typed only there by the browser "
                    f"broker · usable by {', '.join(record['workspaces'])} · no agent sees it")

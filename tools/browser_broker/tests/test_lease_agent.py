@@ -635,6 +635,8 @@ def test_the_username_may_be_a_vaulted_secret_but_the_password_is_required():
     only_username = {**base, "args": {**base["args"], "fields": base["args"]["fields"][:1]}}
     with pytest.raises(BadRequest):
         lease_agent.parse_login_request(only_username)
-    for frame in ("http://login.a.example", "not a url", 5):
+    for frame in ("http://login.a.example", "not a url", 5,
+                  "https://evil.example/ (form on https://www.chase.com) usable by personal/x",
+                  "https://login.a.example/path", "https://login.a.example/?q=1"):
         with pytest.raises(BadRequest):
             lease_agent.parse_login_request({**base, "args": {**base["args"], "frame": frame}})
