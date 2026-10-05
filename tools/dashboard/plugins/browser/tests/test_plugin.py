@@ -31,7 +31,8 @@ def test_the_plugin_loads_with_every_route_the_core_module_served():
         "/api/browser/leases", "/api/browser/leases/{lease}",
         "/api/browser/leases/{lease}/commands", "/api/browser/leases/{lease}/secure-login",
         "/api/browser/operator/leases", "/api/browser/leases/{lease}/control",
-        "/api/browser/leases/{lease}/files/{file_id}", "/api/browser/logins"}
+        "/api/browser/leases/{lease}/files/{file_id}", "/api/browser/logins",
+        "/api/browser/leases/{lease}/passkey"}
     assert any(isinstance(r, WebSocketRoute) for r in plugin.routes)
     assert plugin.session_contributions is api.session_contributions
     assert plugin.background is background.tasks

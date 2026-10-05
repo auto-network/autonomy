@@ -330,7 +330,14 @@ REFUSAL_TERMS = ("incorrect", "invalid", "didn't match", "did not match", "try a
 #: The login functions the deterministic routine ships with (operator design
 #: 2026-10-04, graph://5817b8f4-9bd). A site's sealed login setting names one
 #: and supplies its arguments; nothing else is ever executed.
-LOGIN_FUNCTIONS = ("form-fill-submit", "form-fill-submit-steps")
+LOGIN_FUNCTIONS = ("form-fill-submit", "form-fill-submit-steps", "passkey-steps")
+#: The virtual authenticator a passkey sign-in or enrollment uses: a CTAP2
+#: platform-style authenticator holding discoverable credentials, which
+#: verifies the user and confirms presence on its own (the broker is the
+#: user's hands here; the operator approved the login).
+VIRTUAL_AUTHENTICATOR = {"protocol": "ctap2", "transport": "internal", "hasResidentKey": True,
+                         "hasUserVerification": True, "isUserVerified": True,
+                         "automaticPresenceSimulation": True}
 #: Seconds a whole sign-in may take: up to four pages typed at a person's
 #: pace, 20 s for each next page, 30 s for the outcome.
 LOGIN_SUBMIT_S = 170
@@ -361,12 +368,12 @@ def _parse_identifier(spec: Any) -> dict:
     return {"kind": spec["kind"], "name": name}
 
 
-def _parse_step(step: Any) -> dict:
+def _parse_step(step: Any, *, min_fields: int = 1) -> dict:
     if not isinstance(step, dict) or set(step) - {"fields", "check", "submit"}:
         raise BadRequest("a step is {fields, check?, submit}")
-    fields = step.get("fields")
-    if not isinstance(fields, list) or not 1 <= len(fields) <= _MAX_FIELDS:
-        raise BadRequest(f"fields is a list of 1-{_MAX_FIELDS} {{target, value}}")
+    fields = step.get("fields", [] if min_fields == 0 else None)
+    if not isinstance(fields, list) or not min_fields <= len(fields) <= _MAX_FIELDS:
+        raise BadRequest(f"fields is a list of {min_fields}-{_MAX_FIELDS} {{target, value}}")
     parsed_fields = []
     for field in fields:
         if not isinstance(field, dict) or set(field) != {"target", "value"}:
@@ -433,12 +440,18 @@ def parse_login_request(body: Any) -> dict:
         steps = [_parse_step({k: v for k, v in args.items() if k not in ("success_text", "frame")})]
     else:
         if set(args) - {"steps", "success_text", "frame"}:
-            raise BadRequest("form-fill-submit-steps args are {steps, success_text?, frame?}")
+            raise BadRequest(f"{function} args are {{steps, success_text?, frame?}}")
         raw = args.get("steps")
         if not isinstance(raw, list) or not 1 <= len(raw) <= _MAX_STEPS:
             raise BadRequest(f"steps is a list of 1-{_MAX_STEPS} steps")
-        steps = [_parse_step(step) for step in raw]
-    if not any(f["value"].get("secret") == "password" for step in steps for f in step["fields"]):
+        # passkey-steps: the last submit starts the site's passkey sign-in;
+        # steps may click without filling, and no password is typed.
+        minimum = 0 if function == "passkey-steps" else 1
+        steps = [_parse_step(step, min_fields=minimum) for step in raw]
+    if function == "passkey-steps":
+        if any(f["value"].get("secret") == "password" for step in steps for f in step["fields"]):
+            raise BadRequest("a passkey login types no password")
+    elif not any(f["value"].get("secret") == "password" for step in steps for f in step["fields"]):
         raise BadRequest("a login must type the password somewhere")
     success = args.get("success_text") or []
     if not isinstance(success, list) or not all(isinstance(t, str) and t for t in success):
@@ -573,6 +586,8 @@ class LeaseAgent(BrowserController):
         self._pointer: dict = {}
         #: Fields a sign-in typed a secret into, to clear when it ends.
         self._secret_fields: list = []
+        #: (CDP session, authenticator id) while a passkey enrollment is open.
+        self._enrolling = None
         self.page_target_id: Optional[str] = None
         self._playwright = None
         self._context = None
@@ -941,7 +956,149 @@ class LeaseAgent(BrowserController):
             return self.login_submit(payload["req"], payload["credentials"])
         if op == "login_cleanup":
             return self.login_cleanup()
+        if op == "passkey_enroll_start":
+            return self.passkey_enroll_start()
+        if op == "passkey_enroll_finish":
+            return self.passkey_enroll_finish()
+        if op == "passkey_login":
+            return self.passkey_login(payload["req"], payload["credential"], payload["credentials"])
         raise CommandError(f"unknown internal job: {op}")
+
+    # passkeys: Chrome's virtual authenticator, driven only by the broker
+
+    def _authenticator(self, page) -> tuple:
+        session = page.context.new_cdp_session(page)
+        session.send("WebAuthn.enable", {"enableUI": False})
+        added = session.send("WebAuthn.addVirtualAuthenticator", {"options": VIRTUAL_AUTHENTICATOR})
+        return session, added["authenticatorId"]
+
+    def _drop_authenticator(self, held) -> None:
+        if not held:
+            return
+        session, authenticator_id = held
+        for method, params in (("WebAuthn.removeVirtualAuthenticator", {"authenticatorId": authenticator_id}),
+                               ("WebAuthn.disable", {})):
+            try:
+                session.send(method, params)
+            except Exception:
+                pass
+        try:
+            session.detach()
+        except Exception:
+            pass
+
+    def _passkey_wait(self, page, asserted: list) -> dict:
+        """Success is the passkey actually used (Chrome reports the
+        authenticator's assertion) and then no refusal or verification text
+        for SIGNED_IN_SETTLE_S; a passkey page has no password field to watch."""
+        deadline = time.monotonic() + 30
+        since = None
+        while time.monotonic() < deadline:
+            page.wait_for_timeout(500)
+            try:
+                body = page.main_frame.locator("body").inner_text().lower()
+            except Exception:
+                continue  # navigating
+            if any(term in body for term in VERIFICATION_TERMS):
+                return {"authenticated": False, "human_required": True, "reason": "verification-required"}
+            if not asserted:
+                continue
+            if any(term in body for term in REFUSAL_TERMS):
+                return {"authenticated": False, "reason": "refused"}
+            if since is None:
+                since = time.monotonic()
+            elif time.monotonic() - since >= SIGNED_IN_SETTLE_S:
+                return {"authenticated": True, "reason": "passkey-asserted"}
+        return {"authenticated": False, "reason": "passkey-asserted-timeout" if asserted else "passkey-not-requested"}
+
+    def passkey_enroll_start(self) -> dict:
+        """Give the page an empty virtual authenticator, so the site's passkey
+        enrollment (the operator or the caller clicks it) creates the key
+        there instead of anywhere Chrome would keep it."""
+        self._drop_authenticator(self._enrolling)
+        self._enrolling = self._authenticator(self._need_page())
+        return {"ready": True}
+
+    def passkey_enroll_finish(self) -> dict:
+        """The one credential the enrollment created, for the dashboard to
+        seal; the authenticator is removed on every path."""
+        held, self._enrolling = self._enrolling, None
+        if not held:
+            return {"enrolled": False, "reason": "not-started"}
+        try:
+            session, authenticator_id = held
+            found = session.send("WebAuthn.getCredentials", {"authenticatorId": authenticator_id})
+            credentials = found.get("credentials") or []
+            if len(credentials) != 1:
+                return {"enrolled": False, "reason": "no-credential" if not credentials else "several"}
+            c = credentials[0]
+            return {"enrolled": True, "credential": {
+                "credential_id": c["credentialId"], "rp_id": c.get("rpId"),
+                "user_handle": c.get("userHandle"), "private_key": c["privateKey"]}}
+        finally:
+            self._drop_authenticator(held)
+
+    def passkey_login(self, req: dict, credential: dict, credentials: dict) -> dict:
+        """Load the passkey into a fresh virtual authenticator, run the steps
+        (the last submit starts the site's passkey sign-in), wait for the
+        outcome; remove the authenticator on every path."""
+        page = self._need_page()
+        frame = _login_frame(page, req)
+        if frame is None:
+            credentials.clear(); credential.clear()
+            return {"authenticated": False, "reason": "origin"}
+        origin = req["frame"] or req["origin"]
+        held = None
+        handover = False
+        self._secret_fields = []
+        try:
+            held = self._authenticator(page)
+            session, authenticator_id = held
+            asserted = []
+            session.on("WebAuthn.credentialAsserted", lambda event: asserted.append(True))
+            session.send("WebAuthn.addCredential", {"authenticatorId": authenticator_id, "credential": {
+                "credentialId": credential["credential_id"], "isResidentCredential": True,
+                "rpId": credential["rp_id"], "privateKey": credential["private_key"],
+                "userHandle": credential.get("user_handle"), "signCount": 0}})
+            credential.clear()
+            for index, step in enumerate(req["steps"]):
+                if index:
+                    waiting = self._await_step(page, frame, req, step)
+                    if waiting is not None:
+                        handover = waiting.get("human_required", False)
+                        return waiting
+                for field in step["fields"]:
+                    if "secret" in field["value"] and field["value"]["secret"] not in credentials:
+                        return {"authenticated": False, "reason": "field-not-provisioned"}
+                    refused = self._fill_field(page, frame, origin, field, credentials)
+                    if refused is not None:
+                        return refused
+                for spec in step["check"]:
+                    refused = self._tick(page, frame, origin, spec)
+                    if refused is not None:
+                        return refused
+                submit = self._login_target(frame, step["submit"])
+                if submit.count() != 1:
+                    return {"authenticated": False, "reason": "locator"}
+                self._human_click(page, submit, 5000)
+            outcome = self._passkey_wait(page, asserted)
+            handover = outcome.get("human_required", False)
+            return outcome
+        except _Tainted:
+            return {"authenticated": False, "reason": "focus"}
+        except Exception as exc:
+            return {"authenticated": False, "reason": "error", "detail": _error_text(exc)[:120]}
+        finally:
+            credential.clear()
+            credentials.clear()
+            self._drop_authenticator(held)
+            if not handover:
+                for handle in self._secret_fields:
+                    try:
+                        handle.fill("", timeout=2000)
+                    except Exception:
+                        pass
+            self._secret_fields = []
 
     def submit_internal(self, op: str, payload: dict, timeout_s: float) -> dict:
         """Queue a broker job. Runs even while the lease is locked (the lock is
@@ -1054,7 +1211,8 @@ class LeaseAgent(BrowserController):
     def _await_step(self, page, frame, req: dict, step: dict) -> Optional[dict]:
         """Between steps: wait up to 20 s for the next step's first field,
         watching for another origin, a verification request or a refusal."""
-        first = self._login_target(frame, step["fields"][0]["target"])
+        first = self._login_target(
+            frame, step["fields"][0]["target"] if step["fields"] else step["submit"])
         deadline = time.monotonic() + 20
         while time.monotonic() < deadline:
             if not same_https_origin(page.url, req["origin"]) \
@@ -1451,6 +1609,25 @@ class LeaseHandler(BaseHTTPRequestHandler):
                 finally:
                     credentials.clear()
                     body.clear()
+                return self._json(200, reply["result"] if reply.get("ok") else
+                                  {"authenticated": False, "reason": "error"})
+            if self.path in ("/passkey/enroll/start", "/passkey/enroll/finish"):
+                job = "passkey_enroll_start" if self.path.endswith("start") else "passkey_enroll_finish"
+                reply = self.agent.submit_internal(job, {}, 30)
+                return self._json(200, reply["result"] if reply.get("ok") else {"enrolled": False, "reason": "error"})
+            if self.path == "/login/passkey":
+                req = parse_login_request(body)
+                credential = body.get("credential")
+                credentials = body.get("credentials") or {}
+                if not isinstance(credential, dict) or not {"credential_id", "rp_id", "private_key"} <= set(credential) \
+                        or not isinstance(credentials, dict) or set(credentials) - set(LOGIN_SECRETS):
+                    raise BadRequest("passkey login needs {credential, credentials?}")
+                try:
+                    reply = self.agent.submit_internal(
+                        "passkey_login", {"req": req, "credential": credential, "credentials": credentials},
+                        LOGIN_SUBMIT_S)
+                finally:
+                    credential.clear(); credentials.clear(); body.clear()
                 return self._json(200, reply["result"] if reply.get("ok") else
                                   {"authenticated": False, "reason": "error"})
             if self.path == "/login/cleanup":

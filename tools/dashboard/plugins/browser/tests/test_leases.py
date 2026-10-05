@@ -1031,3 +1031,55 @@ def test_a_vaulted_username_is_read_from_its_own_row_and_never_stored_in_the_rec
     submit = [b for p, b in calls if p == "/login/submit"][0]
     assert submit["credentials"] == {"password": MARKER, "username": "the-login-id"}
     assert "the-login-id" not in json.dumps(record)
+
+
+
+def test_a_passkey_is_enrolled_sealed_and_preferred_at_sign_in(signin, monkeypatch):
+    from tools.dashboard.plugins.browser import logins
+
+    lease_id, h, login_store, state, reads, calls, script = signin
+    sealed = {}
+    monkeypatch.setattr(logins, "store_secret", lambda name, value: sealed.__setitem__(name, value))
+    monkeypatch.setattr(logins, "passkey_vault_name", lambda store, origin, cid: "kPASSKEYROW")
+    real = containers.agent_request
+
+    def agent(address, secret, method, path, body=None, timeout=5):
+        if path == "/passkey/enroll/start":
+            calls.append((path, {})); return 200, {"ready": True}
+        if path == "/passkey/enroll/finish":
+            calls.append((path, {}))
+            return 200, {"enrolled": True, "credential": {"credential_id": "CRED", "rp_id": "login.example.com",
+                                                          "user_handle": "UH", "private_key": "PRIVKEY-MARKER"}}
+        if path == "/login/passkey":
+            calls.append((path, json.loads(json.dumps(body))))
+            return 200, {"authenticated": True, "reason": "passkey-asserted"}
+        return real(address, secret, method, path, body, timeout)
+
+    monkeypatch.setattr(containers, "agent_request", agent)
+    assert _call(routes.passkey_enroll, "owner", lease_id, {"action": "start"}) == (200, {"started": True})
+    steps = [{"fields": [], "submit": {"kind": "role", "role": "button", "name": "Sign in with a passkey"}}]
+    status, reply = _call(routes.passkey_enroll, "owner", lease_id, {"action": "finish", "steps": steps})
+    assert status == 201 and reply == {"enrolled": True, "origin": ORIGIN, "rp_id": "login.example.com"}
+    assert sealed == {"kPASSKEYROW": "PRIVKEY-MARKER"}
+    item = login_store.records[ORIGIN + "#passkey"]
+    assert "private_key" not in item and item["credential_id"] == "CRED" and item["vault_name"] == "kPASSKEYROW"
+    # sign-in now prefers the passkey; the key goes only to the lease agent
+    state["passwords"]["kPASSKEYROW"] = "PRIVKEY-MARKER"
+    status, body = _call(routes.secure_login, "owner", lease_id, {})
+    assert body == {"authenticated": True, "human_required": False, "reason": "passkey-asserted"}
+    sent = [b for p, b in calls if p == "/login/passkey"][0]
+    assert sent["function"] == "passkey-steps" and sent["credential"]["private_key"] == "PRIVKEY-MARKER"
+    assert "PRIVKEY-MARKER" not in json.dumps(body) and "PRIVKEY-MARKER" not in store.get(h).audit
+    # the password path stays available on request
+    assert _call(routes.secure_login, "owner", lease_id, {"method": "password"})[1]["reason"] == "success-text"
+
+
+def test_a_passkey_needs_an_allowed_login_record_for_the_site(signin):
+    lease_id, _, login_store, state, _, calls, _ = signin
+    state["page"] = "https://elsewhere.example/login"
+    assert _call(routes.passkey_enroll, "owner", lease_id, {"action": "start"})[1]["reason"] == "not-provisioned"
+    state["page"] = "https://login.example.com/signin"
+    login_store.records[ORIGIN]["workspaces"] = ["autonomy/other"]
+    assert _call(routes.passkey_enroll, "owner", lease_id, {"action": "start"})[1]["reason"] == "workspace-not-allowed"
+    assert "/passkey/enroll/start" not in [p for p, _ in calls]
+    assert _call(routes.passkey_enroll, "owner", lease_id, {"action": "start", "steps": []})[0] == 400

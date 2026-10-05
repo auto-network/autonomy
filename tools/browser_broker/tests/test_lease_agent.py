@@ -640,3 +640,20 @@ def test_the_username_may_be_a_vaulted_secret_but_the_password_is_required():
                   "https://login.a.example/path", "https://login.a.example/?q=1"):
         with pytest.raises(BadRequest):
             lease_agent.parse_login_request({**base, "args": {**base["args"], "frame": frame}})
+
+
+
+def test_passkey_steps_may_click_without_filling_and_never_type_a_password():
+    ok = {"origin": "https://www.amazon.com", "function": "passkey-steps", "args": {"steps": [
+        {"fields": [{"target": {"kind": "name", "name": "email"}, "value": {"secret": "username"}}],
+         "submit": {"kind": "role", "role": "button", "name": "Continue"}},
+        {"fields": [], "submit": {"kind": "role", "role": "button", "name": "Sign in with a passkey"}}]}}
+    assert len(lease_agent.parse_login_request(ok)["steps"]) == 2
+    with_password = {**ok, "args": {"steps": [{"fields": [
+        {"target": {"kind": "name", "name": "password"}, "value": {"secret": "password"}}],
+        "submit": {"kind": "role", "role": "button", "name": "Go"}}]}}
+    with pytest.raises(BadRequest):
+        lease_agent.parse_login_request(with_password)
+    # a password login still needs its fields
+    with pytest.raises(BadRequest):
+        lease_agent.parse_login_request({**ok, "function": "form-fill-submit-steps"})

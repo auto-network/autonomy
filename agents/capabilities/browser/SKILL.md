@@ -24,6 +24,7 @@ POST   /api/browser/leases/{lease}/secure-login   {}
 GET    /api/browser/leases/{lease}/files/{file}   bytes of a file a download or fetch saved
 GET    /api/browser/logins?origin=<page origin>   readiness of the stored login (any session)
 POST   /api/browser/logins                        store a login; the capability asks the operator for its secrets
+POST   /api/browser/leases/{lease}/passkey        {"action":"start"} | {"action":"finish","steps":[...]}  enroll a passkey
 DELETE /api/browser/leases/{lease}                release it
 ```
 
@@ -154,6 +155,29 @@ approval_id}`: the operator approves, in Central and once per session, the
 release of the store's key to the browser capability. Your session never
 receives it, and it is dropped when the session ends. Retry after approval.
 That approval is separate from the credential deposits.
+
+### Passkeys
+
+A site that offers passkeys can hold one, kept only by the broker. The private
+key is sealed in the operator's audited vault and loaded into a fresh virtual
+authenticator (Chrome's simulated security key) for each sign-in. No agent
+ever receives it. Only a site whose login record allows your workspace can
+hold a passkey.
+
+1. Enroll: be signed in, on the page where the site offers to create a
+   passkey, then `POST /api/browser/leases/{lease}/passkey {"action":"start"}`.
+   Accept the site's offer (a click; the authenticator confirms on its own),
+   then `POST .../passkey {"action":"finish", "steps": [...], "frame"?: origin}`.
+   `steps` are the `passkey-steps` that START a passkey sign-in from the
+   sign-in page, for example the username plus Continue, then the site's
+   "Sign in with a passkey" button. They type no password; a step may be a
+   click with `"fields": []`. The answer is `201 {enrolled, origin, rp_id}`.
+2. Sign in: `secure-login {}` uses the passkey when the site has one, or
+   `{"method": "password"}` / `{"method": "passkey"}` to choose. Passkey
+   success is Chrome reporting that the passkey was actually used, then no
+   refusal or verification text for 3 s (`reason: passkey-asserted`). Other
+   reasons: `no-passkey`, `passkey-not-provisioned`, `passkey-not-requested`
+   (the site never asked for it), `passkey-asserted-timeout`.
 
 ### Signing in
 

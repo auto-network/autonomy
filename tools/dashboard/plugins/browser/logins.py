@@ -158,3 +158,31 @@ def read_password(name: str) -> str | None:
 def allowed(record: dict, org: str, workspace: str) -> bool:
     workspaces = record.get("workspaces") if isinstance(record, dict) else None
     return isinstance(workspaces, list) and f"{org}/{workspace}" in workspaces
+
+
+def passkey_item(origin: str) -> str:
+    """The sealed-store item holding an origin's passkey (its public facts
+    and the steps that start the site's passkey sign-in)."""
+    return f"{origin}#passkey"
+
+
+def passkey_vault_name(store, origin: str, credential_id: str) -> str:
+    """The audited vault row holding a passkey's private key: opaque."""
+    import hashlib
+
+    return "k" + hashlib.sha256(
+        f"{password_name(store, passkey_item(origin))}|{credential_id}".encode()).hexdigest()[:40]
+
+
+def store_secret(name: str, value: str) -> None:
+    """Seal a value the capability itself produced (a passkey's private key)
+    into the operator's audited vault: a public-key seal, no person needed;
+    every later reveal is audited."""
+    from tools.graph import settings_ops
+    from tools.graph.schemas.vault_credential import (
+        VAULT_AUDITED_SET_ID,
+        VAULT_CREDENTIAL_REVISION,
+    )
+
+    settings_ops.write_by_key(VAULT_AUDITED_SET_ID, VAULT_CREDENTIAL_REVISION, name,
+                              {"value": value}, org=None, state="raw")

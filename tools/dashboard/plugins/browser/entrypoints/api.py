@@ -394,8 +394,10 @@ def secure_login(authorization, lease_id: str, body) -> tuple[int, dict]:
 
     scope = _scope(authorization)
     lease = _owned_lease(scope, lease_id)
-    if body not in (None, {}):
-        raise _Reply(400, {"error": "body is {}: the origin is read from the page"})
+    if body not in (None, {}) and body not in ({"method": "password"}, {"method": "passkey"}):
+        raise _Reply(400, {"error": 'body is {} or {"method": "password"|"passkey"}; '
+                                    "the origin is read from the page"})
+    method = (body or {}).get("method")
     epoch = _epoch()
     refusal = _command_refusal(lease)
     if refusal:
@@ -418,6 +420,12 @@ def secure_login(authorization, lease_id: str, body) -> tuple[int, dict]:
     if not logins.allowed(record, scope.org, scope.workspace):
         return 200, {"authenticated": False, "human_required": False,
                      "reason": "workspace-not-allowed"}
+    if method != "password":
+        passkey = _secrets_pool().submit(login_store.get, logins.passkey_item(origin)).result(timeout=30)
+        if isinstance(passkey, dict):
+            return _passkey_sign_in(lease, epoch, login_store, origin, record, passkey, scope)
+        if method == "passkey":
+            return 200, {"authenticated": False, "human_required": False, "reason": "no-passkey"}
     credentials = {}
     for secret in logins.referenced_secrets(record) or ["password"]:
         try:
@@ -537,7 +545,9 @@ def login_status(authorization, origin: str) -> tuple[int, dict]:
                  "allowed_here": isinstance(record, dict)
                  and logins.allowed(record, scope.org, scope.workspace),
                  "function": record.get("function") if isinstance(record, dict) else None,
-                 "password": stored, "password_vault_name": name, "secrets": secrets_stored}
+                 "password": stored, "password_vault_name": name, "secrets": secrets_stored,
+                 "passkey": isinstance(_secrets_pool().submit(
+                     login_store.get, logins.passkey_item(canonical)).result(timeout=30), dict)}
 
 
 def _vault_name_exists(name: str) -> bool:
@@ -550,7 +560,44 @@ def _vault_name_exists(name: str) -> bool:
     return any(m.key == name for m in listed.members)
 
 
-def _sign_in(lease, page_work, epoch, credentials: dict) -> tuple[int, dict]:
+def _passkey_sign_in(lease, epoch, login_store, origin, record, passkey, scope) -> tuple[int, dict]:
+    """Sign in with the origin's vaulted passkey: the private key goes only
+    to the lease agent, which loads it into a fresh virtual authenticator for
+    this one sign-in."""
+    from tools.dashboard.plugins.browser import logins
+
+    try:
+        private_key = _secrets_pool().submit(logins.read_password, passkey["vault_name"]).result(timeout=30)
+    except Exception as exc:
+        logger.warning("browser passkey: key unavailable for %s: %s", scope.session, type(exc).__name__)
+        return 200, {"authenticated": False, "human_required": False, "reason": "credential-unavailable"}
+    if private_key is None:
+        return 200, {"authenticated": False, "human_required": False, "reason": "passkey-not-provisioned"}
+    args = {"steps": passkey["steps"]}
+    if passkey.get("frame"):
+        args["frame"] = passkey["frame"]
+    page_work = {"origin": origin, "function": "passkey-steps", "args": args}
+    credentials = {}
+    probe = {"args": args}
+    if "username" in logins.referenced_secrets(probe):
+        value = _secrets_pool().submit(
+            logins.read_password, logins.secret_name(login_store, origin, "username", record)).result(timeout=30)
+        if value is None:
+            return 200, {"authenticated": False, "human_required": False, "reason": "username-not-provisioned"}
+        credentials["username"] = value
+    credential = {"credential_id": passkey["credential_id"], "rp_id": passkey["rp_id"],
+                  "user_handle": passkey.get("user_handle"), "private_key": private_key}
+    del private_key
+    try:
+        return _sign_in(lease, page_work, epoch, credentials, submit_path="/login/passkey",
+                        extra={"credential": credential})
+    finally:
+        credential.clear()
+        credentials.clear()
+
+
+def _sign_in(lease, page_work, epoch, credentials: dict, *, submit_path: str = "/login/submit",
+             extra: Optional[dict] = None) -> tuple[int, dict]:
     from tools.browser_broker.lease_agent import BadRequest, parse_login_request
     try:
         parse_login_request(page_work)
@@ -582,8 +629,8 @@ def _sign_in(lease, page_work, epoch, credentials: dict) -> tuple[int, dict]:
         # 3-6. Type, wait and clean up in the lease agent. The credential was
         #    opened from the vault before this call and is cleared by the caller.
         status, outcome = containers.agent_request(
-            lease.address, lease.secret, "POST", "/login/submit",
-            {**page_work, "credentials": credentials}, timeout=180)
+            lease.address, lease.secret, "POST", submit_path,
+            {**page_work, "credentials": credentials, **(extra or {})}, timeout=180)
         if status != 200:
             reason = "agent-error"
             return 502, {"authenticated": False, "human_required": False, "reason": reason}
@@ -615,6 +662,79 @@ async def post_secure_login(request: Request) -> JSONResponse:
     except ValueError:
         return JSONResponse({"error": "body is not JSON"}, status_code=400)
     return await _serve(secure_login, request.headers.get("Authorization"),
+                        request.path_params["lease"], body)
+
+
+def passkey_enroll(authorization, lease_id: str, body) -> tuple[int, dict]:
+    """Enroll a passkey for the site the lease is on, held only by the broker.
+
+    ``{"action": "start"}`` gives the page an empty virtual authenticator;
+    then the operator or the caller accepts the site's passkey offer.
+    ``{"action": "finish", "steps": [...], "frame"?: origin}`` takes the one
+    credential the site created, seals its private key into the operator's
+    audited vault and stores its public facts with the steps that start the
+    site's passkey sign-in. Only a site whose login record allows this
+    workspace (approved through the operator's deposits) can hold one."""
+    from tools.browser_broker.lease_agent import BadRequest, parse_login_request
+    from tools.dashboard.plugins.browser import logins
+
+    scope = _scope(authorization)
+    lease = _owned_lease(scope, lease_id)
+    if not isinstance(body, dict) or body.get("action") not in ("start", "finish") \
+            or set(body) - {"action", "steps", "frame"} \
+            or (body["action"] == "start" and set(body) != {"action"}):
+        raise _Reply(400, {"error": 'body is {"action": "start"} or {"action": "finish", "steps", "frame"?}'})
+    refusal = _command_refusal(lease)
+    if refusal:
+        raise _Reply(409, refusal)
+    origin = _page_origin(lease)
+    if origin is None:
+        return 200, {"enrolled": False, "reason": "page-not-https"}
+    principal = _session_principal(authorization, scope.session)
+    try:
+        login_store = _secrets_pool().submit(logins.open_store, scope.session).result(timeout=30)
+    except logins.GrantNeeded as needed:
+        return _grant_reply(principal, needed)
+    record = _secrets_pool().submit(login_store.get, origin).result(timeout=30)
+    if not isinstance(record, dict):
+        return 200, {"enrolled": False, "reason": "not-provisioned"}
+    if not logins.allowed(record, scope.org, scope.workspace):
+        return 200, {"enrolled": False, "reason": "workspace-not-allowed"}
+    if body["action"] == "start":
+        status, reply = containers.agent_request(lease.address, lease.secret, "POST",
+                                                 "/passkey/enroll/start", {}, timeout=35)
+        return (200, {"started": True}) if status == 200 and reply.get("ready") else \
+            (502, {"started": False, "reason": "agent-error"})
+    args = {"steps": body.get("steps")}
+    if body.get("frame") is not None:
+        args["frame"] = body["frame"]
+    try:
+        parse_login_request({"origin": origin, "function": "passkey-steps", "args": args})
+    except BadRequest as exc:
+        raise _Reply(400, {"error": str(exc)}) from exc
+    status, reply = containers.agent_request(lease.address, lease.secret, "POST",
+                                             "/passkey/enroll/finish", {}, timeout=35)
+    credential = reply.get("credential") if status == 200 and reply.get("enrolled") else None
+    if not isinstance(credential, dict):
+        return 200, {"enrolled": False, "reason": (reply or {}).get("reason", "agent-error")}
+    try:
+        name = logins.passkey_vault_name(login_store, origin, credential["credential_id"])
+        _secrets_pool().submit(logins.store_secret, name, credential["private_key"]).result(timeout=30)
+        item = {"credential_id": credential["credential_id"], "rp_id": credential["rp_id"],
+                "user_handle": credential.get("user_handle"), "steps": args["steps"],
+                "frame": args.get("frame"), "vault_name": name}
+        _secrets_pool().submit(login_store.put, logins.passkey_item(origin), item).result(timeout=30)
+    finally:
+        credential.clear()
+    return 201, {"enrolled": True, "origin": origin, "rp_id": item["rp_id"]}
+
+
+async def post_passkey(request: Request) -> JSONResponse:
+    try:
+        body = await request.json()
+    except ValueError:
+        return JSONResponse({"error": "body is not JSON"}, status_code=400)
+    return await _serve(passkey_enroll, request.headers.get("Authorization"),
                         request.path_params["lease"], body)
 
 
@@ -994,6 +1114,7 @@ ROUTES = [
     Route("/api/browser/leases/{lease}/secure-login", post_secure_login, methods=["POST"]),
     Route("/api/browser/leases/{lease}/files/{file_id}", get_file, methods=["GET"]),
     Route("/api/browser/logins", post_login, methods=["POST"]),
+    Route("/api/browser/leases/{lease}/passkey", post_passkey, methods=["POST"]),
     Route("/api/browser/logins", get_login, methods=["GET"]),
     Route("/api/browser/operator/leases", get_operator_leases, methods=["GET"]),
     Route("/api/browser/leases/{lease}/control", post_control, methods=["POST"]),
