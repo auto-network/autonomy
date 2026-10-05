@@ -166,3 +166,15 @@ test('a waiting username request for the same site joins the password dialog; ea
   ]);
   assert.deepEqual(posts[3],['/api/attention/items/central-vault-seal-1/approval-decision',{outcome:'granted',decision:{setting_id:'row-abc123'}}]);
 });
+
+test('a waiting request for another form or other workspaces does not join the dialog',async()=>{
+  const p=(f,w)=>({kind:'browser_sign_in',origin:'https://github.com:443',frame:null,field:f,workspaces:w});
+  const pw=item();pw.safeReview={...pw.safeReview,presentation:p('password',['autonomy-developer-opus'])};
+  const realFetch=global.fetch;
+  global.fetch=async(url,options)=>url==='/api/attention/items/central-user'
+    ?{ok:true,status:200,json:async()=>({review:{safe_review:{approval_id:'central-user',presentation:p('username',['autonomy-developer-opus','anchore-dev'])}}})}
+    :realFetch(url,options);
+  await open(pw,[{id:'central-user',rendererId:'approval.vault_seal.review',attentionState:'needs_attention'}]);
+  assert.equal(q('#title').textContent,'Add password for github.com?');
+  assert.equal(q('#secret-2').hidden,true);
+});

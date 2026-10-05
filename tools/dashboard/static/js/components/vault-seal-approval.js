@@ -58,7 +58,8 @@ export function vaultSealReview(review) {
   };
 }
 
-/* The same site's other sign-in field, if it is waiting too: one dialog
+/* The same login's other sign-in field (same site, form and workspaces, as
+ * the dialog shows), if it is waiting too: one dialog
  * collects both, each still sealed and approved through its own request. */
 async function signInSibling(item, items) {
   const mine = item.safeReview && item.safeReview.presentation;
@@ -68,7 +69,8 @@ async function signInSibling(item, items) {
         other.attentionState !== 'needs_attention') continue;
     const review = (await request('/api/attention/items/' + encodeURIComponent(other.id))).review || {};
     const theirs = (review.safe_review || {}).presentation;
-    if (theirs && theirs.kind === 'browser_sign_in' && theirs.origin === mine.origin && theirs.field !== mine.field) {
+    if (theirs && theirs.kind === 'browser_sign_in' && theirs.origin === mine.origin && theirs.field !== mine.field &&
+        theirs.frame === mine.frame && [...theirs.workspaces].sort().join() === [...mine.workspaces].sort().join()) {
       return { id: other.id, approvalId: review.safe_review.approval_id, field: theirs.field };
     }
   }
