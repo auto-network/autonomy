@@ -98,7 +98,7 @@
         },
         {
             "name": "provision_login",
-            "summary": "OPERATOR ONLY (the operator's host terminal session; agent sessions get 403): store the login function for an origin in the sealed sign-in store, POST /api/browser/logins {origin, function, args, workspaces}. Returns the vault name the password goes to.",
+            "summary": "Store the login function for an origin in the sealed sign-in store: POST /api/browser/logins {origin, function, args, workspaces}, from a session with the browser capability. The capability files one masked value request per secret in Central, worded from the record; the operator's deposits approve that exact record.",
             "input_schema": {
                 "type": "object",
                 "properties": {
@@ -138,11 +138,8 @@
                     "stored": {
                         "type": "boolean"
                     },
-                    "password_vault_name": {
-                        "type": "string"
-                    },
-                    "provision_password": {
-                        "type": "string"
+                    "secrets": {
+                        "type": "object"
                     }
                 }
             }

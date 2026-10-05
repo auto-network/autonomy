@@ -99,10 +99,33 @@ def password_name(store, origin: str) -> str:
     return "k" + store.blind_index(origin).split(".", 1)[-1]  # <tag>.<blind>; neither half has a dot
 
 
-def secret_name(store, origin: str, secret: str) -> str:
-    """The audited vault row for one of an origin's secrets: the password's
-    row, or that name plus ``-username`` for a vaulted username."""
+def record_digest(origin: str, record: dict) -> str:
+    """A short digest of everything a login record does: site, function and
+    arguments, and who may use it."""
+    import hashlib
+    import json
+
+    body = json.dumps({"origin": origin, "function": record.get("function"),
+                       "args": record.get("args"), "workspaces": record.get("workspaces")},
+                      sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(body.encode()).hexdigest()[:12]
+
+
+def secret_name(store, origin: str, secret: str, record: dict | None = None) -> str:
+    """The audited vault row for one of an origin's secrets.
+
+    A record stored by a session (``bound``) names rows that include the
+    record's digest: the operator's deposit through the capability's own
+    prompt, which shows the site and workspaces, is what approves that exact
+    record, and any later change to the record points at new, empty rows
+    until the operator deposits again. Older operator-stored records keep
+    their plain names."""
     name = password_name(store, origin)
+    if isinstance(record, dict) and record.get("bound"):
+        # Fully opaque: nothing in the name says which field it holds.
+        import hashlib
+        return "k" + hashlib.sha256(
+            f"{name}|{record_digest(origin, record)}|{secret}".encode()).hexdigest()[:40]
     return name if secret == "password" else f"{name}-{secret}"
 
 

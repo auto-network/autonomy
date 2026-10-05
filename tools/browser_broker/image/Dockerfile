@@ -30,6 +30,8 @@ COPY tools/browser_broker/image/entrypoint.sh /opt/lease/entrypoint.sh
 # (--disable-blink-features=AutomationControlled, which keeps navigator.webdriver
 # false). This managed policy hides the bar and keeps the flag. It also turns
 # Google usage and crash reporting off; the operator does not consent to it.
+# Chrome's password manager is off: the broker signs in from the vault, and
+# Chrome must never offer to save a password into the profile.
 COPY tools/browser_broker/image/chrome-policy.json /etc/opt/chrome/policies/managed/lease.json
 
 USER browser

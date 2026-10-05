@@ -23,7 +23,7 @@ POST   /api/browser/leases/{lease}/commands       {"op": ..., "args": {...}}
 POST   /api/browser/leases/{lease}/secure-login   {}
 GET    /api/browser/leases/{lease}/files/{file}   bytes of a file a download or fetch saved
 GET    /api/browser/logins?origin=<page origin>   readiness of the stored login (any session)
-POST   /api/browser/logins                        store a login (OPERATOR's host terminal only)
+POST   /api/browser/logins                        store a login; the capability asks the operator for its secrets
 DELETE /api/browser/leases/{lease}                release it
 ```
 
@@ -123,22 +123,27 @@ values: no list of sites exists in the clear):
   the sign-in page. Never use an offer or interstitial page's text.
 - `workspaces`: the `"<org>/<workspace>"` pairs that may use it.
 
-### Provisioning (the operator's)
+### Provisioning
 
 1. Inspect the actual EMPTY sign-in form: main page or iframe (which origin),
    targets, submit, single page or steps. Don't assume an email is the site's
-   login ID.
-2. Draft the record with secret references and send it to the operator's host
-   terminal. `POST /api/browser/logins` needs the operator's host session; your
-   session gets 403. Don't try to obtain elevated credentials. POST replaces
-   the whole record.
-3. The host's POST answers `201 {origin, stored, password_vault_name,
-   vault_rows: {password: "<row>", username: "<row>"}, provision_password}`.
-   For each entry in `vault_rows` the host runs `graph vault request <row>
-   --personal --tier audited -m "<service> <field>, used only at <origin>"`
-   and the operator types the value in Central's masked prompt. Never derive
-   or hardcode row names.
-4. Readiness: `GET /api/browser/logins?origin=<page origin>` →
+   login ID. For a later step you can't reach without signing in (a password
+   page after "Continue"), ask the operator to enter the username in the
+   viewer and click Continue, then inspect.
+2. `POST /api/browser/logins {origin, function, args, workspaces}` from your
+   own session. It answers `201 {origin, stored, secrets: {password:
+   {vault_name, state, approval_id?}, username: {...}}}`.
+3. The browser capability itself files one masked value request in Central
+   per secret the record types (`state: "requested"`), with prompt text it
+   writes from the record: the real site and the workspaces allowed. The
+   operator's deposits are the approval. You never write or relay that text,
+   and you never see the values.
+4. The vault rows are named after the record's exact contents. Changing a
+   stored record (a target, the function, another workspace) points it at new,
+   empty rows: it can't sign in until the operator deposits again through a
+   prompt that shows the changed record. Don't re-POST a working record
+   needlessly.
+5. Readiness: `GET /api/browser/logins?origin=<page origin>` →
    `{origin, login, allowed_here, function, password, password_vault_name,
    secrets: {username: bool, password: bool}}`. Ready means `login`,
    `allowed_here` and every entry in `secrets` true. A missing deposit is

@@ -874,26 +874,38 @@ def test_a_stored_login_that_no_longer_parses_is_refused(signin):
     assert "/lock" not in _paths(calls)
 
 
-def test_provisioning_stores_the_login_and_names_the_password_row(signin):
+def test_a_session_provisions_and_the_capability_asks_the_operator_for_each_secret(signin, monkeypatch):
     _, _, login_store, _, _, _, _ = signin
-    body = {"origin": "https://www.eversource.com", "function": "form-fill-submit",
-            "args": RECORD["args"], "workspaces": ["personal/personal-finance"]}
-    from tools.dashboard import api_auth
-    operator = api_auth.ApiPrincipal(api_auth.ApiPrincipalKind.LOCAL_SESSION, subject="host-terminal")
-    status, reply = _call(routes.provision_login, operator, body)
-    assert status == 201 and reply["stored"] is True
-    assert reply["origin"] == "https://www.eversource.com:443"
-    assert reply["password_vault_name"] == "kblind-www.eversource.com"
-    assert "graph vault request kblind-www.eversource.com --personal --tier audited" in reply["provision_password"]
-    assert login_store.records["https://www.eversource.com:443"]["workspaces"] == ["personal/personal-finance"]
-    for bad in ({**body, "origin": "http://www.eversource.com"},
+    filed = []
+    monkeypatch.setattr(routes, "_session_principal", lambda auth, session: type("P", (), {"subject": session})())
+    monkeypatch.setattr(routes, "_vault_name_exists", lambda name: False)
+    monkeypatch.setattr(routes, "_request_secret",
+                        lambda principal, name, secret, origin, record: filed.append(
+                            (principal.subject, name, secret, origin, tuple(record["workspaces"]))) or f"apr-{secret}")
+    body = {"origin": "https://www.chase.com", "function": "form-fill-submit",
+            "args": {"fields": [{"target": {"kind": "label", "name": "Username"}, "value": {"secret": "username"}},
+                                {"target": {"kind": "name", "name": "password"}, "value": {"secret": "password"}}],
+                     "submit": {"kind": "role", "role": "button", "name": "Sign in"}},
+            "workspaces": ["personal/personal-finance"]}
+    status, reply = _call(routes.provision_login, "owner", body)
+    assert status == 201 and reply["stored"] is True and reply["origin"] == "https://www.chase.com:443"
+    assert set(reply["secrets"]) == {"username", "password"}
+    assert all(v["state"] == "requested" for v in reply["secrets"].values())
+    assert [f[2] for f in filed] == ["password", "username"]
+    assert all(f[0] == "auto-owner" and f[3] == "https://www.chase.com:443" for f in filed)
+    names = {v["vault_name"] for v in reply["secrets"].values()}
+    assert all(n.startswith("k") and "username" not in n and "password" not in n for n in names)
+    # A changed record (another workspace) points at new, empty rows.
+    filed.clear()
+    status, changed = _call(routes.provision_login, "owner", {**body, "workspaces": ["personal/personal-finance", "personal/other"]})
+    assert {v["vault_name"] for v in changed["secrets"].values()}.isdisjoint(names)
+    assert ("personal/other" in filed[0][4])
+    for bad in ({**body, "origin": "http://www.chase.com"},
                 {**body, "function": "run-script"},
                 {**body, "workspaces": ["no-slash"]},
-                {**body, "password": "x"},
-                {**body, "args": {"fields": [{"target": {"kind": "label", "name": "E"},
-                                              "value": {"text": "u"}}],
-                                  "submit": {"kind": "label", "name": "Go"}}}):
-        assert _call(routes.provision_login, operator, bad)[0] == 400
+                {**body, "password": "x"}):
+        assert _call(routes.provision_login, "owner", bad)[0] == 400
+    assert _call(routes.provision_login, "stranger", body)[0] == 403
 
 
 def _locked(ready_lease, holder, age_s):
@@ -986,35 +998,6 @@ def test_sign_in_keeps_the_lock_when_the_agent_unlock_is_unconfirmed(signin, mon
     _call(routes.secure_login, "owner", lease_id, {})
     assert (store.get(h).state, store.get(h).lock_holder) == ("locked", "privileged")
 
-
-
-@pytest.mark.parametrize("kind,org,expected", [
-    ("org_session", "personal", 403),      # an agent: never writes the allowlist that gates it
-    ("compatibility", None, 401),          # no credential
-    ("operator_cookie", None, 403),        # the operator, but no session to hold the release
-])
-def test_only_the_operators_host_session_may_provision(monkeypatch, kind, org, expected):
-    import asyncio
-
-    from starlette.requests import Request
-
-    from tools.dashboard import api_auth, unlock_routes
-
-    monkeypatch.setattr(unlock_routes, "gate_enforced", lambda: True)
-    called = []
-    monkeypatch.setattr(routes, "provision_login", lambda *a: called.append(a) or (201, {}))
-    principal = (api_auth.COMPATIBILITY_PRINCIPAL if kind == "compatibility" else
-                 api_auth.ApiPrincipal(api_auth.ApiPrincipalKind(kind),
-                                       subject=None if kind == "operator_cookie" else "auto-agent",
-                                       org=org))
-    scope = {"type": "http", "method": "POST", "path": "/api/browser/logins", "headers": [],
-             "query_string": b"", "state": {"api_principal": principal}}
-
-    async def receive():
-        return {"type": "http.request", "body": b"{}"}
-
-    response = asyncio.run(routes.post_login(Request(scope, receive)))
-    assert response.status_code == expected and called == []
 
 
 def test_a_login_is_found_by_the_pages_own_origin_never_a_frames(signin):

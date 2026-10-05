@@ -1,4 +1,5 @@
 {
   "CommandLineFlagSecurityWarningsEnabled": false,
-  "MetricsReportingEnabled": false
+  "MetricsReportingEnabled": false,
+  "PasswordManagerEnabled": false
 }

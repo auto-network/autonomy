@@ -14,9 +14,10 @@ for private headless browsing instead.
   login by the page's origin and types the vaulted username and password. One
   attempt; `human_required` means the operator completes a verification code in
   the viewer.
-- **Provisioning is the operator's:** you draft the login (targets, secret
-  references) and the operator's host stores it; the username and password go
-  in through Central's masked prompts, never chat.
+- **Provisioning:** `POST /api/browser/logins` with the login (targets and
+  secret references). The capability files the masked username and password
+  prompts in Central itself; the operator's deposits approve that exact
+  record. Never put a credential in chat.
 - **Files:** `download` or `frames` + `fetch`, then
   `GET /api/browser/leases/{lease}/files/{file}`.
 

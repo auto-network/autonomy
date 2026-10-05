@@ -422,7 +422,7 @@ def secure_login(authorization, lease_id: str, body) -> tuple[int, dict]:
     for secret in logins.referenced_secrets(record) or ["password"]:
         try:
             value = _secrets_pool().submit(
-                logins.read_password, logins.secret_name(login_store, origin, secret)).result(timeout=30)
+                logins.read_password, logins.secret_name(login_store, origin, secret, record)).result(timeout=30)
         except Exception as exc:
             credentials.clear()
             logger.warning("browser sign-in: %s unavailable for %s: %s",
@@ -442,21 +442,22 @@ def secure_login(authorization, lease_id: str, body) -> tuple[int, dict]:
         credentials.clear()
 
 
-def provision_login(principal, body) -> tuple[int, dict]:
+def provision_login(authorization, body) -> tuple[int, dict]:
     """Store (or replace) the login for an origin in the sealed sign-in store:
-    ``{origin, function, args, workspaces}``. Returns the vault name the
-    password goes to; the operator types it into Central's masked prompt via
-    ``graph vault request``. Nothing secret is in the body.
+    ``{origin, function, args, workspaces}``, from any session with the
+    browser capability. Nothing secret is in the body.
 
-    OPERATOR ONLY (post_login enforces global authority from a local host
-    session). The record's allowlist is what gates secure_login, and the
-    password's vault name is opaque: an agent that could write a record could
-    add itself to any stored origin, or bind a site it controls to a name the
-    operator is then asked to fill with a real password (review of 6747c5a6c,
-    host-0930-164613)."""
+    The operator approves the record by depositing its secrets: the
+    capability itself files one masked value request per secret the record
+    types, with prompt text it writes from the record (the real site and the
+    workspaces allowed), so an agent cannot misdescribe it. The rows are
+    named after the record's digest, so a changed record (another
+    workspace, another site's form) has no secrets until the operator
+    deposits again."""
     from tools.browser_broker.lease_agent import BadRequest, parse_login_request
     from tools.dashboard.plugins.browser import logins
 
+    scope = _scope(authorization)
     if not isinstance(body, dict) or set(body) != {"origin", "function", "args", "workspaces"}:
         raise _Reply(400, {"error": "body is {origin, function, args, workspaces}"})
     origin = logins.canonical_origin(body["origin"]) if isinstance(body["origin"], str) else None
@@ -470,19 +471,42 @@ def provision_login(principal, body) -> tuple[int, dict]:
     if not isinstance(workspaces, list) or not 1 <= len(workspaces) <= 16 or not all(
             isinstance(w, str) and _WORKSPACE_REF_RE.fullmatch(w) for w in workspaces):
         raise _Reply(400, {"error": "workspaces is a list of 1-16 \"<org>/<workspace>\" strings"})
+    principal = _session_principal(authorization, scope.session)
     try:
-        login_store = _secrets_pool().submit(logins.open_store, principal.subject).result(timeout=30)
+        login_store = _secrets_pool().submit(logins.open_store, scope.session).result(timeout=30)
     except logins.GrantNeeded as needed:
         return _grant_reply(principal, needed)
-    record = {"function": body["function"], "args": body["args"], "workspaces": sorted(set(workspaces))}
+    record = {"function": body["function"], "args": body["args"],
+              "workspaces": sorted(set(workspaces)), "bound": True}
     outcome = _secrets_pool().submit(login_store.put, origin, record).result(timeout=30)
-    name = logins.password_name(login_store, origin)
-    vault_rows = {secret: logins.secret_name(login_store, origin, secret)
-                  for secret in logins.referenced_secrets(record)}
-    return 201, {"origin": origin, "stored": bool(outcome.won), "password_vault_name": name,
-                 "vault_rows": vault_rows,
-                 "provision_password": (f"graph vault request {name} --personal --tier audited "
-                                        "-m '<service> password for <username>'")}
+    requests = {}
+    for secret in logins.referenced_secrets(record):
+        name = logins.secret_name(login_store, origin, secret, record)
+        if _secrets_pool().submit(_vault_name_exists, name).result(timeout=30):
+            requests[secret] = {"vault_name": name, "state": "stored"}
+            continue
+        try:
+            approval_id = _request_secret(principal, name, secret, origin, record)
+        except Exception as exc:
+            logger.warning("browser login: %s request could not be filed for %s: %s",
+                           secret, scope.session, type(exc).__name__)
+            requests[secret] = {"vault_name": name, "state": "request-failed"}
+            continue
+        requests[secret] = {"vault_name": name, "state": "requested", "approval_id": approval_id}
+    return 201, {"origin": origin, "stored": bool(outcome.won), "secrets": requests}
+
+
+def _request_secret(principal, name: str, secret: str, origin: str, record: dict) -> str:
+    """File the masked value request for one of a login's secrets, with text
+    the capability writes from the record (never the caller's words)."""
+    from tools.dashboard.approvals_routes import _approval_http_bridge
+
+    field = "USERNAME (sign-in ID)" if secret == "username" else "PASSWORD"
+    description = (f"Browser sign-in {field} for {origin} · typed only on that site by the browser "
+                   f"broker · usable by {', '.join(record['workspaces'])} · no agent sees it")
+    return _approval_http_bridge().create(
+        "vault_seal", principal,
+        {"name": name, "tier": "audited", "description": description, "replace": False})
 
 
 def login_status(authorization, origin: str) -> tuple[int, dict]:
@@ -498,10 +522,11 @@ def login_status(authorization, origin: str) -> tuple[int, dict]:
     except logins.GrantNeeded as needed:
         return _grant_reply(_session_principal(authorization, scope.session), needed)
     record = _secrets_pool().submit(login_store.get, canonical).result(timeout=30)
-    name = logins.password_name(login_store, canonical)
+    name = logins.secret_name(login_store, canonical, "password",
+                              record if isinstance(record, dict) else None)
     stored = _secrets_pool().submit(_vault_name_exists, name).result(timeout=30)
     secrets_stored = {secret: _secrets_pool().submit(
-        _vault_name_exists, logins.secret_name(login_store, canonical, secret)).result(timeout=30)
+        _vault_name_exists, logins.secret_name(login_store, canonical, secret, record)).result(timeout=30)
         for secret in (logins.referenced_secrets(record) if isinstance(record, dict) else [])}
     return 200, {"origin": canonical, "login": isinstance(record, dict),
                  "allowed_here": isinstance(record, dict)
@@ -589,22 +614,11 @@ async def post_secure_login(request: Request) -> JSONResponse:
 
 
 async def post_login(request: Request) -> JSONResponse:
-    """Provisioning is the operator's: a local host session (the operator's
-    terminal), never an organization session, and never the cookie alone,
-    which names no session to hold the store's release."""
-    from tools.dashboard import api_auth
-
-    if (denied := api_auth.require_global_api_authority(request)) is not None:
-        return denied
-    principal = api_auth.principal_from_request(request)
-    if principal.kind is not api_auth.ApiPrincipalKind.LOCAL_SESSION or not principal.subject:
-        return JSONResponse({"error": "provisioning a login needs the operator's host terminal "
-                                      "session bearer"}, status_code=403)
     try:
         body = await request.json()
     except ValueError:
         return JSONResponse({"error": "body is not JSON"}, status_code=400)
-    return await _serve(provision_login, principal, body)
+    return await _serve(provision_login, request.headers.get("Authorization"), body)
 
 
 async def get_login(request: Request) -> JSONResponse:
