@@ -11,12 +11,15 @@ from starlette.testclient import TestClient
 
 from tools.dashboard.dao import approval_requests as ar
 from tools.dashboard import approvals_routes
+from tools.dashboard import attention_routes
 from tools.dashboard.event_bus import event_bus
 
 
 @pytest.fixture
 def client(tmp_path, monkeypatch):
     monkeypatch.setattr(ar, "DB_PATH", tmp_path / "approval_requests.db")
+    # The operator boundary itself is tested in test_only_the_operator_decides.
+    monkeypatch.setattr(attention_routes, "operator_mutation_guard", lambda request: None)
     return TestClient(Starlette(routes=approvals_routes.ROUTES))
 
 
@@ -52,29 +55,6 @@ def test_commit_sign_flow(client):
     assert d["result"]["approved"] is True
     assert d["result"]["signature"].startswith("-----BEGIN PGP SIGNATURE-----")
     assert ar.pending_for_session("auto-1") is None
-
-
-def test_no_secret_kind_full_flow(client):
-    """A no-secret kind needs nothing beyond the generic primitive: the stored
-    request is self-describing and approval is the bare verdict — no signature,
-    no passphrase, no enricher."""
-    r = client.post("/api/approvals", json={
-        "kind": "demo_ack", "session": "auto-2",
-        "request": {"summary": "Fix the flux capacitor",
-                    "description": "It fluxes when it should capacit."},
-    })
-    rid = r.json()["id"]
-    assert ar.pending_for_session("auto-2") == {"id": rid, "kind": "demo_ack"}
-    d = client.get(f"/api/approvals/{rid}").json()
-    assert d["request"]["summary"] == "Fix the flux capacitor"
-    assert d["result"] is None
-    # no enricher registered for this kind -> no extra fields, no error
-    assert "files" not in d and "patch" not in d
-    ok = client.post(f"/api/approvals/{rid}/decision", json={"approved": True})
-    assert ok.json() == {"ok": True}
-    d = client.get(f"/api/approvals/{rid}").json()
-    assert d["result"] == {"approved": True}
-    assert ar.pending_for_session("auto-2") is None
 
 
 def test_decline_is_kind_agnostic(client):
@@ -473,11 +453,31 @@ def test_get_names_the_requesting_session_with_its_working_title(client, monkeyp
         dashboard_db, "get_session",
         lambda name: {"tmux_name": name, "label": "Release notes"} if name == "auto-2" else None,
     )
-    r = client.post("/api/approvals", json={
-        "kind": "demo_ack", "session": "auto-2",
-        "request": {"summary": "Ship it", "description": "now"},
-    })
-    rid = r.json()["id"]
+    rid = _create_commit_sign(client, session="auto-2")
     d = client.get(f"/api/approvals/{rid}").json()
     assert d["session"] == "auto-2"
     assert d["session_label"] == "auto-2 · Release notes"
+
+
+def test_an_unknown_kind_is_refused_at_create(client):
+    """Nothing could review it, so the operator would hold an item that neither
+    opens nor declines (operator report 2026-10-05, kind not_a_kind)."""
+    r = client.post("/api/approvals", json={"kind": "not_a_kind", "session": "s",
+                                            "request": {"a": 1}})
+    assert r.status_code == 400
+    assert "unknown approval kind" in r.json()["error"]
+    assert ar.pending_for_session("s") is None
+
+
+def test_only_the_operator_decides(tmp_path, monkeypatch):
+    """A session bearer must not answer its own or another session's request."""
+    from starlette.responses import JSONResponse
+
+    monkeypatch.setattr(ar, "DB_PATH", tmp_path / "approval_requests.db")
+    client = TestClient(Starlette(routes=approvals_routes.ROUTES))
+    rid = _create_commit_sign(client)
+    monkeypatch.setattr(attention_routes, "operator_mutation_guard",
+                        lambda request: JSONResponse({"error": "operator_required"}, status_code=403))
+    r = client.post(f"/api/approvals/{rid}/decision", json={"approved": False})
+    assert r.status_code == 403
+    assert client.get(f"/api/approvals/{rid}").json()["result"] is None

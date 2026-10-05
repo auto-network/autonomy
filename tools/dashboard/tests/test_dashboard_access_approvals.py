@@ -39,6 +39,10 @@ def grant_env(tmp_path, monkeypatch):
     monkeypatch.delenv("GRAPH_DB", raising=False)
     monkeypatch.setenv("AUTONOMY_ORGS_DIR", str(orgs_dir))
     monkeypatch.setenv("GRAPH_ORG", "hostile-org-default")
+    # These tests prove the grant's own signature checks; the operator
+    # boundary in front of every decision is tested in test_approval_requests.
+    from tools.dashboard import attention_routes
+    monkeypatch.setattr(attention_routes, "operator_mutation_guard", lambda request: None)
     monkeypatch.setenv("APPROVAL_REQUESTS_DB",
                        str(tmp_path / "approval-requests.db"))
     monkeypatch.setattr(ar, "DB_PATH", tmp_path / "approval-requests.db")

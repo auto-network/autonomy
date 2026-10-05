@@ -202,6 +202,18 @@ def test_a_write_that_could_never_run_is_refused_at_creation(env, request_body):
     assert not list((env.tmp / "jira-staging").glob("*.json"))
 
 
+def test_a_refusal_tells_the_requester_why(env):
+    """auto-0930-182748 got a bare invalid_request for a Confirm Plan write and
+    could not tell which field was wrong. The reason now reaches them."""
+    with pytest.raises(ApprovalServiceError) as raised:
+        _create(env, {"op": "set_field", "key": "ENT-1", "field_name": "Confirm Plan",
+                      "body_markdown": "plan\x1b[31m red"})
+    assert raised.value.public_detail == "the text contains control characters"
+    with pytest.raises(ApprovalServiceError) as raised:
+        _create(env, {"op": "set_field", "key": "ENT-1", "field_name": "Confirm Plan"})
+    assert "set_field carries" in raised.value.public_detail
+
+
 def test_a_long_body_reviews_as_a_prefix_and_is_fetched_whole_here_only(env):
     body = "\n".join(f"line {n} " + "x" * 80 for n in range(200))
     rid = _create(env, {"op": "comment", "key": "ENT-1", "body_markdown": body})

@@ -292,7 +292,7 @@ def test_reserved_ids_and_stable_derivation_are_deterministic():
         central_stable_approval_id("n" * 65, "source-request-1")
     with pytest.raises(ValueError, match="reserved central approval id"):
         asyncio.run(approvals_routes.open_approval(
-            kind="legacy_kind",
+            kind="commit_sign",
             session="legacy-session",
             request_payload={"operation": "test"},
             request_id="central-" + "a" * 32,

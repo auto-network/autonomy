@@ -233,6 +233,7 @@ def push_eligible_kind(kind: str) -> bool:
         or kind in PREPARE_CREATE
         or kind in AUTHORIZE_DECISION
         or kind in ENRICH
+        or kind in EXECUTORS
     )
 
 # Requests whose executor is running: the verdict is committed but the result
@@ -289,6 +290,10 @@ async def open_approval(
     for a server-owned producer that already resolved a registered capability;
     ordinary callers always pass through the kind's preparation hook.
     """
+    if not push_eligible_kind(kind):
+        # Nothing could review it: the operator would be left with an item
+        # that neither opens nor declines.
+        raise ValueError(f"unknown approval kind: {kind}")
     staged = prepared_staged
     registration = attention_routes.approval_runtime().approvals.registry.kinds.get(kind)
     if (registration is not None and registration.runtime is not None
@@ -318,8 +323,7 @@ async def open_approval(
             created_at=time.time(),
         )
         rid = request_id
-    if push_eligible_kind(kind):
-        await web_push.register_approval_pending(rid, kind)
+    await web_push.register_approval_pending(rid, kind)
     await event_bus.broadcast(
         "approval:pending", {"id": rid, "kind": kind, "session": session},
     )
@@ -619,11 +623,13 @@ async def get_approval(request: Request) -> JSONResponse:
 
 async def decide_approval(request: Request) -> JSONResponse:
     approval_id = request.path_params["id"]
-    if not has_central_approval_prefix(approval_id):
-        return await _decide_approval_legacy(request)
+    # Only the operator decides, on either store: a session bearer must not
+    # be able to answer its own or another session's request.
     denied = attention_routes.operator_mutation_guard(request)
     if denied is not None:
         return denied
+    if not has_central_approval_prefix(approval_id):
+        return await _decide_approval_legacy(request)
     try:
         body = await request.json()
     except Exception:

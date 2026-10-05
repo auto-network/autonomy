@@ -57,7 +57,9 @@ from tools.dashboard.approval_kind_registry import (
     ApprovalRequestPlan,
 )
 from tools.dashboard.approval_org import settle_org
-from tools.dashboard.approval_service import ApprovalService, ApprovalServiceError, ApprovalStatus
+from tools.dashboard.approval_service import (
+    ApprovalRequestRefused, ApprovalService, ApprovalServiceError, ApprovalStatus,
+)
 from tools.dashboard.dashboard_access_central import (
     DashboardAccessCoordinator,
     _bounded_approval_id,
@@ -369,6 +371,16 @@ def build_request_planner(
     store = staging or Staging()
 
     def plan(context: ApprovalPlanningContext, body: Mapping[str, Any]) -> ApprovalRequestPlan:
+        try:
+            return _plan(context, body)
+        except ApprovalRequestRefused:
+            raise
+        except ValueError as exc:
+            # Each refusal here names a field or a limit, never the request's
+            # content: the requester sees why instead of a bare invalid_request.
+            raise ApprovalRequestRefused(str(exc)) from None
+
+    def _plan(context: ApprovalPlanningContext, body: Mapping[str, Any]) -> ApprovalRequestPlan:
         if not isinstance(body, Mapping):
             raise ValueError("a jira_write request is an object")
         session = _requesting_session(context)
