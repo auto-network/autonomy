@@ -1600,3 +1600,64 @@ def test_machine_primer_lives_only_in_the_machine_store(_turn_correction_org_env
             _MACHINE_PRIMER_SET_ID, _MACHINE_PRIMER_REV, "sample-org",
             {"markdown": "### Wrong store"}, org="sample-org",
         )
+
+
+# ── Plugin pages a session opens with its own bearer ────────────────
+
+
+def _agent_pages_plugin(tmp_path, *, agent_pages: bool):
+    from tools.dashboard.plugin_api import loader as plugin_loader
+    from tools.dashboard.plugin_api.manifest import PluginManifest
+
+    plugin_dir = tmp_path / "sample_plugin"
+    plugin_dir.mkdir()
+    manifest = PluginManifest.model_validate({
+        "id": "sample_plugin",
+        "api_version": 1,
+        "org": "autonomy",
+        "paths": ["/sample-plugin", "/sample"],
+        "assets": {"template": "page.html", "script": "page.js"},
+        "nav": {"label": "Sample Plugin"},
+        "frontend": {"alpine_root": "samplePluginPage"},
+        "agent_pages": agent_pages,
+    })
+    return plugin_loader.DiscoveredPlugin(manifest=manifest, plugin_dir=plugin_dir)
+
+
+@pytest.mark.parametrize("agent_pages", [True, False])
+def test_agent_page_blocks_come_from_the_manifest(tmp_path, monkeypatch, agent_pages):
+    """A plugin declaring agent_pages is listed with its paths, with no skill
+    file of its own; one that does not is absent."""
+    from agents import primer_renderer
+    from tools.dashboard.plugin_api import loader as plugin_loader
+
+    discovered = _agent_pages_plugin(tmp_path, agent_pages=agent_pages)
+    monkeypatch.setattr(plugin_loader, "discover", lambda plugins_dir=None: [discovered])
+    monkeypatch.setattr(plugin_loader, "_read_plugin_settings", lambda org=None: {})
+    monkeypatch.setattr(plugin_loader, "is_enabled", lambda *a, **k: True)
+
+    blocks = primer_renderer._agent_page_blocks(_cfg())
+    if agent_pages:
+        assert blocks == [{
+            "id": "sample_plugin", "label": "Sample Plugin",
+            "paths": ["/sample-plugin", "/sample"],
+            "paths_md": "`/sample-plugin`, `/sample`",
+        }]
+    else:
+        assert blocks == []
+    out = render_workspace_primer(_cfg())
+    assert ("- Sample Plugin: `/sample-plugin`, `/sample`" in out) is agent_pages
+    assert ("Authorization\\\":\\\"Bearer $CROSSTALK_TOKEN" in out) is agent_pages
+
+
+def test_agent_page_blocks_skip_a_disabled_plugin(tmp_path, monkeypatch):
+    from agents import primer_renderer
+    from tools.dashboard.plugin_api import loader as plugin_loader
+
+    discovered = _agent_pages_plugin(tmp_path, agent_pages=True)
+    monkeypatch.setattr(plugin_loader, "discover", lambda plugins_dir=None: [discovered])
+    monkeypatch.setattr(plugin_loader, "_read_plugin_settings", lambda org=None: {})
+    monkeypatch.setattr(plugin_loader, "is_enabled", lambda *a, **k: False)
+
+    assert primer_renderer._agent_page_blocks(_cfg()) == []
+    assert "Dashboard Apps" not in render_workspace_primer(_cfg())

@@ -6,15 +6,16 @@ variants, `agents/design_db.py`) and the Present **library** (a graph Settings s
 `dashboard.presentation.deck#1`). A design renders by direct URL without ever being in
 the library. The library is what the operator browses.
 
-Dashboard base URL: `https://localhost:8080` on host-network sessions,
-`https://host.docker.internal:8080` from bridge-network containers (`curl -sk`).
+Dashboard base URL: always `$GRAPH_API` (`curl -sk`). The launcher resolved it
+for this session's network; a hard-coded `localhost` or `host.docker.internal`
+is wrong on some of them.
 
 ## 1. Create a design
 
 Direct API (handler: `api_design_create`, `tools/dashboard/server.py`):
 
 ```bash
-curl -sk https://host.docker.internal:8080/api/design \
+curl -sk $GRAPH_API/api/design \
   -X POST -H 'Content-Type: application/json' \
   -d '{
     "title": "My Deck",
@@ -30,7 +31,7 @@ Or the file watcher (`graph ui-design`, impl: `cmd_ui_design` in `tools/graph/cl
 ```bash
 mkdir -p /tmp/deck && $EDITOR /tmp/deck/main.html   # one .html file per variant; filename stem = variant id
 graph ui-design "My Deck" /tmp/deck --description "subtitle" \
-  --api https://host.docker.internal:8080            # default --api is https://localhost:8080 — override on bridge networks
+  --api "$GRAPH_API"                                 # the default --api is https://localhost:8080
 ```
 
 `graph ui-design` prints the revision id, design id, and URL, then **enters a foreground
@@ -43,14 +44,24 @@ Append to an existing design with `--design <design_id>`.
 ## 2. Verify it renders
 
 `/present/<design_id>` renders immediately after creation — library membership is not
-required for direct-URL viewing. `GET /api/design/<id>` returns
+required for direct-URL viewing. Look at it yourself with your session's own bearer;
+no dashboard-session approval (`graph session-auth`) is needed for Present pages:
+
+```bash
+agent-browser open "$GRAPH_API/present/<design_id>" --ignore-https-errors \
+  --headers "{\"Authorization\":\"Bearer $CROSSTALK_TOKEN\"}"
+agent-browser screenshot /tmp/screenshots/deck.png
+```
+
+The header applies only to the dashboard's origin, and you see only your
+organization's decks. `/present/<design_id>/<n>` opens slide *n*. `GET /api/design/<id>` returns
 `202 {"status":"pending","id":...}` — "pending" is a Design-Studio ranking state and is
 **unrelated** to rendering or library visibility.
 
 ## 3. Publish to the library (the step everyone misses)
 
 ```bash
-curl -sk -X POST https://host.docker.internal:8080/api/presentations/deck/<design_id>/shown
+curl -sk -X POST $GRAPH_API/api/presentations/deck/<design_id>/shown
 # → {"ok": true, "deck": {...}}
 ```
 
@@ -64,7 +75,7 @@ not once per revision.
 ## 4. Revise
 
 ```bash
-curl -sk https://host.docker.internal:8080/api/design -X POST -H 'Content-Type: application/json' \
+curl -sk $GRAPH_API/api/design -X POST -H 'Content-Type: application/json' \
   -d '{"title": "...", "design_id": "<stable design_id>", "variants": [{"id":"main","html":"..."}], "creator_session_id": "'$AUTONOMY_SESSION'"}'
 # → 201 {"id": "<new revision id>"}
 ```

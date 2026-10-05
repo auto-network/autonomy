@@ -14,8 +14,8 @@ command. A Present library entry is keyed by the stable Design Studio
 Search both catalogs before creating a presentation:
 
 ```bash
-curl -sk 'https://localhost:8080/api/design-studio/designs?limit=500&sort=updated'
-curl -sk https://localhost:8080/api/presentations/decks
+curl -sk "$GRAPH_API/api/design-studio/designs?limit=500&sort=updated"
+curl -sk "$GRAPH_API/api/presentations/decks"
 ```
 
 If the exact title exists, update that stable design. Do not create and
@@ -33,6 +33,18 @@ graph ui-design "Exact presentation title" /path/to/artifact --present
 This publishes to Design Studio, activates the stable design in Present, and
 keeps watching the directory. Use `--once` when no live watch is wanted. Open
 the library at `/present` or the artifact at `/present/<design_id>`.
+
+## View your own presentation
+
+Present pages accept your session's own bearer, so render and screenshot what
+you made without asking for a dashboard session:
+
+```bash
+agent-browser open "$GRAPH_API/present/<design_id>" --ignore-https-errors \
+  --headers "{\"Authorization\":\"Bearer $CROSSTALK_TOKEN\"}"
+```
+
+You see your organization's presentations only.
 
 ## Update an existing presentation
 
@@ -53,7 +65,7 @@ Activation is an explicit write:
 
 ```bash
 curl -sk -X POST \
-  https://localhost:8080/api/presentations/deck/<design_id>/shown
+  "$GRAPH_API/api/presentations/deck/<design_id>/shown"
 ```
 
 Merely opening `GET /api/presentations/deck/<design_id>` does not add it to the

@@ -481,12 +481,34 @@ Capability package mounted at `{{ cap.mount_target }}`.
 {{ cap.primer_text }}
 {% endif %}
 {% endfor %}
-{% if plugin_blocks %}
+{% if plugin_blocks or agent_page_blocks %}
 
 ## Dashboard Apps
 
 Agent-facing docs for dashboard plugins currently enabled, so you don't have
 to reverse-engineer their routes from source.
+{% if agent_page_blocks %}
+
+### Viewing these apps in a browser
+
+These apps open with your session's own bearer token, so you can render or
+screenshot your own work with no dashboard-session approval
+(`graph session-auth` is not needed for them):
+
+{% for plugin in agent_page_blocks %}
+- {{ plugin.label }}: {{ plugin.paths_md }}
+{% endfor %}
+
+Pass the header on `open`. It applies only to the dashboard's origin:
+
+```bash
+agent-browser open "$GRAPH_API<path>" --ignore-https-errors \
+  --headers "{\"Authorization\":\"Bearer $CROSSTALK_TOKEN\"}"
+```
+
+You see only your organization's data. Every other dashboard page still
+sends you to `/unlock`.
+{% endif %}
 {% for plugin in plugin_blocks %}
 
 ### {{ plugin.label }} (`{{ plugin.id }}`)

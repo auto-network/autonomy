@@ -228,20 +228,11 @@ def _capability_primer_blocks(config: WorkspaceV1) -> list[dict]:
     return rows
 
 
-def _plugin_skill_blocks(config: WorkspaceV1) -> list[dict]:
-    """Agent-facing docs for enabled dashboard plugins that declare ``skill``.
-
-    Mirrors :func:`_capability_primer_blocks` for the plugin framework: a
-    plugin whose ``plugin.yaml`` sets ``skill: <path relative to the plugin
-    dir>`` gets that file's contents embedded under a "Dashboard Apps"
-    heading, so a session sees how to work with a loaded app (its routes,
-    its publish flow) without reverse-engineering them from source or
-    rediscovering an undocumented second call by trial and error.
-
-    Manifest-only: this never imports plugin Python, only reads
-    ``plugin.yaml`` + the skill file, so a broken plugin entrypoint can't
-    break primer rendering.
-    """
+def _enabled_plugins() -> list:
+    """The discovered dashboard plugins that are enabled, from their
+    manifests only: this never imports plugin Python, only reads
+    ``plugin.yaml``, so a broken plugin entrypoint can't break primer
+    rendering."""
     try:
         from tools.dashboard.plugin_api import loader as plugin_loader
     except Exception:
@@ -251,12 +242,10 @@ def _plugin_skill_blocks(config: WorkspaceV1) -> list[dict]:
     except Exception:
         return []
 
-    blocks: list[dict] = []
+    enabled_plugins = []
     settings_cache: dict[str, dict] = {}
     for d in discovered:
         manifest = d.manifest
-        if not manifest.skill:
-            continue
         manifest_org = manifest.org
         if manifest_org not in settings_cache:
             try:
@@ -272,7 +261,29 @@ def _plugin_skill_blocks(config: WorkspaceV1) -> list[dict]:
             )
         except Exception:
             enabled = False
-        if not enabled:
+        if enabled:
+            enabled_plugins.append(d)
+    return enabled_plugins
+
+
+def _plugin_label(manifest) -> str:
+    return manifest.nav.label if manifest.nav else manifest.id
+
+
+def _plugin_skill_blocks(config: WorkspaceV1) -> list[dict]:
+    """Agent-facing docs for enabled dashboard plugins that declare ``skill``.
+
+    Mirrors :func:`_capability_primer_blocks` for the plugin framework: a
+    plugin whose ``plugin.yaml`` sets ``skill: <path relative to the plugin
+    dir>`` gets that file's contents embedded under a "Dashboard Apps"
+    heading, so a session sees how to work with a loaded app (its routes,
+    its publish flow) without reverse-engineering them from source or
+    rediscovering an undocumented second call by trial and error.
+    """
+    blocks: list[dict] = []
+    for d in _enabled_plugins():
+        manifest = d.manifest
+        if not manifest.skill:
             continue
         skill_file = d.plugin_dir / manifest.skill
         if not skill_file.is_file():
@@ -282,9 +293,25 @@ def _plugin_skill_blocks(config: WorkspaceV1) -> list[dict]:
             continue
         blocks.append({
             "id": manifest.id,
-            "label": manifest.nav.label if manifest.nav else manifest.id,
+            "label": _plugin_label(manifest),
             "skill_text": skill_text,
         })
+    blocks.sort(key=lambda b: b["id"])
+    return blocks
+
+
+def _agent_page_blocks(config: WorkspaceV1) -> list[dict]:
+    """Enabled plugins whose manifest declares ``agent_pages``: the human
+    gate opens their pages for a session's own bearer
+    (``unlock_routes.register_agent_pages``), so the primer tells every
+    session how to open them in a browser, once, from the manifests. A
+    plugin opting in needs no hand-written recipe in its own skill."""
+    blocks = [
+        {"id": d.manifest.id, "label": _plugin_label(d.manifest),
+         "paths": list(d.manifest.paths),
+         "paths_md": ", ".join(f"`{path}`" for path in d.manifest.paths)}
+        for d in _enabled_plugins() if d.manifest.agent_pages
+    ]
     blocks.sort(key=lambda b: b["id"])
     return blocks
 
@@ -610,6 +637,7 @@ def render_workspace_primer(config: WorkspaceV1, *, host_terminal: bool = False,
     )
     capability_blocks = _capability_primer_blocks(config)
     plugin_blocks = _plugin_skill_blocks(config)
+    agent_page_blocks = _agent_page_blocks(config)
     turn_correction = _turn_correction_block(config)
     commit_policy = _commit_policy_block(config)
     try:
@@ -635,6 +663,7 @@ def render_workspace_primer(config: WorkspaceV1, *, host_terminal: bool = False,
         onboarding=onboarding,
         capability_blocks=capability_blocks,
         plugin_blocks=plugin_blocks,
+        agent_page_blocks=agent_page_blocks,
         turn_correction=turn_correction,
         commit_policy=commit_policy,
         operator_dashboard_url=_operator_dashboard_url(),
