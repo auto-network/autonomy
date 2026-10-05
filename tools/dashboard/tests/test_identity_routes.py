@@ -1341,3 +1341,18 @@ def test_status_reports_the_session_credential(env, monkeypatch):
     body = env.get("/api/identity/status").json()
     assert body["method"] == "passkey"
     assert body["session_credential_id"] == "cred-abc"
+
+
+def test_options_exclude_only_passkeys_with_their_own_prf_input(env, root):
+    """A passkey enrolled before per-passkey PRF inputs must not block creating
+    its replacement on the same device; a current one is still excluded."""
+    import base64
+
+    _store_identity(env, root)
+    assert _enroll(env, root, cred_id=b"legacy-credential-01").status_code == 200
+    assert _enroll(env, root, cred_id=b"current-credential-1",
+                   prf_input=PRF_INPUT, body_prf_input=PRF_INPUT).status_code == 200
+    opts = env.post("/api/identity/passkey/register-options", json={}).json()["options"]
+    excluded = {base64.urlsafe_b64decode(c["id"] + "=" * (-len(c["id"]) % 4))
+                for c in opts.get("excludeCredentials") or []}
+    assert excluded == {b"current-credential-1"}

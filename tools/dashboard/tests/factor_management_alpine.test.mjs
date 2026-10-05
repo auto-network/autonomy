@@ -627,16 +627,23 @@ test('walk: on a second device the synced credential is detected as not enrolled
   globalThis.__deviceB = deviceB;
 });
 
-test('walk: the design\'s +Add pivot repairs the second device, third device still refused', async () => {
+test('walk: +Add on a device that already holds the credential reports the refusal and does nothing else; the slot is enrolled for that exact credential', async () => {
   const credId = SERVER.passkeyRows[0].credential_id;
   const deviceB = globalThis.__deviceB;
-  // the design's path: "+ Add" in Passkeys — its ceremony finds the synced
-  // credential with no local slot and pivots to enrolling THIS device's slot
-  // ("the user only ever sees success + a new row"); no row badge exists
   const pkHead = qa('.grouphead').find((h) => h.querySelector('.grouplbl').textContent.trim().toLowerCase() === 'passkeys');
   pkHead.querySelector('.addbtn').click();
   await until(() => q('.pkbtn'), 'add-passkey screen');
+  const before = comp().passkeys.length;
   q('.pkbtn').click();
+  // create() finds the excluded credential on this device: the refusal is
+  // shown, and no other credential is asserted or staged in its place.
+  await until(() => /already has a passkey/.test(document.body.textContent), 'refusal shown');
+  assert.equal(comp().passkeys.length, before, 'nothing staged');
+  assert.ok(!comp().passkeys.some((k) => k._addRecipient), 'no device slot staged by Add');
+  comp().pop();                                   // back from the add-passkey screen
+  // The device slot for that exact credential (the synced one, by id).
+  const row = comp().passkeys.find((k) => k.credId === credId);
+  await comp()._mintSlotFor(row);
   await until(() => comp().passkeys.some((k) => k._addRecipient), 'device slot staged');
   await until(() => q('.commitbar') && visible(q('.commitbar')), 'commit bar');
   q('.commitbar .btn-primary').click();

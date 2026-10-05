@@ -1400,9 +1400,12 @@ async def post_register_options(request: Request) -> JSONResponse:
         return JSONResponse({"ok": False,
                              "error": f"could not read enrolled passkeys: {e}"},
                             status_code=500)
+    # Exclude only passkeys enrolled with their own PRF input. A passkey from
+    # the earlier scheme (no prf_input) must not block creating its
+    # replacement on the same device.
     exclude = []
     for row in existing:
-        if row.payload.get("rp_id") != rp_id:
+        if row.payload.get("rp_id") != rp_id or not row.payload.get("prf_input"):
             continue
         try:
             exclude.append(PublicKeyCredentialDescriptor(

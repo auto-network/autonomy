@@ -1458,35 +1458,23 @@ export function credentialsPanel() {
       if (k.unpaired) { const i = this.passkeys.indexOf(k); if (i > -1) this.passkeys.splice(i, 1); }
       return row;
     },
-    async enrollThisDevice(k) {
-      // HOOK: the real get()+PRF here → a new device slot for the credential.
-      try {
-        const r = await this._mintSlotFor(k);
-        if (r === 'already') { this.flash('Already enrolled on this device'); return; }
-        if (r) this.flash(this.thisDevice() + ' enrolled');
-      } catch (e) {
-        this.flash((e && e.message) || String(e));
-      }
-    },
 
     startAddPasskey() { this.push({ s: 'addpk' }); },
     async usePasskey() {
-      // Add ALWAYS creates a new passkey. Enrolling THIS device into an existing
-      // synced credential is a separate operation with its own screen
-      // (_greetNewDevice -> 'newdevice'), armed by unlock.js when you sign in with
-      // that credential — never the Add button. (The InvalidStateError branch below
-      // still recovers if create() finds the credential already present here.)
+      // Add creates a new passkey and nothing else. Every failure is shown and
+      // recorded; there is no substitute action.
       try {
         await this._createPasskey();
         this.pop(); this.flash('Passkey enrolled');
       } catch (e) {
+        reportCeremonyError('passkey-add', 'create', e);
         if (e && e.name === 'NotAllowedError') return;
         if (e && e.name === 'InvalidStateError') {
-          // an existing credential answered — enroll this device's slot instead
-          const any = this.passkeys[0];
-          if (any) { await this.enrollThisDevice(any); this.pop(); return; }
+          this.flash('This device already has a passkey for this site that the dashboard lists, '
+            + 'so it did not create another. (' + e.message + ')');
+          return;
         }
-        this.flash((e && e.message) || String(e));
+        this.flash(((e && e.name) ? e.name + ': ' : '') + ((e && e.message) || String(e)));
       }
     },
     // HOOK: phase A of enrollment — the physical ceremony, staged locally.
