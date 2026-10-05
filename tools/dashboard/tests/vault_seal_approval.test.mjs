@@ -25,13 +25,13 @@ test.beforeEach(()=>{
   };
 });
 test.afterEach(()=>{dialog?.dispose();dom.window.close();});
-function open(overrides={}){dialog=openVaultSealApproval({...item(),...overrides},{onResolved(){resolved++},onClose(){closed++}});}
+async function open(overrides={},items=[]){dialog=await openVaultSealApproval({...item(),...overrides},{onResolved(){resolved++},onClose(){closed++},items});}
 test('release labels name the tier in operator words',()=>{
   assert.equal(releaseLabel('audited'),'Unattended, to authorized sessions');
   assert.match(releaseLabel('secured'),/your approval/);
 });
 test('review shows the ask, the destination, and a masked secret field that gates approval',async()=>{
-  open();
+  await open();
   assert.equal(q('#title').textContent,'Vault a secret?');
   assert.equal(q('#intro').textContent,'Personal access token for pushing release tags from CI.');
   assert.equal(q('#resource').textContent,'github.token');
@@ -50,7 +50,7 @@ test('review shows the ask, the destination, and a masked secret field that gate
   assert.equal(calls.length,0);
 });
 test('approving deposits the value first, then commits a decision that names only the row',async()=>{
-  open();
+  await open();
   q('#secret-value').value='ghp_secret';q('#secret-value').dispatchEvent(new window.Event('input'));
   q('#primary').click();
   await until(()=>q('#result-title')?.textContent==='Secret vaulted');
@@ -65,7 +65,7 @@ test('approving deposits the value first, then commits a decision that names onl
 });
 test('a refused deposit surfaces the vault message, keeps the typed value for retry, and commits nothing',async()=>{
   depositStatus=423;
-  open();
+  await open();
   q('#secret-value').value='ghp_secret';q('#secret-value').dispatchEvent(new window.Event('input'));
   q('#primary').click();
   await until(()=>q('#error')?.hidden===false);
@@ -76,7 +76,7 @@ test('a refused deposit surfaces the vault message, keeps the typed value for re
   assert.equal(resolved,0);
 });
 test('declining posts an empty decline and never touches the deposit route',async()=>{
-  open();
+  await open();
   q('#secondary').click();
   q('#primary').click();
   await until(()=>q('#result-title')?.textContent==='Request declined');
@@ -84,8 +84,8 @@ test('declining posts an empty decline and never touches the deposit route',asyn
   assert.deepEqual(posts,[['/api/attention/items/central-vault-seal-1/approval-decision','POST',{outcome:'declined',decision:{}}]]);
   assert.equal(resolved,1);
 });
-test('a request with no grant action or no approval id renders unavailable',()=>{
-  open({actions:['declined']});
+test('a request with no grant action or no approval id renders unavailable',async()=>{
+  await open({actions:['declined']});
   assert.equal(q('#review-unavailable').hidden,false);
   assert.equal(q('#primary').disabled,true);
 });
@@ -93,7 +93,7 @@ test('a request with no grant action or no approval id renders unavailable',()=>
 test('https links in the description open in a new tab, built as nodes from untrusted text (auto-1z8lf)',async()=>{
   const detail='Create it at https://github.com/settings/personal-access-tokens/new?name=ci&target_name=blindhash. '+
     'Not http://plain.test nor javascript:alert(1) <img src=x onerror="window.pwned=1">';
-  open({safeReview:{...item().safeReview,detail}});
+  await open({safeReview:{...item().safeReview,detail}});
   await until(()=>q('#intro')?.textContent);
   const links=[...q('#intro').querySelectorAll('a')];
   assert.equal(links.length,1);
@@ -129,7 +129,7 @@ test('a browser sign-in secret names the site and that only the broker reads it 
   const browser=item();browser.safeReview={...browser.safeReview,name:'kabc',key:'autonomy:kabc',
     presentation:{kind:'browser_sign_in',origin:'https://github.com:443',frame:'https://auth.github.com:443',
       field:'password',workspaces:['autonomy-developer-opus','anchore-dev']}};
-  open(browser);
+  await open(browser);
   const text=document.querySelector('[data-testid=approval-dialog]').shadowRoot.textContent;
   assert.equal(q('#title').textContent,'Add password for github.com?');
   assert.equal(q('#resource').textContent,'github.com');
@@ -141,4 +141,28 @@ test('a browser sign-in secret names the site and that only the broker reads it 
   assert.match(q('#consequence').textContent,/No session ever receives it/);
   assert.equal(q('#secret-label-text').textContent,'Password');
   assert.doesNotMatch(text,/Unattended, to authorized sessions|learns only that it exists/);
+});
+
+test('a waiting username request for the same site joins the password dialog; each is sealed and approved through its own request',async()=>{
+  const p=f=>({kind:'browser_sign_in',origin:'https://github.com:443',frame:null,field:f,workspaces:['autonomy-developer-opus']});
+  const pw=item();pw.safeReview={...pw.safeReview,name:'kpw',key:'autonomy:kpw',presentation:p('password')};
+  const realFetch=global.fetch;
+  global.fetch=async(url,options)=>url==='/api/attention/items/central-user'
+    ?(calls.push([url,'GET']),{ok:true,status:200,json:async()=>({review:{safe_review:{approval_id:'central-user',presentation:p('username')}}})})
+    :realFetch(url,options);
+  await open(pw,[{id:'central-user',rendererId:'approval.vault_seal.review',attentionState:'needs_attention'}]);
+  assert.equal(q('#title').textContent,'Add username and password for github.com?');
+  assert.equal(q('#secret-label-2').textContent,'Username');
+  q('#secret-value').value='hunter2';q('#secret-value').dispatchEvent(new window.Event('input'));
+  assert.equal(q('#primary').disabled,true);
+  q('#secret-value-2').value='octocat';q('#secret-value-2').dispatchEvent(new window.Event('input'));
+  q('#primary').click();
+  await until(()=>q('#result-title')?.textContent==='Sign-in added');
+  const posts=calls.filter(c=>c[1]==='POST').map(c=>[c[0],c[2]]);
+  assert.deepEqual(posts.slice(0,3),[
+    ['/api/vault/deposit/central-vault-seal-1',{value:'hunter2'}],
+    ['/api/vault/deposit/central-user',{value:'octocat'}],
+    ['/api/attention/items/central-user/approval-decision',{outcome:'granted',decision:{setting_id:'row-abc123'}}],
+  ]);
+  assert.deepEqual(posts[3],['/api/attention/items/central-vault-seal-1/approval-decision',{outcome:'granted',decision:{setting_id:'row-abc123'}}]);
 });

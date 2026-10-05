@@ -58,7 +58,24 @@ export function vaultSealReview(review) {
   };
 }
 
-export function openVaultSealApproval(item, { onResolved, onClose }) {
+/* The same site's other sign-in field, if it is waiting too: one dialog
+ * collects both, each still sealed and approved through its own request. */
+async function signInSibling(item, items) {
+  const mine = item.safeReview && item.safeReview.presentation;
+  if (!mine || mine.kind !== 'browser_sign_in') return null;
+  for (const other of items || []) {
+    if (other.id === item.id || other.rendererId !== 'approval.vault_seal.review' ||
+        other.attentionState !== 'needs_attention') continue;
+    const review = (await request('/api/attention/items/' + encodeURIComponent(other.id))).review || {};
+    const theirs = (review.safe_review || {}).presentation;
+    if (theirs && theirs.kind === 'browser_sign_in' && theirs.origin === mine.origin && theirs.field !== mine.field) {
+      return { id: other.id, approvalId: review.safe_review.approval_id, field: theirs.field };
+    }
+  }
+  return null;
+}
+
+export async function openVaultSealApproval(item, { onResolved, onClose, items }) {
   const review = item.safeReview || {};
   const path = '/api/attention/items/' + encodeURIComponent(item.id);
   const approvalId = review.approval_id;
@@ -83,6 +100,13 @@ export function openVaultSealApproval(item, { onResolved, onClose }) {
     return result;
   };
   const shown = vaultSealReview(review);
+  const sibling = await signInSibling(item, items);
+  if (sibling) {
+    const host = shown.target.name, Other = sibling.field === 'username' ? 'Username' : 'Password';
+    shown.title = `Add username and password for ${host}`;
+    shown.secretEntry2 = { label: Other, placeholder: `Type the ${sibling.field} for ${host}` };
+    shown.success = 'Sign-in added';
+  }
   return openApprovalDialog({
     review: {
       kind: 'vault-seal', ...shown, requester,
@@ -95,10 +119,21 @@ export function openVaultSealApproval(item, { onResolved, onClose }) {
       if (options.signal && options.signal.aborted) throw new Error('Approval cancelled.');
       const receipt = await request('/api/vault/deposit/' + encodeURIComponent(approvalId), { value });
       if (!receipt.setting_id) throw new Error('The vault did not confirm the deposit.');
+      if (sibling) {
+        const second = await request('/api/vault/deposit/' + encodeURIComponent(sibling.approvalId), { value: snapshot.secret2 });
+        delete snapshot.secret2;
+        sibling.settingId = second.setting_id;
+      }
       if (options.onAuthenticated) options.onAuthenticated();
       return { setting_id: receipt.setting_id };
     },
-    execute: decision => decide('granted', decision),
+    execute: async decision => {
+      if (sibling) {
+        await request('/api/attention/items/' + encodeURIComponent(sibling.id) + '/approval-decision',
+          { outcome: 'granted', decision: { setting_id: sibling.settingId } });
+      }
+      return decide('granted', decision);
+    },
     decline: item.actions.includes('declined') ? () => decide('declined', {}) : null,
     result: {
       working: 'Sealing secret…', success: shown.success, copy: '',

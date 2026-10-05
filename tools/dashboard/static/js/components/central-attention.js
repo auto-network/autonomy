@@ -450,7 +450,8 @@
             } else if (item.rendererId === 'approval.vault_seal.review') {
               const { openVaultSealApproval } = await import('./vault-seal-approval.js');
               this._sharedApprovalItem = item;
-              this._sharedApprovalDialog = openVaultSealApproval(item, {
+              this._sharedApprovalDialog = await openVaultSealApproval(item, {
+                items: this.items,
                 onResolved: () => { this._sharedApprovalItem = null; this.refresh().catch(() => {}); },
                 onClose: () => { this._sharedApprovalItem = null; this._sharedApprovalDialog = null; this.popNextApproval(); },
               });
