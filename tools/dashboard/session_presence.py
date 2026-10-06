@@ -151,6 +151,12 @@ def desired_rows(machine_id: str, live: list[dict], *, sink: OrgSink | None = No
             value = session.get(name)
             if isinstance(value, str) and value:
                 payload[name] = value
+        if sink is None:
+            # The fleet's own rows name the session's organization: another
+            # machine's card filters and labels by it from the first paint.
+            org = session_org(session)
+            if org:
+                payload["org"] = org
         try:
             (OrgSessionPresenceV1 if sink is not None else PersonalSessionPresenceV1).validate(payload)
         except Exception:

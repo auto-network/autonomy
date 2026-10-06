@@ -221,10 +221,19 @@ class RemoteEvents:
         self._streams: dict[str, asyncio.Task] = {}
         self._live: set[str] = set()
         self._names: dict[str, str] = {}
+        #: The latest session rows each machine sent. Every remote-rows
+        #: broadcast carries ALL of them: the bus keeps only a topic's last
+        #: event for a page that opens later, and one machine's rows must not
+        #: hide another's (SJC's cards came up half-empty on a fresh page).
+        self._rows: dict[str, list] = {}
         self._task: asyncio.Task | None = None
 
     def connected(self, machine_pub: str | None) -> bool:
         return machine_pub in self._live
+
+    def all_rows(self) -> list:
+        """Every machine's latest session rows, as one list."""
+        return [row for rows in self._rows.values() for row in rows]
 
     def start(self) -> None:
         if self._task is None:
@@ -322,5 +331,9 @@ class RemoteEvents:
                 except ValueError:
                     continue
                 out = addressed(topic, data, pub, machine)
-                if out is not None:
-                    await self._bus.broadcast(out[0], out[1], dedup=False)
+                if out is None:
+                    continue
+                if out[0] == REMOTE_ROWS_TOPIC:
+                    self._rows[pub] = out[1]["rows"]
+                    out = (REMOTE_ROWS_TOPIC, {"rows": self.all_rows()})
+                await self._bus.broadcast(out[0], out[1], dedup=False)

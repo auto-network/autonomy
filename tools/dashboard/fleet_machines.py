@@ -156,7 +156,7 @@ def presence_rows() -> list[dict]:
         "session_id": f"{r['tmux_name']}@{r['machine_pub']}",
         "project": r.get("project") or "", "type": r.get("type") or "container",
         "label": r.get("label") or "", "role": r.get("role") or "",
-        "harness": r.get("harness"), "model": r.get("model"),
+        "harness": r.get("harness"), "model": r.get("model"), "org": r.get("org"),
         "state": r.get("state"), "is_live": True, "started_at": r.get("since"),
         "machine": r["machine"], "machine_pub": r["machine_pub"],
         "machine_reachable": bool(r.get("reachable")),

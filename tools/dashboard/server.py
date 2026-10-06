@@ -15758,7 +15758,15 @@ async def api_sessions_presence(request):
     local = await asyncio.to_thread(session_presence.local_machine)
     # This machine's key: an address naming it is one of its own sessions,
     # which the viewer opens by its bare name.
+    # The latest live rows each machine forwarded (turns, context, idle,
+    # org...). A page gets them here, not only as the event stream's
+    # connect-time replay: a page that attaches its listener after that replay
+    # arrived lost it, and a remote card stayed half-empty until the other
+    # machine next changed (operator, 2026-10-06: desktop, after a hard reload).
+    remote = _remote_subscriptions
+    rows = remote.all_rows() if remote is not None and hasattr(remote, "all_rows") else []
     return JSONResponse({"sessions": await asyncio.to_thread(fleet_machines.presence_rows),
+                         "rows": rows,
                          "machine_pub": local.machine_pub if local else None})
 
 

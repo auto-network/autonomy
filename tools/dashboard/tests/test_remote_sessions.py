@@ -218,3 +218,78 @@ def test_presence_rows_are_keyed_by_machine_pub(monkeypatch):
     (row,) = fleet_machines.presence_rows()
     assert (row["session_id"], row["machine"], row["machine_pub"], row["label"]) == (
         f"auto-9@{SJC}", "sjc-2", SJC, "Sweep")
+
+
+def test_every_remote_rows_broadcast_carries_every_machines_rows():
+    """The bus keeps only a topic's LAST event for a page that opens later:
+    one machine's rows must not hide another's (operator, 2026-10-06: SJC's
+    cards came up half-empty on a freshly loaded desktop page)."""
+    from tools.dashboard.event_bus import EventBus
+
+    other = "e7" * 32
+
+    class Pieces:
+        def __init__(self, rows):
+            self._chunks = [(f"event: session:registry\ndata: {json.dumps(rows)}\n\n".encode(),
+                             False)]
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            if not self._chunks:
+                raise StopAsyncIteration
+            return self._chunks.pop(0)
+
+    async def go():
+        bus = EventBus()
+        events = remote_sessions.RemoteEvents(bus)
+        events._names = {SJC: "sjc-2", other: "sjc-3"}
+        await events._stream(SJC, Pieces([{"session_id": "auto-1", "org": "autonomy"}]))
+        await events._stream(other, Pieces([{"session_id": "auto-7", "org": "anchore"}]))
+        queue = bus.subscribe()        # a page opening now: the cached last event
+        topic, data, _seq = queue.get_nowait()
+        while topic != remote_sessions.REMOTE_ROWS_TOPIC:
+            topic, data, _seq = queue.get_nowait()
+        return {r["session_id"]: r["org"] for r in data["rows"]}
+
+    assert asyncio.run(go()) == {f"auto-1@{SJC}": "autonomy", f"auto-7@{other}": "anchore"}
+
+
+def test_the_presence_route_carries_the_rows_other_machines_forwarded(test_app, monkeypatch):
+    """A page fetches remote cards' live rows with presence, so a page that
+    missed the stream's connect-time replay still fills them in."""
+    from starlette.testclient import TestClient
+
+    from tools.dashboard import fleet_machines, server
+
+    class Remote:
+        def all_rows(self):
+            return [{"session_id": f"auto-1@{SJC}", "entry_count": 3, "org": "autonomy"}]
+
+    monkeypatch.setattr(fleet_machines, "presence_rows", lambda: [])
+    with TestClient(test_app) as client:
+        # After startup, which installs the real RemoteEvents.
+        monkeypatch.setattr(server, "_remote_subscriptions", Remote())
+        got = client.get("/api/sessions/presence").json()
+    assert got["rows"] == [{"session_id": f"auto-1@{SJC}", "entry_count": 3, "org": "autonomy"}]
+
+
+def test_the_presence_route_carries_the_rows_other_machines_forwarded(test_app, monkeypatch):
+    """A page fetches remote cards' live rows with presence, so a page that
+    missed the stream's connect-time replay still fills them in (operator,
+    2026-10-06: SJC cards half-empty on a freshly loaded desktop page)."""
+    from starlette.testclient import TestClient
+
+    from tools.dashboard import fleet_machines, server
+
+    class Remote:
+        def all_rows(self):
+            return [{"session_id": f"auto-1@{SJC}", "entry_count": 3, "org": "autonomy"}]
+
+    monkeypatch.setattr(fleet_machines, "presence_rows", lambda: [])
+    with TestClient(test_app) as client:
+        # After startup, which installs the real RemoteEvents.
+        monkeypatch.setattr(server, "_remote_subscriptions", Remote())
+        got = client.get("/api/sessions/presence").json()
+    assert got["rows"] == [{"session_id": f"auto-1@{SJC}", "entry_count": 3, "org": "autonomy"}]

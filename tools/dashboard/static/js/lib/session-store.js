@@ -1307,6 +1307,9 @@ window.ensureSessionMessages = function() {
     if (r.role) store.role = r.role;
     if (r.harness) store.harness = r.harness;
     if (r.model) store.model = r.model;
+    // The organization is presence's too: a card filters by it from the
+    // first paint, before (or without) a forwarded live row.
+    if (r.org) store.org = r.org;
     if (!store.state) store.state = r.state || null;
     if (!store.startedAt) store.startedAt = r.started_at || 0;
     store.isLive = true;
@@ -1321,6 +1324,10 @@ window.ensureSessionMessages = function() {
     window.localMachinePub = data.machine_pub || null;
     var present = {};
     (data.sessions || []).forEach(function(r) { present[r.session_id] = true; _applyPresenceRow(r); });
+    // The live rows other machines last forwarded, fetched rather than left
+    // to the event stream's connect-time replay, which a page that registers
+    // its listener late never sees (cards came up half-empty).
+    (data.rows || []).forEach(function(r) { if (present[r.session_id]) _applyRegistryRow(r); });
     // A presence row that is gone (deprecated when the session ended) ends it.
     var all = Alpine.store('sessions');
     for (var id in all) {

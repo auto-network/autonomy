@@ -110,6 +110,13 @@ class PersonalSessionPresenceV1(SettingSchema):
         required=False,
         description="machine_pub of the dashboard that launched it, if remote",
     )
+    org: str = field(
+        required=False,
+        description=(
+            "The session's organization slug, so another machine's cards "
+            "carry it (and its org filter) without waiting for live rows"
+        ),
+    )
 
     @classmethod
     def validate(cls, payload: Any) -> None:

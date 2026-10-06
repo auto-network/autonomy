@@ -13,7 +13,7 @@ const vm = require('vm');
 const REPO_ROOT = process.env.REPO_ROOT || path.resolve(__dirname, '../../..');
 const STORE_JS = path.join(REPO_ROOT, 'tools/dashboard/static/js/lib/session-store.js');
 
-function makeStore(presence, localPub) {
+function makeStore(presence, localPub, rows) {
   const stores = {};
   const alpine = {
     store(name, obj) {
@@ -27,7 +27,8 @@ function makeStore(presence, localPub) {
     visibilityState: 'visible', referrer: '' };
   const fetchFn = (url) => Promise.resolve({ ok: true, json: () => Promise.resolve(
     url === '/api/sessions/presence'
-      ? { sessions: presence ? presence() : [], machine_pub: localPub || null } : []) });
+      ? { sessions: presence ? presence() : [], machine_pub: localPub || null,
+          rows: rows ? rows() : [] } : []) });
   const sandbox = {
     window: {}, document: doc, Alpine: alpine, fetch: fetchFn, console,
     setTimeout, clearTimeout, setInterval, clearInterval,
@@ -61,6 +62,28 @@ const PRESENCE = { session_id: KEY, project: 'p', type: 'container', label: 'Swe
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
 describe('remote sessions in the store', () => {
+  it('fills a remote card from the rows fetched with presence, not only the stream replay', async () => {
+    // Operator, 2026-10-06: on a desktop page whose listener attached after
+    // the event stream's connect-time replay, SJC cards stayed half-empty.
+    const live = { ...ROW, entry_count: 412, context_tokens: 91000, last_activity: 1791000000,
+      org: { slug: 'autonomy', name: 'Autonomy' } };
+    const ended = { ...ROW, session_id: 'auto-gone@' + PUB };
+    const h = makeStore(() => [{ ...PRESENCE, org: 'autonomy' }], null, () => [live, ended]);
+    await h.win.loadRemotePresence();
+    const s = h.sessions()[KEY];
+    assert.equal(s.entryCount, 412);
+    assert.equal(s.contextTokens, 91000);
+    assert.deepEqual(s.org, { slug: 'autonomy', name: 'Autonomy' });
+    assert.equal(h.sessions()['auto-gone@' + PUB], undefined,
+      'a forwarded row of a session presence no longer lists is not brought back');
+  });
+
+  it('takes the organization from presence before any live row', async () => {
+    const h = makeStore(() => [{ ...PRESENCE, org: 'autonomy' }]);
+    await h.win.loadRemotePresence();
+    assert.equal(h.sessions()[KEY].org, 'autonomy');
+  });
+
   it('shows presence rows keyed by machine_pub, named by display name', async () => {
     const h = makeStore(() => [PRESENCE]);
     await h.win.loadRemotePresence();
