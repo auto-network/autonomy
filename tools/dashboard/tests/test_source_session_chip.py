@@ -125,3 +125,20 @@ def test_attach_chip_silent_on_unlinked_session(test_app, test_db):
     src = dict(_SESSION_SOURCE, id="ffffffffffffffffffff")
     server._attach_source_session_chip(src)
     assert "tmux_session" not in src
+
+
+def test_attach_chip_links_a_session_on_another_machine(test_app, test_db, monkeypatch):
+    """Operator, 2026-10-06: a session source from SJC opened on Home showed
+    no link to its viewer. With no local row, the chip comes from the held
+    event streams, which name the session name@machine_pub."""
+    from tools.dashboard import server
+
+    class Held:
+        def latest(self):
+            return {"auto-sjc@pub2": {"graph_source_id": "ffffffffffffffffffff"},
+                    "auto-other@pub2": {"graph_source_id": "eeeeeeeeeeeeeeeeeeee"}}
+
+    monkeypatch.setattr(server, "_remote_subscriptions", Held())
+    src = dict(_SESSION_SOURCE, id="ffffffffffffffffffff")
+    server._attach_source_session_chip(src)
+    assert src["tmux_session"] == "auto-sjc@pub2"

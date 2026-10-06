@@ -3975,6 +3975,13 @@ def _attach_source_session_chip(src: dict) -> None:
         )
     except Exception:
         tmux = None
+    if not tmux and _remote_subscriptions is not None:
+        # A session on another of the operator's machines: its rows reach
+        # this one through the held event streams, as name@machine_pub,
+        # which /session/<address> opens there.
+        source_id = src.get("id") or ""
+        tmux = next((address for address, entry in _remote_subscriptions.latest().items()
+                     if source_id and entry.get("graph_source_id") == source_id), None)
     if tmux:
         src["tmux_session"] = tmux
 
