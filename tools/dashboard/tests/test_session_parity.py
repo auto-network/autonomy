@@ -386,6 +386,135 @@ def test_only_the_operator_here_may_send_a_decision_there(test_app, monkeypatch)
     assert crossed == [], "refused before anything was forwarded"
 
 
+# ── Dropbox: a screenshot reaches whichever machine it was sent to ───────
+
+
+def _two_dropboxes(sim: ParitySim, monkeypatch, tmp_path: Path):
+    """Home and SJC each keep their own dropbox directory: a call that
+    crossed to SJC (the loopback) reads SJC's. Returns ``on_sjc(fn)``, which
+    runs *fn* as SJC would (to store an item there)."""
+    import contextvars
+
+    from tools.dashboard import api_auth, dropbox_routes, remote_api
+    from tools.dashboard import session_control_client as scc
+
+    there = contextvars.ContextVar("on_sjc", default=False)
+    roots = {False: tmp_path / "home-dropbox", True: tmp_path / "sjc-dropbox"}
+    monkeypatch.setattr(dropbox_routes, "_root", lambda: roots[there.get()])
+    crossing = scc.request_streamed
+
+    async def at_sjc(*args, **kwargs):
+        token = there.set(True)
+        try:
+            return await crossing(*args, **kwargs)
+        finally:
+            there.reset(token)
+
+    monkeypatch.setattr(scc, "request_streamed", at_sjc)
+    # The reader is an agent session on Home; a crossed call is SJC's
+    # dashboard answering Home as a fleet machine.
+    real = api_auth.principal_from_request
+    agent = api_auth.ApiPrincipal(api_auth.ApiPrincipalKind.LOCAL_SESSION, subject="auto-x")
+    monkeypatch.setattr(api_auth, "principal_from_request",
+                        lambda r: real(r) if r.scope.get(remote_api.SCOPE_KEY) else agent)
+
+    def on_sjc(fn):
+        token = there.set(True)
+        try:
+            return fn()
+        finally:
+            there.reset(token)
+
+    return on_sjc
+
+
+def test_a_dropbox_screenshot_is_read_from_another_machine(test_app, monkeypatch, tmp_path):
+    """Operator, 2026-10-06: a screenshot sent to the dropbox on one machine
+    could not be read by a session on another (graph dropbox list was empty
+    on SJC). Each dashboard now lists every fleet machine's items and
+    fetches an item from the machine that has it, bytes and receipt intact."""
+    import hashlib
+
+    from tools.dashboard import dropbox_routes
+
+    sim = ParitySim(test_app, monkeypatch).install()
+    on_sjc = _two_dropboxes(sim, monkeypatch, tmp_path)
+    shot = b"\x89PNG\r\n\x1a\n" + bytes(range(256)) * 64
+    there = on_sjc(lambda: dropbox_routes.store_object(
+        shot, content_type="image/png", original_filename="iphone-screenshot.png"))
+    here = dropbox_routes.store_object(b"\x89PNG\r\n\x1a\nhome", content_type="image/png",
+                                       original_filename="home.png")
+
+    async def go():
+        before = len(sim.calls)
+        listed = await sim.call("GET", "/api/dropbox?limit=5", "local")
+        full = await sim.call("GET", f"/api/dropbox/{there['id']}", "local")
+        prefix = await sim.call("GET", f"/api/dropbox/{there['id'][:8]}", "local")
+        own = await sim.call("GET", f"/api/dropbox/{here['id']}", "local")
+        return listed, full, prefix, own, sim.calls[before:]
+
+    listed, full, prefix, own, crossed = asyncio.run(go())
+    assert listed.status == 200, listed
+    rows = {row["id"]: row for row in listed.json["items"]}
+    assert rows[there["id"]]["machine"] == "SJC" and rows[here["id"]]["machine"] == "Home", rows
+    assert rows[there["id"]]["sha256"] == there["sha256"]
+    assert listed.json["unreachable"] == []
+    for got in (full, prefix):
+        assert got.status == 200, got
+        assert got.body == shot
+        assert hashlib.sha256(got.body).hexdigest() == got.headers["x-autonomy-sha256"]
+        assert got.headers["x-autonomy-dropbox-id"] == there["id"]
+        assert got.headers["content-type"].startswith("image/png")
+        assert "iphone-screenshot.png" in got.headers["content-disposition"]
+    assert own.status == 200 and own.body.endswith(b"home")
+    # One read per machine asked; SJC answers from its own store and never
+    # asks on (it would ask Home, and Home it).
+    assert [c[3] for c in crossed] == ["/api/dropbox", f"/api/dropbox/{there['id']}",
+                                       f"/api/dropbox/{there['id'][:8]}"], crossed
+
+
+def test_an_unreachable_machine_is_named_not_hidden(test_app, monkeypatch, tmp_path):
+    from tools.dashboard import dropbox_routes
+    from tools.dashboard.tests import remote_loopback
+
+    sim = ParitySim(test_app, monkeypatch).install()
+    _two_dropboxes(sim, monkeypatch, tmp_path)
+    here = dropbox_routes.store_object(b"\x89PNG\r\n\x1a\nhome", content_type="image/png",
+                                       original_filename=None)
+    remote_loopback.refusing(monkeypatch, {"v": 1, "ok": False, "refusal": "machine-unreachable",
+                                           "at": "local"})
+
+    async def go():
+        return (await sim.call("GET", "/api/dropbox", "local"),
+                await sim.call("GET", "/api/dropbox/" + "f" * 32, "local"))
+
+    listed, missing = asyncio.run(go())
+    assert [row["id"] for row in listed.json["items"]] == [here["id"]]
+    assert listed.json["unreachable"] == ["SJC"]
+    assert missing.status == 404
+
+
+def test_only_a_session_reads_the_fleet_dropbox(test_app, monkeypatch, tmp_path):
+    """A caller that may not read this machine's dropbox reads no other
+    machine's either: refused here, before anything crosses."""
+    from tools.dashboard import api_auth
+
+    sim = ParitySim(test_app, monkeypatch).install()
+    _two_dropboxes(sim, monkeypatch, tmp_path)
+    nobody = api_auth.ApiPrincipal(api_auth.ApiPrincipalKind.COMPATIBILITY)
+    monkeypatch.setattr(api_auth, "principal_from_request", lambda request: nobody)
+
+    async def go():
+        before = len(sim.calls)
+        got = (await sim.call("GET", "/api/dropbox", "local"),
+               await sim.call("GET", "/api/dropbox/" + "f" * 32, "local"))
+        return got, sim.calls[before:]
+
+    (listed, fetched), crossed = asyncio.run(go())
+    assert listed.status == 401 and fetched.status == 401
+    assert crossed == []
+
+
 # ── Design Studio: a design lives where its session made it ──────────────
 
 

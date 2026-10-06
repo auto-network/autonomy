@@ -15,11 +15,11 @@ import time
 import uuid
 
 from starlette.requests import Request
-from starlette.responses import FileResponse, JSONResponse
+from starlette.responses import FileResponse, JSONResponse, StreamingResponse
 from starlette.routing import Route
 
 from tools.data_paths import resolve_store
-from tools.dashboard import api_auth
+from tools.dashboard import api_auth, remote_api
 from tools.dashboard.approval_service import ApprovalServiceError
 
 
@@ -28,6 +28,9 @@ MAX_ENROLLMENT_BODY_BYTES = 8 * 1024
 MAX_LIST_LIMIT = 100
 MAX_PENDING_ENROLLMENTS = 8
 ENROLLMENTS_PER_MINUTE = 10
+#: How long a read waits for another machine of the fleet before leaving it
+#: out (listed under ``unreachable``).
+PEER_TIMEOUT_S = 8.0
 _ID_RE = re.compile(r"^[0-9a-f]{32}$")
 _PREFIX_RE = re.compile(r"^[0-9a-f]{8,32}$")
 _enrollment_attempts: dict[str, list[float]] = {}
@@ -141,9 +144,90 @@ def _session_read_error(request: Request) -> JSONResponse | None:
     if principal.kind in {
         api_auth.ApiPrincipalKind.LOCAL_SESSION,
         api_auth.ApiPrincipalKind.ORG_SESSION,
+        # Another machine of the operator's fleet reading for a session of
+        # its own (the route admits only a fleet caller without an org).
+        api_auth.ApiPrincipalKind.REMOTE_MACHINE,
     }:
         return None
     return JSONResponse({"error": "authenticated Autonomy session required"}, status_code=401)
+
+
+# ── the fleet's dropbox ─────────────────────────────────────────────────────
+#
+# The phone uploads to one dashboard (Home), and each machine keeps what it
+# received. A session on any machine of the operator's fleet reads them all:
+# its dashboard asks every other active roster machine, as itself, and only
+# for that machine's own items (a forwarded read is never sent on). Org
+# runners are not fleet machines and are never asked.
+
+
+def _forwarded(request: Request) -> bool:
+    return (getattr(request, "scope", None) or {}).get(remote_api.SCOPE_KEY) is not None
+
+
+def _peers() -> dict[str, str]:
+    """machine_pub -> display name of every OTHER active roster machine."""
+    from tools.dashboard import session_presence
+
+    roster = session_presence._active_roster() or {}
+    local = session_presence.local_machine()
+    names = session_presence._machine_names()
+    return {pub: names.get(machine_id) or pub[:12] for pub, machine_id in roster.items()
+            if not local or pub != local.machine_pub}
+
+
+def _local_name() -> str | None:
+    from tools.dashboard import session_presence
+
+    local = session_presence.local_machine()
+    return session_presence._machine_names().get(local.machine_id) if local else None
+
+
+async def _peer_list(pub: str, limit: int) -> list[dict] | None:
+    try:
+        status, data, _record = await asyncio.wait_for(remote_api.call_json(
+            (remote_api.FLEET, pub), "GET", "/api/dropbox", query=f"limit={limit}"),
+            PEER_TIMEOUT_S)
+    except Exception:
+        return None
+    if status != 200 or not isinstance(data, dict) or not isinstance(data.get("items"), list):
+        return None
+    return [row for row in data["items"] if isinstance(row, dict)
+            and isinstance(row.get("id"), str) and _ID_RE.fullmatch(row["id"])
+            and isinstance(row.get("created_at"), str)]
+
+
+async def _peer_get(pub: str, identifier: str):
+    """``(record, pieces)`` of a 200 from *pub*, or None (pieces cancelled)."""
+    try:
+        record, pieces = await asyncio.wait_for(remote_api.call(
+            (remote_api.FLEET, pub), "GET", f"/api/dropbox/{identifier}"), PEER_TIMEOUT_S)
+    except Exception:
+        return None
+    status = int((record.get("result") or {}).get("status") or 0) if record.get("ok") else 0
+    if status == 200 and pieces is not None:
+        return record, pieces
+    if pieces is not None:
+        await pieces.cancel()
+    return None
+
+
+def _peer_file(record: dict, pieces) -> StreamingResponse:
+    """A peer's file as this dashboard's reply: the forwarder's safe headers,
+    plus the receipt id and sha256 the CLI verifies the download against."""
+    headers = (record.get("result") or {}).get("headers") or {}
+    lowered = {str(k).lower(): str(v) for k, v in headers.items()} if isinstance(headers, dict) else {}
+    out = remote_api._reply_headers(headers, "/api/dropbox")
+    if _ID_RE.fullmatch(lowered.get("x-autonomy-dropbox-id", "")):
+        out["X-Autonomy-Dropbox-Id"] = lowered["x-autonomy-dropbox-id"]
+    if re.fullmatch(r"[0-9a-f]{64}", lowered.get("x-autonomy-sha256", "")):
+        out["X-Autonomy-SHA256"] = lowered["x-autonomy-sha256"]
+
+    async def body():
+        async for piece, _end in pieces:
+            yield piece
+
+    return StreamingResponse(body(), status_code=200, headers=out)
 
 
 def _enrollment_rate_limited(request: Request) -> bool:
@@ -270,6 +354,7 @@ async def upload(request: Request) -> JSONResponse:
     return JSONResponse({"ok": True, **metadata}, status_code=201)
 
 
+@remote_api.remote(remote_api.FLEET)
 async def list_dropbox(request: Request) -> JSONResponse:
     if (error := _session_read_error(request)) is not None:
         return error
@@ -283,17 +368,42 @@ async def list_dropbox(request: Request) -> JSONResponse:
             status_code=400,
         )
     rows = await asyncio.to_thread(list_objects, limit)
-    return JSONResponse({"items": rows})
+    if _forwarded(request):
+        return JSONResponse({"items": rows})
+    here = await asyncio.to_thread(_local_name)
+    rows = [{**row, "machine": here} if here else row for row in rows]
+    peers = await asyncio.to_thread(_peers)
+    answers = await asyncio.gather(*(_peer_list(pub, limit) for pub in peers))
+    unreachable = []
+    for (pub, name), items in zip(peers.items(), answers):
+        if items is None:
+            unreachable.append(name)
+        else:
+            rows += [{**row, "machine": name} for row in items]
+    rows.sort(key=lambda row: (row["created_at"], row["id"]), reverse=True)
+    return JSONResponse({"items": rows[:limit], "unreachable": sorted(unreachable)})
 
 
+@remote_api.remote(remote_api.FLEET)
 async def get_dropbox(request: Request):
     if (error := _session_read_error(request)) is not None:
         return error
+    identifier = request.path_params["id"]
     try:
-        metadata, path = await asyncio.to_thread(
-            get_object, request.path_params["id"],
-        )
+        metadata, path = await asyncio.to_thread(get_object, identifier)
     except FileNotFoundError:
+        if _forwarded(request) or not _PREFIX_RE.fullmatch(identifier):
+            return JSONResponse({"error": "dropbox object not found"}, status_code=404)
+        # Not here: the machine that received it answers.
+        peers = await asyncio.to_thread(_peers)
+        found = [hit for hit in await asyncio.gather(
+            *(_peer_get(pub, identifier) for pub in peers)) if hit is not None]
+        if len(found) == 1:
+            return _peer_file(*found[0])
+        for _record, pieces in found:
+            await pieces.cancel()
+        if found:
+            return JSONResponse({"error": "dropbox id prefix is ambiguous"}, status_code=409)
         return JSONResponse({"error": "dropbox object not found"}, status_code=404)
     except ValueError as exc:
         return JSONResponse({"error": str(exc)}, status_code=409)

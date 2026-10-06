@@ -51,6 +51,10 @@ REQUEST_HEADERS = ("content-type", "accept", "range")
 #: Response headers that come back.
 RESPONSE_HEADERS = ("content-type", "cache-control", "content-range",
                     "content-disposition")
+#: What the far side reports back to the calling dashboard: the above, and
+#: a dropbox item's receipt, which the caller checks before it relays it
+#: (dropbox_routes._peer_file). A plain forward relays RESPONSE_HEADERS only.
+CAPTURED_HEADERS = RESPONSE_HEADERS + ("x-autonomy-dropbox-id", "x-autonomy-sha256")
 #: How long a forwarded request may take to START its response. The body
 #: then streams for as long as the response lasts (a server-sent event
 #: stream has no end of its own).
@@ -300,13 +304,14 @@ async def call(target: tuple[str, object], method: str, path: str, *, query: str
 
 
 async def call_json(target: tuple[str, object], method: str, path: str,
-                    body: dict | None = None, *, timeout: float = DISPATCH_TIMEOUT_S + 5):
+                    body: dict | None = None, *, query: str = "",
+                    timeout: float = DISPATCH_TIMEOUT_S + 5):
     """:func:`call` for a JSON route whose reply this machine reads whole:
     ``(status, data, record)``; *status* is None when the call was refused,
     and *record* then names why."""
     raw = json.dumps(body).encode() if body is not None else b""
     record, pieces = await call(
-        target, method, path, body=raw, timeout=timeout,
+        target, method, path, query=query, body=raw, timeout=timeout,
         headers={"content-type": "application/json"} if body is not None else None)
     if not record.get("ok") or pieces is None:
         if pieces is not None:
@@ -691,7 +696,7 @@ class _StreamedResponse:
                 self.status = message["status"]
                 self.headers = {k.decode("latin-1"): v.decode("latin-1")
                                 for k, v in message.get("headers") or []
-                                if k.decode("latin-1").lower() in RESPONSE_HEADERS}
+                                if k.decode("latin-1").lower() in CAPTURED_HEADERS}
                 if not self._started.done():
                     self._started.set_result(None)
             elif message["type"] == "http.response.body":

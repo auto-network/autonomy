@@ -59,10 +59,15 @@ def cmd_list(args) -> None:
         _fail(exc)
     for row in body.get("items", []):
         name = row.get("original_filename") or "-"
+        where = f"  [{row['machine']}]" if row.get("machine") else ""
         print(
             f"{row.get('created_at', '?')}  {row.get('id', '?')}  "
-            f"{row.get('content_type', '?')}  {_size_text(row.get('size', 0))}  {name}"
+            f"{row.get('content_type', '?')}  {_size_text(row.get('size', 0))}  {name}{where}"
         )
+    if body.get("unreachable"):
+        import sys
+
+        print("Not reachable now: " + ", ".join(body["unreachable"]), file=sys.stderr)
 
 
 def _response_filename(response, item_id: str) -> str:
