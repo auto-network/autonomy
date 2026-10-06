@@ -1,0 +1,126 @@
+"""An agent session controls the serve links that target itself, with its own
+bearer and no operator dashboard session; links of other sessions stay out of
+its reach. The operator keeps full control."""
+
+from __future__ import annotations
+
+import pytest
+from starlette.responses import JSONResponse
+
+from tools.dashboard.tests import test_service_targets as targets
+from tools.dashboard.tests.test_service_targets import ACTIVE_ID, PAUSED_ID, target_api  # noqa: F401
+
+
+def _bearer(request):
+    identities = {
+        "Bearer session-a": ("session-a", "acme"),
+        "Bearer session-b": ("session-b", "acme"),
+        "Bearer local": ("host-local", None),
+    }
+    identity = identities.get(request.headers.get("authorization", ""))
+    if identity is not None:
+        return identity, None
+    return None, JSONResponse({"error": "invalid bearer"}, status_code=401)
+
+
+@pytest.fixture
+def api(request, monkeypatch):
+    monkeypatch.setattr(targets, "_authenticate_bearer", _bearer)
+    client = request.getfixturevalue("target_api")[0]
+    return client
+
+
+def _as(name):
+    return {"Authorization": f"Bearer {name}", "X-Graph-Org": "acme"}
+
+
+def _bind(api, reservation_id, session, who):
+    return api.put(f"/api/network/service-targets/{reservation_id}",
+                   json={"session_id": session, "port": 8000}, headers=_as(who))
+
+
+def test_a_session_binds_a_link_to_itself_and_then_controls_it(api):
+    # The operator hands session-a an existing reservation by binding it.
+    assert _bind(api, ACTIVE_ID, "session-a", "local").status_code in (200, 201)
+    # session-a may now re-point it (at itself), check it, and unbind it.
+    assert _bind(api, ACTIVE_ID, "session-a", "session-a").status_code in (200, 201)
+    assert api.post(f"/api/network/service-targets/{ACTIVE_ID}/check", headers=_as("session-a")).status_code != 403
+    assert api.delete(f"/api/network/service-targets/{ACTIVE_ID}", headers=_as("session-a")).status_code == 204
+
+
+def test_a_session_cannot_touch_another_sessions_link(api):
+    assert _bind(api, ACTIVE_ID, "session-a", "local").status_code in (200, 201)
+    refused = _bind(api, ACTIVE_ID, "session-b", "session-b")
+    assert refused.status_code == 403
+    assert refused.json()["error"] == "not_this_sessions_link"
+    assert api.delete(f"/api/network/service-targets/{ACTIVE_ID}", headers=_as("session-b")).status_code == 403
+    assert api.post(f"/api/network/service-targets/{ACTIVE_ID}/check", headers=_as("session-b")).status_code == 403
+
+
+def test_a_session_cannot_point_its_own_link_at_another_session(api):
+    assert _bind(api, ACTIVE_ID, "session-a", "local").status_code in (200, 201)
+    refused = _bind(api, ACTIVE_ID, "session-b", "session-a")
+    assert refused.status_code == 403
+    assert refused.json()["error"] == "not_this_sessions_link"
+
+
+def test_a_session_cannot_claim_an_unbound_link(api):
+    refused = _bind(api, PAUSED_ID, "session-a", "session-a")
+    assert refused.status_code == 403
+
+
+def test_a_session_reads_its_organizations_targets(api):
+    assert api.get("/api/network/service-targets", headers=_as("session-a")).status_code == 200
+
+
+@pytest.fixture
+def create_api(request, monkeypatch):
+    """The reservation routes over the same stubbed node, as a session sees them."""
+    from starlette.applications import Starlette
+    from starlette.middleware import Middleware
+    from starlette.routing import Route
+    from starlette.testclient import TestClient
+
+    from tools.dashboard import api_auth, network_routes
+
+    monkeypatch.setattr(targets, "_authenticate_bearer", _bearer)
+    _client, _events, service, _containers, _reachable = request.getfixturevalue("target_api")
+    monkeypatch.setattr(service, "_persona_for_org", lambda org: ("00" * 32, "Jeremy"))
+    monkeypatch.setattr(network_routes, "_reconcile_serving_after_publication",
+                        lambda org: _noop())
+    app = Starlette(
+        routes=[
+            Route("/api/network/service-reservations", network_routes.post_service_reservation,
+                  methods=["POST"]),
+            Route("/api/network/service-reservations/{reservation_id}/state",
+                  network_routes.put_service_reservation_state, methods=["PUT"]),
+        ],
+        middleware=[Middleware(api_auth.ApiIdentityMiddleware, authenticate_bearer=_bearer,
+                               verify_cookie=targets._verify_cookie, cookie_name=targets.COOKIE)],
+    )
+    with TestClient(app) as client:
+        yield client
+
+
+async def _noop():
+    return None
+
+
+def test_a_session_creates_a_link_bound_to_itself_and_can_release_it(create_api):
+    made = create_api.post("/api/network/service-reservations",
+                           json={"app_label": "mine", "port": 8000}, headers=_as("session-a"))
+    assert made.status_code in (200, 201), made.text
+    body = made.json()
+    assert body["target"]["session_id"] == "session-a"
+    rid = body["reservation"]["reservation_id"]
+    assert create_api.put(f"/api/network/service-reservations/{rid}/state",
+                          json={"state": "paused"}, headers=_as("session-b")).status_code == 403
+    released = create_api.put(f"/api/network/service-reservations/{rid}/state",
+                              json={"state": "released"}, headers=_as("session-a"))
+    assert released.status_code == 200, released.text
+
+
+def test_a_session_creating_a_link_must_give_its_port(create_api):
+    refused = create_api.post("/api/network/service-reservations",
+                              json={"app_label": "mine"}, headers=_as("session-a"))
+    assert refused.status_code == 400

@@ -146,7 +146,9 @@ def _members():
     ("headers", "cookies", "status"),
     [
         ({}, {}, 401),
-        ({"Authorization": "Bearer org-a", "X-Graph-Org": "acme"}, {}, 403),
+        # An agent session of the organization is authenticated for its own
+        # links, so a malformed body is a 400, still with nothing reserved.
+        ({"Authorization": "Bearer org-a", "X-Graph-Org": "acme"}, {}, 400),
         (
             {"Authorization": "Bearer org-a", "X-Graph-Org": "other"},
             {COOKIE: "valid-cookie"},

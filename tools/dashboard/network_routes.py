@@ -3229,8 +3229,69 @@ def _service_publication_org(request: Request) -> tuple[str | None, JSONResponse
     return org, None
 
 
+def _publishing_session(request: Request) -> str | None:
+    """The agent session an org-bound request comes from, or None.
+
+    A session may publish and control links whose target is ITSELF without
+    the operator's dashboard authority; everything else stays operator-only.
+    """
+    from tools.dashboard.api_auth import ApiPrincipalKind, principal_from_request
+
+    principal = principal_from_request(request)
+    if principal.global_authority:
+        return None
+    if principal.kind in (ApiPrincipalKind.ORG_SESSION, ApiPrincipalKind.LOCAL_SESSION) \
+            and isinstance(principal.subject, str) and principal.subject:
+        return principal.subject
+    return None
+
+
+def _service_publication_scope(request: Request) -> tuple[str | None, str | None, JSONResponse | None]:
+    """``(org, session, refused)``: the operator gets ``session=None``; an
+    agent session gets its own name, scoped to its organization."""
+    session = _publishing_session(request)
+    if session is None:
+        org, refused = _service_publication_org(request)
+        return org, None, refused
+    org = organization_scope_from_request(request)
+    if not isinstance(org, str) or not org:
+        return None, None, _service_publication_error("organization_required")
+    return org, session, None
+
+
+def _session_owns_target(org: str, reservation_id: object, session: str) -> bool:
+    """Whether the reservation's bound target is *session*'s own container on
+    this machine. An unbound reservation belongs to no session."""
+    from tools.dashboard import service_publication
+
+    if not isinstance(reservation_id, str) or not reservation_id:
+        return False
+    member = service_publication._target_member_by_key(org, reservation_id)
+    payload = getattr(member, "payload", None)
+    if not isinstance(payload, dict):
+        return False
+    return (
+        payload.get("kind", service_publication.SESSION_TARGET_KIND) == service_publication.SESSION_TARGET_KIND
+        and payload.get("session_id") == session
+        and payload.get("machine_id") == service_publication._read_local_machine_id()
+    )
+
+
+def _service_publication_owner(request: Request) -> tuple[str | None, JSONResponse | None]:
+    """The operator, or the agent session the addressed link's target is."""
+    org, session, refused = _service_publication_scope(request)
+    if refused is not None or session is None:
+        return org, refused
+    if not _session_owns_target(org, request.path_params.get("reservation_id"), session):
+        return None, _service_publication_error(
+            "not_this_sessions_link", 403,
+            "a session may control only links whose target is that session",
+        )
+    return org, None
+
+
 async def get_service_reservations(request: Request) -> JSONResponse:
-    org, refused = _service_publication_org(request)
+    org, _session, refused = _service_publication_scope(request)
     if refused is not None:
         return refused
     from tools.dashboard import service_publication
@@ -3238,8 +3299,38 @@ async def get_service_reservations(request: Request) -> JSONResponse:
     return JSONResponse({"reservations": service_publication.list_reservations(org)})
 
 
+async def _reserve_for_session(org: str, session: str, body: dict) -> JSONResponse:
+    from tools.dashboard import service_publication
+
+    zone = body.get("zone")
+    if zone is not None:
+        try:
+            zone = service_publication.validate_zone(zone)
+        except ValueError as exc:
+            return _service_publication_error("zone_invalid", 400, str(exc))
+    access = {"access_mode": body["access_mode"]} if "access_mode" in body else {}
+    try:
+        # Prove the session's own port first: a refused bind after the
+        # reservation would burn the app label.
+        await service_publication._validated_live_target(org, session, body.get("port"))
+        projection, created = await asyncio.to_thread(
+            service_publication.reserve_origin, org, body.get("app_label"), zone)
+        target, _bound = await service_publication.bind_service_target(
+            org, projection["reservation_id"], session, body.get("port"), **access)
+        if projection.get("state") != "active":
+            projection, _changed = service_publication.transition_reservation(
+                org, projection["reservation_id"], "active")
+    except ValueError:
+        return _service_publication_error("invalid_app_label")
+    except service_publication.ServicePublicationError as exc:
+        return _service_publication_error(exc.code, exc.status_code, exc.detail)
+    await _reconcile_serving_after_publication(org)
+    return JSONResponse({"reservation": projection, "target": target},
+                        status_code=201 if created else 200)
+
+
 async def post_service_reservation(request: Request) -> JSONResponse:
-    org, refused = _service_publication_org(request)
+    org, session, refused = _service_publication_scope(request)
     if refused is not None:
         return refused
     try:
@@ -3248,6 +3339,12 @@ async def post_service_reservation(request: Request) -> JSONResponse:
         return _service_publication_error("invalid_json")
     if not isinstance(body, dict):
         return _service_publication_error("invalid_json")
+    if session is not None:
+        # An agent session reserves and binds its own link in one call, so no
+        # unbound reservation exists that another session could claim.
+        if not {"app_label", "port"} <= set(body) <= {"app_label", "zone", "port", "access_mode"}:
+            return _service_publication_error("unknown_fields")
+        return await _reserve_for_session(org, session, body)
     if not {"app_label"} <= set(body) <= {"app_label", "zone"}:
         return _service_publication_error("unknown_fields")
     from tools.dashboard import service_publication
@@ -3330,7 +3427,7 @@ async def delete_serve_zone(request: Request) -> Response:
 
 
 async def put_service_reservation_state(request: Request) -> JSONResponse:
-    org, refused = _service_publication_org(request)
+    org, refused = _service_publication_owner(request)
     if refused is not None:
         return refused
     try:
@@ -3369,7 +3466,7 @@ async def _reconcile_serving_after_publication(org: str) -> None:
 
 
 async def get_service_targets(request: Request) -> JSONResponse:
-    org, refused = _service_publication_org(request)
+    org, _session, refused = _service_publication_scope(request)
     if refused is not None:
         return refused
     from tools.dashboard import service_publication
@@ -3396,7 +3493,7 @@ async def get_published_links(request: Request) -> JSONResponse:
     This is deliberately a read model.  Namespace reservations, targets, and
     link grants remain owned by their existing schemas and lifecycle APIs.
     """
-    org, refused = _service_publication_org(request)
+    org, _session, refused = _service_publication_scope(request)
     if refused is not None:
         return refused
 
@@ -3558,9 +3655,11 @@ async def get_service_gateway(request: Request) -> JSONResponse:
 
 
 async def put_service_target(request: Request) -> JSONResponse:
-    org, refused = _service_publication_org(request)
+    # A session may re-point only its own link, and only at itself.
+    org, refused = _service_publication_owner(request)
     if refused is not None:
         return refused
+    session = _publishing_session(request)
     try:
         body = await request.json()
     except Exception:
@@ -3583,6 +3682,10 @@ async def put_service_target(request: Request) -> JSONResponse:
         port = body.get("port")
     if not required <= set(body) <= allowed:
         return _service_publication_error("unknown_fields")
+    if session is not None and (kind != service_publication.SESSION_TARGET_KIND
+                                or body.get("session_id") != session):
+        return _service_publication_error(
+            "not_this_sessions_link", 403, "a session may bind a link only to itself")
 
     try:
         projection, created = await service_publication.bind_service_target(
@@ -3602,7 +3705,7 @@ async def put_service_target(request: Request) -> JSONResponse:
 
 
 async def delete_service_target(request: Request) -> Response:
-    org, refused = _service_publication_org(request)
+    org, refused = _service_publication_owner(request)
     if refused is not None:
         return refused
     if await request.body():
@@ -3619,7 +3722,7 @@ async def delete_service_target(request: Request) -> Response:
 
 
 async def check_service_target(request: Request) -> JSONResponse:
-    org, refused = _service_publication_org(request)
+    org, refused = _service_publication_owner(request)
     if refused is not None:
         return refused
     from tools.dashboard import service_publication
@@ -3659,7 +3762,7 @@ async def get_service_target_status(request: Request) -> JSONResponse:
     """Read-only per-link status (auto-q5xni): the four-word verdict plus
     the seven serve-path stages for a local link, the public HEAD alone for
     a remote one. Never mutates connector, relay, or Settings state."""
-    org, refused = _service_publication_org(request)
+    org, refused = _service_publication_owner(request)
     if refused is not None:
         return refused
     from tools.dashboard import service_publication, service_status
@@ -3677,7 +3780,7 @@ async def post_service_target_refresh(request: Request) -> JSONResponse:
     """Mutating (auto-q5xni): re-establish and verify the whole serve path
     for one local link and re-declare its machine pin, reporting each
     stage. Takes no body."""
-    org, refused = _service_publication_org(request)
+    org, refused = _service_publication_owner(request)
     if refused is not None:
         return refused
     if await request.body():
