@@ -645,7 +645,14 @@ export function credentialsPanel() {
     startRename(f) { this.renameFor = f.id; this.renameVal = f.label; },
     saveRename(f) {
       if (this.renameFor !== f.id) return;
-      const v = this.renameVal.trim(); if (v) { f.label = v; this._patchLabel(f, v); }
+      const v = this.renameVal.trim();
+      if (v) {
+        f.label = v;
+        // A slot that is still staged has no server record to patch: the name
+        // goes into the staged recipient, so the commit writes it.
+        const staged = (f._enroll && f._enroll.recipient) || (f._addRecipient && f._addRecipient.recipient);
+        if (staged) { staged.label = v; if (f.recipientPub) f.device = v; } else this._patchLabel(f, v);
+      }
       this.renameFor = null;
     },
     cancelRename() { this.renameFor = null; },

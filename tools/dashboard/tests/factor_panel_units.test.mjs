@@ -390,3 +390,39 @@ test('signalUnknownPasskey tells the browser a credential is gone, and is inert 
     globalThis.PublicKeyCredential = saved;
   }
 });
+
+test('renaming a staged new passkey writes the name into its staged slot, and sends no metadata patch', async () => {
+  const { credentialsPanel } = await import('../static/js/factor-management.js');
+  const panel = credentialsPanel();
+  const recipient = { recipient_public_key: 'ab'.repeat(32), label: 'iPhone', created_at: 'x' };
+  const row = { id: 'pk-new-0', factorId: 'pk.1', label: 'iPhone', device: 'iPhone',
+    recipientPub: recipient.recipient_public_key, _enroll: { recipient } };
+  const calls = [];
+  const savedFetch = globalThis.fetch;
+  globalThis.fetch = async (...a) => { calls.push(a); return { ok: true, json: async () => ({}) }; };
+  try {
+    panel.startRename(row);
+    panel.renameVal = 'iPhone New';
+    panel.saveRename(row);
+  } finally { globalThis.fetch = savedFetch; }
+  assert.equal(row.label, 'iPhone New');
+  assert.equal(recipient.label, 'iPhone New', 'the commit carries the new name');
+  assert.equal(calls.length, 0, 'no PATCH for a slot the server does not have yet');
+});
+
+test('renaming a committed passkey slot patches its metadata', async () => {
+  const { credentialsPanel } = await import('../static/js/factor-management.js');
+  const panel = credentialsPanel();
+  const row = { id: 'pk.1@ab', factorId: 'pk.1', label: 'iPhone', device: 'iPhone', recipientPub: 'ab'.repeat(32) };
+  const calls = [];
+  const savedFetch = globalThis.fetch;
+  globalThis.fetch = async (...a) => { calls.push(a); return { ok: true, json: async () => ({}) }; };
+  try {
+    panel.startRename(row);
+    panel.renameVal = 'iPhone New';
+    panel.saveRename(row);
+  } finally { globalThis.fetch = savedFetch; }
+  assert.equal(calls.length, 1);
+  assert.match(String(calls[0][0]), /\/api\/identity\/factors\/pk\.1\/recipients\/(ab){32}\/metadata$/);
+  assert.equal(JSON.parse(calls[0][1].body).label, 'iPhone New');
+});
