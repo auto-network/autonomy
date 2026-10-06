@@ -134,7 +134,10 @@ BUILTIN_PROFILES: dict[str, dict] = {
         "provider_credential_boundary": "broker_required",
         "ref_update_permissions": "fast_forward_only",
         "reviewer_audience": ["operator", "provider_reviewers"],
-        "author_policy": {"require_operator_confirmation": True, "require_signoff": True},
+        # No Autonomy-Provenance trailer on these repositories' commits
+        # (operator ruling, 2026-10-06: "No provenance trailing on Anchore commits").
+        "author_policy": {"require_operator_confirmation": True, "require_signoff": True,
+                          "provenance_trailer": False},
         "watch_policy": {"mode": "nag_when_terminal"},
         "issue_linkage": {"required": True, "capability_contract": "issue_tracker"},
         "operation_overrides": {},
@@ -152,7 +155,10 @@ BUILTIN_PROFILES: dict[str, dict] = {
         "provider_credential_boundary": "broker_required",
         "ref_update_permissions": "fast_forward_only",
         "reviewer_audience": ["operator", "provider_reviewers"],
-        "author_policy": {"require_operator_confirmation": True, "require_signoff": True},
+        # No Autonomy-Provenance trailer on these repositories' commits
+        # (operator ruling, 2026-10-06: "No provenance trailing on Anchore commits").
+        "author_policy": {"require_operator_confirmation": True, "require_signoff": True,
+                          "provenance_trailer": False},
         "watch_policy": {"mode": "nag_when_terminal"},
         # Ticket reference is a branch-naming convention, not a policy
         # requirement (operator decision, 2026) — same as enterprise.signed-pr

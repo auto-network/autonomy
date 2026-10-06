@@ -732,3 +732,14 @@ def test_anchore_workspace_policies_seeded_and_resolve_without_issue_linkage(mul
         # in anchore, not merely resolvable from anywhere.
         wrong_org = resolve_commit_policy(workspace_id=workspace_id, org="autonomy")
         assert wrong_org.key == "built-in:safe.default"
+
+
+def test_enterprise_profiles_forbid_the_provenance_trailer():
+    """Operator, 2026-10-06: no Autonomy-Provenance trailer on Anchore commits;
+    other built-in profiles keep it (the key is absent, meaning stamp)."""
+    from tools.graph.commit_policy import BUILTIN_PROFILES
+    for name in ("enterprise.signed-pr", "enterprise.signed-pr-no-issue"):
+        assert BUILTIN_PROFILES[name]["author_policy"]["provenance_trailer"] is False
+    for name, profile in BUILTIN_PROFILES.items():
+        if not name.startswith("enterprise."):
+            assert profile["author_policy"].get("provenance_trailer", True) is True

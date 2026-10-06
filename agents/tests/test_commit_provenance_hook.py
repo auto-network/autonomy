@@ -223,3 +223,16 @@ def test_garbage_dashboard_response_degrades_to_fallback(session_repo):
         assert "Autonomy-Provenance: autonomy://-/test-sess-1234/-" in body
     finally:
         server.shutdown()
+
+
+def test_policy_can_forbid_the_provenance_trailer(session_repo):
+    """Operator, 2026-10-06: "No provenance trailing on Anchore commits." A
+    worktree whose policy sets author_policy.provenance_trailer false gets
+    autonomy.provenance.trailer=false, and the hook stamps nothing; sign-off
+    still applies."""
+    _install_hook(session_repo)
+    _git(session_repo, "config", "autonomy.provenance.trailer", "false")
+    _git(session_repo, "config", "autonomy.sign.requireSignoff", "true")
+    body = _commit_file(session_repo, "a", "change a")
+    assert "Autonomy-Provenance" not in body
+    assert "Signed-off-by: Test <test@local>" in body

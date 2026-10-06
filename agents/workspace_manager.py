@@ -859,6 +859,12 @@ def configure_commit_signing(
             workspace_id=workspace_id, repo_slug=repo_slug, org=org,
         )
         payload = resolved.payload or {}
+        # Read by the commit-msg hook: a policy may forbid the
+        # Autonomy-Provenance trailer (author_policy.provenance_trailer false).
+        author = payload.get("author_policy") or {}
+        _run_git(["config", "autonomy.provenance.trailer",
+                  "false" if author.get("provenance_trailer") is False else "true"],
+                 cwd=worktree)
         sig_req = str(payload.get("signature_requirement", "none"))
         if "gpg" not in sig_req:
             return False
@@ -926,6 +932,8 @@ if [ -z "$session" ]; then
   case "$branch" in session/*) session="${{branch#session/}}" ;; esac
 fi
 [ -n "$session" ] || exit 0
+# The commit policy may forbid the trailer (author_policy.provenance_trailer).
+[ "$(git config --get autonomy.provenance.trailer 2>/dev/null || true)" = "false" ] && exit 0
 if git interpret-trailers --parse "$1" 2>/dev/null | grep -qi '^Autonomy-Provenance:'; then
   exit 0
 fi
