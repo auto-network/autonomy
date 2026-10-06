@@ -51,17 +51,17 @@ def test_requesting_session_link_is_resolved_from_verified_identity_not_grant_id
     assert attention_routes.session_requester_view({**requester, "id": "unmatched"}) == {}
 
 
-def test_production_dashboard_access_review_projects_the_existing_application_result(monkeypatch):
+def test_production_dashboard_access_review_projects_the_operator_result(monkeypatch):
     seen = []
     expected = {"approved": True, "execution": {"ok": True}}
 
-    def project(_consumer, status):
+    def operator_result(_consumer, status):
         seen.append(status)
         return expected
 
     monkeypatch.setattr(
         attention_routes.dashboard_access_central.DashboardAccessResultConsumer,
-        "project", project,
+        "operator_result", operator_result,
     )
     runtime = attention_routes.build_production_runtime()
     status = object()

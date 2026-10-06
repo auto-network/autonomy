@@ -353,7 +353,7 @@ def build_production_runtime() -> AttentionRouteRuntime:
         },
         approval_http=approval_http,
         approval_reconciler=reconcilers,
-        operator_result_projectors={dashboard_access_central.KIND: consumer.project,
+        operator_result_projectors={dashboard_access_central.KIND: consumer.operator_result,
                                     fleet.KIND: fleet.project_result,
                                     mailbox_central.KIND: email_consumer.project,
                                     vault_open_central.KIND: vault_delivery.operator_result,

@@ -52,8 +52,13 @@ async function verifyPassword() {
   const input = q('input[type=password]'); input.value = 'pw'; input.dispatchEvent(new window.Event('input'));
   q('.verify').click();
 }
-for (const applied of [false, true]) {
-  test('Central exact grant signing and confirmed execution=' + applied, async () => {
+// null: not confirmed; here: stored on this machine; elsewhere: a session on
+// another machine stores its own grant when the decision reaches it.
+const DASHBOARD_RESULTS = { unconfirmed: null, here: { execution: { ok: true } },
+  elsewhere: { approved: true, state: 'elsewhere' } };
+for (const [label, result] of Object.entries(DASHBOARD_RESULTS)) {
+  const applied = result !== null;
+  test('Central exact grant signing and application result=' + label, async () => {
     await import('../static/js/components/central-attention.js?test=' + Math.random());
     centralFactory ||= window.centralAttentionSurface;
     instance = centralFactory(); instance.refresh = async () => {};
@@ -63,7 +68,7 @@ for (const applied of [false, true]) {
       if (url.endsWith('/approval-decision')) {
         decision = JSON.parse(options.body); return reply({ resolution: { outcome: 'granted' } });
       }
-      if (url.startsWith('/api/attention/items/')) return reply({ review: { application_result: applied ? { execution: { ok: true } } : null } });
+      if (url.startsWith('/api/attention/items/')) return reply({ review: { application_result: result } });
       return rootFetch(url, options);
     };
     const grant = { v: 1, nonce: 'fixed-server-nonce', grantee: 'frozen-scope-bound-requester-hash', scope: ['dashboard'], expires_at: 1900000000 };

@@ -378,6 +378,22 @@ class DashboardAccessResultConsumer:
             raise RuntimeError("dashboard access application result conflicts")
         return True
 
+    def operator_result(self, status: ApprovalStatus) -> Mapping[str, Any] | None:
+        """review.application_result for the operator's dialog. A grant for a
+        session on another machine is stored by that machine when the
+        decision reaches it, so here it reads ``elsewhere``, not unconfirmed."""
+        resolution = status.resolution
+        if resolution is None or resolution.payload.get("outcome") != "granted":
+            return None
+        staged = status.request.payload.get("staged")
+        destination = staged.get("result_destination_id") if isinstance(staged, Mapping) else None
+        if isinstance(destination, str) and not hmac.compare_digest(
+            destination,
+            self._destination_resolver(),
+        ):
+            return {"approved": True, "state": "elsewhere"}
+        return self.project(status)
+
     def project(self, status: ApprovalStatus) -> Mapping[str, Any] | None:
         resolution = status.resolution
         if resolution is None or resolution.payload.get("outcome") != "granted":

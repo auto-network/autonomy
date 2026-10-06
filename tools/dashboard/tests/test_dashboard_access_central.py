@@ -229,6 +229,33 @@ def test_destination_bound_consumer_writes_only_matching_local_grant(monkeypatch
     assert result["execution"] == {"ok": True}
 
 
+def test_operator_sees_a_grant_for_another_machine_as_elsewhere(monkeypatch):
+    """The operator approves on Home for a session on SJC: SJC stores the
+    grant when the decision reaches it, so Home's dialog must not report the
+    approval as unconfirmed (it did, 2026-10-06, auto-1003-222821)."""
+    approvals, registry = _composition()
+    request = _create(approvals)
+    consumer = central.DashboardAccessResultConsumer(
+        root_resolver=lambda: ROOT.public_hex,
+        destination_resolver=lambda: "x" * 43,
+    )
+    assert consumer.operator_result(approvals.status(request.approval_id)) is None
+    approvals.decide(
+        request.approval_id,
+        HumanApprovalActor._verified(ROOT.public_hex),
+        outcome="granted",
+        decision=_grant_decision(request),
+        now=1002.0,
+    )
+    monkeypatch.setattr(central.identity_sessions, "store_access_grant",
+                        lambda **values: pytest.fail("stored a grant for another machine"))
+    monkeypatch.setattr(central.identity_sessions, "get_access_grant", lambda nonce: None)
+    status = approvals.status(request.approval_id)
+    assert consumer.operator_result(status) == {"approved": True, "state": "elsewhere"}
+    # The requester's own envelope is unchanged: nothing applied here.
+    assert consumer.project(status) is None
+
+
 def test_matching_application_result_survives_local_store_reopen(
     tmp_path, monkeypatch,
 ):

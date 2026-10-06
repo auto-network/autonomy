@@ -507,10 +507,14 @@
           if (response.resolution?.outcome !== outcome) throw new Error('This request was not completed.');
           if (outcome === 'granted') {
             const applied = await readResult();
-            if(applied?.execution?.ok!==true) throw new Error('Your approval was recorded, but dashboard access has not been confirmed.');
+            // A session on another machine stores its grant there, when the
+            // decision reaches it: this dashboard's part (the signed, recorded
+            // decision) is what completed.
+            const elsewhere = applied?.state === 'elsewhere';
+            if(applied?.execution?.ok!==true&&!elsewhere) throw new Error('Your approval was recorded, but dashboard access has not been confirmed.');
             this._sharedApprovalItem = null;
             this.refresh().catch(() => {});
-            return applied;
+            return elsewhere ? { ...applied, execution: { ok: true } } : applied;
           }
           // Our own resolution keeps its receipt open; only external changes
           // should dismiss a still-pending review during refresh.
