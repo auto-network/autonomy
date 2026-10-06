@@ -82,6 +82,19 @@ def test_an_ended_session_is_deprecated_and_disappears(store):
     assert set(_rows(local_pub=HOME.machine_pub)) == {"auto-2"}
 
 
+def test_a_resumed_session_is_listed_again(store):
+    """A resume brings a session back under its old name, whose row was
+    deprecated when it ended: the row is live again, not rewritten while
+    still deprecated (SJC-2, 2026-10-06: no session of it reached Home)."""
+    sp.reconcile(HOME, [_session("auto-1"), _session("auto-2")])
+    sp.reconcile(HOME, [_session("auto-2")])
+    assert sp.reconcile(HOME, [_session("auto-1"), _session("auto-2")]) == {
+        "upserted": 1, "deprecated": 0}
+    assert set(_rows(local_pub=HOME.machine_pub)) == {"auto-1", "auto-2"}
+    assert sp.reconcile(HOME, [_session("auto-1"), _session("auto-2")]) == {
+        "upserted": 0, "deprecated": 0}
+
+
 def test_a_machine_only_reconciles_its_own_rows(store):
     sp.reconcile(SJC, [_session("auto-9")])
     assert sp.reconcile(HOME, []) == {"upserted": 0, "deprecated": 0}

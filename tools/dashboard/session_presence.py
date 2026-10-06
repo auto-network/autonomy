@@ -174,9 +174,10 @@ class _OwnRow:
     id: str
     key: str
     payload: dict
+    deprecated: bool = False
 
 
-def _members(prefix: str | None = None, *, org: str = _ORG):
+def _members(prefix: str | None = None, *, org: str = _ORG, ended: bool = False):
     """The live base rows this writer reconciles against. The personal set
     is read through resolution as before. An organization set is read RAW
     (base rows, not deprecated, under the key prefix): they are this
@@ -184,8 +185,9 @@ def _members(prefix: str | None = None, *, org: str = _ORG):
     store's resolution says of them — resolution drops a signed row whose
     persona is not in the fold, and a store that has not folded the
     membership yet would otherwise make the writer rewrite its rows every
-    pass."""
-    if org == _ORG:
+    pass. *ended*: the deprecated base rows instead (sessions that ended),
+    read raw in either set, since resolution leaves them out."""
+    if org == _ORG and not ended:
         return [
             member for member in settings_ops.read_owned_set(
                 PERSONAL_SESSION_PRESENCE_SET_ID, org=_ORG,
@@ -195,12 +197,16 @@ def _members(prefix: str | None = None, *, org: str = _ORG):
         ]
     import json as _json
 
-    db = settings_ops._open_read(org, ORG_SESSION_PRESENCE_SET_ID)
+    set_id, revision = (
+        (PERSONAL_SESSION_PRESENCE_SET_ID, PERSONAL_SESSION_PRESENCE_REVISION) if org == _ORG
+        else (ORG_SESSION_PRESENCE_SET_ID, ORG_SESSION_PRESENCE_REVISION)
+    )
+    db = settings_ops._open_read(org, set_id)
     try:
         rows = db.conn.execute(
             "SELECT id, key, payload FROM settings WHERE set_id=? AND schema_revision=? "
-            "AND deprecated=0 AND supersedes IS NULL AND excludes IS NULL AND key LIKE ?",
-            (ORG_SESSION_PRESENCE_SET_ID, ORG_SESSION_PRESENCE_REVISION, (prefix or "") + ":%"),
+            "AND deprecated=? AND supersedes IS NULL AND excludes IS NULL AND key LIKE ?",
+            (set_id, revision, int(ended), (prefix or "") + ":%"),
         ).fetchall()
     finally:
         db.close()
@@ -233,6 +239,7 @@ def reconcile(machine: LocalMachine, live: list[dict], *, sink: OrgSink | None =
             continue
         stored[parts[1]] = member
     upserted = deprecated = 0
+    ended = None
     for tmux_name, payload in wanted.items():
         member = stored.get(tmux_name)
         if member is not None and member.payload == payload:
@@ -241,6 +248,15 @@ def reconcile(machine: LocalMachine, live: list[dict], *, sink: OrgSink | None =
             set_id, revision, presence_key(key_pub, tmux_name), payload, org=org,
         )
         upserted += 1
+        if member is None:
+            # A session live again under the name of one that ended (a
+            # resume): upsert_by_key rewrites the ended row in place and
+            # leaves it deprecated, so it would never be listed.
+            if ended is None:
+                ended = {m.key: m.id for m in _members(prefix=key_pub, org=org, ended=True)}
+            row_id = ended.get(presence_key(key_pub, tmux_name))
+            if row_id is not None:
+                settings_ops.undeprecate_setting(row_id, org=org)
     for tmux_name, member in stored.items():
         if tmux_name in wanted:
             continue
