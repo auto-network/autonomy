@@ -295,11 +295,11 @@ test('dead-end phrasing: any-one of several passkeys', () => {
 test('describeStagedChanges narrates the staged diff in words', () => {
   let c = panelFrom(orView());
   c.passkeys[0].authority = 'unlock';
-  assert.deepEqual(describeStagedChanges(c), ['“Passkey”: Full authority → Unlock only']);
+  assert.deepEqual(describeStagedChanges(c), ['“This Mac”: Full authority → Unlock only']);
 
   c = panelFrom(orView());
   c.remove(c.passkeys, c.passkeys[0], null);
-  assert.deepEqual(describeStagedChanges(c), ['Remove passkey “Passkey”']);
+  assert.deepEqual(describeStagedChanges(c), ['Remove passkey “This Mac”']);
 
   c = panelFrom(orView());
   c.passwords[0].pwChanged = true;
@@ -425,4 +425,16 @@ test('renaming a committed passkey slot patches its metadata', async () => {
   assert.equal(calls.length, 1);
   assert.match(String(calls[0][0]), /\/api\/identity\/factors\/pk\.1\/recipients\/(ab){32}\/metadata$/);
   assert.equal(JSON.parse(calls[0][1].body).label, 'iPhone New');
+});
+
+test('removing two passkeys narrates both, by the names shown on their rows', () => {
+  const view = orView();
+  view.factors.push(pkFactorView('pk.2', 'credB', [recipB]));
+  view.root_policy.children.push({ op: 'factor', factor_id: 'pk.2' });
+  const c = panelFrom(view);
+  const [a, b] = c.passkeys;
+  c.remove(c.passkeys, a, null);
+  c.remove(c.passkeys, b, null);
+  const lines = describeStagedChanges(c);
+  assert.deepEqual(lines.sort(), ['Remove passkey “This Mac”', 'Remove passkey “iPhone”'].sort());
 });

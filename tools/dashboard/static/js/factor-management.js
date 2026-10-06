@@ -425,7 +425,9 @@ export function describeStagedChanges(m) {
     const had = b.k.filter((r) => r.factorId === fid);
     const have = live(m.passkeys.filter((r) => r.factorId === fid));
     const first = (have[0] || had[0]) || {};
-    const label = first.factorLabel || first.label || 'Passkey';
+    // The name the operator sees on the row (the slot label), not the
+    // credential record's label, which can differ ("Windows" vs "Desktop").
+    const label = first.label || first.factorLabel || 'Passkey';
     if (had.length && !have.length) { lines.push('Remove passkey “' + label + '”'); return; }
     if (!had.length && have.length) {
       lines.push('Enroll passkey “' + label + '” on this device');
@@ -2079,7 +2081,7 @@ const MARKUP = `
       <template x-if="!verifying"><div>
         <template x-if="top.lines && top.lines.length"><div class="authchanges">
           <div style="font-weight:700;margin-bottom:4px">You are authorizing:</div>
-          <template x-for="ln in top.lines" :key="ln"><div style="margin:2px 0">• <span x-text="ln"></span></div></template>
+          <template x-for="(ln, i) in top.lines" :key="i"><div style="margin:2px 0">• <span x-text="ln"></span></div></template>
         </div></template>
         <template x-if="authBoth"><p class="lead">Multi-factor is on — approve with your passkey <b>and</b> your password.</p></template>
         <template x-if="authPkDone"><div class="inlineok" style="width:100%;justify-content:center;padding:14px 0"><svg><use xlink:href="#i-check"/></svg> Passkey authorized</div></template>
