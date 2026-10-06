@@ -15715,44 +15715,23 @@ async def api_dao_session_status(request):
         rows = await asyncio.to_thread(dao_sessions.get_session_status_rows, since)
     except ValueError as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
-    from tools.dashboard import session_presence
-    if api_auth.principal_from_request(request).org_bound:
-        # Organization isolation: an org-bound caller sees only this machine's
-        # sessions of its own organization -- not another organization's, not
-        # a personal one (a host terminal has none).
-        rows = [row for row in rows if not api_auth.caller_org_scope_hides(
-            request, session_presence.session_org(row))]
     if request.query_params.get("remote") == "1":
         # Sessions on the operator's other fleet machines, addressed
         # <name>@<machine> (graph://7eb29bc8-31a §9.5). Opt-in so consumers
         # that count local sessions (harness usage) are unaffected.
-        # Organization isolation: the operator's personal fleet and every
-        # organization's roster are the operator's to see. An org-bound
-        # caller sees only its own organization's roster, never the personal
-        # rows or another organization's sessions.
-        principal = api_auth.principal_from_request(request)
-        only_org = principal.org if principal.org_bound else None
-        operator = (not principal.org_bound
-                    and api_auth.require_global_api_authority(request) is None)
-        personal: list[dict] = []
-        org: list[dict] = []
-        if operator:
-            try:
-                personal = await asyncio.to_thread(session_presence.remote_status_rows)
-            except Exception:
-                logger.warning("session presence read failed", exc_info=True)
+        from tools.dashboard import session_presence
+        try:
+            rows = list(rows) + await asyncio.to_thread(
+                session_presence.remote_status_rows)
+        except Exception:
+            logger.warning("session presence read failed", exc_info=True)
         # Co-members' sessions in every organization this machine holds a
         # channel for (auto-qrmlg.8), the same shape plus ``org``.
-        if operator or only_org:
-            try:
-                org = await asyncio.to_thread(
-                    functools.partial(session_presence.org_status_rows, only_org=only_org))
-            except Exception:
-                logger.warning("organization roster read failed", exc_info=True)
-        # Activity and tokens are not in presence (written on change, never
-        # per turn); the held event streams carry them.
-        live = _remote_subscriptions.latest() if _remote_subscriptions else {}
-        rows = list(rows) + session_presence.status_rows(personal, org, live)
+        try:
+            rows = list(rows) + await asyncio.to_thread(
+                session_presence.org_status_rows)
+        except Exception:
+            logger.warning("organization roster read failed", exc_info=True)
     return JSONResponse(rows)
 
 async def api_fleet_launch_targets(request):

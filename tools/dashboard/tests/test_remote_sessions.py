@@ -115,34 +115,6 @@ def test_an_ending_keeps_its_card_id_shape_around_the_address():
     assert other["id"] == "src-77"
 
 
-def test_the_newest_activity_and_tokens_are_folded_from_the_events():
-    latest, fold = {}, remote_sessions.fold_latest
-    address = f"auto-1@{SJC}"
-    stale = {f"gone@{SJC}": {"activity": "idle"}, f"auto-9@{OTHER}": {"activity": "idle"}}
-    latest.update(stale)
-    fold(latest, SJC, *remote_sessions.addressed("session:registry", [{
-        "session_id": "auto-1", "attention": "idle", "context_tokens": 1000,
-        "last_activity": 50, "graph_source_id": "src-1", "topics": ["a"]}], SJC, MACHINE),
-        now=100)
-    # A registry is the machine's whole list: its absent sessions go, another
-    # machine's stay.
-    assert set(latest) == {address, f"auto-9@{OTHER}"}
-    assert latest[address] == {"activity": "idle", "context_tokens": 1000,
-                               "last_activity": 50, "graph_source_id": "src-1",
-                               "topics": ["a"]}
-    fold(latest, SJC, *remote_sessions.addressed("session:messages", {
-        "session_id": "auto-1", "entries": [{"type": "assistant"}],
-        "activity_state": "thinking", "context_tokens": 2000}, SJC, MACHINE), now=200)
-    assert (latest[address]["activity"], latest[address]["context_tokens"],
-            latest[address]["last_activity"]) == ("thinking", 2000, 200)
-    fold(latest, SJC, *remote_sessions.addressed(
-        "session:ended", {"id": "sse-ended:auto-1", "tmux_session": "auto-1"}, SJC, MACHINE),
-        now=300)
-    assert address not in latest
-    remote_sessions.forget_machine(latest, OTHER)
-    assert latest == {}
-
-
 def test_server_sent_events_are_parsed_as_they_complete():
     sse = remote_sessions._Sse()
     assert list(sse.feed(b": ping\r\n\r\nevent: session:messages\r\ndata: {\"a\"")) == []
