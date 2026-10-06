@@ -19,7 +19,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, StreamingResponse
 from starlette.routing import Route
 
-from tools.dashboard import api_auth, dashboard_access_central, unlock_routes
+from tools.dashboard import api_auth, dashboard_access_central, remote_api, unlock_routes
 from tools.dashboard.approval_kind_registry import build_production_registry
 from tools.dashboard.approval_service import (
     ApprovalService,
@@ -765,14 +765,26 @@ def _vault_open_refusal(exc: Exception) -> JSONResponse:
     return _no_store({"error": code}, status_code=_VAULT_OPEN_STATUS[code])
 
 
+@remote_api.remote(remote_api.FLEET, forward_guard=_operator_guard)
 async def api_attention_jira_write_content(request: Request):
     """The whole staged content of one jira_write item, for its review
-    (operator only, on the accepting machine, sha256-verified). Text is JSON
-    lines; an attachment is inline only as a magic-checked raster image,
-    otherwise a download. See jira_central.JiraWriteDesk.content."""
-    denied = _operator_guard(request)
-    if denied is not None:
-        return denied
+    (operator only, sha256-verified). Text is JSON lines; an attachment is
+    inline only as a magic-checked raster image, otherwise a download. See
+    jira_central.JiraWriteDesk.content.
+
+    The content is staged on the machine that will write. Approving on
+    another of the operator's machines, this one forwards the read there
+    after its own operator check; the far side accepts only that forwarded
+    fleet caller (as approvals_routes.decide_approval does)."""
+    forwarded = (request.scope or {}).get(remote_api.SCOPE_KEY) is not None
+    if forwarded:
+        principal = api_auth.principal_from_request(request)
+        if principal.kind is not api_auth.ApiPrincipalKind.REMOTE_MACHINE:
+            return _no_store({"error": "operator authority required"}, status_code=403)
+    else:
+        denied = _operator_guard(request)
+        if denied is not None:
+            return denied
     desk = _runtime.jira_write_desk
     if desk is None:
         return _no_store({"error": "not_found"}, status_code=404)
@@ -782,6 +794,11 @@ async def api_attention_jira_write_content(request: Request):
         )
     except Exception as exc:
         code = getattr(exc, "code", "unavailable")
+        label = getattr(exc, "machine_label", "")
+        if code == "elsewhere" and label and not forwarded:
+            target = await asyncio.to_thread(remote_api.resolve, label)
+            if target is not None and target[0] == remote_api.FLEET:
+                return await remote_api.forward(request, target)
         status_code = {"not_found": 404, "elsewhere": 409, "content_missing": 410,
                        "content_mismatch": 409}.get(code, 503)
         return _no_store({"error": code if status_code != 503 else "unavailable"},

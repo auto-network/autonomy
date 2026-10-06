@@ -119,8 +119,10 @@ _TITLES = {
 class JiraWriteError(RuntimeError):
     """A bounded refusal on the content route. ``code`` is the public message."""
 
-    def __init__(self, code: str):
+    def __init__(self, code: str, *, machine_label: str = ""):
         self.code = code
+        # For "elsewhere": the machine that staged the content and will write.
+        self.machine_label = machine_label
         super().__init__(code)
 
 
@@ -743,7 +745,8 @@ class JiraWriteDesk:
         if payload.get("kind") != KIND:
             raise JiraWriteError("not_found")
         if not self._here(payload):
-            raise JiraWriteError("elsewhere")
+            staged = payload.get("staged") if isinstance(payload.get("staged"), Mapping) else {}
+            raise JiraWriteError("elsewhere", machine_label=str(staged.get("machine_label") or ""))
         request = payload["request"]
         meta = request.get("content")
         if not meta:

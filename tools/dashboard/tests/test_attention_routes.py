@@ -684,3 +684,97 @@ def test_a_request_row_pushes_and_its_decision_cancels_the_push(monkeypatch, rou
         snapshot={"set_id": APPROVAL_RESOLUTION_SET_ID, "schema_revision": 1, "key": APPROVAL_ID},
         org=None)
     assert cancelled == [APPROVAL_ID]
+
+
+# ── jira_write content staged on another of the operator's machines ──────
+
+
+class _ElsewhereDesk:
+    """A desk whose content is staged on the machine labelled *label*."""
+
+    def __init__(self, label="SJC", here=None):
+        self.label, self.here, self.calls = label, here, []
+
+    def content(self, approval_id):
+        from tools.dashboard import jira_central
+        self.calls.append(approval_id)
+        if self.here is not None:
+            return self.here
+        raise jira_central.JiraWriteError("elsewhere", machine_label=self.label)
+
+
+def _with_desk(monkeypatch, desk):
+    import dataclasses
+    monkeypatch.setattr(attention_routes, "_runtime",
+                        dataclasses.replace(attention_routes._runtime, jira_write_desk=desk))
+
+
+def test_jira_content_staged_on_another_machine_is_read_from_there(route_client, monkeypatch):
+    """Operator, 2026-10-06: a long Jira comment from an SJC session could not
+    be approved on Home ("the full text is on SJC"). The operator's read is
+    forwarded to the machine that staged it, after this machine's check."""
+    from starlette.responses import JSONResponse
+    from tools.dashboard import remote_api
+    client, _runtime = route_client
+    _with_desk(monkeypatch, _ElsewhereDesk("SJC"))
+    seen = []
+    monkeypatch.setattr(remote_api, "resolve",
+                        lambda name: seen.append(name) or (remote_api.FLEET, "pub-sjc"))
+
+    async def forward(request, target, **kw):
+        seen.append(target)
+        return JSONResponse({"lines": ["from SJC"]})
+
+    monkeypatch.setattr(remote_api, "forward", forward)
+    got = client.get(f"/api/attention/items/{APPROVAL_ID}/jira-write-content")
+    assert got.status_code == 200 and got.json() == {"lines": ["from SJC"]}
+    assert seen == ["SJC", (remote_api.FLEET, "pub-sjc")]
+
+
+def test_jira_content_forward_needs_the_operator_here_first(route_client, monkeypatch):
+    """A host-terminal agent (global authority, not the operator's browser)
+    is refused on this machine, and nothing is forwarded."""
+    from tools.dashboard import remote_api
+    client, _runtime = route_client
+    desk = _ElsewhereDesk("SJC")
+    _with_desk(monkeypatch, desk)
+    monkeypatch.setattr(api_auth, "principal_from_request", lambda _r: api_auth.ApiPrincipal(
+        api_auth.ApiPrincipalKind.LOCAL_SESSION, subject="host-x"))
+    crossed = []
+
+    async def forward(request, target, **kw):
+        crossed.append(target)
+
+    monkeypatch.setattr(remote_api, "forward", forward)
+    got = client.get(f"/api/attention/items/{APPROVAL_ID}/jira-write-content")
+    assert got.status_code == 403 and crossed == [] and desk.calls == []
+
+
+def test_jira_content_unknown_machine_still_answers_elsewhere(route_client, monkeypatch):
+    """A label no fleet machine answers to keeps the existing 409."""
+    from tools.dashboard import remote_api
+    client, _runtime = route_client
+    _with_desk(monkeypatch, _ElsewhereDesk("Gone"))
+    monkeypatch.setattr(remote_api, "resolve", lambda name: ("unknown", name))
+    got = client.get(f"/api/attention/items/{APPROVAL_ID}/jira-write-content")
+    assert got.status_code == 409 and got.json() == {"error": "elsewhere"}
+
+
+def test_jira_content_forwarded_here_serves_only_a_fleet_caller(monkeypatch):
+    """On the staging machine the forwarded read arrives as REMOTE_MACHINE
+    (the operator was checked where the cookie is); anything else that
+    arrives forwarded is refused."""
+    from tools.dashboard import remote_api
+    _with_desk(monkeypatch, _ElsewhereDesk(here=("json", {"lines": ["whole"]}, {})))
+
+    def call(kind):
+        monkeypatch.setattr(api_auth, "principal_from_request",
+                            lambda _r: api_auth.ApiPrincipal(kind, "x"))
+        scope = {"type": "http", "method": "GET", "headers": [], "query_string": b"",
+                 "path": "/api/attention/items/x/jira-write-content",
+                 "path_params": {"attention_id": "x"}, remote_api.SCOPE_KEY: object()}
+        handler = attention_routes.api_attention_jira_write_content.__wrapped__
+        return asyncio.run(handler(Request(scope)))
+
+    assert call(api_auth.ApiPrincipalKind.REMOTE_MACHINE).status_code == 200
+    assert call(api_auth.ApiPrincipalKind.REMOTE_MEMBER).status_code == 403
