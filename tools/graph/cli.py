@@ -2063,38 +2063,51 @@ def _render_session_status_rows(rows: list[dict], since: str | None = None,
         print("No sessions found" if since is not None else "No live sessions")
         return
 
-    print(f"{'TMUX':<28} {'STATE':<8} {'LAST':<14} {'TOKENS':>7} {'SOURCE':<12} {'LABEL'}")
-    print("\u2500" * 100)
+    # Another machine's row says only what its presence and event stream
+    # carried; a value neither carried prints as a dash, never a stand-in
+    # (its start time as LAST, 0 as TOKENS).
+    show_org = any(row.get("org") for row in rows)
+    org_head = f"{'ORG':<10} " if show_org else ""
+    print(f"{'TMUX':<28} {'STATE':<12} {'LAST':<14} {'TOKENS':>7} {'SOURCE':<12} "
+          f"{org_head}{'LABEL'}")
+    print("\u2500" * (110 if show_org else 100))
     # Indent for topic continuation lines aligns with the LABEL column.
-    topic_indent = " " * (28 + 1 + 8 + 1 + 14 + 1 + 7 + 1 + 12 + 1)
+    topic_indent = " " * (28 + 1 + 12 + 1 + 14 + 1 + 7 + 1 + 12 + 1 + (11 if show_org else 0))
     for row in rows:
+        remote = bool(row.get("remote"))
         tmux = str(row.get("tmux_name") or "")[:27]
         coarse = row.get("state")
-        if coarse in ("ENDED", "FAILED"):
+        if remote and row.get("reachable") is False:
+            state = "unreachable"
+        elif coarse in ("ENDED", "FAILED"):
             state = "dead" if coarse == "ENDED" else "failed"
         elif coarse == "LAUNCHING":
             state = "launch"
         elif coarse == "STOPPING":
             state = "stop"
         elif coarse == "ACTIVE":
-            state = str(row.get("attention") or row.get("activity_state") or "idle")
+            state = str(row.get("attention") or row.get("activity_state")
+                        or ("active" if remote else "idle"))
         elif row.get("is_live") == 0:  # pre-migration rows
             state = "dead"
         else:
             state = str(row.get("activity_state") or "idle")
-        state = state[:7]
-        last_act = row.get("last_activity") or row.get("created_at")
+        state = state[:12]
+        last_act = row.get("last_activity") or (None if remote else row.get("created_at"))
         if last_act:
             last = datetime.fromtimestamp(float(last_act)).strftime("%m-%d %H:%M:%S")
         else:
-            last = ""
-        ctx = int(row.get("context_tokens") or 0)
-        ctx_str = f"{ctx // 1000}K" if ctx >= 1000 else str(ctx)
-        # A co-member's session (organization roster) shows its organization
-        # where a local row shows its graph source.
-        src = str(row.get("graph_source_id") or row.get("org") or "")[:12] or "\u2014"
+            last = "\u2014" if remote else ""
+        tokens = row.get("context_tokens")
+        if tokens is None and remote:
+            ctx_str = "\u2014"
+        else:
+            ctx = int(tokens or 0)
+            ctx_str = f"{ctx // 1000}K" if ctx >= 1000 else str(ctx)
+        src = str(row.get("graph_source_id") or "")[:12] or "\u2014"
+        org = f"{str(row.get('org') or '')[:10]:<10} " if show_org else ""
         label = str(row.get("label") or "")[:40].replace("\n", " ")
-        print(f"{tmux:<28} {state:<8} {last:<14} {ctx_str:>7} {src:<12} {label}")
+        print(f"{tmux:<28} {state:<12} {last:<14} {ctx_str:>7} {src:<12} {org}{label}")
         if show_topics:
             for topic in _row_topic_lines(row):
                 print(f"{topic_indent}\u2937 {topic}")

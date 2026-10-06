@@ -28,6 +28,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 
 logger = logging.getLogger(__name__)
 
@@ -183,6 +184,45 @@ def addressed(topic: str, data, pub: str, machine: dict):
     return topic, out
 
 
+def fold_latest(latest: dict, pub: str, topic: str, data, *, now: float) -> None:
+    """Fold one republished event of machine *pub* into *latest*: per
+    ``name@pub``, the newest activity, context tokens, last activity, graph
+    source and topics its events carried. A registry is the machine's whole
+    list and replaces what *latest* held for it; a message batch updates its
+    one session; an ending drops it. Events only, so a status read needs no
+    Settings write per turn and no walk of the bus's buffer."""
+    suffix = f"@{pub}"
+    if topic == REMOTE_ROWS_TOPIC:
+        for address in [a for a in latest if a.endswith(suffix)]:
+            del latest[address]
+        for row in data.get("rows") or ():
+            latest[row["session_id"]] = {
+                "activity": row.get("attention") or row.get("activity_state"),
+                "context_tokens": row.get("context_tokens"),
+                "last_activity": row.get("last_activity"),
+                "graph_source_id": row.get("graph_source_id"),
+                "topics": row.get("topics"),
+            }
+    elif topic == "session:messages":
+        entry = latest.setdefault(data.get("session_id"), {})
+        if data.get("activity_state"):
+            entry["activity"] = data["activity_state"]
+        if data.get("context_tokens") is not None:
+            entry["context_tokens"] = data["context_tokens"]
+        if data.get("entries"):
+            entry["last_activity"] = now
+    elif topic == "session:ended":
+        latest.pop(data.get("tmux_session"), None)
+
+
+def forget_machine(latest: dict, pub: str) -> None:
+    """Drop machine *pub*'s sessions from *latest*: its stream is gone, and a
+    value nothing keeps fresh must not read as live."""
+    suffix = f"@{pub}"
+    for address in [a for a in latest if a.endswith(suffix)]:
+        del latest[address]
+
+
 class _Sse:
     """Server-sent event messages out of a byte stream, as they complete."""
 
@@ -226,6 +266,9 @@ class RemoteEvents:
         #: event for a page that opens later, and one machine's rows must not
         #: hide another's (SJC's cards came up half-empty on a fresh page).
         self._rows: dict[str, list] = {}
+        #: name@machine_pub -> the newest activity and tokens its events
+        #: carried, for graph sessions --status (fold_latest).
+        self._latest: dict[str, dict] = {}
         self._task: asyncio.Task | None = None
 
     def connected(self, machine_pub: str | None) -> bool:
@@ -234,6 +277,11 @@ class RemoteEvents:
     def all_rows(self) -> list:
         """Every machine's latest session rows, as one list."""
         return [row for rows in self._rows.values() for row in rows]
+
+    def latest(self) -> dict[str, dict]:
+        """``name@machine_pub`` -> the newest live detail the held streams
+        carried for it (:func:`fold_latest`)."""
+        return {address: dict(entry) for address, entry in self._latest.items()}
 
     def start(self) -> None:
         if self._task is None:
@@ -270,6 +318,7 @@ class RemoteEvents:
         for pub in set(self._streams) - wanted:
             self._streams.pop(pub).cancel()
             self._set_live(pub, False)
+            forget_machine(self._latest, pub)
         return wanted
 
     async def _run(self) -> None:
@@ -310,6 +359,7 @@ class RemoteEvents:
                 finally:
                     await pieces.cancel()
                     self._set_live(pub, False)
+                    forget_machine(self._latest, pub)
                 logger.info("remote sessions: the event stream from %s %s",
                             self._names.get(pub, pub[:12]), why)
             else:
@@ -333,6 +383,7 @@ class RemoteEvents:
                 out = addressed(topic, data, pub, machine)
                 if out is None:
                     continue
+                fold_latest(self._latest, pub, out[0], out[1], now=time.time())
                 if out[0] == REMOTE_ROWS_TOPIC:
                     self._rows[pub] = out[1]["rows"]
                     out = (REMOTE_ROWS_TOPIC, {"rows": self.all_rows()})

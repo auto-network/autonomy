@@ -246,6 +246,60 @@ class TestSessionStatusAPI:
         assert "Invalid duration" in resp.json()["error"]
 
 
+class TestSessionStatusOrgScope:
+    """Organization isolation on the status rows: the operator sees every
+    session here, its personal fleet and every organization's roster; an
+    org-bound caller only its own organization's, here and elsewhere."""
+
+    LOCAL = [
+        {"tmux_name": "auto-local-acme", "type": "container", "project": "acme"},
+        {"tmux_name": "auto-local-beta", "type": "container", "project": "beta"},
+        {"tmux_name": "host-local", "type": "host", "project": "autonomy"},
+    ]
+    PERSONAL = {"tmux_name": "host-1@home", "machine_pub": "a1" * 32, "remote": True}
+    ROSTERS = {
+        "acme": {"tmux_name": "auto-a@peer", "machine_pub": "c1" * 32, "org": "acme",
+                 "remote": True},
+        "beta": {"tmux_name": "auto-b@peer", "machine_pub": "d1" * 32, "org": "beta",
+                 "remote": True},
+    }
+
+    def _call(self, monkeypatch, principal):
+        import asyncio
+        import json
+        from types import SimpleNamespace
+
+        from tools.dashboard import api_auth, server, session_presence
+
+        monkeypatch.setattr(server.dao_sessions, "get_session_status_rows",
+                            lambda since: [dict(row) for row in self.LOCAL])
+        monkeypatch.setattr(session_presence, "remote_status_rows", lambda: [dict(self.PERSONAL)])
+        monkeypatch.setattr(
+            session_presence, "org_status_rows",
+            lambda only_org=None: [dict(row) for org, row in sorted(self.ROSTERS.items())
+                                   if only_org in (None, org)])
+        monkeypatch.setattr(server, "_remote_subscriptions", None)
+        request = SimpleNamespace(
+            query_params={"remote": "1"}, headers={}, cookies={},
+            state=SimpleNamespace(api_principal=api_auth.ApiPrincipal(*principal)))
+        response = asyncio.run(server.api_dao_session_status(request))
+        return {row["tmux_name"] for row in json.loads(response.body)}
+
+    def test_an_org_bound_caller_sees_only_its_own_organizations_roster(self, monkeypatch):
+        from tools.dashboard.api_auth import ApiPrincipalKind
+
+        seen = self._call(monkeypatch, (ApiPrincipalKind.ORG_SESSION, "auto-x", "acme"))
+        # Not beta's, not a personal host session, not the personal fleet.
+        assert seen == {"auto-local-acme", "auto-a@peer"}
+
+    def test_the_operator_sees_the_personal_fleet_and_every_roster(self, monkeypatch):
+        from tools.dashboard.api_auth import ApiPrincipalKind
+
+        seen = self._call(monkeypatch, (ApiPrincipalKind.OPERATOR_COOKIE,))
+        assert seen == {"auto-local-acme", "auto-local-beta", "host-local",
+                        "host-1@home", "auto-a@peer", "auto-b@peer"}
+
+
 # ── Sessions Page HTML ──────────────────────────────────────────────
 
 
