@@ -12240,6 +12240,15 @@ class TestCoordinatorBoard:
         # Bounce through /sessions so app.js refetches /api/plugins.
         _navigate_and_check("/sessions", "", wait_ms=600)
         result = _navigate_and_check("/coordinator", COORD_BOARD_RENDER_CHECKS, wait_ms=1500)
+        # The canvas question arrives from the Setting after the board's own
+        # render, so DOM idle can fall between the two under a loaded run.
+        # Re-read until it is there rather than judging one snapshot.
+        deadline = time.time() + 10
+        while (COORD_BOARD_QUESTION not in (result.get("canvas_question_text") or "")
+               and time.time() < deadline):
+            time.sleep(0.25)
+            result = _ab_eval_batch(
+                f"var r = {{}}; {COORD_BOARD_RENDER_CHECKS} return r;") or {}
 
         assert result.get("nav_present"), (
             "Coordinator sidebar link missing after enabling plugin "
