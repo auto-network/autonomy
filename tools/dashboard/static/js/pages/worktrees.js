@@ -2173,7 +2173,11 @@
         this._openingApprovals.add(id);
         this.detailLoading = true;
         try {
-          const r = await (await _approvalFetch('/api/approvals/' + encodeURIComponent(id))).json();
+          const response = await _approvalFetch('/api/approvals/' + encodeURIComponent(id));
+          const r = await response.json();
+          // A request this machine cannot read is an error, never "decided":
+          // marking it would make every later click on it a silent no-op.
+          if (!response.ok) throw new Error(r.error || 'HTTP ' + response.status);
           if (r.result !== null) { this._markApprovalDecided(id); return; }
           const kind = this._approvalKinds[r.kind];
           if (!kind) throw new Error('unknown approval kind: ' + r.kind);
@@ -2901,7 +2905,12 @@
           // screen (not only when its requesting session is being viewed).
           // openApprovalOverlay is idempotent, so a re-open is a no-op.
           this._globalApprovalHandler = (d) => {
-            if (d && d.id && window.openApprovalOverlay) window.openApprovalOverlay(d.id);
+            // A request from a session on another machine (name@machine) is
+            // read on that machine, as the session viewer opens it.
+            const at = String((d && d.session) || '').lastIndexOf('@');
+            if (d && d.id && window.openApprovalOverlay) {
+              window.openApprovalOverlay(d.id, {machine: at > 0 ? d.session.slice(at + 1) : ''});
+            }
           };
           // The server broadcasts approval:decided to every client, so a
           // decision taken on another device dismisses the overlay here too.

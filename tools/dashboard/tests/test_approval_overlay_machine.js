@@ -22,4 +22,15 @@ describe('approvals on another machine', () => {
     const src = fs.readFileSync(VIEWER_JS, 'utf8');
     assert.match(src, /machine: at > 0 \? key\.slice\(at \+ 1\) : '',/);
   });
+
+  it('a live pending notice from a remote session opens it on its machine', () => {
+    const src = fs.readFileSync(WORKTREES_JS, 'utf8');
+    assert.match(src, /openApprovalOverlay\(d\.id, \{machine: at > 0 \? d\.session\.slice\(at \+ 1\) : ''\}\)/);
+  });
+
+  it('a request this machine cannot read is an error, never marked decided', () => {
+    const src = fs.readFileSync(WORKTREES_JS, 'utf8');
+    const i = src.indexOf("if (!response.ok) throw new Error");
+    assert.ok(i > 0 && i < src.indexOf('if (r.result !== null) { this._markApprovalDecided(id); return; }'));
+  });
 });
