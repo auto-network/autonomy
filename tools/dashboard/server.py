@@ -15720,18 +15720,22 @@ async def api_dao_session_status(request):
         # <name>@<machine> (graph://7eb29bc8-31a §9.5). Opt-in so consumers
         # that count local sessions (harness usage) are unaffected.
         from tools.dashboard import session_presence
+        personal: list[dict] = []
+        org: list[dict] = []
         try:
-            rows = list(rows) + await asyncio.to_thread(
-                session_presence.remote_status_rows)
+            personal = await asyncio.to_thread(session_presence.remote_status_rows)
         except Exception:
             logger.warning("session presence read failed", exc_info=True)
         # Co-members' sessions in every organization this machine holds a
         # channel for (auto-qrmlg.8), the same shape plus ``org``.
         try:
-            rows = list(rows) + await asyncio.to_thread(
-                session_presence.org_status_rows)
+            org = await asyncio.to_thread(session_presence.org_status_rows)
         except Exception:
             logger.warning("organization roster read failed", exc_info=True)
+        # Activity and tokens are not in presence (written on change, never
+        # per turn); the held event streams carry them.
+        live = _remote_subscriptions.latest() if _remote_subscriptions else {}
+        rows = list(rows) + session_presence.status_rows(personal, org, live)
     return JSONResponse(rows)
 
 async def api_fleet_launch_targets(request):

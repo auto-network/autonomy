@@ -129,12 +129,15 @@ def test_remote_status_rows_use_the_name_at_machine_address(store):
         now=NOW,
     )
     assert [r["tmux_name"] for r in rows] == ["auto-9@sjc-2"]
-    assert rows[0]["attention"] == "remote"
+    assert rows[0]["reachable"] is True
+    # Presence is written on change, not per turn: it carries no activity
+    # and no last activity, and a row does not pass its start off as either.
+    assert "attention" not in rows[0] and "last_activity" not in rows[0]
     unreachable = sp.remote_status_rows(
         local_pub=HOME.machine_pub, peer_last_success={},
         names={SJC.machine_id: "sjc-2"}, roster=ROSTER, now=NOW,
     )
-    assert unreachable[0]["attention"] == "unreach"
+    assert unreachable[0]["reachable"] is False
 
 
 def test_a_row_under_one_pub_carrying_another_machine_id_is_dropped(store):
@@ -285,7 +288,7 @@ def test_org_status_rows_use_the_name_at_machine_address_and_carry_the_org(org_s
     rows = {r["tmux_name"]: r for r in sp.org_status_rows(now=NOW)}
     assert set(rows) == {f"auto-9@{PEER_ORG_MACHINE.machine_pub[:12]}"}     # own rows are not listed as remote
     row = rows[f"auto-9@{PEER_ORG_MACHINE.machine_pub[:12]}"]
-    assert row["org"] == ACME and row["attention"] == "remote" and row["persona_pub"] == "ff" * 32
+    assert row["org"] == ACME and row["reachable"] is True and row["persona_pub"] == "ff" * 32
 
 
 def test_reconcile_local_writes_every_sink_and_one_failing_org_does_not_stop_the_rest(org_store, monkeypatch):
@@ -299,3 +302,34 @@ def test_reconcile_local_writes_every_sink_and_one_failing_org_does_not_stop_the
     assert set(_rows(local_pub=HOME.machine_pub)) == {"auto-1", "auto-2"}
     _sign_as(ORG_MACHINE.persona_pub)
     assert set(_org_rows()) == {"auto-1"}
+
+
+def _status_row(name, pub, **extra):
+    return {"tmux_name": f"{name}@home", "machine": "home", "machine_pub": pub,
+            "state": "ACTIVE", "remote": True, "reachable": True, **extra}
+
+
+def test_status_rows_list_an_own_session_in_an_organization_once_carrying_the_org():
+    personal = [_status_row("auto-1", HOME.machine_pub), _status_row("host-2", HOME.machine_pub)]
+    org = [_status_row("auto-1", HOME.machine_pub, org="acme"),
+           _status_row("auto-7", "cc" * 32, org="acme", tmux_name="auto-7@peer")]
+    rows = {r["tmux_name"]: r for r in sp.status_rows(personal, org)}
+    assert set(rows) == {"auto-1@home", "host-2@home", "auto-7@peer"}
+    assert rows["auto-1@home"]["org"] == "acme"
+    assert "org" not in rows["host-2@home"]                 # personal: no organization
+    assert rows["auto-7@peer"]["org"] == "acme"             # a co-member's session
+    assert "org" not in personal[0]                         # inputs are not mutated
+
+
+def test_status_rows_take_activity_tokens_and_source_from_the_event_streams():
+    personal = [_status_row("auto-1", HOME.machine_pub), _status_row("auto-2", HOME.machine_pub)]
+    live = {f"auto-1@{HOME.machine_pub}": {
+        "activity": "thinking", "context_tokens": 63_000, "last_activity": NOW - 5,
+        "graph_source_id": "c9b512e0-a06", "topics": ["t"]}}
+    rows = {r["tmux_name"]: r for r in sp.status_rows(personal, [], live)}
+    one = rows["auto-1@home"]
+    assert (one["attention"], one["context_tokens"], one["last_activity"],
+            one["graph_source_id"], one["topics"]) == (
+        "thinking", 63_000, NOW - 5, "c9b512e0-a06", ["t"])
+    # No stream detail: nothing is invented.
+    assert not {"attention", "context_tokens", "last_activity"} & set(rows["auto-2@home"])

@@ -516,3 +516,28 @@ def test_row_topic_lines_handles_bad_input():
     assert cli._row_topic_lines({"topics": '["one", "  ", "two"]'}) == ["one", "two"]
     # Already-parsed list (mock DAO shape)
     assert cli._row_topic_lines({"topics": ["x", "y"]}) == ["x", "y"]
+
+
+def test_status_remote_rows_print_what_was_carried_and_dashes_for_the_rest(capsys):
+    """A remote row with stream detail prints its activity, tokens, last
+    activity and source; one without prints dashes, never its start time or a
+    zero. STATE is wide enough for tool_running; ORG gets its own column."""
+    from tools.graph import cli
+    rows = [
+        {"tmux_name": "auto-1@Home", "state": "ACTIVE", "remote": True, "reachable": True,
+         "attention": "tool_running", "context_tokens": 63_000, "last_activity": 1_790_000_000,
+         "graph_source_id": "c9b512e0-a06", "org": "anchore", "label": "with detail"},
+        {"tmux_name": "auto-2@Home", "state": "ACTIVE", "remote": True, "reachable": True,
+         "created_at": 1_780_000_000, "label": "no detail"},
+        {"tmux_name": "auto-3@Home", "state": "ACTIVE", "remote": True, "reachable": False,
+         "label": "unreachable"},
+    ]
+    cli._render_session_status_rows(rows)
+    lines = capsys.readouterr().out.splitlines()
+    assert "ORG" in lines[0]
+    one, two, three = (next(l for l in lines if l.startswith(n)) for n in
+                       ("auto-1@Home", "auto-2@Home", "auto-3@Home"))
+    assert "tool_running" in one and "63K" in one and "c9b512e0-a06" in one and "anchore" in one
+    assert two.split()[1] == "active" and two.split()[2:5] == ["\u2014", "\u2014", "\u2014"]
+    assert "06-" not in two                                  # no start time passed off as LAST
+    assert three.split()[1] == "unreachable"

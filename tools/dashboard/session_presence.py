@@ -565,9 +565,8 @@ def org_status_rows(**kwargs) -> list[dict]:
                 "org": org,
                 "persona_pub": row.get("persona_pub"),
                 "state": row.get("state"),
-                "attention": "remote" if row["reachable"] else "unreach",
                 "created_at": row.get("since"),
-                "last_activity": row.get("unreachable_since") or row.get("since"),
+                "unreachable_since": row.get("unreachable_since"),
                 "label": row.get("label"),
                 "machine": row["machine"],
                 "machine_pub": row["machine_pub"],
@@ -591,8 +590,9 @@ _WRITER = None
 def remote_status_rows(**kwargs) -> list[dict]:
     """Presence rows of OTHER machines shaped for ``graph sessions --status``.
 
-    ``tmux_name`` is the ``<name>@<machine>`` address; an unreachable row's
-    state reads ``unreach``.
+    ``tmux_name`` is the ``<name>@<machine>`` address; ``reachable`` says
+    whether its machine is live (see :func:`org_status_rows` for what a row
+    does not carry).
     """
     rows = []
     for row in read_presence(**kwargs):
@@ -601,15 +601,49 @@ def remote_status_rows(**kwargs) -> list[dict]:
         rows.append({
             "tmux_name": f"{row['tmux_name']}@{row['machine']}",
             "state": row.get("state"),
-            "attention": "remote" if row["reachable"] else "unreach",
             "created_at": row.get("since"),
-            "last_activity": row.get("unreachable_since") or row.get("since"),
+            "unreachable_since": row.get("unreachable_since"),
             "label": row.get("label"),
             "machine": row["machine"],
             "machine_pub": row["machine_pub"],
             "remote": True,
             "reachable": row["reachable"],
+            **({"org": row["org"]} if row.get("org") else {}),
         })
+    return rows
+
+
+def status_rows(personal: list[dict], org: list[dict],
+                live: dict[str, dict] | None = None) -> list[dict]:
+    """The remote rows of ``graph sessions --status``: one per session.
+
+    A session of the operator's own on another machine is in the personal
+    presence AND, when it belongs to an organization, in that organization's
+    roster; it is listed once, from the personal row, carrying the ``org``.
+    Only co-members' sessions are added from the rosters. *live* is
+    ``name@machine_pub`` -> the newest detail that machine's forwarded events
+    carried (remote_sessions.RemoteEvents.latest); a row it names gains its
+    activity, context tokens, last activity, graph source and topics.
+    """
+    rows = [dict(row) for row in personal]
+    index = {(row["tmux_name"], row.get("machine_pub")): row for row in rows}
+    for row in org:
+        mine = index.get((row["tmux_name"], row.get("machine_pub")))
+        if mine is not None:
+            if not mine.get("org"):
+                mine["org"] = row.get("org")
+        else:
+            rows.append(dict(row))
+    for row in rows:
+        name = str(row["tmux_name"]).rpartition("@")[0]
+        detail = (live or {}).get(f"{name}@{row.get('machine_pub')}")
+        if not detail:
+            continue
+        if detail.get("activity"):
+            row["attention"] = detail["activity"]
+        for field in ("context_tokens", "last_activity", "graph_source_id", "topics"):
+            if detail.get(field) is not None:
+                row[field] = detail[field]
     return rows
 
 
