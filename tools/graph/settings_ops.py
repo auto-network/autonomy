@@ -3226,7 +3226,9 @@ def upsert_by_key(
         2. ``SELECT`` the newest base row (``supersedes IS NULL AND
            excludes IS NULL``) for ``(set_id, schema_revision, key)``,
         3. INSERT a fresh row when none exists, otherwise UPDATE that
-           row in place (id, ``created_at`` preserved),
+           row in place (id, ``created_at`` preserved). A deprecated row
+           is revived by the write: writing a value means "this is the
+           key's value", which a row left deprecated never resolves to,
         4. restamp ``expires_at`` from :func:`schemas.cache_expires_at`
            so ``@cache``-decorated schemas keep sliding-window TTLs,
         5. fire exactly one ``set_emit_hook`` callback after commit
@@ -3327,10 +3329,18 @@ def upsert_by_key(
                 # Re-signed over the new payload (a signed row's signature covers
                 # its stored columns; an edit without a new signature would
                 # fail the boundary).
+                #
+                # Writing a value to a deprecated row revives it: the caller
+                # asked for this to be the key's value, and a rewritten row
+                # left deprecated is invisible to every reader, so the write
+                # would silently do nothing (a resumed session's presence row
+                # stayed unlisted this way). Same columns undeprecate_setting
+                # clears.
                 db.conn.execute(
                     "UPDATE settings SET payload = ?, publication_state = ?, "
                     "updated_at = ?, expires_at = ?, signed_at = ?, signing_key = ?, "
-                    "signature = ?, witness = ?, terminal_persona = ? WHERE id = ?",
+                    "signature = ?, witness = ?, terminal_persona = ?, "
+                    "deprecated = 0, successor_id = NULL WHERE id = ?",
                     (payload_json, state, updated_at, expires_at, *envelope, sid),
                 )
         db.conn.commit()
@@ -3860,6 +3870,23 @@ def override_setting(
     collapsed = _collapse_amendment(target, payload_overrides, org)
     if collapsed is not None:
         return collapsed
+
+    # A patch on a deprecated base never resolves: resolution skips the base,
+    # and every override chained to it with it. Revive our own base, exactly
+    # as upsert_by_key revives a rewritten row; a peer's base is not ours to
+    # revive, so the override is refused rather than written dead.
+    if target["deprecated"]:
+        if not _is_own_row(target["id"], org):
+            raise ValueError(
+                f"cannot override {target['id']!r}: it is deprecated in the "
+                f"organization that owns it, so the override would never "
+                f"resolve, and that row is not this organization's to revive"
+            )
+        schemas.validate_payload(
+            target["set_id"], int(target["schema_revision"]),
+            json_merge_patch(json.loads(target["payload"]), payload_overrides),
+        )
+        undeprecate_setting(target["id"], org=org)
 
     db = _open(org)
     try:
