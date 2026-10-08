@@ -1013,7 +1013,9 @@
       _tailUrl: '',
       // A session on another fleet machine (<name>@<machine>, auto-mje3g):
       // {name, state: 'reachable'|'timeout'|'unreachable'|'not_enabled', since, reason}.
-      remoteMachine: null,
+      // The tail's answer, and the session it is about (remoteMachine).
+      _remoteMachine: null,
+      _remoteMachineKey: '',
       _timeoutRefetch: null,
 
       // ── State machine ───────────────────────────────────────────
@@ -2330,6 +2332,23 @@
           alt: p.alt || '',
           caption: p.caption || '',
         };
+      },
+
+      // The machine this session runs on. A reopened session skips the tail
+      // fetch, and the viewer is reused across sessions, so the tail's answer
+      // counts only for the session it came for; otherwise the session's
+      // registry row (machine, machineReachable) says it.
+      get remoteMachine() {
+        var key = this.sessionKey;
+        if (this._remoteMachine && this._remoteMachineKey === key) return this._remoteMachine;
+        var all = window.Alpine && Alpine.store('sessions');
+        var s = key && all && all[key];
+        if (!s || !s.machine) return null;
+        return {name: s.machine, state: s.machineReachable === false ? 'unreachable' : 'reachable'};
+      },
+      set remoteMachine(value) {
+        this._remoteMachine = value;
+        this._remoteMachineKey = this.sessionKey;
       },
 
       _applyMachine(data) {

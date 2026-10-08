@@ -134,3 +134,26 @@ describe('a remote tail that timed out', () => {
     assert.equal(fetched.length, 0);
   });
 });
+
+// Operator, 2026-10-08: some SJC sessions showed the machine badge and some
+// did not. A reopened session skips the tail fetch, and the viewer is reused
+// across sessions, so the badge must come from the session itself.
+describe('the machine badge', () => {
+  it('shows on a reopened session that skipped the tail fetch', () => {
+    const { viewer, store } = harness([]);
+    store.machine = 'sjc-2';
+    store.machinePub = PUB;
+    assert.equal(viewer.remoteMachine.name, 'sjc-2');
+    assert.equal(viewer.remoteMachine.state, 'reachable');
+    store.machineReachable = false;
+    assert.equal(viewer.machineDown, true);
+  });
+
+  it('never carries over from the session the viewer showed before', () => {
+    const { viewer, store } = harness([]);
+    viewer._applyTailPayload(store, ANSWERED);
+    assert.equal(viewer.remoteMachine.name, 'sjc-2');
+    viewer.sessionKey = 'auto-local';          // the viewer reused for a local session
+    assert.equal(viewer.remoteMachine, null);
+  });
+});
