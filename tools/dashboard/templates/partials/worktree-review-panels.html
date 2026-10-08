@@ -23,6 +23,12 @@
        @keydown.escape.window="closeReviewOverlay()"
        @scroll.passive="syncReviewHeaderState()"
        data-testid="worktree-commit-detail">
+    {#- Signing opens only in the review layer (#worktree-review-layer), whose
+        scroller already pads by the safe-area insets (base.html). The two
+        bars are fixed to the screen, so they add the insets themselves; the
+        content (padding 4rem / 11rem, inline so it never depends on the
+        compiled stylesheet) and the pinned title (top: 2rem + 1px = bar
+        height minus the scroller's padding) must not add them again. -#}
     <template x-if="selectedCommit.signMode">
       <div class="fixed inset-x-0 top-0 z-[60] border-b border-white/10 bg-gray-950/95 px-4 pb-3 backdrop-blur sm:px-6"
            style="padding-top: calc(0.75rem + env(safe-area-inset-top, 0px))"
@@ -89,7 +95,7 @@
     <section class="worktree-review-shell min-h-screen bg-gray-950">
       <div class="mx-auto max-w-6xl px-4 sm:px-6 lg:px-8"
            :class="selectedCommit.signMode ? '' : 'pt-4 pb-8'"
-           :style="selectedCommit.signMode ? 'padding-top: calc(4rem + env(safe-area-inset-top, 0px)); padding-bottom: calc(11rem + env(safe-area-inset-bottom, 0px))' : ''">
+           :style="selectedCommit.signMode ? 'padding-top: 4rem; padding-bottom: 11rem' : ''">
         <div class="page-bleed mb-4 pt-1">
           <div class="mx-auto max-w-6xl">
             <div class="mb-2 flex min-w-0 flex-wrap items-center gap-2">
@@ -290,7 +296,7 @@
         <div x-ref="commitTitleBar"
              class="sticky top-0 z-10 page-bleed border-y border-white/10 bg-gray-950/95 backdrop-blur transition-all duration-200 ease-out"
              :class="reviewTitlePinned ? 'py-2' : 'py-3'"
-             :style="selectedCommit.signMode ? 'top: calc(2.75rem + 1px + env(safe-area-inset-top, 0px))' : ''"
+             :style="selectedCommit.signMode ? 'top: calc(2rem + 1px)' : ''"
              data-testid="review-commit-title-bar">
           <div class="mx-auto max-w-6xl">
             <h3 class="max-w-4xl font-semibold text-white transition-all duration-200 ease-out"

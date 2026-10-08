@@ -15783,7 +15783,8 @@ COMMIT_SIGN_FROM_CENTRAL_CHECKS = r"""(async () => {
                      application_result: {state: 'pending', machine_label: 'SJC'}}});
         if (url === '/api/attention/items/central-commit_sign-x/commit-sign-diff') return json({
             files: [{status: 'M', path: 'Dockerfile', additions: 1, deletions: 0}],
-            patch: 'diff --git a/Dockerfile b/Dockerfile\n--- a/Dockerfile\n+++ b/Dockerfile\n@@ -1 +1,2 @@\n USER 1000\n+ARG BUILD_TIMESTAMP\n',
+            patch: 'diff --git a/Dockerfile b/Dockerfile\n--- a/Dockerfile\n+++ b/Dockerfile\n@@ -1 +1,200 @@\n USER 1000\n'
+                + Array.from({length: 200}, function (_, i) { return '+line ' + i + '\n'; }).join(''),
             payload_b64: PAYLOAD});
         return origFetch.apply(this, arguments);
     };
@@ -15815,6 +15816,25 @@ COMMIT_SIGN_FROM_CENTRAL_CHECKS = r"""(async () => {
         var chip = panel && panel.querySelector('.font-mono.text-indigo-200');
         r.session_chip = chip ? chip.textContent.replace(/\s+/g, ' ').trim() : null;
         r.diff_file = !!(panel && panel.textContent.indexOf('Dockerfile') !== -1);
+        // Layout with an iPhone's insets (emulated: headless Chrome has none).
+        // The layer's scroller already pads by them (base.html); the bars add
+        // them themselves; nothing may add them twice (postmortem 2026-10-08:
+        // a doubled inset left a gap above the content and floated the
+        // pinned title down the screen with diff lines showing above it).
+        if (panel && bar && footer) {
+            panel.style.paddingTop = 'calc(0.75rem + 59px)';
+            panel.style.paddingBottom = '34px';
+            bar.style.paddingTop = 'calc(0.75rem + 59px)';
+            footer.style.paddingBottom = 'calc(0.75rem + 34px)';
+            window._worktreeReviewOverlay.showDiff = true;
+            await tick(400);
+            panel.scrollTop = 0; await tick(300);
+            var barBottom = bar.getBoundingClientRect().bottom;
+            r.inset_gap_at_top = Math.round(chip.getBoundingClientRect().top - barBottom);
+            panel.scrollTop = 1500; panel.dispatchEvent(new Event('scroll')); await tick(500);
+            r.inset_pinned_title_offset = Math.round(
+                panel.querySelector('[data-testid="review-commit-title-bar"]').getBoundingClientRect().top - barBottom);
+        }
     } finally {
         window.fetch = origFetch;
         if (window._worktreeReviewOverlay) window._worktreeReviewOverlay.selectedCommit = null;
@@ -15853,6 +15873,13 @@ class _CommitSignFromCentral:
         assert "Signature request" in c["title_bar_text"] and "enterprise" in c["title_bar_text"], c
         assert "fix(upgrade)" not in c["title_bar_text"], c
         assert c["headline_count"] == 1, c
+
+    def test_with_iphone_insets_nothing_is_offset_twice(self):
+        c = self._checks
+        # The same spacing as without insets (bar to content), and the
+        # pinned title flush under the bar, not floating below it.
+        assert 30 <= c["inset_gap_at_top"] <= 60, c
+        assert c["inset_pinned_title_offset"] == 0, c
 
     def test_no_refresh_no_branches_and_the_chip_names_the_session(self):
         c = self._checks

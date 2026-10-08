@@ -6111,3 +6111,18 @@ class TestCommitProvenance:
         for html in (page, overlay):
             assert "selectedCommit.commit.provenance" in html
             assert "provenance.session_href" in html
+
+
+def test_only_the_two_signing_bars_add_the_safe_area_insets():
+    """The review layer's scroller already pads by the safe-area insets
+    (base.html #worktree-review-layer). Only the two screen-fixed signing bars
+    may add them; content or the pinned title adding them again doubled the
+    inset on iPhone (postmortem 2026-10-08). Headless browsers have no real
+    env() insets, so this is checked on the template."""
+    panels = (TEMPLATE_DIR / "partials" / "worktree-review-panels.html").read_text()
+    uses = [line.strip() for line in panels.splitlines()
+            if "safe-area-inset" in line and not line.strip().startswith(("{#", "#}"))
+            and "env(" in line]
+    assert len(uses) == 2, uses
+    assert any("safe-area-inset-top" in u for u in uses)
+    assert any("safe-area-inset-bottom" in u for u in uses)
