@@ -1492,8 +1492,11 @@
         // through the same path within ~5s of the backend monitor
         // detecting a change.
         this._workspaceHandler = function (rows) { self._applyWorkspaceRows(rows); };
+        // Another machine's rows, named name@machine_pub, per machine.
+        this._remoteWorkspaceHandler = function (data) { self._applyRemoteWorktrees(data); };
         if (typeof window.registerHandler === 'function') {
           window.registerHandler('worktrees', this._workspaceHandler);
+          window.registerHandler('session:remote-worktrees', this._remoteWorkspaceHandler);
         }
 
         // Per-session CPU/RAM/disk pushed by the resource collector after
@@ -2209,6 +2212,7 @@
       // should reflect the union of dirty + commits-ahead.
       _applyWorkspaceRows(rows) {
         if (!Array.isArray(rows)) return;
+        this._localWorktreeRows = rows;
         // This machine's rows (pushed or fetched) plus the last rows of
         // sessions elsewhere, from their own machines.
         rows = rows.concat(this._remoteWorktreeRows || []);
@@ -2227,6 +2231,23 @@
           by[k].hasChanges = (by[k].dirtyCount + by[k].commitsAhead) > 0;
         }
         this._workspaceStatusByTmux = by;
+      },
+      // ``session:remote-worktrees`` {machines: {machine_pub: rows}}: each
+      // listed machine's rows replace what the cards held for it.
+      _applyRemoteWorktrees(data) {
+        var machines = data && data.machines;
+        if (!machines) return;
+        this._remoteWorktreeRows = (this._remoteWorktreeRows || []).filter(function (r) {
+          var name = String(r.session_name || '');
+          var at = name.lastIndexOf('@');
+          return !(at > 0 && Object.prototype.hasOwnProperty.call(machines, name.slice(at + 1)));
+        });
+        for (var pub in machines) {
+          if (Array.isArray(machines[pub])) {
+            this._remoteWorktreeRows = this._remoteWorktreeRows.concat(machines[pub]);
+          }
+        }
+        this._applyWorkspaceRows(this._localWorktreeRows || []);
       },
       async _fetchWorkspaceStatus() {
         try {
@@ -2345,6 +2366,10 @@
         if (this._workspaceHandler && typeof window.unregisterHandler === 'function') {
           window.unregisterHandler('worktrees', this._workspaceHandler);
           this._workspaceHandler = null;
+        }
+        if (this._remoteWorkspaceHandler && typeof window.unregisterHandler === 'function') {
+          window.unregisterHandler('session:remote-worktrees', this._remoteWorkspaceHandler);
+          this._remoteWorkspaceHandler = null;
         }
         if (this._resourceHandler && typeof window.unregisterHandler === 'function') {
           window.unregisterHandler('resources', this._resourceHandler);

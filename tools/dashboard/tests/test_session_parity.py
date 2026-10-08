@@ -582,6 +582,14 @@ EVENT_ROWS = [
              {"session_id": "{s}"}),
     EventRow("pending approval button", "approval:pending",
              {"id": "ap-1", "kind": "dashboard-access", "session": "{s}"}),
+    # Operator, 2026-10-08: a Home viewer of an SJC session kept the approval
+    # button after the decision, and never lit the changed-code indicator.
+    EventRow("approval button clears on decision", "approval:decided",
+             {"id": "ap-1", "kind": "dashboard-access", "session": "{s}"}),
+    # One list per machine, republished on Home as session:remote-worktrees.
+    EventRow("changed-code indicator (worktree rows)", "worktrees",
+             [{"session_name": "{s}", "repo_name": "repo", "is_dirty": True,
+               "dirty_count": 2, "commits_ahead": 1}]),
     # Per-session CPU/RAM/disk on cards (auto-1003-225404): one map per
     # machine, republished on Home as session:remote-resources.
     EventRow("card CPU, RAM and disk", "resources",
@@ -628,6 +636,10 @@ async def _event_board(sim: ParitySim) -> list[dict]:
             # A Home card reads another machine's map from session:remote-resources.
             remote = next((d["sessions"] for t, d in got
                            if t == "session:remote-resources"), None)
+        elif erow.topic == "worktrees":
+            # A Home viewer reads another machine's rows from session:remote-worktrees.
+            remote = next((rows for t, d in got if t == "session:remote-worktrees"
+                           for rows in d["machines"].values()), None)
         else:
             remote = next((d for t, d in got if t == erow.topic), None)
         if remote is None:

@@ -35,6 +35,14 @@ def test_only_the_viewers_topics_about_this_machines_own_sessions_cross():
     assert project("session-contributions", {"session_id": f"auto-9@{SJC}"}) is None
     assert project("approval:pending", {"id": "ap", "session": "auto-1"})["session"] == "auto-1"
     assert project("approval:pending", {"id": "ap"}) is None      # not about a session
+    assert project("approval:decided", {"id": "ap", "session": "auto-1"})["session"] == "auto-1"
+    assert project("approval:decided", {"id": "ap", "session": f"auto-9@{SJC}"}) is None
+    # Worktree rows: this machine's whole list, its own sessions' rows only;
+    # an empty list crosses, since it clears what a viewer shows.
+    assert project("worktrees", [{"session_name": "auto-1", "is_dirty": True},
+                                 {"session_name": f"auto-9@{SJC}"}]) == [
+        {"session_name": "auto-1", "is_dirty": True}]
+    assert project("worktrees", []) == []
     # Only share rows' changes cross, judged by the session the host found for
     # the row (peer_events looks it up: share keys are generated uuids).
     share = {"set_id": remote_sessions.SHARE_SET_ID,
@@ -91,6 +99,13 @@ def test_every_event_is_republished_under_the_machines_key():
         "session_id": f"auto-1@{SJC}"}
     assert addressed("approval:pending", {"id": "ap", "session": "auto-1"}, SJC, MACHINE)[1][
         "session"] == f"auto-1@{SJC}"
+    assert addressed("approval:decided", {"id": "ap", "session": "auto-1"}, SJC, MACHINE) == (
+        "approval:decided", {"id": "ap", "session": f"auto-1@{SJC}"})
+    # Another machine's worktree rows: their own topic, names addressed.
+    assert addressed("worktrees", [{"session_name": "auto-1", "commits_ahead": 2},
+                                   {"session_name": None}], SJC, MACHINE) == (
+        remote_sessions.REMOTE_WORKTREES_TOPIC,
+        {"machine_pub": SJC, "rows": [{"session_name": f"auto-1@{SJC}", "commits_ahead": 2}]})
     crossed = addressed("setting.changed", {"set_id": remote_sessions.SHARE_SET_ID,
                                             "key": "3f2c9e1a", "session": "auto-1"},
                         SJC, MACHINE)[1]
@@ -282,6 +297,42 @@ def test_every_remote_rows_broadcast_carries_every_machines_rows():
         return {r["session_id"]: r["org"] for r in data["rows"]}
 
     assert asyncio.run(go()) == {f"auto-1@{SJC}": "autonomy", f"auto-7@{other}": "anchore"}
+
+
+def test_every_machines_worktree_rows_ride_in_each_remote_worktrees_event():
+    """A Home viewer of an SJC session lights its changed-code indicator from
+    the cached event a page opening now replays: one machine's rows must not
+    hide another's (operator, 2026-10-08)."""
+    from tools.dashboard.event_bus import EventBus
+
+    other = "e7" * 32
+
+    class Pieces:
+        def __init__(self, rows):
+            self._chunks = [(f"event: worktrees\ndata: {json.dumps(rows)}\n\n".encode(), False)]
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            if not self._chunks:
+                raise StopAsyncIteration
+            return self._chunks.pop(0)
+
+    async def go():
+        bus = EventBus()
+        events = remote_sessions.RemoteEvents(bus)
+        events._names = {SJC: "sjc-2", other: "sjc-3"}
+        await events._stream(SJC, Pieces([{"session_name": "auto-1", "commits_ahead": 1}]))
+        await events._stream(other, Pieces([]))
+        queue = bus.subscribe()
+        topic, data, _seq = queue.get_nowait()
+        while topic != remote_sessions.REMOTE_WORKTREES_TOPIC:
+            topic, data, _seq = queue.get_nowait()
+        return data
+
+    assert asyncio.run(go()) == {"machines": {
+        SJC: [{"session_name": f"auto-1@{SJC}", "commits_ahead": 1}], other: []}}
 
 
 def test_the_presence_route_carries_the_rows_other_machines_forwarded(test_app, monkeypatch):

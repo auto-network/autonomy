@@ -1594,15 +1594,22 @@
         // Set up reactive watchers
         this._setupWatchers();
 
-        // Worktree status — pushed live via the ``worktrees`` SSE
-        // topic. registerHandler immediately replays the cached
+        // Worktree status — pushed live: this machine's rows on the
+        // ``worktrees`` topic, another machine's (name@machine_pub) on
+        // ``session:remote-worktrees``. A session reads only its own
+        // machine's list: any other list lacks its rows and would read as
+        // "no changes". registerHandler immediately replays the cached
         // payload (so the indicator paints on first render without a
         // round-trip) and then runs on every change. The /api/worktrees
         // fallback fires only if SSE hasn't delivered anything yet.
         var self = this;
-        this._workspaceHandler = function (rows) { self._applyWorkspaceRows(rows); };
+        this._unregisterWorkspaceHandlers();
+        this._workspaceStatus = null;
+        this._workspaceHandler = function (rows) { self._onWorktrees(rows); };
+        this._remoteWorkspaceHandler = function (data) { self._onRemoteWorktrees(data); };
         if (typeof window.registerHandler === 'function') {
           window.registerHandler('worktrees', this._workspaceHandler);
+          window.registerHandler('session:remote-worktrees', this._remoteWorkspaceHandler);
         }
         if (!this._workspaceStatus) this._refreshWorkspaceStatus();
 
@@ -1935,10 +1942,7 @@
           clearInterval(this._resumeStartTimer);
           this._resumeStartTimer = null;
         }
-        if (this._workspaceHandler && typeof window.unregisterHandler === 'function') {
-          window.unregisterHandler('worktrees', this._workspaceHandler);
-          this._workspaceHandler = null;
-        }
+        this._unregisterWorkspaceHandlers();
         if (this._uploadUnsub) {
           try { this._uploadUnsub(); } catch (_) {}
           this._uploadUnsub = null;
@@ -3258,6 +3262,29 @@
           dirtyCount: dirtyCount,
           commitsAhead: commitsAhead,
         };
+      },
+      // ``worktrees``: this machine's list, so only a session it runs.
+      _onWorktrees(rows) {
+        if (this.sessionKey && this.sessionKey.lastIndexOf('@') <= 0) this._applyWorkspaceRows(rows);
+      },
+      // ``session:remote-worktrees``: {machines: {machine_pub: rows}}; a
+      // name@machine_pub session reads its machine's list, if it has come.
+      _onRemoteWorktrees(data) {
+        var key = this.sessionKey || '';
+        var at = key.lastIndexOf('@');
+        var machines = data && data.machines;
+        if (at > 0 && machines && Object.prototype.hasOwnProperty.call(machines, key.slice(at + 1))) {
+          this._applyWorkspaceRows(machines[key.slice(at + 1)]);
+        }
+      },
+      _unregisterWorkspaceHandlers() {
+        if (typeof window.unregisterHandler !== 'function') return;
+        if (this._workspaceHandler) window.unregisterHandler('worktrees', this._workspaceHandler);
+        if (this._remoteWorkspaceHandler) {
+          window.unregisterHandler('session:remote-worktrees', this._remoteWorkspaceHandler);
+        }
+        this._workspaceHandler = null;
+        this._remoteWorkspaceHandler = null;
       },
       async _refreshWorkspaceStatus() {
         if (!this.sessionKey) return;

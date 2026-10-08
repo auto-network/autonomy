@@ -53,3 +53,28 @@ test('a mounted viewer applies pushed worktree rows without reload', () => {
   assert.match(viewer.workspaceStatusTooltip, /2 dirty files/);
   assert.match(viewer.workspaceStatusTooltip, /1 commit to review/);
 });
+
+test('a viewer of another machine\'s session reads only that machine\'s rows', () => {
+  const viewer = viewerFactory()({});
+  viewer.sessionKey = 'auto-sjc@b1b1';
+  viewer._onRemoteWorktrees({ machines: { b1b1: [{
+    session_name: 'auto-sjc@b1b1', is_dirty: true, dirty_count: 1, commits_ahead: 2,
+  }] } });
+  assert.equal(viewer.hasCommitsAhead, true);
+  // This machine's own list never names it: it must not read as "no changes".
+  viewer._onWorktrees([{ session_name: 'auto-home', is_dirty: false, commits_ahead: 0 }]);
+  assert.equal(viewer.hasCommitsAhead, true);
+  // Another machine's rows alone say nothing about this one.
+  viewer._onRemoteWorktrees({ machines: { c1c1: [] } });
+  assert.equal(viewer.hasCommitsAhead, true);
+  viewer._onRemoteWorktrees({ machines: { b1b1: [], c1c1: [] } });
+  assert.equal(viewer.hasWorkspaceChanges, false);
+});
+
+test('a viewer of this machine\'s session ignores other machines\' rows', () => {
+  const viewer = viewerFactory()({});
+  viewer.sessionKey = 'auto-home';
+  viewer._onWorktrees([{ session_name: 'auto-home', is_dirty: true, dirty_count: 1 }]);
+  viewer._onRemoteWorktrees({ machines: { b1b1: [] } });
+  assert.equal(viewer.hasWorkspaceChanges, true);
+});

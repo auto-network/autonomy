@@ -2,6 +2,8 @@
   'use strict';
 
   const REFRESH_DELAY_MS = 80;
+  const RECONNECT_INITIAL_MS = 2000;
+  const RECONNECT_MAX_MS = 60000;
   const APP_META = {
     worktrees: { label: 'Worktrees', glyph: 'W', tone: 'violet' },
     jira: { label: 'Jira', glyph: 'J', tone: 'sky' },
@@ -177,6 +179,9 @@
       pushLabel: 'Checking this device…',
       pushBusy: false,
       _events: null,
+      _eventsOpened: false,
+      _reconnectTimer: null,
+      _reconnectDelay: RECONNECT_INITIAL_MS,
       _refreshTimer: null,
       _destroyed: false,
       _popping: false,
@@ -208,6 +213,7 @@
         this._destroyed = true;
         this._sharedApprovalDialog?.dispose();
         clearTimeout(this._refreshTimer);
+        clearTimeout(this._reconnectTimer);
         if (this._events) this._events.close();
       },
 
@@ -266,14 +272,29 @@
         });
       },
 
+      // The stream only says "refetch"; anything it carried while it was
+      // down is lost. Every (re)open but the first refetches, and a stream
+      // the browser gave up on (a 503 while the dashboard restarts, a PWA
+      // resumed from the background) is reopened with backoff: without
+      // that, no approval popped until the app was restarted.
       connectEvents() {
-        if (!window.EventSource || this._events) return;
+        if (this._destroyed || !window.EventSource || this._events) return;
+        clearTimeout(this._reconnectTimer);
+        this._reconnectTimer = null;
         const source = new EventSource('/api/attention/events', { withCredentials: true });
         this._events = source;
-        const refresh = () => this.scheduleRefresh();
-        source.addEventListener('attention:refresh', refresh);
+        source.addEventListener('attention:ready', () => {
+          this._reconnectDelay = RECONNECT_INITIAL_MS;
+          if (this._eventsOpened) this.scheduleRefresh();
+          this._eventsOpened = true;
+        });
+        source.addEventListener('attention:refresh', () => this.scheduleRefresh());
         source.onerror = () => {
-          if (source.readyState === EventSource.CLOSED) this._events = null;
+          if (source.readyState !== EventSource.CLOSED || this._events !== source) return;
+          this._events = null;
+          if (this._destroyed || this._reconnectTimer) return;
+          this._reconnectTimer = setTimeout(() => this.connectEvents(), this._reconnectDelay);
+          this._reconnectDelay = Math.min(this._reconnectDelay * 2, RECONNECT_MAX_MS);
         };
       },
 

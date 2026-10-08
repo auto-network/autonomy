@@ -15,7 +15,8 @@ other machines as ONE streamed remote-API call to its ``GET /api/events``
   (connection lifecycle rule 6), reconnecting with backoff when it is lost.
   Each event is rewritten to ``name@machine_pub`` -- the machine's key, never
   its display name -- and republished on this machine's bus: registry rows
-  as ``session:remote-rows``, every other topic as itself. Which sessions
+  as ``session:remote-rows``, worktree rows as ``session:remote-worktrees``,
+  every other topic as itself. Which sessions
   exist is the presence Settings' to say (``GET /api/sessions/presence``);
   nothing here keeps a list of them.
 
@@ -35,7 +36,7 @@ logger = logging.getLogger(__name__)
 #: The topics a viewer or card shows, and so the ones that cross.
 TOPICS = ("session:registry", "session:messages", "session:ended",
           "session:turn_corrections", "session-contributions", "approval:pending",
-          "setting.changed", "resources")
+          "approval:decided", "setting.changed", "resources", "worktrees")
 #: The Settings set whose rows are a session's share and attachment tiles.
 #: Its changes cross so a tile appears remotely. A row's key is a generated
 #: uuid (the schema enforces it) and the change event names only the key, so
@@ -46,6 +47,11 @@ REMOTE_ROWS_TOPIC = "session:remote-rows"
 #: {name@machine_pub: sample}}. Its own topic, because a ``resources`` event
 #: is one machine's whole map and replaces what a card holds for it.
 REMOTE_RESOURCES_TOPIC = "session:remote-resources"
+#: Other machines' worktree rows, {machines: {machine_pub: rows}}, each row's
+#: ``session_name`` addressed. Its own topic, because a ``worktrees`` event is
+#: this machine's whole list, and every machine's rows ride in each event so
+#: the bus's one cached event never hides another machine's.
+REMOTE_WORKTREES_TOPIC = "session:remote-worktrees"
 #: {machine_pub: connected}: whether each machine's event stream is live.
 REMOTE_MACHINES_TOPIC = "session:remote-machines"
 #: How often the caller re-reads presence to decide which streams to hold.
@@ -71,7 +77,7 @@ def _session_name(topic: str, data: dict):
     session it ends is ``tmux_session``. A share row's key starts with it."""
     if topic in ("session:messages", "session:turn_corrections", "session-contributions"):
         return data.get("session_id")
-    if topic == "approval:pending":
+    if topic in ("approval:pending", "approval:decided"):
         return data.get("session")
     if topic == "setting.changed":
         # The session the host found for the share row (peer_events).
@@ -108,6 +114,12 @@ def project(topic: str, data):
         rows = [row for row in data
                 if isinstance(row, dict) and not _remote(row.get("session_id"))]
         return rows if rows or not data else None
+    if topic == "worktrees":
+        # This machine's whole list, so an empty one crosses too: it clears.
+        if not isinstance(data, list):
+            return None
+        return [row for row in data
+                if isinstance(row, dict) and not _remote(row.get("session_name"))]
     if not isinstance(data, dict):
         return None
     if topic == "resources":
@@ -158,6 +170,12 @@ def addressed(topic: str, data, pub: str, machine: dict):
                          **{k: address for k in ("tmux_session", "tmux_name")
                             if row.get(k) == row["session_id"]}})
         return REMOTE_ROWS_TOPIC, {"rows": rows}
+    if topic == "worktrees":
+        if not isinstance(data, list):
+            return None
+        return REMOTE_WORKTREES_TOPIC, {"machine_pub": pub, "rows": [
+            {**row, "session_name": _address(row["session_name"], pub)}
+            for row in data if isinstance(row, dict) and row.get("session_name")]}
     if not isinstance(data, dict):
         return None
     if topic == "resources":
@@ -172,7 +190,7 @@ def addressed(topic: str, data, pub: str, machine: dict):
         return topic, remote_view.rewrite_identity(data, address)
     if topic in ("session:turn_corrections", "session-contributions"):
         return topic, {**data, "session_id": address}
-    if topic == "approval:pending":
+    if topic in ("approval:pending", "approval:decided"):
         return topic, {**data, "session": address}
     if topic == "setting.changed":
         return topic, {**data, "session": address}
@@ -266,6 +284,8 @@ class RemoteEvents:
         #: event for a page that opens later, and one machine's rows must not
         #: hide another's (SJC's cards came up half-empty on a fresh page).
         self._rows: dict[str, list] = {}
+        #: The latest worktree rows each machine sent, for the same reason.
+        self._worktrees: dict[str, list] = {}
         #: name@machine_pub -> the newest activity and tokens its events
         #: carried, for graph sessions --status (fold_latest).
         self._latest: dict[str, dict] = {}
@@ -317,6 +337,7 @@ class RemoteEvents:
             self._streams[pub] = asyncio.get_running_loop().create_task(self._hold(pub))
         for pub in set(self._streams) - wanted:
             self._streams.pop(pub).cancel()
+            self._worktrees.pop(pub, None)
             self._set_live(pub, False)
             forget_machine(self._latest, pub)
         return wanted
@@ -358,6 +379,7 @@ class RemoteEvents:
                     why = f"lost: {getattr(exc, 'refusal', None) or type(exc).__name__}"
                 finally:
                     await pieces.cancel()
+                    self._worktrees.pop(pub, None)
                     self._set_live(pub, False)
                     forget_machine(self._latest, pub)
                 logger.info("remote sessions: the event stream from %s %s",
@@ -387,4 +409,7 @@ class RemoteEvents:
                 if out[0] == REMOTE_ROWS_TOPIC:
                     self._rows[pub] = out[1]["rows"]
                     out = (REMOTE_ROWS_TOPIC, {"rows": self.all_rows()})
+                elif out[0] == REMOTE_WORKTREES_TOPIC:
+                    self._worktrees[pub] = out[1]["rows"]
+                    out = (REMOTE_WORKTREES_TOPIC, {"machines": dict(self._worktrees)})
                 await self._bus.broadcast(out[0], out[1], dedup=False)
