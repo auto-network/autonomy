@@ -441,6 +441,108 @@ def test_a_commit_from_another_machines_session_is_signed_here(test_app, monkeyp
     assert bridge.envelope(rid, requester)["result"] == {"approved": True, "signature": sig}
 
 
+def test_a_link_requested_on_another_machine_is_published_from_here(test_app, monkeypatch):
+    """Operator, 2026-10-08: a share link a session on SJC asks to publish is
+    approved, signed and published from Home. The Grant is made here; the
+    signing view and the signed envelope cross to SJC, where the request was
+    received and the operation runs once."""
+    import contextvars
+
+    from tools.dashboard import api_auth, attention_routes
+    from tools.dashboard import link_approval_central as links
+    from tools.dashboard import session_control_client as scc
+    from tools.dashboard.approval_kind_registry import build_production_registry
+    from tools.dashboard.approval_service import (
+        ApprovalService, HumanApprovalActor, InMemoryApprovalStore,
+    )
+    from tools.dashboard.tests.parity_sim import SJC_PUB
+    from tools.dashboard.tests.test_link_approval_central import (
+        REQUEST, MemoryJournal, _central_body, _planner,
+    )
+
+    root = "c" * 64
+    sim = ParitySim(test_app, monkeypatch).install()
+    there = contextvars.ContextVar("on_sjc", default=False)
+    crossing = scc.request_streamed
+
+    async def at_sjc(*args, **kwargs):
+        token = there.set(True)
+        try:
+            return await crossing(*args, **kwargs)
+        finally:
+            there.reset(token)
+
+    monkeypatch.setattr(scc, "request_streamed", at_sjc)
+    destination = lambda: ("S" if there.get() else "H") * 43  # noqa: E731
+    registry = build_production_registry(runtimes={kind: links.build_approval_runtime(
+        kind, destination_resolver=destination, machine_label=lambda: "SJC",
+        machine_pub=lambda: SJC_PUB, planner=_planner) for kind in links.KINDS})
+    approvals = ApprovalService(registry=registry, store=InMemoryApprovalStore(),
+                                personal_root_resolver=lambda: root,
+                                session_label_resolver=lambda s: s)
+    MemoryJournal.rows = {}
+    ran_on = []
+
+    def verify(op, request, staged, body, *, not_before):
+        return {"approved": True, **body}, "persona-pub"
+
+    async def execute(key, entry, decision, persona, journal=MemoryJournal):
+        ran_on.append("SJC" if there.get() else "Home")
+        execution = {"ok": True, "url": "https://relay.test/l/abc"}
+        journal.put(key, {**entry, "state": "done", "execution": execution})
+        return execution
+
+    desk = links.LinkApprovalDesk(approvals=approvals, destination_resolver=destination,
+                                  journal=MemoryJournal, verify=verify, execute=execute,
+                                  signing_view=lambda request, staged: {"registry_request": staged})
+    previous = attention_routes.configure_runtime(attention_routes.AttentionRouteRuntime(
+        approvals=approvals, hub=attention_routes.PrivateAttentionHub(),
+        inbox_texts={kind: links.inbox_text for kind in links.KINDS},
+        operator_result_projectors={kind: desk.operator_result for kind in links.KINDS},
+        link_operation_desk=desk))
+    monkeypatch.setattr(attention_routes, "resolve_human_approval_actor",
+                        lambda request: HumanApprovalActor._verified(root))
+    token = there.set(True)          # the session on SJC asks
+    try:
+        rid = approvals.create_from_principal(
+            "link_publish", api_auth.ApiPrincipal(api_auth.ApiPrincipalKind.ORG_SESSION,
+                                                  subject=SESSION, org="acme"),
+            _central_body(REQUEST)).approval_id
+    finally:
+        there.reset(token)
+    origin = {"origin": "https://localhost"}
+
+    async def go():
+        out = {"item": await sim.call("GET", f"/api/attention/items/{rid}", "local")}
+        before = len(sim.calls)
+        out["bootstrap"] = await sim.call(
+            "GET", f"/api/attention/items/{rid}/link-operation-bootstrap", "local")
+        out["bootstrap_crossed"] = len(sim.calls) - before
+        before = len(sim.calls)
+        out["grant"] = await sim.call(
+            "POST", f"/api/attention/items/{rid}/approval-decision", "local",
+            body={"outcome": "granted", "decision": {}}, headers=origin)
+        out["grant_crossed"] = len(sim.calls) - before
+        before = len(sim.calls)
+        out["operate"] = await sim.call(
+            "POST", f"/api/attention/items/{rid}/link-operation", "local",
+            body={"envelope": {"signed": "x"}}, headers=origin)
+        out["operate_crossed"] = len(sim.calls) - before
+        return out
+
+    try:
+        got = asyncio.run(go())
+    finally:
+        attention_routes.configure_runtime(previous)
+    assert got["item"].json["review"]["application_result"]["state"] == "pending", got["item"]
+    assert got["bootstrap"].status == 200 and got["bootstrap_crossed"] == 1, got["bootstrap"]
+    assert got["grant"].status == 200 and got["grant_crossed"] == 0, got["grant"]
+    assert got["operate"].status == 200, got["operate"]
+    assert got["operate"].json["execution"]["ok"] is True
+    assert got["operate_crossed"] == 1
+    assert ran_on == ["SJC"], "the operation runs once, where the request was received"
+
+
 def test_only_the_operator_here_may_send_a_decision_there(test_app, monkeypatch):
     """Review of 830dc0efd: the decision is forwarded before its handler, so
     the operator's same-origin mutation guard runs on THIS machine first. A

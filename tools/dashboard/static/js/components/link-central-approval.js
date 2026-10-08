@@ -9,15 +9,16 @@
  * Grant, nothing is published: the item waits as "Approved, not yet
  * published" and offers Publish / Revoke until its window closes.
  *
- * Only the machine that accepted the request can run the operation; elsewhere
- * the review says so instead of asking for an unlock. */
+ * The operator decides and signs from any of their machines; the Dashboard
+ * forwards the signing view and the signed envelope to the machine that
+ * received the request, which runs the operation once (parity, 2026-10-08). */
 import {localHref, openApprovalDialog, requestingSession} from './approval-dialog.js';
 import {_linkTtlText, _LINK_DURATION_VALUES, _matchingApprovalAuthority, _signLinkDecision} from './link-signing.js';
 
 const ERRORS = {
   authority_refused: 'The signature was refused, so nothing was published. Try again.',
   not_actionable: 'This request is no longer waiting for approval.',
-  elsewhere: 'Only the machine that received this request can carry it out.',
+  unreachable: 'The machine that received this request can\'t be reached right now. Try again once it\'s back online.',
   stale_envelope: 'The approval was signed before it was granted. Try again.',
   running: 'This operation is already running.',
   invalid_request: 'This request is incomplete.',
@@ -42,8 +43,6 @@ async function readJson(url, init) {
 export function linkReviewState(result, actions, op) {
   const state = result?.state || 'pending';
   const verb = op === 'revoke' ? 'revoked' : 'published';
-  const machine = result?.machine_label || 'the machine that received the request';
-  if (state === 'elsewhere') return {state, operate: false, unavailable: `Only ${machine} can carry this out. Open that machine's Dashboard.`};
   if (state === 'awaiting_operation') return {state, operate: true, unavailable: ''};
   if (state === 'running') return {state, operate: false, unavailable: 'This operation is running.'};
   if (state === 'done') return {state, operate: false, unavailable: `This link was ${verb}.`};

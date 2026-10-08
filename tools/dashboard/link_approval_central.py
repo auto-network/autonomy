@@ -16,17 +16,23 @@ browser signs and posts the envelope to this Dashboard's operation endpoint
 (:class:`LinkApprovalDesk`), which runs it once and records the result in the
 machine-homed link-operation journal.
 
-- Only the accepting machine operates: the Dashboard that received the
-  request (its frozen ``result_destination_id``).
+- The operator decides and signs from ANY of their machines, wherever the
+  request was made (operator, 2026-08-26 and 2026-10-08: Central approvals,
+  parity for remote sessions). The operation itself runs once, on the
+  Dashboard that received the request (its frozen ``result_destination_id``):
+  the signing view and the signed envelope are forwarded there
+  (attention_routes: fleet ``@remote``; :meth:`LinkApprovalDesk.operation_machine`).
 - The envelope must be signed no earlier than the Grant.
 - The requester's result stays null until the operation is recorded.
 """
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import hmac
+import time
 from collections.abc import Mapping
 from typing import Any, Callable
 
@@ -59,7 +65,9 @@ AWAITING = "awaiting_operation"
 RUNNING = "running"
 DONE = "done"
 FAILED = "failed"
-ELSEWHERE = "elsewhere"
+#: How long the receiving machine waits for a Grant made on another of the
+#: operator's machines to reach it before the signed envelope is refused.
+GRANT_ARRIVAL_WAIT_S = 20.0
 
 
 def result_destination_id(secret: bytes | None = None) -> str:
@@ -73,12 +81,21 @@ def result_destination_id(secret: bytes | None = None) -> str:
     return base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")
 
 
+def _local_machine_pub() -> str:
+    from tools.dashboard import remote_api
+    try:
+        return remote_api._local_pub() or ""
+    except Exception:
+        return ""
+
+
 def build_request_planner(
     kind: str,
     *,
     destination_resolver: Callable[[], str] = result_destination_id,
     machine_label: Callable[[], str] = this_machine_label,
     planner: Callable[[str, Any], dict] = ops.plan,
+    machine_pub: Callable[[], str] = lambda: _local_machine_pub(),
 ):
     op = ops.op_for_kind(kind)
 
@@ -127,7 +144,7 @@ def build_request_planner(
             },
             request=request,
             staged={**planned["staged"], "result_destination_id": destination,
-                    "machine_label": machine},
+                    "machine_label": machine, "machine_pub": machine_pub()},
             trusted_source_expires_at=(float(expires_ms) / 1000.0
                                        if isinstance(expires_ms, (int, float)) else None),
         )
@@ -166,6 +183,8 @@ class LinkApprovalDesk:
         *,
         approvals: ApprovalService,
         destination_resolver: Callable[[], str] = result_destination_id,
+        grant_wait_s: float = GRANT_ARRIVAL_WAIT_S,
+        clock: Callable[[], float] = time.monotonic,
         journal: type = ops.Journal,
         verify: Callable[..., tuple[dict, str]] = ops.verify,
         execute: Callable[..., Any] = ops.execute,
@@ -173,6 +192,8 @@ class LinkApprovalDesk:
     ) -> None:
         self.approvals = approvals
         self._destination_resolver = destination_resolver
+        self._grant_wait_s = grant_wait_s
+        self._clock = clock
         self._journal = journal
         self._verify = verify
         self._execute = execute
@@ -196,16 +217,16 @@ class LinkApprovalDesk:
             raise ValueError("not a link approval")
         resolution = status.resolution
         if resolution is None:
-            return PENDING if self._here(payload) else ELSEWHERE
+            return PENDING
         if resolution.payload.get("outcome") != "granted":
             return str(resolution.payload.get("outcome"))
-        entry = self._entry(status)
+        # The journal is the receiving machine's; elsewhere the operation
+        # reads as awaiting, and the forwarded operate answers with its result.
+        entry = self._entry(status) if self._here(payload) else None
         if entry is not None and entry.get("state") in (DONE, FAILED):
             return entry["state"]
         if entry is not None and entry.get("state") == "claimed":
             return RUNNING
-        if not self._here(payload):
-            return ELSEWHERE
         return AWAITING
 
     def operator_result(self, status: ApprovalStatus) -> dict:
@@ -234,15 +255,29 @@ class LinkApprovalDesk:
             raise ops.LinkOperationError("not_found")
         return status
 
+    def operation_machine(self, approval_id: Any) -> str:
+        """The receiving machine (pub, else label) when it is not this one, so
+        the route forwards there; "" when it is this one."""
+        payload = self._approval(approval_id).request.payload
+        if self._here(payload):
+            return ""
+        staged = payload.get("staged") if isinstance(payload.get("staged"), Mapping) else {}
+        return str(staged.get("machine_pub") or staged.get("machine_label") or "")
+
     def bootstrap(self, approval_id: Any) -> dict:
         status = self._approval(approval_id)
         state = self.state(status)
-        if state == ELSEWHERE:
-            raise ops.LinkOperationError("elsewhere")
         if state not in (PENDING, AWAITING):
             raise ops.LinkOperationError("not_actionable")
         payload = status.request.payload
         return self._signing_view(payload["request"], payload["staged"])
+
+    async def _await_grant(self, status: ApprovalStatus) -> ApprovalStatus:
+        deadline = self._clock() + self._grant_wait_s
+        while status.resolution is None and self._clock() < deadline:
+            await asyncio.sleep(0.25)
+            status = self._approval(status.request.approval_id)
+        return status
 
     async def operate(self, approval_id: Any, body: Any) -> dict:
         status = self._approval(approval_id)
@@ -253,8 +288,11 @@ class LinkApprovalDesk:
             return {"execution": (self._entry(status) or {}).get("execution")}
         if state == RUNNING:
             raise ops.LinkOperationError("running")
-        if state == ELSEWHERE:
-            raise ops.LinkOperationError("elsewhere")
+        if state == PENDING:
+            # Granted on another of the operator's machines: the Grant is a
+            # synced row and may arrive a moment after the envelope.
+            status = await self._await_grant(status)
+            state = self.state(status)
         if state != AWAITING:
             raise ops.LinkOperationError("not_actionable")
         op = ops.op_for_kind(payload["kind"])

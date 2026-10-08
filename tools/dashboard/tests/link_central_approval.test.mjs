@@ -195,11 +195,23 @@ test('a failed operation is reported with the server text, and nothing is re-gra
   assert.equal(log.filter(e => e === 'decision:granted').length, 1);
 });
 
-test('elsewhere and expired states say why and offer no action', async () => {
-  result = { state: 'elsewhere', machine_label: 'Office NUC' };
+// Parity (operator, 2026-10-08): a link requested on another machine is
+// granted, signed and carried out from here; the Dashboard forwards the
+// operation to that machine. Nothing says "open that machine's Dashboard".
+test('a request received by another machine is granted and published from here', async () => {
+  result = { state: 'pending', machine_label: 'Office NUC' };
   await openLinkCentralApproval(item());
-  assert.equal(q('#primary').disabled, true);
-  assert.match(q('#review-unavailable').textContent, /Only Office NUC can carry this out/);
+  assert.equal(q('#primary').disabled, false);
+  assert.doesNotMatch(shadowText(), /Office NUC can carry this out|that machine/);
+});
+
+test('an unreachable receiving machine says so and offers retry later', async () => {
+  const base = global.fetch;
+  global.fetch = async (url, options) => String(url).endsWith('/link-operation')
+    ? reply({ error: 'unreachable' }, 503) : base(url, options);
+  await openLinkCentralApproval(item());
+  q('#primary').click();
+  await until(() => /can't be reached right now/.test(q('#result-copy')?.textContent || q('#error')?.textContent || ''));
 });
 
 // The operator's own link requests (org invitation, asset share, fleet

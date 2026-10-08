@@ -927,7 +927,7 @@ async def api_attention_vault_open_delivery(request: Request):
 
 _LINK_OPERATION_STATUS = {
     "invalid_request": 422, "not_found": 404, "not_actionable": 409,
-    "elsewhere": 409, "stale_envelope": 409,
+    "stale_envelope": 409,
     "authority_refused": 409, "running": 409, "unavailable": 503,
 }
 
@@ -945,15 +945,47 @@ def _link_operation_refusal(exc: Exception) -> JSONResponse:
     return _no_store(body, status_code=_LINK_OPERATION_STATUS[code])
 
 
+async def _forward_link_operation(request: Request) -> Any:
+    """For a link item received by another of the operator's machines: the
+    forwarded response from there (where the operation runs), or a refusal
+    when that machine cannot be reached. None when it runs here."""
+    if (request.scope or {}).get(remote_api.SCOPE_KEY) is not None:
+        return None
+    desk = _runtime.link_operation_desk
+    try:
+        machine = await asyncio.to_thread(desk.operation_machine, request.path_params["attention_id"])
+    except Exception as exc:
+        return _link_operation_refusal(exc)
+    if not machine:
+        return None
+    target = await asyncio.to_thread(remote_api.resolve, machine)
+    if target is not None and target[0] == remote_api.FLEET:
+        return await remote_api.forward(request, target)
+    return _no_store({"error": "unreachable"}, status_code=503)
+
+
+def _forwarded_fleet_only(request: Request) -> JSONResponse | None:
+    principal = api_auth.principal_from_request(request)
+    if principal.kind is not api_auth.ApiPrincipalKind.REMOTE_MACHINE:
+        return _no_store({"error": "operator authority required"}, status_code=403)
+    return None
+
+
+@remote_api.remote(remote_api.FLEET, forward_guard=_operator_guard)
 async def api_attention_link_operation_bootstrap(request: Request):
     """What the operator signs for one link item: the frozen registry request
-    (operator only, on the accepting machine, pending or awaiting operation)."""
-    denied = _operator_guard(request)
+    (operator only; pending or awaiting operation). Read on the machine that
+    received the request, from whichever of the operator's machines asks."""
+    forwarded = (request.scope or {}).get(remote_api.SCOPE_KEY) is not None
+    denied = _forwarded_fleet_only(request) if forwarded else _operator_guard(request)
     if denied is not None:
         return denied
     desk = _runtime.link_operation_desk
     if desk is None:
         return _no_store({"error": "not_found"}, status_code=404)
+    moved = await _forward_link_operation(request)
+    if moved is not None:
+        return moved
     try:
         result = await asyncio.to_thread(desk.bootstrap, request.path_params["attention_id"])
     except Exception as exc:
@@ -961,15 +993,23 @@ async def api_attention_link_operation_bootstrap(request: Request):
     return _no_store(dict(result))
 
 
+@remote_api.remote(remote_api.FLEET, forward_guard=operator_mutation_guard)
 async def api_attention_link_operation(request: Request):
     """Carry out a granted link approval with the operator's signed envelope:
-    exactly ``{"envelope": ...}`` or ``{"envelope": ..., "ttl": ...}``."""
-    denied = operator_mutation_guard(request)
+    exactly ``{"envelope": ...}`` or ``{"envelope": ..., "ttl": ...}``. It
+    runs once, on the machine that received the request; signed on another
+    of the operator's machines, the envelope (an authorization, not a key) is
+    forwarded there."""
+    forwarded = (request.scope or {}).get(remote_api.SCOPE_KEY) is not None
+    denied = _forwarded_fleet_only(request) if forwarded else operator_mutation_guard(request)
     if denied is not None:
         return denied
     desk = _runtime.link_operation_desk
     if desk is None:
         return _no_store({"error": "not_found"}, status_code=404)
+    moved = await _forward_link_operation(request)
+    if moved is not None:
+        return moved
     try:
         body = await _strict_json_object(request)
     except ValueError:

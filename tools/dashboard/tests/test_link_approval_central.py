@@ -87,7 +87,8 @@ def env():
     clock = Clock()
     ids = iter(f"central-link-{n:04d}" for n in range(1, 99))
     runtimes = {kind: central.build_approval_runtime(
-        kind, destination_resolver=lambda: HERE, machine_label=lambda: "Home", planner=_planner)
+        kind, destination_resolver=lambda: HERE, machine_label=lambda: "Home", planner=_planner,
+        machine_pub=lambda: "p" * 64)
         for kind in central.KINDS}
     approvals = ApprovalService(
         registry=build_production_registry(runtimes=runtimes),
@@ -120,6 +121,7 @@ def env():
 
     desk = central.LinkApprovalDesk(approvals=approvals,
                                     destination_resolver=lambda: HERE, journal=MemoryJournal,
+                                    grant_wait_s=2.0,
                                     verify=verify, execute=execute,
                                     signing_view=lambda request, staged: {"registry_request": staged})
     return SimpleNamespace(approvals=approvals, desk=desk, clock=clock, calls=calls)
@@ -250,15 +252,48 @@ def test_a_late_grant_is_still_operable(env):
     assert env.desk.requester_result(status) is None
     assert "operable_until" not in env.desk.operator_result(status)
 
-def test_another_machine_neither_bootstraps_nor_operates(env):
+def test_on_another_machine_it_is_decided_and_forwarded_not_refused(env):
+    """Parity (operator, 2026-10-08): from another of the operator's machines
+    the request is pending, then awaiting its operation, like here; the desk
+    names the receiving machine so the routes forward the signing view and
+    the envelope there."""
     approval_id = _create(env)
-    _grant(env, approval_id)
     other = central.LinkApprovalDesk(approvals=env.approvals,
                                      destination_resolver=lambda: ELSEWHERE,
                                      journal=MemoryJournal)
-    assert other.state(env.approvals.status(approval_id)) == central.ELSEWHERE
-    assert _code(other.bootstrap, approval_id) == "elsewhere"
-    assert _code(lambda: asyncio.run(other.operate(approval_id, {"envelope": {"ts": int(NOW)}}))) == "elsewhere"
+    assert other.state(env.approvals.status(approval_id)) == central.PENDING
+    assert other.operation_machine(approval_id) == "p" * 64
+    assert env.desk.operation_machine(approval_id) == ""
+    _grant(env, approval_id)                      # decided on the other machine
+    assert other.state(env.approvals.status(approval_id)) == central.AWAITING
+    assert "elsewhere" not in str(other.operator_result(env.approvals.status(approval_id)))
+
+
+def test_a_grant_made_elsewhere_that_arrives_after_its_envelope_still_operates(env):
+    """The Grant is a synced row: the forwarded envelope can reach the
+    receiving machine first. It waits briefly for the Grant, then operates."""
+    approval_id = _create(env)
+
+    async def go():
+        async def grant_soon():
+            await asyncio.sleep(0.3)
+            _grant(env, approval_id)
+        task = asyncio.create_task(grant_soon())
+        out = await env.desk.operate(approval_id, {"envelope": {"ts": int(NOW)}})
+        await task
+        return out
+
+    assert asyncio.run(go())["execution"]["ok"] is True
+    assert len(env.calls) == 1
+
+
+def test_an_envelope_with_no_grant_is_refused_after_the_wait(env):
+    approval_id = _create(env)
+    desk = central.LinkApprovalDesk(approvals=env.approvals, destination_resolver=lambda: HERE,
+                                    journal=MemoryJournal, grant_wait_s=0.3)
+    assert _code(lambda: asyncio.run(desk.operate(approval_id, {"envelope": {"ts": int(NOW)}}))) \
+        == "not_actionable"
+    assert env.calls == []
 
 
 def test_a_decline_operates_nothing(env):
