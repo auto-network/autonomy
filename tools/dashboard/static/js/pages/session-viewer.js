@@ -1664,7 +1664,7 @@
         this._approvalDecidedHandler = function (d) {
           if (d && d.session === approvalSelf.sessionKey) approvalSelf._checkPendingApproval();
         };
-        this._centralApprovalHandler = () => this._checkPendingApproval();
+        this._centralApprovalHandler = () => this._recheckAfterCentral();
         window.addEventListener('central:refreshed', this._centralApprovalHandler);
         if (typeof window.registerHandler === 'function') {
           window.registerHandler('approval:pending', this._approvalPendingHandler);
@@ -1842,6 +1842,30 @@
       // One-shot durable-field read (viewer mount / reload) — live triggers
       // arrive over SSE, this only recovers a pending request the viewer
       // wasn't connected to see.
+      // Central changed. A pending Central request is answered by THIS
+      // machine's Central: its resolution exists here the moment the operator
+      // decides, while a session on another machine learns of it only when
+      // the synced row arrives there, after this refresh (postmortem
+      // 2026-10-08: the flag stayed until reload). Ask Central first; only
+      // an item still waiting falls back to the session's own answer.
+      async _recheckAfterCentral() {
+        const pending = this.pendingApproval;
+        if (pending && pending.attention_id) {
+          const key = this.sessionKey;
+          try {
+            const r = await fetch('/api/attention/items/' + encodeURIComponent(pending.attention_id));
+            const body = r.ok ? await r.json() : null;
+            const state = body && body.item && body.item.attention_state;
+            if (key === this.sessionKey && this.pendingApproval === pending &&
+                (r.status === 404 || (state && state !== 'needs_attention'))) {
+              this.pendingApproval = null;
+              return true;
+            }
+          } catch (e) { /* fall through to the session's own answer */ }
+        }
+        return this._checkPendingApproval();
+      },
+
       async _checkPendingApproval() {
         const key = this.sessionKey;
         if (!key || this._approvalDestroyed) return false;

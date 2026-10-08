@@ -50,3 +50,27 @@ test('page and docked viewer use the same envelope partial',()=>{
     assert.match(fs.readFileSync(path.join(__dirname,'../templates',file),'utf8'),/include "partials\/session-approval-button.html"/);
   }
 });
+// Postmortem 2026-10-08: a request from a session on another machine was
+// signed here; that machine still reported it pending when Central refreshed,
+// and nothing asked again, so the flag stayed until reload. The answer is
+// this machine's Central item, which is resolved the moment it is decided.
+test('after Central refreshes, a request Central has resolved clears even while the session still reports it',async()=>{
+  const h=harness();h.viewer.sessionKey='auto-1@SJC';
+  h.viewer.pendingApproval={id:'central-1',kind:'commit_sign',attention_id:'central-1'};
+  const seen=[];
+  h.sandbox.fetch=async url=>{seen.push(url);
+    if(url==='/api/attention/items/central-1')return {ok:true,status:200,json:async()=>({item:{attention_state:'resolved'}})};
+    return {ok:true,status:200,json:async()=>({pending_approval:{id:'central-1',kind:'commit_sign',attention_id:'central-1'}})};};
+  await h.viewer._recheckAfterCentral();
+  assert.equal(h.viewer.pendingApproval,null);
+  assert.deepEqual(seen,['/api/attention/items/central-1'],'the stale session answer is not consulted');
+});
+test('after Central refreshes, a request still waiting is re-read from the session',async()=>{
+  const h=harness();h.viewer.sessionKey='auto-1@SJC';
+  h.viewer.pendingApproval={id:'central-1',kind:'commit_sign',attention_id:'central-1'};
+  h.sandbox.fetch=async url=>url==='/api/attention/items/central-1'
+    ?{ok:true,status:200,json:async()=>({item:{attention_state:'needs_attention'}})}
+    :{ok:true,status:200,json:async()=>({pending_approval:{id:'central-1',kind:'commit_sign',attention_id:'central-1'}})};
+  await h.viewer._recheckAfterCentral();
+  assert.equal(h.viewer.pendingApproval.id,'central-1');
+});
