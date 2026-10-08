@@ -540,6 +540,12 @@ async def create_approval(request: Request) -> JSONResponse:
     bridge = _approval_http_bridge()
     if not bridge.claims_kind(kind):
         return await _create_approval_legacy(request)
+    if kind == "commit_sign" and isinstance(body, dict) and set(body) == {"kind", "session", "request"}:
+        # Agent images built before commit_sign moved to Central (5288f6754)
+        # bake a signing shim that still names a session. The session is
+        # the bearer's, never this field (which, read from a clone-wide git
+        # config, can name another session), so it is dropped, not checked.
+        body = {"kind": kind, "request": body["request"]}
     if (
         set(body) != {"kind", "request"}
         or not isinstance(kind, str)

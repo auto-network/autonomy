@@ -848,8 +848,9 @@ def configure_commit_signing(
     git config so an ordinary ``git commit`` routes through the signing shim (the
     operator reviews + signs in their browser; the agent never sees a key):
     ``commit.gpgSign true``, ``gpg.program`` -> the shim, the org signing identity
-    for GitHub "Verified", and ``autonomy.sign.repo`` for the shim to read (the
-    requesting session is the shim's bearer). Returns True if signing was configured. Idempotent and best-effort —
+    for GitHub "Verified". No session or worktree identity is written: the
+    shim's bearer names the session and the dashboard finds the worktree from
+    the commit. Returns True if signing was configured. Idempotent and best-effort —
     never raises into worktree setup.
     """
     try:
@@ -868,11 +869,16 @@ def configure_commit_signing(
         if "gpg" not in sig_req:
             return False
         signoff_required = "signoff" in sig_req
+        # Who is signing and in which worktree is never recorded here: git
+        # config in a worktree is the managed clone's shared file, so a value
+        # written for one session is read by every other (2026-10-08). The
+        # shim's bearer names the session and the dashboard finds its
+        # worktree from the commit. Clear what older setups left behind.
+        for stale in ("autonomy.sign.session", "autonomy.sign.repo"):
+            _git_output(["config", "--unset-all", stale], worktree)
         cfg: list[tuple[str, str]] = [
             ("commit.gpgSign", "true"),
             ("gpg.program", shim_path),
-            # Worktree dir name — the dashboard locates the worktree by it.
-            ("autonomy.sign.repo", Path(worktree).name),
         ]
         if signoff_required:
             # Read by the commit-msg hook (auto-append) and the shim (enforce).

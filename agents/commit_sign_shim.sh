@@ -27,10 +27,9 @@ done
 # Reach the dashboard at the same URL every other call in this container uses:
 # GRAPH_API (host.docker.internal on the bridge network, localhost on host net).
 DASH="${AUTONOMY_DASHBOARD:-${GRAPH_API:-https://localhost:8080}}"
-# The repo is written into the worktree's git config by worktree setup. The
-# requesting session is the bearer below: the dashboard derives it, and the
-# organization, from the token, never from anything this script sends.
-REPO="$(git config --get autonomy.sign.repo 2>/dev/null || true)"
+# The request is the commit bytes and nothing else. The requesting session is
+# the bearer below, and the dashboard finds that session's worktree from the
+# commit's own tree; nothing is read from git config to say who or where.
 # The /api/approvals rendezvous is default-deny like every other /api route, so
 # the signing request must carry the session bearer (the same credential every
 # other in-container call uses). ``:-`` keeps it safe under ``set -u``; an empty
@@ -43,7 +42,7 @@ payload="$(mktemp)" || fail "commit signing: could not create temp file"
 trap 'rm -f "$payload"' EXIT
 cat > "$payload"   # the EXACT commit bytes (no $(...) stripping)
 
-[ -s "$payload" ] && [ -n "$REPO" ] || fail "commit signing: missing payload or repo"
+[ -s "$payload" ] || fail "commit signing: missing payload"
 # The whole commit object rides the approval request, which is bounded; a
 # larger commit (almost always a very long message) cannot be signed.
 [ "$(wc -c < "$payload")" -le 11776 ] \
@@ -62,11 +61,10 @@ fi
 # base64-encoded inside the kind-specific request JSON.
 req="$(mktemp)" || fail "commit signing: could not create temp file"
 trap 'rm -f "$payload" "$req"' EXIT
-python3 - "$REPO" "$payload" > "$req" <<'PY' || fail "commit signing: could not build the request"
+python3 - "$payload" > "$req" <<'PY' || fail "commit signing: could not build the request"
 import base64, json, sys
-repo, path = sys.argv[1:3]
+path = sys.argv[1]
 print(json.dumps({"kind": "commit_sign", "request": {
-    "repo": repo,
     "payload_b64": base64.b64encode(open(path, "rb").read()).decode("ascii"),
 }}))
 PY

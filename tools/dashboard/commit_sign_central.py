@@ -79,7 +79,6 @@ MAX_SIGNATURE_BYTES = 8192
 #: Open commit_sign requests one session may have at a time.
 MAX_OPEN_PER_REQUESTER = 5
 _DESTINATION_DOMAIN = b"dashboard.worktrees.commit-sign-destination.v1"
-_REPO_RE = re.compile(r"^[A-Za-z0-9._-]{1,120}$")
 _SHA_RE = re.compile(r"^[0-9a-f]{40}([0-9a-f]{24})?$")
 _CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 _ARMOR_RE = re.compile(
@@ -150,13 +149,26 @@ def parse_commit(payload: bytes) -> dict:
             "message_lines": [_CONTROL_RE.sub(" ", line) for line in lines]}
 
 
-def _worktree_exists(session: str, repo: str) -> bool:
-    from agents import workspace_manager
-    try:
-        workspace_manager._session_worktree_path(session, repo)
-    except workspace_manager.WorkspaceError:
-        return False
-    return True
+def _worktree_for_tree(session: str, tree: str) -> str | None:
+    """The repository of the requesting session's worktree whose clone holds
+    *tree*, or None unless exactly one does.
+
+    git writes the commit's tree object before it calls the signing shim, so
+    the worktree is found from the commit itself. Nothing the shim or a git
+    config says is consulted: the shim sends only the commit bytes, and the
+    session is the request's bearer."""
+    from agents import workspace_manager as wm
+    session_dir = wm.WORKTREES_DIR / session
+    if not session_dir.is_dir():
+        return None
+    hits = []
+    for worktree in sorted(session_dir.iterdir()):
+        if not (worktree / ".git").exists():
+            continue
+        rc, _, _ = wm._git_output(["cat-file", "-e", f"{tree}^{{tree}}"], worktree)
+        if rc == 0:
+            hits.append(wm._logical_repo_name(worktree.name, session))
+    return hits[0] if len(hits) == 1 else None
 
 
 def _session_org(session: str) -> str | None:
@@ -203,7 +215,7 @@ def build_request_planner(
     *,
     destination_resolver: Callable[[], str] = result_destination_id,
     machine_label: Callable[[], str] = this_machine_label,
-    worktree_exists: Callable[[str, str], bool] = _worktree_exists,
+    worktree_for_tree: Callable[[str, str], str | None] = _worktree_for_tree,
     session_org: Callable[[str], str | None] = _session_org,
     open_count: Callable[[str], int] = _open_for_requester,
     existing: Callable[[str], bool] = _existing,
@@ -219,12 +231,13 @@ def build_request_planner(
             raise ApprovalRequestRefused(str(exc)) from None
 
     def _plan(context: ApprovalPlanningContext, body: Mapping[str, Any]) -> ApprovalRequestPlan:
-        if not isinstance(body, Mapping) or set(body) != {"repo", "payload_b64"}:
-            raise ValueError("commit_sign carries exactly repo and payload_b64")
+        # The commit bytes are the whole request. A shim from before
+        # 2026-10-08 also sends ``repo`` (read from a clone-wide git config,
+        # so it may name another session's worktree): it is ignored.
+        if not isinstance(body, Mapping) or not set(body) <= {"repo", "payload_b64"} \
+                or "payload_b64" not in body:
+            raise ValueError("commit_sign carries the commit as payload_b64")
         session = _requesting_session(context)
-        repo = body.get("repo")
-        if not isinstance(repo, str) or not _REPO_RE.fullmatch(repo):
-            raise ValueError("repo names a repository")
         try:
             payload = base64.b64decode(str(body.get("payload_b64") or ""), validate=True)
         except (binascii.Error, ValueError):
@@ -233,8 +246,9 @@ def build_request_planner(
             raise ValueError(f"the commit is over {EFFECTIVE_MAX_PAYLOAD_BYTES} bytes; "
                              "shorten its message")
         commit = parse_commit(payload)
-        if not worktree_exists(session, repo):
-            raise ValueError(f"{repo} is not a worktree of the requesting session")
+        repo = worktree_for_tree(session, commit["tree"])
+        if not repo:
+            raise ValueError("this commit is not in a worktree of the requesting session")
         org = session_org(session)
         if not org:
             raise ValueError("the requesting session has no organization to sign for")

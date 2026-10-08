@@ -57,14 +57,18 @@ def _commit(message="fix the thing\n\nbecause it broke\n"):
             f"committer Dev <d@x> 1 +0000\n\n{message}").encode("utf-8")
 
 
-def _body(payload=None, repo="repo"):
-    return {"repo": repo, "payload_b64": base64.b64encode(payload or _commit()).decode()}
+def _body(payload=None):
+    """What the shim sends: the commit bytes, nothing else."""
+    return {"payload_b64": base64.b64encode(payload or _commit()).decode()}
 
 
 @pytest.fixture
 def env():
     machine = {"destination": HERE}
-    worktrees = {("auto-1", "repo"), ("auto-2", "repo")}
+    # The trees each session's worktree clones hold.
+    trees = {("auto-1", TREE): "repo", ("auto-2", TREE): "repo",
+             # held when the request is made; the diff stub reports it gone later
+             ("auto-1", "c" * 40): "repo"}
     store = InMemoryApprovalStore()
 
     def open_count(requester_id):
@@ -75,7 +79,7 @@ def env():
     registry = build_production_registry(runtimes={cs.KIND: cs.build_approval_runtime(
         destination_resolver=lambda: machine["destination"], machine_label=lambda: "Home",
         machine_pub=lambda: "p" * 64,
-        worktree_exists=lambda session, repo: (session, repo) in worktrees,
+        worktree_for_tree=lambda session, tree: trees.get((session, tree)),
         session_org=lambda session: "acme", open_count=open_count,
         existing=lambda approval_id: store.get_request(approval_id) is not None)})
     approvals = ApprovalService(registry=registry, store=store,
@@ -127,8 +131,10 @@ def test_the_org_and_worktree_are_the_sessions_and_the_body_names_neither(env):
                    {**_body(), "org": "other"}):
         with pytest.raises(ApprovalHttpBridgeError):
             env.bridge.create(cs.KIND, _agent(), forged)
+    assert payload["request"]["repo"] == "repo"
+    # A commit whose tree no worktree of this session holds is not signed.
     with pytest.raises(ApprovalHttpBridgeError):
-        env.bridge.create(cs.KIND, _agent(), _body(repo="not-mine"))
+        env.bridge.create(cs.KIND, _agent("auto-3"), _body())
 
 
 @pytest.mark.parametrize("payload", [
@@ -275,3 +281,79 @@ def test_production_composition_claims_the_kind_and_mounts_the_diff_route():
     assert not hasattr(approvals_routes, "_enrich_commit_sign")
     paths = {route.path for route in attention_routes.routes}
     assert "/api/attention/items/{attention_id:path}/commit-sign-diff" in paths
+
+
+# ── what older shims and shared clone config send ───────────────────
+
+
+@pytest.mark.parametrize("named", ["repo", "repo-auto-1007-022753", "../etc", ""])
+def test_a_repo_an_older_shim_sends_is_ignored(env, named):
+    """auto-1007-022422, 2026-10-08: older shims send a repo read from the
+    managed clone's shared git config, which can name another session's
+    worktree. It is ignored; the worktree is the one holding the commit."""
+    rid = env.bridge.create(cs.KIND, _agent(), {**_body(), "repo": named})
+    assert env.approvals.status(rid).request.payload["request"]["repo"] == "repo"
+
+
+def test_the_worktree_is_found_from_the_commits_tree(tmp_path, monkeypatch):
+    """Real git: the session's worktree whose clone holds the tree, by its
+    repository name; none when no worktree (or more than one) holds it."""
+    import subprocess
+
+    from agents import workspace_manager as wm
+
+    def git(cwd, *args):
+        return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True,
+                              text=True).stdout.strip()
+
+    worktrees = tmp_path / "worktrees"
+    trees = {}
+    for name in ("alpha", "beta"):
+        repo = worktrees / "auto-1" / f"{name}-auto-1"
+        repo.mkdir(parents=True)
+        git(repo, "init", "-q")
+        (repo / "f").write_text(name)
+        git(repo, "add", "f")
+        trees[name] = git(repo, "write-tree")
+    monkeypatch.setattr(wm, "WORKTREES_DIR", worktrees)
+    assert cs._worktree_for_tree("auto-1", trees["alpha"]) == "alpha"
+    assert cs._worktree_for_tree("auto-1", trees["beta"]) == "beta"
+    assert cs._worktree_for_tree("auto-1", "0" * 40) is None
+    assert cs._worktree_for_tree("auto-2", trees["alpha"]) is None
+
+
+@pytest.mark.parametrize("body,accepted", [
+    # A shim baked into an image before 5288f6754 still names a session.
+    ({"kind": "commit_sign", "session": "auto-dead", "request": {"repo": "r", "payload_b64": "eA=="}}, True),
+    ({"kind": "commit_sign", "request": {"payload_b64": "eA=="}}, True),
+    # Only commit_sign's old shim is tolerated, and only that one extra field.
+    ({"kind": "commit_sign", "session": "s", "org": "x", "request": {"repo": "r"}}, False),
+    ({"kind": "email_send", "session": "s", "request": {"to": "x"}}, False),
+])
+def test_an_old_shims_session_field_is_dropped_never_used(monkeypatch, body, accepted):
+    import asyncio
+
+    from tools.dashboard import approvals_routes
+
+    created = []
+
+    class Bridge:
+        def claims_kind(self, kind):
+            return kind in ("commit_sign", "email_send")
+
+        def create(self, kind, principal, request, **kw):
+            created.append((kind, principal, request))
+            return "central-" + "a" * 32
+
+    class Req:
+        async def json(self):
+            return body
+
+    monkeypatch.setattr(approvals_routes, "_approval_http_bridge", lambda: Bridge())
+    monkeypatch.setattr(approvals_routes.api_auth, "principal_from_request", lambda r: _agent())
+    response = asyncio.run(approvals_routes.create_approval(Req()))
+    if accepted:
+        assert response.status_code == 200
+        assert created == [("commit_sign", _agent(), body["request"])]   # the bearer, not "session"
+    else:
+        assert response.status_code == 400 and created == []

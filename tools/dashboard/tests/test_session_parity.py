@@ -365,7 +365,7 @@ def test_a_commit_from_another_machines_session_is_signed_here(test_app, monkeyp
     destination = lambda: ("S" if there.get() else "H") * 43  # noqa: E731
     registry = build_production_registry(runtimes={cs.KIND: cs.build_approval_runtime(
         destination_resolver=destination, machine_label=lambda: "SJC",
-        machine_pub=lambda: SJC_PUB, worktree_exists=lambda s, r: True,
+        machine_pub=lambda: SJC_PUB, worktree_for_tree=lambda s, t: "autonomy",
         session_org=lambda s: "autonomy", open_count=lambda r: 0, existing=lambda a: False)})
     approvals = ApprovalService(registry=registry, store=InMemoryApprovalStore(),
                                 personal_root_resolver=lambda: root,
@@ -405,7 +405,7 @@ def test_a_commit_from_another_machines_session_is_signed_here(test_app, monkeyp
     token = there.set(True)          # the session on SJC asks
     try:
         rid = bridge.create(cs.KIND, requester,
-                            {"repo": "autonomy", "payload_b64": base64.b64encode(payload).decode()})
+                            {"payload_b64": base64.b64encode(payload).decode()})
     finally:
         there.reset(token)
 
