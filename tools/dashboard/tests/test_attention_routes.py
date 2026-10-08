@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 from concurrent.futures import ThreadPoolExecutor
 import threading
 
@@ -778,3 +779,16 @@ def test_jira_content_forwarded_here_serves_only_a_fleet_caller(monkeypatch):
 
     assert call(api_auth.ApiPrincipalKind.REMOTE_MACHINE).status_code == 200
     assert call(api_auth.ApiPrincipalKind.REMOTE_MEMBER).status_code == 403
+
+
+def test_a_jira_attachment_review_is_served_as_bytes(route_client):
+    """The jira_write content route answers an attachment with its bytes
+    (a Response, not JSON); it raised NameError before Response was imported."""
+    client, runtime = route_client
+    runtime.jira_write_desk = SimpleNamespace(content=lambda approval_id: (
+        "bytes", b"\x89PNG\r\n\x1a\n...", {"Content-Type": "image/png",
+                                          "Content-Disposition": "inline"}))
+    response = client.get(f"/api/attention/items/{APPROVAL_ID}/jira-write-content")
+    assert response.status_code == 200
+    assert response.content.startswith(b"\x89PNG")
+    assert response.headers["content-type"] == "image/png"
