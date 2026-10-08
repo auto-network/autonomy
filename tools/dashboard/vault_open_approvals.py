@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import json
 import time
 
 from tools.dashboard import api_auth
@@ -476,17 +477,8 @@ def assert_frozen(request: dict, staged: dict) -> None:
         raise VaultError("the vault factors changed before approval")
 
 
-def open_and_deliver(release_id: str, request: dict, staged: dict,
-                     content_key: bytearray) -> dict:
-    """Open the frozen revision with the operator's CEK and write the value
-    only into the requester's private ramfs; return the value-free receipt.
-
-    The CEK opens this one revision and nothing else. The caller owns
-    ``content_key`` and zeroes it; the opened payload is cleared here as soon
-    as the ramfs writer returns.
-    """
-    assert_frozen(request, staged)
-    payload = settings_ops.open_secured_setting(
+def _open_frozen(request: dict, staged: dict, content_key: bytearray) -> dict:
+    return settings_ops.open_secured_setting(
         request["setting"]["set_id"],
         request["setting"]["key"],
         setting_id=staged["setting_id"],
@@ -494,6 +486,9 @@ def open_and_deliver(release_id: str, request: dict, staged: dict,
         content_key=content_key,
         org=staged.get("org"),
     )
+
+
+def _deliver(release_id: str, request: dict, payload: dict) -> dict:
     try:
         row = {
             "id": release_id,
@@ -508,3 +503,50 @@ def open_and_deliver(release_id: str, request: dict, staged: dict,
         # returns. Immutable Python strings cannot be overwritten, but no
         # payload object outlives this chokepoint.
         payload.clear()
+
+
+def reply_purpose(release_id: str, staged: dict) -> str:
+    return f"autonomy/vault-open/reply/v1/{release_id}/{staged['setting_id']}"
+
+
+def open_and_seal(release_id: str, request: dict, staged: dict,
+                  content_key: bytearray) -> bytes:
+    """Approved on a machine other than the requesting one: open the frozen
+    revision and seal it to the request's one-time reply key.
+
+    The requesting session is not on this machine, so only the frozen policy
+    is re-checked here; the requesting machine checks the session at delivery.
+    """
+    from tools.network.idkit import sealing
+
+    _frozen_snapshot(staged)
+    payload = _open_frozen(request, staged, content_key)
+    try:
+        plaintext = json.dumps(payload).encode("utf-8")
+    finally:
+        payload.clear()
+    return sealing.seal(plaintext, request["reply_pub"], reply_purpose(release_id, staged))
+
+
+def open_sealed_and_deliver(release_id: str, request: dict, staged: dict,
+                            sealed: bytes, reply_private: str) -> dict:
+    """The requesting machine: open what the approving machine sealed to this
+    request's one-time key, and deliver it exactly as a local release."""
+    from tools.network.idkit import sealing
+
+    assert_frozen(request, staged)
+    payload = json.loads(sealing.open(sealed, reply_private, reply_purpose(release_id, staged)))
+    return _deliver(release_id, request, payload)
+
+
+def open_and_deliver(release_id: str, request: dict, staged: dict,
+                     content_key: bytearray) -> dict:
+    """Open the frozen revision with the operator's CEK and write the value
+    only into the requester's private ramfs; return the value-free receipt.
+
+    The CEK opens this one revision and nothing else. The caller owns
+    ``content_key`` and zeroes it; the opened payload is cleared here as soon
+    as the ramfs writer returns.
+    """
+    assert_frozen(request, staged)
+    return _deliver(release_id, request, _open_frozen(request, staged, content_key))

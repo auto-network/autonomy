@@ -382,16 +382,70 @@ def test_a_declined_release_delivers_nothing_and_wakes_the_requester(env):
     assert env.notes[-1][2]["status"] == "declined"
 
 
-def test_another_machine_neither_bootstraps_nor_delivers(env):
+def _other_machine(env):
+    return central.VaultOpenDelivery(
+        approvals=env.approvals, destination_resolver=lambda: ELSEWHERE,
+        session_live=lambda s: True, notify=lambda *a, **k: None)
+
+
+def test_approved_on_another_machine_the_requesting_machine_delivers(env):
+    """Operator approves on another machine: it seals the value to the
+    request's one-time key, the sealed value rides the Grant, and the
+    requesting machine opens it and delivers exactly as a local release."""
+    _setting_id, value = _seal(env)
+    approval_id = _request(env)
+    other = _other_machine(env)
+    assert other.state(env.approvals.status(approval_id)) == central.PENDING
+    assert other.operator_result(env.approvals.status(approval_id))["seal"] is True
+    key = _content_key(env, other.bootstrap(approval_id)["bundle"])
+    sealed = other.deliver(approval_id, {"content_key": key})["sealed_value"]
+    assert value not in base64.b64decode(sealed).decode("latin-1")
+    assert env.delivered == {}
+    env.approvals.decide(approval_id, _actor(), outcome="granted",
+                         decision={"sealed_value": sealed})
+    coordinator = central.VaultOpenCoordinator(delivery=env.delivery, approvals=env.approvals)
+    status = coordinator.reconcile_exact(approval_id)
+    assert env.delivery.state(status) == central.DELIVERED
+    assert list(env.delivered.values()) == [value.encode()]
+    assert env.notes and env.notes[-1][2]["status"] == "released"
+    # The one-time key is used once.
+    assert central._take_reply_key(approval_id) is None
+
+
+def test_a_machine_without_the_reply_key_cannot_open_the_sealed_grant(env):
+    _seal(env)
+    approval_id = _request(env)
+    other = _other_machine(env)
+    key = _content_key(env, other.bootstrap(approval_id)["bundle"])
+    sealed = other.deliver(approval_id, {"content_key": key})["sealed_value"]
+    central._take_reply_key(approval_id)  # as after a restart of the requesting dashboard
+    env.approvals.decide(approval_id, _actor(), outcome="granted",
+                         decision={"sealed_value": sealed})
+    central.VaultOpenCoordinator(delivery=env.delivery, approvals=env.approvals) \
+        .reconcile_exact(approval_id)
+    assert env.delivered == {}
+    assert env.delivery.state(env.approvals.status(approval_id)) == central.AWAITING
+
+
+def test_a_grant_carries_nothing_but_a_sealed_value(env):
+    _seal(env)
+    approval_id = _request(env)
+    with pytest.raises(Exception):
+        env.approvals.decide(approval_id, _actor(), outcome="granted",
+                             decision={"content_key": "00" * 32})
+    with pytest.raises(Exception):
+        env.approvals.decide(approval_id, _actor(), outcome="declined",
+                             decision={"sealed_value": "AAAA"})
+
+
+def test_after_a_local_grant_another_machine_has_nothing_to_do(env):
     _seal(env)
     approval_id = _request(env)
     key = _content_key(env, env.delivery.bootstrap(approval_id)["bundle"])
     _grant(env, approval_id)
-    other = central.VaultOpenDelivery(
-        approvals=env.approvals, destination_resolver=lambda: ELSEWHERE,
-        session_live=lambda s: True, notify=lambda *a, **k: None)
+    other = _other_machine(env)
     assert other.state(env.approvals.status(approval_id)) == central.ELSEWHERE
-    assert _code(other.bootstrap, approval_id) == "elsewhere"
+    assert _code(other.bootstrap, approval_id) == "not_actionable"
     assert _code(other.deliver, approval_id, {"content_key": key}) == "elsewhere"
     assert env.delivered == {}
 

@@ -53,11 +53,25 @@ test('Authorize records an empty Grant, then delivers the key once, and never pu
   assert.ok(!decisionBody.includes(CEK));
 });
 
-test('elsewhere: says where to release it and offers no ceremony',async()=>{
+test('requested on another machine: seals first, and the Grant carries only the sealed value',async()=>{
+  result={state:'pending',machine_label:'Office NUC',seal:true};
+  delivery={status:200,body:{sealed_value:'c2VhbGVk'}};
+  await openVaultCentralApproval(item(),opts);
+  assert.equal(q('#primary').disabled,false);
+  q('#primary').click();
+  await until(()=>q('#result-title').textContent==='Credential released');
+  assert.deepEqual(posts(),[
+    {url:'/vault-open-delivery',body:{content_key:CEK}},
+    {url:'/approval-decision',body:{outcome:'granted',decision:{sealed_value:'c2VhbGVk'}}},
+  ]);
+  assert.ok(!calls.find(c=>c.url.endsWith('/approval-decision')).options.body.includes(CEK));
+});
+
+test('already approved: nothing to do on this machine',async()=>{
   result={state:'elsewhere',machine_label:'Office NUC'};
   await openVaultCentralApproval(item(),opts);
   assert.equal(q('#primary').disabled,true);
-  assert.match(q('[id=review-unavailable]')?.textContent||document.querySelector('[data-testid=approval-dialog]').shadowRoot.textContent,/Deliverable only from Office NUC/);
+  assert.doesNotMatch(document.querySelector('[data-testid=approval-dialog]').shadowRoot.textContent,/Deliverable only from/);
 });
 
 test('awaiting delivery: Deliver repeats the ceremony and posts only the delivery',async()=>{

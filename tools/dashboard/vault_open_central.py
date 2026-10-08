@@ -15,10 +15,12 @@ revision, writes the value only into the requesting session's private ramfs,
 and records the value-free vault audit row as the receipt. Nothing here stores,
 logs or echoes the CEK.
 
-- Only the accepting machine delivers: the Dashboard the requesting session
-  runs on (its frozen ``result_destination_id``). A Grant replicated to
-  another machine delivers nothing there, and the review says which machine
-  can deliver before the ceremony.
+- The operator approves from any machine. The machine the requesting session
+  runs on (its frozen ``result_destination_id``) always does the delivery.
+  Approved there, it opens with the CEK as before. Approved on another machine,
+  that machine opens the revision, seals the value to the request's one-time
+  reply key, and the sealed value rides the Grant; the requesting machine,
+  which alone holds the reply key in memory, opens it and delivers.
 - A Grant is deliverable while the requesting session is live. An
   interrupted delivery (Grant without receipt) is redelivered only by
   repeating the factor ceremony; no key material persists and nothing
@@ -67,6 +69,29 @@ CONSUMER_ID = "vault_open.local_delivery.v1"
 _DESTINATION_DOMAIN = b"dashboard.vault.open-delivery-destination.v1"
 _REQUEST_FIELDS = {"set_id", "key", "ttl_seconds", "deliver_to"}
 _HEX = frozenset("0123456789abcdef")
+#: A sealed value on a Grant, base64. Vault values are small; this bounds the
+#: replicated resolution row.
+MAX_SEALED_B64 = 65536
+
+#: One-time reply keys of requests this Dashboard filed, by approval id.
+#: Memory only: a restart loses them, and the operator repeats the ceremony.
+_REPLY_KEYS: dict[str, str] = {}
+_REPLY_LOCK = threading.Lock()
+
+
+def _new_reply_key(approval_id: str) -> str:
+    import os
+    from tools.network.idkit import sealing
+    private, public = sealing.derive_encapsulation_keypair(
+        os.urandom(32), "autonomy/vault-open/reply-key/v1")
+    with _REPLY_LOCK:
+        _REPLY_KEYS[approval_id] = private
+    return public
+
+
+def _take_reply_key(approval_id: str) -> str | None:
+    with _REPLY_LOCK:
+        return _REPLY_KEYS.pop(approval_id, None)
 
 #: Operator-facing delivery states (review.application_result.state).
 PENDING = "pending"
@@ -136,6 +161,7 @@ def build_request_planner(
         destination = destination_resolver()
         if not isinstance(destination, str) or len(destination) != 43:
             raise ValueError("this Dashboard cannot deliver a vault release right now")
+        request = {**request, "reply_pub": _new_reply_key(context.approval_id)}
         machine = machine_label()
         label = context.requester_ref.get("label") or principal.subject
         return ApprovalRequestPlan(
@@ -163,12 +189,18 @@ def build_request_planner(
     return plan
 
 
-def _validate_decision(_context, _request, decision, _is_grant) -> dict[str, Any]:
-    # The CEK never rides a replicated Central resolution: it is posted to the
-    # delivery endpoint after the Grant. Grant and decline carry nothing.
-    if decision:
-        raise ValueError("vault_open decisions carry no payload")
-    return {}
+def _validate_decision(_context, _request, decision, is_grant) -> dict[str, Any]:
+    # The CEK never rides a replicated Central resolution. A Grant made on the
+    # requesting machine carries nothing; one made elsewhere carries only the
+    # value sealed to the request's one-time reply key.
+    if not decision:
+        return {}
+    sealed = decision.get("sealed_value")
+    if (is_grant and set(decision) == {"sealed_value"} and isinstance(sealed, str)
+            and 0 < len(sealed) <= MAX_SEALED_B64):
+        base64.b64decode(sealed, validate=True)
+        return {"sealed_value": sealed}
+    raise ValueError("vault_open decisions carry no payload but a sealed value")
 
 
 def build_approval_runtime(**planner_options) -> ApprovalKindRuntime:
@@ -183,7 +215,7 @@ def build_approval_runtime(**planner_options) -> ApprovalKindRuntime:
 def inbox_text(status: ApprovalStatus) -> tuple[str, str | None]:
     """The inbox's title and summary for one approval of this kind."""
     review = status.request.payload.get("safe_review") or {}
-    return "Release a vault item", f"{review.get('requester_label') or 'A session'} wants {review.get('target') or '?'} (deliverable only from {review.get('machine_label') or '?'})"
+    return "Release a vault item", f"{review.get('requester_label') or 'A session'} wants {review.get('target') or '?'}"
 
 
 def _session_live(session: str | None) -> bool:
@@ -229,6 +261,8 @@ class VaultOpenDelivery:
         deliver: Callable[[str, dict, dict, bytearray], dict] = vault.open_and_deliver,
         ceremony: Callable[[dict, dict], dict] = vault.ceremony_for,
         notify: Callable[..., None] = _notify,
+        open_and_seal: Callable[[str, dict, dict, bytearray], bytes] = vault.open_and_seal,
+        open_sealed: Callable[[str, dict, dict, bytes, str], dict] = vault.open_sealed_and_deliver,
     ) -> None:
         self.approvals = approvals
         self._destination_resolver = destination_resolver
@@ -237,6 +271,8 @@ class VaultOpenDelivery:
         self._deliver = deliver
         self._ceremony = ceremony
         self._notify = notify
+        self._open_and_seal = open_and_seal
+        self._open_sealed = open_sealed
 
     # ── state ───────────────────────────────────────────────────────────
 
@@ -255,7 +291,7 @@ class VaultOpenDelivery:
             raise ValueError("not a vault_open approval")
         resolution = status.resolution
         if resolution is None:
-            return PENDING if self._here(payload) else ELSEWHERE
+            return PENDING
         if resolution.payload.get("outcome") != "granted":
             return str(resolution.payload.get("outcome"))
         row = self._audit_row(status.request.approval_id)
@@ -283,6 +319,9 @@ class VaultOpenDelivery:
         result: dict[str, Any] = {
             "state": state,
             "machine_label": (payload.get("staged") or {}).get("machine_label") or "",
+            # Approved here, the browser grants and then delivers; approved
+            # elsewhere, it seals first and the sealed value rides the Grant.
+            "seal": not self._here(payload),
         }
         if state == DELIVERED:
             row = self._audit_row(status.request.approval_id) or {}
@@ -320,8 +359,6 @@ class VaultOpenDelivery:
         operator, while the request is pending or granted and undelivered."""
         status = self._approval(approval_id)
         state = self.state(status)
-        if state == ELSEWHERE:
-            raise VaultOpenDeliveryError("elsewhere")
         if state not in (PENDING, AWAITING):
             raise VaultOpenDeliveryError("not_actionable")
         payload = status.request.payload
@@ -348,6 +385,8 @@ class VaultOpenDelivery:
             payload = status.request.payload
             with self._lock:
                 state = self.state(status)
+                if state == PENDING and not self._here(payload):
+                    return {"sealed_value": self._seal(approval_id, payload, content_key)}
                 if state == DELIVERED:
                     row = self._audit_row(approval_id) or {}
                     return {"receipt": self._receipt(row, payload.get("request") or {})}
@@ -377,19 +416,60 @@ class VaultOpenDelivery:
                     logger.info("vault_open: the content key did not open %s (%s)",
                                 approval_id, type(exc).__name__)
                     raise VaultOpenDeliveryError("open_failed") from None
-            name = (request.get("setting") or {}).get("key") or "secret"
-            self._notify(
-                (request.get("requester") or {}).get("session"), approval_id,
-                status="released", summary=f"Vault secret released: {name}",
-                body=(f"The approved secret is at {receipt.get('path')}. It was written when "
-                      "the operator approved it, so its TTL clock has started."
-                      if request.get("deliver_to", "session") == "session" else
-                      "The browser capability now holds it for your browser sign-ins. "
-                      "You never receive the value; it is dropped when this session ends."),
-            )
+            self._notify_released(approval_id, request, receipt)
             return {"receipt": dict(receipt)}
         finally:
             content_key[:] = b"\x00" * len(content_key)
+
+    def _seal(self, approval_id: str, payload: Mapping[str, Any], content_key: bytearray) -> str:
+        request = payload["request"]
+        if not isinstance(request.get("reply_pub"), str):
+            raise VaultOpenDeliveryError("elsewhere")
+        try:
+            sealed = self._open_and_seal(approval_id, request, payload["staged"], content_key)
+        except Exception as exc:
+            logger.info("vault_open: the content key did not open %s (%s)",
+                        approval_id, type(exc).__name__)
+            raise VaultOpenDeliveryError("open_failed") from None
+        return base64.b64encode(sealed).decode("ascii")
+
+    def deliver_sealed(self, status: ApprovalStatus) -> None:
+        """On the requesting machine: deliver a Grant that carries a sealed value."""
+        approval_id = status.request.approval_id
+        payload = status.request.payload
+        sealed = ((status.resolution.payload if status.resolution else {})
+                  .get("decision") or {}).get("sealed_value")
+        if not isinstance(sealed, str):
+            return
+        with self._lock:
+            if self.state(status) != AWAITING:
+                return
+            reply_private = _take_reply_key(approval_id)
+            if reply_private is None:
+                # Restarted since the request: the operator repeats the ceremony here.
+                logger.info("vault_open: no reply key for %s", approval_id)
+                return
+            request = payload["request"]
+            try:
+                receipt = self._open_sealed(approval_id, request, payload["staged"],
+                                            base64.b64decode(sealed), reply_private)
+            except Exception as exc:
+                logger.warning("vault_open: sealed delivery failed for %s (%s)",
+                               approval_id, type(exc).__name__)
+                return
+        self._notify_released(approval_id, request, receipt)
+
+    def _notify_released(self, approval_id: str, request: Mapping[str, Any], receipt: Mapping) -> None:
+        name = (request.get("setting") or {}).get("key") or "secret"
+        self._notify(
+            (request.get("requester") or {}).get("session"), approval_id,
+            status="released", summary=f"Vault secret released: {name}",
+            body=(f"The approved secret is at {receipt.get('path')}. It was written when "
+                  "the operator approved it, so its TTL clock has started."
+                  if request.get("deliver_to", "session") == "session" else
+                  "The browser capability now holds it for your browser sign-ins. "
+                  "You never receive the value; it is dropped when this session ends."),
+        )
 
 
 def build_http_adapter(
@@ -422,8 +502,8 @@ def build_http_adapter(
 
 
 class VaultOpenCoordinator(DashboardAccessCoordinator):
-    """Tells the requesting session when its ``vault_open`` request is declined
-    or expired. It never delivers: delivery needs the operator's CEK."""
+    """On the requesting machine: delivers a Grant that arrives with a sealed
+    value, and tells the session when its request is declined or expired."""
 
     def __init__(self, *, delivery: VaultOpenDelivery, **kwargs) -> None:
         super().__init__(consumer=delivery, **kwargs)
@@ -440,6 +520,10 @@ class VaultOpenCoordinator(DashboardAccessCoordinator):
         if payload.get("kind") != KIND:
             return None
         resolution = status.resolution
+        if resolution is not None and resolution.payload.get("outcome") == "granted" \
+                and self.delivery._here(payload):
+            self.delivery.deliver_sealed(status)
+            return self.approvals.status(status.request.approval_id)
         if resolution is not None and resolution.payload.get("outcome") in ("declined", "expired") \
                 and self.delivery._here(payload):
             request = payload.get("request") or {}

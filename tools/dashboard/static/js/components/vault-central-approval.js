@@ -10,8 +10,9 @@
  * cannot be overwritten in place: clearing drops the reference, it does not
  * wipe the bytes.
  *
- * Only the machine that accepted the request can deliver. Elsewhere the review
- * says where to go instead of starting a ceremony that could not complete. A
+ * Approved on another machine than the requesting session's, this Dashboard
+ * opens the credential and seals it to the request's one-time reply key; the
+ * sealed value rides the Grant and the requesting machine delivers it. A
  * Grant whose delivery did not finish offers Deliver, which repeats the
  * ceremony; nothing about the key is ever stored to resume from. */
 import {localHref, openApprovalDialog, requestingSession} from './approval-dialog.js';
@@ -21,7 +22,7 @@ import {openContentKey} from '../ceremony/policy-class-open.js';
 // The endpoint's fixed error codes, in the words the operator reads.
 const ERRORS = {
   session_gone: 'The session ended before the credential was delivered. It must ask again.',
-  elsewhere: 'This credential can only be delivered from the machine that received the request.',
+  elsewhere: 'This release was already approved.',
   binding_drift: 'The session or the saved credential changed since the request. The session must ask again.',
   open_failed: 'The credential could not be opened with that unlock. Try again.',
   not_actionable: 'This release is no longer waiting for a decision.',
@@ -53,10 +54,8 @@ async function readJson(url, init) {
 /* What the review says for each delivery state; '' means the action is open. */
 export function vaultReviewState(result, actions) {
   const state = result?.state || 'pending';
-  const machine = result?.machine_label || 'the machine that received the request';
   if (state === 'elsewhere') {
-    return {state, deliver: false,
-      unavailable: `Deliverable only from ${machine}. Open that machine's Dashboard to release it.`};
+    return {state, deliver: false, unavailable: 'This release was already approved.'};
   }
   if (state === 'awaiting_delivery') return {state, deliver: true, unavailable: ''};
   if (state === 'session_gone') {
@@ -94,10 +93,10 @@ export async function openVaultCentralApproval(item, {
   facts.push(['Available', duration]);
   if (machine) facts.push([browser ? 'Machine' : 'Delivered from', machine]);
 
-  async function decide(outcome) {
+  async function decide(outcome, decision = {}) {
     const response = await read(itemUrl + '/approval-decision', {
       method: 'POST', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({outcome, decision: {}}),
+      body: JSON.stringify({outcome, decision}),
     });
     if (response.resolution?.outcome !== outcome) throw new Error('This request was not completed.');
   }
@@ -135,11 +134,14 @@ export async function openVaultCentralApproval(item, {
     },
     execute: async (decision) => {
       try {
-        if (!view.deliver) await decide('granted');
+        if (!view.deliver && !result?.seal) await decide('granted');
         const delivered = await read(itemUrl + '/vault-open-delivery', {
           method: 'POST', headers: {'Content-Type': 'application/json'},
           body: JSON.stringify({content_key: decision.content_key}),
         });
+        // Requested on another machine: the Grant carries the sealed value,
+        // and that machine delivers it.
+        if (delivered.sealed_value) await decide('granted', {sealed_value: delivered.sealed_value});
         onResolved();
         // The shared control confirms only a result whose execution is ok.
         return {approved: true, execution: {ok: true, ...(delivered.receipt || {})}};
