@@ -219,6 +219,17 @@ def test_a_grant_that_arrives_late_still_delivers(env):
     assert _status(env) == "approved"
     assert _delivered() == ["late but approved"]
 
+def test_a_pending_message_is_decided_from_another_machine(env):
+    """Parity (operator, 2026-10-08): the operator decides from any of their
+    machines; the machine the chat asked delivers it."""
+    rid = _relay(env, message="decided elsewhere").json()["approval_id"]
+    env.machine.destination = ELSEWHERE
+    assert env.desk.operator_result(env.approvals.status(rid))["state"] == central.PENDING
+    _decide(env, rid)                         # decided on the other machine
+    env.machine.destination = HERE            # the Grant reaches the asked machine
+    assert _status(env) == "approved"
+    assert _delivered() == ["decided elsewhere"]
+
 def test_another_machine_applies_nothing(env):
     rid = _relay(env).json()["approval_id"]
     _decide(env, rid)

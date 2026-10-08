@@ -235,7 +235,9 @@ class VisitorDesk:
         here = self._here(payload)
         resolution = status.resolution
         if resolution is None:
-            return PENDING if here else ELSEWHERE
+            # Any of the operator's machines decides; the requester's machine
+            # mints the link when the Grant reaches it (parity, 2026-10-08).
+            return PENDING
         if resolution.payload.get("outcome") != "granted":
             return str(resolution.payload.get("outcome"))
         if not here:

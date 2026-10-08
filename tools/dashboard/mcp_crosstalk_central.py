@@ -293,7 +293,9 @@ class CrosstalkDesk:
         here = self._here(payload)
         resolution = status.resolution
         if resolution is None:
-            return (PENDING if here else ELSEWHERE), ""
+            # Any of the operator's machines decides; the machine the chat
+            # asked delivers when the Grant reaches it (parity, 2026-10-08).
+            return PENDING, ""
         if not here:
             return ELSEWHERE, ""
         outcome = db.get_outcome(status.request.approval_id)

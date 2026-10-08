@@ -60,7 +60,9 @@ test('elsewhere and delivery states say so and offer no decision',async()=>{
   result={state:'elsewhere',machine_label:'Office NUC'};
   await openCrosstalkCentralApproval(item());
   assert.equal(q('#primary').disabled,true);
-  assert.match(q('#review-unavailable').textContent,/This chat asked Office NUC; decide it there\./);
+  // Only after a Grant: the machine the chat asked delivers it.
+  assert.match(q('#review-unavailable').textContent,/Approved; Office NUC delivers it\./);
+  assert.doesNotMatch(q('#review-unavailable').textContent,/decide it there/);
   assert.equal(crosstalkReviewState({state:'awaiting_delivery'},[],review).unavailable,'Approved; delivering.');
   assert.equal(crosstalkReviewState({state:'delivered'},[],review).unavailable,'Delivered to Release checklist.');
   assert.equal(crosstalkReviewState({state:'delivery_failed',reason:'session ended'},[],review).unavailable,'Not delivered: session ended.');

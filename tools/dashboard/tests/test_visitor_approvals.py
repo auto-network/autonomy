@@ -294,6 +294,17 @@ def test_a_cancel_after_the_grant_is_answered_with_the_grant(env):
     assert len(_rows(env, "visitor_tokens")) == 1
 
 
+def test_a_pending_request_is_decided_from_another_machine(env):
+    """Parity (operator, 2026-10-08): the operator decides from any of their
+    machines; the requester's machine lets the visitor in."""
+    approval_id = _create(env)
+    env.machine.destination = ELSEWHERE
+    assert env.desk.operator_result(env.approvals.status(approval_id))["state"] == va.PENDING
+    _decide(env, approval_id)                 # decided on the other machine
+    env.machine.destination = HERE            # the Grant reaches the requester's
+    assert "token" in _read(env, approval_id)["result"]["execution"]
+
+
 def test_a_grant_replicated_to_another_machine_mints_nothing_there(env):
     approval_id = _create(env)
     _decide(env, approval_id)

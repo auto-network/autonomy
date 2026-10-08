@@ -23,7 +23,8 @@ export function crosstalkReviewState(result, actions, review = {}) {
   const state = result?.state || 'pending';
   const machine = result?.machine_label || review.machine_label || 'another machine';
   const target = review.target_label || review.target_session || 'the session';
-  if (state === 'elsewhere') return {state, unavailable: `This chat asked ${machine}; decide it there.`};
+  // Decided anywhere; after the Grant, the machine the chat asked delivers it.
+  if (state === 'elsewhere') return {state, unavailable: `Approved; ${machine} delivers it.`};
   if (state === 'awaiting_delivery') return {state, unavailable: 'Approved; delivering.'};
   if (state === 'delivered') return {state, unavailable: `Delivered to ${target}.`};
   if (state === 'delivery_failed') return {state, unavailable: `Not delivered: ${result.reason || 'unknown reason'}.`};

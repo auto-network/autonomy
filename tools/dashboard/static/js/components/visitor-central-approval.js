@@ -49,7 +49,8 @@ export function visitorReview(safeReview, session, unavailable = '') {
 function unavailableFor(result, actions, safeReview) {
   const state = result?.state || 'pending';
   const machine = result?.machine_label || safeReview.machine_label || 'another machine';
-  if (state === 'elsewhere') return `Requested on ${machine}; decide it there.`;
+  // Decided anywhere; after the Grant, the requester's machine mints the link.
+  if (state === 'elsewhere') return `Approved; ${machine} lets them in.`;
   if (state === 'awaiting_collection') return `The link is minted when ${safeReview.requester_label || 'the session'} collects it.`;
   if (state === 'minted') return `${result.display_name || safeReview.display_name || 'This person'} was let in.`;
   return (actions || []).includes('granted') ? '' : 'This request is no longer available.';

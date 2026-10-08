@@ -62,9 +62,12 @@ test('decline records a decline with an empty decision', async () => {
   assert.deepEqual(posts(), [{outcome: 'declined', decision: {}}]);
 });
 
-test('another machine, awaiting collection and minted offer no decision', async () => {
+test('approved, carried out on another machine, awaiting collection and minted offer no decision', async () => {
+  // A pending request is decided here wherever it was made; "elsewhere" only
+  // follows a Grant, when the requester's machine lets the visitor in.
   result = {state: 'elsewhere', machine_label: 'Office NUC'};
   await openVisitorCentralApproval(item());
   assert.equal(q('#primary').disabled, true);
-  assert.match(q('#review-unavailable').textContent, /Requested on Office NUC; decide it there\./);
+  assert.match(q('#review-unavailable').textContent, /Approved; Office NUC lets them in\./);
+  assert.doesNotMatch(q('#review-unavailable').textContent, /decide it there/);
 });
