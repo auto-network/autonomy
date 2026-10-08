@@ -15843,6 +15843,103 @@ COMMIT_SIGN_FROM_CENTRAL_CHECKS = r"""(async () => {
 })()"""
 
 
+COMMIT_SIGN_AUTO_POP_CHECKS = r"""(async () => {
+    var r = {};
+    var tick = function (ms) { return new Promise(function (res) { setTimeout(res, ms || 120); }); };
+    var SUBJECT = 'fix(upgrade): re-run a version upgrade when the build advances';
+    var PAYLOAD = btoa('tree ' + 'a'.repeat(40) + '\nauthor A <a@x> 0 +0000\ncommitter A <a@x> 0 +0000\n\n' + SUBJECT + '\n');
+    var origFetch = window.fetch;
+    window.fetch = function (url, init) {
+        url = String(url);
+        var json = function (body, status) {
+            return Promise.resolve(new Response(JSON.stringify(body), {status: status || 200, headers: {'Content-Type': 'application/json'}}));
+        };
+        if (url === '/api/attention/items') return json({
+            items: [{attention_id: 'central-commit_sign-x', attention_state: 'needs_attention', category: 'approvals',
+                     participant_role: 'recipient', title: 'Sign commit', summary: 'enterprise: ' + SUBJECT,
+                     application: {scope: 'worktrees', label: 'Worktrees', icon_ref: 'attention.application.worktrees'},
+                     counterparty_ref: null, occurred_at: 1791491784.99,
+                     open: {mode: 'registered_renderer', renderer_id: 'approval.commit_sign.review'}}],
+            counts: {total_needs_attention: 1}});
+        if (url === '/api/attention/items/central-commit_sign-x') return json({
+            item: {attention_id: 'central-commit_sign-x', attention_state: 'needs_attention', category: 'approvals',
+                   participant_role: 'recipient', title: 'Sign commit', summary: 'enterprise: ' + SUBJECT,
+                   application: {scope: 'worktrees', label: 'Worktrees', icon_ref: 'attention.application.worktrees'},
+                   counterparty_ref: null, occurred_at: 1791491784.99,
+                   open: {mode: 'registered_renderer', renderer_id: 'approval.commit_sign.review'}},
+            review: {renderer_id: 'approval.commit_sign.review', actions: ['granted', 'declined'],
+                     safe_review: {title: 'Sign commit', repo: 'enterprise', subject: SUBJECT, author: 'A <a@x>',
+                                   message_lines: [SUBJECT], requester_label: 'auto-1007-022422 · Schema drift work',
+                                   machine_label: 'SJC'},
+                     application_result: {state: 'pending', machine_label: 'SJC'}}});
+        if (url === '/api/attention/items/central-commit_sign-x/commit-sign-diff') return json({
+            files: [{status: 'M', path: 'Dockerfile', additions: 1, deletions: 0}],
+            patch: 'diff --git a/Dockerfile b/Dockerfile\n--- a/Dockerfile\n+++ b/Dockerfile\n@@ -1 +1,200 @@\n USER 1000\n'
+                + Array.from({length: 200}, function (_, i) { return '+line ' + i + '\n'; }).join(''),
+            payload_b64: PAYLOAD});
+        return origFetch.apply(this, arguments);
+    };
+    try {
+        var before = location.pathname + location.search;
+        r.opener = typeof window.openCentralApproval === 'function';
+        // No click: a refresh brings the waiting request (as fleet sync does
+        // when it arrives from SJC) and Central pops it by itself.
+        try { window.sessionStorage.removeItem('central.poppedApprovals'); } catch (e) {}
+        var centralEl = document.querySelector('[x-data="centralAttentionSurface()"]');
+        var central = centralEl && Alpine.$data(centralEl);
+        central._sharedApprovalItem = null;
+        await central.refresh();
+        await tick(600);
+        r.opened = true;
+        r.url_unchanged = (location.pathname + location.search) === before;
+        var layer = document.getElementById('worktree-review-layer');
+        var panel = layer && layer.querySelector('[data-testid="worktree-commit-detail"]');
+        r.in_layer = !!panel;
+        r.panels_rendered = document.querySelectorAll('[data-testid="worktree-commit-detail"]').length;
+        var footer = layer && layer.querySelector('[data-testid="sign-footer"]');
+        r.sign_button = !!(footer && footer.querySelector('[data-testid="sign-commit-button"]'));
+        r.decline_button = !!(footer && footer.querySelector('[data-testid="sign-cancel-button"]'));
+        r.sign_enabled = !!(footer && !footer.querySelector('[data-testid="sign-commit-button"]').disabled);
+        var bar = layer && layer.querySelector('[data-testid="sign-title-bar"]');
+        r.title_bar_text = bar ? bar.textContent.replace(/\s+/g, ' ').trim() : null;
+        r.title_bar_safe_top = !!(bar && (bar.getAttribute('style') || '').indexOf('safe-area-inset-top') !== -1);
+        r.footer_safe_bottom = !!(footer && (footer.getAttribute('style') || '').indexOf('safe-area-inset-bottom') !== -1);
+        r.headline_count = panel ? Array.prototype.filter.call(panel.querySelectorAll('h1,h2,h3,span,div'), function (el) {
+            return el.children.length === 0 && el.textContent.trim() === SUBJECT && el.offsetParent !== null;
+        }).length : 0;
+        r.refresh_shown = !!(panel && panel.querySelector('[data-testid="review-overlay-refresh-button"]'));
+        var srcLabel = panel && Array.prototype.find.call(panel.querySelectorAll('span'), function (el) { return el.textContent.trim() === 'src'; });
+        r.src_dst_visible = !!(srcLabel && srcLabel.offsetParent !== null);
+        var chip = panel && panel.querySelector('.font-mono.text-indigo-200');
+        r.session_chip = chip ? chip.textContent.replace(/\s+/g, ' ').trim() : null;
+        r.diff_file = !!(panel && panel.textContent.indexOf('Dockerfile') !== -1);
+        // Layout with an iPhone's insets (emulated: headless Chrome has none).
+        // The layer's scroller already pads by them (base.html); the bars add
+        // them themselves; nothing may add them twice (postmortem 2026-10-08:
+        // a doubled inset left a gap above the content and floated the
+        // pinned title down the screen with diff lines showing above it).
+        if (panel && bar && footer) {
+            panel.style.paddingTop = 'calc(0.75rem + 59px)';
+            panel.style.paddingBottom = '34px';
+            bar.style.paddingTop = 'calc(0.75rem + 59px)';
+            footer.style.paddingBottom = 'calc(0.75rem + 34px)';
+            window._worktreeReviewOverlay.showDiff = true;
+            await tick(400);
+            panel.scrollTop = 0; await tick(300);
+            var barBottom = bar.getBoundingClientRect().bottom;
+            r.inset_gap_at_top = Math.round(chip.getBoundingClientRect().top - barBottom);
+            panel.scrollTop = 1500; panel.dispatchEvent(new Event('scroll')); await tick(500);
+            r.inset_pinned_title_offset = Math.round(
+                panel.querySelector('[data-testid="review-commit-title-bar"]').getBoundingClientRect().top - barBottom);
+        }
+    } finally {
+        window.fetch = origFetch;
+        if (window._worktreeReviewOverlay) window._worktreeReviewOverlay.selectedCommit = null;
+    }
+    return JSON.stringify(r);
+})()"""
+
+
 class _CommitSignFromCentral:
     PATH = "/"
 
@@ -15893,3 +15990,20 @@ class TestCommitSignFromCentralOnAnotherPage(_CommitSignFromCentral):
 
 class TestCommitSignFromCentralOnTheWorktreesPage(_CommitSignFromCentral):
     PATH = "/worktrees"
+
+
+class TestCommitSignPopsByItself:
+    """A waiting signature pops into the review layer with no click, as every
+    other Central approval does (postmortem 2026-10-08: it never popped)."""
+
+    @pytest.fixture(scope="class", autouse=True)
+    @classmethod
+    def checks(cls, browser, request):
+        request.cls._checks = _navigate_and_eval_async(
+            "/sessions", COMMIT_SIGN_AUTO_POP_CHECKS, wait_ms=1200)
+
+    def test_it_pops_into_the_review_layer_with_sign_and_decline(self):
+        c = self._checks
+        assert c["url_unchanged"] is True, c
+        assert c["in_layer"] is True and c["panels_rendered"] == 1, c
+        assert c["sign_button"] and c["decline_button"], c

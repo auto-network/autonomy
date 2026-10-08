@@ -2951,6 +2951,13 @@
       init() {
         if (this._mode === 'overlay') {
           window._worktreeReviewOverlay = this;
+          // Central waits for a commit signature it opened here to close
+          // (signed, declined or just closed) before it pops the next one.
+          this.$watch('selectedCommit', (current, previous) => {
+            if (previous && previous.attentionId && (!current || current.attentionId !== previous.attentionId)) {
+              window.dispatchEvent(new window.CustomEvent('central:commit-sign-closed', {detail: {id: previous.attentionId}}));
+            }
+          });
           // GLOBAL approval surfacing: any pending approval foregrounds on ANY
           // screen (not only when its requesting session is being viewed).
           // openApprovalOverlay is idempotent, so a re-open is a no-op.

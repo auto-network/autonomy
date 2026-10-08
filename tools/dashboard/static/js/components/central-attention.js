@@ -128,6 +128,7 @@
     'approval.vault_open.review', 'approval.link_publish.review', 'approval.link_revoke.review',
     'approval.external_service_access.review', 'approval.mcp_crosstalk.review',
     'approval.visitor_token.review', 'approval.jira_write.review', 'approval.vault_seal.review']);
+  const COMMIT_SIGN_REVIEW = 'approval.commit_sign.review';
   const POPPED_KEY = 'central.poppedApprovals';
   function poppedApprovals() {
     try { return new Set(JSON.parse(window.sessionStorage.getItem(POPPED_KEY) || '[]')); }
@@ -190,6 +191,8 @@
       async init() {
         this._openFromSession = (id, options) => this.openApprovalById(id, options);
         window.openCentralApproval = this._openFromSession;
+        this._commitSignClosed = (event) => this._onCommitSignClosed(event);
+        window.addEventListener('central:commit-sign-closed', this._commitSignClosed);
         // A link to one approval opens that one, not the next in line.
         const linked = new URLSearchParams(window.location.search);
         this._holdPop = linked.get('focus') === 'approval' && !!linked.get('id');
@@ -210,6 +213,7 @@
 
       destroy() {
         if(window.openCentralApproval === this._openFromSession) delete window.openCentralApproval;
+        window.removeEventListener('central:commit-sign-closed', this._commitSignClosed);
         this._destroyed = true;
         this._sharedApprovalDialog?.dispose();
         clearTimeout(this._refreshTimer);
@@ -386,14 +390,25 @@
         const popped = poppedApprovals();
         // Only the shared dialog pops: a kind still on the legacy panel keeps
         // its indicator, because that panel sits below the session viewer.
+        // A commit signature pops too, into the commit review layer
+        // (postmortem 2026-10-08: it never popped after moving to Central).
         const next = this.items.find(item => item.type === 'approval' &&
-          item.attentionState === 'needs_attention' && SHARED_REVIEWS.has(item.rendererId) &&
+          item.attentionState === 'needs_attention' &&
+          (SHARED_REVIEWS.has(item.rendererId) || item.rendererId === COMMIT_SIGN_REVIEW) &&
           !popped.has(item.id));
         if (!next) return;
         rememberPopped(next.id);
         this._popping = true;
         this.inboxOpen = false;
         this.openItem(next).catch(() => {}).finally(() => { this._popping = false; });
+      },
+
+      // The commit review layer closed a signature Central opened there.
+      _onCommitSignClosed(event) {
+        const id = event && event.detail && event.detail.id;
+        if (!this._sharedApprovalItem || this._sharedApprovalItem.id !== id) return;
+        this._sharedApprovalItem = null;
+        this.popNextApproval();
       },
 
       async openApprovalById(id, {isCurrent = () => true} = {}) {
@@ -414,14 +429,22 @@
         // operator is: never by navigating away (auto-fkhq0.8; postmortem
         // 2026-10-08). Central's click, its automatic pop-up and the session
         // viewer's button all arrive here.
-        if (item.rendererId === 'approval.commit_sign.review') {
+        if (item.rendererId === COMMIT_SIGN_REVIEW) {
           const layer = window._worktreeReviewOverlay;
           if (!layer || typeof layer.openCentralCommitSign !== 'function') {
             item.decisionError = 'The commit review is not available on this page. Reload and try again.';
             return false;
           }
           this.inboxOpen = false;
-          await layer.openCentralCommitSign(item.id);
+          // Held like a shared dialog, so nothing else pops over it; the
+          // layer's close releases it (_onCommitSignClosed).
+          this._sharedApprovalItem = item;
+          try {
+            await layer.openCentralCommitSign(item.id);
+          } catch (error) {
+            this._sharedApprovalItem = null;
+            throw error;
+          }
           return true;
         }
         // Migrated reviews never flash the legacy right-hand detail panel.

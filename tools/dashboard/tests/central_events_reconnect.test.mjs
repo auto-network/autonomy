@@ -26,7 +26,7 @@ class FakeEventSource {
 function surface() {
   FakeEventSource.made = [];
   const timers = [];
-  const window = {EventSource: FakeEventSource};
+  const window = {EventSource: FakeEventSource, addEventListener() {}, removeEventListener() {}};
   vm.runInNewContext(
     fs.readFileSync(new URL('../static/js/components/central-attention.js', import.meta.url), 'utf8'),
     {window, EventSource: FakeEventSource,

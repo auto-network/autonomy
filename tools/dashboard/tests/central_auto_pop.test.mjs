@@ -47,8 +47,28 @@ test('a link to one approval holds the queue', async () => {
 
 test('a kind still on the legacy panel never pops; the shared one behind it does', async () => {
   const {ui, opened} = surface();
-  ui.items = [approval('sign', 'needs_attention', 'approval.commit_sign.review'), approval('jira')];
+  ui.items = [approval('legacy', 'needs_attention', 'approval.not_migrated.review'), approval('jira')];
   ui.popNextApproval();
   await settle();
   assert.deepEqual(opened, ['jira']);
+});
+
+// Postmortem 2026-10-08: a commit signature (from SJC or here) never popped
+// after it moved to Central. It pops into the commit review layer, and the
+// next waiting approval pops when that review closes.
+test('a waiting commit signature pops, and the next pops when its review closes', async () => {
+  const {ui, opened} = surface();
+  ui.items = [approval('sign-1', 'needs_attention', 'approval.commit_sign.review'), approval('jira')];
+  ui.popNextApproval();
+  await settle();
+  assert.deepEqual(opened, ['sign-1']);
+  ui.popNextApproval();                  // its review is open: nothing else pops
+  await settle();
+  assert.deepEqual(opened, ['sign-1']);
+  ui._onCommitSignClosed({detail: {id: 'other'}});   // some other review closing: still held
+  await settle();
+  assert.deepEqual(opened, ['sign-1']);
+  ui._onCommitSignClosed({detail: {id: 'sign-1'}});  // the layer closed it
+  await settle();
+  assert.deepEqual(opened, ['sign-1', 'jira']);
 });
