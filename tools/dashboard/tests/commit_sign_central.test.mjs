@@ -8,7 +8,7 @@ let dom, factory, instance, calls, diffReply, result, signed;
 const PAYLOAD = 'tree abc\nparent def\nauthor A <a@x> 1 +0000\n\nFix the build\n\nLonger body.\n';
 const b64 = s => Buffer.from(s, 'utf8').toString('base64');
 test.beforeEach(async () => {
-  dom = new JSDOM('<body></body>', { url: 'https://example.test/worktrees?attention=att-1' });
+  dom = new JSDOM('<body></body>', { url: 'https://example.test/sessions' });
   global.window = dom.window; global.document = dom.window.document;
   global.sessionStorage = dom.window.sessionStorage;
   global.Alpine = { data: (_name, value) => { factory = value; } };
@@ -108,8 +108,3 @@ for (const [name, reply, text] of [
   });
 }
 
-test('the page opens the item from ?attention= on load', async () => {
-  instance.rows = [];
-  await instance._handleDeeplink();
-  assert.equal(instance.selectedCommit?.attentionId, 'att-1');
-});

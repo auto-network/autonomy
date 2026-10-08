@@ -15749,3 +15749,120 @@ class TestCentralAttentionSurface:
         assert c.get("menu_clears_active_on_close"), c
         assert c.get("menu_opens_without_attention_overlay"), c
         assert c.get("inbox_and_sidebar_are_mutually_exclusive"), c
+
+
+# ── Commit signing opens where the operator is (postmortem 2026-10-08) ──────
+#
+# A commit_sign item from Central (its click, its automatic pop-up, the
+# session viewer's button: all window.openCentralApproval) opens the ONE
+# commit review panel, in the review layer mounted on every page. It must not
+# navigate (it used to go to /worktrees?attention=, which stopped at the
+# organization picker and rendered the Worktrees page's own panel copy, which
+# had no Sign). Real templates, real Alpine: what the operator sees.
+COMMIT_SIGN_FROM_CENTRAL_CHECKS = r"""(async () => {
+    var r = {};
+    var tick = function (ms) { return new Promise(function (res) { setTimeout(res, ms || 120); }); };
+    var SUBJECT = 'fix(upgrade): re-run a version upgrade when the build advances';
+    var PAYLOAD = btoa('tree ' + 'a'.repeat(40) + '\nauthor A <a@x> 0 +0000\ncommitter A <a@x> 0 +0000\n\n' + SUBJECT + '\n');
+    var origFetch = window.fetch;
+    window.fetch = function (url, init) {
+        url = String(url);
+        var json = function (body, status) {
+            return Promise.resolve(new Response(JSON.stringify(body), {status: status || 200, headers: {'Content-Type': 'application/json'}}));
+        };
+        if (url === '/api/attention/items/central-commit_sign-x') return json({
+            item: {attention_id: 'central-commit_sign-x', attention_state: 'needs_attention', category: 'approvals',
+                   participant_role: 'recipient', title: 'Sign commit', summary: 'enterprise: ' + SUBJECT,
+                   application: {scope: 'worktrees', label: 'Worktrees', icon_ref: 'attention.application.worktrees'},
+                   counterparty_ref: null, occurred_at: 1791491784.99,
+                   open: {mode: 'registered_renderer', renderer_id: 'approval.commit_sign.review'}},
+            review: {renderer_id: 'approval.commit_sign.review', actions: ['granted', 'declined'],
+                     safe_review: {title: 'Sign commit', repo: 'enterprise', subject: SUBJECT, author: 'A <a@x>',
+                                   message_lines: [SUBJECT], requester_label: 'auto-1007-022422 · Schema drift work',
+                                   machine_label: 'SJC'},
+                     application_result: {state: 'pending', machine_label: 'SJC'}}});
+        if (url === '/api/attention/items/central-commit_sign-x/commit-sign-diff') return json({
+            files: [{status: 'M', path: 'Dockerfile', additions: 1, deletions: 0}],
+            patch: 'diff --git a/Dockerfile b/Dockerfile\n--- a/Dockerfile\n+++ b/Dockerfile\n@@ -1 +1,2 @@\n USER 1000\n+ARG BUILD_TIMESTAMP\n',
+            payload_b64: PAYLOAD});
+        return origFetch.apply(this, arguments);
+    };
+    try {
+        var before = location.pathname + location.search;
+        r.opener = typeof window.openCentralApproval === 'function';
+        var opened = r.opener ? await window.openCentralApproval('central-commit_sign-x') : false;
+        await tick(400);
+        r.opened = opened === true;
+        r.url_unchanged = (location.pathname + location.search) === before;
+        var layer = document.getElementById('worktree-review-layer');
+        var panel = layer && layer.querySelector('[data-testid="worktree-commit-detail"]');
+        r.in_layer = !!panel;
+        r.panels_rendered = document.querySelectorAll('[data-testid="worktree-commit-detail"]').length;
+        var footer = layer && layer.querySelector('[data-testid="sign-footer"]');
+        r.sign_button = !!(footer && footer.querySelector('[data-testid="sign-commit-button"]'));
+        r.decline_button = !!(footer && footer.querySelector('[data-testid="sign-cancel-button"]'));
+        r.sign_enabled = !!(footer && !footer.querySelector('[data-testid="sign-commit-button"]').disabled);
+        var bar = layer && layer.querySelector('[data-testid="sign-title-bar"]');
+        r.title_bar_text = bar ? bar.textContent.replace(/\s+/g, ' ').trim() : null;
+        r.title_bar_safe_top = !!(bar && (bar.getAttribute('style') || '').indexOf('safe-area-inset-top') !== -1);
+        r.footer_safe_bottom = !!(footer && (footer.getAttribute('style') || '').indexOf('safe-area-inset-bottom') !== -1);
+        r.headline_count = panel ? Array.prototype.filter.call(panel.querySelectorAll('h1,h2,h3,span,div'), function (el) {
+            return el.children.length === 0 && el.textContent.trim() === SUBJECT && el.offsetParent !== null;
+        }).length : 0;
+        r.refresh_shown = !!(panel && panel.querySelector('[data-testid="review-overlay-refresh-button"]'));
+        var srcLabel = panel && Array.prototype.find.call(panel.querySelectorAll('span'), function (el) { return el.textContent.trim() === 'src'; });
+        r.src_dst_visible = !!(srcLabel && srcLabel.offsetParent !== null);
+        var chip = panel && panel.querySelector('.font-mono.text-indigo-200');
+        r.session_chip = chip ? chip.textContent.replace(/\s+/g, ' ').trim() : null;
+        r.diff_file = !!(panel && panel.textContent.indexOf('Dockerfile') !== -1);
+    } finally {
+        window.fetch = origFetch;
+        if (window._worktreeReviewOverlay) window._worktreeReviewOverlay.selectedCommit = null;
+    }
+    return JSON.stringify(r);
+})()"""
+
+
+class _CommitSignFromCentral:
+    PATH = "/"
+
+    @pytest.fixture(scope="class", autouse=True)
+    @classmethod
+    def checks(cls, browser, request):
+        request.cls._checks = _navigate_and_eval_async(
+            cls.PATH, COMMIT_SIGN_FROM_CENTRAL_CHECKS, wait_ms=1200)
+
+    def test_it_opens_in_the_review_layer_without_navigating(self):
+        c = self._checks
+        assert c["opener"] and c["opened"], c
+        assert c["url_unchanged"] is True, c
+        assert c["in_layer"] is True, c
+        assert c["panels_rendered"] == 1, c
+
+    def test_sign_and_decline_are_there(self):
+        c = self._checks
+        assert c["sign_button"] and c["decline_button"] and c["sign_enabled"], c
+        assert c["diff_file"] is True, c
+
+    def test_the_bars_clear_the_iphone_safe_areas(self):
+        c = self._checks
+        assert c["title_bar_safe_top"] is True and c["footer_safe_bottom"] is True, c
+
+    def test_the_subject_is_shown_once_and_the_title_bar_does_not_repeat_it(self):
+        c = self._checks
+        assert "Signature request" in c["title_bar_text"] and "enterprise" in c["title_bar_text"], c
+        assert "fix(upgrade)" not in c["title_bar_text"], c
+        assert c["headline_count"] == 1, c
+
+    def test_no_refresh_no_branches_and_the_chip_names_the_session(self):
+        c = self._checks
+        assert c["refresh_shown"] is False and c["src_dst_visible"] is False, c
+        assert c["session_chip"] == "auto-1007-022422", c
+
+
+class TestCommitSignFromCentralOnAnotherPage(_CommitSignFromCentral):
+    PATH = "/sessions"
+
+
+class TestCommitSignFromCentralOnTheWorktreesPage(_CommitSignFromCentral):
+    PATH = "/worktrees"

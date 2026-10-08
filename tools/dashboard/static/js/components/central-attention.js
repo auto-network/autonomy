@@ -409,13 +409,19 @@
         if (!item) return;
         if (this._sharedApprovalItem && this._sharedApprovalItem.id === item.id) return true;
         item.decisionError = '';
-        // A commit signature is reviewed in the Worktrees commit overlay (the
-        // diff is the decision), which reads this item (auto-fkhq0.8).
+        // A commit signature is reviewed in the commit review layer that is
+        // mounted on every page (the diff is the decision), where the
+        // operator is: never by navigating away (auto-fkhq0.8; postmortem
+        // 2026-10-08). Central's click, its automatic pop-up and the session
+        // viewer's button all arrive here.
         if (item.rendererId === 'approval.commit_sign.review') {
-          const href = '/worktrees?attention=' + encodeURIComponent(item.id);
+          const layer = window._worktreeReviewOverlay;
+          if (!layer || typeof layer.openCentralCommitSign !== 'function') {
+            item.decisionError = 'The commit review is not available on this page. Reload and try again.';
+            return false;
+          }
           this.inboxOpen = false;
-          if (typeof window.navigateTo === 'function') window.navigateTo(href);
-          else window.location.assign(href);
+          await layer.openCentralCommitSign(item.id);
           return true;
         }
         // Migrated reviews never flash the legacy right-hand detail panel.

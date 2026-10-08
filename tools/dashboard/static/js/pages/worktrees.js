@@ -1569,7 +1569,10 @@
       updateCommitStickyOffsets() {
         const titleBar = this.$refs.commitTitleBar || this.$refs.dirtyTitleBar;
         const filesHeader = this.$refs.commitFilesHeader || this.$refs.dirtyFilesHeader;
-        this.commitStickyTop = titleBar ? Math.max(0, Math.round(titleBar.getBoundingClientRect().height)) : 0;
+        // Below the pinned title: its own sticky offset (non-zero under the
+        // signature request bar) plus its height.
+        const titleTop = titleBar ? (parseFloat(getComputedStyle(titleBar).top) || 0) : 0;
+        this.commitStickyTop = titleBar ? Math.max(0, Math.round(titleTop + titleBar.getBoundingClientRect().height)) : 0;
         this.commitFileRowStickyTop = this.commitStickyTop + (filesHeader ? filesHeader.getBoundingClientRect().height : 0);
       },
 
@@ -2207,7 +2210,9 @@
         this.signHasRemembered = !!(await this._rememberedPassphrase());
         const files = (diff && diff.files) || [];
         this.selectedCommit = {
-          row: { session_name: review.requester_label || '', repo_name: review.repo || '', session_live: true },
+          // The requester label is "<session> · <working title>"; the chip
+          // names the session.
+          row: { session_name: String(review.requester_label || '').split(' · ')[0], repo_name: review.repo || '', session_live: true },
           commit: {
             sha: null, subject: review.subject || lines[0] || '', body: lines.slice(1).join('\n').replace(/^\n+/, ''),
             author: review.author || '', files, patch: (diff && diff.patch) || '',
@@ -3060,9 +3065,6 @@
 
       async _handleDeeplink() {
         const params = new URLSearchParams(window.location.search);
-        // A Central commit_sign item opens here, in the commit-review overlay.
-        const attention = params.get('attention');
-        if (attention) { await this.openCentralCommitSign(attention); return; }
         const target = params.get('session');
         if (!target) return;
         let matches = this.rows.filter((r) => r.session_name === target);

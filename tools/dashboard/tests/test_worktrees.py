@@ -76,6 +76,18 @@ JS_DIR = Path(__file__).resolve().parents[1] / "static" / "js"
 TEMPLATE_DIR = Path(__file__).resolve().parents[1] / "templates"
 
 
+_INCLUDE_RE = __import__("re").compile(r'{%-?\s*include\s+"([^"]+)"\s*-?%}')
+
+
+def _rendered_template(*parts: str) -> str:
+    """A template with its {% include %}s expanded: the markup a page
+    actually carries. The commit review panels live in one partial
+    (partials/worktree-review-panels.html) that both the Worktrees page and
+    the review layer include, so a raw read of either file would miss them."""
+    text = TEMPLATE_DIR.joinpath(*parts).read_text()
+    return _INCLUDE_RE.sub(lambda m: _rendered_template(*m.group(1).split("/")), text)
+
+
 class _FakeMonitor:
     def __init__(self, rows):
         self.rows = rows
@@ -1209,7 +1221,7 @@ class TestWorktreePage:
 
     def test_session_overlay_navigation_spans_rows_and_dirty_changes(self):
         js = (JS_DIR / "pages" / "worktrees.js").read_text()
-        overlay = (TEMPLATE_DIR / "partials" / "worktree-review-overlays.html").read_text()
+        overlay = _rendered_template("partials", "worktree-review-overlays.html")
 
         assert "sessionReviewItems: []" in js
         assert "buildSessionReviewItems(rows)" in js
@@ -1292,7 +1304,7 @@ class TestWorktreePage:
         assert "signMethod, signPath, payload, { org: req.orgSlug }" in js
 
     def test_template_uses_required_status_labels(self):
-        template = (TEMPLATE_DIR / "pages" / "worktrees.html").read_text()
+        template = _rendered_template("pages", "worktrees.html")
         js = (JS_DIR / "pages" / "worktrees.js").read_text()
         assert "LIVE" in js
         assert "ORPHANED" in js
@@ -1346,7 +1358,7 @@ class TestWorktreePage:
         assert 'x-html="line.html || \'&nbsp;\'"' in template
 
     def test_style_first_fragments_have_wrapper_root(self):
-        worktrees = (TEMPLATE_DIR / "pages" / "worktrees.html").read_text().lstrip()
+        worktrees = _rendered_template("pages", "worktrees.html").lstrip()
         collab = (TEMPLATE_DIR / "pages" / "collab.html").read_text().lstrip()
         design_plugin = (
             TEMPLATE_DIR.parent / "plugins" / "design_studio" / "page.html"
@@ -1366,7 +1378,7 @@ class TestWorktreePage:
         ``rowPrs(item.row)`` to support stacked PRs; the singular
         ``rowPr`` survives as a back-compat alias for first-or-null.
         """
-        template = (TEMPLATE_DIR / "pages" / "worktrees.html").read_text()
+        template = _rendered_template("pages", "worktrees.html")
         js = (JS_DIR / "pages" / "worktrees.js").read_text()
 
         # Design 255aeae1 v5: the commit card wears ONE badge — the bottom
@@ -1402,7 +1414,7 @@ class TestWorktreePage:
         779-788) replaces the native ``title`` attribute on each
         navigator disc. Hover/focus opens it; click-outside / Escape
         closes it; click-on-disc toggles."""
-        template = (TEMPLATE_DIR / "pages" / "worktrees.html").read_text()
+        template = _rendered_template("pages", "worktrees.html")
         js = (JS_DIR / "pages" / "worktrees.js").read_text()
 
         # Tooltip element with the right anchor + transition.
@@ -1437,7 +1449,7 @@ class TestWorktreePage:
         PR title/body + integrated diff when ``selectedCommit.prMode``
         is true. PR-row click on the navigator opens this view; pager
         and per-commit merge buttons are hidden in PR mode."""
-        template = (TEMPLATE_DIR / "pages" / "worktrees.html").read_text()
+        template = _rendered_template("pages", "worktrees.html")
         js = (JS_DIR / "pages" / "worktrees.js").read_text()
 
         # Template fork on isPrReview().
@@ -1466,7 +1478,7 @@ class TestWorktreePage:
     def test_pr_review_stale_banner_wired(self):
         """PR-mode Review should surface the backend's stale diff signal
         instead of silently rendering an empty or misleading diff."""
-        template = (TEMPLATE_DIR / "pages" / "worktrees.html").read_text()
+        template = _rendered_template("pages", "worktrees.html")
         js = (JS_DIR / "pages" / "worktrees.js").read_text()
 
         assert 'data-testid="review-pr-stale-banner"' in template
@@ -1485,8 +1497,8 @@ class TestWorktreePage:
         force-GET endpoint — restoring the operator's force-fetch
         affordance after the top-level refresh became local-git only.
         """
-        template = (TEMPLATE_DIR / "pages" / "worktrees.html").read_text()
-        shared_overlay = (TEMPLATE_DIR / "partials" / "worktree-review-overlays.html").read_text()
+        template = _rendered_template("pages", "worktrees.html")
+        shared_overlay = _rendered_template("partials", "worktree-review-overlays.html")
         js = (JS_DIR / "pages" / "worktrees.js").read_text()
 
         # Button rendered in both overlay entry paths + disabled-while-loading wired.
@@ -1512,8 +1524,8 @@ class TestWorktreePage:
         bottom action row, and closing the commit dialog should not unmount
         the burst before it finishes.
         """
-        template = (TEMPLATE_DIR / "pages" / "worktrees.html").read_text()
-        shared_overlay = (TEMPLATE_DIR / "partials" / "worktree-review-overlays.html").read_text()
+        template = _rendered_template("pages", "worktrees.html")
+        shared_overlay = _rendered_template("partials", "worktree-review-overlays.html")
         base = (TEMPLATE_DIR / "base.html").read_text()
 
         for markup in (template, shared_overlay):
@@ -1545,7 +1557,7 @@ class TestWorktreePage:
         state facts instead of asking for clicks: an authoritative
         snapshot with zero PRs renders a quiet note; no snapshot renders
         nothing; the per-card Check-for-PRs CTA is gone everywhere."""
-        template = (TEMPLATE_DIR / "pages" / "worktrees.html").read_text()
+        template = _rendered_template("pages", "worktrees.html")
         js = (JS_DIR / "pages" / "worktrees.js").read_text()
 
         assert 'data-testid="pr-empty-state-cta"' not in template
@@ -1568,7 +1580,7 @@ class TestWorktreePage:
         controls (settled design 3435e03f, lines 485-498) bind to the
         rowNagMode / setNagMode helpers and route writes through
         PUT /api/worktrees/{session}/{repo}/watch."""
-        template = (TEMPLATE_DIR / "pages" / "worktrees.html").read_text()
+        template = _rendered_template("pages", "worktrees.html")
         js = (JS_DIR / "pages" / "worktrees.js").read_text()
 
         # All three buttons render with the design's labels.
@@ -1600,7 +1612,7 @@ class TestWorktreePage:
         205-258) renders only when the row has a PR, exposes grouped PR
         sections with nested commit rows, and ties click handlers to
         ``openReviewPr`` / ``openReviewCommit``."""
-        template = (TEMPLATE_DIR / "pages" / "worktrees.html").read_text()
+        template = _rendered_template("pages", "worktrees.html")
         js = (JS_DIR / "pages" / "worktrees.js").read_text()
 
         # Navigator gate: renders when at least one PR is bound to the row.
@@ -1665,7 +1677,7 @@ class TestWorktreePage:
         gone. Stack depth shows as the count chip, the "+N later commits"
         footer, and the dimmed "+N" inside the PR badge; the per-PR
         navigator below the body still steps through the stack."""
-        template = (TEMPLATE_DIR / "pages" / "worktrees.html").read_text()
+        template = _rendered_template("pages", "worktrees.html")
         js = (JS_DIR / "pages" / "worktrees.js").read_text()
 
         assert 'data-testid="stacked-pr-summary"' not in template
@@ -1684,7 +1696,7 @@ class TestWorktreePage:
         """Stacked cards should stop rendering merge commits as full-weight
         commit rows. Consecutive merge commits collapse into a subdued
         summary entry keyed off the commit subject we already have."""
-        template = (TEMPLATE_DIR / "pages" / "worktrees.html").read_text()
+        template = _rendered_template("pages", "worktrees.html")
         js = (JS_DIR / "pages" / "worktrees.js").read_text()
 
         assert "return /^merge(\\b|:)/i.test(subject);" in js
@@ -1698,7 +1710,7 @@ class TestWorktreePage:
         """Default review entry should land on PR status when review
         data exists, whether the operator entered from the page button,
         the session-viewer overlay, or the ?session= deeplink."""
-        template = (TEMPLATE_DIR / "pages" / "worktrees.html").read_text()
+        template = _rendered_template("pages", "worktrees.html")
         js = (JS_DIR / "pages" / "worktrees.js").read_text()
 
         assert '@click="openReviewDefault(item.row)"' in template
@@ -1727,8 +1739,8 @@ class TestWorktreePage:
         """Commit-mode Review should keep the operator oriented inside a
         stacked row by showing which PR owns the selected commit and
         preserving that ownership across row syncs."""
-        page_template = (TEMPLATE_DIR / "pages" / "worktrees.html").read_text()
-        partial_template = (TEMPLATE_DIR / "partials" / "worktree-review-overlays.html").read_text()
+        page_template = _rendered_template("pages", "worktrees.html")
+        partial_template = _rendered_template("partials", "worktree-review-overlays.html")
         js = (JS_DIR / "pages" / "worktrees.js").read_text()
 
         for template in (page_template, partial_template):
@@ -6094,10 +6106,8 @@ class TestCommitProvenance:
         assert resp.body.decode() == "autonomy://operator/auto-sess-2/-"
 
     def test_templates_render_provenance_chip(self):
-        page = (TEMPLATE_DIR / "pages" / "worktrees.html").read_text()
-        overlay = (
-            TEMPLATE_DIR / "partials" / "worktree-review-overlays.html"
-        ).read_text()
+        page = _rendered_template("pages", "worktrees.html")
+        overlay = _rendered_template("partials", "worktree-review-overlays.html")
         for html in (page, overlay):
             assert "selectedCommit.commit.provenance" in html
             assert "provenance.session_href" in html
