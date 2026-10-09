@@ -1163,6 +1163,7 @@ def cmd_read(args):
     """
     import json as _json
 
+    args.source = _qualify_bare_session_name(args.source)
     if _remote_session_tail(args.source, None, getattr(args, "max_chars", None)):
         return
 
@@ -1728,6 +1729,27 @@ def _remote_presence_row(name: str, machine: str) -> dict | None:
     return hits[0] if len(hits) == 1 else None
 
 
+def _qualify_bare_session_name(value: str) -> str:
+    """A bare session name that is not a session here but is exactly one
+    session on another fleet machine becomes that session's name@machine_pub;
+    anything else comes back unchanged. Two machines with the name: say so."""
+    if not value or "@" in value or not _looks_like_tmux_name(value):
+        return value
+    if _resolve_tmux_name_to_source_id(value):
+        return value
+    rows = (_dashboard_json("GET", "/api/sessions/presence") or {}).get("sessions") or []
+    hits = [row for row in rows
+            if str(row.get("session_id") or "").rpartition("@")[0] == value]
+    if len(hits) == 1:
+        return hits[0]["session_id"]
+    if len(hits) > 1:
+        names = ", ".join(f"{value}@{row.get('machine') or '?'}" for row in hits)
+        print(f"  \u2717 {value} is a session on more than one machine: {names}",
+              file=sys.stderr)
+        sys.exit(1)
+    return value
+
+
 def _remote_session_tail(value: str, n: int | None, max_chars: int | None) -> bool:
     """Print the last *n* turns (all fetched turns when None) of a session on
     another fleet machine, through the dashboard's remote tail. True when
@@ -1789,6 +1811,7 @@ def cmd_context(args):
     Accepts ``<turn>``, ``last`` (latest turn centered with --window), or
     ``last:N`` (last N turns of the source as a tail-read).
     """
+    args.source = _qualify_bare_session_name(args.source)
     if _remote_session_address(args.source):
         raw = args.turn
         if isinstance(raw, str) and raw.startswith("last:"):

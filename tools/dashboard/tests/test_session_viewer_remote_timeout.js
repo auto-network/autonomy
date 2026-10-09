@@ -73,7 +73,7 @@ function harness(replies) {
   store.isLive = true;
   store.entries.push({ type: 'assistant_text', content: 'already shown' });
   timers.length = 0;      // setup's own timers are not the retry's
-  return { viewer, store, timers, fetched };
+  return { viewer, store, timers, fetched, windowObj };
 }
 
 const TIMED_OUT = {
@@ -155,5 +155,32 @@ describe('the machine badge', () => {
     assert.equal(viewer.remoteMachine.name, 'sjc-2');
     viewer.sessionKey = 'auto-local';          // the viewer reused for a local session
     assert.equal(viewer.remoteMachine, null);
+  });
+});
+
+// Operator, 2026-10-09: copying a remote session's id put the whole machine
+// key on the clipboard; it copies name@<machine's name>, which CrossTalk takes.
+describe('copying a remote session id', () => {
+  function copied(viewer, windowObj) {
+    windowObj.ensureSessionMessages();      // defines window.sessionDisplayName
+    const got = [];
+    viewer._copyText = (text) => { got.push(text); return Promise.resolve(true); };
+    viewer._markCopied = () => {};
+    return got;
+  }
+
+  it('copies name@<machine name> once the machine is known', async () => {
+    const { viewer, store, windowObj } = harness([]);
+    viewer._applyTailPayload(store, ANSWERED);
+    const got = copied(viewer, windowObj);
+    await viewer.copyTmuxSession();
+    assert.deepEqual(got, ['auto-9@sjc-2']);
+  });
+
+  it('copies the full address until the machine name is known', async () => {
+    const { viewer, windowObj } = harness([]);
+    const got = copied(viewer, windowObj);
+    await viewer.copyTmuxSession();
+    assert.deepEqual(got, [ADDRESS]);
   });
 });

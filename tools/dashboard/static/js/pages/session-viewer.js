@@ -2162,7 +2162,11 @@
       },
 
       async copyTmuxSession() {
+        // name@<machine's name> (CrossTalk takes it), not name@<machine key>;
+        // the key only until the machine's name is known.
         var tmux = this._tmuxSession;
+        var shown = this._sessionDisplayName;
+        if (shown && shown.indexOf('@') !== -1) tmux = shown;
         if (!tmux) return;
         var copied = await this._copyText(tmux);
         if (!copied) {

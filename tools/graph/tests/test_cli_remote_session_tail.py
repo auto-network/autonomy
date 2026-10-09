@@ -162,3 +162,31 @@ def test_the_remote_tail_call_carries_the_longer_timeout(monkeypatch, capsys):
     cli.cmd_tail(argparse.Namespace(source="auto-0930-202034@SJC", n=1, max_chars=0,
                                     turn=None, window=0))
     assert seen[-1][1] == cli.REMOTE_TAIL_TIMEOUT_S
+
+
+# Operator, 2026-10-09: graph tail takes a session's name with or without its
+# machine; a bare name that is a session on exactly one other machine is that
+# session, and a name that is a session here stays local.
+def test_a_bare_name_on_one_other_machine_is_that_session(dashboard, capsys, monkeypatch):
+    calls, _ = dashboard
+    monkeypatch.setattr(cli, "_resolve_tmux_name_to_source_id", lambda name: None)
+    cli.cmd_tail(argparse.Namespace(source="auto-0930-202034", n=2, max_chars=0,
+                                    turn=None, window=0))
+    assert calls[-1] == (f"/api/session/autonomy-developer-opus/"
+                         f"auto-0930-202034%40{PUB}/tail?tail_entries=100")
+    assert "second answer" in capsys.readouterr().out
+
+
+def test_a_bare_name_that_is_a_session_here_stays_local(dashboard, monkeypatch):
+    monkeypatch.setattr(cli, "_resolve_tmux_name_to_source_id", lambda name: "abc123")
+    assert cli._qualify_bare_session_name("auto-0930-202034") == "auto-0930-202034"
+
+
+def test_a_bare_name_on_two_machines_names_both(monkeypatch, capsys):
+    other = "c2" * 32
+    monkeypatch.setattr(cli, "_resolve_tmux_name_to_source_id", lambda name: None)
+    monkeypatch.setattr(cli, "_dashboard_json", lambda *a, **kw: {"sessions": [
+        ROW, {**ROW, "session_id": f"auto-0930-202034@{other}", "machine": "SJC-3"}]})
+    with pytest.raises(SystemExit):
+        cli._qualify_bare_session_name("auto-0930-202034")
+    assert "auto-0930-202034@SJC, auto-0930-202034@SJC-3" in capsys.readouterr().err
