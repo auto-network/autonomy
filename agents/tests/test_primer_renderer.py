@@ -1525,6 +1525,10 @@ def test_the_primer_names_each_vault_link_by_path_never_a_value():
     assert "`/etc/autonomy/artifacts/docker-config.json` — Docker config" in out
     assert "`/etc/autonomy/artifacts/id_ed25519` — GitHub deploy key" in out
     assert "/run/secrets" in out and "mounted read-only" not in out
+    # An org session's bare `graph vault list` shows the personal store, which
+    # is empty to it; the primer names the --org form (2026-10-10).
+    assert re.search(r"`graph vault list --org \S+` shows this org's vault entries", out)
+    assert re.search(r"`graph vault read <name> --org \S+` releases one", out)
 
 
 def test_no_vault_links_and_no_env_render_no_environment_section():
