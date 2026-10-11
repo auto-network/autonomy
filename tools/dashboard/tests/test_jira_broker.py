@@ -477,6 +477,32 @@ def test_set_field_sends_adf_not_plain_string(jira_env, monkeypatch):
     assert isinstance(value, dict) and value["type"] == "doc"   # ADF, not a string
 
 
+def test_set_editable_field_sends_summary_as_string_and_description_as_adf(
+        jira_env, monkeypatch):
+    """Both report editmeta type "string", but Jira accepts only a plain
+    string for Summary and only ADF for Description."""
+    posted = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            return httpx.Response(200, json={"fields": {
+                "summary": {"name": "Summary",
+                            "schema": {"type": "string", "system": "summary"}},
+                "description": {"name": "Description",
+                                "schema": {"type": "string", "system": "description"}},
+            }})
+        posted.append(json.loads(request.content)["fields"])
+        return httpx.Response(204)
+
+    _mock(monkeypatch, handler)
+    cfg = api.JiraConfig.resolve()
+    assert api.set_editable_field(cfg, "ENT-1", "Summary", "New title\n") == {
+        "field_id": "summary"}
+    api.set_editable_field(cfg, "ENT-1", "Description", "Body text")
+    assert posted[0] == {"summary": "New title"}
+    assert posted[1]["description"]["type"] == "doc"
+
+
 def test_set_editable_field_coerces_fix_version_array(jira_env, monkeypatch):
     """Existing-ticket updates use editmeta to shape Fix Version correctly."""
     posted = {}

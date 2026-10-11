@@ -819,7 +819,8 @@ def set_editable_field(cfg: JiraConfig, key: str, field_reference: str,
     """Set an existing issue field using its editmeta schema.
 
     The existing ``jira-update`` contract treats string fields as rich text,
-    preserving Description/Confirm Plan/textarea behavior. Structured schemas
+    preserving Description/Confirm Plan/textarea behavior; Summary is the
+    exception and goes out as a plain string. Structured schemas
     reuse the same coercion as transition-screen fields: version/component
     arrays become ``[{"name": ...}]``, users resolve to ``accountId``, options
     become ``{"value": ...}``, and numeric fields become numbers.
@@ -832,13 +833,17 @@ def set_editable_field(cfg: JiraConfig, key: str, field_reference: str,
             f"changing the issue type of {key} is not a field edit — "
             "use jira-change-type (it resolves the type id and preflights "
             "valid targets)")
-    if field.get("type") not in {
+    if field["id"] == "summary":
+        # Summary is a plain string; unlike the "string" textareas, Jira
+        # rejects an ADF document for it.
+        coerced: Any = value.strip()
+    elif field.get("type") not in {
         "array", "option", "user", "version", "component",
         "priority", "resolution", "number",
     }:
         return set_field(cfg, key, field["id"], value)
-
-    coerced = _coerce_field_value(cfg, field, value.strip())
+    else:
+        coerced = _coerce_field_value(cfg, field, value.strip())
     with _client(cfg) as c:
         resp = c.put(
             f"/rest/api/3/issue/{key}",
