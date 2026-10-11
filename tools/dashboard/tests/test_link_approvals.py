@@ -709,3 +709,23 @@ def test_resolve_target_org_follow_titles_by_org():
     res = link_approvals._resolve_target("org:follow", ORG_UUID, ORG, {})
     assert res["error"] is None
     assert ORG in res["title"]
+
+
+@pytest.mark.parametrize("behind, code", [
+    (1, "authority_refused"),                            # past the ts gate
+    (ops.GRANT_CLOCK_SKEW_S + 1, "stale_envelope"),
+])
+def test_verify_tolerates_a_signing_clock_slightly_behind_the_grant(
+        monkeypatch, behind, code):
+    """The browser stamps ts and this machine stamps the Grant; an unlocked
+    approval signs ~250 ms after the Grant, so a phone clock a moment behind
+    must not read as an envelope signed before the Grant."""
+    granted_at = 1_791_000_000.2
+    envelope = {"ts": int(granted_at) - behind}
+    monkeypatch.setattr(link_approvals, "_envelope_and_subject",
+                        lambda decision: (envelope, {"id": "p"}, None))
+    monkeypatch.setattr(link_approvals, "_load_binding", lambda org: (None, "no binding"))
+    with pytest.raises(ops.LinkOperationError) as exc:
+        ops.verify("publish", {"org": ORG, "target_type": "present"}, {},
+                   {"envelope": envelope}, not_before=granted_at)
+    assert exc.value.code == code

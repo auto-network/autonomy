@@ -203,6 +203,13 @@ def signing_view(request: dict, staged: dict) -> dict:
 # ── verification: today's local authority, against the frozen request ────
 
 
+#: How far behind this machine's clock the signing browser's clock may be.
+#: ``ts`` is stamped by the browser and ``not_before`` by this machine, and an
+#: already-unlocked approval signs within a fraction of a second of its Grant,
+#: so a phone even a few hundred milliseconds behind was refused as stale.
+GRANT_CLOCK_SKEW_S = 30
+
+
 def verify(op: str, request: dict, staged: dict, body: Any, *, not_before: float) -> tuple[dict, str]:
     """Check one signed operation body; return (decision, persona_pub).
 
@@ -219,7 +226,7 @@ def verify(op: str, request: dict, staged: dict, body: Any, *, not_before: float
     if error:
         raise LinkOperationError("authority_refused", error)
     ts = envelope.get("ts")
-    if type(ts) is not int or ts < int(not_before):
+    if type(ts) is not int or ts < int(not_before) - GRANT_CLOCK_SKEW_S:
         raise LinkOperationError("stale_envelope")
     org = request.get("org")
     binding, binding_error = links._load_binding(org)
