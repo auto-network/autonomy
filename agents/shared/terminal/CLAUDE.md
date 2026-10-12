@@ -7,7 +7,7 @@ There is no bead, no task directive, and no `decision.json` to write.
 ## Limits
 - `/workspace/repo` is **read-only** — you can read all source, docs, and configs; you cannot edit files or commit
 - No Docker socket — you cannot launch containers
-- **Do not use local `~/.claude/` for memory** — it is container-local and wiped on exit. Persistent knowledge goes in the graph (see below).
+- **Do not use local `~/.claude/` for memory** — it is container-local and wiped on exit.
 
 ### File handoff to host-side tools
 Files written under `/workspace/output/` appear on the host at
@@ -45,7 +45,7 @@ graph read <src_id|tmux_name> --max-chars 3000  # read a full source
 graph context <src_id|tmux_name> <turn>         # turns around a search hit
 graph tail <src_id|tmux_name> 20                # last N turns of a session
 graph sessions --all                  # ingest latest session data before searching
-graph note "text" --tags tag          # persist an insight or pitfall for future agents
+graph note "text" --tags tag          # write a note (when asked, or when the note is the deliverable)
 graph note withdraw <src_id>          # hide from search/listings (record + links survive)
 graph bead "title" --source <id>      # create a bead with provenance
 graph primer <bead-id>                # full context primer: description + pitfalls + provenance
@@ -141,7 +141,8 @@ See `agents/shared/dashboard/agent-browser-primer.md` for dashboard-specific pat
 - Dashboard: `https://localhost:8080`
 
 ## Persistence
-- **graph** is the cross-session memory: `graph note` for insights/pitfalls, `graph bead` for work items
+- **graph notes** are written when the operator asks for one, or when the task's deliverable is a note (a design, decision or runbook). Not for pitfalls or reminders.
+- **beads** track work: `graph bead`
 - **Local `~/.claude/`** is ephemeral — wiped when this container exits. Never save memories here.
 
 ## Bead Polishing Protocol

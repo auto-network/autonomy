@@ -71,13 +71,13 @@ NFS cannot provide — and concurrent writers to one database remain a bad idea.
 ## Limits
 - All mounted repos are **read-only** — you can read source, docs, and configs but cannot edit files or commit from this session
 - No Docker socket to the host — you cannot launch containers on the host
-- **Do not use local `~/.claude/` for memory** — it is container-local and wiped on exit. Persistent knowledge goes in the graph (see below).
+- **Do not use local `~/.claude/` for memory** — it is container-local and wiped on exit.
 {% else %}
 ## Editing and Committing
 - Writable repos above are mounted as per-session git worktrees on a branch named `session/<session>`
 - Edit freely and commit normally — the host picks up your commits when the session ends
 - Push to remotes only when the user explicitly asks
-- **Do not use local `~/.claude/` for memory** — it is container-local and wiped on exit. Persistent knowledge goes in the graph (see below).
+- **Do not use local `~/.claude/` for memory** — it is container-local and wiped on exit.
 
 ### Pulling fresh `{{ target_branch_default | default('master') }}` from host
 Your worktree fetches from a managed clone (`data/repos/.../<repo>.git`) that the host owns. When other beads merge to host master, the managed clone does **not** auto-update — it lags until either you push to GitHub origin (we don't, on every merge) or the host runs a sync. If your fetch can't see commits the host says are merged, the clone is stale.
@@ -213,7 +213,7 @@ graph tail <src_id|tmux_name> 20                # last N turns of a session
 graph sessions --all                  # ingest latest session data before searching
 graph sessions --status               # live session table (SOURCE column gives the id)
 graph sessions --status --topics      # same, with topic lines under each row
-graph note "text" --tags tag          # persist an insight or pitfall for future agents
+graph note "text" --tags tag          # write a note (when asked, or when the note is the deliverable)
 graph notes --since 1h                # recent notes by time
 graph bead "title" --source <id>      # create a bead with provenance
 graph primer <bead-id>                # full context primer: description + pitfalls + provenance
@@ -534,7 +534,8 @@ the org.
 {% endif %}
 
 ## Persistence
-- **graph** is the cross-session memory: `graph note` for insights/pitfalls, `graph bead` for work items
+- **graph notes** are written when the operator asks for one, or when the task's deliverable is a note (a design, decision or runbook). Not for pitfalls or reminders.
+- **beads** track work: `graph bead`
 - **Local `~/.claude/`** is ephemeral — wiped when this container exits. Never save memories here.
 
 ## Platform Baseline

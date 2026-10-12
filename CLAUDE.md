@@ -52,7 +52,7 @@ Each tool has a `TOOL.md` describing its purpose, usage, and architecture.
 | `graph sources` | List sources | `graph sources --type docs` |
 | `graph sources --verbose` | List sources with file paths | `graph sources -v --limit 5` |
 | `graph attention` | Show human input chronologically | `graph attention --last 10` |
-| `graph note "text"` | Drop a searchable trail marker | `graph note "pitfall: X breaks Y" --tags pitfall` |
+| `graph note "text"` | Write a note — only when asked, or when the note is the deliverable (a design, decision or runbook) | `graph note -c - --tags design < decision.md` |
 | `graph note "text" --attach <file>` | Create note with file attachment | `graph note "Screenshot: ![desc]({1})" --attach /tmp/shot.png` |
 | `graph note -c - --attach ...` | Multi-attachment note (use `![alt]({1})`, `![alt]({2})`) | `graph note -c - --attach img1.png --attach img2.png < note.txt` |
 | `graph attach <file>` | Store file as graph attachment | `graph attach /tmp/screenshot.png --source 7bf1d812 --turn 5` |
@@ -155,11 +155,6 @@ graph search "the key phrase"                 # find the turn
 graph bead "Title" -p 1 \                     # create bead with provenance
   --source <src_id> --turns <N> \
   -d - < /tmp/desc.txt                         # use -d - for long descriptions (avoids shell quoting)
-```
-
-### When you learn a pitfall or operational insight
-```bash
-graph note "description of the pitfall" --tags pitfall,topic
 ```
 
 ### When updating a living note

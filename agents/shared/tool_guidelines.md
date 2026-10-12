@@ -392,7 +392,6 @@ Note creation and update commands auto-save to `/tmp/graph-notes/{source_id}.md`
 - Work in `/workspace/repo` — edit files, commit your changes
 - Write decision and reports to `/workspace/output/` — this persists after container exit
 - Complete the prior-art gate before building non-trivial architecture
-- Drop trail markers — `graph note` for pitfalls, insights, operational discoveries
 - Commit your work — the dispatcher records your commit hash on the bead
 - Stay focused — complete the assigned bead, don't scope-creep
 - Report blockers — if you can't proceed, write a BLOCKED decision with details
