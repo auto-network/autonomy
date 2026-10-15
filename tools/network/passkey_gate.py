@@ -237,15 +237,20 @@ class GateApp:
     @staticmethod
     def _rp_for(record: dict, host: str) -> str | None:
         """The relying party a login at *host* asserts under: the shared
-        suffix when a passkey is enrolled for it, else the host itself when a
-        passkey was enrolled for that exact name (a dashboard-only enrolment
-        from before services), else None (nothing enrolled for this host)."""
+        suffix when a passkey is enrolled for it, else the tightest registered
+        relying party that covers the host (a custom zone's suffix, or the
+        exact name of a dashboard-only enrolment from before services), else
+        None (nothing enrolled for this host)."""
         shared = record.get("rp_id") or ""
         registered = {str(row.get("rp_id") or shared) for row in record.get("credentials") or []}
         if shared and _rp_covers(shared, host) and shared in registered:
             return shared
-        if host in registered:
-            return host
+        # A passkey enrolled at a host outside the shared suffix (a custom
+        # zone) is registered for that host's own suffix; the tightest one
+        # that covers this host wins.
+        for rp_id in sorted(registered, key=len, reverse=True):
+            if _rp_covers(rp_id, host):
+                return rp_id
         return None
 
     def _redirect_target(self, record: dict, rd: str | None) -> str:
@@ -378,6 +383,13 @@ class GateApp:
             return JSONResponse({"ok": False, "error": "gate is not configured"}, status_code=503)
         if origin is None:
             return JSONResponse({"ok": False, "error": "this address is not behind the gate"}, status_code=403)
+        # The shared suffix covers the dashboard route and the services beside
+        # it; a host outside it (a custom zone such as
+        # jeremy.autonomy.example.com) registers under its own suffix, or the
+        # browser refuses the ceremony.
+        host = self._request_host(request)
+        if not _rp_covers(rp_id, host):
+            rp_id = gate_rp_id(host)
         exclude = []
         for row in record.get("credentials") or []:
             try:

@@ -322,7 +322,8 @@ def projection(hostname: str, dashboard_upstream: str, gated_hosts: tuple[str, .
     operator's own suffix (helper.gate_rp_id), so one enrolled passkey covers
     the dashboard route and every Personal service in ``gated_hosts``
     (auto-z98nc); a passkey enrolled for the dashboard hostname alone, from
-    before services, still opens that one host."""
+    before services, still opens that one host, and one enrolled at a host in
+    a custom zone (registered for the zone's suffix) opens the zone's hosts."""
     payload = record()
     enrollment = payload.get("enrollment") or None
     rp_id = helper.gate_rp_id(hostname)
@@ -337,7 +338,8 @@ def projection(hostname: str, dashboard_upstream: str, gated_hosts: tuple[str, .
              "sign_count": int(row.get("sign_count") or 0), "transports": row.get("transports") or [],
              "rp_id": row.get("rp_id")}
             for row in payload.get("credentials") or []
-            if row.get("rp_id") == rp_id or row.get("rp_id") in hosts
+            if row.get("rp_id") == rp_id
+            or any(helper._rp_covers(row.get("rp_id") or "", host) for host in hosts)
         ],
         "enrollment": (
             {"open": True, "token_sha256": enrollment["token_sha256"], "expires_at": enrollment["expires_at"]}

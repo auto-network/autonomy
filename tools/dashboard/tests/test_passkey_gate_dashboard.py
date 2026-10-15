@@ -324,3 +324,15 @@ def test_the_projection_covers_every_gated_host_under_the_shared_relying_party(g
     written = json.loads((passkey_gate.runtime_dir() / "gate.json").read_text())
     assert written["origins"] == projection["origins"] and materialized.helper_id == "dashboard-passkey"
     assert passkey_gate._last_materialization["gated_hosts"] == (docs,)
+
+
+def test_a_passkey_enrolled_in_a_custom_zone_survives_the_projection(gate_env):
+    """A dashboard published under a custom zone registers its passkey for
+    the zone's suffix (neither the shared suffix nor a gated hostname); the
+    rewritten projection must keep it for the zone's hosts and only then."""
+    zone_host = "jeremy.autonomy.example.com"
+    minted = passkey_gate.open_enrollment(opened_by="test")
+    passkey_gate.register_credential(_credential(token=minted["token"], credential_id="em9uZQ", rp_id="autonomy.example.com"))
+    kept = passkey_gate.projection(HOST, "172.16.0.9:8081", (zone_host,))
+    assert [(c["credential_id"], c["rp_id"]) for c in kept["credentials"]] == [("em9uZQ", "autonomy.example.com")]
+    assert passkey_gate.projection(HOST, "172.16.0.9:8081")["credentials"] == []

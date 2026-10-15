@@ -385,6 +385,42 @@ def test_a_passkey_enrolled_for_the_dashboard_hostname_alone_opens_only_the_dash
     assert refused.status_code == 409 and "no passkey is enrolled for this address" in refused.json()["error"]
 
 
+ZONE = "autonomy.example.com"
+ZONE_HOST = "jeremy." + ZONE
+ZONE_ORIGIN = f"https://{ZONE_HOST}"
+
+
+def test_a_passkey_enrolled_at_a_custom_zone_host_is_registered_for_the_zone_and_opens_it(runtime, dashboard):
+    """The dashboard published under a custom zone sits outside the shared
+    suffix: its passkey registers for the zone (the browser refuses any other
+    relying party there) and signs in there, not at the relay address."""
+    calls, post = dashboard
+    _write_shared_record(runtime, credentials=[], origins=(ORIGIN, ZONE_ORIGIN), enrollment={
+        "open": True, "token_sha256": gate.token_sha256(TOKEN), "expires_at": time.time() + 600})
+    key = ec.generate_private_key(ec.SECP256R1())
+    at_zone = TestClient(gate.build_app(runtime, post_dashboard=post), base_url=ZONE_ORIGIN)
+    options = at_zone.post("/oauth2/enroll/options", json={"token": TOKEN}).json()["options"]
+    assert options["rp"]["id"] == ZONE
+    registered = at_zone.post("/oauth2/enroll/verify", json={
+        "token": TOKEN, "credential": _attestation(key, options["challenge"], rp_id=ZONE, origin=ZONE_ORIGIN)})
+    assert registered.status_code == 200, registered.text
+    saved = calls[-1][2]
+    assert saved["rp_id"] == ZONE
+    _write_shared_record(runtime, credentials=[{
+        "credential_id": saved["credential_id"], "public_key": saved["public_key"],
+        "sign_count": 0, "transports": saved["transports"], "rp_id": ZONE}],
+        origins=(ORIGIN, ZONE_ORIGIN), enrollment=None)
+    fresh = TestClient(gate.build_app(runtime, post_dashboard=post), base_url=ZONE_ORIGIN)
+    options = fresh.post("/oauth2/login/options", json={}).json()["options"]
+    assert options["rpId"] == ZONE
+    assert fresh.post("/oauth2/login/verify", json={
+        "credential": _assertion(key, options["challenge"], rp_id=ZONE, origin=ZONE_ORIGIN, sign_count=1)}).status_code == 200
+    assert fresh.get("/oauth2/auth").status_code == 200
+    # The relay address is outside the zone: nothing is enrolled for it.
+    at_relay = _client(runtime, post)
+    assert at_relay.post("/oauth2/login/options", json={}).status_code == 409
+
+
 def test_a_host_the_gate_does_not_stand_in_front_of_gets_no_ceremony(runtime, dashboard):
     calls, post = dashboard
     _write_shared_record(runtime, credentials=[{
