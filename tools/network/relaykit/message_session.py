@@ -150,9 +150,23 @@ class RequestBody:
     def __init__(self):
         self._items: asyncio.Queue = asyncio.Queue()
         self.ended = False
+        self._discarding = False
 
     def _put(self, chunk: bytes, final: bool) -> None:
+        if self._discarding:
+            return
         self._items.put_nowait((chunk, final))
+
+    def discard(self) -> None:
+        """Drop what arrived and whatever is still to arrive. For a body
+        nothing reads any more -- its request was refused, or the route that
+        would have read it is over -- holding the rest would only let a
+        sender fill memory. The id stays known until the body's ``end`` so
+        late chunks are routed here and dropped, never read as a new
+        request."""
+        self._discarding = True
+        while not self._items.empty():
+            self._items.get_nowait()
 
     def _fail(self, exc: Exception) -> None:
         self._items.put_nowait(exc)
@@ -365,6 +379,9 @@ class TaggedRequests:
         else:
             self.in_flight[request_id] = asyncio.get_running_loop().create_task(
                 self._serve(request_id, body))
+            return True
+        if incoming is not None:
+            incoming.discard()      # refused: its body still arriving is dropped
         return True
 
     async def aclose(self) -> None:

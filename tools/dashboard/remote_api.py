@@ -64,6 +64,11 @@ DISPATCH_TIMEOUT_S = 30.0
 #: connection before the app is held back.
 BODY_PIECE_BYTES = 192 * 1024
 BODY_QUEUE_PIECES = 8
+#: The largest request body a route takes unless its rule says otherwise
+#: (``max_body``). A JSON route reads its body whole, so this bounds what a
+#: remote caller can make this dashboard hold for one request; a route that
+#: reads its body as a stream (an upload) declares ``max_body=None``.
+MAX_BODY_BYTES = 180 * 1024
 
 ROUTE_NOT_REMOTE = "route-not-remote"
 SCOPE_REFUSED = "remote-scope-refused"
@@ -71,6 +76,7 @@ NO_SUCH_SESSION = "no-such-session"
 RUNNER_NOT_OFFERED = "runner-not-offered"
 NOT_OWNER = "not-owner"
 BAD_REQUEST = "remote-request-malformed"
+BODY_TOO_LARGE = "remote-body-too-large"
 DISPATCH_TIMEOUT = "remote-dispatch-timeout"
 DISPATCH_FAILED = "remote-dispatch-failed"
 #: The far machine answered with one message, not a streamed response: it
@@ -106,6 +112,9 @@ class RemoteRule:
     #: call too (the operator's same-origin mutation guard) names it here;
     #: the far side then knows the check ran where the caller is.
     forward_guard: object = None
+    #: Bound on the request body in bytes (:data:`MAX_BODY_BYTES`); None for
+    #: a route that reads its body as a stream and never holds it whole.
+    max_body: int | None = MAX_BODY_BYTES
 
 
 @dataclass(frozen=True)
@@ -284,8 +293,9 @@ async def call(target: tuple[str, object], method: str, path: str, *, query: str
     ``(record, pieces)``, the reply record (``result: {status, headers}``,
     or a typed refusal) and the response body as it arrives (None on a
     refusal). *body* (bytes, or an async iterator of bytes) is the request
-    body, streamed after the request as bounded chunks on its id, so it has
-    no size limit of its own (graph://9642ab99-bae, streamed request bodies).
+    body, streamed after the request as bounded chunks on its id, bounded
+    only by the far route's ``max_body`` (graph://9642ab99-bae, streamed
+    request bodies).
     The one way this machine calls a route on another."""
     from tools.dashboard import member_message_client, session_control_client
 
@@ -332,7 +342,8 @@ async def call_json(target: tuple[str, object], method: str, path: str,
 def refused_response(record: dict) -> JSONResponse:
     """A refused call as this machine's HTTP reply."""
     refusal = record.get("refusal")
-    status = 404 if refusal in (ROUTE_NOT_REMOTE, NO_SUCH_SESSION) else 502
+    status = (404 if refusal in (ROUTE_NOT_REMOTE, NO_SUCH_SESSION)
+              else 413 if refusal == BODY_TOO_LARGE else 502)
     return JSONResponse({"error": record.get("detail") or refusal,
                          "refusal": refusal, "at": record.get("at")}, status_code=status)
 
@@ -444,7 +455,8 @@ def _forward_guarded(rule: RemoteRule, request: Request) -> Response | None:
 
 def remote(*kinds: str, session_field: str | None = None,
            check_is_runner: bool = False, check_is_owner: bool = False, present=None,
-           org_bound_forward: bool = True, org_scoped: bool = False, forward_guard=None):
+           org_bound_forward: bool = True, org_scoped: bool = False, forward_guard=None,
+           max_body: int | None = MAX_BODY_BYTES):
     if not kinds or any(k not in (FLEET, ORG) for k in kinds):
         raise ValueError("remote() takes 'fleet' and/or 'org'")
     if check_is_owner and not session_field:
@@ -452,7 +464,7 @@ def remote(*kinds: str, session_field: str | None = None,
     if org_scoped and ORG not in kinds:
         raise ValueError("org_scoped needs the 'org' kind")
     rule = RemoteRule(tuple(kinds), session_field, check_is_runner, check_is_owner, present,
-                      org_bound_forward, org_scoped, forward_guard)
+                      org_bound_forward, org_scoped, forward_guard, max_body)
 
     def decorate(fn):
         @functools.wraps(fn)
@@ -593,11 +605,28 @@ async def enforce(rule: RemoteRule, request: Request, caller: RemoteCaller) -> R
 # ── the receiver's side: the ``api`` op ────────────────────────────────────
 
 
+def _discard(request_body) -> None:
+    """Nothing will read *request_body* any more (the request was refused,
+    or its route is over): what arrived and what is still arriving is
+    dropped at the channel rather than held (RequestBody.discard)."""
+    discard = getattr(request_body, "discard", None)
+    if discard is not None:
+        discard()
+
+
 async def dispatch(app, payload: dict, caller: RemoteCaller, request_body=None):
     """Run one forwarded request through *app* as *caller*: a refusal record,
     or, once the app has started its response, that response streamed
     (:class:`_StreamedResponse`). *request_body* is the request's body as it
-    arrives (message_session.RequestBody), fed to the app's ``receive``."""
+    arrives (message_session.RequestBody), fed to the app's ``receive``; a
+    refused request's body is discarded as it arrives."""
+    reply = await _dispatch(app, payload, caller, request_body)
+    if isinstance(reply, dict):
+        _discard(request_body)
+    return reply
+
+
+async def _dispatch(app, payload: dict, caller: RemoteCaller, request_body=None):
     from tools.dashboard import session_control_client as scc
 
     method, path = payload.get("method"), payload.get("path")
@@ -624,7 +653,7 @@ async def dispatch(app, payload: dict, caller: RemoteCaller, request_body=None):
         return scc.refusal(SCOPE_REFUSED,
                            f"{method} {path} is not open to an organization-scoped caller")
 
-    reply = _StreamedResponse(app, scope, request_body)
+    reply = _StreamedResponse(app, scope, request_body, max_body=rule.max_body)
     refused = await reply.start()
     logger.info("remote api %s %s from %s %s -> %s", method, path, caller.kind,
                 (caller.persona or caller.machine_pub)[:12],
@@ -644,10 +673,15 @@ class _StreamedResponse:
 
     live = True
 
-    def __init__(self, app, scope: dict, body=None):
+    def __init__(self, app, scope: dict, body=None, *, max_body: int | None = MAX_BODY_BYTES):
         """*body*: the request body, as an async iterator of chunks, or
-        None for none."""
+        None for none. *max_body*: the most of it the app may be given
+        (:class:`RemoteRule` ``max_body``); None for no bound."""
         self._app, self._scope, self._body = app, scope, body
+        self._max_body = max_body
+        #: Set once the body passed *max_body*: the request is refused
+        #: whatever the app then does with the error.
+        self._too_large = False
         self._started: asyncio.Future | None = None
         #: Body pieces in order; None marks the end, an exception a failure.
         self._pieces: asyncio.Queue = asyncio.Queue(maxsize=BODY_QUEUE_PIECES)
@@ -668,6 +702,10 @@ class _StreamedResponse:
         except asyncio.TimeoutError:
             await self._stop()
             return scc.refusal(DISPATCH_TIMEOUT, f"no response within {DISPATCH_TIMEOUT_S:.0f}s")
+        except _TooLarge:
+            await self._stop()
+            return scc.refusal(BODY_TOO_LARGE,
+                               f"the request body exceeds {self._max_body} bytes")
         except Exception as exc:
             await self._stop()
             return scc.refusal(DISPATCH_FAILED, type(exc).__name__)
@@ -676,15 +714,23 @@ class _StreamedResponse:
     async def _run(self) -> None:
         chunks = aiter(self._body) if self._body is not None else None
         delivered = False
+        received = 0
 
         async def receive():
-            nonlocal delivered, chunks
+            nonlocal delivered, chunks, received
             if chunks is not None:
                 try:
-                    return {"type": "http.request", "body": await anext(chunks),
-                            "more_body": True}
+                    chunk = await anext(chunks)
                 except StopAsyncIteration:
                     chunks = None
+                else:
+                    received += len(chunk)
+                    if self._max_body is not None and received > self._max_body:
+                        # Nothing past the cap is pulled from the stream;
+                        # what is still arriving is dropped at the channel.
+                        self._too_large = True
+                        raise _TooLarge()
+                    return {"type": "http.request", "body": chunk, "more_body": True}
             if not delivered:
                 delivered = True
                 return {"type": "http.request", "body": b"", "more_body": False}
@@ -692,6 +738,8 @@ class _StreamedResponse:
             return {"type": "http.disconnect"}
 
         async def send(message):
+            if self._too_large:
+                return      # whatever the app answers to the error, the request is refused
             if message["type"] == "http.response.start":
                 self.status = message["status"]
                 self.headers = {k.decode("latin-1"): v.decode("latin-1")
@@ -706,18 +754,23 @@ class _StreamedResponse:
                 if not message.get("more_body", False):
                     await self._pieces.put(None)
 
+        failure = None
         try:
             await self._app(self._scope, receive, send)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
+            failure = exc
+        if self._too_large:
+            failure = _TooLarge()
+        elif failure is None and not self._started.done():
+            failure = RuntimeError("the app sent no response")
+        if failure is not None:
             if not self._started.done():
-                self._started.set_exception(exc)
+                self._started.set_exception(failure)
             else:
-                await self._pieces.put(exc)
+                await self._pieces.put(failure)
             return
-        if not self._started.done():
-            self._started.set_exception(RuntimeError("the app sent no response"))
         await self._pieces.put(None)
 
     def __aiter__(self):
@@ -741,7 +794,8 @@ class _StreamedResponse:
 
     async def _stop(self) -> None:
         """The reply ended, or the caller went away: the app sees the
-        client disconnect, and is cancelled if it does not finish."""
+        client disconnect, and is cancelled if it does not finish. The
+        request body it did not read is dropped from here on."""
         self._gone.set()
         task = self._task
         if task is not None and not task.done():
@@ -750,6 +804,11 @@ class _StreamedResponse:
             except (asyncio.TimeoutError, Exception):
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
+        _discard(self._body)
+
+
+class _TooLarge(Exception):
+    """The request body passed the route's ``max_body``."""
 
 
 def fleet_op(app):

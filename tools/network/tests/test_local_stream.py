@@ -369,3 +369,47 @@ def test_a_late_chunk_after_an_early_reply_is_not_a_new_request():
             await _stop(a, b, tasks)
 
     asyncio.run(scenario())
+
+
+def test_a_body_arriving_for_a_refused_request_is_dropped_not_held():
+    """A request the loop refused (at the cap) keeps its id so the chunks
+    still arriving are not new requests, but holds none of them: a sender
+    cannot fill memory with a body nobody reads."""
+    import json
+
+    from tools.network.relaykit.connector import (
+        REFUSAL_REQUESTS_AT_CAP,
+        split_request_id,
+        tag_message,
+    )
+
+    async def scenario():
+        sent, calls, hold = [], [], asyncio.Event()
+
+        async def send_message(message, end):
+            sent.append(message)
+
+        async def handler(_token, message):
+            calls.append(bytes(message))
+            await hold.wait()
+            return b"answered"
+
+        serving = message_session.TaggedRequests(send_message, handler, token="t", cap=1)
+        held, refused = b"\x00" * 7 + b"\x01", b"\x00" * 7 + b"\x02"
+        await serving.accept(tag_message(held, b"hold"))             # takes the one slot
+        await serving.accept(tag_message(refused, b"upload"), final=False)
+        record = json.loads(split_request_id(sent[-1])[1])
+        assert record["refusal"] == REFUSAL_REQUESTS_AT_CAP
+        for _ in range(100):
+            await serving.accept(tag_message(refused, b"y" * 65536), final=False)
+        assert serving.incoming[refused]._items.qsize() == 0
+        await serving.accept(tag_message(refused, b""), final=True)
+        assert refused not in serving.incoming and calls == [b"hold"]
+        hold.set()
+        for _ in range(100):
+            if not serving.in_flight:
+                break
+            await asyncio.sleep(0.01)
+        assert not serving.in_flight
+
+    asyncio.run(scenario())

@@ -42,6 +42,30 @@ async def launch(request: Request):
     return JSONResponse({"launched": True})
 
 
+@remote_api.remote("fleet", "org")
+async def size(request: Request):
+    return JSONResponse({"size": len(await request.body())})
+
+
+@remote_api.remote("fleet", "org")
+async def lenient(request: Request):
+    """A route that answers whatever reading its body raises (the common
+    ``try: await request.json() except Exception: return 400`` shape)."""
+    try:
+        body = await request.body()
+    except Exception:
+        return JSONResponse({"error": "bad body"}, status_code=400)
+    return JSONResponse({"size": len(body)})
+
+
+@remote_api.remote("fleet", "org", max_body=None)
+async def sink(request: Request):
+    total = 0
+    async for chunk in request.stream():
+        total += len(chunk)
+    return JSONResponse({"size": total})
+
+
 async def plain(request: Request):
     return JSONResponse({"ran": "plain"})
 
@@ -62,6 +86,9 @@ APP = Starlette(routes=[
     Route("/api/terminal/{id}/kill", stop, methods=["POST"]),
     Route("/api/session/send", send, methods=["POST"]),
     Route("/api/session/create", launch, methods=["POST"]),
+    Route("/api/size", size, methods=["POST"]),
+    Route("/api/lenient", lenient, methods=["POST"]),
+    Route("/api/sink", sink, methods=["POST"]),
     Route("/api/plain", plain),
 ], middleware=[Middleware(remote_api.RemoteTargetGuard)])
 
@@ -82,8 +109,10 @@ def _dispatch(method, path, caller, body=b"", headers=None):
     payload = {"method": method, "path": path, "query": "", "headers": headers or {}}
 
     async def run():
-        return await _collect(await remote_api.dispatch(
-            APP, payload, caller, body_chunks(body) if body else None))
+        # A RequestBody is handed over as the channel would; anything else
+        # (bytes, an async iterator) as bounded chunks.
+        chunks = body if hasattr(body, "discard") else (body_chunks(body) if body else None)
+        return await _collect(await remote_api.dispatch(APP, payload, caller, chunks))
 
     return asyncio.run(run())
 
@@ -325,3 +354,90 @@ def test_a_route_that_does_not_start_its_response_in_time_is_refused(monkeypatch
         return await remote_api._StreamedResponse(stuck, {}, b"").start()
 
     assert asyncio.run(run())["refusal"] == remote_api.DISPATCH_TIMEOUT
+
+
+# ── the request body's bound ────────────────────────────────────────────────
+
+PIECE = 64 * 1024
+
+
+def _counted(total: int):
+    """*total* bytes as PIECE-sized chunks, counting how many the receiver
+    pulled: what the far caller had to send and this side had to hold."""
+    pulled = {"n": 0}
+
+    async def chunks():
+        for at in range(0, total, PIECE):
+            pulled["n"] += 1
+            yield b"x" * min(PIECE, total - at)
+
+    return chunks(), pulled
+
+
+def _arrived(total: int):
+    """A body of *total* bytes that has all arrived at the channel already
+    (a fast sender), as the channel hands it to dispatch."""
+    from tools.network.relaykit.message_session import RequestBody
+
+    body = RequestBody()
+    for at in range(0, total, PIECE):
+        body._put(b"x" * min(PIECE, total - at), at + PIECE >= total)
+    return body
+
+
+def test_a_body_over_the_cap_is_refused_and_not_pulled_past_it():
+    chunks, pulled = _counted(4 * 1024 * 1024)
+    reply = _dispatch("POST", "/api/size", MEMBER, body=chunks)
+    assert reply["refusal"] == remote_api.BODY_TOO_LARGE
+    assert remote_api.refused_response(reply).status_code == 413
+    # The chunk that crossed the cap was the last one pulled; the rest of
+    # the 4 MiB was never taken from the stream.
+    assert pulled["n"] == remote_api.MAX_BODY_BYTES // PIECE + 1
+
+
+def test_a_body_over_the_cap_that_already_arrived_is_dropped_not_held():
+    body = _arrived(4 * 1024 * 1024)
+    reply = _dispatch("POST", "/api/size", MEMBER, body=body)
+    assert reply["refusal"] == remote_api.BODY_TOO_LARGE
+    assert body._items.qsize() == 0            # what had queued up is freed
+    body._put(b"x" * PIECE, False)
+    assert body._items.qsize() == 0            # and what still arrives is dropped
+
+
+def test_a_route_that_swallows_the_error_is_still_refused():
+    chunks, pulled = _counted(4 * 1024 * 1024)
+    reply = _dispatch("POST", "/api/lenient", MEMBER, body=chunks)
+    assert reply["refusal"] == remote_api.BODY_TOO_LARGE
+    assert pulled["n"] == remote_api.MAX_BODY_BYTES // PIECE + 1
+
+
+def test_a_body_up_to_the_cap_arrives_whole():
+    at_cap = remote_api.MAX_BODY_BYTES
+    assert _result(_dispatch("POST", "/api/size", MEMBER, body=_arrived(at_cap))) == (
+        200, {"size": at_cap})
+    assert _result(_dispatch("POST", "/api/lenient", MEMBER, body=b"x" * 1000)) == (
+        200, {"size": 1000})
+
+
+def test_a_streaming_route_declares_itself_unbounded():
+    chunks, pulled = _counted(4 * 1024 * 1024)
+    assert _result(_dispatch("POST", "/api/sink", MEMBER, body=chunks)) == (
+        200, {"size": 4 * 1024 * 1024})
+    assert pulled["n"] == 64
+    assert remote_api.rule_of(sink).max_body is None
+    assert remote_api.rule_of(size).max_body == remote_api.MAX_BODY_BYTES
+
+
+def test_the_body_of_a_refused_or_unread_request_is_dropped():
+    # Refused before any route runs: the body is never read, so it is dropped.
+    body = _arrived(PIECE)
+    reply = _dispatch("GET", "/api/plain", FLEET, body=body)
+    assert reply["refusal"] == remote_api.ROUTE_NOT_REMOTE
+    body._put(b"x" * PIECE, False)
+    assert body._items.qsize() == 0
+    # A route that answers without reading its body: dropped once it is over.
+    body = _arrived(10 * PIECE)
+    assert _result(_dispatch("GET", "/api/limits", FLEET, body=body)) == (200, {"ran": "fleet_only"})
+    assert body._items.qsize() == 0
+    body._put(b"x" * PIECE, False)
+    assert body._items.qsize() == 0

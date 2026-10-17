@@ -13172,7 +13172,8 @@ async def api_upload(request):
                                 tmux_session=(form.get("tmux_session") or "").strip())
 
 
-@remote_api.remote("fleet", "org", session_field="tmux_name", check_is_owner=True)
+@remote_api.remote("fleet", "org", session_field="tmux_name", check_is_owner=True,
+                   max_body=None)
 async def api_session_upload(request):
     """POST /api/session/{tmux_name}/upload -- attach files to a session.
 

@@ -82,7 +82,7 @@ async def events(request: Request):
 upload_state: dict = {"received": 0, "stopped": None}
 
 
-@remote_api.remote("fleet", "org")
+@remote_api.remote("fleet", "org", max_body=None)
 async def upload(request: Request):
     digest, size = hashlib.sha256(), 0
     try:
