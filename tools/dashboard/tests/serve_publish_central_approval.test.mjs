@@ -50,6 +50,7 @@ test('a re-point names where the link points today',async()=>{
   assert.equal(q('#title').textContent,'Re-point this link?');
   assert.match(q('#facts').textContent,/Currently points atauto-1015-090000 · port 8000 · Only you \(personal passkey\)/);
   assert.deepEqual(servePublishFacts({...review,access_mode:'oidc',change:'widen'})[2],['Access','Organization members (OIDC)']);
+  assert.deepEqual(servePublishFacts({...review,reserved:true})[3],['Currently','Name reserved, bound to nothing']);
 });
 
 test('allowing grants with an empty decision',async()=>{

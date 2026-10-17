@@ -86,7 +86,7 @@ APPLICATION_SCOPE = "links"
 RENDERER_ID = "approval.serve_publish.review"
 CONSUMER_ID = "serve_publish.local_publication.v1"
 _DESTINATION_DOMAIN = b"dashboard.links.serve-publish-destination.v1"
-_REQUEST_FIELDS = {"app_label", "zone", "port", "access_mode", "org_slug"}
+_REQUEST_FIELDS = {"app_label", "zone", "port", "access_mode", "org_slug", "reservation_id"}
 
 #: Wider access is a larger rank; a change to a larger rank needs approval.
 ACCESS_RANK = {"personal": 0, "oidc": 1, "public": 2}
@@ -133,6 +133,8 @@ class PublicationPlan:
     #: machine_id}, or None when the name is free or unbound.
     current: dict | None
     change: str
+    #: Whether the name is reserved (a live reservation row) today.
+    reserved: bool = False
 
     @property
     def needs_approval(self) -> bool:
@@ -148,7 +150,7 @@ class PublicationPlan:
             "org": self.org, "session": self.session, "app_label": self.app_label,
             "port": self.port, "access_mode": self.access_mode,
             "reservation_id": self.reservation_id, "hostname": self.hostname,
-            "change": self.change,
+            "change": self.change, "reserved": self.reserved,
         }
         if self.zone:
             request["zone"] = self.zone
@@ -171,39 +173,66 @@ def _current_target(org: str, key: str) -> dict | None:
     }
 
 
+def _live_reservation(org: str, reservation_id: object):
+    """The live reservation row under *reservation_id*, or a refusal."""
+    try:
+        publication.validate_reservation_key(reservation_id)
+    except Exception as exc:
+        raise ServicePublicationError("invalid_reservation_id", 400) from exc
+    member = publication._member_by_key(org, reservation_id)
+    if member is None or member.payload.get("state") == "released":
+        raise ServicePublicationError("reservation_not_found", 404)
+    return member
+
+
 def plan_publication(
     org: str, session: str, app_label: object, zone: object, port: object,
-    access_mode: object = None,
+    access_mode: object = None, *, reservation_id: str | None = None,
 ) -> PublicationPlan:
     """Resolve the request against the organization's rows; raises
-    ServicePublicationError with the route's own codes on bad input."""
-    try:
-        app_label = publication.validate_app_label(app_label)
-    except ValueError as exc:
-        raise ServicePublicationError("invalid_app_label", 400) from exc
-    if zone is not None:
-        try:
-            zone = publication.validate_zone(zone)
-        except ValueError as exc:
-            raise ServicePublicationError("zone_invalid", 400, str(exc)) from exc
-        if publication.active_zone(org, zone) is None:
-            raise ServicePublicationError("zone_not_claimed", 409)
+    ServicePublicationError with the route's own codes on bad input.
+
+    By name (``reservation_id`` None): the key is derived as reserve_origin
+    derives it, so a free name can be planned. By id: the plan is the
+    addressed reservation's, read from its own row; nothing is re-derived
+    and the persona ledger is not consulted."""
     port = publication._validate_port(port)
-    persona_pub, display_name = publication._persona_for_org(org)
-    if zone is not None:
-        key = publication.zone_reservation_key(zone, app_label)
+    if reservation_id is not None:
+        existing = _live_reservation(org, reservation_id)
+        payload = existing.payload
+        if app_label is not None and app_label != payload.get("app_label"):
+            raise ServicePublicationError("reservation_mismatch", 400,
+                                          "app_label does not name the addressed reservation")
+        key, live = reservation_id, True
+        app_label, zone = payload["app_label"], payload.get("zone")
+        hostname = publication.reservation_hostname_from_payload(payload)
     else:
-        key = publication.reservation_key(persona_pub, app_label)
-    existing = publication._member_by_key(org, key)
-    live = existing is not None and existing.payload.get("state") != "released"
-    if live:
-        hostname = publication.reservation_hostname_from_payload(existing.payload)
-    elif zone is not None:
-        hostname = f"{app_label}.{zone}"
-    else:
-        label = publication.bound_persona_label(org, persona_pub) \
-            or publication.normalize_persona_label(display_name, persona_pub)
-        hostname = f"{app_label}.{label}.{publication.SERVE_BASE_DOMAIN}"
+        try:
+            app_label = publication.validate_app_label(app_label)
+        except ValueError as exc:
+            raise ServicePublicationError("invalid_app_label", 400) from exc
+        if zone is not None:
+            try:
+                zone = publication.validate_zone(zone)
+            except ValueError as exc:
+                raise ServicePublicationError("zone_invalid", 400, str(exc)) from exc
+            if publication.active_zone(org, zone) is None:
+                raise ServicePublicationError("zone_not_claimed", 409)
+        persona_pub, display_name = publication._persona_for_org(org)
+        if zone is not None:
+            key = publication.zone_reservation_key(zone, app_label)
+        else:
+            key = publication.reservation_key(persona_pub, app_label)
+        existing = publication._member_by_key(org, key)
+        live = existing is not None and existing.payload.get("state") != "released"
+        if live:
+            hostname = publication.reservation_hostname_from_payload(existing.payload)
+        elif zone is not None:
+            hostname = f"{app_label}.{zone}"
+        else:
+            label = publication.bound_persona_label(org, persona_pub) \
+                or publication.normalize_persona_label(display_name, persona_pub)
+            hostname = f"{app_label}.{label}.{publication.SERVE_BASE_DOMAIN}"
     current = _current_target(org, key) if live else None
     if access_mode is None:
         if current is not None:
@@ -226,22 +255,27 @@ def plan_publication(
         change = NONE
     return PublicationPlan(org=org, session=session, app_label=app_label, zone=zone,
                            port=port, access_mode=str(access_mode), reservation_id=key,
-                           hostname=hostname, current=current, change=change)
+                           hostname=hostname, current=current, change=change, reserved=live)
 
 
 def plan_for_reservation(
     org: str, session: str, reservation_id: object, port: object, access_mode: object = None,
 ) -> PublicationPlan:
-    """The plan for re-binding an existing reservation (PUT service-targets)."""
-    try:
-        publication.validate_reservation_key(reservation_id)
-    except Exception as exc:
-        raise ServicePublicationError("invalid_reservation_id", 400) from exc
-    member = publication._member_by_key(org, reservation_id)
-    if member is None or member.payload.get("state") == "released":
-        raise ServicePublicationError("reservation_not_found", 404)
-    return plan_publication(org, session, member.payload["app_label"],
-                            member.payload.get("zone"), port, access_mode)
+    """The plan for re-binding the addressed reservation (PUT service-targets)."""
+    return plan_publication(org, session, None, None, port, access_mode,
+                            reservation_id=str(reservation_id))
+
+
+def _plan_frozen(plan: Callable[..., PublicationPlan], request: Mapping[str, Any]) -> PublicationPlan:
+    """Plan the frozen request as it stands now: against its key while that
+    reservation is live, by name once the name must be reserved first."""
+    org, key = request["org"], request["reservation_id"]
+    member = publication._member_by_key(org, key)
+    if member is not None and member.payload.get("state") != "released":
+        return plan(org, request["session"], request["app_label"], None, request["port"],
+                    request["access_mode"], reservation_id=key)
+    return plan(org, request["session"], request["app_label"], request.get("zone"),
+                request["port"], request["access_mode"])
 
 
 def _describe(plan: PublicationPlan, label: str) -> str:
@@ -251,6 +285,8 @@ def _describe(plan: PublicationPlan, label: str) -> str:
     if current is not None:
         where = current.get("session_id") or current.get("kind") or "another target"
         text += f" It currently points at {where}, port {current.get('port')} ({current.get('access_mode')})."
+    elif plan.reserved:
+        text += " The name is reserved but bound to nothing."
     return text
 
 
@@ -277,7 +313,8 @@ def build_request_planner(
         session = _requesting_session(context)
         org, body = settle_org(context, body)
         resolved = plan(org, session, body.get("app_label"), body.get("zone"),
-                        body.get("port"), body.get("access_mode"))
+                        body.get("port"), body.get("access_mode"),
+                        reservation_id=body.get("reservation_id"))
         if not resolved.needs_approval:
             raise ValueError("this change needs no approval; the session may make it directly")
         destination = destination_resolver()
@@ -341,17 +378,24 @@ def _record(approval_id: str, payload: dict) -> None:
 
 
 async def _publish(request: Mapping[str, Any]) -> dict:
-    """Reserve, bind and activate exactly the frozen request."""
-    org, session = request["org"], request["session"]
+    """Bind and activate exactly the frozen request, under its frozen key;
+    the name is reserved first only when no live reservation holds it."""
+    org, session, key = request["org"], request["session"], request["reservation_id"]
     await publication._validated_live_target(org, session, request["port"])
-    reservation, _created = publication.reserve_origin(org, request["app_label"],
-                                                       request.get("zone"))
+    member = publication._member_by_key(org, key)
+    if member is not None and member.payload.get("state") != "released":
+        reservation = publication.reservation_projection(key, member.payload)
+    else:
+        reservation, _created = publication.reserve_origin(org, request["app_label"],
+                                                           request.get("zone"))
+        if reservation["reservation_id"] != key:
+            raise ServicePublicationError(
+                "reservation_mismatch", 409,
+                "the name now reserves under a different key than was reviewed")
     target, _bound = await publication.bind_service_target(
-        org, reservation["reservation_id"], session, request["port"],
-        access_mode=request["access_mode"])
+        org, key, session, request["port"], access_mode=request["access_mode"])
     if reservation.get("state") != "active":
-        reservation, _changed = publication.transition_reservation(
-            org, reservation["reservation_id"], "active")
+        reservation, _changed = publication.transition_reservation(org, key, "active")
     return {"reservation": reservation, "target": target}
 
 
@@ -400,7 +444,8 @@ class ServePublishDesk:
         requester_id = canonical_session_requester_id(principal)
         org = principal.org or body.get("org_slug")
         frozen = self._plan(org, principal.subject, body.get("app_label"), body.get("zone"),
-                            body.get("port"), body.get("access_mode")).frozen()
+                            body.get("port"), body.get("access_mode"),
+                            reservation_id=body.get("reservation_id")).frozen()
         for status in self.approvals.list_statuses():
             payload = status.request.payload
             if (payload.get("kind") == KIND and status.resolution is None
@@ -484,9 +529,9 @@ class ServePublishDesk:
             self._inflight.add(approval_id)
         outcome: dict[str, Any]
         try:
-            now = self._plan(request["org"], request["session"], request["app_label"],
-                             request.get("zone"), request["port"], request["access_mode"])
-            if now.current != request.get("current_target"):
+            now = _plan_frozen(self._plan, request)
+            if now.reservation_id != request["reservation_id"] \
+                    or now.current != request.get("current_target"):
                 raise ServicePublicationError(
                     "link_changed", 409,
                     "the link no longer points where it did when it was reviewed")

@@ -3728,9 +3728,8 @@ async def put_service_target(request: Request) -> JSONResponse:
         except service_publication.ServicePublicationError as exc:
             return _service_publication_error(exc.code, exc.status_code, exc.detail)
         if plan.needs_approval:
-            approval_body = {"app_label": plan.app_label, "port": plan.port}
-            if plan.zone:
-                approval_body["zone"] = plan.zone
+            approval_body = {"app_label": plan.app_label, "port": plan.port,
+                             "reservation_id": plan.reservation_id}
             if "access_mode" in body:
                 approval_body["access_mode"] = body["access_mode"]
             return await _open_publication_approval(request, org, session, plan, approval_body)

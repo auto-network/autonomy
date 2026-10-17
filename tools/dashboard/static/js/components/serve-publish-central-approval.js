@@ -47,7 +47,7 @@ export function servePublishFacts(review) {
     const where = current.session_id || current.kind || 'another target';
     facts.push(['Currently points at', `${where} · port ${current.port ?? '?'} · ${accessLabel(current.access_mode)}`]);
   } else {
-    facts.push(['Currently', 'Not published']);
+    facts.push(['Currently', review.reserved ? 'Name reserved, bound to nothing' : 'Not published']);
   }
   return facts;
 }

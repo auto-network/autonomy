@@ -92,8 +92,12 @@ def create_api(request, monkeypatch):
         routes=[
             Route("/api/network/service-reservations", network_routes.post_service_reservation,
                   methods=["POST"]),
+            Route("/api/network/service-reservations", network_routes.get_service_reservations,
+                  methods=["GET"]),
             Route("/api/network/service-reservations/{reservation_id}/state",
                   network_routes.put_service_reservation_state, methods=["PUT"]),
+            Route("/api/network/service-targets/{reservation_id}",
+                  network_routes.put_service_target, methods=["PUT"]),
         ],
         middleware=[Middleware(api_auth.ApiIdentityMiddleware, authenticate_bearer=_bearer,
                                verify_cookie=targets._verify_cookie, cookie_name=targets.COOKIE)],
@@ -106,13 +110,38 @@ async def _noop():
     return None
 
 
-def test_a_session_creates_a_link_bound_to_itself_and_can_release_it(create_api):
+def test_a_session_creating_a_link_waits_for_the_operator(create_api, monkeypatch):
+    """Creating a link is the operator's decision (serve_publish_central): the
+    route opens the approval and publishes nothing itself."""
+    from types import SimpleNamespace
+    from tools.dashboard import attention_routes
+
+    opened = []
+
+    def open_approval(principal, body):
+        opened.append((principal.subject, body))
+        return "central-serve_publish-test"
+
+    monkeypatch.setattr(attention_routes, "approval_runtime", lambda: SimpleNamespace(
+        serve_publish_desk=SimpleNamespace(open=open_approval)))
     made = create_api.post("/api/network/service-reservations",
                            json={"app_label": "mine", "port": 8000}, headers=_as("session-a"))
-    assert made.status_code in (200, 201), made.text
-    body = made.json()
-    assert body["target"]["session_id"] == "session-a"
-    rid = body["reservation"]["reservation_id"]
+    assert made.status_code == 202, made.text
+    assert made.json()["error"] == "approval_required"
+    assert made.json()["approval_id"] == "central-serve_publish-test"
+    assert opened == [("session-a", {"app_label": "mine", "port": 8000, "org_slug": "acme"})]
+    assert not any(r["app_label"] == "mine" for r in
+                   create_api.get("/api/network/service-reservations", headers=_as("local")).json()["reservations"])
+
+
+def test_a_session_releases_the_link_the_operator_bound_to_it(create_api):
+    made = create_api.post("/api/network/service-reservations", json={"app_label": "mine"},
+                           headers=_as("local"))
+    assert made.status_code == 201, made.text
+    rid = made.json()["reservation"]["reservation_id"]
+    assert create_api.put(f"/api/network/service-targets/{rid}",
+                          json={"session_id": "session-a", "port": 8000},
+                          headers=_as("local")).status_code == 201
     assert create_api.put(f"/api/network/service-reservations/{rid}/state",
                           json={"state": "paused"}, headers=_as("session-b")).status_code == 403
     released = create_api.put(f"/api/network/service-reservations/{rid}/state",

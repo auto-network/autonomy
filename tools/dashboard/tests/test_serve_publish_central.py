@@ -37,7 +37,7 @@ from tools.dashboard.approval_service import (
     InMemoryApprovalStore,
 )
 from tools.dashboard.tests import test_service_targets as targets
-from tools.dashboard.tests.test_service_targets import target_api  # noqa: F401
+from tools.dashboard.tests.test_service_targets import ACTIVE_ID, target_api  # noqa: F401
 from tools.graph.schemas.central_attention import ApprovalRequestV1
 from tools.network.idkit.keys import KeyPair
 
@@ -359,6 +359,46 @@ def test_changing_the_port_of_its_own_link_needs_approval(env):
     review = env.approvals.status(moved.json()["approval_id"]).request.payload["safe_review"]
     assert review["port"] == 8001 and review["current_target"]["port"] == 8000
     assert _targets(env)[rid]["port"] == 8000
+
+
+def test_a_link_addressed_by_id_is_planned_and_applied_under_its_own_key(env, monkeypatch):
+    """ACTIVE_ID's stored key is not the one derived from persona + label: the
+    by-id path must read the addressed row, need no persona ledger, and the
+    Grant must act on that row, never on a freshly derived name."""
+    assert _bind(env, ACTIVE_ID, "session-a", "local", access_mode="personal").status_code == 201
+    env.events.clear()
+    monkeypatch.setattr(env.service, "_persona_for_org",
+                        lambda org: (_ for _ in ()).throw(AssertionError("ledger consulted")))
+    assert _bind(env, ACTIVE_ID, "session-a", "session-a", access_mode="personal").status_code == 200
+    widen = _bind(env, ACTIVE_ID, "session-a", "session-a", access_mode="public")
+    assert widen.status_code == 202 and widen.json()["change"] == "widen"
+    approval_id = widen.json()["approval_id"]
+    frozen = env.approvals.status(approval_id).request.payload["request"]
+    assert frozen["reservation_id"] == ACTIVE_ID and frozen["app_label"] == "port-8000"
+    assert frozen["current_target"]["access_mode"] == "personal"
+    _decide(env, approval_id)
+    _arrives(env, approval_id)
+    assert _targets(env)[ACTIVE_ID]["access_mode"] == "public"
+    assert {r["reservation_id"] for r in _reservations(env) if r["app_label"] == "port-8000"} == {ACTIVE_ID}
+    assert _poll(env, approval_id)["result"]["execution"]["reservation"]["reservation_id"] == ACTIVE_ID
+    assert _bind(env, ACTIVE_ID, "session-a", "session-a").status_code == 200
+
+
+def test_a_reserved_but_unbound_name_reviews_as_reserved_and_binds_under_its_key(env):
+    made = env.client.post("/api/network/service-reservations", json={"app_label": "mine"},
+                           headers=_as("local"))
+    rid = made.json()["reservation"]["reservation_id"]
+    env.events.clear()
+    # An unbound link is nobody's by id; the session asks by name.
+    assert _bind(env, rid, "session-a", "session-a").status_code == 403
+    asked = _publish(env)
+    assert asked.status_code == 202 and asked.json()["change"] == "create"
+    review = env.approvals.status(asked.json()["approval_id"]).request.payload["safe_review"]
+    assert review["reserved"] is True and "reserved but bound to nothing" in review["detail"]
+    _decide(env, asked.json()["approval_id"])
+    _arrives(env, asked.json()["approval_id"])
+    assert _targets(env)[rid]["session_id"] == "session-a"
+    assert len([r for r in _reservations(env) if r["app_label"] == "mine"]) == 1
 
 
 # ── what stays immediate ─────────────────────────────────────────────
