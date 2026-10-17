@@ -22,6 +22,10 @@ def normalize_descriptor(
     Installed plugins are trusted code (they can already ship page.js), but a
     narrow data contract prevents a typo in one plugin from breaking every
     session card. Links stay dashboard-internal and icon markup is bounded.
+
+    This check runs on the machine whose plugin produced the row, so it says
+    nothing about rows forwarded from another machine (``?_machine=``): the
+    receiving client sanitizes those before binding (session-contributions.js).
     """
     if not isinstance(raw, dict):
         return None

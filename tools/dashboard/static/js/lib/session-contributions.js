@@ -44,21 +44,43 @@
     var out = {};
     ids.forEach(function (id, i) {
       var rows = Array.isArray(sessions[bare[i]]) ? sessions[bare[i]] : [];
-      out[id] = machine ? rows.map(function (row) { return onMachine(row, machine); }) : rows;
+      out[id] = machine
+        ? rows.map(function (row) { return onMachine(row, machine); }).filter(Boolean)
+        : rows;
     });
     return out;
   }
 
+  // A row from another machine is another origin's data, and its icon is
+  // bound with x-html here: the markup is reduced to inert SVG before it is
+  // stored (no script, event handlers, foreignObject, or a <style> that
+  // would apply to this whole document), and dropped when the sanitizer is
+  // not present. Only a local plugin's own icon is rendered as it arrived.
+  function safeRemoteIcon(markup) {
+    if (typeof markup !== 'string' || !window.DOMPurify) return '';
+    var clean = window.DOMPurify.sanitize(markup, {
+      USE_PROFILES: {svg: true, svgFilters: true},
+      FORBID_TAGS: ['style'],
+    });
+    return clean.indexOf('<svg') === 0 ? clean : '';
+  }
+
   // from_session names a session on THIS machine to the page it opens; for
-  // a session elsewhere it would name the wrong one, so it is dropped.
+  // a session elsewhere it would name the wrong one, so it is dropped. The
+  // far machine's validator cannot be relied on, so a link that is not a
+  // dashboard path (a javascript: or protocol-relative URL) drops the row.
   function onMachine(row, machine) {
-    if (!row || typeof row.href !== 'string' || row.href.charAt(0) !== '/') return row;
+    if (!row || typeof row.href !== 'string' || row.href.charAt(0) !== '/'
+        || row.href.charAt(1) === '/') return null;
     var q = row.href.indexOf('?');
     var pathPart = q === -1 ? row.href : row.href.slice(0, q);
     var params = new URLSearchParams(q === -1 ? '' : row.href.slice(q + 1));
     params.delete('from_session');
     params.set('machine', machine);
-    return Object.assign({}, row, { href: pathPart + '?' + params.toString() });
+    return Object.assign({}, row, {
+      href: pathPart + '?' + params.toString(),
+      icon_svg: safeRemoteIcon(row.icon_svg),
+    });
   }
 
   var api = {
