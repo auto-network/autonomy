@@ -867,14 +867,41 @@ async def api_attention_commit_sign_diff(request: Request):
         code = getattr(exc, "code", "unavailable")
         machine = getattr(exc, "machine", "")
         if code == "elsewhere" and machine and not forwarded:
-            target = await asyncio.to_thread(remote_api.resolve, machine)
-            if target is not None and target[0] == remote_api.FLEET:
-                return await remote_api.forward(request, target)
-            # The session's machine is not reachable from here right now.
-            return _no_store({"error": "unreachable"}, status_code=503)
-        status_code = {"not_found": 404, "unavailable": 410}.get(code, 503)
-        return _no_store({"error": code if status_code != 503 else "unavailable"},
-                         status_code=status_code)
+            return await _commit_sign_diff_from(request, desk, machine)
+        return _commit_sign_refusal(code)
+    return _no_store(result)
+
+
+_COMMIT_SIGN_DIFF_STATUS = {"not_found": 404, "unavailable": 410, "content_mismatch": 409}
+
+
+def _commit_sign_refusal(code: str) -> JSONResponse:
+    status_code = _COMMIT_SIGN_DIFF_STATUS.get(code, 503)
+    return _no_store({"error": code if status_code != 503 else "unavailable"},
+                     status_code=status_code)
+
+
+async def _commit_sign_diff_from(request: Request, desk: Any, machine: str) -> Response:
+    """The diff read on the session's machine. Its reply is read whole, not
+    relayed: the bytes to sign come from the approval row replicated HERE
+    (commit_sign_central.CommitSignDesk.forwarded_diff), so another machine
+    can show a diff but cannot choose what the operator signs."""
+    target = await asyncio.to_thread(remote_api.resolve, machine)
+    if target is None or target[0] != remote_api.FLEET:
+        # The session's machine is not reachable from here right now.
+        return _no_store({"error": "unreachable"}, status_code=503)
+    status, data, record = await remote_api.call_json(target, "GET", request.url.path)
+    if status is None:
+        return remote_api.refused_response(record)
+    if status != 200:
+        # The far side's own refusal (its tree gone: 410), as before.
+        return _no_store(data if isinstance(data, Mapping) else {"error": "unavailable"},
+                         status_code=status)
+    try:
+        result = await asyncio.to_thread(
+            desk.forwarded_diff, request.path_params["attention_id"], data)
+    except Exception as exc:
+        return _commit_sign_refusal(getattr(exc, "code", "unavailable"))
     return _no_store(result)
 
 

@@ -417,6 +417,19 @@ class CommitSignDesk:
             raise CommitSignError("unavailable") from None
         return {"files": shown["files"], "patch": shown["patch"], "payload_b64": encoded}
 
+    def forwarded_diff(self, approval_id: Any, reply: Any) -> dict:
+        """:meth:`diff` as the session's machine answered it, shown over THIS
+        machine's frozen payload. The approval row is replicated here, so the
+        bytes the operator signs are always the local copy; the peer's diff is
+        shown only when its ``payload_b64`` is those same bytes, otherwise the
+        read is refused (``content_mismatch``) rather than put a diff of one
+        commit over a signature of another."""
+        status = self._status(approval_id)
+        encoded = _payload(status.request.payload["request"])
+        if not isinstance(reply, Mapping) or reply.get("payload_b64") != encoded:
+            raise CommitSignError("content_mismatch")
+        return {"files": reply.get("files"), "patch": reply.get("patch"), "payload_b64": encoded}
+
     def sign_key_org(self, approval_id: Any) -> str:
         """The organization whose key signs this item, while it is pending."""
         status = self._status(approval_id)

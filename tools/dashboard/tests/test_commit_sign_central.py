@@ -259,6 +259,84 @@ def test_on_another_machine_the_diff_names_the_sessions_machine_to_forward_to(en
     assert env.calls == []                          # nothing read from a worktree here
 
 
+def test_a_forwarded_diff_is_shown_over_this_machines_frozen_payload(env):
+    """The session's machine answers the forwarded read; the bytes to sign are
+    this machine's replicated copy of the approval, and the peer's diff is
+    shown only when it answered for those same bytes."""
+    rid = env.bridge.create(cs.KIND, _agent(), _body())
+    env.machine["destination"] = "e" * 43
+    frozen = base64.b64encode(_commit()).decode()
+    shown = env.desk.forwarded_diff(rid, {"files": [{"status": "M", "path": "f"}],
+                                          "patch": "diff --git a/f b/f", "payload_b64": frozen})
+    assert shown == {"files": [{"status": "M", "path": "f"}], "patch": "diff --git a/f b/f",
+                     "payload_b64": frozen}
+    assert env.calls == []                          # nothing read from a worktree here
+
+
+@pytest.mark.parametrize("reply", [
+    {"files": [], "patch": "", "payload_b64": base64.b64encode(_commit("benign\n")).decode()},
+    {"files": [], "patch": ""},
+    "not an object",
+    None,
+])
+def test_a_forwarded_diff_for_other_bytes_is_refused(env, reply):
+    """A peer that returns a diff with other bytes to sign gets no signature:
+    the read is refused, and the frozen payload is never replaced by its."""
+    rid = env.bridge.create(cs.KIND, _agent(), _body())
+    env.machine["destination"] = "e" * 43
+    with pytest.raises(cs.CommitSignError) as exc:
+        env.desk.forwarded_diff(rid, reply)
+    assert exc.value.code == "content_mismatch"
+    frozen = env.approvals.status(rid).request.payload["request"]["payload_chunks"]
+    assert base64.b64decode("".join(frozen)) == _commit()
+
+
+def test_the_route_signs_only_the_local_payload_on_the_forwarded_path(env, monkeypatch):
+    """GET .../commit-sign-diff from another machine than the session's: the
+    reply from there is read whole and checked, never relayed verbatim."""
+    from starlette.applications import Starlette
+    from starlette.testclient import TestClient
+
+    from tools.dashboard import attention_routes, remote_api
+
+    rid = env.bridge.create(cs.KIND, _agent(), _body())
+    env.machine["destination"] = "e" * 43
+    frozen = base64.b64encode(_commit()).decode()
+    peer = {"status": 200, "reply": {"files": [{"status": "A", "path": "g"}], "patch": "diff g",
+                                     "payload_b64": frozen}}
+    called = []
+
+    async def call_json(target, method, path, body=None, **kw):
+        called.append((target, method, path))
+        return peer["status"], peer["reply"], {"ok": True}
+
+    monkeypatch.setattr(remote_api, "resolve", lambda named: (remote_api.FLEET, named))
+    monkeypatch.setattr(remote_api, "call_json", call_json)
+    monkeypatch.setattr(attention_routes, "_operator_guard", lambda request: None)
+    previous = attention_routes.configure_runtime(attention_routes.AttentionRouteRuntime(
+        approvals=env.approvals, hub=attention_routes.PrivateAttentionHub(),
+        inbox_texts={}, commit_sign_desk=env.desk))
+    try:
+        client = TestClient(Starlette(routes=attention_routes.routes))
+        path = f"/api/attention/items/{rid}/commit-sign-diff"
+        r = client.get(path)
+        assert r.status_code == 200, r.text
+        assert r.json() == {"files": [{"status": "A", "path": "g"}], "patch": "diff g",
+                            "payload_b64": frozen}
+        assert called == [((remote_api.FLEET, "p" * 64), "GET", path)]
+        # The peer shows a benign diff but answers for other bytes.
+        peer["reply"] = {**peer["reply"], "payload_b64": base64.b64encode(_commit("benign\n")).decode()}
+        r = client.get(path)
+        assert r.status_code == 409 and r.json() == {"error": "content_mismatch"}, r.text
+        # The peer's own refusal still reaches the browser as before.
+        peer["status"], peer["reply"] = 410, {"error": "unavailable"}
+        r = client.get(path)
+        assert r.status_code == 410 and r.json() == {"error": "unavailable"}, r.text
+    finally:
+        attention_routes.configure_runtime(previous)
+    assert env.calls == []                          # nothing read from a worktree here
+
+
 def test_the_key_is_served_only_while_the_commit_is_pending(env):
     rid = env.bridge.create(cs.KIND, _agent(), _body())
     assert env.desk.sign_key_org(rid) == "acme"
