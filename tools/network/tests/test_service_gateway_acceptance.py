@@ -8,7 +8,7 @@ from tools.network.acceptance import (
 def test_acceptance_certificate_uses_full_hostname_only_in_san():
     hostname = (
         "phase1c-gateway-live."
-        "persona-77827e972ba4c37d4215.serve.auto.network"
+        "persona-66687aadf862bd776c8f.serve.auto.network"
     )
 
     command = service_gateway.acceptance_certificate_command(hostname)

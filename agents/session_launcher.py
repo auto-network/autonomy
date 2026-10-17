@@ -2238,7 +2238,7 @@ def _daemon_propagating(plan, topo) -> set:
     always accepts.
 
     On a containerized node the probe is a privileged ``docker run`` (5.5 s
-    of an Enterprise NG launch, 37.6 s on a loaded node), and a host mount's
+    of a Widgets NG launch, 37.6 s on a loaded node), and a host mount's
     propagation mode does not change between launches, so a probe answer is
     kept in :data:`PROPAGATION_CACHE_FILE` until the host reboots."""
     from agents.mount_plan import propagation_sources

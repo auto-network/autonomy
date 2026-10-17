@@ -422,7 +422,7 @@ class SessionLifecycleWorker:
 
     A session's jobs always land on the same lane, so its start, stop and
     retry stay in order; different sessions launch side by side. With one
-    thread, three Enterprise NG launches made 2 s apart finished 26 s, 42 s
+    thread, three Widgets NG launches made 2 s apart finished 26 s, 42 s
     and 58 s after their requests, the last one queued for 40 s.
     """
 

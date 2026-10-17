@@ -10,14 +10,14 @@ from tools.dashboard.service_publication import ServicePublicationError
 
 
 RESERVATION = "91674161-2d14-55a0-be9d-21237d02c2dc"
-HOST = "port-8000.persona-77827e972ba4c37d4215.serve.auto.network"
+HOST = "port-8000.persona-66687aadf862bd776c8f.serve.auto.network"
 
 
 def _reservation(state="active"):
     return SimpleNamespace(
         payload={
             "app_label": "port-8000",
-            "persona_label": "persona-77827e972ba4c37d4215",
+            "persona_label": "persona-66687aadf862bd776c8f",
             "state": state,
         }
     )

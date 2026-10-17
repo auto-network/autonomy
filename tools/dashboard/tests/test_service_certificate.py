@@ -265,13 +265,13 @@ def test_dns01_preflight_refuses_a_label_the_relay_did_not_bind_before_any_acme_
     in the wrong place five times and rate-limit us (2026-09-07). Fail here,
     name both labels, place no order, and always clean the canary."""
     from tools.dashboard import service_certificate as certs
-    client = _FakeDns01Client("persona-77827e972ba4c37d4215")
+    client = _FakeDns01Client("persona-66687aadf862bd776c8f")
     waited = []
     with pytest.raises(certs.ServiceCertificateError) as excinfo:
         certs._dns01_preflight(client, "jeremy-77827e972ba4c37d4215.serve.auto.network",
                                wait=lambda name, value: waited.append(name))
     msg = str(excinfo.value)
-    assert "bound serving label is 'persona-77827e972ba4c37d4215'" in msg
+    assert "bound serving label is 'persona-66687aadf862bd776c8f'" in msg
     assert "'jeremy-77827e972ba4c37d4215'" in msg and "No ACME order was placed" in msg
     assert waited == []  # never waited on a name ACME will not query
     assert len(client.cleaned) == 1 and client.cleaned[0] == client.presented[0]
@@ -279,11 +279,11 @@ def test_dns01_preflight_refuses_a_label_the_relay_did_not_bind_before_any_acme_
 
 def test_dns01_preflight_passes_when_our_nameservers_answer_the_right_name():
     from tools.dashboard import service_certificate as certs
-    client = _FakeDns01Client("persona-77827e972ba4c37d4215")
+    client = _FakeDns01Client("persona-66687aadf862bd776c8f")
     waited = []
-    certs._dns01_preflight(client, "persona-77827e972ba4c37d4215.serve.auto.network",
+    certs._dns01_preflight(client, "persona-66687aadf862bd776c8f.serve.auto.network",
                            wait=lambda name, value: waited.append((name, value)))
-    assert waited[0][0] == "_acme-challenge.persona-77827e972ba4c37d4215.serve.auto.network"
+    assert waited[0][0] == "_acme-challenge.persona-66687aadf862bd776c8f.serve.auto.network"
     assert waited[0][1] == client.presented[0][1]
     assert client.cleaned == client.presented
 
@@ -292,7 +292,7 @@ def test_obtain_runs_the_preflight_before_starting_certbot(monkeypatch, tmp_path
     import asyncio
     from tools.dashboard import service_certificate as certs
     monkeypatch.setattr(certs, "ACME_ROOT", tmp_path / "acme")
-    monkeypatch.setattr(certs, "load_dns01_client", lambda org: _FakeDns01Client("persona-77827e972ba4c37d4215"))
+    monkeypatch.setattr(certs, "load_dns01_client", lambda org: _FakeDns01Client("persona-66687aadf862bd776c8f"))
     monkeypatch.setattr(certs, "_restore_acme_bundle", lambda: None)
     started = []
 

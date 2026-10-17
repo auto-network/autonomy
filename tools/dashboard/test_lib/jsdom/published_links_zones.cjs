@@ -13,7 +13,7 @@ const failNext = { value: null };
 function zoneCard2Publisher(root) { return root.querySelector('[data-service="r-zone"] .pl-publisher').textContent; }
 
 const ZONE = 'autonomy.taplink.net';
-const PERSONA = 'persona-77827e972ba4c37d4215';
+const PERSONA = 'persona-66687aadf862bd776c8f';
 const DATA = {
   services: [
     { reservation_id: 'r-persona', origin: `https://docs.${PERSONA}.serve.auto.network`, persona_label: PERSONA, app_label: 'docs', state: 'active', target: { session_id: 's1', port: 8000 }, session_title: 'S1', publisher: { persona_pub: 'ab'.repeat(32), display_name: 'Jeremy' }, session_local: true },

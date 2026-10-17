@@ -12,7 +12,7 @@ from tools.dashboard import service_gateway
 from tools.dashboard.service_publication import ServiceTargetDescriptor
 
 
-HOSTNAME = "port-8000.persona-77827e972ba4c37d4215.serve.auto.network"
+HOSTNAME = "port-8000.persona-66687aadf862bd776c8f.serve.auto.network"
 CONTAINER_ID = "ab" * 32
 
 
@@ -139,7 +139,7 @@ def test_route_is_derived_from_the_existing_live_target_descriptor(monkeypatch):
     reservation = SimpleNamespace(
         payload={
             "app_label": "port-8000",
-            "persona_label": "persona-77827e972ba4c37d4215",
+            "persona_label": "persona-66687aadf862bd776c8f",
         }
     )
     descriptor = ServiceTargetDescriptor(

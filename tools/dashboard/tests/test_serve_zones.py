@@ -28,7 +28,7 @@ from tools.graph.schemas.service_certificate import ServiceCertificateV1
 from tools.network.registry import relay
 
 ZONE = "autonomy.taplink.net"
-PERSONA = "persona-77827e972ba4c37d4215"
+PERSONA = "persona-66687aadf862bd776c8f"
 
 
 # --- schemas ---------------------------------------------------------------

@@ -1118,7 +1118,7 @@ def prepare_session_mounts(
     mounts: dict[str, str] = {}
     total = len(workspace.repos)
     # Fetch every repo at once: each fetch is ~1.2 s of network round trips,
-    # which ran one after another for Enterprise NG's three repos.
+    # which ran one after another for Widgets NG's three repos.
     def _clone(repo) -> Path:
         _ensure_declared_local_repo(repo)
         return ensure_managed_clone(

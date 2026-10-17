@@ -126,7 +126,7 @@ RUN userdel -r ubuntu 2>/dev/null; useradd -m -s /bin/bash -u 1000 agent \
     # resolves and the boot warning goes away.
     && ln -sf /usr/local/bin/claude /home/agent/.local/bin/claude \
     # Trust covers subfolders, so the /workspace entry spares every workspace
-    # (e.g. /workspace/enterprise_ng) Claude Code's folder-trust prompt, which
+    # (e.g. /workspace/widgets_ng) Claude Code's folder-trust prompt, which
     # cost 2 s per launch. GitHub's published host keys (api.github.com/meta,
     # matched against a live scan 2026-10-04) spare session-entrypoint.sh its
     # ssh-keyscan, 1.3 s before the harness starts.

@@ -511,8 +511,8 @@ async def test_planner_builds_complete_active_and_paused_config(monkeypatch):
     active_id = "91674161-2d14-55a0-be9d-21237d02c2dc"
     paused_id = "d1fbc17d-527d-5c3c-b276-37e62963a693"
     released_id = "ccb27ab1-0a3a-598d-bda1-dd3637d70dc3"
-    active_host = "app.persona-77827e972ba4c37d4215.serve.auto.network"
-    paused_host = "paused.persona-77827e972ba4c37d4215.serve.auto.network"
+    active_host = "app.persona-66687aadf862bd776c8f.serve.auto.network"
+    paused_host = "paused.persona-66687aadf862bd776c8f.serve.auto.network"
     monkeypatch.setattr(sup, "_discover_orgs", lambda: ["autonomy"])
 
     async def connector_ready(org):
@@ -644,7 +644,7 @@ async def test_planner_stays_dormant_until_connector_is_serving(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_planner_replaces_stale_active_target_with_unavailable_route(monkeypatch):
-    hostname = "stale.persona-77827e972ba4c37d4215.serve.auto.network"
+    hostname = "stale.persona-66687aadf862bd776c8f.serve.auto.network"
     monkeypatch.setattr(sup, "_discover_orgs", lambda: ["autonomy"])
     monkeypatch.setattr(
         sup.service_publication,
@@ -686,8 +686,8 @@ async def test_planner_replaces_stale_active_target_with_unavailable_route(monke
 
 @pytest.mark.asyncio
 async def test_planner_keeps_healthy_sibling_when_another_target_is_unavailable(monkeypatch):
-    healthy_host = "healthy.persona-77827e972ba4c37d4215.serve.auto.network"
-    unavailable_host = "down.persona-77827e972ba4c37d4215.serve.auto.network"
+    healthy_host = "healthy.persona-66687aadf862bd776c8f.serve.auto.network"
+    unavailable_host = "down.persona-66687aadf862bd776c8f.serve.auto.network"
     down_id = "7629c755-5c91-5a64-9dd8-5f171920291f"
     healthy_id = "efde8d86-e51c-558e-a560-3f118b65081c"
     monkeypatch.setattr(sup, "_discover_orgs", lambda: ["autonomy"])

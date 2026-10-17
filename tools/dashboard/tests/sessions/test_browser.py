@@ -1064,7 +1064,7 @@ class TestLaunchMenuOrgStrip:
                projects: [{id: 'autonomy-developer', name: 'Developer', description: 'Core platform'}]},
               {org: {slug: 'anchore', name: 'Anchore', color: '#2D7DD2', initial: 'A', resolved: true},
                projects: [{id: 'ai-recon', name: 'AI Recon', description: 'Recon'},
-                          {id: 'enterprise-ng', name: 'Enterprise NG', description: 'NG'}]},
+                          {id: 'widgets-ng', name: 'Widgets NG', description: 'NG'}]},
             ];
             d.launchOrg = 'autonomy';
             document.querySelector('[data-testid="session-launch-dropdown"] > button').click();
@@ -1090,7 +1090,7 @@ class TestLaunchMenuOrgStrip:
                   .filter(function (e) { return e.offsetParent; }).map(function (b) { return b.dataset.testid; });
                 return ws.indexOf('workspace-ai-recon') === -1 ? null : ws;
             """, lambda r: r is not None)
-            assert second == ["workspace-ai-recon", "workspace-enterprise-ng"], second
+            assert second == ["workspace-ai-recon", "workspace-widgets-ng"], second
         finally:
             ab_eval("""
                 var b = document.querySelector('[data-testid="session-launch-dropdown"] > button');

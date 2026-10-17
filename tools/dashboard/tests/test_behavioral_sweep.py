@@ -15772,12 +15772,12 @@ COMMIT_SIGN_FROM_CENTRAL_CHECKS = r"""(async () => {
         };
         if (url === '/api/attention/items/central-commit_sign-x') return json({
             item: {attention_id: 'central-commit_sign-x', attention_state: 'needs_attention', category: 'approvals',
-                   participant_role: 'recipient', title: 'Sign commit', summary: 'enterprise: ' + SUBJECT,
+                   participant_role: 'recipient', title: 'Sign commit', summary: 'widgets: ' + SUBJECT,
                    application: {scope: 'worktrees', label: 'Worktrees', icon_ref: 'attention.application.worktrees'},
                    counterparty_ref: null, occurred_at: 1791491784.99,
                    open: {mode: 'registered_renderer', renderer_id: 'approval.commit_sign.review'}},
             review: {renderer_id: 'approval.commit_sign.review', actions: ['granted', 'declined'],
-                     safe_review: {title: 'Sign commit', repo: 'enterprise', subject: SUBJECT, author: 'A <a@x>',
+                     safe_review: {title: 'Sign commit', repo: 'widgets', subject: SUBJECT, author: 'A <a@x>',
                                    message_lines: [SUBJECT], requester_label: 'auto-1007-022422 · Schema drift work',
                                    machine_label: 'SJC'},
                      application_result: {state: 'pending', machine_label: 'SJC'}}});
@@ -15856,19 +15856,19 @@ COMMIT_SIGN_AUTO_POP_CHECKS = r"""(async () => {
         };
         if (url === '/api/attention/items') return json({
             items: [{attention_id: 'central-commit_sign-x', attention_state: 'needs_attention', category: 'approvals',
-                     participant_role: 'recipient', title: 'Sign commit', summary: 'enterprise: ' + SUBJECT,
+                     participant_role: 'recipient', title: 'Sign commit', summary: 'widgets: ' + SUBJECT,
                      application: {scope: 'worktrees', label: 'Worktrees', icon_ref: 'attention.application.worktrees'},
                      counterparty_ref: null, occurred_at: 1791491784.99,
                      open: {mode: 'registered_renderer', renderer_id: 'approval.commit_sign.review'}}],
             counts: {total_needs_attention: 1}});
         if (url === '/api/attention/items/central-commit_sign-x') return json({
             item: {attention_id: 'central-commit_sign-x', attention_state: 'needs_attention', category: 'approvals',
-                   participant_role: 'recipient', title: 'Sign commit', summary: 'enterprise: ' + SUBJECT,
+                   participant_role: 'recipient', title: 'Sign commit', summary: 'widgets: ' + SUBJECT,
                    application: {scope: 'worktrees', label: 'Worktrees', icon_ref: 'attention.application.worktrees'},
                    counterparty_ref: null, occurred_at: 1791491784.99,
                    open: {mode: 'registered_renderer', renderer_id: 'approval.commit_sign.review'}},
             review: {renderer_id: 'approval.commit_sign.review', actions: ['granted', 'declined'],
-                     safe_review: {title: 'Sign commit', repo: 'enterprise', subject: SUBJECT, author: 'A <a@x>',
+                     safe_review: {title: 'Sign commit', repo: 'widgets', subject: SUBJECT, author: 'A <a@x>',
                                    message_lines: [SUBJECT], requester_label: 'auto-1007-022422 · Schema drift work',
                                    machine_label: 'SJC'},
                      application_result: {state: 'pending', machine_label: 'SJC'}}});
@@ -15967,7 +15967,7 @@ class _CommitSignFromCentral:
 
     def test_the_subject_is_shown_once_and_the_title_bar_does_not_repeat_it(self):
         c = self._checks
-        assert "Signature request" in c["title_bar_text"] and "enterprise" in c["title_bar_text"], c
+        assert "Signature request" in c["title_bar_text"] and "widgets" in c["title_bar_text"], c
         assert "fix(upgrade)" not in c["title_bar_text"], c
         assert c["headline_count"] == 1, c
 

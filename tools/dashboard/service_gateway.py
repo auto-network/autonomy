@@ -276,8 +276,8 @@ def render_caddyfile(
         # different Service. A 421 tells the browser to retry on a fresh
         # connection, which it does; a blanket ``handle_errors`` turned that
         # 421 into this 502 page, and the browser showed it instead of
-        # retrying. Seen live 2026-10-02: oss-insights-ui answered with this
-        # page on a connection opened for collector-pipeline.
+        # retrying. Seen live 2026-10-02: one org Service answered with this
+        # page on a connection opened for another.
         lines.append("\thandle_errors 5xx {")
         _static_response(
             lines,

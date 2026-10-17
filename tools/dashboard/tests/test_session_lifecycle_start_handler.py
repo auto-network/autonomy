@@ -920,7 +920,7 @@ def test_wait_for_setup_fails_when_container_dies_mid_setup(monkeypatch, tmp_pat
 
 def test_first_message_does_not_wait_for_setup(monkeypatch, tmp_path, caplog):
     """The first message goes in while /startup.sh is still running; the
-    setup outcome is reported afterwards. Enterprise NG's setup held the
+    setup outcome is reported afterwards. Widgets NG's setup held the
     first message ~70 s after the composer was ready."""
     import logging
     import threading

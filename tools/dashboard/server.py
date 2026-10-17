@@ -9588,7 +9588,7 @@ def _watch_setup_in_background(
 
     The harness starts beside /startup.sh, and the workspace primer tells the
     agent to check ``.setup-exit`` before relying on what setup installs, so
-    the launch no longer waits for it: an Enterprise NG setup held the first
+    the launch no longer waits for it: a Widgets NG setup held the first
     message ~70 s after the composer was ready. A failure is recorded on the
     still-ACTIVE row as ``startup_state='setup_failed'`` (the card shows
     "Setup failed" with Retry) without a lifecycle transition: the container
