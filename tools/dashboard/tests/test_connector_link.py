@@ -222,3 +222,38 @@ def test_a_scope_with_no_connector_is_retried_less_often(monkeypatch):
     # Waits of 0.05, 0.1, 0.2, 0.2 ... seconds: a handful of lookups across
     # dozens of passes.
     assert passes > 20 and 3 <= len(lookups) <= 6, (passes, lookups)
+
+
+@pytest.mark.parametrize("capability, answer", [
+    ("session-control", "session_control_client"), ("member-message", "member_message_client")])
+def test_the_body_of_a_request_answered_in_one_message_is_dropped_not_held(monkeypatch, capability,
+                                                                           answer):
+    """A chunked request naming an op this dashboard does not serve is
+    refused unknown-op by the client's dispatch, which never reads the body:
+    what arrived is freed and what still arrives is dropped, on both the
+    personal and the organization stream."""
+    import importlib
+
+    from tools.network.relaykit.message_session import Chunked, RequestBody
+
+    client = importlib.import_module(f"tools.dashboard.{answer}")
+    monkeypatch.setattr(connector_link, "_handlers", {})
+    connector_link.register(capability, client.answer)
+    chunk = b"y" * 65536
+
+    async def scenario():
+        rest = RequestBody()
+        for _ in range(10):
+            rest._put(chunk, False)
+        body = Chunked(json.dumps({"capability": capability, "request": {
+            "op": "nope", "body": {}, "peer_machine_pub": "a" * 64,
+            "org": "b" * 64, "persona_pub": "c" * 64}}).encode())
+        body.rest = rest
+        reply = json.loads(await connector_link._answer("scope", "token", body))
+        assert reply["ok"] is False and reply["refusal"] == client.UNKNOWN_OP
+        assert rest._items.qsize() == 0            # what had queued up is freed
+        for _ in range(10):
+            rest._put(chunk, False)
+        assert rest._items.qsize() == 0            # and what still arrives is dropped
+
+    asyncio.run(scenario())

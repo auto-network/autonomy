@@ -74,6 +74,11 @@ async def _answer(scope: str, _token: str, body: bytes) -> bytes:
     # A request whose body is still arriving hands the body on as it comes.
     reply = await (handler(request) if rest is None else handler(request, request_body=rest))
     if isinstance(reply, dict):
+        if rest is not None:
+            # Answered in one message (a refusal, an op that read it whole or
+            # not at all): nothing reads the body any more, so what is still
+            # arriving is dropped at the stream rather than held.
+            rest.discard()
         return json.dumps(reply).encode("utf-8")
     # A streamed reply (remote_api's ASGI response): its messages go out as
     # one chunked reply, the first a reply record, as they are produced.
