@@ -56,29 +56,40 @@
   // stored (no script, event handlers, foreignObject, or a <style> that
   // would apply to this whole document), and dropped when the sanitizer is
   // not present. Only a local plugin's own icon is rendered as it arrived.
+  // The icon must be exactly one <svg> element: the profile would also keep
+  // a sibling after it (an <a> dressed as a sign-in prompt, say).
   function safeRemoteIcon(markup) {
     if (typeof markup !== 'string' || !window.DOMPurify) return '';
-    var clean = window.DOMPurify.sanitize(markup, {
+    var fragment = window.DOMPurify.sanitize(markup, {
       USE_PROFILES: {svg: true, svgFilters: true},
       FORBID_TAGS: ['style'],
+      RETURN_DOM_FRAGMENT: true,
     });
-    return clean.indexOf('<svg') === 0 ? clean : '';
+    var root = fragment.childNodes.length === 1 ? fragment.firstChild : null;
+    if (!root || String(root.nodeName).toLowerCase() !== 'svg') return '';
+    return root.outerHTML;
   }
 
   // from_session names a session on THIS machine to the page it opens; for
   // a session elsewhere it would name the wrong one, so it is dropped. The
-  // far machine's validator cannot be relied on, so a link that is not a
-  // dashboard path (a javascript: or protocol-relative URL) drops the row.
+  // far machine's validator cannot be relied on, so the link is parsed the
+  // way the browser will navigate it and must stay on this origin: that
+  // covers javascript:, //host, and the /\host and /<tab>/host spellings a
+  // prefix check misses. Anything else drops the row.
   function onMachine(row, machine) {
-    if (!row || typeof row.href !== 'string' || row.href.charAt(0) !== '/'
-        || row.href.charAt(1) === '/') return null;
-    var q = row.href.indexOf('?');
-    var pathPart = q === -1 ? row.href : row.href.slice(0, q);
-    var params = new URLSearchParams(q === -1 ? '' : row.href.slice(q + 1));
+    if (!row || typeof row.href !== 'string') return null;
+    var url;
+    try {
+      url = new URL(row.href, window.location.origin);
+    } catch (_) {
+      return null;
+    }
+    if (url.origin !== window.location.origin) return null;
+    var params = url.searchParams;
     params.delete('from_session');
     params.set('machine', machine);
     return Object.assign({}, row, {
-      href: pathPart + '?' + params.toString(),
+      href: url.pathname + '?' + params.toString() + url.hash,
       icon_svg: safeRemoteIcon(row.icon_svg),
     });
   }

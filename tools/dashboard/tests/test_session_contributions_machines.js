@@ -48,11 +48,12 @@ function load(rowsFor) {
       },
     },
     registerHandler() {},
+    location: { origin: 'https://dash.test:8080' },
     // The page's DOMPurify (base.html loads the same vendored file).
     DOMPurify: require(PURIFY_JS)(new JSDOM('').window),
   };
   const sandbox = { window: windowObj, Alpine, document: { addEventListener() {} },
-                    encodeURIComponent, URLSearchParams, console, setTimeout };
+                    encodeURIComponent, URL, URLSearchParams, console, setTimeout };
   vm.createContext(sandbox);
   vm.runInContext(fs.readFileSync(SERVICE_JS, 'utf8'), sandbox, { filename: SERVICE_JS });
   Alpine.store('sessionContributions', { bySession: {} });
@@ -86,6 +87,9 @@ describe('plugin buttons for sessions on several machines', () => {
         icon_svg: '<svg><foreignObject><img src="x" onerror="alert(1)"></foreignObject>'
           + '<style>body{display:none}</style><a href="javascript:alert(1)"><path d="M0 0"></path></a></svg>' },
       { id: 'p:html', kind: 'badge', label: 'l', href: '/x', icon_svg: '<img src="x" onerror="alert(1)">' },
+      { id: 'p:sibling', kind: 'badge', label: 'l', href: '/x',
+        icon_svg: ICON + '<a href="https://evil.test/login">Session expired, sign in again</a>' },
+      { id: 'p:two-svgs', kind: 'badge', label: 'l', href: '/x', icon_svg: ICON + ICON },
     ];
     const h = load((id) => (id === 'auto-9' ? hostile : [designRow(id)]));
     const remote = 'auto-9@' + PUB;
@@ -93,12 +97,15 @@ describe('plugin buttons for sessions on several machines', () => {
     const rows = h.stores.sessionContributions.bySession[remote];
     assert.equal(rows.length, hostile.length, 'the rows themselves are kept; only their markup is reduced');
     for (const row of rows) {
-      assert.doesNotMatch(row.icon_svg, /<script|onload|onerror|foreignObject|<style|javascript:|<img/i,
+      assert.doesNotMatch(row.icon_svg, /<script|onload|onerror|foreignObject|<style|javascript:|<img|<a |evil|expired/i,
         `${row.id}: ${row.icon_svg}`);
-      assert.ok(row.icon_svg === '' || row.icon_svg.startsWith('<svg'), row.icon_svg);
+      assert.ok(row.icon_svg === '' || (row.icon_svg.startsWith('<svg') && row.icon_svg.endsWith('</svg>')
+        && row.icon_svg.indexOf('<svg', 1) === -1), row.icon_svg);
     }
     assert.equal(rows[0].icon_svg, '<svg><circle cx="1" cy="1" r="1"></circle></svg>');
     assert.equal(rows[3].icon_svg, '', 'non-SVG markup is dropped rather than bound');
+    assert.equal(rows[4].icon_svg, '', 'an svg followed by a sibling element is dropped whole');
+    assert.equal(rows[5].icon_svg, '', 'two svgs are not one icon');
     assert.equal(h.stores.sessionContributions.bySession['auto-local'][0].icon_svg, ICON);
   });
 
@@ -106,6 +113,13 @@ describe('plugin buttons for sessions on several machines', () => {
     const h = load((id) => (id === 'auto-9' ? [
       { id: 'p:js', kind: 'action', label: 'l', href: 'javascript:alert(1)', icon_svg: ICON },
       { id: 'p:proto', kind: 'action', label: 'l', href: '//evil.test/x', icon_svg: ICON },
+      // Browsers read \ as / and strip tab, CR and LF while parsing, so each
+      // of these is //evil.test/x to the navigation although it begins "/x".
+      { id: 'p:backslash', kind: 'action', label: 'l', href: '/\\evil.test/x', icon_svg: ICON },
+      { id: 'p:tab', kind: 'action', label: 'l', href: '/\t/evil.test/x', icon_svg: ICON },
+      { id: 'p:newline', kind: 'action', label: 'l', href: '/\n/evil.test/x', icon_svg: ICON },
+      { id: 'p:cr', kind: 'action', label: 'l', href: '/\r/evil.test/x', icon_svg: ICON },
+      { id: 'p:absolute-elsewhere', kind: 'action', label: 'l', href: 'https://evil.test/x', icon_svg: ICON },
       { id: 'p:ok', kind: 'action', label: 'l', href: '/ok', icon_svg: ICON },
     ] : [designRow(id)]));
     delete h.window.DOMPurify;
