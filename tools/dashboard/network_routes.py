@@ -3299,29 +3299,60 @@ async def get_service_reservations(request: Request) -> JSONResponse:
     return JSONResponse({"reservations": service_publication.list_reservations(org)})
 
 
-async def _reserve_for_session(org: str, session: str, body: dict) -> JSONResponse:
-    from tools.dashboard import service_publication
+async def _open_publication_approval(request: Request, org: str, session: str,
+                                     plan, body: dict) -> JSONResponse:
+    """The session's change needs the operator: prove its port is live (as
+    the immediate path does, before anything is written), open the Central
+    approval for exactly this request, and answer 202 with its id. The
+    session polls GET /api/approvals/<id>?wait= for the result."""
+    from tools.dashboard import attention_routes, service_publication
+    from tools.dashboard.api_auth import principal_from_request
+    from tools.dashboard.approval_service import ApprovalServiceError
 
-    zone = body.get("zone")
-    if zone is not None:
-        try:
-            zone = service_publication.validate_zone(zone)
-        except ValueError as exc:
-            return _service_publication_error("zone_invalid", 400, str(exc))
-    access = {"access_mode": body["access_mode"]} if "access_mode" in body else {}
     try:
-        # Prove the session's own port first: a refused bind after the
-        # reservation would burn the app label.
-        await service_publication._validated_live_target(org, session, body.get("port"))
+        await service_publication._validated_live_target(org, session, plan.port)
+    except service_publication.ServicePublicationError as exc:
+        return _service_publication_error(exc.code, exc.status_code, exc.detail)
+    desk = attention_routes.approval_runtime().serve_publish_desk
+    try:
+        approval_id = await asyncio.to_thread(
+            desk.open, principal_from_request(request), {**body, "org_slug": org})
+    except ApprovalServiceError as exc:
+        if exc.code == "invalid_request":
+            return _service_publication_error(
+                "invalid_request", 400, getattr(exc, "public_detail", None) or "")
+        return _service_publication_error("approval_unavailable", 503)
+    return JSONResponse({
+        "ok": False, "error": "approval_required", "approval_id": approval_id,
+        "change": plan.change, "origin": plan.origin,
+        "detail": f"the operator must approve publishing {plan.origin} to port "
+                  f"{plan.port} ({plan.access_mode}); poll GET /api/approvals/"
+                  f"{approval_id}?wait=60 for the result",
+    }, status_code=202)
+
+
+async def _reserve_for_session(request: Request, org: str, session: str, body: dict) -> JSONResponse:
+    from tools.dashboard import serve_publish_central, service_publication
+
+    try:
+        # Creating a link, pointing an existing one elsewhere, or widening its
+        # access is the operator's decision (serve_publish_central); a change
+        # to a link already bound to this session is made here and now.
+        plan = await asyncio.to_thread(
+            serve_publish_central.plan_publication, org, session, body.get("app_label"),
+            body.get("zone"), body.get("port"), body.get("access_mode"))
+    except service_publication.ServicePublicationError as exc:
+        return _service_publication_error(exc.code, exc.status_code, exc.detail)
+    if plan.needs_approval:
+        return await _open_publication_approval(request, org, session, plan, body)
+    try:
         projection, created = await asyncio.to_thread(
-            service_publication.reserve_origin, org, body.get("app_label"), zone)
+            service_publication.reserve_origin, org, plan.app_label, plan.zone)
         target, _bound = await service_publication.bind_service_target(
-            org, projection["reservation_id"], session, body.get("port"), **access)
+            org, projection["reservation_id"], session, plan.port, access_mode=plan.access_mode)
         if projection.get("state") != "active":
             projection, _changed = service_publication.transition_reservation(
                 org, projection["reservation_id"], "active")
-    except ValueError:
-        return _service_publication_error("invalid_app_label")
     except service_publication.ServicePublicationError as exc:
         return _service_publication_error(exc.code, exc.status_code, exc.detail)
     await _reconcile_serving_after_publication(org)
@@ -3344,7 +3375,7 @@ async def post_service_reservation(request: Request) -> JSONResponse:
         # unbound reservation exists that another session could claim.
         if not {"app_label", "port"} <= set(body) <= {"app_label", "zone", "port", "access_mode"}:
             return _service_publication_error("unknown_fields")
-        return await _reserve_for_session(org, session, body)
+        return await _reserve_for_session(request, org, session, body)
     if not {"app_label"} <= set(body) <= {"app_label", "zone"}:
         return _service_publication_error("unknown_fields")
     from tools.dashboard import service_publication
@@ -3686,6 +3717,23 @@ async def put_service_target(request: Request) -> JSONResponse:
                                 or body.get("session_id") != session):
         return _service_publication_error(
             "not_this_sessions_link", 403, "a session may bind a link only to itself")
+    if session is not None:
+        # Its own link: another port or wider access is the operator's call.
+        from tools.dashboard import serve_publish_central
+
+        try:
+            plan = await asyncio.to_thread(
+                serve_publish_central.plan_for_reservation, org, session,
+                request.path_params.get("reservation_id", ""), port, body.get("access_mode"))
+        except service_publication.ServicePublicationError as exc:
+            return _service_publication_error(exc.code, exc.status_code, exc.detail)
+        if plan.needs_approval:
+            approval_body = {"app_label": plan.app_label, "port": plan.port}
+            if plan.zone:
+                approval_body["zone"] = plan.zone
+            if "access_mode" in body:
+                approval_body["access_mode"] = body["access_mode"]
+            return await _open_publication_approval(request, org, session, plan, approval_body)
 
     try:
         projection, created = await service_publication.bind_service_target(
