@@ -24,6 +24,7 @@ from tools.graph.schemas.registry import (
     field,
     home,
     keyed_per_entity,
+    org_writeback_namespace,
 )
 
 
@@ -43,7 +44,17 @@ def schemas():
         schema_revision = 1
         v: str = field(required=True, description="value")
 
-    return OnThisBox, Mine
+    # One machine database holding every organization's rows, the key the
+    # only boundary between them -- the machine primer's shape.
+    @home("machine")
+    @keyed_per_entity(key_strategy="org_slug[:block_name]")
+    @org_writeback_namespace(suffix="block_name")
+    class PerOrgOnThisBox(SettingSchema):
+        set_id = "probe.home.machine-per-org"
+        schema_revision = 1
+        v: str = field(required=True, description="value")
+
+    return OnThisBox, Mine, PerOrgOnThisBox
 
 
 @pytest.fixture
@@ -126,3 +137,89 @@ def test_publication_state_is_untouched_by_any_of_this(orgs):
     members = settings_ops.read_set("probe.home.machine", org="machine", peers=[])
     assert {m.state for m in members.members} == {
         "raw", "curated", "published", "canonical"}
+
+
+# ── An organization's slice of a machine-homed set ──────────────────────
+#
+# A machine-homed set is one database for every organization on the box, so
+# its KEY is the only boundary between them. @org_writeback_namespace declares
+# the org-owned slice: an organization caller supplies the suffix and the
+# generic write path files it under the bearer's own prefix, in the machine
+# store -- exactly as it already did for the personal-homed vault sets.
+
+
+def _machine_keys(set_id):
+    return sorted(m.key for m in settings_ops.read_set(
+        set_id, org="machine", peers=[]).members)
+
+
+def test_an_org_write_lands_under_its_own_prefix_in_the_machine_store(orgs):
+    sid = settings_ops.write_by_key(
+        "probe.home.machine-per-org", 1, "merges", {"v": "acme text"},
+        org="acme")
+
+    assert (orgs.parent / "machine.db").exists()
+    assert _machine_keys("probe.home.machine-per-org") == ["acme:merges"]
+    row = settings_ops.read_set_key(
+        "probe.home.machine-per-org", "acme:merges", org="machine", peers=[])
+    assert row["id"] == sid and row["payload"]["v"] == "acme text"
+    # Nothing reached the organization's own, replicating database.
+    import sqlite3
+    conn = sqlite3.connect(str(orgs / "acme.db"))
+    try:
+        assert conn.execute(
+            "SELECT COUNT(*) FROM settings WHERE set_id = ?",
+            ("probe.home.machine-per-org",)).fetchone()[0] == 0
+    finally:
+        conn.close()
+
+
+def test_add_setting_derives_the_same_key_as_write_by_key(orgs):
+    """The audited-seal shape: a direct add_setting from an organization lands
+    where write_by_key would, so the two entry points never disagree."""
+    settings_ops.add_setting(
+        "probe.home.machine-per-org", 1, "mounts", {"v": "x"}, org="acme")
+    assert _machine_keys("probe.home.machine-per-org") == ["acme:mounts"]
+
+
+@pytest.mark.parametrize("named", ["other:merges", "acme:merges", ":merges"])
+def test_an_org_cannot_name_a_prefix_so_another_orgs_block_is_out_of_reach(
+    orgs, named,
+):
+    """The suffix is all an organization supplies; a key carrying a prefix --
+    another org's, or even its own -- is refused before anything is written,
+    so ``other:merges`` cannot be written from ``acme``."""
+    with pytest.raises(ValueError, match="derives the organization namespace"):
+        settings_ops.write_by_key(
+            "probe.home.machine-per-org", 1, named, {"v": "x"}, org="acme")
+    assert _machine_keys("probe.home.machine-per-org") == []
+
+
+def test_an_org_cannot_reach_another_orgs_bare_key(orgs):
+    """The bare ``<org>`` row is outside every organization's writable slice:
+    from ``acme`` a write keyed ``other`` is acme's OWN block ``acme:other``,
+    never the row keyed ``other``."""
+    settings_ops.write_by_key(
+        "probe.home.machine-per-org", 1, "other", {"v": "x"}, org="acme")
+    assert _machine_keys("probe.home.machine-per-org") == ["acme:other"]
+
+
+@pytest.mark.parametrize("org", [None, "machine"])
+def test_the_operator_writes_any_key_of_the_machine_store(orgs, org):
+    """The operator's seat (scopeless, or naming the machine store) is not
+    namespaced: bare org keys and any org's blocks, as before."""
+    for key in ("acme", "acme:merges", "other", "other:merges"):
+        settings_ops.write_by_key(
+            "probe.home.machine-per-org", 1, key, {"v": key}, org=org)
+    assert _machine_keys("probe.home.machine-per-org") == [
+        "acme", "acme:merges", "other", "other:merges"]
+
+
+def test_a_machine_set_without_a_declared_slice_takes_no_org_write(orgs):
+    """probe.home.machine declares no @org_writeback_namespace, so there is no
+    key an organization may own in it; the write is refused loudly, not
+    routed to the machine store under the key it named."""
+    with pytest.raises(SchemaValidationError, match="never leaves it"):
+        settings_ops.write_by_key(
+            "probe.home.machine", 1, "claude", {"path": "/p"}, org="acme")
+    assert not (orgs.parent / "machine.db").exists()

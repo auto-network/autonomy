@@ -17,6 +17,18 @@ session launched from another machine still gets this machine's blocks.
 Keyed by the org the rendered workspace belongs to: the bare key
 ``<org>`` plus any number of named blocks ``<org>:<block-name>``, with the
 same ``enabled`` / ``order`` contract as ``autonomy.org.primer#1``.
+
+The machine store holds every organization's blocks in one database, so
+the key is the only boundary between them, and the schema declares it:
+``@org_writeback_namespace(suffix="block_name")``. A session of an
+organization writes ``<block-name>`` and the Settings write path files it
+as ``<its org>:<block-name>``; it cannot name another organization's
+prefix, nor any bare ``<org>`` key. The bare key -- the layer's lead
+block, which is also the layer's whole content when there are no named
+blocks -- is written from the operator's seat (dashboard or host
+terminal), which addresses every key of the machine store directly. The
+renderer needs nothing from the bare row: a layer made only of named
+blocks renders in full.
 """
 
 from __future__ import annotations
@@ -24,7 +36,13 @@ from __future__ import annotations
 from typing import Any
 
 from .org_primer import _validate_primer_payload
-from .registry import SettingSchema, home, keyed_per_entity, publication_band
+from .registry import (
+    SettingSchema,
+    home,
+    keyed_per_entity,
+    org_writeback_namespace,
+    publication_band,
+)
 
 
 SET_ID = "autonomy.machine.primer"
@@ -50,6 +68,7 @@ SYNOPSIS = {
 @publication_band(min="raw", max="raw")
 @home("machine")
 @keyed_per_entity(key_strategy="org_slug[:block_name]")
+@org_writeback_namespace(suffix="block_name")
 class MachinePrimerV1(SettingSchema):
     """Shape of an ``autonomy.machine.primer#1`` payload."""
 

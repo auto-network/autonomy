@@ -20323,7 +20323,26 @@ async def api_graph_setting_create(request):
     # below, which would consult the ambient cascade and land back on a slug.
     write_org: object = org or graph_ops.CALLER_ORG
     if _pinned == "machine":
-        org = write_org = "machine"
+        # The store is the machine's either way. What differs is the KEY an
+        # organization may name in it. An org-BOUND caller (its bearer IS the
+        # org, so ``org`` here is proven, not ambient) keeps its org for the
+        # write: ``write_by_key -> _apply_org_writeback`` derives
+        # ``<org>:<suffix>`` when the set declares an @org_writeback_namespace
+        # (the machine primer: an org's blocks, never another org's), and
+        # ``_assert_home`` refuses the write when the set declares none -- a
+        # machine-homed set with no org-owned slice takes no organization
+        # write. Discarding the org here let an org session write ANY key of
+        # a machine-homed set, including another org's primer block.
+        #
+        # The operator's ambient page org is still discarded (auto-wilkh): the
+        # dashboard cookie and the host terminal address every key directly.
+        if api_auth.principal_from_request(request).org_bound and isinstance(
+            org, str
+        ) and org not in ("personal", "machine"):
+            write_org = org
+        else:
+            write_org = "machine"
+        org = "machine"
     elif _pinned == "personal":
         # A personal-homed set that declares an @org_writeback_namespace (the
         # vault credential sets, sealed-settings rows) is org-partitioned by a

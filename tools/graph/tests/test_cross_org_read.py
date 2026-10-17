@@ -655,6 +655,54 @@ def test_org_key_namespaced_set_isolates_reads_to_the_callers_namespace(orgs_roo
     assert not settings_ops._set_is_org_key_namespaced("autonomy.org")
 
 
+def test_an_org_namespaced_set_whose_key_admits_the_bare_slug_shows_it(orgs_root):
+    """``org_slug[:block_name]`` names two row shapes for one organization --
+    the bare slug and ``<slug>:<block>``. Declaring an @org_writeback_namespace
+    on such a set (the machine primer) isolates an org's read to its own
+    rows, and the bare row IS its own: hiding it would drop the layer's lead
+    block from every org-scoped read while it still renders in that org's
+    primers. Other orgs' rows stay invisible; the store owner sees all."""
+    from tools.graph.schemas.registry import (
+        SettingSchema, field, keyed_per_entity, home,
+        org_writeback_namespace, publication_band,
+    )
+
+    @home("machine")
+    @publication_band(max="raw")
+    @keyed_per_entity(key_strategy="org_slug[:block_name]")
+    @org_writeback_namespace(suffix="block_name")
+    class _BareProbe(SettingSchema):
+        set_id = "autonomy.test.orgns.bare"
+        schema_revision = 1
+        v: str = field(required=True, description="v")
+
+    _seed_org("blindhash"); _seed_org("anchore")
+    mdb = _seed_org("machine")
+    now = "2026-10-17T00:00:00Z"
+    for key in ("anchore", "anchore:merges", "blindhash", "blindhash:nas",
+                "anchorex"):
+        mdb.conn.execute(
+            "INSERT INTO settings(id,set_id,schema_revision,key,payload,"
+            "publication_state,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)",
+            (key.replace(":", "_"), "autonomy.test.orgns.bare", 1, key,
+             '{"v":"x"}', "raw", now, now),
+        )
+    mdb.conn.commit()
+
+    def keys(org):
+        return sorted(m.key for m in settings_ops.read_set(
+            "autonomy.test.orgns.bare", org=org).members)
+
+    assert keys("anchore") == ["anchore", "anchore:merges"]
+    assert keys("blindhash") == ["blindhash", "blindhash:nas"]
+    assert keys("machine") == [
+        "anchore", "anchore:merges", "anchorex", "blindhash", "blindhash:nas"]
+    # The allowance is specific to a strategy that admits the bare key; the
+    # vault-style sets keep the plain prefix filter.
+    assert settings_ops._org_namespace_admits_bare_key("autonomy.test.orgns.bare")
+    assert not settings_ops._org_namespace_admits_bare_key("autonomy.credential-file")
+
+
 def test_org_identity_rows_enumerate_across_orgs(orgs_root):
     """load_org_overrides reads autonomy.org (a bare-org-slug key) across every
     org DB so the dashboard can render each org's name/colour/icon. The

@@ -3696,29 +3696,38 @@ def _existing_base_id(
 def _apply_org_writeback(
     set_id: str, key: str, org: "str | None"
 ) -> "tuple[str, str | None]":
-    """Route an org caller's write to a personal-homed writeback set.
+    """Route an org caller's write to a shared-store writeback set.
 
     The write-side counterpart of the read-side org-namespace scoping
-    (:func:`_set_is_org_key_namespaced`): a personal-homed set that declares
-    an ``org_slug:*`` writeback strategy accepts an organization session's
-    write by deriving the bearer-prefixed key (``<org>:<suffix>``) and landing
-    it in the operator's own store. Until now this derivation lived only in
-    the two hand-written vault routes; keeping it here makes every such set
-    behave the same and closes the read/write asymmetry.
+    (:func:`_set_is_org_key_namespaced`): a set homed in a SHARED store --
+    the operator's personal store or this machine's own store, one database
+    holding every organization's rows -- that declares an ``org_slug:*``
+    writeback strategy accepts an organization session's write by deriving
+    the bearer-prefixed key (``<org>:<suffix>``) and landing it in the set's
+    home. The caller supplies only the suffix, so it cannot name another
+    organization's prefix or another organization's bare key. Until now this
+    derivation lived only in the two hand-written vault routes; keeping it
+    here makes every such set behave the same and closes the read/write
+    asymmetry.
 
     A no-op for every other case: an operator/browser caller (``org`` is
     ``None`` / ``personal`` / ``machine``) writes unprefixed, and a set that
-    declares no writeback strategy is untouched. Because an org session's
-    generic write to a personal-homed set is refused today, this only ENABLES
-    a currently-blocked path — it cannot change a working one.
+    declares no writeback strategy is untouched -- :func:`_assert_home` then
+    refuses the organization's write to the shared store, loudly, which is
+    the rule for a shared-store set that has not declared an org-owned slice.
     """
     if not isinstance(org, str) or org in ("personal", "machine"):
         return key, org
-    if schemas.declared_home(set_id) != "personal":
+    home = schemas.declared_home(set_id)
+    if home not in ("personal", "machine"):
         return key, org
     if not schemas.declared_org_writeback_key_strategy(set_id):
         return key, org
-    return schemas.derive_org_writeback_key(set_id, org, key), None
+    derived = schemas.derive_org_writeback_key(set_id, org, key)
+    # ``None`` is the personal store at this layer; the machine store must be
+    # named, because an unnamed write to a machine-homed set is routed by
+    # ``_open`` only when the caller is scopeless.
+    return derived, (None if home == "personal" else "machine")
 
 
 def write_by_key(
@@ -5025,6 +5034,28 @@ def _set_is_org_key_namespaced(set_id: str) -> bool:
     return False
 
 
+def _org_namespace_admits_bare_key(set_id: str) -> bool:
+    """Whether an org-namespaced set's KEY strategy also admits the bare
+    ``<org>`` key as that organization's own row.
+
+    ``org_slug[:block_name]`` (the primer overlays) names two row shapes for
+    one organization: the bare slug and ``<slug>:<block>``. A set with that
+    strategy that is ALSO org-namespaced (it declares an
+    @org_writeback_namespace, as the machine primer does) must let an
+    organization's read see its bare row too, or the layer's lead block
+    would vanish from every org-scoped read while still rendering in that
+    organization's primers.
+    """
+    for revision in range(1, 12):
+        cls = schemas.get_schema(set_id, revision)
+        if cls is None:
+            continue
+        strategy = getattr(cls, "_key_strategy", "") or ""
+        first, sep, rest = strategy.partition("[")
+        return bool(sep) and first in ("org", "org_slug") and rest.startswith(":")
+    return False
+
+
 def _prefix_like_pattern(prefix: str) -> str:
     r"""Build the SQL ``LIKE`` pattern for a composite-key prefix match.
 
@@ -5984,8 +6015,15 @@ def read_set(
         and resolved_org not in ("personal", "machine")
     ):
         _iso_prefix = resolved_org
-        prefix_clause += " AND key LIKE ? ESCAPE '\\'"
-        prefix_params = (*prefix_params, _prefix_like_pattern(resolved_org))
+        if _org_namespace_admits_bare_key(set_id):
+            # The org's bare row is its own (``org_slug[:block_name]``).
+            prefix_clause += " AND (key LIKE ? ESCAPE '\\' OR key = ?)"
+            prefix_params = (
+                *prefix_params, _prefix_like_pattern(resolved_org), resolved_org,
+            )
+        else:
+            prefix_clause += " AND key LIKE ? ESCAPE '\\'"
+            prefix_params = (*prefix_params, _prefix_like_pattern(resolved_org))
     db = _open_read(org, set_id)
     try:
         payload_clause = ""

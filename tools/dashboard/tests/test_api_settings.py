@@ -247,6 +247,151 @@ def test_a_pinned_home_beats_the_requests_ambient_org(
     settings_ops._assert_home(machine_homed_schema, captured["kwargs"]["org"])
 
 
+@pytest.fixture
+def org_sliced_machine_schema():
+    """A machine-homed set that declares the org-owned slice of its keys --
+    the machine primer's shape -- registered for this test only (see
+    ``machine_homed_schema`` for why it is declared rather than imported)."""
+    from tools.graph.schemas.registry import (
+        home, keyed_per_entity, org_writeback_namespace,
+    )
+
+    @home("machine")
+    @keyed_per_entity(key_strategy="org_slug[:block_name]")
+    @org_writeback_namespace(suffix="block_name")
+    class OrgSlicedMachineV1(schemas.SettingSchema):
+        set_id = "autonomy.test.machine-per-org"
+        schema_revision = 1
+
+    schemas.register_schema("autonomy.test.machine-per-org", 1, OrgSlicedMachineV1)
+    return "autonomy.test.machine-per-org"
+
+
+def _org_bound_setting_request(body: dict, *, org: str):
+    """A POST /api/graph/setting as the identity middleware binds it for an
+    ORGANIZATION session: the principal is org-bound and the approved
+    organization is the bearer's own."""
+    import asyncio
+    from starlette.requests import Request
+    from tools.dashboard import server
+    from tools.dashboard.api_auth import ApiPrincipal, ApiPrincipalKind
+
+    payload = json.dumps(body).encode()
+
+    async def receive():
+        return {"type": "http.request", "body": payload, "more_body": False}
+
+    scope = {
+        "type": "http", "method": "POST", "path": "/api/graph/setting",
+        "headers": [],
+        "state": {
+            "api_principal": ApiPrincipal(
+                ApiPrincipalKind.ORG_SESSION, subject="auto-writer", org=org,
+            ),
+            "api_organization": org,
+        },
+    }
+    return asyncio.run(server.api_graph_setting_create(Request(scope, receive=receive)))
+
+
+def _machine_keys(set_id):
+    return sorted(m.key for m in settings_ops.read_set(
+        set_id, org="machine", peers=[]).members)
+
+
+def test_an_org_session_writes_its_own_block_of_a_machine_homed_set(
+    graph_db_env, org_sliced_machine_schema,
+):
+    """The org-bound caller keeps its org through the route, and the generic
+    write path files the row under the bearer's prefix in the MACHINE store:
+    the key changes, the destination does not (the auto-wilkh routing holds)."""
+    response = _org_bound_setting_request({
+        "set_id": org_sliced_machine_schema, "schema_revision": 1,
+        "key": "merges", "payload": {"x": 1},
+    }, org="autonomy")
+
+    assert response.status_code == 201, response.body
+    assert _machine_keys(org_sliced_machine_schema) == ["autonomy:merges"]
+    # Nothing reached the organization's own, replicating database.
+    import sqlite3
+    conn = sqlite3.connect(str(graph_db_env))
+    try:
+        assert conn.execute(
+            "SELECT COUNT(*) FROM settings WHERE set_id = ?",
+            (org_sliced_machine_schema,)).fetchone()[0] == 0
+    finally:
+        conn.close()
+    # And the organization reads its own block back (home wins on reads;
+    # the namespace filter shows it only its own rows).
+    assert [m.key for m in settings_ops.read_set(
+        org_sliced_machine_schema, org="autonomy", peers=[]).members
+    ] == ["autonomy:merges"]
+
+
+@pytest.mark.parametrize("key", ["anchore:merges", "autonomy:merges"])
+def test_an_org_session_cannot_name_a_prefix_in_a_machine_homed_set(
+    graph_db_env, org_sliced_machine_schema, key,
+):
+    """Another organization's block -- or its own, spelled with the prefix --
+    is refused before anything is written. Before this an org session could
+    write any key of a machine-homed set, including another org's primer
+    block, which folds into every session of that org on this machine."""
+    response = _org_bound_setting_request({
+        "set_id": org_sliced_machine_schema, "schema_revision": 1,
+        "key": key, "payload": {"x": 1},
+    }, org="autonomy")
+
+    assert response.status_code == 400, response.body
+    assert b"derives the organization namespace" in response.body
+    assert _machine_keys(org_sliced_machine_schema) == []
+
+
+def test_an_org_session_cannot_reach_another_orgs_bare_key(
+    graph_db_env, org_sliced_machine_schema,
+):
+    """``anchore`` from an autonomy session is autonomy's block named
+    ``anchore`` -- never anchore's base row."""
+    response = _org_bound_setting_request({
+        "set_id": org_sliced_machine_schema, "schema_revision": 1,
+        "key": "anchore", "payload": {"x": 1},
+    }, org="autonomy")
+
+    assert response.status_code == 201, response.body
+    assert _machine_keys(org_sliced_machine_schema) == ["autonomy:anchore"]
+
+
+def test_an_org_session_is_refused_by_a_machine_homed_set_with_no_org_slice(
+    graph_db_env, machine_homed_schema,
+):
+    """A machine-homed set that declares no @org_writeback_namespace has no
+    key an organization may own; the write is refused loudly rather than
+    landing in the machine store under whatever key the session named."""
+    response = _org_bound_setting_request({
+        "set_id": machine_homed_schema, "schema_revision": 1,
+        "key": "row-1", "payload": {"x": 1},
+    }, org="autonomy")
+
+    assert response.status_code == 400, response.body
+    assert b"never leaves it" in response.body
+    assert _machine_keys(machine_homed_schema) == []
+
+
+def test_the_operator_still_writes_any_key_of_an_org_sliced_machine_set(
+    graph_db_env, client, org_sliced_machine_schema,
+):
+    """The operator's ambient page org (the fixture client selects
+    'autonomy') is discarded as before: the dashboard addresses every key of
+    the machine store directly, bare org keys and other orgs' blocks alike."""
+    for key in ("anchore", "anchore:merges", "autonomy:merges"):
+        response = client.post("/api/graph/setting", json={
+            "set_id": org_sliced_machine_schema, "schema_revision": 1,
+            "key": key, "payload": {"x": 1},
+        })
+        assert response.status_code == 201, response.text
+    assert _machine_keys(org_sliced_machine_schema) == [
+        "anchore", "anchore:merges", "autonomy:merges"]
+
+
 def test_an_unpinned_set_still_follows_the_requests_org(
     graph_db_env, example_schema, client, monkeypatch,
 ):

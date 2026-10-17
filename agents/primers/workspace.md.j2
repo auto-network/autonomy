@@ -649,7 +649,7 @@ Six scopes compose session primers. Pick the one matching the content you're add
 |---|---|
 | This workspace only (`{{ config.id }}`) | `autonomy.workspace.primer#1` Setting, key `{{ config.id }}` |
 | Every workspace `{{ org }}` owns | `autonomy.org.primer#1` Setting, key `{{ org }}` |
-| Every `{{ org }}` session started on this machine only | `autonomy.machine.primer#1` Setting, key `{{ org }}`, in this machine's own store (`--org machine`; never replicates) |
+| Every `{{ org }}` session started on this machine only | `autonomy.machine.primer#1` Setting in this machine's own store (never replicates). From a `{{ org }}` session: key `<block-name>`, filed as `{{ org }}:<block-name>`. From the operator's host terminal or dashboard: key `{{ org }}` or `{{ org }}:<block-name>` with `--org machine` |
 | One enabled capability across `{{ org }}` | `autonomy.org.capability.primer#1` Setting, key `<implementation>` |
 | Every workspace on the platform | `agents/primers/workspace.md.j2` in the repo — a code change, not a Setting |
 | The host terminal only | `autonomy.workspace.primer#1` Setting, key `host` in `personal`; its welcome message is `dashboard.session.orientation#1`, key `host` in `personal` |

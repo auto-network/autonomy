@@ -620,13 +620,21 @@ def org_writeback_namespace(
     *,
     suffix: str = "credential_name",
 ) -> Any:
-    """Declare a personal-homed set writable inside a derived org namespace.
+    """Declare a shared-store set writable inside a derived org namespace.
 
-    An organization session supplies only the suffix. Trusted application
-    routing derives the ``org_slug`` prefix from the bearer and persists
-    ``org_slug:suffix``. This declaration grants no read-through and is
-    intentionally separate from the set's ordinary key strategy, so the
-    personal owner can retain unprefixed user-keyed rows in the same set.
+    A set homed in a store that one database holds for every organization --
+    the operator's personal store or this machine's own store -- has no
+    per-org database to isolate its rows; its key does that. This declares
+    the org-owned slice: an organization session supplies only the suffix,
+    trusted application routing (``settings_ops._apply_org_writeback``)
+    derives the ``org_slug`` prefix from the bearer and persists
+    ``org_slug:suffix`` in the set's home. The caller cannot name another
+    organization's prefix, and a shared-store set that declares no such
+    namespace accepts no organization write at all.
+
+    This declaration grants no read-through and is intentionally separate
+    from the set's ordinary key strategy, so the store's owner (operator or
+    host terminal) can retain unprefixed rows in the same set.
     """
     if not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", suffix):
         raise SchemaValidationError(
@@ -969,7 +977,7 @@ def declared_home(set_id: str) -> str | None:
 
 @_per_set
 def declared_org_writeback_key_strategy(set_id: str) -> str | None:
-    """The cross-org personal-write namespace every revision agrees on.
+    """The organization write namespace every revision agrees on.
 
     This is a routing contract, so revision disagreement is unsafe: a caller
     must not gain or lose a namespace boundary merely because an older row is
@@ -1003,7 +1011,7 @@ _ORG_WRITEBACK_SUFFIX_RE = re.compile(
 
 
 def derive_org_writeback_key(set_id: str, org: str, suffix: str) -> str:
-    """Derive the only personal-store key an organization caller may name.
+    """Derive the only shared-store key an organization caller may name.
 
     Any set declaring an ``org_slug:<label>`` writeback strategy participates;
     the ``<label>`` names the suffix's role for readers of the schema and does

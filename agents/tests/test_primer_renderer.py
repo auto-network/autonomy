@@ -1594,6 +1594,32 @@ def test_disabled_machine_block_is_skipped(_turn_correction_org_env):
     assert "## Machine Conventions" not in out
 
 
+def test_an_org_sessions_block_is_filed_under_its_org_and_renders(_turn_correction_org_env):
+    """The schema declares the org-owned slice of the machine store
+    (@org_writeback_namespace): a session of sample-org writing the block
+    ``merges`` gets ``sample-org:merges`` in the machine store, which renders
+    in sample-org's primer and nobody else's."""
+    from tools.graph import ops as _ops
+
+    _ops.write_by_key(
+        _MACHINE_PRIMER_SET_ID, _MACHINE_PRIMER_REV, "merges",
+        {"markdown": "### Merges here\n\nsample-org session wrote this"},
+        org="sample-org",
+    )
+    _ops.write_by_key(
+        _MACHINE_PRIMER_SET_ID, _MACHINE_PRIMER_REV, "merges",
+        {"markdown": "### Merges here\n\nother-org session wrote this"},
+        org="other-org",
+    )
+    keys = sorted(m.key for m in _ops.read_set(
+        _MACHINE_PRIMER_SET_ID, org="machine", peers=[]).members)
+    assert keys == ["other-org:merges", "sample-org:merges"]
+
+    out = render_workspace_primer(_cfg(id="sample", graph_project="sample-org"))
+    assert "sample-org session wrote this" in out
+    assert "other-org session wrote this" not in out
+
+
 def test_machine_primer_lives_only_in_the_machine_store(_turn_correction_org_env):
     """The home is enforced: an org database refuses the set, so it can
     never replicate by being written to the wrong store."""
