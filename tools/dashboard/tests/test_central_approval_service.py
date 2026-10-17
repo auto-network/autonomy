@@ -58,6 +58,7 @@ EXPECTED_KINDS = {
     "external_service_access",
     "vault_open",
     "vault_seal",
+    "serve_publish",
 }
 
 
@@ -95,6 +96,7 @@ def test_production_catalog_field_map_is_exact():
         "external_service_access": ("dropbox", "internal_producer", "operator_session", "never"),
         "vault_open": ("vault", "session_principal", "vault_policy", "fixed"),
         "vault_seal": ("vault", "session_principal", "operator_session", "never"),
+        "serve_publish": ("links", "session_principal", "operator_session", "never"),
     }
     actual = {}
     for kind, item in registry.kinds.items():

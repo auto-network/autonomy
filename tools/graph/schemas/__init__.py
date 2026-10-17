@@ -138,6 +138,7 @@ from . import machine_vault  # noqa: F401 — autonomy.machine.vault.audited#1
 from . import machine_serve_cert  # noqa: F401 — autonomy.machine.serve-cert#1
 from . import mailbox_send  # noqa: F401 — autonomy.machine.mailbox-send#1
 from . import jira_write  # noqa: F401 — autonomy.machine.jira-write#1
+from . import serve_publish  # noqa: F401 — autonomy.machine.serve-publish#1
 from . import link_operation  # noqa: F401 — autonomy.machine.link-operation#1
 from . import sealed_row  # noqa: F401 — autonomy.sealed-settings.row#1
 from . import commit_signing_key  # noqa: F401 — autonomy.commit.signing-key#1
