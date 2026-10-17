@@ -127,7 +127,8 @@
     'approval.fleet_machine_admission.review', 'approval.email_send.review',
     'approval.vault_open.review', 'approval.link_publish.review', 'approval.link_revoke.review',
     'approval.external_service_access.review', 'approval.mcp_crosstalk.review',
-    'approval.visitor_token.review', 'approval.jira_write.review', 'approval.vault_seal.review']);
+    'approval.visitor_token.review', 'approval.jira_write.review', 'approval.vault_seal.review',
+    'approval.serve_publish.review']);
   const COMMIT_SIGN_REVIEW = 'approval.commit_sign.review';
   const POPPED_KEY = 'central.poppedApprovals';
   function poppedApprovals() {
@@ -482,6 +483,13 @@
               const { openVisitorCentralApproval } = await import('./visitor-central-approval.js');
               this._sharedApprovalItem = item;
               this._sharedApprovalDialog = await openVisitorCentralApproval(item, {
+                onResolved: () => { this._sharedApprovalItem = null; this.refresh().catch(() => {}); },
+                onClose: () => { this._sharedApprovalItem = null; this._sharedApprovalDialog = null; this.popNextApproval(); },
+              });
+            } else if (item.rendererId === 'approval.serve_publish.review') {
+              const { openServePublishCentralApproval } = await import('./serve-publish-central-approval.js');
+              this._sharedApprovalItem = item;
+              this._sharedApprovalDialog = await openServePublishCentralApproval(item, {
                 onResolved: () => { this._sharedApprovalItem = null; this.refresh().catch(() => {}); },
                 onClose: () => { this._sharedApprovalItem = null; this._sharedApprovalDialog = null; this.popNextApproval(); },
               });

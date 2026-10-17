@@ -1,0 +1,103 @@
+/* serve_publish review in the shared approval control (Central, operator).
+ *
+ * An agent session asks to publish a serve link: create it, point an existing
+ * one at itself, or widen its access. The operator sees exactly what the Grant
+ * applies -- the hostname, the session and port it will point at, the access
+ * mode -- and, for an existing link, where it points today. Grant and decline
+ * carry nothing; the session's own machine publishes when the Grant reaches it. */
+import {openApprovalDialog, requestingSession} from './approval-dialog.js';
+
+
+async function readJson(url, init) {
+  const response = await fetch(url, init);
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const error = new Error(data.error === 'not_found' ? 'This request is no longer available.' : (data.error || 'This request is no longer available.'));
+    error.status = response.status;
+    throw error;
+  }
+  return data;
+}
+
+const ACCESS = {public: 'Public (anyone with the address)', oidc: 'Organization members (OIDC)', personal: 'Only you (personal passkey)'};
+
+export function accessLabel(mode) { return ACCESS[mode] || mode || 'unknown'; }
+
+/* What the review says for each state; '' means the decision is open. */
+export function servePublishReviewState(result, actions, review = {}) {
+  const state = result?.state || 'pending';
+  const machine = result?.machine_label || review.machine_label || 'another machine';
+  const origin = result?.origin || review.origin || 'the link';
+  if (state === 'elsewhere') return {state, unavailable: `Approved; ${machine} publishes it.`};
+  if (state === 'awaiting_publication') return {state, unavailable: 'Approved; publishing.'};
+  if (state === 'applied') return {state, unavailable: `Published: ${origin}.`};
+  if (state === 'failed') return {state, unavailable: `Not published: ${result.reason || 'unknown reason'}.`};
+  if (state === 'unknown') return {state, unavailable: `Not published: ${result.reason || 'publishing was interrupted'}.`};
+  return {state, unavailable: (actions || []).includes('granted') ? '' : 'This request is no longer available.'};
+}
+
+export function servePublishFacts(review) {
+  const facts = [
+    ['Address', review.origin || (review.hostname ? 'https://' + review.hostname : '?')],
+    ['Points at', `${review.session || 'the session'} · port ${review.port ?? '?'}`],
+    ['Access', accessLabel(review.access_mode)],
+  ];
+  const current = review.current_target;
+  if (current && typeof current === 'object') {
+    const where = current.session_id || current.kind || 'another target';
+    facts.push(['Currently points at', `${where} · port ${current.port ?? '?'} · ${accessLabel(current.access_mode)}`]);
+  } else {
+    facts.push(['Currently', 'Not published']);
+  }
+  return facts;
+}
+
+const TITLES = {create: 'Publish this link', repoint: 'Re-point this link', widen: 'Widen access to this link'};
+
+export async function openServePublishCentralApproval(item, {onResolved = () => {}, onClose = () => {}} = {}) {
+  const review = item.safeReview || {};
+  const itemUrl = '/api/attention/items/' + encodeURIComponent(item.id);
+  const detail = await readJson(itemUrl);
+  const view = servePublishReviewState(detail.review?.application_result || null, item.actions, review);
+  const requester = await requestingSession(review.session, review.requester_label || review.session);
+  const organization = requester.organization || null;
+  const origin = review.origin || (review.hostname ? 'https://' + review.hostname : 'the link');
+
+  async function decide(outcome) {
+    const response = await readJson(itemUrl + '/approval-decision', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({outcome, decision: {}}),
+    });
+    if (response.resolution?.outcome !== outcome) throw new Error('This request was not completed.');
+  }
+
+  return openApprovalDialog({
+    retained: true,
+    review: {
+      kind: 'operation', title: TITLES[review.change] || 'Publish this link',
+      intro: 'Review the address, the target and who can reach it before allowing it.',
+      organization: organization
+        ? {name: organization.name, image: organization.favicon || organization.icon_data_uri || ''}
+        : undefined,
+      requester: {kind: 'Requested by', name: review.requester_label || review.session || 'A session',
+        href: requester.href, byline: requester.byline || organization?.name || ''},
+      target: {type: 'Link', name: origin},
+      facts: servePublishFacts(review),
+      consequence: review.access_mode === 'public'
+        ? 'Anyone who knows the address can reach the session’s port until the link is paused or released.'
+        : '',
+      unavailable: view.unavailable,
+    },
+    authorize: async (options) => { options.onAuthenticated(); return {}; },
+    execute: async () => {
+      await decide('granted');
+      onResolved();
+      return {approved: true, execution: {ok: true}};
+    },
+    decline: !view.unavailable && (item.actions || []).includes('declined')
+      ? async () => { await decide('declined'); onResolved(); } : null,
+    result: {working: 'Publishing…', success: 'Link approved', copy: 'The session’s machine publishes the link.',
+      fact: {name: origin, byline: `${review.session || 'the session'} · port ${review.port ?? '?'}`}},
+    onClose,
+  });
+}
