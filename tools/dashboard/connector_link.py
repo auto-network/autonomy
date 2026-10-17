@@ -56,30 +56,34 @@ def register(capability: str, handler: InboundHandler) -> None:
     _handlers[capability] = handler
 
 
+def _one_message(rest, reply: dict) -> bytes:
+    """A reply in one message (a refusal, an op that read its body whole or
+    not at all): nothing reads the body any more, so what is still arriving
+    is dropped at the stream rather than held."""
+    if rest is not None:
+        rest.discard()
+    return json.dumps(reply).encode("utf-8")
+
+
 async def _answer(scope: str, _token: str, body: bytes) -> bytes:
     """One request the connector sent on *scope*'s stream."""
+    rest = getattr(body, "rest", None)
     try:
         message = json.loads(body)
         capability, request = message["capability"], message["request"]
         if not isinstance(request, dict):
             raise TypeError
     except (ValueError, KeyError, TypeError):
-        return json.dumps({"v": 1, "ok": False, "refusal": "request-malformed",
-                           "detail": "not a local-stream request"}).encode()
+        return _one_message(rest, {"v": 1, "ok": False, "refusal": "request-malformed",
+                                   "detail": "not a local-stream request"})
     handler = _handlers.get(capability)
     if handler is None:
-        return json.dumps({"v": 1, "ok": False, "refusal": "not-served",
-                           "detail": f"this dashboard does not serve {capability!r}"}).encode()
-    rest = getattr(body, "rest", None)
+        return _one_message(rest, {"v": 1, "ok": False, "refusal": "not-served",
+                                   "detail": f"this dashboard does not serve {capability!r}"})
     # A request whose body is still arriving hands the body on as it comes.
     reply = await (handler(request) if rest is None else handler(request, request_body=rest))
     if isinstance(reply, dict):
-        if rest is not None:
-            # Answered in one message (a refusal, an op that read it whole or
-            # not at all): nothing reads the body any more, so what is still
-            # arriving is dropped at the stream rather than held.
-            rest.discard()
-        return json.dumps(reply).encode("utf-8")
+        return _one_message(rest, reply)
     # A streamed reply (remote_api's ASGI response): its messages go out as
     # one chunked reply, the first a reply record, as they are produced.
     return reply

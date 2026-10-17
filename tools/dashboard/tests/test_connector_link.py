@@ -257,3 +257,32 @@ def test_the_body_of_a_request_answered_in_one_message_is_dropped_not_held(monke
         assert rest._items.qsize() == 0            # and what still arrives is dropped
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("envelope, refusal", [
+    (b"not json", "request-malformed"),
+    (json.dumps({"capability": "nobody-serves-this", "request": {}}).encode(), "not-served")])
+def test_the_body_of_a_request_the_stream_refuses_is_dropped_not_held(monkeypatch, envelope,
+                                                                      refusal):
+    """The stream's own refusals answer before any handler runs; the body
+    behind them is freed and what still arrives is dropped, as for a
+    handler's one-message reply."""
+    from tools.network.relaykit.message_session import Chunked, RequestBody
+
+    monkeypatch.setattr(connector_link, "_handlers", {})
+    chunk = b"y" * 65536
+
+    async def scenario():
+        rest = RequestBody()
+        for _ in range(10):
+            rest._put(chunk, False)
+        body = Chunked(envelope)
+        body.rest = rest
+        reply = json.loads(await connector_link._answer("scope", "token", body))
+        assert reply["ok"] is False and reply["refusal"] == refusal
+        assert rest._items.qsize() == 0
+        for _ in range(10):
+            rest._put(chunk, False)
+        assert rest._items.qsize() == 0
+
+    asyncio.run(scenario())
