@@ -142,6 +142,7 @@ class AttentionRouteRuntime:
     crosstalk_desk: Any | None = None
     jira_write_desk: Any | None = None
     commit_sign_desk: Any | None = None
+    serve_publish_desk: Any | None = None
 
     def __post_init__(self) -> None:
         if self.operator_result_projectors is None:
@@ -282,6 +283,7 @@ def build_production_runtime() -> AttentionRouteRuntime:
     from tools.dashboard import jira_central
     from tools.dashboard import vault_seal_central as vault_seal
     from tools.dashboard import commit_sign_central as commit_sign
+    from tools.dashboard import serve_publish_central as serve_publish
     dashboard_approval_runtime = dashboard_access_central.build_approval_runtime()
     approval_registry = build_production_registry(runtimes={
         dashboard_access_central.KIND: dashboard_approval_runtime,
@@ -294,6 +296,7 @@ def build_production_runtime() -> AttentionRouteRuntime:
         jira_central.KIND: jira_central.build_approval_runtime(),
         vault_seal.KIND: vault_seal.build_approval_runtime(),
         commit_sign.KIND: commit_sign.build_approval_runtime(),
+        serve_publish.KIND: serve_publish.build_approval_runtime(),
         **{kind: link_approval_central.build_approval_runtime(kind) for kind in link_approval_central.KINDS},
     })
     approval_waiters = ApprovalWaitHub()
@@ -334,10 +337,13 @@ def build_production_runtime() -> AttentionRouteRuntime:
     vault_seal_coordinator = vault_seal.VaultSealCoordinator(approvals=approvals)
     # Nothing to perform: the operator's browser produces the signature.
     commit_sign_desk = commit_sign.CommitSignDesk(approvals=approvals)
+    serve_publish_desk = serve_publish.ServePublishDesk(approvals=approvals)
+    serve_publish_coordinator = serve_publish.ServePublishCoordinator(
+        desk=serve_publish_desk, approvals=approvals)
     # The kinds that act when a decision arrives; each ignores other kinds' ids.
     reconcilers = mailbox_central.ReconcilerGroup(
         coordinator, email_coordinator, vault_coordinator, crosstalk_coordinator, jira_coordinator,
-        vault_seal_coordinator,
+        vault_seal_coordinator, serve_publish_coordinator,
     )
     approval_http = ApprovalHttpBridge(
         approvals=approvals,
@@ -356,6 +362,9 @@ def build_production_runtime() -> AttentionRouteRuntime:
                 visitor.KIND: visitor.build_http_adapter(visitor_desk),
                 vault_seal.KIND: vault_seal.build_http_adapter(),
                 commit_sign.KIND: commit_sign.build_http_adapter(commit_sign_desk),
+                serve_publish.KIND: serve_publish.build_http_adapter(
+                    serve_publish_desk, reconcile=serve_publish_coordinator.reconcile_exact,
+                ),
                 vault_open_central.KIND: vault_open_central.build_http_adapter(
                     vault_delivery, reconcile=vault_coordinator.reconcile_exact,
                 ),
@@ -379,6 +388,7 @@ def build_production_runtime() -> AttentionRouteRuntime:
             jira_central.KIND: jira_central.inbox_text,
             vault_seal.KIND: vault_seal.inbox_text,
             commit_sign.KIND: commit_sign.inbox_text,
+            serve_publish.KIND: serve_publish.inbox_text,
             **{kind: link_approval_central.inbox_text for kind in link_approval_central.KINDS},
         },
         approval_http=approval_http,
@@ -393,6 +403,7 @@ def build_production_runtime() -> AttentionRouteRuntime:
                                     jira_central.KIND: jira_desk.operator_result,
                                     vault_seal.KIND: vault_seal.project_result,
                                     commit_sign.KIND: commit_sign_desk.operator_result,
+                                    serve_publish.KIND: serve_publish_desk.operator_result,
                                     **{kind: link_desk.operator_result
                                        for kind in link_approval_central.KINDS}},
         vault_open_delivery=vault_delivery,
@@ -401,6 +412,7 @@ def build_production_runtime() -> AttentionRouteRuntime:
         crosstalk_desk=crosstalk_desk,
         jira_write_desk=jira_desk,
         commit_sign_desk=commit_sign_desk,
+        serve_publish_desk=serve_publish_desk,
     )
 
 
