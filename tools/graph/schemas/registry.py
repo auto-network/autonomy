@@ -1025,9 +1025,10 @@ def derive_org_writeback_key(set_id: str, org: str, suffix: str) -> str:
     if not isinstance(org, str) or not org:
         raise ValueError("organization session has no trusted organization")
     if not isinstance(suffix, str) or not _ORG_WRITEBACK_SUFFIX_RE.fullmatch(suffix):
+        label = strategy.split(":", 1)[1].replace("_", " ")
         raise ValueError(
-            "organization writeback accepts a simple unprefixed credential "
-            "name; the server derives the organization namespace"
+            f"organization writeback accepts a simple unprefixed {label}; "
+            "the server derives the organization namespace"
         )
     return f"{org}:{suffix}"
 

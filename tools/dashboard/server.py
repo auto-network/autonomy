@@ -20518,6 +20518,8 @@ async def api_graph_setting_promote(request):
     org = api_auth.organization_scope_from_request(request)
     try:
         graph_ops.promote_setting(sid, to_state, org=org or graph_ops.CALLER_ORG)
+    except graph_ops.CrossOrgWriteError as e:
+        return _cross_org_error_response(e)
     except LookupError as e:
         return JSONResponse({"error": str(e)}, status_code=404)
     except ValueError as e:
@@ -20601,6 +20603,8 @@ async def api_graph_setting_deprecate(request):
             sid, successor_id=body.get("successor_id"),
             org=org or graph_ops.CALLER_ORG,
         )
+    except graph_ops.CrossOrgWriteError as e:
+        return _cross_org_error_response(e)
     except LookupError as e:
         return JSONResponse({"error": str(e)}, status_code=404)
     return JSONResponse({"ok": True})
@@ -20612,6 +20616,8 @@ async def api_graph_setting_undeprecate(request):
     org = api_auth.organization_scope_from_request(request)
     try:
         graph_ops.undeprecate_setting(sid, org=org or graph_ops.CALLER_ORG)
+    except graph_ops.CrossOrgWriteError as e:
+        return _cross_org_error_response(e)
     except LookupError as e:
         return JSONResponse({"error": str(e)}, status_code=404)
     return JSONResponse({"ok": True})

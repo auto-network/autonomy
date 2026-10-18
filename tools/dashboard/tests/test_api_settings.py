@@ -343,7 +343,63 @@ def test_an_org_session_cannot_name_a_prefix_in_a_machine_homed_set(
 
     assert response.status_code == 400, response.body
     assert b"derives the organization namespace" in response.body
+    # The refusal names the suffix the schema declares, not a vault term.
+    assert b"unprefixed block name" in response.body
     assert _machine_keys(org_sliced_machine_schema) == []
+
+
+def _org_bound_setting_mutation(handler, setting_id: str, *, org: str, body: dict | None = None):
+    """A Settings mutation route addressed by row id, as the identity
+    middleware binds it for an ORGANIZATION session."""
+    import asyncio
+    from starlette.requests import Request
+    from tools.dashboard.api_auth import ApiPrincipal, ApiPrincipalKind
+
+    payload = json.dumps(body or {}).encode()
+
+    async def receive():
+        return {"type": "http.request", "body": payload, "more_body": False}
+
+    scope = {
+        "type": "http", "method": "POST", "path": f"/api/graph/setting/{setting_id}",
+        "headers": [], "path_params": {"id": setting_id},
+        "state": {
+            "api_principal": ApiPrincipal(
+                ApiPrincipalKind.ORG_SESSION, subject="auto-writer", org=org,
+            ),
+            "api_organization": org,
+        },
+    }
+    return asyncio.run(handler(Request(scope, receive=receive)))
+
+
+@pytest.mark.parametrize("route, body", [
+    ("api_graph_setting_deprecate", {}),
+    ("api_graph_setting_undeprecate", {}),
+    ("api_graph_setting_override", {"payload": {"x": 2}}),
+    ("api_graph_setting_exclude", {}),
+    ("api_graph_setting_promote", {"to_state": "curated"}),
+    ("api_graph_setting_delete", {}),
+])
+def test_an_org_session_acting_on_another_orgs_machine_row_is_refused_not_a_server_error(
+    graph_db_env, org_sliced_machine_schema, route, body,
+):
+    """Every id-addressed mutation of another organization's row answers a
+    refusal (404 when the row is not visible, 409 when it is another store's
+    content) -- never a 500 -- and the row is untouched."""
+    from tools.dashboard import server
+
+    row_id = settings_ops.upsert_by_key(
+        org_sliced_machine_schema, 1, "personal:merges", {"x": 1}, org="machine")
+    row_id = getattr(row_id, "id", row_id)
+    before = settings_ops.read_set(org_sliced_machine_schema, org="machine", peers=[]).members
+
+    response = _org_bound_setting_mutation(
+        getattr(server, route), str(row_id), org="autonomy", body=body)
+
+    assert response.status_code in (404, 409), (route, response.status_code, response.body)
+    after = settings_ops.read_set(org_sliced_machine_schema, org="machine", peers=[]).members
+    assert [(m.key, m.payload) for m in after] == [(m.key, m.payload) for m in before]
 
 
 def test_an_org_session_cannot_reach_another_orgs_bare_key(
