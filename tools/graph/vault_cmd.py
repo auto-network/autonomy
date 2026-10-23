@@ -66,18 +66,23 @@ def _named_seal_org(args) -> "str | None":
 #: ``--org`` given with no slug resolves to the caller's bearer org.
 _ORG_SENTINEL = object()
 
+#: ``read`` given neither ``--org`` nor ``--personal``: search the session's
+#: organization first, then the operator's own store.
+_UNSCOPED = object()
 
-def _add_scope(parser) -> None:
+
+def _add_scope(parser, default=None) -> None:
     scope = parser.add_mutually_exclusive_group()
     scope.add_argument(
         "--personal", dest="org", action="store_const", const=None,
-        help="the operator's own store (the default)",
+        help=("the operator's own store (the default)" if default is None
+              else "only the operator's own store"),
     )
     scope.add_argument(
         "--org", dest="org", nargs="?", const=_ORG_SENTINEL, metavar="SLUG",
         help="this session's organization (org-isolated), or a named slug",
     )
-    parser.set_defaults(org=None)
+    parser.set_defaults(org=default)
 
 
 def _key_matches(stored_key: str, name: str) -> bool:
@@ -259,11 +264,19 @@ def cmd_vault_request(args) -> None:
 
 
 def cmd_vault_read(args) -> None:
-    org = _vault_org(args)
     client = get_client()
-    tier, member = _find_member(client, args.name, org)
-    if member is None:
-        print(f"Error: no vault secret named {args.name!r}", file=sys.stderr)
+    if getattr(args, "org", None) is _UNSCOPED:
+        scopes = [CALLER_ORG, "personal"]
+        where = "in this organization's vault or your personal vault"
+    else:
+        scopes = [_vault_org(args)]
+        where = "in the --org vault" if args.org is not None else "in your personal vault"
+    for org in scopes:
+        tier, member = _find_member(client, args.name, org)
+        if member is not None:
+            break
+    else:
+        print(f"Error: no vault secret named {args.name!r} {where}", file=sys.stderr)
         sys.exit(1)
 
     if tier == "audited":
@@ -527,7 +540,7 @@ def attach_vault_subparser(sub) -> None:
         "read", help="Release a secret to /run/secrets/<name> (path only, never the value)",
     )
     p_read.add_argument("name")
-    _add_scope(p_read)
+    _add_scope(p_read, default=_UNSCOPED)
     p_read.add_argument(
         "--wait", type=int, default=0, metavar="N",
         help="opt-in bounded wait (seconds) for a secured approval",

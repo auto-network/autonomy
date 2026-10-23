@@ -242,3 +242,67 @@ def test_share_sends_no_org_header_by_default_and_the_slug_when_named(monkeypatc
     assert calls[1][3] == "blindhash" and calls[1][4] is True
     out = capsys.readouterr().out
     assert "blindhash:dnsmadeeasy.api-key → autonomy:dnsmadeeasy.api-key" in out
+
+
+# ---- 2026-10-23: an unscoped read searches the org vault, then personal ------
+
+class ScopedClient(FakeClient):
+    """Serves a different store per org, as the server does."""
+
+    def __init__(self, stores):
+        super().__init__()
+        self.stores = stores
+        self.opened = []
+
+    def read_set(self, set_id, *, org=None, peers=None):
+        return FakeMembers(self.stores.get(org, {}).get(set_id, []))
+
+    def request_vault_open(self, set_id, name, *, org, wait_seconds=0):
+        self.opened.append((set_id, name, org))
+        return {"path": f"/run/secrets/{name}"}
+
+
+def test_unscoped_read_prefers_the_org_vault(monkeypatch, capsys):
+    c = ScopedClient({
+        vault_cmd.CALLER_ORG: {vault_cmd.VAULT_SECURED_SET_ID: [FakeMember("blindhash:k", sealed={})]},
+        "personal": {vault_cmd.VAULT_SECURED_SET_ID: [FakeMember("k", sealed={})]},
+    })
+    _use(monkeypatch, c)
+    vault_cmd.cmd_vault_read(_args(name="k", org=vault_cmd._UNSCOPED))
+    assert c.opened == [(vault_cmd.VAULT_SECURED_SET_ID, "k", vault_cmd.CALLER_ORG)]
+    assert capsys.readouterr().out.strip() == "/run/secrets/k"
+
+
+def test_unscoped_read_falls_back_to_the_personal_vault(monkeypatch):
+    c = ScopedClient({"personal": {vault_cmd.VAULT_SECURED_SET_ID: [FakeMember("k", sealed={})]}})
+    _use(monkeypatch, c)
+    vault_cmd.cmd_vault_read(_args(name="k", org=vault_cmd._UNSCOPED))
+    assert c.opened == [(vault_cmd.VAULT_SECURED_SET_ID, "k", "personal")]
+
+
+def test_explicit_personal_read_does_not_search_the_org_vault(monkeypatch, capsys):
+    c = ScopedClient({
+        vault_cmd.CALLER_ORG: {vault_cmd.VAULT_SECURED_SET_ID: [FakeMember("blindhash:k", sealed={})]},
+    })
+    _use(monkeypatch, c)
+    with pytest.raises(SystemExit):
+        vault_cmd.cmd_vault_read(_args(name="k", org=None))
+    assert c.opened == []
+    assert "in your personal vault" in capsys.readouterr().err
+
+
+def test_unscoped_miss_names_both_vaults(monkeypatch, capsys):
+    _use(monkeypatch, ScopedClient({}))
+    with pytest.raises(SystemExit):
+        vault_cmd.cmd_vault_read(_args(name="k", org=vault_cmd._UNSCOPED))
+    assert "this organization's vault or your personal vault" in capsys.readouterr().err
+
+
+def test_read_parser_defaults_to_unscoped_and_flags_narrow_it():
+    parser = argparse.ArgumentParser()
+    vault_cmd.attach_vault_subparser(parser.add_subparsers())
+    assert parser.parse_args(["vault", "read", "k"]).org is vault_cmd._UNSCOPED
+    assert parser.parse_args(["vault", "read", "k", "--personal"]).org is None
+    assert parser.parse_args(["vault", "read", "k", "--org"]).org is vault_cmd._ORG_SENTINEL
+    # Every other verb keeps the personal default.
+    assert parser.parse_args(["vault", "list"]).org is None
