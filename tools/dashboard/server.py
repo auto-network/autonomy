@@ -13573,8 +13573,44 @@ async def page_terminal_fragment(request):
     return templates.TemplateResponse(request, "pages/terminal.html")
 
 
+def _remote_session_address(name: str):
+    """``(project, name@machine_pub)`` when a bare *name* is not a session on
+    this machine but is live on exactly one other fleet machine, else None.
+
+    A bare name is what a session calls a peer on its own machine (a
+    CrossTalk envelope's ``from``), so a link built from it and opened on
+    another machine's dashboard would otherwise show "session not found".
+    Ambiguous (two machines run that name) or local names are left alone.
+    """
+    if not name or "@" in name:
+        return None
+    from tools.dashboard import session_presence
+
+    try:
+        rows = session_presence.read_presence()
+    except Exception:
+        logger.debug("remote session lookup for %s failed", name, exc_info=True)
+        return None
+    matches = [r for r in rows if r.get("tmux_name") == name]
+    if any(r.get("local") for r in matches):
+        return None
+    remote = {r["machine_pub"]: r for r in matches if r.get("project")}
+    if len(remote) != 1:
+        return None
+    (machine_pub, row), = remote.items()
+    return row["project"], f"{name}@{machine_pub}"
+
+
 async def page_session_view(request):
     session_id = request.path_params.get("session_id") or ""
+    if "@" not in session_id and not os.environ.get("DASHBOARD_MOCK") \
+            and not await asyncio.to_thread(dashboard_db.is_session_live, session_id):
+        remote = await asyncio.to_thread(_remote_session_address, session_id)
+        if remote is not None:
+            project, address = remote
+            query = f"?tmux={url_quote(address, safe='')}" if "tmux" in request.query_params else ""
+            return RedirectResponse(url=f"/session/{url_quote(project, safe='')}/{address}{query}",
+                                    status_code=302)
     if "@" in session_id and not os.environ.get("DASHBOARD_MOCK"):
         # A session on another fleet machine is stored under
         # <name>@<machine_pub> only; a display name typed into the URL
@@ -13633,6 +13669,15 @@ async def page_session_view_by_name(request):
             # The key form, however the machine was typed.
             return RedirectResponse(
                 url=f"/session/{row['project']}/{name}@{machine_pub}", status_code=302)
+
+    # Tier 0b: a bare name that is not this machine's but is live on exactly
+    # one other fleet machine (a CrossTalk sender's own-machine name).
+    if not dashboard_db.is_session_live(session_id):
+        remote = await asyncio.to_thread(_remote_session_address, session_id)
+        if remote is not None:
+            project, address = remote
+            return RedirectResponse(url=f"/session/{url_quote(project, safe='')}/{address}",
+                                    status_code=302)
 
     # Tier 1: live session in tmux_sessions.
     session = dashboard_db.get_session(session_id)

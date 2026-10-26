@@ -171,3 +171,53 @@ def test_the_viewer_page_turns_a_display_name_address_into_the_key(monkeypatch):
     assert unknown.status_code == 200
     local = asyncio.run(server.page_session_view(_Req({"project": "p", "session_id": "auto-9"})))
     assert local.status_code == 200
+
+
+# ── a bare name that lives on another machine (CrossTalk sender links) ─────
+
+
+def _presence(monkeypatch, rows, live=()):
+    monkeypatch.delenv("DASHBOARD_MOCK", raising=False)
+    monkeypatch.setattr(server, "_load_template", lambda name: "<html></html>")
+    monkeypatch.setattr(session_presence, "read_presence", lambda: rows)
+    monkeypatch.setattr(server.dashboard_db, "is_session_live", lambda name: name in live)
+
+
+def _row(name, machine_pub, *, local=False, project="autonomy-developer"):
+    return {"tmux_name": name, "machine_pub": machine_pub, "project": project,
+            "machine": "sjc", "local": local}
+
+
+def test_a_bare_name_live_on_one_other_machine_redirects_there(monkeypatch):
+    """A CrossTalk envelope names a same-machine peer by its bare name; opened
+    on Home, /session/<name> must reach it at <name>@<machine>."""
+    _presence(monkeypatch, [_row("host-1003-184330", PEER)])
+    by_name = asyncio.run(server.page_session_view_by_name(
+        _Req({"session_id": "host-1003-184330"})))
+    assert by_name.status_code == 302
+    assert by_name.headers["location"] == f"/session/autonomy-developer/host-1003-184330@{PEER}"
+    with_project = asyncio.run(server.page_session_view(
+        _Req({"project": "autonomy-developer", "session_id": "auto-1026-155016"},
+             {"tmux": "auto-1026-155016"})))
+    assert with_project.status_code == 200  # no presence row for it: left alone
+    _presence(monkeypatch, [_row("auto-1026-155016", PEER)])
+    with_project = asyncio.run(server.page_session_view(
+        _Req({"project": "autonomy-developer", "session_id": "auto-1026-155016"},
+             {"tmux": "auto-1026-155016"})))
+    assert with_project.status_code == 302
+    assert with_project.headers["location"] == (
+        f"/session/autonomy-developer/auto-1026-155016@{PEER}?tmux=auto-1026-155016%40{PEER}")
+
+
+def test_a_local_or_ambiguous_bare_name_is_not_redirected(monkeypatch):
+    other = "b2" * 32
+    for rows, live in (
+        ([_row("auto-9", PEER)], {"auto-9"}),                          # live here
+        ([_row("auto-9", PEER), _row("auto-9", "c3" * 32, local=True)], ()),  # here too
+        ([_row("auto-9", PEER), _row("auto-9", other)], ()),           # two machines
+        ([_row("auto-9", PEER, project="")], ()),                      # no project known
+    ):
+        _presence(monkeypatch, rows, live)
+        response = asyncio.run(server.page_session_view(
+            _Req({"project": "p", "session_id": "auto-9"})))
+        assert response.status_code == 200, (rows, live)

@@ -279,7 +279,7 @@
                      handles archived sessions too). Never the source viewer. #}
                   <template x-if="resolveEntry(dEntry).direction !== 'sent' && (resolveEntry(dEntry).href || resolveEntry(dEntry).sender)">
                     <a class="sc-ct-sender"
-                       :href="resolveEntry(dEntry).href || ('/session/' + encodeURIComponent(resolveEntry(dEntry).sender))"
+                       :href="resolveEntry(dEntry).href || crosstalkSenderHref(resolveEntry(dEntry))"
                        x-text="resolveEntry(dEntry).sender_label || resolveEntry(dEntry).sender"></a>
                   </template>
                   <template x-if="resolveEntry(dEntry).direction !== 'sent' && !resolveEntry(dEntry).href && !resolveEntry(dEntry).sender">
@@ -290,7 +290,7 @@
                 </div>
                 <div class="sc-ct-content" x-text="resolveEntry(dEntry).content || ''"></div>
                 <div class="sc-ct-provenance" x-show="resolveEntry(dEntry).sender && resolveEntry(dEntry).turn">
-                  <a :href="'/session/' + encodeURIComponent(resolveEntry(dEntry).sender)">
+                  <a :href="crosstalkSenderHref(resolveEntry(dEntry))">
                     <span x-text="'turn ' + resolveEntry(dEntry).turn"></span>
                   </a>
                 </div>

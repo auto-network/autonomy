@@ -610,6 +610,19 @@
       return this._inputSummary(item);
     },
 
+    // A CrossTalk sender's viewer address. A bare name in the envelope names
+    // a session on the machine this transcript runs on, so a transcript
+    // viewed from another machine (sessionKey name@machine) gives it that
+    // @machine; an address that already names its machine is kept.
+    crosstalkSenderHref(entry) {
+      const sender = String((entry && entry.sender) || '');
+      if (!sender) return null;
+      const key = String(this.sessionKey || '');
+      const at = key.lastIndexOf('@');
+      const address = (at > 0 && sender.indexOf('@') === -1) ? sender + key.slice(at) : sender;
+      return '/session/' + encodeURIComponent(address);
+    },
+
     // ── Internal helpers ───────────────────────────────────────
 
     resolveEntry(dEntry) {
