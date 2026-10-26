@@ -91,28 +91,38 @@ print(json.dumps({"ok": True, "root_pub": me.get("root_pub"), "machine_id": mid,
 '
 
 # argv: password workspace-id timeout-seconds
+# Launched = the dashboard's lifecycle reaches ACTIVE (container started, the
+# harness's first message passed), the session container is running, and the
+# workspace repository is checked out inside it. The row is read through the
+# dashboard's own DAO (read-only; the API exposes only is_live). Without a
+# harness sign-in the codex harness exits after about five minutes and the
+# session then ENDs; that is expected on a node that holds no credential.
 PY_SESSION=$PY_COMMON'
+import subprocess
+from tools.dashboard.dao import dashboard_db
 pw, ws, limit = sys.argv[1], sys.argv[2], float(sys.argv[3])
+mount = "/workspace/" + ws
 w.unlock(pw)
 t0 = time.time()
-created = must("create", w.call("/api/session/create", {"project": ws}))
-name = created["tmux_name"]; last = None
-# Launched = the lifecycle trace ends "tracked" (the container started and the
-# dashboard tracks it) while the session is still live.
+name = must("create", w.call("/api/session/create", {"project": ws}))["tmux_name"]
+state = None
 while time.time() - t0 < limit:
-    s = w.call("/api/session/" + name)
-    tr = w.call("/api/session/" + name + "/startup-trace")
-    last = {"is_live": s.get("is_live"), "activity_state": s.get("activity_state"),
-            "outcome": tr.get("outcome"),
-            "phases": [e.get("phase") or e.get("event") for e in tr.get("events", [])][-6:]}
-    if tr.get("outcome") == "tracked" and s.get("is_live"):
-        print(json.dumps({"ok": True, "tmux_name": name, "seconds": round(time.time() - t0, 1), "state": last}))
-        sys.exit(0)
-    if tr.get("outcome") not in (None, "tracked") or s.get("is_live") is False:
+    state = (dashboard_db.get_session(name) or {}).get("state")
+    if state in ("ACTIVE", "ENDED", "FAILED"):
         break
-    time.sleep(1)
-print(json.dumps({"ok": False, "tmux_name": name, "seconds": round(time.time() - t0, 1), "state": last}))
-sys.exit(1)
+    time.sleep(0.5)
+active_s = round(time.time() - t0, 1)
+def sh(*a):
+    p = subprocess.run(a, capture_output=True, text=True)
+    return p.stdout.strip() or p.stderr.strip()
+running = sh("docker", "inspect", "-f", "{{.State.Running}}", name)
+head = sh("docker", "exec", name, "git", "-C", mount, "log", "-1", "--format=%h %s")
+origin = sh("docker", "exec", name, "git", "-C", mount, "remote", "get-url", "origin")
+ok = state == "ACTIVE" and running == "true" and "fatal" not in head
+print(json.dumps({"ok": ok, "tmux_name": name, "state": state, "active_after_s": active_s,
+                  "container_running": running, "repo_head": head, "repo_origin": origin,
+                  "is_live_api": w.call("/api/session/" + name).get("is_live")}))
+sys.exit(0 if ok else 1)
 '
 
 start_one() {
@@ -198,7 +208,7 @@ cmd_session() {
   local n pids=() rc=0 p
   for n in "$@"; do
     [ -e "$STATE/t$n/password" ] || die "t$n is not an onboarded test node"
-    ( out=$(dpy "$n" "$PY_SESSION" "$(cat "$STATE/t$n/password")" "$WS_ID" "${SESSION_TIMEOUT:-300}"); r=$?
+    ( out=$(dpy "$n" "$PY_SESSION" "$(cat "$STATE/t$n/password")" "$WS_ID" "${SESSION_TIMEOUT:-300}") && r=0 || r=$?
       echo "t$n $out"; exit $r ) & pids+=($!)
   done
   for p in "${pids[@]}"; do wait "$p" || rc=1; done
