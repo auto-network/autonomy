@@ -221,6 +221,10 @@ PRODUCTION_KIND_INVENTORY = {
     "serve_publish": (
         "session_principal", "approved + terminal execution", "native", False,
     ),
+    # Born on Central: the session's machine runs the gh command when the Grant arrives.
+    "github_write": (
+        "session_principal", "approved + terminal execution", "native", False,
+    ),
 }
 
 
@@ -231,18 +235,19 @@ def test_production_composition_shares_one_service_and_activates_dashboard_acces
     assert runtime.approval_http.registry.approvals is runtime.approvals.registry
     assert set(runtime.approval_http.registry.adapters) == {
         "dashboard_access", "email_send", "vault_open", "link_publish", "link_revoke",
-        "visitor_token", "jira_write", "vault_seal", "commit_sign", "serve_publish"}
+        "visitor_token", "jira_write", "vault_seal", "commit_sign", "serve_publish",
+        "github_write"}
     assert set(PRODUCTION_KIND_INVENTORY) == set(PRODUCTION_APPROVAL_REGISTRY.kinds)
     for kind, registration in PRODUCTION_APPROVAL_REGISTRY.kinds.items():
         assert runtime.approval_http.claims_kind(kind) is (
             kind in {"dashboard_access", "fleet_machine_admission", "email_send", "vault_open",
                      "link_publish", "link_revoke", "external_service_access",
                      "mcp_crosstalk", "visitor_token", "jira_write", "vault_seal", "commit_sign",
-                     "serve_publish"})
+                     "serve_publish", "github_write"})
         assert runtime.approval_http.migrated_kind(kind) is (
             kind in {"dashboard_access", "email_send", "vault_open", "link_publish",
                      "link_revoke", "visitor_token", "jira_write", "vault_seal", "commit_sign",
-                     "serve_publish"})
+                     "serve_publish", "github_write"})
         assert registration.runtime is None
 
 

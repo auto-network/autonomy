@@ -206,3 +206,76 @@ def test_gh_broker_runs_help_and_version_locally(tmp_path):
         r = subprocess.run([sys.executable, str(BROKER_SRC), *args], env=env, capture_output=True,
                            text=True, timeout=30)
         assert r.stdout == f"local {' '.join(args)}\n"
+
+
+# ── Broker mode, gated writes (auto-kwb7h) ───────────────────────────────
+
+class _ApprovalDashboard:
+    """The gh route answers with an approval; GET /api/approvals/<id> answers
+    from *polls* in turn (the last one repeats)."""
+
+    def __init__(self, polls):
+        import http.server
+        import json
+        import threading
+
+        self.gets = []
+        outer = self
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def _send(self, obj):
+                data = json.dumps(obj).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                self._send({"exit_code": 0, "stdout_b64": "", "stderr": "", "tier": "gated_write",
+                            "refused": False, "approval": {"id": "central-x", "expires_in_s": 3600,
+                                                           "command": "gh pr merge 5 --merge",
+                                                           "repository": "acme/app"}})
+
+            def do_GET(self):
+                outer.gets.append(self.path)
+                self._send(polls[min(len(outer.gets), len(polls)) - 1])
+
+            def log_message(self, *a):
+                pass
+
+        self.server = http.server.HTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{self.server.server_port}"
+
+
+def _broker(tmp_path, dash, *argv):
+    env = {**os.environ, "AUTONOMY_SESSION": "auto-1", "GRAPH_API": dash.url,
+           "CROSSTALK_TOKEN": "bearer-1", "AUTONOMY_FETCH_ORIGIN_REPOS": "acme/app"}
+    return subprocess.run([sys.executable, str(BROKER_SRC), *argv], cwd=tmp_path, env=env,
+                          capture_output=True, text=True, timeout=30)
+
+
+def test_gh_broker_waits_for_the_approval_and_prints_the_run(tmp_path):
+    import base64
+    pending = {"id": "central-x", "result": None}
+    done = {"id": "central-x", "result": {"approved": True, "execution": {
+        "ok": True, "exit_code": 0, "stdout_b64": base64.b64encode(b"merged\n").decode(),
+        "stderr": "! Merged\n"}}}
+    dash = _ApprovalDashboard([pending, pending, done])
+    r = _broker(tmp_path, dash, "pr", "merge", "5", "--merge")
+    dash.server.shutdown()
+    assert r.returncode == 0 and r.stdout == "merged\n"
+    assert "Waiting for their decision in Central (approval central-x" in r.stderr
+    assert "gh pr merge 5 --merge" in r.stderr and "! Merged" in r.stderr
+    assert dash.gets == ["/api/approvals/central-x?wait=55"] * 3
+
+
+@pytest.mark.parametrize("outcome,needle", [("declined", "the member declined it"),
+                                            ("expired", "it expired")])
+def test_gh_broker_reports_a_decline_or_expiry_and_fails(tmp_path, outcome, needle):
+    dash = _ApprovalDashboard([{"id": "central-x", "result": {"approved": False, "outcome": outcome}}])
+    r = _broker(tmp_path, dash, "pr", "merge", "5", "--merge")
+    dash.server.shutdown()
+    assert r.returncode == 1 and needle in r.stderr and "Nothing was sent to GitHub" in r.stderr

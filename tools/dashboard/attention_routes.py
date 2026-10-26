@@ -141,6 +141,7 @@ class AttentionRouteRuntime:
     enrollment_desk: Any | None = None
     crosstalk_desk: Any | None = None
     jira_write_desk: Any | None = None
+    github_write_desk: Any | None = None
     commit_sign_desk: Any | None = None
     serve_publish_desk: Any | None = None
 
@@ -281,6 +282,7 @@ def build_production_runtime() -> AttentionRouteRuntime:
     from tools.dashboard import mcp_crosstalk_central as crosstalk
     from tools.dashboard import visitor_approvals as visitor
     from tools.dashboard import jira_central
+    from tools.dashboard import github_write_central as github_write
     from tools.dashboard import vault_seal_central as vault_seal
     from tools.dashboard import commit_sign_central as commit_sign
     from tools.dashboard import serve_publish_central as serve_publish
@@ -294,6 +296,7 @@ def build_production_runtime() -> AttentionRouteRuntime:
         crosstalk.KIND: crosstalk.build_approval_runtime(),
         visitor.KIND: visitor.build_approval_runtime(),
         jira_central.KIND: jira_central.build_approval_runtime(),
+        github_write.KIND: github_write.build_approval_runtime(),
         vault_seal.KIND: vault_seal.build_approval_runtime(),
         commit_sign.KIND: commit_sign.build_approval_runtime(),
         serve_publish.KIND: serve_publish.build_approval_runtime(),
@@ -333,6 +336,8 @@ def build_production_runtime() -> AttentionRouteRuntime:
     visitor_desk = visitor.VisitorDesk(approvals=approvals)
     jira_desk = jira_central.JiraWriteDesk(approvals=approvals)
     jira_coordinator = jira_central.JiraWriteCoordinator(desk=jira_desk, approvals=approvals)
+    github_desk = github_write.GithubWriteDesk(approvals=approvals)
+    github_coordinator = github_write.GithubWriteCoordinator(desk=github_desk, approvals=approvals)
     link_desk = link_approval_central.LinkApprovalDesk(approvals=approvals)
     vault_seal_coordinator = vault_seal.VaultSealCoordinator(approvals=approvals)
     # Nothing to perform: the operator's browser produces the signature.
@@ -343,7 +348,7 @@ def build_production_runtime() -> AttentionRouteRuntime:
     # The kinds that act when a decision arrives; each ignores other kinds' ids.
     reconcilers = mailbox_central.ReconcilerGroup(
         coordinator, email_coordinator, vault_coordinator, crosstalk_coordinator, jira_coordinator,
-        vault_seal_coordinator, serve_publish_coordinator,
+        vault_seal_coordinator, serve_publish_coordinator, github_coordinator,
     )
     approval_http = ApprovalHttpBridge(
         approvals=approvals,
@@ -358,6 +363,9 @@ def build_production_runtime() -> AttentionRouteRuntime:
                 ),
                 jira_central.KIND: jira_central.build_http_adapter(
                     jira_desk, reconcile=jira_coordinator.reconcile_exact,
+                ),
+                github_write.KIND: github_write.build_http_adapter(
+                    github_desk, reconcile=github_coordinator.reconcile_exact,
                 ),
                 visitor.KIND: visitor.build_http_adapter(visitor_desk),
                 vault_seal.KIND: vault_seal.build_http_adapter(),
@@ -386,6 +394,7 @@ def build_production_runtime() -> AttentionRouteRuntime:
             crosstalk.KIND: crosstalk.inbox_text,
             visitor.KIND: visitor.inbox_text,
             jira_central.KIND: jira_central.inbox_text,
+            github_write.KIND: github_write.inbox_text,
             vault_seal.KIND: vault_seal.inbox_text,
             commit_sign.KIND: commit_sign.inbox_text,
             serve_publish.KIND: serve_publish.inbox_text,
@@ -401,6 +410,7 @@ def build_production_runtime() -> AttentionRouteRuntime:
                                     crosstalk.KIND: crosstalk_desk.operator_result,
                                     visitor.KIND: visitor_desk.operator_result,
                                     jira_central.KIND: jira_desk.operator_result,
+                                    github_write.KIND: github_desk.operator_result,
                                     vault_seal.KIND: vault_seal.project_result,
                                     commit_sign.KIND: commit_sign_desk.operator_result,
                                     serve_publish.KIND: serve_publish_desk.operator_result,
@@ -411,6 +421,7 @@ def build_production_runtime() -> AttentionRouteRuntime:
         enrollment_desk=enrollment_desk,
         crosstalk_desk=crosstalk_desk,
         jira_write_desk=jira_desk,
+        github_write_desk=github_desk,
         commit_sign_desk=commit_sign_desk,
         serve_publish_desk=serve_publish_desk,
     )

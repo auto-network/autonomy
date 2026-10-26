@@ -1,14 +1,21 @@
 #!/usr/bin/env python3
 """gh-broker <gh arguments...>
 
-The session half of the dashboard's gh broker (auto-l3j2q). The `gh` shim runs
-this instead of gh when the session holds no GitHub credential for its
-workspace's repositories (AUTONOMY_FETCH_ORIGIN_REPOS, the same rule as
-fetch-origin). It sends the command line to the dashboard, which runs reads
-with the member's own token for this session's repositories and refuses
-writes and credential commands, and prints what gh printed, exiting with gh's
-code. Files the command names (--input, --body-file, -F field=@file, or `-`
-for stdin) are read here and sent with it. Help and version run the local gh.
+The session half of the dashboard's gh broker (auto-l3j2q, auto-kwb7h). The
+`gh` shim runs this instead of gh when the session holds no GitHub credential
+for its workspace's repositories (AUTONOMY_FETCH_ORIGIN_REPOS, the same rule
+as fetch-origin). It sends the command line to the dashboard, which runs reads
+and routine pull-request writes with the member's own token for this
+session's repositories, asks the member to approve a consequential write
+(merge, close, approve, rerun, anything unclassified) and runs it once when
+granted, and refuses credential commands. It prints what gh printed, exiting
+with gh's code. Files the command names (--input, --body-file, -F field=@file,
+or `-` for stdin) are read here and sent with it. Help and version run the
+local gh.
+
+A consequential write waits here for the member's decision in Central, as the
+jira tools do: one held request at a time, until it is decided or expires
+(one hour). Declined or expired, nothing reached GitHub and it exits 1.
 """
 import base64
 import json
@@ -16,6 +23,7 @@ import os
 import ssl
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 
@@ -73,34 +81,98 @@ def main(argv):
         files[name] = base64.b64encode(data).decode()
     body = {"argv": argv, "files": files, "cwd": os.getcwd(),
             "toplevel": git("rev-parse", "--show-toplevel") or None}
+    try:
+        res = call(dash, f"/api/worktrees/{session}/{repo_name()}/gh", body, WATCH_TIMEOUT_S)
+    except Unreachable as e:
+        print(f"gh: {e}", file=sys.stderr)
+        return 1
+    if res.get("approval"):
+        res = wait_for_approval(dash, res["approval"])
+        if res is None:
+            return 1
+    sys.stdout.buffer.write(base64.b64decode(res.get("stdout_b64") or ""))
+    sys.stdout.flush()
+    sys.stderr.write(res.get("stderr") or "")
+    return int(res.get("exit_code", 1))
+
+
+class Unreachable(Exception):
+    pass
+
+
+def call(dash, path, body=None, timeout=70):
+    """One dashboard request with the session's bearer: its JSON answer.
+    Raises Unreachable when the dashboard cannot be reached or refuses the
+    request without a gh result."""
     req = urllib.request.Request(
-        f"{dash.rstrip('/')}/api/worktrees/{session}/{repo_name()}/gh",
-        data=json.dumps(body).encode(), method="POST",
+        f"{dash.rstrip('/')}{path}", method="POST" if body is not None else "GET",
+        data=json.dumps(body).encode() if body is not None else None,
         headers={"Content-Type": "application/json",
                  "Authorization": f"Bearer {os.environ.get('CROSSTALK_TOKEN', '')}"})
     # Sessions do not verify the dashboard's certificate (decision D6, graph://96a69f45-524).
     ctx = ssl._create_unverified_context()
     try:
-        with urllib.request.urlopen(req, timeout=WATCH_TIMEOUT_S, context=ctx) as resp:
-            res = json.loads(resp.read() or b"{}")
+        with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
+            return json.loads(resp.read() or b"{}")
     except urllib.error.HTTPError as e:
         raw = e.read()
         try:
             res = json.loads(raw or b"{}")
         except ValueError:
             res = {}
-        if "exit_code" not in res:
-            msg = res.get("error") or raw[:300].decode(errors="replace")
-            print(f"gh: the dashboard refused the request (HTTP {e.code}): {msg}", file=sys.stderr)
-            return 1
+        if "exit_code" in res:
+            return res
+        msg = res.get("detail") or res.get("error") or raw[:300].decode(errors="replace")
+        raise Unreachable(f"the dashboard refused the request (HTTP {e.code}): {msg}") from None
     except (urllib.error.URLError, OSError) as e:
-        print(f"gh: could not reach the dashboard at {dash}: {e}", file=sys.stderr)
-        return 1
-    sys.stdout.buffer.write(base64.b64decode(res.get("stdout_b64") or ""))
-    sys.stdout.flush()
-    sys.stderr.write(res.get("stderr") or "")
-    return int(res.get("exit_code", 1))
+        raise Unreachable(f"could not reach the dashboard at {dash}: {e}") from None
 
+
+def wait_for_approval(dash, approval):
+    """Hold for the member's decision on a gated write: the gh result once it
+    ran, or None (after saying why) when it did not."""
+    aid = approval["id"]
+    expires = int(approval.get("expires_in_s") or 3600)
+    print(f"gh (dashboard broker): `{approval.get('command') or 'this command'}` on "
+          f"{approval.get('repository') or 'the repository'} changes GitHub in a way the member "
+          f"approves first. Waiting for their decision in Central (approval {aid}; it expires "
+          f"in {max(1, expires // 60)} min, and nothing runs unless it is approved)...",
+          file=sys.stderr, flush=True)
+    deadline = time.time() + expires + 120
+    failures = 0
+    while True:
+        try:
+            env = call(dash, f"/api/approvals/{aid}?wait=55", timeout=75)
+            failures = 0
+        except Unreachable as e:
+            failures += 1
+            if time.time() > deadline:
+                print(f"gh: gave up waiting for approval {aid}: {e}", file=sys.stderr)
+                return None
+            time.sleep(min(30, 2 * failures))
+            continue
+        result = env.get("result")
+        if result is None:
+            if time.time() > deadline:
+                print(f"gh: approval {aid} is still undecided; nothing was sent to GitHub",
+                      file=sys.stderr)
+                return None
+            continue
+        if not result.get("approved"):
+            outcome = result.get("outcome") or "declined"
+            why = {"declined": "the member declined it",
+                   "expired": "it expired before the member decided",
+                   "canceled": "it was canceled"}.get(outcome, outcome)
+            print(f"gh: not run: {why} (approval {aid}). Nothing was sent to GitHub; confirm "
+                  f"the intent with the member before asking again.", file=sys.stderr)
+            return None
+        ex = result.get("execution") or {}
+        if "exit_code" not in ex:
+            print(f"gh: approved, but it could not be run: {ex.get('error') or 'unknown'} "
+                  f"(approval {aid})", file=sys.stderr)
+            return None
+        print(f"gh (dashboard broker): approved; ran once (approval {aid}).", file=sys.stderr)
+        return ex
 
 if __name__ == "__main__":
     sys.exit(main(sys.argv[1:]))

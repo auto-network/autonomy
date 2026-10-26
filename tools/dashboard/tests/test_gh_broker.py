@@ -1,6 +1,6 @@
-"""The gh broker's read tier (tools/dashboard/gh_broker.py, auto-l3j2q):
-classification against the auto-tga0o inventory, repository scoping, and the
-host-side run with a stand-in gh."""
+"""The gh broker (tools/dashboard/gh_broker.py; read tier auto-l3j2q, write
+tiers auto-kwb7h): classification against the auto-tga0o inventory,
+repository scoping, and the host-side run with a stand-in gh."""
 from __future__ import annotations
 
 import os
@@ -279,9 +279,10 @@ def test_another_worktree_of_the_session_is_in_scope_with_its_owners_case(w):
     (["pr", "view", "1", "-R", "cli/cli"], "not a repository of this session's workspace"),
     (["api", "repos/cli/cli"], "not a repository of this session's workspace"),
     (["api", "orgs/acme"], "outside the workspace"),
-    (["pr", "create", "--title", "t", "--body", "b"], "auto-kwb7h"),
-    (["pr", "merge", "1"], "auto-kwb7h"),
-    (["api", "-X", "DELETE", "repos/acme/app/git/refs/heads/x"], "auto-kwb7h"),
+    (["pr", "merge", "1"], "approves it in Central"),
+    (["api", "-X", "DELETE", "repos/acme/app/git/refs/heads/x"], "approves it in Central"),
+    (["api", "-X", "DELETE", "repos/cli/cli/git/refs/heads/x"], "not a repository of this session's"),
+    (["pr", "create", "--fill"], "--title and --body"),
     (["auth", "token"], "push-signed"),
     (["auth", "setup-git"], "fetch-origin"),
     (["auth", "git-credential", "get"], "push-signed"),
@@ -349,3 +350,96 @@ def test_a_watch_is_bounded(w, monkeypatch):
     r = w.run("pr", "checks", "3", "--watch")
     assert r.exit_code == 124 and "stopped after 1 s" in r.stderr and "watch" in r.stderr
     assert r.stdout.decode().startswith("first poll")
+
+
+# ---------------------------------------------------------------- write tiers (auto-kwb7h)
+
+@pytest.mark.parametrize("argv,positionals", [
+    (["pr", "merge", "-d", "5", "--merge"], ["5"]),          # -d is a flag of merge, not a value
+    (["pr", "merge", "--squash", "-t", "subject"], []),
+    (["pr", "comment", "-e"], []),
+    (["pr", "close", "-c", "done", "7"], ["7"]),
+    (["pr", "edit", "--add-label", "x", "9"], ["9"]),
+])
+def test_pull_request_writes_read_their_own_flags(argv, positionals):
+    assert gb.parse(argv).positionals == positionals
+
+
+def test_a_routine_write_runs_with_the_token_and_is_recorded(w, caplog):
+    import logging
+    caplog.set_level(logging.INFO, logger="tools.dashboard.gh_broker")
+    r = w.run("pr", "comment", "12", "--body-file", "c.md", files={"c.md": b"looks good"})
+    assert (r.exit_code, r.refused, r.tier) == (0, False, "routine_write")
+    (call,) = w.calls()
+    assert call["argv"][:3] == ["pr", "comment", "12"] and call["token"] == TOKEN
+    assert list(call["files"].values()) == ["looks good"]
+    assert any("WRITE " + SESSION in m and "pr comment" in m and "rc=0" in m for m in caplog.messages)
+
+
+def test_a_write_on_the_current_branch_names_it(w):
+    r = w.run("pr", "edit", "--title", "New title")
+    assert r.exit_code == 0
+    assert w.calls()[0]["argv"] == ["pr", "edit", "--title", "New title", "feature"]
+
+
+def test_pr_create_names_the_worktrees_branch_and_binds_the_pull_request(w):
+    bound = []
+
+    def bind(pp, stdout, token):
+        bound.append((pp.session, pp.repo, pp.branch, stdout, token))
+        return "✓ bound"
+
+    r = w.run("pr", "create", "--base", "main", "--title", "t", "--body", "b", bind=bind)
+    assert r.exit_code == 0 and r.tier == "routine_write"
+    assert w.calls()[0]["argv"] == ["pr", "create", "--base", "main", "--title", "t", "--body", "b",
+                                    "--head", "feature"]
+    assert bound == [(SESSION, "app", "feature", r.stdout, TOKEN)] and "✓ bound" in r.stderr
+
+
+def test_a_failed_pr_create_binds_nothing(w):
+    Path(f"{w.log}.rc").write_text("1")
+    bound = []
+    r = w.run("pr", "create", "--title", "t", "--body", "b", bind=lambda *a: bound.append(a) or "x")
+    assert r.exit_code == 1 and bound == []
+
+
+def test_bind_created_pr_writes_the_binding_in_the_sessions_org(w, monkeypatch):
+    writes = []
+    monkeypatch.setattr("tools.graph.settings_ops.write_by_key",
+                        lambda set_id, rev, key, payload, org: writes.append((set_id, key, payload, org)))
+    monkeypatch.setattr("tools.dashboard.worktree_monitor._store_org", lambda s: "acme-org")
+    pp = gb.prepare(SESSION, "app", ["pr", "create", "--title", "t", "--body", "b"],
+                    org_for=lambda s: "acme-org", worktrees_dir=w.worktrees)
+    base = "a" * 40
+    monkeypatch.setattr(gb, "execute", lambda args, **kw: (0, base.encode() + b"\n", "", False))
+    line = gb.bind_created_pr(pp, b"https://github.com/acme/app/pull/17\n", TOKEN)
+    assert writes == [("autonomy.worktree.review_binding", f"{SESSION}:app:feature:17",
+                       {"base_sha": base}, "acme-org")]
+    assert line.startswith("✓ review binding declared")
+
+
+def test_a_gated_write_opens_an_approval_and_runs_nothing(w):
+    asked = []
+
+    def open_gated(body):
+        asked.append(body)
+        return {"id": "central-x", "expires_in_s": 3600}
+
+    r = w.run("pr", "merge", "5", "--merge", open_gated=open_gated)
+    assert (r.tier, r.refused, r.approval) == ("gated_write", False, {"id": "central-x", "expires_in_s": 3600})
+    assert r.to_json()["approval"]["id"] == "central-x"
+    assert asked[0]["argv"] == ["pr", "merge", "5", "--merge"] and asked[0]["repo"] == "app"
+    assert w.calls() == [] and w.asked == []
+
+
+def test_a_gated_write_outside_the_workspace_is_refused_before_asking(w):
+    asked = []
+    r = w.run("pr", "merge", "5", "-R", "cli/cli", open_gated=asked.append)
+    assert r.refused and asked == [] and "not a repository" in r.stderr
+
+
+
+
+def test_a_graphql_mutation_runs_with_the_workspace_repositorys_token():
+    doc = "mutation { resolveReviewThread(input:{threadId:\"x\"}) { thread { id } } }"
+    assert targets("api", "graphql", "-f", f"query={doc}") == ["acme/app"]

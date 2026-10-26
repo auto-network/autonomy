@@ -1,26 +1,37 @@
-"""The gh broker, read tier: a session's ``gh`` runs in its dashboard with the
-member's own token (auto-l3j2q; design graph://96a69f45-524, F2; tiers from
-the auto-tga0o inventory).
+"""The gh broker: a session's ``gh`` runs in its dashboard with the member's
+own token (read tier auto-l3j2q, write tiers auto-kwb7h; design
+graph://96a69f45-524, F2 and F4; tiers from the auto-tga0o inventory).
 
 A session that holds no GitHub credential forwards each ``gh`` command line to
 its dashboard (agents/capabilities/github/bin/gh-broker). The broker
 classifies it with the rules of ``autonomy.github.gh-rule#1`` (the auto-tga0o
 seed below, which the organization's rows replace or extend; anything no rule
-matches is a gated write), and:
+matches is a gated write), and, only for repositories of the session's own
+worktrees, with the token ``autonomy.github.credential`` maps the
+repository's owner to (auto-0zlbj):
 
-- runs a read here, with the token ``autonomy.github.credential`` maps the
-  repository's owner to (auto-0zlbj), only for repositories of the session's
-  own worktrees;
-- refuses writes, naming auto-kwb7h, which adds them;
+- runs a read here;
+- runs a routine write here (the pull-request loop: create, edit, comment,
+  ready, review comments and replies, reviewers, labels) and records it in
+  the log; a pull request it creates is bound to the session's worktree row
+  for tracking, as the gh shim's ``declare-review-binding.sh`` does;
+- stages a gated write (merge, close, approve, rerun, ref and settings
+  changes, anything unclassified) as a ``github_write`` Central approval
+  (github_write_central.py) that runs it once when the member grants it;
 - refuses credential and local-auth commands, naming push-signed and
   fetch-origin.
 
 gh runs in an empty directory with ``GH_REPO`` set, never in the session's
 worktree: the worktree's git configuration is writable by the session, and
 this process holds the token. A command that would read the current branch
-from the worktree is given the branch explicitly. Files a session names
-(``--input``, ``-F field=@file``, ``--body-file``) arrive inlined in the
-request. Downloads land in the session's worktree; a watch is bounded.
+from the worktree is given the branch explicitly (``--head`` for pr create).
+Files a session names (``--input``, ``-F field=@file``, ``--body-file``)
+arrive inlined in the request. Downloads land in the session's worktree; a
+watch is bounded.
+
+Known limit: a GraphQL mutation names its objects by opaque node ids, so it
+is not scoped to the workspace's repositories; the token's own repository
+scope is the boundary there, as for reads that name no repository.
 """
 
 from __future__ import annotations
@@ -47,12 +58,14 @@ DEFAULT_WATCH_TIMEOUT_S = 600
 TIERS = ("read", "routine_write", "gated_write", "refuse")
 PREFIX = "gh (dashboard broker)"
 
-WRITE_MESSAGE = (
-    "`gh {command}` writes to GitHub. Writes through the dashboard's gh broker arrive "
-    "with auto-kwb7h (gh broker write tiers): routine pull-request writes (create, edit, "
-    "comment) will run directly, and consequential ones (merge, close, branch deletion, "
-    "anything unclassified) will wait for the member's approval in Central. Until then "
-    "it is refused; nothing was sent to GitHub.")
+WRITE_TIMEOUT_S = 300
+GATED_UNAVAILABLE = (
+    "`gh {command}` is a consequential write: it runs only after the member approves it "
+    "in Central, and this request could not ask for that approval. Nothing was sent to "
+    "GitHub.")
+FILL_MESSAGE = (
+    "--fill reads the local repository, and gh runs in the dashboard, not in this "
+    "worktree: pass --title and --body (or --body-file) instead.")
 AUTH_MESSAGE = (
     "this session holds no GitHub credential: gh runs in the dashboard with the member's "
     "own token. Push a branch with push-signed, fetch with fetch-origin; `gh auth status` "
@@ -130,11 +143,31 @@ _COMMON_VALUE_FLAGS = frozenset({
 })
 _PR_READ_VALUE_FLAGS = frozenset({"-R", "--repo", "--json", "-q", "--jq", "-t", "--template",
                                   "-i", "--interval", "--color"})
+#: Each pull-request command's own flags that take a value: the common set
+#: reads some of their booleans (merge -d/-m/-r/-s, comment -e/-w) as valued.
+_PR_VALUE_FLAGS = {
+    **{c: _PR_READ_VALUE_FLAGS for c in ("pr view", "pr checks", "pr diff")},
+    "pr create": frozenset({"-R", "--repo", "-B", "--base", "-b", "--body", "-F", "--body-file",
+                            "-H", "--head", "-t", "--title", "-a", "--assignee", "-l", "--label",
+                            "-m", "--milestone", "-p", "--project", "-r", "--reviewer",
+                            "-T", "--template", "--recover"}),
+    "pr edit": frozenset({"-R", "--repo", "-B", "--base", "-b", "--body", "-F", "--body-file",
+                          "-t", "--title", "-m", "--milestone", "--add-assignee",
+                          "--remove-assignee", "--add-label", "--remove-label", "--add-project",
+                          "--remove-project", "--add-reviewer", "--remove-reviewer"}),
+    "pr comment": frozenset({"-R", "--repo", "-b", "--body", "-F", "--body-file"}),
+    "pr ready": frozenset({"-R", "--repo"}),
+    "pr merge": frozenset({"-R", "--repo", "-b", "--body", "-F", "--body-file", "-t", "--subject",
+                           "-A", "--author-email", "--match-head-commit"}),
+    "pr close": frozenset({"-R", "--repo", "-c", "--comment"}),
+    "pr review": frozenset({"-R", "--repo", "-b", "--body", "-F", "--body-file"}),
+}
 _API_VALUE_FLAGS = frozenset({"-X", "--method", "-f", "--raw-field", "-F", "--field", "-H",
                               "--header", "--input", "-q", "--jq", "-t", "--template",
                               "--hostname", "--cache", "-p", "--preview"})
 #: Commands that act on the worktree's current branch when given no argument.
-_BRANCH_DEFAULT = ("pr view", "pr checks", "pr diff")
+_BRANCH_DEFAULT = ("pr view", "pr checks", "pr diff", "pr edit", "pr comment", "pr ready",
+                   "pr merge", "pr close", "pr review")
 _WATCH = (("pr checks", "--watch"), ("run watch", None))
 _DOWNLOADS = ("release download", "run download")
 #: GraphQL root fields that reach beyond one repository.
@@ -144,6 +177,10 @@ _GRAPHQL_OUTSIDE = re.compile(
 
 class Refused(Exception):
     """The command is not served; nothing was sent to GitHub."""
+
+    def __init__(self, message: str, tier: str | None = None):
+        super().__init__(message)
+        self.tier = tier
 
 
 @dataclass
@@ -256,8 +293,8 @@ def parse(argv: list[str], files: dict[str, bytes] | None = None) -> Parsed:
     flags, pos = _scan(argv, _COMMON_VALUE_FLAGS)
     words = pos[:2]
     command = " ".join(words)
-    if command in _BRANCH_DEFAULT:
-        flags, pos = _scan(argv, _PR_READ_VALUE_FLAGS)
+    if command in _PR_VALUE_FLAGS:
+        flags, pos = _scan(argv, _PR_VALUE_FLAGS[command])
     return Parsed(argv, command, flags, pos[len(words):])
 
 
@@ -394,6 +431,10 @@ def _targets(p: Parsed, default: str, branch: str | None) -> list[str]:
         return [r.lower() for r in repos]
     if path == "graphql":
         doc = p.graphql or ""
+        if _graphql_mutations(doc) is not None:
+            # A mutation names its objects by node id: it runs with the
+            # workspace repository's token, whose scope bounds it.
+            return [default.lower()]
         if _GRAPHQL_OUTSIDE.search(doc):
             raise Refused("this GraphQL document reads beyond a repository (search, organization, "
                           "user, node...); query repository(owner:, name:) of the workspace instead")
@@ -410,7 +451,93 @@ def _targets(p: Parsed, default: str, branch: str | None) -> list[str]:
             raise Refused("a GraphQL read through the broker must query repository(owner:, name:) "
                           "of the workspace")
         return found
-    raise Refused(f"`gh api {path}` reads outside the workspace's repositories")
+    raise Refused(f"`gh api {path}` reaches outside the workspace's repositories")
+
+
+
+
+# ---------------------------------------------------------------- preparation
+
+@dataclass
+class Prepared:
+    """One classified command, scoped to the session, with its effective argv."""
+    session: str
+    repo: str                      # the worktree's logical repository name
+    org: str
+    tier: str
+    rule: dict | None
+    parsed: Parsed
+    shown: str                     # "pr merge", "api PUT repos/o/r/...": for logs and reviews
+    slug: str                      # the worktree's owner/name: GH_REPO
+    owner: str                     # whose token runs it
+    branch: str | None
+    worktree: Path
+    allowed: list[str]             # every GitHub repository of the session's worktrees
+    args: list[str]                # what gh runs (file names as the session wrote them)
+    files: dict[str, bytes]
+    dest: Path | None = None       # a download's destination in the worktree
+
+
+def prepare(session: str, repo: str, argv: list[str], *, files: dict[str, bytes] | None = None,
+            cwd: str | None = None, toplevel: str | None = None, org_for=None,
+            worktrees_dir: Path = wm.WORKTREES_DIR) -> Prepared:
+    """Classify and scope one command for *session*; raises Refused."""
+    if org_for is None:
+        from tools.dashboard.worktree_monitor import org_for_session as org_for
+    files = files or {}
+    if not argv:
+        raise Refused("no gh command given")
+    org = org_for(session)
+    if not org:
+        raise Refused(f"the organization of session {session!r} could not be determined")
+    p = parse(argv, files)
+    tier, rule = classify(p, rules_for(org))
+    shown = " ".join(argv[:2]) if p.command != "api" else f"api {p.method} {p.path}"
+    if tier == "refuse":
+        raise Refused(f"`gh {p.command}`: {(rule or {}).get('message') or AUTH_MESSAGE}", tier)
+
+    repos = session_repos(session, worktrees_dir)
+    if repo not in repos:
+        raise Refused(f"session {session!r} has no GitHub worktree {repo!r}", tier)
+    worktree = repos[repo]["worktree"]
+    default = repos[repo]["slug"]
+    allowed = {r["slug"].lower(): r["slug"] for r in repos.values()}
+    branch = wm._worktree_branch_name(worktree)
+    try:
+        targets = _targets(p, default, branch)
+    except Refused as exc:
+        raise Refused(str(exc), tier) from None
+    outside = [t for t in targets if t not in allowed]
+    if outside:
+        raise Refused(f"{', '.join(outside)} is not a repository of this session's workspace "
+                      f"({', '.join(sorted(allowed.values()))})", tier)
+    dest = None
+    if tier == "read" and p.command in _DOWNLOADS and "-" not in p.values("-O", "--output"):
+        try:
+            dest = _download_dest(p, cwd, toplevel, worktree)
+        except Refused as exc:
+            raise Refused(str(exc), tier) from None
+
+    args = list(argv)
+    if p.command == "api":
+        # The placeholders were resolved against the workspace repository above.
+        o, r = default.split("/")
+        args = [a.replace("{owner}", o).replace("{repo}", r).replace("{branch}", branch or "")
+                for a in args]
+    if p.command in _BRANCH_DEFAULT and not p.positionals and branch:
+        args.append(branch)
+    if p.command == "pr create":
+        if p.has("-f", "--fill", "--fill-first", "--fill-verbose"):
+            raise Refused(FILL_MESSAGE, tier)
+        if not p.has("-H", "--head"):
+            if not branch:
+                raise Refused("the worktree has no branch checked out: check out the pull "
+                              "request's branch, or pass --head", tier)
+            args += ["--head", branch]
+    owner = (allowed[targets[0]] if targets else default).split("/")[0]
+    return Prepared(session=session, repo=repo, org=org, tier=tier, rule=rule, parsed=p,
+                    shown=shown, slug=default, owner=owner, branch=branch, worktree=worktree,
+                    allowed=sorted(allowed.values()), args=args, files=files, dest=dest)
 
 
 # ---------------------------------------------------------------- execution
@@ -422,10 +549,15 @@ class Result:
     stderr: str = ""
     tier: str | None = None
     refused: bool = False
+    #: A gated write's Central approval: {"id", "expires_in_s", "command", "repository"}.
+    approval: dict | None = None
 
     def to_json(self) -> dict:
-        return {"exit_code": self.exit_code, "stdout_b64": base64.b64encode(self.stdout).decode(),
-                "stderr": self.stderr, "tier": self.tier, "refused": self.refused}
+        out = {"exit_code": self.exit_code, "stdout_b64": base64.b64encode(self.stdout).decode(),
+               "stderr": self.stderr, "tier": self.tier, "refused": self.refused}
+        if self.approval is not None:
+            out["approval"] = self.approval
+        return out
 
 
 def _refusal(msg: str, tier: str | None = None) -> Result:
@@ -446,6 +578,45 @@ def _run_gh(args: list[str], env: dict, cwd: Path, timeout: int, secrets=()) -> 
     for s in secrets:
         out, text = out.replace(s.encode(), b"***"), text.replace(s, "***")
     return proc.returncode, out, text, timed_out
+
+
+def _env(tmp: Path, slug: str) -> dict:
+    """gh's whole environment: nothing of this process's but PATH."""
+    return {"PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"), "HOME": str(tmp),
+            "GH_CONFIG_DIR": str(tmp / "config"), "GH_HOST": "github.com",
+            "GH_REPO": slug, "GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1",
+            "GH_NO_EXTENSION_UPDATE_NOTIFIER": "1", "GH_SPINNER_DISABLED": "1",
+            "LANG": "C.UTF-8"}
+
+
+def execute(args: list[str], *, files: dict[str, bytes], slug: str, token: str,
+            timeout: int = READ_TIMEOUT_S, download: tuple | None = None
+            ) -> tuple[int, bytes, str, bool]:
+    """Run gh once in an empty directory with *token*: ``(rc, stdout, stderr,
+    timed_out)``. *download* is ``(dest, worktree, clobber, skip)`` for a
+    read that writes files, delivered into the worktree."""
+    tmp = Path(tempfile.mkdtemp(prefix="gh-broker-"))
+    try:
+        args = _rewrite_files(list(args), files, tmp)
+        staging = None
+        if download is not None:
+            staging = tmp / "download"
+            staging.mkdir()
+            p = parse(args)
+            out = p.values("-O", "--output")
+            args = _drop_flags(args, ("-D", "--dir", "-O", "--output"))
+            args += (["-O", str(staging / os.path.basename(out[-1]))] if out else ["-D", str(staging)])
+        code, out_b, err, timed_out = _run_gh(args, {**_env(tmp, slug), "GH_TOKEN": token}, tmp,
+                                              timeout, secrets=(token,))
+        if staging is not None and code == 0 and not timed_out:
+            dest, worktree, clobber, skip = download
+            problems = _deliver(staging, dest, worktree, clobber, skip)
+            if problems:
+                err += "".join(f"{PREFIX}: {x}\n" for x in problems)
+                code = 1
+        return code, out_b, err, timed_out
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def _rewrite_files(argv: list[str], files: dict[str, bytes], tmp: Path) -> list[str]:
@@ -501,7 +672,7 @@ def _deliver(staging: Path, dest: Path, worktree: Path, clobber: bool, skip: boo
     return errors
 
 
-def _auth_status(slugs: list[str], org: str, token_for, env: dict, tmp: Path) -> Result:
+def _auth_status(slugs: list[str], org: str, token_for) -> Result:
     """``gh auth status``, answered with the login of each owner's token, never the token."""
     from agents.capabilities.github.service import GithubCredentialError, github_credential_entry
 
@@ -514,8 +685,8 @@ def _auth_status(slugs: list[str], org: str, token_for, env: dict, tmp: Path) ->
             lines.append(f"  X {owner}: {exc}")
             rc = 1
             continue
-        code, out, err, _ = _run_gh(["api", "user", "--jq", ".login"], {**env, "GH_TOKEN": token},
-                                    tmp, READ_TIMEOUT_S, secrets=(token,))
+        code, out, err, _ = execute(["api", "user", "--jq", ".login"], files={}, slug=slugs[0],
+                                    token=token)
         if code:
             lines.append(f"  X {owner}: GitHub rejected the token in {entry}: {err.strip()[:300]}")
             rc = 1
@@ -527,97 +698,106 @@ def _auth_status(slugs: list[str], org: str, token_for, env: dict, tmp: Path) ->
     return Result(rc, stdout=("\n".join(lines) + "\n").encode(), tier="read")
 
 
+_PR_URL = re.compile(r"https://github\.com/([^/\s]+)/([^/\s]+)/pull/(\d+)")
+
+
+def bind_created_pr(pp: Prepared, stdout: bytes, token: str) -> str:
+    """Bind a pull request the broker just created to the session's worktree
+    row, as declare-review-binding.sh does after the gh shim's pr create:
+    ``autonomy.worktree.review_binding`` keyed session:repo:branch:number in
+    the session's org, base_sha the pull request's base commit. Returns the
+    line the session is shown."""
+    from tools.dashboard.worktree_monitor import _store_org
+    from tools.graph import settings_ops
+    from tools.graph.schemas.worktree_review_binding import SCHEMA_REVISION, SET_ID
+
+    m = None
+    for m in _PR_URL.finditer(stdout.decode(errors="replace")):
+        pass
+    branch = pp.branch or (pp.parsed.values("-H", "--head") or [None])[-1]
+    if m is None or not branch:
+        return ("⚠ PR created but NOT linked to the dashboard: its URL or branch is unknown. "
+                "Run: declare-review-binding.sh")
+    number = m[3]
+    code, out, err, _ = execute(["api", f"repos/{m[1]}/{m[2]}/pulls/{number}", "--jq", ".base.sha"],
+                                files={}, slug=pp.slug, token=token)
+    base = out.decode().strip()
+    if code or not re.fullmatch(r"[0-9a-f]{40}", base):
+        return (f"⚠ PR created but NOT linked to the dashboard: its base commit could not be "
+                f"read ({err.strip()[:200]}). Run: declare-review-binding.sh")
+    key = f"{pp.session}:{pp.repo}:{branch}:{number}"
+    try:
+        settings_ops.write_by_key(SET_ID, SCHEMA_REVISION, key, {"base_sha": base},
+                                  org=_store_org(pp.session))
+    except Exception as exc:
+        logger.warning("gh broker: binding %s not written", key, exc_info=True)
+        return (f"⚠ PR created but NOT linked to the dashboard ({type(exc).__name__}). "
+                f"Run: declare-review-binding.sh")
+    return f"✓ review binding declared ({key} -> base_sha={base}): the dashboard now tracks this PR."
+
+
 def run(session: str, repo: str, argv: list[str], *, files: dict[str, bytes] | None = None,
         cwd: str | None = None, toplevel: str | None = None, org_for=None, token_for=None,
+        open_gated=None, bind=bind_created_pr,
         worktrees_dir: Path = wm.WORKTREES_DIR) -> Result:
-    """Classify and serve one forwarded gh command line for *session*."""
-    if org_for is None:
-        from tools.dashboard.worktree_monitor import org_for_session as org_for
+    """Classify and serve one forwarded gh command line for *session*.
+
+    *open_gated(body)* opens the gated write's Central approval for the raw
+    request body and returns ``{"id", ...}``; it raises Refused when the
+    approval cannot be opened."""
     if token_for is None:
         from agents.capabilities.github.service import github_token_for_owner as token_for
     from agents.capabilities.github.service import GithubCredentialError
 
     files = files or {}
-    if not argv:
-        return _refusal("no gh command given")
-    org = org_for(session)
-    if not org:
-        return _refusal(f"the organization of session {session!r} could not be determined")
-    p = parse(argv, files)
-    tier, rule = classify(p, rules_for(org))
-    shown = " ".join(argv[:2]) if p.command != "api" else f"api {p.method} {p.path}"
-    if tier != "read":
-        logger.info("gh broker: %s refused %s (%s)", session, shown, tier)
-        if tier == "refuse":
-            return _refusal(f"`gh {p.command}`: {(rule or {}).get('message') or AUTH_MESSAGE}", tier)
-        return _refusal(WRITE_MESSAGE.format(command=shown), tier)
-
-    repos = session_repos(session, worktrees_dir)
-    if repo not in repos:
-        return _refusal(f"session {session!r} has no GitHub worktree {repo!r}")
-    worktree = repos[repo]["worktree"]
-    default = repos[repo]["slug"]
-    allowed = {r["slug"].lower(): r["slug"] for r in repos.values()}
-    branch = wm._worktree_branch_name(worktree)
     try:
-        targets = _targets(p, default, branch)
-        outside = [t for t in targets if t not in allowed]
-        if outside:
-            raise Refused(f"{', '.join(outside)} is not a repository of this session's workspace "
-                          f"({', '.join(sorted(allowed.values()))})")
-        download = p.command in _DOWNLOADS and "-" not in p.values("-O", "--output")
-        dest = _download_dest(p, cwd, toplevel, worktree) if download else None
+        pp = prepare(session, repo, argv, files=files, cwd=cwd, toplevel=toplevel,
+                     org_for=org_for, worktrees_dir=worktrees_dir)
     except Refused as exc:
-        return _refusal(str(exc), tier)
+        logger.info("gh broker: %s refused %s (%s)", session, " ".join(argv[:2]), exc.tier)
+        return _refusal(str(exc), exc.tier)
 
-    tmp = Path(tempfile.mkdtemp(prefix="gh-broker-"))
-    try:
-        env = {"PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"), "HOME": str(tmp),
-               "GH_CONFIG_DIR": str(tmp / "config"), "GH_HOST": "github.com",
-               "GH_REPO": default, "GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1",
-               "GH_NO_EXTENSION_UPDATE_NOTIFIER": "1", "GH_SPINNER_DISABLED": "1",
-               "LANG": "C.UTF-8"}
-        if p.command == "auth status":
-            return _auth_status(sorted(allowed.values()), org, token_for, env, tmp)
-        owner = (allowed[targets[0]] if targets else default).split("/")[0]
+    if pp.tier == "gated_write":
+        if open_gated is None:
+            return _refusal(GATED_UNAVAILABLE.format(command=pp.shown), pp.tier)
+        body = {"repo": repo, "argv": list(argv), "cwd": cwd, "toplevel": toplevel,
+                "files": {k: base64.b64encode(v).decode() for k, v in files.items()}}
         try:
-            token = token_for(owner, org=org)
-        except GithubCredentialError as exc:
-            return _refusal(str(exc), tier)
+            approval = open_gated(body)
+        except Refused as exc:
+            return _refusal(str(exc), pp.tier)
+        logger.info("gh broker: %s asked for approval %s to run gh %s on %s (org %s)",
+                    session, approval.get("id"), pp.shown, pp.slug, pp.org)
+        return Result(0, tier=pp.tier, approval=approval)
 
-        args = _rewrite_files(list(argv), files, tmp)
-        if p.command == "api":
-            # The placeholders were resolved against the workspace repository above.
-            args = [a.replace("{owner}", default.split("/")[0]).replace("{repo}", default.split("/")[1])
-                    .replace("{branch}", branch or "") for a in args]
-        if p.command in _BRANCH_DEFAULT and not p.positionals and branch:
-            args.append(branch)
-        staging = None
-        if dest is not None:
-            staging = tmp / "download"
-            staging.mkdir()
-            out = p.values("-O", "--output")
-            args = _drop_flags(args, ("-D", "--dir", "-O", "--output"))
-            args += (["-O", str(staging / os.path.basename(out[-1]))] if out else ["-D", str(staging)])
-        watch = any(p.command == c and (f is None or p.has(f)) for c, f in _WATCH)
-        timeout = (int(os.environ.get(WATCH_TIMEOUT_ENV) or DEFAULT_WATCH_TIMEOUT_S)
-                   if watch else READ_TIMEOUT_S)
-        code, out_b, err, timed_out = _run_gh(args, {**env, "GH_TOKEN": token}, tmp, timeout,
-                                              secrets=(token,))
-        if timed_out:
-            err += (f"{PREFIX}: stopped after {timeout} s: a command run through the dashboard is "
-                    f"bounded to {timeout} s{' (a watch: run it again to keep watching)' if watch else ''}\n")
-            code = 124
-        if staging is not None and code == 0:
-            problems = _deliver(staging, dest, worktree, p.has("--clobber"), p.has("--skip-existing"))
-            if problems:
-                err += "".join(f"{PREFIX}: {x}\n" for x in problems)
-                code = 1
-        logger.info("gh broker: %s %s/%s %s -> rc=%s (org %s)", session, repo, default,
-                    shown, code, org)
-        return Result(code, out_b, err, tier=tier)
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
+    if pp.parsed.command == "auth status":
+        return _auth_status(pp.allowed, pp.org, token_for)
+    try:
+        token = token_for(pp.owner, org=pp.org)
+    except GithubCredentialError as exc:
+        return _refusal(str(exc), pp.tier)
+
+    watch = any(pp.parsed.command == c and (f is None or pp.parsed.has(f)) for c, f in _WATCH)
+    timeout = (int(os.environ.get(WATCH_TIMEOUT_ENV) or DEFAULT_WATCH_TIMEOUT_S) if watch
+               else WRITE_TIMEOUT_S if pp.tier == "routine_write" else READ_TIMEOUT_S)
+    download = ((pp.dest, pp.worktree, pp.parsed.has("--clobber"), pp.parsed.has("--skip-existing"))
+                if pp.dest is not None else None)
+    code, out_b, err, timed_out = execute(pp.args, files=files, slug=pp.slug, token=token,
+                                          timeout=timeout, download=download)
+    if timed_out:
+        err += (f"{PREFIX}: stopped after {timeout} s: a command run through the dashboard is "
+                f"bounded to {timeout} s{' (a watch: run it again to keep watching)' if watch else ''}\n")
+        code = 124
+    if pp.tier == "routine_write":
+        # The record of a write made with the member's token: who, what, where, outcome.
+        logger.info("gh broker: WRITE %s ran gh %s on %s (org %s, %s's token) -> rc=%s",
+                    session, pp.shown, pp.slug, pp.org, pp.owner, code)
+        if pp.parsed.command == "pr create" and code == 0 and bind is not None:
+            err += bind(pp, out_b, token) + "\n"
+    else:
+        logger.info("gh broker: %s %s/%s %s -> rc=%s (org %s)", session, repo, pp.slug,
+                    pp.shown, code, pp.org)
+    return Result(code, out_b, err, tier=pp.tier)
 
 
 def _drop_flags(args: list[str], names) -> list[str]:

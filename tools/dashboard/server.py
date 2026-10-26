@@ -15500,11 +15500,14 @@ GH_BROKER_MAX_BODY = 16 * 1024 * 1024
 @remote_api.remote("fleet", session_field="session", max_body=GH_BROKER_MAX_BODY)
 async def api_worktree_gh(request):
     """POST /api/worktrees/{session}/{repo}/gh ``{argv, files?, cwd?, toplevel?}`` --
-    a session's forwarded gh command, classified and, for a read, run here with
-    the member's token for the session's own repositories
-    (tools/dashboard/gh_broker.py, auto-l3j2q). ``files`` maps each file the
-    command names (as written, ``-`` for stdin) to its base64 content.
-    Answers ``{exit_code, stdout_b64, stderr, tier, refused}``."""
+    a session's forwarded gh command, classified and run here with the
+    member's token for the session's own repositories: reads and routine
+    writes at once, a gated write once the member approves it
+    (tools/dashboard/gh_broker.py, auto-l3j2q and auto-kwb7h). ``files`` maps
+    each file the command names (as written, ``-`` for stdin) to its base64
+    content. Answers ``{exit_code, stdout_b64, stderr, tier, refused}``, plus
+    ``approval: {id, expires_in_s, command, repository}`` for a gated write,
+    whose result the session holds for on GET /api/approvals/<id>?wait=."""
     import base64
     import binascii
 
@@ -15526,8 +15529,18 @@ async def api_worktree_gh(request):
     except (ValueError, KeyError, TypeError, binascii.Error):
         return JSONResponse({"error": "body must be {argv: [str], files?: {path: base64}, "
                                       "cwd?: str, toplevel?: str}"}, status_code=400)
+    from tools.dashboard import attention_routes
+    from tools.dashboard.api_auth import principal_from_request
+
+    principal = principal_from_request(request)
+    desk = attention_routes.approval_runtime().github_write_desk
+
+    def open_gated(body):
+        return desk.open(principal, body)
+
     result = await asyncio.to_thread(gh_broker.run, session_name, request.path_params["repo"],
-                                     argv, files=files, cwd=cwd, toplevel=toplevel)
+                                     argv, files=files, cwd=cwd, toplevel=toplevel,
+                                     open_gated=open_gated)
     return JSONResponse(result.to_json())
 
 

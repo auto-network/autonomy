@@ -7,6 +7,7 @@
   const APP_META = {
     worktrees: { label: 'Worktrees', glyph: 'W', tone: 'violet' },
     jira: { label: 'Jira', glyph: 'J', tone: 'sky' },
+    github: { label: 'GitHub', glyph: 'GH', tone: 'violet' },
     links: { label: 'Links', glyph: 'L', tone: 'emerald' },
     sessions: { label: 'Sessions', glyph: 'S', tone: 'sky' },
     mission_control: { label: 'Mission Control', glyph: 'MC', tone: 'violet' },
@@ -128,7 +129,7 @@
     'approval.vault_open.review', 'approval.link_publish.review', 'approval.link_revoke.review',
     'approval.external_service_access.review', 'approval.mcp_crosstalk.review',
     'approval.visitor_token.review', 'approval.jira_write.review', 'approval.vault_seal.review',
-    'approval.serve_publish.review']);
+    'approval.serve_publish.review', 'approval.github_write.review']);
   const COMMIT_SIGN_REVIEW = 'approval.commit_sign.review';
   const POPPED_KEY = 'central.poppedApprovals';
   function poppedApprovals() {
@@ -476,6 +477,13 @@
               const { openJiraCentralApproval } = await import('./jira-central-approval.js');
               this._sharedApprovalItem = item;
               this._sharedApprovalDialog = await openJiraCentralApproval(item, {
+                onResolved: () => { this._sharedApprovalItem = null; this.refresh().catch(() => {}); },
+                onClose: () => { this._sharedApprovalItem = null; this._sharedApprovalDialog = null; this.popNextApproval(); },
+              });
+            } else if (item.rendererId === 'approval.github_write.review') {
+              const { openGithubWriteCentralApproval } = await import('./github-write-central-approval.js');
+              this._sharedApprovalItem = item;
+              this._sharedApprovalDialog = await openGithubWriteCentralApproval(item, {
                 onResolved: () => { this._sharedApprovalItem = null; this.refresh().catch(() => {}); },
                 onClose: () => { this._sharedApprovalItem = null; this._sharedApprovalDialog = null; this.popNextApproval(); },
               });

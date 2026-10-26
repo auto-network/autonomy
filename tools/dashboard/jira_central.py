@@ -183,10 +183,10 @@ class Staging:
         total = sum(int(m.get("size") or 0) for m in metas)
         mine = sum(int(m.get("size") or 0) for m in metas if m.get("requester") == requester)
         if mine + len(data) > MAX_STAGED_BYTES_PER_REQUESTER:
-            raise ValueError("this session has too much Jira content awaiting decisions; "
+            raise ValueError("this session has too much content awaiting decisions; "
                              "wait for those to be decided")
         if total + len(data) > MAX_STAGED_BYTES_TOTAL:
-            raise ValueError("too much Jira content is awaiting decisions on this machine")
+            raise ValueError("too much content is awaiting decisions on this machine")
         digest = hashlib.sha256(data).hexdigest()
         blob, meta = self._paths(approval_id)
         blob.parent.mkdir(parents=True, exist_ok=True)

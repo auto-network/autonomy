@@ -59,6 +59,7 @@ EXPECTED_KINDS = {
     "vault_open",
     "vault_seal",
     "serve_publish",
+    "github_write",
 }
 
 
@@ -97,6 +98,7 @@ def test_production_catalog_field_map_is_exact():
         "vault_open": ("vault", "session_principal", "vault_policy", "fixed"),
         "vault_seal": ("vault", "session_principal", "operator_session", "never"),
         "serve_publish": ("links", "session_principal", "operator_session", "never"),
+        "github_write": ("github", "session_principal", "operator_session", "fixed"),
     }
     actual = {}
     for kind, item in registry.kinds.items():

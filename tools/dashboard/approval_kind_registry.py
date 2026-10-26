@@ -377,6 +377,14 @@ _PRODUCTION_ROWS = (
     # hostname, port and access mode (tools/dashboard/serve_publish_central.py).
     ("serve_publish", "links", RequesterPolicy.SESSION_PRINCIPAL,
      AuthorityRequirement.OPERATOR_SESSION, ApprovalExpiryPolicy(ExpiryMode.NEVER)),
+    # A session's consequential gh command (merge, close, approve, rerun,
+    # anything unclassified) through the dashboard's gh broker; the member
+    # sees the exact command line and repository (github_write_central.py).
+    # FIXED one hour: the decision is about the pull request as the member
+    # saw it, and the waiting session is told and can ask again.
+    ("github_write", "github", RequesterPolicy.SESSION_PRINCIPAL,
+     AuthorityRequirement.OPERATOR_SESSION,
+     ApprovalExpiryPolicy(ExpiryMode.FIXED, fixed_seconds=3600)),
 )
 
 
@@ -386,7 +394,7 @@ def build_production_registry(
     """Build the exact production catalog with a bounded runtime delta.
 
     Registration metadata is code-owned and immutable.  Migrations may only
-    activate a complete runtime for one of the fifteen canonical kinds; they
+    activate a complete runtime for one of the canonical kinds; they
     cannot add, remove, or relabel a kind through dependency injection.
     """
     supplied = {} if runtimes is None else dict(runtimes)

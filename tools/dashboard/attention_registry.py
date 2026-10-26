@@ -9,6 +9,7 @@ from urllib.parse import urlencode
 APPLICATIONS = {
     "worktrees": ("Worktrees", "attention.application.worktrees"),
     "jira": ("Jira", "attention.application.jira"),
+    "github": ("GitHub", "attention.application.github"),
     "mailbox": ("Mail", "attention.application.mailbox"),
     "links": ("Links", "attention.application.links"),
     "sessions": ("Sessions", "attention.application.sessions"),
