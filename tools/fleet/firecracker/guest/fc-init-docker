@@ -44,7 +44,14 @@ if [ -e /etc/autonomy-fc/bake ]; then
   # Firecracker ends the VM on a guest reboot (boot arg reboot=k).
   python3 -c 'import ctypes; ctypes.CDLL(None).reboot(0x01234567)'
 fi
-cd /opt/autonomy && docker compose up -d --no-build >> /var/log/fc-init.log 2>&1 && log compose-up || log compose-failed
+# On a fresh disk two services seed the empty autonomy-code volume from the
+# image at once, and the second can fail "mkdir .../data/uploads: file exists"
+# (seen on SJC-3, 2026-10-26). The volume is seeded by then: retry.
+cd /opt/autonomy; n=0
+until docker compose up -d --no-build >> /var/log/fc-init.log 2>&1; do
+  n=$((n+1)); [ $n -ge 3 ] && { log compose-failed; break; }; log "compose-retry $n"; sleep 1
+done
+[ $n -lt 3 ] && log compose-up
 ( i=0; while [ $i -lt 300 ]; do i=$((i+1)); sleep 1
     if curl -sk --max-time 2 https://127.0.0.1:8080/healthz >/dev/null 2>&1; then log ready; break; fi; done ) &
 while true; do sleep 60; done
