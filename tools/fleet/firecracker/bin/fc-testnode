@@ -238,7 +238,7 @@ res = []
 for spec in sys.argv[1:]:
     want, target = spec.split("=", 1)
     host, port = target.rsplit(":", 1)
-    # An address inside one of the guest's own Docker networks never leaves
+    # An address inside one of the Docker networks of the guest never leaves
     # the guest: it is the guest itself, not the host address it shadows.
     if dev(host) != "eth0":
         print("SKIP %-5s %-28s guest-local (routes via %s, never leaves the guest)" % (want, target, dev(host)))
