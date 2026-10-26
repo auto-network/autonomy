@@ -9,6 +9,34 @@ Treat prior art as a design gate, not background reading. Do not introduce a
 new primitive until the evidence shows why an existing one cannot be consumed
 or extended.
 
+## Start at the signposts
+
+The platform's design rules are already written down. Read them before you
+search code, and never re-derive a rule from code that a signpost states.
+
+1. Open the Signpost Index: `graph read 38c10838-094`. Find every domain the
+   work touches: Settings, identity and signed settings, organizations and the
+   ledger, vault, workspaces and capabilities, plugins, fleet.
+2. Read each domain's signpost and its **required reading** in full, including
+   open comments and the trailer. Open comments are the newest corrections
+   and haven't been folded into the body yet.
+3. Treat what those documents state as binding. Code shows what exists today;
+   it is evidence of current state, not the source of design rules. Where code
+   and a signpost disagree, add a comment on the signpost naming the drift
+   (`graph comment <id> "..."`). Don't silently follow either side.
+4. If the index has no signpost for the domain, or the signpost doesn't
+   answer your question, say so in the Prior art output and add a comment on
+   the index. Then continue with the search below.
+
+Touching any Setting (a new set, a schema change, a read or write path, or
+who may read or write it) requires the Settings required reading in the
+index first, starting with **How to Write a Setting** (`graph://d72e25ec-a41`)
+and the **Authority contract** (`graph://7ee2983a-0c8`). Who may read or
+write a Setting is declared by its schema and enforced by the substrate and
+by cryptographic verification. A hard-coded allowlist of set ids, sessions or
+agents in a route or write path is never the answer. Proposing one is a gate
+failure.
+
 ## Run the gate
 
 1. State the need without naming a preferred solution. Search for the problem,
@@ -43,6 +71,8 @@ or extended.
 Before a design note, bead, or implementation that adds architecture, include
 a short **Prior art** section containing:
 
+- the signposts and required reading you read (graph ids), and any rule in
+  them that constrains the design;
 - search scope and the useful terms;
 - candidates and evidence references;
 - the reusable seam selected;
