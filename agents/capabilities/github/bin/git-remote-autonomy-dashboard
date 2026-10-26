@@ -1,13 +1,32 @@
 #!/bin/sh
-# git remote helper for GitHub URLs in a session that holds no GitHub
-# credential (auto-cn88i). The launcher rewrites https://github.com/,
-# git@github.com: and ssh://git@github.com/ to "autonomy-dashboard::" through
+# git remote helper for the workspace's own GitHub repositories in a session
+# that holds no GitHub credential (auto-cn88i). The launcher rewrites each
+# declared repository's https://github.com/, git@github.com: and
+# ssh://git@github.com/ URL to "autonomy-dashboard::<the same URL>" through
 # url.<base>.insteadOf in the session's environment, so git fetch, pull, push
-# and ls-remote against GitHub land here and stop at once with the commands
-# that do work. Nothing is read from or sent to GitHub.
-cat >&2 <<MSG
-fatal: this session holds no GitHub credential, so git cannot reach ${2:-GitHub} directly.
+# and ls-remote of those repositories land here and stop at once with the
+# commands that do work. insteadOf matches prefixes, so a declared acme/app
+# also catches acme/app-other: any repository not in AUTONOMY_GITHUB_REPOS is
+# handed to git's own https transport unchanged.
+url=$2
+path=${url#https://github.com/}
+path=${path#ssh://git@github.com/}
+path=${path#git@github.com:}
+path=${path%/}
+path=${path%.git}
+want=$(printf '%s' "$path" | tr 'A-Z' 'a-z')
+for repo in $AUTONOMY_GITHUB_REPOS; do
+    if [ "$want" = "$(printf '%s' "$repo" | tr 'A-Z' 'a-z')" ]; then
+        cat >&2 <<MSG
+fatal: this session holds no GitHub credential, so git cannot reach $url directly.
   fetch or pull:  fetch-origin     (your dashboard fetches; then merge or rebase onto origin/<branch>)
   push:           push-signed <branch>
 MSG
+        exit 128
+    fi
+done
+case $url in
+    https://*) exec git remote-https "$1" "$url" ;;
+esac
+echo "fatal: this session holds no GitHub SSH key, so git cannot reach $url; use https://github.com/$path" >&2
 exit 128

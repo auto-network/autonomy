@@ -2146,14 +2146,25 @@ def test_every_session_gets_the_github_session_tools(tmp_path, fake_creds, fake_
 def test_session_without_github_credential_gets_the_git_redirect(
     tmp_path, fake_creds, fake_crosstalk, captured_run,
 ):
-    """git in a session with no GitHub credential is sent to the remote helper
-    that names fetch-origin (auto-cn88i), through its environment only."""
-    _run(output_dir=str(tmp_path / "run"), capabilities=(), extra_env={"PLAIN": "x"})
+    """git in a session with no GitHub credential sends the workspace's own
+    GitHub repositories to the remote helper that names fetch-origin
+    (auto-cn88i), through its environment only."""
+    _run(output_dir=str(tmp_path / "run"), capabilities=(), extra_env={"PLAIN": "x"},
+         github_repos=("acme/app", "acme/lib"))
     envs = _envs(captured_run[0])
-    for k, v in session_launcher.GITHUB_REDIRECT_ENV.items():
+    for k, v in session_launcher.github_redirect_env(("acme/app", "acme/lib")).items():
         assert f"{k}={v}" in envs
-    assert "GIT_CONFIG_KEY_1=url.autonomy-dashboard::https://github.com/.insteadOf" in envs
-    assert "GIT_CONFIG_VALUE_1=git@github.com:" in envs
+    assert "GIT_CONFIG_COUNT=6" in envs and "AUTONOMY_GITHUB_REPOS=acme/app acme/lib" in envs
+    assert "GIT_CONFIG_KEY_1=url.autonomy-dashboard::git@github.com:acme/app.insteadOf" in envs
+    assert "GIT_CONFIG_VALUE_1=git@github.com:acme/app" in envs
+
+
+def test_workspace_without_github_repositories_gets_no_git_redirect(
+    tmp_path, fake_creds, fake_crosstalk, captured_run,
+):
+    _run(output_dir=str(tmp_path / "run"), capabilities=())
+    assert not any(e.startswith(("GIT_CONFIG_", "AUTONOMY_GITHUB_REPOS"))
+                   for e in _envs(captured_run[0]))
 
 
 @pytest.mark.parametrize("name", session_launcher.GITHUB_CREDENTIAL_ENV)
@@ -2164,7 +2175,7 @@ def test_session_still_holding_a_github_credential_keeps_direct_git(
     reaching GitHub directly."""
     monkeypatch.setattr(session_launcher, "_resolve_credential", lambda key: "ghp_REAL")
     _run(output_dir=str(tmp_path / "run"), capabilities=(),
-         extra_env={name: "credential:github.token"})
+         extra_env={name: "credential:github.token"}, github_repos=("acme/app",))
     assert not any(e.startswith("GIT_CONFIG_") for e in _envs(captured_run[0]))
 
 def _agent_test_capability() -> MaterializedCapability:
@@ -2351,7 +2362,6 @@ def test_golden_mount_argv_is_byte_identical(
         "-v", "{TMP}/CLAUDE.md:/home/agent/.codex/AGENTS.md:ro",
         "-v", "{TMP}/startup.sh:/startup.sh:ro",
         "-e", "AUTONOMY_CAPABILITY_BIN=/etc/autonomy/cap-bin",
-        *[x for k, v in session_launcher.GITHUB_REDIRECT_ENV.items() for x in ("-e", f"{k}={v}")],
         "-w", "/workspace/repo",
         "session-widgets", "claude", "--dangerously-skip-permissions",
         "--model", "claude-opus-4-8[1m]",

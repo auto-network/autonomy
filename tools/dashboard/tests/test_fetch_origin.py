@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from agents.capabilities.github.service import GithubCredentialError
-from agents.session_launcher import GITHUB_REDIRECT_ENV
+from agents.session_launcher import github_redirect_env
 from tools.dashboard import fetch_origin as fo
 from tools.dashboard import push_signed as ps
 
@@ -152,24 +152,43 @@ def test_refusals_fetch_nothing(w, case):
         assert "acme" in e.value.reasons[0]
 
 
-def _session_git(cwd, *args, path_dir: Path):
+REDIRECT = github_redirect_env(("acme/app",))
+
+
+def _session_git(cwd, *args, path_dir: Path = GITHUB_BIN, trace: bool = False):
     """git as a session runs it: the launcher's redirect env, cap-bin on PATH."""
-    env = {**ENV, **GITHUB_REDIRECT_ENV, "PATH": f"{path_dir}:{os.environ['PATH']}",
-           "GIT_TERMINAL_PROMPT": "0"}
+    env = {**ENV, **REDIRECT, "PATH": f"{path_dir}:{os.environ['PATH']}",
+           "GIT_TERMINAL_PROMPT": "0", **({"GIT_TRACE": "1"} if trace else {})}
     return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True,
                           env=env, timeout=20)
 
 
-@pytest.mark.parametrize("url", ["https://github.com/acme/app.git", "git@github.com:acme/app.git",
-                                 "ssh://git@github.com/acme/app.git"])
+@pytest.mark.parametrize("url", ["https://github.com/acme/app.git", "https://github.com/acme/app",
+                                 "git@github.com:acme/app.git", "git@github.com:acme/app",
+                                 "ssh://git@github.com/acme/app.git", "ssh://git@github.com/acme/app"])
 @pytest.mark.parametrize("cmd", [("fetch", "origin"), ("pull",), ("push", "origin", "HEAD:x"),
                                  ("ls-remote", "origin")])
-def test_session_git_to_github_fails_naming_the_commands(w, url, cmd):
+def test_session_git_to_the_workspace_repo_fails_naming_the_commands(w, url, cmd):
     git(w.clone, "remote", "set-url", "origin", url)
-    p = _session_git(w.wt, *cmd, path_dir=GITHUB_BIN)
+    p = _session_git(w.wt, *cmd)
     assert p.returncode != 0
     assert "fetch-origin" in p.stderr and "push-signed" in p.stderr
-    assert "https://github.com/acme/app.git" in p.stderr
+    assert url in p.stderr
+
+
+@pytest.mark.parametrize("url", ["https://github.com/git/git", "https://github.com/git/git.git",
+                                 "git@github.com:git/git.git", "https://github.com/acme/lib.git"])
+def test_other_github_urls_are_not_rewritten(w, url):
+    assert _session_git(w.wt, "ls-remote", "--get-url", url).stdout.strip() == url
+
+
+def test_a_repo_sharing_the_declared_prefix_goes_to_gits_own_https(w):
+    """insteadOf matches prefixes: acme/app-other is caught, and the helper
+    hands it to git-remote-https unchanged (no network here, so it fails there)."""
+    url = "https://github.com/acme/app-other.git"
+    p = _session_git(w.wt, "ls-remote", url, trace=True)
+    assert "fetch-origin" not in p.stderr
+    assert f"git-remote-https {url} {url}" in p.stderr or f"remote-https {url} {url}" in p.stderr
 
 
 def test_redirect_is_session_environment_only(w):
@@ -180,4 +199,4 @@ def test_redirect_is_session_environment_only(w):
     git(w.clone, "remote", "set-url", "origin", str(w.remote))
     git(w.clone, "fetch", "-q", "origin")
     # and the same git in the session reaches non-GitHub remotes as before
-    assert _session_git(w.wt, "fetch", "-q", "origin", path_dir=GITHUB_BIN).returncode == 0
+    assert _session_git(w.wt, "fetch", "-q", "origin").returncode == 0

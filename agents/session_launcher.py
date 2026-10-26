@@ -148,18 +148,29 @@ GITHUB_SESSION_TOOLS = ("push-signed", "fetch-origin", "git-remote-autonomy-dash
 #: Workspace env names that carry a GitHub credential into a session today
 #: (the Anchore workspaces, until auto-7xl03 removes them).
 GITHUB_CREDENTIAL_ENV = ("GH_TOKEN", "GITHUB_TOKEN")
-#: Session git configuration, as environment (GIT_CONFIG_COUNT/KEY/VALUE),
-#: sending every GitHub URL to git-remote-autonomy-dashboard in cap-bin, which
-#: fails at once naming fetch-origin and push-signed (auto-cn88i). It lives in
-#: the session's environment, not in any config file: the managed clone's
-#: .git/config is shared with the dashboard, whose own fetches must not change.
-_GITHUB_INSTEAD_OF = "url.autonomy-dashboard::https://github.com/.insteadOf"
-GITHUB_REDIRECT_ENV = {
-    "GIT_CONFIG_COUNT": "3",
-    "GIT_CONFIG_KEY_0": _GITHUB_INSTEAD_OF, "GIT_CONFIG_VALUE_0": "https://github.com/",
-    "GIT_CONFIG_KEY_1": _GITHUB_INSTEAD_OF, "GIT_CONFIG_VALUE_1": "git@github.com:",
-    "GIT_CONFIG_KEY_2": _GITHUB_INSTEAD_OF, "GIT_CONFIG_VALUE_2": "ssh://git@github.com/",
-}
+def github_redirect_env(repos) -> dict[str, str]:
+    """Session git configuration, as environment (GIT_CONFIG_COUNT/KEY/VALUE),
+    sending the workspace's own GitHub repositories (``owner/name`` slugs) to
+    git-remote-autonomy-dashboard in cap-bin, which fails at once naming
+    fetch-origin and push-signed (auto-cn88i). Every other GitHub URL keeps
+    working: ``insteadOf`` matches prefixes, so a declared ``acme/app`` also
+    catches ``acme/app-other``; the base keeps the URL verbatim and the helper
+    passes any https URL that is not in AUTONOMY_GITHUB_REPOS on to git's own
+    https transport. Environment, not a config file: the managed clone's
+    .git/config is shared with the dashboard, whose own fetches must not change.
+    """
+    slugs = sorted({r.strip("/").removesuffix(".git") for r in repos if r and r.strip("/")})
+    if not slugs:
+        return {}
+    env = {"AUTONOMY_GITHUB_REPOS": " ".join(slugs)}
+    i = 0
+    for slug in slugs:
+        for prefix in ("https://github.com/", "git@github.com:", "ssh://git@github.com/"):
+            env[f"GIT_CONFIG_KEY_{i}"] = f"url.autonomy-dashboard::{prefix}{slug}.insteadOf"
+            env[f"GIT_CONFIG_VALUE_{i}"] = f"{prefix}{slug}"
+            i += 1
+    env["GIT_CONFIG_COUNT"] = str(i)
+    return env
 
 
 def _capability_command_surface(
@@ -215,7 +226,7 @@ def _capability_command_surface(
     # so asking the dashboard is the only way any session publishes a branch
     # (auto-ng9on). Copied for the same reason as the gate.
     # fetch-origin is its fetch counterpart, and git-remote-autonomy-dashboard
-    # is where GITHUB_REDIRECT_ENV sends a plain git fetch/push (auto-cn88i).
+    # is where github_redirect_env sends a plain git fetch/push (auto-cn88i).
     github_bin = Path(__file__).resolve().parent / "capabilities" / "github" / "bin"
     for name, src in (("bd", gate_src), *((n, github_bin / n) for n in GITHUB_SESSION_TOOLS)):
         if src.is_file():
@@ -2319,6 +2330,7 @@ def launch_session(
     account_id: str | None = None,
     account_org: str | None = None,
     initial_message: str | None = None,
+    github_repos: tuple = (),
 ) -> str | None:
     """Launch an agent container session.
 
@@ -2343,6 +2355,8 @@ def launch_session(
                     Build) are also supported for interactive and
                     non-interactive runs.
         extra_env: Additional environment variables {key: value}.
+        github_repos: The workspace's GitHub repositories (``owner/name``);
+            git in the session sends them to fetch-origin/push-signed.
         output_dir: Pre-created output directory. If None, a new directory under
                     data/agent-runs/ is created using name + UTC timestamp.
         model: Optional model id to pass to the selected harness. When omitted,
@@ -2970,11 +2984,11 @@ def launch_session(
     # when at least one capability declared ``tool_target.expose_commands``.
     for k, v in shim_env.items():
         cmd.extend(["-e", f"{k}={v}"])
-    # Git reaches GitHub through the dashboard (fetch-origin, push-signed) when
-    # the session holds no GitHub credential; a session that still carries one
+    # Git reaches the workspace's GitHub repositories through the dashboard
+    # (fetch-origin, push-signed) when the session holds no GitHub credential; a session that still carries one
     # keeps direct access until auto-7xl03 removes it.
     if shim_env and not set(GITHUB_CREDENTIAL_ENV) & set(extra_env or {}):
-        for k, v in GITHUB_REDIRECT_ENV.items():
+        for k, v in github_redirect_env(github_repos).items():
             cmd.extend(["-e", f"{k}={v}"])
 
     cmd.extend(["-w", working_dir])

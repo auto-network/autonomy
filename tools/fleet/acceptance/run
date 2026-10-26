@@ -23,7 +23,8 @@ destroys the node unless --keep. Scenarios: graph://96a69f45-524.
   S5  push from a session on a second node through the first
                                     (needs push-signed and fleet-paired test nodes)
   F1  fetch through the dashboard: in a session holding no GitHub credential,
-      `git fetch origin` fails naming fetch-origin; a branch created on GitHub
+      `git fetch origin` fails naming fetch-origin while a public repository outside
+      the workspace stays reachable; a branch created on GitHub
       after the session started is in its `git branch -r` within 10 s of running
       fetch-origin, and pruned once deleted; the shared clone's config is unchanged
                                                                 (needs fetch-origin)
@@ -535,6 +536,13 @@ def check_f1(r: Run, ctx):
     out = so.strip()
     step("git pull fails naming fetch-origin", not out.endswith("rc=0") and "fetch-origin" in out,
          output=out[-600:])
+
+    # Only the workspace's own repositories are redirected: any other GitHub
+    # repository is reached as before.
+    rc, so, se = in_session(r, session, "timeout 60 git ls-remote https://github.com/git/git HEAD 2>&1; echo rc=$?")
+    out = so.strip()
+    step("git ls-remote of a public repository outside the workspace works",
+         out.endswith("rc=0") and re.search(r"^[0-9a-f]{40}\tHEAD$", out, re.M), output=out[-300:])
 
     name = f"acc/{ctx['run_id']}/f1-new"
     github_ref("POST", name, ctx["token"], c.base)

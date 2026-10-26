@@ -10333,6 +10333,8 @@ def _run_project_session_start(job: LifecycleJob, writer: SessionLifecycleStateW
             vault_links=getattr(proj, "vault_links", ()),
             carried=carried,
             selection_out=selection,
+            github_repos=tuple(r.repo for r in getattr(proj, "repos", ())
+                               if (r.host or "").lower() == "github.com" and r.repo),
         )
         carried = None
         if selection:
