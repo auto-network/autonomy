@@ -28,6 +28,11 @@ destroys the node unless --keep. Scenarios: graph://96a69f45-524.
       after the session started is in its `git branch -r` within 10 s of running
       fetch-origin, and pruned once deleted; the shared clone's config is unchanged
                                                                 (needs fetch-origin)
+  B1  the gh broker read tier: in a session holding no GitHub credential, gh pr view,
+      gh pr checks and gh api repos/<sandbox> print what gh with the token prints; a read
+      of a repository outside the workspace and gh pr create are refused (the latter
+      naming auto-kwb7h); a pull request opened in the sandbox appears in the dashboard's
+      tracking; a workspace without a mapped owner keeps its own gh  (needs the gh broker)
 
 A check reports pass, fail, error, or not_available: a capability that is not
 built yet (push-signed auto-ng9on) makes its checks not_available, never fail.
@@ -78,7 +83,9 @@ WORKDIR = "/workspace/sandbox-app"   # where fc-testnode's workspaces mount the 
 PUSH_SIGNED = "/app/agents/capabilities/github/bin/push-signed"
 PUSH_EXPECT_FLAG = "--expect"
 FETCH_ORIGIN = "/app/agents/capabilities/github/bin/fetch-origin"
-ALL_CHECKS = ["S1", "A2", "S2", "S3", "S4", "S5", "F1"]
+GH_BROKER = "/app/agents/capabilities/github/bin/gh-broker"
+OUTSIDE_REPO = "cli/cli"              # public, and not in any test workspace
+ALL_CHECKS = ["S1", "A2", "S2", "S3", "S4", "S5", "F1", "B1"]
 
 
 class NotAvailable(Exception):
@@ -169,6 +176,14 @@ def github_ref(method, name, token, sha=None):
                                  headers={"Authorization": f"Bearer {token}",
                                           "Accept": "application/vnd.github+json"})
     urllib.request.urlopen(req, timeout=30).read()
+
+
+def github_api(method, path, token, body=None):
+    req = urllib.request.Request(f"https://api.github.com/{path}", method=method,
+                                 data=json.dumps(body).encode() if body is not None else None,
+                                 headers={"Authorization": f"Bearer {token}",
+                                          "Accept": "application/vnd.github+json"})
+    return json.loads(urllib.request.urlopen(req, timeout=30).read() or b"null")
 
 
 def delete_sandbox_branches(prefix, token):
@@ -606,7 +621,109 @@ def check_f1(r: Run, ctx):
                                  for x in steps)}
 
 
-CHECKS = {"S1": check_s1, "A2": check_a2, "S2": check_s2, "S3": check_s3, "S4": check_s4, "S5": check_s5, "F1": check_f1}
+def check_b1(r: Run, ctx):
+    rc, _, _ = r.guest(["docker", "exec", DASH, "test", "-x", GH_BROKER])
+    if rc != 0:
+        raise NotAvailable(f"the gh broker (auto-l3j2q) is not built at this commit: no {GH_BROKER}")
+    c: Commits = ctx["commits"]
+    token = ctx["token"]
+    steps = []
+
+    def step(name, ok, **detail):
+        steps.append({"step": name, "pass": bool(ok), **detail})
+
+    def sess(cmd, timeout=300):
+        rc, so, se = in_session(r, session, f"cd {WORKDIR} && {cmd}", timeout=timeout)
+        return rc, so, se
+
+    def with_token(args):
+        """gh with the sandbox token: the dashboard's own gh, outside any repository."""
+        rc, so, se = r.guest(["docker", "exec", "-e", "GH_TOKEN", "-e", "GH_PROMPT_DISABLED=1",
+                              "-w", "/tmp", DASH, "gh", *args, "-R", SANDBOX] if args[0] != "api" else
+                             ["docker", "exec", "-e", "GH_TOKEN", "-w", "/tmp", DASH, "gh", *args],
+                             env={"GH_TOKEN": token}, timeout=180)
+        return rc, so, se
+
+    def same(name, session_cmd, token_args, parse=lambda x: x):
+        """The session's output equals the token run's, allowing two retries for a
+        value that moved between the two calls (a check finishing)."""
+        for attempt in range(3):
+            rc1, so1, se1 = sess(session_cmd)
+            rc2, so2, se2 = with_token(token_args)
+            ok = rc1 == rc2 and parse(so1) == parse(so2) and se1.strip() == se2.strip()
+            if ok:
+                break
+            time.sleep(3)
+        step(name, ok and (so1 + se1).strip() != "",
+             attempts=attempt + 1, session_rc=rc1, token_rc=rc2, session_stdout=so1[-1500:],
+             token_stdout=so2[-1500:], session_stderr=se1[-600:], token_stderr=se2[-600:])
+
+    s = launch(r, PUSH_WS)
+    session = s["tmux_name"]
+    step("session holds no GitHub credential", not s["findings"], findings=s["findings"])
+    rc, so, _ = in_session(r, session, "command -v gh")
+    step("gh in the session is the broker shim", so.strip() == "/etc/autonomy/cap-bin/gh", gh=so.strip())
+
+    # A pull request on a branch the session checks out and publishes with push-signed.
+    rc, so, se = in_session(r, session,
+                            f"echo \"$ACC_BUNDLE_B64\" | base64 -d > /tmp/acc.bundle && git -C {WORKDIR} fetch -q "
+                            "/tmp/acc.bundle 'refs/heads/acc/*:refs/heads/acc/*'", env={"ACC_BUNDLE_B64": ctx["bundle"]})
+    branch, sha = c.branches["b1-pr"]
+    rc, so, se = sess(f"git checkout -q {branch} && push-signed {branch} 2>&1", timeout=180)
+    step("pull-request branch published with push-signed", rc == 0 and github_branch(branch, token) == sha,
+         output=(so + se)[-600:])
+    pr = github_api("POST", f"repos/{SANDBOX}/pulls", token,
+                    {"title": f"acceptance {ctx['run_id']} B1", "head": branch, "base": "main",
+                     "body": "Opened by tools/fleet/acceptance/run B1; closed when the run ends."})
+    n = pr["number"]
+    ctx.setdefault("open_prs", []).append(n)
+    fields = "number,title,state,headRefName,baseRefName,isDraft,author,url"
+    try:
+        same("gh pr view <n> --json matches the token run", f"gh pr view {n} --json {fields}",
+             ["pr", "view", str(n), "--json", fields], parse=lambda x: json.loads(x or "null"))
+        rc, so, se = sess("gh pr view --json number")
+        step("gh pr view on the checked-out branch finds the pull request",
+             rc == 0 and json.loads(so or "{}").get("number") == n, stdout=so[-300:], stderr=se[-300:])
+        same("gh pr checks <n> matches the token run", f"gh pr checks {n}", ["pr", "checks", str(n)])
+        same(f"gh api repos/{SANDBOX} matches the token run", f"gh api repos/{SANDBOX}",
+             ["api", f"repos/{SANDBOX}"], parse=lambda x: json.loads(x or "null"))
+
+        for cmd in (f"gh api repos/{OUTSIDE_REPO}", f"gh pr list -R {OUTSIDE_REPO}"):
+            rc, so, se = sess(f"{cmd} 2>&1")
+            step(f"{cmd} is refused", rc != 0 and "not a repository of this session's workspace" in so,
+                 rc=rc, output=so[-600:])
+        rc, so, se = sess(f"gh pr create --base main --head {branch} --title x --body y 2>&1")
+        prs = github_api("GET", f"repos/{SANDBOX}/pulls?state=all&head=autonomy-sandbox:{branch}", token)
+        step("gh pr create is refused naming auto-kwb7h",
+             rc != 0 and "auto-kwb7h" in so and len(prs) == 1, rc=rc, output=so[-800:], prs_for_branch=len(prs))
+        rc, so, se = sess("gh auth status 2>&1")
+        step("gh auth status names the account, never the token",
+             rc == 0 and "Logged in to github.com account" in so and token not in so, output=so[-600:])
+
+        # The dashboard tracks it: discovery and the row's refresh in host mode, and the
+        # session's binding helper (gh pr view through the broker) in the session's org.
+        rc, so, se = sess(f"SESSION_NAME=$AUTONOMY_SESSION REPO_NAME=sandbox-app "
+                          f"declare-review-binding.sh 2>&1")
+        step("declare-review-binding.sh binds the pull request in the session's org",
+             rc == 0 and f":{n} -> base_sha=" in so, rc=rc, output=so[-600:])
+        rc, so, se = r.dash_py("tracking.py", [session, "sandbox-app", branch, "autonomy"], timeout=300)
+        t = r.json_out("b1-tracking", rc, so, se)
+        step("the pull request appears in the dashboard's tracking",
+             n in t["org_refresh"].get("reviews", []) and n in t["row_refresh"].get("reviews", [])
+             and f"{session}:sandbox-app:{branch}:{n}" in t["bindings"], tracking=t)
+    finally:
+        github_api("PATCH", f"repos/{SANDBOX}/pulls/{n}", token, {"state": "closed"})
+
+    # A workspace whose owner has no credential mapped keeps the image's own gh.
+    s2 = launch(r, CLEAN_WS)
+    rc, so, _ = in_session(r, s2["tmux_name"], "command -v gh")
+    step("an unmapped workspace keeps the image's gh", rc == 0 and "/cap-bin/" not in so, gh=so.strip())
+    return {"status": "pass" if all(x["pass"] for x in steps) else "fail", "session": session, "pr": n,
+            "steps": steps, "summary": ", ".join(f"{x['step']}={'ok' if x['pass'] else 'FAIL'}" for x in steps)}
+
+
+CHECKS = {"S1": check_s1, "A2": check_a2, "S2": check_s2, "S3": check_s3, "S4": check_s4, "S5": check_s5, "F1": check_f1,
+          "B1": check_b1}
 
 
 # ---------------------------------------------------------------- main
@@ -679,6 +796,7 @@ def main():
         commits.branch("s4-a", commits.case(commits.base, "signed"))
         commits.branch("s4-b", commits.case(commits.base, "signed"))
         commits.branch("s4-main", commits.case(commits.base, "signed"))
+        commits.branch("b1-pr", commits.case(commits.base, "signed"))
         results["test_commits"] = {"base": commits.base, "wrong_key": commits.wrong_fpr,
                                    "branches": {k: v for k, v in commits.branches.items()}}
         ctx = {"run_id": run_id, "commits": commits, "bundle": commits.bundle(), "token": token,
