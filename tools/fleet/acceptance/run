@@ -713,6 +713,9 @@ def check_b1(r: Run, ctx):
              and f"{session}:sandbox-app:{branch}:{n}" in t["bindings"], tracking=t)
     finally:
         github_api("PATCH", f"repos/{SANDBOX}/pulls/{n}", token, {"state": "closed"})
+        # The clone is shared: later checks fetch the bundle's acc/* branches into it,
+        # which git refuses for a branch checked out in a worktree.
+        in_session(r, session, f"git -C {WORKDIR} checkout -q --detach")
 
     # A workspace whose owner has no credential mapped keeps the image's own gh.
     s2 = launch(r, CLEAN_WS)
