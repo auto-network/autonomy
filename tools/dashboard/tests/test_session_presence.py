@@ -346,3 +346,22 @@ def test_status_rows_take_activity_tokens_and_source_from_the_event_streams():
         "thinking", 63_000, NOW - 5, "c9b512e0-a06", ["t"])
     # No stream detail: nothing is invented.
     assert not {"attention", "context_tokens", "last_activity"} & set(rows["auto-2@home"])
+
+
+def test_a_remotely_launched_org_session_is_published_with_its_home_machine(org_store):
+    """A session another machine's dashboard launched carries launched_by and
+    home_machine. The org roster declares both, so the reconcile writes the
+    row instead of raising on an undeclared field and skipping every org row
+    of that machine."""
+    live = [_session("auto-7", project="acme-dev", launched_by="host-1",
+                     home_machine="cd" * 32)]
+    assert _reconcile_org(HOME, live, ORG_MACHINE) == {"upserted": 1, "deprecated": 0}
+    assert set(_org_rows()) == {"auto-7"}
+
+
+def test_an_org_row_refuses_a_home_machine_that_is_not_a_machine_key():
+    from tools.graph.schemas.registry import SchemaValidationError
+    payload = {"persona_pub": "ab" * 32, "machine_id": "ab" * 32, "state": "ACTIVE",
+               "since": 1, "home_machine": "not-a-key"}
+    with pytest.raises(SchemaValidationError, match="home_machine"):
+        sp.OrgSessionPresenceV1.validate(payload)

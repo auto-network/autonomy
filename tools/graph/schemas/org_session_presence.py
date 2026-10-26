@@ -87,6 +87,10 @@ class OrgSessionPresenceV1(SettingSchema):
     launched_by: str = field(
         required=False, description="Who started it; set by a remote launch",
     )
+    home_machine: str = field(
+        required=False,
+        description="machine_pub of the dashboard that launched it, if remote",
+    )
 
     @classmethod
     def validate(cls, payload: Any) -> None:
@@ -98,5 +102,8 @@ class OrgSessionPresenceV1(SettingSchema):
         machine_id = payload.get("machine_id")
         if machine_id is not None and not _HEX64.fullmatch(str(machine_id)):
             raise SchemaValidationError(f"{cls.__name__}: 'machine_id' must be 64 lowercase hex")
+        home_machine = payload.get("home_machine")
+        if home_machine is not None and not _HEX64.fullmatch(str(home_machine)):
+            raise SchemaValidationError(f"{cls.__name__}: 'home_machine' must be 64 lowercase hex")
         if payload.get("state") not in STATES:
             raise SchemaValidationError(f"{cls.__name__}: 'state' must be one of {list(STATES)}")
