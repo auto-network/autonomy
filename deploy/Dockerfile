@@ -87,9 +87,11 @@ ENV DEBIAN_FRONTEND=noninteractive \
 # curl: healthcheck; openssl: first-run TLS keypair; openssh-client: workspace
 # preparation clones/fetches private repos over git+SSH (agents/workspace_manager),
 # so a containerized node with no ambient ssh binary cannot launch a session that
-# needs a private repo without it.
+# needs a private repo without it. sqv: verifies commit signatures against the
+# organization's registered key (tools/dashboard/commit_verify.py); apt already
+# depends on it, listed so the verifier does not rest on that.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        git sqlite3 curl openssl ca-certificates tmux openssh-client gosu \
+        git sqlite3 curl openssl ca-certificates tmux openssh-client gosu sqv \
     && rm -rf /var/lib/apt/lists/*
 
 # The dashboard runs as a non-root "autonomy" user (uid 1000) that MATCHES the

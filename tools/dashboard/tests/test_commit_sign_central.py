@@ -50,6 +50,7 @@ HERE = "h" * 43
 TREE = "a" * 40
 PARENT = "b" * 40
 SIG = "-----BEGIN PGP SIGNATURE-----\n\niQEzBAABCAAdFiEE\n=abcd\n-----END PGP SIGNATURE-----\n"
+BAD = "-----BEGIN PGP SIGNATURE-----\n\nBAD"
 
 
 def _commit(message="fix the thing\n\nbecause it broke\n"):
@@ -76,7 +77,16 @@ def env():
                    if row.payload["requester_ref"]["id"] == requester_id
                    and not store.get_resolution(rid))
 
+    verified = []
+
+    def verify(payload, signature, org):
+        # The real check (sqv against the registered key) is test_commit_verify's.
+        if signature.startswith(BAD):
+            raise ValueError("bad_signature")
+        verified.append((payload, org))
+
     registry = build_production_registry(runtimes={cs.KIND: cs.build_approval_runtime(
+        signature_verifier=verify,
         destination_resolver=lambda: machine["destination"], machine_label=lambda: "Home",
         machine_pub=lambda: "p" * 64,
         worktree_for_tree=lambda session, tree: trees.get((session, tree)),
@@ -101,7 +111,7 @@ def env():
                                       adapters={cs.KIND: cs.build_http_adapter(desk)}),
         wait_hub=ApprovalWaitHub())
     yield SimpleNamespace(approvals=approvals, bridge=bridge, desk=desk,
-                          machine=machine, calls=calls, store=store)
+                          machine=machine, calls=calls, store=store, verified=verified)
     bridge.close()
 
 
@@ -192,6 +202,19 @@ def test_a_grant_carries_exactly_an_armored_signature(env, decision):
     rid = env.bridge.create(cs.KIND, _agent(), _body())
     with pytest.raises(ApprovalServiceError):
         _decide(env, rid, decision=decision)
+
+
+def test_a_grant_is_verified_over_the_frozen_bytes_for_the_sessions_org(env):
+    rid = env.bridge.create(cs.KIND, _agent(), _body())
+    _decide(env, rid)
+    assert env.verified == [(_commit(), "acme")]
+
+
+def test_a_grant_whose_signature_does_not_verify_is_refused(env):
+    rid = env.bridge.create(cs.KIND, _agent(), _body())
+    with pytest.raises(ApprovalServiceError):
+        _decide(env, rid, decision={"signature": BAD + "\n=abcd\n-----END PGP SIGNATURE-----\n"})
+    assert env.approvals.status(rid).resolution is None
 
 
 def test_only_the_requester_receives_the_signature(env):
