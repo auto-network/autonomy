@@ -176,18 +176,38 @@ def test_json_names_an_unattributed_bucket_rather_than_null():
     assert json.loads(out)["live_sessions"] == {"claude:unattributed": 1}
 
 
-def test_refresh_error_prints_under_its_account(monkeypatch):
-    """The account's last refresh error is a part of its vault record
+def test_refresh_error_prints_under_a_refreshing_account(monkeypatch):
+    """A Codex account's last refresh error is part of its vault record
     (tools/graph/harness_credentials.py), read beside the usage rows."""
     from tools.graph import harness_credentials as hv
     monkeypatch.setattr(
         hv, "list_accounts",
-        lambda harness, **kw: [hv.Account("claude", "org-X", {
-            "alias": "gmail", "error": "invalid_grant: Refresh token not found",
+        lambda harness, **kw: [hv.Account("codex", "acct-C", {
+            "alias": "default", "error": "refresh_token_reused",
+        })] if harness == "codex" else [],
+    )
+    responses = {
+        "/api/graph/settings/dashboard.harness.usage": {"members": [
+            _usage_member(harness="codex", alias="default", account_id="acct-C"),
+        ]},
+        "/api/dao/session_status": {"rows": []},
+    }
+    out, _ = _capture(argparse.Namespace(org=None, json=False), responses=responses)
+    assert "refresh error: refresh_token_reused" in out
+
+
+def test_claude_refresh_error_is_not_printed(monkeypatch):
+    """Claude credentials are no longer refreshed (auto-n9tdh), so a stored
+    refresh error is stale and must not ask the operator to sign in."""
+    from tools.graph import harness_credentials as hv
+    monkeypatch.setattr(
+        hv, "list_accounts",
+        lambda harness, **kw: [hv.Account("claude", "org-G", {
+            "alias": "gmail", "error": "invalid_grant: Refresh token expired",
         })] if harness == "claude" else [],
     )
     out, _ = _capture(argparse.Namespace(org=None, json=False), responses=_TWO_CLAUDE_ACCOUNTS)
-    assert "refresh error: invalid_grant" in out
+    assert "refresh error" not in out
 
 
 def test_dashboard_unreachable_reports_unknown_rather_than_zero():

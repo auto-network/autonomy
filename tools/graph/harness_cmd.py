@@ -155,6 +155,13 @@ def _age(updated_at: Any) -> str:
 # ── the command ──────────────────────────────────────────────
 
 
+#: Harnesses whose credentials the dashboard still refreshes. Claude's refresh
+#: was deleted (auto-n9tdh): its sessions run on setup tokens and its usage
+#: comes from the API, so a stored Claude refresh error is stale and only
+#: prompts needless sign-ins.
+REFRESHING_HARNESSES = frozenset({"codex"})
+
+
 def cmd_harness_status(args) -> None:
     now = int(time.time())
     # No org by default. These sets are @home("personal"), and the dashboard
@@ -229,7 +236,8 @@ def cmd_harness_status(args) -> None:
             exhausted.append(f"{harness}/{alias} (frees in {_fmt_reset(resets, now)})")
 
         credential = aliases.get((harness, alias))
-        if credential and credential.get("last_refresh_error"):
+        if (harness in REFRESHING_HARNESSES and credential
+                and credential.get("last_refresh_error")):
             print(f"  {'':8s} └─ refresh error: "
                   f"{str(credential['last_refresh_error'])[:70]}")
 
