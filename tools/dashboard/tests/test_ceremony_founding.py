@@ -140,6 +140,9 @@ def test_node_founding_posts_atomic_batch_and_folds_owner(
             # The owner persona is recorded here too: the ledger says that
             # persona is a member, but only this says it is US.
             "persona_recorded": True,
+            # And it joins the fleet org roster, so the operator's other
+            # machines materialize and pull it.
+            "roster_recorded": True,
         }
         assert founded["kemCredential"] is None
         assert founded["kemPrivateKey"] is None

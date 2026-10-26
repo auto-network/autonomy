@@ -563,6 +563,22 @@ async def post_ledger_found(request: Request) -> JSONResponse:
             status_code=409,
         )
 
+    # Every machine of the operator's fleet learns which organizations exist
+    # from the fleet org roster (personal sync carries it; each machine then
+    # materializes the store and pulls it -- fleet_sync_scheduler.
+    # materialize_org_scopes_from_roster). Founding is the moment an
+    # organization comes to exist, so this is where it joins the roster;
+    # without it the organization stays on this machine alone.
+    warnings = []
+    roster_recorded = True
+    try:
+        from tools.network import fleet_org_roster
+
+        await asyncio.to_thread(fleet_org_roster.publish_org, requested_org, org_ref.id)
+    except Exception as exc:
+        roster_recorded = False
+        warnings.append(f"founded, but not added to the fleet org roster: {exc}")
+
     # Record WHICH member this node is. The ledger says the founder's persona
     # is a member; it cannot say that persona is US, because that depends on
     # who holds which seed -- and the seed never leaves the browser. The
@@ -570,6 +586,7 @@ async def post_ledger_found(request: Request) -> JSONResponse:
     # this is read from the folded batch rather than derived from anything
     # secret. Without it a browser-founded organization has no record of who
     # its owner is on this node (auto-jdba4 follow-up).
+    persona_recorded = True
     try:
         org_ops._record_persona_setting(
             requested_org,
@@ -585,24 +602,19 @@ async def post_ledger_found(request: Request) -> JSONResponse:
         # The ledger is already durable and correct; failing the whole
         # founding here would leave a founded org the client believes failed.
         # Report it instead, so the gap is visible rather than silent.
-        return JSONResponse(
-            {
-                "ok": True,
-                "genesis_id": event_ids[0],
-                "event_ids": event_ids,
-                "persona_recorded": False,
-                "warning": f"founded, but the owner persona was not recorded: {exc}",
-            }
-        )
+        persona_recorded = False
+        warnings.append(f"founded, but the owner persona was not recorded: {exc}")
 
-    return JSONResponse(
-        {
-            "ok": True,
-            "genesis_id": event_ids[0],
-            "event_ids": event_ids,
-            "persona_recorded": True,
-        }
-    )
+    founded = {
+        "ok": True,
+        "genesis_id": event_ids[0],
+        "event_ids": event_ids,
+        "persona_recorded": persona_recorded,
+        "roster_recorded": roster_recorded,
+    }
+    if warnings:
+        founded["warning"] = "; ".join(warnings)
+    return JSONResponse(founded)
 
 
 async def get_ledger_heads(request: Request) -> JSONResponse:

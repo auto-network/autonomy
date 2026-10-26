@@ -295,3 +295,56 @@ def accept(item: dict) -> None:
         # The delegate is accepted either way; the row is retried at the
         # next sign-on, which accepts a new grant.
         logger.exception("member-profile row not written after delegate acceptance for %r", org)
+    try:
+        if _is_founder(org, event.author_key):
+            sign_identity_row(org)
+    except Exception:
+        # Same retry as the directory row: the next sign-on accepts a grant.
+        logger.exception("organization identity row not signed after delegate acceptance for %r", org)
+
+
+def _is_founder(org: str, persona_pub: str) -> bool:
+    """Whether *persona_pub* is the persona that founded *org* (the founding
+    claim's). Only the founder re-saves the identity row its own founding
+    wrote; a member's sign-on never signs the owner's row."""
+    from tools.graph import org_ops
+
+    ref = org_ops.get_org(org)
+    founding = org_ops.founding_result(org, ref.id) if ref is not None else None
+    return founding is not None and founding.founder_persona_pub == persona_pub
+
+
+def sign_identity_row(org: str) -> bool:
+    """Re-save the organization's own ``autonomy.org`` row, signed, if it is
+    still unsigned; True when it was rewritten.
+
+    The row is written when the organization's store is created
+    (org_ops.create_org_shell), before founding, so no storage delegate
+    exists to sign it, and every other machine refuses an unsigned row of a
+    founded store (fleet_sync materialize: settings_unsigned) -- the
+    organization's name, colour and icon would never leave this machine. It
+    is re-saved here, in place and with its own stored payload, revision and
+    state, through the ordinary write path, which signs it with the delegate
+    just indexed. Called for the founder's own delegate only (accept); a
+    signed row is left alone, so a repeated sign-on writes nothing.
+    """
+    import json
+
+    from tools.graph.schemas.org import ORG_SET_ID
+
+    member = settings_ops.read_set_key(ORG_SET_ID, org, org=org, peers=[])
+    if member is None or member.get("signature"):
+        return False
+    # The base row's own payload -- read_set_key hands back the resolved one,
+    # which would fold any override into the base.
+    base = settings_ops._fetch_setting_any_org(member["id"], org, ORG_SET_ID)
+    if base is None or base.get("signature"):
+        return False
+    payload = base["payload"]
+    if isinstance(payload, str):
+        payload = json.loads(payload)
+    settings_ops.upsert_by_key(
+        ORG_SET_ID, int(base["schema_revision"]), org, payload,
+        org=org, state=str(base["publication_state"]),
+    )
+    return True

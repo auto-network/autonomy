@@ -92,6 +92,45 @@ createWorkflow({scope:'personal-fleet',initialServices:['alice'],output:process.
   save('bob','personal-note-synchronized',browser('bob','snapshot','-i'));
   evidence.note={title:noteTitle,exactBodyMatched:true};
 
+  // ---- An organization created on the first machine reaches the second:
+  // the one creation path adds it to the fleet org roster (personal sync),
+  // the second machine materializes its store and pulls it, and its signed
+  // identity row arrives with it -- no later edit, no invitation. Before
+  // 2026-10-26 nothing wrote the roster and the identity row was unsigned,
+  // so the second machine never saw the organization at all.
+  const orgName='Fleet Organization';
+  withStep('alice','open home to create an organization',()=>{
+    browser('alice','open','https://localhost:'+alicePort+'/');
+    waitFor('alice','[data-testid="welcome-create"]');
+  });
+  withStep('alice','start org create',()=>action('alice','[data-testid="welcome-create"]',{},'#create-org-name'));
+  withStep('alice','submit org name',()=>action('alice','#create-org-submit',{'#create-org-name':orgName},'.or-in-bare','#create-org-error'));
+  withStep('alice','confirm org creation',()=>action('alice','.or-ok',{'.or-in-bare':password},'[data-testid="create-org-success"]','#create-org-error',60000));
+  save('alice','fleet-organization-created',browser('alice','snapshot','-i'));
+  const created=withStep('alice','read the created organization',()=>js('alice',`(async()=>{
+    const r=await fetch('/api/orgs');const j=await r.json();const list=(Array.isArray(j)?j:(j.orgs||[])).map(o=>o.org||o);
+    const hit=list.find(o=>o.slug==='fleet-organization');if(!hit)throw new Error('no fleet-organization on the first machine');
+    const d=await (await fetch('/api/orgs/fleet-organization')).json();
+    return {id:hit.id,color:d.identity&&d.identity.payload&&d.identity.payload.color};})()`));
+  withStep('bob','observe the organization on the second machine',()=>{
+    let lastError=null;
+    for(let attempt=0;attempt<24;attempt++){
+      try{
+        const seen=js('bob',`(async()=>{const r=await fetch('/api/orgs/fleet-organization');if(!r.ok)throw new Error('HTTP '+r.status);
+          const d=await r.json();const p=d.identity&&d.identity.payload||{};
+          return {id:d.org&&d.org.id,name:p.name,color:p.color};})()`);
+        if(seen.id!==created.id)throw new Error('second machine holds '+JSON.stringify(seen.id)+', first created '+created.id);
+        if(seen.name!==orgName||seen.color!==created.color)throw new Error('identity not yet on the second machine: '+JSON.stringify(seen));
+        evidence.fleetOrganization={id:created.id,attempts:attempt+1};
+        return true;
+      }catch(error){lastError=error;}
+      // The second dashboard's own sync cadence decides when it lands.
+      js('bob','new Promise(r=>setTimeout(r,2500))');
+    }
+    throw lastError;
+  });
+  save('bob','fleet-organization-synchronized',browser('bob','snapshot','-i'));
+
   // ---- A note published on the first machine is read through the relay,
   // reaches the second machine by Fleet sync (its rows, its grant and its
   // channel key), and is served by the second machine once the first is

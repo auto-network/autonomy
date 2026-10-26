@@ -225,6 +225,36 @@ def test_a_browser_founds_an_organization_without_ever_sending_a_passphrase(
         conn.close()
     assert unsigned == [], f"unsigned member-profile rows after founding: {unsigned}"
 
+    # ── The identity row is signed, so it reaches the other machines ──────
+    # It is written with the store, before any delegate exists; the vault
+    # handoff re-saves it signed once the delegate is held. Unsigned, every
+    # other machine refuses it and the organization arrives nameless.
+    from tools.graph.schemas.org import ORG_SET_ID
+    conn = sqlite3.connect(org_ledger_db_path(ORG))
+    try:
+        identity_rows = conn.execute(
+            "SELECT payload, signature FROM settings WHERE set_id=? AND key=?",
+            (ORG_SET_ID, ORG)).fetchall()
+    finally:
+        conn.close()
+    assert len(identity_rows) == 1, identity_rows
+    assert json.loads(identity_rows[0][0])["color"] == "#2D7DD2"
+    assert identity_rows[0][1], "the organization's identity row is still unsigned"
+    # A later sign-on accepts a new grant: a signed row is left as it is.
+    from tools.dashboard import org_storage_delegate
+    assert org_storage_delegate.sign_identity_row(ORG) is False
+    # Only the founder's own delegate re-saves it; a member's never does.
+    assert org_storage_delegate._is_founder(ORG, result["founder_persona_pub"]) is True
+    assert org_storage_delegate._is_founder(ORG, "00" * 32) is False
+
+    # ── Every fleet machine learns the organization exists ────────────────
+    # The fleet org roster (personal.db, carried by personal sync) is what
+    # makes each of the operator's other machines materialize and pull it.
+    from tools.network import fleet_org_roster
+    roster = fleet_org_roster.current_orgs(org=None)
+    assert ORG in roster, "the founded organization is not in the fleet org roster"
+    assert roster[ORG].org_id == result["org_id"]
+
     # ── The organization root really is recoverable by its owner ──────────
     stored = list(settings_ops.read_owned_set(NETWORK_ORG_KEY_SET_ID, org=ORG))
     assert len(stored) == 1
