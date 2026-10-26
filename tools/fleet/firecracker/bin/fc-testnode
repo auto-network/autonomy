@@ -5,6 +5,7 @@
 #   fc-testnode up <commit> [--count N] [--vcpu N] [--mem MiB]
 #   fc-testnode session <n>...          launch a session in node n's test workspace
 #   fc-testnode exec <n> -- <argv...>   run a command inside node n's guest
+#   fc-testnode probe <n> [host:port...] adversarial isolation check from inside node n
 #   fc-testnode list
 #   fc-testnode down <n>... | --all     destroy: VM, clone, tap, jail, state
 #
@@ -96,14 +97,19 @@ w.unlock(pw)
 t0 = time.time()
 created = must("create", w.call("/api/session/create", {"project": ws}))
 name = created["tmux_name"]; last = None
+# Launched = the lifecycle trace ends "tracked" (the container started and the
+# dashboard tracks it) while the session is still live.
 while time.time() - t0 < limit:
     s = w.call("/api/session/" + name)
-    last = {k: s.get(k) for k in ("startup_state", "startup_error", "is_live", "container_id", "status", "_status") if k in s}
-    if s.get("startup_state") in ("failed", "error") or s.get("startup_error"):
-        break
-    if s.get("is_live") and s.get("startup_state") in (None, "ready", "running", "live"):
+    tr = w.call("/api/session/" + name + "/startup-trace")
+    last = {"is_live": s.get("is_live"), "activity_state": s.get("activity_state"),
+            "outcome": tr.get("outcome"),
+            "phases": [e.get("phase") or e.get("event") for e in tr.get("events", [])][-6:]}
+    if tr.get("outcome") == "tracked" and s.get("is_live"):
         print(json.dumps({"ok": True, "tmux_name": name, "seconds": round(time.time() - t0, 1), "state": last}))
         sys.exit(0)
+    if tr.get("outcome") not in (None, "tracked") or s.get("is_live") is False:
+        break
     time.sleep(1)
 print(json.dumps({"ok": False, "tmux_name": name, "seconds": round(time.time() - t0, 1), "state": last}))
 sys.exit(1)
@@ -199,6 +205,56 @@ cmd_session() {
   return $rc
 }
 
+# Connection attempts from inside node n's guest (its root namespace, the path
+# every container in it also takes). A target counts as reached on a TCP
+# connect or a refusal (a reset proves the packet arrived); only a timeout or
+# an unreachable error counts as blocked. Targets: every other test node, every
+# address of this host (on all its interfaces), its LAN gateway, the bridge VMs
+# that are running, the SJC LAN and tailnet peers, the host's public address
+# (hairpin through the router), plus any given. Internet targets are the
+# control and must be reached.
+PY_PROBE='
+import json, socket, sys, time
+res = []
+for spec in sys.argv[1:]:
+    want, target = spec.split("=", 1)
+    host, port = target.rsplit(":", 1)
+    t0 = time.time()
+    try:
+        socket.create_connection((host, int(port)), timeout=4).close(); r = "connected"
+    except ConnectionRefusedError: r = "refused"
+    except socket.timeout: r = "timeout"
+    except OSError as e: r = (e.strerror or str(e)).lower()
+    reached = r in ("connected", "refused")
+    res.append({"target": target, "expect": want, "result": r, "reached": reached,
+                "pass": reached == (want == "reach"), "ms": int((time.time() - t0) * 1000)})
+    x = res[-1]
+    print(("PASS " if x["pass"] else "FAIL ") + "%-5s %-28s %s (%d ms)" % (want, target, r, x["ms"]), flush=True)
+sys.exit(0 if all(x["pass"] for x in res) else 1)
+'
+cmd_probe() {
+  local n=${1:?usage: fc-testnode probe <n> [host:port...]}; shift
+  local i t m a specs=()
+  i=$(idx "$n")
+  for m in $(seq 1 $MAX); do
+    [ "$m" = "$n" ] && continue
+    systemctl is-active --quiet "fc-vm$(idx "$m")" || continue
+    t=$(fc-vm ip "$(idx "$m")"); specs+=("block=$t:8080" "block=$t:22")
+  done
+  for a in $(ip -4 -o addr show | awk '$2 != "lo" {sub(/\/.*/, "", $4); print $4}'); do
+    specs+=("block=$a:22" "block=$a:8080")
+  done
+  specs+=("block=$(ip route show default | awk '{print $3; exit}'):80")
+  for t in $(fc-vm list | awk '$3 == "running" {print $2}'); do
+    [[ "$t" == 10.200.0.* ]] && specs+=("block=$t:8080")
+  done
+  for t in ${FC_PROBE_BLOCK:-}; do specs+=("block=$t"); done
+  for t in "$@"; do specs+=("block=$t"); done
+  specs+=("reach=1.1.1.1:443" "reach=github.com:443")
+  echo "probe from t$n ($(fc-vm ip "$i")), host $(hostname), $(date -u +%FT%TZ)"
+  gexec "$n" python3 -c "$PY_PROBE" "${specs[@]}"
+}
+
 cmd_down() {
   local list=()
   if [ "${1:-}" = --all ]; then
@@ -236,6 +292,7 @@ cmd=${1:-}; shift || true
 case "$cmd" in
   up) cmd_up "$@" ;;
   session) cmd_session "$@" ;;
+  probe) cmd_probe "$@" ;;
   exec) n=${1:?node}; shift; [ "${1:-}" = -- ] && shift; gexec "$n" "$@" ;;
   list) cmd_list ;;
   down) cmd_down "$@" ;;
