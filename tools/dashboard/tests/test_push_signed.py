@@ -192,6 +192,37 @@ def test_stale_tracking_ref_does_not_hide_commits(w):
     assert w.remote_sha("feat") is None
 
 
+def test_forged_tracking_ref_does_not_clear_an_unsigned_commit(w):
+    """The clone is writable by the session: a ref it plants under
+    refs/remotes/origin/ must not make an unsigned commit count as on GitHub."""
+    (bad,) = w.branch("feat", "BAD unsigned")
+    (good,) = [commit(w.wt, "signed on top")]
+    git(w.clone, "update-ref", "refs/remotes/origin/forged", bad)
+    with pytest.raises(ps.Refused) as e:
+        w.push("feat")
+    assert len(e.value.reasons) == 1 and bad[:12] in e.value.reasons[0]
+    assert [a for a in w.network_calls() if "push" in a] == []
+    assert w.remote_sha("feat") is None
+
+
+def test_commits_on_any_remote_head_are_already_on_github(w, tmp_path):
+    """An unsigned commit GitHub already has on another branch (a colleague's)
+    is not the session's to sign; a remote head the clone has not seen yet is
+    fetched so its SHA can be excluded."""
+    other = tmp_path / "colleague"
+    git(tmp_path, "clone", "-q", str(w.remote), str(other))
+    theirs = commit(other, "BAD colleague's work")
+    git(other, "push", "-q", "origin", "HEAD:refs/heads/colleague")
+    git(w.clone, "fetch", "-q", str(w.remote),        # the clone's launch-time fetch
+        "+refs/heads/*:refs/remotes/origin/*")
+    commit(other, "BAD pushed later, unseen here")
+    git(other, "push", "-q", "origin", "HEAD:refs/heads/late")
+    (mine,) = w.branch("feat", "mine", start=theirs)
+    res = w.push("feat")
+    assert [c["sha"] for c in res["commits"]] == [mine]
+    assert any("+refs/heads/*:refs/push-signed/heads/*" in a for a in w.network_calls())
+
+
 def test_non_fast_forward_needs_the_current_remote_commit(w):
     (a,) = w.branch("feat", "one")
     w.push("feat")

@@ -6,10 +6,14 @@ One push, from the managed clone the session's worktree shares, over HTTPS
 with the member's own token (auto-0zlbj). Every check that can be made locally
 is made before any network call: the branch is not protected, a signing key is
 registered, and every commit not reachable from the clone's ``origin``
-remote-tracking refs verifies (auto-qbowq). Then the remote branch is read and
-fetched, the range is recomputed against it, and the update must be a
-fast-forward, or the request must name the remote commit it replaces, which
-the push then leases (``--force-with-lease``).
+remote-tracking refs verifies (auto-qbowq). That pre-check only refuses early;
+it never clears a commit, because the clone is writable by the session, which
+can forge any ref in it. What is "already on GitHub" is decided by GitHub's own
+answer: every remote head is read with ``ls-remote``, missing objects are
+fetched into a private namespace, and every commit of the branch not reachable
+from those SHAs (as listed, never as stored refs) must verify. Then the update
+must be a fast-forward, or the request must name the remote commit it
+replaces, which the push then leases (``--force-with-lease``).
 
 The token reaches git only through the subprocess environment
 (``GIT_CONFIG_COUNT``/``KEY``/``VALUE`` setting ``http.<url>.extraHeader``),
@@ -54,9 +58,10 @@ def remote_url(host: str, slug: str) -> str:
     return f"https://{host}/{slug}.git"
 
 
-def _git(repo: Path, *args: str, env=None, timeout: int = 60, secrets=()) -> tuple[int, str, str]:
+def _git(repo: Path, *args: str, env=None, timeout: int = 60, secrets=(),
+         input=None) -> tuple[int, str, str]:
     p = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True,
-                       timeout=timeout, env=env)
+                       timeout=timeout, env=env, input=input)
     out, err = p.stdout, p.stderr
     for s in secrets:
         out, err = out.replace(s, "***"), err.replace(s, "***")
@@ -81,9 +86,14 @@ def _protected(branch: str, default: str | None) -> None:
             raise Refused(f"{branch!r} is a protected branch (pattern {pat!r}); pushes to it are refused")
 
 
-def _new_commits(clone: Path, head: str) -> list[str]:
-    """Commits of *head* not reachable from any remote-tracking ref of origin, oldest first."""
-    rc, out, err = _git(clone, "rev-list", "--reverse", head, "--not", "--remotes=origin")
+def _new_commits(clone: Path, head: str, on_remote: list[str] | None = None) -> list[str]:
+    """Commits of *head*, oldest first, not reachable from the *on_remote* SHAs,
+    or (the early pre-check only) from the clone's origin remote-tracking refs."""
+    if on_remote is None:
+        rc, out, err = _git(clone, "rev-list", "--reverse", head, "--not", "--remotes=origin")
+    else:
+        rc, out, err = _git(clone, "rev-list", "--reverse", "--stdin",
+                            input="".join(f"^{sha}\n" for sha in on_remote) + head + "\n")
     if rc:
         raise Refused(f"could not list the branch's commits: {err}")
     return out.split()
@@ -141,31 +151,38 @@ def push_signed(session: str, repo: str, branch: str, expect: str | None = None,
     except GithubCredentialError as exc:
         raise Refused(str(exc)) from exc
 
-    # Network from here on: read the remote branch, then (checks passed) one push.
+    # Network from here on: read every remote head, then (checks passed) one push.
     env, secrets = _auth(host, token)
     url = remote_url(host, slug)
-    rc, out, err = _git(clone, "ls-remote", "--symref", url, "HEAD", f"refs/heads/{branch}",
+    rc, out, err = _git(clone, "ls-remote", "--symref", url, "HEAD", "refs/heads/*",
                         env=env, timeout=_NET_TIMEOUT_S, secrets=secrets)
     if rc:
         raise PushError(f"could not read the remote: {err}")
-    before = remote_default = None
+    heads, remote_default = {}, None
     for line in out.splitlines():
         left, _, ref = line.partition("\t")
         if left.startswith("ref: ") and ref == "HEAD":
             remote_default = left[5:].removeprefix("refs/heads/")
-        elif ref == f"refs/heads/{branch}":
-            before = left
+        elif ref.startswith("refs/heads/"):
+            heads[ref] = left
+    before = heads.get(f"refs/heads/{branch}")
     _protected(branch, remote_default)
-    tracking = f"refs/remotes/origin/{branch}"
-    if before:
-        rc, _, err = _git(clone, "fetch", "--quiet", url, f"+refs/heads/{branch}:{tracking}",
+
+    def present(sha):
+        return _git(clone, "cat-file", "-e", f"{sha}^{{commit}}")[0] == 0
+    if not all(present(sha) for sha in set(heads.values())):
+        # Into a private namespace only to keep the objects; the refs it writes
+        # are never read back as evidence.
+        rc, _, err = _git(clone, "fetch", "--quiet", "--no-tags", url,
+                          "+refs/heads/*:refs/push-signed/heads/*",
                           env=env, timeout=_NET_TIMEOUT_S, secrets=secrets)
         if rc:
-            raise PushError(f"could not fetch the remote branch: {err}")
-    else:
-        _git(clone, "update-ref", "-d", tracking)  # a stale tracking ref must not hide commits
-    shas = _new_commits(clone, head)
+            raise PushError(f"could not fetch the remote heads: {err}")
+    # A head that moved between the read and the fetch is simply not excluded:
+    # its commits are verified like any other.
+    shas = _new_commits(clone, head, [sha for sha in set(heads.values()) if present(sha)])
     _verify(clone, shas, org, verified)
+    tracking = f"refs/remotes/origin/{branch}"
 
     fast_forward = before is None or _git(clone, "merge-base", "--is-ancestor", before, head)[0] == 0
     if expect is not None and not (before and len(expect) >= 7 and before.startswith(expect.lower())):
