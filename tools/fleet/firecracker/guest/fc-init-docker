@@ -4,8 +4,10 @@
 # guest's own Docker. Network comes from the kernel ip= argument; fc_name= sets
 # the hostname. Two modes:
 #   bake  (/etc/autonomy-fc/bake exists, set by fc-golden-docker on the stage
-#         disk): pull the release images into the guest's Docker, tag the
-#         session image, remove the marker, power off. No node is started, so
+#         disk): load the images fc-golden-docker saved to
+#         /var/lib/autonomy-fc/images.tar (a commit golden) or pull the release
+#         images (a release golden) into the guest's Docker, tag the session
+#         image, remove the marker, power off. No node is started, so
 #         the golden holds no identity.
 #   run   (every boot after): start the node with docker compose.
 # Progress lines go to /var/log/fc-init.log (read it with fc-exec).
@@ -33,11 +35,15 @@ log dockerd-up
 . /etc/autonomy-fc/images.env
 if [ -e /etc/autonomy-fc/bake ]; then
   ok=1
-  for ref in "$AUTONOMY_NODE_IMAGE" "$AUTONOMY_SESSION_IMAGE"; do
-    docker pull -q "$ref" >> /var/log/fc-init.log 2>&1 || ok=0
-  done
+  if [ -e /var/lib/autonomy-fc/images.tar ]; then
+    docker load -q -i /var/lib/autonomy-fc/images.tar >> /var/log/fc-init.log 2>&1 && rm -f /var/lib/autonomy-fc/images.tar || ok=0
+  else
+    for ref in "$AUTONOMY_NODE_IMAGE" "$AUTONOMY_SESSION_IMAGE"; do
+      docker pull -q "$ref" >> /var/log/fc-init.log 2>&1 || ok=0
+    done
+  fi
   # The session launcher starts sessions from this local name.
-  docker tag "$AUTONOMY_SESSION_IMAGE" autonomy-session || ok=0
+  [ "$AUTONOMY_SESSION_IMAGE" = autonomy-session ] || docker tag "$AUTONOMY_SESSION_IMAGE" autonomy-session || ok=0
   if [ $ok = 1 ]; then rm -f /etc/autonomy-fc/bake; log bake-done; else log bake-failed; fi
   kill $DOCKERD; i=0; while kill -0 $DOCKERD 2>/dev/null && [ $i -lt 30 ]; do i=$((i+1)); sleep 1; done
   sync; mount -o remount,ro / 2>/dev/null; sync

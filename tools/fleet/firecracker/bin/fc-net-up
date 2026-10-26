@@ -4,7 +4,8 @@
 # is an isolated bridge port (no guest-to-guest traffic). Guests may reach the
 # internet; they may NOT reach the host, the SJC LAN, the BMC network, other
 # RFC1918 space or the tailnet. The host may reach guests (replies return as
-# established).
+# established). Test nodes (fc-vm indices 1001-1127) use routed taps fctn<idx>,
+# not the bridge, and get the same confinement through the fctn+ rules below.
 set -euo pipefail
 BR=fcbr0; NET=10.200.0.0/16; GW=10.200.0.1/16
 UPLINK=$(ip route show default | awk '{print $5; exit}')
@@ -25,8 +26,17 @@ for d in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 169.254.0.0/16; d
 done
 iptables -A FC-FWD -i $BR -o $UPLINK -j ACCEPT
 iptables -A FC-FWD -i $BR -j DROP
+iptables -A FC-FWD -o fctn+ -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+iptables -A FC-FWD -o fctn+ -j DROP
+for d in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 169.254.0.0/16; do
+  iptables -A FC-FWD -i fctn+ -d $d -j DROP
+done
+iptables -A FC-FWD -i fctn+ -o $UPLINK -j ACCEPT
+iptables -A FC-FWD -i fctn+ -j DROP
 iptables -A FC-IN -i $BR -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
 iptables -A FC-IN -i $BR -j DROP
+iptables -A FC-IN -i fctn+ -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+iptables -A FC-IN -i fctn+ -j DROP
 if iptables -L DOCKER-USER >/dev/null 2>&1; then
   iptables -C DOCKER-USER -j FC-FWD 2>/dev/null || iptables -I DOCKER-USER 1 -j FC-FWD
 fi

@@ -1,0 +1,243 @@
+#!/bin/bash
+# fc-testnode: disposable Autonomy test nodes built from one commit of this
+# repository, on an SJC Firecracker host (run as root).
+#
+#   fc-testnode up <commit> [--count N] [--vcpu N] [--mem MiB]
+#   fc-testnode session <n>...          launch a session in node n's test workspace
+#   fc-testnode exec <n> -- <argv...>   run a command inside node n's guest
+#   fc-testnode list
+#   fc-testnode down <n>... | --all     destroy: VM, clone, tap, jail, state
+#
+# up builds or reuses the golden for that exact commit (fc-golden-docker
+# --commit; the commit must first be sent with tools/fleet/firecracker/send-commit),
+# boots N fresh microVMs from copy-on-write clones of it, waits until each
+# dashboard answers, onboards each with a throwaway test identity, configures
+# one test workspace (WS_ID below) on the sandbox repository, and prints how to
+# reach each node.
+#
+# Node n (1..20) is fc-vm index 1000+n with its own routed /24 network,
+# 10.200.(128+n).0/24: host .1, guest .2. fc-net-up's fctn+ rules let it reach
+# the internet only: no other node, the SJC LAN, the tailnet, or the host. The
+# host reaches it at https://<ip>:8080.
+#
+# Onboarding uses the product's own routes, as the browser's Get started does:
+# POST /api/identity/personal with a password-armored root and its first-machine
+# roster entry (the payload built by the product's Python helpers), then the
+# product's headless unlock client (tools/vault/warm_client: password unlock and
+# vault keys). The browser's further sign-on steps (network binding
+# registration, serving certificate, fleet runtime) are not run: a test node
+# registers nothing with the network. No real credential enters a node: the
+# identity and password are random, and the workspace harness is codex, which
+# starts without a sign-in.
+#
+# State lives in /opt/firecracker/testnodes/t<n>/ (node.json, password, logs)
+# and is removed by down.
+set -euo pipefail
+FC=/opt/firecracker; export PATH=$FC/bin:$PATH
+STATE=$FC/testnodes; REPO=$FC/repo.git; BASE=1000; MAX=20
+WS_ID=sandbox-app; WS_HOST=github.com; WS_REPO=autonomy-sandbox/sandbox-app
+DASH=autonomy-dashboard-1
+mkdir -p "$STATE"; chmod 700 "$STATE"
+
+idx() { echo $((BASE + $1)); }
+die() { echo "fc-testnode: $*" >&2; exit 2; }
+now() { date +%s.%N; }
+since() { printf '%.1f' "$(echo "$(now) - $1" | bc)"; }
+gexec() { local n=$1; shift; fc-exec "$(idx "$n")" --timeout "${GEXEC_TIMEOUT:-600}" -- "$@"; }
+# Python run inside node n's dashboard container, as the dashboard's own user,
+# against the dashboard over https://localhost:8080.
+dpy() { local n=$1 code=$2; shift 2; gexec "$n" docker exec -u autonomy "$DASH" python3 -c "$code" "$@"; }
+
+PY_COMMON='
+import json, os, sys, time
+os.environ["DASHBOARD_API"] = "https://localhost:8080"
+from tools.vault import warm_client as w
+def must(what, r):
+    if not isinstance(r, dict) or r.get("_status") or r.get("ok") is False:
+        print(json.dumps({"ok": False, "step": what, "response": r})); sys.exit(1)
+    return r
+'
+
+# argv: password display-name workspace-id repo-host repo
+PY_ONBOARD=$PY_COMMON'
+import secrets
+from tools.network import fleet_roster
+from tools.network.idkit import KeyPair, derive_machine_key
+from tools.network.idkit.root_factor_policy import mint_password_armor
+from tools.vault.personal_object import derive_delegate_audited_recipient
+pw, name, ws, host, repo = sys.argv[1:6]
+root = KeyPair.generate(); seed = bytes.fromhex(root.private_hex)
+mid = secrets.token_hex(32)
+entry = fleet_roster.enroll(root, machine_id=mid,
+                            machine_pub=derive_machine_key(seed, mid).public_hex,
+                            issued_at=int(time.time() * 1000))
+must("identity", w.call("/api/identity/personal", {
+    "display_name": name, "armored_private_key": mint_password_armor(root, pw),
+    "root_pub": root.public_hex,
+    "delegate_audited_public_key": derive_delegate_audited_recipient(seed)[1],
+    "local_roster_entry": entry.to_dict()}))
+vault = must("unlock", w.warm(pw))
+must("workspace", w.call("/api/graph/setting", {
+    "set_id": "autonomy.workspace", "schema_revision": 2, "key": ws,
+    "payload": {"name": "Sandbox app (test)", "image": "autonomy-session-platform",
+                "harness": "codex", "working_dir": "/workspace/" + repo.split("/")[-1],
+                "repos": [{"host": host, "repo": repo,
+                           "mount": "/workspace/" + repo.split("/")[-1], "writable": True}]}},
+    org="personal"))
+me = w.call("/api/identity/personal")
+print(json.dumps({"ok": True, "root_pub": me.get("root_pub"), "machine_id": mid,
+                  "vault_generations": vault.get("generations"), "workspace": ws}))
+'
+
+# argv: password workspace-id timeout-seconds
+PY_SESSION=$PY_COMMON'
+pw, ws, limit = sys.argv[1], sys.argv[2], float(sys.argv[3])
+w.unlock(pw)
+t0 = time.time()
+created = must("create", w.call("/api/session/create", {"project": ws}))
+name = created["tmux_name"]; last = None
+while time.time() - t0 < limit:
+    s = w.call("/api/session/" + name)
+    last = {k: s.get(k) for k in ("startup_state", "startup_error", "is_live", "container_id", "status", "_status") if k in s}
+    if s.get("startup_state") in ("failed", "error") or s.get("startup_error"):
+        break
+    if s.get("is_live") and s.get("startup_state") in (None, "ready", "running", "live"):
+        print(json.dumps({"ok": True, "tmux_name": name, "seconds": round(time.time() - t0, 1), "state": last}))
+        sys.exit(0)
+    time.sleep(1)
+print(json.dumps({"ok": False, "tmux_name": name, "seconds": round(time.time() - t0, 1), "state": last}))
+sys.exit(1)
+'
+
+start_one() {
+  local n=$1 golden=$2 sha=$3 vcpu=$4 mem=$5 i ip t0 d=$STATE/t$1
+  i=$(idx "$n"); ip=$(fc-vm ip "$i"); t0=$(now)
+  exec >"$d/up.log" 2>&1
+  echo "t$n vm$i $ip golden=$golden $(date -u +%FT%TZ)"
+  fc-vm up "$i" --golden "$golden" --vcpu "$vcpu" --mem "$mem" || { echo "RESULT t$n FAIL fc-vm up"; return 1; }
+  local ok=0
+  for _ in $(seq 1 900); do
+    curl -sk --max-time 2 "https://$ip:8080/healthz" >/dev/null 2>&1 && { ok=1; break; }; sleep 0.2
+  done
+  local answered; answered=$(since "$t0")
+  [ $ok = 1 ] || { echo "RESULT t$n FAIL dashboard did not answer in $answered s"; return 1; }
+  echo "dashboard answered after $answered s"
+  # The workspace schema stores host+repo and composes an SSH URL; the sandbox
+  # is public and the node holds no SSH key, so the node fetches it over HTTPS.
+  gexec "$n" docker exec -u autonomy "$DASH" git config --global url.https://github.com/.insteadOf git@github.com:
+  openssl rand -hex 16 > "$d/password"; chmod 600 "$d/password"
+  local out
+  out=$(dpy "$n" "$PY_ONBOARD" "$(cat "$d/password")" "fc-testnode t$n" "$WS_ID" "$WS_HOST" "$WS_REPO") \
+    || { echo "$out"; echo "RESULT t$n FAIL onboarding"; return 1; }
+  echo "$out"
+  local onboarded; onboarded=$(since "$t0")
+  python3 - "$d/node.json" "$n" "$i" "$ip" "$sha" "$golden" "$answered" "$onboarded" "$out" "$WS_ID" "$WS_HOST/$WS_REPO" <<'PY'
+import json, sys
+f, n, i, ip, sha, golden, answered, onboarded, out, ws, repo = sys.argv[1:]
+json.dump({"node": int(n), "vm": int(i), "ip": ip, "commit": sha, "golden": golden,
+           "dashboard": f"https://{ip}:8080", "answered_s": float(answered),
+           "onboarded_s": float(onboarded), "identity": json.loads(out),
+           "workspace": ws, "repository": repo}, open(f, "w"), indent=1)
+PY
+  echo "RESULT t$n OK answered=${answered}s onboarded=${onboarded}s"
+}
+
+cmd_up() {
+  local c=${1:-}; [ -n "$c" ] || die "usage: fc-testnode up <commit> [--count N] [--vcpu N] [--mem MiB]"; shift
+  local count=1 vcpu=2 mem=4096
+  while [ $# -gt 0 ]; do case "$1" in
+    --count) count=$2; shift 2;; --vcpu) vcpu=$2; shift 2;; --mem) mem=$2; shift 2;;
+    *) die "bad argument $1";; esac; done
+  local sha; sha=$(git -C "$REPO" rev-parse --verify --quiet "$c^{commit}") \
+    || die "commit $c is not on this host; send it first: tools/fleet/firecracker/send-commit <host> $c"
+  local golden=node-docker-c${sha:0:12} t0; t0=$(now)
+  fc-golden-docker --commit "$sha" "$golden"
+  echo "golden ready after $(since "$t0") s"
+  # Claim free node numbers under a lock, so concurrent ups never share one.
+  local nodes=() n
+  exec 8>"$FC/testnode.lock"; flock 8
+  for n in $(seq 1 $MAX); do
+    [ ${#nodes[@]} -ge "$count" ] && break
+    [ -e "$STATE/t$n" ] && continue
+    zfs list -H "data/fc/vm/vm$(idx "$n")" >/dev/null 2>&1 && continue
+    systemctl is-active --quiet "fc-vm$(idx "$n")" && continue
+    mkdir -m 700 "$STATE/t$n"; nodes+=("$n")
+  done
+  flock -u 8
+  [ ${#nodes[@]} -eq "$count" ] || { for n in "${nodes[@]}"; do rmdir "$STATE/t$n"; done; die "only ${#nodes[@]} of $count node slots free (max $MAX per host)"; }
+  local t1 pids=(); t1=$(now)
+  echo "starting ${#nodes[@]} node(s) from $sha: ${nodes[*]/#/t}"
+  for n in "${nodes[@]}"; do start_one "$n" "$golden" "$sha" "$vcpu" "$mem" & pids+=($!); done
+  local rc=0 p; for p in "${pids[@]}"; do wait "$p" || rc=1; done
+  echo "all done after $(since "$t1") s"
+  for n in "${nodes[@]}"; do grep -h '^RESULT' "$STATE/t$n/up.log" || echo "RESULT t$n FAIL (no result; see $STATE/t$n/up.log)"; done
+  echo
+  for n in "${nodes[@]}"; do [ -e "$STATE/t$n/node.json" ] && show "$n"; done
+  return $rc
+}
+
+show() {
+  local n=$1 i ip; i=$(idx "$n"); ip=$(fc-vm ip "$i")
+  echo "node t$n  vm$i  ip $ip  dashboard https://$ip:8080 (from this host only)"
+  echo "  commit   $(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["commit"])' "$STATE/t$n/node.json" 2>/dev/null || echo '?')"
+  echo "  shell    sudo fc-testnode exec $n -- <argv>      (= fc-exec $i)"
+  echo "  in node  sudo fc-testnode exec $n -- docker exec -u autonomy $DASH <argv>"
+  echo "  session  sudo fc-testnode session $n        (workspace $WS_ID, $WS_HOST/$WS_REPO)"
+  echo "  state    $STATE/t$n/  (node.json; password = the test identity's password)"
+  echo "  destroy  sudo fc-testnode down $n"
+}
+
+cmd_session() {
+  [ $# -gt 0 ] || die "usage: fc-testnode session <n>..."
+  local n pids=() rc=0 p
+  for n in "$@"; do
+    [ -e "$STATE/t$n/password" ] || die "t$n is not an onboarded test node"
+    ( out=$(dpy "$n" "$PY_SESSION" "$(cat "$STATE/t$n/password")" "$WS_ID" "${SESSION_TIMEOUT:-300}"); r=$?
+      echo "t$n $out"; exit $r ) & pids+=($!)
+  done
+  for p in "${pids[@]}"; do wait "$p" || rc=1; done
+  return $rc
+}
+
+cmd_down() {
+  local list=()
+  if [ "${1:-}" = --all ]; then
+    for d in "$STATE"/t*; do [ -e "$d" ] && list+=("${d##*/t}"); done
+    for n in $(seq 1 $MAX); do
+      { zfs list -H "data/fc/vm/vm$(idx "$n")" >/dev/null 2>&1 || ip link show "fctn$(idx "$n")" >/dev/null 2>&1; } && list+=("$n")
+    done
+  else list=("$@"); fi
+  [ ${#list[@]} -gt 0 ] || { echo "no test nodes"; return 0; }
+  local n
+  for n in $(printf '%s\n' "${list[@]}" | sort -nu); do
+    [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -ge 1 ] && [ "$n" -le $MAX ] || die "not a test node number: $n"
+    local i; i=$(idx "$n")
+    fc-vm down "$i" >/dev/null
+    zfs list -H "data/fc/vm/vm$i" >/dev/null 2>&1 && zfs destroy -r "data/fc/vm/vm$i"
+    rm -rf "${STATE:?}/t$n"
+    echo "t$n (vm$i) destroyed"
+  done
+}
+
+cmd_list() {
+  local n i
+  for n in $(seq 1 $MAX); do
+    i=$(idx "$n")
+    if [ -e "$STATE/t$n" ] || zfs list -H "data/fc/vm/vm$i" >/dev/null 2>&1; then
+      printf 't%-3s vm%-5s %-15s %-9s %s\n' "$n" "$i" "$(fc-vm ip "$i")" \
+        "$(systemctl is-active "fc-vm$i" 2>/dev/null || true)" \
+        "$(python3 -c 'import json,sys;d=json.load(open(sys.argv[1]));print(d["commit"][:12], d["golden"])' "$STATE/t$n/node.json" 2>/dev/null || echo '(not onboarded)')"
+    fi
+  done
+}
+
+[ "$(id -u)" = 0 ] || die "run as root"
+cmd=${1:-}; shift || true
+case "$cmd" in
+  up) cmd_up "$@" ;;
+  session) cmd_session "$@" ;;
+  exec) n=${1:?node}; shift; [ "${1:-}" = -- ] && shift; gexec "$n" "$@" ;;
+  list) cmd_list ;;
+  down) cmd_down "$@" ;;
+  *) sed -n '2,9p' "$0"; exit 2 ;;
+esac

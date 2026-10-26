@@ -1,28 +1,50 @@
 #!/bin/bash
-# fc-golden-docker <release-lock.env> [name]: build a golden node zvol whose
-# guest runs dockerd and the node's normal Compose stack, with the release's
-# node and session images already in the guest's Docker.
+# fc-golden-docker <release-lock.env> [name]
+# fc-golden-docker --commit <sha> [name]
+# Build a golden node zvol whose guest runs dockerd and the node's normal
+# Compose stack, with the node and session images already in the guest's Docker.
 #
-#   1. docker build guest/Dockerfile on top of the lock's node image (adds the
+# Images come from one of two sources:
+#   release lock  the lock's node and session images, pulled by digest inside
+#                 the guest during the bake boot. Default name node-docker-<tag>.
+#   --commit SHA  built on this host from the repository at that exact commit,
+#                 the way deploy/publish-images.sh builds a release: the node
+#                 image from deploy/Dockerfile (a depth-1 checkout, so the image
+#                 stamps /app/VERSION and keeps .git), the session images with
+#                 agents/build.sh --core-only. The commit must be in
+#                 /opt/firecracker/repo.git (fc-testnode documents how to send it).
+#                 The images go onto the stage disk with docker save and are
+#                 loaded during the bake boot. Default name node-docker-c<sha12>.
+# Then:
+#   1. docker build guest/Dockerfile on top of the node image (adds the
 #      static Docker engine, fc-init-docker as /sbin/fc-init, fc-guest-agent);
 #   2. export it into a stage zvol with the node's compose file and .env, and a
 #      bake marker;
 #   3. boot the stage once (vm$FC_BAKE_IDX, default 250): the guest's dockerd
-#      pulls the node and session images by digest, then powers off. No node
-#      starts, so the golden carries no identity;
+#      pulls or loads the images, then powers off. No node starts, so the
+#      golden carries no identity;
 #   4. copy the baked disk to data/fc/golden/<name> and snapshot @base.
-# Default name: node-docker-<release tag>. Idempotent: an existing @base is kept.
-# Needs root, docker, zfs, and fc-net up (the bake pulls over the guest network).
+# Idempotent: an existing @base is kept. Builds are serialized by a lock (they
+# share the host's local autonomy-session* tags).
+# Needs root, docker, git, zfs, and fc-net up (the bake may pull over the guest network).
 set -euo pipefail
-FCDIR=/opt/firecracker; export PATH=$FCDIR/bin:$PATH
-LOCK=${1:?usage: fc-golden-docker <release-lock.env> [name]}
-val() { sed -n "s/^$1=//p" "$LOCK" | tail -1; }
-TAG=$(val AUTONOMY_RELEASE_TAG); NODE=$(val AUTONOMY_NODE_IMAGE)
-SESSION=$(val AUTONOMY_SESSION_IMAGE); GATEWAY=$(val AUTONOMY_SERVICE_GATEWAY_IMAGE)
-for r in "$NODE" "$SESSION"; do
-  [[ "$r" =~ ^[A-Za-z0-9._:/-]+@sha256:[0-9a-f]{64}$ ]] || { echo "lock entry is not a digest reference: '$r'" >&2; exit 2; }
-done
-NAME=${2:-node-docker-$TAG}; VOL=data/fc/golden/$NAME; STAGE=$VOL-stage
+FCDIR=/opt/firecracker; export PATH=$FCDIR/bin:$PATH; REPO=$FCDIR/repo.git
+exec 9>"$FCDIR/golden.lock"; flock 9
+if [ "${1:-}" = --commit ]; then
+  SHA=$(git -C "$REPO" rev-parse --verify --quiet "${2:?usage: fc-golden-docker --commit <sha> [name]}^{commit}") \
+    || { echo "commit $2 is not in $REPO" >&2; exit 2; }
+  TAG=c${SHA:0:12}; NODE=autonomy-node:$TAG; SESSION=autonomy-session; GATEWAY=""; NAME=${3:-node-docker-$TAG}
+else
+  LOCK=${1:?usage: fc-golden-docker <release-lock.env>|--commit <sha> [name]}; SHA=""
+  val() { sed -n "s/^$1=//p" "$LOCK" | tail -1; }
+  TAG=$(val AUTONOMY_RELEASE_TAG); NODE=$(val AUTONOMY_NODE_IMAGE)
+  SESSION=$(val AUTONOMY_SESSION_IMAGE); GATEWAY=$(val AUTONOMY_SERVICE_GATEWAY_IMAGE)
+  for r in "$NODE" "$SESSION"; do
+    [[ "$r" =~ ^[A-Za-z0-9._:/-]+@sha256:[0-9a-f]{64}$ ]] || { echo "lock entry is not a digest reference: '$r'" >&2; exit 2; }
+  done
+  NAME=${2:-node-docker-$TAG}
+fi
+VOL=data/fc/golden/$NAME; STAGE=$VOL-stage
 B=${FC_BAKE_IDX:-250}; BVOL=data/fc/vm/vm$B
 if zfs list -H "$VOL@base" >/dev/null 2>&1; then echo "exists: $VOL@base"; exit 0; fi
 for v in "$VOL" "$STAGE" "$BVOL"; do
@@ -31,6 +53,17 @@ done
 systemctl is-active --quiet "fc-vm$B" && { echo "vm$B is running; set FC_BAKE_IDX to a free index" >&2; exit 2; }
 T0=$(date +%s.%N); lap() { printf '%-28s %6.1f s\n' "$1" "$(echo "$(date +%s.%N) - $T0" | bc)"; }
 
+if [ -n "$SHA" ]; then
+  W=$FCDIR/build/$SHA; rm -rf "$W"; mkdir -p "$W"
+  git -C "$W" init -q; git -C "$W" fetch -q --depth 1 "file://$REPO" "$SHA"; git -C "$W" checkout -q FETCH_HEAD
+  docker build -q -f "$W/deploy/Dockerfile" -t "$NODE" "$W" >/dev/null
+  lap "node image built ($NODE)"
+  "$W/agents/build.sh" --core-only > "$FCDIR/build/$SHA.session-build.log" 2>&1 \
+    || { tail -20 "$FCDIR/build/$SHA.session-build.log" >&2; exit 1; }
+  for i in autonomy-session autonomy-session-platform; do docker tag "$i" "$i:$TAG"; done
+  rm -rf "$W"
+  lap "session images built"
+fi
 IMG=autonomy-fc-guest:$TAG
 docker build -q -t "$IMG" --build-arg NODE_IMAGE="$NODE" "$FCDIR/guest" >/dev/null
 lap "guest image built"
@@ -55,7 +88,13 @@ DASHBOARD_PORT=8080
 DASHBOARD_HTTP_PORT=80
 TZ=UTC
 E
-echo "$NODE $SESSION" > "$M/etc/autonomy-golden-image"
+echo "$NODE $SESSION${SHA:+ commit=$SHA}" > "$M/etc/autonomy-golden-image"
+if [ -n "$SHA" ]; then
+  # Loaded (and deleted) by the bake boot; the local names are the ones the
+  # node uses (compose AUTONOMY_IMAGE, the launcher's autonomy-session-platform).
+  mkdir -p "$M/var/lib/autonomy-fc"
+  docker save -o "$M/var/lib/autonomy-fc/images.tar" "$NODE" autonomy-session autonomy-session-platform
+fi
 touch "$M/etc/autonomy-fc/bake"
 umount "$M"; rmdir "$M"
 zfs snapshot "$STAGE@base"
@@ -78,4 +117,4 @@ zfs send "$BVOL@baked" | zfs recv "$VOL"
 zfs rename "$VOL@baked" "$VOL@base"
 zfs destroy -r "$BVOL"; zfs destroy -r "$STAGE"
 lap "golden snapshotted"
-echo "golden: $VOL@base from $TAG (node $NODE, session $SESSION)"
+echo "golden: $VOL@base from $TAG (node $NODE, session $SESSION)${SHA:+ commit $SHA}"
