@@ -923,6 +923,8 @@ def check_b2(r: Run, ctx):
              dec["ok"] and rc != 0 and "declined" in out and got["state"] == "open" and not got["merged"]
              and not j["ok"] and log_lines(f'github_write: WRITE {item["id"]}') == 0,
              decision=dec, rc=rc, output=out[-600:], pr_state=got["state"], journal=j.get("row"))
+    except Exception as e:  # keep the steps that ran as evidence
+        step(f"error: {type(e).__name__}: {e}", False)
     finally:
         for num in ctx.get("open_prs", []):
             try:

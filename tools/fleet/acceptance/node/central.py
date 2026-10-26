@@ -9,7 +9,8 @@ cookie. Central's own routes then act with it, as the review dialog does:
   pending <scope>             the open items of application <scope>, each with
                               its review (GET /api/attention/items[/<id>])
   decide <id> <outcome>       POST /api/attention/items/<id>/approval-decision
-                              {"outcome": granted|declined, "decision": {}},
+                              {"outcome": granted|declined, "decision": {}}
+                              with the page's Origin (Central's mutations are same-origin),
                               then the item's application result
   journal <set_id> <key>      a machine-homed row of this node (the execute-once journal)
   cookie                      the operator cookie, for a browser screenshot
@@ -18,6 +19,8 @@ cookie. Central's own routes then act with it, as the review dialog does:
 import json
 import os
 import sys
+import urllib.error
+import urllib.request
 
 os.environ["DASHBOARD_API"] = "https://localhost:8080"
 from tools.vault import warm_client as w  # noqa: E402
@@ -41,7 +44,15 @@ if mode == "pending":
     print(json.dumps({"ok": True, "items": out}))
 elif mode == "decide":
     aid, outcome = args
-    r = w.call(f"/api/attention/items/{aid}/approval-decision", {"outcome": outcome, "decision": {}})
+    # Central's mutations are same-origin only, as from the page itself.
+    req = urllib.request.Request(
+        f"{w.API}/api/attention/items/{aid}/approval-decision", method="POST",
+        data=json.dumps({"outcome": outcome, "decision": {}}).encode(),
+        headers={"Content-Type": "application/json", "Origin": w.API})
+    try:
+        r = json.loads(w._opener.open(req, timeout=60).read())
+    except urllib.error.HTTPError as e:
+        r = {"_status": e.code, "_body": e.read().decode()[:400]}
     after = w.call(f"/api/attention/items/{aid}")
     print(json.dumps({"ok": (r.get("resolution") or {}).get("outcome") == outcome, "decision": r,
                       "application_result": (after.get("review") or {}).get("application_result")}))
