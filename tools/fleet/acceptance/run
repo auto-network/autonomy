@@ -383,6 +383,21 @@ def github_packets(r: Run):
     return int(so.strip().splitlines()[-1])
 
 
+def github_quiet(r: Run, seconds=5, limit=90):
+    """Wait until the guest has made no GitHub connection for *seconds*: a new
+    session's harness downloads its own components from GitHub at startup (the
+    codex app-server, seen 2026-10-26), which must not land in a case's count."""
+    deadline, last, since = time.time() + limit, github_packets(r), time.time()
+    while time.time() < deadline:
+        time.sleep(1)
+        now = github_packets(r)
+        if now != last:
+            last, since = now, time.time()
+        elif time.time() - since >= seconds:
+            return
+    raise RuntimeError(f"the node kept talking to GitHub for {limit} s; packet counts would be meaningless")
+
+
 def session_with_commits(r: Run, ctx):
     s = launch(r, PUSH_WS)
     rc, so, se = in_session(r, s["tmux_name"],
@@ -406,6 +421,7 @@ def check_s2(r: Run, ctx):
     push_signed_available(r)
     c: Commits = ctx["commits"]
     session = session_with_commits(r, ctx)
+    github_quiet(r)
     rows = []
     for case in S2_CASES:
         full, sha = c.branches[f"s2-{case}"]
