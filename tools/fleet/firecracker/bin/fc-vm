@@ -1,0 +1,59 @@
+#!/bin/bash
+# fc-vm — run Autonomy nodes as Firecracker microVMs under the jailer.
+#   fc-vm up <idx> [--vcpu N] [--mem MiB] [--golden NAME]   clone (if new) + boot
+#   fc-vm down <idx> [--destroy]                             stop (+ destroy its disk)
+#   fc-vm list                                               running VMs
+#   fc-vm ip <idx>                                           guest IP
+# Each VM: ZFS clone data/fc/vm/vm<idx> of the golden @base, tap fctap<idx> as an
+# isolated port on fcbr0, uid/gid 20000+idx, cgroup cpu/memory limits, systemd
+# unit fc-vm<idx> (serial console in its journal).
+set -euo pipefail
+FC=/opt/firecracker/current; KERNEL=/opt/firecracker/kernels/vmlinux-current
+CHROOT_BASE=/srv/jailer; GOLDEN_DEFAULT_FILE=/opt/firecracker/golden-default
+ipof() { echo "10.200.$(( $1 / 200 )).$(( $1 % 200 + 10 ))"; }
+macof() { printf '06:00:0a:c8:%02x:%02x' $(( $1 / 256 )) $(( $1 % 256 )); }
+cmd=${1:-}; shift || true
+case "$cmd" in
+ip) ipof "$1" ;;
+list) systemctl list-units 'fc-vm*.service' --no-legend --plain | awk '{print $1, $4}' | while read u s; do i=${u#fc-vm}; i=${i%.service}; echo "vm$i $(ipof $i) $s"; done ;;
+up)
+  idx=$1; shift; vcpu=1; mem=1024; golden=$(cat $GOLDEN_DEFAULT_FILE 2>/dev/null || true)
+  while [ $# -gt 0 ]; do case "$1" in --vcpu) vcpu=$2; shift 2;; --mem) mem=$2; shift 2;; --golden) golden=$2; shift 2;; *) echo "bad arg $1" >&2; exit 2;; esac; done
+  [ -n "$golden" ] || { echo "no golden image (set --golden or $GOLDEN_DEFAULT_FILE)" >&2; exit 2; }
+  name=vm$idx; uid=$((20000 + idx)); ip=$(ipof $idx); tap=fctap$idx; vol=data/fc/vm/$name
+  systemctl is-active --quiet fc-$name && { echo "$name already running ($ip)"; exit 0; }
+  zfs list -H "$vol" >/dev/null 2>&1 || zfs clone "data/fc/golden/$golden@base" "$vol"
+  udevadm settle; dev=$(readlink -f /dev/zvol/$vol)
+  ip link show $tap >/dev/null 2>&1 && ip link del $tap
+  ip tuntap add dev $tap mode tap user $uid group $uid
+  ip link set $tap master fcbr0; bridge link set dev $tap isolated on; ip link set $tap up
+  jail=$CHROOT_BASE/firecracker/$name/root
+  rm -rf "$CHROOT_BASE/firecracker/$name"; mkdir -p "$jail"
+  cp --reflink=auto "$(readlink -f $KERNEL)" "$jail/vmlinux"
+  mknod "$jail/rootfs" b $(stat -c '0x%t 0x%T' "$dev" | awk '{printf "%d %d", strtonum($1), strtonum($2)}')
+  chown $uid:$uid "$jail/rootfs" "$jail/vmlinux"
+  cat > "$jail/vm.json" <<J
+{"boot-source":{"kernel_image_path":"/vmlinux","boot_args":"console=ttyS0 reboot=k panic=1 pci=off ip=$ip::10.200.0.1:255.255.0.0:$name:eth0:off init=/sbin/fc-init fc_name=$name"},
+ "drives":[{"drive_id":"rootfs","path_on_host":"/rootfs","is_root_device":true,"is_read_only":false}],
+ "machine-config":{"vcpu_count":$vcpu,"mem_size_mib":$mem},
+ "network-interfaces":[{"iface_id":"eth0","guest_mac":"$(macof $idx)","host_dev_name":"$tap"}]}
+J
+  chown $uid:$uid "$jail/vm.json"
+  systemd-run --quiet --unit fc-$name --collect -p KillMode=mixed \
+    $FC/jailer --id $name --exec-file $FC/firecracker --uid $uid --gid $uid \
+      --chroot-base-dir $CHROOT_BASE --cgroup-version 2 \
+      --cgroup "cpu.max=$((vcpu * 100000)) 100000" --cgroup "memory.max=$(( (mem + 256) * 1048576 ))" \
+      -- --config-file /vm.json --api-sock /api.sock
+  echo "$name up: $ip (vcpu=$vcpu mem=${mem}MiB disk=$vol)"
+  ;;
+down)
+  idx=$1; shift; name=vm$idx
+  systemctl stop fc-$name 2>/dev/null || true
+  ip link del fctap$idx 2>/dev/null || true
+  rm -rf "$CHROOT_BASE/firecracker/$name"
+  rmdir /sys/fs/cgroup/firecracker/$name 2>/dev/null || true
+  if [ "${1:-}" = "--destroy" ]; then zfs destroy "data/fc/vm/$name" && echo "$name disk destroyed"; fi
+  echo "$name down"
+  ;;
+*) sed -n '2,10p' "$0"; exit 2 ;;
+esac

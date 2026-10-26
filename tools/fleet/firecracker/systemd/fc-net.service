@@ -1,0 +1,12 @@
+[Unit]
+Description=Firecracker guest network (fcbr0, NAT, isolation)
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/opt/firecracker/bin/fc-net-up
+
+[Install]
+WantedBy=multi-user.target

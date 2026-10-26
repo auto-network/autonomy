@@ -1,0 +1,18 @@
+#!/bin/bash
+# fc-scale N: boot vm1..vmN, time each boot-to-ready from the host, then report.
+set -u; N=${1:-32}
+declare -A T0
+for i in $(seq 1 $N); do T0[$i]=$(date +%s.%N); fc-vm up $i >/dev/null & done; wait
+for i in $(seq 1 $N); do
+  ip=$(fc-vm ip $i)
+  ( for k in $(seq 1 1200); do
+      c=$(curl -s -o /dev/null -w '%{http_code}' --max-time 1 http://$ip:8081/ 2>/dev/null)
+      if [ "$c" = 307 ] || [ "$c" = 200 ]; then echo "$i $(echo "$(date +%s.%N) - ${T0[$i]}" | bc)"; exit; fi
+      sleep 0.1; done; echo "$i TIMEOUT" ) &
+done | sort -n -k2 > /tmp/fc-scale-ready.txt; wait
+echo "ready: $(grep -vc TIMEOUT /tmp/fc-scale-ready.txt)/$N  timeouts: $(grep -c TIMEOUT /tmp/fc-scale-ready.txt)"
+python3 - <<'P'
+v=sorted(float(l.split()[1]) for l in open("/tmp/fc-scale-ready.txt") if "TIMEOUT" not in l)
+q=lambda p: v[min(len(v)-1,int(p*len(v)))]
+print(f"boot-to-ready s (n={len(v)}): min {v[0]:.1f} p50 {q(.5):.1f} p95 {q(.95):.1f} max {v[-1]:.1f}") if v else None
+P

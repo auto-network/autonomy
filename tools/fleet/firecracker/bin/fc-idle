@@ -1,0 +1,14 @@
+#!/bin/bash
+# sample all firecracker processes: total RSS, per-VM RSS, total CPU% over a window
+HZ=$(getconf CLK_TCK); W=${1:-180}
+pids=$(pgrep -x firecracker); n=$(echo $pids | wc -w)
+cpu0=$(for p in $pids; do awk '{print $14+$15}' /proc/$p/stat; done | paste -sd+ | bc); t0=$(date +%s.%N)
+sleep $W
+cpu1=$(for p in $pids; do awk '{print $14+$15}' /proc/$p/stat 2>/dev/null; done | paste -sd+ | bc); t1=$(date +%s.%N)
+rss=$(for p in $pids; do awk '/VmRSS/{print $2}' /proc/$p/status; done | sort -n)
+echo "VMs: $n  window ${W}s"
+echo "$rss" | python3 -c "
+import sys; v=[int(x)/1024 for x in sys.stdin.read().split()]
+print(f'per-VM host RSS MiB: min {min(v):.0f} median {sorted(v)[len(v)//2]:.0f} max {max(v):.0f}  total {sum(v)/1024:.1f} GiB')"
+python3 -c "print(f'total CPU: {100*($cpu1-$cpu0)/$HZ/($t1-$t0):.1f}% of one core across all VMs ({100*($cpu1-$cpu0)/$HZ/($t1-$t0)/$n:.2f}% per VM)')"
+free -m | awk '/Mem/{print "host: used " $3 " MiB, available " $7 " MiB"}'

@@ -1,0 +1,36 @@
+#!/bin/bash
+# fc-net-up: bridge + NAT + isolation for Firecracker guests (idempotent).
+# Guests live on 10.200.0.0/16 behind fcbr0 (host 10.200.0.1). Each guest's tap
+# is an isolated bridge port (no guest-to-guest traffic). Guests may reach the
+# internet; they may NOT reach the host, the SJC LAN, the BMC network, other
+# RFC1918 space or the tailnet. The host may reach guests (replies return as
+# established).
+set -euo pipefail
+BR=fcbr0; NET=10.200.0.0/16; GW=10.200.0.1/16
+UPLINK=$(ip route show default | awk '{print $5; exit}')
+ip link show $BR >/dev/null 2>&1 || ip link add $BR type bridge
+ip addr show dev $BR | grep -q "${GW%/*}/" || ip addr add $GW dev $BR
+ip link set $BR up
+sysctl -qw net.ipv4.ip_forward=1
+r() { iptables -C "$@" 2>/dev/null || iptables -A "$@"; }
+rn() { iptables -t nat -C "$@" 2>/dev/null || iptables -t nat -A "$@"; }
+# own chains, hooked first in FORWARD (via DOCKER-USER when docker owns FORWARD) and INPUT
+iptables -N FC-FWD 2>/dev/null || true
+iptables -N FC-IN 2>/dev/null || true
+iptables -F FC-FWD; iptables -F FC-IN
+iptables -A FC-FWD -o $BR -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+iptables -A FC-FWD -i $BR -o $BR -j DROP
+for d in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 169.254.0.0/16; do
+  iptables -A FC-FWD -i $BR -d $d -j DROP
+done
+iptables -A FC-FWD -i $BR -o $UPLINK -j ACCEPT
+iptables -A FC-FWD -i $BR -j DROP
+iptables -A FC-IN -i $BR -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+iptables -A FC-IN -i $BR -j DROP
+if iptables -L DOCKER-USER >/dev/null 2>&1; then
+  iptables -C DOCKER-USER -j FC-FWD 2>/dev/null || iptables -I DOCKER-USER 1 -j FC-FWD
+fi
+iptables -C FORWARD -j FC-FWD 2>/dev/null || iptables -I FORWARD 1 -j FC-FWD
+iptables -C INPUT -j FC-IN 2>/dev/null || iptables -I INPUT 1 -j FC-IN
+rn POSTROUTING -s $NET -o $UPLINK -j MASQUERADE
+echo "fc-net up: $BR ${GW} via $UPLINK"
