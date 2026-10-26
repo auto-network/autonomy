@@ -37,7 +37,9 @@ gx docker version --format 'client {{.Client.Version}} / server {{.Server.Versio
 gx docker info --format 'storage={{.Driver}} cgroup={{.CgroupDriver}} v{{.CgroupVersion}} containers={{.Containers}} images={{.Images}}'
 gx docker compose -f /opt/autonomy/docker-compose.yml ps --format 'table {{.Name}}\t{{.Image}}\t{{.Status}}'
 gx docker images --format '{{.Repository}}:{{.Tag}} {{.Size}}'
-NET=$(fc-exec "$IDX" -- docker inspect autonomy-dashboard-1 --format '{{range $k, $v := .NetworkSettings.Networks}}{{$k}}{{end}}')
+# The network the launcher uses: the one where the node carries its `dashboard`
+# alias (agents/mount_plan._own_primary_network); the node joins others too.
+NET=$(fc-exec "$IDX" -- docker inspect autonomy-dashboard-1 --format '{{range $k, $v := .NetworkSettings.Networks}}{{range $v.Aliases}}{{if eq . "dashboard"}}{{$k}}{{end}}{{end}}{{end}}')
 echo "node network: $NET"
 
 echo; echo "== session container"
