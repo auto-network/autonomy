@@ -1,0 +1,48 @@
+#!/bin/bash
+# install.sh: install this directory onto an SJC Firecracker host (as root).
+# Idempotent. Run from an unpacked copy of the repository's tools/fleet/firecracker
+# (plus deploy/releases for the release locks), e.g. a `git archive` of a commit:
+#
+#   git archive <commit> tools/fleet/firecracker deploy/releases | ssh host 'mkdir -p fc-src && tar -x -C fc-src'
+#   ssh host 'sudo fc-src/tools/fleet/firecracker/install.sh <commit>'
+#
+# Installs Firecracker + jailer v1.17.0 and the CI guest kernel 6.1.128 when
+# missing (checksum-verified either way), the scripts into /opt/firecracker/bin,
+# the guest build files into /opt/firecracker/guest, the release locks into
+# /opt/firecracker/releases, and the fc-net unit. It does not change
+# /opt/firecracker/golden-default or any running VM.
+set -euo pipefail
+SRC=$(cd "$(dirname "$0")" && pwd); REPO=$(cd "$SRC/../../.." && pwd); FC=/opt/firecracker
+FC_VERSION=v1.17.0; KERNEL=vmlinux-6.1.128
+FC_SHA=99ad0f5cd0514a88aad0e9ae8cfdb3cc3b4ab9d190e1194602406c786b5de7a5
+JAILER_SHA=65ef226e96f0ceda55ba643f445801ef2cc0ea667ef67cad8ac4f406c9c8434f
+KERNEL_SHA=27a8310b9a727517e9eb02044524b6ceb77de5728e3491b6974d5c846227ecc8
+check() { echo "$1  $2" | sha256sum -c --quiet - ; }
+mkdir -p "$FC/$FC_VERSION" "$FC/kernels" "$FC/bin" "$FC/guest" "$FC/releases"
+if ! { check $FC_SHA "$FC/$FC_VERSION/firecracker" && check $JAILER_SHA "$FC/$FC_VERSION/jailer"; } 2>/dev/null; then
+  t=$(mktemp -d)
+  curl -fsSL "https://github.com/firecracker-microvm/firecracker/releases/download/$FC_VERSION/firecracker-$FC_VERSION-x86_64.tgz" | tar -xz -C "$t"
+  install -m 0755 "$t/release-$FC_VERSION-x86_64/firecracker-$FC_VERSION-x86_64" "$FC/$FC_VERSION/firecracker"
+  install -m 0755 "$t/release-$FC_VERSION-x86_64/jailer-$FC_VERSION-x86_64" "$FC/$FC_VERSION/jailer"
+  rm -rf "$t"
+fi
+check $FC_SHA "$FC/$FC_VERSION/firecracker"; check $JAILER_SHA "$FC/$FC_VERSION/jailer"
+if ! check $KERNEL_SHA "$FC/kernels/$KERNEL" 2>/dev/null; then
+  curl -fsSL -o "$FC/kernels/$KERNEL" "https://s3.amazonaws.com/spec.ccfc.min/firecracker-ci/v1.12/x86_64/$KERNEL"
+fi
+check $KERNEL_SHA "$FC/kernels/$KERNEL"
+ln -sfn "$FC/$FC_VERSION" "$FC/current"; ln -sfn "$FC/kernels/$KERNEL" "$FC/kernels/vmlinux-current"
+ln -sfn "$FC/current/firecracker" /usr/local/bin/firecracker; ln -sfn "$FC/current/jailer" /usr/local/bin/jailer
+
+install -m 0755 "$SRC"/bin/* "$FC/bin/"
+install -m 0644 "$SRC/guest/Dockerfile" "$FC/guest/"
+install -m 0755 "$SRC/guest/fc-init-docker" "$SRC/guest/fc-guest-agent" "$FC/guest/"
+[ -d "$REPO/deploy/releases" ] && install -m 0644 "$REPO"/deploy/releases/*.env "$FC/releases/"
+ln -sfn "$FC/bin/fc-vm" /usr/local/bin/fc-vm   # the only script linked onto PATH; the others run as /opt/firecracker/bin/<name>
+if ! cmp -s "$SRC/systemd/fc-net.service" /etc/systemd/system/fc-net.service; then
+  install -m 0644 "$SRC/systemd/fc-net.service" /etc/systemd/system/fc-net.service
+  systemctl daemon-reload
+fi
+systemctl enable --now fc-net.service >/dev/null 2>&1
+echo "${1:-unknown} $(date -u +%FT%TZ)" > "$FC/SOURCE"
+echo "installed into $FC from ${1:-an unnamed source} (scripts: $(ls "$SRC/bin" | tr '\n' ' '))"

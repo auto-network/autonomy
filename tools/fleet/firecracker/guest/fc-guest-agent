@@ -1,0 +1,45 @@
+#!/usr/bin/env python3
+"""Run commands in this Firecracker guest on the host's behalf, over vsock.
+
+The host reaches it through the VM's vsock socket (fc-vm puts one at
+/srv/jailer/firecracker/vm<N>/root/v.sock; bin/fc-exec is the client). One
+connection runs one command: the client sends a JSON line {"argv": [...]},
+the agent streams the command's combined stdout/stderr back and ends with
+"\\n\\0FCEXIT <rc>\\n". Only the host can open a vsock connection to a guest.
+"""
+import json
+import os
+import socket
+import subprocess
+import threading
+
+PORT = 5000
+
+
+def handle(conn):
+    with conn:
+        try:
+            req = json.loads(conn.makefile("rb").readline())
+            p = subprocess.Popen(
+                req["argv"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT, env={**os.environ, **req.get("env", {})})
+            for chunk in iter(lambda: p.stdout.read1(65536), b""):
+                conn.sendall(chunk)
+            rc = p.wait()
+        except Exception as e:  # report, never kill the agent
+            conn.sendall(f"fc-guest-agent: {e}".encode())
+            rc = 127
+        conn.sendall(b"\n\0FCEXIT %d\n" % rc)
+
+
+def main():
+    s = socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM)
+    s.bind((socket.VMADDR_CID_ANY, PORT))
+    s.listen(16)
+    while True:
+        conn, _ = s.accept()
+        threading.Thread(target=handle, args=(conn,), daemon=True).start()
+
+
+if __name__ == "__main__":
+    main()

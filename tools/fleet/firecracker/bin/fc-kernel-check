@@ -1,0 +1,21 @@
+#!/bin/bash
+# fc-kernel-check [vmlinux]: list the guest kernel's config for what Docker
+# needs (the kernel embeds its config, CONFIG_IKCONFIG). "missing" lines are
+# what a Docker guest has to work around or a kernel rebuild has to add.
+set -euo pipefail
+K=${1:-/opt/firecracker/kernels/vmlinux-current}
+CFG=$(python3 - "$(readlink -f "$K")" <<'P'
+import gzip, sys
+d = open(sys.argv[1], "rb").read(); i = d.find(b"IKCFG_ST")
+if i < 0: sys.exit("no embedded config (CONFIG_IKCONFIG off)")
+s = d[i + 8:]; print(gzip.decompress(s[:s.find(b"IKCFG_ED")]).decode())
+P
+)
+for o in NAMESPACES UTS_NS IPC_NS PID_NS NET_NS USER_NS CGROUPS MEMCG CGROUP_PIDS CGROUP_DEVICE \
+         CPUSETS CGROUP_SCHED BLK_CGROUP CGROUP_BPF SECCOMP_FILTER KEYS POSIX_MQUEUE OVERLAY_FS EXT4_FS \
+         VETH BRIDGE BRIDGE_NETFILTER NF_CONNTRACK NF_NAT IP_NF_IPTABLES IP_NF_FILTER IP_NF_NAT \
+         IP_NF_TARGET_MASQUERADE IP_NF_MANGLE NETFILTER_XT_MATCH_ADDRTYPE NETFILTER_XT_MATCH_CONNTRACK \
+         IP_NF_RAW NF_TABLES IP6_NF_IPTABLES IP6_NF_NAT NETFILTER_XT_MARK VXLAN IP_VS VIRTIO_VSOCKETS; do
+  v=$(printf '%s\n' "$CFG" | sed -n "s/^CONFIG_$o=//p")
+  printf '%-32s %s\n' "$o" "${v:-missing}"
+done

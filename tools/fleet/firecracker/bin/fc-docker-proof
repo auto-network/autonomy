@@ -1,0 +1,72 @@
+#!/bin/bash
+# fc-docker-proof <idx> <golden> [--keep]: boot a fresh microVM from a
+# Docker-enabled golden (fc-golden-docker) and prove the guest runs a complete
+# node: dockerd answers, the node's Compose stack serves its dashboard, and a
+# container from the release session image, started on the node's network the
+# way the session launcher starts one, answers graph commands against the
+# guest's dashboard. Prints a transcript and a timing table. The VM and its
+# disk are destroyed at the end unless --keep. Needs root.
+#
+# The session's bearer token is minted with the launcher's own call
+# (auth_db.insert_token with an org, agents/session_launcher.py), for the
+# node's always-present personal store; a fresh node has no shared org and no
+# harness sign-in, and onboarding is out of scope here (auto-uyvfb).
+set -uo pipefail
+export PATH=/opt/firecracker/bin:$PATH
+IDX=${1:?usage: fc-docker-proof <idx> <golden> [--keep]}; GOLDEN=${2:?golden name}; KEEP=${3:-}
+VCPU=${FC_VCPU:-2}; MEM=${FC_MEM:-4096}
+IP=$(fc-vm ip "$IDX"); S=fc-proof-session
+T0=$(date +%s.%N); TIMES=()
+el() { echo "$(date +%s.%N) - $T0" | bc; }
+mark() { TIMES+=("$(printf '%-44s %6.1f s' "$1" "$(el)")"); }
+gx() { echo "\$ $*"; fc-exec "$IDX" --timeout 300 -- "$@"; local rc=$?; echo "[exit $rc]"; return $rc; }
+waitfor() { local what=$1; shift; for _ in $(seq 1 ${WAIT_TRIES:-1500}); do "$@" >/dev/null 2>&1 && { mark "$what"; return 0; }; sleep 0.2; done; echo "TIMEOUT waiting for: $what" >&2; return 1; }
+finish() { if [ "$KEEP" != --keep ]; then fc-vm down "$IDX" --destroy >/dev/null 2>&1; echo "vm$IDX destroyed"; else echo "vm$IDX kept ($IP)"; fi; }
+
+zfs list -H "data/fc/vm/vm$IDX" >/dev/null 2>&1 && { echo "vm$IDX already has a disk; pick a fresh index" >&2; exit 2; }
+echo "== fc-docker-proof vm$IDX ($IP) golden=$GOLDEN vcpu=$VCPU mem=${MEM}MiB host=$(hostname) $(date -u +%FT%TZ)"
+fc-vm up "$IDX" --golden "$GOLDEN" --vcpu "$VCPU" --mem "$MEM"; mark "fc-vm up returned (clone + jailer started)"
+waitfor "guest agent answers (vsock)" fc-exec "$IDX" -- true || { finish; exit 1; }
+waitfor "dockerd answers in the guest" fc-exec "$IDX" -- docker info || { finish; exit 1; }
+waitfor "dashboard answers from the host (https)" curl -sk --max-time 2 "https://$IP:8080/healthz" || { gx tail -40 /var/log/fc-init.log; finish; exit 1; }
+
+echo; echo "== guest"
+gx uname -r
+gx sh -c 'grep FCINIT /var/log/fc-init.log'
+gx docker version --format 'client {{.Client.Version}} / server {{.Server.Version}}'
+gx docker info --format 'storage={{.Driver}} cgroup={{.CgroupDriver}} v{{.CgroupVersion}} containers={{.Containers}} images={{.Images}}'
+gx docker compose -f /opt/autonomy/docker-compose.yml ps --format 'table {{.Name}}\t{{.Image}}\t{{.Status}}'
+gx docker images --format '{{.Repository}}:{{.Tag}} {{.Size}}'
+NET=$(fc-exec "$IDX" -- docker inspect autonomy-dashboard-1 --format '{{range $k, $v := .NetworkSettings.Networks}}{{$k}}{{end}}')
+echo "node network: $NET"
+
+echo; echo "== session container"
+TOKEN=$(fc-exec "$IDX" -- docker exec -u autonomy autonomy-dashboard-1 python3 -c '
+import hashlib, secrets, sys
+from tools.dashboard.dao import auth_db
+raw = secrets.token_urlsafe(32)
+auth_db.insert_token(hashlib.sha256(raw.encode()).hexdigest(), sys.argv[1], sys.argv[2])
+print(raw)' "$S" personal) || { echo "token mint failed: $TOKEN"; finish; exit 1; }
+echo "session token minted for $S (org personal)"
+mark "session token minted"
+gx docker run -d --init --name "$S" --network "$NET" \
+  --mount type=volume,src=autonomy-code,dst=/workspace/repo,readonly \
+  -e AUTONOMY_SESSION="$S" -e GRAPH_API=https://dashboard:8080 -e CROSSTALK_TOKEN="$TOKEN" \
+  autonomy-session sleep infinity || { finish; exit 1; }
+waitfor "session container running" fc-exec "$IDX" -- sh -c "docker inspect -f '{{.State.Running}}' $S | grep -q true"
+gx docker ps --format 'table {{.Names}}\t{{.Image}}\t{{.Status}}'
+NOTE="microVM proof $(hostname) vm$IDX $(date -u +%FT%TZ)"
+gx docker exec "$S" graph note "$NOTE: a session container inside a Firecracker guest wrote this through the guest dashboard" --tags fc-proof
+ok1=$?; mark "graph note answered"
+gx docker exec "$S" graph notes --tags fc-proof
+ok2=$?; mark "graph notes answered"
+gx docker exec "$S" graph search "Firecracker guest"
+ok3=$?; mark "graph search answered"
+
+echo; echo "== timings (from fc-vm up)"; printf '%s\n' "${TIMES[@]}"
+echo; echo "== host cost"
+pid=$(cat "/srv/jailer/firecracker/vm$IDX/root/firecracker.pid" 2>/dev/null)
+[ -n "$pid" ] && awk '/VmRSS/{printf "firecracker VmRSS %.0f MiB\n", $2/1024}' "/proc/$pid/status"
+gx free -m
+if [ $ok1 = 0 ] && [ $ok2 = 0 ] && [ $ok3 = 0 ]; then echo "RESULT: PASS"; rc=0; else echo "RESULT: FAIL"; rc=1; fi
+finish; exit $rc

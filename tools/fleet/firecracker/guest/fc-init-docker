@@ -1,0 +1,50 @@
+#!/bin/sh
+# PID 1 of a Firecracker guest that runs a complete Autonomy node: dockerd plus
+# the node's normal Compose stack, which launches session containers on the
+# guest's own Docker. Network comes from the kernel ip= argument; fc_name= sets
+# the hostname. Two modes:
+#   bake  (/etc/autonomy-fc/bake exists, set by fc-golden-docker on the stage
+#         disk): pull the release images into the guest's Docker, tag the
+#         session image, remove the marker, power off. No node is started, so
+#         the golden holds no identity.
+#   run   (every boot after): start the node with docker compose.
+# Progress lines go to /var/log/fc-init.log (read it with fc-exec).
+mount -t proc proc /proc; mount -t sysfs sys /sys; mount -t devtmpfs dev /dev 2>/dev/null
+mkdir -p /dev/pts /dev/shm; mount -t devpts devpts /dev/pts; mount -t tmpfs tmpfs /dev/shm
+mount -t tmpfs tmpfs /run; mount -t tmpfs tmpfs /tmp
+# The dashboard's key cache is an rslave bind of /run/autonomy-keycache.
+mount --make-rshared /
+mkdir -p /sys/fs/cgroup && mount -t cgroup2 none /sys/fs/cgroup 2>/dev/null
+echo "+cpu +cpuset +io +memory +pids" > /sys/fs/cgroup/cgroup.subtree_control 2>/dev/null
+for a in $(cat /proc/cmdline); do case "$a" in fc_name=*) hostname "${a#fc_name=}";; esac; done
+echo "nameserver 1.1.1.1" > /etc/resolv.conf
+export PATH=/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin LANG=C.UTF-8 HOME=/root
+log() { echo "FCINIT $* uptime=$(cut -d' ' -f1 /proc/uptime)" | tee -a /var/log/fc-init.log > /dev/console; }
+log start
+python3 /usr/local/sbin/fc-guest-agent > /var/log/fc-guest-agent.log 2>&1 &
+# The guest kernel has no iptables raw table, which Docker 28+ uses for its
+# direct-access filter; without this dockerd refuses to create networks.
+DOCKER_INSECURE_NO_IPTABLES_RAW=1 dockerd > /var/log/dockerd.log 2>&1 &
+DOCKERD=$!
+i=0; until docker info >/dev/null 2>&1; do
+  i=$((i+1)); [ $i -gt 60 ] && { log "dockerd-failed"; tail -20 /var/log/dockerd.log > /dev/console; break; }; sleep 1
+done
+log dockerd-up
+. /etc/autonomy-fc/images.env
+if [ -e /etc/autonomy-fc/bake ]; then
+  ok=1
+  for ref in "$AUTONOMY_NODE_IMAGE" "$AUTONOMY_SESSION_IMAGE"; do
+    docker pull -q "$ref" >> /var/log/fc-init.log 2>&1 || ok=0
+  done
+  # The session launcher starts sessions from this local name.
+  docker tag "$AUTONOMY_SESSION_IMAGE" autonomy-session || ok=0
+  if [ $ok = 1 ]; then rm -f /etc/autonomy-fc/bake; log bake-done; else log bake-failed; fi
+  kill $DOCKERD; i=0; while kill -0 $DOCKERD 2>/dev/null && [ $i -lt 30 ]; do i=$((i+1)); sleep 1; done
+  sync; mount -o remount,ro / 2>/dev/null; sync
+  # Firecracker ends the VM on a guest reboot (boot arg reboot=k).
+  python3 -c 'import ctypes; ctypes.CDLL(None).reboot(0x01234567)'
+fi
+cd /opt/autonomy && docker compose up -d --no-build >> /var/log/fc-init.log 2>&1 && log compose-up || log compose-failed
+( i=0; while [ $i -lt 300 ]; do i=$((i+1)); sleep 1
+    if curl -sk --max-time 2 https://127.0.0.1:8080/healthz >/dev/null 2>&1; then log ready; break; fi; done ) &
+while true; do sleep 60; done

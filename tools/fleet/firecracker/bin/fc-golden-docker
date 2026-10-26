@@ -1,0 +1,81 @@
+#!/bin/bash
+# fc-golden-docker <release-lock.env> [name]: build a golden node zvol whose
+# guest runs dockerd and the node's normal Compose stack, with the release's
+# node and session images already in the guest's Docker.
+#
+#   1. docker build guest/Dockerfile on top of the lock's node image (adds the
+#      static Docker engine, fc-init-docker as /sbin/fc-init, fc-guest-agent);
+#   2. export it into a stage zvol with the node's compose file and .env, and a
+#      bake marker;
+#   3. boot the stage once (vm$FC_BAKE_IDX, default 250): the guest's dockerd
+#      pulls the node and session images by digest, then powers off. No node
+#      starts, so the golden carries no identity;
+#   4. copy the baked disk to data/fc/golden/<name> and snapshot @base.
+# Default name: node-docker-<release tag>. Idempotent: an existing @base is kept.
+# Needs root, docker, zfs, and fc-net up (the bake pulls over the guest network).
+set -euo pipefail
+FCDIR=/opt/firecracker; export PATH=$FCDIR/bin:$PATH
+LOCK=${1:?usage: fc-golden-docker <release-lock.env> [name]}
+val() { sed -n "s/^$1=//p" "$LOCK" | tail -1; }
+TAG=$(val AUTONOMY_RELEASE_TAG); NODE=$(val AUTONOMY_NODE_IMAGE)
+SESSION=$(val AUTONOMY_SESSION_IMAGE); GATEWAY=$(val AUTONOMY_SERVICE_GATEWAY_IMAGE)
+for r in "$NODE" "$SESSION"; do
+  [[ "$r" =~ ^[A-Za-z0-9._:/-]+@sha256:[0-9a-f]{64}$ ]] || { echo "lock entry is not a digest reference: '$r'" >&2; exit 2; }
+done
+NAME=${2:-node-docker-$TAG}; VOL=data/fc/golden/$NAME; STAGE=$VOL-stage
+B=${FC_BAKE_IDX:-250}; BVOL=data/fc/vm/vm$B
+if zfs list -H "$VOL@base" >/dev/null 2>&1; then echo "exists: $VOL@base"; exit 0; fi
+for v in "$VOL" "$STAGE" "$BVOL"; do
+  zfs list -H "$v" >/dev/null 2>&1 && { echo "leftover $v from an earlier run: zfs destroy -r $v" >&2; exit 2; }
+done
+systemctl is-active --quiet "fc-vm$B" && { echo "vm$B is running; set FC_BAKE_IDX to a free index" >&2; exit 2; }
+T0=$(date +%s.%N); lap() { printf '%-28s %6.1f s\n' "$1" "$(echo "$(date +%s.%N) - $T0" | bc)"; }
+
+IMG=autonomy-fc-guest:$TAG
+docker build -q -t "$IMG" --build-arg NODE_IMAGE="$NODE" "$FCDIR/guest" >/dev/null
+lap "guest image built"
+
+zfs create -s -V 32G -o volblocksize=16k "$STAGE"; udevadm settle; sleep 1
+mkfs.ext4 -q -F -L fcroot "/dev/zvol/$STAGE"
+M=$(mktemp -d); mount "/dev/zvol/$STAGE" "$M"
+cid=$(docker create --entrypoint /bin/true "$IMG"); docker export "$cid" | tar -x -C "$M"; docker rm "$cid" >/dev/null
+cat > "$M/etc/autonomy-fc/images.env" <<E
+AUTONOMY_RELEASE_TAG=$TAG
+AUTONOMY_NODE_IMAGE=$NODE
+AUTONOMY_SESSION_IMAGE=$SESSION
+E
+cp "$M/app/docker-compose.yml" "$M/opt/autonomy/docker-compose.yml"
+# The .env install-published.sh would write. The subnet is private to the guest.
+cat > "$M/opt/autonomy/.env" <<E
+AUTONOMY_IMAGE=$NODE
+AUTONOMY_SERVICE_GATEWAY_IMAGE=${GATEWAY:-autonomy-service-gateway:local}
+AUTONOMY_HOST_HOME=/root
+AUTONOMY_SUBNET=172.31.0.0/24
+DASHBOARD_PORT=8080
+DASHBOARD_HTTP_PORT=80
+TZ=UTC
+E
+echo "$NODE $SESSION" > "$M/etc/autonomy-golden-image"
+touch "$M/etc/autonomy-fc/bake"
+umount "$M"; rmdir "$M"
+zfs snapshot "$STAGE@base"
+lap "stage disk written"
+
+fc-vm up "$B" --golden "$NAME-stage" --vcpu 4 --mem 4096 >/dev/null
+for _ in $(seq 1 1200); do systemctl is-active --quiet "fc-vm$B" || break; sleep 1; done
+systemctl is-active --quiet "fc-vm$B" && { fc-vm down "$B" >/dev/null; echo "bake VM did not power off in 20 min" >&2; exit 1; }
+fc-vm down "$B" >/dev/null
+lap "bake boot finished"
+
+M=$(mktemp -d); mount -o ro,noload "/dev/zvol/$BVOL" "$M"
+grep FCINIT "$M/var/log/fc-init.log" | sed "s/^/  guest: /" || true
+baked=1; [ -e "$M/etc/autonomy-fc/bake" ] && baked=0
+umount "$M"; rmdir "$M"
+[ $baked = 1 ] || { echo "bake failed: the guest left its bake marker; disk kept at $BVOL" >&2; exit 1; }
+
+zfs snapshot "$BVOL@baked"
+zfs send "$BVOL@baked" | zfs recv "$VOL"
+zfs rename "$VOL@baked" "$VOL@base"
+zfs destroy -r "$BVOL"; zfs destroy -r "$STAGE"
+lap "golden snapshotted"
+echo "golden: $VOL@base from $TAG (node $NODE, session $SESSION)"
