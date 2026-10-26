@@ -30,9 +30,15 @@ destroys the node unless --keep. Scenarios: graph://96a69f45-524.
                                                                 (needs fetch-origin)
   B1  the gh broker read tier: in a session holding no GitHub credential, gh pr view,
       gh pr checks and gh api repos/<sandbox> print what gh with the token prints; a read
-      of a repository outside the workspace and gh pr create are refused (the latter
-      naming auto-kwb7h); a pull request opened in the sandbox appears in the dashboard's
-      tracking; a workspace without a mapped owner keeps its own gh  (needs the gh broker)
+      of a repository outside the workspace is refused; a second gh pr create for the
+      branch opens no second pull request; a pull request opened in the sandbox appears
+      in the dashboard's tracking; a workspace without a mapped owner keeps its own gh
+                                                                (needs the gh broker)
+  B2  the gh broker write tiers: in a session holding no GitHub credential, gh pr create
+      opens a sandbox pull request that the dashboard tracks; gh pr edit and gh pr comment
+      apply at once; gh pr merge waits on a github_write approval and nothing merges until
+      the node's operator grants it in Central (headless: node/central.py), then it merges
+      exactly once; a declined merge leaves its pull request open   (needs the write tiers)
 
 A check reports pass, fail, error, or not_available: a capability that is not
 built yet (push-signed auto-ng9on) makes its checks not_available, never fail.
@@ -85,7 +91,7 @@ PUSH_EXPECT_FLAG = "--expect"
 FETCH_ORIGIN = "/app/agents/capabilities/github/bin/fetch-origin"
 GH_BROKER = "/app/agents/capabilities/github/bin/gh-broker"
 OUTSIDE_REPO = "cli/cli"              # public, and not in any test workspace
-ALL_CHECKS = ["S1", "A2", "S2", "S3", "S4", "S5", "F1", "B1"]
+ALL_CHECKS = ["S1", "A2", "S2", "S3", "S4", "S5", "F1", "B1", "B2"]
 
 
 class NotAvailable(Exception):
@@ -694,8 +700,8 @@ def check_b1(r: Run, ctx):
                  rc=rc, output=so[-600:])
         rc, so, se = sess(f"gh pr create --base main --head {branch} --title x --body y 2>&1")
         prs = github_api("GET", f"repos/{SANDBOX}/pulls?state=all&head=autonomy-sandbox:{branch}", token)
-        step("gh pr create is refused naming auto-kwb7h",
-             rc != 0 and "auto-kwb7h" in so and len(prs) == 1, rc=rc, output=so[-800:], prs_for_branch=len(prs))
+        step("a second gh pr create for the branch opens no second pull request",
+             rc != 0 and len(prs) == 1, rc=rc, output=so[-800:], prs_for_branch=len(prs))
         rc, so, se = sess("gh auth status 2>&1")
         step("gh auth status names the account, never the token",
              rc == 0 and "Logged in to github.com account" in so and token not in so, output=so[-600:])
@@ -725,8 +731,212 @@ def check_b1(r: Run, ctx):
             "steps": steps, "summary": ", ".join(f"{x['step']}={'ok' if x['pass'] else 'FAIL'}" for x in steps)}
 
 
+GITHUB_WRITE_JOURNAL = "autonomy.machine.github-write"
+
+
+def central(r: Run, name, *args, log=True):
+    """node/central.py as the node's operator; its JSON answer."""
+    rc, so, se = r.dash_py("central.py", list(args), timeout=300)
+    if not log:
+        line = next((l for l in reversed(so.strip().splitlines()) if l.startswith("{")), "{}")
+        return json.loads(line)
+    return r.json_out(name, rc, so, se)
+
+
+def central_screenshot(r: Run, approval_id, path: Path):
+    """The pending approval as the operator sees it in Central, through an SSH
+    tunnel to the node's dashboard with the operator's cookie. Best effort:
+    returns None or why it could not be taken."""
+    cookie = central(r, None, "cookie", log=False).get("cookies", {}).get("autonomy_dashboard_session")
+    if not cookie or not getattr(r, "node_ip", None):
+        return "no operator cookie or node address"
+    port = 18000 + r.node
+    origin = f"https://localhost:{port}"
+    tunnel = subprocess.Popen(["ssh", "-i", SSH_KEY, "-o", "BatchMode=yes", "-o", "ExitOnForwardFailure=yes",
+                               "-N", "-L", f"{port}:{r.node_ip}:8080", "-p", r.port, r.host],
+                              stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    ab = ["agent-browser", "--session", f"acc-{r.node}"]
+    try:
+        time.sleep(3)
+        if tunnel.poll() is not None:
+            return f"tunnel: {tunnel.stderr.read().decode()[-300:]}"
+        subprocess.run([*ab, "open", f"{origin}/healthz", "--ignore-https-errors"], capture_output=True, timeout=60)
+        subprocess.run([*ab, "cookies", "set", "autonomy_dashboard_session", cookie, "--url", origin,
+                        "--httpOnly", "--secure"], capture_output=True, timeout=60)
+        subprocess.run([*ab, "open", f"{origin}/activity?focus=approval&id={approval_id}",
+                        "--ignore-https-errors"], capture_output=True, timeout=90)
+        time.sleep(6)
+        p = subprocess.run([*ab, "screenshot", str(path)], capture_output=True, text=True, timeout=60)
+        return None if path.exists() else f"screenshot: {(p.stdout + p.stderr)[-300:]}"
+    except Exception as e:
+        return f"{type(e).__name__}: {e}"
+    finally:
+        subprocess.run([*ab, "close"], capture_output=True, timeout=60)
+        tunnel.terminate()
+
+
+def check_b2(r: Run, ctx):
+    rc, _, _ = r.guest(["docker", "exec", DASH, "python3", "-c",
+                        "import tools.dashboard.github_write_central"])
+    if rc != 0:
+        raise NotAvailable("the gh broker write tiers (auto-kwb7h) are not built at this commit: "
+                           "no tools/dashboard/github_write_central.py")
+    import threading
+    c: Commits = ctx["commits"]
+    token = ctx["token"]
+    steps = []
+
+    def step(name, ok, **detail):
+        steps.append({"step": name, "pass": bool(ok), **detail})
+
+    def sess(cmd, timeout=300):
+        rc, so, se = in_session(r, session, f"cd {WORKDIR} && {cmd}", timeout=timeout)
+        return rc, so + se
+
+    def pr_for(branch):
+        prs = github_api("GET", f"repos/{SANDBOX}/pulls?state=all&head=autonomy-sandbox:{branch}", token)
+        return prs
+
+    def open_pr(branch, title):
+        sess(f"git checkout -q {branch}")
+        rc, out = sess(f"push-signed {branch} 2>&1", timeout=180)
+        step(f"{branch.rsplit('/', 1)[-1]}: branch published with push-signed", rc == 0, output=out[-400:])
+        rc, out = sess(f"gh pr create --base main --title '{title}' "
+                       f"--body 'Opened by tools/fleet/acceptance/run B2 through the gh broker.' 2>&1")
+        prs = pr_for(branch)
+        n = prs[0]["number"] if len(prs) == 1 else None
+        if n:
+            ctx.setdefault("open_prs", []).append(n)
+        return rc, out, n
+
+    def merge_in_background(out):
+        def go():
+            out.append(sess("gh pr merge --merge 2>&1", timeout=1200))
+        t = threading.Thread(target=go, daemon=True)
+        t.start()
+        return t
+
+    def pending_approval(command):
+        deadline = time.time() + 120
+        while time.time() < deadline:
+            res = central(r, "b2-pending", "pending", "github")
+            hits = [i for i in res["items"] if (i.get("safe_review") or {}).get("repository") == SANDBOX
+                    and (i.get("safe_review") or {}).get("command") == command]
+            if hits:
+                return hits[-1]
+            time.sleep(3)
+        return None
+
+    def log_lines(pattern):
+        """Lines of the dashboard's INFO channel (log_channels) holding *pattern*."""
+        rc, so, se = r.guest(["docker", "exec", "-u", "autonomy", "-w", "/app", DASH, "sh", "-c",
+                              "d=$(python3 -c 'from tools.data_paths import DATA_ROOT; print(DATA_ROOT)'); "
+                              f"cat $d/logs/dashboard.log* | grep -cF '{pattern}'"])
+        return int((so.strip().splitlines() or ["0"])[-1] or 0)
+
+    s = launch(r, PUSH_WS)
+    session = s["tmux_name"]
+    step("session holds no GitHub credential", not s["findings"], findings=s["findings"])
+    rc, so, _ = in_session(r, session, "command -v gh")
+    step("gh in the session is the broker shim", so.strip() == "/etc/autonomy/cap-bin/gh", gh=so.strip())
+    in_session(r, session, f"echo \"$ACC_BUNDLE_B64\" | base64 -d > /tmp/acc.bundle && git -C {WORKDIR} fetch -q "
+               "/tmp/acc.bundle 'refs/heads/acc/*:refs/heads/acc/*'", env={"ACC_BUNDLE_B64": ctx["bundle"]})
+    branch, sha = c.branches["b2-pr"]
+    title = f"acceptance {ctx['run_id']} B2"
+    try:
+        # Routine writes: create (tracked), edit, comment -- at once, with no approval.
+        rc, out, n = open_pr(branch, title)
+        step("gh pr create opens the pull request", rc == 0 and n is not None and f"/pull/{n}" in out,
+             rc=rc, output=out[-800:], number=n)
+        step("the broker declares the review binding", "review binding declared" in out, output=out[-400:])
+        rc, so, se = r.dash_py("tracking.py", [session, "sandbox-app", branch, "autonomy"], timeout=300)
+        t = r.json_out("b2-tracking", rc, so, se)
+        step("the pull request appears in the dashboard's tracking",
+             n in t["row_refresh"].get("reviews", []) and f"{session}:sandbox-app:{branch}:{n}" in t["bindings"],
+             tracking=t)
+        rc, out = sess(f"gh pr edit --title '{title} (edited)' 2>&1")
+        got = github_api("GET", f"repos/{SANDBOX}/pulls/{n}", token)
+        step("gh pr edit applies", rc == 0 and got["title"] == f"{title} (edited)", rc=rc, output=out[-400:],
+             title=got["title"])
+        body = f"B2 comment {ctx['run_id']}"
+        rc, out = sess(f"gh pr comment --body '{body}' 2>&1")
+        comments = github_api("GET", f"repos/{SANDBOX}/issues/{n}/comments", token)
+        step("gh pr comment applies", rc == 0 and [x["body"] for x in comments] == [body], rc=rc,
+             output=out[-400:], comments=[x["body"] for x in comments])
+        audit = {c: log_lines(f"gh broker: WRITE {session} ran gh {c} on {SANDBOX}")
+                 for c in ("pr create", "pr edit", "pr comment")}
+        step("each routine write is recorded in the dashboard's log", all(v == 1 for v in audit.values()),
+             audit_lines=audit)
+
+        # A gated write: merge waits for the operator, then runs exactly once.
+        merged_out: list = []
+        waiter = merge_in_background(merged_out)
+        item = pending_approval("pr merge")
+        got = github_api("GET", f"repos/{SANDBOX}/pulls/{n}", token)
+        review = (item or {}).get("safe_review") or {}
+        step("gh pr merge stages a github_write approval and merges nothing yet",
+             item is not None and got["state"] == "open" and not got["merged"] and waiter.is_alive()
+             and review.get("command_line") == f"gh pr merge --merge {branch}"
+             and item.get("renderer_id") == "approval.github_write.review",
+             approval=item, pr_state=got["state"], waiting=waiter.is_alive())
+        if item is None:
+            raise RuntimeError("no github_write approval appeared")
+        aid = item["id"]
+        shot = r.ev / "b2-central-merge-approval.png"
+        why = central_screenshot(r, aid, shot)
+        step("Central shows the pending merge (screenshot)", why is None,
+             screenshot=str(shot) if why is None else None, reason=why)
+        dec = central(r, "b2-grant", "decide", aid, "granted")
+        waiter.join(timeout=600)
+        rc, out = merged_out[0] if merged_out else (None, "")
+        got = github_api("GET", f"repos/{SANDBOX}/pulls/{n}", token)
+        commit = github_api("GET", f"repos/{SANDBOX}/commits/{got['merge_commit_sha']}", token) if got["merged"] else {}
+        step("granted in Central, the pull request merges",
+             dec["ok"] and rc == 0 and got["merged"] and "approved; ran once" in out,
+             decision=dec, rc=rc, output=out[-800:], merged=got["merged"],
+             merge_commit=got.get("merge_commit_sha"),
+             merge_commit_verified=((commit.get("commit") or {}).get("verification") or {}).get("verified"))
+        # Exactly once: replays of the requester's poll converge on the one run.
+        for _ in range(3):
+            in_session(r, session, f"curl -sk -H \"Authorization: Bearer $CROSSTALK_TOKEN\" "
+                       f"\"$GRAPH_API/api/approvals/{aid}?wait=0\" >/dev/null")
+        j = central(r, "b2-journal", "journal", GITHUB_WRITE_JOURNAL, aid)
+        lines = log_lines(f'github_write: WRITE {aid}')
+        step("it ran exactly once", j["ok"] and j["row"]["state"] == "done" and j["row"]["exit_code"] == 0
+             and lines == 1, journal=j["row"], write_log_lines=lines)
+
+        # A declined merge leaves its pull request open.
+        dbranch, _ = c.branches["b2-decline"]
+        rc, out, m = open_pr(dbranch, f"{title} (declined)")
+        step("a second pull request opens", rc == 0 and m is not None, rc=rc, output=out[-400:], number=m)
+        declined_out: list = []
+        waiter = merge_in_background(declined_out)
+        item = pending_approval("pr merge")
+        if item is None:
+            raise RuntimeError("no github_write approval appeared for the declined merge")
+        dec = central(r, "b2-decline", "decide", item["id"], "declined")
+        waiter.join(timeout=300)
+        rc, out = declined_out[0] if declined_out else (None, "")
+        got = github_api("GET", f"repos/{SANDBOX}/pulls/{m}", token)
+        j = central(r, "b2-journal-declined", "journal", GITHUB_WRITE_JOURNAL, item["id"])
+        step("declined in Central, the pull request stays open and gh never ran",
+             dec["ok"] and rc != 0 and "declined" in out and got["state"] == "open" and not got["merged"]
+             and not j["ok"] and log_lines(f'github_write: WRITE {item["id"]}') == 0,
+             decision=dec, rc=rc, output=out[-600:], pr_state=got["state"], journal=j.get("row"))
+    finally:
+        for num in ctx.get("open_prs", []):
+            try:
+                if github_api("GET", f"repos/{SANDBOX}/pulls/{num}", token)["state"] == "open":
+                    github_api("PATCH", f"repos/{SANDBOX}/pulls/{num}", token, {"state": "closed"})
+            except Exception:
+                pass
+        in_session(r, session, f"git -C {WORKDIR} checkout -q --detach")
+    return {"status": "pass" if all(x["pass"] for x in steps) else "fail", "session": session,
+            "steps": steps, "summary": ", ".join(f"{x['step']}={'ok' if x['pass'] else 'FAIL'}" for x in steps)}
+
+
 CHECKS = {"S1": check_s1, "A2": check_a2, "S2": check_s2, "S3": check_s3, "S4": check_s4, "S5": check_s5, "F1": check_f1,
-          "B1": check_b1}
+          "B1": check_b1, "B2": check_b2}
 
 
 # ---------------------------------------------------------------- main
@@ -774,6 +984,7 @@ def main():
             raise RuntimeError(f"node t{r.node} runs {node['commit']}, not {sha}")
         results["node"] = {k: node[k] for k in ("node", "vm", "ip", "commit", "golden", "answered_s", "onboarded_s")}
         r.password = r.ssh(f"sudo cat /opt/firecracker/testnodes/t{r.node}/password").stdout.strip()
+        r.node_ip = node["ip"]
         r.log(f"node t{r.node} {node['ip']} golden {node['golden']}")
 
         token = secret("github.token.autonomy-sandbox").strip()
@@ -800,6 +1011,8 @@ def main():
         commits.branch("s4-b", commits.case(commits.base, "signed"))
         commits.branch("s4-main", commits.case(commits.base, "signed"))
         commits.branch("b1-pr", commits.case(commits.base, "signed"))
+        commits.branch("b2-pr", commits.case(commits.base, "signed"))
+        commits.branch("b2-decline", commits.case(commits.base, "signed"))
         results["test_commits"] = {"base": commits.base, "wrong_key": commits.wrong_fpr,
                                    "branches": {k: v for k, v in commits.branches.items()}}
         ctx = {"run_id": run_id, "commits": commits, "bundle": commits.bundle(), "token": token,
