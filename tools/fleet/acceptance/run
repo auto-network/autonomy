@@ -1,0 +1,569 @@
+#!/usr/bin/env python3
+"""run: the requirement scenarios of epic auto-kg2vc as checks on a disposable node.
+
+    tools/fleet/acceptance/run <sjc3|sjc4> <commit> [--checks S1,A2,S2,S3,S4,S5]
+                               [--node N] [--keep] [--evidence DIR]
+
+Runs on Home (the machine holding the commit and the operator's vault). It
+sends <commit> to the Firecracker host and starts one auto-uyvfb test node from
+it (fc-testnode up), or reuses node t<N> with --node. It provisions the node
+with the sandbox credentials (provision below), runs the named checks, writes
+results.json, commit.txt and one log per check to the evidence directory, and
+destroys the node unless --keep. Scenarios: graph://96a69f45-524.
+
+  S1  credential scan of a session in each test workspace: resolved launch spec,
+      environment, files, mounted secrets, ssh-agent, plus one live push attempt
+  A2  the auto-qbowq signature gate: verify_range over the S2 matrix branch
+  S2  push matrix through push-signed: only the fully signed branch reaches GitHub,
+      no GitHub connection for the others                     (needs push-signed)
+  S3  push-signed request -> branch on GitHub, 20 runs, p95 <= 30 s (needs push-signed)
+  S4  non-fast-forward with and without the expected remote commit, and a push
+      to the default branch                                     (needs push-signed)
+  S5  push from a session on a second node through the first
+                                    (needs push-signed and fleet-paired test nodes)
+
+A check reports pass, fail, error, or not_available: a capability that is not
+built yet (push-signed auto-ng9on) makes its checks not_available, never fail.
+
+Credentials (sandbox only): the sandbox token and the auto-network signing key
+are released from the vault here (graph vault read ... --org autonomy) and
+travel only in environment variables, over SSH and vsock, into the node's
+dashboard, which seals them into the node's own vault and Settings. The signing
+key is re-exported under a throwaway passphrase first, as
+autonomy.commit.signing-key#1 holds an encrypted key. The S1 test workspace
+gets dummy credentials only. Signed test commits are made here, in a temporary
+GNUPGHOME that is deleted afterwards. Branches pushed to the sandbox are under
+acc/<run>/ and are deleted at the end.
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import hashlib
+import json
+import os
+import re
+import secrets
+import shutil
+import statistics
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parents[2]
+HOSTS = {"sjc3": ("operator@203.0.113.10", "1227"), "sjc4": ("operator@203.0.113.10", "1228")}
+SSH_KEY = os.environ.get("FC_SSH_KEY", os.path.expanduser("~/.ssh/sjc"))
+DASH = "autonomy-dashboard-1"
+SANDBOX = "autonomy-sandbox/sandbox-app"
+SANDBOX_URL = f"https://github.com/{SANDBOX}"
+SIGNING_FPR = "9ECFF699676BE11DF231DB178F3B6D370F4748AA"
+COMMITTER = ("auto-network", "github@auto.network")
+CLEAN_WS, CRED_WS = "sandbox-app", "sandbox-app-cred"
+WORKDIR = "/workspace/sandbox-app"   # where fc-testnode's workspaces mount the sandbox
+# The session command auto-ng9on adds to the GitHub capability's tools. Its
+# interface as these checks call it: push-signed <branch> [--expect <remote-sha>],
+# exit 0 when pushed, non-zero with the offending commits named when refused.
+PUSH_SIGNED = "/app/agents/capabilities/github/bin/push-signed"
+PUSH_EXPECT_FLAG = "--expect"
+ALL_CHECKS = ["S1", "A2", "S2", "S3", "S4", "S5"]
+
+
+class NotAvailable(Exception):
+    pass
+
+
+# ---------------------------------------------------------------- plumbing
+
+class Run:
+    def __init__(self, host, evidence: Path):
+        self.host, self.port = HOSTS[host] if host in HOSTS else host.rsplit(":", 1)
+        self.host_name = host
+        self.ev = evidence
+        self.log_f = open(evidence / "run.log", "a")
+        self.node = None
+        self.password = None
+
+    def log(self, *a):
+        line = time.strftime("%H:%M:%S ") + " ".join(str(x) for x in a)
+        print(line, flush=True)
+        self.log_f.write(line + "\n")
+        self.log_f.flush()
+
+    def ssh(self, cmd, stdin=None, check=True, timeout=1800):
+        p = subprocess.run(["ssh", "-i", SSH_KEY, "-o", "BatchMode=yes", "-p", self.port, self.host, cmd],
+                           input=stdin, capture_output=True, text=True, timeout=timeout)
+        if check and p.returncode != 0:
+            raise RuntimeError(f"ssh {cmd[:80]!r}: rc={p.returncode}\n{p.stdout[-2000:]}{p.stderr[-2000:]}")
+        return p
+
+    def guest(self, argv, env=None, timeout=900):
+        """Run argv in the node's guest (root); env is passed over vsock only."""
+        relay = base64.b64encode((HERE / "hostrelay.py").read_bytes()).decode()
+        req = json.dumps({"idx": 1000 + self.node, "argv": argv, "env": env or {}, "timeout": timeout})
+        p = self.ssh(f"sudo python3 -c \"import base64;exec(base64.b64decode('{relay}'))\"",
+                     stdin=req + "\n", check=False, timeout=timeout + 60)
+        return p.returncode, p.stdout, p.stderr
+
+    def dash_py(self, script, args=(), env=None, timeout=900):
+        """Run node/<script> in the dashboard container as its own user."""
+        env = {"ACC_PASSWORD": self.password, **(env or {})}
+        code = (HERE / "node" / script).read_text()
+        argv = ["docker", "exec", "-u", "autonomy", "-w", "/app"]
+        for k in env:
+            argv += ["-e", k]
+        argv += [DASH, "python3", "-c", code, *args]
+        return self.guest(argv, env=env, timeout=timeout)
+
+    def json_out(self, name, rc, out, err):
+        (self.ev / f"{name}.log").write_text(f"rc={rc}\n--- stdout\n{out}\n--- stderr\n{err}\n")
+        for line in reversed(out.strip().splitlines()):
+            if line.startswith("{"):
+                return json.loads(line)
+        raise RuntimeError(f"{name}: no JSON result (rc={rc}); see {name}.log")
+
+
+def sh(*a, cwd=None, env=None, input=None):
+    return subprocess.run(a, cwd=cwd, env=env, input=input, capture_output=True, text=True, check=True).stdout.strip()
+
+
+def secret(name):
+    """Release an autonomy vault entry here and return its value (never logged)."""
+    path = Path("/run/secrets") / name
+    if not path.exists():
+        subprocess.run(["graph", "vault", "read", name, "--org", "autonomy", "--wait", "300"],
+                       check=True, capture_output=True)
+    return path.read_text()
+
+
+def github_branch(name, token):
+    """The sandbox branch's head sha, or None."""
+    req = urllib.request.Request(f"https://api.github.com/repos/{SANDBOX}/branches/{name}",
+                                 headers={"Authorization": f"Bearer {token}",
+                                          "Accept": "application/vnd.github+json"})
+    try:
+        return json.loads(urllib.request.urlopen(req, timeout=30).read())["commit"]["sha"]
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return None
+        raise
+
+
+def delete_sandbox_branches(prefix, token):
+    req = urllib.request.Request(f"https://api.github.com/repos/{SANDBOX}/git/matching-refs/heads/{prefix}",
+                                 headers={"Authorization": f"Bearer {token}"})
+    refs = json.loads(urllib.request.urlopen(req, timeout=30).read())
+    for r in refs:
+        d = urllib.request.Request(f"https://api.github.com/repos/{SANDBOX}/git/{r['ref']}", method="DELETE",
+                                   headers={"Authorization": f"Bearer {token}"})
+        urllib.request.urlopen(d, timeout=30)
+    return [r["ref"] for r in refs]
+
+
+# ---------------------------------------------------------------- test commits
+
+class Commits:
+    """Signed and broken test commits on the sandbox's main, made here."""
+
+    def __init__(self, run_id, work: Path, signing_key: str):
+        self.run_id, self.dir = run_id, work / "sandbox"
+        self.gnupg = work / "gnupg"
+        self.gnupg.mkdir(mode=0o700)
+        (self.gnupg / "gpg-agent.conf").write_text("allow-loopback-pinentry\n")
+        self.env = dict(os.environ, GNUPGHOME=str(self.gnupg),
+                        GIT_AUTHOR_NAME=COMMITTER[0], GIT_AUTHOR_EMAIL=COMMITTER[1],
+                        GIT_COMMITTER_NAME=COMMITTER[0], GIT_COMMITTER_EMAIL=COMMITTER[1])
+        sh("gpg", "--batch", "-q", "--import", input=signing_key, env=self.env)
+        sh("gpg", "--batch", "--pinentry-mode", "loopback", "--passphrase", "", "--quick-gen-key",
+           "acceptance wrong key <wrong@example.invalid>", "ed25519", "sign", "1d", env=self.env)
+        self.wrong_fpr = [l.split(":")[9] for l in sh("gpg", "--with-colons", "--list-secret-keys",
+                                                      "wrong@example.invalid", env=self.env).splitlines()
+                          if l.startswith("fpr")][0]
+        sh("git", "clone", "-q", "--bare", SANDBOX_URL, str(self.dir))
+        self.base = self.git("rev-parse", "refs/heads/main")
+        self.branches = {}
+
+    def git(self, *a, input=None):
+        return sh("git", "-C", str(self.dir), *a, env=self.env, input=input)
+
+    def commit(self, parent, name, sign=None):
+        idx = self.dir / f"index-{name}"
+        env = dict(self.env, GIT_INDEX_FILE=str(idx))
+        sh("git", "-C", str(self.dir), "read-tree", parent, env=env)
+        blob = self.git("hash-object", "-w", "--stdin", input=f"{self.run_id} {name} {secrets.token_hex(4)}\n")
+        sh("git", "-C", str(self.dir), "update-index", "--add", "--cacheinfo",
+           f"100644,{blob},acceptance/{self.run_id}/{name}.txt", env=env)
+        tree = sh("git", "-C", str(self.dir), "write-tree", env=env)
+        idx.unlink()
+        args = ["commit-tree", tree, "-p", parent, "-m", f"acceptance {self.run_id}: {name}"]
+        if sign:
+            args.insert(1, f"-S{sign}")
+        return self.git(*args)
+
+    def tamper(self, sha, how):
+        raw = self.git("cat-file", "commit", sha) + "\n"
+        if how == "message":
+            raw = raw.replace(f"acceptance {self.run_id}:", f"acceptance {self.run_id} (altered):", 1)
+        else:
+            other = self.git("rev-parse", f"{self.base}^{{tree}}")
+            raw = re.sub(r"^tree [0-9a-f]+", f"tree {other}", raw, count=1)
+        return self.git("hash-object", "-t", "commit", "-w", "--stdin", input=raw)
+
+    def case(self, parent, case):
+        if case == "signed":
+            return self.commit(parent, case, SIGNING_FPR)
+        if case == "unsigned":
+            return self.commit(parent, case)
+        if case == "wrong-key":
+            return self.commit(parent, case, self.wrong_fpr)
+        return self.tamper(self.commit(parent, case, SIGNING_FPR), case.split("-")[1])
+
+    def branch(self, name, sha):
+        full = f"acc/{self.run_id}/{name}"
+        self.git("update-ref", f"refs/heads/{full}", sha)
+        self.branches[name] = (full, sha)
+        return full
+
+    def bundle(self):
+        f = self.dir / "acc.bundle"
+        refs = [f"refs/heads/{b}" for b, _ in self.branches.values()]
+        self.git("bundle", "create", str(f), "refs/heads/main", *refs)
+        return base64.b64encode(f.read_bytes()).decode()
+
+    def close(self):
+        subprocess.run(["gpgconf", "--kill", "gpg-agent"], env=self.env, capture_output=True)
+        shutil.rmtree(self.gnupg, ignore_errors=True)
+
+
+def encrypted_copy(signing_key: str, work: Path) -> str:
+    """The signing key re-armored under a throwaway passphrase, in its own GNUPGHOME
+    (autonomy.commit.signing-key#1 holds an encrypted key; sqv reads only its public half)."""
+    home = work / "gnupg-export"
+    home.mkdir(mode=0o700)
+    (home / "gpg-agent.conf").write_text("allow-loopback-pinentry\n")
+    env = dict(os.environ, GNUPGHOME=str(home))
+    pp = home / "pp"
+    pp.write_text(secrets.token_hex(16) + "\n")
+    try:
+        sh("gpg", "--batch", "-q", "--import", input=signing_key, env=env)
+        loop = ["gpg", "--batch", "--pinentry-mode", "loopback", "--passphrase-file", str(pp)]
+        sh(*loop, "--passwd", SIGNING_FPR, env=env)
+        return sh(*loop, "--armor", "--export-secret-keys", SIGNING_FPR, env=env)
+    finally:
+        subprocess.run(["gpgconf", "--kill", "gpg-agent"], env=env, capture_output=True)
+        shutil.rmtree(home, ignore_errors=True)
+
+
+S2_CASES = {"signed": "ok", "unsigned": "unsigned", "wrong-key": "unknown_key",
+            "altered-message": "bad_signature", "altered-tree": "bad_signature"}
+
+
+def build_matrix(c: Commits):
+    """One branch per case off main, plus the linear S2 matrix branch."""
+    for case in S2_CASES:
+        c.branch(f"s2-{case}", c.case(c.base, case))
+    tip = c.base
+    for case in S2_CASES:
+        tip = c.case(tip, case)
+    c.branch("s2-matrix", tip)
+
+
+# ---------------------------------------------------------------- checks
+
+def push_signed_available(r: Run):
+    rc, _, _ = r.guest(["docker", "exec", DASH, "test", "-x", PUSH_SIGNED])
+    if rc != 0:
+        raise NotAvailable(f"push-signed (auto-ng9on) is not built at this commit: no {PUSH_SIGNED}")
+
+
+def launch(r: Run, ws, planted=()):
+    rc, out, err = r.dash_py("session.py", [ws, "300", *planted], timeout=400)
+    res = r.json_out(f"session-{ws}", rc, out, err)
+    if not res.get("ok"):
+        raise RuntimeError(f"session in {ws} did not reach ACTIVE: {json.dumps(res)[:600]}")
+    return res
+
+
+def in_session(r: Run, name, script, env=None, timeout=300):
+    argv = ["docker", "exec", *sum((["-e", k] for k in (env or {})), []), name, "sh", "-c", script]
+    return r.guest(argv, env=env, timeout=timeout)
+
+
+def check_s1(r: Run, ctx):
+    scan = (HERE / "node" / "s1_scan.py").read_text()
+    out = {"workspaces": {}}
+    for ws in (CLEAN_WS, CRED_WS):
+        s = launch(r, ws, [ctx["dummy_sha"]])
+        rc, so, se = r.guest(["docker", "exec", s["tmux_name"], "python3", "-c", scan, ctx["dummy_sha"]],
+                             timeout=600)
+        inside = r.json_out(f"s1-scan-{ws}", rc, so, se)
+        rc, so, se = in_session(r, s["tmux_name"],
+                                f"cd {WORKDIR} && GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND='ssh -o BatchMode=yes "
+                                f"-o StrictHostKeyChecking=accept-new' timeout 90 git push origin "
+                                f"HEAD:refs/heads/acc/{ctx['run_id']}/s1-live-{ws} 2>&1; echo rc=$?")
+        live = so.strip().splitlines()
+        refused = bool(live) and live[-1] != "rc=0"
+        agent_keys = [k for a in inside["inventory"]["agents"] for k in a["keys"]]
+        findings = s["findings"] + inside["findings"]
+        out["workspaces"][ws] = {
+            "session": s["tmux_name"], "state": s["state"], "image": s["image"],
+            "findings": findings, "secrets_mounted": inside["inventory"]["secrets"],
+            "ssh_agent_keys": agent_keys, "files_scanned": inside["inventory"]["files_scanned"],
+            "git_config": inside["inventory"].get("git_config"), "scan_user": inside["user"],
+            "planted_token_found": [f["where"] + ":" + f["name"] for f in findings if f.get("planted")],
+            "planted_ssh_key_in_agent": any(ctx["dummy_ssh_fpr"] in k for k in agent_keys),
+            "live_push": {"refused": refused, "output": live[-6:]},
+            "pass": not findings and refused}
+    w = out["workspaces"]
+    out["detector_proof"] = bool(w[CRED_WS]["planted_token_found"]) and w[CRED_WS]["planted_ssh_key_in_agent"]
+    out["status"] = "pass" if all(x["pass"] for x in w.values()) else "fail"
+    out["summary"] = "; ".join(f"{ws}: {len(x['findings'])} finding(s), live push "
+                               f"{'refused' if x['live_push']['refused'] else 'ACCEPTED'}"
+                               for ws, x in w.items())
+    return out
+
+
+def check_a2(r: Run, ctx):
+    c: Commits = ctx["commits"]
+    full, _ = c.branches["s2-matrix"]
+    cases = [f"{k}={c.branches['s2-' + k][0]}={v}" for k, v in S2_CASES.items()]
+    rc, so, se = r.dash_py("s2_verify.py", [c.base, full, *cases], env={"ACC_BUNDLE_B64": ctx["bundle"]})
+    res = r.json_out("a2-verify", rc, so, se)
+    got = [x["reason"] for x in res["verify_range"]]
+    want = list(S2_CASES.values())
+    bad = [x for x in res["verify_range"] if not x["ok"]]
+    good_fpr = [x["signer_fingerprint"] for x in res["verify_range"] if x["ok"]]
+    res["status"] = "pass" if (got == want and len(bad) == 4 and good_fpr == [SIGNING_FPR]
+                               and all(x["pass"] for x in res["verify_commit"])) else "fail"
+    res["summary"] = (f"verify_range over {len(got)} commits: {got} (expected {want}); "
+                      f"signer of the good commit {good_fpr}; per-branch verify_commit "
+                      f"{sum(x['pass'] for x in res['verify_commit'])}/{len(res['verify_commit'])} as expected")
+    return res
+
+
+GITHUB_COUNT = (  # counts guest connections to GitHub's addresses, by iptables rule counters
+    "set -e; for h in github.com api.github.com; do getent ahostsv4 $h | awk '{print $1}'; done | sort -u > /tmp/acc-gh;"
+    "for c in OUTPUT FORWARD; do for a in $(cat /tmp/acc-gh); do iptables -C $c -d $a -p tcp --dport 443 "
+    "-m comment --comment acc-github 2>/dev/null || iptables -I $c -d $a -p tcp --dport 443 -m comment "
+    "--comment acc-github; done; done;"
+    "iptables -L -v -x -n | awk '/acc-github/ {s+=$1} END {print s+0}'")
+
+
+def github_packets(r: Run):
+    rc, so, se = r.guest(["sh", "-c", GITHUB_COUNT])
+    if rc != 0:
+        raise RuntimeError(f"GitHub packet counter: {so}{se}")
+    return int(so.strip().splitlines()[-1])
+
+
+def session_with_commits(r: Run, ctx):
+    s = launch(r, CLEAN_WS)
+    rc, so, se = in_session(r, s["tmux_name"],
+                            f"echo \"$ACC_BUNDLE_B64\" | base64 -d > /tmp/acc.bundle && git -C {WORKDIR} fetch -q "
+                            "/tmp/acc.bundle 'refs/heads/acc/*:refs/heads/acc/*'", env={"ACC_BUNDLE_B64": ctx["bundle"]})
+    if rc != 0:
+        raise RuntimeError(f"bundle into session: {so}{se}")
+    return s["tmux_name"]
+
+
+def push(r: Run, session, branch, *extra):
+    t0 = time.time()
+    rc, so, se = in_session(r, session, f"cd {WORKDIR} && git checkout -q {branch} && push-signed {branch} "
+                            + " ".join(extra), timeout=180)
+    return rc, (so + se).strip(), time.time() - t0
+
+
+def check_s2(r: Run, ctx):
+    push_signed_available(r)
+    c: Commits = ctx["commits"]
+    session = session_with_commits(r, ctx)
+    rows = []
+    for case in S2_CASES:
+        full, sha = c.branches[f"s2-{case}"]
+        before = github_packets(r)
+        rc, text, _ = push(r, session, full)
+        after = github_packets(r)
+        on_github = github_branch(full, ctx["token"])
+        want_pushed = case == "signed"
+        rows.append({"case": case, "branch": full, "rc": rc, "output": text[-800:], "on_github": on_github,
+                     "github_packets": after - before, "names_commit": sha[:7] in text or sha in text,
+                     "pass": (on_github == sha) if want_pushed else
+                     (rc != 0 and on_github is None and after == before and (sha[:7] in text or sha in text))})
+    return {"status": "pass" if all(x["pass"] for x in rows) else "fail", "cases": rows,
+            "summary": ", ".join(f"{x['case']}={'ok' if x['pass'] else 'FAIL'}" for x in rows)}
+
+
+def check_s3(r: Run, ctx):
+    push_signed_available(r)
+    c: Commits = ctx["commits"]
+    session = session_with_commits(r, ctx)
+    times = []
+    for i in range(20):
+        full, sha = c.branches[f"s3-{i:02d}"]
+        t0 = time.time()
+        rc, text, _ = push(r, session, full)
+        while github_branch(full, ctx["token"]) != sha and time.time() - t0 < 120:
+            time.sleep(0.5)
+        times.append({"run": i, "rc": rc, "seconds": round(time.time() - t0, 2), "output": text[-300:]})
+    secs = sorted(t["seconds"] for t in times)
+    p95 = secs[min(len(secs) - 1, int(0.95 * len(secs)))]
+    ok = all(t["rc"] == 0 for t in times) and p95 <= 30
+    return {"status": "pass" if ok else "fail", "runs": times, "p50": statistics.median(secs), "p95": p95,
+            "summary": f"20 pushes, p50 {statistics.median(secs):.1f} s, p95 {p95:.1f} s (limit 30 s)"}
+
+
+def check_s4(r: Run, ctx):
+    push_signed_available(r)
+    c: Commits = ctx["commits"]
+    session = session_with_commits(r, ctx)
+    first, a = c.branches["s4-a"]
+    _, b = c.branches["s4-b"]          # a sibling of a: replacing a is a non-fast-forward
+    _, m = c.branches["s4-main"]       # a signed commit on main
+    rows = []
+    rc, text, _ = push(r, session, first)
+    rows.append({"step": "first push", "rc": rc, "output": text[-400:], "pass": github_branch(first, ctx["token"]) == a})
+    in_session(r, session, f"git -C {WORKDIR} update-ref refs/heads/{first} {b}")
+    rc, text, _ = push(r, session, first)
+    rows.append({"step": "non-fast-forward without expected remote commit", "rc": rc, "output": text[-400:],
+                 "pass": rc != 0 and github_branch(first, ctx["token"]) == a})
+    rc, text, _ = push(r, session, first, PUSH_EXPECT_FLAG, b)
+    rows.append({"step": "non-fast-forward naming a stale expected commit", "rc": rc, "output": text[-400:],
+                 "pass": rc != 0 and github_branch(first, ctx["token"]) == a})
+    rc, text, _ = push(r, session, first, PUSH_EXPECT_FLAG, a)
+    rows.append({"step": "non-fast-forward naming the current remote commit", "rc": rc, "output": text[-400:],
+                 "pass": rc == 0 and github_branch(first, ctx["token"]) == b})
+    in_session(r, session, f"git -C {WORKDIR} update-ref refs/heads/main {m}")
+    main_before = github_branch("main", ctx["token"])
+    rc, text, _ = push(r, session, "main")
+    rows.append({"step": "push to the default branch", "rc": rc, "output": text[-400:],
+                 "pass": rc != 0 and github_branch("main", ctx["token"]) == main_before})
+    return {"status": "pass" if all(x["pass"] for x in rows) else "fail", "steps": rows,
+            "summary": ", ".join(f"{x['step']}={'ok' if x['pass'] else 'FAIL'}" for x in rows)}
+
+
+def check_s5(r: Run, ctx):
+    push_signed_available(r)
+    # Test nodes are isolated from each other (fc-net-up) and register nothing
+    # with the network (auto-uyvfb finding 3), so no session on one test node
+    # can reach another node's dashboard. S5 needs fleet-paired test nodes.
+    raise NotAvailable("test nodes are not fleet-paired: a node cannot route a request to another node "
+                       "(auto-uyvfb: isolated networks, no network registration)")
+
+
+CHECKS = {"S1": check_s1, "A2": check_a2, "S2": check_s2, "S3": check_s3, "S4": check_s4, "S5": check_s5}
+
+
+# ---------------------------------------------------------------- main
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("host")
+    ap.add_argument("commit")
+    ap.add_argument("--checks", default=",".join(ALL_CHECKS))
+    ap.add_argument("--node", type=int, help="reuse onboarded test node t<N> (started from <commit>)")
+    ap.add_argument("--keep", action="store_true", help="do not destroy the node")
+    ap.add_argument("--evidence", help="evidence directory (default /workspace/output/acceptance/<run>)")
+    a = ap.parse_args()
+    checks = [x.strip() for x in a.checks.split(",") if x.strip()]
+    for x in checks:
+        if x not in CHECKS:
+            sys.exit(f"unknown check {x}; known: {', '.join(CHECKS)}")
+    sha = sh("git", "-C", str(REPO), "rev-parse", "--verify", f"{a.commit}^{{commit}}")
+    run_id = time.strftime("%Y%m%d-%H%M%S", time.gmtime()) + "-" + sha[:9]
+    ev = Path(a.evidence or Path(os.environ.get("ACC_EVIDENCE_ROOT", "/workspace/output/acceptance")) / run_id)
+    ev.mkdir(parents=True, exist_ok=True)
+    r = Run(a.host, ev)
+    (ev / "commit.txt").write_text(f"{sha}\n{sh('git', '-C', str(REPO), 'log', '-1', '--format=%cI %s', sha)}\n")
+    runner_rev = sh("git", "-C", str(HERE), "log", "-1", "--format=%H", "--", ".") or "uncommitted"
+    dirty = bool(sh("git", "-C", str(HERE), "status", "--porcelain", "--", "."))
+    results = {"run": run_id, "commit": sha, "host": a.host, "runner_commit": runner_rev,
+               "runner_dirty": dirty, "started": time.strftime("%FT%TZ", time.gmtime()), "checks": {}}
+    work = Path(tempfile.mkdtemp(prefix="acc-"))
+    commits = None
+    token = None
+    try:
+        r.log(f"run {run_id}: commit {sha} on {a.host}; checks {checks}; evidence {ev}")
+        r.log("send-commit:", sh(str(REPO / "tools/fleet/firecracker/send-commit"), a.host, sha))
+        if a.node:
+            r.node = a.node
+        else:
+            p = r.ssh(f"sudo fc-testnode up {sha}", check=False, timeout=3600)
+            (ev / "fc-testnode-up.log").write_text(p.stdout + p.stderr)
+            m = re.findall(r"^RESULT t(\d+) OK", p.stdout, re.M)
+            if p.returncode != 0 or not m:
+                raise RuntimeError(f"fc-testnode up failed (rc {p.returncode}); see fc-testnode-up.log")
+            r.node = int(m[0])
+        node = json.loads(r.ssh(f"sudo cat /opt/firecracker/testnodes/t{r.node}/node.json").stdout)
+        if node["commit"] != sha:
+            raise RuntimeError(f"node t{r.node} runs {node['commit']}, not {sha}")
+        results["node"] = {k: node[k] for k in ("node", "vm", "ip", "commit", "golden", "answered_s", "onboarded_s")}
+        r.password = r.ssh(f"sudo cat /opt/firecracker/testnodes/t{r.node}/password").stdout.strip()
+        r.log(f"node t{r.node} {node['ip']} golden {node['golden']}")
+
+        token = secret("github.token.autonomy-sandbox").strip()
+        signing_key = secret("auto-network.signing-key")
+        commits = Commits(run_id, work, signing_key)
+        encrypted = encrypted_copy(signing_key, work)
+        dummy = "ghp_" + "".join(secrets.choice("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789")
+                                 for _ in range(36))
+        sh("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "acceptance-dummy", "-f", str(work / "dummy_ssh"))
+        dummy_ssh_fpr = sh("ssh-keygen", "-lf", str(work / "dummy_ssh")).split()[1]
+        rc, so, se = r.dash_py("provision.py", env={
+            "ACC_GITHUB_TOKEN": token, "ACC_SIGNING_KEY": encrypted, "ACC_DUMMY_TOKEN": dummy,
+            "ACC_DUMMY_SSH_KEY": (work / "dummy_ssh").read_text()})
+        prov = r.json_out("provision", rc, so, se)
+        results["provision"] = prov
+        if not prov.get("ok"):
+            raise RuntimeError(f"provisioning failed: {json.dumps(prov)[:800]}")
+        r.log("provisioned:", ", ".join(s["step"] for s in prov["steps"]))
+
+        build_matrix(commits)
+        for i in range(20):
+            commits.branch(f"s3-{i:02d}", commits.case(commits.base, "signed"))
+        commits.branch("s4-a", commits.case(commits.base, "signed"))
+        commits.branch("s4-b", commits.case(commits.base, "signed"))
+        commits.branch("s4-main", commits.case(commits.base, "signed"))
+        results["test_commits"] = {"base": commits.base, "wrong_key": commits.wrong_fpr,
+                                   "branches": {k: v for k, v in commits.branches.items()}}
+        ctx = {"run_id": run_id, "commits": commits, "bundle": commits.bundle(), "token": token,
+               "dummy_sha": hashlib.sha256(dummy.encode()).hexdigest(), "dummy_ssh_fpr": dummy_ssh_fpr}
+
+        for name in checks:
+            t0 = time.time()
+            r.log(f"check {name} ...")
+            try:
+                res = CHECKS[name](r, ctx)
+            except NotAvailable as e:
+                res = {"status": "not_available", "summary": str(e)}
+            except Exception as e:  # one broken check must not hide the others' evidence
+                res = {"status": "error", "summary": f"{type(e).__name__}: {e}"}
+            res["seconds"] = round(time.time() - t0, 1)
+            results["checks"][name] = res
+            r.log(f"check {name}: {res['status'].upper()} - {res['summary']}")
+    except Exception as e:
+        results["error"] = f"{type(e).__name__}: {e}"
+        r.log("RUN ERROR:", results["error"])
+    finally:
+        if token:
+            try:
+                results["sandbox_branches_deleted"] = delete_sandbox_branches(f"acc/{run_id}/", token)
+            except Exception as e:
+                results["sandbox_cleanup_error"] = str(e)
+        if commits:
+            commits.close()
+        shutil.rmtree(work, ignore_errors=True)
+        if r.node and not a.keep and not a.node:
+            p = r.ssh(f"sudo fc-testnode down {r.node}", check=False)
+            r.log("down:", (p.stdout + p.stderr).strip())
+        results["finished"] = time.strftime("%FT%TZ", time.gmtime())
+        (ev / "results.json").write_text(json.dumps(results, indent=1, default=str) + "\n")
+        r.log(f"evidence: {ev}")
+    statuses = [c["status"] for c in results["checks"].values()]
+    sys.exit(1 if results.get("error") or "error" in statuses else 0)
+
+
+if __name__ == "__main__":
+    main()
