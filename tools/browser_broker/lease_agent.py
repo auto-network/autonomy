@@ -1694,10 +1694,18 @@ class LeaseAgent(BrowserController):
         self._own_requests = {u: t for u, t in self._own_requests.items() if now - t < 120}
         self._own_requests[url] = now
         try:
+            # The page's fetch carries its own deadline (AbortSignal.timeout),
+            # a second short of the command's: Playwright's timeout bounds only
+            # the wait for the response, not the evaluate, so a stream or a
+            # long-poll would otherwise hold the command thread for good.
+            page_ms = max(1000, timeout - 1000)
             with page.expect_response(lambda r: r.url == url and r.request.method == "GET",
                                       timeout=timeout) as waited:
                 outcome = page.evaluate(_PAGE_GET, [url, source.headers,
-                                                    source.referrer or page.url])
+                                                    source.referrer or page.url, page_ms])
+                if outcome.get("timed_out"):
+                    raise CommandError(f"request timed out after {page_ms} ms; the response "
+                                       "did not finish (a stream or long-poll is not supported)")
             response = waited.value
             if outcome.get("redirected"):
                 raise CommandError("the site answered with a redirect; not followed")
@@ -1716,13 +1724,21 @@ class LeaseAgent(BrowserController):
 
 #: The page-side GET: the page's own fetch with the app's headers, reading the
 #: body so the response completes; Playwright reads the bytes. Redirects are
-#: not followed. Runs in patchright's isolated world (no page globals touched).
-_PAGE_GET = """async ([url, headers, referrer]) => {
-  const response = await fetch(url, {method: "GET", headers, credentials: "include",
-                                     referrer, redirect: "manual"});
-  if (response.type === "opaqueredirect") return {redirected: true};
-  const buffer = await response.arrayBuffer();
-  return {redirected: false, status: response.status, size: buffer.byteLength};
+#: not followed. One deadline covers the headers and the whole body: a
+#: response that never ends is cut off and reported, never waited on. Runs in
+#: patchright's isolated world (no page globals touched).
+_PAGE_GET = """async ([url, headers, referrer, ms]) => {
+  const signal = AbortSignal.timeout(ms);
+  try {
+    const response = await fetch(url, {method: "GET", headers, credentials: "include",
+                                       referrer, redirect: "manual", signal});
+    if (response.type === "opaqueredirect") return {redirected: true};
+    const buffer = await response.arrayBuffer();
+    return {redirected: false, status: response.status, size: buffer.byteLength};
+  } catch (error) {
+    if (signal.aborted) return {timed_out: true};
+    throw error;
+  }
 }"""
 
 

@@ -260,8 +260,10 @@ def test_request_gets_from_the_page_with_the_apps_headers(tmp_path):
     result = agent._request(page, {"capture": "c1",
                                    "path": "/backend-api/gizmos/g-p-1/conversations",
                                    "query": {"cursor": "n1", "limit": 50}}, 5000)
-    script, (url, headers, referrer) = page.evaluated[0]
+    script, (url, headers, referrer, page_ms) = page.evaluated[0]
     assert "fetch(url" in script and 'method: "GET"' in script and 'redirect: "manual"' in script
+    # One deadline for headers and body, a second inside the command's.
+    assert "AbortSignal.timeout(ms)" in script and "signal}" in script and page_ms == 4000
     assert url == page.answer.url
     assert headers == {"authorization": "Bearer secret-token-value", "oai-device-id": "dev"}
     assert referrer == "https://chatgpt.com/g/g-p-1/project"
@@ -320,3 +322,19 @@ def test_a_stopped_capture_records_nothing_more_and_lists_what_it_had(tmp_path):
     agent._on_finished(_Request("https://chatgpt.com/backend-api/b"))
     assert agent._capture(page, {"action": "list", "capture": "c1", "since": 0})["total"] == 1
     assert not agent._observing()
+
+
+def test_a_response_that_never_finishes_ends_the_request_not_the_lease(tmp_path):
+    """A stream or long-poll under the prefix: the page's fetch hits its own
+    deadline and the command reports it; the command thread is free again."""
+    agent, page = _agent(tmp_path)
+    agent._capture(page, {"action": "start", "prefix": "/backend-api/", "methods": ["GET"]})
+    agent._on_finished(_Request("https://chatgpt.com/backend-api/x", headers=APP_HEADERS))
+    page.answer = _Request("https://chatgpt.com/backend-api/stream")
+    page.evaluate = lambda script, arg: page.evaluated.append(arg) or {"timed_out": True}
+    agent._drain()
+    before = sorted(tmp_path.iterdir())  # the captured body of /backend-api/x
+    with pytest.raises(lease_agent.CommandError, match="timed out after 1000 ms"):
+        agent._request(page, {"capture": "c1", "path": "/backend-api/stream", "query": {}}, 1500)
+    assert page.evaluated[0][3] == 1000
+    assert sorted(tmp_path.iterdir()) == before  # nothing saved for the cut-off request
