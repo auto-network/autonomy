@@ -367,24 +367,39 @@ def check_a2(r: Run, ctx):
     return res
 
 
-GITHUB_COUNT = (  # counts guest packets to GitHub's addresses, by iptables rule counters in
-    # chain ACCGH (no -m comment: the guest kernel lacks that extension): every
-    # source, then those from the dashboard container, the only holder of a token
-    "set -e; for h in github.com api.github.com; do getent ahostsv4 $h | awk '{print $1}'; done | sort -u > /tmp/acc-gh;"
-    f"docker inspect -f '{{{{range .NetworkSettings.Networks}}}}{{{{.IPAddress}}}} {{{{end}}}}' {DASH} > /tmp/acc-dash;"
-    "iptables -N ACCGH 2>/dev/null || true; iptables -N ACCGHD 2>/dev/null || true;"
-    "for c in OUTPUT FORWARD; do iptables -C $c -j ACCGH 2>/dev/null || iptables -I $c -j ACCGH; done;"
-    "iptables -C ACCGH -j ACCGHD 2>/dev/null || iptables -A ACCGH -j ACCGHD;"
-    "for a in $(cat /tmp/acc-gh); do iptables -C ACCGH -d $a -p tcp --dport 443 2>/dev/null || "
-    "iptables -I ACCGH -d $a -p tcp --dport 443;"
-    " for d in $(cat /tmp/acc-dash); do iptables -C ACCGHD -s $d -d $a -p tcp --dport 443 2>/dev/null || "
-    " iptables -A ACCGHD -s $d -d $a -p tcp --dport 443; done; done;"
+def github_cidrs():
+    """GitHub's published IPv4 ranges for web, API and git (api.github.com/meta):
+    github.com resolves to rotating addresses, so a set taken from one lookup in
+    the guest missed the dashboard's own pushes."""
+    meta = json.loads(urllib.request.urlopen("https://api.github.com/meta", timeout=30).read())
+    return sorted({c for k in ("web", "api", "git") for c in meta[k] if ":" not in c})
+
+
+# Guest packets to GitHub on port 443, by iptables rule counters (no -m comment:
+# the guest kernel lacks that extension): chain ACCGH counts every source, ACCGHD
+# those from the dashboard container, the only holder of a token. Rules are made
+# once per node; each count only reads them.
+GITHUB_COUNT_SETUP = (
+    "set -e; [ -f /tmp/acc-gh-ready ] && exit 0;"
+    "iptables -N ACCGH; iptables -N ACCGHD;"
+    "for c in OUTPUT FORWARD; do iptables -I $c -j ACCGH; done;"
+    "iptables -A ACCGH -j ACCGHD;"
+    f"dash=$(docker inspect -f '{{{{range .NetworkSettings.Networks}}}}{{{{.IPAddress}}}} {{{{end}}}}' {DASH});"
+    "for a in $ACC_GH_CIDRS; do iptables -I ACCGH -d $a -p tcp --dport 443;"
+    " for d in $dash; do iptables -A ACCGHD -s $d -d $a -p tcp --dport 443; done; done;"
+    "touch /tmp/acc-gh-ready")
+GITHUB_COUNT = (
     "echo $(iptables -L ACCGH -v -x -n | awk 'NR>2 && $3==\"tcp\" {s+=$1} END {print s+0}')"
     " $(iptables -L ACCGHD -v -x -n | awk 'NR>2 {s+=$1} END {print s+0}')")
 
 
 def github_packets(r: Run):
     """(packets from the whole guest, packets from the dashboard) to GitHub so far."""
+    if not getattr(r, "gh_counter", False):
+        rc, so, se = r.guest(["sh", "-c", GITHUB_COUNT_SETUP], env={"ACC_GH_CIDRS": " ".join(github_cidrs())})
+        if rc != 0:
+            raise RuntimeError(f"GitHub packet counter setup: {so}{se}")
+        r.gh_counter = True
     rc, so, se = r.guest(["sh", "-c", GITHUB_COUNT])
     if rc != 0:
         raise RuntimeError(f"GitHub packet counter: {so}{se}")
@@ -430,7 +445,8 @@ def check_s2(r: Run, ctx):
         rows.append({"case": case, "branch": full, "rc": rc, "output": text[-800:], "on_github": on_github,
                      "github_packets": after[1] - before[1], "guest_github_packets": after[0] - before[0],
                      "names_commit": sha[:7] in text or sha in text,
-                     "pass": (on_github == sha) if want_pushed else
+                     # the counter must see the one real push, or its zeros prove nothing
+                     "pass": (on_github == sha and after[1] > before[1]) if want_pushed else
                      (rc != 0 and on_github is None and after[1] == before[1]
                       and (sha[:7] in text or sha in text))})
     # The clone is writable by the session: a planted remote-tracking ref must
