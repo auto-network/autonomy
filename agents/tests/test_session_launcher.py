@@ -2154,7 +2154,7 @@ def test_session_without_github_credential_gets_the_git_redirect(
     envs = _envs(captured_run[0])
     for k, v in session_launcher.github_redirect_env(("acme/app", "acme/lib")).items():
         assert f"{k}={v}" in envs
-    assert "GIT_CONFIG_COUNT=6" in envs and "AUTONOMY_GITHUB_REPOS=acme/app acme/lib" in envs
+    assert "GIT_CONFIG_COUNT=6" in envs and "AUTONOMY_FETCH_ORIGIN_REPOS=acme/app acme/lib" in envs
     assert "GIT_CONFIG_KEY_1=url.autonomy-dashboard::git@github.com:acme/app.insteadOf" in envs
     assert "GIT_CONFIG_VALUE_1=git@github.com:acme/app" in envs
 
@@ -2163,7 +2163,7 @@ def test_workspace_without_github_repositories_gets_no_git_redirect(
     tmp_path, fake_creds, fake_crosstalk, captured_run,
 ):
     _run(output_dir=str(tmp_path / "run"), capabilities=())
-    assert not any(e.startswith(("GIT_CONFIG_", "AUTONOMY_GITHUB_REPOS"))
+    assert not any(e.startswith(("GIT_CONFIG_", "AUTONOMY_FETCH_ORIGIN_REPOS"))
                    for e in _envs(captured_run[0]))
 
 

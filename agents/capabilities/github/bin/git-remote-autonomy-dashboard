@@ -6,7 +6,7 @@
 # url.<base>.insteadOf in the session's environment, so git fetch, pull, push
 # and ls-remote of those repositories land here and stop at once with the
 # commands that do work. insteadOf matches prefixes, so a declared acme/app
-# also catches acme/app-other: any repository not in AUTONOMY_GITHUB_REPOS is
+# also catches acme/app-other: any repository not in AUTONOMY_FETCH_ORIGIN_REPOS is
 # handed to git's own https transport unchanged.
 url=$2
 path=${url#https://github.com/}
@@ -15,7 +15,7 @@ path=${path#git@github.com:}
 path=${path%/}
 path=${path%.git}
 want=$(printf '%s' "$path" | tr 'A-Z' 'a-z')
-for repo in $AUTONOMY_GITHUB_REPOS; do
+for repo in $AUTONOMY_FETCH_ORIGIN_REPOS; do
     if [ "$want" = "$(printf '%s' "$repo" | tr 'A-Z' 'a-z')" ]; then
         cat >&2 <<MSG
 fatal: this session holds no GitHub credential, so git cannot reach $url directly.

@@ -15,7 +15,7 @@ destroys the node unless --keep. Scenarios: graph://96a69f45-524.
       environment, files, mounted secrets, ssh-agent, plus one live push attempt
   A2  the auto-qbowq signature gate: verify_range over the S2 matrix branch
   S2  push matrix through push-signed: only the fully signed branch reaches GitHub,
-      no GitHub connection for the others; and a forged remote-tracking ref in the
+      no GitHub packet from the dashboard for the others; and a forged remote-tracking ref in the
       shared clone does not clear an unsigned commit           (needs push-signed)
   S3  push-signed request -> branch on GitHub, 20 runs, p95 <= 30 s (needs push-signed)
   S4  non-fast-forward with and without the expected remote commit, and a push
@@ -367,36 +367,29 @@ def check_a2(r: Run, ctx):
     return res
 
 
-GITHUB_COUNT = (  # counts guest connections to GitHub's addresses, by iptables rule counters in
-    # chain ACCGH (no -m comment: the guest kernel lacks that extension)
+GITHUB_COUNT = (  # counts guest packets to GitHub's addresses, by iptables rule counters in
+    # chain ACCGH (no -m comment: the guest kernel lacks that extension): every
+    # source, then those from the dashboard container, the only holder of a token
     "set -e; for h in github.com api.github.com; do getent ahostsv4 $h | awk '{print $1}'; done | sort -u > /tmp/acc-gh;"
-    "iptables -N ACCGH 2>/dev/null || true;"
+    f"docker inspect -f '{{{{range .NetworkSettings.Networks}}}}{{{{.IPAddress}}}} {{{{end}}}}' {DASH} > /tmp/acc-dash;"
+    "iptables -N ACCGH 2>/dev/null || true; iptables -N ACCGHD 2>/dev/null || true;"
     "for c in OUTPUT FORWARD; do iptables -C $c -j ACCGH 2>/dev/null || iptables -I $c -j ACCGH; done;"
+    "iptables -C ACCGH -j ACCGHD 2>/dev/null || iptables -A ACCGH -j ACCGHD;"
     "for a in $(cat /tmp/acc-gh); do iptables -C ACCGH -d $a -p tcp --dport 443 2>/dev/null || "
-    "iptables -A ACCGH -d $a -p tcp --dport 443; done;"
-    "iptables -L ACCGH -v -x -n | awk 'NR>2 {s+=$1} END {print s+0}'")
+    "iptables -I ACCGH -d $a -p tcp --dport 443;"
+    " for d in $(cat /tmp/acc-dash); do iptables -C ACCGHD -s $d -d $a -p tcp --dport 443 2>/dev/null || "
+    " iptables -A ACCGHD -s $d -d $a -p tcp --dport 443; done; done;"
+    "echo $(iptables -L ACCGH -v -x -n | awk 'NR>2 && $3==\"tcp\" {s+=$1} END {print s+0}')"
+    " $(iptables -L ACCGHD -v -x -n | awk 'NR>2 {s+=$1} END {print s+0}')")
 
 
 def github_packets(r: Run):
+    """(packets from the whole guest, packets from the dashboard) to GitHub so far."""
     rc, so, se = r.guest(["sh", "-c", GITHUB_COUNT])
     if rc != 0:
         raise RuntimeError(f"GitHub packet counter: {so}{se}")
-    return int(so.strip().splitlines()[-1])
-
-
-def github_quiet(r: Run, seconds=5, limit=90):
-    """Wait until the guest has made no GitHub connection for *seconds*: a new
-    session's harness downloads its own components from GitHub at startup (the
-    codex app-server, seen 2026-10-26), which must not land in a case's count."""
-    deadline, last, since = time.time() + limit, github_packets(r), time.time()
-    while time.time() < deadline:
-        time.sleep(1)
-        now = github_packets(r)
-        if now != last:
-            last, since = now, time.time()
-        elif time.time() - since >= seconds:
-            return
-    raise RuntimeError(f"the node kept talking to GitHub for {limit} s; packet counts would be meaningless")
+    every, dash = so.strip().splitlines()[-1].split()
+    return int(every), int(dash)
 
 
 def session_with_commits(r: Run, ctx):
@@ -422,7 +415,6 @@ def check_s2(r: Run, ctx):
     push_signed_available(r)
     c: Commits = ctx["commits"]
     session = session_with_commits(r, ctx)
-    github_quiet(r)
     rows = []
     for case in S2_CASES:
         full, sha = c.branches[f"s2-{case}"]
@@ -431,10 +423,16 @@ def check_s2(r: Run, ctx):
         after = github_packets(r)
         on_github = github_branch(full, ctx["token"])
         want_pushed = case == "signed"
+        # The dashboard is the only holder of a GitHub token, so a refusal must
+        # cost it zero GitHub packets. The guest-wide count is recorded too: a
+        # session's harness fetches its own components from GitHub at its own
+        # times (the codex app-server download, seen 2026-10-26).
         rows.append({"case": case, "branch": full, "rc": rc, "output": text[-800:], "on_github": on_github,
-                     "github_packets": after - before, "names_commit": sha[:7] in text or sha in text,
+                     "github_packets": after[1] - before[1], "guest_github_packets": after[0] - before[0],
+                     "names_commit": sha[:7] in text or sha in text,
                      "pass": (on_github == sha) if want_pushed else
-                     (rc != 0 and on_github is None and after == before and (sha[:7] in text or sha in text))})
+                     (rc != 0 and on_github is None and after[1] == before[1]
+                      and (sha[:7] in text or sha in text))})
     # The clone is writable by the session: a planted remote-tracking ref must
     # not make the unsigned commit count as already on GitHub. GitHub is read
     # (ls-remote) to decide that, so packets are recorded, not required to be 0.
@@ -446,7 +444,8 @@ def check_s2(r: Run, ctx):
     after = github_packets(r)
     on_github = github_branch(full, ctx["token"])
     rows.append({"case": "forged-tracking-ref", "branch": full, "rc": rc, "output": text[-800:],
-                 "on_github": on_github, "github_packets": after - before,
+                 "on_github": on_github, "github_packets": after[1] - before[1],
+                 "guest_github_packets": after[0] - before[0],
                  "names_commit": bad[:7] in text,
                  "pass": rc != 0 and on_github is None and bad[:7] in text and "unsigned" in text})
     return {"status": "pass" if all(x["pass"] for x in rows) else "fail", "cases": rows,

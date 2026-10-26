@@ -155,14 +155,14 @@ def github_redirect_env(repos) -> dict[str, str]:
     fetch-origin and push-signed (auto-cn88i). Every other GitHub URL keeps
     working: ``insteadOf`` matches prefixes, so a declared ``acme/app`` also
     catches ``acme/app-other``; the base keeps the URL verbatim and the helper
-    passes any https URL that is not in AUTONOMY_GITHUB_REPOS on to git's own
+    passes any https URL that is not in AUTONOMY_FETCH_ORIGIN_REPOS on to git's own
     https transport. Environment, not a config file: the managed clone's
     .git/config is shared with the dashboard, whose own fetches must not change.
     """
     slugs = sorted({r.strip("/").removesuffix(".git") for r in repos if r and r.strip("/")})
     if not slugs:
         return {}
-    env = {"AUTONOMY_GITHUB_REPOS": " ".join(slugs)}
+    env = {"AUTONOMY_FETCH_ORIGIN_REPOS": " ".join(slugs)}
     i = 0
     for slug in slugs:
         for prefix in ("https://github.com/", "git@github.com:", "ssh://git@github.com/"):
