@@ -221,14 +221,28 @@ cmd_session() {
 # an unreachable error counts as blocked. Targets: every other test node, every
 # address of this host (on all its interfaces), its LAN gateway, the bridge VMs
 # that are running, the SJC LAN and tailnet peers, the host's public address
-# (hairpin through the router), plus any given. Internet targets are the
+# (hairpin through the router), plus any given. Host addresses that fall inside
+# the guest's own Docker networks are skipped: they are the guest itself. Internet targets are the
 # control and must be reached.
 PY_PROBE='
-import json, socket, sys, time
+import ipaddress, json, socket, struct, sys, time
+routes = []
+for line in open("/proc/net/route").read().splitlines()[1:]:
+    f = line.split()
+    dst, mask = (ipaddress.IPv4Address(struct.pack("<I", int(x, 16))) for x in (f[1], f[7]))
+    routes.append((ipaddress.IPv4Network(f"{dst}/{mask}"), f[0]))
+def dev(host):
+    a = ipaddress.IPv4Address(socket.gethostbyname(host))
+    return max((r for r in routes if a in r[0]), key=lambda r: r[0].prefixlen)[1]
 res = []
 for spec in sys.argv[1:]:
     want, target = spec.split("=", 1)
     host, port = target.rsplit(":", 1)
+    # An address inside one of the guest's own Docker networks never leaves
+    # the guest: it is the guest itself, not the host address it shadows.
+    if dev(host) != "eth0":
+        print("SKIP %-5s %-28s guest-local (routes via %s, never leaves the guest)" % (want, target, dev(host)))
+        continue
     t0 = time.time()
     try:
         socket.create_connection((host, int(port)), timeout=4).close(); r = "connected"
