@@ -10,7 +10,8 @@ on for a given capability contract. It can:
   the current working version
 * disable just the agentic projection (skill/primer) or just the
   deterministic projection (Dashboard/Worktrees API)
-* override workspace-local settings via ``workspace_overrides``
+* carry workspace-specific settings for the capability's own consumers via
+  ``workspace_overrides`` (read today only by the issue tracker)
 
 Versioning semantics: ``contract_version`` may be ``None`` (or omitted),
 which means *unpinned* — the resolver uses the current working version
@@ -142,7 +143,11 @@ class WorkspaceCapabilityEnableV1(SettingSchema):
         },
         "workspace_overrides": {
             "type": "object",
-            "description": "Workspace-local overrides applied on top of the org install",
+            "description": (
+                "Workspace-specific settings for the capability's own consumers; today only "
+                "the issue tracker reads it (named_queries, query_defaults). It does not "
+                "change the org install's environment or secrets."
+            ),
         },
         "notes": {
             "type": "string",

@@ -913,10 +913,11 @@ def resolve_capabilities(
        resolved across orgs (impls are typically published from a
        sharing org and consumed everywhere).
 
-    Returns a stable, contract-name-sorted tuple. An enable row with
-    ``enabled: false`` is dropped — workspaces can opt out of an
-    org-installed capability, which is the documented override behaviour
-    (graph://86e04207-a25). An enabled but incomplete or version-inconsistent
+    Returns a stable, contract-name-sorted tuple. A capability is active only
+    with an enable row: an org install alone enables nothing, and an enable
+    row with ``enabled: false`` is dropped. Both rows are read from the
+    workspace's own organization only (no peers), so a capability is never
+    enabled for one member or machine (graph://b33eb158-860). An enabled but incomplete or version-inconsistent
     chain is omitted and logged. The shared validator still exposes the issue
     to workspace readiness, but capability configuration must never make the
     base workspace impossible to launch.
@@ -1109,16 +1110,16 @@ def _compose_workspaces(
 def _workspaces_in_org(slug: str) -> dict[str, WorkspaceV1]:
     """Read every ``autonomy.workspace#1`` owned by *slug* + attach its mounts.
 
-    ``peers=["personal"]`` whitelists personal.db so operators can layer
-    operator-local overrides (e.g. credential env values) on top of the
-    canonical workspace via standard ``graph set override --org personal``.
-    Personal.db is operator-local by definition. It may own private
-    workspaces directly; those rows are discovered when ``slug`` itself is
-    ``personal``. For every other org, personal.db is only an override peer,
-    so the auto-txg5.4 double-attribution concern (peer orgs both claiming a
-    shared workspace key) doesn't apply. PEER_VISIBLE_STATES still gates the
-    peer path: only published/canonical personal.db rows can contribute to a
-    shared org's workspace, while raw personal-owned workspaces remain private.
+    A workspace is one row of the organization that owns it. ``peers=
+    ["personal"]`` contributes nothing for another organization's workspace:
+    the set's publication band is raw-only, and a peer contributes only
+    published/canonical rows, so no personal-store row overrides a field of a
+    shared workspace (``graph set override`` on one rewrites the shared row
+    for every member). Personal.db owns the operator's private workspaces,
+    discovered when ``slug`` itself is ``personal``. What varies per member or
+    machine (vault-resolved ``credential:`` env values, ``env_from_host``,
+    mount locations, provision, the machine primer) has its own channel:
+    graph://b33eb158-860.
     """
     members = ops.read_set(
         WORKSPACE_SET_ID, org=slug, peers=["personal"],
