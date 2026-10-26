@@ -110,7 +110,10 @@ scraping the screen. The site's credentials stay inside Chrome.
    `{capture, origin, prefix, methods}`. From now on every JSON response the
    page loads on that origin under `prefix` is recorded, whether your
    commands or the operator's clicks caused it (a person clicking "Show more"
-   is observed). Up to 4 captures and 500 entries each.
+   is observed). The prefix ends on a path segment (`/api/conv` does not
+   cover `/api/conversation_export`) and can't be `/`. Up to 4 active
+   captures (stopping one frees its slot) and 500 entries each. Only
+   finished responses are recorded, so a long-poll or stream never is.
 2. Let the page load something under the prefix the normal way (navigate,
    scroll, click). That also teaches the capture the request headers the
    app sends there (an `Authorization` the app adds, its own headers). You
@@ -122,7 +125,9 @@ scraping the screen. The site's credentials stay inside Chrome.
 4. `request {"capture":"c1","path":"/backend-api/conversations","query":
    {"offset":20,"limit":20}}`: one **GET** to any path under the capture's
    prefix, issued by the page's own `fetch` with the app's latest headers.
-   The browser adds its cookies and its own headers as it does for the app.
+   The browser adds its cookies and its own headers as it does for the app;
+   cache validators, ranges and trace ids from the app's request are not
+   repeated.
    It answers `{url, status, content_type, headers_age_s, size, sha256, file,
    complete}`. `query` is the whole query, in your key order; `null` leaves a
    key out. Redirects are not followed.
@@ -131,17 +136,21 @@ scraping the screen. The site's credentials stay inside Chrome.
 
 Rules and answers:
 
+- Paths and prefixes may hold only letters, digits, `/` and
+  ``-._~!$&'()*+,;=:@``: no `%`-escapes, `//`, `.` or `..` segments. Put
+  anything else in `query`.
 - GET only for `request`; nothing that changes data is sent. Origin, path
   prefix and method can't change. Sign-in, session, token and credential
   endpoints (`/auth/`, `/login`, `/session`, `/token`, ...) are never captured
   or requested, nor is a URL whose query names a credential.
 - A body is returned byte-identical or not at all. One that looks like it
   carries a credential (a JSON Web Token anywhere, or a key such as
-  `accessToken`, `password`, `apiKey` with a long string value) is withheld
+  `accessToken`, `password`, `apiKey`, `signature` with a long string value) is withheld
   whole: `{complete: false, reason: "credential-like-values", withheld:
   ["$.user.accessToken", ...]}`. Ids, cursors and attachment references are
   never edited. Other incomplete reasons: `too-large` (10 MiB per captured
-  body, 100 MiB per request), `capture-storage-full`, `body-unavailable`.
+  body, 100 MiB per request), `capture-storage-full` (256 MiB of captured
+  and requested files per lease), `body-unavailable`.
   These checks are heuristics; they do not guarantee that no page-readable
   secret reaches you. If you see one, stop and tell the operator.
 - `no-headers-yet`: nothing has loaded under the prefix since the capture

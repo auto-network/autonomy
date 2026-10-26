@@ -623,9 +623,10 @@ class LeaseAgent(BrowserController):
         self._capture_seq = 0
         self._captured_bytes = 0
         self._pending: list = []
-        #: The URL a request command is fetching, so its own response is not
+        #: URLs request commands fetched (url -> when), so their own
+        #: responses, which may finish after the command returns, are not
         #: recorded as something the app loaded.
-        self._requesting: Optional[str] = None
+        self._own_requests: dict = {}
 
     # browser lifecycle
 
@@ -648,9 +649,10 @@ class LeaseAgent(BrowserController):
         for page in self._context.pages:
             self._watch(page)
         self._context.on("page", self._watch)
-        # Captures read the responses Playwright already reports for every
+        # Captures read the requests Playwright already reports for every
         # page (its Network domain is on regardless); nothing is intercepted.
-        self._context.on("response", self._on_response)
+        # Only finished requests: a long-poll or a stream never stalls a read.
+        self._context.on("requestfinished", self._on_finished)
         pages = self._context.pages
         self._select(pages[0] if pages else self._context.new_page())
         self.cdp = Cdp(port)
@@ -1540,25 +1542,27 @@ class LeaseAgent(BrowserController):
     def _observing(self) -> bool:
         return any(c.active for c in self._captures.values()) or bool(self._pending)
 
-    def _on_response(self, response) -> None:
-        """Playwright's response event (dispatched on the command thread):
-        queue a match for _drain. Nothing here calls back into the browser."""
-        if not self._captures or len(self._pending) >= observe.MAX_PENDING:
+    def _on_finished(self, request) -> None:
+        """Playwright's requestfinished event (dispatched on the command
+        thread): queue a match for _drain. Nothing here calls back into the
+        browser."""
+        if not self._captures:
             return
         try:
-            url = response.url
-            if url == self._requesting:
+            url, method = request.url, request.method
+            if self._own_requests.pop(url, None) is not None:
                 return
             origin, path = observe.https_origin(url), urlparse(url).path or "/"
-            method = response.request.method
-            content_type = (response.headers or {}).get("content-type", "")
         except Exception:
             return
-        if origin is None or "json" not in content_type.lower():
+        if origin is None:
             return
         for capture in self._captures.values():
             if capture.matches(origin, path, method, url):
-                self._pending.append((capture, response, time.time()))
+                if len(self._pending) >= observe.MAX_PENDING:
+                    capture.dropped += 1
+                    continue
+                self._pending.append((capture, request, time.time()))
 
     def _pump(self) -> None:
         """While a capture is active and no command runs, let Playwright
@@ -1577,17 +1581,30 @@ class LeaseAgent(BrowserController):
 
     def _drain(self) -> None:
         pending, self._pending = self._pending, []
-        for capture, response, at in pending:
-            capture.entries.append(self._record(capture, response, at))
+        for capture, request, at in pending:
             if len(capture.entries) >= observe.MAX_ENTRIES:
                 capture.active = False
+                capture.dropped += 1
+                continue
+            entry = self._record(capture, request, at)
+            if entry is not None:
+                capture.entries.append(entry)
 
-    def _record(self, capture, response, at: float) -> dict:
-        request = response.request
-        url, method = response.url, request.method
+    def _record(self, capture, request, at: float) -> Optional[dict]:
+        """One finished request as a capture entry, or None when it is not
+        JSON (only the response says)."""
+        try:
+            response = request.response()
+        except Exception:
+            return None
+        if response is None:
+            return None
+        content_type = (response.headers or {}).get("content-type", "")
+        if "json" not in content_type.lower():
+            return None
+        url, method = request.url, request.method
         entry: dict = {"entry": len(capture.entries), "method": method, "url": url,
-                       "status": response.status,
-                       "content_type": (response.headers or {}).get("content-type", "")[:100],
+                       "status": response.status, "content_type": content_type[:100],
                        "at": round(at, 3)}
         if method == "GET":
             # The app's own headers for this prefix, newest wins. Kept here
@@ -1601,16 +1618,24 @@ class LeaseAgent(BrowserController):
             except Exception:
                 pass
         try:
+            # The body's size on the wire, before reading it into memory.
+            wire = (request.sizes() or {}).get("responseBodySize", 0)
+        except Exception:
+            wire = 0
+        if wire > observe.MAX_BODY_BYTES:
+            return {**entry, "size": wire, "complete": False, "reason": "too-large"}
+        try:
             body = response.body()
         except Exception:
             return {**entry, "complete": False, "reason": "body-unavailable"}
-        return {**entry, **self._keep(body, entry["content_type"], account=True)}
+        return {**entry, **self._keep(body, entry["content_type"], limit=observe.MAX_BODY_BYTES)}
 
-    def _keep(self, body: bytes, content_type: str, *, account: bool) -> dict:
-        """Save *body* as a file, or withhold it whole with the reason."""
-        if len(body) > observe.MAX_BODY_BYTES:
+    def _keep(self, body: bytes, content_type: str, *, limit: int) -> dict:
+        """Save *body* as a file, or withhold it whole with the reason. Every
+        kept body counts toward the lease's capture-and-request budget."""
+        if len(body) > limit:
             return {"size": len(body), "complete": False, "reason": "too-large"}
-        if account and self._captured_bytes + len(body) > observe.MAX_TOTAL_BYTES:
+        if self._captured_bytes + len(body) > observe.MAX_TOTAL_BYTES:
             return {"size": len(body), "complete": False, "reason": "capture-storage-full"}
         withheld = observe.withheld_paths(body, content_type)
         if withheld:
@@ -1618,8 +1643,7 @@ class LeaseAgent(BrowserController):
                     "withheld": withheld}
         file_id = secrets.token_hex(8)
         (self.download_dir / file_id).write_bytes(body)
-        if account:
-            self._captured_bytes += len(body)
+        self._captured_bytes += len(body)
         return {"file": file_id, "size": len(body), "sha256": hashlib.sha256(body).hexdigest(),
                 "complete": True}
 
@@ -1629,8 +1653,9 @@ class LeaseAgent(BrowserController):
             origin = observe.https_origin(page.url)
             if origin is None:
                 raise CommandError("capture needs the selected tab on an https page")
-            if len(self._captures) >= observe.MAX_CAPTURES:
-                raise CommandError(f"at most {observe.MAX_CAPTURES} captures per lease")
+            if sum(c.active for c in self._captures.values()) >= observe.MAX_CAPTURES:
+                raise CommandError(f"at most {observe.MAX_CAPTURES} active captures per lease; "
+                                   "stop one first")
             self._capture_seq += 1
             capture = observe.Capture(id=f"c{self._capture_seq}", origin=origin,
                                       prefix=args["prefix"], methods=tuple(args["methods"]),
@@ -1655,7 +1680,7 @@ class LeaseAgent(BrowserController):
         capture = self._captures.get(args["capture"])
         if capture is None:
             raise CommandError("no such capture (see capture start)")
-        if not args["path"].startswith(capture.prefix):
+        if not observe.under(args["path"], capture.prefix):
             raise CommandError(f"path must be under the capture's prefix {capture.prefix}")
         if observe.https_origin(page.url) != capture.origin:
             raise CommandError(f"the selected tab is not on {capture.origin} (see tabs)")
@@ -1665,7 +1690,9 @@ class LeaseAgent(BrowserController):
                                f"{capture.prefix} since the capture started; let it load "
                                "(navigate or click as a person would), then retry")
         url = observe.build_url(capture.origin, args["path"], args["query"])
-        self._requesting = url
+        now = time.time()
+        self._own_requests = {u: t for u, t in self._own_requests.items() if now - t < 120}
+        self._own_requests[url] = now
         try:
             with page.expect_response(lambda r: r.url == url and r.request.method == "GET",
                                       timeout=timeout) as waited:
@@ -1678,14 +1705,13 @@ class LeaseAgent(BrowserController):
         except CommandError:
             raise
         except Exception as exc:
+            self._check_abort()  # stopped by the operator taking control, not a failure
             raise CommandError(f"request failed: {_error_text(exc)[:200]}") from None
-        finally:
-            self._requesting = None
         self._check_abort()
         reply = {"url": url, "status": response.status,
                  "content_type": (response.headers or {}).get("content-type", "")[:100],
                  "headers_age_s": round(time.time() - source.at, 1)}
-        return {**reply, **self._keep(body, reply["content_type"], account=False)}
+        return {**reply, **self._keep(body, reply["content_type"], limit=MAX_FETCH_BYTES)}
 
 
 #: The page-side GET: the page's own fetch with the app's headers, reading the

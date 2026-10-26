@@ -57,7 +57,9 @@ EXCLUDED_SEGMENTS = frozenset({
 #: Normalized (lowercase, no - _ .) JSON keys or query keys whose string value
 #: is treated as a credential.
 _SECRET_KEYS = frozenset({"token", "jwt", "bearer", "authorization", "cookie", "cookies",
-                          "setcookie", "password", "passwd", "secret"})
+                          "setcookie", "password", "passwd", "secret", "sig", "signature",
+                          "code", "xamzsignature", "xamzcredential", "xamzsecuritytoken",
+                          "xgoogsignature", "xgoogcredential"})
 _SECRET_SUFFIXES = ("accesstoken", "refreshtoken", "idtoken", "sessiontoken", "authtoken",
                     "bearertoken", "csrftoken", "xsrftoken", "apikey", "apisecret",
                     "clientsecret", "privatekey", "sessionkey", "password", "secret")
@@ -75,6 +77,17 @@ _BROWSER_HEADERS = frozenset({
     "date", "dnt", "expect", "host", "keep-alive", "origin", "referer", "te", "trailer",
     "transfer-encoding", "upgrade", "via", "user-agent", "priority",
 })
+#: App headers that belong to one request, not to the app's session: cache
+#: validators and ranges (a replayed If-None-Match turns a read into an empty
+#: 304), a GET's content type, and per-request trace ids.
+_PER_REQUEST_HEADERS = frozenset({
+    "if-none-match", "if-modified-since", "if-match", "if-unmodified-since", "if-range",
+    "range", "content-type", "traceparent", "tracestate", "baggage", "sentry-trace",
+})
+#: Characters a path may hold: RFC 3986 unreserved and sub-delims, ':', '@'
+#: and '/'. No '%': the server would decode an escape the checks here did not
+#: see (``%2e%2e``, ``to%6Ben``). Chrome sends such a path unchanged.
+_PATH_RE = re.compile(r"^/[A-Za-z0-9._~!$&'()*+,;=:@/-]*$")
 
 
 class ObserveError(ValueError):
@@ -102,8 +115,19 @@ def _segments(path: str) -> list[str]:
 
 
 def excluded_path(path: str) -> bool:
-    """Whether *path* is a sign-in, session or credential endpoint."""
-    return any(s in EXCLUDED_SEGMENTS for s in _segments(path))
+    """Whether *path* is a sign-in, session or credential endpoint, judged on
+    the path as written and as a server would decode it."""
+    from urllib.parse import unquote
+
+    return any(s in EXCLUDED_SEGMENTS for form in {path, unquote(path), unquote(unquote(path))}
+               for s in _segments(form))
+
+
+def under(path: str, prefix: str) -> bool:
+    """Whether *path* is *prefix* or below it, on a segment boundary
+    (``/api/conv`` does not cover ``/api/conversation_export``)."""
+    base = prefix.rstrip("/")
+    return path == base or path.startswith(base + "/")
 
 
 def _normal_key(key: str) -> str:
@@ -160,7 +184,8 @@ def request_headers(headers: dict) -> dict:
     out = {}
     for name, value in (headers or {}).items():
         lower = str(name).lower()
-        if lower.startswith((":", "sec-", "proxy-")) or lower in _BROWSER_HEADERS:
+        if lower.startswith((":", "sec-", "proxy-")) or lower in _BROWSER_HEADERS \
+                or lower in _PER_REQUEST_HEADERS:
             continue
         if isinstance(value, str):
             out[lower] = value
@@ -181,8 +206,9 @@ def build_url(origin: str, path: str, query: Optional[dict]) -> str:
 def _check_path(value: Any, what: str) -> str:
     if not isinstance(value, str) or not value.startswith("/") or len(value) > 2048:
         raise ObserveError(f"{what} must be a path starting with / (at most 2048 characters)")
-    if re.search(r"[\s?#\\]", value) or re.search(r"(^|/)\.{1,2}(/|$)", value):
-        raise ObserveError(f"{what} may not contain whitespace, ?, #, \\, or . / .. segments")
+    if not _PATH_RE.fullmatch(value) or re.search(r"(^|/)\.{1,2}(/|$)", value) or "//" in value:
+        raise ObserveError(f"{what} may hold only letters, digits, / and -._~!$&'()*+,;=:@ "
+                           "(no %-escapes, ?, #, whitespace, // or . / .. segments)")
     if excluded_path(value):
         raise ObserveError(f"{what} is a sign-in, session or credential endpoint; "
                            "those are never captured or requested")
@@ -204,6 +230,8 @@ def parse_capture_args(args: dict) -> dict:
     out: dict = {"action": action}
     if action == "start":
         out["prefix"] = _check_path(args.get("prefix"), "prefix")
+        if out["prefix"].rstrip("/") == "":
+            raise ObserveError("prefix must name a path below the origin, not /")
         methods = args.get("methods", ["GET"])
         if not isinstance(methods, list) or not methods or \
                 not all(m in CAPTURE_METHODS for m in methods):
@@ -271,7 +299,7 @@ class Capture:
     source: Optional[HeaderSource] = None
 
     def matches(self, origin: str, path: str, method: str, url: str) -> bool:
-        return (self.active and origin == self.origin and path.startswith(self.prefix)
+        return (self.active and origin == self.origin and under(path, self.prefix)
                 and method in self.methods and not excluded_path(path) and not secret_query(url))
 
     def describe(self, since: int = 0) -> dict:

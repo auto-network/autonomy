@@ -31,6 +31,12 @@ def test_ordinary_api_paths_are_not_excluded(path):
     assert not observe.excluded_path(path)
 
 
+def test_encoded_exclusions_are_seen_and_prefixes_end_on_a_segment():
+    assert observe.excluded_path("/api/to%6Ben") and observe.excluded_path("/api/to%256Ben")
+    assert observe.under("/api/conv/1", "/api/conv") and observe.under("/api/conv", "/api/conv/")
+    assert not observe.under("/api/conversation_export", "/api/conv")
+
+
 def test_https_origin_is_the_browsers_form():
     assert observe.https_origin("https://chatgpt.com/backend-api/x?y=1") == "https://chatgpt.com"
     assert observe.https_origin("https://chatgpt.com:443/x") == "https://chatgpt.com"
@@ -69,10 +75,10 @@ def test_request_headers_drop_what_the_browser_sets_and_keep_the_apps():
         "Content-Type": "application/json", "Cookie": "a=b", "User-Agent": "UA",
         "Referer": "https://chatgpt.com/", "sec-ch-ua": "x", "Sec-Fetch-Site": "same-origin",
         ":authority": "chatgpt.com", "Accept-Encoding": "gzip", "Origin": "https://chatgpt.com",
-        "Proxy-Authorization": "p",
+        "Proxy-Authorization": "p", "If-None-Match": 'W/"1"', "Range": "bytes=0-",
+        "traceparent": "00-1-2-01",
     })
-    assert kept == {"authorization": "Bearer x", "oai-device-id": "d", "accept": "*/*",
-                    "content-type": "application/json"}
+    assert kept == {"authorization": "Bearer x", "oai-device-id": "d", "accept": "*/*"}
 
 
 def test_build_url_keeps_key_order_and_drops_nulls():
@@ -106,6 +112,8 @@ def test_capture_and_request_commands_parse():
     {"op": "capture", "args": {"action": "start", "prefix": "/api/auth/"}},
     {"op": "capture", "args": {"action": "start", "prefix": "/a/../auth"}},
     {"op": "capture", "args": {"action": "start", "prefix": "/a?x=1"}},
+    {"op": "capture", "args": {"action": "start", "prefix": "/"}},
+    {"op": "capture", "args": {"action": "start", "prefix": "/api/x/%2e%2e/"}},
     {"op": "capture", "args": {"action": "start", "prefix": "/a", "methods": ["DELETE"]}},
     {"op": "capture", "args": {"action": "start", "prefix": "/a", "methods": []}},
     {"op": "capture", "args": {"action": "list"}},
@@ -115,6 +123,11 @@ def test_capture_and_request_commands_parse():
     {"op": "request", "args": {"path": "/a"}},
     {"op": "request", "args": {"capture": "c1", "path": "https://evil.example/a"}},
     {"op": "request", "args": {"capture": "c1", "path": "/api/auth/session"}},
+    {"op": "request", "args": {"capture": "c1", "path": "/api/x/%2e%2e/%2e%2e/other"}},
+    {"op": "request", "args": {"capture": "c1", "path": "/api/to%6Ben"}},
+    {"op": "request", "args": {"capture": "c1", "path": "//evil.example/a"}},
+    {"op": "request", "args": {"capture": "c1", "path": "/a/{b}"}},
+    {"op": "request", "args": {"capture": "c1", "path": "/a/caf\u00e9"}},
     {"op": "request", "args": {"capture": "c1", "path": "/a", "method": "POST"}},
     {"op": "request", "args": {"capture": "c1", "path": "/a", "body": "{}"}},
     {"op": "request", "args": {"capture": "c1", "path": "/a", "headers": {"x": "y"}}},
@@ -131,21 +144,30 @@ def test_malformed_capture_and_request_commands_are_refused(body):
 # ── the agent's wiring, with stand-in Playwright objects ─────────────────
 
 
-class _Request:
-    def __init__(self, method="GET", headers=None):
-        self.method = method
-        self.headers = headers or {}
-
-
 class _Response:
-    def __init__(self, url, body=b"{}", status=200, method="GET", headers=None,
-                 content_type="application/json"):
+    def __init__(self, url, body, status, content_type, request):
         self.url, self.status, self._body = url, status, body
         self.headers = {"content-type": content_type}
-        self.request = _Request(method, headers)
+        self.request = request
 
     def body(self):
         return self._body
+
+
+class _Request:
+    """A finished request as Playwright's requestfinished event gives it."""
+
+    def __init__(self, url, body=b"{}", status=200, method="GET", headers=None,
+                 content_type="application/json", wire=None):
+        self.url, self.method, self.headers = url, method, headers or {}
+        self._response = _Response(url, body, status, content_type, self)
+        self._wire = len(body) if wire is None else wire
+
+    def response(self):
+        return self._response
+
+    def sizes(self):
+        return {"responseBodySize": self._wire}
 
 
 class _Waited:
@@ -158,7 +180,7 @@ class _Waited:
 
     def __exit__(self, *exc):
         if exc[0] is None:
-            self.value = self.page.answer
+            self.value = self.page.answer.response()
         return False
 
 
@@ -173,12 +195,12 @@ class _Page:
         return False
 
     def expect_response(self, predicate, timeout):
-        assert predicate(self.answer)
+        assert predicate(self.answer.response())
         return _Waited(self)
 
     def evaluate(self, script, arg):
         self.evaluated.append((script, arg))
-        return {"redirected": False, "status": self.answer.status}
+        return {"redirected": False, "status": self.answer.response().status}
 
 
 def _agent(tmp_path):
@@ -200,19 +222,25 @@ def test_capture_records_the_pages_own_json_and_never_returns_headers(tmp_path):
     assert started["origin"] == "https://chatgpt.com"
     listing = json.dumps({"items": [{"id": "a"}], "cursor": "n1"}).encode()
     for response in (
-        _Response("https://chatgpt.com/backend-api/gizmos/g-p-1/conversations?cursor=0",
-                  listing, headers=APP_HEADERS),
-        _Response("https://chatgpt.com/backend-api/x", b"<p>", content_type="text/html"),
-        _Response("https://chatgpt.com/other/x", listing),
-        _Response("https://chatgpt.com/api/auth/session", listing),
-        _Response("https://cdn.example/backend-api/x", listing),
-        _Response("https://chatgpt.com/backend-api/y?access_token=abc", listing),
-        _Response("https://chatgpt.com/backend-api/batch", listing, method="POST"),
+        _Request("https://chatgpt.com/backend-api/gizmos/g-p-1/conversations?cursor=0",
+                 listing, headers=APP_HEADERS),
+        _Request("https://chatgpt.com/backend-api/x", b"<p>", content_type="text/html"),
+        _Request("https://chatgpt.com/other/x", listing),
+        _Request("https://chatgpt.com/backend-apix/x", listing),
+        _Request("https://chatgpt.com/api/auth/session", listing),
+        _Request("https://chatgpt.com/backend-api/to%6Ben", listing),
+        _Request("https://cdn.example/backend-api/x", listing),
+        _Request("https://chatgpt.com/backend-api/y?access_token=abc", listing),
+        _Request("https://chatgpt.com/backend-api/y?X-Amz-Signature=abc", listing),
+        _Request("https://chatgpt.com/backend-api/batch", listing, method="POST"),
+        _Request("https://chatgpt.com/backend-api/huge", listing, wire=11 << 20),
     ):
-        agent._on_response(response)
+        agent._on_finished(response)
     described = agent._capture(page, {"action": "list", "capture": "c1", "since": 0})
-    assert [e["url"] for e in described["entries"]] == [
-        "https://chatgpt.com/backend-api/gizmos/g-p-1/conversations?cursor=0"]
+    assert [(e["url"], e["complete"]) for e in described["entries"]] == [
+        ("https://chatgpt.com/backend-api/gizmos/g-p-1/conversations?cursor=0", True),
+        ("https://chatgpt.com/backend-api/huge", False)]
+    assert described["entries"][1]["reason"] == "too-large" and "file" not in described["entries"][1]
     entry = described["entries"][0]
     assert entry["complete"] and (tmp_path / entry["file"]).read_bytes() == listing
     assert described["headers_learned"] is True
@@ -222,9 +250,11 @@ def test_capture_records_the_pages_own_json_and_never_returns_headers(tmp_path):
 def test_request_gets_from_the_page_with_the_apps_headers(tmp_path):
     agent, page = _agent(tmp_path)
     agent._capture(page, {"action": "start", "prefix": "/backend-api/", "methods": ["GET"]})
-    agent._on_response(_Response("https://chatgpt.com/backend-api/gizmos/g-p-1/conversations",
-                                 b'{"items":[],"cursor":"n1"}', headers=APP_HEADERS))
-    page.answer = _Response(
+    agent._on_finished(_Request("https://chatgpt.com/backend-api/gizmos/g-p-1/conversations",
+                                b'{"items":[],"cursor":"n1"}',
+                                headers={**APP_HEADERS, "if-none-match": 'W/"1"',
+                                         "traceparent": "00-1-2-01"}))
+    page.answer = _Request(
         "https://chatgpt.com/backend-api/gizmos/g-p-1/conversations?cursor=n1&limit=50",
         b'{"items":[{"id":"b"}],"cursor":null}')
     result = agent._request(page, {"capture": "c1",
@@ -238,9 +268,9 @@ def test_request_gets_from_the_page_with_the_apps_headers(tmp_path):
     assert result["status"] == 200 and result["complete"]
     assert (tmp_path / result["file"]).read_bytes() == b'{"items":[{"id":"b"}],"cursor":null}'
     assert "secret-token-value" not in json.dumps(result)
-    # The request's own response is not recorded as something the app loaded.
-    agent._requesting = page.answer.url
-    agent._on_response(page.answer)
+    # The request's own response, finishing after the command returned, is
+    # not recorded as something the app loaded.
+    agent._on_finished(page.answer)
     assert agent._pending == []
 
 
@@ -249,9 +279,11 @@ def test_request_refuses_before_headers_are_learned_or_off_its_prefix_or_origin(
     agent._capture(page, {"action": "start", "prefix": "/backend-api/", "methods": ["GET"]})
     with pytest.raises(lease_agent.CommandError, match="no-headers-yet"):
         agent._request(page, {"capture": "c1", "path": "/backend-api/x", "query": {}}, 5000)
-    agent._on_response(_Response("https://chatgpt.com/backend-api/x", headers=APP_HEADERS))
-    with pytest.raises(lease_agent.CommandError, match="prefix"):
-        agent._request(page, {"capture": "c1", "path": "/elsewhere/x", "query": {}}, 5000)
+    agent._on_finished(_Request("https://chatgpt.com/backend-api/x", headers=APP_HEADERS))
+    agent._drain()
+    for path in ("/elsewhere/x", "/backend-apix/x"):
+        with pytest.raises(lease_agent.CommandError, match="prefix"):
+            agent._request(page, {"capture": "c1", "path": path, "query": {}}, 5000)
     page.url = "https://evil.example/"
     with pytest.raises(lease_agent.CommandError, match="not on https://chatgpt.com"):
         agent._request(page, {"capture": "c1", "path": "/backend-api/x", "query": {}}, 5000)
@@ -261,7 +293,7 @@ def test_request_refuses_before_headers_are_learned_or_off_its_prefix_or_origin(
 def test_a_body_with_a_credential_is_withheld_whole_with_its_paths(tmp_path):
     agent, page = _agent(tmp_path)
     agent._capture(page, {"action": "start", "prefix": "/backend-api/", "methods": ["GET"]})
-    agent._on_response(_Response("https://chatgpt.com/backend-api/me",
+    agent._on_finished(_Request("https://chatgpt.com/backend-api/me",
                                  json.dumps({"id": "u1", "accessToken": JWT}).encode()))
     entry = agent._capture(page, {"action": "list", "capture": "c1", "since": 0})["entries"][0]
     assert entry["complete"] is False and entry["reason"] == "credential-like-values"
@@ -269,11 +301,22 @@ def test_a_body_with_a_credential_is_withheld_whole_with_its_paths(tmp_path):
     assert list(tmp_path.iterdir()) == []
 
 
+def test_stopping_a_capture_frees_its_slot(tmp_path):
+    agent, page = _agent(tmp_path)
+    for _ in range(observe.MAX_CAPTURES):
+        agent._capture(page, {"action": "start", "prefix": "/backend-api/", "methods": ["GET"]})
+    with pytest.raises(lease_agent.CommandError, match="active captures"):
+        agent._capture(page, {"action": "start", "prefix": "/backend-api/", "methods": ["GET"]})
+    agent._capture(page, {"action": "stop", "capture": "c1"})
+    assert agent._capture(page, {"action": "start", "prefix": "/backend-api/",
+                                 "methods": ["GET"]})["capture"] == "c5"
+
+
 def test_a_stopped_capture_records_nothing_more_and_lists_what_it_had(tmp_path):
     agent, page = _agent(tmp_path)
     agent._capture(page, {"action": "start", "prefix": "/backend-api/", "methods": ["GET"]})
-    agent._on_response(_Response("https://chatgpt.com/backend-api/a"))
+    agent._on_finished(_Request("https://chatgpt.com/backend-api/a"))
     assert agent._capture(page, {"action": "stop", "capture": "c1"})["total"] == 1
-    agent._on_response(_Response("https://chatgpt.com/backend-api/b"))
+    agent._on_finished(_Request("https://chatgpt.com/backend-api/b"))
     assert agent._capture(page, {"action": "list", "capture": "c1", "since": 0})["total"] == 1
     assert not agent._observing()
