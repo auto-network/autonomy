@@ -103,3 +103,71 @@ def org_readiness(org: str) -> list[WorkspaceReadiness]:
         workspace_readiness(str(member.key), org=org)
         for member in sorted(members, key=lambda m: str(m.key))
     ]
+
+
+# ── capabilities ─────────────────────────────────────────────────────────
+
+
+@dataclass
+class CapabilityState:
+    """One capability on one workspace, as the launcher would resolve it."""
+
+    contract: str
+    #: ``enabled``: an enable row with a complete chain, materialized at
+    #: launch. ``broken``: an enable row whose chain fails. ``off``: offered
+    #: by the organization (or enabled-and-broken elsewhere) but not enabled
+    #: here.
+    state: str
+    implementation: str | None = None
+    reason: str | None = None
+
+
+def capability_report(
+    workspace_ids: list[str], *, org: str,
+) -> tuple[list[dict], dict[str, list[CapabilityState]]]:
+    """The capabilities an organization's workspaces can use, per workspace.
+
+    Derived from the launcher's own resolver (``_capabilities_by_workspace``)
+    so this view and a launch cannot disagree. Rows are the organization's
+    own (no peers), as the capability layer reads them. Returns the catalog
+    (``[{contract, name, summary}]`` for every contract the organization
+    installs or a workspace enables) and the states per workspace id.
+    Read-only.
+    """
+    from agents import workspace_settings as ws
+    from tools.graph.schemas.registry import get_schema
+
+    materialized, issues = ws._capabilities_by_workspace(set(workspace_ids), org=org)
+    installed: set[str] = set()
+    if get_schema(ws.ORG_CAPABILITY_INSTALL_SET_ID, ws.ORG_CAPABILITY_INSTALL_REVISION):
+        installed = {str(m.key) for m in ws.ops.read_set(
+            ws.ORG_CAPABILITY_INSTALL_SET_ID, org=org, peers=[]).members}
+    broken: dict[str, dict[str, str]] = {}
+    for workspace_id, found in issues.items():
+        for issue in found:
+            contract = issue.thing.split(":", 1)[1] if issue.thing.startswith("capability:") else ""
+            if contract:
+                broken.setdefault(workspace_id, {}).setdefault(contract, issue.detail)
+    columns = sorted(installed
+                     | {c.contract for caps in materialized.values() for c in caps}
+                     | {c for found in broken.values() for c in found})
+    contracts = ws._read_capability_contracts(org=org)
+    catalog = [{"contract": c, "installed": c in installed,
+                "name": str((contracts.get(c) or {}).get("name") or c),
+                "summary": str((contracts.get(c) or {}).get("summary") or "")}
+               for c in columns]
+    states: dict[str, list[CapabilityState]] = {}
+    for workspace_id in workspace_ids:
+        enabled = {c.contract: c for c in materialized.get(workspace_id, ())}
+        row = []
+        for contract in columns:
+            if contract in enabled:
+                row.append(CapabilityState(contract, "enabled",
+                                           implementation=enabled[contract].implementation))
+            elif contract in broken.get(workspace_id, {}):
+                row.append(CapabilityState(contract, "broken",
+                                           reason=broken[workspace_id][contract]))
+            else:
+                row.append(CapabilityState(contract, "off"))
+        states[workspace_id] = row
+    return catalog, states

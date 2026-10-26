@@ -793,3 +793,39 @@ def test_a_personal_workspaces_vault_link_opens_the_bare_entry():
         workspace_id="mine", graph_project="personal", mounts={},
     )
     assert workspace.vault_links[0].key == "docker-config"
+
+
+# ── the capability view (agents/workspace_readiness.capability_report) ────
+
+
+def test_capability_report_states_match_the_launchers_resolution(graph_db_env):
+    """enabled = what resolve_capabilities materializes; broken = an enable
+    row whose chain fails, with the chain's reason; off = offered but not
+    enabled here (no row, or enabled: false)."""
+    from agents.workspace_readiness import capability_report
+
+    _seed_github_install()
+    _enable_capability("ws-a", "source_control")
+    _enable_capability("ws-b", "source_control", enabled=False)
+    _enable_capability("ws-b", "browser")          # no install, no contract
+
+    catalog, states = capability_report(["ws-a", "ws-b", "ws-c"], org="personal")
+
+    assert [(c["contract"], c["installed"]) for c in catalog] == [
+        ("browser", False), ("source_control", True)]
+    assert catalog[1]["name"] == "source_control"
+    assert catalog[1]["summary"] == "source_control test contract"
+    by = {ws: {s.contract: s for s in row} for ws, row in states.items()}
+    assert by["ws-a"]["source_control"].state == "enabled"
+    assert by["ws-a"]["source_control"].implementation == "autonomy/github"
+    assert [c.contract for c in resolve_capabilities("ws-a", org="personal")] == ["source_control"]
+    assert by["ws-a"]["browser"].state == "off"
+    assert by["ws-b"]["source_control"].state == "off"
+    assert by["ws-b"]["browser"].state == "broken" and by["ws-b"]["browser"].reason
+    assert {s.state for s in by["ws-c"].values()} == {"off"}
+
+
+def test_capability_report_with_nothing_installed_or_enabled_is_empty(graph_db_env):
+    from agents.workspace_readiness import capability_report
+
+    assert capability_report(["ws-a"], org="personal") == ([], {"ws-a": []})

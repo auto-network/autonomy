@@ -309,6 +309,40 @@
 }
 .orgset-ws-chip-ready b { background: #064e3b; color: #6ee7b7; }
 
+/* ── capabilities per workspace (read-only grid) ─────────── */
+
+.orgset-caps { margin-top: 1rem; }
+.orgset-caps-scroll { overflow-x: auto; scrollbar-color: #374151 transparent; }
+.orgset-caps-table { border-collapse: collapse; font-size: 0.6875rem; min-width: 100%; }
+.orgset-caps-table th, .orgset-caps-table td {
+  border-bottom: 1px solid #1f2937;
+  padding: 0.3rem 0.5rem;
+  text-align: center;
+  white-space: nowrap;
+}
+.orgset-caps-table thead th {
+  color: #9ca3af;
+  font-weight: 500;
+  white-space: normal;
+  vertical-align: bottom;
+  min-width: 3.5rem;
+  max-width: 6rem;
+}
+.orgset-caps-table .orgset-caps-ws {
+  text-align: left;
+  color: #d1d5db;
+  font-weight: 400;
+  position: sticky;   /* the workspace stays in view while columns scroll */
+  left: 0;
+  background: #1f2937;
+}
+.orgset-caps-uninstalled { color: #6b7280; font-style: italic; }
+.orgset-cap-mark { margin-right: 0.25rem; }
+.orgset-cap-enabled { color: #6ee7b7; }
+.orgset-cap-broken { color: #fca5a5; }
+.orgset-cap-off { color: #6b7280; }
+@media (max-width: 480px) { .orgset-cap-text { display: none; } }
+
 /* ── desktop: both panes, always ─────────────────────────── */
 
 @media (min-width: 768px) {

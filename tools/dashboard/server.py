@@ -22811,8 +22811,14 @@ async def api_org_workspace_health(request):
     Read-only. It provisions nothing and launches nothing.
     """
     from agents import workspace_readiness as readiness
+    from tools.graph import org_ops
 
     slug = request.path_params["slug"]
+    # Invariant 1: an organization session sees only its own organization,
+    # and another organization's report answers exactly like a missing one.
+    if api_auth.caller_org_scope_hides(request, slug) or \
+            await asyncio.to_thread(org_ops.get_org, slug) is None:
+        return JSONResponse({"error": "not found"}, status_code=404)
     only = request.query_params.get("workspace") or None
     try:
         if only:
@@ -22831,6 +22837,8 @@ async def api_org_workspace_health(request):
                 readiness.workspace_readiness, only, org=slug)]
         else:
             rows = await asyncio.to_thread(readiness.org_readiness, slug)
+        catalog, capability_states = await asyncio.to_thread(
+            readiness.capability_report, [w.workspace_id for w in rows], org=slug)
     except Exception as exc:
         logger.exception("workspace health failed for org %s", slug)
         return JSONResponse(
@@ -22853,11 +22861,20 @@ async def api_org_workspace_health(request):
         # was genuinely checked. Values never travel: environment evidence
         # contains a name and source only.
         "satisfied": _things_satisfied(rows),
+        # Every capability the organization offers or a workspace enables,
+        # with its contract's name: the columns of the capability view.
+        "capabilities": catalog,
         "workspaces": [
             {
                 "id": w.workspace_id,
                 "name": w.name,
                 "ready": w.ready,
+                # As the launcher resolves them: enabled, broken (reason),
+                # or off. Same order as the report's ``capabilities``.
+                "capabilities": [
+                    {k: v for k, v in vars(c).items() if v is not None}
+                    for c in capability_states.get(w.workspace_id, [])
+                ],
                 "unresolved": _workspace_unresolved(w),
                 "blocking": [_finding_json(f) for f in w.blocking],
                 "advisory": [_finding_json(f) for f in w.advisory],

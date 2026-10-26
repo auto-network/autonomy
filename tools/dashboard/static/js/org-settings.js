@@ -408,7 +408,63 @@
       chips.appendChild(chip);
     });
     wrap.appendChild(chips);
+    var grid = capabilityGrid(report.capabilities || [], spaces);
+    if (grid) wrap.appendChild(grid);
     return wrap;
+  }
+
+  // Which capabilities each workspace can use, as the launcher resolves them:
+  // one row per workspace, one column per capability the organization offers
+  // (or a workspace enables). Read-only; a grant is the operator's signed
+  // choice, made elsewhere.
+  var CAP_STATE = {
+    enabled: { mark: '●', text: 'On' },
+    broken: { mark: '!', text: 'Broken' },
+    off: { mark: '○', text: 'Off' },
+  };
+
+  function capabilityGrid(columns, spaces) {
+    if (!columns.length) return null;
+    var section = el('section', 'orgset-caps');
+    section.setAttribute('data-testid', 'orgset-capabilities');
+    section.appendChild(el('h3', 'orgset-ws-head', 'Capabilities'));
+    var scroll = el('div', 'orgset-caps-scroll');
+    var table = el('table', 'orgset-caps-table');
+    var head = el('tr', '');
+    head.appendChild(el('th', 'orgset-caps-ws', 'Workspace'));
+    columns.forEach(function (c) {
+      // Contract names are identifiers (issue_tracker); spaces let a header wrap.
+      var th = el('th', '', String(c.name || c.contract).replace(/_/g, ' '));
+      th.title = (c.summary || c.contract) + (c.installed ? '' : ' — not installed for this organization');
+      if (!c.installed) th.classList.add('orgset-caps-uninstalled');
+      head.appendChild(th);
+    });
+    table.appendChild(el('thead', '')).appendChild(head);
+    var body = el('tbody', '');
+    spaces.forEach(function (ws) {
+      var tr = el('tr', '');
+      tr.setAttribute('data-testid', 'orgset-caps-row-' + ws.id);
+      tr.appendChild(el('th', 'orgset-caps-ws', ws.name || ws.id));
+      var byContract = {};
+      (ws.capabilities || []).forEach(function (s) { byContract[s.contract] = s; });
+      columns.forEach(function (c) {
+        var s = byContract[c.contract] || { state: 'off' };
+        var look = CAP_STATE[s.state] || { mark: '?', text: s.state };
+        var td = el('td', 'orgset-cap orgset-cap-' + s.state);
+        td.setAttribute('data-testid', 'orgset-cap-' + ws.id + '-' + c.contract);
+        td.appendChild(el('span', 'orgset-cap-mark', look.mark));
+        if (s.state !== 'off') td.appendChild(el('span', 'orgset-cap-text', look.text));
+        td.title = s.state === 'broken' ? (s.reason || 'Broken')
+          : s.state === 'enabled' ? 'On' + (s.implementation ? ' — ' + s.implementation : '')
+          : 'Off';
+        tr.appendChild(td);
+      });
+      body.appendChild(tr);
+    });
+    table.appendChild(body);
+    scroll.appendChild(table);
+    section.appendChild(scroll);
+    return section;
   }
 
   register({
