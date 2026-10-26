@@ -15,7 +15,8 @@ destroys the node unless --keep. Scenarios: graph://96a69f45-524.
       environment, files, mounted secrets, ssh-agent, plus one live push attempt
   A2  the auto-qbowq signature gate: verify_range over the S2 matrix branch
   S2  push matrix through push-signed: only the fully signed branch reaches GitHub,
-      no GitHub connection for the others                     (needs push-signed)
+      no GitHub connection for the others; and a forged remote-tracking ref in the
+      shared clone does not clear an unsigned commit           (needs push-signed)
   S3  push-signed request -> branch on GitHub, 20 runs, p95 <= 30 s (needs push-signed)
   S4  non-fast-forward with and without the expected remote commit, and a push
       to the default branch                                     (needs push-signed)
@@ -270,6 +271,10 @@ def build_matrix(c: Commits):
     for case in S2_CASES:
         tip = c.case(tip, case)
     c.branch("s2-matrix", tip)
+    # forged-tracking-ref: a signed commit on top of an unsigned one, which the
+    # session claims is on GitHub by planting refs/remotes/origin/forged.
+    c.forged_bad = c.case(c.base, "unsigned")
+    c.branch("s2-forged", c.case(c.forged_bad, "signed"))
 
 
 # ---------------------------------------------------------------- checks
@@ -397,6 +402,20 @@ def check_s2(r: Run, ctx):
                      "github_packets": after - before, "names_commit": sha[:7] in text or sha in text,
                      "pass": (on_github == sha) if want_pushed else
                      (rc != 0 and on_github is None and after == before and (sha[:7] in text or sha in text))})
+    # The clone is writable by the session: a planted remote-tracking ref must
+    # not make the unsigned commit count as already on GitHub. GitHub is read
+    # (ls-remote) to decide that, so packets are recorded, not required to be 0.
+    full, _ = c.branches["s2-forged"]
+    bad = c.forged_bad
+    in_session(r, session, f"git -C {WORKDIR} update-ref refs/remotes/origin/forged {bad}")
+    before = github_packets(r)
+    rc, text, _ = push(r, session, full)
+    after = github_packets(r)
+    on_github = github_branch(full, ctx["token"])
+    rows.append({"case": "forged-tracking-ref", "branch": full, "rc": rc, "output": text[-800:],
+                 "on_github": on_github, "github_packets": after - before,
+                 "names_commit": bad[:7] in text,
+                 "pass": rc != 0 and on_github is None and bad[:7] in text and "unsigned" in text})
     return {"status": "pass" if all(x["pass"] for x in rows) else "fail", "cases": rows,
             "summary": ", ".join(f"{x['case']}={'ok' if x['pass'] else 'FAIL'}" for x in rows)}
 
