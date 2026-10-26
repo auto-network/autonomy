@@ -1,0 +1,72 @@
+#!/bin/bash
+# fc-testnode-acceptance <commit> [count]: the auto-uyvfb acceptance run on one
+# host (root). Starts <count> (default 10) test nodes from <commit> at once,
+# checks every dashboard answered within 120 s, launches a session in each
+# node's test workspace, probes isolation from two nodes while all run, then
+# destroys them and compares the host's clones, VM units, firecracker
+# processes, jails, taps, cgroups and iptables rules with the state before.
+# Prints a transcript; exits non-zero on any failed check.
+set -uo pipefail
+export PATH=/opt/firecracker/bin:$PATH
+C=${1:?usage: fc-testnode-acceptance <commit> [count]}; N=${2:-10}; rc=0
+PROBE_EXTRA=${FC_PROBE_BLOCK:-}
+step() { echo; echo "== $* ($(date -u +%T))"; }
+check() { if "$@"; then echo "CHECK ok: $CHECK"; else echo "CHECK FAIL: $CHECK"; rc=1; fi; }
+snapshot() {
+  echo "# zfs clones";  zfs list -H -o name -r data/fc/vm | grep -E '/vm1[0-9]{3}$' || true
+  echo "# units";       systemctl list-units 'fc-vm1*' --all --no-legend --plain | awk '{print $1}' | grep -E 'fc-vm1[0-9]{3}' || true
+  echo "# firecracker"; for p in $(pgrep -x firecracker); do tr '\0' ' ' < /proc/$p/cmdline | grep -oE -- '--id vm1[0-9]{3}' || true; done
+  echo "# jails";       ls /srv/jailer/firecracker 2>/dev/null | grep -E '^vm1[0-9]{3}$' || true
+  echo "# cgroups";     ls /sys/fs/cgroup/firecracker 2>/dev/null | grep -E '^vm1[0-9]{3}$' || true
+  echo "# taps";        ip -o link show | awk -F': ' '{print $2}' | grep -E '^fctn' || true
+  echo "# routes";      ip route | grep -E 'fctn' || true
+  echo "# iptables";    iptables-save | grep -vE '^(#|:)' | sed -E 's/\[[0-9]+:[0-9]+\]//' | sort
+  echo "# nat";         iptables -t nat -S | sort
+  echo "# state";       ls /opt/firecracker/testnodes 2>/dev/null || true
+}
+
+echo "== fc-testnode acceptance on $(hostname), commit $C, $N nodes, $(date -u +%FT%TZ)"
+B=$(mktemp); A=$(mktemp); snapshot > "$B"
+
+step "up: $N nodes concurrently"
+T0=$(date +%s.%N)
+fc-testnode up "$C" --count "$N"; up_rc=$?
+echo "fc-testnode up exit $up_rc after $(echo "$(date +%s.%N) - $T0" | bc) s"
+nodes=$(ls /opt/firecracker/testnodes | sed 's/^t//' | sort -n | tr '\n' ' ')
+echo "nodes: $nodes"
+step "dashboards answered (seconds from fc-vm up, measured from the host)"
+for n in $nodes; do python3 -c 'import json,sys;d=json.load(open(sys.argv[1]));print("t%d %s answered %.1f s onboarded %.1f s" % (d["node"], d["ip"], d["answered_s"], d["onboarded_s"]))' /opt/firecracker/testnodes/t$n/node.json 2>/dev/null || echo "t$n no node.json"; done
+CHECK="all $N nodes answered and onboarded within 120 s"
+check python3 - "$N" $nodes <<'PY'
+import json, sys
+want, ns = int(sys.argv[1]), sys.argv[2:]
+ds = [json.load(open(f"/opt/firecracker/testnodes/t{n}/node.json")) for n in ns]
+sys.exit(0 if len(ds) == want and all(d["answered_s"] <= 120 and d["onboarded_s"] <= 120 for d in ds) else 1)
+PY
+CHECK="every node has a distinct /24"
+check test "$(for n in $nodes; do fc-vm ip $((1000 + n)) | cut -d. -f1-3; done | sort -u | wc -l)" = "$N"
+
+step "a session in each node's test workspace"
+CHECK="all $N sessions reached ACTIVE with the sandbox checked out"
+check fc-testnode session $nodes
+
+step "isolation, probed from inside guests while all $N run"
+first=${nodes%% *}; last=$(echo $nodes | awk '{print $NF}')
+for n in $first $last; do
+  CHECK="t$n reaches no other node, LAN, tailnet or host; reaches the internet"
+  check env FC_PROBE_BLOCK="$PROBE_EXTRA" fc-testnode probe "$n"
+done
+echo "IPv6 on the test node taps (expect no address):"
+for n in $nodes; do printf 'fctn%s: %s\n' $((1000 + n)) "$(ip -6 -o addr show dev fctn$((1000 + n)) | wc -l) IPv6 addresses"; done
+
+step "down --all"
+fc-testnode down --all
+snapshot > "$A"
+step "host state before vs after (test-node objects and every iptables rule)"
+if diff "$B" "$A"; then echo "(identical)"; fi
+CHECK="no clone, process, jail, cgroup, tap, route, rule or state left behind"
+check diff -q "$B" "$A"
+grep -A3 '^# zfs clones' "$A"
+rm -f "$B" "$A"
+echo; [ $rc = 0 ] && echo "ACCEPTANCE: PASS" || echo "ACCEPTANCE: FAIL"
+exit $rc
