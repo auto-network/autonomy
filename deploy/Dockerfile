@@ -146,6 +146,21 @@ RUN curl -fsSL -o /tmp/bd.tgz \
     && install -m 0755 /tmp/bd /usr/local/bin/bd \
     && rm -f /tmp/bd.tgz /tmp/bd
 
+# GitHub CLI: the dashboard runs gh itself, with the member's own token from
+# the vault, for pull-request tracking and for the gh commands sessions forward
+# to it (agents/capabilities/github/service.py, tools/dashboard/gh_broker.py;
+# sessions hold no GitHub credential, auto-kg2vc). Fetched + checksum-pinned
+# from the release, same shape as bd below.
+ARG GH_VERSION=2.103.2
+ARG GH_SHA256=62ccf747115ddc61237efffdde66a3c8f70ba249433dc64f70801089b59c59c8
+RUN curl -fsSL -o /tmp/gh.tgz \
+      "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_amd64.tar.gz" \
+    && echo "${GH_SHA256}  /tmp/gh.tgz" | sha256sum -c - \
+    && tar xzf /tmp/gh.tgz -C /tmp "gh_${GH_VERSION}_linux_amd64/bin/gh" \
+    && install -m 0755 "/tmp/gh_${GH_VERSION}_linux_amd64/bin/gh" /usr/local/bin/gh \
+    && rm -rf /tmp/gh.tgz "/tmp/gh_${GH_VERSION}_linux_amd64" \
+    && gh --version | grep -F "gh version ${GH_VERSION}"
+
 # dolt (required by bd — beads is Dolt-backed) — fetched + checksum-pinned.
 ARG DOLT_VERSION=2.3.0
 ARG DOLT_SHA256=f702aa9fc4246b076e6e255f5bb6eb6f0a120962ab8895dda9e77a0a77cfe10d

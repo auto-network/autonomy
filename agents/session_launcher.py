@@ -145,6 +145,9 @@ def _capability_mounts(capabilities) -> dict[str, str]:
 
 #: Session tools copied from the GitHub capability into every session's cap-bin.
 GITHUB_SESSION_TOOLS = ("push-signed", "fetch-origin", "git-remote-autonomy-dashboard")
+#: Added when the session's gh goes through the dashboard's broker (auto-l3j2q):
+#: the gh shim, its forwarder, and the binding helper the shim names.
+GITHUB_BROKER_TOOLS = ("gh", "gh-broker", "declare-review-binding.sh")
 #: Workspace env names that carry a GitHub credential into a session today
 #: (the Anchore workspaces, until auto-7xl03 removes them).
 GITHUB_CREDENTIAL_ENV = ("GH_TOKEN", "GITHUB_TOKEN")
@@ -200,7 +203,7 @@ def github_redirect_env(repos) -> dict[str, str]:
 
 
 def _capability_command_surface(
-    capabilities, run_dir: Path,
+    capabilities, run_dir: Path, *, gh_broker: bool = False,
 ) -> tuple[dict[str, str], dict[str, str]]:
     """Materialize PATH-visible command shims for every ``tool_target``.
 
@@ -253,8 +256,11 @@ def _capability_command_surface(
     # (auto-ng9on). Copied for the same reason as the gate.
     # fetch-origin is its fetch counterpart, and git-remote-autonomy-dashboard
     # is where github_redirect_env sends a plain git fetch/push (auto-cn88i).
+    # With gh_broker (the same condition as that redirect) the gh shim forwards
+    # every gh command to the dashboard (auto-l3j2q); otherwise gh is untouched.
     github_bin = Path(__file__).resolve().parent / "capabilities" / "github" / "bin"
-    for name, src in (("bd", gate_src), *((n, github_bin / n) for n in GITHUB_SESSION_TOOLS)):
+    tools = GITHUB_SESSION_TOOLS + (GITHUB_BROKER_TOOLS if gh_broker else ())
+    for name, src in (("bd", gate_src), *((n, github_bin / n) for n in tools)):
         if src.is_file():
             dest = shim_dir / name
             dest.write_text(src.read_text(encoding="utf-8"))
@@ -2066,6 +2072,7 @@ def build_mount_plan(
     global_claude_md=None,
     startup_script=None,
     allow_docker_socket: bool = False,
+    gh_broker: bool = False,
 ):
     """The one dest-keyed MountPlan both entry points build and emit (auto-vm8qh).
 
@@ -2177,7 +2184,8 @@ def build_mount_plan(
     if include_capabilities:
         for host_path, container_spec in _capability_mounts(capabilities).items():
             plan.set(mount_spec(host_path, container_spec), replace=False)
-        shim_mounts, shim_env = _capability_command_surface(capabilities, run_dir)
+        shim_mounts, shim_env = _capability_command_surface(capabilities, run_dir,
+                                                            gh_broker=gh_broker)
         for host_path, container_spec in shim_mounts.items():
             plan.set(mount_spec(host_path, container_spec), replace=False)
         for host_path, container_spec in _capability_skill_surface(
@@ -2714,6 +2722,11 @@ def launch_session(
     # per-session host subdir under /run/autonomy-secrets is retired
     # (2026-08-30, fourth shared-root incident).
     mounts = dict(mounts or {})
+    # Git and gh reach the workspace's GitHub repositories through the dashboard
+    # (fetch-origin, push-signed, the gh broker) when the session holds no GitHub
+    # credential; a session that still carries one keeps direct access until
+    # auto-7xl03 removes it.
+    github_via_dashboard = bool(github_repos) and not set(GITHUB_CREDENTIAL_ENV) & set(extra_env or {})
     plan, shim_env = build_mount_plan(
         run_dir=run_dir,
         sessions_dir=sessions_dir,
@@ -2726,6 +2739,7 @@ def launch_session(
         global_claude_md=global_claude_md,
         startup_script=startup_script,
         allow_docker_socket=host_terminal,
+        gh_broker=github_via_dashboard,
     )
 
     # Resolve+validate the DECLARED plan into argv NOW — before any authority is
@@ -3010,10 +3024,7 @@ def launch_session(
     # when at least one capability declared ``tool_target.expose_commands``.
     for k, v in shim_env.items():
         cmd.extend(["-e", f"{k}={v}"])
-    # Git reaches the workspace's GitHub repositories through the dashboard
-    # (fetch-origin, push-signed) when the session holds no GitHub credential; a session that still carries one
-    # keeps direct access until auto-7xl03 removes it.
-    if shim_env and not set(GITHUB_CREDENTIAL_ENV) & set(extra_env or {}):
+    if shim_env and github_via_dashboard:
         for k, v in github_redirect_env(github_repos).items():
             cmd.extend(["-e", f"{k}={v}"])
 

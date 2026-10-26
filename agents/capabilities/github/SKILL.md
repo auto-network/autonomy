@@ -52,6 +52,16 @@ case):
 declare-review-binding.sh          # on PATH in agent containers
 ```
 
+A session holding no GitHub credential for its workspace's repositories
+(the same sessions whose `git fetch` names `fetch-origin`) runs `gh`
+through its dashboard instead (`bin/gh-broker`, auto-l3j2q): reads of the
+workspace's repositories (`gh pr view`, `gh pr checks`, `gh api
+repos/...`, GraphQL queries naming `repository(owner:, name:)`) run there
+with the member's token; downloads land in the worktree; `--watch` is
+bounded (10 minutes by default). Other repositories, writes (until
+auto-kwb7h) and `gh auth token/login/setup-git` are refused with a
+message saying why. `gh auth status` names the account the dashboard uses.
+
 The helper resolves the current branch's PR via `gh pr view`, derives
 the binding key automatically, and prefers the PR's live `baseRefOid`
 so stacked PRs pointed at another branch get the right base commit

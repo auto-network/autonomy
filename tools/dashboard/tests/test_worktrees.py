@@ -3210,9 +3210,9 @@ class TestWorktreeMonitorRefreshOne:
         assert captured["calls"] == [("auto-target", "autonomy")]
 
     def test_refresh_one_dead_bound_row_fetches_in_host_mode(self, monkeypatch):
-        """auto-rn1dp: a DEAD session's row refreshes when it has review
-        bindings and its git host has a configured token file; an unbound
-        dead row (or one without a token) still skips the fetch."""
+        """auto-rn1dp: a DEAD session's row refreshes in host mode when its
+        owner has a credential mapped, bound or not (auto-l3j2q); one
+        without a mapping still skips the fetch."""
         from tools.dashboard import worktree_monitor as wm_module
 
         rows = [_row(session="auto-dead", live=False)]
@@ -3250,15 +3250,15 @@ class TestWorktreeMonitorRefreshOne:
         asyncio.run(monitor.refresh_one("auto-dead", "autonomy"))
         assert captured["calls"] == []
 
-        # Mapped but no bindings → also skipped (legacy fallback would
-        # probe the dead container and fail noisily).
+        # Mapped but unbound → refreshes too: its reads run host-side and
+        # probe no container (auto-l3j2q).
         monkeypatch.setattr(
             "agents.capabilities.github.service.github_credential_entry",
             lambda _o, **_kw: "anchore:github.token",
         )
         monkeypatch.setattr(wm_module, "_read_bindings", lambda _row: [])
         asyncio.run(monitor.refresh_one("auto-dead", "autonomy"))
-        assert captured["calls"] == []
+        assert captured["calls"] == [("auto-dead", "autonomy")]
 
     def test_refresh_one_bypasses_ttl(self, monkeypatch):
         from tools.dashboard import worktree_monitor as wm_module
@@ -4146,6 +4146,38 @@ class TestWorktreeReviewBindings:
         assert snapshot["reviews"][0]["number"] == 7
         # Back-compat alias also present.
         assert snapshot["review"]["number"] == 7
+
+    def test_mapped_owner_reads_host_side_without_probing_the_container(
+        self, isolated_settings_db, monkeypatch,
+    ):
+        """auto-l3j2q: a row whose owner has a credential mapped is read in
+        host mode; the session's container, which holds no GitHub
+        credential, is never probed."""
+        from agents.capabilities.github import probe as github_probe
+        from agents.capabilities.github import service as wg
+        from tools.dashboard import worktree_monitor as wm
+
+        async def no_probe(_session, *, timeout=3):
+            raise AssertionError("the container must not be probed")
+
+        async def fake_review_read(*args, **kwargs):
+            return wg.WorktreeGithubExecResult(
+                operation=wg.OP_REVIEW_READ, session_name="auto-x", repo_name="autonomy",
+                ok=True,
+                stdout='[{"number": 9, "title": "Host", "body": "", "state": "OPEN", '
+                       '"headRefName": "session/auto-x", "baseRefName": "main", '
+                       '"isDraft": false, "statusCheckRollup": [], "commits": []}]',
+            )
+
+        monkeypatch.setattr(github_probe, "probe_v1", no_probe)
+        monkeypatch.setattr(wm, "source_control_review_read_v1", fake_review_read)
+        monkeypatch.setattr(wm, "_seed_bindings_from_legacy_reviews", lambda *_a, **_k: None)
+        monkeypatch.setattr(wm, "_owner_mapped", lambda _row: True)
+
+        row = _row(session="auto-x", repo="autonomy", live=True)
+        snapshot = asyncio.run(wm._fetch_source_control(row, [row]))
+        assert snapshot["state"] == "ready"
+        assert snapshot["reviews"][0]["number"] == 9
 
     def test_legacy_path_auto_seeds_bindings_and_review_cache(
         self, monkeypatch, isolated_settings_db,
@@ -5827,10 +5859,10 @@ class TestDeclareReviewBindingHelper:
         assert graph_args[:3] == ["set", "add", "autonomy.worktree.review_binding#1"]
         key_index = graph_args.index("--key") + 1
         inline_index = graph_args.index("--inline") + 1
-        org_index = graph_args.index("--org") + 1
         assert graph_args[key_index] == "auto-test:autonomy:feature:303"
         assert json.loads(graph_args[inline_index]) == {"base_sha": base_sha}
-        assert graph_args[org_index] == "autonomy"
+        # The session's own org, from its bearer -- never a hard-coded one (auto-l3j2q).
+        assert "--org" not in graph_args
 
     def test_skill_md_documents_zero_arg_binding_helper(self):
         skill = (

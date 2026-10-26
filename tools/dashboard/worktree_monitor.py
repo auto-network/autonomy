@@ -699,6 +699,26 @@ def _details_from_op_result(op_result: WorktreeGithubExecResult) -> dict:
     return details
 
 
+def _owner_mapped(row: WorktreeState) -> bool:
+    """Whether the row's repository owner has a GitHub credential mapped in its
+    session's org, so its GitHub reads run host-side (auto-0zlbj). The mapping
+    alone decides: a mapped entry that does not open still runs host-side, so
+    the row shows the error naming the entry."""
+    from agents.capabilities.github.service import (
+        GithubCredentialError,
+        derive_repo_host_and_slug,
+        github_credential_entry,
+        repo_owner,
+    )
+    host_and_slug = derive_repo_host_and_slug(row.managed_clone)
+    owner = repo_owner(host_and_slug[1]) if host_and_slug else None
+    try:
+        return bool(owner) and bool(github_credential_entry(
+            owner, org=org_for_session(row.session_name)))
+    except GithubCredentialError:
+        return False
+
+
 async def _fetch_source_control(
     row: WorktreeState,
     all_rows: list[WorktreeState],
@@ -724,11 +744,16 @@ async def _fetch_source_control(
             row, bindings=bindings, watch_mode=watch_mode,
         )
 
-    probe_result = await github_probe.probe_v1(
-        row.session_name,
-        timeout=int(_GITHUB_PROBE_TIMEOUT),
-    )
-    if probe_result.state != github_probe.STATE_READY:
+    # A mapped owner's reads run host-side (_execute_op), so the session's
+    # container -- which holds no GitHub credential -- is not probed
+    # (auto-l3j2q). Only the legacy container path needs a ready container.
+    probe_result = None
+    if not await asyncio.to_thread(_owner_mapped, row):
+        probe_result = await github_probe.probe_v1(
+            row.session_name,
+            timeout=int(_GITHUB_PROBE_TIMEOUT),
+        )
+    if probe_result is not None and probe_result.state != github_probe.STATE_READY:
         return _degraded_snapshot(
             state=probe_result.state,
             reason=probe_result.reason,
@@ -1633,27 +1658,13 @@ class WorktreeMonitor:
                 None,
             )
             if target is not None and not target.session_live:
-                # Dead sessions have no container to exec into, but a BOUND
-                # row whose owner has a vault credential mapped refreshes in
-                # host mode (auto-rn1dp; auto-0zlbj). A mapped entry that
-                # does not open still refreshes, so the row shows the error
-                # naming the entry. Unbound dead rows still skip — the
-                # legacy fallback probes the container first and would just
-                # fail noisily.
-                from agents.capabilities.github.service import (
-                    GithubCredentialError,
-                    derive_repo_host_and_slug,
-                    github_credential_entry,
-                    repo_owner,
-                )
-                host_and_slug = derive_repo_host_and_slug(target.managed_clone)
-                owner = repo_owner(host_and_slug[1]) if host_and_slug else None
-                try:
-                    host_ok = bool(owner) and bool(github_credential_entry(
-                        owner, org=org_for_session(target.session_name)))
-                except GithubCredentialError:
-                    host_ok = False
-                if not (host_ok and _read_bindings(target)):
+                # Dead sessions have no container to exec into, but a row
+                # whose owner has a vault credential mapped refreshes in host
+                # mode, bound or not (auto-rn1dp; auto-0zlbj; auto-l3j2q). A
+                # mapped entry that does not open still refreshes, so the row
+                # shows the error naming the entry. Other dead rows skip —
+                # the legacy fallback needs the container.
+                if not _owner_mapped(target):
                     target = None
             if target is not None:
                 await self._refresh_one_source_control(target, rows)

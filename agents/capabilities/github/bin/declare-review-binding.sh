@@ -83,7 +83,7 @@ elif [ -n "$PREVIOUS_REVIEW_ID" ]; then
   CACHE_KEY="${REPO_SLUG}:${PREVIOUS_REVIEW_ID}"
   PREV_HEAD="$(graph set get \
     'autonomy.source_control.review_state#1' \
-    --key "$CACHE_KEY" --org autonomy 2>/dev/null \
+    --key "$CACHE_KEY" 2>/dev/null \
     | jq -r '.head_sha // empty')"
   if [ -z "$PREV_HEAD" ]; then
     echo "could not read previous PR head_sha from cache for ${CACHE_KEY}" >&2
@@ -108,9 +108,10 @@ fi
 KEY="${SESSION_NAME}:${REPO_NAME}:${BRANCH}:${REVIEW_ID}"
 PAYLOAD="$(jq -cn --arg base_sha "$BASE_SHA" '{base_sha: $base_sha}')"
 
+# No --org: the session's bearer names its own organization, whose store the
+# dashboard reads this row from (worktree_monitor._store_org).
 graph set add 'autonomy.worktree.review_binding#1' \
   --key "$KEY" \
-  --inline "$PAYLOAD" \
-  --org autonomy
+  --inline "$PAYLOAD"
 
 echo "declared binding: ${KEY} -> base_sha=${BASE_SHA}"

@@ -15,6 +15,9 @@
 # repo pr create` would misread the flag value as a positional), and a
 # missed interception is safe — refresh-time discovery (auto-jwbgb) is
 # the net; a false interception never happens.
+#
+# Broker mode (auto-l3j2q) replaces all of this for a session holding no
+# GitHub credential: every command goes to the dashboard through gh-broker.
 
 SELF="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
 SELF_DIR="$(dirname "$SELF")"
@@ -34,6 +37,14 @@ _real_gh() {
 }
 
 REAL_GH="$(_real_gh)"
+
+# Broker mode (auto-l3j2q): the session holds no GitHub credential for its
+# workspace's repositories -- the launcher sets AUTONOMY_FETCH_ORIGIN_REPOS
+# exactly then, as for fetch-origin -- so every command goes to the dashboard,
+# which runs reads with the member's token and refuses the rest.
+if [ -n "${AUTONOMY_FETCH_ORIGIN_REPOS:-}" ]; then
+    AUTONOMY_REAL_GH="$REAL_GH" exec python3 "$SELF_DIR/gh-broker" "$@"
+fi
 
 if [ "${1:-}" != "pr" ] || [ "${2:-}" != "create" ]; then
     exec "$REAL_GH" "$@"

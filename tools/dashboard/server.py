@@ -15493,6 +15493,44 @@ async def api_worktree_fetch_origin(request):
     return JSONResponse(result)
 
 
+#: Files a session inlines into a forwarded gh command (--input, --body-file, -F x=@file).
+GH_BROKER_MAX_BODY = 16 * 1024 * 1024
+
+
+@remote_api.remote("fleet", session_field="session", max_body=GH_BROKER_MAX_BODY)
+async def api_worktree_gh(request):
+    """POST /api/worktrees/{session}/{repo}/gh ``{argv, files?, cwd?, toplevel?}`` --
+    a session's forwarded gh command, classified and, for a read, run here with
+    the member's token for the session's own repositories
+    (tools/dashboard/gh_broker.py, auto-l3j2q). ``files`` maps each file the
+    command names (as written, ``-`` for stdin) to its base64 content.
+    Answers ``{exit_code, stdout_b64, stderr, tier, refused}``."""
+    import base64
+    import binascii
+
+    from tools.dashboard import gh_broker
+
+    session_name = request.path_params["session"]
+    if _other_sessions_request(request, session_name):
+        return JSONResponse({"error": "a session may run gh only for itself"}, status_code=403)
+    try:
+        body = json.loads(await request.body() or b"{}")
+        argv, files = body["argv"], body.get("files") or {}
+        if not (isinstance(argv, list) and all(isinstance(a, str) for a in argv)
+                and isinstance(files, dict)):
+            raise ValueError
+        files = {str(k): base64.b64decode(v, validate=True) for k, v in files.items()}
+        cwd, toplevel = body.get("cwd"), body.get("toplevel")
+        if not isinstance(cwd, (str, type(None))) or not isinstance(toplevel, (str, type(None))):
+            raise ValueError
+    except (ValueError, KeyError, TypeError, binascii.Error):
+        return JSONResponse({"error": "body must be {argv: [str], files?: {path: base64}, "
+                                      "cwd?: str, toplevel?: str}"}, status_code=400)
+    result = await asyncio.to_thread(gh_broker.run, session_name, request.path_params["repo"],
+                                     argv, files=files, cwd=cwd, toplevel=toplevel)
+    return JSONResponse(result.to_json())
+
+
 @remote_api.remote("fleet", session_field="session")
 async def api_worktree_cherry_pick(request):
     session_name = request.path_params["session"]
@@ -23847,6 +23885,7 @@ routes = [
     Route("/api/worktrees/{session}/{repo}/merge", api_worktree_merge, methods=["POST"]),
     Route("/api/worktrees/{session}/{repo}/push-signed", api_worktree_push_signed, methods=["POST"]),
     Route("/api/worktrees/{session}/{repo}/fetch-origin", api_worktree_fetch_origin, methods=["POST"]),
+    Route("/api/worktrees/{session}/{repo}/gh", api_worktree_gh, methods=["POST"]),
     Route("/api/worktrees/{session}/{repo}/cherry-pick", api_worktree_cherry_pick, methods=["POST"]),
     Route("/api/worktrees/{session}/{repo}/discard", api_worktree_discard, methods=["POST"]),
     Route("/api/worktrees/{session}/cleanup", api_worktree_cleanup, methods=["POST"]),

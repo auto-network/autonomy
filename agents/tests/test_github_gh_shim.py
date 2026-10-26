@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import sys
 import stat
 import subprocess
 from pathlib import Path
@@ -117,3 +118,91 @@ def test_helper_failure_prompts_but_preserves_success(shim_env):
     assert helper_log.read_text().splitlines() == ["helper-ran"]
     assert "NOT linked" in result.stdout
     assert "declare-review-binding.sh" in result.stdout
+
+
+# ── Broker mode (auto-l3j2q) ─────────────────────────────────────────────
+
+BROKER_SRC = SHIM_SRC.parent / "gh-broker"
+
+
+def test_broker_mode_forwards_every_command_to_gh_broker(shim_env, tmp_path):
+    """With AUTONOMY_FETCH_ORIGIN_REPOS set (the fetch-origin rule), the shim
+    runs gh-broker beside it, never the real gh, and keeps its exit code."""
+    shim, env, calls, helper_log = shim_env
+    _write_exec(shim.parent / "gh-broker", (
+        "import os, sys\n"
+        "print('broker', *sys.argv[1:], 'real=' + os.environ['AUTONOMY_REAL_GH'])\n"
+        "sys.exit(5)\n"
+    ))
+    r = _run(shim, env, "pr", "create", "--title", "x",
+             extra_env={"AUTONOMY_FETCH_ORIGIN_REPOS": "acme/app"})
+    assert r.returncode == 5
+    assert r.stdout.startswith("broker pr create --title x real=") and r.stdout.strip().endswith("/bin/gh")
+    assert not calls.exists() and not helper_log.exists()
+
+
+class _Dashboard:
+    """A stand-in dashboard route recording what gh-broker sends."""
+
+    def __init__(self, reply):
+        import http.server
+        import json
+        import threading
+
+        self.requests = []
+        outer = self
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                outer.requests.append({"path": self.path, "auth": self.headers.get("Authorization"),
+                                       "body": body})
+                data = json.dumps(reply).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, *a):
+                pass
+
+        self.server = http.server.HTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{self.server.server_port}"
+
+
+def test_gh_broker_sends_argv_and_inlined_files_and_replays_the_result(tmp_path):
+    import base64
+
+    dash = _Dashboard({"exit_code": 3, "stdout_b64": base64.b64encode(b"\x00out\n").decode(),
+                       "stderr": "err\n"})
+    repo = tmp_path / "app"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(["git", "-C", str(repo), "remote", "add", "origin",
+                    "https://github.com/acme/app.git"], check=True)
+    (repo / "q.graphql").write_text("query { x }")
+    env = {**os.environ, "AUTONOMY_SESSION": "auto-1", "GRAPH_API": dash.url,
+           "CROSSTALK_TOKEN": "bearer-1", "AUTONOMY_FETCH_ORIGIN_REPOS": "acme/app"}
+    r = subprocess.run([sys.executable, str(BROKER_SRC), "api", "graphql", "-F", "query=@q.graphql",
+                        "--input", "-"], cwd=repo, env=env, input=b"{\"a\":1}",
+                       capture_output=True, timeout=30)
+    dash.server.shutdown()
+    assert (r.returncode, r.stdout, r.stderr) == (3, b"\x00out\n", b"err\n")
+    (req,) = dash.requests
+    assert req["path"] == "/api/worktrees/auto-1/app/gh" and req["auth"] == "Bearer bearer-1"
+    body = req["body"]
+    assert body["argv"] == ["api", "graphql", "-F", "query=@q.graphql", "--input", "-"]
+    assert {k: base64.b64decode(v) for k, v in body["files"].items()} == {
+        "q.graphql": b"query { x }", "-": b"{\"a\":1}"}
+    assert Path(body["toplevel"]).resolve() == repo.resolve()
+
+
+def test_gh_broker_runs_help_and_version_locally(tmp_path):
+    real = tmp_path / "real-gh"
+    _write_exec(real, '#!/bin/sh\necho "local $*"\n')
+    env = {**os.environ, "AUTONOMY_REAL_GH": str(real), "GRAPH_API": "http://127.0.0.1:9"}
+    for args in (["--version"], ["pr", "view", "--help"]):
+        r = subprocess.run([sys.executable, str(BROKER_SRC), *args], env=env, capture_output=True,
+                           text=True, timeout=30)
+        assert r.stdout == f"local {' '.join(args)}\n"
