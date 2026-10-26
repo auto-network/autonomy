@@ -3162,3 +3162,33 @@ def test_codex_interactive_takes_its_first_message_as_the_launch_prompt(
     fresh, resumed = captured_run[0], captured_run[1]
     assert fresh[-1] == message
     assert resumed[-3:] == ["resume", "12345678-1234-1234-1234-123456789abc", message]
+
+
+def test_fetch_origin_repos_only_owners_mapped_in_the_org(monkeypatch):
+    """Only a repository whose owner has an autonomy.github.credential row in
+    the workspace's org is redirected (auto-cn88i): an unmapped owner, such as
+    a public repository read anonymously today, keeps plain git."""
+    from types import SimpleNamespace as NS
+    from agents.capabilities.github import service
+
+    asked = []
+
+    def entry(owner, *, org):
+        asked.append((owner, org))
+        if (owner, org) == ("autonomy-sandbox", "autonomy"):
+            return "autonomy:github.token.autonomy-sandbox"
+        raise service.GithubCredentialError(f"no GitHub credential is mapped for {owner!r}", owner=owner)
+
+    monkeypatch.setattr(service, "github_credential_entry", entry)
+    repos = (NS(host="github.com", repo="autonomy-sandbox/sandbox-app"),
+             NS(host="github.com", repo="operator-gh/blindhash"),
+             NS(host="GitHub.com", repo="autonomy-sandbox/other"),
+             NS(host="gitlab.com", repo="autonomy-sandbox/mirror"),
+             NS(host=None, repo=None))
+    assert session_launcher.fetch_origin_repos(repos, "autonomy") == (
+        "autonomy-sandbox/sandbox-app", "autonomy-sandbox/other")
+    assert sorted(set(asked)) == [("autonomy-sandbox", "autonomy"), ("operator-gh", "autonomy")]
+    assert session_launcher.fetch_origin_repos(repos[1:2], "autonomy") == ()
+    assert session_launcher.github_redirect_env(session_launcher.fetch_origin_repos(repos[1:2], "autonomy")) == {}
+    # another org's mapping does not count
+    assert session_launcher.fetch_origin_repos(repos[:1], "blindhash") == ()

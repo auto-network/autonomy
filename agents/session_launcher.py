@@ -148,6 +148,32 @@ GITHUB_SESSION_TOOLS = ("push-signed", "fetch-origin", "git-remote-autonomy-dash
 #: Workspace env names that carry a GitHub credential into a session today
 #: (the Anchore workspaces, until auto-7xl03 removes them).
 GITHUB_CREDENTIAL_ENV = ("GH_TOKEN", "GITHUB_TOKEN")
+def fetch_origin_repos(repos, org: str | None) -> tuple[str, ...]:
+    """The workspace's GitHub repositories (``RepoMount``) that fetch-origin can
+    serve: those whose owner has an ``autonomy.github.credential`` row in
+    *org*. Only the mapping is checked, not the vault, so a cold vault gives a
+    clear fetch-origin error rather than silently restoring direct git. An
+    unmapped owner (a public repository read anonymously today) keeps plain git.
+    """
+    from agents.capabilities.github.service import GithubCredentialError, github_credential_entry
+
+    mapped: dict[str, bool] = {}
+    out = []
+    for r in repos or ():
+        if (getattr(r, "host", None) or "").lower() != "github.com" or not getattr(r, "repo", None):
+            continue
+        owner = r.repo.strip("/").split("/", 1)[0]
+        if owner not in mapped:
+            try:
+                github_credential_entry(owner, org=org)
+                mapped[owner] = True
+            except GithubCredentialError:
+                mapped[owner] = False
+        if mapped[owner]:
+            out.append(r.repo)
+    return tuple(out)
+
+
 def github_redirect_env(repos) -> dict[str, str]:
     """Session git configuration, as environment (GIT_CONFIG_COUNT/KEY/VALUE),
     sending the workspace's own GitHub repositories (``owner/name`` slugs) to

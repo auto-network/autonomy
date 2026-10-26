@@ -80,7 +80,7 @@ from agents.dispatch_db import (
     get_consecutive_failures, reset_circuit_breaker,
     record_worktree_merge_run, mark_run_cancelling, record_run_cancelled,
 )
-from agents.session_launcher import launch_session
+from agents.session_launcher import fetch_origin_repos, launch_session
 from agents import workspace_settings
 from agents.primer_renderer import render_workspace_primer
 from agents.workspace_manager import (
@@ -10333,8 +10333,8 @@ def _run_project_session_start(job: LifecycleJob, writer: SessionLifecycleStateW
             vault_links=getattr(proj, "vault_links", ()),
             carried=carried,
             selection_out=selection,
-            github_repos=tuple(r.repo for r in getattr(proj, "repos", ())
-                               if (r.host or "").lower() == "github.com" and r.repo),
+            github_repos=fetch_origin_repos(getattr(proj, "repos", ()),
+                                            getattr(proj, "graph_project", None)),
         )
         carried = None
         if selection:
