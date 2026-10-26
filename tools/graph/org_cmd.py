@@ -116,49 +116,100 @@ def _read_personal_password(args) -> str | None:
     return os.environ.get("AUTONOMY_PERSONAL_PASSWORD")
 
 
-def cmd_org_create(args) -> None:
-    identity_payload = None
-    if args.identity:
-        identity_payload = _read_payload_file(args.identity)
-    password = _read_personal_password(args)
-    if not password:
-        # Creation IS the founding ceremony (auto-nixfv): the personal
-        # password authorizes founding and seals the org key. There is no
-        # unfounded creation path from the CLI.
-        print(
-            "Error: the personal-identity password is required — pass "
-            "--password-stdin, --password-fd <n>, or set "
-            "AUTONOMY_PERSONAL_PASSWORD (creation founds the ledger and "
-            "seals the org key)",
-            file=sys.stderr,
-        )
-        sys.exit(2)
-    from tools.network.idkit.armor import ArmorPassphraseError
+#: One held GET per iteration; the server caps the hold at 60 s.
+_WAIT_SECONDS = 55
 
+
+def _refusal(exc) -> str:
+    """The dashboard's own reason for an HTTP refusal."""
     try:
-        result = org_ops.create_org_with_identity(
-            args.slug,
-            password,
-            type_=args.type,
-            identity_payload=identity_payload,
-        )
-    except ArmorPassphraseError:
-        print(
-            "Error: the personal password is incorrect; nothing was created",
-            file=sys.stderr,
-        )
+        body = json.loads(exc.read() or b"{}")
+    except Exception:
+        body = {}
+    return body.get("detail") or body.get("error") or f"HTTP {exc.code}"
+
+
+def cmd_org_create(args) -> None:
+    """Queue an ``org_create`` Central approval and wait for the organization.
+
+    There is one way an organization is created: the operator approves this
+    request in Central and their dashboard runs the creation path onboarding
+    uses (founding.js ``createOrganization``) -- store, personal-root
+    ceremony, founding, storage delegate, registration. No
+    password reaches this command. It returns once the organization is on
+    this machine (created here, or delivered by fleet sync from the
+    dashboard that approved it), printing the founding.
+    """
+    import time
+    import urllib.error
+
+    from .link_cmd import _api_request, _dash_base
+
+    request: dict = {"slug": args.slug, "type": args.type}
+    if args.identity:
+        request["identity"] = _read_payload_file(args.identity)
+    try:
+        created = _api_request("POST", "/api/approvals",
+                               body={"kind": "org_create", "request": request})
+    except urllib.error.HTTPError as exc:
+        print(f"Error: the dashboard refused the request: {_refusal(exc)}",
+              file=sys.stderr)
         sys.exit(2)
-    except OrgExistsError as e:
-        print(f"Error: {e}", file=sys.stderr)
+    except urllib.error.URLError as exc:
+        print(f"Error: cannot reach the dashboard at {_dash_base()}: {exc.reason}",
+              file=sys.stderr)
+        sys.exit(2)
+    approval_id = created.get("id")
+    if not approval_id:
+        print("Error: the dashboard returned no approval id", file=sys.stderr)
+        sys.exit(2)
+    print(f"  approval {approval_id} queued — waiting for the operator to approve "
+          f"creating {args.slug!r} in Central (Ctrl-C withdraws it)", file=sys.stderr)
+
+    result = None
+    try:
+        while result is None:
+            try:
+                state = _api_request(
+                    "GET", f"/api/approvals/{approval_id}?wait={_WAIT_SECONDS}")
+            except urllib.error.HTTPError as exc:
+                if exc.code < 500:
+                    print(f"Error: the dashboard refused the wait: {_refusal(exc)}",
+                          file=sys.stderr)
+                    sys.exit(2)
+                time.sleep(2)  # a dashboard reloading answers 5xx for a moment
+                continue
+            except (urllib.error.URLError, OSError):
+                time.sleep(2)
+                continue
+            result = state.get("result")
+    except KeyboardInterrupt:
+        try:
+            _api_request("POST", f"/api/approvals/{approval_id}/cancel", body={})
+            how = "the request was withdrawn"
+        except urllib.error.HTTPError as exc:
+            how = ("it was already approved; the organization is being created"
+                   if exc.code == 409 else "the request could not be withdrawn")
+        except Exception:
+            how = "the request could not be withdrawn"
+        print(f"  interrupted; {how}", file=sys.stderr)
+        sys.exit(130)
+
+    if not result.get("approved"):
+        print(f"Error: the request was {result.get('outcome') or 'declined'}; "
+              "nothing was created", file=sys.stderr)
         sys.exit(1)
-    except OrgError as e:
-        print(f"Error: {e}", file=sys.stderr)
+    execution = result.get("execution") or {}
+    if not execution.get("ok"):
+        print(f"Error: {execution.get('error') or 'the organization was not created'}",
+              file=sys.stderr)
         sys.exit(2)
-    print(json.dumps(result.to_dict(), indent=2))
-    ref = result.org
+    founding = {"org": execution["org"], "identity": execution["identity"]}
+    print(json.dumps(founding, indent=2))
+    ref, identity = founding["org"], founding["identity"]
     print(
-        f"  ✓ Org founded: {ref.slug}  id={ref.id[:11]}  "
-        f"genesis={result.genesis_id[:12]}  root={result.root_pub[:12]}"
+        f"  ✓ Org founded: {ref['slug']}  id={ref['id'][:11]}  "
+        f"genesis={identity['genesis_id'][:12]}  root={identity['root_pub'][:12]}"
     )
 
 
@@ -271,25 +322,20 @@ def attach_org_subparser(sub) -> None:
     p_show.set_defaults(func=cmd_org_show)
 
     # create
-    p_create = org_sub.add_parser("create", help="Create a new org DB")
+    p_create = org_sub.add_parser(
+        "create",
+        help="Create an organization: queues a Central approval; the operator's "
+             "approval runs the creation, no password here",
+    )
     p_create.add_argument("slug")
     p_create.add_argument(
         "--type", default="shared", choices=VALID_ORG_TYPES,
-        help="Org type (default: shared)",
+        help="Org type (default: shared; the approval founds shared "
+             "organizations and refuses the others with the reason)",
     )
     p_create.add_argument(
         "--identity",
-        help="Optional path to JSON/YAML payload to seed autonomy.org#1",
-    )
-    p_create.add_argument(
-        "--password-stdin", action="store_true",
-        help="Read the personal-identity password from stdin (first line). "
-             "Creation is the founding ceremony; the password is required "
-             "(or --password-fd / AUTONOMY_PERSONAL_PASSWORD).",
-    )
-    p_create.add_argument(
-        "--password-fd", type=int, default=None,
-        help="Read the personal-identity password from this file descriptor.",
+        help="Optional path to a JSON/YAML autonomy.org#1 payload (name, color, ...)",
     )
     p_create.set_defaults(func=cmd_org_create)
 

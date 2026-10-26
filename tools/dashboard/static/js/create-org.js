@@ -44,17 +44,6 @@
     });
   }
 
-  async function _fetchJson(url, opts) {
-    var resp = await fetch(url, opts);
-    var body = await resp.json().catch(function () { return {}; });
-    if (!resp.ok) {
-      var err = new Error(body.error || ('request failed: ' + url));
-      err.status = resp.status;
-      throw err;
-    }
-    return body;
-  }
-
   // ── markup (design fe06a4a3/2bed959b, verbatim classes + copy) ─────
 
   var _ICON_PENCIL =
@@ -324,26 +313,20 @@
     try {
       var identity = { name: S.name.trim(), color: S.color, type: 'shared' };
       if (S.icon) identity.favicon = S.icon;
-      var shell = await _fetchJson('/api/orgs', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ slug: slug, type: 'shared', identity: identity }),
+      var ceremony = await Promise.all([
+        import('./ceremony/founding.js'),
+        import('./ceremony/open-root.js'),
+      ]);
+      var created = await ceremony[0].createOrganization({
+        slug: slug,
+        type: 'shared',
+        identity: identity,
+        openRoot: ceremony[1].openRoot,
+        transport: { fetch: function (route, options) { return fetch(route, options); } },
       });
-      if (shell.founded === false) {
-        var ceremony = await Promise.all([
-          import('./ceremony/founding.js'),
-          import('./ceremony/open-root.js'),
-        ]);
-        var founded = await ceremony[0].foundExistingOrganizationShell({
-          org: slug,
-          orgId: shell.org.id,
-          storageDelegatePolicy: shell.storage_delegate_policy,
-          openRoot: ceremony[1].openRoot,
-          transport: { fetch: function (route, options) { return fetch(route, options); } },
-        });
-        S.setup = founded && founded.setup ? founded.setup : null;
-      }
+      S.setup = created.setup;
       S.slug = slug;
-      S.orgId = shell.org.id;
+      S.orgId = created.org.id;
       S.busy = false;
       S.phase = 'done';
       window.dispatchEvent(new Event('autonomy:orgs-changed'));

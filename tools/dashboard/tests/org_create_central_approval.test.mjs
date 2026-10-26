@@ -1,0 +1,113 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createRequire} from 'node:module';
+import {openOrgCreateCentralApproval, orgCreateReviewState, orgCreateFacts} from '../static/js/components/org-create-central-approval.js';
+import {setCachedConfirmDelayForTest} from '../static/js/components/approval-experiment.js';
+// The 1.5s green-Authorize cancel window is exercised in approval_dialog.test.mjs.
+setCachedConfirmDelayForTest(1);
+const {JSDOM}=createRequire(import.meta.url)('jsdom');
+let dom,calls,result,order,ceremony,afterGrant,existsHere;
+const q=s=>document.querySelector('[data-testid=approval-dialog]')?.shadowRoot.querySelector(s);
+const tick=()=>new Promise(r=>setTimeout(r,10));
+async function until(fn){for(let n=0;n<250&&!fn();n++)await tick();assert.ok(fn(),q('#result-title')?.textContent+' / '+q('#error')?.textContent);}
+const ORG_ID='0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b';
+const review={title:'Create an organization',detail:'',requester_label:'auto-1014-021716 · Idea board',
+  name:'Ember',slug:'ember',type:'shared',org_id:ORG_ID,identity:{name:'Ember',color:'#2D7DD2'}};
+const item=(actions=['granted','declined'])=>({id:'C',actions,safeReview:review});
+test.beforeEach(()=>{
+  dom=new JSDOM('<body></body>',{url:'https://example.test'});global.window=dom.window;global.document=dom.window.document;
+  window.matchMedia=()=>({matches:false});window.Element.prototype.getAnimations=()=>[];window.Element.prototype.animate=()=>({cancel(){}});
+  calls=[];order=[];result=null;afterGrant={state:'awaiting'};existsHere=false;
+  global.fetch=async(url,options)=>{
+    calls.push({url:String(url),options});
+    const reply=body=>({ok:true,status:200,json:async()=>body});
+    if(String(url).startsWith('/api/session/'))return reply({project:'personal-idea-board',session_id:'auto-1014-021716'});
+    if(String(url).startsWith('/api/orgs/'))return existsHere?reply({org:{slug:'ember'}}):{ok:false,status:404,json:async()=>({error:'not found'})};
+    if(options?.method==='POST'){const b=JSON.parse(options.body);order.push('decision:'+b.outcome);if(b.outcome==='granted')result=afterGrant;return reply({resolution:{outcome:b.outcome}});}
+    return reply({review:{application_result:result}});
+  };
+  ceremony={
+    createOrganization:async(args)=>{
+      order.push('create');ceremony.args=args;
+      await args.openRoot({});
+      return {org:{id:ORG_ID,slug:'ember'},founded:{},setup:null};
+    },
+    openRoot:async(args)=>{order.push('openRoot');ceremony.rootArgs=args;return {seed:new Uint8Array(32)};},
+  };
+});
+test.afterEach(()=>{document.querySelector('[data-testid=approval-dialog]')?.remove();dom.window.close();});
+const posts=()=>calls.filter(c=>c.options?.method==='POST').map(c=>JSON.parse(c.options.body));
+
+test('the review names the organization, its short name and the founding owner',async()=>{
+  await openOrgCreateCentralApproval(item(),{ceremony});
+  assert.equal(q('#title').textContent,'Create this organization?');
+  assert.equal(q('#requester-name').textContent,'auto-1014-021716 · Idea board');
+  assert.equal(q('#requester-link').getAttribute('href'),'/session/personal-idea-board/auto-1014-021716');
+  assert.match(q('#facts').textContent,/OrganizationEmber/);
+  assert.match(q('#facts').textContent,/Short nameember/);
+  assert.match(q('#facts').textContent,/Founding ownerYou/);
+  assert.match(q('#consequence').textContent,/every machine in your fleet/);
+  assert.deepEqual(order,[],'opening the review decides and creates nothing');
+});
+
+test('authorize records the Grant first, then runs the one creation path with the frozen request',async()=>{
+  await openOrgCreateCentralApproval(item(),{ceremony});q('#primary').click();
+  await until(()=>q('#result-title').textContent==='Organization created');
+  assert.deepEqual(order,['decision:granted','create','openRoot']);
+  assert.deepEqual(posts(),[{outcome:'granted',decision:{}}]);
+  const a=ceremony.args;
+  assert.equal(a.slug,'ember');assert.equal(a.type,'shared');assert.equal(a.orgId,ORG_ID);
+  assert.deepEqual(a.identity,{name:'Ember',color:'#2D7DD2'});
+  assert.equal(a.approvalId,'C');
+  assert.equal(ceremony.rootArgs.title,'Create this organization');
+});
+
+test('a creation that fails after the Grant is shown to the operator',async()=>{
+  let fail=true;const create=ceremony.createOrganization;
+  ceremony.createOrganization=async(args)=>{if(fail){order.push('create-failed');throw new Error('registry unreachable');}return create(args);};
+  await openOrgCreateCentralApproval(item(),{ceremony});q('#primary').click();
+  await until(()=>/registry unreachable/.test(q('#error')?.textContent||''));
+  assert.deepEqual(order,['decision:granted','create-failed']);
+});
+
+test('a Grant recorded first on another machine creates nothing here',async()=>{
+  afterGrant={state:'elsewhere'};
+  await openOrgCreateCentralApproval(item(),{ceremony});q('#primary').click();
+  await until(()=>/another machine/.test(q('#error')?.textContent||''));
+  assert.deepEqual(order,['decision:granted']);
+});
+
+test('an approval granted elsewhere offers nothing to authorize',async()=>{
+  result={state:'elsewhere'};
+  await openOrgCreateCentralApproval(item([]),{ceremony});
+  assert.equal(q('#primary').disabled,true);
+  assert.match(q('#review-unavailable').textContent,/another machine/);
+});
+
+test('a name taken on this machine is said before deciding, and can only be declined',async()=>{
+  existsHere=true;
+  await openOrgCreateCentralApproval(item(),{ceremony});
+  assert.equal(q('#primary').disabled,true);
+  assert.match(q('#review-unavailable').textContent,/already exists on this machine/);
+  q('#secondary').click();q('#primary').click();
+  await until(()=>q('#result-title').textContent==='Request declined');
+  assert.deepEqual(posts(),[{outcome:'declined',decision:{}}]);
+});
+
+test('decline records a decline and creates nothing',async()=>{
+  await openOrgCreateCentralApproval(item(),{ceremony});q('#secondary').click();q('#primary').click();
+  await until(()=>q('#result-title').textContent==='Request declined');
+  assert.deepEqual(posts(),[{outcome:'declined',decision:{}}]);
+  assert.ok(!order.includes('create'));
+});
+
+test('states: founded is final, granted-but-not-founded can be created again',async()=>{
+  assert.equal(orgCreateReviewState({state:'founded'},[],null).unavailable,'Created.');
+  assert.equal(orgCreateReviewState({state:'awaiting'},[],{outcome:'granted'}).unavailable,'');
+  assert.equal(orgCreateReviewState(null,[],{outcome:'declined'}).unavailable,'This request is no longer available.');
+  assert.equal(orgCreateReviewState(null,['granted','declined'],null).unavailable,'');
+  assert.deepEqual(orgCreateFacts({slug:'ember'})[0],['Organization','ember']);
+  result={state:'founded'};
+  await openOrgCreateCentralApproval(item([]),{ceremony});
+  assert.equal(q('#primary').disabled,true);
+});

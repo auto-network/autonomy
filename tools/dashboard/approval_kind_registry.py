@@ -385,6 +385,12 @@ _PRODUCTION_ROWS = (
     ("github_write", "github", RequesterPolicy.SESSION_PRINCIPAL,
      AuthorityRequirement.OPERATOR_SESSION,
      ApprovalExpiryPolicy(ExpiryMode.FIXED, fixed_seconds=3600)),
+    # A session asks to create an organization (`graph org create`); the
+    # operator's approval runs the one creation path, whose personal-root
+    # ceremony founds it (tools/dashboard/org_create_central.py). NEVER
+    # expires: the session waits until the operator gets to it.
+    ("org_create", "organizations", RequesterPolicy.SESSION_PRINCIPAL,
+     AuthorityRequirement.PERSONAL_ROOT, ApprovalExpiryPolicy(ExpiryMode.NEVER)),
 )
 
 

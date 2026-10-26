@@ -22895,7 +22895,7 @@ async def api_orgs_show(request):
 
 
 async def api_orgs_create(request):
-    """POST /api/orgs — body: {slug, type?, identity?}.
+    """POST /api/orgs — body: {slug, type?, identity?, org_id?, approval_id?}.
 
     Creates the organization SHELL only, and never takes a passphrase
     (I1, auto-jdba4): the org root is generated and the four founding
@@ -22918,9 +22918,26 @@ async def api_orgs_create(request):
         return JSONResponse({"error": "slug required"}, status_code=400)
     type_ = body.get("type", "shared")
     identity_payload = body.get("identity")
+    org_id = body.get("org_id")
+    if org_id is not None:
+        # Only an org_create approval names the id: its Grant must be for
+        # exactly this organization and must have been recorded on THIS
+        # machine, so one approval founds at most one organization fleet-wide.
+        # Onboarding sends no id and the id is minted here.
+        from tools.dashboard import attention_routes
+        from tools.dashboard.org_create_central import OrgCreateRefused
+
+        desk = attention_routes.approval_runtime().org_create_desk
+        try:
+            if desk is None:
+                raise OrgCreateRefused("organization approvals are unavailable")
+            desk.authorize_founding(body.get("approval_id"), slug, org_id,
+                                    type_, identity_payload)
+        except OrgCreateRefused as e:
+            return JSONResponse({"error": str(e)}, status_code=409)
     try:
         ref = org_ops.create_org_shell(
-            slug, type_=type_, identity_payload=identity_payload,
+            slug, type_=type_, identity_payload=identity_payload, org_id=org_id,
         )
     except org_ops.OrgExistsError as e:
         return JSONResponse({"error": str(e)}, status_code=409)

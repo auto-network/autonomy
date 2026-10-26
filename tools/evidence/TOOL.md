@@ -71,8 +71,10 @@ password that secures nothing:
   scratch root, plus `AUTONOMY_REFUSE_REAL_DATA_FALLBACK=1` so an unset store
   raises instead of touching real data;
 - `AUTONOMY_NETWORK_REGISTRY_URL` pointed at the local registry;
-- identity + org provisioned headlessly (personal identity Setting with an
-  armored root, then `org_ops.create_org_with_identity`), a note created via
+- identity provisioned headlessly (personal identity Setting with an armored
+  root) and the organization created through the one creation path
+  (`graph org create`, approved in Central — the password-driven
+  `create_org_with_identity` this step used is gone), a note created via
   `tools.graph.ops.create_note`, and `static/tailwind.css` built or copied in
   (it is a gitignored build artifact; a worktree serves a placeholder).
 

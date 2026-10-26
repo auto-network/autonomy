@@ -114,3 +114,64 @@ def test_typed_name_resolves_after_create_even_if_resolved_before(client):
     })
     assert r.status_code == 201, r.text
     assert resolve_org_identity("windows-test-org")["name"] == "Windows Test Org"
+
+
+ORG_ID = "0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b"
+
+
+class _Desk:
+    """The org_create desk's founding check, as a stub: the approval
+    semantics are tested in test_org_create_central.py."""
+
+    def __init__(self, refusal=None):
+        self.refusal, self.calls = refusal, []
+
+    def authorize_founding(self, *args):
+        from tools.dashboard.org_create_central import OrgCreateRefused
+        self.calls.append(args)
+        if self.refusal:
+            raise OrgCreateRefused(self.refusal)
+
+
+@pytest.fixture
+def desk(monkeypatch):
+    from types import SimpleNamespace
+    from tools.dashboard import attention_routes
+
+    stub = _Desk()
+    monkeypatch.setattr(attention_routes, "approval_runtime",
+                        lambda: SimpleNamespace(org_create_desk=stub))
+    return stub
+
+
+def test_an_approved_founding_gets_the_frozen_id(client, desk):
+    """createOrganization passes the id and approval an org_create Grant froze."""
+    r = client.post("/api/orgs", json={"slug": "ember", "org_id": ORG_ID,
+                                       "approval_id": "central-abc"})
+    assert r.status_code == 201, r.text
+    assert r.json()["org"]["id"] == ORG_ID
+    assert org_ops.get_org("ember").id == ORG_ID
+    assert desk.calls == [("central-abc", "ember", ORG_ID, "shared", None)]
+
+
+def test_an_id_without_an_approval_granted_here_creates_nothing(client, desk):
+    desk.refusal = "this organization is founded on another machine"
+    r = client.post("/api/orgs", json={"slug": "ember", "org_id": ORG_ID,
+                                       "approval_id": "central-abc"})
+    assert r.status_code == 409
+    assert "another machine" in r.json()["error"]
+    assert org_ops.get_org("ember") is None
+
+
+def test_malformed_org_id_is_400(client, desk):
+    r = client.post("/api/orgs", json={"slug": "ember", "org_id": "not-a-uuid",
+                                       "approval_id": "central-abc"})
+    assert r.status_code == 400
+    assert org_ops.get_org("ember") is None
+
+
+def test_org_id_conflicting_with_an_existing_store_is_409(client, desk):
+    assert client.post("/api/orgs", json={"slug": "ember"}).status_code == 201
+    r = client.post("/api/orgs", json={"slug": "ember", "org_id": ORG_ID,
+                                       "approval_id": "central-abc"})
+    assert r.status_code == 409

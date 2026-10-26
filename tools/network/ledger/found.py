@@ -18,9 +18,9 @@ membership projection (pin 6).
 
 ``kem_seed`` is optional at this primitive layer, but auto-uh2dp closes
 the contract §5 founder allowance at the production callers: the headless
-founding (``org_ops.create_org_with_identity`` and the retrofit) ALWAYS
-supply a seed, so the founder claim carries a persona-signed
-PersonaKemCredential and the founder has a grant address the moment a
+founding (``org_ops.retrofit_found_ledgers``) ALWAYS supplies a seed, as
+the browser founding (founding.js ``buildFoundingBatch``) does, so the
+founder claim carries a persona-signed PersonaKemCredential and the founder has a grant address the moment a
 later member advances the state after an access contraction. When the
 seed is omitted the claim is credential-free (still exercised by the
 ``kem_seed=None`` unit path and the not-yet-converted JS founding client,

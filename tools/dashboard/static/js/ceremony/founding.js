@@ -703,7 +703,59 @@ async function foundExistingOrganizationShell({
   }
 }
 
+/**
+ * Create an organization: the one path every caller takes (onboarding, the
+ * Welcome page, and the Central org_create approval).
+ *
+ * The server creates the organization's store and stable id
+ * (POST /api/orgs, which takes no secret), then the founding runs here in
+ * the operator's browser exactly as foundExistingOrganizationShell does it.
+ * ``orgId`` is the id the store must carry when the caller already holds one
+ * (an org_create approval froze it at request time; ``approvalId`` names
+ * that approval, which the server checks was granted here); absent, the
+ * server mints it.
+ * Throws with ``status`` set when the server refuses the store (409: the
+ * name is taken).
+ */
+async function createOrganization({
+  slug, type = 'shared', identity, orgId, approvalId, openRoot, transport, now,
+}) {
+  if (!transport || typeof transport.fetch !== 'function') {
+    throw new Error('transport adapter is missing method fetch');
+  }
+  const request = { slug, type };
+  if (identity) request.identity = identity;
+  if (orgId) { request.org_id = orgId; request.approval_id = approvalId; }
+  const response = await transport.fetch('/api/orgs', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(request),
+  });
+  const shell = await responseJson(response);
+  if (!response.ok) {
+    const error = new Error(shell.error || `organization store refused with ${response.status}`);
+    error.status = response.status;
+    throw error;
+  }
+  if (orgId && shell.org?.id !== orgId) {
+    throw new Error('the organization store does not carry the requested id');
+  }
+  let founded = null;
+  if (shell.founded === false) {
+    founded = await foundExistingOrganizationShell({
+      org: slug,
+      orgId: shell.org.id,
+      storageDelegatePolicy: shell.storage_delegate_policy,
+      openRoot,
+      transport,
+      now,
+    });
+  }
+  return { org: shell.org, founded, setup: founded?.setup || null };
+}
+
 export {
+  createOrganization,
   buildFoundingBatch,
   buildPersonaKemCredential,
   deriveKemSeed,

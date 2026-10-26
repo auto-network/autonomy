@@ -7,7 +7,6 @@ against a real on-disk org root (redirected via ``AUTONOMY_ORGS_DIR``).
 """
 
 from __future__ import annotations
-from tools.network.idkit.root_factor_policy import mint_password_armor
 
 import io
 import json
@@ -56,33 +55,23 @@ def orgs_root(tmp_path, monkeypatch):
     root = tmp_path / "data" / "orgs"
     monkeypatch.setenv("AUTONOMY_ORGS_DIR", str(root))
     monkeypatch.delenv("GRAPH_API", raising=False)
-    # Creation IS the founding ceremony (auto-nixfv): enroll a throwaway
-    # personal identity and supply its password through the env source so
-    # every `org create` below founds its ledger transparently.
     # No GRAPH_DB pin: explicit-org settings resolution must route to the
     # per-org tree — a pin silently swallows those writes (73bad14e) and,
     # under the fail-loud resolver, conflicts. delenv guards ambient leaks.
     monkeypatch.delenv("GRAPH_DB", raising=False)
-    monkeypatch.setenv("AUTONOMY_PERSONAL_PASSWORD", "cli-test-password")
-    from tools.graph import settings_ops
-    from tools.graph.schemas.personal_identity import PERSONAL_IDENTITY_SET_ID
-    from tools.network.idkit import KeyPair
-
-    owner = KeyPair.generate()
-    with settings_ops.identity_write_context():
-        settings_ops.upsert_by_key(
-            PERSONAL_IDENTITY_SET_ID, 1, "default",
-            {
-                "armored_private_key": mint_password_armor(
-                    owner, "cli-test-password", iterations=10_000
-                ),
-                "root_pub": owner.public_hex,
-                "display_name": "CLI Test",
-                "created_at": "2026-07-26T00:00:00Z",
-            },
-            org=None,
-        )
+    # Every machine holds its operator's personal store.
+    from tools.graph.db import GraphDB
+    root.mkdir(parents=True)
+    GraphDB.create_org_db("personal", type_="personal", path=root.parent / "personal.db").close()
     return root
+
+
+def _make(slug: str, *, type_: str = "shared", identity: str | None = None) -> None:
+    """An org store for the list/show/rename/remove commands. Creation itself
+    is the org_create approval (tests/test_org_cmd_create.py); these commands
+    act on whatever store exists."""
+    payload = json.loads(open(identity).read()) if identity else None
+    org_ops.create_org(slug, type_=type_, identity_payload=payload)
 
 
 def _run_cli(argv: list[str]) -> tuple[int, str, str]:
@@ -105,9 +94,7 @@ def _run_cli(argv: list[str]) -> tuple[int, str, str]:
 
 
 def test_org_list_fresh_tree_shows_only_personal(orgs_root):
-    """A fresh orgs tree is never listably empty: caller-scope settings
-    resolution materializes personal.db on first touch, so the honest
-    baseline is exactly one row — personal — and no shared orgs."""
+    """A fresh machine lists exactly its personal store and no shared orgs."""
     rc, out, _ = _run_cli(["org", "list"])
     assert rc == 0
     lines = [l for l in out.splitlines() if l.strip() and not set(l) <= set("─ ")]
@@ -125,30 +112,27 @@ def test_org_create_requires_slug(orgs_root):
     assert rc != 0
 
 
-# ── functional create / list / show ────────────────────────
+# ── list / show ─────────────────────────────────────────
 
 
-def test_create_then_list(orgs_root, stub_org_schema):
-    rc, out, err = _run_cli(["org", "create", "anchore"])
-    assert rc == 0, err
-    assert (orgs_root / "anchore.db").exists()
+def test_list_shows_org(orgs_root, stub_org_schema):
+    _make("anchore")
     rc, out, _ = _run_cli(["org", "list"])
     assert rc == 0
     assert "anchore" in out
 
 
-def test_create_then_show(orgs_root, stub_org_schema):
-    _run_cli(["org", "create", "anchore"])
+def test_show_org_without_identity(orgs_root, stub_org_schema):
+    _make("anchore")
     rc, out, err = _run_cli(["org", "show", "anchore"])
     assert rc == 0, err
     detail = json.loads(out)
     assert detail["org"]["slug"] == "anchore"
     assert detail["org"]["type"] == "shared"
-    # No identity authored yet — bare create skips seed (no --identity flag).
     assert detail["identity"] is None
 
 
-def test_create_with_identity_seeds_setting(orgs_root, stub_org_schema, tmp_path):
+def test_show_org_with_identity(orgs_root, stub_org_schema, tmp_path):
     payload_file = tmp_path / "id.json"
     payload_file.write_text(json.dumps({
         "name": "Anchore",
@@ -157,10 +141,7 @@ def test_create_with_identity_seeds_setting(orgs_root, stub_org_schema, tmp_path
         "favicon": "/static/orgs/anchore.png",
         "type": "shared",
     }))
-    rc, _, err = _run_cli([
-        "org", "create", "anchore", "--identity", str(payload_file),
-    ])
-    assert rc == 0, err
+    _make("anchore", identity=str(payload_file))
     rc, out, err = _run_cli(["org", "show", "anchore"])
     assert rc == 0, err
     detail = json.loads(out)
@@ -169,31 +150,11 @@ def test_create_with_identity_seeds_setting(orgs_root, stub_org_schema, tmp_path
     assert detail["identity"]["publication_state"] == "canonical"
 
 
-def test_create_personal_type(orgs_root, stub_org_schema):
-    rc, _, err = _run_cli(["org", "create", "scratch", "--type", "personal"])
-    assert rc == 0, err
-    ref = org_ops.get_org("scratch")
-    assert ref is not None
-    assert ref.type == "personal"
-
-
-def test_create_existing_slug_errors(orgs_root, stub_org_schema):
-    _run_cli(["org", "create", "anchore"])
-    rc, _, err = _run_cli(["org", "create", "anchore"])
-    assert rc != 0
-    assert "exists" in err.lower()
-
-
-def test_create_invalid_slug_errors(orgs_root):
-    rc, _, err = _run_cli(["org", "create", "bad/slug"])
-    assert rc != 0
-
-
 # ── remove ────────────────────────────────────────────────
 
 
 def test_remove_unreferenced(orgs_root, stub_org_schema):
-    _run_cli(["org", "create", "anchore"])
+    _make("anchore")
     rc, out, err = _run_cli(["org", "remove", "anchore"])
     assert rc == 0, err
     assert not (orgs_root / "anchore.db").exists()
@@ -207,8 +168,7 @@ def test_remove_missing_errors(orgs_root):
 
 def test_remove_refuses_when_referenced(orgs_root, stub_org_schema):
     """Settings keyed by the org's slug in a peer DB block removal."""
-    _run_cli(["org", "create", "anchore"])
-    _run_cli(["org", "create", "personal", "--type", "personal"])
+    _make("anchore")
     # Insert a Setting in personal.db keyed by 'anchore' to simulate
     # an operator override referencing the anchore org.
     import sqlite3
@@ -229,8 +189,7 @@ def test_remove_refuses_when_referenced(orgs_root, stub_org_schema):
 
 
 def test_remove_force_overrides_references(orgs_root, stub_org_schema):
-    _run_cli(["org", "create", "anchore"])
-    _run_cli(["org", "create", "personal", "--type", "personal"])
+    _make("anchore")
     import sqlite3
     conn = sqlite3.connect(str(orgs_root.parent / "personal.db"))
     conn.execute(
@@ -250,7 +209,7 @@ def test_remove_force_overrides_references(orgs_root, stub_org_schema):
 
 
 def test_rename_moves_file_and_preserves_uuid(orgs_root, stub_org_schema):
-    _run_cli(["org", "create", "anchore"])
+    _make("anchore")
     before = org_ops.get_org("anchore")
     rc, _, err = _run_cli(["org", "rename", "anchore", "anchore-prod"])
     assert rc == 0, err
@@ -264,9 +223,7 @@ def test_rename_moves_file_and_preserves_uuid(orgs_root, stub_org_schema):
 def test_rename_rewrites_identity_setting_key(orgs_root, stub_org_schema, tmp_path):
     payload_file = tmp_path / "id.json"
     payload_file.write_text(json.dumps({"name": "Anchore", "type": "shared"}))
-    _run_cli([
-        "org", "create", "anchore", "--identity", str(payload_file),
-    ])
+    _make("anchore", identity=str(payload_file))
     rc, _, err = _run_cli(["org", "rename", "anchore", "anchore-prod"])
     assert rc == 0, err
     detail = json.loads(_run_cli(["org", "show", "anchore-prod"])[1])
@@ -278,8 +235,8 @@ def test_rename_rewrites_identity_setting_key(orgs_root, stub_org_schema, tmp_pa
 
 
 def test_rename_to_existing_slug_errors(orgs_root, stub_org_schema):
-    _run_cli(["org", "create", "anchore"])
-    _run_cli(["org", "create", "anchore-prod"])
+    _make("anchore")
+    _make("anchore-prod")
     rc, _, err = _run_cli(["org", "rename", "anchore", "anchore-prod"])
     assert rc != 0
 

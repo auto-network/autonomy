@@ -116,3 +116,27 @@ def test_store_sealed_org_key_locked_once_founded(orgs):
         )
     with pytest.raises(org_ops.OrgExistsError):
         org_ops.store_sealed_org_key("anchore", blob)  # founded: refused
+
+
+ORG_ID = "0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b"
+
+
+def test_given_org_id_is_the_stores_id(orgs):
+    """The org_create approval froze the id; the store carries exactly it."""
+    ref = org_ops.create_org_shell("ember", org_id=ORG_ID)
+    assert ref.id == ORG_ID
+    assert org_ops.get_org("ember").id == ORG_ID
+    # A retry with the same id reuses the unfounded store.
+    assert org_ops.create_org_shell("ember", org_id=ORG_ID).id == ORG_ID
+
+
+def test_malformed_org_id_is_refused_before_anything_exists(orgs):
+    with pytest.raises(org_ops.OrgError, match="UUID"):
+        org_ops.create_org_shell("ember", org_id="ember")
+    assert org_ops.get_org("ember") is None
+
+
+def test_unfounded_store_under_another_id_is_a_conflict(orgs):
+    org_ops.create_org_shell("ember")
+    with pytest.raises(org_ops.OrgExistsError, match="another id"):
+        org_ops.create_org_shell("ember", org_id=ORG_ID)

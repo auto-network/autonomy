@@ -1,11 +1,10 @@
 """Where the persona record physically lands (auto-6n3we).
 
-Separate from ``test_org_create_ceremony`` because of the fixture, not the
-subject. That module sets ``GRAPH_DB``, which collapses every Setting into one
-database — ``org=<slug>`` and ``org=None`` both write there, and a read asking
-for one org returns rows stamped with whatever org it asked for. Under it, a
-scope assertion cannot distinguish the correct design from the broken one, so
-writing one there would be theatre.
+No ``GRAPH_DB`` pin here, deliberately. A pin collapses every Setting into
+one database — ``org=<slug>`` and ``org=None`` both write there, and a read
+asking for one org returns rows stamped with whatever org it asked for. Under
+it, a scope assertion cannot distinguish the correct design from the broken
+one, so writing one there would be theatre.
 
 These tests therefore run against real per-org database FILES and assert on
 the files themselves. That is the actual claim: the row belongs in personal.db
@@ -72,6 +71,32 @@ def orgs_env(tmp_path, monkeypatch):
     GraphDB.close_all_pooled()
 
 
+def _found(env, slug: str):
+    """Found *slug* with the server-side effects of the one creation path
+    (POST /api/orgs, org-key/sealed, ledger/found): store, sealed org key in
+    the org's database, founding ledger, persona record. The founding events
+    are signed here as the browser signs them (equivalence:
+    tests/test_ceremony_founding.py)."""
+    import time
+
+    from tools.network.ledger import LedgerStore, org_ledger_db_path
+    from tools.network.ledger.found import found_org_ledger
+    from tools.network.storagekit.credentials import derive_kem_seed
+
+    ref = org_ops.create_org_shell(slug, root=env.root)
+    org_root = KeyPair.generate()
+    with LedgerStore(org_ledger_db_path(slug, env.root)) as store:
+        founded = found_org_ledger(
+            store, org_id=ref.id, org_root=org_root,
+            personal_root_seed=env.personal_seed, now=int(time.time() * 1000),
+            kem_seed=derive_kem_seed(env.personal_seed),
+        )
+    org_ops._seal_org_root_setting(slug, org_root, env.personal_seed)
+    org_ops._record_persona_setting(
+        slug, founded.genesis_id, founded.founder_persona_pub, source="found")
+    return founded
+
+
 def _set_ids_in(db_path) -> list[str]:
     """Every set_id physically stored in one database file."""
     if not db_path.exists():
@@ -90,7 +115,7 @@ def test_the_persona_lands_in_personal_db_and_not_the_orgs_db(orgs_env):
     row exists somewhere" passes under the broken org-scoped design, which is
     exactly the design this row must not have.
     """
-    org_ops.create_org_with_identity("acme", PASSWORD, root=orgs_env.root)
+    _found(orgs_env, "acme")
 
     personal = _set_ids_in(orgs_env.orgs.parent / "personal.db")
     shared = _set_ids_in(orgs_env.orgs / "acme.db")
@@ -108,7 +133,7 @@ def test_the_org_root_key_still_goes_to_the_orgs_own_db(orgs_env):
     """The control. Without it, a bug routing EVERY write to personal.db
     would satisfy the assertion above and look like success.
     """
-    org_ops.create_org_with_identity("acme", PASSWORD, root=orgs_env.root)
+    _found(orgs_env, "acme")
 
     assert NETWORK_ORG_KEY_SET_ID in _set_ids_in(orgs_env.orgs / "acme.db")
     assert NETWORK_ORG_KEY_SET_ID not in _set_ids_in(orgs_env.orgs.parent / "personal.db")
@@ -121,7 +146,7 @@ def test_the_org_scoped_read_finds_no_persona(orgs_env):
     it — canonical rows are visible to peers — so this asserts absence, which
     that visibility cannot manufacture.
     """
-    result = org_ops.create_org_with_identity("acme", PASSWORD, root=orgs_env.root)
+    result = _found(orgs_env, "acme")
 
     # The set now declares @home("personal"), so an org-scoped READ resolves
     # to the home rather than refusing or missing — the read asymmetry. The
@@ -152,8 +177,8 @@ def test_two_orgs_get_two_rows_with_different_personas(orgs_env):
     """Per-genesis keying, and unlinkability, in one assertion: one personal
     seed across two orgs yields two rows whose personas differ.
     """
-    a = org_ops.create_org_with_identity("acme", PASSWORD, root=orgs_env.root)
-    b = org_ops.create_org_with_identity("brawn", PASSWORD, root=orgs_env.root)
+    a = _found(orgs_env, "acme")
+    b = _found(orgs_env, "brawn")
 
     rows = settings_ops.read_owned_set(NETWORK_PERSONA_SET_ID, org=None).members
     by_key = {m.key: m.payload for m in rows}

@@ -606,6 +606,7 @@ def create_org_shell(
     identity_payload: dict | None = None,
     identity_state: str = "canonical",
     root: Path | str | None = None,
+    org_id: str | None = None,
 ) -> OrgRef:
     """Create the organization SHELL for the browser founding ceremony (I1).
 
@@ -613,8 +614,9 @@ def create_org_shell(
     password, NO server-side founding, and NO key seal: the org root is
     generated and the four founding events are signed in the operator's browser,
     then folded via ``POST /api/network/ledger/found`` with the sealed org-key
-    submitted separately. The no-passphrase counterpart to
-    :func:`create_org_with_identity` (which founds server-side under a password).
+    submitted separately. It is the store step of the one creation path
+    (founding.js ``createOrganization``), used by onboarding and by the
+    ``org_create`` approval.
 
     Idempotent on an UN-FOUNDED shell (the two-step failure window, auto-jdba4):
     if the org already exists but its ledger has not been folded, the existing
@@ -622,18 +624,27 @@ def create_org_shell(
     whose ledger is already founded is a real conflict (:class:`OrgExistsError`).
     A failed founding therefore never strands a half-org that cannot be
     completed.
+
+    ``org_id`` (a UUID) is the stable id to create the shell under, when the
+    caller already holds one -- the ``org_create`` approval freezes it at
+    request time so its result names exactly this organization. Absent, the
+    id is minted here as before. An existing shell under another id is a
+    conflict, never reused.
     """
+    from tools.graph.db import _UUID_SLUG
     from tools.network.ledger.store import LedgerStore, org_ledger_db_path
 
     _validate_slug(slug)
     if type_ not in VALID_ORG_TYPES:
         raise OrgError(f"invalid type {type_!r}; valid: {VALID_ORG_TYPES}")
+    if org_id is not None and (not isinstance(org_id, str) or not _UUID_SLUG.match(org_id)):
+        raise OrgError("org_id must be a UUID")
 
     path = _slug_db_path(slug, root)
     if not path.exists():
         return create_org(
             slug, type_=type_, identity_payload=identity_payload,
-            identity_state=identity_state, root=root,
+            identity_state=identity_state, root=root, org_id=org_id,
         )
 
     # Existing org: reusable as a retry target only if its ledger is UN-FOUNDED.
@@ -651,12 +662,15 @@ def create_org_shell(
     existing = get_org(slug, root=root)
     if existing is None:
         raise OrgError(f"org shell {slug!r} vanished during shell-create")
+    if org_id is not None and existing.id != org_id:
+        raise OrgExistsError(f"org {slug} already exists under another id")
     return existing
 
 
 @dataclass(frozen=True)
 class OrgCeremonyResult:
-    """What the create-organization ceremony minted (auto-nixfv)."""
+    """What an organization's founding minted: the result ``graph org
+    create`` prints, read back by :func:`founding_result`."""
 
     org: OrgRef
     root_pub: str
@@ -676,6 +690,58 @@ class OrgCeremonyResult:
         }
 
 
+def founding_result(slug: str, org_id: str) -> OrgCeremonyResult | None:
+    """The founding of org *slug* as this machine holds it, when the store
+    carries *org_id* and its ledger holds the four founding events; else None.
+
+    Read back, never minted: the org_create approval reports an organization
+    founded through the one creation path (founding.js createOrganization),
+    possibly on another of the operator's machines and delivered here by
+    fleet sync.
+    """
+    from tools.network.ledger.store import LedgerStore, org_ledger_db_path
+
+    ref = get_org(slug)
+    if ref is None or ref.id != org_id:
+        return None
+    path = org_ledger_db_path(slug)
+    if not path.exists():
+        return None
+    with LedgerStore(path) as store:
+        if len(store) == 0:
+            return None
+        genesis = store.ledger.genesis
+        if genesis.payload.get("org") != org_id:
+            return None
+        children: dict[str, list] = {}
+        for event in store.events():
+            for parent in event.parents:
+                children.setdefault(parent, []).append(event)
+        root_pub = genesis.payload.get("root_pub")
+        # The founding chain as found_org_ledger / buildFoundingBatch mint it:
+        # owner role, the root's founding invite, the claim that spends it.
+        steps = (
+            lambda e: e.type == "role.define" and e.payload.get("name") == "owner",
+            lambda e: e.type == "invite" and e.payload.get("granted_role") == "owner"
+            and e.payload.get("sponsor") == root_pub,
+            lambda e: e.type == "member.claim"
+            and e.payload.get("invite_ref") == chain[-1].event_id,
+        )
+        chain = [genesis]
+        for matches in steps:
+            nxt = [e for e in children.get(chain[-1].event_id, ()) if matches(e)]
+            if len(nxt) != 1:
+                return None
+            chain.append(nxt[0])
+    return OrgCeremonyResult(
+        org=ref,
+        root_pub=genesis.payload["root_pub"],
+        genesis_id=genesis.event_id,
+        founder_persona_pub=chain[3].payload["persona_pub"],
+        event_ids=tuple(e.event_id for e in chain),
+    )
+
+
 def _personal_identity_member():
     """The enrolled personal identity Setting — canonical ``default`` label
     first, first member as the legacy fallback (mirrors identity_routes)."""
@@ -691,104 +757,6 @@ def _personal_identity_member():
         if m.key == "default":
             return m
     return members[0] if members else None
-
-
-def create_org_with_identity(
-    slug: str,
-    personal_password: str,
-    *,
-    type_: str = "shared",
-    identity_payload: dict | None = None,
-    root: Path | str | None = None,
-    now: int | None = None,
-    recovery_pub: str | None = None,
-) -> OrgCeremonyResult:
-    """Create an organization as one atomic founding ceremony (auto-nixfv).
-
-    Unlock the personal root (wrong password fails HERE, before any
-    filesystem effect) → create the org DB (mints the stable ``orgs.id``)
-    → mint an independent org signing root → found the ledger (genesis,
-    ``owner`` role, key-bound founding invite, founder claim — D-01/D20;
-    ``genesis.org`` carries the stable ``orgs.id`` UUID label, never the
-    slug and never a registry identifier, D21) → seal the org-root seed
-    to the owner's personal-root-derived X25519 key (B4 Option B) and
-    persist it as org-key revision 2. On any failure after DB creation,
-    the org is deleted and the exception re-raised: an organization is
-    observable only fully founded and key-sealed. No registration and no
-    registry identifier at creation.
-    """
-    from tools.network.idkit import KeyPair
-    from tools.network.idkit.root_factor_policy import open_armor_with_password
-    from tools.network.ledger import LedgerStore, org_ledger_db_path
-    from tools.network.ledger.found import found_org_ledger
-    from tools.network.storagekit import credentials as _credentials
-
-    member = _personal_identity_member()
-    if member is None or not member.payload.get("armored_private_key"):
-        raise OrgError(
-            "no personal identity is enrolled; enroll one before creating "
-            "an organization (creation founds the ledger under your key)"
-        )
-    # Step 1 — unlock first: a wrong password raises ArmorPassphraseError
-    # here, before anything exists on disk.
-    personal_kp = open_armor_with_password(
-        member.payload["armored_private_key"], personal_password
-    )
-    personal_seed = bytes.fromhex(personal_kp.private_hex)
-
-    ref = create_org(
-        slug, type_=type_, identity_payload=identity_payload, root=root
-    )
-    try:
-        org_root = KeyPair.generate()  # independent of the personal root
-        now_ms = int(time.time() * 1000) if now is None else now
-        store = LedgerStore(org_ledger_db_path(slug, root))
-        try:
-            founded = found_org_ledger(
-                store,
-                org_id=ref.id,  # the stable orgs.id UUID label (D21)
-                org_root=org_root,
-                personal_root_seed=personal_seed,
-                now=now_ms,
-                # Contract §5 closed allowance (auto-uh2dp): the founding
-                # claim always carries a PersonaKemCredential, so the founder
-                # has a grant address the moment a later member advances the
-                # state after an access contraction. The seed derives from the
-                # personal root, not a device (§1c); a second machine re-derives
-                # it and opens the same grants with no new key-control record.
-                kem_seed=_credentials.derive_kem_seed(personal_seed),
-                # The recovery-code ceremony's PUBLIC half only (derived from the
-                # cold code in the operator's own context) -- declaring it at
-                # genesis relocates no secret; recovery_pub == root_pub is
-                # rejected by _v_genesis (make_event validates it).
-                recovery_pub=recovery_pub,
-            )
-        finally:
-            store.close()
-        _seal_org_root_setting(slug, org_root, personal_seed)
-        _record_persona_setting(
-            slug, founded.genesis_id, founded.founder_persona_pub, source="found"
-        )
-        return OrgCeremonyResult(
-            org=ref,
-            root_pub=org_root.public_hex,
-            genesis_id=founded.genesis_id,
-            founder_persona_pub=founded.founder_persona_pub,
-            event_ids=(
-                founded.genesis_id,
-                founded.role_define_id,
-                founded.founding_invite_id,
-                founded.founder_claim_id,
-            ),
-        )
-    except BaseException:
-        # Atomic boundary: a half-run leaves nothing observable.
-        try:
-            GraphDB.close_all_pooled()
-            remove_org(slug, force=True, root=root)
-        except Exception:
-            pass
-        raise
 
 
 def _record_persona_setting(
