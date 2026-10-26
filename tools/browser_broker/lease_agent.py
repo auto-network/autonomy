@@ -55,6 +55,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 from urllib.parse import urlparse
 
+from tools.browser_broker import observe
 from tools.browser_broker.browser_controller import BrowserController, CommandError
 
 PORT = 7300
@@ -72,6 +73,7 @@ AGENT_PID_FILE = Path("/tmp/lease/agent.pid")
 OPS = frozenset({
     "goto", "snapshot", "screenshot", "click", "fill", "type", "press",
     "wait", "url", "title", "text", "download", "tabs", "tab", "frames", "fetch",
+    "capture", "request",
 })
 #: Largest file ``fetch`` saves (bytes).
 MAX_FETCH_BYTES = 100 << 20
@@ -214,6 +216,8 @@ def validate_command(body: Any) -> tuple[str, dict]:
         "tab": {"index", "target_id"},
         "frames": set(),
         "fetch": {"url", "timeout_ms"},
+        "capture": {"action", "prefix", "methods", "capture", "since"},
+        "request": {"capture", "path", "query", "timeout_ms"},
     }[op]
     extra = set(args) - allowed
     if extra:
@@ -269,6 +273,12 @@ def validate_command(body: Any) -> tuple[str, dict]:
         if urlparse(url).scheme != "https":
             raise BadRequest("fetch only accepts https URLs on the page's own origin")
         out["url"] = url
+    elif op in ("capture", "request"):
+        try:
+            out.update(observe.parse_capture_args(args) if op == "capture"
+                       else observe.parse_request_args(args))
+        except observe.ObserveError as exc:
+            raise BadRequest(str(exc)) from None
     elif op == "tab":
         given = [k for k in ("index", "target_id") if k in args]
         if len(given) != 1:
@@ -607,6 +617,15 @@ class LeaseAgent(BrowserController):
         #: Set when the operator hands control back: the next command follows
         #: the tab the operator left in front, not the one the agent last used.
         self._follow_visible = threading.Event()
+        #: Response captures (observe.py), owned by the command thread. The
+        #: response handler only queues matches; bodies are read in _drain.
+        self._captures: dict = {}
+        self._capture_seq = 0
+        self._captured_bytes = 0
+        self._pending: list = []
+        #: The URL a request command is fetching, so its own response is not
+        #: recorded as something the app loaded.
+        self._requesting: Optional[str] = None
 
     # browser lifecycle
 
@@ -629,6 +648,9 @@ class LeaseAgent(BrowserController):
         for page in self._context.pages:
             self._watch(page)
         self._context.on("page", self._watch)
+        # Captures read the responses Playwright already reports for every
+        # page (its Network domain is on regardless); nothing is intercepted.
+        self._context.on("response", self._on_response)
         pages = self._context.pages
         self._select(pages[0] if pages else self._context.new_page())
         self.cdp = Cdp(port)
@@ -796,8 +818,9 @@ class LeaseAgent(BrowserController):
         """Run on the thread that started the browser until shutdown."""
         while not self._shutdown.is_set():
             try:
-                op, args, reply = self._jobs.get(timeout=0.5)
+                op, args, reply = self._jobs.get(timeout=0.2 if self._observing() else 0.5)
             except queue.Empty:
+                self._pump()
                 continue
             self._abort.clear()
             self._idle.clear()
@@ -1189,6 +1212,10 @@ class LeaseAgent(BrowserController):
                     if f is not main and f.url and f.url != "about:blank"][:50]
         if op == "fetch":
             return self._fetch(page, args, timeout)
+        if op == "capture":
+            return self._capture(page, args)
+        if op == "request":
+            return self._request(page, args, timeout)
         raise CommandError(f"unknown operation: {op}")  # unreachable after validation
 
     # sign-in (auto-8q7oe.9) — run as jobs on the Playwright thread
@@ -1506,6 +1533,171 @@ class LeaseAgent(BrowserController):
         destination.write_bytes(body)
         return {"file": file_id, "content_type": response.headers.get("content-type", "")[:100],
                 "size": len(body), "sha256": hashlib.sha256(body).hexdigest()}
+
+
+    # response capture and same-origin GET requests (observe.py)
+
+    def _observing(self) -> bool:
+        return any(c.active for c in self._captures.values()) or bool(self._pending)
+
+    def _on_response(self, response) -> None:
+        """Playwright's response event (dispatched on the command thread):
+        queue a match for _drain. Nothing here calls back into the browser."""
+        if not self._captures or len(self._pending) >= observe.MAX_PENDING:
+            return
+        try:
+            url = response.url
+            if url == self._requesting:
+                return
+            origin, path = observe.https_origin(url), urlparse(url).path or "/"
+            method = response.request.method
+            content_type = (response.headers or {}).get("content-type", "")
+        except Exception:
+            return
+        if origin is None or "json" not in content_type.lower():
+            return
+        for capture in self._captures.values():
+            if capture.matches(origin, path, method, url):
+                self._pending.append((capture, response, time.time()))
+
+    def _pump(self) -> None:
+        """While a capture is active and no command runs, let Playwright
+        deliver the browser's events (a response the operator's click caused)
+        and read the matching bodies. A client-side wait: no page script, no
+        request to the page."""
+        if not self._observing():
+            return
+        page = self.page
+        if page is not None and self._usable(page):
+            try:
+                page.wait_for_timeout(100)
+            except Exception:
+                pass
+        self._drain()
+
+    def _drain(self) -> None:
+        pending, self._pending = self._pending, []
+        for capture, response, at in pending:
+            capture.entries.append(self._record(capture, response, at))
+            if len(capture.entries) >= observe.MAX_ENTRIES:
+                capture.active = False
+
+    def _record(self, capture, response, at: float) -> dict:
+        request = response.request
+        url, method = response.url, request.method
+        entry: dict = {"entry": len(capture.entries), "method": method, "url": url,
+                       "status": response.status,
+                       "content_type": (response.headers or {}).get("content-type", "")[:100],
+                       "at": round(at, 3)}
+        if method == "GET":
+            # The app's own headers for this prefix, newest wins. Kept here
+            # only; no reply carries them.
+            try:
+                referrer = (request.headers or {}).get("referer")
+                capture.source = observe.HeaderSource(
+                    headers=observe.request_headers(request.headers or {}),
+                    referrer=referrer if referrer and observe.https_origin(referrer) == capture.origin
+                    else None, url=url, at=at)
+            except Exception:
+                pass
+        try:
+            body = response.body()
+        except Exception:
+            return {**entry, "complete": False, "reason": "body-unavailable"}
+        return {**entry, **self._keep(body, entry["content_type"], account=True)}
+
+    def _keep(self, body: bytes, content_type: str, *, account: bool) -> dict:
+        """Save *body* as a file, or withhold it whole with the reason."""
+        if len(body) > observe.MAX_BODY_BYTES:
+            return {"size": len(body), "complete": False, "reason": "too-large"}
+        if account and self._captured_bytes + len(body) > observe.MAX_TOTAL_BYTES:
+            return {"size": len(body), "complete": False, "reason": "capture-storage-full"}
+        withheld = observe.withheld_paths(body, content_type)
+        if withheld:
+            return {"size": len(body), "complete": False, "reason": "credential-like-values",
+                    "withheld": withheld}
+        file_id = secrets.token_hex(8)
+        (self.download_dir / file_id).write_bytes(body)
+        if account:
+            self._captured_bytes += len(body)
+        return {"file": file_id, "size": len(body), "sha256": hashlib.sha256(body).hexdigest(),
+                "complete": True}
+
+    def _capture(self, page, args: dict) -> dict:
+        self._drain()
+        if args["action"] == "start":
+            origin = observe.https_origin(page.url)
+            if origin is None:
+                raise CommandError("capture needs the selected tab on an https page")
+            if len(self._captures) >= observe.MAX_CAPTURES:
+                raise CommandError(f"at most {observe.MAX_CAPTURES} captures per lease")
+            self._capture_seq += 1
+            capture = observe.Capture(id=f"c{self._capture_seq}", origin=origin,
+                                      prefix=args["prefix"], methods=tuple(args["methods"]),
+                                      started_at=time.time())
+            self._captures[capture.id] = capture
+            return {"capture": capture.id, "origin": origin, "prefix": capture.prefix,
+                    "methods": list(capture.methods)}
+        capture = self._captures.get(args["capture"])
+        if capture is None:
+            raise CommandError("no such capture (see capture start)")
+        if args["action"] == "stop":
+            capture.active = False
+            return {"capture": capture.id, "stopped": True, "total": len(capture.entries)}
+        return capture.describe(args["since"])
+
+    def _request(self, page, args: dict, timeout: int) -> dict:
+        """GET *path* (under the capture's prefix) from inside the selected
+        page with the headers the app last sent under that prefix. The page's
+        own fetch, so the browser adds its cookies and its own headers as it
+        does for the app; nothing in the page is changed."""
+        self._drain()
+        capture = self._captures.get(args["capture"])
+        if capture is None:
+            raise CommandError("no such capture (see capture start)")
+        if not args["path"].startswith(capture.prefix):
+            raise CommandError(f"path must be under the capture's prefix {capture.prefix}")
+        if observe.https_origin(page.url) != capture.origin:
+            raise CommandError(f"the selected tab is not on {capture.origin} (see tabs)")
+        source = capture.source
+        if source is None:
+            raise CommandError("no-headers-yet: the page has not loaded anything under "
+                               f"{capture.prefix} since the capture started; let it load "
+                               "(navigate or click as a person would), then retry")
+        url = observe.build_url(capture.origin, args["path"], args["query"])
+        self._requesting = url
+        try:
+            with page.expect_response(lambda r: r.url == url and r.request.method == "GET",
+                                      timeout=timeout) as waited:
+                outcome = page.evaluate(_PAGE_GET, [url, source.headers,
+                                                    source.referrer or page.url])
+            response = waited.value
+            if outcome.get("redirected"):
+                raise CommandError("the site answered with a redirect; not followed")
+            body = response.body()
+        except CommandError:
+            raise
+        except Exception as exc:
+            raise CommandError(f"request failed: {_error_text(exc)[:200]}") from None
+        finally:
+            self._requesting = None
+        self._check_abort()
+        reply = {"url": url, "status": response.status,
+                 "content_type": (response.headers or {}).get("content-type", "")[:100],
+                 "headers_age_s": round(time.time() - source.at, 1)}
+        return {**reply, **self._keep(body, reply["content_type"], account=False)}
+
+
+#: The page-side GET: the page's own fetch with the app's headers, reading the
+#: body so the response completes; Playwright reads the bytes. Redirects are
+#: not followed. Runs in patchright's isolated world (no page globals touched).
+_PAGE_GET = """async ([url, headers, referrer]) => {
+  const response = await fetch(url, {method: "GET", headers, credentials: "include",
+                                     referrer, redirect: "manual"});
+  if (response.type === "opaqueredirect") return {redirected: true};
+  const buffer = await response.arrayBuffer();
+  return {redirected: false, status: response.status, size: buffer.byteLength};
+}"""
 
 
 def _error_text(exc: BaseException) -> str:

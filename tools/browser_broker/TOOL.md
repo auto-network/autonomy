@@ -1,5 +1,16 @@
 # Browser broker
 
+**Whose browser this is.** A lease is the owner's own personal user agent,
+shared with an accessibility agent. Changes to it must keep the site's normal
+behavior and the browser's persistent identity: no user-agent overrides,
+mocked responses, script patches, init scripts or always-on debugging; prefer
+passive observation and on-demand work with cleanup; test before and after on
+real authorized sites; never bypass a challenge or access control, and never
+promise undetectability. Recorded 2026-10-26 from the owner's requirement
+(relayed by auto-1014-021716). On 2026-10-04 a Runtime-domain listener was
+enabled on a lease from 18:43 to 19:06Z; it is detectable by pages. The site
+failures seen then began before it, and no causal link is proven.
+
 Lends an agent session a real, visible web browser: one container per lease,
 driven through structured commands, with sign-in performed on the caller's
 behalf so the caller never sees a credential. Design of record:
@@ -17,10 +28,21 @@ graph://c330323d-986; epic `auto-8q7oe`.
 - `lease_agent.py` — the program inside each lease container (`auto-8q7oe.5`).
   Port 7300, `X-Lease-Secret` on every request. `GET /health`, `POST /command`
   (`goto snapshot screenshot click fill type press wait url title text
-  download`; no operation runs caller-supplied script), `POST /abort`
+  download tabs tab frames fetch capture request`; no operation runs
+  caller-supplied script), `POST /abort`
   (returns once the command has stopped), `POST /expiry`. Targets are
   `{"ref"}` from `snapshot`, `{"role","name"}`, `{"label"}`, `{"text"}` or
   `{"css"}`. Extends `BrowserController` from `tools/browser_broker/browser_controller.py`.
+- `observe.py` — the pure half of `capture` and `request` (path and
+  credential filters, the app-header filter, URL building, capture state).
+  `capture` reads the response events Playwright already reports (no
+  interception, no Fetch domain, nothing installed in the page) and saves
+  matching JSON bodies as lease files; `request` is a GET by the page's own
+  `fetch` with the app's latest headers for the prefix. A body that looks
+  like it carries a credential is withheld whole, never edited. Headers stay
+  in the lease agent. While a capture is active the idle command loop lets
+  Playwright deliver events every 0.2 s, so responses the operator causes are
+  read promptly.
 - `lease_watchdog.py` — ends the container at the lease's expiry
   (`BROWSER_LEASE_EXPIRES_AT`, or the newest value from `POST /expiry`) with
   no request from the dashboard.

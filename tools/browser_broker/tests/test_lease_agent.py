@@ -30,8 +30,12 @@ def test_operation_list_is_exact_and_runs_no_script():
     # choice the operator has in the viewer. Still no script, cookies or CDP.
     # frames/fetch joined 2026-10-04 (auto-mzxhb): find an inline document and
     # GET it on the page's own origin; still no caller script, cookies or CDP.
+    # capture/request joined 2026-10-26 by operator ruling: watch the JSON the
+    # page itself loads, and GET under that prefix with the app's headers
+    # (observe.py). Still no caller script, cookies, headers or CDP.
     assert OPS == {"goto", "snapshot", "screenshot", "click", "fill", "type", "press",
-                   "wait", "url", "title", "text", "download", "tabs", "tab", "frames", "fetch"}
+                   "wait", "url", "title", "text", "download", "tabs", "tab", "frames", "fetch",
+                   "capture", "request"}
     for op in ("eval", "evaluate", "script", "add_init_script", "cdp", "cookies",
                "cookies_summary", "query", "fetch_url"):
         with pytest.raises(BadRequest):

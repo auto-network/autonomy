@@ -45,7 +45,7 @@
         },
         {
             "name": "command",
-            "summary": "One structured command: goto, snapshot, screenshot, click, fill, type, press, wait, url, title, text, download, tabs, tab, frames, fetch. Input is paced like a person's. No caller-supplied script.",
+            "summary": "One structured command: goto, snapshot, screenshot, click, fill, type, press, wait, url, title, text, download, tabs, tab, frames, fetch, capture, request. Input is paced like a person's. No caller-supplied script. capture records the JSON the page itself loads under a path prefix; request GETs under that prefix from inside the page with the app's headers, which the caller never receives.",
             "input_schema": {
                 "type": "object",
                 "properties": {

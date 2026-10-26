@@ -11,6 +11,23 @@ by structured commands. The operator watches it and takes control from
 `browser` capability; nothing else (the old `repl_login` capability and the
 JSON vault-row envelope are retired).
 
+## Whose browser this is
+
+**This browser is the owner's own personal user agent, shared with an
+accessibility agent (you).** It is not a scraper or a test harness. Every
+change you make to how it behaves is a change to the owner's own browser,
+under the owner's own identity, on the owner's own accounts.
+
+- Preserve the site's normal behavior and the browser's persistent identity.
+  Don't add instrumentation that changes its fingerprint: no user-agent
+  overrides, mocked or rewritten responses, script patches, init scripts or
+  always-on debugging listeners. Prefer passive observation of what the site
+  already loads, run anything else only on demand, and clean up after it.
+- Test a change before and after on real sites the owner is authorized to use.
+- Don't promise that the browser is undetectable or that a site will accept
+  it, and never bypass a challenge or an access control: a verification
+  step goes to the operator.
+
 Every call: `Authorization: Bearer $CROSSTALK_TOKEN` against `$GRAPH_API`. Your
 organization and workspace come from the token, never from a request field.
 Runbook (enabling, operator view, limits): graph://12bf59f5-813.
@@ -48,8 +65,8 @@ DELETE /api/browser/leases/{lease}                release it
 ## Commands
 
 `goto snapshot screenshot click fill type press wait url title text download
-tabs tab frames fetch`, each `{"op": ..., "args": {...}}`. No operation runs
-your own script; nothing returns cookies, storage or headers.
+tabs tab frames fetch capture request`, each `{"op": ..., "args": {...}}`. No
+operation runs your own script; nothing returns cookies, storage or headers.
 
 - Targets: `{"ref": "e12"}` from the latest `snapshot` (refs inside an iframe
   look like `f3e12`), `{"role","name"}`, `{"label"}`, `{"text"}`, `{"css"}`.
@@ -81,6 +98,62 @@ your own script; nothing returns cookies, storage or headers.
 - Bytes: `GET /api/browser/leases/{lease}/files/{file}` (16-hex `file`;
   404 unknown, 409 once the lease is releasing). Fetch them before releasing
   the lease, and check size and sha256 against the receipt.
+
+## Reading a site's own data (`capture`, `request`)
+
+For a site whose pages load their data as JSON (a list of conversations,
+statements, orders), read that JSON the way the site's app does instead of
+scraping the screen. The site's credentials stay inside Chrome.
+
+1. `capture {"action":"start","prefix":"/backend-api/","methods"?:["GET"]}`
+   on the selected tab, which must be on the site's https page. It answers
+   `{capture, origin, prefix, methods}`. From now on every JSON response the
+   page loads on that origin under `prefix` is recorded, whether your
+   commands or the operator's clicks caused it (a person clicking "Show more"
+   is observed). Up to 4 captures and 500 entries each.
+2. Let the page load something under the prefix the normal way (navigate,
+   scroll, click). That also teaches the capture the request headers the
+   app sends there (an `Authorization` the app adds, its own headers). You
+   never see them.
+3. `capture {"action":"list","capture":"c1","since"?:0}` returns `{entries:
+   [{entry, method, url, status, content_type, at, size, sha256, file,
+   complete}], next, total, dropped, active, headers_learned}`. Get bytes with
+   `GET .../files/{file}`. `since` pages through entries (200 at a time).
+4. `request {"capture":"c1","path":"/backend-api/conversations","query":
+   {"offset":20,"limit":20}}`: one **GET** to any path under the capture's
+   prefix, issued by the page's own `fetch` with the app's latest headers.
+   The browser adds its cookies and its own headers as it does for the app.
+   It answers `{url, status, content_type, headers_age_s, size, sha256, file,
+   complete}`. `query` is the whole query, in your key order; `null` leaves a
+   key out. Redirects are not followed.
+5. `capture {"action":"stop","capture":"c1"}` stops recording; its entries
+   stay listable until the lease ends.
+
+Rules and answers:
+
+- GET only for `request`; nothing that changes data is sent. Origin, path
+  prefix and method can't change. Sign-in, session, token and credential
+  endpoints (`/auth/`, `/login`, `/session`, `/token`, ...) are never captured
+  or requested, nor is a URL whose query names a credential.
+- A body is returned byte-identical or not at all. One that looks like it
+  carries a credential (a JSON Web Token anywhere, or a key such as
+  `accessToken`, `password`, `apiKey` with a long string value) is withheld
+  whole: `{complete: false, reason: "credential-like-values", withheld:
+  ["$.user.accessToken", ...]}`. Ids, cursors and attachment references are
+  never edited. Other incomplete reasons: `too-large` (10 MiB per captured
+  body, 100 MiB per request), `capture-storage-full`, `body-unavailable`.
+  These checks are heuristics; they do not guarantee that no page-readable
+  secret reaches you. If you see one, stop and tell the operator.
+- `no-headers-yet`: nothing has loaded under the prefix since the capture
+  started. Let the page load first; don't guess headers.
+- A `401`/`403` status is the site's answer, returned as is: the app's
+  headers may have expired (`headers_age_s`). Let the page load again to
+  refresh them. A challenge page goes to the operator. Don't loop retries.
+- An in-page request is not proven identical to the app's own call until
+  its JSON matches what the app's own call returned. Compare one page with
+  a captured entry before relying on it.
+- Capture keeps observing while the operator holds control; `request` and
+  every other command answer 409 then, as usual.
 
 ## Secure sign-in
 

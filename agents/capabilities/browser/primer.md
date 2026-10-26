@@ -20,6 +20,13 @@ for private headless browsing instead.
   record. Never put a credential in chat.
 - **Files:** `download` or `frames` + `fetch`, then
   `GET /api/browser/leases/{lease}/files/{file}`.
+- **A site's own JSON:** `capture` records what the page loads under a path
+  prefix; `request` GETs under that prefix with the app's headers, which you
+  never see. Read-only.
+- **Whose browser this is:** the owner's own personal user agent, shared with
+  you as an accessibility agent. Keep the site's normal behavior and the
+  browser's identity; add no instrumentation, overrides or patches; never
+  bypass a challenge.
 
 Full contract, schema, outcomes and troubleshooting: the `browser` skill.
 Runbook: graph://12bf59f5-813.
