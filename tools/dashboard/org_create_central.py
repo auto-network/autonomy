@@ -21,6 +21,11 @@ and the Welcome page call -- and this kind only orders it behind Central:
   (``authorize_founding``, called by POST /api/orgs). Every other machine
   shows the approval as founded elsewhere; the organization reaches it by
   fleet sync. One Grant founds at most one organization, fleet-wide.
+  Residual (review of a5ee735d4): two Dashboards that each record a Grant
+  for the same pending request before either Grant has synced to the other
+  each name themselves as the founder, and both foundings pass locally --
+  two ledgers under one org id. Central's first-writer-wins is per store;
+  closing this needs the founding to wait for the canonical resolution.
 - The result is read back, not executed: on the requester's machine the
   approval answers once the organization is there under the frozen id with
   its founding ledger (org_ops.founding_result) -- created on this machine,
