@@ -8422,7 +8422,7 @@ async def api_session_share(request):
     return JSONResponse({"ok": True, "id": sid}, status_code=201)
 
 
-@remote_api.remote("fleet", "org", session_field="tmux_name")
+@remote_api.remote("fleet", "org", session_field="tmux_name", org_scoped=True)
 async def api_session_output(request):
     """GET /api/session/{tmux_name}/output/{path:path}
 
@@ -8439,7 +8439,11 @@ async def api_session_output(request):
     matching unrelated run directories via metacharacters.
     """
     # ``<name>@<machine>`` (a remote session's attachment tiles) never
-    # reaches here: @remote runs this same route on that machine.
+    # reaches here: @remote runs this same route on that machine. An
+    # organization-bound caller may reach it there too (``org_scoped``):
+    # enforce checks the named session against the caller's organization and
+    # the cross-org guard below repeats it, so the handoff the primer promises
+    # works across the fleet without the operator's authority.
     tmux_name = request.path_params["tmux_name"]
     rel_path = request.path_params["path"]
 

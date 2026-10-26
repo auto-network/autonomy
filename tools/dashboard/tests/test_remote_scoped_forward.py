@@ -40,6 +40,7 @@ def _sender_app():
         Route("/api/session/{project}/{session_id}/tail", server.api_session_tail),
         Route("/api/session/create", server.api_session_create, methods=["POST"]),
         Route("/api/design/{id}/full", server.api_design_get),
+        Route("/api/session/{tmux_name}/output/{path:path}", server.api_session_output),
     ], middleware=[Middleware(Principal), Middleware(remote_api.RemoteTargetGuard)])
 
 
@@ -70,7 +71,8 @@ def _send(method, path, principal):
                               json={} if method == "POST" else None)
 
 
-@pytest.mark.parametrize("path", ["/api/design/d-1/full"])
+@pytest.mark.parametrize("path", ["/api/design/d-1/full",
+                                  "/api/session/auto-1/output/plan/PLAN.md"])
 def test_an_org_session_is_forwarded_limited_to_its_organization(sent, path):
     response = _send("GET", path, _org("alpha"))
     assert response.status_code == 200
@@ -210,6 +212,17 @@ def test_design_reads_admit_a_scoped_forward():
     for endpoint in (api.list_designs, api.get_design_series, api.get_revision_thumbnail,
                      server.api_design_poll, server.api_design_get):
         assert remote_api.scoped_fleet_allowed(remote_api.rule_of(endpoint)), endpoint
+
+
+def test_session_output_admits_a_scoped_forward():
+    """A session's /workspace/output is the primer's cross-session handoff:
+    an agent on one machine reads a same-organization session's files on
+    another. enforce still checks the named session's organization."""
+    from tools.dashboard import server
+
+    rule = remote_api.rule_of(server.api_session_output)
+    assert remote_api.scoped_fleet_allowed(rule)
+    assert rule.session_field == "tmux_name"
 
 
 def test_operator_routes_admit_no_scoped_forward():
