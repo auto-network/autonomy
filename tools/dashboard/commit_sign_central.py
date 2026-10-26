@@ -36,6 +36,7 @@ import hmac
 import json
 import logging
 import re
+import subprocess
 from collections.abc import Mapping
 from typing import Any, Callable
 
@@ -308,11 +309,16 @@ def _verify_with_registered_key(payload: bytes, signature: str, org: str) -> Non
     """Refuses (ValueError) unless *signature* is a valid signature over
     *payload* by *org*'s registered signing key (commit_verify, sqv)."""
     from tools.dashboard import commit_verify
+    # Grant time refuses only a signature that definitely fails. When this
+    # machine holds no key for the org, or cannot run the verifier, the grant
+    # proceeds as before (logged): push-signed is the strict gate and refuses
+    # anything it cannot verify (decision graph://96a69f45-524).
     try:
         key = commit_verify.trusted_key(org)
-    except commit_verify.NoTrustedKey as exc:
-        raise ValueError(str(exc)) from None
-    reason, signer = commit_verify.verify_signature(payload, signature, key)
+        reason, signer = commit_verify.verify_signature(payload, signature, key)
+    except (commit_verify.NoTrustedKey, OSError, subprocess.SubprocessError) as exc:
+        logger.warning("commit_sign: signature for %s not verified at grant time: %s", org, exc)
+        return
     if reason != commit_verify.OK:
         logger.info("commit_sign: refused a %s signature for %s", reason, org)
         raise ValueError(f"the signature does not verify against {org!r}'s key: {reason}")

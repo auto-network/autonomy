@@ -172,12 +172,17 @@ def test_a_grant_whose_signature_verifies_is_accepted(world, registered):
     assert out == {"signature_lines": sig.rstrip("\n").split("\n")}
 
 
-@pytest.mark.parametrize("case", ["other_bytes", "other_org"])
-def test_a_grant_whose_signature_does_not_verify_is_refused(world, registered, case):
-    sig = _detached(world, STAGED + b"x" if case == "other_bytes" else STAGED)
+def test_a_grant_whose_signature_does_not_verify_is_refused(world, registered):
+    sig = _detached(world, STAGED + b"x")
     with pytest.raises(ValueError):
-        cs._validate_decision(None, _request(STAGED, "acme" if case == "other_bytes" else "nope"),
-                              {"signature": sig}, True)
+        cs._validate_decision(None, _request(STAGED, "acme"), {"signature": sig}, True)
+
+
+def test_a_grant_for_an_org_with_no_key_here_is_not_refused(world, registered):
+    """Grant time refuses only a definite failure; push-signed is the strict gate."""
+    sig = _detached(world, STAGED)
+    out = cs._validate_decision(None, _request(STAGED, "nope"), {"signature": sig}, True)
+    assert out["signature_lines"]
 
 
 def test_an_openpgp_js_signature_verifies(world, registered):

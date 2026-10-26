@@ -458,3 +458,35 @@ def test_an_old_shims_session_field_is_dropped_never_used(monkeypatch, body, acc
         assert created == [("commit_sign", _agent(), body["request"])]   # the bearer, not "session"
     else:
         assert response.status_code == 400 and created == []
+
+
+# ---- grant-time verification refuses only a definite failure ----------------
+
+def test_grant_time_check_passes_when_this_machine_holds_no_key(monkeypatch):
+    """No registered key here, or no verifier: the grant proceeds (logged);
+    push-signed is the strict gate."""
+    from tools.dashboard import commit_verify
+
+    def no_key(org):
+        raise commit_verify.NoTrustedKey(f"no commit-signing key is registered for {org!r}")
+
+    monkeypatch.setattr(commit_verify, "trusted_key", no_key)
+    assert cs._verify_with_registered_key(b"payload", "sig", "acme") is None
+
+    monkeypatch.setattr(commit_verify, "trusted_key", lambda org: "KEY")
+
+    def no_sqv(payload, signature, key):
+        raise FileNotFoundError("sqv")
+
+    monkeypatch.setattr(commit_verify, "verify_signature", no_sqv)
+    assert cs._verify_with_registered_key(b"payload", "sig", "acme") is None
+
+
+def test_grant_time_check_refuses_a_definite_failure(monkeypatch):
+    from tools.dashboard import commit_verify
+    monkeypatch.setattr(commit_verify, "trusted_key", lambda org: "KEY")
+    for reason in (commit_verify.BAD_SIGNATURE, commit_verify.UNKNOWN_KEY):
+        monkeypatch.setattr(commit_verify, "verify_signature",
+                            lambda payload, signature, key, r=reason: (r, None))
+        with pytest.raises(ValueError, match=reason):
+            cs._verify_with_registered_key(b"payload", "sig", "acme")
