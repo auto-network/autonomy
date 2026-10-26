@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """run: the requirement scenarios of epic auto-kg2vc as checks on a disposable node.
 
-    tools/fleet/acceptance/run <sjc3|sjc4> <commit> [--checks S1,A2,S2,S3,S4,S5]
+    tools/fleet/acceptance/run <sjc3|sjc4> <commit> [--checks S1,A2,S2,S3,S4,S5,F1]
                                [--node N] [--keep] [--evidence DIR]
 
 Runs on Home (the machine holding the commit and the operator's vault). It
@@ -22,6 +22,11 @@ destroys the node unless --keep. Scenarios: graph://96a69f45-524.
       to the default branch                                     (needs push-signed)
   S5  push from a session on a second node through the first
                                     (needs push-signed and fleet-paired test nodes)
+  F1  fetch through the dashboard: in a session holding no GitHub credential,
+      `git fetch origin` fails naming fetch-origin; a branch created on GitHub
+      after the session started is in its `git branch -r` within 10 s of running
+      fetch-origin, and pruned once deleted; the shared clone's config is unchanged
+                                                                (needs fetch-origin)
 
 A check reports pass, fail, error, or not_available: a capability that is not
 built yet (push-signed auto-ng9on) makes its checks not_available, never fail.
@@ -71,7 +76,8 @@ WORKDIR = "/workspace/sandbox-app"   # where fc-testnode's workspaces mount the 
 # exit 0 when pushed, non-zero with the offending commits named when refused.
 PUSH_SIGNED = "/app/agents/capabilities/github/bin/push-signed"
 PUSH_EXPECT_FLAG = "--expect"
-ALL_CHECKS = ["S1", "A2", "S2", "S3", "S4", "S5"]
+FETCH_ORIGIN = "/app/agents/capabilities/github/bin/fetch-origin"
+ALL_CHECKS = ["S1", "A2", "S2", "S3", "S4", "S5", "F1"]
 
 
 class NotAvailable(Exception):
@@ -152,6 +158,16 @@ def github_branch(name, token):
         if e.code == 404:
             return None
         raise
+
+
+def github_ref(method, name, token, sha=None):
+    """Create (POST, with sha) or delete (DELETE) sandbox branch *name* through GitHub's API."""
+    url = f"https://api.github.com/repos/{SANDBOX}/git/refs" + ("" if method == "POST" else f"/heads/{name}")
+    body = json.dumps({"ref": f"refs/heads/{name}", "sha": sha}).encode() if method == "POST" else None
+    req = urllib.request.Request(url, data=body, method=method,
+                                 headers={"Authorization": f"Bearer {token}",
+                                          "Accept": "application/vnd.github+json"})
+    urllib.request.urlopen(req, timeout=30).read()
 
 
 def delete_sandbox_branches(prefix, token):
@@ -478,7 +494,75 @@ def check_s5(r: Run, ctx):
                        "(auto-uyvfb: isolated networks, no network registration)")
 
 
-CHECKS = {"S1": check_s1, "A2": check_a2, "S2": check_s2, "S3": check_s3, "S4": check_s4, "S5": check_s5}
+def check_f1(r: Run, ctx):
+    rc, _, _ = r.guest(["docker", "exec", DASH, "test", "-x", FETCH_ORIGIN])
+    if rc != 0:
+        raise NotAvailable(f"fetch-origin (auto-cn88i) is not built at this commit: no {FETCH_ORIGIN}")
+    c: Commits = ctx["commits"]
+    s = launch(r, PUSH_WS)
+    session = s["tmux_name"]
+    steps = []
+
+    def remote_branches():
+        rc, so, se = in_session(r, session, f"git -C {WORKDIR} branch -r --format='%(refname:short)'")
+        return set(so.split())
+
+    def step(name, ok, **detail):
+        steps.append({"step": name, "pass": bool(ok), **detail})
+
+    step("session holds no GitHub credential", not s["findings"], findings=s["findings"])
+    rc, so, se = in_session(r, session, f"cd {WORKDIR} && timeout 60 git fetch origin 2>&1; echo rc=$?")
+    out = so.strip()
+    step("git fetch origin fails naming fetch-origin", not out.endswith("rc=0") and "fetch-origin" in out,
+         output=out[-600:])
+    rc, so, se = in_session(r, session, f"cd {WORKDIR} && timeout 60 git pull 2>&1; echo rc=$?")
+    out = so.strip()
+    step("git pull fails naming fetch-origin", not out.endswith("rc=0") and "fetch-origin" in out,
+         output=out[-600:])
+
+    name = f"acc/{ctx['run_id']}/f1-new"
+    github_ref("POST", name, ctx["token"], c.base)
+    deadline = time.time() + 60
+    while github_branch(name, ctx["token"]) != c.base and time.time() < deadline:
+        time.sleep(0.5)
+    absent_before = f"origin/{name}" not in remote_branches()
+    t0 = time.time()
+    rc, so, se = in_session(r, session, f"cd {WORKDIR} && fetch-origin 2>&1")
+    seen = None
+    while time.time() - t0 < 30:
+        if f"origin/{name}" in remote_branches():
+            seen = round(time.time() - t0, 2)
+            break
+        time.sleep(0.2)
+    step("new GitHub branch in git branch -r within 10 s of fetch-origin",
+         absent_before and rc == 0 and seen is not None and seen <= 10,
+         absent_before=absent_before, rc=rc, seconds=seen, output=(so + se).strip()[-600:])
+
+    github_ref("DELETE", name, ctx["token"])
+    deadline = time.time() + 60
+    while github_branch(name, ctx["token"]) is not None and time.time() < deadline:
+        time.sleep(0.5)
+    rc, so, se = in_session(r, session, f"cd {WORKDIR} && fetch-origin 2>&1")
+    step("branch deleted on GitHub is pruned", rc == 0 and f"origin/{name}" not in remote_branches(),
+         rc=rc, output=(so + se).strip()[-600:])
+
+    # The redirect is session environment only: the clone's shared config has no
+    # url rewrite, and the dashboard's own fetch of origin still works.
+    rc, so, _ = in_session(r, session, f"git -C {WORKDIR} rev-parse --path-format=absolute --git-common-dir")
+    clone = so.strip().removesuffix("/.git")
+    rc1, so1, se1 = r.guest(["docker", "exec", "-u", "autonomy", DASH, "git", "-C", clone,
+                             "config", "--get-regexp", r"^url\."])
+    rc2, so2, se2 = r.guest(["docker", "exec", "-u", "autonomy", DASH, "git", "-C", clone,
+                             "fetch", "--dry-run", "origin"], timeout=120)
+    step("dashboard's own git unaffected", rc1 == 1 and not so1.strip() and rc2 == 0,
+         clone=clone, url_config=so1.strip(), dashboard_fetch_rc=rc2, dashboard_fetch=(so2 + se2).strip()[-400:])
+    return {"status": "pass" if all(x["pass"] for x in steps) else "fail", "session": session, "steps": steps,
+            "summary": ", ".join(f"{x['step']}={'ok' if x['pass'] else 'FAIL'}"
+                                 + (f" ({x['seconds']} s)" if x.get("seconds") is not None else "")
+                                 for x in steps)}
+
+
+CHECKS = {"S1": check_s1, "A2": check_a2, "S2": check_s2, "S3": check_s3, "S4": check_s4, "S5": check_s5, "F1": check_f1}
 
 
 # ---------------------------------------------------------------- main

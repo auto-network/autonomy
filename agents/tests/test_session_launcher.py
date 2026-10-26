@@ -1094,8 +1094,9 @@ def test_tool_target_without_expose_commands_skips_shim_dir(
     assert any(":/etc/autonomy/cap-bin:" in m for m in mounts)
     assert any(e.startswith("AUTONOMY_CAPABILITY_BIN=") for e in envs)
     shim_dir = run_dir / "cap-bin"
-    # The shim dir carries the gate and push-signed alone: no capability commands leak in.
-    assert sorted(p.name for p in shim_dir.iterdir()) == ["bd", "push-signed"]
+    # The shim dir carries the gate and the GitHub session tools alone: no capability commands leak in.
+    assert sorted(p.name for p in shim_dir.iterdir()) == [
+        "bd", "fetch-origin", "git-remote-autonomy-dashboard", "push-signed"]
 
 
 # ── env_bindings source resolver ────────────────────────────────────────
@@ -2126,17 +2127,45 @@ def test_every_session_gets_the_bd_close_gate(
     assert f"{run_dir / 'cap-bin'}:/etc/autonomy/cap-bin:ro" in mounts
 
 
-def test_every_session_gets_push_signed(tmp_path, fake_creds, fake_crosstalk, captured_run):
-    """Sessions hold no GitHub credential, so push-signed (auto-ng9on) rides
-    every session's cap-bin as an executable copy."""
+@pytest.mark.parametrize("name", session_launcher.GITHUB_SESSION_TOOLS)
+def test_every_session_gets_the_github_session_tools(tmp_path, fake_creds, fake_crosstalk,
+                                                     captured_run, name):
+    """Sessions hold no GitHub credential, so push-signed (auto-ng9on),
+    fetch-origin and the remote helper the redirect names (auto-cn88i) ride
+    every session's cap-bin as executable copies."""
     import stat as _stat
 
     run_dir = tmp_path / "run"
     _run(output_dir=str(run_dir), capabilities=())
-    tool = run_dir / "cap-bin" / "push-signed"
+    tool = run_dir / "cap-bin" / name
     assert tool.stat().st_mode & _stat.S_IXUSR
-    src = Path(__file__).resolve().parents[1] / "capabilities" / "github" / "bin" / "push-signed"
+    src = Path(__file__).resolve().parents[1] / "capabilities" / "github" / "bin" / name
     assert tool.read_text() == src.read_text(encoding="utf-8")
+
+
+def test_session_without_github_credential_gets_the_git_redirect(
+    tmp_path, fake_creds, fake_crosstalk, captured_run,
+):
+    """git in a session with no GitHub credential is sent to the remote helper
+    that names fetch-origin (auto-cn88i), through its environment only."""
+    _run(output_dir=str(tmp_path / "run"), capabilities=(), extra_env={"PLAIN": "x"})
+    envs = _envs(captured_run[0])
+    for k, v in session_launcher.GITHUB_REDIRECT_ENV.items():
+        assert f"{k}={v}" in envs
+    assert "GIT_CONFIG_KEY_1=url.autonomy-dashboard::https://github.com/.insteadOf" in envs
+    assert "GIT_CONFIG_VALUE_1=git@github.com:" in envs
+
+
+@pytest.mark.parametrize("name", session_launcher.GITHUB_CREDENTIAL_ENV)
+def test_session_still_holding_a_github_credential_keeps_direct_git(
+    tmp_path, fake_creds, fake_crosstalk, captured_run, monkeypatch, name,
+):
+    """The Anchore workspaces carry GH_TOKEN until auto-7xl03: their git keeps
+    reaching GitHub directly."""
+    monkeypatch.setattr(session_launcher, "_resolve_credential", lambda key: "ghp_REAL")
+    _run(output_dir=str(tmp_path / "run"), capabilities=(),
+         extra_env={name: "credential:github.token"})
+    assert not any(e.startswith("GIT_CONFIG_") for e in _envs(captured_run[0]))
 
 def _agent_test_capability() -> MaterializedCapability:
     return MaterializedCapability(
@@ -2322,6 +2351,7 @@ def test_golden_mount_argv_is_byte_identical(
         "-v", "{TMP}/CLAUDE.md:/home/agent/.codex/AGENTS.md:ro",
         "-v", "{TMP}/startup.sh:/startup.sh:ro",
         "-e", "AUTONOMY_CAPABILITY_BIN=/etc/autonomy/cap-bin",
+        *[x for k, v in session_launcher.GITHUB_REDIRECT_ENV.items() for x in ("-e", f"{k}={v}")],
         "-w", "/workspace/repo",
         "session-widgets", "claude", "--dangerously-skip-permissions",
         "--model", "claude-opus-4-8[1m]",

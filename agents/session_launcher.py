@@ -143,6 +143,25 @@ def _capability_mounts(capabilities) -> dict[str, str]:
     return mounts
 
 
+#: Session tools copied from the GitHub capability into every session's cap-bin.
+GITHUB_SESSION_TOOLS = ("push-signed", "fetch-origin", "git-remote-autonomy-dashboard")
+#: Workspace env names that carry a GitHub credential into a session today
+#: (the Anchore workspaces, until auto-7xl03 removes them).
+GITHUB_CREDENTIAL_ENV = ("GH_TOKEN", "GITHUB_TOKEN")
+#: Session git configuration, as environment (GIT_CONFIG_COUNT/KEY/VALUE),
+#: sending every GitHub URL to git-remote-autonomy-dashboard in cap-bin, which
+#: fails at once naming fetch-origin and push-signed (auto-cn88i). It lives in
+#: the session's environment, not in any config file: the managed clone's
+#: .git/config is shared with the dashboard, whose own fetches must not change.
+_GITHUB_INSTEAD_OF = "url.autonomy-dashboard::https://github.com/.insteadOf"
+GITHUB_REDIRECT_ENV = {
+    "GIT_CONFIG_COUNT": "3",
+    "GIT_CONFIG_KEY_0": _GITHUB_INSTEAD_OF, "GIT_CONFIG_VALUE_0": "https://github.com/",
+    "GIT_CONFIG_KEY_1": _GITHUB_INSTEAD_OF, "GIT_CONFIG_VALUE_1": "git@github.com:",
+    "GIT_CONFIG_KEY_2": _GITHUB_INSTEAD_OF, "GIT_CONFIG_VALUE_2": "ssh://git@github.com/",
+}
+
+
 def _capability_command_surface(
     capabilities, run_dir: Path,
 ) -> tuple[dict[str, str], dict[str, str]]:
@@ -195,8 +214,10 @@ def _capability_command_surface(
     # push-signed rides every session too: sessions hold no GitHub credential,
     # so asking the dashboard is the only way any session publishes a branch
     # (auto-ng9on). Copied for the same reason as the gate.
-    push_src = Path(__file__).resolve().parent / "capabilities" / "github" / "bin" / "push-signed"
-    for name, src in (("bd", gate_src), ("push-signed", push_src)):
+    # fetch-origin is its fetch counterpart, and git-remote-autonomy-dashboard
+    # is where GITHUB_REDIRECT_ENV sends a plain git fetch/push (auto-cn88i).
+    github_bin = Path(__file__).resolve().parent / "capabilities" / "github" / "bin"
+    for name, src in (("bd", gate_src), *((n, github_bin / n) for n in GITHUB_SESSION_TOOLS)):
         if src.is_file():
             dest = shim_dir / name
             dest.write_text(src.read_text(encoding="utf-8"))
@@ -2949,6 +2970,12 @@ def launch_session(
     # when at least one capability declared ``tool_target.expose_commands``.
     for k, v in shim_env.items():
         cmd.extend(["-e", f"{k}={v}"])
+    # Git reaches GitHub through the dashboard (fetch-origin, push-signed) when
+    # the session holds no GitHub credential; a session that still carries one
+    # keeps direct access until auto-7xl03 removes it.
+    if shim_env and not set(GITHUB_CREDENTIAL_ENV) & set(extra_env or {}):
+        for k, v in GITHUB_REDIRECT_ENV.items():
+            cmd.extend(["-e", f"{k}={v}"])
 
     cmd.extend(["-w", working_dir])
 

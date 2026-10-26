@@ -1,0 +1,13 @@
+#!/bin/sh
+# git remote helper for GitHub URLs in a session that holds no GitHub
+# credential (auto-cn88i). The launcher rewrites https://github.com/,
+# git@github.com: and ssh://git@github.com/ to "autonomy-dashboard::" through
+# url.<base>.insteadOf in the session's environment, so git fetch, pull, push
+# and ls-remote against GitHub land here and stop at once with the commands
+# that do work. Nothing is read from or sent to GitHub.
+cat >&2 <<MSG
+fatal: this session holds no GitHub credential, so git cannot reach ${2:-GitHub} directly.
+  fetch or pull:  fetch-origin     (your dashboard fetches; then merge or rebase onto origin/<branch>)
+  push:           push-signed <branch>
+MSG
+exit 128

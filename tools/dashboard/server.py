@@ -15432,6 +15432,14 @@ async def api_worktree_merge(request):
     })
 
 
+def _other_sessions_request(request, session_name: str) -> bool:
+    """A session's own bearer naming a session other than itself."""
+    principal = api_auth.principal_from_request(request)
+    return principal.kind in (api_auth.ApiPrincipalKind.ORG_SESSION,
+                              api_auth.ApiPrincipalKind.LOCAL_SESSION) \
+        and principal.subject != session_name
+
+
 @remote_api.remote("fleet", session_field="session")
 async def api_worktree_push_signed(request):
     """POST /api/worktrees/{session}/{repo}/push-signed ``{branch, expect?}`` --
@@ -15441,10 +15449,7 @@ async def api_worktree_push_signed(request):
     from tools.dashboard import push_signed
 
     session_name = request.path_params["session"]
-    principal = api_auth.principal_from_request(request)
-    if principal.kind in (api_auth.ApiPrincipalKind.ORG_SESSION,
-                          api_auth.ApiPrincipalKind.LOCAL_SESSION) \
-            and principal.subject != session_name:
+    if _other_sessions_request(request, session_name):
         return JSONResponse({"error": "a session may push only its own branches"}, status_code=403)
     try:
         body = json.loads(await request.body() or b"{}")
@@ -15462,6 +15467,27 @@ async def api_worktree_push_signed(request):
                             status_code=409)
     except push_signed.PushError as exc:
         return JSONResponse({"pushed": False, "branch": branch, "error": str(exc)}, status_code=502)
+    return JSONResponse(result)
+
+
+@remote_api.remote("fleet", session_field="session")
+async def api_worktree_fetch_origin(request):
+    """POST /api/worktrees/{session}/{repo}/fetch-origin -- fetch the session's
+    repository from GitHub into the managed clone its worktree shares, with the
+    member's token (tools/dashboard/fetch_origin.py, auto-cn88i). A session's
+    own bearer may fetch only for its own session."""
+    from tools.dashboard import fetch_origin
+
+    session_name = request.path_params["session"]
+    if _other_sessions_request(request, session_name):
+        return JSONResponse({"error": "a session may fetch only for itself"}, status_code=403)
+    try:
+        result = await asyncio.to_thread(fetch_origin.fetch_origin, session_name,
+                                         request.path_params["repo"])
+    except fetch_origin.Refused as exc:
+        return JSONResponse({"refused": True, "reasons": exc.reasons}, status_code=409)
+    except fetch_origin.FetchError as exc:
+        return JSONResponse({"fetched": False, "error": str(exc)}, status_code=502)
     return JSONResponse(result)
 
 
@@ -23818,6 +23844,7 @@ routes = [
     Route("/api/worktrees/{session}/{repo}/watch", api_worktree_watch_set, methods=["PUT"]),
     Route("/api/worktrees/{session}/{repo}/merge", api_worktree_merge, methods=["POST"]),
     Route("/api/worktrees/{session}/{repo}/push-signed", api_worktree_push_signed, methods=["POST"]),
+    Route("/api/worktrees/{session}/{repo}/fetch-origin", api_worktree_fetch_origin, methods=["POST"]),
     Route("/api/worktrees/{session}/{repo}/cherry-pick", api_worktree_cherry_pick, methods=["POST"]),
     Route("/api/worktrees/{session}/{repo}/discard", api_worktree_discard, methods=["POST"]),
     Route("/api/worktrees/{session}/cleanup", api_worktree_cleanup, methods=["POST"]),

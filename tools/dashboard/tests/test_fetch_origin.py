@@ -1,0 +1,183 @@
+"""fetch-origin (auto-cn88i): the dashboard refreshes the shared clone's origin
+tracking refs from GitHub, with the token only in git's environment; and a
+session's own git, configured by the launcher, stops at GitHub with a message
+naming the command. The remote is a local bare repository standing in for
+GitHub; the managed clone's origin URL says github.com."""
+from __future__ import annotations
+
+import base64
+import logging
+import os
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from agents.capabilities.github.service import GithubCredentialError
+from agents.session_launcher import GITHUB_REDIRECT_ENV
+from tools.dashboard import fetch_origin as fo
+from tools.dashboard import push_signed as ps
+
+TOKEN = "ghp_TESTTOKENtesttokenTESTTOKENtesttoken12"
+SESSION = "auto-1026-000002"
+ENV = {**os.environ, "GIT_AUTHOR_NAME": "T", "GIT_AUTHOR_EMAIL": "t@example.test",
+       "GIT_COMMITTER_NAME": "T", "GIT_COMMITTER_EMAIL": "t@example.test",
+       "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
+GITHUB_BIN = Path(__file__).resolve().parents[3] / "agents" / "capabilities" / "github" / "bin"
+
+
+def git(cwd, *args, env=None) -> str:
+    return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True,
+                          check=True, env=env or ENV).stdout.strip()
+
+
+class World:
+    def __init__(self, tmp: Path, monkeypatch):
+        self.remote = tmp / "remote.git"
+        self.seed = tmp / "seed"
+        git(tmp, "init", "-q", "-b", "main", str(self.seed))
+        git(self.seed, "commit", "-q", "--allow-empty", "-m", "base")
+        for b in ("keep", "gone"):
+            git(self.seed, "branch", b)
+        git(tmp, "clone", "-q", "--bare", str(self.seed), str(self.remote))
+        git(self.seed, "remote", "add", "origin", str(self.remote))
+        self.clone = tmp / "repos" / "app"
+        git(tmp, "clone", "-q", str(self.remote), str(self.clone))
+        git(self.clone, "remote", "set-url", "origin", "https://github.com/acme/app.git")
+        self.worktrees = tmp / "worktrees"
+        self.wt = self.worktrees / SESSION / f"app-{SESSION}"
+        git(self.clone, "worktree", "add", "-q", "-b", f"session/{SESSION}", str(self.wt))
+        self.calls: list[tuple[list, dict]] = []
+        real_run = subprocess.run
+
+        def spy(argv, *a, **kw):
+            self.calls.append((list(argv), dict(kw.get("env") or {})))
+            kw["env"] = {**(kw.get("env") or ENV), "GIT_CONFIG_GLOBAL": "/dev/null"}
+            return real_run(argv, *a, **kw)
+
+        monkeypatch.setattr(ps.subprocess, "run", spy)
+        monkeypatch.setattr(fo, "remote_url", lambda host, slug: str(self.remote))
+        self.tokens_asked: list[tuple[str, str]] = []
+
+    def token_for(self, owner, *, org):
+        self.tokens_asked.append((owner, org))
+        return TOKEN
+
+    def fetch(self, **kw):
+        kw.setdefault("org_for", lambda s: "acme-org")
+        kw.setdefault("token_for", self.token_for)
+        return fo.fetch_origin(SESSION, "app", worktrees_dir=self.worktrees, **kw)
+
+    def on_github(self, *args):
+        """Change the stand-in GitHub: commit/branch in seed, then push --mirror."""
+        git(self.seed, *args)
+        git(self.seed, "push", "-q", "--mirror", "origin")
+
+    def remote_branches_seen_by_session(self):
+        return set(git(self.wt, "branch", "-r", "--format=%(refname:short)").split())
+
+    def fetches(self):
+        return [(argv, env) for argv, env in self.calls if "fetch" in argv]
+
+
+@pytest.fixture
+def w(tmp_path, monkeypatch):
+    return World(tmp_path, monkeypatch)
+
+
+def test_new_updated_and_deleted_branches_reach_the_session(w):
+    git(w.seed, "checkout", "-q", "-b", "fresh")
+    git(w.seed, "commit", "-q", "--allow-empty", "-m", "fresh work")
+    git(w.seed, "checkout", "-q", "keep")
+    git(w.seed, "commit", "-q", "--allow-empty", "-m", "moved")
+    git(w.seed, "branch", "-D", "gone")
+    git(w.seed, "push", "-q", "--mirror", "origin")
+    assert "origin/fresh" not in w.remote_branches_seen_by_session()
+
+    res = w.fetch()
+
+    assert res["fetched"] and res["remote"] == "github.com/acme/app"
+    assert (res["new"], res["updated"], res["deleted"]) == (["fresh"], ["keep"], ["gone"])
+    seen = w.remote_branches_seen_by_session()
+    assert {"origin/fresh", "origin/keep", "origin/main"} <= seen and "origin/gone" not in seen
+    assert git(w.wt, "rev-parse", "origin/fresh") == git(w.seed, "rev-parse", "fresh")
+    assert w.tokens_asked == [("acme", "acme-org")]
+
+
+def test_a_planted_tracking_ref_is_replaced_by_githubs_head(w):
+    git(w.wt, "commit", "-q", "--allow-empty", "-m", "session's own")
+    git(w.wt, "update-ref", "refs/remotes/origin/keep", "HEAD")
+    w.fetch()
+    assert git(w.wt, "rev-parse", "origin/keep") == git(w.seed, "rev-parse", "keep")
+
+
+def test_token_only_in_the_environment_never_argv_logs_or_results(w, caplog):
+    caplog.set_level(logging.DEBUG)
+    res = w.fetch()
+    basic = base64.b64encode(f"x-access-token:{TOKEN}".encode()).decode()
+    [(argv, env)] = w.fetches()
+    assert not any(TOKEN in a or basic in a for a in argv)
+    assert env["GIT_CONFIG_VALUE_0"] == f"Authorization: Basic {basic}"
+    assert env["GIT_CONFIG_KEY_1"] == "credential.helper" and env["GIT_CONFIG_VALUE_1"] == ""
+    assert TOKEN not in repr(res) and basic not in repr(res)
+    assert TOKEN not in caplog.text and basic not in caplog.text and "fetch-origin" in caplog.text
+
+
+def test_git_errors_are_scrubbed_of_the_token(w, monkeypatch):
+    monkeypatch.setattr(fo, "remote_url", lambda host, slug: f"/nonexistent/{TOKEN}")
+    with pytest.raises(fo.FetchError) as e:
+        w.fetch()
+    assert TOKEN not in str(e.value) and "***" in str(e.value)
+
+
+@pytest.mark.parametrize("case", ["no-credential", "no-org", "not-github", "no-worktree"])
+def test_refusals_fetch_nothing(w, case):
+    kw = {}
+    if case == "no-credential":
+        def token_for(owner, *, org):
+            raise GithubCredentialError(f"no GitHub credential is mapped for {owner!r}", owner=owner)
+        kw["token_for"] = token_for
+    elif case == "no-org":
+        kw["org_for"] = lambda s: None
+    elif case == "not-github":
+        git(w.clone, "remote", "set-url", "origin", "https://gitlab.com/acme/app.git")
+    with pytest.raises(fo.Refused) as e:
+        if case == "no-worktree":
+            fo.fetch_origin("auto-1026-999999", "app", worktrees_dir=w.worktrees,
+                            org_for=lambda s: "acme-org", token_for=w.token_for)
+        else:
+            w.fetch(**kw)
+    assert e.value.reasons and w.fetches() == []
+    if case == "no-credential":
+        assert "acme" in e.value.reasons[0]
+
+
+def _session_git(cwd, *args, path_dir: Path):
+    """git as a session runs it: the launcher's redirect env, cap-bin on PATH."""
+    env = {**ENV, **GITHUB_REDIRECT_ENV, "PATH": f"{path_dir}:{os.environ['PATH']}",
+           "GIT_TERMINAL_PROMPT": "0"}
+    return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True,
+                          env=env, timeout=20)
+
+
+@pytest.mark.parametrize("url", ["https://github.com/acme/app.git", "git@github.com:acme/app.git",
+                                 "ssh://git@github.com/acme/app.git"])
+@pytest.mark.parametrize("cmd", [("fetch", "origin"), ("pull",), ("push", "origin", "HEAD:x"),
+                                 ("ls-remote", "origin")])
+def test_session_git_to_github_fails_naming_the_commands(w, url, cmd):
+    git(w.clone, "remote", "set-url", "origin", url)
+    p = _session_git(w.wt, *cmd, path_dir=GITHUB_BIN)
+    assert p.returncode != 0
+    assert "fetch-origin" in p.stderr and "push-signed" in p.stderr
+    assert "https://github.com/acme/app.git" in p.stderr
+
+
+def test_redirect_is_session_environment_only(w):
+    """The clone's shared config is untouched: the dashboard's own git, which
+    has no redirect env, still fetches the clone's origin."""
+    assert subprocess.run(["git", "-C", str(w.clone), "config", "--get-regexp", r"^url\."],
+                          capture_output=True, env=ENV).returncode == 1
+    git(w.clone, "remote", "set-url", "origin", str(w.remote))
+    git(w.clone, "fetch", "-q", "origin")
+    # and the same git in the session reaches non-GitHub remotes as before
+    assert _session_git(w.wt, "fetch", "-q", "origin", path_dir=GITHUB_BIN).returncode == 0
