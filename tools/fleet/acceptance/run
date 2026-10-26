@@ -345,12 +345,14 @@ def check_a2(r: Run, ctx):
     return res
 
 
-GITHUB_COUNT = (  # counts guest connections to GitHub's addresses, by iptables rule counters
+GITHUB_COUNT = (  # counts guest connections to GitHub's addresses, by iptables rule counters in
+    # chain ACCGH (no -m comment: the guest kernel lacks that extension)
     "set -e; for h in github.com api.github.com; do getent ahostsv4 $h | awk '{print $1}'; done | sort -u > /tmp/acc-gh;"
-    "for c in OUTPUT FORWARD; do for a in $(cat /tmp/acc-gh); do iptables -C $c -d $a -p tcp --dport 443 "
-    "-m comment --comment acc-github 2>/dev/null || iptables -I $c -d $a -p tcp --dport 443 -m comment "
-    "--comment acc-github; done; done;"
-    "iptables -L -v -x -n | awk '/acc-github/ {s+=$1} END {print s+0}'")
+    "iptables -N ACCGH 2>/dev/null || true;"
+    "for c in OUTPUT FORWARD; do iptables -C $c -j ACCGH 2>/dev/null || iptables -I $c -j ACCGH; done;"
+    "for a in $(cat /tmp/acc-gh); do iptables -C ACCGH -d $a -p tcp --dport 443 2>/dev/null || "
+    "iptables -A ACCGH -d $a -p tcp --dport 443; done;"
+    "iptables -L ACCGH -v -x -n | awk 'NR>2 {s+=$1} END {print s+0}'")
 
 
 def github_packets(r: Run):
