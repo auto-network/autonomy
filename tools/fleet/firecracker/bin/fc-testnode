@@ -119,7 +119,13 @@ running = sh("docker", "inspect", "-f", "{{.State.Running}}", name)
 head = sh("docker", "exec", name, "git", "-C", mount, "log", "-1", "--format=%h %s")
 origin = sh("docker", "exec", name, "git", "-C", mount, "remote", "get-url", "origin")
 ok = state == "ACTIVE" and running == "true" and "fatal" not in head
-print(json.dumps({"ok": ok, "tmux_name": name, "state": state, "active_after_s": active_s,
+why = None
+if not ok:
+    row = dashboard_db.get_session(name) or {}
+    why = {k: v for k, v in row.items() if v and any(t in k for t in ("fail", "reason", "error", "startup", "last_message"))}
+    why["log"] = [l.strip()[:300] for l in open("/app/data/logs/dashboard.log", errors="replace")
+                  if name in l and ("state=" in l or "ERROR" in l or "WARNING" in l)][-8:]
+print(json.dumps({"ok": ok, "why": why, "tmux_name": name, "state": state, "active_after_s": active_s,
                   "container_running": running, "repo_head": head, "repo_origin": origin,
                   "is_live_api": w.call("/api/session/" + name).get("is_live")}))
 sys.exit(0 if ok else 1)
