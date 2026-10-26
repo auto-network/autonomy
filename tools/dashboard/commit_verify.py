@@ -124,14 +124,19 @@ def verify_commit(repo_path: str | Path, sha: str, org: str) -> VerifyResult:
     return _verify(repo_path, sha, trusted_key(org))
 
 
+def verify_commits(repo_path: str | Path, shas: list[str], org: str) -> list[VerifyResult]:
+    """Verify each of *shas* (full commit ids) against *org*'s key."""
+    key = trusted_key(org)
+    return [_verify(repo_path, sha, key) for sha in shas]
+
+
 def verify_range(repo_path: str | Path, base: str, head: str, org: str) -> list[VerifyResult]:
     """Verify every commit in ``base..head`` (oldest first) against *org*'s key."""
-    key = trusted_key(org)
     shas = _git(repo_path, "rev-list", "--reverse", f"{base}..{head}").decode().split()
-    return [_verify(repo_path, sha, key) for sha in shas]
+    return verify_commits(repo_path, shas, org)
 
 
 __all__ = [
     "BAD_SIGNATURE", "NoTrustedKey", "OK", "UNKNOWN_KEY", "UNSIGNED", "VerifyResult",
-    "split_signed_commit", "trusted_key", "verify_commit", "verify_range", "verify_signature",
+    "split_signed_commit", "trusted_key", "verify_commit", "verify_commits", "verify_range", "verify_signature",
 ]

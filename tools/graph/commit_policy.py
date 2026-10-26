@@ -618,8 +618,8 @@ def describe_commit_policy(resolved: ResolvedCommitPolicy) -> str:
             "Use a ticket-named PR branch.",
             "Include the required issue reference, sign-off trailer, and GPG signature.",
             "Do not expose provider tokens to the agent.",
-            "Submit the workflow for operator approval/signing, publish through "
-            "the configured credential boundary, create or link the PR, and "
+            "Submit the workflow for operator approval/signing, publish the "
+            "branch with push-signed (below), create or link the PR, and "
             "watch PR checks/comments until terminal.",
         ])
     elif profile == "cross-user-shared":
@@ -639,6 +639,17 @@ def describe_commit_policy(resolved: ResolvedCommitPolicy) -> str:
             f"Push requirement: {payload.get('push_requirement')}.",
             f"Review integration: {payload.get('review_integration')}.",
             f"Signature requirement: {payload.get('signature_requirement')}.",
+        ])
+    if payload.get("provider_credential_boundary") == "broker_required":
+        lines.extend([
+            "",
+            "Push with `push-signed <branch>`, never `git push`: your dashboard "
+            "pushes the branch with your own credential once it has verified "
+            "that every commit not yet on the remote carries your signature, "
+            "and refuses otherwise, naming each commit.",
+            "Pushes to the default branch are refused. To replace a remote "
+            "branch after a rebase, name the remote commit you are replacing: "
+            "`push-signed <branch> --expect <remote-sha>`.",
         ])
     if resolved.errors:
         lines.extend(["", "Policy is currently incoherent:"])

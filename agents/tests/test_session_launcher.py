@@ -1091,11 +1091,11 @@ def test_tool_target_without_expose_commands_skips_shim_dir(
     envs = _envs(cmd)
     # tool_target source still mounts at /opt/jira-tools.
     assert any(m.endswith("agents/capabilities/jira/tools:/opt/jira-tools:ro") for m in mounts)
-    # The shim dir exists for the gate alone: no capability commands leak in.
     assert any(":/etc/autonomy/cap-bin:" in m for m in mounts)
     assert any(e.startswith("AUTONOMY_CAPABILITY_BIN=") for e in envs)
     shim_dir = run_dir / "cap-bin"
-    assert sorted(p.name for p in shim_dir.iterdir()) == ["bd"]
+    # The shim dir carries the gate and push-signed alone: no capability commands leak in.
+    assert sorted(p.name for p in shim_dir.iterdir()) == ["bd", "push-signed"]
 
 
 # ── env_bindings source resolver ────────────────────────────────────────
@@ -1733,14 +1733,14 @@ def test_meta_doc_records_harness_token(
             "type": "token",
             "token": "tok-xyz",
             "alias": "primary",
-            "harness_token": "879d3b11-f034-4e6e-87b2-6a8f839f4779",
+            "harness_token": "aaaaaaaa-0000-4000-8000-00000000000a",
         },
     )
     run_dir = tmp_path / "run"
     _run(output_dir=str(run_dir))
 
     meta = json.loads((run_dir / "sessions" / ".session_meta.json").read_text())
-    assert meta["harness_token"] == "879d3b11-f034-4e6e-87b2-6a8f839f4779"
+    assert meta["harness_token"] == "aaaaaaaa-0000-4000-8000-00000000000a"
 
 
 def test_meta_doc_omits_token_when_none(
@@ -2125,6 +2125,18 @@ def test_every_session_gets_the_bd_close_gate(
     mounts = _mounts(cmd)
     assert f"{run_dir / 'cap-bin'}:/etc/autonomy/cap-bin:ro" in mounts
 
+
+def test_every_session_gets_push_signed(tmp_path, fake_creds, fake_crosstalk, captured_run):
+    """Sessions hold no GitHub credential, so push-signed (auto-ng9on) rides
+    every session's cap-bin as an executable copy."""
+    import stat as _stat
+
+    run_dir = tmp_path / "run"
+    _run(output_dir=str(run_dir), capabilities=())
+    tool = run_dir / "cap-bin" / "push-signed"
+    assert tool.stat().st_mode & _stat.S_IXUSR
+    src = Path(__file__).resolve().parents[1] / "capabilities" / "github" / "bin" / "push-signed"
+    assert tool.read_text() == src.read_text(encoding="utf-8")
 
 def _agent_test_capability() -> MaterializedCapability:
     return MaterializedCapability(

@@ -15433,6 +15433,39 @@ async def api_worktree_merge(request):
 
 
 @remote_api.remote("fleet", session_field="session")
+async def api_worktree_push_signed(request):
+    """POST /api/worktrees/{session}/{repo}/push-signed ``{branch, expect?}`` --
+    push the session's branch to GitHub if every new commit carries the
+    organization's signature (tools/dashboard/push_signed.py, auto-ng9on).
+    A session's own bearer may push only its own session's branches."""
+    from tools.dashboard import push_signed
+
+    session_name = request.path_params["session"]
+    principal = api_auth.principal_from_request(request)
+    if principal.kind in (api_auth.ApiPrincipalKind.ORG_SESSION,
+                          api_auth.ApiPrincipalKind.LOCAL_SESSION) \
+            and principal.subject != session_name:
+        return JSONResponse({"error": "a session may push only its own branches"}, status_code=403)
+    try:
+        body = json.loads(await request.body() or b"{}")
+    except ValueError:
+        body = None
+    branch = body.get("branch") if isinstance(body, dict) else None
+    expect = body.get("expect") if isinstance(body, dict) else None
+    if not isinstance(branch, str) or not branch or not isinstance(expect, (str, type(None))):
+        return JSONResponse({"error": "body must be {branch, expect?}"}, status_code=400)
+    try:
+        result = await asyncio.to_thread(push_signed.push_signed, session_name,
+                                         request.path_params["repo"], branch, expect)
+    except push_signed.Refused as exc:
+        return JSONResponse({"refused": True, "branch": branch, "reasons": exc.reasons},
+                            status_code=409)
+    except push_signed.PushError as exc:
+        return JSONResponse({"pushed": False, "branch": branch, "error": str(exc)}, status_code=502)
+    return JSONResponse(result)
+
+
+@remote_api.remote("fleet", session_field="session")
 async def api_worktree_cherry_pick(request):
     session_name = request.path_params["session"]
     repo_name = request.path_params["repo"]
@@ -23784,6 +23817,7 @@ routes = [
     Route("/api/worktrees/{session}/{repo}/sync-base", api_worktree_sync_base, methods=["POST"]),
     Route("/api/worktrees/{session}/{repo}/watch", api_worktree_watch_set, methods=["PUT"]),
     Route("/api/worktrees/{session}/{repo}/merge", api_worktree_merge, methods=["POST"]),
+    Route("/api/worktrees/{session}/{repo}/push-signed", api_worktree_push_signed, methods=["POST"]),
     Route("/api/worktrees/{session}/{repo}/cherry-pick", api_worktree_cherry_pick, methods=["POST"]),
     Route("/api/worktrees/{session}/{repo}/discard", api_worktree_discard, methods=["POST"]),
     Route("/api/worktrees/{session}/cleanup", api_worktree_cleanup, methods=["POST"]),

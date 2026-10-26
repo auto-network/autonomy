@@ -192,10 +192,15 @@ def _capability_command_surface(
     # and the shim's self-location would loop), so `bd` fleet-wide refuses
     # to close runtime-critical work without a functional-proof reference.
     gate_src = Path(__file__).resolve().parents[1] / "tools" / "beads" / "bd"
-    if gate_src.is_file():
-        gate_path = shim_dir / "bd"
-        gate_path.write_text(gate_src.read_text(encoding="utf-8"))
-        gate_path.chmod(0o755)
+    # push-signed rides every session too: sessions hold no GitHub credential,
+    # so asking the dashboard is the only way any session publishes a branch
+    # (auto-ng9on). Copied for the same reason as the gate.
+    push_src = Path(__file__).resolve().parent / "capabilities" / "github" / "bin" / "push-signed"
+    for name, src in (("bd", gate_src), ("push-signed", push_src)):
+        if src.is_file():
+            dest = shim_dir / name
+            dest.write_text(src.read_text(encoding="utf-8"))
+            dest.chmod(0o755)
     return (
         {str(shim_dir): f"{CAPABILITY_BIN_DIR}:ro"},
         {"AUTONOMY_CAPABILITY_BIN": CAPABILITY_BIN_DIR},
