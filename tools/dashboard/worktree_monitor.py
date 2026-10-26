@@ -1634,17 +1634,25 @@ class WorktreeMonitor:
             )
             if target is not None and not target.session_live:
                 # Dead sessions have no container to exec into, but a BOUND
-                # row whose git host has a configured token file refreshes
-                # in host mode (auto-rn1dp, design f7c4c109-91a §Phase 1a).
-                # Unbound dead rows still skip — the legacy fallback probes
-                # the container first and would just fail noisily.
+                # row whose owner has a vault credential mapped refreshes in
+                # host mode (auto-rn1dp; auto-0zlbj). A mapped entry that
+                # does not open still refreshes, so the row shows the error
+                # naming the entry. Unbound dead rows still skip — the
+                # legacy fallback probes the container first and would just
+                # fail noisily.
                 from agents.capabilities.github.service import (
+                    GithubCredentialError,
                     derive_repo_host_and_slug,
-                    github_host_token,
+                    github_credential_entry,
+                    repo_owner,
                 )
                 host_and_slug = derive_repo_host_and_slug(target.managed_clone)
-                host_ok = bool(host_and_slug) and bool(github_host_token(
-                    host_and_slug[0], org=org_for_session(target.session_name)))
+                owner = repo_owner(host_and_slug[1]) if host_and_slug else None
+                try:
+                    host_ok = bool(owner) and bool(github_credential_entry(
+                        owner, org=org_for_session(target.session_name)))
+                except GithubCredentialError:
+                    host_ok = False
                 if not (host_ok and _read_bindings(target)):
                     target = None
             if target is not None:

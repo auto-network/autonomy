@@ -71,8 +71,9 @@ FAILURE_EXEC_FAILED = "exec_failed"
 # response to ``If-None-Match: <etag>``. The cached row is still fresh;
 # the resolver should keep it and only touch ``updated_at``.
 FAILURE_NOT_MODIFIED = "not_modified"
-# Host-mode discovery asked for a git host with no configured token file
-# (no ``autonomy.credential-file`` row for it, or its path unreadable).
+# Host mode has no usable vault credential for the repository's owner
+# (no ``autonomy.github.credential`` mapping, or its vault entry absent
+# or not opened).
 FAILURE_NO_HOST_TOKEN = "no_host_token"
 
 # Fields requested from ``gh pr list --head <branch>`` for review
@@ -672,91 +673,129 @@ def derive_repo_slug(managed_clone: Path | None) -> str | None:
     return resolved[1] if resolved else None
 
 
-# ── Host-side execution (token files) ─────────────────────────────────
+# ── Host-side execution (vault credentials, by repository owner) ──────
 #
-# The dashboard can run ``gh`` directly — no docker exec into an agent
-# container — when the operator has configured a host token file for the
-# repo's git host. The path lives on ``autonomy.credential-file``, keyed
-# ``<org>:<host>``, in the machine store: it names a file on one computer
-# and is true nowhere else. The Setting carries the path, never the
-# token. Design: graph note f7c4c109-91a (§Phase 1a).
+# The dashboard runs ``gh`` directly — no docker exec into an agent
+# container — with the member's own token, read from the audited vault.
+# Which entry is chosen by the repository OWNER, through the
+# organization's ``autonomy.github.credential`` Setting (owner → vault
+# entry ``<org>:<name>``). There is no environment or file fallback: the
+# vault is the only source, and a cold vault fails closed (auto-0zlbj,
+# decision D1 in graph://96a69f45-524; the pattern is JiraConfig.resolve).
 
 
-def _credential_file_rows() -> list:
-    """Every ``autonomy.credential-file`` row on this machine.
+class GithubCredentialError(Exception):
+    """No usable host-side GitHub credential for one owner.
 
-    The machine store, explicitly: this names a path on one computer and
-    must never be read from a database that travels.
+    The message names the owner and, when one is mapped, the vault entry —
+    never a token. ``mapped`` tells a caller whether the organization
+    declared a credential for this owner at all: an unmapped owner is not
+    configured for host mode, a mapped one whose entry does not open is a
+    failure that must not be papered over with some other credential.
     """
-    try:
-        from tools.graph import settings_ops
-        members = settings_ops.read_set(
-            "autonomy.credential-file", org="machine", peers=[],
+
+    def __init__(self, message: str, *, owner: str, credential: str | None = None):
+        super().__init__(message)
+        self.owner = owner
+        self.credential = credential
+
+    @property
+    def mapped(self) -> bool:
+        return self.credential is not None
+
+
+def repo_owner(repo_slug: str | None) -> str | None:
+    """``owner`` of an ``owner/repo`` slug, or None."""
+    if not repo_slug or "/" not in repo_slug:
+        return None
+    return repo_slug.split("/", 1)[0] or None
+
+
+def github_credential_entry(owner: str, *, org: str | None) -> str:
+    """The audited vault entry ``org`` maps ``owner``'s repositories to.
+
+    Raises :class:`GithubCredentialError` (``mapped`` False) when no org is
+    named or the organization has no row for this owner.
+    """
+    from tools.graph import settings_ops
+    from tools.graph.schemas.github_credential import SET_ID
+
+    if not org:
+        raise GithubCredentialError(
+            f"no organization named for GitHub owner {owner!r}; the "
+            f"credential is chosen per organization ({SET_ID})",
+            owner=owner,
         )
-        return list(getattr(members, "members", []) or [])
-    except Exception:
-        logger.warning(
-            "github capability: could not read credential-file rows; "
-            "host-mode execution disabled this pass",
-            exc_info=True,
-        )
-        return []
-
-
-def _credential_file_path(host: str, org: str) -> str | None:
-    """The path configured by ``org`` for ``host``, or None.
-
-    The key is ``<org>:<host>`` and nothing resolves without both halves.
-    An unnamed org has no answer here — not a best guess, not the only
-    row that happens to match the host. One organization's credential
-    used for another organization's repository is not a degraded result,
-    it is acting as the wrong account, and it succeeds quietly: the
-    request is authorised, the operation works, and the audit trail on
-    the far side names an identity nobody chose.
-
-    That is not hypothetical. A single host-token entry sat on one
-    organization's install row while two organizations used that host,
-    so the second was served the first's credential by construction.
-    Requiring both halves of the key is what makes that unrepresentable
-    rather than merely unlikely.
-
-    The cost of refusing is bounded: no token means host-side execution
-    is unavailable and the caller falls back to running inside the
-    organization's own container, which holds its own credentials.
-    """
-    for member in _credential_file_rows():
-        if member.key == f"{org}:{host}":
-            payload = member.payload if isinstance(member.payload, dict) else {}
-            return payload.get("path") or None
-    return None
-
-
-def github_host_token(host: str | None, *, org: str | None = None) -> str | None:
-    """Return ``org``'s host-side token for ``host``, or None.
-
-    The token exists only in process memory — read from the file the
-    ``autonomy.credential-file`` row for this machine points at. Any read
-    failure (no org named, no row, missing or unreadable file, empty
-    file) returns None so callers fall back to container execution.
-
-    ``org`` is keyword-optional in signature and required in fact: a
-    caller that omits it gets None. It reads that way so the omission is
-    a quiet fallback to the container rather than an exception thrown
-    into a refresh loop, and so adding the argument at a call site is the
-    thing that turns host mode on rather than the thing that stops a
-    crash.
-    """
-    if not host or not org:
-        return None
-    path = _credential_file_path(host, org)
-    if not path:
-        return None
     try:
-        token = Path(path).expanduser().read_text().strip()
-    except OSError:
-        return None
-    return token or None
+        row = settings_ops.read_set_key(SET_ID, owner, org=org, peers=[])
+    except Exception as exc:
+        logger.warning("github capability: could not read %s for %r in %r",
+                       SET_ID, owner, org, exc_info=True)
+        raise GithubCredentialError(
+            f"could not read {SET_ID} for GitHub owner {owner!r} in "
+            f"organization {org!r} ({type(exc).__name__})",
+            owner=owner,
+        ) from exc
+    credential = ((row or {}).get("payload") or {}).get("credential") or ""
+    if not credential:
+        raise GithubCredentialError(
+            f"no GitHub credential is mapped for repository owner {owner!r} "
+            f"in organization {org!r}: add {SET_ID} key {owner!r} naming an "
+            f"audited vault entry {org}:<name>",
+            owner=owner,
+        )
+    return credential
 
+
+def github_token_for_owner(owner: str, *, org: str | None) -> str:
+    """``org``'s token for ``owner``'s repositories, from the audited vault.
+
+    The token exists only in process memory and is never logged or
+    returned in a message. Raises :class:`GithubCredentialError` naming
+    the owner and the entry when there is no mapping, the entry is not in
+    the vault, or the vault did not open it.
+    """
+    from tools.graph import settings_ops
+    from tools.graph.schemas.vault_credential import VAULT_AUDITED_SET_ID
+
+    credential = github_credential_entry(owner, org=org)
+    try:
+        row = settings_ops.read_set_key(
+            VAULT_AUDITED_SET_ID, credential, org=org, peers=[],
+        )
+    except Exception as exc:
+        raise GithubCredentialError(
+            f"GitHub owner {owner!r} is mapped to audited vault entry "
+            f"{credential!r}, but reading the vault failed "
+            f"({type(exc).__name__})",
+            owner=owner, credential=credential,
+        ) from exc
+    if row is None:
+        raise GithubCredentialError(
+            f"GitHub owner {owner!r} is mapped to audited vault entry "
+            f"{credential!r}, which is not in this member's vault for "
+            f"organization {org!r}",
+            owner=owner, credential=credential,
+        )
+    if row.get("vault_error") is not None:
+        reason = (row["vault_error"] or {}).get("reason") or "unopened"
+        raise GithubCredentialError(
+            f"GitHub owner {owner!r} is mapped to audited vault entry "
+            f"{credential!r}, but the vault did not open it ({reason}); "
+            "unlock the vault",
+            owner=owner, credential=credential,
+        )
+    # Tokens are single-line; a value sealed from a file with a trailing
+    # newline would otherwise reach GitHub as "<token>\n".
+    token = ((row.get("payload") or {}).get("value") or "").strip()
+    if not token:
+        raise GithubCredentialError(
+            f"GitHub owner {owner!r} is mapped to audited vault entry "
+            f"{credential!r}, but the vault released no value for it; "
+            "unlock the vault",
+            owner=owner, credential=credential,
+        )
+    return token
 
 # ── Failure classification ────────────────────────────────────────────
 
@@ -930,11 +969,13 @@ async def _execute_op(
     """Resolve the row + execution mode, build gh argv, exec, classify.
 
     Execution prefers HOST mode — running ``gh`` in the dashboard process
-    with a token read from the host file configured for the repo's git
-    host (:func:`github_host_token`) — which works even when the row's
-    session is dead. Without a configured token, falls back to the legacy
-    ``docker exec <live-container> gh ...`` path, which requires a live
-    session. Design: graph note f7c4c109-91a (§Phase 1a).
+    with the token the organization maps the repository's owner to in the
+    audited vault (:func:`github_token_for_owner`) — which works even when
+    the row's session is dead. An owner with no mapping falls back to the
+    legacy ``docker exec <live-container> gh ...`` path, which requires a
+    live session. A MAPPED owner whose vault entry does not open fails
+    here, naming the owner and the entry: running with the container's
+    credential instead would act as an identity nobody chose for it.
     """
     row = next(
         (r for r in rows
@@ -942,10 +983,22 @@ async def _execute_op(
         None,
     )
     host_and_slug = derive_repo_host_and_slug(row.managed_clone) if row else None
-    token = (
-        github_host_token(host_and_slug[0], org=org)
-        if host_and_slug else None
-    )
+    owner = repo_owner(host_and_slug[1]) if host_and_slug else None
+    token: str | None = None
+    host_mode_error: str | None = None
+    if owner:
+        try:
+            token = github_token_for_owner(owner, org=org)
+        except GithubCredentialError as exc:
+            if exc.mapped:
+                return _failure_result(
+                    operation, session_name, repo_name,
+                    failure=FAILURE_NO_HOST_TOKEN,
+                    branch=row.branch,
+                    repo_slug=host_and_slug[1],
+                    error_message=str(exc),
+                )
+            host_mode_error = str(exc)
 
     if token is None:
         # Legacy container path: the row must be LIVE.
@@ -957,7 +1010,8 @@ async def _execute_op(
                 error_message=(
                     f"no live worktree row for ({session_name!r}, {repo_name!r}); "
                     "the session must be live and the row present in the worktree "
-                    "cache (or configure a host token file for the repo's git host)"
+                    "cache, or host mode must be configured"
+                    + (f" ({host_mode_error})" if host_mode_error else "")
                 ),
             )
 
@@ -1225,15 +1279,21 @@ async def source_control_repo_reviews_v1(
     against worktree branches locally — including dead sessions'
     worktrees, which the docker-exec path could never serve.
 
-    Host mode only by design: without ``org``'s token file for ``host``
-    this returns ``(None, FAILURE_NO_HOST_TOKEN)`` and the caller skips
-    the repo. ``org`` is what decides whose credential is used, so a
-    caller that omits it gets no token rather than another
-    organization's. Returns ``(stdout, None)`` on success,
-    ``(None, failure)`` otherwise.
+    Host mode only by design: without a vault credential ``org`` maps
+    the slug's owner to (:func:`github_token_for_owner`) this returns
+    ``(None, FAILURE_NO_HOST_TOKEN)`` and the caller skips the repo.
+    ``org`` is what decides whose credential is used, so a caller that
+    omits it gets no token rather than another organization's. Returns
+    ``(stdout, None)`` on success, ``(None, failure)`` otherwise.
+    ``host`` is kept for the caller's signature; the owner decides.
     """
-    token = github_host_token(host, org=org)
-    if token is None:
+    owner = repo_owner(repo_slug)
+    if owner is None:
+        return None, FAILURE_NO_HOST_TOKEN
+    try:
+        token = github_token_for_owner(owner, org=org)
+    except GithubCredentialError as exc:
+        logger.info("github discovery: %s", exc)
         return None, FAILURE_NO_HOST_TOKEN
     cmd = [
         "gh", "pr", "list",

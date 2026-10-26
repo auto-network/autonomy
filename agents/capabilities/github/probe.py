@@ -131,30 +131,41 @@ async def probe_v1(
 
 
 async def probe_host_v1(
-    host: str,
+    owner: str,
     *,
+    org: str | None,
     timeout: int = DEFAULT_PROBE_TIMEOUT_SECONDS,
 ) -> ProbeResult:
-    """Probe host-mode execution for ``host`` (e.g. ``github.com``).
+    """Probe host-mode execution for repositories of GitHub ``owner``.
 
-    READY means the dashboard can run ``gh`` directly with the token file
-    configured for that git host (graph note f7c4c109-91a §Phase 1a) — no
-    agent container involved. UNAVAILABLE = no token configured; DEGRADED
-    mirrors the container probe's classification.
-
-    Takes no org: this asks whether host mode works for a git host at all.
-    Where exactly one organization has configured the host that is
-    unambiguous, and where several have, the answer depends on which one
-    is asking and the caller has to say.
+    READY means the dashboard can run ``gh`` directly with the token
+    ``org`` maps ``owner`` to in the audited vault
+    (:func:`service.github_token_for_owner`) and GitHub accepts it — no
+    agent container involved. UNAVAILABLE means no credential: either no
+    mapping (``missing_env`` names the Setting) or a mapped vault entry
+    that is absent or did not open (``missing_env`` names the entry);
+    ``details.error`` says which, naming owner and entry. DEGRADED mirrors
+    the container probe's classification of a ``gh`` failure.
     """
     import os
 
-    token = service.github_host_token(host)
-    if token is None:
+    from tools.graph.schemas.github_credential import SET_ID
+    from tools.graph.schemas.vault_credential import VAULT_AUDITED_SET_ID
+
+    try:
+        credential = service.github_credential_entry(owner, org=org)
+        token = service.github_token_for_owner(owner, org=org)
+    except service.GithubCredentialError as exc:
+        missing = (
+            f"{VAULT_AUDITED_SET_ID} {exc.credential}" if exc.mapped
+            else f"{SET_ID} {owner}"
+        )
         return ProbeResult(
             state=STATE_UNAVAILABLE,
             reason=REASON_ENV_MISSING,
-            missing_env=("autonomy.credential-file <org>:" + host,),
+            missing_env=(missing,),
+            details={"owner": owner, "org": org,
+                     "credential": exc.credential, "error": str(exc)},
         )
     stdout, stderr, exit_code, timed_out = await service.run_cli(
         list(PROBE_COMMAND),
@@ -163,7 +174,8 @@ async def probe_host_v1(
     )
     failure = service.classify_failure(stdout, stderr, exit_code, timed_out)
     if failure is None:
-        return ProbeResult(state=STATE_READY)
+        return ProbeResult(state=STATE_READY, details={
+            "owner": owner, "org": org, "credential": credential})
     if failure == service.FAILURE_GH_MISSING:
         return ProbeResult(
             state=STATE_DEGRADED,
@@ -174,7 +186,9 @@ async def probe_host_v1(
         return ProbeResult(
             state=STATE_DEGRADED,
             reason=REASON_ENV_MISSING,
-            missing_env=("autonomy.credential-file <org>:" + host,),
+            missing_env=(f"{VAULT_AUDITED_SET_ID} {credential}",),
+            details={"owner": owner, "org": org, "credential": credential,
+                     "error": "GitHub rejected the token"},
         )
     return ProbeResult(
         state=STATE_DEGRADED,

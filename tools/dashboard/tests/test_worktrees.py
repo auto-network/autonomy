@@ -1821,115 +1821,18 @@ def _install_github_stubs(
     return wg, recorder, rows_list
 
 
-class _CredRow:
-    """Stand-in for a resolved ``autonomy.credential-file`` member."""
-
-    def __init__(self, key, payload):
-        self.key = key
-        self.payload = payload
+def _unmapped(owner, **_kw):
+    """Stand-in resolver: no vault credential mapped for ``owner``."""
+    from agents.capabilities.github import service as wg
+    raise wg.GithubCredentialError(f"no mapping for {owner}", owner=owner)
 
 
 class TestGithubHostExecution:
-    """Host-mode gh execution (auto-rn1dp, design f7c4c109-91a §Phase 1a):
-    with a token file configured for the repo's git host, the capability
-    runs ``gh`` in the dashboard process — no docker exec, and DEAD rows
-    become refreshable."""
-
-    def test_github_host_token_resolution(self, monkeypatch, tmp_path):
-        from agents.capabilities.github import service as wg
-
-        token_path = tmp_path / "gh.token"
-        token_path.write_text("sekrit-token\n")
-
-        def rows(*paths):
-            return [_CredRow("autonomy:github.com", {"path": str(q)}) for q in paths]
-
-        monkeypatch.setattr(wg, "_credential_file_rows", lambda: rows(token_path))
-        assert wg.github_host_token("github.com", org="autonomy") == "sekrit-token"
-        # An org with no row of its own gets nothing, even though another
-        # org has configured this host -- the whole point of the key.
-        assert wg.github_host_token("github.com", org="anchore") is None
-        # No org named → nothing. Not a best guess.
-        assert wg.github_host_token("github.com") is None
-        # Unconfigured host → None.
-        assert wg.github_host_token("github-autonomy", org="autonomy") is None
-        # No host at all → None.
-        assert wg.github_host_token(None, org="autonomy") is None
-        # Unreadable path → None (fall back to container mode).
-        monkeypatch.setattr(
-            wg, "_credential_file_rows", lambda: rows(tmp_path / "missing"))
-        assert wg.github_host_token("github.com", org="autonomy") is None
-        # Empty file → None.
-        token_path.write_text("   \n")
-        monkeypatch.setattr(wg, "_credential_file_rows", lambda: rows(token_path))
-        assert wg.github_host_token("github.com", org="autonomy") is None
-
-    def test_one_orgs_credential_never_serves_another(self, monkeypatch, tmp_path):
-        """The defect this key shape exists to make unrepresentable.
-
-        A single host-token entry sat on one organization's install row
-        while two organizations used that host, so the second was served
-        the first's credential by construction -- authorised, working,
-        and attributed on the far side to an identity nobody chose.
-
-        Both rows here are legitimate. What decides is which organization
-        is acting, so an unnamed org resolves to nothing rather than to
-        whichever row happens to match the host.
-        """
-        from agents.capabilities.github import service as wg
-
-        a, b = tmp_path / "a.token", tmp_path / "b.token"
-        a.write_text("token-a\n")
-        b.write_text("token-b\n")
-        monkeypatch.setattr(wg, "_credential_file_rows", lambda: [
-            _CredRow("autonomy:github.com", {"path": str(a)}),
-            _CredRow("anchore:github.com", {"path": str(b)}),
-        ])
-
-        assert wg.github_host_token("github.com") is None
-        # Named, each org gets its own and only its own.
-        assert wg.github_host_token("github.com", org="autonomy") == "token-a"
-        assert wg.github_host_token("github.com", org="anchore") == "token-b"
-        # An org with no row is not served by either.
-        assert wg.github_host_token("github.com", org="blindhash") is None
-
-    def test_credential_file_rows_read_the_machine_store(self, monkeypatch):
-        """Regression, twice over.
-
-        ``read_set`` takes ``org`` keyword-only, so a bare call TypeErrors
-        and a swallowed TypeError reads as "no config" -- host mode dead
-        with no symptom. And the read must name the MACHINE store: these
-        paths are true on one computer, and reading them from a database
-        that travels would serve another machine's filesystem layout.
-        """
-        from agents.capabilities.github import service as wg
-        from tools.graph import settings_ops
-
-        class _Members:
-            def __init__(self, members):
-                self.members = members
-
-        seen = {}
-
-        def fake_read_set(set_id, *, org, **kw):
-            seen["set_id"] = set_id
-            seen["org"] = org
-            seen["peers"] = kw.get("peers")
-            return _Members([_CredRow("autonomy:github.com", {"path": "/tmp/t"})])
-
-        monkeypatch.setattr(settings_ops, "read_set", fake_read_set)
-        got = wg._credential_file_rows()
-
-        assert [r.key for r in got] == ["autonomy:github.com"]
-        assert seen == {"set_id": "autonomy.credential-file",
-                        "org": "machine", "peers": []}
-
-        # A loader exception degrades to [] (container fallback), never raises.
-        def boom(set_id, *, org, **kw):
-            raise RuntimeError("db unavailable")
-
-        monkeypatch.setattr(settings_ops, "read_set", boom)
-        assert wg._credential_file_rows() == []
+    """Host-mode gh execution (auto-rn1dp; credential by owner from the
+    audited vault, auto-0zlbj): with a vault credential mapped for the
+    repository's owner, the capability runs ``gh`` in the dashboard
+    process — no docker exec, and DEAD rows become refreshable. Resolver
+    unit tests: agents/capabilities/github/tests/test_credential.py."""
 
     def test_dead_row_refreshes_via_host_mode(self, monkeypatch):
         """The headline capability: a DEAD session's bound row fetches PR
@@ -1946,8 +1849,8 @@ class TestGithubHostExecution:
             lambda _p: ("github.com", "anchore/widgets_ng"),
         )
         monkeypatch.setattr(
-            wg, "github_host_token",
-            lambda host, **_kw: "sekrit" if host == "github.com" else None,
+            wg, "github_token_for_owner",
+            lambda owner, **_kw: "sekrit" if owner == "anchore" else None,
         )
 
         import asyncio
@@ -1979,7 +1882,7 @@ class TestGithubHostExecution:
             wg, "derive_repo_host_and_slug",
             lambda _p: ("github.com", "anchore/widgets_ng"),
         )
-        monkeypatch.setattr(wg, "github_host_token", lambda _h, **_kw: None)
+        monkeypatch.setattr(wg, "github_token_for_owner", _unmapped)
 
         import asyncio
         result = asyncio.run(wg.source_control_review_read_by_id_v1(
@@ -1999,46 +1902,13 @@ class TestGithubHostExecution:
             wg, "derive_repo_host_and_slug",
             lambda _p: ("github.com", "anchore/widgets_ng"),
         )
-        monkeypatch.setattr(wg, "github_host_token", lambda _h, **_kw: None)
+        monkeypatch.setattr(wg, "github_token_for_owner", _unmapped)
 
         import asyncio
         result = asyncio.run(wg.source_control_review_read_by_id_v1(
             "auto-dead", "widgets_ng", org="autonomy", review_id="9", rows=[dead],
         ))
         assert result.failure == wg.FAILURE_NO_LIVE_ROW
-
-    def test_probe_host_v1_states(self, monkeypatch, tmp_path):
-        from agents.capabilities.github import probe as gp
-        from agents.capabilities.github import service as wg
-        import asyncio
-
-        # No token configured → UNAVAILABLE naming what has to be
-        # provisioned: the set, and the host half of the key.
-        monkeypatch.setattr(wg, "github_host_token", lambda _h, **_kw: None)
-        res = asyncio.run(gp.probe_host_v1("github.com"))
-        assert res.state == gp.STATE_UNAVAILABLE
-        assert res.missing_env == ("autonomy.credential-file <org>:github.com",)
-
-        # Token + clean auth status → READY.
-        monkeypatch.setattr(wg, "github_host_token", lambda _h, **_kw: "tok")
-
-        async def ok_run(cmd, *, timeout=30, env=None):
-            assert cmd == ["gh", "auth", "status"]
-            assert env["GH_TOKEN"] == "tok"
-            return "Logged in", "", 0, False
-
-        monkeypatch.setattr(wg, "run_cli", ok_run)
-        res = asyncio.run(gp.probe_host_v1("github.com"))
-        assert res.state == gp.STATE_READY
-
-        # Token rejected → DEGRADED pointing at the token file entry.
-        async def bad_run(cmd, *, timeout=30, env=None):
-            return "", "HTTP 401 Unauthorized", 1, False
-
-        monkeypatch.setattr(wg, "run_cli", bad_run)
-        res = asyncio.run(gp.probe_host_v1("github.com"))
-        assert res.state == gp.STATE_DEGRADED
-        assert res.missing_env == ("autonomy.credential-file <org>:github.com",)
 
 
 class TestWorktreeGithubResolution:
@@ -3169,7 +3039,7 @@ class TestWorktreeMonitorDiscovery:
             return "[]", "", 0, False
 
         monkeypatch.setattr(wg, "run_cli", fake_run)
-        monkeypatch.setattr(wg, "github_host_token", lambda _h, **_kw: "tok")
+        monkeypatch.setattr(wg, "github_token_for_owner", lambda _o, **_kw: "tok")
         stdout, failure = asyncio.run(
             wg.source_control_repo_reviews_v1("github.com", "anchore/widgets_ng"))
         assert failure is None and stdout == "[]"
@@ -3363,28 +3233,28 @@ class TestWorktreeMonitorRefreshOne:
             lambda _p: ("github.com", "anchore/autonomy"),
         )
         monkeypatch.setattr(
-            "agents.capabilities.github.service.github_host_token",
-            lambda _h, **_kw: "tok",
+            "agents.capabilities.github.service.github_credential_entry",
+            lambda _o, **_kw: "anchore:github.token",
         )
         monkeypatch.setattr(wm_module, "_read_bindings", lambda _row: [object()])
 
         asyncio.run(monitor.refresh_one("auto-dead", "autonomy"))
         assert captured["calls"] == [("auto-dead", "autonomy")]
 
-        # Without a token, the dead row is skipped as before.
+        # Without a mapped credential, the dead row is skipped as before.
         captured["calls"].clear()
         monkeypatch.setattr(
-            "agents.capabilities.github.service.github_host_token",
-            lambda _h, **_kw: None,
+            "agents.capabilities.github.service.github_credential_entry",
+            _unmapped,
         )
         asyncio.run(monitor.refresh_one("auto-dead", "autonomy"))
         assert captured["calls"] == []
 
-        # Token but no bindings → also skipped (legacy fallback would
+        # Mapped but no bindings → also skipped (legacy fallback would
         # probe the dead container and fail noisily).
         monkeypatch.setattr(
-            "agents.capabilities.github.service.github_host_token",
-            lambda _h, **_kw: "tok",
+            "agents.capabilities.github.service.github_credential_entry",
+            lambda _o, **_kw: "anchore:github.token",
         )
         monkeypatch.setattr(wm_module, "_read_bindings", lambda _row: [])
         asyncio.run(monitor.refresh_one("auto-dead", "autonomy"))
