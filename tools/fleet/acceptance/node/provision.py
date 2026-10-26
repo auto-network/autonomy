@@ -13,7 +13,9 @@ and Settings; the output names entries, never values.
   ACC_DUMMY_TOKEN       a token-shaped dummy -> audited autonomy:github.token.acceptance-dummy
   ACC_DUMMY_SSH_KEY     a throwaway SSH private key -> audited acceptance-dummy-ssh (personal)
 
-It also adds the autonomy-sandbox row of autonomy.github.credential#1 and a
+It adds sandbox-app-org, the sandbox workspace owned by the autonomy
+organization, where the push checks (S2-S4) run their sessions. It also adds
+the autonomy-sandbox row of autonomy.github.credential#1 and a
 second workspace, sandbox-app-cred, configured the way the Anchore workspaces
 are: GH_TOKEN from an audited vault entry and an SSH key from a vault link into
 the session's ssh-agent. The values are dummies, so S1 can prove it finds such
@@ -29,6 +31,7 @@ from tools.vault import warm_client as w  # noqa: E402
 
 ORG = "autonomy"
 CRED_WS = "sandbox-app-cred"
+PUSH_WS = "sandbox-app-org"
 steps = []
 
 
@@ -77,6 +80,15 @@ def main():
         "vault_links": [{"vault": "acceptance-dummy-ssh", "path": "/etc/autonomy/artifacts/id_ed25519",
                          "name": "Dummy GitHub SSH key (test)"}],
     }, "personal"))
+    # The push checks run in a workspace OWNED by the organization, as the
+    # Anchore workspaces are: push-signed verifies against the session's org.
+    must("workspace " + PUSH_WS, setting("autonomy.workspace", 2, PUSH_WS, {
+        "name": "Sandbox app, organization workspace (test)",
+        "image": "autonomy-session-platform", "harness": "codex",
+        "working_dir": "/workspace/sandbox-app",
+        "repos": [{"host": "github.com", "repo": "autonomy-sandbox/sandbox-app",
+                   "mount": "/workspace/sandbox-app", "writable": True}],
+    }, ORG))
     # Read back through the product's readers, so a write that did not take is seen here.
     from tools.dashboard.commit_verify import trusted_key
     from agents.capabilities.github.service import github_credential_entry
@@ -86,6 +98,7 @@ def main():
         "github_credential_entry": github_credential_entry("autonomy-sandbox", org=ORG),
         "cred_workspace_env": dict(get_workspace(CRED_WS).env or {}),
         "cred_workspace_vault_links": [l.key for l in get_workspace(CRED_WS).vault_links],
+        "push_workspace_org": get_workspace(PUSH_WS).graph_project,
     }
     print(json.dumps({"ok": True, "steps": steps, "readback": checks, "at": time.time()}, default=str))
 

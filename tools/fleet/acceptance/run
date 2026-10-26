@@ -63,6 +63,7 @@ SANDBOX_URL = f"https://github.com/{SANDBOX}"
 SIGNING_FPR = "9ECFF699676BE11DF231DB178F3B6D370F4748AA"
 COMMITTER = ("auto-network", "github@auto.network")
 CLEAN_WS, CRED_WS = "sandbox-app", "sandbox-app-cred"
+PUSH_WS = "sandbox-app-org"           # owned by the autonomy org (provision.py), like an Anchore workspace
 WORKDIR = "/workspace/sandbox-app"   # where fc-testnode's workspaces mount the sandbox
 # The session command auto-ng9on adds to the GitHub capability's tools. Its
 # interface as these checks call it: push-signed <branch> [--expect <remote-sha>],
@@ -360,7 +361,7 @@ def github_packets(r: Run):
 
 
 def session_with_commits(r: Run, ctx):
-    s = launch(r, CLEAN_WS)
+    s = launch(r, PUSH_WS)
     rc, so, se = in_session(r, s["tmux_name"],
                             f"echo \"$ACC_BUNDLE_B64\" | base64 -d > /tmp/acc.bundle && git -C {WORKDIR} fetch -q "
                             "/tmp/acc.bundle 'refs/heads/acc/*:refs/heads/acc/*'", env={"ACC_BUNDLE_B64": ctx["bundle"]})
@@ -371,8 +372,10 @@ def session_with_commits(r: Run, ctx):
 
 def push(r: Run, session, branch, *extra):
     t0 = time.time()
-    rc, so, se = in_session(r, session, f"cd {WORKDIR} && git checkout -q {branch} && push-signed {branch} "
-                            + " ".join(extra), timeout=180)
+    # No checkout: push-signed pushes the clone's refs/heads/<branch>, and the
+    # default branch is checked out in the managed clone itself.
+    rc, so, se = in_session(r, session, f"cd {WORKDIR} && push-signed {branch} " + " ".join(extra),
+                            timeout=180)
     return rc, (so + se).strip(), time.time() - t0
 
 
@@ -428,7 +431,7 @@ def check_s4(r: Run, ctx):
     in_session(r, session, f"git -C {WORKDIR} update-ref refs/heads/{first} {b}")
     rc, text, _ = push(r, session, first)
     rows.append({"step": "non-fast-forward without expected remote commit", "rc": rc, "output": text[-400:],
-                 "pass": rc != 0 and github_branch(first, ctx["token"]) == a})
+                 "pass": rc != 0 and "non-fast-forward" in text and github_branch(first, ctx["token"]) == a})
     rc, text, _ = push(r, session, first, PUSH_EXPECT_FLAG, b)
     rows.append({"step": "non-fast-forward naming a stale expected commit", "rc": rc, "output": text[-400:],
                  "pass": rc != 0 and github_branch(first, ctx["token"]) == a})
@@ -439,7 +442,8 @@ def check_s4(r: Run, ctx):
     main_before = github_branch("main", ctx["token"])
     rc, text, _ = push(r, session, "main")
     rows.append({"step": "push to the default branch", "rc": rc, "output": text[-400:],
-                 "pass": rc != 0 and github_branch("main", ctx["token"]) == main_before})
+                 "pass": rc != 0 and "default branch" in text
+                 and github_branch("main", ctx["token"]) == main_before})
     return {"status": "pass" if all(x["pass"] for x in rows) else "fail", "steps": rows,
             "summary": ", ".join(f"{x['step']}={'ok' if x['pass'] else 'FAIL'}" for x in rows)}
 
