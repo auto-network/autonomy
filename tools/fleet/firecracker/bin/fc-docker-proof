@@ -49,24 +49,34 @@ auth_db.insert_token(hashlib.sha256(raw.encode()).hexdigest(), sys.argv[1], sys.
 print(raw)' "$S" personal) || { echo "token mint failed: $TOKEN"; finish; exit 1; }
 echo "session token minted for $S (org personal)"
 mark "session token minted"
-gx docker run -d --init --name "$S" --network "$NET" \
+echo "\$ docker run -d --init --name $S --network $NET --mount type=volume,src=autonomy-code,dst=/workspace/repo,readonly -e AUTONOMY_SESSION=$S -e GRAPH_API=https://dashboard:8080 -e CROSSTALK_TOKEN=<redacted> autonomy-session sleep infinity"
+fc-exec "$IDX" -- docker run -d --init --name "$S" --network "$NET" \
   --mount type=volume,src=autonomy-code,dst=/workspace/repo,readonly \
   -e AUTONOMY_SESSION="$S" -e GRAPH_API=https://dashboard:8080 -e CROSSTALK_TOKEN="$TOKEN" \
   autonomy-session sleep infinity || { finish; exit 1; }
+echo "[exit 0]"
 waitfor "session container running" fc-exec "$IDX" -- sh -c "docker inspect -f '{{.State.Running}}' $S | grep -q true"
 gx docker ps --format 'table {{.Names}}\t{{.Image}}\t{{.Status}}'
-NOTE="microVM proof $(hostname) vm$IDX $(date -u +%FT%TZ)"
-gx docker exec "$S" graph note "$NOTE: a session container inside a Firecracker guest wrote this through the guest dashboard" --tags fc-proof
+# graph note refuses a single-line body; send markdown on stdin as sessions do.
+gx docker exec "$S" sh -c "printf '# microVM proof %s vm%s\\n\\nA session container inside a Firecracker guest wrote this through the guest dashboard.\\n' $(hostname) $IDX | graph note -c - --tags fc-proof"
 ok1=$?; mark "graph note answered"
 gx docker exec "$S" graph notes --tags fc-proof
 ok2=$?; mark "graph notes answered"
 gx docker exec "$S" graph search "Firecracker guest"
 ok3=$?; mark "graph search answered"
+# The session mounts no data volume: the note can only be in the dashboard's store.
+gx docker exec -u autonomy autonomy-dashboard-1 python3 -c '
+import sqlite3
+rows = sqlite3.connect("/app/data/personal.db").execute(
+    "select id, title from sources where title like ?", ("microVM proof%",)).fetchall()
+print("dashboard personal.db:", rows)
+raise SystemExit(0 if rows else 1)'
+ok4=$?
 
 echo; echo "== timings (from fc-vm up)"; printf '%s\n' "${TIMES[@]}"
 echo; echo "== host cost"
 pid=$(cat "/srv/jailer/firecracker/vm$IDX/root/firecracker.pid" 2>/dev/null)
 [ -n "$pid" ] && awk '/VmRSS/{printf "firecracker VmRSS %.0f MiB\n", $2/1024}' "/proc/$pid/status"
-gx free -m
-if [ $ok1 = 0 ] && [ $ok2 = 0 ] && [ $ok3 = 0 ]; then echo "RESULT: PASS"; rc=0; else echo "RESULT: FAIL"; rc=1; fi
+gx sh -c "grep -E '^(MemTotal|MemAvailable|AnonPages|Cached):' /proc/meminfo"
+if [ $ok1 = 0 ] && [ $ok2 = 0 ] && [ $ok3 = 0 ] && [ $ok4 = 0 ]; then echo "RESULT: PASS"; rc=0; else echo "RESULT: FAIL"; rc=1; fi
 finish; exit $rc

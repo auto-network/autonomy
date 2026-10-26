@@ -3,8 +3,10 @@
 # Idempotent. Run from an unpacked copy of the repository's tools/fleet/firecracker
 # (plus deploy/releases for the release locks), e.g. a `git archive` of a commit:
 #
-#   git archive <commit> tools/fleet/firecracker deploy/releases | ssh host 'mkdir -p fc-src && tar -x -C fc-src'
-#   ssh host 'sudo fc-src/tools/fleet/firecracker/install.sh <commit>'
+#   C=$(git rev-parse --short <commit>)
+#   git archive $C tools/fleet/firecracker deploy/releases |
+#     ssh host "sudo mkdir -p /opt/firecracker/src/$C && sudo tar -x -C /opt/firecracker/src/$C &&
+#               sudo /opt/firecracker/src/$C/tools/fleet/firecracker/install.sh $C"
 #
 # Installs Firecracker + jailer v1.17.0 and the CI guest kernel 6.1.128 when
 # missing (checksum-verified either way), the scripts into /opt/firecracker/bin,
