@@ -546,16 +546,21 @@ def check_f1(r: Run, ctx):
     step("branch deleted on GitHub is pruned", rc == 0 and f"origin/{name}" not in remote_branches(),
          rc=rc, output=(so + se).strip()[-600:])
 
-    # The redirect is session environment only: the clone's shared config has no
-    # url rewrite, and the dashboard's own fetch of origin still works.
+    # The redirect is session environment only: the clone's shared config file has
+    # no url rewrite, the dashboard's effective config none to the session's helper
+    # (fc-testnode gives the dashboard its own global git@ -> https rewrite), and the
+    # dashboard's own fetch of origin still works.
     rc, so, _ = in_session(r, session, f"git -C {WORKDIR} rev-parse --path-format=absolute --git-common-dir")
     clone = so.strip().removesuffix("/.git")
     rc1, so1, se1 = r.guest(["docker", "exec", "-u", "autonomy", DASH, "git", "-C", clone,
-                             "config", "--get-regexp", r"^url\."])
+                             "config", "--local", "--get-regexp", r"^url\."])
+    _, eff, _ = r.guest(["docker", "exec", "-u", "autonomy", DASH, "git", "-C", clone,
+                         "config", "--show-origin", "--get-regexp", r"^url\."])
     rc2, so2, se2 = r.guest(["docker", "exec", "-u", "autonomy", DASH, "git", "-C", clone,
                              "fetch", "--dry-run", "origin"], timeout=120)
-    step("dashboard's own git unaffected", rc1 == 1 and not so1.strip() and rc2 == 0,
-         clone=clone, url_config=so1.strip(), dashboard_fetch_rc=rc2, dashboard_fetch=(so2 + se2).strip()[-400:])
+    step("dashboard's own git unaffected",
+         rc1 == 1 and not so1.strip() and "autonomy-dashboard" not in eff and rc2 == 0,
+         clone=clone, clone_url_config=so1.strip(), dashboard_url_config=eff.strip(), dashboard_fetch_rc=rc2, dashboard_fetch=(so2 + se2).strip()[-400:])
     return {"status": "pass" if all(x["pass"] for x in steps) else "fail", "session": session, "steps": steps,
             "summary": ", ".join(f"{x['step']}={'ok' if x['pass'] else 'FAIL'}"
                                  + (f" ({x['seconds']} s)" if x.get("seconds") is not None else "")
