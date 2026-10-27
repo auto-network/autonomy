@@ -20205,6 +20205,21 @@ async def api_graph_tree(request):
 # ── Settings primitive (graph://0d3f750f-f9c) ──────────────
 
 
+def _invalidate_synced_setting_caches(addresses=(), gap: bool = False) -> None:
+    """Fleet sync applies rows without the Settings emit hook, so the
+    in-process caches a local write invalidates (org overrides and the org
+    identity derived from them, workspace composition) would keep serving
+    the pre-sync value until the next local write or a restart. Apply the
+    same targeted invalidation for every synced set id; a gap means the set
+    ids are unknown, so drop them all."""
+    if gap:
+        workspace_settings.invalidate_caches()
+        return
+    for set_id in {getattr(a, "set_id", None) for a in addresses}:
+        if isinstance(set_id, str):
+            workspace_settings.invalidate_for_setting(set_id)
+
+
 def _invalidate_setting_caches(
     set_id: str, *, key: str, org: str | None,
 ) -> None:
@@ -24601,6 +24616,10 @@ async def _on_startup():
         )
 
     def _settings_sync_materialized(addresses=(), gap=False):
+        try:
+            _invalidate_synced_setting_caches(addresses, gap)
+        except Exception:
+            logger.warning("synced Settings cache invalidation failed", exc_info=True)
         try:
             attention_routes.emit_personal_sync_change(addresses=addresses)
         except Exception:
