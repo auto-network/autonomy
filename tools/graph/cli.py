@@ -1377,8 +1377,7 @@ def _cmd_read_via_api(args, source_arg: str, version_req, client: "HttpClient", 
             print(f"\n{content}")
         else:
             turn = e.get("turn_number", "?")
-            etype = e.get("entry_type", "?")
-            label = "USER" if etype == "thought" else "ASSISTANT"
+            label = _entry_role_label(e)
             print(f"\nT{turn} · {label}")
             print(content)
 
@@ -6575,6 +6574,7 @@ def main():
     p_note.add_argument("--author", help="Who wrote this (default: current session's tmux name, e.g. auto-0322-153000)")
     p_note.add_argument("--force", action="store_true", help="Bypass the single-line length check and the near-duplicate guard (create even when the body closely matches a recent note)")
     p_note.add_argument("--integrate", dest="integrate_ids", action="append", default=[], help="Comment ID to mark as integrated (repeatable)")
+    p_note.add_argument("--org", default=None, help="Organization to write the note in, or that the updated note lives in (a host caller names it; a session's org comes from its token)")
     p_note.add_argument("--attach", action="append", default=[], help="Attach file to note (repeatable). Use {1}, {2} in text for inline placement. For images use markdown syntax: ![alt]({1}). Body-only updates reuse the note's existing numbered slots. Unplaced attachments appear as downloads")
     p_note.add_argument("--html", help="HTML file for rich-content note (creates version-paired attachment)")
     p_note.add_argument("--title", dest="title",
@@ -6689,6 +6689,7 @@ def main():
     p_comment.add_argument("args", nargs="*", help="<source_id> <text...> or 'integrate <comment_id>'")
     p_comment.add_argument("-c", dest="content_stdin", nargs="?", const="-", default=None, help="Read content from stdin")
     p_comment.add_argument("--actor", default=os.environ.get("BD_ACTOR", "user"), help="Who is commenting")
+    p_comment.add_argument("--org", default=None, help="Organization the note lives in (a host caller names it; a session's org comes from its token)")
     p_comment.set_defaults(func=cmd_comment_router)
 
     # agent-runs
