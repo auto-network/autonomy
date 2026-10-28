@@ -1,0 +1,92 @@
+{
+    "name": "issue_tracker",
+    "version": 1,
+    "summary": "Read, search and work on the organization's issue tracker (Jira): read and search issues, run named queries, and comment, update, transition, create and attach. Every write pauses for operator approval; the session never holds tracker credentials.",
+    "ops": [
+        {
+            "name": "read",
+            "summary": "Read one issue: fields, description, comments and attachments list.",
+            "input_schema": {},
+            "output_schema": {}
+        },
+        {
+            "name": "search",
+            "summary": "Search issues with JQL.",
+            "input_schema": {},
+            "output_schema": {}
+        },
+        {
+            "name": "query",
+            "summary": "Run one of the workspace's named queries.",
+            "input_schema": {},
+            "output_schema": {}
+        },
+        {
+            "name": "fields",
+            "summary": "List the tracker's fields and their ids.",
+            "input_schema": {},
+            "output_schema": {}
+        },
+        {
+            "name": "createmeta",
+            "summary": "Describe what creating an issue of a type in a project requires.",
+            "input_schema": {},
+            "output_schema": {}
+        },
+        {
+            "name": "attachment",
+            "summary": "Download one attachment's bytes.",
+            "input_schema": {},
+            "output_schema": {}
+        },
+        {
+            "name": "comment",
+            "summary": "Add a comment to an issue (pauses for operator approval).",
+            "input_schema": {},
+            "output_schema": {}
+        },
+        {
+            "name": "update",
+            "summary": "Update an issue's fields, rich text included (pauses for operator approval).",
+            "input_schema": {},
+            "output_schema": {}
+        },
+        {
+            "name": "transition",
+            "summary": "Move an issue to another status (pauses for operator approval).",
+            "input_schema": {},
+            "output_schema": {}
+        },
+        {
+            "name": "change_type",
+            "summary": "Change an issue's type (pauses for operator approval).",
+            "input_schema": {},
+            "output_schema": {}
+        },
+        {
+            "name": "points",
+            "summary": "Set an issue's story points (pauses for operator approval).",
+            "input_schema": {},
+            "output_schema": {}
+        },
+        {
+            "name": "confirm_plan",
+            "summary": "Set an issue's Confirm Plan field (pauses for operator approval).",
+            "input_schema": {},
+            "output_schema": {}
+        },
+        {
+            "name": "create",
+            "summary": "Create an issue (pauses for operator approval).",
+            "input_schema": {},
+            "output_schema": {}
+        },
+        {
+            "name": "attach",
+            "summary": "Upload an attachment to an issue (pauses for operator approval).",
+            "input_schema": {},
+            "output_schema": {}
+        }
+    ],
+    "notes": "Served by the dashboard's Jira broker routes (tools/dashboard/jira_routes.py); implementation autonomy/jira (agents/capabilities/jira)."
+}
