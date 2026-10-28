@@ -1107,3 +1107,77 @@ def test_a_passkey_needs_an_allowed_login_record_for_the_site(signin):
     assert _call(routes.passkey_enroll, "owner", lease_id, {"action": "start"})[1]["reason"] == "workspace-not-allowed"
     assert "/passkey/enroll/start" not in [p for p, _ in calls]
     assert _call(routes.passkey_enroll, "owner", lease_id, {"action": "start", "steps": []})[0] == 400
+
+
+# ── the operator's response rules travel with capture and request ─────
+
+
+class _RulesStore:
+    def __init__(self, items=None):
+        self.items = dict(items or {})
+
+    def list(self):
+        return [type("Item", (), {"name": k, "metadata": v})() for k, v in self.items.items()]
+
+    def get(self, name):
+        return self.items.get(name)
+
+    def put(self, name, value):
+        self.items[name] = value
+
+    def delete(self, name):
+        self.items.pop(name, None)
+
+
+def test_capture_carries_the_operators_rules_from_the_sealed_store(ready_lease, monkeypatch):
+    from tools.dashboard.plugins.browser import logins
+
+    lease_id, _, forwarded, _ = ready_lease
+    rules = {"https://chatgpt.com:443#response-rules": {"rules": [
+        {"path": "/api/auth/session", "match": "exact", "action": "withhold"}]},
+             "https://chatgpt.com:443": {"function": "form-fill-submit"}}       # a login: not a rule
+    monkeypatch.setattr(logins, "open_store", lambda session: _RulesStore(rules))
+    body = {"op": "capture", "args": {"action": "start", "prefix": "/backend-api/"}}
+    assert _call(routes.run_command, "owner", lease_id, body)[0] == 200
+    assert forwarded[-1] == ("/command", {**body, "rules": {"https://chatgpt.com": [
+        {"path": "/api/auth/session", "match": "exact", "action": "withhold"}]}})
+    # a caller can't supply rules: it isn't part of a command
+    assert _call(routes.run_command, "owner", lease_id, {**body, "rules": {}})[0] == 400
+
+
+def test_without_the_stores_approval_nothing_is_captured(ready_lease, monkeypatch):
+    from tools.dashboard.plugins.browser import logins
+
+    lease_id, h, forwarded, _ = ready_lease
+
+    def needs_grant(session):
+        raise logins.GrantNeeded("ADDR")
+
+    monkeypatch.setattr(logins, "open_store", needs_grant)
+    monkeypatch.setattr(routes, "_request_grant", lambda principal, address: "appr-1")
+    monkeypatch.setattr(routes, "_session_principal",
+                        lambda authorization, session: type("P", (), {"subject": session})())
+    status, payload = _call(routes.run_command, "owner", lease_id,
+                            {"op": "request", "args": {"capture": "c1", "path": "/v1/x"}})
+    assert status == 202 and payload["reason"] == "approval-required" and payload["approval_id"] == "appr-1"
+    assert forwarded == [] and store.get(h).state == "ready"
+    # other commands don't need the store
+    assert _call(routes.run_command, "owner", lease_id, {"op": "title"})[0] == 200
+
+
+def test_the_operator_sets_reads_and_clears_a_sites_rules(monkeypatch):
+    from tools.dashboard.plugins.browser import logins
+
+    held = _RulesStore()
+    monkeypatch.setattr(logins, "open_store", lambda session: held)
+    operator = type("P", (), {"subject": "host-1"})()
+    rule = [{"path": "/api/auth/session", "action": "withhold"}]
+    status, body = routes.response_rules(operator, "", "https://chatgpt.com", rule)
+    assert status == 200 and body["origin"] == "https://chatgpt.com:443"
+    assert held.items["https://chatgpt.com:443#response-rules"] == {"rules": [
+        {"path": "/api/auth/session", "match": "exact", "action": "withhold"}]}
+    assert routes.response_rules(operator, "", "https://chatgpt.com/", None)[1]["rules"][0]["action"] == "withhold"
+    assert _call(routes.response_rules, operator, "", "https://chatgpt.com", [{"path": "x"}])[0] == 400
+    assert _call(routes.response_rules, operator, "", "http://chatgpt.com", rule)[0] == 400
+    routes.response_rules(operator, "", "https://chatgpt.com", [])
+    assert held.items == {}

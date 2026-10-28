@@ -226,6 +226,20 @@ def run_command(authorization, lease_id: str, body) -> tuple[int, dict]:
         op, checked = validate_command(body)
     except BadRequest as exc:
         raise _Reply(400, {"error": str(exc)}) from exc
+    agent_body = {"op": op, "args": (body or {}).get("args", {})}
+    if op in ("capture", "request"):
+        # The operator's response rules travel with every capture and request:
+        # read from the sealed sign-in store (same unlock as secure sign-in),
+        # never from the caller. Without them nothing is recorded.
+        from tools.dashboard.plugins.browser import logins
+        scope = _scope(authorization)
+        try:
+            login_store = _secrets_pool().submit(logins.open_store, scope.session).result(timeout=30)
+        except logins.GrantNeeded as needed:
+            status, payload = _grant_reply(_session_principal(authorization, scope.session), needed)
+            raise _Reply(status, payload) from None
+        agent_body["rules"] = _secrets_pool().submit(
+            logins.all_response_rules, login_store).result(timeout=30)
     epoch = _epoch()
     refusal = _command_refusal(lease)
     if refusal:
@@ -239,8 +253,7 @@ def run_command(authorization, lease_id: str, body) -> tuple[int, dict]:
         # The raw args that passed validate_command are forwarded (its parsed
         # form is internal); the agent re-validates with the same function.
         status, reply = containers.agent_request(
-            lease.address, lease.secret, "POST", "/command",
-            {"op": op, "args": (body or {}).get("args", {})},
+            lease.address, lease.secret, "POST", "/command", agent_body,
             timeout=checked["timeout_ms"] / 1000 + 35)
         if status == 200 and reply.get("ok"):
             category = "ok"
@@ -842,6 +855,78 @@ async def delete_lease(request: Request) -> JSONResponse:
     return response
 
 
+# ── response rules (operator only) ─────────────────────────────────────
+
+
+def _rules_caller(request: Request):
+    """The operator's local session (a host terminal): rules are the
+    operator's to state, and opening the sealed store needs a session the
+    browser capability can hold the store's release for."""
+    from tools.dashboard.api_auth import ApiPrincipalKind, principal_from_request, require_global_api_authority
+
+    refused = require_global_api_authority(request)
+    if refused is not None:
+        raise _Reply(refused.status_code, {"error": "operator authority required"})
+    origin_header = request.headers.get("origin")
+    if origin_header and not viewer.same_origin(origin_header, request.headers.get("host")):
+        raise _Reply(403, {"error": "cross-origin request refused"})
+    principal = principal_from_request(request)
+    if principal.kind is not ApiPrincipalKind.LOCAL_SESSION or not principal.subject:
+        raise _Reply(400, {"error": "use a host terminal session to read or set response rules"})
+    return principal
+
+
+def response_rules(principal, authorization, origin: str, rules) -> tuple[int, dict]:
+    """GET (rules None) or set an origin's response rules in the sealed
+    sign-in store. An empty list removes them."""
+    from tools.browser_broker.observe import ObserveError, parse_response_rules
+    from tools.dashboard.plugins.browser import logins
+
+    canonical = logins.canonical_origin(origin or "")
+    if canonical is None:
+        raise _Reply(400, {"error": "origin must be an https origin"})
+    try:
+        login_store = _secrets_pool().submit(logins.open_store, principal.subject).result(timeout=30)
+    except logins.GrantNeeded as needed:
+        return _grant_reply(principal, needed)
+    item = logins.response_rules_item(canonical)
+    if rules is None:
+        record = _secrets_pool().submit(login_store.get, item).result(timeout=30)
+        return 200, {"origin": canonical, "rules": (record or {}).get("rules", [])}
+    try:
+        checked = parse_response_rules(rules)
+    except ObserveError as exc:
+        raise _Reply(400, {"error": str(exc)}) from exc
+    if checked:
+        _secrets_pool().submit(login_store.put, item, {"rules": checked}).result(timeout=30)
+    else:
+        _secrets_pool().submit(login_store.delete, item).result(timeout=30)
+    return 200, {"origin": canonical, "rules": checked}
+
+
+async def get_response_rules(request: Request) -> JSONResponse:
+    try:
+        principal = _rules_caller(request)
+    except _Reply as reply:
+        return JSONResponse(reply.payload, status_code=reply.status)
+    return await _serve(response_rules, principal, request.headers.get("Authorization"),
+                        request.query_params.get("origin", ""), None)
+
+
+async def put_response_rules(request: Request) -> JSONResponse:
+    try:
+        principal = _rules_caller(request)
+        body = await request.json()
+    except _Reply as reply:
+        return JSONResponse(reply.payload, status_code=reply.status)
+    except ValueError:
+        return JSONResponse({"error": "body is not JSON"}, status_code=400)
+    if not isinstance(body, dict) or set(body) != {"origin", "rules"}:
+        return JSONResponse({"error": "body is {origin, rules}"}, status_code=400)
+    return await _serve(response_rules, principal, request.headers.get("Authorization"),
+                        body["origin"], body["rules"])
+
+
 # ── operator side (auto-8q7oe.7) ───────────────────────────────────────
 
 from starlette.routing import WebSocketRoute  # noqa: E402
@@ -1130,6 +1215,8 @@ ROUTES = [
     Route("/api/browser/leases/{lease}/passkey", post_passkey, methods=["POST"]),
     Route("/api/browser/logins", get_login, methods=["GET"]),
     Route("/api/browser/operator/leases", get_operator_leases, methods=["GET"]),
+    Route("/api/browser/response-rules", get_response_rules, methods=["GET"]),
+    Route("/api/browser/response-rules", put_response_rules, methods=["PUT"]),
     Route("/api/browser/leases/{lease}/control", post_control, methods=["POST"]),
     WebSocketRoute("/ws/browser/{lease}/view", ws_view),
 ]

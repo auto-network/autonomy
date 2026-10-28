@@ -663,3 +663,16 @@ def test_passkey_steps_may_click_without_filling_and_never_type_a_password():
     # a password login still needs its fields
     with pytest.raises(BadRequest):
         lease_agent.parse_login_request({**ok, "function": "form-fill-submit-steps"})
+
+
+def test_capture_and_request_without_the_operators_rules_are_refused(server):
+    """An older dashboard driving a newer image would otherwise record bodies
+    with no rules applied."""
+    base, agent, _ = server
+    for body in ({"op": "capture", "args": {"action": "start", "prefix": "/v1/"}},
+                 {"op": "request", "args": {"capture": "c1", "path": "/v1/x"}}):
+        status, reply = _call(base, "POST", "/command", body)
+        assert status == 400 and "rules" in reply["error"]
+        status, _ = _call(base, "POST", "/command", {**body, "rules": {}})
+        assert status == 200
+    assert agent.submitted == ["capture", "request"]

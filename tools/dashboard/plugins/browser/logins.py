@@ -166,6 +166,34 @@ def passkey_item(origin: str) -> str:
     return f"{origin}#passkey"
 
 
+RESPONSE_RULES_SUFFIX = "#response-rules"
+
+
+def response_rules_item(origin: str) -> str:
+    """The sealed-store item holding an origin's response rules: what that
+    site's responses must not hand an agent (tools/browser_broker/observe.py
+    parse_response_rules), stated by the operator, beside the site's login and
+    passkey. Same store and index, so no list of these sites exists in the
+    clear."""
+    return f"{origin}{RESPONSE_RULES_SUFFIX}"
+
+
+def all_response_rules(store) -> dict:
+    """Every origin's response rules, keyed the way a lease names origins
+    (``https://host`` without the default port)."""
+    from tools.browser_broker.observe import https_origin, parse_response_rules
+
+    out = {}
+    for item in store.list():
+        name = getattr(item, "name", "")
+        if not name.endswith(RESPONSE_RULES_SUFFIX) or not isinstance(item.metadata, dict):
+            continue
+        origin = https_origin(name[: -len(RESPONSE_RULES_SUFFIX)])
+        if origin:
+            out[origin] = parse_response_rules(item.metadata.get("rules", []))
+    return out
+
+
 def passkey_vault_name(store, origin: str, credential_id: str) -> str:
     """The audited vault row holding a passkey's private key: opaque."""
     import hashlib

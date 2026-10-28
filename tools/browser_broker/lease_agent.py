@@ -216,7 +216,7 @@ def validate_command(body: Any) -> tuple[str, dict]:
         "tab": {"index", "target_id"},
         "frames": set(),
         "fetch": {"url", "timeout_ms"},
-        "capture": {"action", "prefix", "methods", "capture", "since"},
+        "capture": {"action", "prefix", "methods", "origin", "capture", "since"},
         "request": {"capture", "path", "query", "timeout_ms"},
         "inventory": {"action", "since"},
     }[op]
@@ -633,6 +633,9 @@ class LeaseAgent(BrowserController):
         #: finished requests waiting to be described in _drain.
         self._inventory = None
         self._inventory_pending: list = []
+        #: The operator's response rules, origin -> [rule]; the dashboard
+        #: sends the current set with every capture and request command.
+        self._rules: dict = {}
 
     # browser lifecycle
 
@@ -1155,6 +1158,8 @@ class LeaseAgent(BrowserController):
 
     def run(self, op: str, args: dict) -> Any:
         self._expire_enrollment()
+        if "_rules" in args:
+            self._rules = args["_rules"]
         if op == "tabs":
             return self.tabs()
         if op == "tab":
@@ -1610,7 +1615,7 @@ class LeaseAgent(BrowserController):
                 self._inventory.add(method=request.method, origin=observe.any_origin(url),
                                     path=urlparse(url).path or "/", content_type=content_type,
                                     status=status, resource_type=getattr(request, "resource_type", ""),
-                                    at=at)
+                                    at=at, query=urlparse(url).query)
             except Exception:
                 continue
         pending, self._pending = self._pending, []
@@ -1643,11 +1648,14 @@ class LeaseAgent(BrowserController):
             # The app's own headers for this prefix, newest wins. Kept here
             # only; no reply carries them.
             try:
-                referrer = (request.headers or {}).get("referer")
+                sent = request.headers or {}
+                referrer = sent.get("referer")
+                page_origin = observe.https_origin(sent.get("origin") or "") or \
+                    observe.https_origin(referrer or "")
                 capture.source = observe.HeaderSource(
-                    headers=observe.request_headers(request.headers or {}),
-                    referrer=referrer if referrer and observe.https_origin(referrer) == capture.origin
-                    else None, url=url, at=at)
+                    headers=observe.request_headers(sent),
+                    referrer=referrer if referrer and observe.https_origin(referrer) == page_origin
+                    else None, url=url, at=at, page_origin=page_origin)
             except Exception:
                 pass
         try:
@@ -1661,24 +1669,31 @@ class LeaseAgent(BrowserController):
             body = response.body()
         except Exception:
             return {**entry, "complete": False, "reason": "body-unavailable"}
-        return {**entry, **self._keep(body, entry["content_type"], limit=observe.MAX_BODY_BYTES)}
+        return {**entry, **self._keep(body, entry["content_type"], limit=observe.MAX_BODY_BYTES,
+                                      origin=capture.origin, path=urlparse(url).path or "/")}
 
-    def _keep(self, body: bytes, content_type: str, *, limit: int) -> dict:
-        """Save *body* as a file, or withhold it whole with the reason. Every
-        kept body counts toward the lease's capture-and-request budget."""
+    def _keep(self, body: bytes, content_type: str, *, limit: int, origin: str, path: str) -> dict:
+        """Save *body* as a file, or say why not (too large, out of budget,
+        withheld by the operator's rule for this route). A matching remove
+        rule deletes exactly its fields first and says which. Every kept body
+        counts toward the lease's capture-and-request budget."""
+        applied: dict = {}
+        rule = observe.rule_for(self._rules.get(origin, []), path)
+        if rule is not None:
+            body, removed = observe.apply_rule(rule, body)
+            applied = {"rule": {"path": rule["path"], "match": rule["match"], "action": rule["action"]}}
+            if body is None:
+                return {"complete": False, "reason": "withheld-by-rule", **applied}
+            applied["removed"] = removed
         if len(body) > limit:
             return {"size": len(body), "complete": False, "reason": "too-large"}
         if self._captured_bytes + len(body) > observe.MAX_TOTAL_BYTES:
             return {"size": len(body), "complete": False, "reason": "capture-storage-full"}
-        withheld = observe.withheld_paths(body, content_type)
-        if withheld:
-            return {"size": len(body), "complete": False, "reason": "credential-like-values",
-                    "withheld": withheld}
         file_id = secrets.token_hex(8)
         (self.download_dir / file_id).write_bytes(body)
         self._captured_bytes += len(body)
         return {"file": file_id, "size": len(body), "sha256": hashlib.sha256(body).hexdigest(),
-                "complete": True}
+                "complete": True, **applied}
 
     def _inventory_op(self, args: dict) -> dict:
         """Start (or restart) the lease's one request inventory, list it, or
@@ -1697,9 +1712,9 @@ class LeaseAgent(BrowserController):
     def _capture(self, page, args: dict) -> dict:
         self._drain()
         if args["action"] == "start":
-            origin = observe.https_origin(page.url)
+            origin = args.get("origin") or observe.https_origin(page.url)
             if origin is None:
-                raise CommandError("capture needs the selected tab on an https page")
+                raise CommandError("capture needs an origin, or the selected tab on an https page")
             if sum(c.active for c in self._captures.values()) >= observe.MAX_CAPTURES:
                 raise CommandError(f"at most {observe.MAX_CAPTURES} active captures per lease; "
                                    "stop one first")
@@ -1729,13 +1744,17 @@ class LeaseAgent(BrowserController):
             raise CommandError("no such capture (see capture start)")
         if not observe.under(args["path"], capture.prefix):
             raise CommandError(f"path must be under the capture's prefix {capture.prefix}")
-        if observe.https_origin(page.url) != capture.origin:
-            raise CommandError(f"the selected tab is not on {capture.origin} (see tabs)")
         source = capture.source
         if source is None:
             raise CommandError("no-headers-yet: the page has not loaded anything under "
                                f"{capture.prefix} since the capture started; let it load "
                                "(navigate or click as a person would), then retry")
+        # The fetch runs in the selected page's realm, where that page's
+        # scripts could read the headers: only the page the app sent them
+        # from may hold them.
+        if source.page_origin is None or observe.https_origin(page.url) != source.page_origin:
+            raise CommandError("the selected tab is not on the page that sent these headers ("
+                               f"{source.page_origin or 'unknown'}); select that tab (see tabs)")
         url = observe.build_url(capture.origin, args["path"], args["query"])
         now = time.time()
         self._own_requests = {u: t for u, t in self._own_requests.items() if now - t < 120}
@@ -1766,7 +1785,8 @@ class LeaseAgent(BrowserController):
         reply = {"url": url, "status": response.status,
                  "content_type": (response.headers or {}).get("content-type", "")[:100],
                  "headers_age_s": round(time.time() - source.at, 1)}
-        return {**reply, **self._keep(body, reply["content_type"], limit=MAX_FETCH_BYTES)}
+        return {**reply, **self._keep(body, reply["content_type"], limit=MAX_FETCH_BYTES,
+                                      origin=capture.origin, path=args["path"])}
 
 
 #: The page-side GET: the page's own fetch with the app's headers, reading the
@@ -1879,7 +1899,20 @@ class LeaseHandler(BaseHTTPRequestHandler):
         try:
             body = self._body()
             if self.path == "/command":
+                rules = body.pop("rules", None) if isinstance(body, dict) else None
                 op, args = validate_command(body)
+                if op in ("capture", "request") and rules is None:
+                    # The operator's rules are the only protection on bodies:
+                    # a dashboard that sends none is out of step with this image.
+                    raise BadRequest("capture and request need the operator's rules from the "
+                                     "dashboard; the dashboard and the lease image are out of step")
+                if rules is not None:
+                    if not isinstance(rules, dict):
+                        raise BadRequest("rules must be an object of origin -> rules")
+                    try:
+                        args["_rules"] = {o: observe.parse_response_rules(r) for o, r in rules.items()}
+                    except observe.ObserveError as exc:
+                        raise BadRequest(str(exc)) from None
                 try:
                     result = self.agent.submit(op, args, args["timeout_ms"] / 1000 + 30)
                 except Locked:

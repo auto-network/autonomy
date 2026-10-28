@@ -15,24 +15,7 @@ JWT = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.c2lnbmF0dXJlc2lnbmF0dXJl
 # ── pure checks ──────────────────────────────────────────────────────────
 
 
-@pytest.mark.parametrize("path", [
-    "/api/auth/session", "/backend-api/oauth2/x", "/login", "/u/signin/x",
-    "/v1/token", "/a/session_token", "/webauthn/x",
-])
-def test_sign_in_and_session_paths_are_excluded(path):
-    assert observe.excluded_path(path)
-
-
-@pytest.mark.parametrize("path", [
-    "/backend-api/conversations", "/backend-api/gizmos/g-p-1/conversations",
-    "/backend-api/conversations/search", "/billing/statements",
-])
-def test_ordinary_api_paths_are_not_excluded(path):
-    assert not observe.excluded_path(path)
-
-
-def test_encoded_exclusions_are_seen_and_prefixes_end_on_a_segment():
-    assert observe.excluded_path("/api/to%6Ben") and observe.excluded_path("/api/to%256Ben")
+def test_prefixes_end_on_a_segment():
     assert observe.under("/api/conv/1", "/api/conv") and observe.under("/api/conv", "/api/conv/")
     assert not observe.under("/api/conversation_export", "/api/conv")
 
@@ -44,29 +27,6 @@ def test_https_origin_is_the_browsers_form():
     for url in ("http://chatgpt.com/", "https://u:p@chatgpt.com/", "https://a\\b.example/",
                 "file:///etc/passwd", "about:blank"):
         assert observe.https_origin(url) is None
-
-
-def test_credential_like_values_are_reported_by_path_and_ids_are_not():
-    body = json.dumps({
-        "items": [{"id": "6892c663-fe84-8191-bbf8-4a66dc7c3642", "title": "x",
-                   "token_count": 412}],
-        "cursor": "Y3Vyc29yOjQwOjEyMzQ1Njc4OTAxMjM0NTY=", "offset": 20, "total": 63,
-        "next_page_token": "abcdefghijklmnopqrstuvwxyz",
-        "user": {"accessToken": "sk-abcdefghijklmnopqrstuvwxyz"},
-        "embedded": "Bearer " + JWT,
-    }).encode()
-    assert observe.withheld_paths(body) == ["$.user.accessToken", "$.embedded"]
-
-
-def test_a_clean_listing_is_kept_whole():
-    body = json.dumps({"items": [{"id": "abc", "title": "Password reset help"}],
-                       "total": 1, "limit": 20, "offset": 0}).encode()
-    assert observe.withheld_paths(body) == []
-
-
-def test_non_json_bodies_are_withheld_only_for_a_token():
-    assert observe.withheld_paths(b"<html>hello</html>") == []
-    assert observe.withheld_paths(f"window.__t='{JWT}'".encode()) == ["$"]
 
 
 def test_request_headers_drop_what_the_browser_sets_and_keep_the_apps():
@@ -109,7 +69,6 @@ def test_capture_and_request_commands_parse():
     {"op": "capture", "args": {}},
     {"op": "capture", "args": {"action": "start"}},
     {"op": "capture", "args": {"action": "start", "prefix": "backend-api"}},
-    {"op": "capture", "args": {"action": "start", "prefix": "/api/auth/"}},
     {"op": "capture", "args": {"action": "start", "prefix": "/a/../auth"}},
     {"op": "capture", "args": {"action": "start", "prefix": "/a?x=1"}},
     {"op": "capture", "args": {"action": "start", "prefix": "/"}},
@@ -122,7 +81,6 @@ def test_capture_and_request_commands_parse():
     {"op": "capture", "args": {"action": "stop", "capture": "c1", "since": 1}},
     {"op": "request", "args": {"path": "/a"}},
     {"op": "request", "args": {"capture": "c1", "path": "https://evil.example/a"}},
-    {"op": "request", "args": {"capture": "c1", "path": "/api/auth/session"}},
     {"op": "request", "args": {"capture": "c1", "path": "/api/x/%2e%2e/%2e%2e/other"}},
     {"op": "request", "args": {"capture": "c1", "path": "/api/to%6Ben"}},
     {"op": "request", "args": {"capture": "c1", "path": "//evil.example/a"}},
@@ -131,7 +89,6 @@ def test_capture_and_request_commands_parse():
     {"op": "request", "args": {"capture": "c1", "path": "/a", "method": "POST"}},
     {"op": "request", "args": {"capture": "c1", "path": "/a", "body": "{}"}},
     {"op": "request", "args": {"capture": "c1", "path": "/a", "headers": {"x": "y"}}},
-    {"op": "request", "args": {"capture": "c1", "path": "/a", "query": {"access_token": "x"}}},
     {"op": "request", "args": {"capture": "c1", "path": "/a", "query": {"x": [1]}}},
     {"op": "request", "args": {"capture": "c1", "path": "/a", "query": {"x": 1.5}}},
     {"op": "request", "args": {"capture": "c1", "path": "/a", "query": []}},
@@ -227,11 +184,7 @@ def test_capture_records_the_pages_own_json_and_never_returns_headers(tmp_path):
         _Request("https://chatgpt.com/backend-api/x", b"<p>", content_type="text/html"),
         _Request("https://chatgpt.com/other/x", listing),
         _Request("https://chatgpt.com/backend-apix/x", listing),
-        _Request("https://chatgpt.com/api/auth/session", listing),
-        _Request("https://chatgpt.com/backend-api/to%6Ben", listing),
         _Request("https://cdn.example/backend-api/x", listing),
-        _Request("https://chatgpt.com/backend-api/y?access_token=abc", listing),
-        _Request("https://chatgpt.com/backend-api/y?X-Amz-Signature=abc", listing),
         _Request("https://chatgpt.com/backend-api/batch", listing, method="POST"),
         _Request("https://chatgpt.com/backend-api/huge", listing, wire=11 << 20),
     ):
@@ -276,7 +229,7 @@ def test_request_gets_from_the_page_with_the_apps_headers(tmp_path):
     assert agent._pending == []
 
 
-def test_request_refuses_before_headers_are_learned_or_off_its_prefix_or_origin(tmp_path):
+def test_request_refuses_before_headers_are_learned_or_off_its_prefix(tmp_path):
     agent, page = _agent(tmp_path)
     agent._capture(page, {"action": "start", "prefix": "/backend-api/", "methods": ["GET"]})
     with pytest.raises(lease_agent.CommandError, match="no-headers-yet"):
@@ -286,21 +239,10 @@ def test_request_refuses_before_headers_are_learned_or_off_its_prefix_or_origin(
     for path in ("/elsewhere/x", "/backend-apix/x"):
         with pytest.raises(lease_agent.CommandError, match="prefix"):
             agent._request(page, {"capture": "c1", "path": path, "query": {}}, 5000)
-    page.url = "https://evil.example/"
-    with pytest.raises(lease_agent.CommandError, match="not on https://chatgpt.com"):
+    page.url = "about:blank"
+    with pytest.raises(lease_agent.CommandError, match="not on the page that sent these headers"):
         agent._request(page, {"capture": "c1", "path": "/backend-api/x", "query": {}}, 5000)
     assert page.evaluated == []
-
-
-def test_a_body_with_a_credential_is_withheld_whole_with_its_paths(tmp_path):
-    agent, page = _agent(tmp_path)
-    agent._capture(page, {"action": "start", "prefix": "/backend-api/", "methods": ["GET"]})
-    agent._on_finished(_Request("https://chatgpt.com/backend-api/me",
-                                 json.dumps({"id": "u1", "accessToken": JWT}).encode()))
-    entry = agent._capture(page, {"action": "list", "capture": "c1", "since": 0})["entries"][0]
-    assert entry["complete"] is False and entry["reason"] == "credential-like-values"
-    assert entry["withheld"] == ["$.accessToken"] and "file" not in entry
-    assert list(tmp_path.iterdir()) == []
 
 
 def test_stopping_a_capture_frees_its_slot(tmp_path):
@@ -343,16 +285,12 @@ def test_a_response_that_never_finishes_ends_the_request_not_the_lease(tmp_path)
 # ── request inventory (operator ruling 2026-10-28, auto-g42vx) ───────────
 
 
-def test_general_path_hides_identifier_and_token_segments():
+def test_general_path_groups_ids_and_keeps_the_route_as_written():
     assert observe.general_path("/v1/items/123456/images") == "/v1/items/{id}/images"
-    assert observe.general_path("/users/someone@example.com/profile") == "/users/{id}/profile"
-    assert observe.general_path("/share/abc%2Bdef%2Fghi") == "/share/{id}"
-    assert observe.general_path("/invite/x7Qp9zLm2") == "/invite/{id}"
-    assert observe.general_path("/users/alice/profile") == "/users/alice/profile"   # plain words stay
-    assert observe.general_path("/v2/api") == "/v2/api"
     assert observe.general_path("/c/6ade9003-e964-83ea-bd09-6ce2ffa02ff4") == "/c/{id}"
-    assert observe.general_path("/reset/" + "Ab9_" * 8) == "/reset/{id}"
     assert observe.general_path("/media/" + "ab12" * 5) == "/media/{id}"
+    assert observe.general_path("/users/alice/profile") == "/users/alice/profile"
+    assert observe.general_path("/share/x7Qp9zLm2") == "/share/x7Qp9zLm2"
     assert observe.general_path("/api/conversations") == "/api/conversations"
 
 
@@ -374,7 +312,7 @@ def test_malformed_inventory_commands_are_refused(body):
         validate_command(body)
 
 
-def test_inventory_lists_where_requests_went_and_nothing_else(tmp_path):
+def test_inventory_lists_routes_and_never_headers_or_cookies(tmp_path):
     agent, page = _agent(tmp_path)
     with pytest.raises(lease_agent.CommandError):
         agent._inventory_op({"action": "list", "since": 0})
@@ -382,23 +320,152 @@ def test_inventory_lists_where_requests_went_and_nothing_else(tmp_path):
     assert agent._inventory_pending == []          # nothing is recorded before start
     assert agent._inventory_op({"action": "start"}) == {"started": True}
     for url, kind in (
-        ("https://api.example/v1/items/111?token=secret-value", "application/json; charset=utf-8"),
-        ("https://api.example/v1/items/222", "application/json"),
-        ("https://cdn.example/images/ab12ab12ab12ab12ab12.jpg", "image/jpeg"),
+        ("https://api.example/v1/items/111?offset=0&limit=20&token=secret-value", "application/json; charset=utf-8"),
+        ("https://api.example/v1/items/222?offset=20&limit=20", "application/json"),
+        ("https://cdn.example/images/x7Qp9zLm2.jpg", "image/jpeg"),
         ("data:image/png;base64,AAAA", "image/png"),
     ):
-        agent._on_finished(_Request(url, content_type=kind, headers={"authorization": "Bearer x"}))
+        agent._on_finished(_Request(url, content_type=kind, headers={"authorization": "Bearer x", "cookie": "s=1"}))
     listed = agent._inventory_op({"action": "list", "since": 0})
     assert listed["total"] == 2 and listed["active"] is True
     rows = {(e["origin"], e["path"]): e for e in listed["entries"]}
-    members = rows[("https://api.example", "/v1/items/{id}")]
-    assert members["count"] == 2 and members["content_type"] == "application/json"
-    assert members["method"] == "GET" and members["status"] == 200
-    images = rows[("https://cdn.example", "/images/{id}")]   # a long file name reads as an id
-    assert images["content_type"] == "image/jpeg"
+    items = rows[("https://api.example", "/v1/items/{id}")]
+    assert items["count"] == 2 and items["content_type"] == "application/json"
+    assert items["method"] == "GET" and items["status"] == 200
+    assert items["query_keys"] == ["limit", "offset", "token"]
+    assert items["last_query"] == "offset=20&limit=20"   # as sent; nothing is guessed
+    assert rows[("https://cdn.example", "/images/x7Qp9zLm2.jpg")]["content_type"] == "image/jpeg"
     text = json.dumps(listed)
-    for leaked in ("secret-value", "token", "Bearer", "111", "222"):
+    for leaked in ("Bearer", "s=1"):
         assert leaked not in text, leaked
     assert agent._inventory_op({"action": "stop"})["stopped"] is True
     agent._on_finished(_Request("https://api.example/v2/x"))
     assert agent._inventory_op({"action": "list", "since": 0})["total"] == 2
+
+
+# ── the operator's response rules (operator ruling 2026-10-28) ───────────
+
+
+def test_rules_parse_and_refuse_anything_but_their_shape():
+    rules = observe.parse_response_rules([
+        {"path": "/api/auth/session", "action": "withhold"},
+        {"path": "/v1/me", "match": "prefix", "action": "remove", "fields": ["/accessToken"]}])
+    assert rules[0] == {"path": "/api/auth/session", "match": "exact", "action": "withhold"}
+    for bad in ([{"path": "x", "action": "withhold"}], [{"path": "/a", "action": "mask"}],
+                [{"path": "/a", "action": "remove"}], [{"path": "/a", "action": "withhold", "fields": ["/x"]}],
+                [{"path": "/a", "action": "remove", "fields": ["accessToken"]}], {"path": "/a"}):
+        with pytest.raises(observe.ObserveError):
+            observe.parse_response_rules(bad)
+
+
+def test_rules_match_exactly_or_by_segment_prefix():
+    rules = observe.parse_response_rules([
+        {"path": "/api/auth/session", "action": "withhold"},
+        {"path": "/v1/me", "match": "prefix", "action": "remove", "fields": ["/t"]}])
+    assert observe.rule_for(rules, "/api/auth/session")["action"] == "withhold"
+    assert observe.rule_for(rules, "/api/auth/session/x") is None
+    assert observe.rule_for(rules, "/v1/me/settings")["action"] == "remove"
+    assert observe.rule_for(rules, "/v1/meetings") is None
+
+
+def test_remove_deletes_exactly_the_named_fields_and_says_which():
+    rule = {"path": "/v1/me", "match": "exact", "action": "remove",
+            "fields": ["/accessToken", "/user/email", "/items/1", "/absent"]}
+    body, removed = observe.apply_rule(rule, json.dumps(
+        {"accessToken": "t", "user": {"email": "e", "id": 7}, "items": [1, 2, 3], "code": "keep"}).encode())
+    assert json.loads(body) == {"user": {"id": 7}, "items": [1, 3], "code": "keep"}
+    assert removed == ["/accessToken", "/user/email", "/items/1"]
+    assert observe.apply_rule(rule, b"<html>") == (None, [])        # not JSON: withheld, not guessed
+    assert observe.apply_rule({"action": "withhold"}, b"{}") == (None, [])
+
+
+def test_no_rule_means_the_body_comes_back_as_sent(tmp_path):
+    """The diagnostic `code` fields ChatGPT sends are kept: nothing is guessed."""
+    agent, page = _agent(tmp_path)
+    agent._capture(page, {"action": "start", "prefix": "/backend-api/", "methods": ["GET"]})
+    body = json.dumps({"messages": [{"metadata": {"aggregate_result": {"code": "x" * 40}}}],
+                       "note": JWT}).encode()
+    agent._on_finished(_Request("https://chatgpt.com/backend-api/conversation/1", body))
+    entry = agent._capture(page, {"action": "list", "capture": "c1", "since": 0})["entries"][0]
+    assert entry["complete"] is True and (tmp_path / entry["file"]).read_bytes() == body
+
+
+def test_a_rule_withholds_or_removes_and_the_entry_says_so(tmp_path):
+    agent, page = _agent(tmp_path)
+    agent._rules = {"https://chatgpt.com": observe.parse_response_rules([
+        {"path": "/api/auth/session", "action": "withhold"},
+        {"path": "/backend-api/me", "action": "remove", "fields": ["/accessToken"]}])}
+    agent._capture(page, {"action": "start", "prefix": "/api/", "methods": ["GET"]})
+    agent._capture(page, {"action": "start", "prefix": "/backend-api/", "methods": ["GET"]})
+    agent._on_finished(_Request("https://chatgpt.com/api/auth/session", b'{"accessToken":"t"}'))
+    agent._on_finished(_Request("https://chatgpt.com/backend-api/me", b'{"accessToken":"t","id":"u1"}'))
+    withheld = agent._capture(page, {"action": "list", "capture": "c1", "since": 0})["entries"][0]
+    assert withheld["complete"] is False and withheld["reason"] == "withheld-by-rule"
+    assert withheld["rule"] == {"path": "/api/auth/session", "match": "exact", "action": "withhold"}
+    assert "file" not in withheld
+    trimmed = agent._capture(page, {"action": "list", "capture": "c2", "since": 0})["entries"][0]
+    assert trimmed["removed"] == ["/accessToken"]
+    assert json.loads((tmp_path / trimmed["file"]).read_bytes()) == {"id": "u1"}
+
+
+def test_capture_and_request_reach_the_host_the_app_uses(tmp_path):
+    """A site's app often loads its data from another host: capture names it,
+    and request sends the headers learned there back only to that host."""
+    agent, page = _agent(tmp_path)           # page is on chatgpt.com
+    started = agent._capture(page, {"action": "start", "prefix": "/v1/", "methods": ["GET"],
+                                    "origin": "https://api.example"})
+    assert started["origin"] == "https://api.example"
+    agent._on_finished(_Request("https://chatgpt.com/v1/items", b"{}", headers=APP_HEADERS))
+    agent._on_finished(_Request("https://api.example/v1/items?page=1", b'{"items":[]}',
+                                headers={"authorization": "Bearer api-token",
+                                         "origin": "https://chatgpt.com"}))
+    listed = agent._capture(page, {"action": "list", "capture": "c1", "since": 0})
+    assert [e["url"] for e in listed["entries"]] == ["https://api.example/v1/items?page=1"]
+    page.answer = _Request("https://api.example/v1/items?page=2", b'{"items":[1]}')
+    result = agent._request(page, {"capture": "c1", "path": "/v1/items", "query": {"page": 2}}, 5000)
+    _, (url, headers, _referrer, _ms) = page.evaluated[0]
+    assert url == "https://api.example/v1/items?page=2"
+    assert headers == {"authorization": "Bearer api-token"}       # learned from api.example only
+    assert result["complete"] and "api-token" not in json.dumps(result)
+
+
+def test_learned_headers_are_never_handed_to_another_page(tmp_path):
+    """The fetch runs in the selected page: a page on another site could read
+    the app's headers there, so only the page that sent them may replay them."""
+    agent, page = _agent(tmp_path)
+    agent._capture(page, {"action": "start", "prefix": "/v1/", "methods": ["GET"],
+                          "origin": "https://api.example"})
+    agent._on_finished(_Request("https://api.example/v1/items", b"{}",
+                                headers={"authorization": "Bearer api-token",
+                                         "origin": "https://chatgpt.com"}))
+    page.url = "https://attacker.example/"
+    with pytest.raises(lease_agent.CommandError, match="not on the page that sent these headers"):
+        agent._request(page, {"capture": "c1", "path": "/v1/items", "query": {}}, 5000)
+    assert page.evaluated == []
+    # headers from a request that named no page are never replayed
+    agent._on_finished(_Request("https://api.example/v1/items", b"{}",
+                                headers={"authorization": "Bearer api-token"}))
+    page.url = "https://chatgpt.com/"
+    with pytest.raises(lease_agent.CommandError, match="unknown"):
+        agent._request(page, {"capture": "c1", "path": "/v1/items", "query": {}}, 5000)
+
+
+def test_rules_hold_for_every_form_a_server_treats_as_the_same_route():
+    rules = observe.parse_response_rules([
+        {"path": "/me", "action": "withhold"},
+        {"path": "/api", "match": "prefix", "action": "withhold"}])
+    for path in ("/me", "/me/", "/ME", "/Me", "/me;x=1", "/API/x", "/api;x/y", "/api"):
+        assert observe.rule_for(rules, path) is not None, path
+    assert observe.rule_for(rules, "/apix") is None and observe.rule_for(rules, "/mex") is None
+    with pytest.raises(observe.ObserveError):
+        observe.parse_response_rules([{"path": "/me;x", "action": "withhold"}])
+    with pytest.raises(BadRequest):
+        validate_command({"op": "request", "args": {"capture": "c1", "path": "/me;x=1"}})
+
+
+def test_capture_origin_must_be_an_https_origin():
+    for origin in ("http://api.example", "https://api.example/v1", "api.example", 7):
+        with pytest.raises(BadRequest):
+            validate_command({"op": "capture", "args": {"action": "start", "prefix": "/v1/",
+                                                       "origin": origin}})
+

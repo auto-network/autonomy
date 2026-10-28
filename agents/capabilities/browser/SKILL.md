@@ -105,73 +105,84 @@ For a site whose pages load their data as JSON (a list of conversations,
 statements, orders), read that JSON the way the site's app does instead of
 scraping the screen. The site's credentials stay inside Chrome.
 
-1. `capture {"action":"start","prefix":"/backend-api/","methods"?:["GET"]}`
-   on the selected tab, which must be on the site's https page. It answers
-   `{capture, origin, prefix, methods}`. From now on every JSON response the
-   page loads on that origin under `prefix` is recorded, whether your
-   commands or the operator's clicks caused it (a person clicking "Show more"
-   is observed). The prefix ends on a path segment (`/api/conv` does not
-   cover `/api/conversation_export`) and can't be `/`. Up to 4 active
-   captures (stopping one frees its slot) and 500 entries each. Only
-   finished responses are recorded, so a long-poll or stream never is.
+1. `capture {"action":"start","prefix":"/v1/","methods"?:["GET"],
+   "origin"?:"https://api.example"}` answers `{capture, origin, prefix,
+   methods}`. `origin` is the https host whose responses to record; omit it
+   for the selected tab's own site. A site's app often loads its data from
+   another host: find it with `inventory` first. From now on every JSON
+   response the page loads from that origin under `prefix` is recorded,
+   whether your commands or the operator's clicks caused it (a person
+   clicking "Show more" is observed). `methods` may include `POST`, for an
+   app that reads data with POST (GraphQL). The prefix ends on a path
+   segment (`/api/conv` does not cover `/api/conversation_export`) and can't
+   be `/`. Up to 4 active captures (stopping one frees its slot) and 500
+   entries each. Only finished responses are recorded, so a long-poll or
+   stream never is.
 2. Let the page load something under the prefix the normal way (navigate,
    scroll, click). That also teaches the capture the request headers the
-   app sends there (an `Authorization` the app adds, its own headers). You
-   never see them.
+   app sends to that host (an `Authorization` the app adds, its own
+   headers). You never see them.
 3. `capture {"action":"list","capture":"c1","since"?:0}` returns `{entries:
    [{entry, method, url, status, content_type, at, size, sha256, file,
    complete}], next, total, dropped, active, headers_learned}`. Get bytes with
    `GET .../files/{file}`. `since` pages through entries (200 at a time).
-4. `request {"capture":"c1","path":"/backend-api/conversations","query":
+4. `request {"capture":"c1","path":"/v1/conversations","query":
    {"offset":20,"limit":20}}`: one **GET** to any path under the capture's
-   prefix, issued by the page's own `fetch` with the app's latest headers.
-   The browser adds its cookies and its own headers as it does for the app;
-   cache validators, ranges and trace ids from the app's request are not
-   repeated.
-   It answers `{url, status, content_type, headers_age_s, size, sha256, file,
+   prefix on the capture's origin, issued by the selected page's own `fetch`
+   with the headers the app last sent to that same origin. The selected tab
+   must be on the page that sent those headers (the app's page), because the
+   fetch runs in that page. The browser adds
+   its cookies and its own headers as it does for the app; cache validators,
+   ranges and trace ids from the app's request are not repeated. It answers
+   `{url, status, content_type, headers_age_s, size, sha256, file,
    complete}`. `query` is the whole query, in your key order; `null` leaves a
    key out. Redirects are not followed.
 5. `capture {"action":"stop","capture":"c1"}` stops recording; its entries
    stay listable until the lease ends.
 
 **Finding where a site's data comes from: `inventory`.** When you don't
-know a site's data endpoints (its app may load JSON from another host),
-start an inventory, use the page normally, then list it:
+know a site's data endpoints, start an inventory, use the page normally,
+then list it:
 
 - `inventory {"action":"start"}` (restarts any earlier one), `{"action":"list",
   "since"?:0}`, `{"action":"stop"}`. Nothing is recorded until you start one.
-- Each entry is one endpoint the page called while it ran: `{method, origin,
-  path, content_type, resource_type, status, count, first_at, last_at}`.
-  Path segments that are numbers, UUIDs, hex, token-like (16+ characters),
-  opaque ids (8+ characters mixing letters and digits), or that contain `@`
-  or `%`, read `{id}`. Short ids and plain words (a username, a slug) are
-  kept as written.
-- It keeps recording while the operator holds control, as `capture` does,
-  so the operator's own clicks are covered.
-- It never holds bodies, headers, cookies or query strings. Up to 2,000
-  endpoints per lease.
-- It finds endpoints; it doesn't read them. `capture` and `request` still
-  work only on the page's own origin.
+- Each entry is one route the page called while it ran: `{method, origin,
+  path, query_keys, last_query, content_type, resource_type, status, count,
+  first_at, last_at}`. Paths are as written, except that numeric, UUID and
+  long-hex segments are grouped as `{id}`. `last_query` is the last query
+  string seen, as sent.
+- It never holds bodies, headers or cookies. Up to 2,000 routes per lease.
+- It keeps recording while the operator holds control, as `capture` does.
+
+**The operator's response rules.** Bodies come back exactly as the site
+sent them, unless the operator has stated a rule for that route. Rules are
+per site, kept in the browser's sealed sign-in store beside each site's
+login (so no list of sites exists in the clear), and only the operator sets
+them. A rule either withholds a route's body or removes named fields
+(JSON Pointers). A rule's path matches regardless of case and of a trailing
+`/`. Nothing is guessed. The dashboard hands the lease the
+current rules with every `capture` and `request` command, so:
+
+- The first `capture` or `request` in a session may answer `202 {reason:
+  "approval-required", approval_id}`: the same one-time approval as secure
+  sign-in. Retry after the operator approves.
+- An entry a rule applied to says so: `{complete: false, reason:
+  "withheld-by-rule", rule}` for a withheld body, or `rule` and `removed:
+  ["/accessToken", ...]` beside the file for removed fields.
+- If you see something in a body that looks like a credential, stop and tell
+  the operator; they decide whether it needs a rule.
 
 Rules and answers:
 
 - Paths and prefixes may hold only letters, digits, `/` and
-  ``-._~!$&'()*+,;=:@``: no `%`-escapes, `//`, `.` or `..` segments. Put
+  ``-._~!$&'()*+,=:@``: no `;`, `%`-escapes, `//`, `.` or `..` segments. Put
   anything else in `query`.
 - GET only for `request`; nothing that changes data is sent. Origin, path
-  prefix and method can't change. Sign-in, session, token and credential
-  endpoints (`/auth/`, `/login`, `/session`, `/token`, ...) are never captured
-  or requested, nor is a URL whose query names a credential.
-- A body is returned byte-identical or not at all. One that looks like it
-  carries a credential (a JSON Web Token anywhere, or a key such as
-  `accessToken`, `password`, `apiKey`, `signature` with a long string value) is withheld
-  whole: `{complete: false, reason: "credential-like-values", withheld:
-  ["$.user.accessToken", ...]}`. Ids, cursors and attachment references are
-  never edited. Other incomplete reasons: `too-large` (10 MiB per captured
+  prefix and method can't change, and learned headers go only back to the
+  origin they came from.
+- Incomplete reasons: `withheld-by-rule`, `too-large` (10 MiB per captured
   body, 100 MiB per request), `capture-storage-full` (256 MiB of captured
   and requested files per lease), `body-unavailable`.
-  These checks are heuristics; they do not guarantee that no page-readable
-  secret reaches you. If you see one, stop and tell the operator.
 - `no-headers-yet`: nothing has loaded under the prefix since the capture
   started. Let the page load first; don't guess headers.
 - A `401`/`403` status is the site's answer, returned as is: the app's
@@ -182,6 +193,13 @@ Rules and answers:
   a captured entry before relying on it.
 - Capture keeps observing while the operator holds control; `request` and
   every other command answer 409 then, as usual.
+
+**Setting rules (operator, from a host terminal):** `PUT
+/api/browser/response-rules {"origin": "https://chatgpt.com", "rules":
+[{"path": "/api/auth/session", "action": "withhold"}]}`; `GET
+/api/browser/response-rules?origin=...` reads them; an empty list removes
+them. A rule is `{path, match?: "exact"|"prefix", action:
+"withhold"|"remove", fields?: [JSON Pointers]}`.
 
 ## Secure sign-in
 

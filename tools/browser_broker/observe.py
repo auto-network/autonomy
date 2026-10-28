@@ -13,11 +13,9 @@ mocking, no script installed in the page, no header the app did not send.
 - ``request`` GETs any path under a capture's prefix from inside the page,
   with the headers the app most recently sent under that prefix. GET only.
 
-Bodies come back byte-identical or not at all: a body that looks like it
-carries a credential is withheld whole, with the JSON paths and the reason,
-never edited (an edit could corrupt an id or a cursor). The checks here are
-heuristics; they lower the chance a page-readable secret reaches the agent and
-do not guarantee it.
+Bodies come back byte-identical. Request headers and cookies never leave the
+lease agent. Nothing is guessed: what a site's responses must not hand an
+agent is stated per site, explicitly (operator ruling 2026-10-28).
 
 This module has no Playwright dependency so it is unit-tested directly; the
 lease agent (lease_agent.py) wires it to the browser.
@@ -44,29 +42,6 @@ CAPTURE_METHODS = ("GET", "POST")
 
 _CAPTURE_ID_RE = re.compile(r"^c[0-9]{1,4}$")
 
-#: Path segments (split on - _ .) that mark sign-in, session and credential
-#: endpoints. Neither captured nor requested: their responses are where a
-#: site hands its page an access token.
-EXCLUDED_SEGMENTS = frozenset({
-    "auth", "oauth", "oauth2", "authorize", "login", "logout", "signin", "signout",
-    "signup", "token", "tokens", "session", "sessions", "password", "passwords",
-    "credential", "credentials", "sso", "saml", "webauthn", "passkey", "passkeys",
-    "mfa", "otp", "2fa", "csrf", "callback",
-})
-
-#: Normalized (lowercase, no - _ .) JSON keys or query keys whose string value
-#: is treated as a credential.
-_SECRET_KEYS = frozenset({"token", "jwt", "bearer", "authorization", "cookie", "cookies",
-                          "setcookie", "password", "passwd", "secret", "sig", "signature",
-                          "code", "xamzsignature", "xamzcredential", "xamzsecuritytoken",
-                          "xgoogsignature", "xgoogcredential"})
-_SECRET_SUFFIXES = ("accesstoken", "refreshtoken", "idtoken", "sessiontoken", "authtoken",
-                    "bearertoken", "csrftoken", "xsrftoken", "apikey", "apisecret",
-                    "clientsecret", "privatekey", "sessionkey", "password", "secret")
-#: A JSON Web Token anywhere in a string (header and payload both JSON objects).
-_JWT_RE = re.compile(r"eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}")
-MAX_REPORTED_PATHS = 20
-
 #: Request headers the browser sets itself (the Fetch standard's forbidden
 #: names, plus sec-/proxy- prefixes and HTTP/2 pseudo-headers). A request
 #: from the page cannot set them, and must not try: the browser's own values
@@ -87,7 +62,7 @@ _PER_REQUEST_HEADERS = frozenset({
 #: Characters a path may hold: RFC 3986 unreserved and sub-delims, ':', '@'
 #: and '/'. No '%': the server would decode an escape the checks here did not
 #: see (``%2e%2e``, ``to%6Ben``). Chrome sends such a path unchanged.
-_PATH_RE = re.compile(r"^/[A-Za-z0-9._~!$&'()*+,;=:@/-]*$")
+_PATH_RE = re.compile(r"^/[A-Za-z0-9._~!$&'()*+,=:@/-]*$")
 
 
 class ObserveError(ValueError):
@@ -107,75 +82,11 @@ def https_origin(url: str) -> Optional[str]:
     return f"https://{parts.hostname}" + ("" if port in (None, 443) else f":{port}")
 
 
-def _segments(path: str) -> list[str]:
-    out = []
-    for segment in path.lower().split("/"):
-        out.extend(p for p in re.split(r"[-_.]", segment) if p)
-    return out
-
-
-def excluded_path(path: str) -> bool:
-    """Whether *path* is a sign-in, session or credential endpoint, judged on
-    the path as written and as a server would decode it."""
-    from urllib.parse import unquote
-
-    return any(s in EXCLUDED_SEGMENTS for form in {path, unquote(path), unquote(unquote(path))}
-               for s in _segments(form))
-
-
 def under(path: str, prefix: str) -> bool:
     """Whether *path* is *prefix* or below it, on a segment boundary
     (``/api/conv`` does not cover ``/api/conversation_export``)."""
     base = prefix.rstrip("/")
     return path == base or path.startswith(base + "/")
-
-
-def _normal_key(key: str) -> str:
-    return re.sub(r"[-_.\s]", "", key.lower())
-
-
-def secret_key(key: str) -> bool:
-    normal = _normal_key(key)
-    return normal in _SECRET_KEYS or normal.endswith(_SECRET_SUFFIXES) \
-        or "authorization" in normal or "cookie" in normal
-
-
-def secret_query(url: str) -> bool:
-    """Whether a URL's query names a credential (``?access_token=...``)."""
-    return any(secret_key(k) for k, _ in parse_qsl(urlsplit(url).query, keep_blank_values=True))
-
-
-def _credential_string(key: Optional[str], value: str) -> bool:
-    if _JWT_RE.search(value):
-        return True
-    return key is not None and secret_key(key) and len(value) >= 16 and not re.search(r"\s", value)
-
-
-def withheld_paths(body: bytes, content_type: str = "") -> list[str]:
-    """JSON paths (``$.a.b[3]``) of values that look like credentials; ``["$"]``
-    for a non-JSON body that contains a JSON Web Token. Empty: nothing found."""
-    text = body.decode("utf-8", errors="replace")
-    try:
-        document = json.loads(text)
-    except ValueError:
-        return ["$"] if _JWT_RE.search(text) else []
-    found: list[str] = []
-
-    def walk(node: Any, path: str, key: Optional[str]) -> None:
-        if len(found) >= MAX_REPORTED_PATHS:
-            return
-        if isinstance(node, dict):
-            for k, v in node.items():
-                walk(v, f"{path}.{k}" if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", str(k))
-                     else f"{path}[{json.dumps(str(k))}]", str(k))
-        elif isinstance(node, list):
-            for i, v in enumerate(node):
-                walk(v, f"{path}[{i}]", key)
-        elif isinstance(node, str) and _credential_string(key, node):
-            found.append(path)
-
-    walk(document, "$", None)
-    return found
 
 
 def request_headers(headers: dict) -> dict:
@@ -207,19 +118,18 @@ def _check_path(value: Any, what: str) -> str:
     if not isinstance(value, str) or not value.startswith("/") or len(value) > 2048:
         raise ObserveError(f"{what} must be a path starting with / (at most 2048 characters)")
     if not _PATH_RE.fullmatch(value) or re.search(r"(^|/)\.{1,2}(/|$)", value) or "//" in value:
-        raise ObserveError(f"{what} may hold only letters, digits, / and -._~!$&'()*+,;=:@ "
-                           "(no %-escapes, ?, #, whitespace, // or . / .. segments)")
-    if excluded_path(value):
-        raise ObserveError(f"{what} is a sign-in, session or credential endpoint; "
-                           "those are never captured or requested")
+        raise ObserveError(f"{what} may hold only letters, digits, / and -._~!$&'()*+,=:@ "
+                           "(no ;, %-escapes, ?, #, whitespace, // or . / .. segments)")
     return value
 
 
 def parse_capture_args(args: dict) -> dict:
-    """``capture`` arguments: start {prefix, methods?}, list {capture, since?},
-    stop {capture}."""
+    """``capture`` arguments: start {prefix, methods?, origin?}, list {capture,
+    since?}, stop {capture}. ``origin`` is the https host whose responses to
+    record (the page's own when omitted): a site's app often loads its data
+    from another host."""
     action = args.get("action")
-    allowed = {"start": {"action", "prefix", "methods"},
+    allowed = {"start": {"action", "prefix", "methods", "origin"},
                "list": {"action", "capture", "since"},
                "stop": {"action", "capture"}}.get(action)
     if allowed is None:
@@ -237,6 +147,11 @@ def parse_capture_args(args: dict) -> dict:
                 not all(m in CAPTURE_METHODS for m in methods):
             raise ObserveError(f"methods must be a non-empty list drawn from {list(CAPTURE_METHODS)}")
         out["methods"] = sorted(set(methods))
+        if "origin" in args:
+            origin = https_origin(args["origin"]) if isinstance(args["origin"], str) else None
+            if origin is None or origin != args["origin"].rstrip("/"):
+                raise ObserveError("origin must be an https origin such as https://api.example")
+            out["origin"] = origin
         return out
     capture = args.get("capture")
     if not isinstance(capture, str) or not _CAPTURE_ID_RE.fullmatch(capture):
@@ -265,8 +180,6 @@ def parse_request_args(args: dict) -> dict:
     for key, value in query.items():
         if not isinstance(key, str) or not 0 < len(key) <= 128:
             raise ObserveError("query keys must be strings of 1-128 characters")
-        if secret_key(key):
-            raise ObserveError(f"query key {key!r} names a credential; it is never sent")
         if (value is not None and not isinstance(value, (str, int, bool))) \
                 or (isinstance(value, str) and len(value) > 2048):
             raise ObserveError("query values must be strings (at most 2048), integers, "
@@ -283,6 +196,11 @@ class HeaderSource:
     referrer: Optional[str]
     url: str
     at: float
+    #: The https origin of the page that sent these headers (from the
+    #: request's Origin or Referer). A request replays them only from a tab on
+    #: this same origin: the in-page fetch runs in that page's realm, where
+    #: its scripts could read them.
+    page_origin: Optional[str] = None
 
 
 @dataclass
@@ -300,7 +218,7 @@ class Capture:
 
     def matches(self, origin: str, path: str, method: str, url: str) -> bool:
         return (self.active and origin == self.origin and under(path, self.prefix)
-                and method in self.methods and not excluded_path(path) and not secret_query(url))
+                and method in self.methods)
 
     def describe(self, since: int = 0) -> dict:
         page = self.entries[since:since + LIST_PAGE]
@@ -313,22 +231,19 @@ class Capture:
 
 # ── request inventory ────────────────────────────────────────────────────
 #
-# Where a page's data comes from, without any of the data: for each request
-# the page made while an inventory runs, the method, origin, path (with
-# identifier-like segments generalized) and response content type, with a
-# count. No bodies, headers, cookies or query strings, and nothing is
-# recorded unless an inventory is running. Operator ruling 2026-10-28
-# (auto-g42vx): metadata only, to find a site's data endpoints before
-# choosing capture prefixes.
+# Where a page's data comes from, without any of the data: for each route
+# the page called while an inventory runs, the method, origin, path (numeric,
+# UUID and hex segments grouped as {id}), query parameter names and the last
+# query string, response content type and a
+# count. Never bodies, headers or cookies, and nothing is recorded unless an
+# inventory is running. Operator rulings 2026-10-28 (auto-g42vx): find a
+# site's data routes; don't redact so much the routes can't be read.
 
 MAX_INVENTORY = 2000
 
 _UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 _HEX_RE = re.compile(r"^[0-9a-fA-F]{16,}$")
 _DIGITS_RE = re.compile(r"^[0-9]+$")
-_TOKENISH_RE = re.compile(r"^[A-Za-z0-9_\-.~=+]{16,}$")
-#: Short opaque ids: at least 8 characters mixing letters and digits.
-_MIXED_RE = re.compile(r"^(?=.*[0-9])(?=.*[A-Za-z])[A-Za-z0-9_\-]{8,}$")
 
 
 def any_origin(url: str) -> Optional[str]:
@@ -345,22 +260,16 @@ def any_origin(url: str) -> Optional[str]:
 
 
 def general_path(path: str) -> str:
-    """The path with identifier-like segments replaced by ``{id}``: numbers,
-    UUIDs, long hex, token-like strings of 16+ characters, opaque ids of 8+
-    characters mixing letters and digits, and any segment holding ``@`` (an
-    email or handle) or ``%`` (an encoded value). An id or a token in a path
-    is a value, and values stay out of the inventory; it also groups
-    ``/messages/123`` and ``/messages/456`` as one endpoint. Short ids and
-    plain words (a username, a slug) are kept as written."""
+    """The path as written, with numeric, UUID and long-hex segments grouped
+    as ``{id}`` so ``/messages/123`` and ``/messages/456`` read as one route.
+    Everything else is kept: the inventory is for learning a site's routes."""
     out = []
     for segment in (path or "/").split("/"):
-        if segment and ("@" in segment or "%" in segment
-                        or _DIGITS_RE.fullmatch(segment) or _UUID_RE.fullmatch(segment)
-                        or _HEX_RE.fullmatch(segment) or _TOKENISH_RE.fullmatch(segment)
-                        or _MIXED_RE.fullmatch(segment)):
+        if segment and (_DIGITS_RE.fullmatch(segment) or _UUID_RE.fullmatch(segment)
+                        or _HEX_RE.fullmatch(segment)):
             out.append("{id}")
         else:
-            out.append(segment[:80])
+            out.append(segment[:200])
     return "/".join(out) or "/"
 
 
@@ -390,7 +299,7 @@ class Inventory:
     dropped: int = 0
 
     def add(self, *, method: str, origin: str, path: str, content_type: str,
-            status: Optional[int], resource_type: str, at: float) -> None:
+            status: Optional[int], resource_type: str, at: float, query: str = "") -> None:
         kind = (content_type or "").split(";", 1)[0].strip().lower()[:100]
         key = (method, origin, general_path(path), kind)
         entry = self.entries.get(key)
@@ -399,9 +308,14 @@ class Inventory:
                 self.dropped += 1
                 return
             entry = {"method": method, "origin": origin, "path": key[2], "content_type": kind,
-                     "resource_type": resource_type, "count": 0, "first_at": round(at, 3)}
+                     "resource_type": resource_type, "count": 0, "query_keys": [],
+                     "first_at": round(at, 3)}
             self.entries[key] = entry
         entry["count"] += 1
+        names = {k for k, _ in parse_qsl(query or "", keep_blank_values=True)}
+        if names:
+            entry["query_keys"] = sorted(set(entry["query_keys"]) | names)[:50]
+            entry["last_query"] = query[:2000]
         entry["status"] = status
         entry["last_at"] = round(at, 3)
 
@@ -410,3 +324,101 @@ class Inventory:
         page = rows[since:since + LIST_PAGE]
         return {"active": self.active, "entries": page, "next": since + len(page),
                 "total": len(rows), "dropped": self.dropped}
+
+
+# ── response rules: what a site's responses must not hand an agent ──────
+#
+# Stated per site by the operator, never guessed (operator ruling
+# 2026-10-28). Kept in the browser's sealed sign-in store beside each site's
+# login (logins.response_rules_item), so no list of sites exists in the
+# clear; the dashboard hands a lease the rules with each capture or request
+# command. A rule matches one route by path, exactly or by prefix (on a
+# segment boundary), and either withholds the body or removes named fields
+# (RFC 6901 JSON Pointers). A route no rule matches comes back as sent.
+
+RULE_ACTIONS = ("withhold", "remove")
+MAX_RULES = 100
+
+
+def parse_response_rules(value: Any) -> list[dict]:
+    """``[{path, match: exact|prefix, action: withhold|remove, fields?}]``,
+    checked, or ObserveError."""
+    if not isinstance(value, list) or len(value) > MAX_RULES:
+        raise ObserveError(f"rules must be a list of at most {MAX_RULES}")
+    out = []
+    for rule in value:
+        if not isinstance(rule, dict) or set(rule) - {"path", "match", "action", "fields"}:
+            raise ObserveError("a rule is {path, match?, action, fields?}")
+        path, match, action = rule.get("path"), rule.get("match", "exact"), rule.get("action")
+        if not isinstance(path, str) or not path.startswith("/") or len(path) > 2048 or ";" in path:
+            raise ObserveError("a rule's path starts with / and has no ;")
+        if match not in ("exact", "prefix"):
+            raise ObserveError('match is "exact" or "prefix"')
+        if action not in RULE_ACTIONS:
+            raise ObserveError('action is "withhold" or "remove"')
+        fields = rule.get("fields", [])
+        if action == "remove":
+            if not isinstance(fields, list) or not fields or not all(
+                    isinstance(f, str) and f.startswith("/") and len(f) <= 512 for f in fields):
+                raise ObserveError("remove needs fields: a list of JSON Pointers such as /accessToken")
+        elif "fields" in rule:
+            raise ObserveError("withhold takes no fields")
+        out.append({"path": path, "match": match, "action": action,
+                    **({"fields": list(fields)} if action == "remove" else {})})
+    return out
+
+
+def _rule_form(path: str) -> str:
+    """How a path is compared with a rule: lowercase, without a trailing
+    slash. Many servers route ``/ME`` and ``/me/`` to ``/me``; a rule must
+    hold for every form a server treats as the same route."""
+    lowered = path.lower()
+    return lowered.rstrip("/") or "/"
+
+
+def rule_for(rules: list[dict], path: str) -> Optional[dict]:
+    """The first rule matching *path* (case-insensitive, trailing slash
+    ignored; ``;`` parameters cut off), else None."""
+    path = _rule_form(path.split(";", 1)[0])
+    for rule in rules or ():
+        target = _rule_form(rule["path"])
+        if (target == path) if rule["match"] == "exact" else under(path, target):
+            return rule
+    return None
+
+
+def _pointer_tokens(pointer: str) -> list[str]:
+    return [t.replace("~1", "/").replace("~0", "~") for t in pointer.split("/")[1:]]
+
+
+def apply_rule(rule: dict, body: bytes) -> tuple[Optional[bytes], list[str]]:
+    """``(None, [])`` to withhold; ``(body, removed pointers)`` after removing
+    the rule's fields. A body that isn't JSON can't have fields removed, so a
+    remove rule withholds it rather than guessing."""
+    if rule["action"] == "withhold":
+        return None, []
+    try:
+        document = json.loads(body)
+    except ValueError:
+        return None, []
+    removed = []
+    for pointer in rule["fields"]:
+        node, tokens = document, _pointer_tokens(pointer)
+        for token in tokens[:-1]:
+            if isinstance(node, dict):
+                node = node.get(token)
+            elif isinstance(node, list) and token.isdigit() and int(token) < len(node):
+                node = node[int(token)]
+            else:
+                node = None
+                break
+        last = tokens[-1] if tokens else None
+        if isinstance(node, dict) and last in node:
+            del node[last]
+            removed.append(pointer)
+        elif isinstance(node, list) and last is not None and last.isdigit() and int(last) < len(node):
+            del node[int(last)]
+            removed.append(pointer)
+    if not removed:
+        return body, []
+    return json.dumps(document, ensure_ascii=False, separators=(",", ":")).encode(), removed
