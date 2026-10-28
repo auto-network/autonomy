@@ -39,6 +39,24 @@ MAX_TOTAL_BYTES = 256 << 20
 #: Responses waiting to be read before the oldest are dropped.
 MAX_PENDING = 1000
 CAPTURE_METHODS = ("GET", "POST")
+#: What a capture records, by response content type: JSON, or the original
+#: bytes of images and videos the page loads (operator ruling 2026-10-28).
+CAPTURE_KINDS = ("json", "image", "video")
+#: Methods `request` may send, and the largest JSON body it sends.
+REQUEST_METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE")
+MAX_REQUEST_BODY = 1 << 20
+
+
+def content_kind(content_type: str) -> Optional[str]:
+    """``json``, ``image`` or ``video`` for a response content type, else None."""
+    kind = (content_type or "").split(";", 1)[0].strip().lower()
+    if "json" in kind:
+        return "json"
+    if kind.startswith("image/"):
+        return "image"
+    if kind.startswith("video/"):
+        return "video"
+    return None
 
 _CAPTURE_ID_RE = re.compile(r"^c[0-9]{1,4}$")
 
@@ -129,7 +147,7 @@ def parse_capture_args(args: dict) -> dict:
     record (the page's own when omitted): a site's app often loads its data
     from another host."""
     action = args.get("action")
-    allowed = {"start": {"action", "prefix", "methods", "origin"},
+    allowed = {"start": {"action", "prefix", "methods", "origin", "kinds"},
                "list": {"action", "capture", "since"},
                "stop": {"action", "capture"}}.get(action)
     if allowed is None:
@@ -147,6 +165,10 @@ def parse_capture_args(args: dict) -> dict:
                 not all(m in CAPTURE_METHODS for m in methods):
             raise ObserveError(f"methods must be a non-empty list drawn from {list(CAPTURE_METHODS)}")
         out["methods"] = sorted(set(methods))
+        kinds = args.get("kinds", ["json"])
+        if not isinstance(kinds, list) or not kinds or not all(k in CAPTURE_KINDS for k in kinds):
+            raise ObserveError(f"kinds must be a non-empty list drawn from {list(CAPTURE_KINDS)}")
+        out["kinds"] = sorted(set(kinds))
         if "origin" in args:
             origin = https_origin(args["origin"]) if isinstance(args["origin"], str) else None
             if origin is None or origin != args["origin"].rstrip("/"):
@@ -166,14 +188,18 @@ def parse_capture_args(args: dict) -> dict:
 
 
 def parse_request_args(args: dict) -> dict:
-    """``request`` arguments: {capture, path, query?}. GET only."""
-    extra = set(args) - {"capture", "path", "query", "timeout_ms"}
+    """``request`` arguments: {capture, path, method?, query?, body?}. Any
+    method; ``body`` is JSON the agent writes (not for GET)."""
+    extra = set(args) - {"capture", "path", "method", "query", "body", "timeout_ms"}
     if extra:
         raise ObserveError(f"request does not take {sorted(extra)}")
     capture = args.get("capture")
     if not isinstance(capture, str) or not _CAPTURE_ID_RE.fullmatch(capture):
         raise ObserveError("capture must be an id that capture start returned")
     path = _check_path(args.get("path"), "path")
+    method = args.get("method", "GET")
+    if method not in REQUEST_METHODS:
+        raise ObserveError(f"method must be one of {list(REQUEST_METHODS)}")
     query = args.get("query", {})
     if not isinstance(query, dict) or len(query) > 64:
         raise ObserveError("query must be an object of at most 64 keys")
@@ -184,7 +210,15 @@ def parse_request_args(args: dict) -> dict:
                 or (isinstance(value, str) and len(value) > 2048):
             raise ObserveError("query values must be strings (at most 2048), integers, "
                                "booleans or null")
-    return {"capture": capture, "path": path, "query": dict(query)}
+    out = {"capture": capture, "path": path, "method": method, "query": dict(query)}
+    if "body" in args:
+        if method == "GET":
+            raise ObserveError("a GET has no body")
+        text = json.dumps(args["body"], ensure_ascii=False, separators=(",", ":"))
+        if len(text.encode()) > MAX_REQUEST_BODY:
+            raise ObserveError("body is larger than 1 MiB")
+        out["body"] = text
+    return out
 
 
 # ── capture state (owned by the lease agent's command thread) ──────────
@@ -210,6 +244,7 @@ class Capture:
     prefix: str
     methods: tuple
     started_at: float
+    kinds: tuple = ("json",)
     active: bool = True
     entries: list = field(default_factory=list)
     dropped: int = 0
@@ -362,7 +397,7 @@ def parse_response_rules(value: Any) -> list[dict]:
                     isinstance(f, str) and f.startswith("/") and len(f) <= 512 for f in fields):
                 raise ObserveError("remove needs fields: a list of JSON Pointers such as /accessToken")
         elif "fields" in rule:
-            raise ObserveError("withhold takes no fields")
+            raise ObserveError(f"{action} takes no fields")
         out.append({"path": path, "match": match, "action": action,
                     **({"fields": list(fields)} if action == "remove" else {})})
     return out

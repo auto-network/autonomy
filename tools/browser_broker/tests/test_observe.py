@@ -86,7 +86,6 @@ def test_capture_and_request_commands_parse():
     {"op": "request", "args": {"capture": "c1", "path": "//evil.example/a"}},
     {"op": "request", "args": {"capture": "c1", "path": "/a/{b}"}},
     {"op": "request", "args": {"capture": "c1", "path": "/a/caf\u00e9"}},
-    {"op": "request", "args": {"capture": "c1", "path": "/a", "method": "POST"}},
     {"op": "request", "args": {"capture": "c1", "path": "/a", "body": "{}"}},
     {"op": "request", "args": {"capture": "c1", "path": "/a", "headers": {"x": "y"}}},
     {"op": "request", "args": {"capture": "c1", "path": "/a", "query": {"x": [1]}}},
@@ -213,8 +212,9 @@ def test_request_gets_from_the_page_with_the_apps_headers(tmp_path):
     result = agent._request(page, {"capture": "c1",
                                    "path": "/backend-api/gizmos/g-p-1/conversations",
                                    "query": {"cursor": "n1", "limit": 50}}, 5000)
-    script, (url, headers, referrer, page_ms) = page.evaluated[0]
-    assert "fetch(url" in script and 'method: "GET"' in script and 'redirect: "manual"' in script
+    script, (url, method, headers, body, referrer, page_ms) = page.evaluated[0]
+    assert "fetch(url, init)" in script and 'redirect: "manual"' in script
+    assert method == "GET" and body is None
     # One deadline for headers and body, a second inside the command's.
     assert "AbortSignal.timeout(ms)" in script and "signal}" in script and page_ms == 4000
     assert url == page.answer.url
@@ -278,7 +278,7 @@ def test_a_response_that_never_finishes_ends_the_request_not_the_lease(tmp_path)
     before = sorted(tmp_path.iterdir())  # the captured body of /backend-api/x
     with pytest.raises(lease_agent.CommandError, match="timed out after 1000 ms"):
         agent._request(page, {"capture": "c1", "path": "/backend-api/stream", "query": {}}, 1500)
-    assert page.evaluated[0][3] == 1000
+    assert page.evaluated[0][5] == 1000
     assert sorted(tmp_path.iterdir()) == before  # nothing saved for the cut-off request
 
 
@@ -423,7 +423,7 @@ def test_capture_and_request_reach_the_host_the_app_uses(tmp_path):
     assert [e["url"] for e in listed["entries"]] == ["https://api.example/v1/items?page=1"]
     page.answer = _Request("https://api.example/v1/items?page=2", b'{"items":[1]}')
     result = agent._request(page, {"capture": "c1", "path": "/v1/items", "query": {"page": 2}}, 5000)
-    _, (url, headers, _referrer, _ms) = page.evaluated[0]
+    _, (url, _method, headers, _body, _referrer, _ms) = page.evaluated[0]
     assert url == "https://api.example/v1/items?page=2"
     assert headers == {"authorization": "Bearer api-token"}       # learned from api.example only
     assert result["complete"] and "api-token" not in json.dumps(result)
@@ -468,4 +468,53 @@ def test_capture_origin_must_be_an_https_origin():
         with pytest.raises(BadRequest):
             validate_command({"op": "capture", "args": {"action": "start", "prefix": "/v1/",
                                                        "origin": origin}})
+
+
+# ── request: any method, with the agent's JSON body (operator 2026-10-28) ─
+
+
+def test_request_takes_a_method_and_a_json_body():
+    args = validate_command({"op": "request", "args": {
+        "capture": "c1", "path": "/graphql/getFavorites", "method": "POST",
+        "body": {"operationName": "getFavorites", "variables": {"page": 2}}}})[1]
+    assert args["method"] == "POST" and json.loads(args["body"])["variables"] == {"page": 2}
+    assert validate_command({"op": "request", "args": {"capture": "c1", "path": "/v1/x"}})[1]["method"] == "GET"
+    for bad in ({"method": "TRACE"}, {"method": "GET", "body": {}}, {"method": "POST", "body": "x" * (1 << 20)}):
+        with pytest.raises(BadRequest):
+            validate_command({"op": "request", "args": {"capture": "c1", "path": "/v1/x", **bad}})
+
+
+def test_a_post_carries_the_agents_body_and_headers_learned_from_a_post_only_host(tmp_path):
+    """A GraphQL host may only ever see POST: its headers are learned from
+    POSTs, and the agent's request can be a POST with its own body."""
+    agent, page = _agent(tmp_path)
+    agent._capture(page, {"action": "start", "prefix": "/graphql/", "methods": ["POST"],
+                          "origin": "https://graphql.example", "kinds": ["json"]})
+    agent._on_finished(_Request("https://graphql.example/graphql/getFavorites", b'{"data":{}}',
+                                method="POST", headers={"authorization": "Bearer gql",
+                                                        "origin": "https://chatgpt.com"}))
+    page.answer = _Request("https://graphql.example/graphql/getFavorites", b'{"data":{"page":2}}',
+                           method="POST")
+    result = agent._request(page, {"capture": "c1", "path": "/graphql/getFavorites", "method": "POST",
+                                   "query": {}, "body": '{"variables":{"page":2}}'}, 5000)
+    _, (url, method, headers, body, _referrer, _ms) = page.evaluated[0]
+    assert method == "POST" and body == '{"variables":{"page":2}}'
+    assert headers == {"authorization": "Bearer gql", "content-type": "application/json"}
+    assert result["method"] == "POST" and result["complete"]
+    assert (tmp_path / result["file"]).read_bytes() == b'{"data":{"page":2}}'
+
+
+def test_capture_records_the_original_bytes_of_images_when_asked(tmp_path):
+    agent, page = _agent(tmp_path)
+    agent._capture(page, {"action": "start", "prefix": "/photos/", "methods": ["GET"],
+                          "origin": "https://cdn.example", "kinds": ["image"]})
+    jpeg = bytes(range(256)) * 8
+    agent._on_finished(_Request("https://cdn.example/photos/123", jpeg, content_type="image/jpeg"))
+    agent._on_finished(_Request("https://cdn.example/photos/meta", b"{}"))         # JSON: not asked for
+    entries = agent._capture(page, {"action": "list", "capture": "c1", "since": 0})["entries"]
+    assert [e["content_type"] for e in entries] == ["image/jpeg"]
+    assert (tmp_path / entries[0]["file"]).read_bytes() == jpeg
+    assert entries[0]["sha256"] == __import__("hashlib").sha256(jpeg).hexdigest()
+    with pytest.raises(BadRequest):
+        validate_command({"op": "capture", "args": {"action": "start", "prefix": "/p/", "kinds": ["html"]}})
 

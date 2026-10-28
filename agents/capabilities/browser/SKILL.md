@@ -106,11 +106,13 @@ statements, orders), read that JSON the way the site's app does instead of
 scraping the screen. The site's credentials stay inside Chrome.
 
 1. `capture {"action":"start","prefix":"/v1/","methods"?:["GET"],
-   "origin"?:"https://api.example"}` answers `{capture, origin, prefix,
-   methods}`. `origin` is the https host whose responses to record; omit it
+   "origin"?:"https://api.example","kinds"?:["json"]}` answers `{capture,
+   origin, prefix, methods, kinds}`. `kinds` is what to record, by response
+   type: `json`, `image`, `video` (original bytes, as the page loaded them;
+   open a photo in the site's viewer to load the full-size file). `origin` is the https host whose responses to record; omit it
    for the selected tab's own site. A site's app often loads its data from
-   another host: find it with `inventory` first. From now on every JSON
-   response the page loads from that origin under `prefix` is recorded,
+   another host: find it with `inventory` first. From now on every response
+   of those kinds the page loads from that origin under `prefix` is recorded,
    whether your commands or the operator's clicks caused it (a person
    clicking "Show more" is observed). `methods` may include `POST`, for an
    app that reads data with POST (GraphQL). The prefix ends on a path
@@ -126,15 +128,19 @@ scraping the screen. The site's credentials stay inside Chrome.
    [{entry, method, url, status, content_type, at, size, sha256, file,
    complete}], next, total, dropped, active, headers_learned}`. Get bytes with
    `GET .../files/{file}`. `since` pages through entries (200 at a time).
-4. `request {"capture":"c1","path":"/v1/conversations","query":
-   {"offset":20,"limit":20}}`: one **GET** to any path under the capture's
-   prefix on the capture's origin, issued by the selected page's own `fetch`
-   with the headers the app last sent to that same origin. The selected tab
+4. `request {"capture":"c1","path":"/v1/conversations","method"?:"GET",
+   "query"?:{"offset":20,"limit":20},"body"?:{...}}`: one request to any path
+   under the capture's prefix on the capture's origin, issued by the
+   selected page's own `fetch` with the headers the app last sent to that
+   same origin. `method` is GET (default), POST, PUT, PATCH or DELETE;
+   `body` is JSON you write (not for GET), sent as `application/json`. A
+   request that changes data is you acting on the operator's account, as a
+   click on Send would be: send one only when the task calls for it. The selected tab
    must be on the page that sent those headers (the app's page), because the
    fetch runs in that page. The browser adds
    its cookies and its own headers as it does for the app; cache validators,
    ranges and trace ids from the app's request are not repeated. It answers
-   `{url, status, content_type, headers_age_s, size, sha256, file,
+   `{url, method, status, content_type, headers_age_s, size, sha256, file,
    complete}`. `query` is the whole query, in your key order; `null` leaves a
    key out. Redirects are not followed.
 5. `capture {"action":"stop","capture":"c1"}` stops recording; its entries
@@ -177,9 +183,8 @@ Rules and answers:
 - Paths and prefixes may hold only letters, digits, `/` and
   ``-._~!$&'()*+,=:@``: no `;`, `%`-escapes, `//`, `.` or `..` segments. Put
   anything else in `query`.
-- GET only for `request`; nothing that changes data is sent. Origin, path
-  prefix and method can't change, and learned headers go only back to the
-  origin they came from.
+- `request` stays on the capture's origin and prefix, and learned headers
+  go only back to the origin they came from, from the page that sent them.
 - Incomplete reasons: `withheld-by-rule`, `too-large` (10 MiB per captured
   body, 100 MiB per request), `capture-storage-full` (256 MiB of captured
   and requested files per lease), `body-unavailable`.

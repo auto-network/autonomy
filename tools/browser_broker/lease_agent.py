@@ -216,8 +216,8 @@ def validate_command(body: Any) -> tuple[str, dict]:
         "tab": {"index", "target_id"},
         "frames": set(),
         "fetch": {"url", "timeout_ms"},
-        "capture": {"action", "prefix", "methods", "origin", "capture", "since"},
-        "request": {"capture", "path", "query", "timeout_ms"},
+        "capture": {"action", "prefix", "methods", "origin", "kinds", "capture", "since"},
+        "request": {"capture", "path", "method", "query", "body", "timeout_ms"},
         "inventory": {"action", "since"},
     }[op]
     extra = set(args) - allowed
@@ -1629,8 +1629,8 @@ class LeaseAgent(BrowserController):
                 capture.entries.append(entry)
 
     def _record(self, capture, request, at: float) -> Optional[dict]:
-        """One finished request as a capture entry, or None when it is not
-        JSON (only the response says)."""
+        """One finished request as a capture entry, or None when its response
+        is not a kind the capture records (only the response says)."""
         try:
             response = request.response()
         except Exception:
@@ -1638,14 +1638,15 @@ class LeaseAgent(BrowserController):
         if response is None:
             return None
         content_type = (response.headers or {}).get("content-type", "")
-        if "json" not in content_type.lower():
+        if observe.content_kind(content_type) not in capture.kinds:
             return None
         url, method = request.url, request.method
         entry: dict = {"entry": len(capture.entries), "method": method, "url": url,
                        "status": response.status, "content_type": content_type[:100],
                        "at": round(at, 3)}
-        if method == "GET":
-            # The app's own headers for this prefix, newest wins. Kept here
+        if True:
+            # The app's own headers for this host and prefix, from any method
+            # (a GraphQL host may only ever see POST), newest wins. Kept here
             # only; no reply carries them.
             try:
                 sent = request.headers or {}
@@ -1721,10 +1722,10 @@ class LeaseAgent(BrowserController):
             self._capture_seq += 1
             capture = observe.Capture(id=f"c{self._capture_seq}", origin=origin,
                                       prefix=args["prefix"], methods=tuple(args["methods"]),
-                                      started_at=time.time())
+                                      started_at=time.time(), kinds=tuple(args.get("kinds", ["json"])))
             self._captures[capture.id] = capture
             return {"capture": capture.id, "origin": origin, "prefix": capture.prefix,
-                    "methods": list(capture.methods)}
+                    "methods": list(capture.methods), "kinds": list(capture.kinds)}
         capture = self._captures.get(args["capture"])
         if capture is None:
             raise CommandError("no such capture (see capture start)")
@@ -1734,10 +1735,11 @@ class LeaseAgent(BrowserController):
         return capture.describe(args["since"])
 
     def _request(self, page, args: dict, timeout: int) -> dict:
-        """GET *path* (under the capture's prefix) from inside the selected
-        page with the headers the app last sent under that prefix. The page's
-        own fetch, so the browser adds its cookies and its own headers as it
-        does for the app; nothing in the page is changed."""
+        """Send *method* *path* (under the capture's prefix, on the capture's
+        origin), with an optional JSON body, from inside the page that sent
+        the app's headers, carrying those headers. The page's own fetch, so
+        the browser adds its cookies and its own headers as it does for the
+        app; nothing in the page is changed."""
         self._drain()
         capture = self._captures.get(args["capture"])
         if capture is None:
@@ -1756,6 +1758,10 @@ class LeaseAgent(BrowserController):
             raise CommandError("the selected tab is not on the page that sent these headers ("
                                f"{source.page_origin or 'unknown'}); select that tab (see tabs)")
         url = observe.build_url(capture.origin, args["path"], args["query"])
+        method, body_text = args.get("method", "GET"), args.get("body")
+        headers = dict(source.headers)
+        if body_text is not None:
+            headers["content-type"] = "application/json"
         now = time.time()
         self._own_requests = {u: t for u, t in self._own_requests.items() if now - t < 120}
         self._own_requests[url] = now
@@ -1765,10 +1771,10 @@ class LeaseAgent(BrowserController):
             # the wait for the response, not the evaluate, so a stream or a
             # long-poll would otherwise hold the command thread for good.
             page_ms = max(1000, timeout - 1000)
-            with page.expect_response(lambda r: r.url == url and r.request.method == "GET",
+            with page.expect_response(lambda r: r.url == url and r.request.method == method,
                                       timeout=timeout) as waited:
-                outcome = page.evaluate(_PAGE_GET, [url, source.headers,
-                                                    source.referrer or page.url, page_ms])
+                outcome = page.evaluate(_PAGE_FETCH, [url, method, headers, body_text,
+                                                      source.referrer or page.url, page_ms])
                 if outcome.get("timed_out"):
                     raise CommandError(f"request timed out after {page_ms} ms; the response "
                                        "did not finish (a stream or long-poll is not supported)")
@@ -1782,23 +1788,25 @@ class LeaseAgent(BrowserController):
             self._check_abort()  # stopped by the operator taking control, not a failure
             raise CommandError(f"request failed: {_error_text(exc)[:200]}") from None
         self._check_abort()
-        reply = {"url": url, "status": response.status,
+        reply = {"url": url, "method": method, "status": response.status,
                  "content_type": (response.headers or {}).get("content-type", "")[:100],
                  "headers_age_s": round(time.time() - source.at, 1)}
         return {**reply, **self._keep(body, reply["content_type"], limit=MAX_FETCH_BYTES,
                                       origin=capture.origin, path=args["path"])}
 
 
-#: The page-side GET: the page's own fetch with the app's headers, reading the
-#: body so the response completes; Playwright reads the bytes. Redirects are
-#: not followed. One deadline covers the headers and the whole body: a
-#: response that never ends is cut off and reported, never waited on. Runs in
+#: The page-side request: the page's own fetch with the app's headers (and
+#: the agent's JSON body, when it sends one), reading the body so the
+#: response completes; Playwright reads the bytes. Redirects are not
+#: followed. One deadline covers the headers and the whole body: a response
+#: that never ends is cut off and reported, never waited on. Runs in
 #: patchright's isolated world (no page globals touched).
-_PAGE_GET = """async ([url, headers, referrer, ms]) => {
+_PAGE_FETCH = """async ([url, method, headers, body, referrer, ms]) => {
   const signal = AbortSignal.timeout(ms);
   try {
-    const response = await fetch(url, {method: "GET", headers, credentials: "include",
-                                       referrer, redirect: "manual", signal});
+    const init = {method, headers, credentials: "include", referrer, redirect: "manual", signal};
+    if (body !== null) init.body = body;
+    const response = await fetch(url, init);
     if (response.type === "opaqueredirect") return {redirected: true};
     const buffer = await response.arrayBuffer();
     return {redirected: false, status: response.status, size: buffer.byteLength};
