@@ -518,3 +518,15 @@ def test_capture_records_the_original_bytes_of_images_when_asked(tmp_path):
     with pytest.raises(BadRequest):
         validate_command({"op": "capture", "args": {"action": "start", "prefix": "/p/", "kinds": ["html"]}})
 
+
+def test_a_range_served_piece_is_never_kept_as_the_file(tmp_path):
+    agent, page = _agent(tmp_path)
+    agent._capture(page, {"action": "start", "prefix": "/v/", "methods": ["GET"],
+                          "origin": "https://cdn.example", "kinds": ["video"]})
+    piece = _Request("https://cdn.example/v/clip.mp4", b"\x00" * 64, status=206, content_type="video/mp4")
+    piece._response.headers["content-range"] = "bytes 0-63/100000"
+    agent._on_finished(piece)
+    entry = agent._capture(page, {"action": "list", "capture": "c1", "since": 0})["entries"][0]
+    assert entry["complete"] is False and entry["reason"] == "partial-content" and "file" not in entry
+    assert list(tmp_path.iterdir()) == []
+

@@ -109,7 +109,11 @@ scraping the screen. The site's credentials stay inside Chrome.
    "origin"?:"https://api.example","kinds"?:["json"]}` answers `{capture,
    origin, prefix, methods, kinds}`. `kinds` is what to record, by response
    type: `json`, `image`, `video` (original bytes, as the page loaded them;
-   open a photo in the site's viewer to load the full-size file). `origin` is the https host whose responses to record; omit it
+   open a photo in the site's viewer to load the full-size file). Video a
+   site streams in byte ranges arrives in pieces; each piece is listed as
+   `complete: false, reason: "partial-content"`, never kept as the file.
+   `audio/*`, `application/octet-stream` and HLS/DASH playlists and
+   segments aren't recorded. `origin` is the https host whose responses to record; omit it
    for the selected tab's own site. A site's app often loads its data from
    another host: find it with `inventory` first. From now on every response
    of those kinds the page loads from that origin under `prefix` is recorded,
@@ -185,7 +189,7 @@ Rules and answers:
   anything else in `query`.
 - `request` stays on the capture's origin and prefix, and learned headers
   go only back to the origin they came from, from the page that sent them.
-- Incomplete reasons: `withheld-by-rule`, `too-large` (10 MiB per captured
+- Incomplete reasons: `withheld-by-rule`, `partial-content`, `too-large` (10 MiB per captured
   body, 100 MiB per request), `capture-storage-full` (256 MiB of captured
   and requested files per lease), `body-unavailable`.
 - `no-headers-yet`: nothing has loaded under the prefix since the capture

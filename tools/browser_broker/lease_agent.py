@@ -1644,21 +1644,24 @@ class LeaseAgent(BrowserController):
         entry: dict = {"entry": len(capture.entries), "method": method, "url": url,
                        "status": response.status, "content_type": content_type[:100],
                        "at": round(at, 3)}
-        if True:
-            # The app's own headers for this host and prefix, from any method
-            # (a GraphQL host may only ever see POST), newest wins. Kept here
-            # only; no reply carries them.
-            try:
-                sent = request.headers or {}
-                referrer = sent.get("referer")
-                page_origin = observe.https_origin(sent.get("origin") or "") or \
-                    observe.https_origin(referrer or "")
-                capture.source = observe.HeaderSource(
-                    headers=observe.request_headers(sent),
-                    referrer=referrer if referrer and observe.https_origin(referrer) == page_origin
-                    else None, url=url, at=at, page_origin=page_origin)
-            except Exception:
-                pass
+        # The app's own headers for this host and prefix, from any method (a
+        # GraphQL host may only ever see POST), newest wins. Kept here only;
+        # no reply carries them.
+        try:
+            sent = request.headers or {}
+            referrer = sent.get("referer")
+            page_origin = observe.https_origin(sent.get("origin") or "") or \
+                observe.https_origin(referrer or "")
+            capture.source = observe.HeaderSource(
+                headers=observe.request_headers(sent),
+                referrer=referrer if referrer and observe.https_origin(referrer) == page_origin
+                else None, url=url, at=at, page_origin=page_origin)
+        except Exception:
+            pass
+        # A range-served response (206, or any Content-Range) is one piece of
+        # the file, not the original: say so rather than keep a fragment.
+        if response.status == 206 or "content-range" in {k.lower() for k in (response.headers or {})}:
+            return {**entry, "complete": False, "reason": "partial-content"}
         try:
             # The body's size on the wire, before reading it into memory.
             wire = (request.sizes() or {}).get("responseBodySize", 0)
