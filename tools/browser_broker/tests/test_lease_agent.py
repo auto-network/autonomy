@@ -33,9 +33,11 @@ def test_operation_list_is_exact_and_runs_no_script():
     # capture/request joined 2026-10-26 by operator ruling: watch the JSON the
     # page itself loads, and GET under that prefix with the app's headers
     # (observe.py). Still no caller script, cookies, headers or CDP.
+    # inventory joined 2026-10-28 by operator ruling (auto-g42vx): method,
+    # origin, generalized path and content type of the page's requests only.
     assert OPS == {"goto", "snapshot", "screenshot", "click", "fill", "type", "press",
                    "wait", "url", "title", "text", "download", "tabs", "tab", "frames", "fetch",
-                   "capture", "request"}
+                   "capture", "request", "inventory"}
     for op in ("eval", "evaluate", "script", "add_init_script", "cdp", "cookies",
                "cookies_summary", "query", "fetch_url"):
         with pytest.raises(BadRequest):

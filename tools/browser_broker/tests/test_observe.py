@@ -338,3 +338,67 @@ def test_a_response_that_never_finishes_ends_the_request_not_the_lease(tmp_path)
         agent._request(page, {"capture": "c1", "path": "/backend-api/stream", "query": {}}, 1500)
     assert page.evaluated[0][3] == 1000
     assert sorted(tmp_path.iterdir()) == before  # nothing saved for the cut-off request
+
+
+# ── request inventory (operator ruling 2026-10-28, auto-g42vx) ───────────
+
+
+def test_general_path_hides_identifier_and_token_segments():
+    assert observe.general_path("/v1/items/123456/images") == "/v1/items/{id}/images"
+    assert observe.general_path("/users/someone@example.com/profile") == "/users/{id}/profile"
+    assert observe.general_path("/share/abc%2Bdef%2Fghi") == "/share/{id}"
+    assert observe.general_path("/invite/x7Qp9zLm2") == "/invite/{id}"
+    assert observe.general_path("/users/alice/profile") == "/users/alice/profile"   # plain words stay
+    assert observe.general_path("/v2/api") == "/v2/api"
+    assert observe.general_path("/c/6ade9003-e964-83ea-bd09-6ce2ffa02ff4") == "/c/{id}"
+    assert observe.general_path("/reset/" + "Ab9_" * 8) == "/reset/{id}"
+    assert observe.general_path("/media/" + "ab12" * 5) == "/media/{id}"
+    assert observe.general_path("/api/conversations") == "/api/conversations"
+
+
+def test_any_origin_is_http_or_https_only():
+    assert observe.any_origin("https://cdn.example/x.jpg?sig=abc") == "https://cdn.example"
+    assert observe.any_origin("http://a.example:8080/x") == "http://a.example:8080"
+    for url in ("data:image/png;base64,AA", "blob:https://a.example/1", "https://u:p@a.example/"):
+        assert observe.any_origin(url) is None
+
+
+@pytest.mark.parametrize("body", [
+    {"op": "inventory", "args": {}},
+    {"op": "inventory", "args": {"action": "start", "prefix": "/api/"}},
+    {"op": "inventory", "args": {"action": "list", "since": -1}},
+    {"op": "inventory", "args": {"action": "stop", "since": 0}},
+])
+def test_malformed_inventory_commands_are_refused(body):
+    with pytest.raises(BadRequest):
+        validate_command(body)
+
+
+def test_inventory_lists_where_requests_went_and_nothing_else(tmp_path):
+    agent, page = _agent(tmp_path)
+    with pytest.raises(lease_agent.CommandError):
+        agent._inventory_op({"action": "list", "since": 0})
+    agent._on_finished(_Request("https://api.example/v1/items/1?token=secret-value"))
+    assert agent._inventory_pending == []          # nothing is recorded before start
+    assert agent._inventory_op({"action": "start"}) == {"started": True}
+    for url, kind in (
+        ("https://api.example/v1/items/111?token=secret-value", "application/json; charset=utf-8"),
+        ("https://api.example/v1/items/222", "application/json"),
+        ("https://cdn.example/images/ab12ab12ab12ab12ab12.jpg", "image/jpeg"),
+        ("data:image/png;base64,AAAA", "image/png"),
+    ):
+        agent._on_finished(_Request(url, content_type=kind, headers={"authorization": "Bearer x"}))
+    listed = agent._inventory_op({"action": "list", "since": 0})
+    assert listed["total"] == 2 and listed["active"] is True
+    rows = {(e["origin"], e["path"]): e for e in listed["entries"]}
+    members = rows[("https://api.example", "/v1/items/{id}")]
+    assert members["count"] == 2 and members["content_type"] == "application/json"
+    assert members["method"] == "GET" and members["status"] == 200
+    images = rows[("https://cdn.example", "/images/{id}")]   # a long file name reads as an id
+    assert images["content_type"] == "image/jpeg"
+    text = json.dumps(listed)
+    for leaked in ("secret-value", "token", "Bearer", "111", "222"):
+        assert leaked not in text, leaked
+    assert agent._inventory_op({"action": "stop"})["stopped"] is True
+    agent._on_finished(_Request("https://api.example/v2/x"))
+    assert agent._inventory_op({"action": "list", "since": 0})["total"] == 2

@@ -65,7 +65,7 @@ DELETE /api/browser/leases/{lease}                release it
 ## Commands
 
 `goto snapshot screenshot click fill type press wait url title text download
-tabs tab frames fetch capture request`, each `{"op": ..., "args": {...}}`. No
+tabs tab frames fetch capture request inventory`, each `{"op": ..., "args": {...}}`. No
 operation runs your own script; nothing returns cookies, storage or headers.
 
 - Targets: `{"ref": "e12"}` from the latest `snapshot` (refs inside an iframe
@@ -133,6 +133,25 @@ scraping the screen. The site's credentials stay inside Chrome.
    key out. Redirects are not followed.
 5. `capture {"action":"stop","capture":"c1"}` stops recording; its entries
    stay listable until the lease ends.
+
+**Finding where a site's data comes from: `inventory`.** When you don't
+know a site's data endpoints (its app may load JSON from another host),
+start an inventory, use the page normally, then list it:
+
+- `inventory {"action":"start"}` (restarts any earlier one), `{"action":"list",
+  "since"?:0}`, `{"action":"stop"}`. Nothing is recorded until you start one.
+- Each entry is one endpoint the page called while it ran: `{method, origin,
+  path, content_type, resource_type, status, count, first_at, last_at}`.
+  Path segments that are numbers, UUIDs, hex, token-like (16+ characters),
+  opaque ids (8+ characters mixing letters and digits), or that contain `@`
+  or `%`, read `{id}`. Short ids and plain words (a username, a slug) are
+  kept as written.
+- It keeps recording while the operator holds control, as `capture` does,
+  so the operator's own clicks are covered.
+- It never holds bodies, headers, cookies or query strings. Up to 2,000
+  endpoints per lease.
+- It finds endpoints; it doesn't read them. `capture` and `request` still
+  work only on the page's own origin.
 
 Rules and answers:
 

@@ -73,7 +73,7 @@ AGENT_PID_FILE = Path("/tmp/lease/agent.pid")
 OPS = frozenset({
     "goto", "snapshot", "screenshot", "click", "fill", "type", "press",
     "wait", "url", "title", "text", "download", "tabs", "tab", "frames", "fetch",
-    "capture", "request",
+    "capture", "request", "inventory",
 })
 #: Largest file ``fetch`` saves (bytes).
 MAX_FETCH_BYTES = 100 << 20
@@ -218,6 +218,7 @@ def validate_command(body: Any) -> tuple[str, dict]:
         "fetch": {"url", "timeout_ms"},
         "capture": {"action", "prefix", "methods", "capture", "since"},
         "request": {"capture", "path", "query", "timeout_ms"},
+        "inventory": {"action", "since"},
     }[op]
     extra = set(args) - allowed
     if extra:
@@ -273,9 +274,10 @@ def validate_command(body: Any) -> tuple[str, dict]:
         if urlparse(url).scheme != "https":
             raise BadRequest("fetch only accepts https URLs on the page's own origin")
         out["url"] = url
-    elif op in ("capture", "request"):
+    elif op in ("capture", "request", "inventory"):
         try:
             out.update(observe.parse_capture_args(args) if op == "capture"
+                       else observe.parse_inventory_args(args) if op == "inventory"
                        else observe.parse_request_args(args))
         except observe.ObserveError as exc:
             raise BadRequest(str(exc)) from None
@@ -627,6 +629,10 @@ class LeaseAgent(BrowserController):
         #: responses, which may finish after the command returns, are not
         #: recorded as something the app loaded.
         self._own_requests: dict = {}
+        #: The request inventory (observe.Inventory) while one exists, and the
+        #: finished requests waiting to be described in _drain.
+        self._inventory = None
+        self._inventory_pending: list = []
 
     # browser lifecycle
 
@@ -1216,6 +1222,8 @@ class LeaseAgent(BrowserController):
             return self._fetch(page, args, timeout)
         if op == "capture":
             return self._capture(page, args)
+        if op == "inventory":
+            return self._inventory_op(args)
         if op == "request":
             return self._request(page, args, timeout)
         raise CommandError(f"unknown operation: {op}")  # unreachable after validation
@@ -1540,18 +1548,28 @@ class LeaseAgent(BrowserController):
     # response capture and same-origin GET requests (observe.py)
 
     def _observing(self) -> bool:
-        return any(c.active for c in self._captures.values()) or bool(self._pending)
+        return (any(c.active for c in self._captures.values()) or bool(self._pending)
+                or bool(self._inventory and self._inventory.active) or bool(self._inventory_pending))
 
     def _on_finished(self, request) -> None:
         """Playwright's requestfinished event (dispatched on the command
         thread): queue a match for _drain. Nothing here calls back into the
         browser."""
-        if not self._captures:
+        inventory = self._inventory if self._inventory and self._inventory.active else None
+        if not self._captures and inventory is None:
             return
         try:
             url, method = request.url, request.method
             if self._own_requests.pop(url, None) is not None:
                 return
+        except Exception:
+            return
+        if inventory is not None and observe.any_origin(url) is not None:
+            if len(self._inventory_pending) >= observe.MAX_PENDING:
+                inventory.dropped += 1
+            else:
+                self._inventory_pending.append((request, time.time()))
+        try:
             origin, path = observe.https_origin(url), urlparse(url).path or "/"
         except Exception:
             return
@@ -1580,6 +1598,21 @@ class LeaseAgent(BrowserController):
         self._drain()
 
     def _drain(self) -> None:
+        described, self._inventory_pending = self._inventory_pending, []
+        for request, at in described:
+            if self._inventory is None:
+                break
+            try:
+                response = request.response()
+                content_type = (response.headers or {}).get("content-type", "") if response else ""
+                status = response.status if response else None
+                url = request.url
+                self._inventory.add(method=request.method, origin=observe.any_origin(url),
+                                    path=urlparse(url).path or "/", content_type=content_type,
+                                    status=status, resource_type=getattr(request, "resource_type", ""),
+                                    at=at)
+            except Exception:
+                continue
         pending, self._pending = self._pending, []
         for capture, request, at in pending:
             if len(capture.entries) >= observe.MAX_ENTRIES:
@@ -1646,6 +1679,20 @@ class LeaseAgent(BrowserController):
         self._captured_bytes += len(body)
         return {"file": file_id, "size": len(body), "sha256": hashlib.sha256(body).hexdigest(),
                 "complete": True}
+
+    def _inventory_op(self, args: dict) -> dict:
+        """Start (or restart) the lease's one request inventory, list it, or
+        stop it. Lists stay readable after stop until the next start."""
+        self._drain()
+        if args["action"] == "start":
+            self._inventory = observe.Inventory(started_at=time.time())
+            return {"started": True}
+        if self._inventory is None:
+            raise CommandError("no inventory (see inventory start)")
+        if args["action"] == "stop":
+            self._inventory.active = False
+            return {"stopped": True, "total": len(self._inventory.entries)}
+        return self._inventory.describe(args["since"])
 
     def _capture(self, page, args: dict) -> dict:
         self._drain()

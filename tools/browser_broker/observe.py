@@ -309,3 +309,104 @@ class Capture:
                 "entries": page, "next": since + len(page), "total": len(self.entries),
                 "dropped": self.dropped,
                 "headers_learned": self.source is not None}
+
+
+# ── request inventory ────────────────────────────────────────────────────
+#
+# Where a page's data comes from, without any of the data: for each request
+# the page made while an inventory runs, the method, origin, path (with
+# identifier-like segments generalized) and response content type, with a
+# count. No bodies, headers, cookies or query strings, and nothing is
+# recorded unless an inventory is running. Operator ruling 2026-10-28
+# (auto-g42vx): metadata only, to find a site's data endpoints before
+# choosing capture prefixes.
+
+MAX_INVENTORY = 2000
+
+_UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+_HEX_RE = re.compile(r"^[0-9a-fA-F]{16,}$")
+_DIGITS_RE = re.compile(r"^[0-9]+$")
+_TOKENISH_RE = re.compile(r"^[A-Za-z0-9_\-.~=+]{16,}$")
+#: Short opaque ids: at least 8 characters mixing letters and digits.
+_MIXED_RE = re.compile(r"^(?=.*[0-9])(?=.*[A-Za-z])[A-Za-z0-9_\-]{8,}$")
+
+
+def any_origin(url: str) -> Optional[str]:
+    """``scheme://host[:port]`` for an http(s) URL, else None."""
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return None
+    if parts.scheme not in ("http", "https") or not parts.hostname or "@" in parts.netloc:
+        return None
+    default = 443 if parts.scheme == "https" else 80
+    return f"{parts.scheme}://{parts.hostname}" + ("" if port in (None, default) else f":{port}")
+
+
+def general_path(path: str) -> str:
+    """The path with identifier-like segments replaced by ``{id}``: numbers,
+    UUIDs, long hex, token-like strings of 16+ characters, opaque ids of 8+
+    characters mixing letters and digits, and any segment holding ``@`` (an
+    email or handle) or ``%`` (an encoded value). An id or a token in a path
+    is a value, and values stay out of the inventory; it also groups
+    ``/messages/123`` and ``/messages/456`` as one endpoint. Short ids and
+    plain words (a username, a slug) are kept as written."""
+    out = []
+    for segment in (path or "/").split("/"):
+        if segment and ("@" in segment or "%" in segment
+                        or _DIGITS_RE.fullmatch(segment) or _UUID_RE.fullmatch(segment)
+                        or _HEX_RE.fullmatch(segment) or _TOKENISH_RE.fullmatch(segment)
+                        or _MIXED_RE.fullmatch(segment)):
+            out.append("{id}")
+        else:
+            out.append(segment[:80])
+    return "/".join(out) or "/"
+
+
+def parse_inventory_args(args: dict) -> dict:
+    """``inventory`` arguments: start {}, list {since?}, stop {}."""
+    action = args.get("action")
+    allowed = {"start": {"action"}, "list": {"action", "since"}, "stop": {"action"}}.get(action)
+    if allowed is None:
+        raise ObserveError('inventory action must be "start", "list" or "stop"')
+    extra = set(args) - allowed - {"timeout_ms"}
+    if extra:
+        raise ObserveError(f"inventory {action} does not take {sorted(extra)}")
+    out: dict = {"action": action}
+    if action == "list":
+        since = args.get("since", 0)
+        if isinstance(since, bool) or not isinstance(since, int) or since < 0:
+            raise ObserveError("since must be a non-negative integer")
+        out["since"] = since
+    return out
+
+
+@dataclass
+class Inventory:
+    started_at: float
+    active: bool = True
+    entries: dict = field(default_factory=dict)   # key -> entry, insertion-ordered
+    dropped: int = 0
+
+    def add(self, *, method: str, origin: str, path: str, content_type: str,
+            status: Optional[int], resource_type: str, at: float) -> None:
+        kind = (content_type or "").split(";", 1)[0].strip().lower()[:100]
+        key = (method, origin, general_path(path), kind)
+        entry = self.entries.get(key)
+        if entry is None:
+            if len(self.entries) >= MAX_INVENTORY:
+                self.dropped += 1
+                return
+            entry = {"method": method, "origin": origin, "path": key[2], "content_type": kind,
+                     "resource_type": resource_type, "count": 0, "first_at": round(at, 3)}
+            self.entries[key] = entry
+        entry["count"] += 1
+        entry["status"] = status
+        entry["last_at"] = round(at, 3)
+
+    def describe(self, since: int = 0) -> dict:
+        rows = list(self.entries.values())
+        page = rows[since:since + LIST_PAGE]
+        return {"active": self.active, "entries": page, "next": since + len(page),
+                "total": len(rows), "dropped": self.dropped}
