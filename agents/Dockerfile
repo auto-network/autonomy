@@ -72,7 +72,7 @@ RUN curl -fsSL -o /tmp/dolt.tgz \
 #    each machine's harness whatever was latest when IT last built (SJC-2 on
 #    2.1.233 while the workspace model needed >= 2.1.251, 2026-09-29).
 #    CLAUDE_VERSION in build.sh's environment overrides it for one build.
-ARG CLAUDE_VERSION=2.1.284
+ARG CLAUDE_VERSION=2.1.307
 RUN curl -fsSL https://claude.ai/install.sh | bash -s -- "${CLAUDE_VERSION}" \
     && ( install -m 0755 "$(readlink -f /root/.local/bin/claude)" /usr/local/bin/claude \
          || ln -sf /root/.local/bin/claude /usr/local/bin/claude ) \
@@ -165,7 +165,7 @@ ENV NODE_PATH=/usr/lib/node_modules
 # (/home/agent/.grok, above) holds only session state, and a container never
 # re-extracts 165 MB at start. autonomy-grok-auth is the external auth
 # provider gateway sessions sign in through (agents/grok_auth_shim.sh).
-ARG GROK_VERSION=1.0.66
+ARG GROK_VERSION=1.0.67
 RUN GROK_HOME=/opt/grok npm install -g "@xai-official/grok@${GROK_VERSION}" \
     && test -x "/opt/grok/bin/grok-${GROK_VERSION}" \
     && ln -sf "/opt/grok/bin/grok-${GROK_VERSION}" /usr/bin/grok
