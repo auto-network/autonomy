@@ -5,13 +5,11 @@
 #   - Codex: bump to the latest stable (no -alpha/-beta/-rc) version whose npm
 #     release timestamp is at least 7 days old.
 #   - Grok (xAI Grok Build, @xai-official/grok): same rule as Codex.
-#   - Claude: bake whatever is currently installed on the host. The Claude
-#     native installer auto-updates separately; we capture its current state at
-#     build time. (We don't gate Claude on a 7-day hold because there is no
-#     dry-run on `claude update` to peek at the target version.)
+#   - Claude Code (@anthropic-ai/claude-code): same rule as Codex. The
+#     official installer in agents/Dockerfile installs the pinned version.
 #
-# Action: if any drifts from what was last baked, rewrite the Dockerfile
-# CODEX_VERSION / GROK_VERSION args, run agents/build.sh, and on a successful
+# Action: if any drifts from what is pinned, rewrite the Dockerfile
+# CODEX_VERSION / GROK_VERSION / CLAUDE_VERSION args, run agents/build.sh, and on a successful
 # build commit the Dockerfile bump. Log to ~/.cache/autonomy/.
 # Notify via graph crosstalk broadcast on actual rebuilds and failures.
 
@@ -47,61 +45,42 @@ fi
 
 log "=== auto-update-image start (HOLD_DAYS=$HOLD_DAYS DRY_RUN=$DRY_RUN) ==="
 
-# ── Resolve eligible Codex version ──
+# Newest stable (no pre-release suffix) version of an npm package whose
+# release is at least HOLD_DAYS old.
+eligible_version() {
+    local package="$1"
+    docker run --rm node:20-alpine sh -c "
+        npm view $package time --json 2>/dev/null | \
+        node -e \"
+            const t = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+            const cutoff = new Date(Date.now() - $HOLD_DAYS * 86400_000);
+            const stable = Object.entries(t)
+                .filter(([v]) => /^[0-9]+\\.[0-9]+\\.[0-9]+\\$/.test(v))
+                .filter(([_, ts]) => new Date(ts) <= cutoff)
+                .sort((a, b) => new Date(a[1]) - new Date(b[1]));
+            if (stable.length === 0) { console.error('no eligible version'); process.exit(1); }
+            console.log(stable[stable.length - 1][0]);
+        \"
+    "
+}
+
 log "Querying npm for @openai/codex release times…"
-CODEX_NEW=$(docker run --rm node:20-alpine sh -c "
-    npm view @openai/codex time --json 2>/dev/null | \
-    node -e \"
-        const t = JSON.parse(require('fs').readFileSync(0, 'utf8'));
-        const cutoff = new Date(Date.now() - $HOLD_DAYS * 86400_000);
-        const stable = Object.entries(t)
-            .filter(([v]) => /^[0-9]+\.[0-9]+\.[0-9]+\$/.test(v))
-            .filter(([_, ts]) => new Date(ts) <= cutoff)
-            .sort((a, b) => new Date(a[1]) - new Date(b[1]));
-        if (stable.length === 0) { console.error('no eligible version'); process.exit(1); }
-        console.log(stable[stable.length - 1][0]);
-    \"
-") || fail "could not resolve eligible Codex version"
-log "Codex eligible: $CODEX_NEW"
-
+CODEX_NEW=$(eligible_version @openai/codex) || fail "could not resolve eligible Codex version"
+log "Codex eligible:  $CODEX_NEW"
 CODEX_CUR=$(grep -oP '^ARG CODEX_VERSION=\K[0-9.]+' "$SCRIPT_DIR/Dockerfile" || true)
-log "Codex pinned:   $CODEX_CUR"
+log "Codex pinned:    $CODEX_CUR"
 
-# ── Resolve eligible Grok Build version (same hold policy as Codex) ──
 log "Querying npm for @xai-official/grok release times…"
-GROK_NEW=$(docker run --rm node:20-alpine sh -c "
-    npm view @xai-official/grok time --json 2>/dev/null | \
-    node -e \"
-        const t = JSON.parse(require('fs').readFileSync(0, 'utf8'));
-        const cutoff = new Date(Date.now() - $HOLD_DAYS * 86400_000);
-        const stable = Object.entries(t)
-            .filter(([v]) => /^[0-9]+\.[0-9]+\.[0-9]+\$/.test(v))
-            .filter(([_, ts]) => new Date(ts) <= cutoff)
-            .sort((a, b) => new Date(a[1]) - new Date(b[1]));
-        if (stable.length === 0) { console.error('no eligible version'); process.exit(1); }
-        console.log(stable[stable.length - 1][0]);
-    \"
-") || fail "could not resolve eligible Grok version"
-log "Grok eligible:  $GROK_NEW"
-
+GROK_NEW=$(eligible_version @xai-official/grok) || fail "could not resolve eligible Grok version"
+log "Grok eligible:   $GROK_NEW"
 GROK_CUR=$(grep -oP '^ARG GROK_VERSION=\K[0-9.]+' "$SCRIPT_DIR/Dockerfile" || true)
-log "Grok pinned:    $GROK_CUR"
+log "Grok pinned:     $GROK_CUR"
 
-# ── Resolve current host Claude ──
-CLAUDE_BIN="$(readlink -f "$HOME/.local/bin/claude" 2>/dev/null || true)"
-if [[ -z "$CLAUDE_BIN" || ! -x "$CLAUDE_BIN" ]]; then
-    fail "host claude not found at ~/.local/bin/claude"
-fi
-CLAUDE_NEW=$("$CLAUDE_BIN" --version 2>/dev/null | awk '{print $1}')
-log "Claude host:    $CLAUDE_NEW"
-
-CLAUDE_LAST=""
-if [[ -f "$STATE_FILE" ]]; then
-    # shellcheck disable=SC1090
-    source "$STATE_FILE"
-    CLAUDE_LAST="${LAST_BUILT_CLAUDE:-}"
-fi
-log "Claude last built: ${CLAUDE_LAST:-<none>}"
+log "Querying npm for @anthropic-ai/claude-code release times…"
+CLAUDE_NEW=$(eligible_version @anthropic-ai/claude-code) || fail "could not resolve eligible Claude Code version"
+log "Claude eligible: $CLAUDE_NEW"
+CLAUDE_CUR=$(grep -oP '^ARG CLAUDE_VERSION=\K[0-9.]+' "$SCRIPT_DIR/Dockerfile" || true)
+log "Claude pinned:   $CLAUDE_CUR"
 
 # ── Decide ──
 NEED_REBUILD=0
@@ -121,9 +100,10 @@ if [[ "$GROK_NEW" != "$GROK_CUR" ]] \
     NEED_REBUILD=1
     REASONS+=("grok $GROK_CUR → $GROK_NEW")
 fi
-if [[ "$CLAUDE_NEW" != "$CLAUDE_LAST" ]]; then
+if [[ "$CLAUDE_NEW" != "$CLAUDE_CUR" ]] \
+   && [[ "$(printf '%s\n%s\n' "$CLAUDE_CUR" "$CLAUDE_NEW" | sort -V | tail -1)" == "$CLAUDE_NEW" ]]; then
     NEED_REBUILD=1
-    REASONS+=("claude ${CLAUDE_LAST:-<none>} → $CLAUDE_NEW")
+    REASONS+=("claude $CLAUDE_CUR → $CLAUDE_NEW")
 fi
 
 if [[ $NEED_REBUILD -eq 0 ]]; then
@@ -148,6 +128,11 @@ if [[ "$GROK_NEW" != "$GROK_CUR" ]] \
     log "Bumping GROK_VERSION in Dockerfile"
     sed -i "s/^ARG GROK_VERSION=.*/ARG GROK_VERSION=$GROK_NEW/" "$SCRIPT_DIR/Dockerfile" || fail "sed bump failed"
 fi
+if [[ "$CLAUDE_NEW" != "$CLAUDE_CUR" ]] \
+   && [[ "$(printf '%s\n%s\n' "$CLAUDE_CUR" "$CLAUDE_NEW" | sort -V | tail -1)" == "$CLAUDE_NEW" ]]; then
+    log "Bumping CLAUDE_VERSION in Dockerfile"
+    sed -i "s/^ARG CLAUDE_VERSION=.*/ARG CLAUDE_VERSION=$CLAUDE_NEW/" "$SCRIPT_DIR/Dockerfile" || fail "sed bump failed"
+fi
 
 log "Running agents/build.sh"
 if ! "$SCRIPT_DIR/build.sh" >>"$LOG_FILE" 2>&1; then
@@ -170,9 +155,9 @@ fi
 cat > "$STATE_FILE" <<EOF
 # auto-generated by auto-update-image.sh
 LAST_BUILT_AT='$(date -u +%Y-%m-%dT%H:%M:%SZ)'
-LAST_BUILT_CODEX='$CODEX_NEW'
-LAST_BUILT_GROK='$GROK_NEW'
-LAST_BUILT_CLAUDE='$CLAUDE_NEW'
+LAST_BUILT_CODEX='$(grep -oP '^ARG CODEX_VERSION=\K[0-9.]+' "$SCRIPT_DIR/Dockerfile")'
+LAST_BUILT_GROK='$(grep -oP '^ARG GROK_VERSION=\K[0-9.]+' "$SCRIPT_DIR/Dockerfile")'
+LAST_BUILT_CLAUDE='$(grep -oP '^ARG CLAUDE_VERSION=\K[0-9.]+' "$SCRIPT_DIR/Dockerfile")'
 EOF
 
 log "Rebuilt successfully: ${REASONS[*]}"
