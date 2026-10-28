@@ -71,7 +71,6 @@ def test_capture_and_request_commands_parse():
     {"op": "capture", "args": {"action": "start", "prefix": "backend-api"}},
     {"op": "capture", "args": {"action": "start", "prefix": "/a/../auth"}},
     {"op": "capture", "args": {"action": "start", "prefix": "/a?x=1"}},
-    {"op": "capture", "args": {"action": "start", "prefix": "/"}},
     {"op": "capture", "args": {"action": "start", "prefix": "/api/x/%2e%2e/"}},
     {"op": "capture", "args": {"action": "start", "prefix": "/a", "methods": ["DELETE"]}},
     {"op": "capture", "args": {"action": "start", "prefix": "/a", "methods": []}},
@@ -529,4 +528,18 @@ def test_a_range_served_piece_is_never_kept_as_the_file(tmp_path):
     entry = agent._capture(page, {"action": "list", "capture": "c1", "since": 0})["entries"][0]
     assert entry["complete"] is False and entry["reason"] == "partial-content" and "file" not in entry
     assert list(tmp_path.iterdir()) == []
+
+
+def test_a_capture_can_cover_a_whole_host(tmp_path):
+    """Full-size photos sit at unrelated root-level paths on an image host."""
+    agent, page = _agent(tmp_path)
+    assert validate_command({"op": "capture", "args": {"action": "start", "prefix": "/",
+                                                       "kinds": ["image"],
+                                                       "origin": "https://cdn.example"}})[1]["prefix"] == "/"
+    agent._capture(page, {"action": "start", "prefix": "/", "methods": ["GET"],
+                          "origin": "https://cdn.example", "kinds": ["image"]})
+    for path in ("/a1b2c3.jpg", "/thumbs/x.jpg", "/original2x/9f.jpg"):
+        agent._on_finished(_Request("https://cdn.example" + path, b"\xff\xd8img", content_type="image/jpeg"))
+    entries = agent._capture(page, {"action": "list", "capture": "c1", "since": 0})["entries"]
+    assert len(entries) == 3 and all(e["complete"] for e in entries)
 

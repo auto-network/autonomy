@@ -157,9 +157,7 @@ def parse_capture_args(args: dict) -> dict:
         raise ObserveError(f"capture {action} does not take {sorted(extra)}")
     out: dict = {"action": action}
     if action == "start":
-        out["prefix"] = _check_path(args.get("prefix"), "prefix")
-        if out["prefix"].rstrip("/") == "":
-            raise ObserveError("prefix must name a path below the origin, not /")
+        out["prefix"] = _check_path(args.get("prefix"), "prefix")   # "/" covers the whole host
         methods = args.get("methods", ["GET"])
         if not isinstance(methods, list) or not methods or \
                 not all(m in CAPTURE_METHODS for m in methods):

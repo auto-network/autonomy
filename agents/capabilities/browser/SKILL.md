@@ -120,8 +120,9 @@ scraping the screen. The site's credentials stay inside Chrome.
    whether your commands or the operator's clicks caused it (a person
    clicking "Show more" is observed). `methods` may include `POST`, for an
    app that reads data with POST (GraphQL). The prefix ends on a path
-   segment (`/api/conv` does not cover `/api/conversation_export`) and can't
-   be `/`. Up to 4 active captures (stopping one frees its slot) and 500
+   segment (`/api/conv` does not cover `/api/conversation_export`); `/`
+   covers the whole host (an image server whose files sit at its root).
+   Up to 4 active captures (stopping one frees its slot) and 500
    entries each. Only finished responses are recorded, so a long-poll or
    stream never is.
 2. Let the page load something under the prefix the normal way (navigate,
