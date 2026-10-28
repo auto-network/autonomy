@@ -22899,6 +22899,82 @@ async def api_org_workspace_health(request):
     })
 
 
+async def api_org_capabilities(request):
+    """GET /api/orgs/<slug>/capabilities — the Capabilities screen's data:
+    the organization's capabilities and, per workspace, the state the
+    launcher resolves (enabled, broken with its reason, off)."""
+    from agents import workspace_readiness as readiness
+    from tools.graph import org_ops
+
+    slug = request.path_params["slug"]
+    # Invariant 1: an organization session sees only its own organization.
+    if api_auth.caller_org_scope_hides(request, slug) or \
+            await asyncio.to_thread(org_ops.get_org, slug) is None:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    try:
+        view = await asyncio.to_thread(readiness.capability_view, slug)
+    except Exception as exc:
+        logger.exception("capability view failed for org %s", slug)
+        return JSONResponse({"error": f"{type(exc).__name__}: {exc}"}, status_code=502)
+    return JSONResponse(view)
+
+
+async def api_org_workspace_capability(request):
+    """PUT /api/orgs/<slug>/workspaces/<workspace>/capabilities/<contract>
+    {enabled}: switch one capability on or off for one workspace. Writes the
+    workspace's enable setting (autonomy.workspace.capability.enable) through
+    the Settings write path and answers the cell as the launcher now resolves
+    it. The operator's control (operator authority)."""
+    from agents import workspace_readiness as readiness
+    from agents.workspace_settings import (
+        ORG_CAPABILITY_INSTALL_SET_ID,
+        WORKSPACE_CAPABILITY_ENABLE_REVISION,
+        WORKSPACE_CAPABILITY_ENABLE_SET_ID,
+    )
+    from tools.graph import org_ops
+    from tools.graph.schemas.workspace import WORKSPACE_SET_ID
+
+    refused = api_auth.require_global_api_authority(request)
+    if refused is not None:
+        return refused
+    slug = request.path_params["slug"]
+    workspace = request.path_params["workspace"]
+    contract = request.path_params["contract"]
+    if await asyncio.to_thread(org_ops.get_org, slug) is None:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    try:
+        body = await request.json()
+    except ValueError:
+        return JSONResponse({"error": "body is not JSON"}, status_code=400)
+    if not isinstance(body, dict) or set(body) != {"enabled"} or not isinstance(body["enabled"], bool):
+        return JSONResponse({"error": 'body is {"enabled": true|false}'}, status_code=400)
+
+    def write():
+        workspaces = {str(m.key) for m in settings_ops.read_owned_set(WORKSPACE_SET_ID, org=slug).members}
+        if workspace not in workspaces:
+            return 404, {"error": f"organization {slug!r} declares no workspace {workspace!r}"}
+        offered = {str(m.key) for m in settings_ops.read_owned_set(
+            ORG_CAPABILITY_INSTALL_SET_ID, org=slug).members}
+        if contract not in offered:
+            return 409, {"error": f"{contract!r} is not offered by organization {slug!r}"}
+        settings_ops.write_by_key(
+            WORKSPACE_CAPABILITY_ENABLE_SET_ID, WORKSPACE_CAPABILITY_ENABLE_REVISION,
+            f"{workspace}:{contract}", {"contract": contract, "enabled": body["enabled"]},
+            org=slug, state="raw")
+        _, states = readiness.capability_report([workspace], org=slug)
+        cell = next((c for c in states.get(workspace, []) if c.contract == contract), None)
+        if cell is None:
+            return 200, {"contract": contract, "state": "off"}
+        return 200, {k: v for k, v in vars(cell).items() if v is not None}
+
+    try:
+        status, payload = await asyncio.to_thread(write)
+    except Exception as exc:
+        logger.exception("capability switch failed for %s/%s/%s", slug, workspace, contract)
+        return JSONResponse({"error": f"{type(exc).__name__}: {exc}"}, status_code=502)
+    return JSONResponse(payload, status_code=status)
+
+
 async def api_orgs_show(request):
     """GET /api/orgs/<slug> — bootstrap row + autonomy.org#1 Setting."""
     from tools.graph import org_ops
@@ -23945,6 +24021,9 @@ routes = [
     Route("/api/orgs", api_orgs_list, methods=["GET"]),
     Route("/api/orgs", api_orgs_create, methods=["POST"]),
     Route("/api/orgs/{slug}", api_orgs_show, methods=["GET"]),
+    Route("/api/orgs/{slug}/capabilities", api_org_capabilities, methods=["GET"]),
+    Route("/api/orgs/{slug}/workspaces/{workspace}/capabilities/{contract}",
+          api_org_workspace_capability, methods=["PUT"]),
     Route("/api/orgs/{slug}/workspaces/health", api_org_workspace_health,
           methods=["GET"]),
     Route("/api/orgs/{slug}", api_orgs_delete, methods=["DELETE"]),

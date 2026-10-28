@@ -393,3 +393,16 @@
   outline: 2px solid rgba(129, 140, 248, 0.75);
   outline-offset: 2px;
 }
+
+/* Capabilities screen (static/js/org-capabilities.js). Rows reuse the
+ * Membership table (mem-table / mem-trow / mem-detail); the switch is the
+ * dashboard's existing asset-publication-switch. */
+.cap-list { list-style: none; margin: 0; padding: 0; }
+.cap-item { display: flex; align-items: flex-start; gap: .75rem; padding: .55rem 0; }
+.cap-item + .cap-item { border-top: 1px solid rgba(55,65,81,.55); }
+.cap-text { min-width: 0; flex: 1; }
+.cap-name { color: #f3f4f6; font-size: .72rem; font-weight: 650; }
+.cap-summary { margin: .15rem 0 0; color: #9ca3af; font-size: .62rem; line-height: 1rem; }
+.cap-problem { margin: .3rem 0 0; color: #fcd34d; font-size: .6rem; line-height: .95rem; }
+.cap-item .asset-publication-switch { margin-top: .1rem; }
+.org-capabilities .mem-detail { padding-left: .65rem; }
