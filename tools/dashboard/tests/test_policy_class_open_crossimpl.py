@@ -57,7 +57,6 @@ def _password_vector():
         PASSWORD_POLICY, [factor.published],
         recovery=anchor.published_recipient(), created_at=AT,
     )
-    record = pc.enable_public_sealing(record, created_at=AT)
     cek = bytes(range(32))
     sealed = pc.seal_cek(
         record, cek, genesis_id=GENESIS, setting_name=SETTING,

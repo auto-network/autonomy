@@ -585,17 +585,11 @@ def _seal_vault_payload(
             VAULT_POLICY_CLASS_SET_ID,
         )
         from tools.vault.key_holder import _scoped_db
-        from tools.vault.policy_class import enable_public_sealing
         from tools.vault.store import VaultStore
 
         class_db = _scoped_db(VAULT_POLICY_CLASS_SET_ID, org)
         with VaultStore(class_db) as class_store:
             policy_class = class_store.get_class(policy_class_id)
-            if policy_class.current().sealing_public_key is None:
-                policy_class = enable_public_sealing(
-                    policy_class, created_at=_now_iso(),
-                )
-                class_store.put_class(policy_class)
         return personal_object.seal_revision(
             set_id=set_id,
             key=key,

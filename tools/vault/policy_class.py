@@ -60,8 +60,6 @@ import hmac
 import secrets
 from dataclasses import dataclass, replace
 
-from cryptography.exceptions import InvalidTag
-from cryptography.hazmat.primitives.ciphers.aead import AESGCMSIV
 
 from tools.network.idkit.canonical import canonical_json
 from tools.network.idkit.sealing import (
@@ -99,8 +97,6 @@ from .recipients import (
 #: cross-class key confusion, both→password downgrade).
 CLASS_WRAP_PURPOSE = "autonomy/vault-policy-class/v1"
 
-#: AAD domain separator for legacy class→CEK AES-GCM-SIV records.
-_CEK_AAD_DOMAIN = "autonomy/vault-policy-class/cek/v1"
 
 #: Deterministic derivation domain for a generation's asymmetric sealing key.
 CLASS_SEAL_KEY_PURPOSE = "autonomy/vault-policy-class/sealing-key/v1"
@@ -586,42 +582,6 @@ def create_root_reachable_class(
     )
 
 
-def enable_public_sealing(
-    record: PolicyClassRecord, *, created_at: str
-) -> PolicyClassRecord:
-    """Make a legacy class public-sealable without opening it.
-
-    Records created before public sealing have no ``sealing_public_key``.  A
-    public key cannot be recovered from their factor wraps alone, so migration
-    appends a fresh generation sealed to the current factors' PUBLIC keys. Old
-    generations remain byte-identical and readable; new writes use the new
-    generation. This operation consumes no opener material.
-    """
-    if record.current().sealing_public_key is not None:
-        return record
-    seen: set[tuple[str, str]] = set()
-    factors = []
-    for w in record.current().wraps:
-        if (w.factor_id, w.public_key) in seen:
-            continue   # a 'both' recovery anchor holds two role wraps — one recipient
-        seen.add((w.factor_id, w.public_key))
-        factors.append(
-            PublishedRecipient(w.factor_id, w.factor_type, w.public_key)
-            if w.factor_type == PERSONAL_ROOT_RECIPIENT
-            else PublishedFactor(w.factor_id, w.factor_type, w.public_key)
-        )
-    new_gen = _mint_generation(
-        record.policy,
-        factors,
-        record.class_id,
-        secrets.token_hex(12),
-        secrets.token_bytes(_CLASS_KEY_LEN),
-    )
-    return replace(
-        record, generations=record.generations + (new_gen,), created_at=created_at
-    )
-
-
 # ── open ─────────────────────────────────────────────────────────────────
 
 
@@ -808,8 +768,7 @@ def open_cek(
 
     Opens the GENERATION named in *sealed_cek* (so a survivor still reads a
     secret sealed before a revocation) with *seeds*, derives its private
-    sealing key, and opens the HPKE record. Legacy AES-GCM-SIV CEK records
-    remain readable. Fails closed on any mismatch of key, class, generation,
+    sealing key, and opens the HPKE record. Fails closed on any mismatch of key, class, generation,
     setting, policy, format, or suite.
     """
     _check_policy_match(record, required_policy)
@@ -841,28 +800,7 @@ def open_cek(
             raise PolicyClassError(
                 "sealed_cek does not open with that class key in this context"
             ) from exc
-    if seal_format is not None:
-        raise PolicyClassError(f"unsupported sealed_cek format {seal_format!r}")
-
-    # Compatibility: records written before public sealing used AES-GCM-SIV
-    # directly under the factor-wrapped symmetric class key.
-    try:
-        suite_id = sealed_cek["suite_id"]
-        gen_id = sealed_cek["gen_id"]
-        nonce = bytes.fromhex(sealed_cek["nonce"])
-        ct = bytes.fromhex(sealed_cek["ciphertext"])
-    except (KeyError, TypeError, ValueError) as exc:
-        raise PolicyClassError(f"malformed sealed_cek: {exc}") from exc
-    suites.require_suite(suite_id, suites.WRAP_SUITES)
-    gen = record.generation(gen_id)
-    class_key, _ = _open_generation(record, gen, seeds)  # raises if not satisfied
-    aad = _cek_aad(record, gen_id, genesis_id, setting_name, suite_id)
-    try:
-        return AESGCMSIV(class_key).decrypt(nonce, ct, aad)
-    except (InvalidTag, ValueError) as exc:
-        raise PolicyClassError(
-            "sealed_cek does not open with that class key in this context"
-        ) from exc
+    raise PolicyClassError(f"unsupported sealed_cek format {seal_format!r}")
 
 
 def _check_policy_match(record: PolicyClassRecord, required_policy: str) -> None:
@@ -877,16 +815,3 @@ def _check_policy_match(record: PolicyClassRecord, required_policy: str) -> None
             f"setting requires policy {required_policy!r} but its class is "
             f"{record.policy!r}; refusing to seal/open across a policy boundary"
         )
-
-
-def _cek_aad(record, gen_id, genesis_id, setting_name, suite_id) -> bytes:
-    return _CEK_AAD_DOMAIN.encode("ascii") + canonical_json(
-        {
-            "genesis_id": genesis_id,
-            "class_id": record.class_id,
-            "gen_id": gen_id,
-            "setting_name": setting_name,
-            "policy": record.policy,
-            "suite_id": suite_id,
-        }
-    )

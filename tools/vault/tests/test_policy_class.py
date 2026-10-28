@@ -8,10 +8,8 @@ Every bead acceptance criterion is asserted here at the construction layer;
 from __future__ import annotations
 
 import os
-from dataclasses import replace
 
 import pytest
-from cryptography.hazmat.primitives.ciphers.aead import AESGCMSIV
 
 from tools.vault import (
     BOTH_POLICY,
@@ -21,7 +19,6 @@ from tools.vault import (
     PolicyClassError,
     PolicyMismatchError,
     create_class,
-    enable_public_sealing,
     extend_class,
     open_cek,
     open_class,
@@ -163,38 +160,6 @@ def test_sealing_uses_only_the_class_public_key_and_opening_needs_the_factor():
         rec, {"pw-1": seed}, sealed, genesis_id=GENESIS,
         setting_name="unattended", required_policy=PASSWORD_POLICY,
     ) == cek
-
-
-def test_legacy_aes_gcm_siv_cek_remains_readable_and_migrates_without_an_opener():
-    """Already-vaulted rows survive the public-seal format transition."""
-    from tools.network.storagekit import suites
-    from tools.vault import policy_class as policy_mod
-
-    pub, seed = pw_factor("alpha", "pw-1")
-    modern = create_class(PASSWORD_POLICY, [pub], created_at="t0", recovery=_ANCHOR)
-    legacy_gen = replace(modern.current(), sealing_public_key=None)
-    legacy = replace(modern, generations=(legacy_gen,))
-    cek = os.urandom(32)
-    class_key = open_class(legacy, {"pw-1": seed})
-    nonce = os.urandom(12)
-    aad = policy_mod._cek_aad(
-        legacy, legacy_gen.gen_id, GENESIS, "legacy", suites.WRAP_SUITE,
-    )
-    old_seal = {
-        "suite_id": suites.WRAP_SUITE,
-        "gen_id": legacy_gen.gen_id,
-        "nonce": nonce.hex(),
-        "ciphertext": AESGCMSIV(class_key).encrypt(nonce, cek, aad).hex(),
-    }
-
-    assert open_cek(
-        legacy, {"pw-1": seed}, old_seal, genesis_id=GENESIS,
-        setting_name="legacy", required_policy=PASSWORD_POLICY,
-    ) == cek
-    upgraded = enable_public_sealing(legacy, created_at="t1")
-    assert upgraded.generations[0].to_dict() == legacy_gen.to_dict()
-    assert upgraded.current().sealing_public_key is not None
-    assert upgraded.current().gen_id != legacy_gen.gen_id
 
 
 def test_extend_requires_opening_the_class():

@@ -9,7 +9,6 @@ Settings/application layer, while this layer enforces confidentiality.
 from __future__ import annotations
 
 import secrets
-from datetime import datetime, timezone
 
 from tools.network.idkit.enrollment import verified_provisioning_key
 
@@ -25,7 +24,6 @@ from .password_wrap import PasswordWrapError, canonicalize_password_wrap
 from .policy_class import (
     create_class,
     create_root_reachable_class,
-    enable_public_sealing,
     extend_class,
     open_cek,
     revoke_factor,
@@ -297,22 +295,13 @@ def seal_setting(
     required_policy: str,
     *,
     cek: bytes | None = None,
-    created_at: str | None = None,
 ) -> bytes:
     """Seal a setting's data key (CEK) to its class's public key.
 
     Generates a fresh CEK if none is given. Returns the CEK so a caller can
     round-trip it in tests. No factor or private class material is consumed.
-    A legacy class is migrated by appending a public-sealing generation using
-    only its current factors' published keys.
     """
     record = store.get_class(class_id)
-    if record.current().sealing_public_key is None:
-        record = enable_public_sealing(
-            record,
-            created_at=created_at or datetime.now(timezone.utc).isoformat(),
-        )
-        store.put_class(record)
     cek = cek or secrets.token_bytes(_CEK_LEN)
     sealed = seal_cek(
         record,

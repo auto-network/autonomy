@@ -54,7 +54,6 @@ retired.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
@@ -64,7 +63,6 @@ from tools.network.storagekit.credentials import (
     domain_member_keys,
     select_current_credential,
 )
-from tools.vault.policy_class import enable_public_sealing
 from tools.vault.storage_object import Holdings, seal_revision
 from tools.vault.store import VaultStore
 
@@ -205,12 +203,6 @@ def build_vault_sealer(
             class_db = _scoped_db(VAULT_POLICY_CLASS_SET_ID, org)
             with VaultStore(class_db) as class_store:
                 policy_class = class_store.get_class(policy_class_id)
-                if policy_class.current().sealing_public_key is None:
-                    policy_class = enable_public_sealing(
-                        policy_class,
-                        created_at=datetime.now(timezone.utc).isoformat(),
-                    )
-                    class_store.put_class(policy_class)
         # Resolve the content store through the same declared-home rule as
         # Settings. Direct callers also use this to read historical formats.
         from tools.vault.db_content_store import DbContentStore
