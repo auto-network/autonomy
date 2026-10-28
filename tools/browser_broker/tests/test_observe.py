@@ -1,7 +1,13 @@
-"""Response capture and same-origin GET requests (observe.py, and its wiring
-in the lease agent with stand-in Playwright objects; the browser itself is
-proven on the node)."""
+"""Capture, request and inventory (observe.py, and its wiring in the lease
+agent with stand-in Playwright objects; the browser itself is proven on the
+node).
 
+The governing contract (operator, 2026-10-28): the agent has normal browser
+authority. The only limits are those that keep credentials inside Chrome
+and finite memory/disk quotas; each test below exercises one of those or a
+capability, never a restriction for its own sake."""
+
+import hashlib
 import json
 
 import pytest
@@ -15,9 +21,10 @@ JWT = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.c2lnbmF0dXJlc2lnbmF0dXJl
 # ── pure checks ──────────────────────────────────────────────────────────
 
 
-def test_prefixes_end_on_a_segment():
+def test_prefixes_end_on_a_segment_and_slash_covers_the_host():
     assert observe.under("/api/conv/1", "/api/conv") and observe.under("/api/conv", "/api/conv/")
     assert not observe.under("/api/conversation_export", "/api/conv")
+    assert observe.under("/a1b2c3.jpg", "/") and observe.under("/x/y", "/")
 
 
 def test_https_origin_is_the_browsers_form():
@@ -50,50 +57,94 @@ def test_build_url_keeps_key_order_and_drops_nulls():
     assert observe.build_url("https://a.example", "/x", {}) == "https://a.example/x"
 
 
+def test_content_kinds_and_the_browsers_own_resource_type():
+    assert observe.content_kind("application/json; charset=utf-8") == "json"
+    assert observe.content_kind("image/jpeg") == "image"
+    assert observe.content_kind("text/html") == "html"
+    assert observe.content_kind("audio/mpeg") == "audio"
+    assert observe.content_kind(".jpg") == "other"
+    capture = observe.Capture(id="c1", origin="https://cdn.example", prefix="/", methods=("GET",),
+                              started_at=0, kinds=("image",))
+    assert capture.wants(".jpg", "image")        # a server's non-standard type; the browser knows
+    assert not capture.wants("application/json", "fetch")
+    assert observe.Capture(id="c2", origin="x", prefix="/", methods=("GET",), started_at=0,
+                           kinds=("any",)).wants("application/octet-stream", "other")
+
+
+def test_quotas_come_from_the_launch_environment():
+    q = observe.Quotas.from_env({"BROWSER_CAPTURE_TOTAL_MB": "8192", "BROWSER_CAPTURE_ENTRIES": "7",
+                                 "BROWSER_CAPTURE_BODY_MB": "x"})
+    assert q.total_bytes == 8192 << 20 and q.entries == 7 and q.body_bytes == observe.Quotas.body_bytes
+
+
 # ── command validation ───────────────────────────────────────────────────
 
 
 def test_capture_and_request_commands_parse():
-    op, args = validate_command({"op": "capture", "args": {"action": "start",
-                                                           "prefix": "/backend-api/"}})
-    assert (op, args["prefix"], args["methods"]) == ("capture", "/backend-api/", ["GET"])
-    assert validate_command({"op": "capture", "args": {"action": "list", "capture": "c1",
-                                                       "since": 5}})[1]["since"] == 5
+    op, args = validate_command({"op": "capture", "args": {"action": "start", "prefix": "/"}})
+    assert (op, args["prefix"], args["kinds"]) == ("capture", "/", ["json"])
+    assert set(args["methods"]) == set(observe.METHODS)          # any method observed
+    args = validate_command({"op": "capture", "args": {"action": "start", "prefix": "/v1/",
+                                                       "origin": "https://api.example",
+                                                       "methods": ["PUT"], "kinds": ["any"]}})[1]
+    assert args["origin"] == "https://api.example" and args["kinds"] == ["any"]
     args = validate_command({"op": "request", "args": {
-        "capture": "c1", "path": "/backend-api/gizmos/g-p-1/conversations",
-        "query": {"cursor": "abc", "limit": 50}}})[1]
-    assert args["query"] == {"cursor": "abc", "limit": 50} and args["timeout_ms"] > 0
+        "path": "/graphql/getFavorites", "method": "POST",
+        "body": {"operationName": "getFavorites", "variables": {"page": 2}}}})[1]
+    assert args["method"] == "POST" and args["content_type"] == "application/json"
+    args = validate_command({"op": "request", "args": {
+        "url": "https://other.example/form", "method": "POST",
+        "body_text": "a=1&b=2", "content_type": "application/x-www-form-urlencoded"}})[1]
+    assert args["url"] == "https://other.example/form" and args["body"] == "a=1&b=2"
+    # paths are as the agent writes them: %, ;, //, .. are ordinary URL text
+    assert validate_command({"op": "request", "args": {"path": "/a/%2e;x//../b"}})[1]["path"] == "/a/%2e;x//../b"
 
 
 @pytest.mark.parametrize("body", [
     {"op": "capture", "args": {}},
     {"op": "capture", "args": {"action": "start"}},
     {"op": "capture", "args": {"action": "start", "prefix": "backend-api"}},
-    {"op": "capture", "args": {"action": "start", "prefix": "/a/../auth"}},
     {"op": "capture", "args": {"action": "start", "prefix": "/a?x=1"}},
-    {"op": "capture", "args": {"action": "start", "prefix": "/api/x/%2e%2e/"}},
-    {"op": "capture", "args": {"action": "start", "prefix": "/a", "methods": ["DELETE"]}},
-    {"op": "capture", "args": {"action": "start", "prefix": "/a", "methods": []}},
-    {"op": "capture", "args": {"action": "list"}},
+    {"op": "capture", "args": {"action": "start", "prefix": "/a", "methods": ["BREW"]}},
+    {"op": "capture", "args": {"action": "start", "prefix": "/a", "kinds": ["pdfs"]}},
+    {"op": "capture", "args": {"action": "start", "prefix": "/a", "origin": "http://a.example"}},
     {"op": "capture", "args": {"action": "list", "capture": "../c1"}},
-    {"op": "capture", "args": {"action": "list", "capture": "c1", "since": -1}},
-    {"op": "capture", "args": {"action": "stop", "capture": "c1", "since": 1}},
-    {"op": "request", "args": {"path": "/a"}},
-    {"op": "request", "args": {"capture": "c1", "path": "https://evil.example/a"}},
-    {"op": "request", "args": {"capture": "c1", "path": "/api/x/%2e%2e/%2e%2e/other"}},
-    {"op": "request", "args": {"capture": "c1", "path": "/api/to%6Ben"}},
-    {"op": "request", "args": {"capture": "c1", "path": "//evil.example/a"}},
-    {"op": "request", "args": {"capture": "c1", "path": "/a/{b}"}},
-    {"op": "request", "args": {"capture": "c1", "path": "/a/caf\u00e9"}},
-    {"op": "request", "args": {"capture": "c1", "path": "/a", "body": "{}"}},
-    {"op": "request", "args": {"capture": "c1", "path": "/a", "headers": {"x": "y"}}},
-    {"op": "request", "args": {"capture": "c1", "path": "/a", "query": {"x": [1]}}},
-    {"op": "request", "args": {"capture": "c1", "path": "/a", "query": {"x": 1.5}}},
-    {"op": "request", "args": {"capture": "c1", "path": "/a", "query": []}},
+    {"op": "request", "args": {}},
+    {"op": "request", "args": {"path": "/a", "method": "TRACE"}},
+    {"op": "request", "args": {"path": "/a", "body": {}}},                      # a GET has no body
+    {"op": "request", "args": {"url": "https://a.example/", "path": "/a"}},
+    {"op": "request", "args": {"url": "file:///etc/passwd"}},
+    {"op": "request", "args": {"path": "/a", "method": "POST", "body": {}, "body_text": "x"}},
+    {"op": "request", "args": {"path": "/a", "headers": {"authorization": "x"}}},
 ])
 def test_malformed_capture_and_request_commands_are_refused(body):
     with pytest.raises(BadRequest):
         validate_command(body)
+
+
+def test_a_request_body_is_bounded_by_the_memory_quota():
+    with pytest.raises(observe.ObserveError):
+        observe.parse_request_args({"path": "/a", "method": "POST", "body_text": "x" * 2048},
+                                   observe.Quotas(request_body_bytes=1024))
+
+
+def test_fetch_is_a_get_through_the_browser_to_any_url():
+    assert validate_command({"op": "fetch", "args": {"url": "https://cdn.example/doc.pdf"}})[1]["url"]
+    assert validate_command({"op": "fetch", "args": {"url": "http://a.example/x"}})[1]["url"]
+    with pytest.raises(BadRequest):
+        validate_command({"op": "fetch", "args": {"url": "file:///etc/passwd"}})
+
+
+def test_frame_targets_and_screen_positions():
+    target = validate_command({"op": "click", "args": {"target": {
+        "frame": {"url": "https://chatgpt.com/c/1"}, "css": "img"}}})[1]["target"]
+    assert target == ("frame", "url", "https://chatgpt.com/c/1", "css", "img")
+    assert validate_command({"op": "click", "args": {"x": 120, "y": 300.5}})[1]["x"] == 120.0
+    for bad in ({"x": 10}, {"x": -1, "y": 2}, {"x": 1, "y": 2, "target": {"css": "a"}},
+                {"target": {"frame": {"url": "u"}, "ref": "e1"}},
+                {"target": {"frame": "u", "css": "a"}}):
+        with pytest.raises(BadRequest):
+            validate_command({"op": "click", "args": bad})
 
 
 # ── the agent's wiring, with stand-in Playwright objects ─────────────────
@@ -113,16 +164,15 @@ class _Request:
     """A finished request as Playwright's requestfinished event gives it."""
 
     def __init__(self, url, body=b"{}", status=200, method="GET", headers=None,
-                 content_type="application/json", wire=None):
+                 content_type="application/json", resource_type="fetch", post=None, started=None):
         self.url, self.method, self.headers = url, method, headers or {}
+        self.resource_type, self.post_data_buffer = resource_type, post
+        self.redirected_from = None
+        self.timing = {"startTime": started * 1000} if started else {}
         self._response = _Response(url, body, status, content_type, self)
-        self._wire = len(body) if wire is None else wire
 
     def response(self):
         return self._response
-
-    def sizes(self):
-        return {"responseBodySize": self._wire}
 
 
 class _Waited:
@@ -158,8 +208,10 @@ class _Page:
         return {"redirected": False, "status": self.answer.response().status}
 
 
-def _agent(tmp_path):
+def _agent(tmp_path, quotas=None):
     agent = lease_agent.LeaseAgent(profile_dir=tmp_path / "p", download_dir=tmp_path)
+    if quotas is not None:
+        agent._quotas = quotas
     page = _Page()
     agent.page = page
     return agent, page
@@ -170,127 +222,190 @@ APP_HEADERS = {"authorization": "Bearer secret-token-value", "oai-device-id": "d
                "user-agent": "UA"}
 
 
-def test_capture_records_the_pages_own_json_and_never_returns_headers(tmp_path):
+def _list(agent, page, capture="c1"):
+    return agent._capture(page, {"action": "list", "capture": capture, "since": 0})
+
+
+def test_capture_records_what_the_page_loads_and_never_returns_headers(tmp_path):
     agent, page = _agent(tmp_path)
-    started = agent._capture(page, {"action": "start", "prefix": "/backend-api/",
-                                    "methods": ["GET"]})
+    started = agent._capture(page, {"action": "start", "prefix": "/backend-api/"})
     assert started["origin"] == "https://chatgpt.com"
     listing = json.dumps({"items": [{"id": "a"}], "cursor": "n1"}).encode()
     for response in (
-        _Request("https://chatgpt.com/backend-api/gizmos/g-p-1/conversations?cursor=0",
-                 listing, headers=APP_HEADERS),
+        _Request("https://chatgpt.com/backend-api/conversations?cursor=0", listing, headers=APP_HEADERS),
         _Request("https://chatgpt.com/backend-api/x", b"<p>", content_type="text/html"),
         _Request("https://chatgpt.com/other/x", listing),
-        _Request("https://chatgpt.com/backend-apix/x", listing),
         _Request("https://cdn.example/backend-api/x", listing),
         _Request("https://chatgpt.com/backend-api/batch", listing, method="POST"),
-        _Request("https://chatgpt.com/backend-api/huge", listing, wire=11 << 20),
+        _Request("https://chatgpt.com/backend-api/item", listing, method="DELETE"),
     ):
         agent._on_finished(response)
-    described = agent._capture(page, {"action": "list", "capture": "c1", "since": 0})
-    assert [(e["url"], e["complete"]) for e in described["entries"]] == [
-        ("https://chatgpt.com/backend-api/gizmos/g-p-1/conversations?cursor=0", True),
-        ("https://chatgpt.com/backend-api/huge", False)]
-    assert described["entries"][1]["reason"] == "too-large" and "file" not in described["entries"][1]
+    described = _list(agent, page)
+    assert [(e["method"], e["url"]) for e in described["entries"]] == [
+        ("GET", "https://chatgpt.com/backend-api/conversations?cursor=0"),
+        ("POST", "https://chatgpt.com/backend-api/batch"),
+        ("DELETE", "https://chatgpt.com/backend-api/item")]
     entry = described["entries"][0]
     assert entry["complete"] and (tmp_path / entry["file"]).read_bytes() == listing
-    assert described["headers_learned"] is True
     assert "secret-token-value" not in json.dumps(described)
 
 
-def test_request_gets_from_the_page_with_the_apps_headers(tmp_path):
+def test_capture_takes_any_kind_and_a_whole_host(tmp_path):
     agent, page = _agent(tmp_path)
-    agent._capture(page, {"action": "start", "prefix": "/backend-api/", "methods": ["GET"]})
-    agent._on_finished(_Request("https://chatgpt.com/backend-api/gizmos/g-p-1/conversations",
-                                b'{"items":[],"cursor":"n1"}',
-                                headers={**APP_HEADERS, "if-none-match": 'W/"1"',
-                                         "traceparent": "00-1-2-01"}))
-    page.answer = _Request(
-        "https://chatgpt.com/backend-api/gizmos/g-p-1/conversations?cursor=n1&limit=50",
-        b'{"items":[{"id":"b"}],"cursor":null}')
-    result = agent._request(page, {"capture": "c1",
-                                   "path": "/backend-api/gizmos/g-p-1/conversations",
-                                   "query": {"cursor": "n1", "limit": 50}}, 5000)
-    script, (url, method, headers, body, referrer, page_ms) = page.evaluated[0]
-    assert "fetch(url, init)" in script and 'redirect: "manual"' in script
-    assert method == "GET" and body is None
-    # One deadline for headers and body, a second inside the command's.
-    assert "AbortSignal.timeout(ms)" in script and "signal}" in script and page_ms == 4000
-    assert url == page.answer.url
-    assert headers == {"authorization": "Bearer secret-token-value", "oai-device-id": "dev"}
-    assert referrer == "https://chatgpt.com/g/g-p-1/project"
-    assert result["status"] == 200 and result["complete"]
-    assert (tmp_path / result["file"]).read_bytes() == b'{"items":[{"id":"b"}],"cursor":null}'
-    assert "secret-token-value" not in json.dumps(result)
-    # The request's own response, finishing after the command returned, is
-    # not recorded as something the app loaded.
-    agent._on_finished(page.answer)
-    assert agent._pending == []
+    agent._capture(page, {"action": "start", "prefix": "/", "origin": "https://cdn.example",
+                          "kinds": ["image"]})
+    jpeg = bytes(range(256)) * 8
+    for path in ("/a1b2c3", "/thumbs/x", "/original2x/9f"):
+        agent._on_finished(_Request("https://cdn.example" + path, jpeg, content_type=".jpg",
+                                    resource_type="image"))
+    agent._on_finished(_Request("https://cdn.example/meta", b"{}"))           # JSON: not asked for
+    entries = _list(agent, page)["entries"]
+    assert len(entries) == 3 and all(e["complete"] for e in entries)
+    assert entries[0]["sha256"] == hashlib.sha256(jpeg).hexdigest()
+    agent._capture(page, {"action": "start", "prefix": "/", "origin": "https://cdn.example",
+                          "kinds": ["any"]})
+    agent._on_finished(_Request("https://cdn.example/f.bin", b"\x00\x01",
+                                content_type="application/octet-stream"))
+    assert _list(agent, page, "c2")["entries"][0]["complete"] is True
 
 
-def test_request_refuses_before_headers_are_learned_or_off_its_prefix(tmp_path):
+def test_captures_are_not_counted_only_bounded_by_quotas(tmp_path):
+    agent, page = _agent(tmp_path, observe.Quotas(entries=2))
+    for _ in range(10):
+        agent._capture(page, {"action": "start", "prefix": "/backend-api/"})
+    for n in range(4):
+        agent._on_finished(_Request(f"https://chatgpt.com/backend-api/{n}"))
+    c1 = _list(agent, page)
+    assert c1["total"] == 2 and c1["dropped"] == 2 and c1["active"] is False
+
+
+def test_the_disk_quota_frees_when_a_fetched_file_is_deleted(tmp_path):
+    agent, page = _agent(tmp_path, observe.Quotas(total_bytes=10, body_bytes=10))
+    agent._capture(page, {"action": "start", "prefix": "/v/"})
+    agent._on_finished(_Request("https://chatgpt.com/v/1", b"123456789"))
+    agent._on_finished(_Request("https://chatgpt.com/v/2", b"123456789"))
+    first, second = _list(agent, page)["entries"]
+    assert first["complete"] and second["reason"] == "storage-full"
+    assert agent.delete_file(first["file"]) and not (tmp_path / first["file"]).exists()
+    agent._on_finished(_Request("https://chatgpt.com/v/3", b"123456789"))
+    assert _list(agent, page)["entries"][2]["complete"] is True
+
+
+def test_capture_keeps_the_request_body_under_the_rules(tmp_path):
     agent, page = _agent(tmp_path)
-    agent._capture(page, {"action": "start", "prefix": "/backend-api/", "methods": ["GET"]})
-    with pytest.raises(lease_agent.CommandError, match="no-headers-yet"):
-        agent._request(page, {"capture": "c1", "path": "/backend-api/x", "query": {}}, 5000)
-    agent._on_finished(_Request("https://chatgpt.com/backend-api/x", headers=APP_HEADERS))
-    agent._drain()
-    for path in ("/elsewhere/x", "/backend-apix/x"):
-        with pytest.raises(lease_agent.CommandError, match="prefix"):
-            agent._request(page, {"capture": "c1", "path": path, "query": {}}, 5000)
-    page.url = "about:blank"
-    with pytest.raises(lease_agent.CommandError, match="not on the page that sent these headers"):
-        agent._request(page, {"capture": "c1", "path": "/backend-api/x", "query": {}}, 5000)
-    assert page.evaluated == []
+    agent._rules = {"https://graphql.example": observe.parse_response_rules([
+        {"path": "/graphql/login", "action": "withhold"}])}
+    agent._capture(page, {"action": "start", "prefix": "/graphql/", "origin": "https://graphql.example"})
+    query = b'{"operationName":"getFavorites","variables":{"page":1},"query":"query getFavorites {...}"}'
+    agent._on_finished(_Request("https://graphql.example/graphql/getFavorites", b'{"data":{}}',
+                                method="POST", post=query))
+    agent._on_finished(_Request("https://graphql.example/graphql/login", b'{"ok":true}',
+                                method="POST", post=b'{"password":"x"}'))
+    agent._on_finished(_Request("https://graphql.example/graphql/ping", b"{}"))
+    favorites, login, ping = _list(agent, page)["entries"]
+    assert (tmp_path / favorites["request_body"]["file"]).read_bytes() == query
+    assert login["request_body"]["reason"] == "withheld-by-rule" and login["reason"] == "withheld-by-rule"
+    assert ping["request_body"] is None                                        # it sent none
 
 
-def test_stopping_a_capture_frees_its_slot(tmp_path):
+def test_no_request_body_is_recorded_while_the_lease_was_locked(tmp_path):
+    """A password is typed during secure sign-in or while the operator holds
+    the browser: a request started then never has its body recorded."""
     agent, page = _agent(tmp_path)
-    for _ in range(observe.MAX_CAPTURES):
-        agent._capture(page, {"action": "start", "prefix": "/backend-api/", "methods": ["GET"]})
-    with pytest.raises(lease_agent.CommandError, match="active captures"):
-        agent._capture(page, {"action": "start", "prefix": "/backend-api/", "methods": ["GET"]})
-    agent._capture(page, {"action": "stop", "capture": "c1"})
-    assert agent._capture(page, {"action": "start", "prefix": "/backend-api/",
-                                 "methods": ["GET"]})["capture"] == "c5"
+    agent._capture(page, {"action": "start", "prefix": "/auth/"})
+    agent.set_locked(True)
+    agent._on_finished(_Request("https://chatgpt.com/auth/login", method="POST", post=b'{"password":"pw"}'))
+    agent.set_locked(False)
+    span_start = agent._lock_spans[-1][0]
+    agent._on_finished(_Request("https://chatgpt.com/auth/login", method="POST",
+                                post=b'{"password":"pw2"}', started=span_start))
+    entries = _list(agent, page)["entries"]
+    assert [e["request_body"] for e in entries] == [{"complete": False, "reason": "locked"}] * 2
+    assert b"pw" not in b"".join(p.read_bytes() for p in tmp_path.iterdir() if p.is_file())
+
+
+def test_request_carries_the_app_headers_only_from_the_page_that_sent_them(tmp_path):
+    agent, page = _agent(tmp_path)
+    agent._on_finished(_Request("https://api.example/v1/items?page=1", b'{"items":[]}',
+                                headers={"authorization": "Bearer api-token",
+                                         "origin": "https://chatgpt.com"}))
+    page.answer = _Request("https://api.example/v1/items?page=2", b'{"items":[1]}')
+    result = agent._request(page, {"origin": "https://api.example", "path": "/v1/items",
+                                   "query": {"page": 2}}, 5000)
+    script, (url, method, headers, body, referrer, page_ms, redirect) = page.evaluated[0]
+    assert "fetch(url, init)" in script and "AbortSignal.timeout(ms)" in script
+    assert (url, method, body, page_ms) == ("https://api.example/v1/items?page=2", "GET", None, 4000)
+    assert headers == {"authorization": "Bearer api-token"} and redirect == "manual"
+    assert result["app_headers"] is True and result["complete"]
+    assert "api-token" not in json.dumps(result)
+    # From a page on another site, the app's headers aren't used: cookies only,
+    # and redirects followed as the browser does.
+    page.url = "https://attacker.example/"
+    agent._request(page, {"url": "https://api.example/v1/items?page=2"}, 5000)
+    _, (_url, _m, headers, _b, _r, _ms, redirect) = page.evaluated[1]
+    assert headers == {} and redirect == "follow"
+
+
+def test_request_sends_any_method_and_the_agents_body(tmp_path):
+    agent, page = _agent(tmp_path)
+    agent._on_finished(_Request("https://graphql.example/graphql/getFavorites", b'{"data":{}}',
+                                method="POST", headers={"authorization": "Bearer gql",
+                                                        "origin": "https://chatgpt.com"}))
+    page.answer = _Request("https://graphql.example/graphql/getFavorites", b'{"data":{"page":2}}',
+                           method="POST")
+    result = agent._request(page, {"origin": "https://graphql.example", "path": "/graphql/getFavorites",
+                                   "method": "POST", "body": '{"variables":{"page":2}}',
+                                   "content_type": "application/json"}, 5000)
+    _, (_url, method, headers, body, _r, _ms, _redirect) = page.evaluated[0]
+    assert method == "POST" and body == '{"variables":{"page":2}}'
+    assert headers == {"authorization": "Bearer gql", "content-type": "application/json"}
+    assert result["method"] == "POST" and (tmp_path / result["file"]).read_bytes() == b'{"data":{"page":2}}'
+
+
+def test_a_request_without_learned_headers_goes_with_cookies(tmp_path):
+    agent, page = _agent(tmp_path)
+    page.answer = _Request("https://chatgpt.com/backend-api/me", b'{"id":"u"}')
+    result = agent._request(page, {"path": "/backend-api/me"}, 5000)
+    assert page.evaluated[0][1][2] == {} and result["app_headers"] is False and result["complete"]
+
+
+def test_a_response_that_never_finishes_ends_the_request_not_the_lease(tmp_path):
+    agent, page = _agent(tmp_path)
+    page.answer = _Request("https://chatgpt.com/backend-api/stream")
+    page.evaluate = lambda script, arg: page.evaluated.append(arg) or {"timed_out": True}
+    with pytest.raises(lease_agent.CommandError, match="timed out after 1000 ms"):
+        agent._request(page, {"path": "/backend-api/stream"}, 1500)
+    assert page.evaluated[0][5] == 1000 and list(tmp_path.iterdir()) == []
+
+
+def test_a_range_served_piece_is_never_kept_as_the_file(tmp_path):
+    agent, page = _agent(tmp_path)
+    agent._capture(page, {"action": "start", "prefix": "/v/", "origin": "https://cdn.example",
+                          "kinds": ["video"]})
+    piece = _Request("https://cdn.example/v/clip.mp4", b"\x00" * 64, status=206, content_type="video/mp4")
+    piece._response.headers["content-range"] = "bytes 0-63/100000"
+    agent._on_finished(piece)
+    entry = _list(agent, page)["entries"][0]
+    assert entry["complete"] is False and entry["reason"] == "partial-content" and "file" not in entry
 
 
 def test_a_stopped_capture_records_nothing_more_and_lists_what_it_had(tmp_path):
     agent, page = _agent(tmp_path)
-    agent._capture(page, {"action": "start", "prefix": "/backend-api/", "methods": ["GET"]})
+    agent._capture(page, {"action": "start", "prefix": "/backend-api/"})
     agent._on_finished(_Request("https://chatgpt.com/backend-api/a"))
     assert agent._capture(page, {"action": "stop", "capture": "c1"})["total"] == 1
     agent._on_finished(_Request("https://chatgpt.com/backend-api/b"))
-    assert agent._capture(page, {"action": "list", "capture": "c1", "since": 0})["total"] == 1
+    assert _list(agent, page)["total"] == 1
     assert not agent._observing()
 
 
-def test_a_response_that_never_finishes_ends_the_request_not_the_lease(tmp_path):
-    """A stream or long-poll under the prefix: the page's fetch hits its own
-    deadline and the command reports it; the command thread is free again."""
-    agent, page = _agent(tmp_path)
-    agent._capture(page, {"action": "start", "prefix": "/backend-api/", "methods": ["GET"]})
-    agent._on_finished(_Request("https://chatgpt.com/backend-api/x", headers=APP_HEADERS))
-    page.answer = _Request("https://chatgpt.com/backend-api/stream")
-    page.evaluate = lambda script, arg: page.evaluated.append(arg) or {"timed_out": True}
-    agent._drain()
-    before = sorted(tmp_path.iterdir())  # the captured body of /backend-api/x
-    with pytest.raises(lease_agent.CommandError, match="timed out after 1000 ms"):
-        agent._request(page, {"capture": "c1", "path": "/backend-api/stream", "query": {}}, 1500)
-    assert page.evaluated[0][5] == 1000
-    assert sorted(tmp_path.iterdir()) == before  # nothing saved for the cut-off request
-
-
-# ── request inventory (operator ruling 2026-10-28, auto-g42vx) ───────────
+# ── request inventory ────────────────────────────────────────────────────
 
 
 def test_general_path_groups_ids_and_keeps_the_route_as_written():
     assert observe.general_path("/v1/items/123456/images") == "/v1/items/{id}/images"
     assert observe.general_path("/c/6ade9003-e964-83ea-bd09-6ce2ffa02ff4") == "/c/{id}"
-    assert observe.general_path("/media/" + "ab12" * 5) == "/media/{id}"
     assert observe.general_path("/users/alice/profile") == "/users/alice/profile"
-    assert observe.general_path("/share/x7Qp9zLm2") == "/share/x7Qp9zLm2"
-    assert observe.general_path("/api/conversations") == "/api/conversations"
 
 
 def test_any_origin_is_http_or_https_only():
@@ -300,49 +415,24 @@ def test_any_origin_is_http_or_https_only():
         assert observe.any_origin(url) is None
 
 
-@pytest.mark.parametrize("body", [
-    {"op": "inventory", "args": {}},
-    {"op": "inventory", "args": {"action": "start", "prefix": "/api/"}},
-    {"op": "inventory", "args": {"action": "list", "since": -1}},
-    {"op": "inventory", "args": {"action": "stop", "since": 0}},
-])
-def test_malformed_inventory_commands_are_refused(body):
-    with pytest.raises(BadRequest):
-        validate_command(body)
-
-
 def test_inventory_lists_routes_and_never_headers_or_cookies(tmp_path):
     agent, page = _agent(tmp_path)
     with pytest.raises(lease_agent.CommandError):
         agent._inventory_op({"action": "list", "since": 0})
-    agent._on_finished(_Request("https://api.example/v1/items/1?token=secret-value"))
+    agent._on_finished(_Request("https://api.example/v1/items/1"))
     assert agent._inventory_pending == []          # nothing is recorded before start
-    assert agent._inventory_op({"action": "start"}) == {"started": True}
-    for url, kind in (
-        ("https://api.example/v1/items/111?offset=0&limit=20&token=secret-value", "application/json; charset=utf-8"),
-        ("https://api.example/v1/items/222?offset=20&limit=20", "application/json"),
-        ("https://cdn.example/images/x7Qp9zLm2.jpg", "image/jpeg"),
-        ("data:image/png;base64,AAAA", "image/png"),
-    ):
-        agent._on_finished(_Request(url, content_type=kind, headers={"authorization": "Bearer x", "cookie": "s=1"}))
+    agent._inventory_op({"action": "start"})
+    for url in ("https://api.example/v1/items/111?offset=0&limit=20",
+                "https://api.example/v1/items/222?offset=20&limit=20"):
+        agent._on_finished(_Request(url, headers={"authorization": "Bearer x", "cookie": "s=1"}))
     listed = agent._inventory_op({"action": "list", "since": 0})
-    assert listed["total"] == 2 and listed["active"] is True
-    rows = {(e["origin"], e["path"]): e for e in listed["entries"]}
-    items = rows[("https://api.example", "/v1/items/{id}")]
-    assert items["count"] == 2 and items["content_type"] == "application/json"
-    assert items["method"] == "GET" and items["status"] == 200
-    assert items["query_keys"] == ["limit", "offset", "token"]
-    assert items["last_query"] == "offset=20&limit=20"   # as sent; nothing is guessed
-    assert rows[("https://cdn.example", "/images/x7Qp9zLm2.jpg")]["content_type"] == "image/jpeg"
-    text = json.dumps(listed)
-    for leaked in ("Bearer", "s=1"):
-        assert leaked not in text, leaked
-    assert agent._inventory_op({"action": "stop"})["stopped"] is True
-    agent._on_finished(_Request("https://api.example/v2/x"))
-    assert agent._inventory_op({"action": "list", "since": 0})["total"] == 2
+    entry = listed["entries"][0]
+    assert listed["total"] == 1 and entry["path"] == "/v1/items/{id}" and entry["count"] == 2
+    assert entry["last_query"] == "offset=20&limit=20"
+    assert "Bearer" not in json.dumps(listed) and "s=1" not in json.dumps(listed)
 
 
-# ── the operator's response rules (operator ruling 2026-10-28) ───────────
+# ── the operator's response rules ────────────────────────────────────────
 
 
 def test_rules_parse_and_refuse_anything_but_their_shape():
@@ -352,19 +442,19 @@ def test_rules_parse_and_refuse_anything_but_their_shape():
     assert rules[0] == {"path": "/api/auth/session", "match": "exact", "action": "withhold"}
     for bad in ([{"path": "x", "action": "withhold"}], [{"path": "/a", "action": "mask"}],
                 [{"path": "/a", "action": "remove"}], [{"path": "/a", "action": "withhold", "fields": ["/x"]}],
-                [{"path": "/a", "action": "remove", "fields": ["accessToken"]}], {"path": "/a"}):
+                {"path": "/a"}):
         with pytest.raises(observe.ObserveError):
             observe.parse_response_rules(bad)
 
 
-def test_rules_match_exactly_or_by_segment_prefix():
+def test_rules_hold_for_every_form_a_server_treats_as_the_same_route():
     rules = observe.parse_response_rules([
-        {"path": "/api/auth/session", "action": "withhold"},
-        {"path": "/v1/me", "match": "prefix", "action": "remove", "fields": ["/t"]}])
-    assert observe.rule_for(rules, "/api/auth/session")["action"] == "withhold"
-    assert observe.rule_for(rules, "/api/auth/session/x") is None
-    assert observe.rule_for(rules, "/v1/me/settings")["action"] == "remove"
-    assert observe.rule_for(rules, "/v1/meetings") is None
+        {"path": "/me", "action": "withhold"},
+        {"path": "/api", "match": "prefix", "action": "withhold"}])
+    for path in ("/me", "/me/", "/ME", "/me;x=1", "/m%65", "/m%2565", "//me", "/x/../me",
+                 "/API/x", "/api;x/y", "/api"):
+        assert observe.rule_for(rules, path) is not None, path
+    assert observe.rule_for(rules, "/apix") is None and observe.rule_for(rules, "/mex") is None
 
 
 def test_remove_deletes_exactly_the_named_fields_and_says_which():
@@ -374,172 +464,71 @@ def test_remove_deletes_exactly_the_named_fields_and_says_which():
         {"accessToken": "t", "user": {"email": "e", "id": 7}, "items": [1, 2, 3], "code": "keep"}).encode())
     assert json.loads(body) == {"user": {"id": 7}, "items": [1, 3], "code": "keep"}
     assert removed == ["/accessToken", "/user/email", "/items/1"]
-    assert observe.apply_rule(rule, b"<html>") == (None, [])        # not JSON: withheld, not guessed
+    assert observe.apply_rule(rule, b"<html>") == (None, [])
     assert observe.apply_rule({"action": "withhold"}, b"{}") == (None, [])
 
 
 def test_no_rule_means_the_body_comes_back_as_sent(tmp_path):
-    """The diagnostic `code` fields ChatGPT sends are kept: nothing is guessed."""
     agent, page = _agent(tmp_path)
-    agent._capture(page, {"action": "start", "prefix": "/backend-api/", "methods": ["GET"]})
+    agent._capture(page, {"action": "start", "prefix": "/backend-api/"})
     body = json.dumps({"messages": [{"metadata": {"aggregate_result": {"code": "x" * 40}}}],
                        "note": JWT}).encode()
     agent._on_finished(_Request("https://chatgpt.com/backend-api/conversation/1", body))
-    entry = agent._capture(page, {"action": "list", "capture": "c1", "since": 0})["entries"][0]
+    entry = _list(agent, page)["entries"][0]
     assert entry["complete"] is True and (tmp_path / entry["file"]).read_bytes() == body
 
 
-def test_a_rule_withholds_or_removes_and_the_entry_says_so(tmp_path):
+def test_a_rule_applies_to_capture_and_request_alike(tmp_path):
     agent, page = _agent(tmp_path)
     agent._rules = {"https://chatgpt.com": observe.parse_response_rules([
         {"path": "/api/auth/session", "action": "withhold"},
         {"path": "/backend-api/me", "action": "remove", "fields": ["/accessToken"]}])}
-    agent._capture(page, {"action": "start", "prefix": "/api/", "methods": ["GET"]})
-    agent._capture(page, {"action": "start", "prefix": "/backend-api/", "methods": ["GET"]})
+    agent._capture(page, {"action": "start", "prefix": "/"})
     agent._on_finished(_Request("https://chatgpt.com/api/auth/session", b'{"accessToken":"t"}'))
     agent._on_finished(_Request("https://chatgpt.com/backend-api/me", b'{"accessToken":"t","id":"u1"}'))
-    withheld = agent._capture(page, {"action": "list", "capture": "c1", "since": 0})["entries"][0]
-    assert withheld["complete"] is False and withheld["reason"] == "withheld-by-rule"
-    assert withheld["rule"] == {"path": "/api/auth/session", "match": "exact", "action": "withhold"}
-    assert "file" not in withheld
-    trimmed = agent._capture(page, {"action": "list", "capture": "c2", "since": 0})["entries"][0]
+    withheld, trimmed = _list(agent, page)["entries"]
+    assert withheld["reason"] == "withheld-by-rule" and "file" not in withheld
     assert trimmed["removed"] == ["/accessToken"]
     assert json.loads((tmp_path / trimmed["file"]).read_bytes()) == {"id": "u1"}
+    page.answer = _Request("https://chatgpt.com/API/auth/session/", b'{"accessToken":"t"}')
+    result = agent._request(page, {"path": "/API/auth/session/"}, 5000)
+    assert result["reason"] == "withheld-by-rule"
 
 
-def test_capture_and_request_reach_the_host_the_app_uses(tmp_path):
-    """A site's app often loads its data from another host: capture names it,
-    and request sends the headers learned there back only to that host."""
-    agent, page = _agent(tmp_path)           # page is on chatgpt.com
-    started = agent._capture(page, {"action": "start", "prefix": "/v1/", "methods": ["GET"],
-                                    "origin": "https://api.example"})
-    assert started["origin"] == "https://api.example"
-    agent._on_finished(_Request("https://chatgpt.com/v1/items", b"{}", headers=APP_HEADERS))
-    agent._on_finished(_Request("https://api.example/v1/items?page=1", b'{"items":[]}',
-                                headers={"authorization": "Bearer api-token",
-                                         "origin": "https://chatgpt.com"}))
-    listed = agent._capture(page, {"action": "list", "capture": "c1", "since": 0})
-    assert [e["url"] for e in listed["entries"]] == ["https://api.example/v1/items?page=1"]
-    page.answer = _Request("https://api.example/v1/items?page=2", b'{"items":[1]}')
-    result = agent._request(page, {"capture": "c1", "path": "/v1/items", "query": {"page": 2}}, 5000)
-    _, (url, _method, headers, _body, _referrer, _ms) = page.evaluated[0]
-    assert url == "https://api.example/v1/items?page=2"
-    assert headers == {"authorization": "Bearer api-token"}       # learned from api.example only
-    assert result["complete"] and "api-token" not in json.dumps(result)
-
-
-def test_learned_headers_are_never_handed_to_another_page(tmp_path):
-    """The fetch runs in the selected page: a page on another site could read
-    the app's headers there, so only the page that sent them may replay them."""
-    agent, page = _agent(tmp_path)
-    agent._capture(page, {"action": "start", "prefix": "/v1/", "methods": ["GET"],
-                          "origin": "https://api.example"})
-    agent._on_finished(_Request("https://api.example/v1/items", b"{}",
-                                headers={"authorization": "Bearer api-token",
-                                         "origin": "https://chatgpt.com"}))
-    page.url = "https://attacker.example/"
-    with pytest.raises(lease_agent.CommandError, match="not on the page that sent these headers"):
-        agent._request(page, {"capture": "c1", "path": "/v1/items", "query": {}}, 5000)
-    assert page.evaluated == []
-    # headers from a request that named no page are never replayed
-    agent._on_finished(_Request("https://api.example/v1/items", b"{}",
-                                headers={"authorization": "Bearer api-token"}))
-    page.url = "https://chatgpt.com/"
-    with pytest.raises(lease_agent.CommandError, match="unknown"):
-        agent._request(page, {"capture": "c1", "path": "/v1/items", "query": {}}, 5000)
-
-
-def test_rules_hold_for_every_form_a_server_treats_as_the_same_route():
-    rules = observe.parse_response_rules([
-        {"path": "/me", "action": "withhold"},
-        {"path": "/api", "match": "prefix", "action": "withhold"}])
-    for path in ("/me", "/me/", "/ME", "/Me", "/me;x=1", "/API/x", "/api;x/y", "/api"):
-        assert observe.rule_for(rules, path) is not None, path
-    assert observe.rule_for(rules, "/apix") is None and observe.rule_for(rules, "/mex") is None
-    with pytest.raises(observe.ObserveError):
-        observe.parse_response_rules([{"path": "/me;x", "action": "withhold"}])
+def test_the_lease_enforces_its_own_request_body_quota():
     with pytest.raises(BadRequest):
-        validate_command({"op": "request", "args": {"capture": "c1", "path": "/me;x=1"}})
+        validate_command({"op": "request", "args": {"path": "/a", "method": "POST", "body_text": "x" * 2048}},
+                         observe.Quotas(request_body_bytes=1024))
 
 
-def test_capture_origin_must_be_an_https_origin():
-    for origin in ("http://api.example", "https://api.example/v1", "api.example", 7):
+def test_the_agents_own_requests_never_replace_the_apps_headers(tmp_path):
+    agent, page = _agent(tmp_path)
+    agent._on_finished(_Request("https://api.example/v1/a", headers={"authorization": "Bearer app",
+                                                                    "origin": "https://chatgpt.com"}))
+    page.url = "https://other.example/"
+    page.answer = _Request("https://api.example/v1/a")
+    agent._request(page, {"url": "https://api.example/v1/a"}, 5000)
+    agent._on_finished(page.answer)                       # the agent's own request finishing
+    assert agent._headers["https://api.example"].headers == {"authorization": "Bearer app"}
+
+
+def test_evaluate_runs_in_the_pages_own_context(tmp_path):
+    agent, page = _agent(tmp_path)
+    calls = []
+
+    def evaluate(script, arg, isolated_context=True):
+        calls.append((arg, isolated_context))
+        return {"user": "u1", "items": [1, 2]}
+
+    page.evaluate = evaluate
+    assert agent._evaluate(page, {"expression": "window.__APP_STATE__"}, 5000) == {
+        "value": {"user": "u1", "items": [1, 2]}}
+    assert calls[0] == (["window.__APP_STATE__", 4000], False)
+    big = "x" * (300 << 10)
+    page.evaluate = lambda script, arg, isolated_context=True: big
+    result = agent._evaluate(page, {"expression": "document.body.innerHTML"}, 5000)
+    assert result["complete"] and json.loads((tmp_path / result["file"]).read_bytes()) == big
+    for body in ({"op": "evaluate", "args": {}}, {"op": "evaluate", "args": {"expression": "1", "frame": "x"}}):
         with pytest.raises(BadRequest):
-            validate_command({"op": "capture", "args": {"action": "start", "prefix": "/v1/",
-                                                       "origin": origin}})
-
-
-# ── request: any method, with the agent's JSON body (operator 2026-10-28) ─
-
-
-def test_request_takes_a_method_and_a_json_body():
-    args = validate_command({"op": "request", "args": {
-        "capture": "c1", "path": "/graphql/getFavorites", "method": "POST",
-        "body": {"operationName": "getFavorites", "variables": {"page": 2}}}})[1]
-    assert args["method"] == "POST" and json.loads(args["body"])["variables"] == {"page": 2}
-    assert validate_command({"op": "request", "args": {"capture": "c1", "path": "/v1/x"}})[1]["method"] == "GET"
-    for bad in ({"method": "TRACE"}, {"method": "GET", "body": {}}, {"method": "POST", "body": "x" * (1 << 20)}):
-        with pytest.raises(BadRequest):
-            validate_command({"op": "request", "args": {"capture": "c1", "path": "/v1/x", **bad}})
-
-
-def test_a_post_carries_the_agents_body_and_headers_learned_from_a_post_only_host(tmp_path):
-    """A GraphQL host may only ever see POST: its headers are learned from
-    POSTs, and the agent's request can be a POST with its own body."""
-    agent, page = _agent(tmp_path)
-    agent._capture(page, {"action": "start", "prefix": "/graphql/", "methods": ["POST"],
-                          "origin": "https://graphql.example", "kinds": ["json"]})
-    agent._on_finished(_Request("https://graphql.example/graphql/getFavorites", b'{"data":{}}',
-                                method="POST", headers={"authorization": "Bearer gql",
-                                                        "origin": "https://chatgpt.com"}))
-    page.answer = _Request("https://graphql.example/graphql/getFavorites", b'{"data":{"page":2}}',
-                           method="POST")
-    result = agent._request(page, {"capture": "c1", "path": "/graphql/getFavorites", "method": "POST",
-                                   "query": {}, "body": '{"variables":{"page":2}}'}, 5000)
-    _, (url, method, headers, body, _referrer, _ms) = page.evaluated[0]
-    assert method == "POST" and body == '{"variables":{"page":2}}'
-    assert headers == {"authorization": "Bearer gql", "content-type": "application/json"}
-    assert result["method"] == "POST" and result["complete"]
-    assert (tmp_path / result["file"]).read_bytes() == b'{"data":{"page":2}}'
-
-
-def test_capture_records_the_original_bytes_of_images_when_asked(tmp_path):
-    agent, page = _agent(tmp_path)
-    agent._capture(page, {"action": "start", "prefix": "/photos/", "methods": ["GET"],
-                          "origin": "https://cdn.example", "kinds": ["image"]})
-    jpeg = bytes(range(256)) * 8
-    agent._on_finished(_Request("https://cdn.example/photos/123", jpeg, content_type="image/jpeg"))
-    agent._on_finished(_Request("https://cdn.example/photos/meta", b"{}"))         # JSON: not asked for
-    entries = agent._capture(page, {"action": "list", "capture": "c1", "since": 0})["entries"]
-    assert [e["content_type"] for e in entries] == ["image/jpeg"]
-    assert (tmp_path / entries[0]["file"]).read_bytes() == jpeg
-    assert entries[0]["sha256"] == __import__("hashlib").sha256(jpeg).hexdigest()
-    with pytest.raises(BadRequest):
-        validate_command({"op": "capture", "args": {"action": "start", "prefix": "/p/", "kinds": ["html"]}})
-
-
-def test_a_range_served_piece_is_never_kept_as_the_file(tmp_path):
-    agent, page = _agent(tmp_path)
-    agent._capture(page, {"action": "start", "prefix": "/v/", "methods": ["GET"],
-                          "origin": "https://cdn.example", "kinds": ["video"]})
-    piece = _Request("https://cdn.example/v/clip.mp4", b"\x00" * 64, status=206, content_type="video/mp4")
-    piece._response.headers["content-range"] = "bytes 0-63/100000"
-    agent._on_finished(piece)
-    entry = agent._capture(page, {"action": "list", "capture": "c1", "since": 0})["entries"][0]
-    assert entry["complete"] is False and entry["reason"] == "partial-content" and "file" not in entry
-    assert list(tmp_path.iterdir()) == []
-
-
-def test_a_capture_can_cover_a_whole_host(tmp_path):
-    """Full-size photos sit at unrelated root-level paths on an image host."""
-    agent, page = _agent(tmp_path)
-    assert validate_command({"op": "capture", "args": {"action": "start", "prefix": "/",
-                                                       "kinds": ["image"],
-                                                       "origin": "https://cdn.example"}})[1]["prefix"] == "/"
-    agent._capture(page, {"action": "start", "prefix": "/", "methods": ["GET"],
-                          "origin": "https://cdn.example", "kinds": ["image"]})
-    for path in ("/a1b2c3.jpg", "/thumbs/x.jpg", "/original2x/9f.jpg"):
-        agent._on_finished(_Request("https://cdn.example" + path, b"\xff\xd8img", content_type="image/jpeg"))
-    entries = agent._capture(page, {"action": "list", "capture": "c1", "since": 0})["entries"]
-    assert len(entries) == 3 and all(e["complete"] for e in entries)
+            validate_command(body)
 

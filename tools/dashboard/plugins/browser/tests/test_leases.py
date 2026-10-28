@@ -1158,7 +1158,7 @@ def test_without_the_stores_approval_nothing_is_captured(ready_lease, monkeypatc
     monkeypatch.setattr(routes, "_session_principal",
                         lambda authorization, session: type("P", (), {"subject": session})())
     status, payload = _call(routes.run_command, "owner", lease_id,
-                            {"op": "request", "args": {"capture": "c1", "path": "/v1/x"}})
+                            {"op": "request", "args": {"path": "/v1/x"}})
     assert status == 202 and payload["reason"] == "approval-required" and payload["approval_id"] == "appr-1"
     assert forwarded == [] and store.get(h).state == "ready"
     # other commands don't need the store

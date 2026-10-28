@@ -98,7 +98,8 @@ class Caps:
 
 
 def create_args(*, name: str, lease_labels: dict[str, str], caps: Caps,
-                mount_argv: list[str], timezone: Optional[str], gpu: str = "none") -> list[str]:
+                mount_argv: list[str], timezone: Optional[str], gpu: str = "none",
+                quotas: Optional[dict] = None) -> list[str]:
     """``docker create`` arguments for one lease container (no secrets)."""
     argv = ["create", "--name", name, "--network", NETWORK, "--restart", "no", "--rm",
             "--memory", f"{caps.memory_mb}m", "--memory-swap", f"{caps.memory_mb}m",
@@ -109,6 +110,9 @@ def create_args(*, name: str, lease_labels: dict[str, str], caps: Caps,
             "-e", "BROWSER_LEASE_EXPIRES_AT"]
     if timezone:
         argv += ["-e", f"TZ={timezone}"]
+    # Capture and request quotas (observe.Quotas.from_env); not secrets.
+    for env_name, value in sorted((quotas or {}).items()):
+        argv += ["-e", f"{env_name}={int(value)}"]
     if gpu == "wsl":
         # The host GPU through WSL2: the paravirtual GPU device, the driver
         # libraries WSL provides, and Mesa's d3d12 driver (in the image).

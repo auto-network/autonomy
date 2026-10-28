@@ -35,6 +35,12 @@ LIMITS: dict[str, tuple[int, int, int, str]] = {
     "org_download_total_mb": (2048, 1, 1_048_576, "Downloaded files one organization may hold, MB."),
     "download_keep_after_ack_h": (24, 1, 720, "Hours a file is kept after the caller acknowledges it."),
     "download_max_age_d": (7, 1, 90, "Days after which a downloaded file is deleted regardless."),
+    "capture_body_mb": (100, 1, 4096, "Largest single body a lease keeps from capture or request, MiB."),
+    "capture_total_mb": (4096, 64, 1_048_576,
+                         "Files one lease keeps from capture and request together, MiB; "
+                         "deleting a fetched file frees its share."),
+    "capture_entries": (50_000, 100, 10_000_000, "Entries one capture lists before it stops."),
+    "request_body_mb": (16, 1, 1024, "Largest body an agent's request may send, MiB."),
 }
 PASSKEY_VAULT_SETS = ("audited", "secured")
 #: How lease Chrome renders WebGL. "none": software (SwiftShader), which every

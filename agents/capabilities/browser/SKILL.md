@@ -65,13 +65,29 @@ DELETE /api/browser/leases/{lease}                release it
 ## Commands
 
 `goto snapshot screenshot click fill type press wait url title text download
-tabs tab frames fetch capture request inventory`, each `{"op": ..., "args": {...}}`. No
-operation runs your own script; nothing returns cookies, storage or headers.
+tabs tab frames fetch capture request inventory evaluate`, each `{"op": ...,
+"args": {...}}`. You have normal browser authority over the operator's browser. The
+only limits are the ones that keep credentials inside Chrome (no cookies,
+request headers or sign-in passwords reach you) and finite memory and disk.
 
 - Targets: `{"ref": "e12"}` from the latest `snapshot` (refs inside an iframe
   look like `f3e12`), `{"role","name"}`, `{"label"}`, `{"text"}`, `{"css"}`.
-  A ref is valid only for the page state it came from: snapshot again after
-  any navigation or re-render.
+  Any but `ref` may add `"frame": {"url": ...}` or `{"name": ...}` (from
+  `frames`) to look inside that embedded frame. A ref is valid only for the
+  page state it came from: snapshot again after any navigation or re-render.
+- `click` also takes `{"x", "y"}` instead of a target: page coordinates in
+  CSS pixels, as in a screenshot.
+- `evaluate {"expression": "...", "frame"?: {url|name}}` runs JavaScript in
+  the page's own context (or that frame's) and returns `{value}`: the JSON
+  of the expression's value, awaited; a body with `return` runs as an async
+  function. A value over 256 KiB comes back as a lease file. Every call is in
+  the audit trail. Like every command it's refused while the lease is locked
+  for sign-in or the operator; `timeout_ms` is at most 30 s. Secure sign-in
+  reloads the sign-in page before it types anything, so nothing a script
+  left running sees the credential. That reload doesn't happen when the
+  operator takes control and types by hand: a script left running in the
+  page can see what they type there. Secure sign-in (the vault fill) is the
+  protected path.
 - `wait` takes exactly one of `text`, `url`, `target`, `ms`. There is no
   "page fully loaded" state, and `goto` returns at DOMContentLoaded. A click
   or goto completing doesn't prove the app has finished rendering.
@@ -84,6 +100,7 @@ operation runs your own script; nothing returns cookies, storage or headers.
 - `snapshot` drops the values of text, search, combo and spin boxes. It does
   NOT redact text a site writes into a label (a remembered login ID, say):
   don't snapshot a populated login form.
+- Commands time out after `timeout_ms` (default 30 s, at most 300 s).
 - Answers: `409` while the operator holds control or a command runs, wait and
   retry; `503 {reason}` broker starting, at its lease limit, short of disk, or
   Docker down.
@@ -91,118 +108,89 @@ operation runs your own script; nothing returns cookies, storage or headers.
 ## Files
 
 - A download: `download {target}` → `{file, suggested_name, size, sha256}`.
-- An inline document (a PDF in an iframe): `frames` → `[{name, url}]`, then
-  `fetch {url}` with that exact URL. It must be https on the page's own origin;
-  no redirects followed, only 2xx saved, at most 100 MiB →
-  `{file, content_type, size, sha256}`.
+- A document at a known URL (a PDF in an iframe: find it with `frames`):
+  `fetch {url}` is a GET through the browser, the same as `request {url}`.
 - Bytes: `GET /api/browser/leases/{lease}/files/{file}` (16-hex `file`;
-  404 unknown, 409 once the lease is releasing). Fetch them before releasing
-  the lease, and check size and sha256 against the receipt.
+  404 unknown, 409 once the lease is releasing). Check size and sha256
+  against the receipt. `DELETE` the same path once you have the bytes: it
+  frees the lease's disk quota for more.
 
-## Reading a site's own data (`capture`, `request`)
+## Reading and calling a site's API (`capture`, `request`, `inventory`)
 
-For a site whose pages load their data as JSON (a list of conversations,
-statements, orders), read that JSON the way the site's app does instead of
-scraping the screen. The site's credentials stay inside Chrome.
+A site's app loads its data from an API, often on another host, and adds
+its own sign-in header to those calls. You can watch what the page loads,
+and call the API yourself through the browser, with the app's header
+attached inside Chrome where you never see it.
 
-1. `capture {"action":"start","prefix":"/v1/","methods"?:["GET"],
-   "origin"?:"https://api.example","kinds"?:["json"]}` answers `{capture,
-   origin, prefix, methods, kinds}`. `kinds` is what to record, by response
-   type: `json`, `image`, `video` (original bytes, as the page loaded them;
-   open a photo in the site's viewer to load the full-size file). Video a
-   site streams in byte ranges arrives in pieces; each piece is listed as
-   `complete: false, reason: "partial-content"`, never kept as the file.
-   `audio/*`, `application/octet-stream` and HLS/DASH playlists and
-   segments aren't recorded. `origin` is the https host whose responses to record; omit it
-   for the selected tab's own site. A site's app often loads its data from
-   another host: find it with `inventory` first. From now on every response
-   of those kinds the page loads from that origin under `prefix` is recorded,
-   whether your commands or the operator's clicks caused it (a person
-   clicking "Show more" is observed). `methods` may include `POST`, for an
-   app that reads data with POST (GraphQL). The prefix ends on a path
-   segment (`/api/conv` does not cover `/api/conversation_export`); `/`
-   covers the whole host (an image server whose files sit at its root).
-   Up to 4 active captures (stopping one frees its slot) and 500
-   entries each. Only finished responses are recorded, so a long-poll or
-   stream never is.
-2. Let the page load something under the prefix the normal way (navigate,
-   scroll, click). That also teaches the capture the request headers the
-   app sends to that host (an `Authorization` the app adds, its own
-   headers). You never see them.
-3. `capture {"action":"list","capture":"c1","since"?:0}` returns `{entries:
+1. **Find the routes:** `inventory {"action":"start"}`, use the page, then
+   `inventory {"action":"list","since"?:0}` and `{"action":"stop"}`. Each
+   entry is one route the page called: `{method, origin, path, query_keys,
+   last_query, content_type, resource_type, status, count, first_at,
+   last_at}`, with numeric, UUID and long-hex path segments grouped as
+   `{id}`. Never bodies, headers or cookies.
+2. **Record what the page loads:** `capture {"action":"start", "prefix":
+   "/v1/", "origin"?: "https://api.example", "methods"?: [...], "kinds"?:
+   ["json"]}` → `{capture, origin, prefix, methods, kinds}`. `origin` is the
+   https host (the selected tab's own when omitted); `prefix` `/` covers the
+   whole host; `methods` defaults to all; `kinds` is any of `json`, `image`,
+   `video`, `audio`, `html`, `text`, `other`, `any` (images and video by
+   the browser's own resource type, so a server's odd content type doesn't
+   hide them). Every matching response the page loads is recorded, whether
+   your commands or the operator's clicks caused it, as its original bytes.
+   `capture {"action":"list","capture":"c1","since"?:0}` → `{entries:
    [{entry, method, url, status, content_type, at, size, sha256, file,
-   complete}], next, total, dropped, active, headers_learned}`. Get bytes with
-   `GET .../files/{file}`. `since` pages through entries (200 at a time).
-4. `request {"capture":"c1","path":"/v1/conversations","method"?:"GET",
-   "query"?:{"offset":20,"limit":20},"body"?:{...}}`: one request to any path
-   under the capture's prefix on the capture's origin, issued by the
-   selected page's own `fetch` with the headers the app last sent to that
-   same origin. `method` is GET (default), POST, PUT, PATCH or DELETE;
-   `body` is JSON you write (not for GET), sent as `application/json`. A
-   request that changes data is you acting on the operator's account, as a
-   click on Send would be: send one only when the task calls for it. The selected tab
-   must be on the page that sent those headers (the app's page), because the
-   fetch runs in that page. The browser adds
-   its cookies and its own headers as it does for the app; cache validators,
-   ranges and trace ids from the app's request are not repeated. It answers
-   `{url, method, status, content_type, headers_age_s, size, sha256, file,
-   complete}`. `query` is the whole query, in your key order; `null` leaves a
-   key out. Redirects are not followed.
-5. `capture {"action":"stop","capture":"c1"}` stops recording; its entries
-   stay listable until the lease ends.
+   complete, request_body}], next, total, dropped, active}`.
+   `request_body` is the body the page sent, as `{file, size, sha256,
+   complete}` (null when it sent none). A video a site streams in byte
+   ranges arrives in pieces, each listed `reason: "partial-content"`.
+   `capture {"action":"stop","capture":"c1"}` stops it.
+3. **Call the API:** `request {"origin"?: "https://api.example", "path":
+   "/v1/items", "query"?: {...}, "method"?: "GET", "body"?: <JSON>}`, or
+   `request {"url": "https://...", ...}`. Any method; `body` is JSON, or
+   `body_text` with `content_type` (a form, GraphQL text). It runs as the
+   selected page's own `fetch`, so the browser adds its cookies. If the
+   selected page is the one that sent the app's headers to that host, those
+   ride along too (`app_headers: true`), and a redirect is then not
+   followed, so they can't reach another host; otherwise it's cookies only
+   and redirects are followed. → `{url, method, status, content_type,
+   app_headers, headers_age_s?, requested_url?, size, sha256, file,
+   complete}`. A request that changes data is you acting on the operator's
+   account, as a click on Send would be: send one only when the task calls
+   for it.
 
-**Finding where a site's data comes from: `inventory`.** When you don't
-know a site's data endpoints, start an inventory, use the page normally,
-then list it:
+**The operator's response rules.** Bodies, request bodies included, come
+back exactly as the site sent them, unless the operator has stated a rule
+for that route. Rules are per site, kept in the browser's sealed sign-in
+store beside each site's login (no list of sites exists in the clear), and
+only the operator sets them. A rule withholds a route's body or removes
+named fields (JSON Pointers); it matches the route the server would see
+(decoded, case-insensitive, `;` parameters and a trailing `/` ignored).
+Nothing is guessed.
 
-- `inventory {"action":"start"}` (restarts any earlier one), `{"action":"list",
-  "since"?:0}`, `{"action":"stop"}`. Nothing is recorded until you start one.
-- Each entry is one route the page called while it ran: `{method, origin,
-  path, query_keys, last_query, content_type, resource_type, status, count,
-  first_at, last_at}`. Paths are as written, except that numeric, UUID and
-  long-hex segments are grouped as `{id}`. `last_query` is the last query
-  string seen, as sent.
-- It never holds bodies, headers or cookies. Up to 2,000 routes per lease.
-- It keeps recording while the operator holds control, as `capture` does.
-
-**The operator's response rules.** Bodies come back exactly as the site
-sent them, unless the operator has stated a rule for that route. Rules are
-per site, kept in the browser's sealed sign-in store beside each site's
-login (so no list of sites exists in the clear), and only the operator sets
-them. A rule either withholds a route's body or removes named fields
-(JSON Pointers). A rule's path matches regardless of case and of a trailing
-`/`. Nothing is guessed. The dashboard hands the lease the
-current rules with every `capture` and `request` command, so:
-
-- The first `capture` or `request` in a session may answer `202 {reason:
-  "approval-required", approval_id}`: the same one-time approval as secure
-  sign-in. Retry after the operator approves.
+- The first `capture`, `request` or `fetch` in a session may answer `202
+  {reason: "approval-required", approval_id}`: the same one-time approval as
+  secure sign-in. Retry after the operator approves.
 - An entry a rule applied to says so: `{complete: false, reason:
-  "withheld-by-rule", rule}` for a withheld body, or `rule` and `removed:
-  ["/accessToken", ...]` beside the file for removed fields.
-- If you see something in a body that looks like a credential, stop and tell
-  the operator; they decide whether it needs a rule.
+  "withheld-by-rule", rule}`, or `rule` and `removed: [...]` beside the file.
+- No request body is recorded from a request started while the lease was
+  locked (secure sign-in, or the operator in control): `request_body:
+  {complete: false, reason: "locked"}`. That's when a password is typed.
+  Responses and the inventory are recorded then as at any time. Outside a
+  lock, a request body may carry an app token (a token-refresh POST, say);
+  only the operator's rules cover it.
+- If you see something in a body that looks like a credential, tell the
+  operator; they decide whether it needs a rule.
 
-Rules and answers:
+**Quotas** (memory and disk, set per machine in `autonomy.browser.defaults`):
+a body over `capture_body_mb` is `too-large`; once a lease's files reach
+`capture_total_mb` new ones are `storage-full` until you `DELETE` fetched
+files; a capture stops after `capture_entries` entries (`dropped` counts the
+rest); a body you send is at most `request_body_mb`.
 
-- Paths and prefixes may hold only letters, digits, `/` and
-  ``-._~!$&'()*+,=:@``: no `;`, `%`-escapes, `//`, `.` or `..` segments. Put
-  anything else in `query`.
-- `request` stays on the capture's origin and prefix, and learned headers
-  go only back to the origin they came from, from the page that sent them.
-- Incomplete reasons: `withheld-by-rule`, `partial-content`, `too-large` (10 MiB per captured
-  body, 100 MiB per request), `capture-storage-full` (256 MiB of captured
-  and requested files per lease), `body-unavailable`.
-- `no-headers-yet`: nothing has loaded under the prefix since the capture
-  started. Let the page load first; don't guess headers.
-- A `401`/`403` status is the site's answer, returned as is: the app's
-  headers may have expired (`headers_age_s`). Let the page load again to
-  refresh them. A challenge page goes to the operator. Don't loop retries.
-- An in-page request is not proven identical to the app's own call until
-  its JSON matches what the app's own call returned. Compare one page with
-  a captured entry before relying on it.
-- Capture keeps observing while the operator holds control; `request` and
-  every other command answer 409 then, as usual.
+Other answers: `body-unavailable` (the browser dropped it); a `401`/`403`
+is the site's answer, returned as is (the app's headers may have expired:
+`headers_age_s`; let the page load again). A challenge page goes to the
+operator. Don't loop retries.
 
 **Setting rules (operator, from a host terminal):** `PUT
 /api/browser/response-rules {"origin": "https://chatgpt.com", "rules":

@@ -144,7 +144,11 @@ def create_lease(authorization, body) -> tuple[int, dict]:
                 workspace=scope.workspace, profile=f"{kind}:{name or ''}", adapter=adapter,
                 expires_at=expires_at),
             caps=containers.Caps(limits["memory_mb"], limits["cpus"], limits["pids"]),
-            mount_argv=mount_argv, timezone=os.environ.get("TZ"), gpu=limits["gpu"])
+            mount_argv=mount_argv, timezone=os.environ.get("TZ"), gpu=limits["gpu"],
+            quotas={"BROWSER_CAPTURE_BODY_MB": limits["capture_body_mb"],
+                    "BROWSER_CAPTURE_TOTAL_MB": limits["capture_total_mb"],
+                    "BROWSER_CAPTURE_ENTRIES": limits["capture_entries"],
+                    "BROWSER_REQUEST_BODY_MB": limits["request_body_mb"]})
         address = containers.create_and_start(
             argv=argv, secret=secret, vnc_password=vnc_password, expires_at=expires_at,
             name=container_name,
@@ -227,7 +231,7 @@ def run_command(authorization, lease_id: str, body) -> tuple[int, dict]:
     except BadRequest as exc:
         raise _Reply(400, {"error": str(exc)}) from exc
     agent_body = {"op": op, "args": (body or {}).get("args", {})}
-    if op in ("capture", "request"):
+    if op in ("capture", "request", "fetch"):
         # The operator's response rules travel with every capture and request:
         # read from the sealed sign-in store (same unlock as secure sign-in),
         # never from the caller. Without them nothing is recorded.
@@ -821,6 +825,28 @@ async def get_file(request: Request):
     return StreamingResponse(chunks(), media_type="application/octet-stream", headers=headers)
 
 
+def delete_file(authorization, lease_id: str, file_id: str) -> tuple[int, dict]:
+    """Delete a lease file, freeing its share of the lease's disk quota."""
+    scope = _scope(authorization)
+    lease = _owned_lease(scope, lease_id)
+    if not _FILE_ID_RE.fullmatch(file_id or ""):
+        raise _Reply(404, {"error": "not found"})
+    if not lease.address or lease.state in store.FINAL_STATES or lease.state == "releasing":
+        raise _Reply(409, {"error": "gone"})
+    status, reply = containers.agent_request(lease.address, lease.secret, "DELETE",
+                                             f"/files/{file_id}", timeout=15)
+    if status == 404:
+        raise _Reply(404, {"error": "no such file"})
+    if status != 200:
+        raise _Reply(502, {"error": "lease agent refused"})
+    return 200, {"deleted": True}
+
+
+async def del_file(request: Request) -> JSONResponse:
+    return await _serve(delete_file, request.headers.get("Authorization"),
+                        request.path_params["lease"], request.path_params["file_id"])
+
+
 async def _serve(fn, *args) -> JSONResponse:
     try:
         status, payload = await asyncio.to_thread(fn, *args)
@@ -1211,6 +1237,7 @@ ROUTES = [
     Route("/api/browser/leases/{lease}/commands", post_command, methods=["POST"]),
     Route("/api/browser/leases/{lease}/secure-login", post_secure_login, methods=["POST"]),
     Route("/api/browser/leases/{lease}/files/{file_id}", get_file, methods=["GET"]),
+    Route("/api/browser/leases/{lease}/files/{file_id}", del_file, methods=["DELETE"]),
     Route("/api/browser/logins", post_login, methods=["POST"]),
     Route("/api/browser/leases/{lease}/passkey", post_passkey, methods=["POST"]),
     Route("/api/browser/logins", get_login, methods=["GET"]),

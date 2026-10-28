@@ -28,19 +28,24 @@ graph://c330323d-986; epic `auto-8q7oe`.
 - `lease_agent.py` — the program inside each lease container (`auto-8q7oe.5`).
   Port 7300, `X-Lease-Secret` on every request. `GET /health`, `POST /command`
   (`goto snapshot screenshot click fill type press wait url title text
-  download tabs tab frames fetch capture request`; no operation runs
-  caller-supplied script), `POST /abort`
-  (returns once the command has stopped), `POST /expiry`. Targets are
-  `{"ref"}` from `snapshot`, `{"role","name"}`, `{"label"}`, `{"text"}` or
-  `{"css"}`. Extends `BrowserController` from `tools/browser_broker/browser_controller.py`.
-- `observe.py` — the pure half of `capture` and `request` (path and
-  credential filters, the app-header filter, URL building, capture state).
-  `capture` reads the response events Playwright already reports (no
-  interception, no Fetch domain, nothing installed in the page) and saves
-  matching JSON bodies as lease files; `request` is a GET by the page's own
-  `fetch` with the app's latest headers for the prefix. A body that looks
-  like it carries a credential is withheld whole, never edited. Headers stay
-  in the lease agent. While a capture is active the idle command loop lets
+  download tabs tab frames fetch capture request inventory`), `GET|DELETE
+  /files/{id}`, `POST /lock`, `POST /abort` (returns once the command has
+  stopped), `POST /expiry`. Targets are `{"ref"}` from `snapshot`,
+  `{"role","name"}`, `{"label"}`, `{"text"}` or `{"css"}`, optionally inside
+  a `{"frame"}`; `click` also takes `{x, y}`. Extends `BrowserController`
+  from `tools/browser_broker/browser_controller.py`.
+- `observe.py` — the pure half of `capture`, `request` and `inventory`. The
+  governing contract (operator, 2026-10-28): normal browser authority; the
+  only limits keep credentials inside Chrome (no cookies, request headers or
+  sign-in passwords returned; app headers used only from the page that sent
+  them and only toward their host) or bound memory and disk (`Quotas`, from
+  `autonomy.browser.defaults` at launch). `capture` reads the request events
+  Playwright already reports (no interception, nothing installed in the
+  page) and keeps matching bodies, and the request bodies the page sent
+  (never while the lease was locked), as lease files. `request` is the
+  page's own `fetch`, any method and body. The operator's per-site response
+  rules (sealed sign-in store) withhold bodies or remove fields; nothing is
+  guessed. While a capture or inventory is active the idle command loop lets
   Playwright deliver events every 0.2 s, so responses the operator causes are
   read promptly.
 - `lease_watchdog.py` — ends the container at the lease's expiry

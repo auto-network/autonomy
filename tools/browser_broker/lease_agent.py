@@ -73,10 +73,11 @@ AGENT_PID_FILE = Path("/tmp/lease/agent.pid")
 OPS = frozenset({
     "goto", "snapshot", "screenshot", "click", "fill", "type", "press",
     "wait", "url", "title", "text", "download", "tabs", "tab", "frames", "fetch",
-    "capture", "request", "inventory",
+    "capture", "request", "inventory", "evaluate",
 })
 #: Largest file ``fetch`` saves (bytes).
-MAX_FETCH_BYTES = 100 << 20
+#: Hosts whose app headers the lease remembers (memory quota).
+MAX_HEADER_ORIGINS = 2000
 
 #: A downloaded file's path on the lease agent: its 16-hex file id.
 _FILE_PATH_RE = re.compile(r"/files/([0-9a-f]{16})")
@@ -91,7 +92,10 @@ _FIELD_ROLES = ("textbox", "searchbox", "combobox", "spinbutton")
 
 ATTEMPT_MS = 500
 DEFAULT_TIMEOUT_MS = 30_000
-MAX_TIMEOUT_MS = 60_000
+#: Longest a command may hold the command thread (a resource bound).
+MAX_TIMEOUT_MS = 300_000
+#: Longest an evaluate may run.
+EVALUATE_MAX_MS = 30_000
 ABORT_WAIT_S = 1.0
 MAX_TEXT_CHARS = 200_000
 MAX_BODY_BYTES = 1 << 20
@@ -168,10 +172,22 @@ def parse_target(spec: Any) -> tuple[str, ...]:
 
     ``{"ref": "e3"}`` (from ``snapshot``), ``{"role": "button", "name": "Sign in"}``,
     ``{"label": "Email"}``, ``{"text": "Continue"}`` or ``{"css": "#main"}``.
-    CSS is always parsed by the CSS engine, never as another selector kind.
+    Any but ``ref`` may add ``"frame": {"url": ...} | {"name": ...}`` (from
+    ``frames``) to look inside that embedded frame. CSS is always parsed by
+    the CSS engine, never as another selector kind.
     """
     if not isinstance(spec, dict):
         raise BadRequest("target must be an object")
+    if "frame" in spec:
+        frame = spec["frame"]
+        if not isinstance(frame, dict) or len(frame) != 1 or not (
+                set(frame) <= {"url", "name"}) or not isinstance(next(iter(frame.values())), str):
+            raise BadRequest('frame must be {"url": ...} or {"name": ...}, from frames')
+        inner = parse_target({k: v for k, v in spec.items() if k != "frame"})
+        if inner[0] == "ref":
+            raise BadRequest("a ref already names its frame (f3e12); don't add frame")
+        kind, value = next(iter(frame.items()))
+        return ("frame", kind, value[:4096]) + inner
     keys = set(spec)
     if keys == {"ref"}:
         ref = _str(spec, "ref", limit=12)
@@ -189,8 +205,10 @@ def parse_target(spec: Any) -> tuple[str, ...]:
     raise BadRequest("target needs exactly one of ref, role+name, label, text or css")
 
 
-def validate_command(body: Any) -> tuple[str, dict]:
-    """``(op, args)`` with every argument checked, or BadRequest."""
+def validate_command(body: Any, quotas: "observe.Quotas | None" = None) -> tuple[str, dict]:
+    """``(op, args)`` with every argument checked, or BadRequest. *quotas* is
+    the lease's own (the lease agent passes them; the dashboard checks shape
+    with the defaults)."""
     if not isinstance(body, dict) or set(body) - {"op", "args"}:
         raise BadRequest("command must be {\"op\", \"args\"}")
     op = body.get("op")
@@ -203,7 +221,7 @@ def validate_command(body: Any) -> tuple[str, dict]:
         "goto": {"url", "timeout_ms"},
         "snapshot": set(),
         "screenshot": {"full_page"},
-        "click": {"target", "timeout_ms"},
+        "click": {"target", "x", "y", "timeout_ms"},
         "fill": {"target", "value", "timeout_ms"},
         "type": {"target", "text", "timeout_ms"},
         "press": {"target", "key", "timeout_ms"},
@@ -217,8 +235,10 @@ def validate_command(body: Any) -> tuple[str, dict]:
         "frames": set(),
         "fetch": {"url", "timeout_ms"},
         "capture": {"action", "prefix", "methods", "origin", "kinds", "capture", "since"},
-        "request": {"capture", "path", "method", "query", "body", "timeout_ms"},
+        "request": {"url", "origin", "path", "method", "query", "body", "body_text",
+                    "content_type", "timeout_ms"},
         "inventory": {"action", "since"},
+        "evaluate": {"expression", "frame", "timeout_ms"},
     }[op]
     extra = set(args) - allowed
     if extra:
@@ -234,6 +254,14 @@ def validate_command(body: Any) -> tuple[str, dict]:
         if not isinstance(full, bool):
             raise BadRequest("full_page must be a boolean")
         out["full_page"] = full
+    elif op == "click" and ("x" in args or "y" in args):
+        if "target" in args:
+            raise BadRequest("click takes a target or x and y, not both")
+        for axis in ("x", "y"):
+            value = args.get(axis)
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= 100_000:
+                raise BadRequest("x and y are page coordinates in CSS pixels, as in a screenshot")
+            out[axis] = float(value)
     elif op in {"click", "download"}:
         out["target"] = parse_target(args.get("target"))
     elif op == "fill":
@@ -270,17 +298,35 @@ def validate_command(body: Any) -> tuple[str, dict]:
     elif op == "text" and "target" in args:
         out["target"] = parse_target(args["target"])
     elif op == "fetch":
-        url = _str(args, "url", limit=4096)
-        if urlparse(url).scheme != "https":
-            raise BadRequest("fetch only accepts https URLs on the page's own origin")
+        # Kept for existing callers: a GET of one URL through the browser, as
+        # request {url}.
+        url = _str(args, "url", limit=16384)
+        if urlparse(url).scheme not in ("http", "https"):
+            raise BadRequest("fetch takes an http or https URL")
         out["url"] = url
     elif op in ("capture", "request", "inventory"):
         try:
             out.update(observe.parse_capture_args(args) if op == "capture"
                        else observe.parse_inventory_args(args) if op == "inventory"
-                       else observe.parse_request_args(args))
+                       else observe.parse_request_args(args, quotas or observe.Quotas()))
         except observe.ObserveError as exc:
             raise BadRequest(str(exc)) from None
+    elif op == "evaluate":
+        # Runs in the page's own context: the agent sees the page as the
+        # signed-in operator does (operator, 2026-10-28). What stays
+        # protected is the credential itself, and every command, this one
+        # included, is refused while the lease is locked for sign-in.
+        out["expression"] = _str(args, "expression", limit=1 << 20)
+        # Shorter than a sign-in, which reloads the page anyway (a fresh
+        # document ends whatever a script left running).
+        if out["timeout_ms"] > EVALUATE_MAX_MS:
+            raise BadRequest(f"evaluate's timeout_ms is at most {EVALUATE_MAX_MS}")
+        if "frame" in args:
+            frame = args["frame"]
+            if not isinstance(frame, dict) or len(frame) != 1 or not (set(frame) <= {"url", "name"}) \
+                    or not isinstance(next(iter(frame.values())), str):
+                raise BadRequest('frame must be {"url": ...} or {"name": ...}, from frames')
+            out["frame"] = next(iter(frame.items()))
     elif op == "tab":
         given = [k for k in ("index", "target_id") if k in args]
         if len(given) != 1:
@@ -636,6 +682,16 @@ class LeaseAgent(BrowserController):
         #: The operator's response rules, origin -> [rule]; the dashboard
         #: sends the current set with every capture and request command.
         self._rules: dict = {}
+        #: Memory and disk quotas, set at launch (observe.Quotas).
+        self._quotas = observe.Quotas.from_env(os.environ)
+        #: The newest app headers per https host, learned from what the page
+        #: sends; never returned (credentials).
+        self._headers: dict = {}
+        #: When the lease was locked: [start, end or None]. No request body is
+        #: recorded from a request started inside one (credentials).
+        self._lock_spans: list = []
+        #: Lease files kept by capture and request, id -> size (disk quota).
+        self._files: dict = {}
 
     # browser lifecycle
 
@@ -805,9 +861,14 @@ class LeaseAgent(BrowserController):
     def set_locked(self, locked: bool) -> dict:
         """Lock refuses every new command; locking also stops the running one."""
         if locked:
+            if not self._locked.is_set():
+                self._lock_spans.append([time.time(), None])
+                del self._lock_spans[:-1000]
             self._locked.set()
             stopped = self.abort()
         else:
+            if self._lock_spans and self._lock_spans[-1][1] is None:
+                self._lock_spans[-1][1] = time.time()
             # Handing control back: the next command follows the operator's
             # visible tab (resolved on the command thread, Playwright's own).
             self._follow_visible.set()
@@ -903,6 +964,12 @@ class LeaseAgent(BrowserController):
     def _locator(self, target: tuple):
         page = self._need_page()
         kind = target[0]
+        if kind == "frame":
+            _, by, value = target[:3]
+            frame = next((f for f in page.frames if (f.url if by == "url" else f.name) == value), None)
+            if frame is None:
+                raise CommandError(f"no frame with that {by} (see frames)")
+            return self._locator_in(frame, target[3:])
         if kind == "ref":
             return page.locator(f"aria-ref={target[1]}")
         if kind == "css":
@@ -910,6 +977,26 @@ class LeaseAgent(BrowserController):
         if kind == "role":
             return self._semantic_locator(page, "role", target[2], target[1])
         return self._semantic_locator(page, kind, target[1])
+
+    def _locator_in(self, frame, target: tuple):
+        kind = target[0]
+        if kind == "css":
+            return frame.locator(f"css={target[1]}").first
+        if kind == "role":
+            return self._semantic_locator(frame, "role", target[2], target[1])
+        return self._semantic_locator(frame, kind, target[1])
+
+    def _click_at(self, page, x: float, y: float) -> None:
+        """Move the pointer along a path to (x, y) and press, as a person
+        would: the same pacing as an element click."""
+        start = self._pointer.get(id(page)) or (random.uniform(200, 900), random.uniform(150, 600))
+        for px, py in pointer_path(start, (x, y)):
+            page.mouse.move(px, py)
+            _pause(*MOVE_STEP_S)
+        self._pointer[id(page)] = (x, y)
+        page.mouse.down()
+        _pause(*BUTTON_HOLD_S)
+        page.mouse.up()
 
     @classmethod
     def _field_key(cls, line):
@@ -1089,10 +1176,13 @@ class LeaseAgent(BrowserController):
         (the last submit starts the site's passkey sign-in), wait for the
         outcome; remove the authenticator on every path."""
         page = self._need_page()
-        frame = _login_frame(page, req)
-        if frame is None:
+        if _login_frame(page, req) is None:
             credentials.clear(); credential.clear()
             return {"authenticated": False, "reason": "origin"}
+        frame = self._fresh_login_document(page, req)
+        if frame is None:
+            credentials.clear(); credential.clear()
+            return {"authenticated": False, "reason": "fresh-document"}
         origin = req["frame"] or req["origin"]
         held = None
         handover = False
@@ -1187,6 +1277,9 @@ class LeaseAgent(BrowserController):
                 text = page.locator("body").inner_text()
             return text[:MAX_TEXT_CHARS]
         if op == "click":
+            if "x" in args:
+                self._click_at(page, args["x"], args["y"])
+                return {"clicked": True, "x": args["x"], "y": args["y"]}
             locator = self._locator(args["target"])
             self._human_click(page, locator, timeout)
             return {"clicked": True}
@@ -1224,11 +1317,13 @@ class LeaseAgent(BrowserController):
             return [{"name": f.name, "url": f.url} for f in page.frames
                     if f is not main and f.url and f.url != "about:blank"][:50]
         if op == "fetch":
-            return self._fetch(page, args, timeout)
+            return self._request(page, {"url": args["url"], "method": "GET"}, timeout)
         if op == "capture":
             return self._capture(page, args)
         if op == "inventory":
             return self._inventory_op(args)
+        if op == "evaluate":
+            return self._evaluate(page, args, timeout)
         if op == "request":
             return self._request(page, args, timeout)
         raise CommandError(f"unknown operation: {op}")  # unreachable after validation
@@ -1250,6 +1345,23 @@ class LeaseAgent(BrowserController):
 
     def _step_targets(self, step: dict) -> list:
         return [f["target"] for f in step["fields"]] + step["check"] + [step["submit"]]
+
+    def _fresh_login_document(self, page, req: dict):
+        """Reload the sign-in page before any secret is typed, and wait until
+        the login's frame and every first-step target are back. A fresh
+        document ends whatever an earlier page script left running (a key
+        listener, a field poll, a fetch wrapper), so nothing the agent
+        planted with ``evaluate`` sees the credential (coordinator review,
+        2026-10-28). The frame, or None when the form doesn't come back."""
+        page.reload(wait_until="domcontentloaded", timeout=30_000)
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            frame = _login_frame(page, req)
+            if frame is not None and all(self._login_target(frame, spec).count() == 1
+                                         for spec in self._step_targets(req["steps"][0])):
+                return frame
+            page.wait_for_timeout(250)
+        return None
 
     def login_check(self, req: dict) -> dict:
         """The page is on the login's exact HTTPS origin and every target of
@@ -1345,10 +1457,13 @@ class LeaseAgent(BrowserController):
         page = self._need_page()
         origin = req["origin"]
         handover = False
-        frame = _login_frame(page, req)
-        if frame is None:
+        if _login_frame(page, req) is None:
             credentials.clear()
             return {"authenticated": False, "reason": "origin"}
+        frame = self._fresh_login_document(page, req)
+        if frame is None:
+            credentials.clear()
+            return {"authenticated": False, "reason": "fresh-document"}
         # Field, form-action and frame checks run against the frame's origin;
         # the page itself must stay on the record's origin throughout.
         origin = req["frame"] or req["origin"]
@@ -1528,70 +1643,77 @@ class LeaseAgent(BrowserController):
                 "size": destination.stat().st_size, "sha256": digest.hexdigest()}
 
 
-    def _fetch(self, page, args: dict, timeout: int) -> dict:
-        """GET one exact URL on the page's own HTTPS origin through the
-        browser's signed-in context and save the bytes as a file, like a
-        download. For documents a site shows inline (an iframe PDF) that never
-        raise a download event. The caller receives no cookies or headers."""
-        url = args["url"]
-        page_origin = exact_origin(page.url)
-        if page_origin is None or not same_https_origin(url, page_origin):
-            raise CommandError("fetch is limited to the page's own https origin")
-        response = page.request.get(url, timeout=timeout, max_redirects=0)
-        if not 200 <= response.status < 300:
-            raise CommandError(f"fetch returned HTTP {response.status}")
-        body = response.body()
-        if len(body) > MAX_FETCH_BYTES:
-            raise CommandError("fetched file is too large")
-        file_id = secrets.token_hex(8)
-        destination = self.download_dir / file_id
-        destination.write_bytes(body)
-        return {"file": file_id, "content_type": response.headers.get("content-type", "")[:100],
-                "size": len(body), "sha256": hashlib.sha256(body).hexdigest()}
-
-
-    # response capture and same-origin GET requests (observe.py)
+    # capture, request and inventory (observe.py)
 
     def _observing(self) -> bool:
         return (any(c.active for c in self._captures.values()) or bool(self._pending)
                 or bool(self._inventory and self._inventory.active) or bool(self._inventory_pending))
 
+    def _locked_at(self, at: float) -> bool:
+        """Whether the lease was locked (secure sign-in, or the operator in
+        control) at *at*: a password is typed only then."""
+        if self._locked.is_set():
+            return True
+        return any(start <= at <= (end if end is not None else at) for start, end in self._lock_spans)
+
     def _on_finished(self, request) -> None:
         """Playwright's requestfinished event (dispatched on the command
-        thread): queue a match for _drain. Nothing here calls back into the
-        browser."""
-        inventory = self._inventory if self._inventory and self._inventory.active else None
-        if not self._captures and inventory is None:
-            return
+        thread). Learns the app's headers for the request's host, and queues
+        the request for captures and the inventory; bodies are read in
+        _drain. Nothing here calls back into the browser."""
         try:
             url, method = request.url, request.method
-            if self._own_requests.pop(url, None) is not None:
-                return
         except Exception:
             return
+        if self._own_requests.pop(url, None) is not None:
+            return                  # the agent's own request: neither learned from nor recorded
+        origin = observe.https_origin(url)
+        if origin is not None:
+            self._learn_headers(request, origin, url)
+        try:
+            raw = float((request.timing or {}).get("startTime") or 0)
+            started = raw / 1000 if raw > 0 else time.time()
+        except Exception:
+            started = time.time()
+        locked = self._locked_at(started)
+        inventory = self._inventory if self._inventory and self._inventory.active else None
         if inventory is not None and observe.any_origin(url) is not None:
-            if len(self._inventory_pending) >= observe.MAX_PENDING:
+            if len(self._inventory_pending) >= observe.MAX_PENDING:     # memory quota
                 inventory.dropped += 1
             else:
                 self._inventory_pending.append((request, time.time()))
-        try:
-            origin, path = observe.https_origin(url), urlparse(url).path or "/"
-        except Exception:
+        if origin is None or not self._captures:
             return
-        if origin is None:
-            return
+        path = urlparse(url).path or "/"
         for capture in self._captures.values():
             if capture.matches(origin, path, method, url):
-                if len(self._pending) >= observe.MAX_PENDING:
+                if len(self._pending) >= observe.MAX_PENDING:           # memory quota
                     capture.dropped += 1
                     continue
-                self._pending.append((capture, request, time.time()))
+                self._pending.append((capture, request, time.time(), locked))
+
+    def _learn_headers(self, request, origin: str, url: str) -> None:
+        """The newest app headers sent to *origin*, kept here only; no reply
+        carries them (credentials)."""
+        try:
+            sent = request.headers or {}
+            referrer = sent.get("referer")
+            page_origin = observe.https_origin(sent.get("origin") or "") or \
+                observe.https_origin(referrer or "")
+            headers = observe.request_headers(sent)
+        except Exception:
+            return
+        if origin not in self._headers and len(self._headers) >= MAX_HEADER_ORIGINS:  # memory quota
+            return
+        self._headers[origin] = observe.HeaderSource(
+            headers=headers, url=url, at=time.time(), page_origin=page_origin,
+            referrer=referrer if referrer and observe.https_origin(referrer) == page_origin else None)
 
     def _pump(self) -> None:
-        """While a capture is active and no command runs, let Playwright
-        deliver the browser's events (a response the operator's click caused)
-        and read the matching bodies. A client-side wait: no page script, no
-        request to the page."""
+        """While a capture or inventory is active and no command runs, let
+        Playwright deliver the browser's events (a response the operator's
+        click caused) and read the matching bodies. A client-side wait: no
+        page script, no request to the page."""
         if not self._observing():
             return
         page = self.page
@@ -1619,18 +1741,18 @@ class LeaseAgent(BrowserController):
             except Exception:
                 continue
         pending, self._pending = self._pending, []
-        for capture, request, at in pending:
-            if len(capture.entries) >= observe.MAX_ENTRIES:
+        for capture, request, at, locked in pending:
+            if len(capture.entries) >= self._quotas.entries:                 # memory quota
                 capture.active = False
                 capture.dropped += 1
                 continue
-            entry = self._record(capture, request, at)
+            entry = self._record(capture, request, at, locked)
             if entry is not None:
                 capture.entries.append(entry)
 
-    def _record(self, capture, request, at: float) -> Optional[dict]:
+    def _record(self, capture, request, at: float, locked: bool = False) -> Optional[dict]:
         """One finished request as a capture entry, or None when its response
-        is not a kind the capture records (only the response says)."""
+        is not a kind the capture records."""
         try:
             response = request.response()
         except Exception:
@@ -1638,49 +1760,44 @@ class LeaseAgent(BrowserController):
         if response is None:
             return None
         content_type = (response.headers or {}).get("content-type", "")
-        if observe.content_kind(content_type) not in capture.kinds:
+        if not capture.wants(content_type, getattr(request, "resource_type", "")):
             return None
         url, method = request.url, request.method
+        path = urlparse(url).path or "/"
         entry: dict = {"entry": len(capture.entries), "method": method, "url": url,
-                       "status": response.status, "content_type": content_type[:100],
+                       "status": response.status, "content_type": content_type[:200],
                        "at": round(at, 3)}
-        # The app's own headers for this host and prefix, from any method (a
-        # GraphQL host may only ever see POST), newest wins. Kept here only;
-        # no reply carries them.
-        try:
-            sent = request.headers or {}
-            referrer = sent.get("referer")
-            page_origin = observe.https_origin(sent.get("origin") or "") or \
-                observe.https_origin(referrer or "")
-            capture.source = observe.HeaderSource(
-                headers=observe.request_headers(sent),
-                referrer=referrer if referrer and observe.https_origin(referrer) == page_origin
-                else None, url=url, at=at, page_origin=page_origin)
-        except Exception:
-            pass
+        entry["request_body"] = self._request_body(request, capture.origin, path, locked)
         # A range-served response (206, or any Content-Range) is one piece of
         # the file, not the original: say so rather than keep a fragment.
         if response.status == 206 or "content-range" in {k.lower() for k in (response.headers or {})}:
             return {**entry, "complete": False, "reason": "partial-content"}
         try:
-            # The body's size on the wire, before reading it into memory.
-            wire = (request.sizes() or {}).get("responseBodySize", 0)
-        except Exception:
-            wire = 0
-        if wire > observe.MAX_BODY_BYTES:
-            return {**entry, "size": wire, "complete": False, "reason": "too-large"}
-        try:
             body = response.body()
         except Exception:
             return {**entry, "complete": False, "reason": "body-unavailable"}
-        return {**entry, **self._keep(body, entry["content_type"], limit=observe.MAX_BODY_BYTES,
-                                      origin=capture.origin, path=urlparse(url).path or "/")}
+        return {**entry, **self._keep(body, origin=capture.origin, path=path)}
 
-    def _keep(self, body: bytes, content_type: str, *, limit: int, origin: str, path: str) -> dict:
-        """Save *body* as a file, or say why not (too large, out of budget,
-        withheld by the operator's rule for this route). A matching remove
-        rule deletes exactly its fields first and says which. Every kept body
-        counts toward the lease's capture-and-request budget."""
+    def _request_body(self, request, origin: str, path: str, locked: bool) -> Optional[dict]:
+        """The body the page sent, as a lease file under the operator's rules;
+        None when it sent none. Never while the lease was locked (credentials:
+        secure sign-in or the operator typing a password)."""
+        if locked:
+            return {"complete": False, "reason": "locked"}
+        try:
+            body = request.post_data_buffer
+        except Exception:
+            return {"complete": False, "reason": "body-unavailable"}
+        if not body:
+            return None
+        kept = self._keep(body, origin=origin, path=path)
+        kept.pop("removed", None) if not kept.get("removed") else None
+        return kept
+
+    def _keep(self, body: bytes, *, origin: str, path: str) -> dict:
+        """Save *body* as a lease file, or say why not: withheld by the
+        operator's rule for this route, or a memory/disk quota. A remove rule
+        deletes exactly its fields first and says which."""
         applied: dict = {}
         rule = observe.rule_for(self._rules.get(origin, []), path)
         if rule is not None:
@@ -1689,15 +1806,52 @@ class LeaseAgent(BrowserController):
             if body is None:
                 return {"complete": False, "reason": "withheld-by-rule", **applied}
             applied["removed"] = removed
-        if len(body) > limit:
+        if len(body) > self._quotas.body_bytes:                             # disk quota
             return {"size": len(body), "complete": False, "reason": "too-large"}
-        if self._captured_bytes + len(body) > observe.MAX_TOTAL_BYTES:
-            return {"size": len(body), "complete": False, "reason": "capture-storage-full"}
+        if self._captured_bytes + len(body) > self._quotas.total_bytes:     # disk quota
+            return {"size": len(body), "complete": False, "reason": "storage-full"}
         file_id = secrets.token_hex(8)
         (self.download_dir / file_id).write_bytes(body)
+        self._files[file_id] = len(body)
         self._captured_bytes += len(body)
         return {"file": file_id, "size": len(body), "sha256": hashlib.sha256(body).hexdigest(),
                 "complete": True, **applied}
+
+    def delete_file(self, file_id: str) -> bool:
+        """Delete a lease file and free its share of the disk quota."""
+        path = self.download_dir / file_id
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            return False
+        self._captured_bytes = max(0, self._captured_bytes - self._files.pop(file_id, 0))
+        return True
+
+    def _evaluate(self, page, args: dict, timeout: int) -> dict:
+        """Run the agent's expression in the page's own context (or a named
+        frame's), await it, and return its JSON value; a value larger than
+        the body quota comes back as a lease file."""
+        target = page
+        if "frame" in args:
+            by, value = args["frame"]
+            target = next((f for f in page.frames if (f.url if by == "url" else f.name) == value), None)
+            if target is None:
+                raise CommandError(f"no frame with that {by} (see frames)")
+        try:
+            value = target.evaluate(_PAGE_EVALUATE, [args["expression"], max(1000, timeout - 1000)],
+                                    isolated_context=False)
+        except Exception as exc:
+            self._check_abort()
+            raise CommandError(f"evaluate failed: {_error_text(exc)[:500]}") from None
+        self._check_abort()
+        if isinstance(value, dict) and value.get("__timed_out__"):
+            raise CommandError(f"evaluate timed out after {timeout - 1000} ms")
+        text = json.dumps(value, ensure_ascii=False)
+        if len(text.encode()) <= 256 << 10:
+            return {"value": value}
+        kept = self._keep(text.encode(), origin="", path="")
+        return {"file": kept.get("file"), "size": kept.get("size"), "sha256": kept.get("sha256"),
+                "complete": kept.get("complete"), **({"reason": kept["reason"]} if "reason" in kept else {})}
 
     def _inventory_op(self, args: dict) -> dict:
         """Start (or restart) the lease's one request inventory, list it, or
@@ -1719,12 +1873,10 @@ class LeaseAgent(BrowserController):
             origin = args.get("origin") or observe.https_origin(page.url)
             if origin is None:
                 raise CommandError("capture needs an origin, or the selected tab on an https page")
-            if sum(c.active for c in self._captures.values()) >= observe.MAX_CAPTURES:
-                raise CommandError(f"at most {observe.MAX_CAPTURES} active captures per lease; "
-                                   "stop one first")
             self._capture_seq += 1
             capture = observe.Capture(id=f"c{self._capture_seq}", origin=origin,
-                                      prefix=args["prefix"], methods=tuple(args["methods"]),
+                                      prefix=args["prefix"],
+                                      methods=tuple(args.get("methods", observe.METHODS)),
                                       started_at=time.time(), kinds=tuple(args.get("kinds", ["json"])))
             self._captures[capture.id] = capture
             return {"capture": capture.id, "origin": origin, "prefix": capture.prefix,
@@ -1738,52 +1890,59 @@ class LeaseAgent(BrowserController):
         return capture.describe(args["since"])
 
     def _request(self, page, args: dict, timeout: int) -> dict:
-        """Send *method* *path* (under the capture's prefix, on the capture's
-        origin), with an optional JSON body, from inside the page that sent
-        the app's headers, carrying those headers. The page's own fetch, so
-        the browser adds its cookies and its own headers as it does for the
-        app; nothing in the page is changed."""
+        """Send one request from inside the selected page, the way its app
+        does: the page's own fetch, so the browser adds its cookies and its
+        own headers. The app's headers learned for that host ride along only
+        when the selected page is the one that sent them (credentials), and
+        then a redirect is not followed (it could carry them to another
+        host); without them, redirects are followed as the browser does."""
         self._drain()
-        capture = self._captures.get(args["capture"])
-        if capture is None:
-            raise CommandError("no such capture (see capture start)")
-        if not observe.under(args["path"], capture.prefix):
-            raise CommandError(f"path must be under the capture's prefix {capture.prefix}")
-        source = capture.source
-        if source is None:
-            raise CommandError("no-headers-yet: the page has not loaded anything under "
-                               f"{capture.prefix} since the capture started; let it load "
-                               "(navigate or click as a person would), then retry")
-        # The fetch runs in the selected page's realm, where that page's
-        # scripts could read the headers: only the page the app sent them
-        # from may hold them.
-        if source.page_origin is None or observe.https_origin(page.url) != source.page_origin:
-            raise CommandError("the selected tab is not on the page that sent these headers ("
-                               f"{source.page_origin or 'unknown'}); select that tab (see tabs)")
-        url = observe.build_url(capture.origin, args["path"], args["query"])
+        if "url" in args:
+            url = args["url"]
+        else:
+            origin = args.get("origin") or observe.https_origin(page.url)
+            if origin is None:
+                raise CommandError("request needs an origin or url, or the selected tab on an https page")
+            url = observe.build_url(origin, args["path"], args.get("query"))
+        origin = observe.https_origin(url)
         method, body_text = args.get("method", "GET"), args.get("body")
-        headers = dict(source.headers)
+        source = self._headers.get(origin) if origin else None
+        app_headers = bool(source and source.page_origin
+                           and observe.https_origin(page.url) == source.page_origin)
+        headers = dict(source.headers) if app_headers else {}
         if body_text is not None:
-            headers["content-type"] = "application/json"
+            headers["content-type"] = args.get("content_type", "application/json")
+        referrer = (source.referrer if app_headers else None) or page.url
         now = time.time()
         self._own_requests = {u: t for u, t in self._own_requests.items() if now - t < 120}
         self._own_requests[url] = now
+
+        def started_from(response) -> bool:
+            req = response.request
+            while req is not None:
+                if req.url == url and req.method == method:
+                    return True
+                req = req.redirected_from
+            return False
+
+        page_ms = max(1000, timeout - 1000)
         try:
             # The page's fetch carries its own deadline (AbortSignal.timeout),
             # a second short of the command's: Playwright's timeout bounds only
             # the wait for the response, not the evaluate, so a stream or a
             # long-poll would otherwise hold the command thread for good.
-            page_ms = max(1000, timeout - 1000)
-            with page.expect_response(lambda r: r.url == url and r.request.method == method,
-                                      timeout=timeout) as waited:
-                outcome = page.evaluate(_PAGE_FETCH, [url, method, headers, body_text,
-                                                      source.referrer or page.url, page_ms])
+            with page.expect_response(
+                    lambda r: started_from(r) and not (300 <= r.status < 400 and not app_headers),
+                    timeout=timeout) as waited:
+                outcome = page.evaluate(_PAGE_FETCH, [url, method, headers, body_text, referrer,
+                                                      page_ms, "manual" if app_headers else "follow"])
                 if outcome.get("timed_out"):
                     raise CommandError(f"request timed out after {page_ms} ms; the response "
                                        "did not finish (a stream or long-poll is not supported)")
             response = waited.value
             if outcome.get("redirected"):
-                raise CommandError("the site answered with a redirect; not followed")
+                raise CommandError("the site answered with a redirect, which isn't followed while "
+                                   "the app's headers are attached (they could go to another host)")
             body = response.body()
         except CommandError:
             raise
@@ -1791,23 +1950,27 @@ class LeaseAgent(BrowserController):
             self._check_abort()  # stopped by the operator taking control, not a failure
             raise CommandError(f"request failed: {_error_text(exc)[:200]}") from None
         self._check_abort()
-        reply = {"url": url, "method": method, "status": response.status,
-                 "content_type": (response.headers or {}).get("content-type", "")[:100],
-                 "headers_age_s": round(time.time() - source.at, 1)}
-        return {**reply, **self._keep(body, reply["content_type"], limit=MAX_FETCH_BYTES,
-                                      origin=capture.origin, path=args["path"])}
+        final = response.url
+        final_origin = observe.https_origin(final) or observe.any_origin(final) or ""
+        reply = {"url": final, "method": method, "status": response.status,
+                 "content_type": (response.headers or {}).get("content-type", "")[:200],
+                 "app_headers": app_headers}
+        if app_headers:
+            reply["headers_age_s"] = round(time.time() - source.at, 1)
+        if final != url:
+            reply["requested_url"] = url
+        return {**reply, **self._keep(body, origin=final_origin, path=urlparse(final).path or "/")}
 
 
-#: The page-side request: the page's own fetch with the app's headers (and
-#: the agent's JSON body, when it sends one), reading the body so the
-#: response completes; Playwright reads the bytes. Redirects are not
-#: followed. One deadline covers the headers and the whole body: a response
-#: that never ends is cut off and reported, never waited on. Runs in
-#: patchright's isolated world (no page globals touched).
-_PAGE_FETCH = """async ([url, method, headers, body, referrer, ms]) => {
+#: The page-side request: the page's own fetch with the app's headers (when
+#: attached) and the agent's body, reading the body so the response
+#: completes; Playwright reads the bytes. One deadline covers the headers and
+#: the whole body: a response that never ends is cut off and reported, never
+#: waited on. Runs in patchright's isolated world (no page globals touched).
+_PAGE_FETCH = """async ([url, method, headers, body, referrer, ms, redirect]) => {
   const signal = AbortSignal.timeout(ms);
   try {
-    const init = {method, headers, credentials: "include", referrer, redirect: "manual", signal};
+    const init = {method, headers, credentials: "include", referrer, redirect, signal};
     if (body !== null) init.body = body;
     const response = await fetch(url, init);
     if (response.type === "opaqueredirect") return {redirected: true};
@@ -1816,6 +1979,23 @@ _PAGE_FETCH = """async ([url, method, headers, body, referrer, ms]) => {
   } catch (error) {
     if (signal.aborted) return {timed_out: true};
     throw error;
+  }
+}"""
+
+
+#: The page-side evaluation: the agent's expression as an async function
+#: body when it holds a `return`, else as an expression, awaited, against a
+#: deadline so a promise that never settles can't hold the command thread.
+_PAGE_EVALUATE = """async ([source, ms]) => {
+  const run = /\\breturn\\b/.test(source)
+    ? new Function("return (async () => {" + source + "\\n})()")
+    : new Function("return (async () => (" + source + "\\n))()");
+  let timer;
+  const deadline = new Promise(resolve => { timer = setTimeout(() => resolve({__timed_out__: true}), ms); });
+  try {
+    return await Promise.race([run(), deadline]);
+  } finally {
+    clearTimeout(timer);
   }
 }"""
 
@@ -1904,6 +2084,18 @@ class LeaseHandler(BaseHTTPRequestHandler):
         report = self.agent.health()
         self._json(200 if report["healthy"] else 503, report)
 
+    def do_DELETE(self) -> None:
+        """Delete a lease file the caller has fetched, freeing its share of
+        the lease's disk quota."""
+        if not self._authorized():
+            return
+        match = _FILE_PATH_RE.fullmatch(self.path)
+        if not match:
+            return self._json(404, {"error": "not found"})
+        if not self.agent.delete_file(match.group(1)):
+            return self._json(404, {"error": "no such file"})
+        return self._json(200, {"deleted": True})
+
     def do_POST(self) -> None:
         if not self._authorized():
             return
@@ -1911,8 +2103,8 @@ class LeaseHandler(BaseHTTPRequestHandler):
             body = self._body()
             if self.path == "/command":
                 rules = body.pop("rules", None) if isinstance(body, dict) else None
-                op, args = validate_command(body)
-                if op in ("capture", "request") and rules is None:
+                op, args = validate_command(body, getattr(self.agent, "_quotas", None))
+                if op in ("capture", "request", "fetch") and rules is None:
                     # The operator's rules are the only protection on bodies:
                     # a dashboard that sends none is out of step with this image.
                     raise BadRequest("capture and request need the operator's rules from the "

@@ -1,21 +1,26 @@
-"""Passive response capture and same-origin GET requests for a lease (pure parts).
+"""Capture, request and inventory for a lease (the pure parts).
 
-The browser is the owner's own user agent, operated with an accessibility
-agent (see SKILL.md, "Whose browser this is"). These operations therefore
-watch what the site's own app already loads, and issue reads the way the app
-does, without changing the page: no request interception, no response
-mocking, no script installed in the page, no header the app did not send.
+The browser is the owner's own user agent, controlled by an agent (see
+SKILL.md, "Whose browser this is"). The governing contract (operator,
+2026-10-28): the agent has normal browser authority. The only limits here
+are the ones that keep credentials inside Chrome, and finite quotas on
+memory and disk; every other restriction was removed. Each remaining limit
+says which of the two it is.
 
-- ``capture`` records the JSON responses the page itself loads under one path
-  prefix of the page's origin (including loads the operator causes), and
-  learns the request headers the app sends there (an ``Authorization`` it
-  adds, its own ``x-``/vendor headers). Headers never leave the lease agent.
-- ``request`` GETs any path under a capture's prefix from inside the page,
-  with the headers the app most recently sent under that prefix. GET only.
+- ``capture`` records the responses the page itself loads from a named
+  host under a path prefix (``/`` for the whole host), of the kinds asked
+  for, with each call's request body. A request body is never recorded from
+  a request started while the lease was locked (secure sign-in, or the
+  operator in control), since a password is typed then; responses and the
+  inventory are recorded then as at any time, under the operator's rules.
+- ``request`` sends any method to any URL from inside the page, with the
+  headers the app last sent to that host, learned from what the page sends
+  (credentials: those headers never leave the lease agent, and are used only
+  from the page that sent them and only toward the host they came from).
+- ``inventory`` lists the routes the page calls, without bodies or headers.
 
-Bodies come back byte-identical. Request headers and cookies never leave the
-lease agent. Nothing is guessed: what a site's responses must not hand an
-agent is stated per site, explicitly (operator ruling 2026-10-28).
+Bodies come back as the site sent them, except where the operator's
+per-site response rules say otherwise. Nothing is guessed.
 
 This module has no Playwright dependency so it is unit-tested directly; the
 lease agent (lease_agent.py) wires it to the browser.
@@ -24,46 +29,68 @@ lease agent (lease_agent.py) wires it to the browser.
 from __future__ import annotations
 
 import json
+import posixpath
 import re
 from dataclasses import dataclass, field
 from typing import Any, Optional
-from urllib.parse import parse_qsl, quote, urlencode, urlsplit
+from urllib.parse import parse_qsl, quote, unquote, urlencode, urlsplit
 
-#: Captures one lease may hold, entries one capture keeps, entries per list.
-MAX_CAPTURES = 4
-MAX_ENTRIES = 500
 LIST_PAGE = 200
-#: Largest response body a capture keeps, and all captured bodies together.
-MAX_BODY_BYTES = 10 << 20
-MAX_TOTAL_BYTES = 256 << 20
-#: Responses waiting to be read before the oldest are dropped.
-MAX_PENDING = 1000
-CAPTURE_METHODS = ("GET", "POST")
-#: What a capture records, by response content type: JSON, or the original
-#: bytes of images and videos the page loads (operator ruling 2026-10-28).
-CAPTURE_KINDS = ("json", "image", "video")
-#: Methods `request` may send, and the largest JSON body it sends.
-REQUEST_METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE")
-MAX_REQUEST_BODY = 1 << 20
+#: Finished requests waiting to be read (memory quota).
+MAX_PENDING = 5000
+METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS")
+#: What a capture can record, by response content type; "any" is everything.
+CAPTURE_KINDS = ("json", "image", "video", "audio", "html", "text", "other", "any")
 
 
-def content_kind(content_type: str) -> Optional[str]:
-    """``json``, ``image`` or ``video`` for a response content type, else None."""
+@dataclass(frozen=True)
+class Quotas:
+    """Memory and disk quotas for one lease (the only non-credential limits).
+    The dashboard sets them from ``autonomy.browser.defaults`` at launch
+    (``BROWSER_CAPTURE_*``); deleting a file frees its share."""
+    body_bytes: int = 100 << 20          # one captured or requested body
+    total_bytes: int = 4 << 30           # every kept file of the lease
+    entries: int = 50_000                # entries one capture lists
+    request_body_bytes: int = 16 << 20   # a body the agent sends
+
+    @classmethod
+    def from_env(cls, env: dict) -> "Quotas":
+        def mb(name, default):
+            try:
+                value = int(env.get(name, ""))
+                return value << 20 if value > 0 else default
+            except ValueError:
+                return default
+        try:
+            entries = max(1, int(env.get("BROWSER_CAPTURE_ENTRIES", "")))
+        except ValueError:
+            entries = cls.entries
+        return cls(body_bytes=mb("BROWSER_CAPTURE_BODY_MB", cls.body_bytes),
+                   total_bytes=mb("BROWSER_CAPTURE_TOTAL_MB", cls.total_bytes),
+                   entries=entries,
+                   request_body_bytes=mb("BROWSER_REQUEST_BODY_MB", cls.request_body_bytes))
+
+
+def content_kind(content_type: str) -> str:
+    """The capture kind of a response content type."""
     kind = (content_type or "").split(";", 1)[0].strip().lower()
     if "json" in kind:
         return "json"
-    if kind.startswith("image/"):
-        return "image"
-    if kind.startswith("video/"):
-        return "video"
-    return None
+    if kind == "text/html" or kind == "application/xhtml+xml":
+        return "html"
+    for prefix, name in (("image/", "image"), ("video/", "video"), ("audio/", "audio"),
+                         ("text/", "text")):
+        if kind.startswith(prefix):
+            return name
+    return "other"
 
-_CAPTURE_ID_RE = re.compile(r"^c[0-9]{1,4}$")
+
+_CAPTURE_ID_RE = re.compile(r"^c[0-9]{1,6}$")
 
 #: Request headers the browser sets itself (the Fetch standard's forbidden
 #: names, plus sec-/proxy- prefixes and HTTP/2 pseudo-headers). A request
-#: from the page cannot set them, and must not try: the browser's own values
-#: are the normal ones.
+#: from the page cannot set them; the browser's own values are the normal
+#: ones.
 _BROWSER_HEADERS = frozenset({
     "accept-charset", "accept-encoding", "access-control-request-headers",
     "access-control-request-method", "connection", "content-length", "cookie", "cookie2",
@@ -72,15 +99,11 @@ _BROWSER_HEADERS = frozenset({
 })
 #: App headers that belong to one request, not to the app's session: cache
 #: validators and ranges (a replayed If-None-Match turns a read into an empty
-#: 304), a GET's content type, and per-request trace ids.
+#: 304), the content type (the agent's body sets its own) and trace ids.
 _PER_REQUEST_HEADERS = frozenset({
     "if-none-match", "if-modified-since", "if-match", "if-unmodified-since", "if-range",
     "range", "content-type", "traceparent", "tracestate", "baggage", "sentry-trace",
 })
-#: Characters a path may hold: RFC 3986 unreserved and sub-delims, ':', '@'
-#: and '/'. No '%': the server would decode an escape the checks here did not
-#: see (``%2e%2e``, ``to%6Ben``). Chrome sends such a path unchanged.
-_PATH_RE = re.compile(r"^/[A-Za-z0-9._~!$&'()*+,=:@/-]*$")
 
 
 class ObserveError(ValueError):
@@ -102,14 +125,16 @@ def https_origin(url: str) -> Optional[str]:
 
 def under(path: str, prefix: str) -> bool:
     """Whether *path* is *prefix* or below it, on a segment boundary
-    (``/api/conv`` does not cover ``/api/conversation_export``)."""
+    (``/api/conv`` does not cover ``/api/conversation_export``); ``/``
+    covers everything."""
     base = prefix.rstrip("/")
     return path == base or path.startswith(base + "/")
 
 
 def request_headers(headers: dict) -> dict:
     """The app's request headers a page fetch may send: everything except the
-    names the browser sets itself. Values are kept exactly."""
+    names the browser sets itself and one-request headers. Values are kept
+    exactly."""
     out = {}
     for name, value in (headers or {}).items():
         lower = str(name).lower()
@@ -133,19 +158,28 @@ def build_url(origin: str, path: str, query: Optional[dict]) -> str:
 
 
 def _check_path(value: Any, what: str) -> str:
-    if not isinstance(value, str) or not value.startswith("/") or len(value) > 2048:
-        raise ObserveError(f"{what} must be a path starting with / (at most 2048 characters)")
-    if not _PATH_RE.fullmatch(value) or re.search(r"(^|/)\.{1,2}(/|$)", value) or "//" in value:
-        raise ObserveError(f"{what} may hold only letters, digits, / and -._~!$&'()*+,=:@ "
-                           "(no ;, %-escapes, ?, #, whitespace, // or . / .. segments)")
+    """A URL path as the agent writes it. Any characters a URL path can hold
+    (the browser sends it as written); not a query (``?``) or fragment
+    (``#``), which have their own places."""
+    if not isinstance(value, str) or not value.startswith("/") or len(value) > 8192:
+        raise ObserveError(f"{what} must be a path starting with /")
+    if re.search(r"[\s?#]", value):
+        raise ObserveError(f"{what} can't hold whitespace, ? or #: put the query in query")
     return value
 
 
+def _check_origin(value: Any) -> str:
+    origin = https_origin(value) if isinstance(value, str) else None
+    if origin is None or origin != value.rstrip("/"):
+        raise ObserveError("origin must be an https origin such as https://api.example")
+    return origin
+
+
 def parse_capture_args(args: dict) -> dict:
-    """``capture`` arguments: start {prefix, methods?, origin?}, list {capture,
-    since?}, stop {capture}. ``origin`` is the https host whose responses to
-    record (the page's own when omitted): a site's app often loads its data
-    from another host."""
+    """``capture`` arguments: start {prefix, origin?, methods?, kinds?}, list
+    {capture, since?}, stop {capture}. ``origin`` is the https host whose
+    responses to record (the selected page's own when omitted); ``prefix``
+    ``/`` covers the whole host."""
     action = args.get("action")
     allowed = {"start": {"action", "prefix", "methods", "origin", "kinds"},
                "list": {"action", "capture", "since"},
@@ -157,21 +191,17 @@ def parse_capture_args(args: dict) -> dict:
         raise ObserveError(f"capture {action} does not take {sorted(extra)}")
     out: dict = {"action": action}
     if action == "start":
-        out["prefix"] = _check_path(args.get("prefix"), "prefix")   # "/" covers the whole host
-        methods = args.get("methods", ["GET"])
-        if not isinstance(methods, list) or not methods or \
-                not all(m in CAPTURE_METHODS for m in methods):
-            raise ObserveError(f"methods must be a non-empty list drawn from {list(CAPTURE_METHODS)}")
+        out["prefix"] = _check_path(args.get("prefix"), "prefix")
+        methods = args.get("methods", list(METHODS))
+        if not isinstance(methods, list) or not methods or not all(m in METHODS for m in methods):
+            raise ObserveError(f"methods must be a non-empty list drawn from {list(METHODS)}")
         out["methods"] = sorted(set(methods))
         kinds = args.get("kinds", ["json"])
         if not isinstance(kinds, list) or not kinds or not all(k in CAPTURE_KINDS for k in kinds):
             raise ObserveError(f"kinds must be a non-empty list drawn from {list(CAPTURE_KINDS)}")
         out["kinds"] = sorted(set(kinds))
         if "origin" in args:
-            origin = https_origin(args["origin"]) if isinstance(args["origin"], str) else None
-            if origin is None or origin != args["origin"].rstrip("/"):
-                raise ObserveError("origin must be an https origin such as https://api.example")
-            out["origin"] = origin
+            out["origin"] = _check_origin(args["origin"])
         return out
     capture = args.get("capture")
     if not isinstance(capture, str) or not _CAPTURE_ID_RE.fullmatch(capture):
@@ -185,37 +215,63 @@ def parse_capture_args(args: dict) -> dict:
     return out
 
 
-def parse_request_args(args: dict) -> dict:
-    """``request`` arguments: {capture, path, method?, query?, body?}. Any
-    method; ``body`` is JSON the agent writes (not for GET)."""
-    extra = set(args) - {"capture", "path", "method", "query", "body", "timeout_ms"}
+def parse_request_args(args: dict, quotas: Quotas = Quotas()) -> dict:
+    """``request`` arguments: {url} or {origin?, path, query?}, with method?,
+    and a body as JSON (``body``) or as text with its type (``body_text``,
+    ``content_type``). ``url`` is an absolute http(s) URL, query included."""
+    extra = set(args) - {"url", "origin", "path", "method", "query", "body", "body_text",
+                         "content_type", "timeout_ms"}
     if extra:
         raise ObserveError(f"request does not take {sorted(extra)}")
-    capture = args.get("capture")
-    if not isinstance(capture, str) or not _CAPTURE_ID_RE.fullmatch(capture):
-        raise ObserveError("capture must be an id that capture start returned")
-    path = _check_path(args.get("path"), "path")
     method = args.get("method", "GET")
-    if method not in REQUEST_METHODS:
-        raise ObserveError(f"method must be one of {list(REQUEST_METHODS)}")
-    query = args.get("query", {})
-    if not isinstance(query, dict) or len(query) > 64:
-        raise ObserveError("query must be an object of at most 64 keys")
-    for key, value in query.items():
-        if not isinstance(key, str) or not 0 < len(key) <= 128:
-            raise ObserveError("query keys must be strings of 1-128 characters")
-        if (value is not None and not isinstance(value, (str, int, bool))) \
-                or (isinstance(value, str) and len(value) > 2048):
-            raise ObserveError("query values must be strings (at most 2048), integers, "
-                               "booleans or null")
-    out = {"capture": capture, "path": path, "method": method, "query": dict(query)}
+    if method not in METHODS:
+        raise ObserveError(f"method must be one of {list(METHODS)}")
+    out: dict = {"method": method}
+    if "url" in args:
+        if {"origin", "path", "query"} & set(args):
+            raise ObserveError("give url, or origin/path/query, not both")
+        url = args["url"]
+        try:
+            parts = urlsplit(url) if isinstance(url, str) else None
+        except ValueError:
+            parts = None
+        if parts is None or parts.scheme not in ("http", "https") or not parts.hostname \
+                or len(url) > 16384:
+            raise ObserveError("url must be an absolute http or https URL")
+        out["url"] = url
+    else:
+        out["path"] = _check_path(args.get("path"), "path")
+        if "origin" in args:
+            out["origin"] = _check_origin(args["origin"])
+        query = args.get("query", {})
+        if not isinstance(query, dict):
+            raise ObserveError("query must be an object")
+        for key, value in query.items():
+            if not isinstance(key, str) or not key:
+                raise ObserveError("query keys must be non-empty strings")
+            if value is not None and not isinstance(value, (str, int, float, bool)):
+                raise ObserveError("query values must be strings, numbers, booleans or null")
+        out["query"] = dict(query)
+    if "body" in args and "body_text" in args:
+        raise ObserveError("give body (JSON) or body_text, not both")
     if "body" in args:
-        if method == "GET":
-            raise ObserveError("a GET has no body")
-        text = json.dumps(args["body"], ensure_ascii=False, separators=(",", ":"))
-        if len(text.encode()) > MAX_REQUEST_BODY:
-            raise ObserveError("body is larger than 1 MiB")
-        out["body"] = text
+        out["body"] = json.dumps(args["body"], ensure_ascii=False, separators=(",", ":"))
+        out["content_type"] = "application/json"
+    elif "body_text" in args:
+        if not isinstance(args["body_text"], str):
+            raise ObserveError("body_text must be a string")
+        out["body"] = args["body_text"]
+        content_type = args.get("content_type", "text/plain;charset=UTF-8")
+        if not isinstance(content_type, str) or not content_type or "\n" in content_type:
+            raise ObserveError("content_type must be a media type")
+        out["content_type"] = content_type
+    elif "content_type" in args:
+        raise ObserveError("content_type goes with body_text")
+    if "body" in out:
+        if method in ("GET", "HEAD"):
+            raise ObserveError(f"a {method} has no body")
+        if len(out["body"].encode()) > quotas.request_body_bytes:       # memory quota
+            raise ObserveError(f"body is larger than {quotas.request_body_bytes >> 20} MiB")
     return out
 
 
@@ -224,14 +280,15 @@ def parse_request_args(args: dict) -> dict:
 
 @dataclass
 class HeaderSource:
+    """The newest app headers sent to one host, kept in the lease agent only."""
     headers: dict
     referrer: Optional[str]
     url: str
     at: float
     #: The https origin of the page that sent these headers (from the
-    #: request's Origin or Referer). A request replays them only from a tab on
-    #: this same origin: the in-page fetch runs in that page's realm, where
-    #: its scripts could read them.
+    #: request's Origin or Referer). A request uses them only from a tab on
+    #: this same origin (credentials: the in-page fetch runs in that page's
+    #: realm, where another site's scripts could read them).
     page_origin: Optional[str] = None
 
 
@@ -246,20 +303,29 @@ class Capture:
     active: bool = True
     entries: list = field(default_factory=list)
     dropped: int = 0
-    #: The newest GET the app sent under the prefix: its headers and referrer.
-    source: Optional[HeaderSource] = None
 
     def matches(self, origin: str, path: str, method: str, url: str) -> bool:
         return (self.active and origin == self.origin and under(path, self.prefix)
                 and method in self.methods)
 
+    def wants(self, content_type: str, resource_type: str = "") -> bool:
+        """Whether this capture records a response: by the browser's own
+        resource type (what the page loaded it as) first, since some servers
+        send a non-standard content type (a bare ".jpg"), then by content
+        type."""
+        if "any" in self.kinds:
+            return True
+        by_resource = {"image": "image", "media": "video"}.get(resource_type or "")
+        if by_resource == "video" and content_kind(content_type) == "audio":
+            by_resource = "audio"
+        return (by_resource in self.kinds) or content_kind(content_type) in self.kinds
+
     def describe(self, since: int = 0) -> dict:
         page = self.entries[since:since + LIST_PAGE]
         return {"capture": self.id, "origin": self.origin, "prefix": self.prefix,
-                "methods": list(self.methods), "active": self.active,
+                "methods": list(self.methods), "kinds": list(self.kinds), "active": self.active,
                 "entries": page, "next": since + len(page), "total": len(self.entries),
-                "dropped": self.dropped,
-                "headers_learned": self.source is not None}
+                "dropped": self.dropped}
 
 
 # ── request inventory ────────────────────────────────────────────────────
@@ -383,8 +449,8 @@ def parse_response_rules(value: Any) -> list[dict]:
         if not isinstance(rule, dict) or set(rule) - {"path", "match", "action", "fields"}:
             raise ObserveError("a rule is {path, match?, action, fields?}")
         path, match, action = rule.get("path"), rule.get("match", "exact"), rule.get("action")
-        if not isinstance(path, str) or not path.startswith("/") or len(path) > 2048 or ";" in path:
-            raise ObserveError("a rule's path starts with / and has no ;")
+        if not isinstance(path, str) or not path.startswith("/") or len(path) > 2048:
+            raise ObserveError("a rule's path starts with /")
         if match not in ("exact", "prefix"):
             raise ObserveError('match is "exact" or "prefix"')
         if action not in RULE_ACTIONS:
@@ -401,20 +467,27 @@ def parse_response_rules(value: Any) -> list[dict]:
     return out
 
 
-def _rule_form(path: str) -> str:
-    """How a path is compared with a rule: lowercase, without a trailing
-    slash. Many servers route ``/ME`` and ``/me/`` to ``/me``; a rule must
-    hold for every form a server treats as the same route."""
-    lowered = path.lower()
-    return lowered.rstrip("/") or "/"
+def rule_form(path: str) -> str:
+    """How a path is compared with a rule: the route a server would see.
+    Percent-escapes decoded, ``;`` parameters cut from each segment, empty and
+    ``.`` segments dropped, ``..`` resolved, lowercase, no trailing slash.
+    Many servers route ``/ME``, ``/me/``, ``/me;x`` and ``/m%65`` to ``/me``;
+    a rule must hold for every one of them."""
+    for _ in range(3):
+        decoded = unquote(path)
+        if decoded == path:
+            break
+        path = decoded
+    segments = [segment.split(";", 1)[0] for segment in path.split("/")]
+    normal = posixpath.normpath("/" + "/".join(s for s in segments if s))
+    return normal.lower().rstrip("/") or "/"
 
 
 def rule_for(rules: list[dict], path: str) -> Optional[dict]:
-    """The first rule matching *path* (case-insensitive, trailing slash
-    ignored; ``;`` parameters cut off), else None."""
-    path = _rule_form(path.split(";", 1)[0])
+    """The first rule matching *path*, both compared in rule_form, else None."""
+    path = rule_form(path)
     for rule in rules or ():
-        target = _rule_form(rule["path"])
+        target = rule_form(rule["path"])
         if (target == path) if rule["match"] == "exact" else under(path, target):
             return rule
     return None

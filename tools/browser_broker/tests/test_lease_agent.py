@@ -25,21 +25,17 @@ def test_secret_check():
     assert not secret_ok("", "")  # an unset secret admits nobody
 
 
-def test_operation_list_is_exact_and_runs_no_script():
-    # tabs/tab joined 2026-10-04 by operator ruling: the agent has every page
-    # choice the operator has in the viewer. Still no script, cookies or CDP.
-    # frames/fetch joined 2026-10-04 (auto-mzxhb): find an inline document and
-    # GET it on the page's own origin; still no caller script, cookies or CDP.
-    # capture/request joined 2026-10-26 by operator ruling: watch the JSON the
-    # page itself loads, and GET under that prefix with the app's headers
-    # (observe.py). Still no caller script, cookies, headers or CDP.
-    # inventory joined 2026-10-28 by operator ruling (auto-g42vx): method,
-    # origin, generalized path and content type of the page's requests only.
+def test_operation_list_is_exact():
+    # The governing contract (operator, 2026-10-28): normal browser authority.
+    # evaluate runs the agent's JavaScript in the page's own context; what
+    # stays protected is the credential itself (no raw CDP, no init scripts,
+    # no cookie export command, and every command refused while the lease is
+    # locked for sign-in).
     assert OPS == {"goto", "snapshot", "screenshot", "click", "fill", "type", "press",
                    "wait", "url", "title", "text", "download", "tabs", "tab", "frames", "fetch",
-                   "capture", "request", "inventory"}
-    for op in ("eval", "evaluate", "script", "add_init_script", "cdp", "cookies",
-               "cookies_summary", "query", "fetch_url"):
+                   "capture", "request", "inventory", "evaluate"}
+    for op in ("eval", "script", "add_init_script", "cdp", "cookies", "cookies_summary", "query",
+               "fetch_url"):
         with pytest.raises(BadRequest):
             validate_command({"op": op, "args": {}})
 
@@ -281,16 +277,10 @@ def test_login_request_is_a_login_function_with_semantic_targets_on_https():
             lease_agent.parse_login_request(bad)
 
 
-def test_fetch_takes_one_https_url_and_frames_takes_nothing():
-    assert validate_command({"op": "fetch", "args": {"url": "https://a.example/doc.pdf"}})[1]["url"] \
-        == "https://a.example/doc.pdf"
-    for bad in ({"op": "fetch", "args": {"url": "http://a.example/x"}},
-                {"op": "fetch", "args": {"url": "file:///etc/passwd"}},
-                {"op": "fetch", "args": {}},
-                {"op": "frames", "args": {"url": "x"}}):
-        with pytest.raises(BadRequest):
-            validate_command(bad)
+def test_frames_takes_nothing():
     assert validate_command({"op": "frames"})[0] == "frames"
+    with pytest.raises(BadRequest):
+        validate_command({"op": "frames", "args": {"url": "x"}})
 
 
 # ── tab control (operator ruling 2026-10-04) ─────────────────────────────
@@ -589,35 +579,6 @@ def test_start_clears_a_stale_profile_lock(tmp_path, monkeypatch):
     assert not (profile / "SingletonCookie").is_symlink()
 
 
-def test_fetch_gets_only_the_pages_own_origin(tmp_path):
-    agent = lease_agent.LeaseAgent(profile_dir=tmp_path / "p", download_dir=tmp_path)
-    got = []
-
-    class Response:
-        status, headers = 200, {"content-type": "application/pdf"}
-
-        def body(self):
-            return b"%PDF-1.7 stand-in"
-
-    class Request:
-        def get(self, url, **kw):
-            got.append((url, kw.get("max_redirects")))
-            return Response()
-
-    class Page:
-        url = "https://www.eversource.com/billing/view"
-        request = Request()
-
-    saved = agent._fetch(Page(), {"url": "https://www.eversource.com/__ImageGrabber.axd?id=1"}, 5000)
-    assert got == [("https://www.eversource.com/__ImageGrabber.axd?id=1", 0)]
-    assert (tmp_path / saved["file"]).read_bytes() == b"%PDF-1.7 stand-in"
-    for url in ("https://evil.example/x", "https://www.eversource.com:8443/x"):
-        with pytest.raises(lease_agent.CommandError):
-            agent._fetch(Page(), {"url": url}, 5000)
-    assert len(got) == 1
-
-
-
 def test_origins_with_a_backslash_or_userinfo_are_refused():
     # WHATWG (Chrome) reads https://evil.example\@good.example/ as evil.example;
     # urlparse reads good.example. Neither form is ever acted on.
@@ -670,9 +631,63 @@ def test_capture_and_request_without_the_operators_rules_are_refused(server):
     with no rules applied."""
     base, agent, _ = server
     for body in ({"op": "capture", "args": {"action": "start", "prefix": "/v1/"}},
-                 {"op": "request", "args": {"capture": "c1", "path": "/v1/x"}}):
+                 {"op": "request", "args": {"path": "/v1/x"}},
+                 {"op": "fetch", "args": {"url": "https://a.example/x"}}):
         status, reply = _call(base, "POST", "/command", body)
         assert status == 400 and "rules" in reply["error"]
         status, _ = _call(base, "POST", "/command", {**body, "rules": {}})
         assert status == 200
-    assert agent.submitted == ["capture", "request"]
+    assert agent.submitted == ["capture", "request", "fetch"]
+
+
+def test_secure_sign_in_types_only_into_a_fresh_document(tmp_path, monkeypatch):
+    """Whatever an earlier evaluate left in the page (a key listener, a
+    field poll) dies with the old document before any secret is typed."""
+    agent = lease_agent.LeaseAgent(profile_dir=tmp_path / "p", download_dir=tmp_path)
+    order = []
+
+    class Locator:
+        def count(self):
+            return 1
+
+    class Frame:
+        url = "https://login.example/"
+
+        def is_detached(self):
+            return False
+
+    class Page:
+        url = "https://login.example/"
+        main_frame = Frame()
+        frames = [main_frame]
+
+        def reload(self, **kwargs):
+            order.append("reload")
+
+        def wait_for_timeout(self, ms):
+            pass
+
+    page = Page()
+    monkeypatch.setattr(agent, "_need_page", lambda: page)
+    monkeypatch.setattr(agent, "_login_target", lambda frame, spec: Locator())
+
+    def fill(page_, frame, origin, field, credentials):
+        order.append("fill")
+        return {"authenticated": False, "reason": "stop-here"}
+
+    monkeypatch.setattr(agent, "_fill_field", fill)
+    monkeypatch.setattr(agent, "login_cleanup", lambda: {"cleaned": True})
+    req = lease_agent.parse_login_request({
+        "origin": "https://login.example", "function": "form-fill-submit",
+        "args": {"fields": [{"target": {"kind": "name", "name": "password"},
+                             "value": {"secret": "password"}}],
+                 "submit": {"kind": "role", "role": "button", "name": "Sign in"}}})
+    agent.login_submit(req, {"password": "pw"})
+    assert order == ["reload", "fill"]
+
+
+def test_evaluate_is_bounded_well_below_a_sign_in():
+    assert validate_command({"op": "evaluate", "args": {"expression": "1", "timeout_ms": 30_000}})
+    with pytest.raises(BadRequest):
+        validate_command({"op": "evaluate", "args": {"expression": "1", "timeout_ms": 30_001}})
+
