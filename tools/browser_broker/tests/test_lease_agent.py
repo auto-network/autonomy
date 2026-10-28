@@ -33,7 +33,7 @@ def test_operation_list_is_exact():
     # locked for sign-in).
     assert OPS == {"goto", "snapshot", "screenshot", "click", "fill", "type", "press",
                    "wait", "url", "title", "text", "download", "tabs", "tab", "frames", "fetch",
-                   "capture", "request", "inventory", "evaluate"}
+                   "capture", "request", "inventory", "evaluate", "tab_new", "tab_close"}
     for op in ("eval", "script", "add_init_script", "cdp", "cookies", "cookies_summary", "query",
                "fetch_url"):
         with pytest.raises(BadRequest):
@@ -295,6 +295,11 @@ def test_frames_takes_nothing():
     {"op": "tab", "args": {"index": "1"}},
     {"op": "tab", "args": {"index": lease_agent.MAX_TABS}},
     {"op": "tab", "args": {"target_id": "abc; rm -rf /"}},
+    {"op": "tab_new", "args": {"url": "file:///etc/passwd"}},
+    {"op": "tab_new", "args": {"index": 0}},
+    {"op": "tab_close", "args": {"index": 0, "target_id": "A" * 32}},
+    {"op": "tab_close", "args": {"index": -1}},
+    {"op": "tab_close", "args": {"url": "https://a.example/"}},
 ])
 def test_malformed_tab_commands_are_refused(body):
     with pytest.raises(BadRequest):
@@ -306,6 +311,11 @@ def test_tab_commands_parse():
     assert validate_command({"op": "tab", "args": {"index": 2}})[1]["index"] == 2
     tid = "0123456789ABCDEF0123456789ABCDEF"
     assert validate_command({"op": "tab", "args": {"target_id": tid}})[1]["target_id"] == tid
+    assert "url" not in validate_command({"op": "tab_new"})[1]
+    assert validate_command({"op": "tab_new", "args": {"url": "https://a.example/"}})[1]["url"] \
+        == "https://a.example/"
+    assert validate_command({"op": "tab_close"})[0] == "tab_close"
+    assert validate_command({"op": "tab_close", "args": {"index": 1}})[1]["index"] == 1
 
 
 class _Frame:
@@ -339,6 +349,12 @@ class _Page:
 
     def on(self, event, handler):
         pass
+
+    def goto(self, url, **kwargs):
+        self.url = url
+
+    def close(self):
+        self.closed = True
 
 
 class _Session:
@@ -691,3 +707,45 @@ def test_evaluate_is_bounded_well_below_a_sign_in():
     with pytest.raises(BadRequest):
         validate_command({"op": "evaluate", "args": {"expression": "1", "timeout_ms": 30_001}})
 
+
+
+def test_tab_new_opens_selects_and_loads(tmp_path):
+    a = _Page("A" * 32, "https://a.example/", visible=True)
+    agent = _agent(tmp_path, [a], a)
+    opened = agent.new_tab({"url": "https://b.example/", "timeout_ms": 1000})
+    new = agent._context.pages[-1]
+    assert opened == {"index": 1, "target_id": new.tid, "url": "https://b.example/"}
+    assert agent.page is new and new.fronted
+
+
+def test_tab_close_closes_the_selected_tab_and_follows_the_visible_one(tmp_path):
+    a = _Page("A" * 32, "https://a.example/", visible=True)
+    b = _Page("B" * 32, "https://b.example/")
+    agent = _agent(tmp_path, [a, b], b)
+    result = agent.close_tab({})
+    assert b.closed and not a.closed
+    assert result == {"closed": True, "open": 1, "current_url": "https://a.example/"}
+    assert agent.page is a
+
+
+def test_tab_close_by_index_and_target_id(tmp_path):
+    a = _Page("A" * 32, "https://a.example/", visible=True)
+    b = _Page("B" * 32, "https://b.example/")
+    c = _Page("C" * 32, "https://c.example/")
+    agent = _agent(tmp_path, [a, b, c], a)
+    agent.close_tab({"index": 1})
+    assert b.closed
+    agent.close_tab({"target_id": "C" * 32})
+    assert c.closed and not a.closed
+    with pytest.raises(lease_agent.CommandError):
+        agent.close_tab({"index": 3})
+    with pytest.raises(lease_agent.CommandError):
+        agent.close_tab({"target_id": "D" * 32})
+
+
+def test_closing_the_last_tab_leaves_a_blank_one(tmp_path):
+    a = _Page("A" * 32, "https://a.example/", visible=True)
+    agent = _agent(tmp_path, [a], a)
+    result = agent.close_tab({})
+    assert a.closed
+    assert result["open"] == 1 and result["current_url"] == "about:blank"

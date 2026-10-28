@@ -65,7 +65,7 @@ DELETE /api/browser/leases/{lease}                release it
 ## Commands
 
 `goto snapshot screenshot click fill type press wait url title text download
-tabs tab frames fetch capture request inventory evaluate`, each `{"op": ...,
+tabs tab tab_new tab_close frames fetch capture request inventory evaluate`, each `{"op": ...,
 "args": {...}}`. You have normal browser authority over the operator's browser. The
 only limits are the ones that keep credentials inside Chrome (no cookies,
 request headers or sign-in passwords reach you) and finite memory and disk.
@@ -95,8 +95,14 @@ request headers or sign-in passwords reach you) and finite memory and disk.
   holds the button (about 0.5 s); `fill` clicks the field, clears it with keys
   and types every character; `type` and sign-in send each key 45–160 ms apart.
 - Tabs: `tabs` lists them (`index`, `target_id`, `url`, `title`, `current`);
-  `tab {index|target_id}` switches. After the operator returns control, your
-  next command follows the tab they left in front.
+  `tab {index|target_id}` switches. `tab_new {url?}` opens a tab, selects it,
+  and loads `url` when given. `tab_close {index|target_id?}` closes a tab (the
+  selected one by default); closing the last tab leaves a blank one open, and
+  the next command runs on the tab in front. A long crawl in one tab grows that
+  page's memory until the lease's `memory_mb` limit kills it; open a fresh tab
+  and close the old one every so often to start over at a clean page. After the
+  operator returns control, your next command follows the tab they left in
+  front.
 - `snapshot` drops the values of text, search, combo and spin boxes. It does
   NOT redact text a site writes into a label (a remembered login ID, say):
   don't snapshot a populated login form.

@@ -28,7 +28,7 @@ graph://c330323d-986; epic `auto-8q7oe`.
 - `lease_agent.py` — the program inside each lease container (`auto-8q7oe.5`).
   Port 7300, `X-Lease-Secret` on every request. `GET /health`, `POST /command`
   (`goto snapshot screenshot click fill type press wait url title text
-  download tabs tab frames fetch capture request inventory`), `GET|DELETE
+  download tabs tab tab_new tab_close frames fetch capture request inventory evaluate`), `GET|DELETE
   /files/{id}`, `POST /lock`, `POST /abort` (returns once the command has
   stopped), `POST /expiry`. Targets are `{"ref"}` from `snapshot`,
   `{"role","name"}`, `{"label"}`, `{"text"}` or `{"css"}`, optionally inside

@@ -45,7 +45,7 @@
         },
         {
             "name": "command",
-            "summary": "One structured command: goto, snapshot, screenshot, click (a target, a target inside a frame, or x/y), fill, type, press, wait, url, title, text, download, tabs, tab, frames, fetch, capture, request, inventory. Normal browser authority; only credentials (cookies, request headers, sign-in passwords) and memory/disk quotas are limited. capture records what the page loads from a named host (any method, any kind, request bodies included); request sends any method/body to any URL through the page, with the app's headers attached inside Chrome when the page sent them; inventory lists the routes the page calls. Bodies come back as sent unless the operator's per-site rules withhold them or remove fields.",
+            "summary": "One structured command: goto, snapshot, screenshot, click (a target, a target inside a frame, or x/y), fill, type, press, wait, url, title, text, download, tabs, tab, tab_new, tab_close, frames, fetch, capture, request, inventory, evaluate. Normal browser authority; only credentials (cookies, request headers, sign-in passwords) and memory/disk quotas are limited. capture records what the page loads from a named host (any method, any kind, request bodies included); request sends any method/body to any URL through the page, with the app's headers attached inside Chrome when the page sent them; inventory lists the routes the page calls. Bodies come back as sent unless the operator's per-site rules withhold them or remove fields.",
             "input_schema": {
                 "type": "object",
                 "properties": {

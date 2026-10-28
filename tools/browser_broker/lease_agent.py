@@ -73,7 +73,7 @@ AGENT_PID_FILE = Path("/tmp/lease/agent.pid")
 OPS = frozenset({
     "goto", "snapshot", "screenshot", "click", "fill", "type", "press",
     "wait", "url", "title", "text", "download", "tabs", "tab", "frames", "fetch",
-    "capture", "request", "inventory", "evaluate",
+    "capture", "request", "inventory", "evaluate", "tab_new", "tab_close",
 })
 #: Largest file ``fetch`` saves (bytes).
 #: Hosts whose app headers the lease remembers (memory quota).
@@ -232,6 +232,8 @@ def validate_command(body: Any, quotas: "observe.Quotas | None" = None) -> tuple
         "download": {"target", "timeout_ms"},
         "tabs": set(),
         "tab": {"index", "target_id"},
+        "tab_new": {"url", "timeout_ms"},
+        "tab_close": {"index", "target_id"},
         "frames": set(),
         "fetch": {"url", "timeout_ms"},
         "capture": {"action", "prefix", "methods", "origin", "kinds", "capture", "since"},
@@ -327,7 +329,15 @@ def validate_command(body: Any, quotas: "observe.Quotas | None" = None) -> tuple
                     or not isinstance(next(iter(frame.values())), str):
                 raise BadRequest('frame must be {"url": ...} or {"name": ...}, from frames')
             out["frame"] = next(iter(frame.items()))
-    elif op == "tab":
+    elif op == "tab_new":
+        if "url" in args:
+            url = _str(args, "url")
+            if urlparse(url).scheme not in {"http", "https"}:
+                raise BadRequest("tab_new only opens http(s) URLs")
+            out["url"] = url
+    elif op == "tab_close" and not {"index", "target_id"} & set(args):
+        pass                                     # no tab named: close the selected one
+    elif op in ("tab", "tab_close"):
         given = [k for k in ("index", "target_id") if k in args]
         if len(given) != 1:
             raise BadRequest("tab needs exactly one of index or target_id")
@@ -802,6 +812,40 @@ class LeaseAgent(BrowserController):
                         "title": titles.get(target_id, ""), "current": page is current})
         return out
 
+    def new_tab(self, args: dict) -> dict:
+        """Open a new tab (a new page and, for a page it then loads, a fresh
+        renderer), select it, and load *url* when given."""
+        page = self._context.new_page()
+        page.bring_to_front()
+        self._select(page)
+        if "url" in args:
+            page.goto(args["url"], wait_until="domcontentloaded", timeout=args["timeout_ms"])
+        pages = self._live_pages()
+        return {"index": pages.index(page) if page in pages else len(pages) - 1,
+                "target_id": self.page_target_id, "url": page.url}
+
+    def close_tab(self, args: dict) -> dict:
+        """Close a tab (the selected one by default). The lease always keeps a
+        page: closing the last tab opens a blank one first. The next command
+        runs on the visible tab, or the newest."""
+        pages = self._live_pages()
+        if "index" in args:
+            if args["index"] >= len(pages):
+                raise CommandError(f"no tab {args['index']}: {len(pages)} open (see tabs)")
+            page = pages[args["index"]]
+        elif "target_id" in args:
+            page = next((p for p in pages if self._target_id(p) == args["target_id"]), None)
+            if page is None:
+                raise CommandError("no open tab has that target_id (see tabs)")
+        else:
+            page = self._need_page()
+        if len(pages) <= 1:
+            self._context.new_page()
+        page.close()
+        self._follow_visible.set()          # select what's in front now
+        current = self._need_page()
+        return {"closed": True, "open": len(self._live_pages()), "current_url": current.url}
+
     def select_tab(self, args: dict) -> dict:
         pages = self._live_pages()
         if "index" in args:
@@ -1252,6 +1296,10 @@ class LeaseAgent(BrowserController):
             self._rules = args["_rules"]
         if op == "tabs":
             return self.tabs()
+        if op == "tab_new":
+            return self.new_tab(args)
+        if op == "tab_close":
+            return self.close_tab(args)
         if op == "tab":
             return self.select_tab(args)
         page = self._need_page()
