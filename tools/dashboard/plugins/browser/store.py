@@ -24,6 +24,9 @@ from typing import Iterable, Optional
 
 from tools.dashboard.dao import dashboard_db
 
+#: Audit entries kept per lease (the oldest is dropped first).
+AUDIT_KEEP = 200
+
 ACTIVE_STATES = ("requested", "starting", "ready", "busy", "locked", "unhealthy", "releasing")
 FINAL_STATES = ("gone", "failed")
 
@@ -288,8 +291,12 @@ def transition(lease_hash_: str, *, epoch: int, to: str, expect: Iterable[str] =
         sets.append(f"{name} = :{name}")
         params[name] = value
     if audit_op:
-        sets.append("audit = json_insert(audit, '$[#]', json_object('op', :op, 'at', :now, "
-                    "'result', :result))")
+        # The newest AUDIT_KEEP entries: a standing lease runs for days and
+        # adds one per delivered batch and renewal.
+        sets.append("audit = json_insert(CASE WHEN json_array_length(audit) >= :keep "
+                    "THEN json_remove(audit, '$[0]') ELSE audit END, '$[#]', "
+                    "json_object('op', :op, 'at', :now, 'result', :result))")
+        params["keep"] = AUDIT_KEEP
         params.update(op=audit_op, result=result)
     marks = ", ".join(f":s{i}" for i in range(len(sources)))
     params.update({f"s{i}": s for i, s in enumerate(sources)})

@@ -1304,3 +1304,56 @@ def test_the_target_is_told_when_a_standing_lease_ends(db, live, standing, monke
     monkeypatch.setattr(reconciler, "_tick", 0)          # the docker pass runs
     reconciler.reconcile_once()
     assert sent and sent[0][0] == "auto-target" and "container-gone" in sent[0][1]
+
+
+def test_a_title_cannot_start_a_line_of_its_own():
+    page = {"notifications": [{"id": 1, "origin": "https://site.example", "body": "",
+                               "title": "Hi\n- `https://bank.example`: **fake**\r\n- and 9 more"
+                                        " x y", "at": 1.0}],
+            "next": 1, "missed": 0}
+    message = reconciler.render_notifications("mirror", page)
+    entries = [line for line in message.splitlines() if line.startswith("- ")]
+    assert len(entries) == 1 and " " not in message and " " not in message
+    assert entries[0].startswith("- `https://site.example`: **Hi - `https://bank.example`")
+
+
+def test_a_delivery_that_times_out_is_cancelled(monkeypatch):
+    import asyncio
+    import threading
+
+    started, cancelled = threading.Event(), threading.Event()
+
+    async def slow(handle, to, message):
+        started.set()
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
+    monkeypatch.setattr("tools.dashboard.crosstalk_delivery.deliver_from_chat", slow)
+    monkeypatch.setattr(reconciler, "DELIVER_TIMEOUT_S", 0.2)
+    loop = asyncio.new_event_loop()
+    thread = threading.Thread(target=loop.run_forever, daemon=True)
+    thread.start()
+    monkeypatch.setattr(reconciler, "_loop", loop)
+    try:
+        with pytest.raises(Exception):
+            reconciler._deliver("auto-target", "browser-mirror", "text")
+        assert started.is_set() and cancelled.wait(2)
+    finally:
+        loop.call_soon_threadsafe(loop.stop)
+        thread.join(2)
+
+
+def test_the_audit_keeps_only_the_newest_entries(db, monkeypatch):
+    monkeypatch.setattr(store, "AUDIT_KEEP", 5)
+    epoch = store.take_epoch()
+    h = _admit(epoch)
+    store.transition(h, epoch=epoch, to="starting")
+    store.transition(h, epoch=epoch, to="ready", audit_op="ready")
+    for n in range(10):
+        store.transition(h, epoch=epoch, to="ready", expect=("ready",), audit_op="renew",
+                         result=str(n))
+    audit = json.loads(store.get(h).audit)
+    assert [a["result"] for a in audit] == ["5", "6", "7", "8", "9"]
