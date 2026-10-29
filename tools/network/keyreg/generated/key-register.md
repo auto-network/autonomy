@@ -27,11 +27,14 @@ Custody describes intended storage; read each snapshot's stated conditions separ
 | [member_recovery_key](#key-member_recovery_key) | recovery | signing | cold | built |
 | [object_cek](#key-object_cek) | vault-classes | symmetric | memory | built |
 | [object_wrap_key](#key-object_wrap_key) | domain-storage | derived-secret | memory | built |
+| [org_persona_class_anchor_seed](#key-org_persona_class_anchor_seed) | vault-classes | seed | cold | designed |
+| [org_persona_class_recipient](#key-org_persona_class_recipient) | vault-classes | kem | cold | designed |
 | [org_root_signing_key](#key-org_root_signing_key) | org-authority | signing | cold | built |
 | [pepper](#key-pepper) | sealed-stores | symmetric | memory | built |
 | [per_credential_wrapping_key](#key-per_credential_wrapping_key) | identity-armor | kem | cold | built |
 | [per_machine_key](#key-per_machine_key) | fleet | kem | memory | designed |
 | [persona_kem_private](#key-persona_kem_private) | domain-storage | kem | memory | built |
+| [persona_personal_signing_key](#key-persona_personal_signing_key) | org-authority | signing | cold | designed |
 | [persona_signing_key](#key-persona_signing_key) | org-authority | signing | cold | built |
 | [personal_root_seed](#key-personal_root_seed) | identity-armor | seed | cold | built |
 | [recovery_code](#key-recovery_code) | recovery | seed | cold | built |
@@ -56,6 +59,7 @@ Custody describes intended storage; read each snapshot's stated conditions separ
 - **bound** The class's membership at each generation.
 - **sealed to** vault_factor_recipient — PolicyClassRecord generation wrap; purpose `autonomy/vault-policy-class/v1`
 - **sealed to** root_anchor_seed — mandatory anchor wrap; purpose `autonomy/vault-root-anchor-wrap/v1`
+- **sealed to** org_persona_class_recipient — organization class generation wrap, one per current class member (designed); purpose `autonomy/vault-policy-class/v1`
 - **code** `tools/vault/policy_class.py:Generation` · `tools/vault/store.py:put_class`
 - **crib** §3, §18
 
@@ -123,6 +127,32 @@ Custody describes intended storage; read each snapshot's stated conditions separ
 - **code** `tools/network/idkit/recovery.py:member_recovery_key` · `tools/network/ledger/fold.py:_h_member_rekey`
 - **crib** §9
 
+<a id="key-org_persona_class_anchor_seed"></a>
+### org_persona_class_anchor_seed — seed, cold (Sealed to a recipient derived from the personal root; opening it requires a root unlock in the member's browser.) · DESIGNED
+
+- **minted** at random
+- **reaches** The member's org_persona_class_recipient for one organization, hence every organization class generation wrapped to it.
+- **snapshot** Nothing while sealed; the member's organization classes once the root is open.
+- **live?** No.
+- **revoke** Credential rotation (auto-biqme) mints a new anchor and recipient; the member re-wraps themselves into their classes.
+- **bound** The member's class memberships in that organization.
+- **crib** §18
+- **notes** Random 32 bytes per member per organization, in a root-signed record in the member's personal store, the same construction as root_anchor_seed (graph://52d41773-fb9 §5.3). A personal-root rotation reseals it and re-wraps no class.
+
+<a id="key-org_persona_class_recipient"></a>
+### org_persona_class_recipient — kem, cold (Derived from the anchor seed only in the browser during a root unlock; never handed to the dashboard.) · DESIGNED
+
+- **derived** from `org_persona_class_anchor_seed` via recipient_keypair_from_seed
+- **derivation purpose** `autonomy/vault-policy-recipient/v1`
+- **reaches** The class-key wraps of every organization class generation that includes the member.
+- **snapshot** Those wraps.
+- **live?** No.
+- **revoke** Exclusion appends a generation without it; rotation replaces it.
+- **bound** The classes the member belongs to.
+- **code** `tools/vault/recipients.py:recipient_keypair_from_seed`
+- **crib** §18
+- **notes** recipient_keypair_from_seed(anchor_seed, ORGANIZATION_PERSONA_RECIPIENT): purpose autonomy/vault-policy-recipient/v1|organization-persona. The public half travels in PersonaKemCredential (version 2), published by credential rotation (auto-biqme). Never the persona_kem_private key, which the dashboard holds for unattended audited reads (graph://52d41773-fb9 §5.3).
+
 <a id="key-org_root_signing_key"></a>
 ### org_root_signing_key — signing, cold (Constitutional acts are intent acts (crib Q0).)
 
@@ -146,6 +176,19 @@ Custody describes intended storage; read each snapshot's stated conditions separ
 - **bound** The credential.
 - **code** `tools/network/idkit/enrollment.py:PasskeyEnrollmentStatement`
 - **crib** §2
+
+<a id="key-persona_personal_signing_key"></a>
+### persona_personal_signing_key — signing, cold (Deriving it requires the personal root seed.) · DESIGNED
+
+- **derived** from `personal_root_seed` via derive_persona(personal_genesis_id)
+- **reaches** Persona-required Settings writes in the personal store (replacing an existing secured secret, any change to access).
+- **snapshot** Authority to sign those writes until revoked by a root-signed record.
+- **live?** Yes — rows must reach the operator's other machines.
+- **revoke** A root-signed revocation in the synthesized personal authority view.
+- **bound** The personal store.
+- **code** `tools/network/idkit/persona.py:derive_persona`
+- **crib** §11
+- **notes** personal_genesis_id = sha256("autonomy/personal-scope/v1" || root_pub); no ledger event exists for it (there is no personal ledger). check_signer verifies against a synthesized one-member authority view (auto-r2lpw.16; graph://52d41773-fb9 §12 item 3).
 
 <a id="key-persona_signing_key"></a>
 ### persona_signing_key — signing, cold (Deriving it requires the personal root seed.)
@@ -216,7 +259,7 @@ Custody describes intended storage; read each snapshot's stated conditions separ
 ### root_anchor_seed — seed, cold (Sealed to a root-derived recipient; opening it requires root authority.)
 
 - **minted** at random
-- **reaches** Every vault policy class, through each class generation's mandatory anchor wrap — the indirection that lets root-factor churn touch only the armor.
+- **reaches** Every PERSONAL vault policy class, through each class generation's mandatory anchor wrap — the indirection that lets root-factor churn touch only the armor. Organization classes carry no anchor wrap; each member reaches them through their org_persona_class_recipient (graph://52d41773-fb9 §5.2).
 - **snapshot** Nothing while sealed; every class once the root is open.
 - **live?** No.
 - **revoke** Irrevocable by design: revoke_factor refuses to drop it and the store refuses to persist a class generation without it.
@@ -313,7 +356,7 @@ Custody describes intended storage; read each snapshot's stated conditions separ
 - **live?** No.
 - **revoke** Never — the revision is immutable; withdrawal is a new key for new writes.
 - **bound** The one revision.
-- **sealed to** class_key — sealed content key; purpose `autonomy/vault-policy-class/cek/v1`
+- **sealed to** class_key — sealed content key; purpose `autonomy/vault-policy-class/cek-hpke/v1`
 - **code** `tools/vault/policy_class.py:_cek_public_seal_purpose`
 - **crib** §4, §18, §23
 
@@ -366,7 +409,7 @@ Custody describes intended storage; read each snapshot's stated conditions separ
 - **sealed to** per_machine_key — KEM-distribution record (designed; bead auto-pw9bs.6)
 - **code** `tools/network/storagekit/credentials.py:derive_kem_seed` · `tools/dashboard/static/js/ceremony/founding.js:deriveKemSeed` · `tools/dashboard/static/js/join/ceremony.js` · `tools/vault/unlock.py:open_generation_keys` · `tools/dashboard/static/js/ceremony/vault-unlock.js:prepareVault` · `tools/dashboard/unlock_routes.py:_accept_organization_kem_key` · `tools/dashboard/unlock_routes.py:_restore_organization_kem_keys` · `tools/vault/key_holder.py:build_key_holder`
 - **crib** §9, §13, §14
-- **notes** Initial founding and admission derive counter zero, then bind the pair with kem_purpose(genesis_id). PersonaKemCredential has no counter field. Organization sign-in handoffs open existing grants and keep KEM keys in process memory. Organization reads open late grants, and graceful reload uses the existing RAM-backed carrier to retain organization KEM keys, not generation secrets (graph://35308bf7-584, auto-a1pub). Personal values do not use grants (personal_object); the personal self-grant recovery at sign-in and its reload KEM carrier were removed 2026-10-02, so no personal KEM key is derived or handed off. This key is not stored in audited Settings; cold restart needs sign-in. * The four proofs below model persona-addressed grants without distinguishing the personal domain from an organization's, so they also covered the personal grant recovery removed 2026-10-02; they have not been re-checked against today's organization-only use.
+- **notes** Initial founding and admission derive counter zero, then bind the pair with kem_purpose(genesis_id). PersonaKemCredential has no counter field. Version 2 (designed) adds the member's org_persona_class_recipient public key inside the signed binding, so every new credential has a new kem_key_id and publishing one triggers re-provisioning. Organization sign-in handoffs open existing grants and keep KEM keys in process memory. Organization reads open late grants, and graceful reload uses the existing RAM-backed carrier to retain organization KEM keys, not generation secrets (graph://35308bf7-584, auto-a1pub). Personal values do not use grants (personal_object); the personal self-grant recovery at sign-in and its reload KEM carrier were removed 2026-10-02, so no personal KEM key is derived or handed off. This key is not stored in audited Settings; cold restart needs sign-in. * The four proofs below model persona-addressed grants without distinguishing the personal domain from an organization's, so they also covered the personal grant recovery removed 2026-10-02; they have not been re-checked against today's organization-only use.
 
 <a id="key-serving_delegate_key"></a>
 ### serving_delegate_key — signing, memory (Vault-held since 2026-09-20 (graph://67d0aa5f-885 D4): a row of the machine-homed audited set autonomy.machine.vault.audited, sealed cold to the operator's audited delegate recipient, opened unattended once the vault is warm and released into ramfs for the connector at launch; never a disk file, never replicated. No content decryption; the serving child has bounded certificate scopes enforced by its relying parties.)

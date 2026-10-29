@@ -70,7 +70,11 @@ See the [reading guide](../GUIDE.md) and [key register](key-register.md).
 - [storage.issue_receipt](#workflow-storage-issue_receipt)
 - [storage.mint_credential](#workflow-storage-mint_credential)
 - [storage.provision_missing](#workflow-storage-provision_missing)
+- [vault.add_member](#workflow-vault-add_member)
 - [vault.create_class](#workflow-vault-create_class)
+- [vault.create_org_class](#workflow-vault-create_org_class)
+- [vault.delete_orphan](#workflow-vault-delete_orphan)
+- [vault.exclude_member](#workflow-vault-exclude_member)
 - [vault.revoke_class_factor](#workflow-vault-revoke_class_factor)
 
 <a id="workflow-approval-link_publish"></a>
@@ -788,6 +792,7 @@ Checkpoint is decided-removed from the design vocabulary; the handler remains in
 
 - member claim (record keyed by the admission event id)
 - member recovery_pub enrollment
+- history scope (designed; FULL is the only scope built by auto-r2lpw.6)
 
 **Refusals**
 
@@ -1428,9 +1433,9 @@ Slots are read for peer selection through org_sync_channels.relay_slots_provider
 <a id="workflow-storage-provision_missing"></a>
 ## storage.provision_missing
 
-**Status:** built
+**Status:** designed
 
-**Authority:** persona_kem_private
+**Authority:** persona_kem_private, agent_delegate_signing_key
 
 **Seals**
 
@@ -1443,6 +1448,33 @@ Slots are read for peer selection through org_sync_channels.relay_slots_provider
 **Source:** `tools/network/storagekit/distribution.py:provision_missing` (module-op)
 
 **Crib:** §15
+
+Built as a library function with no production caller; designed until admission calls it (auto-r2lpw.6, crib §15: grant issuance fused into the admission countersignature, observation as repair).
+
+<a id="workflow-vault-add_member"></a>
+## vault.add_member
+
+**Status:** designed
+
+**Authority:** persona_signing_key, org_persona_class_recipient
+
+**Preconditions**
+
+- Signed by a current class member, whose root unlock opens the class key.
+
+**Seals**
+
+- class_key to the newcomer's org_persona_class_recipient
+
+**Writes**
+
+- organization class generation naming its predecessor
+
+**Source:** `tools/vault/policy_class.py` (module-op)
+
+**Crib:** §18
+
+At admission this runs inside the approver's ceremony when the approver is a class member.
 
 <a id="workflow-vault-create_class"></a>
 ## vault.create_class
@@ -1470,6 +1502,83 @@ Slots are read for peer selection through org_sync_channels.relay_slots_provider
 **Source:** `tools/vault/policy_class.py:create_class` (module-op)
 
 **Crib:** §18
+
+<a id="workflow-vault-create_org_class"></a>
+## vault.create_org_class
+
+**Status:** designed
+
+**Authority:** persona_signing_key
+
+**Preconditions**
+
+- Signed by a current organization member's persona after a root unlock.
+
+**Mints**
+
+- class_key
+
+**Seals**
+
+- class_key to each listed member's org_persona_class_recipient
+
+**Writes**
+
+- organization PolicyClassRecord generation naming no predecessor
+- with a public name and class_id
+
+**Source:** `tools/vault/policy_class.py` (module-op)
+
+**Crib:** §18
+
+graph://52d41773-fb9 §5.2, §5.7.
+
+<a id="workflow-vault-delete_orphan"></a>
+## vault.delete_orphan
+
+**Status:** designed
+
+**Authority:** persona_signing_key
+
+**Preconditions**
+
+- The class is orphaned (no current organization member holds a wrap in its current generation).
+- The signer holds the ledger role owner.
+
+**Writes**
+
+- deletion of the class and its secrets
+
+**Source:** `tools/vault/policy_class.py` (module-op)
+
+**Crib:** §18
+
+graph://52d41773-fb9 §5.7.
+
+<a id="workflow-vault-exclude_member"></a>
+## vault.exclude_member
+
+**Status:** designed
+
+**Authority:** persona_signing_key
+
+**Mints**
+
+- class_key
+
+**Seals**
+
+- class_key to the surviving members' org_persona_class_recipient
+
+**Writes**
+
+- organization class generation naming its predecessor
+
+**Source:** `tools/vault/policy_class.py` (module-op)
+
+**Crib:** §16, §18
+
+Run automatically inside the member-removal ceremony for every class the remover belongs to; otherwise queued for the next unlocking class member. Future-only: the excluded member keeps every revision sealed before.
 
 <a id="workflow-vault-revoke_class_factor"></a>
 ## vault.revoke_class_factor

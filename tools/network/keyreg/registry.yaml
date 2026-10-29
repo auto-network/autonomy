@@ -402,6 +402,9 @@ keys:
     notes: >-
       Initial founding and admission derive counter zero, then bind the pair
       with kem_purpose(genesis_id). PersonaKemCredential has no counter field.
+      Version 2 (designed) adds the member's org_persona_class_recipient public
+      key inside the signed binding, so every new credential has a new
+      kem_key_id and publishing one triggers re-provisioning.
       Organization sign-in handoffs open existing grants and keep KEM keys in
       process memory. Organization reads open late grants, and graceful
       reload uses the existing RAM-backed carrier to retain organization KEM
@@ -490,7 +493,7 @@ keys:
     crib: ["§4", "§18", "§23"]
     seals_to:
       - recipient: class_key
-        purpose: autonomy/vault-policy-class/cek/v1
+        purpose: autonomy/vault-policy-class/cek-hpke/v1
         record: sealed content key
 
   agent_delegate_signing_key:
@@ -736,9 +739,11 @@ keys:
     derivation: null
     descriptor:
       reaches: >-
-        Every vault policy class, through each class generation's mandatory
-        anchor wrap — the indirection that lets root-factor churn touch only
-        the armor.
+        Every PERSONAL vault policy class, through each class generation's
+        mandatory anchor wrap — the indirection that lets root-factor churn
+        touch only the armor. Organization classes carry no anchor wrap; each
+        member reaches them through their org_persona_class_recipient
+        (graph://52d41773-fb9 §5.2).
       snapshot: Nothing while sealed; every class once the root is open.
       live: "No."
       revoke: >-
@@ -781,9 +786,86 @@ keys:
       - recipient: root_anchor_seed
         purpose: autonomy/vault-root-anchor-wrap/v1
         record: mandatory anchor wrap
+      - recipient: org_persona_class_recipient
+        purpose: autonomy/vault-policy-class/v1
+        record: organization class generation wrap, one per current class member (designed)
     proofs:
       - {framework: tamarin, theory: VaultPolicyClass, lemma: revoked_factor_excluded_forward}
       - {framework: tamarin, theory: VaultPolicyClass, lemma: revoked_factor_keeps_old}
+
+  org_persona_class_anchor_seed:
+    group: vault-classes
+    status: designed
+    kind: seed
+    custody:
+      class: cold
+      forced_by: Sealed to a recipient derived from the personal root; opening it requires a root unlock in the member's browser.
+    derivation: null
+    descriptor:
+      reaches: The member's org_persona_class_recipient for one organization, hence every organization class generation wrapped to it.
+      snapshot: Nothing while sealed; the member's organization classes once the root is open.
+      live: "No."
+      revoke: Credential rotation (auto-biqme) mints a new anchor and recipient; the member re-wraps themselves into their classes.
+      bound: The member's class memberships in that organization.
+    code: []
+    crib: ["§18"]
+    notes: >-
+      Random 32 bytes per member per organization, in a root-signed record in
+      the member's personal store, the same construction as root_anchor_seed
+      (graph://52d41773-fb9 §5.3). A personal-root rotation reseals it and re-wraps no class.
+
+  org_persona_class_recipient:
+    group: vault-classes
+    status: designed
+    kind: kem
+    custody:
+      class: cold
+      forced_by: Derived from the anchor seed only in the browser during a root unlock; never handed to the dashboard.
+    derivation:
+      parent: org_persona_class_anchor_seed
+      fn: recipient_keypair_from_seed
+      purpose: autonomy/vault-policy-recipient/v1
+    descriptor:
+      reaches: The class-key wraps of every organization class generation that includes the member.
+      snapshot: Those wraps.
+      live: "No."
+      revoke: Exclusion appends a generation without it; rotation replaces it.
+      bound: The classes the member belongs to.
+    code:
+      - tools/vault/recipients.py:recipient_keypair_from_seed
+    crib: ["§18"]
+    notes: >-
+      recipient_keypair_from_seed(anchor_seed, ORGANIZATION_PERSONA_RECIPIENT):
+      purpose autonomy/vault-policy-recipient/v1|organization-persona. The
+      public half travels in PersonaKemCredential (version 2), published by
+      credential rotation (auto-biqme). Never the persona_kem_private key,
+      which the dashboard holds for unattended audited reads (graph://52d41773-fb9 §5.3).
+
+  persona_personal_signing_key:
+    group: org-authority
+    status: designed
+    kind: signing
+    custody:
+      class: cold
+      forced_by: Deriving it requires the personal root seed.
+    derivation:
+      parent: personal_root_seed
+      fn: derive_persona
+      inputs: [personal_genesis_id]
+    descriptor:
+      reaches: Persona-required Settings writes in the personal store (replacing an existing secured secret, any change to access).
+      snapshot: Authority to sign those writes until revoked by a root-signed record.
+      live: "Yes — rows must reach the operator's other machines."
+      revoke: A root-signed revocation in the synthesized personal authority view.
+      bound: The personal store.
+    code:
+      - tools/network/idkit/persona.py:derive_persona
+    crib: ["§11"]
+    notes: >-
+      personal_genesis_id = sha256("autonomy/personal-scope/v1" || root_pub);
+      no ledger event exists for it (there is no personal ledger). check_signer
+      verifies against a synthesized one-member authority view (auto-r2lpw.16;
+      graph://52d41773-fb9 §12 item 3).
 
   sealed_index:
     group: sealed-stores
@@ -949,7 +1031,7 @@ mutations:
       - No removal of the persona at or after the claim's timestamp.
       - Every member.claim rule, with the carried approvals in place of the claim's own.
     effects:
-      writes: [member claim (record keyed by the admission event id), member recovery_pub enrollment]
+      writes: [member claim (record keyed by the admission event id), member recovery_pub enrollment, history scope (designed; FULL is the only scope built by auto-r2lpw.6)]
     refusals: [admission-bad-claim, admission-claim-position, admission-unauthorized, admission-after-removal, claim-wrong-key, claim-bad-token, claim-bad-credential, invite-already-claimed, persona-exists, approval-missing]
     crib: ["§8", "§9"]
     notes: >-
@@ -1256,6 +1338,57 @@ mutations:
       - {framework: tamarin, theory: VaultPolicyClass, lemma: revoked_factor_excluded_forward}
       - {framework: tamarin, theory: VaultPolicyClass, lemma: revoked_factor_keeps_old}
 
+  vault.create_org_class:
+    status: designed
+    source: {kind: module-op, file: tools/vault/policy_class.py}
+    authority: [persona_signing_key]
+    preconditions:
+      - Signed by a current organization member's persona after a root unlock.
+    effects:
+      mints: [class_key]
+      seals: [class_key to each listed member's org_persona_class_recipient]
+      writes: [organization PolicyClassRecord generation naming no predecessor, with a public name and class_id]
+    crib: ["§18"]
+    notes: graph://52d41773-fb9 §5.2, §5.7.
+
+  vault.add_member:
+    status: designed
+    source: {kind: module-op, file: tools/vault/policy_class.py}
+    authority: [persona_signing_key, org_persona_class_recipient]
+    preconditions:
+      - Signed by a current class member, whose root unlock opens the class key.
+    effects:
+      seals: [class_key to the newcomer's org_persona_class_recipient]
+      writes: [organization class generation naming its predecessor]
+    crib: ["§18"]
+    notes: At admission this runs inside the approver's ceremony when the approver is a class member.
+
+  vault.exclude_member:
+    status: designed
+    source: {kind: module-op, file: tools/vault/policy_class.py}
+    authority: [persona_signing_key]
+    effects:
+      mints: [class_key]
+      seals: [class_key to the surviving members' org_persona_class_recipient]
+      writes: [organization class generation naming its predecessor]
+    crib: ["§16", "§18"]
+    notes: >-
+      Run automatically inside the member-removal ceremony for every class the
+      remover belongs to; otherwise queued for the next unlocking class member.
+      Future-only: the excluded member keeps every revision sealed before.
+
+  vault.delete_orphan:
+    status: designed
+    source: {kind: module-op, file: tools/vault/policy_class.py}
+    authority: [persona_signing_key]
+    preconditions:
+      - The class is orphaned (no current organization member holds a wrap in its current generation).
+      - The signer holds the ledger role owner.
+    effects:
+      writes: [deletion of the class and its secrets]
+    crib: ["§18"]
+    notes: graph://52d41773-fb9 §5.7.
+
   storage.advance_state:
     source: {kind: module-op, file: tools/network/storagekit/lifecycle.py, symbol: advance_state}
     authority: [agent_delegate_signing_key, persona_signing_key]
@@ -1293,12 +1426,17 @@ mutations:
       - {framework: tamarin, theory: VaultConcurrentRekey, lemma: concurrent_grant_secret}
 
   storage.provision_missing:
+    status: designed
     source: {kind: module-op, file: tools/network/storagekit/distribution.py, symbol: provision_missing}
-    authority: [persona_kem_private]
+    authority: [persona_kem_private, agent_delegate_signing_key]
     effects:
       seals: [generation_secret to an unprovisioned member's current PersonaKemCredential]
       writes: [repair CapabilityGrant]
     crib: ["§15"]
+    notes: >-
+      Built as a library function with no production caller; designed until
+      admission calls it (auto-r2lpw.6, crib §15: grant issuance fused into the
+      admission countersignature, observation as repair).
 
   fleet.enroll:
     source: {kind: module-op, file: tools/network/fleet_roster.py, symbol: enroll}
@@ -1838,14 +1976,15 @@ purposes:
   autonomy/vault-policy-class/sealing-key/v1:
     description: Derives a class generation's public sealing keypair from its class key.
     used_by: [tools/vault/policy_class.py]
-  autonomy/vault-policy-class/cek/v1:
-    description: Wraps an object content key under a class generation.
-    used_by: [tools/vault/policy_class.py]
   autonomy/vault-policy-class/cek-hpke/v1:
     description: Seals an object content key to a class generation's public sealing key.
     used_by: [tools/vault/policy_class.py]
   autonomy/vault-policy-recipient/v1:
-    description: Derives a factor's vault policy-class recipient from its factor seed.
+    description: >-
+      Derives a vault policy-class recipient from a seed, suffixed with the
+      recipient kind: a factor's recipient, the root anchor's
+      (|personal-root-anchor), and the ORG persona class recipient
+      (|organization-persona, designed).
     used_by: [tools/vault/recipients.py]
   autonomy/vault-root-anchor-wrap/v1:
     description: Wraps a class key to the root anchor's derived recipient.

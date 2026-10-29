@@ -33,6 +33,7 @@ graph LR
         direction TB
         agent_delegate_signing_key["agent delegate signing key"]:::disk
         org_root_signing_key["org root signing key"]:::cold
+        persona_personal_signing_key["persona personal signing key ⋄"]:::cold
         persona_signing_key["persona signing key"]:::cold
         serving_delegate_key["serving delegate key"]:::memory
     end
@@ -47,6 +48,8 @@ graph LR
         class_key["class key"]:::cold
         delegate_audited_recipient["delegate audited recipient"]:::memory
         object_cek["object cek"]:::memory
+        org_persona_class_anchor_seed["org persona class anchor seed ⋄"]:::cold
+        org_persona_class_recipient["org persona class recipient ⋄"]:::cold
         root_anchor_seed["root anchor seed"]:::cold
         vault_factor_recipient["vault factor recipient"]:::cold
     end
@@ -74,9 +77,11 @@ graph LR
     sealed_index -->|HKDF| k_index_k_meta
     recovery_code -->|HKDF| member_recovery_key
     generation_secret -->|HKDF| object_wrap_key
+    org_persona_class_anchor_seed -->|recipient_keypair_from_seed| org_persona_class_recipient
     factor_seed -->|PRF-derived X25519| per_credential_wrapping_key
     personal_root_seed -->|derive_machine_key| per_machine_key
     personal_root_seed -->|derive_kem_seed| persona_kem_private
+    personal_root_seed -->|derive_persona| persona_personal_signing_key
     personal_root_seed -->|derive_persona| persona_signing_key
     recovery_code -->|HKDF| recovery_signing_key
     recovery_code -->|HKDF| recovery_slot_recipient
@@ -85,6 +90,7 @@ graph LR
     agent_delegate_signing_key -.-> delegate_audited_recipient
     class_key -.-> vault_factor_recipient
     class_key -.-> root_anchor_seed
+    class_key -.-> org_persona_class_recipient
     generation_secret -.-> persona_kem_private
     object_cek -.-> class_key
     persona_kem_private -.-> per_machine_key

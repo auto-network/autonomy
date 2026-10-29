@@ -25,11 +25,14 @@ counts, not a percentage of system security proved. See [MODEL.md](../../storage
 | member_recovery_key | key | VaultRecoveryRace: recovery_key_secret<br>VaultRecoveryRace: recovery_beats_thief<br>RecoveryUnlink: Observational_equivalence |
 | object_cek | key | **GAP** |
 | object_wrap_key | key | **GAP** |
+| org_persona_class_anchor_seed | key | **GAP** |
+| org_persona_class_recipient | key | **GAP** |
 | org_root_signing_key | key | **GAP** |
 | pepper | key | VaultDeniability: Observational_equivalence |
 | per_credential_wrapping_key | key | VaultOpenStore: no_key_to_forged_pk |
 | per_machine_key | key | VaultFleetDist: machine_key_yields_nothing_undistributed<br>VaultFleetDist: kicked_machine_excluded |
 | persona_kem_private | key | VaultFleetDist: persona_kem_snapshot_total<br>VaultRekeyMarker: exclusion_forward<br>VaultRekeyMarkerChain: exclusion_through_chain<br>VaultD006Window: post_rekey_excluded |
+| persona_personal_signing_key | key | **GAP** |
 | persona_signing_key | key | **GAP** |
 | personal_root_seed | key | VaultOpenStore: root_secret_open_store<br>VaultRekeyMarker: root_secret<br>VaultFactorPolicy: password_and_passkey1_release_root<br>VaultRootRotation: owner_rotates_away_from_stolen_root |
 | recovery_code | key | **GAP** |
@@ -101,7 +104,11 @@ counts, not a percentage of system security proved. See [MODEL.md](../../storage
 | storage.issue_receipt | mutation | **GAP** |
 | storage.mint_credential | mutation | VaultConcurrentRekey: concurrent_grant_secret |
 | storage.provision_missing | mutation | **GAP** |
+| vault.add_member | mutation | **GAP** |
 | vault.create_class | mutation | VaultPolicyClass: root_reaches_every_generation |
+| vault.create_org_class | mutation | **GAP** |
+| vault.delete_orphan | mutation | **GAP** |
+| vault.exclude_member | mutation | **GAP** |
 | vault.revoke_class_factor | mutation | VaultPolicyClass: revoked_factor_excluded_forward<br>VaultPolicyClass: revoked_factor_keeps_old |
 
-32 of 93 entries carry at least one model reference; 61 gaps.
+32 of 100 entries carry at least one model reference; 68 gaps.
