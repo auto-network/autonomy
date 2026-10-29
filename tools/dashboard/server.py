@@ -5253,7 +5253,10 @@ async def api_crosstalk_send(request):
     # that machine's /api/crosstalk/send runs through the remote API -- the
     # operator's own machine over session-control/1, a co-member's over
     # member-message/1 (graph://9642ab99-bae T5a). The far machine builds the
-    # envelope and stamps what its handshake proved.
+    # envelope and stamps what its handshake proved. A name qualified with
+    # THIS machine (``host-1@Home`` on Home) is a local session: it delivers
+    # here, never through the relay to ourselves.
+    target = await asyncio.to_thread(_local_crosstalk_name, target)
     remote = await _remote_crosstalk_target(target)
     if isinstance(remote, JSONResponse):
         return remote
@@ -5419,6 +5422,17 @@ async def _crosstalk_from_remote(request, caller) -> JSONResponse:
     logger.info("remote crosstalk to=%s from=%s caller=%s %s", name, sender,
                 caller.kind, (caller.persona or caller.machine_pub)[:12])
     return JSONResponse({"delivered": True, "tmux_name": name})
+
+
+def _local_crosstalk_name(target: str) -> str:
+    """The bare session name when *target* is ``name@<this machine>``, however
+    the machine was typed; otherwise *target* unchanged."""
+    if "@" not in target or target.startswith("group:"):
+        return target
+    from tools.dashboard import session_control_client
+
+    canonical = session_control_client.canonical_address(target)
+    return canonical if canonical and "@" not in canonical else target
 
 
 async def _remote_crosstalk_target(target: str):

@@ -171,3 +171,50 @@ def test_a_name_on_two_machines_is_an_error_naming_both(monkeypatch):
     assert response.status_code == 409
     error = json.loads(response.body)["error"]
     assert "auto-9@b1" in error and "auto-9@c1" in error
+
+
+# ── CrossTalk addressed to THIS machine by name ─────────────────────────────
+# ``graph crosstalk send host-1@Home`` from a session on Home was routed to
+# the relay to reach Home itself, which refused with "no serving slot for
+# peer <Home's own key>". A target qualified with this machine is local.
+
+
+@pytest.fixture
+def home(fleet, monkeypatch):
+    """The caller is the roster machine named ``home``; sjc-2 is the peer."""
+    monkeypatch.setattr(session_presence, "local_machine",
+                        lambda: session_presence.LocalMachine(loop.CALLER_MACHINE, "a2" * 32))
+    monkeypatch.setattr(scc, "resolve_machine", lambda name, **_: {
+        "home": loop.CALLER_MACHINE, loop.CALLER_MACHINE: loop.CALLER_MACHINE,
+        "sjc-2": PEER, PEER: PEER}.get(name.lower()))
+    monkeypatch.setattr(server, "_crosstalk_auth", lambda request: ("auto-sender", None))
+    monkeypatch.setattr(server.dashboard_db, "get_session", lambda name: None)
+    monkeypatch.setattr(server.dashboard_db, "reconcile_session_graph_source_id", lambda row: None)
+    monkeypatch.setattr(server.dashboard_db, "get_source_max_turn_number", lambda sid: None)
+    monkeypatch.setattr(server.mcp_relay_db, "get_session_by_handle", lambda handle: None)
+    return fleet
+
+
+@pytest.mark.parametrize("target", ["auto-1", "auto-1@home", "auto-1@Home",
+                                    f"auto-1@{loop.CALLER_MACHINE}"])
+def test_a_crosstalk_to_this_machine_delivers_locally_without_the_relay(home, target):
+    pasted, _stored, _stopped, calls = home
+    status, body = _http("POST", "/api/crosstalk/send", {"target": target, "message": "hi"})
+    assert status == 200 and body["delivered"] and body["target"] == "auto-1"
+    assert [name for name, _ in pasted] == ["auto-1"]
+    assert calls == []
+
+
+@pytest.mark.parametrize("target", ["auto-gone", "auto-gone@home"])
+def test_a_stale_target_on_this_machine_is_not_found_not_a_relay_error(home, target):
+    pasted, _stored, _stopped, calls = home
+    status, body = _http("POST", "/api/crosstalk/send", {"target": target, "message": "hi"})
+    assert status == 404 and body["error"] == "target session not found: auto-gone"
+    assert pasted == [] and calls == []
+
+
+def test_a_crosstalk_to_another_machine_still_goes_remote(home):
+    pasted, _stored, _stopped, calls = home
+    status, body = _http("POST", "/api/crosstalk/send", {"target": "auto-1@sjc-2", "message": "hi"})
+    assert status == 200 and body["machine"] == "sjc-2"
+    assert calls == [("fleet", PEER, "POST", "/api/crosstalk/send")]
