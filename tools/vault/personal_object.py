@@ -26,7 +26,11 @@ from tools.network.storagekit.errors import StorageError
 
 from .errors import VaultError
 from .policy_class import seal_cek
-from .storage_object import SealedContentKey
+from .storage_object import (
+    SECURED_BODY_SUITE,
+    SealedContentKey,
+    require_secured_body_suite,
+)
 
 
 LOCATOR_PREFIX = "autonomy.vault.personal.v1."
@@ -163,7 +167,7 @@ def _parse(locator, *, set_id: str, key: str) -> dict:
         raise VaultError("personal vault locator has invalid encrypted body")
     if nonce.hex() != envelope["nonce"] or ciphertext.hex() != envelope["ciphertext"]:
         raise VaultError("personal vault locator hexadecimal is not canonical")
-    suites.require_suite(envelope["body_suite_id"], suites.BODY_SUITES)
+    require_secured_body_suite(envelope["body_suite_id"])
     return envelope
 
 
@@ -184,15 +188,16 @@ def seal_revision(
     setting_id: str,
     payload,
     policy_class,
-    body_suite_id: str = suites.BODY_SUITE_LARGE,
 ) -> str:
     """Seal using public material only; no factor or warm key is consulted.
 
     Every object this function seals is `secured` (the envelope tier is fixed
-    below), so the body defaults to `BODY_SUITE_LARGE` (ChaCha20-Poly1305) — the
-    browser-openable suite a secured read needs; an `audited` body, sealed on its
-    own path, keeps the nonce-misuse-resistant `BODY_SUITE_DEFAULT`.
+    below), so the body is `SECURED_BODY_SUITE` (ChaCha20-Poly1305) — the
+    browser-openable suite a secured read needs, and the only one a secured
+    read accepts; an `audited` body, sealed on its own path, keeps the
+    nonce-misuse-resistant `BODY_SUITE_DEFAULT`.
     """
+    body_suite_id = SECURED_BODY_SUITE
     object_id = object_id_for(set_id, key)
     revision_id = revision_id_for(setting_id)
     nonce = os.urandom(object_header.NONCE_LEN)

@@ -490,6 +490,76 @@ def test_a_secured_setting_needs_the_human_factor_on_top_of_membership(
     assert captured_cek == [bytearray(32)]
 
 
+def test_a_secured_body_is_chacha20_inside_a_gcm_siv_storage_object(world, store):
+    """The outer storage object keeps AES-256-GCM-SIV; the secured body inside
+    it is ChaCha20-Poly1305, the suite the browser opens."""
+    from tools.network.storagekit import objects as objects_mod, suites
+
+    author = world.member(0)
+    world.mint_initial_state(author)
+    record, _seeds = a_policy_class()
+    sealed = seal_revision(
+        author=author,
+        frontier=world.fold(),
+        set_id="dashboard.claude.credentials",
+        key="default",
+        setting_id="row-1",
+        payload={"token": "t"},
+        holdings=holdings_of(world, author),
+        ancestry=world.ancestry,
+        content_store=store,
+        tier=SECURED,
+        policy_class=record,
+    )
+    assert sealed.header.body_suite_id == suites.BODY_SUITE_DEFAULT
+    held = holdings_of(world, author)
+    envelope = json.loads(
+        objects_mod.read_object(
+            sealed.header, sealed.body, held.secrets,
+            list(held.bridges), dict(held.descriptors),
+        )
+    )
+    assert envelope["body_suite_id"] == suites.BODY_SUITE_LARGE
+
+
+def test_a_gcm_siv_secured_body_is_refused(world, store, monkeypatch):
+    """A secured body sealed under AES-256-GCM-SIV does not open, even with
+    the right content key."""
+    from tools.network.storagekit import suites
+    from tools.vault import storage_object as storage_object_mod
+
+    author = world.member(0)
+    world.mint_initial_state(author)
+    record, seeds = a_policy_class()
+    monkeypatch.setattr(
+        storage_object_mod, "SECURED_BODY_SUITE", suites.BODY_SUITE_DEFAULT
+    )
+    sealed = seal_revision(
+        author=author,
+        frontier=world.fold(),
+        set_id="dashboard.claude.credentials",
+        key="default",
+        setting_id="row-1",
+        payload={"token": "t"},
+        holdings=holdings_of(world, author),
+        ancestry=world.ancestry,
+        content_store=store,
+        tier=SECURED,
+        policy_class=record,
+    )
+    monkeypatch.undo()
+    held = holdings_of(world, author)
+    content_key = content_key_for(
+        sealed.locator, record=record, seeds=seeds,
+        holdings=held, content_store=store,
+    )
+    with pytest.raises(VaultError, match="refused"):
+        open_revision(
+            sealed.locator, holdings=held, content_store=store,
+            content_key=content_key,
+        )
+
+
 def test_a_secured_setting_is_refused_rather_than_downgraded(world, store):
     author = world.member(0)
     world.mint_initial_state(author)

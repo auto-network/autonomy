@@ -90,6 +90,25 @@ _REVISION_ID_DOMAIN = "autonomy/vault/revision-id/v1"
 #: The envelope version for a ``secured`` object body.
 _SECURED_ENVELOPE_VERSION = 1
 
+#: The one body suite a ``secured`` payload is sealed and opened under:
+#: ChaCha20-Poly1305, which the browser performs the inner open with. The
+#: OUTER storage-state object keeps ``suites.BODY_SUITE_DEFAULT``
+#: (AES-256-GCM-SIV), as do audited bodies; only the policy layer differs.
+SECURED_BODY_SUITE = suites.BODY_SUITE_LARGE
+
+
+def require_secured_body_suite(suite_id) -> None:
+    """Refuse a secured body sealed under any suite but :data:`SECURED_BODY_SUITE`.
+
+    No secured record was ever kept under AES-256-GCM-SIV once the last ones
+    were resealed (2026-10-28), so such a body is a fault, not a legacy format.
+    """
+    if suite_id != SECURED_BODY_SUITE:
+        raise VaultError(
+            f"secured vault body suite {suite_id!r} is refused; "
+            f"secured bodies are sealed with {SECURED_BODY_SUITE}"
+        )
+
 _LOCATOR_FIELDS = frozenset(
     {
         "genesis_id",
@@ -513,13 +532,13 @@ class _SecuredBody:
         self.object_id = object_id
         self.genesis_id = genesis_id
 
-    def wrap(self, plaintext: bytes, *, body_suite_id: str, **context) -> bytes:
+    def wrap(self, plaintext: bytes, **context) -> bytes:
         content_key = os.urandom(object_header.CEK_LEN)
         nonce = os.urandom(object_header.NONCE_LEN)
         ciphertext = object_header.seal_body(
             content_key,
             plaintext,
-            body_suite_id=body_suite_id,
+            body_suite_id=SECURED_BODY_SUITE,
             body_nonce=nonce,
             **context,
         )
@@ -534,7 +553,7 @@ class _SecuredBody:
             {
                 "v": _SECURED_ENVELOPE_VERSION,
                 "sealed_cek": sealed,
-                "body_suite_id": body_suite_id,
+                "body_suite_id": SECURED_BODY_SUITE,
                 "nonce": nonce.hex(),
                 "ciphertext": ciphertext.hex(),
             }
@@ -581,7 +600,6 @@ def _create_with_inline_advance(
             ).state_id
             body_plaintext = inner.wrap(
                 plaintext,
-                body_suite_id=body_suite_id,
                 storage_state_id=state_id,
                 **context,
             )
@@ -749,7 +767,7 @@ def open_revision(
         raise VaultError(f"unsupported secured envelope version {envelope.get('v')!r}")
     content_key = bytearray(content_key)
     try:
-        suites.require_suite(envelope["body_suite_id"], suites.BODY_SUITES)
+        require_secured_body_suite(envelope["body_suite_id"])
         inner_header = _replace_body(header, envelope)
         try:
             plaintext = object_header.open_body(

@@ -231,6 +231,31 @@ def test_personal_locator_cannot_be_moved_to_another_setting(personal_world):
     assert moved.vault_error.reason == settings_ops.VAULT_DECRYPTION_FAILED
 
 
+def test_personal_gcm_siv_secured_body_is_refused(personal_world, monkeypatch):
+    """A personal secured body sealed under AES-256-GCM-SIV is refused at
+    inspection and at open."""
+    from tools.network.storagekit import suites
+    from tools.vault import personal_object as pobj
+
+    _db_path, policy_class, _seed = personal_world
+    monkeypatch.setattr(pobj, "SECURED_BODY_SUITE", suites.BODY_SUITE_DEFAULT)
+    locator = pobj.seal_revision(
+        set_id=SET_ID,
+        key="one",
+        setting_id="row-1",
+        payload={"value": SECRET},
+        policy_class=policy_class,
+    )
+    monkeypatch.undo()
+    with pytest.raises(VaultError, match="refused"):
+        pobj.inspect_revision(locator, set_id=SET_ID, key="one")
+    with pytest.raises(VaultError, match="refused"):
+        pobj.open_revision(
+            locator, set_id=SET_ID, key="one", setting_id="row-1",
+            content_key=bytes(32),
+        )
+
+
 def test_personal_audited_seals_cold_to_delegate_and_opens_with_delegate_private():
     """A-1: a personal audited revision seals COLD to the delegate's public key
     (no key holder, no factor) and opens only with the delegate private half."""
