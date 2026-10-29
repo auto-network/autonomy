@@ -295,8 +295,23 @@ class RemoteEvents:
         return machine_pub in self._live
 
     def all_rows(self) -> list:
-        """Every machine's latest session rows, as one list."""
-        return [row for rows in self._rows.values() for row in rows]
+        """Every machine's latest session rows, as one list.
+
+        A machine's rows are the whole ``session:registry`` it last sent, and
+        that event fires when sessions change, not when a session works, so a
+        row's ``last_activity`` is as old as the last such event (live:
+        2026-10-29, a session working this minute read 27 h). Message events
+        keep :attr:`_latest` current, so each row is lifted to the newest
+        ``last_activity`` the held streams carried for it. The stored snapshot
+        itself is left as it arrived."""
+        rows = []
+        for held in self._rows.values():
+            for row in held:
+                seen = (self._latest.get(row.get("session_id")) or {}).get("last_activity")
+                if isinstance(seen, (int, float)) and seen > (row.get("last_activity") or 0):
+                    row = {**row, "last_activity": seen}
+                rows.append(row)
+        return rows
 
     def latest(self) -> dict[str, dict]:
         """``name@machine_pub`` -> the newest live detail the held streams

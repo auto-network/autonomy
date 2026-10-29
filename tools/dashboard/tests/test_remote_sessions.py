@@ -299,6 +299,65 @@ def test_every_remote_rows_broadcast_carries_every_machines_rows():
     assert asyncio.run(go()) == {f"auto-1@{SJC}": "autonomy", f"auto-7@{other}": "anchore"}
 
 
+def test_a_stale_registry_row_is_lifted_to_the_newest_activity_the_streams_carried():
+    """``/api/sessions/presence`` served each machine's last whole registry,
+    which fires on session changes, not on work: a session working this minute
+    read 27 h idle after a page reload (operator, 2026-10-29). The fresher
+    activity the message events carried must win, and only when it is newer."""
+    events = remote_sessions.RemoteEvents(EventBus())
+    stored = [
+        {"session_id": f"auto-1@{SJC}", "last_activity": 100.0},    # stale, live is newer
+        {"session_id": f"auto-2@{SJC}", "last_activity": 500.0},    # live is older: keep
+        {"session_id": f"auto-3@{SJC}", "last_activity": 50.0},     # no live detail
+        {"session_id": f"auto-4@{SJC}", "last_activity": None},     # no value yet
+        {"session_id": f"auto-5@{SJC}", "last_activity": 70.0},     # live value absent
+    ]
+    events._rows = {SJC: stored}
+    events._latest = {
+        f"auto-1@{SJC}": {"last_activity": 900.0},
+        f"auto-2@{SJC}": {"last_activity": 400.0},
+        f"auto-4@{SJC}": {"last_activity": 30.0},
+        f"auto-5@{SJC}": {"last_activity": None},
+    }
+    got = {r["session_id"].split("@")[0]: r["last_activity"] for r in events.all_rows()}
+    assert got == {"auto-1": 900.0, "auto-2": 500.0, "auto-3": 50.0,
+                   "auto-4": 30.0, "auto-5": 70.0}
+    assert [r["last_activity"] for r in stored] == [100.0, 500.0, 50.0, None, 70.0], \
+        "the held snapshot must stay as the machine sent it"
+
+
+def test_a_message_event_after_the_registry_lifts_the_row_the_page_backfill_reads():
+    """The same through the real stream: a registry row, then the session
+    working (a message batch): the rows a late page fetches are no longer the
+    registry's old ``last_activity``."""
+
+    class Pieces:
+        def __init__(self, *events):
+            self._chunks = [(f"event: {topic}\ndata: {json.dumps(data)}\n\n".encode(), False)
+                            for topic, data in events]
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            if not self._chunks:
+                raise StopAsyncIteration
+            return self._chunks.pop(0)
+
+    async def go():
+        events = remote_sessions.RemoteEvents(EventBus())
+        events._names = {SJC: "sjc-2"}
+        await events._stream(SJC, Pieces(
+            ("session:registry", [{"session_id": "auto-1", "last_activity": 100.0}]),
+            ("session:messages", {"session_id": "auto-1", "entries": [{"role": "assistant"}]}),
+        ))
+        return events.all_rows()
+
+    (row,) = asyncio.run(go())
+    assert row["session_id"] == f"auto-1@{SJC}"
+    assert row["last_activity"] > 1_000_000_000, "lifted to the time the message arrived"
+
+
 def test_every_machines_worktree_rows_ride_in_each_remote_worktrees_event():
     """A Home viewer of an SJC session lights its changed-code indicator from
     the cached event a page opening now replays: one machine's rows must not
