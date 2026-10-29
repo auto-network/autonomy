@@ -277,9 +277,9 @@ class GateApp:
 
     async def start(self, request: Request) -> Response:
         record = self.runtime.record()
-        credentials = record.get("credentials") or []
         rd = self._redirect_target(record, request.query_params.get("rd"))
-        return _html(_login_page(rd, enrolled=bool(credentials)))
+        enrolled = self._rp_for(record, self._request_host(request)) is not None
+        return _html(_login_page(rd, enrolled=enrolled))
 
     async def login_options(self, request: Request) -> Response:
         from webauthn import generate_authentication_options, options_to_json
@@ -294,8 +294,7 @@ class GateApp:
         rp_id = self._rp_for(record, self._request_host(request))
         if rp_id is None:
             return JSONResponse({"ok": False, "error": (
-                "no passkey is enrolled for this address; open enrollment from the "
-                "dashboard on the machine itself")}, status_code=409)
+                "no passkey is enrolled for this address; register this device")}, status_code=409)
         # Discoverable login: the passkeys are resident, so the browser offers
         # them itself and this public page discloses no credential id.
         options = generate_authentication_options(
@@ -362,6 +361,10 @@ class GateApp:
     async def enroll_page(self, request: Request) -> Response:
         record = self.runtime.record()
         token = request.query_params.get("token")
+        if token is None:
+            # First use: the registration waits for the operator's Central approval.
+            rd = self._redirect_target(record, request.query_params.get("rd"))
+            return _html(_first_use_page(rd))
         if not enrollment_open(record, token):
             return _html(_closed_page(), status_code=403)
         return _html(_enroll_page(token))
@@ -376,7 +379,8 @@ class GateApp:
         body = await _json_body(request)
         token = body.get("token") if isinstance(body, dict) else None
         record = self.runtime.record()
-        if not enrollment_open(record, token):
+        # No token is a first use, which the dashboard holds for Central approval.
+        if token is not None and not enrollment_open(record, token):
             return JSONResponse({"ok": False, "error": "enrollment is closed"}, status_code=403)
         rp_id, origin = record.get("rp_id"), self._origin_for(record, request)
         if not rp_id or not self._allowed_origins(record):
@@ -391,9 +395,10 @@ class GateApp:
         if not _rp_covers(rp_id, host):
             rp_id = gate_rp_id(host)
         exclude = []
-        for row in record.get("credentials") or []:
+        for credential_id in [*(row.get("credential_id") for row in record.get("credentials") or []),
+                              *(record.get("pending") or [])]:
             try:
-                exclude.append(PublicKeyCredentialDescriptor(id=_b64url_decode(row["credential_id"])))
+                exclude.append(PublicKeyCredentialDescriptor(id=_b64url_decode(credential_id)))
             except Exception:
                 continue
         options = generate_registration_options(
@@ -421,7 +426,7 @@ class GateApp:
         token = body.get("token") if isinstance(body, dict) else None
         credential = body.get("credential") if isinstance(body, dict) else None
         record = self.runtime.record()
-        if not enrollment_open(record, token):
+        if token is not None and not enrollment_open(record, token):
             return JSONResponse({"ok": False, "error": "enrollment is closed"}, status_code=403)
         if not isinstance(credential, dict):
             return JSONResponse({"ok": False, "error": "body must carry 'credential'"}, status_code=400)
@@ -454,8 +459,16 @@ class GateApp:
             "transports": [t for t in raw_transports if isinstance(t, str)],
             "rp_id": pending["rp_id"],
         }
+        if token is None:
+            # What the operator sees in Central to recognise their own device.
+            registered.update({
+                "host": self._request_host(request),
+                "user_agent": request.headers.get("user-agent") or "",
+                "client_ip": request.headers.get("x-real-ip") or "",
+            })
         # The dashboard owns the record: it checks the token once more,
-        # appends the credential, closes enrollment and rewrites gate.json.
+        # appends the credential, closes enrollment and rewrites gate.json;
+        # without a token it holds the passkey until the operator decides.
         try:
             reply = self._post_dashboard(record, self.runtime.helper_secret(), REGISTERED_PATH, registered)
         except Exception as exc:  # noqa: BLE001
@@ -467,9 +480,25 @@ class GateApp:
             return JSONResponse({"ok": False, "error": (
                 (reply or {}).get("error") if isinstance(reply, dict) else None)
                 or "the dashboard refused the passkey"}, status_code=502)
+        if reply.get("pending"):
+            # Nothing pending signs in: no cookie until the operator approves.
+            return JSONResponse({"ok": True, "pending": True, "credential_id": registered["credential_id"]})
         response = JSONResponse({"ok": True, "redirect": "/"})
         _set_cookie(response, self.runtime.cookie_key())
         return response
+
+    async def enroll_status(self, request: Request) -> Response:
+        """Where a first-use passkey stands: ``pending`` (awaiting approval),
+        ``trusted`` (approved: sign in with it), else ``unknown``."""
+        credential_id = request.query_params.get("credential") or ""
+        record = self.runtime.record()
+        if any(row.get("credential_id") == credential_id for row in record.get("credentials") or []):
+            state = "trusted"
+        elif credential_id in (record.get("pending") or []):
+            state = "pending"
+        else:
+            state = "unknown"
+        return JSONResponse({"state": state}, headers={"Cache-Control": "no-store"})
 
     def routes(self) -> list[Route]:
         return [
@@ -480,6 +509,7 @@ class GateApp:
             Route("/oauth2/enroll", self.enroll_page, methods=["GET"]),
             Route("/oauth2/enroll/options", self.enroll_options, methods=["POST"]),
             Route("/oauth2/enroll/verify", self.enroll_verify, methods=["POST"]),
+            Route("/oauth2/enroll/status", self.enroll_status, methods=["GET"]),
         ]
 
 
@@ -576,6 +606,8 @@ h1{font-size:1.4rem;margin:0 0 .5rem}
 p{color:#b8bcc4;margin:.5rem 0 1.2rem}
 button{font:inherit;padding:.7rem 1.4rem;border-radius:.6rem;border:0;background:#4f8cff;color:#fff;cursor:pointer}
 button[disabled]{opacity:.5;cursor:default}
+a.button{display:inline-block;padding:.7rem 1.4rem;border-radius:.6rem;background:#4f8cff;color:#fff;text-decoration:none}
+.alt a{color:#8fb3ff}
 .err{color:#ff8a8a;min-height:1.5rem;margin-top:1rem}
 """
 
@@ -612,16 +644,22 @@ def _page(title: str, body: str, script: str) -> str:
     )
 
 
+def _register_link(rd: str) -> str:
+    return "/oauth2/enroll?rd=" + quote(rd, safe="")
+
+
 def _login_page(rd: str, *, enrolled: bool) -> str:
+    register = _register_link(rd)
     if not enrolled:
         return _page("Autonomy", (
-            "<h1>No passkey enrolled</h1><p>This address is protected by a passkey that has not "
-            "been enrolled yet. Open enrollment from the dashboard on the machine itself, or from "
-            "another machine of your fleet, and use the link it shows.</p>"), "")
+            "<h1>Register this device</h1><p>No passkey opens this address yet. Create one on this "
+            "device; it works once you approve it in Central on your dashboard.</p>"
+            f"<a class=\"button\" href=\"{register}\">Register this device</a>"), "")
     rd_json = _js_string(rd)
     return _page("Autonomy", (
-        "<h1>Autonomy</h1><p>Use your passkey to open this dashboard.</p>"
-        "<button id=\"go\">Continue with passkey</button>"), f"""
+        "<h1>Autonomy</h1><p>Use your passkey to continue.</p>"
+        "<button id=\"go\">Continue with passkey</button>"
+        f"<p class=\"alt\"><a href=\"{register}\">Register this device instead</a></p>"), f"""
 var rd={rd_json};
 async function login(){{
   document.getElementById('go').disabled=true;
@@ -663,6 +701,44 @@ async function enroll(){{
       transports:(r.getTransports&&r.getTransports())||[]}}}}}});
     history.replaceState(null,'','/oauth2/start');
     location.replace(out.redirect||'/');
+  }}catch(e){{fail(e.message||String(e));}}
+}}
+document.getElementById('go').addEventListener('click',enroll);
+""")
+
+
+def _first_use_page(rd: str) -> str:
+    """Register a passkey without a token: it waits, pending, until the
+    operator approves it in Central; the page then signs in with it."""
+    rd_json = _js_string(rd)
+    return _page("Autonomy", (
+        "<h1>Register this device</h1><p>Create a passkey on this device. Your dashboard will "
+        "ask you to approve it in Central; once you do, this page signs you in.</p>"
+        "<button id=\"go\">Create passkey</button><p id=\"wait\"></p>"), f"""
+var rd={rd_json};
+function wait(text){{document.getElementById('wait').textContent=text;}}
+async function poll(id){{
+  for(;;){{
+    await new Promise(function(r){{setTimeout(r,2000);}});
+    var s=await (await fetch('/oauth2/enroll/status?credential='+encodeURIComponent(id),{{cache:'no-store'}})).json();
+    if(s.state==='trusted'){{location.replace('/oauth2/start?rd='+encodeURIComponent(rd));return;}}
+    if(s.state!=='pending'){{fail('This passkey was not approved. Register again to retry.');return;}}
+  }}
+}}
+async function enroll(){{
+  document.getElementById('go').disabled=true;
+  try{{
+    var o=(await post('/oauth2/enroll/options',{{}})).options;
+    o.challenge=unb64u(o.challenge);o.user.id=unb64u(o.user.id);
+    (o.excludeCredentials||[]).forEach(function(c){{c.id=unb64u(c.id);}});
+    var cred=await navigator.credentials.create({{publicKey:o}});
+    var r=cred.response;
+    var out=await post('/oauth2/enroll/verify',{{credential:{{id:cred.id,rawId:b64u(cred.rawId),type:cred.type,
+      authenticatorAttachment:cred.authenticatorAttachment||null,clientExtensionResults:cred.getClientExtensionResults(),
+      response:{{clientDataJSON:b64u(r.clientDataJSON),attestationObject:b64u(r.attestationObject),
+      transports:(r.getTransports&&r.getTransports())||[]}}}}}});
+    wait('Waiting for your approval in Central on your dashboard…');
+    await poll(out.credential_id);
   }}catch(e){{fail(e.message||String(e));}}
 }}
 document.getElementById('go').addEventListener('click',enroll);

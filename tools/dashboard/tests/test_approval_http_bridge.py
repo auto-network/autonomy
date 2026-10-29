@@ -230,6 +230,9 @@ PRODUCTION_KIND_INVENTORY = {
     "org_create": (
         "session_principal", "approved + terminal execution", "native", False,
     ),
+    "passkey_gate_enrollment": (
+        "internal_producer", "gate record result", "native", False,
+    ),
 }
 
 
@@ -248,7 +251,7 @@ def test_production_composition_shares_one_service_and_activates_dashboard_acces
             kind in {"dashboard_access", "fleet_machine_admission", "email_send", "vault_open",
                      "link_publish", "link_revoke", "external_service_access",
                      "mcp_crosstalk", "visitor_token", "jira_write", "vault_seal", "commit_sign",
-                     "serve_publish", "github_write", "org_create"})
+                     "serve_publish", "github_write", "org_create", "passkey_gate_enrollment"})
         assert runtime.approval_http.migrated_kind(kind) is (
             kind in {"dashboard_access", "email_send", "vault_open", "link_publish",
                      "link_revoke", "visitor_token", "jira_write", "vault_seal", "commit_sign",

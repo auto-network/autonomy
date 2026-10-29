@@ -129,7 +129,8 @@
     'approval.vault_open.review', 'approval.link_publish.review', 'approval.link_revoke.review',
     'approval.external_service_access.review', 'approval.mcp_crosstalk.review',
     'approval.visitor_token.review', 'approval.jira_write.review', 'approval.vault_seal.review',
-    'approval.serve_publish.review', 'approval.github_write.review', 'approval.org_create.review']);
+    'approval.serve_publish.review', 'approval.github_write.review', 'approval.org_create.review',
+    'approval.passkey_gate_enrollment.review']);
   const COMMIT_SIGN_REVIEW = 'approval.commit_sign.review';
   const POPPED_KEY = 'central.poppedApprovals';
   function poppedApprovals() {
@@ -498,6 +499,13 @@
               const { openServePublishCentralApproval } = await import('./serve-publish-central-approval.js');
               this._sharedApprovalItem = item;
               this._sharedApprovalDialog = await openServePublishCentralApproval(item, {
+                onResolved: () => { this._sharedApprovalItem = null; this.refresh().catch(() => {}); },
+                onClose: () => { this._sharedApprovalItem = null; this._sharedApprovalDialog = null; this.popNextApproval(); },
+              });
+            } else if (item.rendererId === 'approval.passkey_gate_enrollment.review') {
+              const { openPasskeyGateCentralApproval } = await import('./passkey-gate-central-approval.js');
+              this._sharedApprovalItem = item;
+              this._sharedApprovalDialog = await openPasskeyGateCentralApproval(item, {
                 onResolved: () => { this._sharedApprovalItem = null; this.refresh().catch(() => {}); },
                 onClose: () => { this._sharedApprovalItem = null; this._sharedApprovalDialog = null; this.popNextApproval(); },
               });

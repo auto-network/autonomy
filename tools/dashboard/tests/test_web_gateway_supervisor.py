@@ -1311,8 +1311,43 @@ async def test_planner_gates_a_personal_session_service_under_the_shared_relying
 
 
 @pytest.mark.asyncio
-async def test_a_personal_session_service_without_the_dashboard_route_is_unavailable_never_ungated(monkeypatch, tmp_path):
+async def test_a_personal_session_service_gates_without_the_dashboard_route(monkeypatch, tmp_path):
+    """Operator, 2026-10-29: the dashboard need not be published for a
+    Personal service to be gated. The helper's relying party comes from the
+    service's own hostname (the same operator suffix) and its callbacks reach
+    the dashboard on the compose network; the service is gated, never served
+    ungated."""
+    from types import SimpleNamespace
+
+    materialized, _dash_host, host = _personal_fleet(monkeypatch, tmp_path, with_dashboard=False)
+    probed = []
+
+    async def dashboard_target(port):
+        probed.append(port)
+        return "machine", "autonomy_default", SimpleNamespace(network_ip="172.16.0.9")
+
+    monkeypatch.setattr(sup.service_publication, "_validated_dashboard_target", dashboard_target)
+
+    plan = await sup.build_desired_state()
+
+    assert plan.ready is True, plan
+    port = sup.helper_listener_ports(["dashboard-passkey"])["dashboard-passkey"]
+    assert probed == [8081]
+    assert materialized == [(host, port, "172.16.0.9:8081", (host,))]
+    assert [h.helper_id for h in plan.helpers] == ["dashboard-passkey"]
+    assert plan.caddyfile.count("uri /oauth2/auth") == 1
+    assert f"redir * /oauth2/start?rd=https%3A%2F%2F{host}%2F 302" in plan.caddyfile
+    assert "reverse_proxy 172.16.0.42:8000" in plan.caddyfile and "not currently available" not in plan.caddyfile
+
+
+@pytest.mark.asyncio
+async def test_a_personal_service_whose_gate_cannot_be_built_is_unavailable_never_ungated(monkeypatch, tmp_path):
     materialized, _dash_host, _host = _personal_fleet(monkeypatch, tmp_path, with_dashboard=False)
+
+    async def unreachable(port):
+        raise sup.service_publication.ServicePublicationError("target_port_unreachable", 409)
+
+    monkeypatch.setattr(sup.service_publication, "_validated_dashboard_target", unreachable)
 
     plan = await sup.build_desired_state()
 

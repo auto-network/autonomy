@@ -52,7 +52,30 @@ class DashboardPasskeyGateV1(SettingSchema):
         description="While enrollment is open: {open: true, token_sha256, expires_at (unix seconds), "
                     "opened_by}. Absent or open=false otherwise.",
     )
+    pending: list = field(
+        required=False,
+        description="First-use passkeys awaiting the operator's Central approval (trust on first "
+                    "use, passkey_gate_central): credential rows as above plus approval_id and host.",
+    )
     updated_at: str = field(required=True, description="UTC RFC 3339 with milliseconds.")
+
+    @classmethod
+    def _validate_credential(cls, row: Any) -> None:
+        if not isinstance(row, dict):
+            raise SchemaValidationError(f"{cls.__name__}: each credential is an object")
+        for name in ("credential_id", "public_key"):
+            value = row.get(name)
+            if not isinstance(value, str) or not _B64URL_RE.fullmatch(value):
+                raise SchemaValidationError(f"{cls.__name__}: credential {name} must be base64url")
+        if not isinstance(row.get("sign_count"), int) or row["sign_count"] < 0:
+            raise SchemaValidationError(f"{cls.__name__}: sign_count must be a non-negative integer")
+        transports = row.get("transports", [])
+        if not isinstance(transports, list) or any(t not in TRANSPORTS for t in transports):
+            raise SchemaValidationError(f"{cls.__name__}: transports must name WebAuthn transports")
+        if not isinstance(row.get("rp_id"), str) or not row["rp_id"]:
+            raise SchemaValidationError(f"{cls.__name__}: credential rp_id is required")
+        if not _is_rfc3339_millis(row.get("created_at")):
+            raise SchemaValidationError(f"{cls.__name__}: credential created_at must be UTC RFC 3339 with milliseconds")
 
     @classmethod
     def validate(cls, payload: Any) -> None:
@@ -64,24 +87,20 @@ class DashboardPasskeyGateV1(SettingSchema):
             raise SchemaValidationError(f"{cls.__name__}: credentials must be a list")
         seen: set[str] = set()
         for row in credentials:
-            if not isinstance(row, dict):
-                raise SchemaValidationError(f"{cls.__name__}: each credential is an object")
-            for name in ("credential_id", "public_key"):
-                value = row.get(name)
-                if not isinstance(value, str) or not _B64URL_RE.fullmatch(value):
-                    raise SchemaValidationError(f"{cls.__name__}: credential {name} must be base64url")
+            cls._validate_credential(row)
             if row["credential_id"] in seen:
                 raise SchemaValidationError(f"{cls.__name__}: duplicate credential_id")
             seen.add(row["credential_id"])
-            if not isinstance(row.get("sign_count"), int) or row["sign_count"] < 0:
-                raise SchemaValidationError(f"{cls.__name__}: sign_count must be a non-negative integer")
-            transports = row.get("transports", [])
-            if not isinstance(transports, list) or any(t not in TRANSPORTS for t in transports):
-                raise SchemaValidationError(f"{cls.__name__}: transports must name WebAuthn transports")
-            if not isinstance(row.get("rp_id"), str) or not row["rp_id"]:
-                raise SchemaValidationError(f"{cls.__name__}: credential rp_id is required")
-            if not _is_rfc3339_millis(row.get("created_at")):
-                raise SchemaValidationError(f"{cls.__name__}: credential created_at must be UTC RFC 3339 with milliseconds")
+        pending = payload.get("pending", [])
+        if not isinstance(pending, list):
+            raise SchemaValidationError(f"{cls.__name__}: pending must be a list")
+        for row in pending:
+            cls._validate_credential(row)
+            if row["credential_id"] in seen:
+                raise SchemaValidationError(f"{cls.__name__}: duplicate credential_id")
+            seen.add(row["credential_id"])
+            if not isinstance(row.get("approval_id"), str) or not row["approval_id"]:
+                raise SchemaValidationError(f"{cls.__name__}: a pending passkey names its approval_id")
         enrollment = payload.get("enrollment")
         if enrollment is not None:
             if not isinstance(enrollment, dict) or not isinstance(enrollment.get("open"), bool):

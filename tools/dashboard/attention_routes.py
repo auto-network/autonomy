@@ -288,6 +288,7 @@ def build_production_runtime() -> AttentionRouteRuntime:
     from tools.dashboard import commit_sign_central as commit_sign
     from tools.dashboard import serve_publish_central as serve_publish
     from tools.dashboard import org_create_central as org_create
+    from tools.dashboard import passkey_gate_central as passkey_gate
     dashboard_approval_runtime = dashboard_access_central.build_approval_runtime()
     approval_registry = build_production_registry(runtimes={
         dashboard_access_central.KIND: dashboard_approval_runtime,
@@ -303,6 +304,7 @@ def build_production_runtime() -> AttentionRouteRuntime:
         commit_sign.KIND: commit_sign.build_approval_runtime(),
         serve_publish.KIND: serve_publish.build_approval_runtime(),
         org_create.KIND: org_create.build_approval_runtime(),
+        passkey_gate.KIND: passkey_gate.build_approval_runtime(),
         **{kind: link_approval_central.build_approval_runtime(kind) for kind in link_approval_central.KINDS},
     })
     approval_waiters = ApprovalWaitHub()
@@ -351,10 +353,14 @@ def build_production_runtime() -> AttentionRouteRuntime:
     # Nothing to perform: the operator's dialog runs the creation path; the
     # result is the organization, read back here.
     org_create_desk = org_create.OrgCreateDesk(approvals=approvals)
+    passkey_gate_desk = passkey_gate.PasskeyGateDesk(approvals=approvals)
+    passkey_gate_coordinator = passkey_gate.PasskeyGateCoordinator(
+        desk=passkey_gate_desk, approvals=approvals)
     # The kinds that act when a decision arrives; each ignores other kinds' ids.
     reconcilers = mailbox_central.ReconcilerGroup(
         coordinator, email_coordinator, vault_coordinator, crosstalk_coordinator, jira_coordinator,
         vault_seal_coordinator, serve_publish_coordinator, github_coordinator,
+        passkey_gate_coordinator,
     )
     approval_http = ApprovalHttpBridge(
         approvals=approvals,
@@ -406,6 +412,7 @@ def build_production_runtime() -> AttentionRouteRuntime:
             commit_sign.KIND: commit_sign.inbox_text,
             serve_publish.KIND: serve_publish.inbox_text,
             org_create.KIND: org_create.inbox_text,
+            passkey_gate.KIND: passkey_gate.inbox_text,
             **{kind: link_approval_central.inbox_text for kind in link_approval_central.KINDS},
         },
         approval_http=approval_http,
@@ -423,6 +430,7 @@ def build_production_runtime() -> AttentionRouteRuntime:
                                     commit_sign.KIND: commit_sign_desk.operator_result,
                                     serve_publish.KIND: serve_publish_desk.operator_result,
                                     org_create.KIND: org_create_desk.operator_result,
+                                    passkey_gate.KIND: passkey_gate_desk.operator_result,
                                     **{kind: link_desk.operator_result
                                        for kind in link_approval_central.KINDS}},
         vault_open_delivery=vault_delivery,

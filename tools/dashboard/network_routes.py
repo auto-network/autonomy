@@ -4123,6 +4123,9 @@ async def post_remote_access_gate_registered(request: Request) -> JSONResponse:
         saved = await asyncio.to_thread(passkey_gate.register_credential, body if isinstance(body, dict) else {})
     except passkey_gate.GateRefusal as exc:
         return JSONResponse({"ok": False, "error": exc.code}, status_code=exc.status)
+    if saved.get("pending"):
+        # A first use without a token: held until the operator decides in Central.
+        return JSONResponse({"ok": True, "pending": True, "approval_id": saved["approval_id"]})
     return JSONResponse({"ok": True, "enrolled": len(saved.get("credentials") or [])})
 
 

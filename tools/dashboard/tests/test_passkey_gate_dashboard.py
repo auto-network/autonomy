@@ -336,3 +336,142 @@ def test_a_passkey_enrolled_in_a_custom_zone_survives_the_projection(gate_env):
     kept = passkey_gate.projection(HOST, "172.16.0.9:8081", (zone_host,))
     assert [(c["credential_id"], c["rp_id"]) for c in kept["credentials"]] == [("em9uZQ", "autonomy.example.com")]
     assert passkey_gate.projection(HOST, "172.16.0.9:8081")["credentials"] == []
+
+
+# ── first use: pending until the operator approves in Central ────────────
+# Operator, 2026-10-29: a registration without a token is trust on first use.
+# The passkey is held as pending and a Central approval opens; a Grant makes
+# it a gate credential, anything else forgets it.
+
+SERVICE = "mirror." + helper.gate_rp_id(HOST)
+
+
+def _first_use(**overrides):
+    return _credential(rp_id=helper.gate_rp_id(HOST), host=SERVICE, user_agent="Phone Safari",
+                       client_ip="203.0.113.7", **overrides)
+
+
+def _approval_service():
+    """The production catalog with this kind's runtime active, on an
+    in-memory store, as the Central approval service tests build it."""
+    from tools.dashboard import passkey_gate_central
+    from tools.dashboard.approval_kind_registry import build_production_registry
+    from tools.dashboard.approval_service import ApprovalService, InMemoryApprovalStore
+
+    return ApprovalService(
+        registry=build_production_registry(runtimes={
+            passkey_gate_central.KIND: passkey_gate_central.build_approval_runtime()}),
+        store=InMemoryApprovalStore(), personal_root_resolver=lambda: "a" * 64,
+    )
+
+
+def test_a_first_use_waits_for_central_and_a_grant_makes_it_a_gate_credential(gate_env, monkeypatch):
+    from tools.dashboard import passkey_gate_central
+    from tools.dashboard.approval_service import HumanApprovalActor
+
+    approvals = _approval_service()
+    monkeypatch.setattr(passkey_gate, "_approvals", lambda: approvals)
+    monkeypatch.setattr(passkey_gate_central, "this_machine_label", lambda: "Home")
+
+    result = passkey_gate.register_credential(_first_use())
+    assert result["pending"] is True
+    status = approvals.status(result["approval_id"])
+    payload = status.request.payload
+    assert payload["kind"] == passkey_gate_central.KIND and status.resolution is None
+    review = payload["safe_review"]
+    assert (review["host"], review["client_ip"], review["user_agent"], review["machine_label"]) == (
+        SERVICE, "203.0.113.7", "Phone Safari", "Home")
+    assert payload["request"]["credential_id"] == "Y3JlZC0x"
+    assert passkey_gate_central.inbox_text(status) == ("Trust a new passkey", f"{SERVICE} · 203.0.113.7")
+    # Pending is not trusted: it is not a credential, and the helper sees only its id.
+    assert passkey_gate.enrolled_count() == 0
+    projection = passkey_gate.projection(SERVICE, "172.16.0.9:8081", (SERVICE,))
+    assert projection["credentials"] == [] and projection["pending"] == ["Y3JlZC0x"]
+    desk = passkey_gate_central.PasskeyGateDesk(approvals=approvals)
+    coordinator = passkey_gate_central.PasskeyGateCoordinator(desk=desk, approvals=approvals)
+    assert desk.operator_result(status) == {"state": "pending"}
+    assert coordinator.reconcile_exact(result["approval_id"]).resolution is None
+    assert passkey_gate.enrolled_count() == 0
+
+    approvals.decide(result["approval_id"], HumanApprovalActor._verified(decider_ref="a" * 64),
+                     outcome="granted", decision={})
+    coordinator.reconcile_exact(result["approval_id"])
+    assert [c["credential_id"] for c in passkey_gate.record()["credentials"]] == ["Y3JlZC0x"]
+    assert passkey_gate.record()["pending"] == []
+    assert desk.operator_result(approvals.status(result["approval_id"])) == {"state": "trusted"}
+    projection = passkey_gate.projection(SERVICE, "172.16.0.9:8081", (SERVICE,))
+    assert [c["credential_id"] for c in projection["credentials"]] == ["Y3JlZC0x"]
+
+
+def test_a_granted_first_use_becomes_a_gate_credential_and_a_declined_one_is_forgotten(gate_env, monkeypatch):
+    approvals = iter(["approval-one", "approval-two"])
+    monkeypatch.setattr(passkey_gate, "_approvals", lambda: SimpleNamespace(
+        create_from_producer=lambda kind, producer, body: SimpleNamespace(approval_id=next(approvals))))
+    passkey_gate.register_credential(_first_use())
+    passkey_gate.register_credential(_first_use(credential_id="b3RoZXI"))
+    assert passkey_gate.apply_decision("approval-one", True) is True
+    assert passkey_gate.apply_decision("approval-two", False) is True
+    assert passkey_gate.apply_decision("approval-two", True) is False  # already applied
+    row = passkey_gate.record()
+    assert [c["credential_id"] for c in row["credentials"]] == ["Y3JlZC0x"]
+    assert row["pending"] == []
+    assert passkey_gate.pending_state("approval-one") == "trusted"
+    assert passkey_gate.pending_state("approval-two") is None
+    trusted = passkey_gate.projection(SERVICE, "172.16.0.9:8081", (SERVICE,))["credentials"]
+    assert [c["credential_id"] for c in trusted] == ["Y3JlZC0x"]
+
+
+def test_first_use_refuses_duplicates_and_bounds_what_waits(gate_env, monkeypatch):
+    ids = iter(f"approval-{n}" for n in range(10))
+    created = []
+
+    def create(kind, producer, body):
+        created.append(body)
+        return SimpleNamespace(approval_id=next(ids))
+
+    monkeypatch.setattr(passkey_gate, "_approvals", lambda: SimpleNamespace(create_from_producer=create))
+    passkey_gate.register_credential(_first_use())
+    with pytest.raises(passkey_gate.GateRefusal) as dup:
+        passkey_gate.register_credential(_first_use())
+    assert dup.value.code == "credential_exists"
+    for cid in ("Yg", "Yw"):
+        passkey_gate.register_credential(_first_use(credential_id=cid))
+    with pytest.raises(passkey_gate.GateRefusal) as full:
+        passkey_gate.register_credential(_first_use(credential_id="ZA"))
+    assert (full.value.code, full.value.status) == ("too_many_pending", 429)
+    assert len(created) == passkey_gate.PENDING_MAX
+    # An hour later the waiting passkeys are forgotten and a new one may register.
+    later = time.time() + passkey_gate.PENDING_TTL_S + 1
+    passkey_gate.register_credential(_first_use(credential_id="ZA"), now=later)
+    assert [r["credential_id"] for r in passkey_gate.record()["pending"]] == ["ZA"]
+    with pytest.raises(passkey_gate.GateRefusal) as hostless:
+        passkey_gate.register_credential(_credential(credential_id="ZQ"))
+    assert hostless.value.code == "invalid_credential"
+
+
+def test_the_registered_callback_reports_a_first_use_as_pending(gate_env, monkeypatch):
+    monkeypatch.setattr(passkey_gate, "_approvals", lambda: SimpleNamespace(
+        create_from_producer=lambda kind, producer, body: SimpleNamespace(approval_id="approval-one")))
+    with TestClient(_app()) as client:
+        headers = {"Authorization": f"Bearer {passkey_gate.helper_secret()}"}
+        reply = client.post("/api/network/remote-access/gate/registered", json=_first_use(), headers=headers)
+    assert reply.status_code == 200
+    assert reply.json() == {"ok": True, "pending": True, "approval_id": "approval-one"}
+    assert passkey_gate.enrolled_count() == 0
+
+
+def test_the_first_use_request_planner_takes_only_the_gates_fields():
+    from tools.dashboard import passkey_gate_central as central
+
+    context = SimpleNamespace(producer_id=central.PRODUCER.producer_id, approval_id="approval-one")
+    body = {"credential_id": "Y3JlZC0x", "host": SERVICE, "user_agent": "Phone", "client_ip": "203.0.113.7",
+            "machine_label": "Home"}
+    plan = central._plan(context, body)
+    assert plan.request == body and plan.safe_review["title"] == "Trust a new passkey"
+    with pytest.raises(ValueError):
+        central._plan(SimpleNamespace(producer_id="someone.else", approval_id="x"), body)
+    with pytest.raises(ValueError):
+        central._plan(context, {**body, "extra": 1})
+    with pytest.raises(ValueError):
+        central._validate_decision(None, None, {"anything": 1}, True)
+    assert central._validate_decision(None, None, {}, True) == {}

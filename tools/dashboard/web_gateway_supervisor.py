@@ -431,17 +431,26 @@ async def _build_desired_state() -> GatewayDesiredState:
     passkey_upstream: str | None = None
 
     async def _passkey_helper(port: int) -> AuthHelper:
-        """The helper, materialized once with the dashboard route's upstream
-        (the callbacks' target) and every gated host."""
+        """The helper, materialized once with the dashboard's upstream (the
+        callbacks' target) and every gated host. The dashboard need not be
+        published (operator, 2026-10-29): without its route the relying party
+        is derived from a Personal service's own hostname (the same operator
+        suffix), and the callbacks reach the dashboard on the compose network."""
         nonlocal passkey_upstream
-        if passkey_dashboard is None:
-            raise ValueError("the personal passkey gate needs the dashboard's own relay route")
-        if passkey_upstream is None:
-            dash_org, dash_id, _host = passkey_dashboard
-            dash_route = await service_gateway.resolve_gateway_route(dash_org, dash_id)
-            passkey_upstream = f"{dash_route.upstream_ip}:{dash_route.port}"
+        if passkey_dashboard is not None:
+            home_host = passkey_dashboard[2]
+            if passkey_upstream is None:
+                dash_org, dash_id, _host = passkey_dashboard
+                dash_route = await service_gateway.resolve_gateway_route(dash_org, dash_id)
+                passkey_upstream = f"{dash_route.upstream_ip}:{dash_route.port}"
+        else:
+            home_host = sorted(set(passkey_hosts))[0]
+            if passkey_upstream is None:
+                port_ = service_publication.DASHBOARD_TARGET_DEFAULT_PORT
+                _machine, _network, inspection = await service_publication._validated_dashboard_target(port_)
+                passkey_upstream = f"{inspection.network_ip}:{port_}"
         return await asyncio.to_thread(
-            passkey_gate.materialize_helper, passkey_dashboard[2], port, passkey_upstream,
+            passkey_gate.materialize_helper, home_host, port, passkey_upstream,
             tuple(sorted(set(passkey_hosts))),
         )
 
@@ -501,10 +510,12 @@ async def _build_desired_state() -> GatewayDesiredState:
                     # 2026-09-27, D12): one helper, whose relying party is the
                     # operator's own suffix, in front of the dashboard route
                     # and every Personal service; the enrollment path is
-                    # unlogged because it carries the token. Without the
-                    # dashboard route published there is nowhere to enrol, so
-                    # a Personal service alone is unavailable, with the reason
-                    # logged, never served ungated.
+                    # unlogged because it carries the token. A Personal
+                    # service gates without the dashboard route: a first
+                    # passkey registers there and waits for the operator's
+                    # Central approval (passkey_gate_central). A helper that
+                    # cannot be built leaves the route unavailable, never
+                    # ungated.
                     if target_rows.get(reservation_id, {}).get("kind") == "dashboard":
                         passkey_upstream = f"{route.upstream_ip}:{route.port}"
                     helper_id = passkey_gate.HELPER_ID

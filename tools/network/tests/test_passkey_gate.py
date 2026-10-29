@@ -123,7 +123,7 @@ def test_auth_refuses_without_a_cookie_and_the_login_page_says_nothing_is_enroll
     assert client.get("/oauth2/auth").status_code == 401
     page = client.get("/oauth2/start", params={"rd": ORIGIN + "/beads"})
     assert page.status_code == 200
-    assert "No passkey enrolled" in page.text
+    assert "Register this device" in page.text and "Continue with passkey" not in page.text
     assert client.post("/oauth2/login/options", json={}).status_code == 409
 
 
@@ -457,3 +457,88 @@ def test_the_login_page_never_embeds_a_script_closing_redirect(runtime, dashboar
     verified = fresh.post("/oauth2/login/verify", json={
         "rd": hostile, "credential": _assertion(key, options["challenge"], sign_count=3)})
     assert verified.status_code == 200 and verified.json()["redirect"] == "/"
+
+
+# ── first use: register here, trusted by the operator in Central ─────────
+# Operator, 2026-10-29: a Personal service's sign-in registers a new passkey
+# without a token; it is pending until the operator approves it in Central,
+# and nothing pending signs in. Only the service is published here: the
+# record names no dashboard origin.
+
+
+def _service_only_record(directory, *, credentials=(), pending=()):
+    (directory / "gate.json").write_text(json.dumps({
+        "rp_id": SUFFIX, "origin": SERVICE_ORIGIN, "origins": [SERVICE_ORIGIN],
+        "dashboard_upstream": "172.16.0.9:8081", "credentials": list(credentials),
+        "enrollment": None, "pending": list(pending),
+    }))
+
+
+@pytest.fixture
+def pending_dashboard():
+    calls: list = []
+
+    def post(record, secret, path, payload):
+        calls.append((secret, path, payload))
+        return {"ok": True, "pending": True, "approval_id": "a" * 16}
+
+    return calls, post
+
+
+def test_a_first_use_registers_without_a_token_and_waits_for_approval(runtime, pending_dashboard):
+    calls, post = pending_dashboard
+    _service_only_record(runtime)
+    client = TestClient(gate.build_app(runtime, post_dashboard=post), base_url=SERVICE_ORIGIN)
+    start = client.get("/oauth2/start", params={"rd": SERVICE_ORIGIN + "/"})
+    assert "Register this device" in start.text and "/oauth2/enroll?rd=" in start.text
+    page = client.get("/oauth2/enroll", params={"rd": SERVICE_ORIGIN + "/"})
+    assert page.status_code == 200 and "approve it in Central" in page.text
+    options = client.post("/oauth2/enroll/options", json={}).json()["options"]
+    assert options["rp"]["id"] == SUFFIX
+    key = ec.generate_private_key(ec.SECP256R1())
+    verified = client.post("/oauth2/enroll/verify", headers={"X-Real-IP": "203.0.113.7", "User-Agent": "Phone"},
+                           json={"credential": _attestation(key, options["challenge"], rp_id=SUFFIX,
+                                                            origin=SERVICE_ORIGIN)})
+    assert verified.status_code == 200, verified.text
+    body = verified.json()
+    assert body["ok"] and body["pending"] and body["credential_id"]
+    # Nothing pending signs in.
+    assert gate.COOKIE_NAME not in verified.cookies
+    assert client.get("/oauth2/auth").status_code == 401
+    secret, path, sent = calls[-1]
+    assert path == gate.REGISTERED_PATH and sent["token"] is None
+    assert (sent["host"], sent["client_ip"], sent["user_agent"], sent["rp_id"]) == (
+        SERVICE, "203.0.113.7", "Phone", SUFFIX)
+
+    status = lambda: client.get("/oauth2/enroll/status", params={"credential": body["credential_id"]}).json()["state"]
+    assert status() == "unknown"
+    _service_only_record(runtime, pending=[body["credential_id"]])
+    assert status() == "pending"
+    # Approved: the dashboard made it a gate credential; the same page signs in.
+    _service_only_record(runtime, credentials=[{
+        "credential_id": sent["credential_id"], "public_key": sent["public_key"],
+        "sign_count": 0, "transports": sent["transports"], "rp_id": SUFFIX}])
+    assert status() == "trusted"
+    options = client.post("/oauth2/login/options", json={}).json()["options"]
+    login = client.post("/oauth2/login/verify", json={
+        "rd": SERVICE_ORIGIN + "/", "credential": _assertion(key, options["challenge"], rp_id=SUFFIX,
+                                                             origin=SERVICE_ORIGIN, sign_count=2)})
+    assert login.status_code == 200, login.text
+    assert client.get("/oauth2/auth").status_code == 200
+
+
+def test_a_first_use_registration_excludes_trusted_and_pending_passkeys(runtime, pending_dashboard):
+    _service_only_record(runtime, credentials=[{
+        "credential_id": "dHJ1c3RlZA", "public_key": "AA", "sign_count": 0, "transports": [], "rp_id": SUFFIX}],
+        pending=["cGVuZGluZw"])
+    client = TestClient(gate.build_app(runtime, post_dashboard=pending_dashboard[1]), base_url=SERVICE_ORIGIN)
+    options = client.post("/oauth2/enroll/options", json={}).json()["options"]
+    assert {c["id"] for c in options["excludeCredentials"]} == {"dHJ1c3RlZA", "cGVuZGluZw"}
+
+
+def test_a_wrong_token_is_still_refused_and_never_falls_back_to_first_use(runtime, dashboard):
+    _open_enrollment(runtime)
+    client = _client(runtime, dashboard[1])
+    assert client.get("/oauth2/enroll", params={"token": "wrong"}).status_code == 403
+    assert client.post("/oauth2/enroll/options", json={"token": "wrong"}).status_code == 403
+    assert client.post("/oauth2/enroll/verify", json={"token": "wrong", "credential": {}}).status_code == 403

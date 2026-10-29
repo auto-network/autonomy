@@ -49,6 +49,13 @@ logger = logging.getLogger(__name__)
 HELPER_ID = helper.HELPER_ID
 #: A one-time enrollment token is good for ten minutes (graph://c9d72ea4-feb Q2).
 ENROLLMENT_TTL_S = 600
+#: First-use passkeys awaiting Central approval: at most this many at once (a
+#: public page can register them, so the operator's inbox is bounded), each
+#: forgotten after an hour, as long as its approval stays open.
+PENDING_MAX = 3
+PENDING_TTL_S = 3600
+#: The credential fields a trusted gate passkey keeps.
+_CREDENTIAL_FIELDS = ("credential_id", "public_key", "sign_count", "transports", "rp_id", "created_at")
 COOKIE_VAULT_KEY = "dashboard-passkey-cookie"
 HELPER_VAULT_KEY = "dashboard-passkey-helper"
 TOKEN_VAULT_KEY = "dashboard-passkey-enrollment"
@@ -80,10 +87,11 @@ def record() -> dict:
     """The gate record, or its empty shape before any enrollment."""
     row = settings_ops.read_set_key(PASSKEY_GATE_SET_ID, PASSKEY_GATE_KEY, org=None, peers=[])
     if row is None:
-        return {"credentials": [], "enrollment": None, "updated_at": _utc_now()}
+        return {"credentials": [], "enrollment": None, "pending": [], "updated_at": _utc_now()}
     payload = dict(row["payload"])
     payload.setdefault("credentials", [])
     payload.setdefault("enrollment", None)
+    payload.setdefault("pending", [])
     return payload
 
 
@@ -197,19 +205,14 @@ class GateRefusal(Exception):
 
 def register_credential(body: dict, *, now: float | None = None) -> dict:
     """The helper verified a registration under the open token: record the
-    credential and close enrollment. One passkey per token, by construction."""
+    credential and close enrollment. One passkey per token, by construction.
+    A registration without a token is a first use (trust on first use,
+    operator 2026-10-29): it is held as pending and the operator approves or
+    declines it in Central (:func:`register_pending`)."""
     token = body.get("token") if isinstance(body, dict) else None
-    try:
-        credential = {
-            "credential_id": str(body["credential_id"]),
-            "public_key": str(body["public_key"]),
-            "sign_count": int(body["sign_count"]),
-            "transports": [t for t in (body.get("transports") or []) if isinstance(t, str)],
-            "rp_id": str(body["rp_id"]),
-            "created_at": _utc_now(),
-        }
-    except (KeyError, TypeError, ValueError) as exc:
-        raise GateRefusal("invalid_credential", 400) from exc
+    if not token:
+        return register_pending(body if isinstance(body, dict) else {}, now=now)
+    credential = _credential_from(body)
     with _record_lock:
         payload = record()  # re-read under the lock: the token is spent by the first winner
         if not helper.enrollment_open(payload, token, now=now):
@@ -222,6 +225,105 @@ def register_credential(body: dict, *, now: float | None = None) -> dict:
         _clear_token()
         _rematerialize()
     return saved
+
+
+def _credential_from(body: dict) -> dict:
+    try:
+        return {
+            "credential_id": str(body["credential_id"]),
+            "public_key": str(body["public_key"]),
+            "sign_count": int(body["sign_count"]),
+            "transports": [t for t in (body.get("transports") or []) if isinstance(t, str)],
+            "rp_id": str(body["rp_id"]),
+            "created_at": _utc_now(),
+        }
+    except (KeyError, TypeError, ValueError) as exc:
+        raise GateRefusal("invalid_credential", 400) from exc
+
+
+def _pending_live(rows: list, now: float) -> list:
+    """Pending rows younger than PENDING_TTL_S (the rest are forgotten)."""
+    from datetime import datetime
+
+    kept = []
+    for row in rows:
+        try:
+            created = datetime.fromisoformat(str(row["created_at"]).replace("Z", "+00:00")).timestamp()
+        except (KeyError, ValueError):
+            continue
+        if now - created < PENDING_TTL_S:
+            kept.append(row)
+    return kept
+
+
+def _approvals():
+    from tools.dashboard.attention_routes import approval_runtime
+
+    return approval_runtime().approvals
+
+
+def register_pending(body: dict, *, now: float | None = None) -> dict:
+    """A first-use passkey the helper verified without a token: hold it as
+    pending and open a Central approval naming the host, the device and the
+    address it came from. Returns ``{"pending": True, "approval_id"}``."""
+    from tools.dashboard import passkey_gate_central
+
+    now = time.time() if now is None else now
+    credential = _credential_from(body)
+    host = body.get("host")
+    if not isinstance(host, str) or not host:
+        raise GateRefusal("invalid_credential", 400)
+    with _record_lock:
+        payload = record()
+        pending = _pending_live(payload.get("pending") or [], now)
+        known = {row.get("credential_id") for row in [*payload["credentials"], *pending]}
+        if credential["credential_id"] in known:
+            raise GateRefusal("credential_exists", 409)
+        if len(pending) >= PENDING_MAX:
+            raise GateRefusal("too_many_pending", 429)
+        approval = _approvals().create_from_producer(
+            passkey_gate_central.KIND, passkey_gate_central.PRODUCER,
+            passkey_gate_central.request_body(credential["credential_id"], host,
+                                              body.get("user_agent"), body.get("client_ip")))
+        payload["pending"] = [*pending, {**credential, "host": host,
+                                         "approval_id": approval.approval_id}]
+        _save(payload)
+        _rematerialize()
+    logger.info("passkey gate: first-use passkey at %s awaits approval %s", host, approval.approval_id)
+    return {"pending": True, "approval_id": approval.approval_id}
+
+
+def pending_state(approval_id: str) -> str | None:
+    """``pending`` while the approval's passkey waits, ``trusted`` once it
+    is a gate credential, else None (declined, expired or forgotten)."""
+    payload = record()
+    for row in payload.get("pending") or []:
+        if row.get("approval_id") == approval_id:
+            return "pending"
+    for row in payload["credentials"]:
+        if row.get("approval_id") == approval_id:
+            return "trusted"
+    return None
+
+
+def apply_decision(approval_id: str, granted: bool) -> bool:
+    """The operator decided a first-use passkey: a Grant makes it a gate
+    credential, anything else forgets it. Idempotent; False when nothing
+    here was waiting on *approval_id*."""
+    with _record_lock:
+        payload = record()
+        row = next((r for r in payload.get("pending") or [] if r.get("approval_id") == approval_id), None)
+        if row is None:
+            return False
+        payload["pending"] = [r for r in payload["pending"] if r is not row]
+        if granted and not any(c.get("credential_id") == row["credential_id"] for c in payload["credentials"]):
+            trusted = {name: row[name] for name in _CREDENTIAL_FIELDS}
+            trusted["approval_id"] = approval_id
+            payload["credentials"] = [*payload["credentials"], trusted]
+        _save(payload)
+        _rematerialize()
+    logger.info("passkey gate: first-use passkey %s %s", approval_id, "trusted" if granted else "dropped")
+    return True
 
 
 def update_sign_count(credential_id: str, sign_count: int) -> None:
@@ -345,6 +447,9 @@ def projection(hostname: str, dashboard_upstream: str, gated_hosts: tuple[str, .
             {"open": True, "token_sha256": enrollment["token_sha256"], "expires_at": enrollment["expires_at"]}
             if enrollment and enrollment.get("open") else None
         ),
+        # Only ids: the helper reports "waiting for approval" to the page
+        # that registered one, and nothing pending ever signs in.
+        "pending": sorted(row["credential_id"] for row in payload.get("pending") or []),
     }
 
 
