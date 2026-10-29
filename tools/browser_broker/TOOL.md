@@ -28,12 +28,21 @@ graph://c330323d-986; epic `auto-8q7oe`.
 - `lease_agent.py` — the program inside each lease container (`auto-8q7oe.5`).
   Port 7300, `X-Lease-Secret` on every request. `GET /health`, `POST /command`
   (`goto snapshot screenshot click fill type press wait url title text
-  download tabs tab tab_new tab_close frames fetch capture request inventory evaluate`), `GET|DELETE
+  download tabs tab tab_new tab_close notifications frames fetch capture request inventory evaluate`), `GET|DELETE
   /files/{id}`, `POST /lock`, `POST /abort` (returns once the command has
   stopped), `POST /expiry`. Targets are `{"ref"}` from `snapshot`,
   `{"role","name"}`, `{"label"}`, `{"text"}` or `{"css"}`, optionally inside
   a `{"frame"}`; `click` also takes `{x, y}`. Extends `BrowserController`
   from `tools/browser_broker/browser_controller.py`.
+- `notifications.py` — the lease's desktop notification service. Chrome on
+  Linux hands every website notification to `org.freedesktop.Notifications`
+  on the session D-Bus (`entrypoint.sh` starts one at `/tmp/lease/bus`); the
+  lease agent owns that name before Chrome starts and keeps origin, title and
+  body in a bounded ring that `notifications` reads. Nothing is injected into
+  pages or service workers. Measured 2026-10-29 (Chrome 156): page,
+  service-worker and Web Push notifications (push through FCM with no tab
+  open) all arrive. Chrome stays connected to FCM even with Playwright's
+  `--disable-background-networking`.
 - `observe.py` — the pure half of `capture`, `request` and `inventory`. The
   governing contract (operator, 2026-10-28): normal browser authority; the
   only limits keep credentials inside Chrome (no cookies, request headers or

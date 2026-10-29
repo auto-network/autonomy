@@ -55,7 +55,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 from urllib.parse import urlparse
 
-from tools.browser_broker import observe
+from tools.browser_broker import notifications, observe
 from tools.browser_broker.browser_controller import BrowserController, CommandError
 
 PORT = 7300
@@ -73,7 +73,7 @@ AGENT_PID_FILE = Path("/tmp/lease/agent.pid")
 OPS = frozenset({
     "goto", "snapshot", "screenshot", "click", "fill", "type", "press",
     "wait", "url", "title", "text", "download", "tabs", "tab", "frames", "fetch",
-    "capture", "request", "inventory", "evaluate", "tab_new", "tab_close",
+    "capture", "request", "inventory", "evaluate", "tab_new", "tab_close", "notifications",
 })
 #: Largest file ``fetch`` saves (bytes).
 #: Hosts whose app headers the lease remembers (memory quota).
@@ -234,6 +234,7 @@ def validate_command(body: Any, quotas: "observe.Quotas | None" = None) -> tuple
         "tab": {"index", "target_id"},
         "tab_new": {"url", "timeout_ms"},
         "tab_close": {"index", "target_id"},
+        "notifications": {"since"},
         "frames": set(),
         "fetch": {"url", "timeout_ms"},
         "capture": {"action", "prefix", "methods", "origin", "kinds", "capture", "since"},
@@ -306,6 +307,11 @@ def validate_command(body: Any, quotas: "observe.Quotas | None" = None) -> tuple
         if urlparse(url).scheme not in ("http", "https"):
             raise BadRequest("fetch takes an http or https URL")
         out["url"] = url
+    elif op == "notifications":
+        since = args.get("since", 0)
+        if isinstance(since, bool) or not isinstance(since, int) or since < 0:
+            raise BadRequest("since must be a non-negative integer")
+        out["since"] = since
     elif op in ("capture", "request", "inventory"):
         try:
             out.update(observe.parse_capture_args(args) if op == "capture"
@@ -702,6 +708,8 @@ class LeaseAgent(BrowserController):
         self._lock_spans: list = []
         #: Lease files kept by capture and request, id -> size (disk quota).
         self._files: dict = {}
+        #: Website notifications Chrome showed (notifications.py).
+        self._notifications = notifications.Ring()
 
     # browser lifecycle
 
@@ -716,6 +724,7 @@ class LeaseAgent(BrowserController):
         # the profile (one container name per profile), so the lock is stale.
         for name in ("SingletonLock", "SingletonCookie", "SingletonSocket"):
             (self.profile_dir / name).unlink(missing_ok=True)
+        self._serve_notifications()
         port = _free_loopback_port()
         self._playwright = sync_playwright().start()
         self._context = self._playwright.chromium.launch_persistent_context(
@@ -731,6 +740,25 @@ class LeaseAgent(BrowserController):
         pages = self._context.pages
         self._select(pages[0] if pages else self._context.new_page())
         self.cdp = Cdp(port)
+
+    def _serve_notifications(self) -> None:
+        """Be the desktop's notification service before Chrome starts, so Chrome
+        hands its notifications here. Without a session bus Chrome draws its own
+        pop-ups and the ring stays empty."""
+        if not os.environ.get("DBUS_SESSION_BUS_ADDRESS"):
+            return
+        ready = threading.Event()
+
+        def serve() -> None:
+            try:
+                notifications.serve(self._notifications, ready, self._shutdown)
+            except Exception as exc:                 # noqa: BLE001
+                print(f"lease agent: notification service stopped: {exc}", file=sys.stderr)
+            finally:
+                ready.set()
+
+        threading.Thread(target=serve, name="notifications", daemon=True).start()
+        ready.wait(5.0)
 
     # page selection (command thread)
 
@@ -1302,6 +1330,8 @@ class LeaseAgent(BrowserController):
             return self.close_tab(args)
         if op == "tab":
             return self.select_tab(args)
+        if op == "notifications":
+            return self._notifications.since(args["since"])
         page = self._need_page()
         timeout = args["timeout_ms"]
         if op == "url":

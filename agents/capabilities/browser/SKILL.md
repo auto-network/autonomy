@@ -65,7 +65,7 @@ DELETE /api/browser/leases/{lease}                release it
 ## Commands
 
 `goto snapshot screenshot click fill type press wait url title text download
-tabs tab tab_new tab_close frames fetch capture request inventory evaluate`, each `{"op": ...,
+tabs tab tab_new tab_close notifications frames fetch capture request inventory evaluate`, each `{"op": ...,
 "args": {...}}`. You have normal browser authority over the operator's browser. The
 only limits are the ones that keep credentials inside Chrome (no cookies,
 request headers or sign-in passwords reach you) and finite memory and disk.
@@ -103,6 +103,15 @@ request headers or sign-in passwords reach you) and finite memory and disk.
   and close the old one every so often to start over at a clean page. After the
   operator returns control, your next command follows the tab they left in
   front.
+- `notifications {since?}` lists the website notifications Chrome showed in
+  this lease: `{notifications: [{id, origin, title, body, at}], next, missed}`.
+  These include ones a page shows, ones its service worker shows, and ones
+  from a push that arrived with no tab open. Pass the last `next` as `since` to
+  read only newer ones. The lease keeps the newest 1000, with the title capped
+  at 256 characters and the body at 1024; `missed` counts ones dropped before
+  you read them. A site only notifies once it has notification permission in
+  the profile: the operator clicks Allow in the viewer, as in any browser.
+  Notifications go to this list instead of popping up on the lease's screen.
 - `snapshot` drops the values of text, search, combo and spin boxes. It does
   NOT redact text a site writes into a label (a remembered login ID, say):
   don't snapshot a populated login form.

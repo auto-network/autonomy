@@ -33,7 +33,8 @@ def test_operation_list_is_exact():
     # locked for sign-in).
     assert OPS == {"goto", "snapshot", "screenshot", "click", "fill", "type", "press",
                    "wait", "url", "title", "text", "download", "tabs", "tab", "frames", "fetch",
-                   "capture", "request", "inventory", "evaluate", "tab_new", "tab_close"}
+                   "capture", "request", "inventory", "evaluate", "tab_new", "tab_close",
+                   "notifications"}
     for op in ("eval", "script", "add_init_script", "cdp", "cookies", "cookies_summary", "query",
                "fetch_url"):
         with pytest.raises(BadRequest):
@@ -300,6 +301,9 @@ def test_frames_takes_nothing():
     {"op": "tab_close", "args": {"index": 0, "target_id": "A" * 32}},
     {"op": "tab_close", "args": {"index": -1}},
     {"op": "tab_close", "args": {"url": "https://a.example/"}},
+    {"op": "notifications", "args": {"since": -1}},
+    {"op": "notifications", "args": {"since": True}},
+    {"op": "notifications", "args": {"origin": "https://a.example"}},
 ])
 def test_malformed_tab_commands_are_refused(body):
     with pytest.raises(BadRequest):
@@ -749,3 +753,13 @@ def test_closing_the_last_tab_leaves_a_blank_one(tmp_path):
     result = agent.close_tab({})
     assert a.closed
     assert result["open"] == 1 and result["current_url"] == "about:blank"
+
+
+def test_notifications_reads_the_ring(tmp_path):
+    a = _Page("A" * 32, "https://a.example/", visible=True)
+    agent = _agent(tmp_path, [a], a)
+    assert validate_command({"op": "notifications"})[1]["since"] == 0
+    agent._notifications.add("Hi", '<a href="https://a.example/">a.example</a>\n\nthere')
+    out = agent.run("notifications", validate_command({"op": "notifications"})[1])
+    assert out["next"] == 1 and out["notifications"][0]["origin"] == "https://a.example"
+    assert agent.run("notifications", {"since": 1, "timeout_ms": 1})["notifications"] == []

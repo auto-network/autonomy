@@ -31,6 +31,7 @@
             "tools/browser_broker/browser_controller.py",
             "tools/browser_broker/lease_agent.py",
             "tools/browser_broker/lease_watchdog.py",
+            "tools/browser_broker/notifications.py",
             "tools/browser_broker/observe.py",
             "agents/capabilities/browser/install/install.sh"
         ],

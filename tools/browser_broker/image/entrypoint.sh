@@ -36,6 +36,13 @@ pulseaudio -D -n --exit-idle-time=-1 --log-target=file:/tmp/lease/pulse.log \
     || echo "lease: pulseaudio did not start; Chrome runs without audio devices" >&2
 export PULSE_SERVER=unix:/tmp/lease/pulse.sock
 
+# A session D-Bus, so Chrome hands website notifications to the lease agent,
+# which is the desktop's notification service here (notifications.py).
+# Daemonized like audio: without it Chrome draws its own pop-ups instead.
+dbus-daemon --session --address=unix:path=/tmp/lease/bus --fork --nopidfile \
+    && export DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/lease/bus \
+    || echo "lease: dbus-daemon did not start; notifications are not kept" >&2
+
 python -m tools.browser_broker.lease_watchdog &
 BROWSER_LEASE_SECRET="$lease_secret" python -m tools.browser_broker.lease_agent &
 unset lease_secret

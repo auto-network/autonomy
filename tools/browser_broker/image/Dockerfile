@@ -13,10 +13,10 @@ ENV DEBIAN_FRONTEND=noninteractive \
     BROWSER_SCREEN=1920x1080x24
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        xvfb x11vnc tini procps ca-certificates pulseaudio \
+        xvfb x11vnc tini procps ca-certificates pulseaudio dbus \
         fonts-liberation fonts-dejavu-core fonts-noto-core fonts-noto-color-emoji \
     && rm -rf /var/lib/apt/lists/*
-RUN pip install --no-cache-dir patchright==1.63.0 websockets==17.1 \
+RUN pip install --no-cache-dir patchright==1.63.0 websockets==17.1 jeepney==0.9.0 \
     && python -m patchright install --with-deps chrome \
     && rm -rf /var/lib/apt/lists/* /tmp/*
 
@@ -24,7 +24,7 @@ RUN useradd -m -u 1000 browser \
     && mkdir -p /profile /tmp/downloads /opt/lease \
     && chown browser:browser /profile /tmp/downloads
 WORKDIR /opt/lease
-COPY tools/browser_broker/__init__.py tools/browser_broker/browser_controller.py tools/browser_broker/lease_agent.py tools/browser_broker/lease_watchdog.py tools/browser_broker/observe.py tools/browser_broker/
+COPY tools/browser_broker/__init__.py tools/browser_broker/browser_controller.py tools/browser_broker/lease_agent.py tools/browser_broker/lease_watchdog.py tools/browser_broker/notifications.py tools/browser_broker/observe.py tools/browser_broker/
 COPY tools/browser_broker/image/entrypoint.sh /opt/lease/entrypoint.sh
 # Chrome's "unsupported command-line flag" bar is about the flag patchright adds
 # (--disable-blink-features=AutomationControlled, which keeps navigator.webdriver
