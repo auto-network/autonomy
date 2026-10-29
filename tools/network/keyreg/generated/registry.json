@@ -679,7 +679,7 @@
       },
       "group": "org-authority",
       "kind": "signing",
-      "notes": "graph://b437ecfb-e23 governs retention. Public metadata is keyed by genesis in autonomy.network.storage-delegate. A reuse sign-in writes no delegation event; no scheduled renewal runs. This is storage-ledger authority, not generic Settings row-signing authority.",
+      "notes": "graph://b437ecfb-e23 governs retention. Public metadata is keyed by genesis in autonomy.network.storage-delegate. A reuse sign-in writes no delegation event; no scheduled renewal runs. Its ledger authority is the two storage scopes; the same key also signs organization Settings rows today (tools/graph/settings_ops.py prepare_signer, signer provider org_storage_delegate.signing_context), verified by check_signer.",
       "proofs": [
         {
           "framework": "tamarin",

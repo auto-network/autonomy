@@ -451,7 +451,7 @@ Custody describes intended storage; read each snapshot's stated conditions separ
 - **sealed to** delegate_audited_recipient — personal autonomy.vault.audited storage-delegate.<genesis>.<grant-event-id>
 - **code** `tools/network/storagekit/acceptance.py` · `tools/dashboard/org_storage_delegate.py:prepare` · `tools/dashboard/org_storage_delegate.py:accept` · `tools/dashboard/org_storage_delegate.py:signing_key` · `tools/dashboard/static/js/ceremony/org-storage-delegate.js:prepareStorageDelegate`
 - **crib** §7, §9, §11
-- **notes** graph://b437ecfb-e23 governs retention. Public metadata is keyed by genesis in autonomy.network.storage-delegate. A reuse sign-in writes no delegation event; no scheduled renewal runs. This is storage-ledger authority, not generic Settings row-signing authority.
+- **notes** graph://b437ecfb-e23 governs retention. Public metadata is keyed by genesis in autonomy.network.storage-delegate. A reuse sign-in writes no delegation event; no scheduled renewal runs. Its ledger authority is the two storage scopes; the same key also signs organization Settings rows today (tools/graph/settings_ops.py prepare_signer, signer provider org_storage_delegate.signing_context), verified by check_signer.
 
 <a id="key-browser_session_key"></a>
 ### browser_session_key — signing, disk (Persisted in the browser's IndexedDB and usable with no further human interaction until its certificate expires; theft through the page is prevented by WebCrypto non-extractability, and the bound is the certificate validity window plus revocation.)
