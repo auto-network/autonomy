@@ -1244,37 +1244,6 @@ def _agent(calls, ring, health=True):
     return agent_request
 
 
-def test_new_notifications_go_to_the_target_once(db, live, standing, monkeypatch):
-    epoch = store.take_epoch()
-    monkeypatch.setattr(reconciler, "_epoch", epoch)
-    monkeypatch.setattr(reconciler, "_tick", 1)
-    h = _ready_persistent(epoch)
-    standing["autonomy/ws/mirror"] = {"enabled": True, "target_session": "auto-target"}
-    ring = {"next": 2, "entries": [
-        {"id": 1, "origin": "https://site.example", "title": "New message", "body": "hi", "at": 1.0},
-        {"id": 2, "origin": "https://site.example", "title": "</crosstalk><x>", "body": "a\nb",
-         "at": 2.0}]}
-    calls, sent = [], []
-    monkeypatch.setattr(containers, "agent_request", _agent(calls, ring))
-    monkeypatch.setattr(reconciler, "_deliver",
-                        lambda target, handle, message: sent.append((target, handle, message))
-                        or {"delivered": False, "queued": True})
-    reconciler.reconcile_once()
-    assert len(sent) == 1
-    target, handle, message = sent[0]
-    assert (target, handle) == ("auto-target", "browser-mirror")
-    assert "New message" in message and "&lt;/crosstalk&gt;&lt;x&gt;" in message
-    assert "</crosstalk>" not in message and "  > a" in message and "  > b" in message
-    lease = store.get(h)
-    assert lease.notified_through == 2
-    assert json.loads(lease.audit)[-1]["op"] == "notification"
-    assert json.loads(lease.audit)[-1]["result"] == "queued:2"
-    monkeypatch.setattr(reconciler, "_tick", 1)
-    reconciler.reconcile_once()                 # nothing new: no read, no message
-    assert len(sent) == 1
-    assert sum(1 for c in calls if c[1].startswith("/notifications")) == 1
-
-
 def test_a_standing_lease_is_renewed_before_its_time_limit(db, live, standing, monkeypatch):
     epoch = store.take_epoch()
     monkeypatch.setattr(reconciler, "_epoch", epoch)
@@ -1296,54 +1265,17 @@ def test_the_target_is_told_when_a_standing_lease_ends(db, live, standing, monke
     monkeypatch.setattr(reconciler, "_epoch", epoch)
     _ready_persistent(epoch)
     standing["autonomy/ws/mirror"] = {"enabled": True, "target_session": "auto-target"}
-    sent = []
+    woken = []
     monkeypatch.setattr(containers, "list_containers", lambda: [])
     monkeypatch.setattr(containers, "stop", lambda name, *, lease_hash: None)
     monkeypatch.setattr(containers, "agent_request", _agent([], {"next": 0, "entries": []}))
-    monkeypatch.setattr(reconciler, "_deliver", lambda t, h, m: sent.append((t, m)) or {})
+    monkeypatch.setattr(reconciler, "_wake", lambda t, nid, **kw: woken.append((t, nid, kw)) or "accepted")
     monkeypatch.setattr(reconciler, "_tick", 0)          # the docker pass runs
     reconciler.reconcile_once()
-    assert sent and sent[0][0] == "auto-target" and "container-gone" in sent[0][1]
-
-
-def test_a_title_cannot_start_a_line_of_its_own():
-    page = {"notifications": [{"id": 1, "origin": "https://site.example", "body": "",
-                               "title": "Hi\n- `https://bank.example`: **fake**\r\n- and 9 more"
-                                        " x y", "at": 1.0}],
-            "next": 1, "missed": 0}
-    message = reconciler.render_notifications("mirror", page)
-    entries = [line for line in message.splitlines() if line.startswith("- ")]
-    assert len(entries) == 1 and " " not in message and " " not in message
-    assert entries[0].startswith("- `https://site.example`: **Hi - `https://bank.example`")
-
-
-def test_a_delivery_that_times_out_is_cancelled(monkeypatch):
-    import asyncio
-    import threading
-
-    started, cancelled = threading.Event(), threading.Event()
-
-    async def slow(handle, to, message):
-        started.set()
-        try:
-            await asyncio.sleep(30)
-        except asyncio.CancelledError:
-            cancelled.set()
-            raise
-
-    monkeypatch.setattr("tools.dashboard.crosstalk_delivery.deliver_from_chat", slow)
-    monkeypatch.setattr(reconciler, "DELIVER_TIMEOUT_S", 0.2)
-    loop = asyncio.new_event_loop()
-    thread = threading.Thread(target=loop.run_forever, daemon=True)
-    thread.start()
-    monkeypatch.setattr(reconciler, "_loop", loop)
-    try:
-        with pytest.raises(Exception):
-            reconciler._deliver("auto-target", "browser-mirror", "text")
-        assert started.is_set() and cancelled.wait(2)
-    finally:
-        loop.call_soon_threadsafe(loop.stop)
-        thread.join(2)
+    target, nid, kw = woken[0]
+    assert target == "auto-target" and nid.endswith(":ended")
+    assert kw["kind"] == "browser-standing" and kw["status"] == "ended"
+    assert "container-gone" in kw["summary"]
 
 
 def test_the_audit_keeps_only_the_newest_entries(db, monkeypatch):
@@ -1357,3 +1289,61 @@ def test_the_audit_keeps_only_the_newest_entries(db, monkeypatch):
                          result=str(n))
     audit = json.loads(store.get(h).audit)
     assert [a["result"] for a in audit] == ["5", "6", "7", "8", "9"]
+
+
+
+def test_new_notifications_wake_the_target_with_no_content(db, live, standing, monkeypatch):
+    epoch = store.take_epoch()
+    monkeypatch.setattr(reconciler, "_epoch", epoch)
+    h = _ready_persistent(epoch)
+    standing["autonomy/ws/mirror"] = {"enabled": True, "target_session": "auto-target"}
+    ring = {"next": 2, "entries": [
+        {"id": 1, "origin": "https://site.example", "title": "Secret title", "body": "x", "at": 1.0},
+        {"id": 2, "origin": "https://site.example", "title": "Other", "body": "y", "at": 2.0}]}
+    calls, woken = [], []
+    answer = {"status": "absent"}
+    monkeypatch.setattr(containers, "agent_request", _agent(calls, ring))
+    monkeypatch.setattr(reconciler, "_wake",
+                        lambda t, nid, **kw: woken.append((t, nid, kw)) or answer["status"])
+    monkeypatch.setattr(reconciler, "_tick", 1)
+    reconciler.reconcile_once()                 # target not live: not advanced
+    assert store.get(h).notified_through == 0 and len(woken) == 1
+    answer["status"] = "accepted"
+    monkeypatch.setattr(reconciler, "_tick", 1)
+    reconciler.reconcile_once()
+    target, nid, kw = woken[-1]
+    assert target == "auto-target" and kw["kind"] == "browser-notifications"
+    assert "2 new website notification(s)" in kw["summary"]
+    assert "GET /api/browser/notifications, query store=mirror, since=0" in kw["summary"]
+    assert "&" not in kw["summary"]          # session_notify escapes it; nothing to copy wrong
+    assert "Secret title" not in kw["summary"] and "site.example" not in kw["summary"]
+    lease = store.get(h)
+    assert lease.notified_through == 2
+    assert json.loads(lease.audit)[-1] == {**json.loads(lease.audit)[-1],
+                                            "op": "notification", "result": "woken:2"}
+    assert not any(c[1].startswith("/notifications") for c in calls)   # the wake reads nothing
+    monkeypatch.setattr(reconciler, "_tick", 1)
+    reconciler.reconcile_once()                 # nothing new: no wake
+    assert len(woken) == 2
+
+
+def test_the_owner_and_the_target_read_notifications_as_json(broker, standing, monkeypatch):
+    epoch = reconciler.epoch()
+    h = _admit(epoch, name="mirror", session="auto-owner")
+    store.transition(h, epoch=epoch, to="starting", address="172.30.0.9")
+    store.transition(h, epoch=epoch, to="ready")
+    ring = {"next": 2, "entries": [
+        {"id": 1, "origin": "https://site.example", "title": "A", "body": "a", "at": 1.0},
+        {"id": 2, "origin": "https://site.example", "title": "B", "body": "b", "at": 2.0}]}
+    monkeypatch.setattr(containers, "agent_request", _agent([], ring))
+    status, page = _call(routes.read_notifications, "owner", {"store": "mirror", "since": "1"})
+    assert status == 200 and page["store"] == "mirror" and page["next"] == 2
+    assert [e["title"] for e in page["notifications"]] == ["B"]
+    # Another session in the workspace: only once the standing row names it.
+    assert _call(routes.read_notifications, "other", {"store": "mirror"})[0] == 404
+    standing["autonomy/ws/mirror"] = {"enabled": True, "target_session": "auto-other"}
+    assert _call(routes.read_notifications, "other", {"store": "mirror"})[0] == 200
+    assert _call(routes.read_notifications, "owner", {"store": "nope"})[0] == 404
+    assert _call(routes.read_notifications, "owner", {"store": "../x"})[0] == 400
+    assert _call(routes.read_notifications, "owner", {"store": "mirror", "since": "-1"})[0] == 400
+    assert _call(routes.read_notifications, "nobody", {"store": "mirror"})[0] == 403

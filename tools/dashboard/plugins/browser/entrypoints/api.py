@@ -847,6 +847,34 @@ async def del_file(request: Request) -> JSONResponse:
                         request.path_params["lease"], request.path_params["file_id"])
 
 
+def read_notifications(authorization, query) -> tuple[int, dict]:
+    """The website notifications a running lease on one of the caller's
+    persistent stores showed, as the lease keeps them. For the lease's owner
+    and, on a standing lease, the session its autonomy.browser.standing row
+    names; anyone else, or no running lease, is 404."""
+    from tools.browser_broker.profiles import PROFILE_NAME_RE
+
+    scope = _scope(authorization)
+    store_name, since = query.get("store", ""), query.get("since", "0")
+    if not PROFILE_NAME_RE.fullmatch(store_name) or not since.isdigit() or len(since) > 12:
+        raise _Reply(400, {"error": "store must be a persistent store name and since an integer"})
+    lease = next((l for l in store.list_leases(("ready", "busy", "locked"))
+                  if l.profile_kind == "persistent" and l.profile_name == store_name
+                  and l.org == scope.org and l.workspace == scope.workspace and l.address), None)
+    if lease is None or scope.session not in (lease.session, reconciler.standing_target(lease, {})):
+        raise _Reply(404, {"error": "no running lease on that store"})
+    status, page = containers.agent_request(lease.address, lease.secret, "GET",
+                                            f"/notifications?since={int(since)}", timeout=5)
+    if status != 200:
+        raise _Reply(502, {"error": "the lease did not answer"})
+    return 200, {"store": store_name, **page}
+
+
+async def get_notifications(request: Request) -> JSONResponse:
+    return await _serve(read_notifications, request.headers.get("Authorization"),
+                        dict(request.query_params))
+
+
 async def _serve(fn, *args) -> JSONResponse:
     try:
         status, payload = await asyncio.to_thread(fn, *args)
@@ -1241,6 +1269,7 @@ ROUTES = [
     Route("/api/browser/logins", post_login, methods=["POST"]),
     Route("/api/browser/leases/{lease}/passkey", post_passkey, methods=["POST"]),
     Route("/api/browser/logins", get_login, methods=["GET"]),
+    Route("/api/browser/notifications", get_notifications, methods=["GET"]),
     Route("/api/browser/operator/leases", get_operator_leases, methods=["GET"]),
     Route("/api/browser/response-rules", get_response_rules, methods=["GET"]),
     Route("/api/browser/response-rules", put_response_rules, methods=["PUT"]),

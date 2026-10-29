@@ -44,9 +44,10 @@ graph://c330323d-986; epic `auto-8q7oe`.
   open) all arrive. Chrome stays connected to FCM even with Playwright's
   `--disable-background-networking`. `/health` reports the newest
   notification's number and `GET /notifications?since=N` returns the ring
-  outside the command queue; the dashboard reconciler uses both to send a
-  standing lease's notifications (`autonomy.browser.standing`) to its target
-  session.
+  outside the command queue. For a standing lease
+  (`autonomy.browser.standing`) the dashboard reconciler watches the number
+  and wakes the target session with a task notification; the session reads
+  the ring through the dashboard's `GET /api/browser/notifications`.
 - `observe.py` — the pure half of `capture`, `request` and `inventory`. The
   governing contract (operator, 2026-10-28): normal browser authority; the
   only limits keep credentials inside Chrome (no cookies, request headers or

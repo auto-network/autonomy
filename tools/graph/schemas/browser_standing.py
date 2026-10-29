@@ -3,10 +3,12 @@
 One row per persistent profile the operator opts in, keyed
 ``<org>/<workspace>/<profile>``. While ``enabled``, a lease on that profile is
 a standing lease: going idle and its session ending no longer end it, and the
-broker renews its time limit. Website notifications its Chrome shows
-(``tools/browser_broker/notifications.py``) are sent to ``target_session`` over
-CrossTalk as they arrive; when that session is not live they are stored for it,
-and the lease's ``notifications`` command still lists them.
+broker renews its time limit. When its Chrome shows website notifications
+(``tools/browser_broker/notifications.py``), the broker wakes ``target_session``
+with a task notification (``tools/dashboard/session_notify.py``) that carries no
+notification content; the session reads them as JSON from
+``GET /api/browser/notifications``. A target that is not live is woken once it
+is; the notifications wait in the lease.
 
 Machine-homed: the profile and its lease live on this computer's disk. The set
 declares no organization write-back namespace, so only the store's owner (the
@@ -30,7 +32,8 @@ from .registry import (
 SET_ID = "autonomy.browser.standing"
 SCHEMA_REVISION = 1
 
-_SESSION_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}(@[A-Za-z0-9][A-Za-z0-9._-]{0,63})?")
+#: A session on this machine (the wake is a local tmux delivery).
+_SESSION_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 
 SYNOPSIS = {
     "summary": "Persistent browser profiles kept running, and the session their notifications go to",
@@ -59,8 +62,8 @@ class BrowserStandingV1(SettingSchema):
     )
     target_session: str = field(
         required=True,
-        description=("The session notifications go to: a session name, or name@machine for one "
-                     "on another of the operator's machines."),
+        description=("The session on this machine woken when the profile's browser shows "
+                     "website notifications; it may also read them."),
     )
 
     @classmethod
@@ -69,4 +72,4 @@ class BrowserStandingV1(SettingSchema):
         target = payload.get("target_session")
         if not isinstance(target, str) or not _SESSION_RE.fullmatch(target):
             raise SchemaValidationError(
-                f"{cls.__name__}: target_session must be a session name or name@machine")
+                f"{cls.__name__}: target_session must be the name of a session on this machine")
