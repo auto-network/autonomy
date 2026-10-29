@@ -813,8 +813,10 @@ keys:
       current audience member and its wraps are exactly the audience's
       members with a published recipient at that frontier; no predecessor
       chain (designed, auto-189ri, graph://52d41773-fb9 §5.7, §7.1).
-      VaultOrgPolicyClass models the withdrawn predecessor chain and is
-      pending re-check against audience-fold validity (auto-r2lpw.4).
+      VaultOrgPolicyClass never modelled the withdrawn predecessor chain;
+      its lemmas hold for an audience's secured layer (re-checked
+      2026-10-29, auto-r2lpw.4); generation validity against the audience
+      fold is not modelled.
 
   org_persona_class_anchor_seed:
     group: vault-classes

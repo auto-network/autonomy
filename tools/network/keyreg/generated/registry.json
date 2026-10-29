@@ -756,7 +756,7 @@
       },
       "group": "vault-classes",
       "kind": "symmetric",
-      "notes": "Personal classes live in VaultStore policy_classes (put_class). In an organization store a policy class is only the secured layer of one audience (the organization or a secret group): one record per generation in the PolicyClassRecord / Generation shape, class_id = the audience, citing a ledger frontier, valid only if its author is a current audience member and its wraps are exactly the audience's members with a published recipient at that frontier; no predecessor chain (designed, auto-189ri, graph://52d41773-fb9 \u00a75.7, \u00a77.1). VaultOrgPolicyClass models the withdrawn predecessor chain and is pending re-check against audience-fold validity (auto-r2lpw.4).",
+      "notes": "Personal classes live in VaultStore policy_classes (put_class). In an organization store a policy class is only the secured layer of one audience (the organization or a secret group): one record per generation in the PolicyClassRecord / Generation shape, class_id = the audience, citing a ledger frontier, valid only if its author is a current audience member and its wraps are exactly the audience's members with a published recipient at that frontier; no predecessor chain (designed, auto-189ri, graph://52d41773-fb9 \u00a75.7, \u00a77.1). VaultOrgPolicyClass never modelled the withdrawn predecessor chain; its lemmas hold for an audience's secured layer (re-checked 2026-10-29, auto-r2lpw.4); generation validity against the audience fold is not modelled.",
       "proofs": [
         {
           "framework": "tamarin",
