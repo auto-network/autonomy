@@ -47,6 +47,9 @@ See the [reading guide](../GUIDE.md) and [key register](key-register.md).
 - [fold.role_define](#workflow-fold-role_define)
 - [fold.role_grant](#workflow-fold-role_grant)
 - [fold.role_revoke](#workflow-fold-role_revoke)
+- [group.add](#workflow-group-add)
+- [group.charter](#workflow-group-charter)
+- [group.remove](#workflow-group-remove)
 - [link.mint_channel_key](#workflow-link-mint_channel_key)
 - [module.org_reachability_publish](#workflow-module-org_reachability_publish)
 - [passkey.enroll](#workflow-passkey-enroll)
@@ -70,11 +73,11 @@ See the [reading guide](../GUIDE.md) and [key register](key-register.md).
 - [storage.issue_receipt](#workflow-storage-issue_receipt)
 - [storage.mint_credential](#workflow-storage-mint_credential)
 - [storage.provision_missing](#workflow-storage-provision_missing)
-- [vault.add_member](#workflow-vault-add_member)
 - [vault.create_class](#workflow-vault-create_class)
-- [vault.create_org_class](#workflow-vault-create_org_class)
+- [vault.cycle_secured_layer](#workflow-vault-cycle_secured_layer)
 - [vault.delete_orphan](#workflow-vault-delete_orphan)
-- [vault.exclude_member](#workflow-vault-exclude_member)
+- [vault.extend_secured_layer](#workflow-vault-extend_secured_layer)
+- [vault.mint_secured_layer](#workflow-vault-mint_secured_layer)
 - [vault.revoke_class_factor](#workflow-vault-revoke_class_factor)
 
 <a id="workflow-approval-link_publish"></a>
@@ -971,6 +974,74 @@ OrgAdmission.tla admission event (auto-qrmlg.12; operator ruling 2026-09-25): th
 
 **Crib:** §8
 
+<a id="workflow-group-add"></a>
+## group.add
+
+**Status:** designed
+
+**Authority:** persona_signing_key
+
+**Preconditions**
+
+- Valid only under the charter's admission predicate - admin-set, so the author is a charter admin - and the author is a current organization member; any other record is not a group event and replay skips it.
+- The subject is in the group only while also on the roster (the fold intersects the roster).
+
+**Writes**
+
+- organization ledger event group.add carrying a GroupEvent (op add)
+
+**Source:** `tools/network/storagekit/groups.py:make_group_event` (module-op)
+
+**Crib:** §7, §15, §18
+
+Provisions the newcomer's CapabilityGrants to the group's current storage generation through storage.provision_missing with the group fold as the member set (bridges give full history), and wraps the newcomer into the group's secured layer (vault.extend_secured_layer) inside the admin's unlock when the admin is a group member (graph://52d41773-fb9 §5.5, §7.2 flow 5).
+
+<a id="workflow-group-charter"></a>
+## group.charter
+
+**Status:** designed
+
+**Authority:** persona_signing_key
+
+**Preconditions**
+
+- The author is a current organization member (any current member may charter in version one; delegated chartering is auto-tjd1c).
+- Every charter admin is a current organization member.
+- Version one only - public placement, admin-set admission.
+
+**Writes**
+
+- organization ledger event group.charter carrying a GroupCharter (public name and description
+- admins
+- initial members)
+
+**Source:** `tools/network/storagekit/groups.py:accept_charter` (module-op)
+
+**Crib:** §7, §18
+
+Creates a secret group: an audience whose membership is replay_group(group events) ∩ roster and whose content lives in its own storage domain (group_content_domain_id). groups.py is built as a library with no production caller; storing charters as ledger events, the description field and key-control acceptance of group domains are designed (auto-olrwj, graph://52d41773-fb9 §5.2, §7.1, §7.4).
+
+<a id="workflow-group-remove"></a>
+## group.remove
+
+**Status:** designed
+
+**Authority:** persona_signing_key
+
+**Preconditions**
+
+- Valid only under the charter's admission predicate - admin-set, so the author is a charter admin - and the author is a current organization member.
+
+**Writes**
+
+- organization ledger event group.remove carrying a GroupEvent (op remove)
+
+**Source:** `tools/network/storagekit/groups.py:make_group_event` (module-op)
+
+**Crib:** §7, §16, §18
+
+A contraction of the group's storage domain: the next write to the group mints a new storage generation granted only to the remaining members (designed - today only organization ledger contractions trigger a re-mint, auto-olrwj, graph://52d41773-fb9 §7.4). The secured layer shows cycle pending until vault.cycle_secured_layer runs. Future-only: the removed member keeps every revision sealed before. Leaving the organization (the ledger revoke) removes a person from every group with no group event.
+
 <a id="workflow-link-mint_channel_key"></a>
 ## link.mint_channel_key
 
@@ -1451,31 +1522,6 @@ Slots are read for peer selection through org_sync_channels.relay_slots_provider
 
 Built as a library function, not wired: no production caller until admission calls it (auto-r2lpw.6, crib §15: grant issuance fused into the admission countersignature, observation as repair).
 
-<a id="workflow-vault-add_member"></a>
-## vault.add_member
-
-**Status:** designed
-
-**Authority:** persona_signing_key, org_persona_class_recipient
-
-**Preconditions**
-
-- Signed by a current class member, whose root unlock opens the class key.
-
-**Seals**
-
-- class_key to the newcomer's org_persona_class_recipient
-
-**Writes**
-
-- row of autonomy.org.vault.class-generation naming its predecessor
-
-**Source:** `tools/network/storagekit/tamarin/VaultOrgPolicyClass.spthy` (ceremony)
-
-**Crib:** §18
-
-At admission this runs inside the approver's ceremony when the approver is a class member.
-
 <a id="workflow-vault-create_class"></a>
 ## vault.create_class
 
@@ -1503,8 +1549,8 @@ At admission this runs inside the approver's ceremony when the approver is a cla
 
 **Crib:** §18
 
-<a id="workflow-vault-create_org_class"></a>
-## vault.create_org_class
+<a id="workflow-vault-cycle_secured_layer"></a>
+## vault.cycle_secured_layer
 
 **Status:** designed
 
@@ -1512,7 +1558,8 @@ At admission this runs inside the approver's ceremony when the approver is a cla
 
 **Preconditions**
 
-- Signed by a current organization member's persona after a root unlock.
+- The author is a current audience member at the frontier the new generation cites.
+- Its wraps are exactly the audience's remaining members with a published org_persona_class_recipient at that frontier.
 
 **Mints**
 
@@ -1520,18 +1567,18 @@ At admission this runs inside the approver's ceremony when the approver is a cla
 
 **Seals**
 
-- class_key to each listed member's org_persona_class_recipient
+- class_key to the remaining audience members' org_persona_class_recipient
 
 **Writes**
 
-- first row of autonomy.org.vault.class-generation (no predecessor
-- public class_name and class_id)
+- new secured-layer generation record of the audience; applies at the next write
+- existing sealed material untouched
 
-**Source:** `tools/network/storagekit/tamarin/VaultOrgPolicyClass.spthy` (ceremony)
+**Source:** `tools/vault/policy_class.py:revoke_factor` (module-op)
 
-**Crib:** §18
+**Crib:** §16, §18
 
-graph://52d41773-fb9 §5.2, §5.7.
+revoke_factor semantics after an audience contraction (ledger revoke or group.remove). Run inside the member-removal ceremony for every audience the remover belongs to (auto-r2lpw.18); other audiences show cycle pending until their next unlocking member. Future-only: the removed member keeps every revision sealed before; resealing yields a revision they cannot open (graph://52d41773-fb9 §5.6).
 
 <a id="workflow-vault-delete_orphan"></a>
 ## vault.delete_orphan
@@ -1542,21 +1589,47 @@ graph://52d41773-fb9 §5.2, §5.7.
 
 **Preconditions**
 
-- The class is orphaned (no current organization member holds a wrap in its current generation).
-- The signer holds the ledger role owner.
+- The secret group is orphaned - its group fold intersected with the roster yields no current organization member - computed from the group fold and roster at the cited frontier, so every replica agrees.
+- The signer holds the ledger role owner (the signer need not be a group member).
 
 **Writes**
 
-- deletion of the class and its secrets
+- deletion of the orphaned secret group's secrets
 
-**Source:** `tools/network/storagekit/tamarin/VaultPolicyClass.spthy` (ceremony)
+**Source:** `tools/network/storagekit/groups.py:group_member_keys` (module-op)
 
-**Crib:** §18
+**Crib:** §16, §18
 
-graph://52d41773-fb9 §5.7.
+Refused while the group is not orphaned. The member-removal flow warns before a removal would orphan a group (graph://52d41773-fb9 §5.7).
 
-<a id="workflow-vault-exclude_member"></a>
-## vault.exclude_member
+<a id="workflow-vault-extend_secured_layer"></a>
+## vault.extend_secured_layer
+
+**Status:** designed
+
+**Authority:** persona_signing_key, org_persona_class_recipient
+
+**Preconditions**
+
+- The author is a current audience member whose root unlock opens the class keys.
+- The newcomer is a current audience member with a published org_persona_class_recipient; the added wraps are accepted under the same audience check as a generation.
+
+**Seals**
+
+- class_key of every secured-layer generation of the audience to the newcomer's org_persona_class_recipient
+
+**Writes**
+
+- the newcomer's wraps in every secured-layer generation of the audience
+
+**Source:** `tools/vault/policy_class.py:extend_class` (module-op)
+
+**Crib:** §16, §18
+
+Full history in the secured layer. Runs inside the approver's admission ceremony (organization audience) or the admin's group-add unlock for every audience the approver belongs to that now includes the newcomer; otherwise at the next unlock of any audience member. A member who rotates their PersonaKemCredential re-wraps themselves the same way (graph://52d41773-fb9 §5.5, §7.2 flows 5 and 7).
+
+<a id="workflow-vault-mint_secured_layer"></a>
+## vault.mint_secured_layer
 
 **Status:** designed
 
@@ -1564,7 +1637,8 @@ graph://52d41773-fb9 §5.7.
 
 **Preconditions**
 
-- Signed by a member holding a wrap in the predecessor generation.
+- The author is a current member of the audience (the organization or a secret group) at the ledger frontier the generation cites.
+- Its wraps are exactly the audience's members with a published org_persona_class_recipient at that frontier, each wrap's public key equal to that member's published recipient; no personal-root anchor wrap.
 
 **Mints**
 
@@ -1572,17 +1646,20 @@ graph://52d41773-fb9 §5.7.
 
 **Seals**
 
-- class_key to the surviving members' org_persona_class_recipient
+- class_key to each audience member's org_persona_class_recipient
 
 **Writes**
 
-- row of autonomy.org.vault.class-generation naming its predecessor
+- first secured-layer generation record of the audience (class_id = the audience
+- cited frontier
+- sealing_public_key
+- wraps)
 
-**Source:** `tools/network/storagekit/tamarin/VaultOrgPolicyClass.spthy` (ceremony)
+**Source:** `tools/vault/policy_class.py:_mint_generation` (module-op)
 
-**Crib:** §16, §18
+**Crib:** §7, §18
 
-Run automatically inside the member-removal ceremony for every class the remover belongs to; otherwise queued for the next unlocking class member. Future-only: the excluded member keeps every revision sealed before.
+The secured layer has no membership or authority of its own; the audience fold is the authority, and there is no predecessor chain. Checked at the write API and at fleet-sync ingest (auto-189ri, graph://52d41773-fb9 §5.2, §5.7, §7.1).
 
 <a id="workflow-vault-revoke_class_factor"></a>
 ## vault.revoke_class_factor

@@ -55,14 +55,14 @@ Custody describes intended storage; read each snapshot's stated conditions separ
 - **reaches** Every content key sealed under that class generation.
 - **snapshot** The class's secrets for generations this key belongs to.
 - **live?** No.
-- **revoke** Factor revocation (personal) appends the next generation sealed to the survivors and the anchor; member exclusion (organization) appends a generation sealed to the surviving members' ORG persona class recipients, with no anchor. Either applies at the next write and touches no existing sealed material.
-- **bound** The class's membership at each generation.
+- **revoke** Factor revocation (personal) appends the next generation sealed to the survivors and the anchor; a member leaving an organization audience is followed by a cycle of that audience's secured layer: a generation sealed to the remaining audience members' ORG persona class recipients, with no anchor. Either applies at the next write and touches no existing sealed material.
+- **bound** The class's recipients at each generation: its factors (personal), or the audience's members at the generation's cited frontier (organization secured layer).
 - **sealed to** vault_factor_recipient — PolicyClassRecord generation wrap; purpose `autonomy/vault-policy-class/v1`
 - **sealed to** root_anchor_seed — mandatory anchor wrap; purpose `autonomy/vault-root-anchor-wrap/v1`
-- **sealed to** org_persona_class_recipient — organization class generation wrap, one per current class member (designed); purpose `autonomy/vault-policy-class/v1`
+- **sealed to** org_persona_class_recipient — organization secured-layer generation wrap, one per audience member with a published recipient (designed); purpose `autonomy/vault-policy-class/v1`
 - **code** `tools/vault/policy_class.py:Generation` · `tools/vault/store.py:put_class`
 - **crib** §3, §18
-- **notes** Personal classes live in VaultStore policy_classes (put_class). Organization class generations are rows of the signed append-only set autonomy.org.vault.class-generation (designed, graph://52d41773-fb9 §7.1).
+- **notes** Personal classes live in VaultStore policy_classes (put_class). In an organization store a policy class is only the secured layer of one audience (the organization or a secret group): one record per generation in the PolicyClassRecord / Generation shape, class_id = the audience, citing a ledger frontier, valid only if its author is a current audience member and its wraps are exactly the audience's members with a published recipient at that frontier; no predecessor chain (designed, auto-189ri, graph://52d41773-fb9 §5.7, §7.1). VaultOrgPolicyClass models the withdrawn predecessor chain and is pending re-check against audience-fold validity (auto-r2lpw.4).
 
 <a id="key-factor_access_signing_key"></a>
 ### factor_access_signing_key — signing, cold (Derived from an opened factor seed during access-only authentication; not retained for unattended operation.)
@@ -132,11 +132,11 @@ Custody describes intended storage; read each snapshot's stated conditions separ
 ### org_persona_class_anchor_seed — seed, cold (Sealed to a recipient derived from the personal root; opening it requires a root unlock in the member's browser.) · DESIGNED
 
 - **minted** at random
-- **reaches** The member's org_persona_class_recipient for one organization, hence every organization class generation wrapped to it.
-- **snapshot** Nothing while sealed; the member's organization classes once the root is open.
+- **reaches** The member's org_persona_class_recipient for one organization, hence every secured-layer generation wrapped to it.
+- **snapshot** Nothing while sealed; the secured layers of the member's audiences in that organization once the root is open.
 - **live?** No.
-- **revoke** Credential rotation (auto-biqme) mints a new anchor and recipient; the member re-wraps themselves into their classes.
-- **bound** The member's class memberships in that organization.
+- **revoke** Credential rotation (auto-biqme) mints a new anchor and recipient; the member re-wraps themselves into the secured layer of every audience they belong to.
+- **bound** The member's audiences in that organization.
 - **crib** §18
 - **notes** Random 32 bytes per member per organization, in a root-signed record in the member's personal store, the same construction as root_anchor_seed (graph://52d41773-fb9 §5.3). A personal-root rotation reseals it and re-wraps no class.
 
@@ -145,11 +145,11 @@ Custody describes intended storage; read each snapshot's stated conditions separ
 
 - **derived** from `org_persona_class_anchor_seed` via recipient_keypair_from_seed
 - **derivation purpose** `autonomy/vault-policy-recipient/v1`
-- **reaches** The class-key wraps of every organization class generation that includes the member.
+- **reaches** The class-key wraps of every secured-layer generation of an audience that includes the member.
 - **snapshot** Those wraps.
 - **live?** No.
-- **revoke** Exclusion appends a generation without it; rotation replaces it.
-- **bound** The classes the member belongs to.
+- **revoke** After the member leaves an audience, the next cycle of its secured layer mints a generation without it; rotation replaces it.
+- **bound** The audiences the member belongs to.
 - **crib** §18
 - **notes** recipient_keypair_from_seed(anchor_seed, ORGANIZATION_PERSONA_RECIPIENT): purpose autonomy/vault-policy-recipient/v1|organization-persona. The public half travels in PersonaKemCredential (version 2): published in the founder's and each joiner's claim and at the sign-in publication, and by existing members through credential rotation (auto-biqme). Never the persona_kem_private key, which the dashboard holds for unattended audited reads (graph://52d41773-fb9 §5.3).
 
@@ -258,7 +258,7 @@ Custody describes intended storage; read each snapshot's stated conditions separ
 ### root_anchor_seed — seed, cold (Sealed to a root-derived recipient; opening it requires root authority.)
 
 - **minted** at random
-- **reaches** Every PERSONAL vault policy class, through each class generation's mandatory anchor wrap — the indirection that lets root-factor churn touch only the armor. Organization classes carry no anchor wrap; each member reaches them through their org_persona_class_recipient (graph://52d41773-fb9 §5.2).
+- **reaches** Every PERSONAL vault policy class, through each class generation's mandatory anchor wrap — the indirection that lets root-factor churn touch only the armor. The secured layer of an organization audience carries no anchor wrap; each audience member reaches it through their org_persona_class_recipient (graph://52d41773-fb9 §5.2).
 - **snapshot** Nothing while sealed; every personal class once the root is open.
 - **live?** No.
 - **revoke** Irrevocable by design: revoke_factor refuses to drop it and the store refuses to persist a class generation without it.

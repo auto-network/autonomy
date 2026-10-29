@@ -81,6 +81,9 @@ counts, not a percentage of system security proved. See [MODEL.md](../../storage
 | fold.role_define | mutation | **GAP** |
 | fold.role_grant | mutation | **GAP** |
 | fold.role_revoke | mutation | **GAP** |
+| group.add | mutation | **GAP** |
+| group.charter | mutation | **GAP** |
+| group.remove | mutation | **GAP** |
 | link.mint_channel_key | mutation | **GAP** |
 | module.org_reachability_publish | mutation | **GAP** |
 | passkey.enroll | mutation | VaultOpenStore: no_key_to_forged_pk |
@@ -104,11 +107,11 @@ counts, not a percentage of system security proved. See [MODEL.md](../../storage
 | storage.issue_receipt | mutation | **GAP** |
 | storage.mint_credential | mutation | VaultConcurrentRekey: concurrent_grant_secret |
 | storage.provision_missing | mutation | **GAP** |
-| vault.add_member | mutation | VaultOrgPolicyClass: late_joiner_history_full<br>VaultOrgPolicyClass: late_joiner_history_none |
 | vault.create_class | mutation | VaultPolicyClass: root_reaches_every_generation |
-| vault.create_org_class | mutation | VaultOrgPolicyClass: member_root_reaches_every_generation<br>VaultOrgPolicyClass: subset_non_member_excluded |
+| vault.cycle_secured_layer | mutation | VaultOrgPolicyClass: excluded_member_forward<br>VaultOrgPolicyClass: excluded_member_keeps_old |
 | vault.delete_orphan | mutation | **GAP** |
-| vault.exclude_member | mutation | VaultOrgPolicyClass: excluded_member_forward<br>VaultOrgPolicyClass: excluded_member_keeps_old |
+| vault.extend_secured_layer | mutation | VaultOrgPolicyClass: late_joiner_history_full<br>VaultOrgPolicyClass: late_joiner_history_none |
+| vault.mint_secured_layer | mutation | VaultOrgPolicyClass: member_root_reaches_every_generation<br>VaultOrgPolicyClass: subset_non_member_excluded |
 | vault.revoke_class_factor | mutation | VaultPolicyClass: revoked_factor_excluded_forward<br>VaultPolicyClass: revoked_factor_keeps_old |
 
-37 of 100 entries carry at least one model reference; 63 gaps.
+37 of 103 entries carry at least one model reference; 66 gaps.

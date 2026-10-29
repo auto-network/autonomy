@@ -744,9 +744,9 @@ keys:
       reaches: >-
         Every PERSONAL vault policy class, through each class generation's
         mandatory anchor wrap — the indirection that lets root-factor churn
-        touch only the armor. Organization classes carry no anchor wrap; each
-        member reaches them through their org_persona_class_recipient
-        (graph://52d41773-fb9 §5.2).
+        touch only the armor. The secured layer of an organization audience
+        carries no anchor wrap; each audience member reaches it through their
+        org_persona_class_recipient (graph://52d41773-fb9 §5.2).
       snapshot: Nothing while sealed; every personal class once the root is open.
       live: "No."
       revoke: >-
@@ -775,11 +775,15 @@ keys:
       live: "No."
       revoke: >-
         Factor revocation (personal) appends the next generation sealed to
-        the survivors and the anchor; member exclusion (organization)
-        appends a generation sealed to the surviving members' ORG persona
+        the survivors and the anchor; a member leaving an organization
+        audience is followed by a cycle of that audience's secured layer: a
+        generation sealed to the remaining audience members' ORG persona
         class recipients, with no anchor. Either applies at the next write
         and touches no existing sealed material.
-      bound: The class's membership at each generation.
+      bound: >-
+        The class's recipients at each generation: its factors (personal), or
+        the audience's members at the generation's cited frontier
+        (organization secured layer).
     code:
       - tools/vault/policy_class.py:Generation
       - tools/vault/store.py:put_class
@@ -793,7 +797,7 @@ keys:
         record: mandatory anchor wrap
       - recipient: org_persona_class_recipient
         purpose: autonomy/vault-policy-class/v1
-        record: organization class generation wrap, one per current class member (designed)
+        record: organization secured-layer generation wrap, one per audience member with a published recipient (designed)
     proofs:
       - {framework: tamarin, theory: VaultPolicyClass, lemma: revoked_factor_excluded_forward}
       - {framework: tamarin, theory: VaultPolicyClass, lemma: revoked_factor_keeps_old}
@@ -801,9 +805,16 @@ keys:
       - {framework: tamarin, theory: VaultOrgPolicyClass, lemma: excluded_member_keeps_old}
       - {framework: tamarin, theory: VaultOrgPolicyClass, lemma: subset_non_member_excluded}
     notes: >-
-      Personal classes live in VaultStore policy_classes (put_class).
-      Organization class generations are rows of the signed append-only
-      set autonomy.org.vault.class-generation (designed, graph://52d41773-fb9 §7.1).
+      Personal classes live in VaultStore policy_classes (put_class). In an
+      organization store a policy class is only the secured layer of one
+      audience (the organization or a secret group): one record per
+      generation in the PolicyClassRecord / Generation shape, class_id = the
+      audience, citing a ledger frontier, valid only if its author is a
+      current audience member and its wraps are exactly the audience's
+      members with a published recipient at that frontier; no predecessor
+      chain (designed, auto-189ri, graph://52d41773-fb9 §5.7, §7.1).
+      VaultOrgPolicyClass models the withdrawn predecessor chain and is
+      pending re-check against audience-fold validity (auto-r2lpw.4).
 
   org_persona_class_anchor_seed:
     group: vault-classes
@@ -814,11 +825,11 @@ keys:
       forced_by: Sealed to a recipient derived from the personal root; opening it requires a root unlock in the member's browser.
     derivation: null
     descriptor:
-      reaches: The member's org_persona_class_recipient for one organization, hence every organization class generation wrapped to it.
-      snapshot: Nothing while sealed; the member's organization classes once the root is open.
+      reaches: The member's org_persona_class_recipient for one organization, hence every secured-layer generation wrapped to it.
+      snapshot: Nothing while sealed; the secured layers of the member's audiences in that organization once the root is open.
       live: "No."
-      revoke: Credential rotation (auto-biqme) mints a new anchor and recipient; the member re-wraps themselves into their classes.
-      bound: The member's class memberships in that organization.
+      revoke: Credential rotation (auto-biqme) mints a new anchor and recipient; the member re-wraps themselves into the secured layer of every audience they belong to.
+      bound: The member's audiences in that organization.
     code: []
     crib: ["§18"]
     proofs:
@@ -840,11 +851,11 @@ keys:
       fn: recipient_keypair_from_seed
       purpose: autonomy/vault-policy-recipient/v1
     descriptor:
-      reaches: The class-key wraps of every organization class generation that includes the member.
+      reaches: The class-key wraps of every secured-layer generation of an audience that includes the member.
       snapshot: Those wraps.
       live: "No."
-      revoke: Exclusion appends a generation without it; rotation replaces it.
-      bound: The classes the member belongs to.
+      revoke: After the member leaves an audience, the next cycle of its secured layer mints a generation without it; rotation replaces it.
+      bound: The audiences the member belongs to.
     code: []
     crib: ["§18"]
     proofs:
@@ -1355,67 +1366,141 @@ mutations:
       - {framework: tamarin, theory: VaultPolicyClass, lemma: revoked_factor_excluded_forward}
       - {framework: tamarin, theory: VaultPolicyClass, lemma: revoked_factor_keeps_old}
 
-  vault.create_org_class:
+  group.charter:
     status: designed
-    source: {kind: ceremony, file: tools/network/storagekit/tamarin/VaultOrgPolicyClass.spthy}
+    source: {kind: module-op, file: tools/network/storagekit/groups.py, symbol: accept_charter}
     authority: [persona_signing_key]
     preconditions:
-      - Signed by a current organization member's persona after a root unlock.
+      - The author is a current organization member (any current member may charter in version one; delegated chartering is auto-tjd1c).
+      - Every charter admin is a current organization member.
+      - Version one only - public placement, admin-set admission.
+    effects:
+      writes: [organization ledger event group.charter carrying a GroupCharter (public name and description, admins, initial members)]
+    crib: ["§7", "§18"]
+    notes: >-
+      Creates a secret group: an audience whose membership is
+      replay_group(group events) ∩ roster and whose content lives in its own
+      storage domain (group_content_domain_id). groups.py is built as a
+      library with no production caller; storing charters as ledger events,
+      the description field and key-control acceptance of group domains are
+      designed (auto-olrwj, graph://52d41773-fb9 §5.2, §7.1, §7.4).
+
+  group.add:
+    status: designed
+    source: {kind: module-op, file: tools/network/storagekit/groups.py, symbol: make_group_event}
+    authority: [persona_signing_key]
+    preconditions:
+      - Valid only under the charter's admission predicate - admin-set, so the author is a charter admin - and the author is a current organization member; any other record is not a group event and replay skips it.
+      - The subject is in the group only while also on the roster (the fold intersects the roster).
+    effects:
+      writes: [organization ledger event group.add carrying a GroupEvent (op add)]
+    crib: ["§7", "§15", "§18"]
+    notes: >-
+      Provisions the newcomer's CapabilityGrants to the group's current
+      storage generation through storage.provision_missing with the group
+      fold as the member set (bridges give full history), and wraps the
+      newcomer into the group's secured layer (vault.extend_secured_layer)
+      inside the admin's unlock when the admin is a group member
+      (graph://52d41773-fb9 §5.5, §7.2 flow 5).
+
+  group.remove:
+    status: designed
+    source: {kind: module-op, file: tools/network/storagekit/groups.py, symbol: make_group_event}
+    authority: [persona_signing_key]
+    preconditions:
+      - Valid only under the charter's admission predicate - admin-set, so the author is a charter admin - and the author is a current organization member.
+    effects:
+      writes: [organization ledger event group.remove carrying a GroupEvent (op remove)]
+    crib: ["§7", "§16", "§18"]
+    notes: >-
+      A contraction of the group's storage domain: the next write to the
+      group mints a new storage generation granted only to the remaining
+      members (designed - today only organization ledger contractions
+      trigger a re-mint, auto-olrwj, graph://52d41773-fb9 §7.4). The secured
+      layer shows cycle pending until vault.cycle_secured_layer runs.
+      Future-only: the removed member keeps every revision sealed before.
+      Leaving the organization (the ledger revoke) removes a person from
+      every group with no group event.
+
+  vault.mint_secured_layer:
+    status: designed
+    source: {kind: module-op, file: tools/vault/policy_class.py, symbol: _mint_generation}
+    authority: [persona_signing_key]
+    preconditions:
+      - The author is a current member of the audience (the organization or a secret group) at the ledger frontier the generation cites.
+      - Its wraps are exactly the audience's members with a published org_persona_class_recipient at that frontier, each wrap's public key equal to that member's published recipient; no personal-root anchor wrap.
     effects:
       mints: [class_key]
-      seals: [class_key to each listed member's org_persona_class_recipient]
-      writes: [first row of autonomy.org.vault.class-generation (no predecessor, public class_name and class_id)]
-    crib: ["§18"]
-    notes: graph://52d41773-fb9 §5.2, §5.7.
+      seals: [class_key to each audience member's org_persona_class_recipient]
+      writes: [first secured-layer generation record of the audience (class_id = the audience, cited frontier, sealing_public_key, wraps)]
+    crib: ["§7", "§18"]
+    notes: >-
+      The secured layer has no membership or authority of its own; the
+      audience fold is the authority, and there is no predecessor chain.
+      Checked at the write API and at fleet-sync ingest
+      (auto-189ri, graph://52d41773-fb9 §5.2, §5.7, §7.1).
     proofs:
       - {framework: tamarin, theory: VaultOrgPolicyClass, lemma: member_root_reaches_every_generation}
       - {framework: tamarin, theory: VaultOrgPolicyClass, lemma: subset_non_member_excluded}
 
-  vault.add_member:
+  vault.extend_secured_layer:
     status: designed
-    source: {kind: ceremony, file: tools/network/storagekit/tamarin/VaultOrgPolicyClass.spthy}
+    source: {kind: module-op, file: tools/vault/policy_class.py, symbol: extend_class}
     authority: [persona_signing_key, org_persona_class_recipient]
     preconditions:
-      - Signed by a current class member, whose root unlock opens the class key.
+      - The author is a current audience member whose root unlock opens the class keys.
+      - The newcomer is a current audience member with a published org_persona_class_recipient; the added wraps are accepted under the same audience check as a generation.
     effects:
-      seals: [class_key to the newcomer's org_persona_class_recipient]
-      writes: [row of autonomy.org.vault.class-generation naming its predecessor]
-    crib: ["§18"]
-    notes: At admission this runs inside the approver's ceremony when the approver is a class member.
+      seals: [class_key of every secured-layer generation of the audience to the newcomer's org_persona_class_recipient]
+      writes: [the newcomer's wraps in every secured-layer generation of the audience]
+    crib: ["§16", "§18"]
+    notes: >-
+      Full history in the secured layer. Runs inside the approver's admission
+      ceremony (organization audience) or the admin's group-add unlock for
+      every audience the approver belongs to that now includes the newcomer;
+      otherwise at the next unlock of any audience member. A member who
+      rotates their PersonaKemCredential re-wraps themselves the same way
+      (graph://52d41773-fb9 §5.5, §7.2 flows 5 and 7).
     proofs:
       - {framework: tamarin, theory: VaultOrgPolicyClass, lemma: late_joiner_history_full}
       - {framework: tamarin, theory: VaultOrgPolicyClass, lemma: late_joiner_history_none}
 
-  vault.exclude_member:
+  vault.cycle_secured_layer:
     status: designed
-    source: {kind: ceremony, file: tools/network/storagekit/tamarin/VaultOrgPolicyClass.spthy}
+    source: {kind: module-op, file: tools/vault/policy_class.py, symbol: revoke_factor}
     authority: [persona_signing_key]
     preconditions:
-      - Signed by a member holding a wrap in the predecessor generation.
+      - The author is a current audience member at the frontier the new generation cites.
+      - Its wraps are exactly the audience's remaining members with a published org_persona_class_recipient at that frontier.
     effects:
       mints: [class_key]
-      seals: [class_key to the surviving members' org_persona_class_recipient]
-      writes: [row of autonomy.org.vault.class-generation naming its predecessor]
+      seals: [class_key to the remaining audience members' org_persona_class_recipient]
+      writes: [new secured-layer generation record of the audience; applies at the next write, existing sealed material untouched]
     crib: ["§16", "§18"]
     notes: >-
-      Run automatically inside the member-removal ceremony for every class the
-      remover belongs to; otherwise queued for the next unlocking class member.
-      Future-only: the excluded member keeps every revision sealed before.
+      revoke_factor semantics after an audience contraction (ledger revoke or
+      group.remove). Run inside the member-removal ceremony for every
+      audience the remover belongs to (auto-r2lpw.18); other audiences show
+      cycle pending until their next unlocking member. Future-only: the
+      removed member keeps every revision sealed before; resealing yields a
+      revision they cannot open (graph://52d41773-fb9 §5.6).
     proofs:
       - {framework: tamarin, theory: VaultOrgPolicyClass, lemma: excluded_member_forward}
       - {framework: tamarin, theory: VaultOrgPolicyClass, lemma: excluded_member_keeps_old}
 
   vault.delete_orphan:
     status: designed
-    source: {kind: ceremony, file: tools/network/storagekit/tamarin/VaultPolicyClass.spthy}
+    source: {kind: module-op, file: tools/network/storagekit/groups.py, symbol: group_member_keys}
     authority: [persona_signing_key]
     preconditions:
-      - The class is orphaned (no current organization member holds a wrap in its current generation).
-      - The signer holds the ledger role owner.
+      - The secret group is orphaned - its group fold intersected with the roster yields no current organization member - computed from the group fold and roster at the cited frontier, so every replica agrees.
+      - The signer holds the ledger role owner (the signer need not be a group member).
     effects:
-      writes: [deletion of the class and its secrets]
-    crib: ["§18"]
-    notes: graph://52d41773-fb9 §5.7.
+      writes: [deletion of the orphaned secret group's secrets]
+    crib: ["§16", "§18"]
+    notes: >-
+      Refused while the group is not orphaned. The member-removal flow warns
+      before a removal would orphan a group (graph://52d41773-fb9 §5.7).
 
   storage.advance_state:
     source: {kind: module-op, file: tools/network/storagekit/lifecycle.py, symbol: advance_state}
