@@ -68,7 +68,8 @@ CREATE TABLE IF NOT EXISTS browser_leases (
     diagnostic      TEXT,
     secret_enc      BLOB NOT NULL,
     vnc_enc         BLOB NOT NULL,
-    audit           TEXT NOT NULL DEFAULT '[]'
+    audit           TEXT NOT NULL DEFAULT '[]',
+    notified_through INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS browser_leases_state ON browser_leases(state);
 """
@@ -82,6 +83,10 @@ def _conn() -> sqlite3.Connection:
     path = conn.execute("PRAGMA database_list").fetchone()[2]
     if _ready_path != path:
         conn.executescript(_SCHEMA)
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(browser_leases)")}
+        if "notified_through" not in columns:     # rows from before standing leases
+            conn.execute("ALTER TABLE browser_leases ADD COLUMN notified_through "
+                         "INTEGER NOT NULL DEFAULT 0")
         conn.commit()
         _ready_path = path
     return conn
@@ -192,6 +197,9 @@ class Lease:
     secret_enc: bytes
     vnc_enc: bytes
     audit: str
+    #: The newest website notification already sent to a standing lease's
+    #: target session (the lease ring's number).
+    notified_through: int = 0
 
     @property
     def secret(self) -> str:

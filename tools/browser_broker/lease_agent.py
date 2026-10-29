@@ -81,6 +81,7 @@ MAX_HEADER_ORIGINS = 2000
 
 #: A downloaded file's path on the lease agent: its 16-hex file id.
 _FILE_PATH_RE = re.compile(r"/files/([0-9a-f]{16})")
+_NOTIFICATIONS_PATH_RE = re.compile(r"/notifications(?:\?since=([0-9]{1,12}))?")
 #: CDP target ids are 32 upper-case hex characters.
 _TARGET_ID_RE = re.compile(r"[0-9A-Fa-f]{16,64}")
 MAX_TABS = 100
@@ -915,6 +916,9 @@ class LeaseAgent(BrowserController):
         except Exception:
             pass
         report["healthy"] = all(report.values())
+        # Not part of health: the newest notification's number, so the broker
+        # reads the ring only when something new arrived.
+        report["notifications"] = self._notifications.latest()
         return report
 
     def abort(self) -> dict:
@@ -2157,6 +2161,11 @@ class LeaseHandler(BaseHTTPRequestHandler):
         match = _FILE_PATH_RE.fullmatch(self.path)
         if match:
             return self._send_file(self.agent.download_dir / match.group(1))
+        note = _NOTIFICATIONS_PATH_RE.fullmatch(self.path)
+        if note:
+            # The broker's read for delivery: answered here, not queued
+            # behind a command, so a long command never delays delivery.
+            return self._json(200, self.agent._notifications.since(int(note.group(1) or 0)))
         if self.path != "/health":
             return self._json(404, {"error": "not found"})
         report = self.agent.health()

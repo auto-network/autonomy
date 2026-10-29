@@ -42,7 +42,11 @@ graph://c330323d-986; epic `auto-8q7oe`.
   pages or service workers. Measured 2026-10-29 (Chrome 156): page,
   service-worker and Web Push notifications (push through FCM with no tab
   open) all arrive. Chrome stays connected to FCM even with Playwright's
-  `--disable-background-networking`.
+  `--disable-background-networking`. `/health` reports the newest
+  notification's number and `GET /notifications?since=N` returns the ring
+  outside the command queue; the dashboard reconciler uses both to send a
+  standing lease's notifications (`autonomy.browser.standing`) to its target
+  session.
 - `observe.py` — the pure half of `capture`, `request` and `inventory`. The
   governing contract (operator, 2026-10-28): normal browser authority; the
   only limits keep credentials inside Chrome (no cookies, request headers or

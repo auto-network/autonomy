@@ -72,3 +72,13 @@ def test_replies_chrome_relies_on():
     assert reply_for("CloseNotification", notifications.NAME, (1,), ring, ids) == ("return", None, ())
     assert reply_for("Nope", notifications.NAME, (), ring, ids)[0] == "error"
     assert reply_for("Notify", "org.example.Other", args, ring, ids)[0] == "error"
+
+
+def test_a_malformed_notify_is_an_error_not_a_crash():
+    ring, ids = Ring(), [0]
+    for args in [(), ("app", 0, "", "title"), ("app", "0", "", "t", "b"), ("app", 0, "", 1, "b")]:
+        assert reply_for("Notify", notifications.NAME, args, ring, ids)[0] == "error"
+    assert ring.latest() == 0
+    assert reply_for("Notify", notifications.NAME, ("app", 0, "", "t", "b", [], {}, -1),
+                     ring, ids)[0] == "return"
+    assert ring.latest() == 1

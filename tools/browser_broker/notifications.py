@@ -77,7 +77,6 @@ class Ring:
         self._entries: deque = deque(maxlen=size)
         self._seq = 0
         self._lock = threading.Lock()
-        self._added = threading.Condition(self._lock)
 
     def add(self, summary: str, body: str, now: Optional[float] = None) -> dict:
         with self._lock:
@@ -85,8 +84,12 @@ class Ring:
             entry = {"id": self._seq, **parse(summary, body),
                      "at": round(time.time() if now is None else now, 3)}
             self._entries.append(entry)
-            self._added.notify_all()
             return entry
+
+    def latest(self) -> int:
+        """The number of the newest notification, 0 before the first."""
+        with self._lock:
+            return self._seq
 
     def since(self, after: int = 0) -> dict:
         """Notifications numbered above *after*, oldest first; ``next`` is the
@@ -110,6 +113,9 @@ def reply_for(member: str, interface: Optional[str], args: tuple, ring: Ring,
     if member == "GetServerInformation":
         return ("return", "ssss", SERVER_INFO)
     if member == "Notify":
+        if len(args) < 5 or not isinstance(args[1], int) \
+                or not isinstance(args[3], str) or not isinstance(args[4], str):
+            return ("error", "org.freedesktop.DBus.Error.InvalidArgs", "Notify takes (susssasa{sv}i)")
         _app, replaces_id, _icon, summary, body = args[:5]
         ring.add(summary, body)
         if replaces_id:
@@ -146,7 +152,15 @@ def serve(ring: Ring, ready: threading.Event, stop: threading.Event) -> None:
             if fields.get(HeaderFields.path) != PATH:
                 conn.send(new_error(msg, "org.freedesktop.DBus.Error.UnknownObject"))
                 continue
-            kind, a, b = reply_for(fields.get(HeaderFields.member), fields.get(HeaderFields.interface),
-                                   msg.body, ring, ids)
-            conn.send(new_method_return(msg, a, b) if kind == "return"
-                      else new_error(msg, a, "s", (b,)))
+            # One bad message is answered with an error; the service, and
+            # the name Chrome found at startup, stay for the rest of the lease.
+            try:
+                kind, a, b = reply_for(fields.get(HeaderFields.member),
+                                       fields.get(HeaderFields.interface), msg.body, ring, ids)
+            except Exception as exc:                 # noqa: BLE001
+                kind, a, b = "error", "org.freedesktop.DBus.Error.Failed", str(exc)[:200]
+            try:
+                conn.send(new_method_return(msg, a, b) if kind == "return"
+                          else new_error(msg, a, "s", (b,)))
+            except Exception:                        # noqa: BLE001
+                pass

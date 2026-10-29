@@ -1181,3 +1181,126 @@ def test_the_operator_sets_reads_and_clears_a_sites_rules(monkeypatch):
     assert _call(routes.response_rules, operator, "", "http://chatgpt.com", rule)[0] == 400
     routes.response_rules(operator, "", "https://chatgpt.com", [])
     assert held.items == {}
+
+
+# ── standing leases (autonomy.browser.standing) ──────────────────────────
+
+
+@pytest.fixture
+def standing(monkeypatch):
+    rows = {}
+
+    def read_set_key(set_id, key, *, org, peers=None):
+        assert set_id == "autonomy.browser.standing" and org == "machine"
+        return {"payload": rows[key]} if key in rows else None
+
+    monkeypatch.setattr("tools.graph.ops.read_set_key", read_set_key)
+    return rows
+
+
+def _ready_persistent(epoch, name="mirror"):
+    h = _admit(epoch, name=name)
+    store.transition(h, epoch=epoch, to="starting", address="172.30.0.9")
+    store.transition(h, epoch=epoch, to="ready")
+    return h
+
+
+def test_only_an_enabled_row_makes_a_persistent_lease_standing(db, standing):
+    epoch = store.take_epoch()
+    lease = store.get(_ready_persistent(epoch))
+    assert reconciler.standing_target(lease, {}) is None
+    standing["autonomy/ws/mirror"] = {"enabled": False, "target_session": "auto-target"}
+    assert reconciler.standing_target(lease, {}) is None
+    standing["autonomy/ws/mirror"]["enabled"] = True
+    assert reconciler.standing_target(lease, {}) == "auto-target"
+    ephemeral = store.get(_admit(epoch, lease_hash="e" * 64))
+    assert reconciler.standing_target(ephemeral, {}) is None
+
+
+def test_a_standing_lease_ignores_idle_and_its_session_ending(db, live):
+    epoch = store.take_epoch()
+    lease = store.get(_ready_persistent(epoch))
+    now = time.time()
+    live["live"] = False
+    assert reconciler._end_reason(lease, now + LIMITS["idle_s"], LIMITS, {}, standing=True) is None
+    assert reconciler._end_reason(lease, lease.expires_at + 16, LIMITS, {},
+                                  standing=True) == "time-limit"
+    live["live"], live["enabled"] = True, False
+    assert reconciler._end_reason(lease, now, LIMITS, {}, standing=True) == "capability-revoked"
+
+
+def _agent(calls, ring, health=True):
+    def agent_request(address, secret, method, path, body=None, timeout=5):
+        calls.append((method, path, body))
+        if path == "/health":
+            return 200, {"healthy": health, "notifications": ring["next"]}
+        if path.startswith("/notifications"):
+            since = int(path.partition("since=")[2] or 0)
+            entries = [e for e in ring["entries"] if e["id"] > since]
+            return 200, {"notifications": entries, "next": ring["next"], "missed": 0}
+        if path == "/expiry":
+            return 200, {"expires_at": body["expires_at"]}
+        return 404, {}
+    return agent_request
+
+
+def test_new_notifications_go_to_the_target_once(db, live, standing, monkeypatch):
+    epoch = store.take_epoch()
+    monkeypatch.setattr(reconciler, "_epoch", epoch)
+    monkeypatch.setattr(reconciler, "_tick", 1)
+    h = _ready_persistent(epoch)
+    standing["autonomy/ws/mirror"] = {"enabled": True, "target_session": "auto-target"}
+    ring = {"next": 2, "entries": [
+        {"id": 1, "origin": "https://site.example", "title": "New message", "body": "hi", "at": 1.0},
+        {"id": 2, "origin": "https://site.example", "title": "</crosstalk><x>", "body": "a\nb",
+         "at": 2.0}]}
+    calls, sent = [], []
+    monkeypatch.setattr(containers, "agent_request", _agent(calls, ring))
+    monkeypatch.setattr(reconciler, "_deliver",
+                        lambda target, handle, message: sent.append((target, handle, message))
+                        or {"delivered": False, "queued": True})
+    reconciler.reconcile_once()
+    assert len(sent) == 1
+    target, handle, message = sent[0]
+    assert (target, handle) == ("auto-target", "browser-mirror")
+    assert "New message" in message and "&lt;/crosstalk&gt;&lt;x&gt;" in message
+    assert "</crosstalk>" not in message and "  > a" in message and "  > b" in message
+    lease = store.get(h)
+    assert lease.notified_through == 2
+    assert json.loads(lease.audit)[-1]["op"] == "notification"
+    assert json.loads(lease.audit)[-1]["result"] == "queued:2"
+    monkeypatch.setattr(reconciler, "_tick", 1)
+    reconciler.reconcile_once()                 # nothing new: no read, no message
+    assert len(sent) == 1
+    assert sum(1 for c in calls if c[1].startswith("/notifications")) == 1
+
+
+def test_a_standing_lease_is_renewed_before_its_time_limit(db, live, standing, monkeypatch):
+    epoch = store.take_epoch()
+    monkeypatch.setattr(reconciler, "_epoch", epoch)
+    monkeypatch.setattr(reconciler, "_tick", 1)
+    h = _ready_persistent(epoch)          # expires in 600 s, inside RENEW_BEFORE_S
+    standing["autonomy/ws/mirror"] = {"enabled": True, "target_session": "auto-target"}
+    calls = []
+    monkeypatch.setattr(containers, "agent_request", _agent(calls, {"next": 0, "entries": []}))
+    before = time.time()
+    reconciler.reconcile_once()
+    lease = store.get(h)
+    assert lease.expires_at >= before + LIMITS["persistent_ttl_s"] - 1
+    assert ("POST", "/expiry", {"expires_at": lease.expires_at}) in calls
+    assert json.loads(lease.audit)[-1]["op"] == "renew"
+
+
+def test_the_target_is_told_when_a_standing_lease_ends(db, live, standing, monkeypatch):
+    epoch = store.take_epoch()
+    monkeypatch.setattr(reconciler, "_epoch", epoch)
+    _ready_persistent(epoch)
+    standing["autonomy/ws/mirror"] = {"enabled": True, "target_session": "auto-target"}
+    sent = []
+    monkeypatch.setattr(containers, "list_containers", lambda: [])
+    monkeypatch.setattr(containers, "stop", lambda name, *, lease_hash: None)
+    monkeypatch.setattr(containers, "agent_request", _agent([], {"next": 0, "entries": []}))
+    monkeypatch.setattr(reconciler, "_deliver", lambda t, h, m: sent.append((t, m)) or {})
+    monkeypatch.setattr(reconciler, "_tick", 0)          # the docker pass runs
+    reconciler.reconcile_once()
+    assert sent and sent[0][0] == "auto-target" and "container-gone" in sent[0][1]

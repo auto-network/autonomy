@@ -107,6 +107,7 @@ def test_window_fills_the_screen():
 class _FakeAgent:
     def __init__(self):
         self.submitted = []
+        self._notifications = lease_agent.notifications.Ring()
 
     def health(self):
         return {"browser": True, "context": True, "page": False, "healthy": False}
@@ -146,6 +147,7 @@ def _call(base, method, path, body=None, secret=SECRET):
 @pytest.mark.parametrize("secret", [None, "", "wrong", SECRET + "x"])
 @pytest.mark.parametrize("method,path", [
     ("GET", "/health"), ("POST", "/command"), ("POST", "/abort"), ("POST", "/expiry"), ("GET", "/nope"),
+    ("GET", "/notifications"),
 ])
 def test_every_endpoint_requires_the_secret(server, secret, method, path):
     base, agent, _ = server
@@ -166,6 +168,17 @@ def test_commands_health_and_expiry(server):
     assert float((tmp_path / "expiry").read_text()) == 1_900_000_000.0
     for bad in ("soon", -1, True, None):
         assert _call(base, "POST", "/expiry", {"expires_at": bad})[0] == 400
+
+
+def test_the_broker_reads_notifications_without_the_command_queue(server):
+    base, agent, _ = server
+    agent._notifications.add("T", '<a href="https://a.example/">a.example</a>\n\nB')
+    agent._notifications.add("U", "plain")
+    status, page = _call(base, "GET", "/notifications?since=1")
+    assert status == 200 and [e["title"] for e in page["notifications"]] == ["U"]
+    assert _call(base, "GET", "/notifications")[1]["next"] == 2
+    assert _call(base, "GET", "/notifications?since=x")[0] == 404
+    assert agent.submitted == []
 
 
 def test_seccomp_profile_adds_only_the_namespace_rule():
