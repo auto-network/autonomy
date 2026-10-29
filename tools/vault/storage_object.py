@@ -700,6 +700,34 @@ def open_revision_for_member(locator, *, holdings: Holdings, content_store):
     )
 
 
+def secured_body_for_member(locator, *, holdings: Holdings, content_store) -> dict:
+    """A ``secured`` revision's sealed inner body and its non-secret AAD context.
+
+    What the storage state yields beneath :class:`SealedContentKey`: the
+    ciphertext the sealed key opens, with the header fields the body seal
+    binds, so the operator's browser can open it once its policy-class open
+    has produced the content key. Ciphertext only — no key of any kind.
+    """
+    reference, header, opened = _open_object(locator, holdings, content_store)
+    if reference["tier"] == AUDITED:
+        raise VaultError("an audited revision has no sealed inner body")
+    envelope = json.loads(opened)
+    if envelope.get("v") != _SECURED_ENVELOPE_VERSION:
+        raise VaultError(f"unsupported secured envelope version {envelope.get('v')!r}")
+    require_secured_body_suite(envelope["body_suite_id"])
+    return {
+        "body_suite_id": envelope["body_suite_id"],
+        "nonce": envelope["nonce"],
+        "ciphertext": envelope["ciphertext"],
+        "version": header.version,
+        "genesis_id": header.genesis_id,
+        "domain_id": header.domain_id,
+        "object_id": header.object_id,
+        "revision_id": header.revision_id,
+        "storage_state_id": header.storage_state_id,
+    }
+
+
 def holds_a_descendant_of(state_id: str, holdings: Holdings) -> bool:
     """Whether this reader holds a generation DESCENDED from *state_id*.
 

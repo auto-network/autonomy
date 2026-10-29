@@ -8,6 +8,7 @@ import json
 import sqlite3
 
 import pytest
+from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
 
 from tools.graph import schemas, settings_ops
 from tools.graph.db import GraphDB
@@ -19,6 +20,7 @@ from tools.graph.schemas.registry import (
     vaulted,
 )
 from tools.network.idkit.canonical import canonical_json
+from tools.network.storagekit import object_header
 from tools.vault import ClassOpenError, PASSWORD_POLICY, create_class
 from tools.vault.errors import VaultError
 from tools.vault.factors import create_password_factor, open_password_seed
@@ -198,6 +200,20 @@ def test_personal_secured_replacement_opens_under_its_own_revision(personal_worl
         setting_name=bundle["setting_name"],
         required_policy=bundle["policy"],
     )
+    # The bundle also carries the sealed body with exactly the AAD context the
+    # sealer bound, so a browser holding this CEK can open it locally.
+    body = bundle["body"]
+    assert body["body_suite_id"] == "chacha20-poly1305"
+    assert body["genesis_id"] == bundle["genesis_id"]
+    assert body["object_id"] == bundle["setting_name"]
+    aad = object_header._body_aad(
+        body["body_suite_id"], body["genesis_id"], body["domain_id"],
+        body["object_id"], body["revision_id"], body["storage_state_id"],
+    )
+    assert body["version"] == object_header.OBJECT_HEADER_VERSION
+    assert json.loads(ChaCha20Poly1305(content_key).decrypt(
+        bytes.fromhex(body["nonce"]), bytes.fromhex(body["ciphertext"]), aad,
+    )) == {"value": "replacement"}
     opened = settings_ops.open_secured_setting(
         SET_ID,
         key,

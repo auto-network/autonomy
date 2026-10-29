@@ -5446,16 +5446,34 @@ def secured_open_bundle(
 
     The returned ``class_id``/``policy`` come from the immutable object's own
     gated view, so the caller can confirm they match the frozen snapshot.
+
+    ``body`` is the sealed ciphertext that CEK opens, with its nonce, suite and
+    the non-secret header fields the body AAD binds (object_header._body_aad),
+    so a browser that consumes the value itself can open it locally. Releases
+    into a session still return only the content key.
     """
     from tools.vault import personal_object, storage_object as vault_storage_object
 
-    _locator, gated, personal_direct, control, _effective = _freeze_secured_locator(
+    _locator, gated, personal_direct, control, effective = _freeze_secured_locator(
         set_id, key,
         setting_id=setting_id,
         sealed_content_key_digest=sealed_content_key_digest,
         org=org,
     )
-    _close_vault_key_controls([control])
+    try:
+        if personal_direct:
+            body = personal_object.secured_body(
+                _locator, set_id=set_id, key=key, setting_id=effective,
+            )
+        else:
+            assert control is not None
+            body = vault_storage_object.secured_body_for_member(
+                _locator,
+                holdings=control.holdings,
+                content_store=control.content_store,
+            )
+    finally:
+        _close_vault_key_controls([control])
     if personal_direct:
         genesis_id = personal_object._GENESIS_ID
         setting_name = personal_object.object_id_for(set_id, key)
@@ -5469,6 +5487,7 @@ def secured_open_bundle(
         "genesis_id": genesis_id,
         "setting_name": setting_name,
         "sealed_cek": gated.sealed_cek,
+        "body": body,
     }
 
 

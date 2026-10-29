@@ -239,6 +239,28 @@ def seal_revision(
     )
 
 
+def secured_body(locator, *, set_id: str, key: str, setting_id: str) -> dict:
+    """The sealed body and its non-secret AAD context, for a browser open.
+
+    Ciphertext only: opening it still needs this revision's content key, which
+    only the policy-class open in the operator's browser yields.
+    """
+    envelope = _parse(locator, set_id=set_id, key=key)
+    if envelope["revision_id"] != revision_id_for(setting_id):
+        raise VaultError("personal vault locator belongs to a different revision")
+    return {
+        "body_suite_id": envelope["body_suite_id"],
+        "nonce": envelope["nonce"],
+        "ciphertext": envelope["ciphertext"],
+        "version": object_header.OBJECT_HEADER_VERSION,
+        "genesis_id": _GENESIS_ID,
+        "domain_id": _DOMAIN_ID,
+        "object_id": envelope["object_id"],
+        "revision_id": envelope["revision_id"],
+        "storage_state_id": _STORAGE_STATE_ID,
+    }
+
+
 @dataclass(frozen=True)
 class _BodyHeader:
     version: int

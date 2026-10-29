@@ -23,6 +23,7 @@ from tools.graph import ops, schemas, settings_ops
 from tools.graph.schemas.registry import SCHEMAS, UPCONVERTERS
 from tools.graph.tests.vault_read_harness import VaultWorld, clear_seams
 from tools.network.idkit.canonical import canonical_json
+from tools.network.storagekit import object_header
 from tools.vault.errors import VaultError
 from tools.vault.policy_class import open_cek
 from tools.vault.store import VaultStore
@@ -582,7 +583,7 @@ def test_every_key_control_a_read_or_secured_open_obtains_is_closed(
     digest = hashlib.sha256(
         canonical_json(member.sealed_content_key)
     ).hexdigest()
-    settings_ops.secured_open_bundle(
+    bundle = settings_ops.secured_open_bundle(
         SECURED_SET, "default", setting_id=setting_id,
         sealed_content_key_digest=digest, org=None,
     )
@@ -594,6 +595,21 @@ def test_every_key_control_a_read_or_secured_open_obtains_is_closed(
         setting_name=object_id_for(vault.genesis_id, SECURED_SET, "default"),
         required_policy=vault.policy_class.policy,
     )
+    # The bundle carries the inner body under the organization header's own
+    # AAD context; it opens with the browser-produced CEK and nothing else.
+    body = bundle["body"]
+    assert body["genesis_id"] == vault.genesis_id == bundle["genesis_id"]
+    assert body["object_id"] == bundle["setting_name"]
+    aad = object_header._body_aad(
+        body["body_suite_id"], body["genesis_id"], body["domain_id"],
+        body["object_id"], body["revision_id"], body["storage_state_id"],
+    )
+    assert body["version"] == object_header.OBJECT_HEADER_VERSION
+    assert json.loads(object_header._BODY_AEADS[body["body_suite_id"]](
+        content_key
+    ).decrypt(bytes.fromhex(body["nonce"]), bytes.fromhex(body["ciphertext"]), aad)) == {
+        "access_token": SECRET
+    }
     assert settings_ops.open_secured_setting(
         SECURED_SET, "default", setting_id=setting_id,
         sealed_content_key_digest=digest, content_key=content_key, org=None,
