@@ -254,7 +254,8 @@ def managed_clone_path(url: str, *, repos_dir: Path = REPOS_DIR) -> Path:
     return repos_dir / host / f"{path}.git"
 
 
-def _run_git(args: list[str], *, cwd: Path | None = None, timeout: int = 600) -> str:
+def _run_git(args: list[str], *, cwd: Path | None = None, timeout: int = 600,
+             env: dict | None = None, secrets: tuple[str, ...] = ()) -> str:
     try:
         result = subprocess.run(
             ["git", *args],
@@ -262,12 +263,16 @@ def _run_git(args: list[str], *, cwd: Path | None = None, timeout: int = 600) ->
             capture_output=True,
             text=True,
             timeout=timeout,
+            env=env,
         )
     except subprocess.TimeoutExpired:
         raise WorkspaceError(f"git {' '.join(args)} timed out after {timeout}s")
     if result.returncode != 0:
+        stderr = result.stderr or ""
+        for secret in secrets:
+            stderr = stderr.replace(secret, "***")
         hint = ""
-        if "Permission denied (publickey)" in (result.stderr or "") \
+        if "Permission denied (publickey)" in stderr \
                 and not _node_ssh_key_released():
             # The node's GitHub key comes only from the vault (auto-zhbje):
             # say that, not git's bare "Permission denied".
@@ -275,7 +280,7 @@ def _run_git(args: list[str], *, cwd: Path | None = None, timeout: int = 600) ->
                     "vault on the dashboard (vault entry node.github-ssh-key)")
         raise WorkspaceError(
             f"git {' '.join(args)} failed "
-            f"(cwd={cwd}, rc={result.returncode}): {result.stderr.strip()}{hint}"
+            f"(cwd={cwd}, rc={result.returncode}): {stderr.strip()}{hint}"
         )
     return result.stdout
 
@@ -298,27 +303,79 @@ def _clone_lock(clone_path: Path) -> threading.Lock:
         return _CLONE_LOCKS.setdefault(clone_path, threading.Lock())
 
 
+def _owner_git_auth(url: str, org: str | None) -> dict:
+    """``_run_git`` keyword arguments that fetch a github.com ``url`` with
+    ``org``'s audited vault token for the repository's owner (auto-4kn86), or
+    ``{}`` when ``org`` maps no ``autonomy.github.credential`` for that owner:
+    those keep fetching over SSH with node.github-ssh-key.
+
+    The token reaches git only through the subprocess environment, as for
+    fetch-origin and push-signed; the origin URL stays as configured and is
+    rewritten to https for this one process. A mapped owner whose entry does
+    not open fails the launch naming the entry -- never the node key.
+    """
+    if not org or _is_local_url(url):
+        return {}
+    try:
+        host, slug = parse_repo_url(url)
+    except WorkspaceError:
+        return {}
+    if host.lower() != "github.com" or "/" not in slug:
+        return {}
+    from agents.capabilities.github.service import (
+        GithubCredentialError, github_credential_entry, github_token_for_owner,
+    )
+
+    owner = slug.split("/", 1)[0]
+    try:
+        github_credential_entry(owner, org=org)
+    except GithubCredentialError:
+        return {}
+    try:
+        token = github_token_for_owner(owner, org=org)
+    except GithubCredentialError as exc:
+        raise WorkspaceError(f"cannot fetch {url}: {exc}") from exc
+    from tools.dashboard.push_signed import _auth
+
+    env, secrets = _auth(host, token)
+    base = int(env["GIT_CONFIG_COUNT"])
+    rewrites = (f"git@{host}:", f"ssh://git@{host}/")
+    for i, prefix in enumerate(rewrites, start=base):
+        env[f"GIT_CONFIG_KEY_{i}"] = f"url.https://{host}/.insteadOf"
+        env[f"GIT_CONFIG_VALUE_{i}"] = prefix
+    env["GIT_CONFIG_COUNT"] = str(base + len(rewrites))
+    return {"env": env, "secrets": secrets}
+
+
 def ensure_managed_clone(
     url: str,
     *,
     repos_dir: Path = REPOS_DIR,
     git_timeout: int = 600,
+    org: str | None = None,
 ) -> Path:
     """Clone ``url`` under ``repos_dir`` if missing, otherwise fetch + prune.
 
     Returns the path to the managed clone. Subsequent calls for the same URL
     are idempotent (just a fetch). Concurrent launches of one workspace take
     turns per clone: two fetches into one repository race on its ref locks.
+    ``org`` is the workspace's organization: when it maps the repository's
+    GitHub owner to a vault credential, that credential fetches
+    (:func:`_owner_git_auth`).
     """
     clone_path = managed_clone_path(url, repos_dir=repos_dir)
+    auth = _owner_git_auth(url, org)
     with _clone_lock(clone_path):
-        return _ensure_managed_clone_locked(url, clone_path, git_timeout=git_timeout)
+        return _ensure_managed_clone_locked(url, clone_path, git_timeout=git_timeout,
+                                            auth=auth)
 
 
-def _ensure_managed_clone_locked(url: str, clone_path: Path, *, git_timeout: int) -> Path:
+def _ensure_managed_clone_locked(url: str, clone_path: Path, *, git_timeout: int,
+                                 auth: dict | None = None) -> Path:
+    auth = auth or {}
     if clone_path.exists():
         logger.info("workspace: fetching %s", clone_path)
-        _run_git(["fetch", "origin", "--prune"], cwd=clone_path, timeout=git_timeout)
+        _run_git(["fetch", "origin", "--prune"], cwd=clone_path, timeout=git_timeout, **auth)
         # Refresh the local integration branch when it is merely stale behind
         # origin, but preserve any local-only commits operators may have
         # staged onto the managed clone as the current base.
@@ -335,7 +392,7 @@ def _ensure_managed_clone_locked(url: str, clone_path: Path, *, git_timeout: int
             # is safe to mount into containers independently of the checkout.
             clone_args.append("--no-hardlinks")
         clone_args += [url, str(clone_path)]
-        _run_git(clone_args, timeout=git_timeout)
+        _run_git(clone_args, timeout=git_timeout, **auth)
     return clone_path
 
 
@@ -1125,6 +1182,7 @@ def prepare_session_mounts(
             repo.url,
             repos_dir=repos_dir,
             git_timeout=git_timeout,
+            org=getattr(workspace, "graph_project", None),
         )
 
     with ThreadPoolExecutor(max_workers=max(1, total)) as pool:

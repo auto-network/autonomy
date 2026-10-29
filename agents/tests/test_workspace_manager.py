@@ -305,6 +305,132 @@ def test_ensure_managed_clone_fetches_one_clone_at_a_time(tmp_path, monkeypatch)
     assert peak == {"a": 1, "b": 1}
 
 
+# ── Launch fetch credential: owner-mapped vault token (auto-4kn86) ──
+
+def _fake_owner_credentials(monkeypatch, *, mapped, token="tok-sekrit", opened=True):
+    """Map ``(owner, org)`` pairs in ``mapped`` to a vault entry; the token
+    opens unless ``opened`` is False."""
+    from agents.capabilities.github import service
+
+    def entry(owner, *, org):
+        if (owner, org) in mapped:
+            return f"{org}:github.token"
+        raise service.GithubCredentialError(f"no mapping for {owner!r}", owner=owner)
+
+    def token_for(owner, *, org):
+        credential = entry(owner, org=org)
+        if not opened:
+            raise service.GithubCredentialError(
+                f"{credential!r} did not open; unlock the vault",
+                owner=owner, credential=credential)
+        return token
+
+    monkeypatch.setattr(service, "github_credential_entry", entry)
+    monkeypatch.setattr(service, "github_token_for_owner", token_for)
+
+
+def _record_git(monkeypatch):
+    calls = []
+
+    def fake_git(args, *, cwd=None, timeout=600, **kw):
+        calls.append((args, kw))
+        if args[0] == "clone":
+            Path(args[-1]).mkdir(parents=True)
+        return ""
+
+    monkeypatch.setattr(wm, "_run_git", fake_git)
+    monkeypatch.setattr(wm, "_repo_default_branch", lambda _p: None)
+    return calls
+
+
+@pytest.mark.parametrize("existing", [False, True], ids=["clone", "fetch"])
+def test_ensure_managed_clone_mapped_owner_fetches_with_vault_token(
+        tmp_path, monkeypatch, existing):
+    """An owner the workspace's org maps in autonomy.github.credential is
+    fetched over https with that owner's vault token, never the node key."""
+    _fake_owner_credentials(monkeypatch, mapped={("anchore", "anchore")})
+    calls = _record_git(monkeypatch)
+    url = "git@github.com:anchore/widgets.git"
+    if existing:
+        wm.managed_clone_path(url, repos_dir=tmp_path).mkdir(parents=True)
+
+    wm.ensure_managed_clone(url, repos_dir=tmp_path, org="anchore")
+
+    [(args, kw)] = calls
+    assert args[0] == ("fetch" if existing else "clone")
+    if not existing:
+        assert url in args  # origin stays as configured
+    env = kw["env"]
+    assert "tok-sekrit" in kw["secrets"]
+    assert "tok-sekrit" not in " ".join(args)
+    pairs = {(env[f"GIT_CONFIG_KEY_{i}"], env[f"GIT_CONFIG_VALUE_{i}"])
+             for i in range(int(env["GIT_CONFIG_COUNT"]))}
+    assert ("url.https://github.com/.insteadOf", "git@github.com:") in pairs
+    assert ("url.https://github.com/.insteadOf", "ssh://git@github.com/") in pairs
+    assert any(k == "http.https://github.com/.extraHeader" for k, _ in pairs)
+    # the real git resolves the configured SSH origin to https under that env
+    out = subprocess.run(["git", "ls-remote", "--get-url", url], env=env,
+                         capture_output=True, text=True, check=True).stdout.strip()
+    assert out == "https://github.com/anchore/widgets.git"
+
+
+@pytest.mark.parametrize("org, url", [
+    ("anchore", "git@github.com:auto-network/autonomy.git"),   # owner not mapped
+    (None, "git@github.com:anchore/widgets.git"),           # no org named
+    ("autonomy", "git@github.com:anchore/widgets.git"),     # another org's mapping
+    ("anchore", "git@gitlab.example.com:anchore/widgets.git"),  # not GitHub
+])
+def test_ensure_managed_clone_unmapped_owner_keeps_node_ssh_path(
+        tmp_path, monkeypatch, org, url):
+    """No mapping: the fetch is exactly today's (SSH via node.github-ssh-key),
+    with no token read and no environment of its own."""
+    _fake_owner_credentials(monkeypatch, mapped={("anchore", "anchore")}, opened=False)
+    calls = _record_git(monkeypatch)
+    wm.managed_clone_path(url, repos_dir=tmp_path).mkdir(parents=True)
+
+    wm.ensure_managed_clone(url, repos_dir=tmp_path, org=org)
+
+    assert calls == [(["fetch", "origin", "--prune"], {})]
+
+
+def test_ensure_managed_clone_mapped_owner_unopened_vault_fails_naming_entry(
+        tmp_path, monkeypatch):
+    """A mapped owner whose entry does not open fails the launch; it does not
+    fall back to the node key."""
+    _fake_owner_credentials(monkeypatch, mapped={("anchore", "anchore")}, opened=False)
+    calls = _record_git(monkeypatch)
+    with pytest.raises(wm.WorkspaceError, match="anchore:github.token.*unlock the vault"):
+        wm.ensure_managed_clone("git@github.com:anchore/widgets.git",
+                                repos_dir=tmp_path, org="anchore")
+    assert calls == []
+
+
+def test_run_git_scrubs_secrets_from_errors(tmp_path):
+    with pytest.raises(wm.WorkspaceError) as exc:
+        wm._run_git(["fetch", "https://x-access-token:tok-sekrit@127.0.0.1:1/r.git"],
+                    cwd=tmp_path, timeout=30, secrets=("tok-sekrit",))
+    assert "tok-sekrit" not in str(exc.value).split("failed", 1)[1]
+
+
+def test_prepare_session_mounts_passes_workspace_org_to_fetch(tmp_path, monkeypatch):
+    seen = []
+
+    def fake_clone(url, **kw):
+        seen.append((url, kw.get("org")))
+        raise wm.WorkspaceError("stop")
+
+    monkeypatch.setattr(wm, "ensure_managed_clone", fake_clone)
+    proj = ProjectConfig(
+        id="w", name="w", description="", image="i", graph_project="anchore",
+        repos=(RepoMount.from_url(url="git@github.com:anchore/widgets.git",
+                                  mount="/workspace/e"),),
+    )
+    with pytest.raises(wm.WorkspaceError, match="stop"):
+        wm.prepare_session_mounts(proj, "s", repos_dir=tmp_path / "r",
+                                  worktrees_dir=tmp_path / "w")
+    assert seen == [("git@github.com:anchore/widgets.git", "anchore")]
+
+
 def test_prepare_session_mounts_writable_and_readonly(tmp_path, monkeypatch):
     upstream = _make_upstream(tmp_path)
     url = str(upstream)
