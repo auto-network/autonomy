@@ -403,8 +403,9 @@ keys:
       Initial founding and admission derive counter zero, then bind the pair
       with kem_purpose(genesis_id). PersonaKemCredential has no counter field.
       Version 2 (designed) adds the member's org_persona_class_recipient public
-      key inside the signed binding, so every new credential has a new
-      kem_key_id and publishing one triggers re-provisioning.
+      key inside the signed binding. Every new credential has a new kem_key_id
+      because the binding includes created_hlc, so publishing one must trigger
+      provision_missing for that member (designed, auto-r2lpw.6).
       Organization sign-in handoffs open existing grants and keep KEM keys in
       process memory. Organization reads open late grants, and graceful
       reload uses the existing RAM-backed carrier to retain organization KEM
@@ -744,12 +745,12 @@ keys:
         touch only the armor. Organization classes carry no anchor wrap; each
         member reaches them through their org_persona_class_recipient
         (graph://52d41773-fb9 §5.2).
-      snapshot: Nothing while sealed; every class once the root is open.
+      snapshot: Nothing while sealed; every personal class once the root is open.
       live: "No."
       revoke: >-
         Irrevocable by design: revoke_factor refuses to drop it and the
         store refuses to persist a class generation without it.
-      bound: None — it is the root's guaranteed floor under every class.
+      bound: None — it is the root's guaranteed floor under every personal class.
     code:
       - tools/vault/root_anchor.py
       - tools/vault/store.py:put_root_class_once
@@ -771,9 +772,11 @@ keys:
       snapshot: The class's secrets for generations this key belongs to.
       live: "No."
       revoke: >-
-        Factor revocation appends the next generation sealed to the
-        survivors and the anchor; it applies at the next write and touches
-        no existing sealed material.
+        Factor revocation (personal) appends the next generation sealed to
+        the survivors and the anchor; member exclusion (organization)
+        appends a generation sealed to the surviving members' ORG persona
+        class recipients, with no anchor. Either applies at the next write
+        and touches no existing sealed material.
       bound: The class's membership at each generation.
     code:
       - tools/vault/policy_class.py:Generation
@@ -792,6 +795,10 @@ keys:
     proofs:
       - {framework: tamarin, theory: VaultPolicyClass, lemma: revoked_factor_excluded_forward}
       - {framework: tamarin, theory: VaultPolicyClass, lemma: revoked_factor_keeps_old}
+    notes: >-
+      Personal classes live in VaultStore policy_classes (put_class).
+      Organization class generations are rows of the signed append-only
+      set autonomy.org.vault.class-generation (designed, graph://52d41773-fb9 §7.1).
 
   org_persona_class_anchor_seed:
     group: vault-classes
@@ -831,14 +838,14 @@ keys:
       live: "No."
       revoke: Exclusion appends a generation without it; rotation replaces it.
       bound: The classes the member belongs to.
-    code:
-      - tools/vault/recipients.py:recipient_keypair_from_seed
+    code: []
     crib: ["§18"]
     notes: >-
       recipient_keypair_from_seed(anchor_seed, ORGANIZATION_PERSONA_RECIPIENT):
       purpose autonomy/vault-policy-recipient/v1|organization-persona. The
-      public half travels in PersonaKemCredential (version 2), published by
-      credential rotation (auto-biqme). Never the persona_kem_private key,
+      public half travels in PersonaKemCredential (version 2): published in
+      the founder's and each joiner's claim and at the sign-in publication,
+      and by existing members through credential rotation (auto-biqme). Never the persona_kem_private key,
       which the dashboard holds for unattended audited reads (graph://52d41773-fb9 §5.3).
 
   persona_personal_signing_key:
@@ -854,17 +861,17 @@ keys:
       inputs: [personal_genesis_id]
     descriptor:
       reaches: Persona-required Settings writes in the personal store (replacing an existing secured secret, any change to access).
-      snapshot: Authority to sign those writes until revoked by a root-signed record.
+      snapshot: Authority to sign those writes until the personal root rotates.
       live: "Yes — rows must reach the operator's other machines."
-      revoke: A root-signed revocation in the synthesized personal authority view.
+      revoke: Personal-root rotation (idkit/root_rotation.py) changes root_pub, hence the personal genesis id and the persona; there is no separate revocation record.
       bound: The personal store.
-    code:
-      - tools/network/idkit/persona.py:derive_persona
+    code: []
     crib: ["§11"]
     notes: >-
       personal_genesis_id = sha256("autonomy/personal-scope/v1" || root_pub);
       no ledger event exists for it (there is no personal ledger). check_signer
-      verifies against a synthesized one-member authority view (auto-r2lpw.16;
+      verifies against a synthesized one-member authority view. Called
+      persona_personal in the decision note (auto-r2lpw.16;
       graph://52d41773-fb9 §12 item 3).
 
   sealed_index:
@@ -1340,37 +1347,39 @@ mutations:
 
   vault.create_org_class:
     status: designed
-    source: {kind: module-op, file: tools/vault/policy_class.py}
+    source: {kind: ceremony, file: tools/network/storagekit/tamarin/VaultPolicyClass.spthy}
     authority: [persona_signing_key]
     preconditions:
       - Signed by a current organization member's persona after a root unlock.
     effects:
       mints: [class_key]
       seals: [class_key to each listed member's org_persona_class_recipient]
-      writes: [organization PolicyClassRecord generation naming no predecessor, with a public name and class_id]
+      writes: [first row of autonomy.org.vault.class-generation (no predecessor, public class_name and class_id)]
     crib: ["§18"]
     notes: graph://52d41773-fb9 §5.2, §5.7.
 
   vault.add_member:
     status: designed
-    source: {kind: module-op, file: tools/vault/policy_class.py}
+    source: {kind: ceremony, file: tools/network/storagekit/tamarin/VaultPolicyClass.spthy}
     authority: [persona_signing_key, org_persona_class_recipient]
     preconditions:
       - Signed by a current class member, whose root unlock opens the class key.
     effects:
       seals: [class_key to the newcomer's org_persona_class_recipient]
-      writes: [organization class generation naming its predecessor]
+      writes: [row of autonomy.org.vault.class-generation naming its predecessor]
     crib: ["§18"]
     notes: At admission this runs inside the approver's ceremony when the approver is a class member.
 
   vault.exclude_member:
     status: designed
-    source: {kind: module-op, file: tools/vault/policy_class.py}
+    source: {kind: ceremony, file: tools/network/storagekit/tamarin/VaultPolicyClass.spthy}
     authority: [persona_signing_key]
+    preconditions:
+      - Signed by a member holding a wrap in the predecessor generation.
     effects:
       mints: [class_key]
       seals: [class_key to the surviving members' org_persona_class_recipient]
-      writes: [organization class generation naming its predecessor]
+      writes: [row of autonomy.org.vault.class-generation naming its predecessor]
     crib: ["§16", "§18"]
     notes: >-
       Run automatically inside the member-removal ceremony for every class the
@@ -1379,7 +1388,7 @@ mutations:
 
   vault.delete_orphan:
     status: designed
-    source: {kind: module-op, file: tools/vault/policy_class.py}
+    source: {kind: ceremony, file: tools/network/storagekit/tamarin/VaultPolicyClass.spthy}
     authority: [persona_signing_key]
     preconditions:
       - The class is orphaned (no current organization member holds a wrap in its current generation).
@@ -1426,7 +1435,6 @@ mutations:
       - {framework: tamarin, theory: VaultConcurrentRekey, lemma: concurrent_grant_secret}
 
   storage.provision_missing:
-    status: designed
     source: {kind: module-op, file: tools/network/storagekit/distribution.py, symbol: provision_missing}
     authority: [persona_kem_private, agent_delegate_signing_key]
     effects:
@@ -1434,7 +1442,7 @@ mutations:
       writes: [repair CapabilityGrant]
     crib: ["§15"]
     notes: >-
-      Built as a library function with no production caller; designed until
+      Built as a library function, not wired: no production caller until
       admission calls it (auto-r2lpw.6, crib §15: grant issuance fused into the
       admission countersignature, observation as repair).
 

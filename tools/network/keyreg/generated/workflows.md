@@ -1433,7 +1433,7 @@ Slots are read for peer selection through org_sync_channels.relay_slots_provider
 <a id="workflow-storage-provision_missing"></a>
 ## storage.provision_missing
 
-**Status:** designed
+**Status:** built
 
 **Authority:** persona_kem_private, agent_delegate_signing_key
 
@@ -1449,7 +1449,7 @@ Slots are read for peer selection through org_sync_channels.relay_slots_provider
 
 **Crib:** §15
 
-Built as a library function with no production caller; designed until admission calls it (auto-r2lpw.6, crib §15: grant issuance fused into the admission countersignature, observation as repair).
+Built as a library function, not wired: no production caller until admission calls it (auto-r2lpw.6, crib §15: grant issuance fused into the admission countersignature, observation as repair).
 
 <a id="workflow-vault-add_member"></a>
 ## vault.add_member
@@ -1468,9 +1468,9 @@ Built as a library function with no production caller; designed until admission 
 
 **Writes**
 
-- organization class generation naming its predecessor
+- row of autonomy.org.vault.class-generation naming its predecessor
 
-**Source:** `tools/vault/policy_class.py` (module-op)
+**Source:** `tools/network/storagekit/tamarin/VaultPolicyClass.spthy` (ceremony)
 
 **Crib:** §18
 
@@ -1524,10 +1524,10 @@ At admission this runs inside the approver's ceremony when the approver is a cla
 
 **Writes**
 
-- organization PolicyClassRecord generation naming no predecessor
-- with a public name and class_id
+- first row of autonomy.org.vault.class-generation (no predecessor
+- public class_name and class_id)
 
-**Source:** `tools/vault/policy_class.py` (module-op)
+**Source:** `tools/network/storagekit/tamarin/VaultPolicyClass.spthy` (ceremony)
 
 **Crib:** §18
 
@@ -1549,7 +1549,7 @@ graph://52d41773-fb9 §5.2, §5.7.
 
 - deletion of the class and its secrets
 
-**Source:** `tools/vault/policy_class.py` (module-op)
+**Source:** `tools/network/storagekit/tamarin/VaultPolicyClass.spthy` (ceremony)
 
 **Crib:** §18
 
@@ -1562,6 +1562,10 @@ graph://52d41773-fb9 §5.7.
 
 **Authority:** persona_signing_key
 
+**Preconditions**
+
+- Signed by a member holding a wrap in the predecessor generation.
+
 **Mints**
 
 - class_key
@@ -1572,9 +1576,9 @@ graph://52d41773-fb9 §5.7.
 
 **Writes**
 
-- organization class generation naming its predecessor
+- row of autonomy.org.vault.class-generation naming its predecessor
 
-**Source:** `tools/vault/policy_class.py` (module-op)
+**Source:** `tools/network/storagekit/tamarin/VaultPolicyClass.spthy` (ceremony)
 
 **Crib:** §16, §18
 
