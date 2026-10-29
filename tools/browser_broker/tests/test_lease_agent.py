@@ -34,7 +34,7 @@ def test_operation_list_is_exact():
     assert OPS == {"goto", "snapshot", "screenshot", "click", "fill", "type", "press",
                    "wait", "url", "title", "text", "download", "tabs", "tab", "frames", "fetch",
                    "capture", "request", "inventory", "evaluate", "tab_new", "tab_close",
-                   "notifications"}
+                   "notifications", "permission"}
     for op in ("eval", "script", "add_init_script", "cdp", "cookies", "cookies_summary", "query",
                "fetch_url"):
         with pytest.raises(BadRequest):
@@ -315,6 +315,12 @@ def test_frames_takes_nothing():
     {"op": "tab_close", "args": {"index": -1}},
     {"op": "tab_close", "args": {"url": "https://a.example/"}},
     {"op": "notifications", "args": {"since": -1}},
+    {"op": "permission", "args": {"action": "grant"}},
+    {"op": "permission", "args": {"action": "allow", "permissions": ["notifications"]}},
+    {"op": "permission", "args": {"action": "get", "origin": "https://a.example/path"}},
+    {"op": "permission", "args": {"action": "get", "origin": "file:///etc"}},
+    {"op": "permission", "args": {"action": "grant", "permissions": ["Not A Name"]}},
+    {"op": "permission", "args": {"action": "grant", "permissions": []}},
     {"op": "notifications", "args": {"since": True}},
     {"op": "notifications", "args": {"origin": "https://a.example"}},
 ])
@@ -776,3 +782,43 @@ def test_notifications_reads_the_ring(tmp_path):
     out = agent.run("notifications", validate_command({"op": "notifications"})[1])
     assert out["next"] == 1 and out["notifications"][0]["origin"] == "https://a.example"
     assert agent.run("notifications", {"since": 1, "timeout_ms": 1})["notifications"] == []
+
+
+class _PermissionContext(_Context):
+    def __init__(self, pages):
+        super().__init__(pages)
+        self.overrides = {}
+
+    def grant_permissions(self, names, origin):
+        # As Playwright does: the names are recorded before Chrome refuses one,
+        # and every later grant for the origin sends them again.
+        recorded = set(self.overrides.get(origin, [])) | set(names)
+        self.overrides[origin] = sorted(recorded)
+        if "no-such-thing" in recorded:
+            raise RuntimeError("Unknown permission: no-such-thing")
+
+    def clear_permissions(self):
+        self.overrides = {}
+
+
+def test_permission_grants_resets_and_survives_a_bad_name(tmp_path):
+    a = _Page("A" * 32, "https://a.example/inbox", visible=True)
+    agent = _agent(tmp_path, [a], a)
+    agent._context = _PermissionContext([a])
+    a.evaluate = lambda expression, names=None, isolated_context=True: {n: "granted" for n in names}
+    grant = lambda **kw: agent.run("permission", validate_command(
+        {"op": "permission", "args": {"action": "grant", **kw}})[1])
+    out = grant(permissions=["notifications"])               # the selected tab's origin
+    assert out == {"origin": "https://a.example", "granted": ["notifications"],
+                   "state": {"notifications": "granted"}}
+    grant(permissions=["geolocation"], origin="https://b.example")
+    assert agent._context.overrides == {"https://a.example": ["notifications"],
+                                        "https://b.example": ["geolocation"]}
+    with pytest.raises(lease_agent.CommandError):
+        grant(permissions=["no-such-thing"])
+    assert agent._granted["https://a.example"] == {"notifications"}   # unchanged by the failure
+    assert agent._context.overrides["https://a.example"] == ["notifications"]
+    grant(permissions=["camera"])                            # a later grant still works
+    assert agent._context.overrides["https://a.example"] == ["camera", "notifications"]
+    agent.run("permission", validate_command({"op": "permission", "args": {"action": "reset"}})[1])
+    assert agent._context.overrides == {"https://b.example": ["geolocation"]}

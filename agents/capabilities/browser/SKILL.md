@@ -84,7 +84,7 @@ DELETE /api/browser/leases/{lease}                release it
 ## Commands
 
 `goto snapshot screenshot click fill type press wait url title text download
-tabs tab tab_new tab_close notifications frames fetch capture request inventory evaluate`, each `{"op": ...,
+tabs tab tab_new tab_close notifications permission frames fetch capture request inventory evaluate`, each `{"op": ...,
 "args": {...}}`. You have normal browser authority over the operator's browser. The
 only limits are the ones that keep credentials inside Chrome (no cookies,
 request headers or sign-in passwords reach you) and finite memory and disk.
@@ -129,7 +129,17 @@ request headers or sign-in passwords reach you) and finite memory and disk.
   read only newer ones. The lease keeps the newest 1000, with the title capped
   at 256 characters and the body at 1024; `missed` counts ones dropped before
   you read them. A site only notifies once it has notification permission in
-  the profile: the operator clicks Allow in the viewer, as in any browser.
+  the profile, or after you grant it with `permission`.
+- `permission {action: grant|reset|get, origin?, permissions?}` sets a site's
+  permissions as Chrome's site settings would: `grant` with `permissions`
+  (`["notifications"]`, `["geolocation"]`, any name Chrome knows) for `origin`
+  (`scheme://host[:port]`; the selected tab's origin when omitted). `reset`
+  removes this lease's grants for that origin (or only the named ones), so
+  the profile's own setting applies again. `get` lists this lease's grants and,
+  when the selected tab is on that origin, each permission's state there.
+  Grants last for the lease, not the profile: grant again after starting a new
+  lease. Measured: a granted site's service worker shows notifications and
+  receives Web Push.
   Notifications go to this list instead of popping up on the lease's screen.
 - `snapshot` drops the values of text, search, combo and spin boxes. It does
   NOT redact text a site writes into a label (a remembered login ID, say):

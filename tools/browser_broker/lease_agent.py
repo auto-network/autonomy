@@ -73,7 +73,7 @@ AGENT_PID_FILE = Path("/tmp/lease/agent.pid")
 OPS = frozenset({
     "goto", "snapshot", "screenshot", "click", "fill", "type", "press",
     "wait", "url", "title", "text", "download", "tabs", "tab", "frames", "fetch",
-    "capture", "request", "inventory", "evaluate", "tab_new", "tab_close", "notifications",
+    "capture", "request", "inventory", "evaluate", "tab_new", "tab_close", "notifications", "permission",
 })
 #: Largest file ``fetch`` saves (bytes).
 #: Hosts whose app headers the lease remembers (memory quota).
@@ -81,6 +81,7 @@ MAX_HEADER_ORIGINS = 2000
 
 #: A downloaded file's path on the lease agent: its 16-hex file id.
 _FILE_PATH_RE = re.compile(r"/files/([0-9a-f]{16})")
+_PERMISSION_RE = re.compile(r"^[a-z][a-z-]{0,39}$")
 _NOTIFICATIONS_PATH_RE = re.compile(r"/notifications(?:\?since=([0-9]{1,12}))?")
 #: CDP target ids are 32 upper-case hex characters.
 _TARGET_ID_RE = re.compile(r"[0-9A-Fa-f]{16,64}")
@@ -236,6 +237,7 @@ def validate_command(body: Any, quotas: "observe.Quotas | None" = None) -> tuple
         "tab_new": {"url", "timeout_ms"},
         "tab_close": {"index", "target_id"},
         "notifications": {"since"},
+        "permission": {"action", "origin", "permissions", "timeout_ms"},
         "frames": set(),
         "fetch": {"url", "timeout_ms"},
         "capture": {"action", "prefix", "methods", "origin", "kinds", "capture", "since"},
@@ -308,6 +310,23 @@ def validate_command(body: Any, quotas: "observe.Quotas | None" = None) -> tuple
         if urlparse(url).scheme not in ("http", "https"):
             raise BadRequest("fetch takes an http or https URL")
         out["url"] = url
+    elif op == "permission":
+        action = args.get("action")
+        if action not in ("grant", "reset", "get"):
+            raise BadRequest('permission action must be "grant", "reset" or "get"')
+        out["action"] = action
+        if "origin" in args:
+            origin = args["origin"]
+            if not isinstance(origin, str) or observe.any_origin(origin) != origin.rstrip("/"):
+                raise BadRequest("origin must be an http(s) origin, scheme://host[:port]")
+            out["origin"] = origin.rstrip("/")
+        names = args.get("permissions")
+        if action == "grant" or names is not None:
+            if not isinstance(names, list) or not 1 <= len(names) <= 20 or not all(
+                    isinstance(n, str) and _PERMISSION_RE.fullmatch(n) for n in names):
+                raise BadRequest("permissions must be a list of permission names, e.g. "
+                                 '["notifications"]')
+            out["permissions"] = sorted(set(names))
     elif op == "notifications":
         since = args.get("since", 0)
         if isinstance(since, bool) or not isinstance(since, int) or since < 0:
@@ -711,6 +730,8 @@ class LeaseAgent(BrowserController):
         self._files: dict = {}
         #: Website notifications Chrome showed (notifications.py).
         self._notifications = notifications.Ring()
+        #: Permissions the permission command granted, origin -> names.
+        self._granted: dict = {}
 
     # browser lifecycle
 
@@ -839,6 +860,50 @@ class LeaseAgent(BrowserController):
             target_id = self._target_id(page)
             out.append({"index": index, "target_id": target_id, "url": page.url,
                         "title": titles.get(target_id, ""), "current": page is current})
+        return out
+
+    def _permission(self, page, args: dict) -> dict:
+        """Grant, reset or read site permissions, as a person does in Chrome's
+        site settings. Grants are Chrome's permission overrides
+        (Browser.grantPermissions): they hold for this browser, so a new lease
+        grants again. ``reset`` removes this lease's grants for the origin and
+        the profile's own setting applies again."""
+        origin = args.get("origin") or observe.any_origin(page.url)
+        if origin is None:
+            raise CommandError("no origin: give origin, or select an http(s) tab")
+        action = args["action"]
+        try:
+            if action == "grant":
+                names = self._granted.get(origin, set()) | set(args["permissions"])
+                self._context.grant_permissions(sorted(names), origin=origin)
+                self._granted[origin] = names
+            elif action == "reset":
+                remove = set(args.get("permissions") or self._granted.get(origin, set()))
+                left = self._granted.get(origin, set()) - remove
+                self._granted = {o: n for o, n in self._granted.items() if o != origin}
+                if left:
+                    self._granted[origin] = left
+                # Chrome resets every override at once; grant back the rest.
+                self._context.clear_permissions()
+                for other, names in self._granted.items():
+                    self._context.grant_permissions(sorted(names), origin=other)
+        except Exception as exc:                     # an unknown permission name
+            # Playwright keeps a refused name in its own record and sends it
+            # with every later grant; start that record over from ours.
+            try:
+                self._context.clear_permissions()
+                for other, kept in self._granted.items():
+                    self._context.grant_permissions(sorted(kept), origin=other)
+            except Exception:
+                pass
+            raise CommandError(f"permission {action} failed: {exc}") from None
+        out = {"origin": origin, "granted": sorted(self._granted.get(origin, set()))}
+        if observe.any_origin(page.url) == origin:
+            names = args.get("permissions") or out["granted"] or ["notifications"]
+            out["state"] = page.evaluate(
+                "names => Promise.all(names.map(n => navigator.permissions.query({name: n})"
+                ".then(s => [n, s.state], () => [n, 'unknown']))).then(Object.fromEntries)",
+                names, isolated_context=False)
         return out
 
     def new_tab(self, args: dict) -> dict:
@@ -1337,6 +1402,8 @@ class LeaseAgent(BrowserController):
         if op == "notifications":
             return self._notifications.since(args["since"])
         page = self._need_page()
+        if op == "permission":
+            return self._permission(page, args)
         timeout = args["timeout_ms"]
         if op == "url":
             return page.url
