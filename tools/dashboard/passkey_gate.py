@@ -283,8 +283,7 @@ def register_pending(body: dict, *, now: float | None = None) -> dict:
             raise GateRefusal("too_many_pending", 429)
         approval = _approvals().create_from_producer(
             passkey_gate_central.KIND, passkey_gate_central.PRODUCER,
-            passkey_gate_central.request_body(credential["credential_id"], host,
-                                              body.get("user_agent"), body.get("client_ip")))
+            passkey_gate_central.request_body(credential["credential_id"], host, body.get("user_agent")))
         payload["pending"] = [*pending, {**credential, "host": host,
                                          "approval_id": approval.approval_id}]
         _save(payload)

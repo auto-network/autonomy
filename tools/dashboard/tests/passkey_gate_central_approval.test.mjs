@@ -12,7 +12,7 @@ const q=s=>document.querySelector('[data-testid=approval-dialog]')?.shadowRoot.q
 const tick=()=>new Promise(r=>setTimeout(r,10));
 async function until(fn){for(let n=0;n<250&&!fn();n++)await tick();assert.ok(fn(),q('#result-title')?.textContent);}
 const review={title:'Trust a new passkey',detail:'',host:'mirror.alice-x.serve.auto.network',
-  user_agent:'Mozilla/5.0 (iPhone) Safari',client_ip:'203.0.113.7',machine_label:'Home'};
+  user_agent:'Mozilla/5.0 (iPhone) Safari',match_code:'123 456',machine_label:'Home'};
 const item=(actions=['granted','declined'])=>({id:'P',actions,safeReview:review});
 test.beforeEach(()=>{
   dom=new JSDOM('<body></body>',{url:'https://example.test'});global.window=dom.window;global.document=dom.window.document;
@@ -28,10 +28,10 @@ test.beforeEach(()=>{
 test.afterEach(()=>{document.querySelector('[data-testid=approval-dialog]')?.remove();dom.window.close();});
 const posts=()=>calls.filter(c=>c.options?.method==='POST').map(c=>JSON.parse(c.options.body));
 
-test('the review names the address, device and network address',async()=>{
+test('the review names the address, the device and the match code',async()=>{
   await openPasskeyGateCentralApproval(item());
   const text=q('#review').textContent;
-  assert.match(text,/mirror\.alice-x\.serve\.auto\.network/);assert.match(text,/203\.0\.113\.7/);assert.match(text,/iPhone/);
+  assert.match(text,/mirror\.alice-x\.serve\.auto\.network/);assert.match(text,/123 456/);assert.match(text,/iPhone/);
 });
 
 test('approve records a Grant with an empty decision',async()=>{

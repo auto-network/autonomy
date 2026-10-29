@@ -31,15 +31,15 @@ export function passkeyReview(review, unavailable = '') {
   return {
     review: {
       kind: 'service', title: 'Trust a new passkey',
-      intro: 'A device registered a new passkey. Approve it only if you just did this yourself.',
-      target: {type: 'Registered at', name: host, byline: 'Opens every Personal service'},
-      requester: {kind: 'Device', name: review.user_agent || 'Unknown browser', byline: review.client_ip || ''},
-      facts: [['Network address', review.client_ip || 'unknown'], ['Machine', review.machine_label || '']],
-      consequence: 'This passkey will open every Personal service you publish. It does not open the dashboard.',
+      intro: 'A device registered a new passkey. Approve it only if you just did this yourself and your device shows this code.',
+      target: {type: 'Code on your device', name: review.match_code || '?', byline: host},
+      requester: {kind: 'Device', name: review.user_agent || 'Unknown browser', byline: host},
+      facts: [['Registered at', host], ['Machine', review.machine_label || '']],
+      consequence: 'This passkey will open every Personal service you publish, and the dashboard too if you publish it.',
       unavailable,
     },
     result: {working: 'Trusting passkey…', success: 'Passkey trusted',
-      copy: 'The device signs in on its own now.', fact: {name: host, byline: review.client_ip || ''}},
+      copy: 'The device signs in on its own now.', fact: {name: host, byline: 'Code ' + (review.match_code || '?')}},
   };
 }
 

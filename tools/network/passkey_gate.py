@@ -170,6 +170,16 @@ def _set_cookie(response: Response, key: bytes) -> None:
 
 # ── enrollment token ────────────────────────────────────────────────────
 
+def match_code(credential_id: str) -> str:
+    """Six digits the first-use page shows and the operator's Central review
+    repeats, so the operator approves the passkey they just created and not
+    one a stranger registered at the same address (every visitor reaches the
+    gate from the relay connector, so no network address tells them apart)."""
+    digest = hashlib.sha256(f"autonomy-passkey-gate-match\0{credential_id}".encode()).digest()
+    number = int.from_bytes(digest[:8], "big") % 1_000_000
+    return f"{number // 1000:03d} {number % 1000:03d}"
+
+
 def token_sha256(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
@@ -394,9 +404,11 @@ class GateApp:
         host = self._request_host(request)
         if not _rp_covers(rp_id, host):
             rp_id = gate_rp_id(host)
+        # Only a token holder learns the enrolled ids; a first use lists none
+        # (the login path discloses no credential id either).
         exclude = []
-        for credential_id in [*(row.get("credential_id") for row in record.get("credentials") or []),
-                              *(record.get("pending") or [])]:
+        for credential_id in ([row.get("credential_id") for row in record.get("credentials") or []]
+                              if token is not None else []):
             try:
                 exclude.append(PublicKeyCredentialDescriptor(id=_b64url_decode(credential_id)))
             except Exception:
@@ -460,11 +472,11 @@ class GateApp:
             "rp_id": pending["rp_id"],
         }
         if token is None:
-            # What the operator sees in Central to recognise their own device.
+            # What the operator sees in Central to recognise their own device
+            # (with the match code, derived from the credential id there).
             registered.update({
                 "host": self._request_host(request),
                 "user_agent": request.headers.get("user-agent") or "",
-                "client_ip": request.headers.get("x-real-ip") or "",
             })
         # The dashboard owns the record: it checks the token once more,
         # appends the credential, closes enrollment and rewrites gate.json;
@@ -482,7 +494,8 @@ class GateApp:
                 or "the dashboard refused the passkey"}, status_code=502)
         if reply.get("pending"):
             # Nothing pending signs in: no cookie until the operator approves.
-            return JSONResponse({"ok": True, "pending": True, "credential_id": registered["credential_id"]})
+            return JSONResponse({"ok": True, "pending": True, "credential_id": registered["credential_id"],
+                                 "match_code": match_code(registered["credential_id"])})
         response = JSONResponse({"ok": True, "redirect": "/"})
         _set_cookie(response, self.runtime.cookie_key())
         return response
@@ -737,7 +750,7 @@ async function enroll(){{
       authenticatorAttachment:cred.authenticatorAttachment||null,clientExtensionResults:cred.getClientExtensionResults(),
       response:{{clientDataJSON:b64u(r.clientDataJSON),attestationObject:b64u(r.attestationObject),
       transports:(r.getTransports&&r.getTransports())||[]}}}}}});
-    wait('Waiting for your approval in Central on your dashboard…');
+    wait('Code '+out.match_code+'. Approve the request showing this code in Central on your dashboard…');
     await poll(out.credential_id);
   }}catch(e){{fail(e.message||String(e));}}
 }}

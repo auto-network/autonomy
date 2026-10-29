@@ -502,13 +502,15 @@ def test_a_first_use_registers_without_a_token_and_waits_for_approval(runtime, p
     assert verified.status_code == 200, verified.text
     body = verified.json()
     assert body["ok"] and body["pending"] and body["credential_id"]
+    assert body["match_code"] == gate.match_code(body["credential_id"])
+    assert len(body["match_code"]) == 7 and body["match_code"][3] == " "
     # Nothing pending signs in.
     assert gate.COOKIE_NAME not in verified.cookies
     assert client.get("/oauth2/auth").status_code == 401
     secret, path, sent = calls[-1]
     assert path == gate.REGISTERED_PATH and sent["token"] is None
-    assert (sent["host"], sent["client_ip"], sent["user_agent"], sent["rp_id"]) == (
-        SERVICE, "203.0.113.7", "Phone", SUFFIX)
+    assert (sent["host"], sent["user_agent"], sent["rp_id"]) == (SERVICE, "Phone", SUFFIX)
+    assert "client_ip" not in sent
 
     status = lambda: client.get("/oauth2/enroll/status", params={"credential": body["credential_id"]}).json()["state"]
     assert status() == "unknown"
@@ -527,13 +529,13 @@ def test_a_first_use_registers_without_a_token_and_waits_for_approval(runtime, p
     assert client.get("/oauth2/auth").status_code == 200
 
 
-def test_a_first_use_registration_excludes_trusted_and_pending_passkeys(runtime, pending_dashboard):
+def test_a_first_use_registration_discloses_no_enrolled_passkey_id(runtime, pending_dashboard):
     _service_only_record(runtime, credentials=[{
         "credential_id": "dHJ1c3RlZA", "public_key": "AA", "sign_count": 0, "transports": [], "rp_id": SUFFIX}],
         pending=["cGVuZGluZw"])
     client = TestClient(gate.build_app(runtime, post_dashboard=pending_dashboard[1]), base_url=SERVICE_ORIGIN)
     options = client.post("/oauth2/enroll/options", json={}).json()["options"]
-    assert {c["id"] for c in options["excludeCredentials"]} == {"dHJ1c3RlZA", "cGVuZGluZw"}
+    assert not options.get("excludeCredentials")
 
 
 def test_a_wrong_token_is_still_refused_and_never_falls_back_to_first_use(runtime, dashboard):

@@ -38,7 +38,7 @@ RENDERER_ID = "approval.passkey_gate_enrollment.review"
 CONSUMER_ID = "passkey_gate_enrollment.gate_record.v1"
 PRODUCER = RegisteredApprovalProducer("passkey_gate.first_use", "Passkey gate", frozenset({KIND}))
 
-_FIELDS = {"credential_id", "host", "user_agent", "client_ip", "machine_label"}
+_FIELDS = {"credential_id", "match_code", "host", "user_agent", "machine_label"}
 
 #: Operator-facing states (review.application_result.state).
 PENDING = "pending"
@@ -50,13 +50,17 @@ def _bounded(value: Any, limit: int) -> str:
     return value.strip()[:limit] if isinstance(value, str) else ""
 
 
-def request_body(credential_id: str, host: str, user_agent: Any, client_ip: Any) -> dict:
-    """The producer's request: what the operator needs to recognise the device."""
+def request_body(credential_id: str, host: str, user_agent: Any) -> dict:
+    """The producer's request: what the operator needs to recognise the
+    device. The match code is the one the registering page shows; no network
+    address is carried, since every visitor arrives from the relay connector."""
+    from tools.network.passkey_gate import match_code
+
     return {
         "credential_id": _bounded(credential_id, 128),
+        "match_code": match_code(credential_id),
         "host": _bounded(host, 253),
         "user_agent": _bounded(user_agent, 300),
-        "client_ip": _bounded(client_ip, 64),
         "machine_label": this_machine_label(),
     }
 
@@ -65,15 +69,15 @@ def _plan(context: ApprovalPlanningContext, body: Any) -> ApprovalRequestPlan:
     if context.producer_id != PRODUCER.producer_id:
         raise ValueError("a first-use passkey is opened only by the passkey gate")
     if not isinstance(body, dict) or set(body) != _FIELDS:
-        raise ValueError("a first-use passkey carries credential_id, host, user_agent, client_ip, machine_label")
+        raise ValueError("a first-use passkey carries credential_id, match_code, host, user_agent, machine_label")
     if not body["credential_id"] or not body["host"]:
         raise ValueError("a first-use passkey names its credential and host")
     review = {
         "title": "Trust a new passkey",
         "detail": (f"A device registered a new passkey at {body['host']}. Approve it only if you "
-                   "just did this yourself; it will then open every Personal service."),
+                   f"just did this yourself and your device shows the code {body['match_code']}."),
         # The credential id stays in the request: a review never names a credential.
-        **{name: body[name] for name in ("host", "user_agent", "client_ip", "machine_label")},
+        **{name: body[name] for name in ("match_code", "host", "user_agent", "machine_label")},
     }
     return ApprovalRequestPlan(
         subject_ref=f"passkey-gate:{context.approval_id}",
@@ -99,7 +103,7 @@ def build_approval_runtime() -> ApprovalKindRuntime:
 
 def inbox_text(status: ApprovalStatus) -> tuple[str, str | None]:
     review = status.request.payload.get("safe_review") or {}
-    return "Trust a new passkey", f"{review.get('host') or '?'} · {review.get('client_ip') or '?'}"
+    return "Trust a new passkey", f"{review.get('host') or '?'} · code {review.get('match_code') or '?'}"
 
 
 class PasskeyGateDesk:

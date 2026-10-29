@@ -347,8 +347,7 @@ SERVICE = "mirror." + helper.gate_rp_id(HOST)
 
 
 def _first_use(**overrides):
-    return _credential(rp_id=helper.gate_rp_id(HOST), host=SERVICE, user_agent="Phone Safari",
-                       client_ip="203.0.113.7", **overrides)
+    return _credential(rp_id=helper.gate_rp_id(HOST), host=SERVICE, user_agent="Phone Safari", **overrides)
 
 
 def _approval_service():
@@ -379,10 +378,12 @@ def test_a_first_use_waits_for_central_and_a_grant_makes_it_a_gate_credential(ga
     payload = status.request.payload
     assert payload["kind"] == passkey_gate_central.KIND and status.resolution is None
     review = payload["safe_review"]
-    assert (review["host"], review["client_ip"], review["user_agent"], review["machine_label"]) == (
-        SERVICE, "203.0.113.7", "Phone Safari", "Home")
+    code = helper.match_code("Y3JlZC0x")
+    assert (review["host"], review["match_code"], review["user_agent"], review["machine_label"]) == (
+        SERVICE, code, "Phone Safari", "Home")
+    assert code in review["detail"] and "client_ip" not in review
     assert payload["request"]["credential_id"] == "Y3JlZC0x"
-    assert passkey_gate_central.inbox_text(status) == ("Trust a new passkey", f"{SERVICE} · 203.0.113.7")
+    assert passkey_gate_central.inbox_text(status) == ("Trust a new passkey", f"{SERVICE} · code {code}")
     # Pending is not trusted: it is not a credential, and the helper sees only its id.
     assert passkey_gate.enrolled_count() == 0
     projection = passkey_gate.projection(SERVICE, "172.16.0.9:8081", (SERVICE,))
@@ -464,7 +465,7 @@ def test_the_first_use_request_planner_takes_only_the_gates_fields():
     from tools.dashboard import passkey_gate_central as central
 
     context = SimpleNamespace(producer_id=central.PRODUCER.producer_id, approval_id="approval-one")
-    body = {"credential_id": "Y3JlZC0x", "host": SERVICE, "user_agent": "Phone", "client_ip": "203.0.113.7",
+    body = {"credential_id": "Y3JlZC0x", "match_code": "123 456", "host": SERVICE, "user_agent": "Phone",
             "machine_label": "Home"}
     plan = central._plan(context, body)
     assert plan.request == body and plan.safe_review["title"] == "Trust a new passkey"
