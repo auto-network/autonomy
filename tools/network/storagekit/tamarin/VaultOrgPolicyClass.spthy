@@ -1,0 +1,232 @@
+/*
+  VaultOrgPolicyClass — model 14: organization policy classes (decision
+  graph://52d41773-fb9 §5.2, §5.5, §5.6; crib graph://1e005d5c-c11
+  §18). Bead auto-r2lpw.4. Extends model 8 (VaultPolicyClass.spthy,
+  one person's classes) to classes whose recipients are organization
+  members.
+
+  Each member has a personal root and, per organization, an ORG persona
+  class anchor: a random seed sealed under the member's personal root
+  (the root anchor construction, §5.3). The ORG persona class recipient
+  is the keypair derived from that seed (recipientkey/1 here); its
+  public half is published in the member's PersonaKemCredential (§5.4),
+  so it is Out at setup. An organization class generation wraps its
+  class_key to the recipient of every class member of that generation
+  and carries NO personal-root anchor wrap (§5.2). Reaching a class key
+  therefore always goes root -> anchor record -> recipient -> wrap.
+
+  Five organization members, one class:
+  - A — a class member throughout; performs every class change (the
+    class change is signed by a current member after a root unlock,
+    §5.7; the !Persona('A', ...) premises bind that scope only).
+  - B — a class member of generation 1, excluded at generation 2.
+  - C — admitted to the class after the exclusion with history scope
+    FULL (§5.5): the admitter wraps every generation key the class has
+    so far to C. The class's current key is re-wrapped, not replaced
+    (§7.1 "add appends a generation re-wrapping the same class key").
+  - D — admitted afterwards with history scope NONE (auto-3s4sl: the
+    joiner reads only content whose write causally follows the
+    admission): the admission mints a fresh class key wrapped to the
+    current members and D, and nothing earlier is wrapped to D.
+  - E — an organization member never added to the class (a SUBSET
+    class, §5.2 "A class may cover any subset of the organization's
+    members"). E's recipient is published like everyone else's.
+
+  Scenario: create class {A, B} (g1) -> write -> exclude B (g2, fresh
+  key to A) -> write -> admit C FULL (g2 re-wrapped to C, g1 wrapped to
+  C) -> admit D NONE (g3, fresh key to A, C, D) -> write. Every record
+  (anchor records, recipient public keys, wraps, sealing public keys,
+  sealed CEKs) is Out when made, so a revealed root models a member
+  holding a full replicated copy of both stores — the crib §9 snapshot
+  discipline. The storage-state layer around each sealed CEK is not
+  modeled: treating the class-sealed CEK as public over-approximates
+  what any organization member (who holds the storage grants) sees.
+
+  Calibrations, one per main lemma (each deletes one rule):
+  - VaultOrgPolicyClassNoMemberWrap.spthy: the exclusion generation
+    omits a remaining member's wrap -> member_root_reaches_every_generation
+    falsified.
+  - VaultOrgPolicyClassNoReseal.spthy: the exclusion reuses the old
+    class key -> excluded_member_forward falsified.
+  - VaultOrgPolicyClassNoHistory.spthy: a FULL admission re-wraps only
+    the current class key -> late_joiner_history_full falsified.
+  - VaultOrgPolicyClassNoSubset.spthy: the class is wrapped to every
+    organization member -> subset_non_member_excluded falsified.
+*/
+
+theory VaultOrgPolicyClass
+begin
+
+builtins: asymmetric-encryption
+
+functions: rootkey/1, recipientkey/1, sealkey/1
+
+/* A member's personal root and ORG persona class anchor for this
+   organization. The anchor record is sealed under the root; the
+   recipient public key is published in the member's credential. */
+rule Persona:
+  [ Fr(~root), Fr(~anchor) ]
+  --[ PersonaMade($X), OncePersona($X) ]->
+  [ !Persona($X, ~root, ~anchor)
+  , Out(aenc(~anchor, pk(rootkey(~root))))
+  , Out(pk(recipientkey(~anchor)))
+  ]
+
+restriction once_persona:
+  "All x #i #j. OncePersona(x)@i & OncePersona(x)@j ==> #i = #j"
+
+/* Generation 1: a SUBSET class {A, B}. Fresh class key wrapped to the
+   two members' recipients; no anchor wrap; sealing public key out. */
+rule Create_Class:
+  [ !Persona('A', ~rA, ~aA), !Persona('B', ~rB, ~aB), Fr(~k1) ]
+  --[ GenMinted('g1', ~k1), OnceCreate() ]->
+  [ !GenKey('g1', ~k1)
+  , Out(aenc(~k1, pk(recipientkey(~aA))))
+  , Out(aenc(~k1, pk(recipientkey(~aB))))
+  , Out(pk(sealkey(~k1)))
+  ]
+
+restriction once_create:
+  "All #i #j. OnceCreate()@i & OnceCreate()@j ==> #i = #j"
+
+/* Exclude B: append generation 2, a FRESH class key wrapped to the
+   remaining member only. Generation 1 is untouched (future-only). */
+rule Exclude_B:
+  [ !Persona('A', ~rA, ~aA), !GenKey('g1', ~k1), Fr(~k2) ]
+  --[ GenMinted('g2', ~k2), Excluded('B'), OnceExclude() ]->
+  [ !GenKey('g2', ~k2)
+  , Out(aenc(~k2, pk(recipientkey(~aA))))
+  , Out(pk(sealkey(~k2)))
+  ]
+
+restriction once_exclude:
+  "All #i #j. OnceExclude()@i & OnceExclude()@j ==> #i = #j"
+
+/* Admit C with history scope FULL: the current key (g2) is re-wrapped
+   to C, and every earlier generation key (g1) is wrapped to C too. */
+rule Admit_C_Full:
+  [ !Persona('A', ~rA, ~aA), !Persona('C', ~rC, ~aC)
+  , !GenKey('g1', ~k1), !GenKey('g2', ~k2) ]
+  --[ Admitted('C', 'full'), OnceAdmitC() ]->
+  [ !AdmittedC()
+  , Out(aenc(~k2, pk(recipientkey(~aC))))
+  , Out(aenc(~k1, pk(recipientkey(~aC))))
+  ]
+
+restriction once_admit_c:
+  "All #i #j. OnceAdmitC()@i & OnceAdmitC()@j ==> #i = #j"
+
+/* Admit D with history scope NONE: a fresh generation 3 wrapped to the
+   current members (A, C) and D; no earlier key is wrapped to D. */
+rule Admit_D_None:
+  [ !Persona('A', ~rA, ~aA), !Persona('C', ~rC, ~aC)
+  , !Persona('D', ~rD, ~aD), !AdmittedC(), !GenKey('g2', ~k2), Fr(~k3) ]
+  --[ GenMinted('g3', ~k3), Admitted('D', 'none'), OnceAdmitD() ]->
+  [ !GenKey('g3', ~k3)
+  , Out(aenc(~k3, pk(recipientkey(~aA))))
+  , Out(aenc(~k3, pk(recipientkey(~aC))))
+  , Out(aenc(~k3, pk(recipientkey(~aD))))
+  , Out(pk(sealkey(~k3)))
+  ]
+
+restriction once_admit_d:
+  "All #i #j. OnceAdmitD()@i & OnceAdmitD()@j ==> #i = #j"
+
+/* A write under any generation: seal a fresh CEK to the generation's
+   public sealing key (seal_cek — needs no secret, §5.8). */
+rule Write:
+  [ !GenKey(g, k), Fr(~cek) ]
+  --[ Wrote(g, ~cek) ]->
+  [ Out(aenc(~cek, pk(sealkey(k)))) ]
+
+/* Honest secured read in member X's browser (§7.2 flow 4): the root
+   opens X's own anchor record, the anchor derives the recipient, the
+   recipient opens X's wrap, the class key derives the sealing private
+   key, which opens the CEK. */
+rule Member_Read:
+  [ !Persona(X, ~root, ~anchor)
+  , In(aenc(~anchor, pk(rootkey(~root))))
+  , In(aenc(k, pk(recipientkey(~anchor))))
+  , In(aenc(cek, pk(sealkey(k))))
+  ]
+  --[ MemberRead(X, cek) ]->
+  [ ]
+
+/* Compromise: any member's personal root may fall. With the public
+   store already Out, this is that member's complete snapshot. */
+rule Reveal_Root:
+  [ !Persona(X, ~root, ~anchor) ]
+  --[ RevealedRoot(X) ]->
+  [ Out(~root) ]
+
+/* ═══ Lemmas ═══ */
+
+/* The whole scenario runs, and each member reads through their own
+   root every generation minted while they are a class member: A reads
+   g1, g2 and g3; B reads g1; C reads g2 and g3; D reads g3. */
+lemma member_root_reaches_every_generation:
+  exists-trace
+  "Ex c1 c2 c3 #w1 #w2 #w3 #a1 #a2 #a3 #b1 #cc2 #cc3 #d3.
+      Wrote('g1', c1)@w1 & Wrote('g2', c2)@w2 & Wrote('g3', c3)@w3
+    & MemberRead('A', c1)@a1 & MemberRead('A', c2)@a2 & MemberRead('A', c3)@a3
+    & MemberRead('B', c1)@b1
+    & MemberRead('C', c2)@cc2 & MemberRead('C', c3)@cc3
+    & MemberRead('D', c3)@d3
+    & not(Ex x #r. RevealedRoot(x)@r)"
+
+/* Forward exclusion: B, excluded at g2, never learns the class key of
+   g2 or any later generation — even together with the root of E, an
+   organization member outside the class — unless the root of a member
+   of that generation also fell. */
+lemma excluded_member_forward:
+  "not(Ex g k #m #r #x.
+        GenMinted(g, k)@m & not(g = 'g1')
+      & RevealedRoot('B')@r & K(k)@x
+      & not(Ex #q. RevealedRoot('A')@q)
+      & not(Ex #q. RevealedRoot('C')@q)
+      & not(Ex #q. RevealedRoot('D')@q))"
+
+/* The future-only non-claim (§5.6, crib §18), stated so it stays
+   stated, and the vacuity guard for excluded_member_forward: B's root
+   alone still opens what was sealed before the exclusion. */
+lemma excluded_member_keeps_old:
+  exists-trace
+  "Ex c #w #r #x.
+      Wrote('g1', c)@w & RevealedRoot('B')@r & K(c)@x
+    & not(Ex y #q. RevealedRoot(y)@q & not(y = 'B'))"
+
+/* History scope FULL: C's root alone reaches content sealed under
+   every generation minted before C was admitted — g1, from before the
+   exclusion, and g2. */
+lemma late_joiner_history_full:
+  exists-trace
+  "Ex c1 c2 #w1 #w2 #ad #r #x1 #x2.
+      Wrote('g1', c1)@w1 & Wrote('g2', c2)@w2
+    & Admitted('C', 'full')@ad & #w1 < #ad & #w2 < #ad
+    & RevealedRoot('C')@r & K(c1)@x1 & K(c2)@x2
+    & not(Ex y #q. RevealedRoot(y)@q & not(y = 'C'))"
+
+/* History scope NONE: D never learns the class key of any generation
+   minted before D's admission (g1, g2), even together with the root of
+   E, unless the root of a member holding that key also fell. */
+lemma late_joiner_history_none:
+  "not(Ex g k #m #r #x.
+        GenMinted(g, k)@m & not(g = 'g3')
+      & RevealedRoot('D')@r & K(k)@x
+      & not(Ex #q. RevealedRoot('A')@q)
+      & not(Ex #q. RevealedRoot('B')@q)
+      & not(Ex #q. RevealedRoot('C')@q))"
+
+/* Subset class: E, an organization member never added to the class,
+   never learns any of its class keys, unless a class member's root
+   fell. */
+lemma subset_non_member_excluded:
+  "not(Ex g k #m #r #x.
+        GenMinted(g, k)@m
+      & RevealedRoot('E')@r & K(k)@x
+      & not(Ex #q. RevealedRoot('A')@q)
+      & not(Ex #q. RevealedRoot('B')@q)
+      & not(Ex #q. RevealedRoot('C')@q)
+      & not(Ex #q. RevealedRoot('D')@q))"
+
+end

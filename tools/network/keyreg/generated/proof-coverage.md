@@ -12,7 +12,7 @@ counts, not a percentage of system security proved. See [MODEL.md](../../storage
 |---|---|---|
 | agent_delegate_signing_key | key | VaultDelegateChain: write_resolves_to_current_member<br>VaultDelegateChain: delegate_scopes_only<br>VaultDelegateChain: write_requires_live_delegate |
 | browser_session_key | key | **GAP** |
-| class_key | key | VaultPolicyClass: revoked_factor_excluded_forward<br>VaultPolicyClass: revoked_factor_keeps_old |
+| class_key | key | VaultPolicyClass: revoked_factor_excluded_forward<br>VaultPolicyClass: revoked_factor_keeps_old<br>VaultOrgPolicyClass: excluded_member_forward<br>VaultOrgPolicyClass: excluded_member_keeps_old<br>VaultOrgPolicyClass: subset_non_member_excluded |
 | delegate_audited_recipient | key | **GAP** |
 | factor_access_signing_key | key | **GAP** |
 | factor_recipient | key | **GAP** |
@@ -25,8 +25,8 @@ counts, not a percentage of system security proved. See [MODEL.md](../../storage
 | member_recovery_key | key | VaultRecoveryRace: recovery_key_secret<br>VaultRecoveryRace: recovery_beats_thief<br>RecoveryUnlink: Observational_equivalence |
 | object_cek | key | **GAP** |
 | object_wrap_key | key | **GAP** |
-| org_persona_class_anchor_seed | key | **GAP** |
-| org_persona_class_recipient | key | **GAP** |
+| org_persona_class_anchor_seed | key | VaultOrgPolicyClass: member_root_reaches_every_generation |
+| org_persona_class_recipient | key | VaultOrgPolicyClass: member_root_reaches_every_generation<br>VaultOrgPolicyClass: subset_non_member_excluded |
 | org_root_signing_key | key | **GAP** |
 | pepper | key | VaultDeniability: Observational_equivalence |
 | per_credential_wrapping_key | key | VaultOpenStore: no_key_to_forged_pk |
@@ -104,11 +104,11 @@ counts, not a percentage of system security proved. See [MODEL.md](../../storage
 | storage.issue_receipt | mutation | **GAP** |
 | storage.mint_credential | mutation | VaultConcurrentRekey: concurrent_grant_secret |
 | storage.provision_missing | mutation | **GAP** |
-| vault.add_member | mutation | **GAP** |
+| vault.add_member | mutation | VaultOrgPolicyClass: late_joiner_history_full<br>VaultOrgPolicyClass: late_joiner_history_none |
 | vault.create_class | mutation | VaultPolicyClass: root_reaches_every_generation |
-| vault.create_org_class | mutation | **GAP** |
+| vault.create_org_class | mutation | VaultOrgPolicyClass: member_root_reaches_every_generation<br>VaultOrgPolicyClass: subset_non_member_excluded |
 | vault.delete_orphan | mutation | **GAP** |
-| vault.exclude_member | mutation | **GAP** |
+| vault.exclude_member | mutation | VaultOrgPolicyClass: excluded_member_forward<br>VaultOrgPolicyClass: excluded_member_keeps_old |
 | vault.revoke_class_factor | mutation | VaultPolicyClass: revoked_factor_excluded_forward<br>VaultPolicyClass: revoked_factor_keeps_old |
 
-32 of 100 entries carry at least one model reference; 68 gaps.
+37 of 100 entries carry at least one model reference; 63 gaps.

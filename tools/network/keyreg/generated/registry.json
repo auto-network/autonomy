@@ -767,6 +767,21 @@
           "framework": "tamarin",
           "lemma": "revoked_factor_keeps_old",
           "theory": "VaultPolicyClass"
+        },
+        {
+          "framework": "tamarin",
+          "lemma": "excluded_member_forward",
+          "theory": "VaultOrgPolicyClass"
+        },
+        {
+          "framework": "tamarin",
+          "lemma": "excluded_member_keeps_old",
+          "theory": "VaultOrgPolicyClass"
+        },
+        {
+          "framework": "tamarin",
+          "lemma": "subset_non_member_excluded",
+          "theory": "VaultOrgPolicyClass"
         }
       ],
       "seals_to": [
@@ -1194,6 +1209,13 @@
       "group": "vault-classes",
       "kind": "seed",
       "notes": "Random 32 bytes per member per organization, in a root-signed record in the member's personal store, the same construction as root_anchor_seed (graph://52d41773-fb9 \u00a75.3). A personal-root rotation reseals it and re-wraps no class.",
+      "proofs": [
+        {
+          "framework": "tamarin",
+          "lemma": "member_root_reaches_every_generation",
+          "theory": "VaultOrgPolicyClass"
+        }
+      ],
       "status": "designed"
     },
     "org_persona_class_recipient": {
@@ -1220,6 +1242,18 @@
       "group": "vault-classes",
       "kind": "kem",
       "notes": "recipient_keypair_from_seed(anchor_seed, ORGANIZATION_PERSONA_RECIPIENT): purpose autonomy/vault-policy-recipient/v1|organization-persona. The public half travels in PersonaKemCredential (version 2): published in the founder's and each joiner's claim and at the sign-in publication, and by existing members through credential rotation (auto-biqme). Never the persona_kem_private key, which the dashboard holds for unattended audited reads (graph://52d41773-fb9 \u00a75.3).",
+      "proofs": [
+        {
+          "framework": "tamarin",
+          "lemma": "member_root_reaches_every_generation",
+          "theory": "VaultOrgPolicyClass"
+        },
+        {
+          "framework": "tamarin",
+          "lemma": "subset_non_member_excluded",
+          "theory": "VaultOrgPolicyClass"
+        }
+      ],
       "status": "designed"
     },
     "org_root_signing_key": {
@@ -3759,8 +3793,20 @@
       "preconditions": [
         "Signed by a current class member, whose root unlock opens the class key."
       ],
+      "proofs": [
+        {
+          "framework": "tamarin",
+          "lemma": "late_joiner_history_full",
+          "theory": "VaultOrgPolicyClass"
+        },
+        {
+          "framework": "tamarin",
+          "lemma": "late_joiner_history_none",
+          "theory": "VaultOrgPolicyClass"
+        }
+      ],
       "source": {
-        "file": "tools/network/storagekit/tamarin/VaultPolicyClass.spthy",
+        "file": "tools/network/storagekit/tamarin/VaultOrgPolicyClass.spthy",
         "kind": "ceremony"
       },
       "status": "designed"
@@ -3822,8 +3868,20 @@
       "preconditions": [
         "Signed by a current organization member's persona after a root unlock."
       ],
+      "proofs": [
+        {
+          "framework": "tamarin",
+          "lemma": "member_root_reaches_every_generation",
+          "theory": "VaultOrgPolicyClass"
+        },
+        {
+          "framework": "tamarin",
+          "lemma": "subset_non_member_excluded",
+          "theory": "VaultOrgPolicyClass"
+        }
+      ],
       "source": {
-        "file": "tools/network/storagekit/tamarin/VaultPolicyClass.spthy",
+        "file": "tools/network/storagekit/tamarin/VaultOrgPolicyClass.spthy",
         "kind": "ceremony"
       },
       "status": "designed"
@@ -3874,8 +3932,20 @@
       "preconditions": [
         "Signed by a member holding a wrap in the predecessor generation."
       ],
+      "proofs": [
+        {
+          "framework": "tamarin",
+          "lemma": "excluded_member_forward",
+          "theory": "VaultOrgPolicyClass"
+        },
+        {
+          "framework": "tamarin",
+          "lemma": "excluded_member_keeps_old",
+          "theory": "VaultOrgPolicyClass"
+        }
+      ],
       "source": {
-        "file": "tools/network/storagekit/tamarin/VaultPolicyClass.spthy",
+        "file": "tools/network/storagekit/tamarin/VaultOrgPolicyClass.spthy",
         "kind": "ceremony"
       },
       "status": "designed"

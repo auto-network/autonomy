@@ -1470,7 +1470,7 @@ Built as a library function, not wired: no production caller until admission cal
 
 - row of autonomy.org.vault.class-generation naming its predecessor
 
-**Source:** `tools/network/storagekit/tamarin/VaultPolicyClass.spthy` (ceremony)
+**Source:** `tools/network/storagekit/tamarin/VaultOrgPolicyClass.spthy` (ceremony)
 
 **Crib:** §18
 
@@ -1527,7 +1527,7 @@ At admission this runs inside the approver's ceremony when the approver is a cla
 - first row of autonomy.org.vault.class-generation (no predecessor
 - public class_name and class_id)
 
-**Source:** `tools/network/storagekit/tamarin/VaultPolicyClass.spthy` (ceremony)
+**Source:** `tools/network/storagekit/tamarin/VaultOrgPolicyClass.spthy` (ceremony)
 
 **Crib:** §18
 
@@ -1578,7 +1578,7 @@ graph://52d41773-fb9 §5.7.
 
 - row of autonomy.org.vault.class-generation naming its predecessor
 
-**Source:** `tools/network/storagekit/tamarin/VaultPolicyClass.spthy` (ceremony)
+**Source:** `tools/network/storagekit/tamarin/VaultOrgPolicyClass.spthy` (ceremony)
 
 **Crib:** §16, §18
 
