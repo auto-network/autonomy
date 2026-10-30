@@ -217,14 +217,10 @@ def cmd_vault_request(args) -> None:
             file=sys.stderr,
         )
         sys.exit(1)
-    description = (args.description or "").strip()
-    if not description:
-        print(
-            "Error: describe what the secret is and why you need it "
-            "(--description); the operator decides from that text alone",
-            file=sys.stderr,
-        )
-        sys.exit(1)
+    # Without --description the name must be defined in the organization's
+    # well-known secret registry, whose definition supplies the prompt, the
+    # tier and the destination; the dashboard refuses an undefined one.
+    description = (args.description or "").strip() or None
     org = _vault_org(args)
     client = get_client()
     requester = getattr(client, "request_vault_seal", None)
@@ -243,16 +239,17 @@ def cmd_vault_request(args) -> None:
         print(f"Error: {exc}", file=sys.stderr)
         sys.exit(1)
     if receipt.get("pending"):
+        tier = f" ({args.tier})" if args.tier else ""
         print(
             f"⧖ Vault request pending — approval {receipt['approval_id']} "
-            f"for {args.name!r} ({args.tier}).\n"
+            f"for {args.name!r}{tier}.\n"
             "  The operator will see it in Central; you will be notified when "
             "they decide.\n"
             f"  Once deposited, read it with: graph vault read {args.name}"
         )
         return
     if receipt.get("approved"):
-        print(f"  ✓ {receipt.get('tier', args.tier)} secret vaulted: {args.name}")
+        print(f"  ✓ {receipt.get('tier') or args.tier} secret vaulted: {args.name}")
         print(f"  read it with: graph vault read {args.name}")
         return
     print(
@@ -515,14 +512,16 @@ def attach_vault_subparser(sub) -> None:
     p_request.add_argument("name", help="Stable credential name (no org prefix)")
     _add_scope(p_request)
     p_request.add_argument(
-        "--tier", choices=("secured", "audited"), default="secured",
+        "--tier", choices=("secured", "audited"), default=None,
         help="secured (human factor on every read) or audited (unattended "
-             "release). Default: secured",
+             "release). Default: the name's registry definition, else secured",
     )
     p_request.add_argument(
-        "-m", "--description", required=True, metavar="TEXT",
+        "-m", "--description", metavar="TEXT",
         help="what the secret is and why you need it — the operator decides "
-             "from this text (line breaks are joined with ' · '). "
+             "from this text (line breaks are joined with ' · '). Omit it for "
+             "a name defined in the organization's well-known secret registry "
+             "(autonomy.vault.definition), whose description is shown instead. "
              "MUST: Read graph://9451355b-790 before requesting GitHub access "
              "tokens.",
     )

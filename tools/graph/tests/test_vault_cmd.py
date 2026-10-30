@@ -306,3 +306,42 @@ def test_read_parser_defaults_to_unscoped_and_flags_narrow_it():
     assert parser.parse_args(["vault", "read", "k", "--org"]).org is vault_cmd._ORG_SENTINEL
     # Every other verb keeps the personal default.
     assert parser.parse_args(["vault", "list"]).org is None
+
+
+def test_request_without_a_description_names_a_registry_definition(monkeypatch, capsys):
+    """auto-9ynrc.1: a defined name needs no --description or --tier; the
+    dashboard supplies both from the organization's definition."""
+    c = FakeClient()
+    seen = {}
+
+    def request_vault_seal(name, *, tier, description, org, replace, wait_seconds):
+        seen.update(name=name, tier=tier, description=description, org=org)
+        return {"pending": True, "approval_id": "seal-1", "name": name, "tier": tier}
+
+    c.request_vault_seal = request_vault_seal
+    monkeypatch.setattr(vault_cmd, "get_client", lambda: c)
+    vault_cmd.cmd_vault_request(_args(
+        name="github.token.fork", tier=None, description=None, replace=False,
+    ))
+    assert seen["description"] is None and seen["tier"] is None
+    out = capsys.readouterr().out
+    assert "seal-1" in out and "(None)" not in out
+
+
+def test_client_request_body_names_the_definition_or_the_description(monkeypatch):
+    from tools.graph import client as client_module
+
+    bodies = []
+
+    def fake_request(self, method, path, *, body=None, **kw):
+        bodies.append(body)
+        return {"id": "central-seal-1"}
+
+    monkeypatch.setattr(client_module.HttpClient, "_request", fake_request, raising=False)
+    gc = client_module.HttpClient.__new__(client_module.HttpClient)
+    gc.request_vault_seal("github.token.fork", tier=None, description=None, org="personal")
+    gc.request_vault_seal("x.token", tier="audited", description="why", org="personal")
+    assert bodies[0]["request"] == {"definition": "github.token.fork", "replace": False}
+    assert bodies[1]["request"] == {
+        "name": "x.token", "description": "why", "tier": "audited", "replace": False,
+    }

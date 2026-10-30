@@ -385,7 +385,7 @@ async def deposit_vault_secret(request: Request):
     is never logged, never stored outside the sealed row, and never echoed.
     """
     # Local imports: the approval machinery must not load with this module.
-    from tools.dashboard import vault_seal_central
+    from tools.dashboard import vault_definition_kinds, vault_seal_central
     from tools.dashboard.approval_service import (
         ApprovalServiceError,
         resolve_human_approval_actor,
@@ -441,6 +441,14 @@ async def deposit_vault_secret(request: Request):
             raise VaultError(
                 f"{destination['name']!r} already exists; the request did not "
                 "ask to replace it"
+            )
+        definition = destination["definition"]
+        if definition is not None:
+            # The registry definition's kind: refused here, before sealing,
+            # while the value can still be inspected (auto-9ynrc.1).
+            vault_definition_kinds.validate(
+                definition["kind"], value,
+                entry=destination["key"], org=definition.get("org"),
             )
         class_id = None
         if destination["tier"] == "secured":

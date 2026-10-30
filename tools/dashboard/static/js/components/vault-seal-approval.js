@@ -47,8 +47,10 @@ export function vaultSealReview(review) {
   const facts = [['Release', releaseLabel(review.tier)]];
   if (review.replace) facts.push(['Replaces', 'the existing value under this name']);
   return {
-    title: 'Vault a secret', intro: review.detail || '',
-    // The requester's own words: its https links open in a new tab (auto-1z8lf).
+    // A defined name carries its registry definition's title and description
+    // (auto-9ynrc.1); otherwise the requester's own words. Either way the
+    // https links open in a new tab (auto-1z8lf).
+    title: review.title || 'Vault a secret', intro: review.detail || '',
     linkifyIntro: true,
     target: { type: 'Secret', name, byline: review.key && review.key !== name ? 'Stored as ' + review.key : '' },
     facts,

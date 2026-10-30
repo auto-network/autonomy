@@ -9,6 +9,11 @@ This kind is that ask, on Central:
    why it needs it. The planner freezes the destination from the BEARER (the
    ``<org>:name`` writeback key an org session may address, or the bare
    personal name) — the requester never chooses where its secret lands.
+   A name the requester's organization defines in its well-known secret
+   registry (``autonomy.vault.definition``, graph://52d41773-fb9 §9) takes
+   the definition's title, description and tier, and freezes its kind (the
+   deposit validator) and access; an organization-scope definition is
+   refused until auto-r2lpw.7 / auto-r2lpw.10 build the organization sets.
 2. Central shows the request; the operator opens it, reads the description,
    types the secret and approves.
 3. The browser first POSTs the value to ``/api/vault/deposit/{approval_id}``
@@ -63,6 +68,7 @@ from tools.dashboard.dashboard_access_central import (
 )
 from tools.dashboard.mailbox_central import _requesting_session
 from tools.graph import schemas, settings_ops
+from tools.graph.schemas.vault_definition import SET_ID as DEFINITION_SET_ID
 from tools.graph.schemas.vault_credential import (
     VAULT_AUDITED_SET_ID,
     VAULT_CREDENTIAL_REVISION,
@@ -95,7 +101,7 @@ MAX_DESCRIPTION_CHARS = 2000
 #: The vault stores UTF-8 text; a 64 KiB bound covers every key file in use
 #: and stops a browser from posting an arbitrary blob through the sealer.
 MAX_VALUE_BYTES = 64 * 1024
-_ALLOWED_REQUEST_FIELDS = {"name", "tier", "description", "replace"}
+_ALLOWED_REQUEST_FIELDS = {"name", "definition", "tier", "description", "replace"}
 _SETTING_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{8,128}$")
 
 
@@ -128,6 +134,31 @@ def routed_key(context: ApprovalPlanningContext, set_id: str, name: str) -> str:
     if kind == api_auth.ApiPrincipalKind.ORG_SESSION.value and org not in (None, "", "personal"):
         return schemas.derive_org_writeback_key(set_id, org, name)
     return name
+
+
+def definition_org(context: ApprovalPlanningContext) -> str | None:
+    """The organization whose registry defines this requester's names: the
+    one the operator's terminal named, or an organization session's own."""
+    if context.operator_org:
+        return context.operator_org
+    org = context.requester_org
+    if (context.requester_principal_kind == api_auth.ApiPrincipalKind.ORG_SESSION.value
+            and org not in (None, "", "personal")):
+        return org
+    return None
+
+
+def read_definition(org: str, name: str) -> dict | None:
+    """``org``'s registry definition of ``name`` (``autonomy.vault.definition``),
+    or ``None`` when the name is not defined there."""
+    row = settings_ops.read_set_key(DEFINITION_SET_ID, name, org=org, peers=[])
+    payload = (row or {}).get("payload")
+    return dict(payload) if isinstance(payload, Mapping) else None
+
+
+#: Organization-scope deposits are wired by the beads that build the
+#: organization vault sets (graph://52d41773-fb9 §7.1).
+ORGANIZATION_SCOPE_BEADS = {"audited": "auto-r2lpw.7", "secured": "auto-r2lpw.10"}
 
 
 def existing_row_id(set_id: str, key: str) -> str | None:
@@ -206,9 +237,15 @@ def build_request_planner():
         # a helper raises stays an opaque invalid_request (auto-gf08k).
         if not isinstance(body, Mapping) or set(body) - _ALLOWED_REQUEST_FIELDS:
             raise ApprovalRequestRefused(
-                "vault_seal request accepts only name, tier, description, and replace"
+                "vault_seal request accepts only name, definition, tier, "
+                "description, and replace"
             )
-        name = body.get("name")
+        named = body.get("definition")
+        if named is not None and body.get("name", named) != named:
+            raise ApprovalRequestRefused(
+                "vault_seal definition and name must be the same credential name"
+            )
+        name = body.get("name", named)
         if not isinstance(name, str) or ":" in name:
             raise ApprovalRequestRefused(
                 "vault_seal name is an unprefixed credential name; the "
@@ -219,11 +256,34 @@ def build_request_planner():
                 "vault_seal name must be 1-128 characters of letters, digits, "
                 "'.', '_' or '-'"
             )
-        tier = body.get("tier", DEFAULT_TIER)
+        # A defined name (graph://52d41773-fb9 §9) is stored where its
+        # organization's definition says, with the definition's own prompt.
+        org = definition_org(context)
+        definition = read_definition(org, name) if org else None
+        if named is not None and definition is None:
+            raise ApprovalRequestRefused(
+                f"{name!r} has no definition in this organization's registry"
+            )
+        if definition is not None:
+            if body.get("tier", definition["tier"]) != definition["tier"]:
+                raise ApprovalRequestRefused(
+                    f"{name!r} is defined at the {definition['tier']} tier"
+                )
+            if definition.get("scope") == "organization":
+                raise ApprovalRequestRefused(
+                    f"{name!r} is an organization-scope secret; organization "
+                    "deposits arrive with "
+                    f"{ORGANIZATION_SCOPE_BEADS[definition['tier']]}"
+                )
+            tier = definition["tier"]
+            description_text = definition.get("description")
+        else:
+            tier = body.get("tier", DEFAULT_TIER)
+            description_text = body.get("description")
         if tier not in TIER_SET:
             raise ApprovalRequestRefused("vault_seal tier must be 'secured' or 'audited'")
         description = _clean_text(
-            _one_line(body.get("description")), label="description",
+            _one_line(description_text), label="description",
             maximum=MAX_DESCRIPTION_CHARS,
         )
         replace = body.get("replace", False)
@@ -250,7 +310,7 @@ def build_request_planner():
             )
         label = context.requester_ref.get("label") or session
         safe_review = {
-            "title": "Vault a secret",
+            "title": definition["title"] if definition else "Vault a secret",
             "detail": description,
             "requester_label": label,
             "approval_id": context.approval_id,
@@ -263,6 +323,14 @@ def build_request_planner():
         presentation = _CAPABILITY_PRESENTATION.get()
         if presentation is not None:
             safe_review["presentation"] = presentation
+        staged = {"v": 1, "set_id": set_id, "key": key, "tier": tier, "session": session}
+        if definition is not None:
+            # Frozen with the destination: the deposit validates the value by
+            # kind, and access is the default stored on the secret.
+            staged["definition"] = {
+                "name": name, "org": org, "kind": definition["kind"],
+                "access": definition.get("access", "all"),
+            }
         return ApprovalRequestPlan(
             subject_ref=f"vault-seal:{set_id}/{key}",
             safe_review=safe_review,
@@ -270,7 +338,7 @@ def build_request_planner():
                 "name": name, "tier": tier, "description": description,
                 "replace": replace,
             },
-            staged={"v": 1, "set_id": set_id, "key": key, "tier": tier, "session": session},
+            staged=staged,
         )
 
     return plan
@@ -295,6 +363,8 @@ def frozen_destination(payload: Mapping[str, Any]) -> dict[str, Any]:
         "name": request.get("name"),
         "replace": bool(request.get("replace", False)),
         "session": staged.get("session"),
+        "definition": dict(staged["definition"]) if isinstance(
+            staged.get("definition"), Mapping) else None,
     }
 
 
@@ -517,11 +587,13 @@ __all__ = [
     "VaultSealCoordinator",
     "build_approval_runtime",
     "build_http_adapter",
+    "definition_org",
     "existing_row_id",
     "frozen_destination",
     "inbox_text",
     "notification",
     "project_result",
+    "read_definition",
     "routed_key",
     "row_matches_destination",
 ]

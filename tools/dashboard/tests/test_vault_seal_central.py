@@ -66,7 +66,10 @@ def _local_principal(subject="auto-local"):
 def personal_store(tmp_path, monkeypatch):
     """A pinned personal store that the vault credential sets resolve to."""
     graph_db = tmp_path / "personal.db"
-    monkeypatch.setenv("GRAPH_DB", str(graph_db))
+    # Not a GRAPH_DB pin: the planner reads the requester organization's
+    # registry (autonomy.vault.definition), and a pin contradicts any
+    # explicit org. Every store this kind touches is routed here instead.
+    monkeypatch.delenv("GRAPH_DB", raising=False)
     monkeypatch.delenv("GRAPH_API", raising=False)
     from tools.graph import db as graph_db_module
 
@@ -74,11 +77,16 @@ def personal_store(tmp_path, monkeypatch):
     monkeypatch.setattr(
         graph_db_module, "_org_db_path",
         lambda org, root=None: (
-            graph_db if org == "personal"
+            graph_db if org in (None, "personal")
             else (graph_db.parent / "machine.db") if org == "machine"
             else original(org, root)
         ),
     )
+    from tools.graph.db import GraphDB
+
+    orgs_dir = tmp_path / "orgs"
+    monkeypatch.setenv("AUTONOMY_ORGS_DIR", str(orgs_dir))
+    GraphDB.create_org_db("autonomy", type_="shared", path=orgs_dir / "autonomy.db").close()
     publish_recipient(monkeypatch)
     world = VaultWorld(tmp_path / "vault").register()
     world.mint_policy_class()
@@ -534,3 +542,214 @@ def test_a_presentation_outside_its_shape_is_refused(personal_store, monkeypatch
             _org_principal(), name="kabc", tier="audited", description="d",
             presentation={**BROWSER, **change})
     assert approvals.store.get_request(APPROVAL_ID) is None
+
+
+# ── registry definitions (auto-9ynrc.1) ─────────────────────────────────
+
+from tools.dashboard import vault_definition_kinds as kinds  # noqa: E402
+from tools.graph.schemas import registry as schema_registry  # noqa: E402
+from tools.graph.schemas.github_credential import SET_ID as GITHUB_CREDENTIAL_SET_ID  # noqa: E402
+from tools.graph.schemas.vault_definition import SET_ID as DEFINITION_SET_ID  # noqa: E402
+
+FORK_LINK = (
+    "https://github.com/settings/personal-access-tokens/new?name=autonomy-fork"
+    "&expires_in=365&contents=write&workflows=write"
+)
+#: The fork-token definition (graph://9451355b-790 "The link for a fork token").
+FORK_DEFINITION = {
+    "title": "GitHub token for your fork",
+    "description": (
+        "A fine-grained token owned by your own GitHub account; your dashboard "
+        f"pushes branches to your fork with it. Create it at {FORK_LINK} and set "
+        "Repository access to only your fork. Workflows write is required to "
+        "push any new branch."
+    ),
+    "kind": "github-token",
+    "scope": "member",
+    "tier": "audited",
+    "access": "dashboard",
+    "expiry": "365 days",
+}
+FORK_NAME = "github.token.fork"
+FORK_KEY = "autonomy:github.token.fork"
+
+
+@pytest.fixture
+def org_store(personal_store):
+    """The ``autonomy`` organization store (routed by ``personal_store``)."""
+    return personal_store
+
+
+def _define(name, payload, org="autonomy"):
+    return ops.add_setting(DEFINITION_SET_ID, 1, name, dict(payload), org=org)
+
+
+def _map_owner(owner, entry, org="autonomy"):
+    return ops.add_setting(GITHUB_CREDENTIAL_SET_ID, 1, owner, {"credential": entry}, org=org)
+
+
+def test_definition_set_is_organization_homed_signed_and_holds_no_secret():
+    cls = schema_registry.SCHEMAS[f"{DEFINITION_SET_ID}#1"]
+    assert schema_registry.signer_declaration(DEFINITION_SET_ID, 1) == {
+        "tier": "delegate", "explicit": True,
+    }
+    assert schema_registry.declared_home(DEFINITION_SET_ID) == "organization"
+    assert schema_registry.declared_vault_tier(DEFINITION_SET_ID) is None
+    fields = set(cls.__annotations__)
+    assert {"title", "description", "kind", "scope", "tier", "audience",
+            "access", "onboard", "expiry"} <= fields
+    assert not {"value", "public_identity"} & fields
+    schema_registry.validate_payload(DEFINITION_SET_ID, 1, FORK_DEFINITION)
+    with pytest.raises(Exception, match="kind"):
+        schema_registry.validate_payload(DEFINITION_SET_ID, 1, {**FORK_DEFINITION, "kind": "token"})
+
+
+def test_a_defined_name_renders_its_definition_and_freezes_its_destination(org_store):
+    _define(FORK_NAME, FORK_DEFINITION)
+    approvals, _bridge, _runtime = _composition()
+    record = approvals.create_from_principal(
+        central.KIND, _org_principal(), {"definition": FORK_NAME},
+    )
+    payload = record.payload
+    ApprovalRequestV1.validate(payload)
+    review = payload["safe_review"]
+    assert review["title"] == FORK_DEFINITION["title"]
+    assert review["detail"] == FORK_DEFINITION["description"]
+    assert FORK_LINK in review["detail"]
+    assert "contents=write" in FORK_LINK and "workflows=write" in FORK_LINK
+    assert review["tier"] == "audited"
+    assert payload["staged"] == {
+        "v": 1, "set_id": VAULT_AUDITED_SET_ID, "key": FORK_KEY, "tier": "audited",
+        "session": "auto-real",
+        "definition": {"name": FORK_NAME, "org": "autonomy", "kind": "github-token",
+                       "access": "dashboard"},
+    }
+    assert payload["request"]["description"] == FORK_DEFINITION["description"]
+
+
+def test_a_request_by_name_for_a_defined_name_takes_the_definition(org_store):
+    _define(FORK_NAME, FORK_DEFINITION)
+    approvals, _bridge, _runtime = _composition()
+    record = approvals.create_from_principal(central.KIND, _org_principal(), {
+        "name": FORK_NAME, "description": "my own words", "tier": "audited",
+    })
+    assert record.payload["safe_review"]["detail"] == FORK_DEFINITION["description"]
+    assert record.payload["staged"]["definition"]["kind"] == "github-token"
+
+
+@pytest.mark.parametrize("body,reason", [
+    ({"definition": FORK_NAME, "tier": "secured"}, "defined at the audited tier"),
+    ({"definition": "not.defined"}, "has no definition"),
+    ({"definition": FORK_NAME, "name": "other.name"}, "same credential name"),
+    ({"definition": "org.shared"}, "auto-r2lpw.7"),
+    ({"definition": "org.secured"}, "auto-r2lpw.10"),
+])
+def test_definition_requests_that_do_not_match_the_registry_are_refused(org_store, body, reason):
+    _define(FORK_NAME, FORK_DEFINITION)
+    _define("org.shared", {**FORK_DEFINITION, "kind": "file", "scope": "organization"})
+    _define("org.secured", {**FORK_DEFINITION, "kind": "file", "scope": "organization",
+                            "tier": "secured", "audience": "ScaleHarness"})
+    approvals, _bridge, _runtime = _composition()
+    with pytest.raises(ApprovalServiceError, match="invalid_request") as info:
+        approvals.create_from_principal(central.KIND, _org_principal(), body)
+    assert reason in str(info.value.__cause__)
+    assert approvals.store.get_request(APPROVAL_ID) is None
+
+
+def test_an_undefined_name_still_needs_the_requesters_description(org_store):
+    approvals, _bridge, _runtime = _composition()
+    with pytest.raises(ApprovalServiceError) as info:
+        approvals.create_from_principal(central.KIND, _org_principal(), {"name": "x.token"})
+    assert "description" in str(info.value.__cause__)
+    record = approvals.create_from_principal(central.KIND, _org_principal(), dict(REQUEST))
+    assert "definition" not in record.payload["staged"]
+    assert record.payload["safe_review"]["title"] == "Vault a secret"
+
+
+def _defined_deposit(monkeypatch, approvals, bridge, name, definition, value, login=None):
+    _define(name, definition)
+    if login is not None:
+        monkeypatch.setattr(kinds, "github_user_login", login)
+    approval_id = bridge.create(central.KIND, _org_principal(), {"definition": name})
+    with _deposit_client(monkeypatch) as client:
+        response = client.post(f"/api/vault/deposit/{approval_id}", json={"value": value})
+    return approval_id, response
+
+
+def test_a_github_token_whose_owner_matches_the_map_is_deposited(org_store, monkeypatch):
+    approvals, bridge, _runtime = _composition()
+    previous = attention_routes.configure_runtime(_runtime)
+    try:
+        _map_owner("operator-gh", FORK_KEY)
+        seen = []
+        approval_id, response = _defined_deposit(
+            monkeypatch, approvals, bridge, FORK_NAME, FORK_DEFINITION, SECRET + "\n",
+            login=lambda token: seen.append(token) or "JSpilman",
+        )
+        assert response.status_code == 201, response.text
+        assert seen == [SECRET]
+        assert central.existing_row_id(VAULT_AUDITED_SET_ID, FORK_KEY) == response.json()["setting_id"]
+        approvals.decide(approval_id, _actor(), outcome="granted",
+                         decision={"setting_id": response.json()["setting_id"]})
+    finally:
+        attention_routes.configure_runtime(previous)
+
+
+@pytest.mark.parametrize("login,reason", [
+    ("someone-else", "belongs to GitHub account 'someone-else'"),
+    (None, "GitHub refused the token"),
+])
+def test_a_github_token_that_fails_the_live_check_is_refused_and_nothing_stored(
+    org_store, monkeypatch, login, reason,
+):
+    approvals, bridge, runtime = _composition()
+    previous = attention_routes.configure_runtime(runtime)
+
+    def check(_token):
+        if login is None:
+            raise kinds.KindRefused("GitHub refused the token (GET /user returned 401)")
+        return login
+
+    try:
+        _map_owner("operator-gh", FORK_KEY)
+        approval_id, response = _defined_deposit(
+            monkeypatch, approvals, bridge, FORK_NAME, FORK_DEFINITION, SECRET, login=check,
+        )
+        assert response.status_code == 400
+        assert reason in response.json()["error"]
+        assert SECRET not in response.text
+        assert central.existing_row_id(VAULT_AUDITED_SET_ID, FORK_KEY) is None
+        assert approvals.store.get_resolution(approval_id) is None
+    finally:
+        attention_routes.configure_runtime(previous)
+
+
+def test_an_entry_no_map_row_names_skips_only_the_owner_comparison(org_store, monkeypatch):
+    approvals, bridge, runtime = _composition()
+    previous = attention_routes.configure_runtime(runtime)
+    try:
+        _map_owner("anchore", "autonomy:github.token")   # names another entry
+        _approval_id, response = _defined_deposit(
+            monkeypatch, approvals, bridge, FORK_NAME, FORK_DEFINITION, SECRET,
+            login=lambda _token: "anyone",
+        )
+        assert response.status_code == 201, response.text
+    finally:
+        attention_routes.configure_runtime(previous)
+
+
+def test_a_value_of_the_wrong_kind_is_refused_before_sealing(org_store, monkeypatch):
+    approvals, bridge, runtime = _composition()
+    previous = attention_routes.configure_runtime(runtime)
+    try:
+        approval_id, response = _defined_deposit(
+            monkeypatch, approvals, bridge, "harness.ssh",
+            {**FORK_DEFINITION, "kind": "ssh-private-key", "access": "session"},
+            "not a key",
+        )
+        assert response.status_code == 400
+        assert "not an SSH private key" in response.json()["error"]
+        assert central.existing_row_id(VAULT_AUDITED_SET_ID, "autonomy:harness.ssh") is None
+        assert approvals.store.get_resolution(approval_id) is None
+    finally:
+        attention_routes.configure_runtime(previous)

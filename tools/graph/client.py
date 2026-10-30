@@ -884,7 +884,9 @@ class HttpClient:
         Posts a Central ``vault_seal`` approval. The dashboard derives the
         requester and the destination namespace from this client's bearer;
         the body carries only the credential name, tier, why it is needed,
-        and whether an existing value may be replaced.
+        and whether an existing value may be replaced. ``description=None``
+        names a registry definition instead, and ``tier=None`` leaves the
+        tier to the definition or the dashboard's default.
 
         ``wait_seconds`` selects the completion model exactly as
         :meth:`request_vault_open` does: ``0`` (the default) returns a
@@ -894,18 +896,19 @@ class HttpClient:
         the value — a deposited secret is read with ``graph vault read``.
         """
         org = _resolve_client_org_arg(org)
+        # With no description the name is a registry definition's: the
+        # dashboard supplies its prompt, tier and destination (auto-9ynrc.1).
+        request = (
+            {"name": name, "description": description} if description
+            else {"definition": name}
+        )
+        if tier is not None:
+            request["tier"] = tier
+        request["replace"] = bool(replace)
         created = self._request(
             "POST",
             "/api/approvals",
-            body={
-                "kind": "vault_seal",
-                "request": {
-                    "name": name,
-                    "tier": tier,
-                    "description": description,
-                    "replace": bool(replace),
-                },
-            },
+            body={"kind": "vault_seal", "request": request},
             headers=_settings_headers(org),
         )
         request_id = (created or {}).get("id")

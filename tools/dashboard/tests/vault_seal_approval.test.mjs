@@ -178,3 +178,16 @@ test('a waiting request for another form or other workspaces does not join the d
   assert.equal(q('#title').textContent,'Add password for github.com?');
   assert.equal(q('#secret-2').hidden,true);
 });
+
+test('a defined name shows its definition title and a clickable fork-token link (auto-9ynrc.1)',async()=>{
+  const link='https://github.com/settings/personal-access-tokens/new?name=autonomy-fork&expires_in=365&contents=write&workflows=write';
+  const detail=`A fine-grained token owned by your own GitHub account; your dashboard pushes branches to your fork with it. Create it at ${link} and set Repository access to only your fork.`;
+  await open({safeReview:{...item().safeReview,title:'GitHub token for your fork',detail}});
+  await until(()=>q('#intro')?.textContent);
+  assert.equal(q('#title').textContent,'GitHub token for your fork?');
+  const links=[...q('#intro').querySelectorAll('a')];
+  assert.equal(links.length,1);
+  assert.equal(links[0].href,link);
+  assert.match(links[0].href,/contents=write/);
+  assert.match(links[0].href,/workflows=write/);
+});
