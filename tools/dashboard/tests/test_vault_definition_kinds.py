@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import base64
 import io
+import subprocess
 import urllib.error
 
 import pytest
@@ -27,10 +27,20 @@ def _ssh_key(password: bytes | None = None) -> str:
     ).decode()
 
 
-def _armor(packet: bytes, kind: str = "PRIVATE") -> str:
-    body = base64.b64encode(packet).decode()
-    return (f"-----BEGIN PGP {kind} KEY BLOCK-----\nComment: test\n\n{body}\n=abcd\n"
-            f"-----END PGP {kind} KEY BLOCK-----\n")
+@pytest.fixture(scope="module")
+def gpg_keys(tmp_path_factory):
+    """A real throwaway GPG key pair, exported armored (secret and public)."""
+    home = tmp_path_factory.mktemp("gpg-home")
+    gpg = ["gpg", "--homedir", str(home), "--batch", "--pinentry-mode", "loopback",
+           "--passphrase", ""]
+    subprocess.run([*gpg, "--quick-gen-key", "Throwaway <t@example.test>",
+                    "ed25519", "sign", "never"], check=True, capture_output=True)
+    secret = subprocess.run([*gpg, "--armor", "--export-secret-keys"],
+                            check=True, capture_output=True).stdout.decode()
+    public = subprocess.run([*gpg, "--armor", "--export"],
+                            check=True, capture_output=True).stdout.decode()
+    subprocess.run(["gpgconf", "--homedir", str(home), "--kill", "all"], capture_output=True)
+    return secret, public
 
 
 def test_ssh_private_key_must_open_without_a_passphrase():
@@ -41,18 +51,17 @@ def test_ssh_private_key_must_open_without_a_passphrase():
         kinds.validate("ssh-private-key", "ssh-ed25519 AAAA public-half")
 
 
-def test_gpg_private_key_must_be_an_armored_secret_key_block():
-    # New-format packet header, tag 5 (Secret-Key), then a stub body.
-    kinds.validate("gpg-private-key", _armor(bytes([0xC5, 3, 4, 0, 0])))
-    # Old-format header for tag 5: 0x80 | (5 << 2).
-    kinds.validate("gpg-private-key", _armor(bytes([0x94, 3, 4, 0, 0])))
-    with pytest.raises(kinds.KindRefused, match="ASCII-armored"):
-        kinds.validate("gpg-private-key", _armor(bytes([0xC6, 1, 4]), "PUBLIC"))
+def test_gpg_private_key_must_be_an_armored_secret_key_block(gpg_keys):
+    secret, public = gpg_keys
+    kinds.validate("gpg-private-key", secret)
     with pytest.raises(kinds.KindRefused, match="does not start with a secret key"):
-        kinds.validate("gpg-private-key", _armor(bytes([0xC6, 1, 4])))
-    with pytest.raises(kinds.KindRefused, match="base64"):
-        kinds.validate("gpg-private-key",
-                       "-----BEGIN PGP PRIVATE KEY BLOCK-----\n\n!!!\n-----END PGP PRIVATE KEY BLOCK-----")
+        kinds.validate("gpg-private-key", public)
+    # The validator's finding: a bad armor CRC and a truncated packet body.
+    bogus = ("-----BEGIN PGP PRIVATE KEY BLOCK-----\n\nxQMEAAA=\n=bad!\n"
+             "-----END PGP PRIVATE KEY BLOCK-----\n")
+    for value in (bogus, "not a key"):
+        with pytest.raises(kinds.KindRefused, match="not a valid GPG private key"):
+            kinds.validate("gpg-private-key", value)
 
 
 def test_file_and_password_take_any_value():

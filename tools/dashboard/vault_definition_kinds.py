@@ -11,10 +11,11 @@ names what was expected and never echoes the value.
 
 from __future__ import annotations
 
-import base64
 import binascii
 import json
 import logging
+import subprocess
+import tempfile
 import urllib.error
 import urllib.request
 
@@ -48,31 +49,29 @@ def _ssh_private_key(value: str) -> None:
     raise KindRefused("the value is not an SSH private key")
 
 
-_PGP_BEGIN = "-----BEGIN PGP PRIVATE KEY BLOCK-----"
-_PGP_END = "-----END PGP PRIVATE KEY BLOCK-----"
-_PGP_SECRET_KEY_TAG = 5
+_GPG_TIMEOUT_SECONDS = 10
 
 
 def _gpg_private_key(value: str) -> None:
-    """An ASCII-armored OpenPGP private key whose first packet is a Secret-Key
-    packet (RFC 9580 §5.5.1.3)."""
-    lines = [line.strip() for line in value.strip().splitlines()]
-    if not lines or lines[0] != _PGP_BEGIN or _PGP_END not in lines:
-        raise KindRefused("the value is not an ASCII-armored GPG private key block")
-    body = lines[1:lines.index(_PGP_END)]
-    # Armor headers ("Comment: ...") end at the first blank line.
-    if "" in body:
-        body = body[body.index("") + 1:]
-    data_lines = [line for line in body if line and not line.startswith("=")]
-    try:
-        packets = base64.b64decode("".join(data_lines), validate=True)
-    except (binascii.Error, ValueError) as exc:
-        raise KindRefused("the GPG private key block is not valid base64") from exc
-    if not packets or not packets[0] & 0x80:
-        raise KindRefused("the GPG private key block holds no OpenPGP packet")
-    first = packets[0]
-    tag = first & 0x3F if first & 0x40 else (first >> 2) & 0x0F
-    if tag != _PGP_SECRET_KEY_TAG:
+    """``gpg --list-packets`` parses the value (armor CRC and packet bodies)
+    and its first packet is a secret key. The value goes on stdin with a
+    fresh empty home directory: nothing is written or imported."""
+    with tempfile.TemporaryDirectory(prefix="vault-gpg-") as home:
+        try:
+            result = subprocess.run(
+                ["gpg", "--batch", "--no-tty", "--homedir", home, "--list-packets"],
+                input=value.encode("utf-8"), capture_output=True,
+                timeout=_GPG_TIMEOUT_SECONDS, check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise KindRefused(
+                f"could not check the GPG key ({type(exc).__name__})"
+            ) from None
+    packets = [line for line in result.stdout.decode("utf-8", "replace").splitlines()
+               if line.startswith(":")]
+    if result.returncode != 0 or not packets:
+        raise KindRefused("the value is not a valid GPG private key")
+    if packets[0] != ":secret key packet:":
         raise KindRefused("the GPG key block does not start with a secret key")
 
 
