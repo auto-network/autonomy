@@ -33,7 +33,7 @@ curl -sk -X POST https://localhost:8080/api/session/create -H 'Content-Type: app
 **Workspace sessions do NOT apply a graph-note primer** — they get the workspace primer. So deliver the task by CrossTalk AFTER launch (wait ~15–20s for the container to come up and go from `launch`→`thinking`):
 
 ```bash
-graph crosstalk send <worker-tmux> "You are a BUILDER in the auto.network dev swarm; coordinator is <your-tmux>. Task: bead <id> — run 'bd show <id>' for spec+acceptance. You have a WRITABLE worktree: implement, self-verify EVERY acceptance criterion (run the tests), commit on your session branch. Invariant-bearing → build defensive tested rejections; a Codex validator will attack it. Anti-loop: ~3 tries/~20min then report. ACK, confirm 'git status' is writable, then build. Report DONE+branch/sha via: graph crosstalk send <your-tmux>."
+graph crosstalk send <worker-tmux> "You are a BUILDER in the auto.network dev swarm; coordinator is <your-tmux>. Task: bead <id> — run 'bd show <id>' for spec+acceptance. You have a WRITABLE worktree: implement, self-verify EVERY acceptance criterion (run the tests), commit on your session branch. Invariant-bearing → build the tested rejections the bead names, nothing more (a new protection = DEVIATION REQUEST comment, not code); a Codex validator will attack it. Anti-loop: ~3 tries/~20min then report. ACK, confirm 'git status' is writable, then build. Report DONE+branch/sha via: graph crosstalk send <your-tmux>."
 ```
 
 ## The huddle loop
@@ -44,7 +44,10 @@ graph crosstalk send <worker-tmux> "You are a BUILDER in the auto.network dev sw
 4. **On a builder's DONE** (branch+sha): launch/route a VALIDATOR of the **other model** (Codex for Opus work). **EVERY bead gets cross-model validation — no exceptions for "mechanical" beads.** A builder never self-certifies, and the coordinator's own check NEVER substitutes for a different-model validator (the coordinator assigned it, so it isn't independent). The check must be a different MODEL, independent of both builder and coordinator.
 5. **Route the validator**: `graph crosstalk send <validator> "GO — bead <id> at <branch>, sha <sha>. Fetch it, rerun the suite independently, then ATTACK the invariants (<list the specific attacks>). Happy-path-only = FAIL. Report PASS (what broke correctly) or FAIL (exact repro)."`
 6. **On PASS** → bead proved; record it. **On FAIL** → route the repro back to the builder (keep it on standby), it fixes + adds a pinning regression test, then re-validate at the new sha.
-7. Record proof, recompute ready front, refill.
+7. **Pass A + Pass B, before merge** (protocol `graph://f23ee0c7-ac7` §5), on every bead at the builder's reported sha: dispatch `POST $GRAPH_API/api/agent-actions/dispatch` (header `X-Graph-Org: autonomy`, body `{"member_key": "bead.review-prior-art" | "bead.review-requirement-trace", "asset_id": "<bead>", "custom_input": "Commits for <bead> on branch <branch>: <shas>"}`). Every UNTRACED / duplicate item goes through a **refuter** (a separate agent that tries to find a source: operator corpus f9cc9fa2-b3a + f7ab3390-09f, standing rules, ratified designs, bead text, observed incidents). Surviving untraced items are removed by the builder, or raised to the operator as a deviation question; the coordinator never accepts one alone.
+8. Merge; the bead's **GATE line** carries both verdicts: `prior-art: <verdict>`, `trace: <verdict / untraced removed>`. Record proof, recompute ready front, refill.
+
+**No imagined protections.** A builder, validator or reviewer who imagines a new protection (or any mechanism the bead does not name) does not build it: they post a `DEVIATION REQUEST` bead comment (`graph://f23ee0c7-ac7` §6) and the coordinator takes it to the operator. Built anyway = reverted, not fixed forward.
 
 ## Artifact handoff — two paths
 

@@ -52,6 +52,9 @@ failure.
 4. Read the strongest candidates completely. Include graph-note comments and
    the trailer. Verify current status in code, tests, commits, or the running
    system; a design note is not proof that an implementation exists.
+   Close every lead, the reviewers' and your own: read and disposition it,
+   never drop it. Search with the problem's words and synonyms, not the
+   author's vocabulary (`graph://f23ee0c7-ac7` §3 item 4).
 5. Consult current external primary sources when the decision depends on a
    third-party API, standard, algorithm, provider, or legal/operational rule.
    External novelty does not excuse skipping internal reuse.
