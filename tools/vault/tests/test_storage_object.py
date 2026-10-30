@@ -526,6 +526,7 @@ def test_a_gcm_siv_secured_body_is_refused(world, store, monkeypatch):
     """A secured body sealed under AES-256-GCM-SIV does not open, even with
     the right content key."""
     from tools.network.storagekit import suites
+    from tools.network.storagekit.errors import SuiteError
     from tools.vault import storage_object as storage_object_mod
 
     author = world.member(0)
@@ -553,7 +554,7 @@ def test_a_gcm_siv_secured_body_is_refused(world, store, monkeypatch):
         sealed.locator, record=record, seeds=seeds,
         holdings=held, content_store=store,
     )
-    with pytest.raises(VaultError, match="refused"):
+    with pytest.raises(SuiteError):
         open_revision(
             sealed.locator, holdings=held, content_store=store,
             content_key=content_key,

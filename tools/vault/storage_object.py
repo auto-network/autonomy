@@ -97,18 +97,6 @@ _SECURED_ENVELOPE_VERSION = 1
 SECURED_BODY_SUITE = suites.BODY_SUITE_LARGE
 
 
-def require_secured_body_suite(suite_id) -> None:
-    """Refuse a secured body sealed under any suite but :data:`SECURED_BODY_SUITE`.
-
-    No secured record was ever kept under AES-256-GCM-SIV once the last ones
-    were resealed (2026-10-28), so such a body is a fault, not a legacy format.
-    """
-    if suite_id != SECURED_BODY_SUITE:
-        raise VaultError(
-            f"secured vault body suite {suite_id!r} is refused; "
-            f"secured bodies are sealed with {SECURED_BODY_SUITE}"
-        )
-
 _LOCATOR_FIELDS = frozenset(
     {
         "genesis_id",
@@ -714,7 +702,7 @@ def secured_body_for_member(locator, *, holdings: Holdings, content_store) -> di
     envelope = json.loads(opened)
     if envelope.get("v") != _SECURED_ENVELOPE_VERSION:
         raise VaultError(f"unsupported secured envelope version {envelope.get('v')!r}")
-    require_secured_body_suite(envelope["body_suite_id"])
+    suites.require_suite(envelope["body_suite_id"], (SECURED_BODY_SUITE,))
     return {
         "body_suite_id": envelope["body_suite_id"],
         "nonce": envelope["nonce"],
@@ -795,7 +783,7 @@ def open_revision(
         raise VaultError(f"unsupported secured envelope version {envelope.get('v')!r}")
     content_key = bytearray(content_key)
     try:
-        require_secured_body_suite(envelope["body_suite_id"])
+        suites.require_suite(envelope["body_suite_id"], (SECURED_BODY_SUITE,))
         inner_header = _replace_body(header, envelope)
         try:
             plaintext = object_header.open_body(

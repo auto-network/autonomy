@@ -26,11 +26,7 @@ from tools.network.storagekit.errors import StorageError
 
 from .errors import VaultError
 from .policy_class import seal_cek
-from .storage_object import (
-    SECURED_BODY_SUITE,
-    SealedContentKey,
-    require_secured_body_suite,
-)
+from .storage_object import SECURED_BODY_SUITE, SealedContentKey
 
 
 LOCATOR_PREFIX = "autonomy.vault.personal.v1."
@@ -167,7 +163,7 @@ def _parse(locator, *, set_id: str, key: str) -> dict:
         raise VaultError("personal vault locator has invalid encrypted body")
     if nonce.hex() != envelope["nonce"] or ciphertext.hex() != envelope["ciphertext"]:
         raise VaultError("personal vault locator hexadecimal is not canonical")
-    require_secured_body_suite(envelope["body_suite_id"])
+    suites.require_suite(envelope["body_suite_id"], (SECURED_BODY_SUITE,))
     return envelope
 
 

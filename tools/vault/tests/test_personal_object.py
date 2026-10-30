@@ -251,6 +251,7 @@ def test_personal_gcm_siv_secured_body_is_refused(personal_world, monkeypatch):
     """A personal secured body sealed under AES-256-GCM-SIV is refused at
     inspection and at open."""
     from tools.network.storagekit import suites
+    from tools.network.storagekit.errors import SuiteError
     from tools.vault import personal_object as pobj
 
     _db_path, policy_class, _seed = personal_world
@@ -263,9 +264,9 @@ def test_personal_gcm_siv_secured_body_is_refused(personal_world, monkeypatch):
         policy_class=policy_class,
     )
     monkeypatch.undo()
-    with pytest.raises(VaultError, match="refused"):
+    with pytest.raises(SuiteError):
         pobj.inspect_revision(locator, set_id=SET_ID, key="one")
-    with pytest.raises(VaultError, match="refused"):
+    with pytest.raises(SuiteError):
         pobj.open_revision(
             locator, set_id=SET_ID, key="one", setting_id="row-1",
             content_key=bytes(32),
