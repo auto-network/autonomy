@@ -138,7 +138,7 @@ RUN userdel -r ubuntu 2>/dev/null; useradd -m -s /bin/bash -u 1000 agent \
        > /home/agent/.ssh/known_hosts && chmod 644 /home/agent/.ssh/known_hosts \
     && echo '{"numStartups":1,"hasCompletedOnboarding":true,"hasSeenTasksHint":true,"hasSeenStashHint":true,"remoteDialogSeen":true,"resumeReturnDismissed":true,"installMethod":"native","autoUpdates":false,"projects":{"/workspace":{"hasTrustDialogAccepted":true,"effortCalloutV2Dismissed":true},"/workspace/repo":{"hasTrustDialogAccepted":true,"effortCalloutV2Dismissed":true}}}' \
        > /home/agent/.claude.json \
-    && echo '{"skipDangerousModePermissionPrompt":true,"effortLevel":"high","disableArtifact":true,"permissions":{"deny":["AskUserQuestion","ExitPlanMode","Artifact","SendFeedback"]}}' \
+    && echo '{"skipDangerousModePermissionPrompt":true,"idleCompaction":false,"effortLevel":"high","disableArtifact":true,"permissions":{"deny":["AskUserQuestion","ExitPlanMode","Artifact","SendFeedback"]}}' \
        > /home/agent/.claude/settings.json \
     && chown -R agent:agent /home/agent/.claude /home/agent/.codex /home/agent/.grok /home/agent/.agents /home/agent/.claude.json /home/agent/.local /home/agent/.ssh
 
