@@ -34,31 +34,30 @@ def _armor(packet: bytes, kind: str = "PRIVATE") -> str:
 
 
 def test_ssh_private_key_must_open_without_a_passphrase():
-    kinds.validate("ssh-private-key", _ssh_key(), entry="e", org=None)
+    kinds.validate("ssh-private-key", _ssh_key())
     with pytest.raises(kinds.KindRefused, match="passphrase"):
-        kinds.validate("ssh-private-key", _ssh_key(b"pw"), entry="e", org=None)
+        kinds.validate("ssh-private-key", _ssh_key(b"pw"))
     with pytest.raises(kinds.KindRefused, match="not an SSH private key"):
-        kinds.validate("ssh-private-key", "ssh-ed25519 AAAA public-half", entry="e", org=None)
+        kinds.validate("ssh-private-key", "ssh-ed25519 AAAA public-half")
 
 
 def test_gpg_private_key_must_be_an_armored_secret_key_block():
     # New-format packet header, tag 5 (Secret-Key), then a stub body.
-    kinds.validate("gpg-private-key", _armor(bytes([0xC5, 3, 4, 0, 0])), entry="e", org=None)
+    kinds.validate("gpg-private-key", _armor(bytes([0xC5, 3, 4, 0, 0])))
     # Old-format header for tag 5: 0x80 | (5 << 2).
-    kinds.validate("gpg-private-key", _armor(bytes([0x94, 3, 4, 0, 0])), entry="e", org=None)
+    kinds.validate("gpg-private-key", _armor(bytes([0x94, 3, 4, 0, 0])))
     with pytest.raises(kinds.KindRefused, match="ASCII-armored"):
-        kinds.validate("gpg-private-key", _armor(bytes([0xC6, 1, 4]), "PUBLIC"), entry="e", org=None)
+        kinds.validate("gpg-private-key", _armor(bytes([0xC6, 1, 4]), "PUBLIC"))
     with pytest.raises(kinds.KindRefused, match="does not start with a secret key"):
-        kinds.validate("gpg-private-key", _armor(bytes([0xC6, 1, 4])), entry="e", org=None)
+        kinds.validate("gpg-private-key", _armor(bytes([0xC6, 1, 4])))
     with pytest.raises(kinds.KindRefused, match="base64"):
         kinds.validate("gpg-private-key",
-                       "-----BEGIN PGP PRIVATE KEY BLOCK-----\n\n!!!\n-----END PGP PRIVATE KEY BLOCK-----",
-                       entry="e", org=None)
+                       "-----BEGIN PGP PRIVATE KEY BLOCK-----\n\n!!!\n-----END PGP PRIVATE KEY BLOCK-----")
 
 
 def test_file_and_password_take_any_value():
-    kinds.validate("file", "anything\nat all", entry="e", org=None)
-    kinds.validate("password", "hunter2", entry="e", org=None)
+    kinds.validate("file", "anything\nat all")
+    kinds.validate("password", "hunter2")
 
 
 def test_github_user_login_makes_one_get_user_call(monkeypatch):
@@ -90,16 +89,13 @@ def test_github_user_login_refuses_a_failed_call_without_echoing_the_token(monke
     assert "secret-token" not in str(info.value)
 
 
-def test_github_token_compares_the_owner_only_when_the_map_names_the_entry(monkeypatch):
-    monkeypatch.setattr(kinds, "github_user_login", lambda _t: "operator-gh")
-    owners = {"anchore:github.token.fork": ["operator-gh"], "anchore:github.token": ["anchore"]}
-    monkeypatch.setattr(kinds, "mapped_github_owners", lambda entry, *, org: owners.get(entry, []))
-    kinds.validate("github-token", "t", entry="anchore:github.token.fork", org="anchore")
-    kinds.validate("github-token", "t", entry="anchore:unmapped", org="anchore")
-    with pytest.raises(kinds.KindRefused, match="credential for anchore"):
-        kinds.validate("github-token", "t", entry="anchore:github.token", org="anchore")
+def test_github_token_needs_only_a_successful_get_user(monkeypatch):
+    seen = []
+    monkeypatch.setattr(kinds, "github_user_login", lambda token: seen.append(token) or "anyone")
+    kinds.validate("github-token", "tok\n")
+    assert seen == ["tok"]
 
 
 def test_an_unknown_kind_is_refused():
     with pytest.raises(kinds.KindRefused):
-        kinds.validate("certificate", "x", entry="e", org=None)
+        kinds.validate("certificate", "x")

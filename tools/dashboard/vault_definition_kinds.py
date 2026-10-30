@@ -28,7 +28,7 @@ class KindRefused(ValueError):
     """The deposited value is not a valid secret of the definition's kind."""
 
 
-def _ssh_private_key(value: str, **_context) -> None:
+def _ssh_private_key(value: str) -> None:
     from cryptography.exceptions import UnsupportedAlgorithm
     from cryptography.hazmat.primitives import serialization
 
@@ -53,7 +53,7 @@ _PGP_END = "-----END PGP PRIVATE KEY BLOCK-----"
 _PGP_SECRET_KEY_TAG = 5
 
 
-def _gpg_private_key(value: str, **_context) -> None:
+def _gpg_private_key(value: str) -> None:
     """An ASCII-armored OpenPGP private key whose first packet is a Secret-Key
     packet (RFC 9580 §5.5.1.3)."""
     lines = [line.strip() for line in value.strip().splitlines()]
@@ -102,30 +102,12 @@ def github_user_login(token: str) -> str:
     return login
 
 
-def mapped_github_owners(entry: str, *, org: str) -> list[str]:
-    """The GitHub owners ``org``'s ``autonomy.github.credential`` maps to the
-    vault entry ``entry`` (the existing owner → entry map, read in reverse)."""
-    from tools.graph import settings_ops
-    from tools.graph.schemas.github_credential import SET_ID
-
-    members = settings_ops.read_set(
-        SET_ID, org=org, peers=[], where_payload={"credential": entry},
-    ).members
-    return sorted(member.key for member in members)
+def _github_token(value: str) -> None:
+    """One ``GET /user`` with the token must succeed."""
+    github_user_login(value.strip())
 
 
-def _github_token(value: str, *, entry: str, org: str | None, **_context) -> None:
-    login = github_user_login(value.strip())
-    owners = mapped_github_owners(entry, org=org) if org else []
-    # An entry no map row names has no owner to compare against.
-    if owners and login.casefold() not in {owner.casefold() for owner in owners}:
-        raise KindRefused(
-            f"the token belongs to GitHub account {login!r}, but {entry!r} is "
-            f"the credential for {', '.join(owners)}"
-        )
-
-
-def _any_value(value: str, **_context) -> None:
+def _any_value(value: str) -> None:
     """``file`` and ``password``: any non-empty value (the deposit route
     already refuses an empty one and bounds the size)."""
 
@@ -139,12 +121,12 @@ VALIDATORS = {
 }
 
 
-def validate(kind: str, value: str, *, entry: str, org: str | None) -> None:
-    """Run ``kind``'s validator on ``value`` deposited at vault entry ``entry``."""
+def validate(kind: str, value: str) -> None:
+    """Run ``kind``'s validator on a deposited ``value``."""
     validator = VALIDATORS.get(kind)
     if validator is None:
         raise KindRefused(f"no validator for secret kind {kind!r}")
-    validator(value, entry=entry, org=org)
+    validator(value)
 
 
 __all__ = [
@@ -152,6 +134,5 @@ __all__ = [
     "KindRefused",
     "VALIDATORS",
     "github_user_login",
-    "mapped_github_owners",
     "validate",
 ]

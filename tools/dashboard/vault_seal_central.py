@@ -328,7 +328,7 @@ def build_request_planner():
             # Frozen with the destination: the deposit validates the value by
             # kind, and access is the default stored on the secret.
             staged["definition"] = {
-                "name": name, "org": org, "kind": definition["kind"],
+                "name": name, "kind": definition["kind"],
                 "access": definition.get("access", "all"),
             }
         return ApprovalRequestPlan(

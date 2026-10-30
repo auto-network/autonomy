@@ -446,10 +446,7 @@ async def deposit_vault_secret(request: Request):
         if definition is not None:
             # The registry definition's kind: refused here, before sealing,
             # while the value can still be inspected (auto-9ynrc.1).
-            vault_definition_kinds.validate(
-                definition["kind"], value,
-                entry=destination["key"], org=definition.get("org"),
-            )
+            vault_definition_kinds.validate(definition["kind"], value)
         class_id = None
         if destination["tier"] == "secured":
             class_id = resolve_personal_root_class_id("personal-root")

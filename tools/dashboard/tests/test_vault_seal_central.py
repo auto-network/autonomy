@@ -548,7 +548,6 @@ def test_a_presentation_outside_its_shape_is_refused(personal_store, monkeypatch
 
 from tools.dashboard import vault_definition_kinds as kinds  # noqa: E402
 from tools.graph.schemas import registry as schema_registry  # noqa: E402
-from tools.graph.schemas.github_credential import SET_ID as GITHUB_CREDENTIAL_SET_ID  # noqa: E402
 from tools.graph.schemas.vault_definition import SET_ID as DEFINITION_SET_ID  # noqa: E402
 
 FORK_LINK = (
@@ -584,10 +583,6 @@ def _define(name, payload, org="autonomy"):
     return ops.add_setting(DEFINITION_SET_ID, 1, name, dict(payload), org=org)
 
 
-def _map_owner(owner, entry, org="autonomy"):
-    return ops.add_setting(GITHUB_CREDENTIAL_SET_ID, 1, owner, {"credential": entry}, org=org)
-
-
 def test_definition_set_is_organization_homed_signed_and_holds_no_secret():
     cls = schema_registry.SCHEMAS[f"{DEFINITION_SET_ID}#1"]
     assert schema_registry.signer_declaration(DEFINITION_SET_ID, 1) == {
@@ -621,8 +616,7 @@ def test_a_defined_name_renders_its_definition_and_freezes_its_destination(org_s
     assert payload["staged"] == {
         "v": 1, "set_id": VAULT_AUDITED_SET_ID, "key": FORK_KEY, "tier": "audited",
         "session": "auto-real",
-        "definition": {"name": FORK_NAME, "org": "autonomy", "kind": "github-token",
-                       "access": "dashboard"},
+        "definition": {"name": FORK_NAME, "kind": "github-token", "access": "dashboard"},
     }
     assert payload["request"]["description"] == FORK_DEFINITION["description"]
 
@@ -676,15 +670,14 @@ def _defined_deposit(monkeypatch, approvals, bridge, name, definition, value, lo
     return approval_id, response
 
 
-def test_a_github_token_whose_owner_matches_the_map_is_deposited(org_store, monkeypatch):
-    approvals, bridge, _runtime = _composition()
-    previous = attention_routes.configure_runtime(_runtime)
+def test_a_github_token_that_github_accepts_is_deposited(org_store, monkeypatch):
+    approvals, bridge, runtime = _composition()
+    previous = attention_routes.configure_runtime(runtime)
     try:
-        _map_owner("operator-gh", FORK_KEY)
         seen = []
         approval_id, response = _defined_deposit(
             monkeypatch, approvals, bridge, FORK_NAME, FORK_DEFINITION, SECRET + "\n",
-            login=lambda token: seen.append(token) or "JSpilman",
+            login=lambda token: seen.append(token) or "operator-gh",
         )
         assert response.status_code == 201, response.text
         assert seen == [SECRET]
@@ -695,45 +688,22 @@ def test_a_github_token_whose_owner_matches_the_map_is_deposited(org_store, monk
         attention_routes.configure_runtime(previous)
 
 
-@pytest.mark.parametrize("login,reason", [
-    ("someone-else", "belongs to GitHub account 'someone-else'"),
-    (None, "GitHub refused the token"),
-])
-def test_a_github_token_that_fails_the_live_check_is_refused_and_nothing_stored(
-    org_store, monkeypatch, login, reason,
-):
+def test_a_github_token_whose_live_call_fails_is_refused_and_nothing_stored(org_store, monkeypatch):
     approvals, bridge, runtime = _composition()
     previous = attention_routes.configure_runtime(runtime)
 
-    def check(_token):
-        if login is None:
-            raise kinds.KindRefused("GitHub refused the token (GET /user returned 401)")
-        return login
+    def refused(_token):
+        raise kinds.KindRefused("GitHub refused the token (GET /user returned 401)")
 
     try:
-        _map_owner("operator-gh", FORK_KEY)
         approval_id, response = _defined_deposit(
-            monkeypatch, approvals, bridge, FORK_NAME, FORK_DEFINITION, SECRET, login=check,
+            monkeypatch, approvals, bridge, FORK_NAME, FORK_DEFINITION, SECRET, login=refused,
         )
         assert response.status_code == 400
-        assert reason in response.json()["error"]
+        assert "GitHub refused the token" in response.json()["error"]
         assert SECRET not in response.text
         assert central.existing_row_id(VAULT_AUDITED_SET_ID, FORK_KEY) is None
         assert approvals.store.get_resolution(approval_id) is None
-    finally:
-        attention_routes.configure_runtime(previous)
-
-
-def test_an_entry_no_map_row_names_skips_only_the_owner_comparison(org_store, monkeypatch):
-    approvals, bridge, runtime = _composition()
-    previous = attention_routes.configure_runtime(runtime)
-    try:
-        _map_owner("anchore", "autonomy:github.token")   # names another entry
-        _approval_id, response = _defined_deposit(
-            monkeypatch, approvals, bridge, FORK_NAME, FORK_DEFINITION, SECRET,
-            login=lambda _token: "anyone",
-        )
-        assert response.status_code == 201, response.text
     finally:
         attention_routes.configure_runtime(previous)
 
