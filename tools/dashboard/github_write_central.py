@@ -24,14 +24,8 @@ as the jira tools do.
   machine-homed ``autonomy.machine.github-write`` row is claimed before gh
   starts. A claim left by a stopped process becomes ``unknown`` and is not
   retried (the write may have reached GitHub).
-- Decline, cancel and expiry never call GitHub. The request expires after
-  EXPIRY_SECONDS (approval_kind_registry): a merge or a rerun is decided
-  against the pull request as the member saw it, and an hour is long enough
-  to reach a phone while short enough that the waiting session is told and
-  can ask again against the current state.
-- One open approval exists per exact request: a session asking again while
-  one is pending converges on it, so an interrupted wait cannot leave two
-  approvals that would each run the command.
+- Decline and cancel never call GitHub. The request does not expire
+  (approval_kind_registry), as jira_write.
 
 Mirrors jira_central.py and serve_publish_central.py (planner, inbox text,
 journal, HTTP adapter, coordinator).
@@ -86,18 +80,11 @@ KIND = "github_write"
 APPLICATION_SCOPE = "github"
 RENDERER_ID = "approval.github_write.review"
 CONSUMER_ID = "github_write.local_execute.v1"
-#: How long a gated write waits for the member (approval_kind_registry row).
-EXPIRY_SECONDS = 3600
 _DESTINATION_DOMAIN = b"dashboard.github.write-destination.v1"
 _BODY_FIELDS = {"repo", "argv", "files", "cwd", "toplevel"}
-#: The command line is shown whole; longer text belongs in a --body-file.
-MAX_COMMAND_CHARS = 3000
 _REQUEST_MAX_BYTES = 15000
 _SAFE_REVIEW_MAX_BYTES = 8192
 _FILE_PREVIEW_LINES = 40
-#: What the journal keeps of gh's output for the requester.
-MAX_STDOUT_BYTES = 16384
-MAX_STDERR_CHARS = 4000
 
 PENDING = "pending"
 AWAITING = "awaiting_execution"
@@ -122,13 +109,6 @@ def _staging_root():
     from pathlib import Path
     from tools.data_paths import DATA_ROOT
     return Path(DATA_ROOT) / "github-write-staging"
-
-
-def ask_digest(body: Mapping[str, Any]) -> str:
-    """The identity of a raw request, for converging a repeated ask."""
-    canon = {k: body.get(k) for k in sorted(_BODY_FIELDS) if k not in ("cwd",)}
-    return hashlib.sha256(json.dumps(canon, sort_keys=True, separators=(",", ":"))
-                          .encode("utf-8")).hexdigest()
 
 
 def _fits(value: dict, limit: int) -> bool:
@@ -199,9 +179,6 @@ def build_request_planner(
         if context.requester_principal_kind == "org_session" and context.requester_org != pp.org:
             raise ValueError("an organization session acts only in its own organization")
         command_line = shlex.join(["gh", *pp.args])
-        if len(command_line) > MAX_COMMAND_CHARS:
-            raise ValueError(f"the command is over {MAX_COMMAND_CHARS} characters, too long to "
-                             "review: put long text in a file (--body-file, --input)")
         destination = destination_resolver()
         if not isinstance(destination, str) or len(destination) != 43:
             raise ValueError("this Dashboard cannot run GitHub writes right now")
@@ -212,7 +189,6 @@ def build_request_planner(
         request: dict[str, Any] = {
             "session": session, "repo": pp.repo, "org": pp.org, "slug": pp.slug,
             "owner": pp.owner, "argv": pp.args, "command": pp.shown, "files": file_meta,
-            "ask_sha256": ask_digest(body),
         }
         if files:
             blob = json.dumps({k: base64.b64encode(v).decode() for k, v in files.items()},
@@ -334,21 +310,13 @@ class GithubWriteDesk:
     # ── the request ──
 
     def open(self, principal: api_auth.ApiPrincipal, body: Mapping[str, Any]) -> dict:
-        """``{"id", "expires_in_s"}`` of the approval for this exact request:
-        the one already open for it, else a new one. Raises gh_broker.Refused
-        with the planner's reason."""
+        """``{"id", "command", "repository"}`` of a new approval for this
+        request. Raises gh_broker.Refused with the planner's reason."""
         try:
-            requester_id = canonical_session_requester_id(principal)
+            canonical_session_requester_id(principal)
         except ApprovalServiceError:
             raise gh_broker.Refused("a gated write is requested by the session itself, on "
                                     "its own dashboard") from None
-        digest = ask_digest(body)
-        for status in self.approvals.list_statuses():
-            payload = status.request.payload
-            if (payload.get("kind") == KIND and status.resolution is None
-                    and (payload.get("requester_ref") or {}).get("id") == requester_id
-                    and (payload.get("request") or {}).get("ask_sha256") == digest):
-                return self._ticket(status.request.approval_id, payload)
         try:
             record = self.approvals.create_from_principal(KIND, principal, dict(body))
         except ApprovalServiceError as exc:
@@ -466,8 +434,7 @@ class GithubWriteDesk:
                 err += f"{gh_broker.PREFIX}: stopped after {gh_broker.WRITE_TIMEOUT_S} s\n"
                 code = 124
             outcome = {"state": DONE, "exit_code": code,
-                       "stdout_b64": base64.b64encode(out[:MAX_STDOUT_BYTES]).decode(),
-                       "stderr": err[-MAX_STDERR_CHARS:]}
+                       "stdout_b64": base64.b64encode(out).decode(), "stderr": err}
             logger.info("github_write: WRITE %s ran gh %s on %s for %s (org %s, %s's token) "
                         "-> rc=%s", approval_id, request.get("command"), request["slug"],
                         request["session"], request["org"], request["owner"], code)
@@ -564,7 +531,7 @@ class GithubWriteCoordinator(DashboardAccessCoordinator):
 
 
 __all__ = [
-    "APPLICATION_SCOPE", "CONSUMER_ID", "EXPIRY_SECONDS", "KIND", "RENDERER_ID",
-    "GithubWriteCoordinator", "GithubWriteDesk", "ask_digest", "build_approval_runtime",
+    "APPLICATION_SCOPE", "CONSUMER_ID", "KIND", "RENDERER_ID",
+    "GithubWriteCoordinator", "GithubWriteDesk", "build_approval_runtime",
     "build_http_adapter", "inbox_text", "result_destination_id",
 ]

@@ -28,6 +28,7 @@ from .registry import (
     keyed_per_entity,
     publication_band,
 )
+from .vault_credential import VAULT_AUDITED_SET_ID
 
 
 SET_ID = "autonomy.github.credential"
@@ -59,6 +60,7 @@ class GithubCredentialV1(SettingSchema):
 
     credential: str = field(
         required=True,
+        references=VAULT_AUDITED_SET_ID,
         description=(
             "The audited vault entry, ``<org>:<name>`` (for example "
             "``anchore:github.token``), in this organization's namespace. "

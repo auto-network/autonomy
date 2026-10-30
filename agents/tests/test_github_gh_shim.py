@@ -9,6 +9,7 @@ session would.
 
 from __future__ import annotations
 
+import functools
 import os
 import shutil
 import sys
@@ -234,7 +235,7 @@ class _ApprovalDashboard:
             def do_POST(self):
                 self.rfile.read(int(self.headers["Content-Length"]))
                 self._send({"exit_code": 0, "stdout_b64": "", "stderr": "", "tier": "gated_write",
-                            "refused": False, "approval": {"id": "central-x", "expires_in_s": 3600,
+                            "refused": False, "approval": {"id": "central-x",
                                                            "command": "gh pr merge 5 --merge",
                                                            "repository": "acme/app"}})
 
@@ -253,8 +254,28 @@ class _ApprovalDashboard:
 def _broker(tmp_path, dash, *argv):
     env = {**os.environ, "AUTONOMY_SESSION": "auto-1", "GRAPH_API": dash.url,
            "CROSSTALK_TOKEN": "bearer-1", "AUTONOMY_FETCH_ORIGIN_REPOS": "acme/app"}
-    return subprocess.run([sys.executable, str(BROKER_SRC), *argv], cwd=tmp_path, env=env,
+    repo = tmp_path / "app"
+    if not repo.exists():
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        subprocess.run(["git", "-C", str(repo), "remote", "add", "origin",
+                        "https://github.com/acme/app.git"], check=True)
+    return subprocess.run([sys.executable, str(BROKER_SRC), *argv], cwd=repo, env=env,
                           capture_output=True, text=True, timeout=30)
+
+
+def test_gh_broker_outside_a_checkout_needs_repo(tmp_path):
+    dash = _Dashboard({"exit_code": 0, "stdout_b64": "", "stderr": ""})
+    env = {**os.environ, "AUTONOMY_SESSION": "auto-1", "GRAPH_API": dash.url,
+           "CROSSTALK_TOKEN": "bearer-1", "AUTONOMY_FETCH_ORIGIN_REPOS": "acme/app",
+           "GIT_CEILING_DIRECTORIES": str(tmp_path)}
+    run = functools.partial(subprocess.run, cwd=tmp_path, env=env, capture_output=True,
+                            text=True, timeout=30)
+    r = run([sys.executable, str(BROKER_SRC), "pr", "list"])
+    assert r.returncode == 1 and "not a git repository" in r.stderr and dash.requests == []
+    r = run([sys.executable, str(BROKER_SRC), "pr", "list", "-R", "acme/lib"])
+    dash.server.shutdown()
+    assert r.returncode == 0
+    assert [q["path"] for q in dash.requests] == ["/api/worktrees/auto-1/lib/gh"]
 
 
 def test_gh_broker_waits_for_the_approval_and_prints_the_run(tmp_path):
@@ -273,8 +294,8 @@ def test_gh_broker_waits_for_the_approval_and_prints_the_run(tmp_path):
 
 
 @pytest.mark.parametrize("outcome,needle", [("declined", "the member declined it"),
-                                            ("expired", "it expired")])
-def test_gh_broker_reports_a_decline_or_expiry_and_fails(tmp_path, outcome, needle):
+                                            ("canceled", "it was canceled")])
+def test_gh_broker_reports_a_decline_and_fails(tmp_path, outcome, needle):
     dash = _ApprovalDashboard([{"id": "central-x", "result": {"approved": False, "outcome": outcome}}])
     r = _broker(tmp_path, dash, "pr", "merge", "5", "--merge")
     dash.server.shutdown()

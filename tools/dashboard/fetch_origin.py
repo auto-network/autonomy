@@ -68,19 +68,12 @@ def fetch_origin(session: str, repo: str, *, org_for=None, token_for=None,
     env, secrets = _auth(host, token)
     # One fetch into the clone at a time: the launch-time fetch takes this lock too.
     with wm._clone_lock(clone):
-        before = _tracking(clone)
         rc, _, err = _git(clone, "fetch", "--quiet", "--prune", "--no-write-fetch-head",
                           remote_url(host, slug), f"+refs/heads/*:{TRACKING}*",
                           env=env, timeout=_NET_TIMEOUT_S, secrets=secrets)
         if rc:
             raise FetchError(f"git fetch failed: {err}")
         after = _tracking(clone)
-    changed = {
-        "new": sorted(b for b in after if b not in before),
-        "updated": sorted(b for b in after if b in before and after[b] != before[b]),
-        "deleted": sorted(b for b in before if b not in after),
-    }
-    logger.info("fetch-origin: %s/%s from %s: %d new, %d updated, %d deleted (org %s)",
-                session, repo, slug, *(len(v) for v in changed.values()), org)
-    return {"fetched": True, "repo": repo, "remote": f"{host}/{slug}",
-            "branches": len(after), **changed}
+    logger.info("fetch-origin: %s/%s from %s: %d branches (org %s)",
+                session, repo, slug, len(after), org)
+    return {"fetched": True, "repo": repo, "remote": f"{host}/{slug}", "branches": len(after)}

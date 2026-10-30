@@ -658,17 +658,12 @@ def check_b1(r: Run, ctx):
         return rc, so, se
 
     def same(name, session_cmd, token_args, parse=lambda x: x):
-        """The session's output equals the token run's, allowing two retries for a
-        value that moved between the two calls (a check finishing)."""
-        for attempt in range(3):
-            rc1, so1, se1 = sess(session_cmd)
-            rc2, so2, se2 = with_token(token_args)
-            ok = rc1 == rc2 and parse(so1) == parse(so2) and se1.strip() == se2.strip()
-            if ok:
-                break
-            time.sleep(3)
+        """The session's output equals the token run's."""
+        rc1, so1, se1 = sess(session_cmd)
+        rc2, so2, se2 = with_token(token_args)
+        ok = rc1 == rc2 and parse(so1) == parse(so2) and se1.strip() == se2.strip()
         step(name, ok and (so1 + se1).strip() != "",
-             attempts=attempt + 1, session_rc=rc1, token_rc=rc2, session_stdout=so1[-1500:],
+             session_rc=rc1, token_rc=rc2, session_stdout=so1[-1500:],
              token_stdout=so2[-1500:], session_stderr=se1[-600:], token_stderr=se2[-600:])
 
     s = launch(r, PUSH_WS)

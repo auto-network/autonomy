@@ -12,9 +12,8 @@ real requester bridge:
 - the review shows the command line and the repository;
 - a Grant runs the frozen command exactly once, on the accepting machine;
   replays converge; an interrupted claim is unknown and never re-run;
-- a decline or an expiry never runs gh;
-- reads and routine writes are refused as needing no approval, and asking
-  again while one is pending converges on it.
+- a decline never runs gh, and a pending approval does not expire;
+- reads and routine writes are refused as needing no approval.
 """
 
 from __future__ import annotations
@@ -30,7 +29,7 @@ from tools.dashboard import api_auth
 from tools.dashboard import gh_broker as gb
 from tools.dashboard import github_write_central as central
 from tools.dashboard.approval_http_bridge import ApprovalHttpBridge, ApprovalHttpRegistry
-from tools.dashboard.approval_kind_registry import build_production_registry
+from tools.dashboard.approval_kind_registry import ExpiryMode, build_production_registry
 from tools.dashboard.approval_service import (
     ApprovalService,
     HumanApprovalActor,
@@ -90,10 +89,10 @@ def _poll(env, approval_id):
     return env.bridge.envelope(approval_id, env.principal)
 
 
-def test_registered_as_a_one_hour_operator_session_kind():
+def test_registered_as_a_never_expiring_operator_session_kind():
     item = build_production_registry().kinds[central.KIND]
     assert next(iter(item.application_scope_policy.applications)) == "github"
-    assert item.request_expiry_policy.fixed_seconds == central.EXPIRY_SECONDS == 3600
+    assert item.request_expiry_policy.mode is ExpiryMode.NEVER
     assert item.authority_requirement.value == "operator_session"
 
 
@@ -101,7 +100,7 @@ def test_a_gated_write_freezes_exactly_what_will_run_and_runs_nothing(env):
     r = env.ask("pr", "merge", "--merge", "--body-file", "m.md", files={"m.md": b"Merging.\n"})
     assert r.tier == "gated_write" and not r.refused
     approval_id = r.approval["id"]
-    assert r.approval["expires_in_s"] == 3600
+    assert "expires_in_s" not in r.approval
     assert r.approval["command"] == "gh pr merge --merge --body-file m.md feature"
     assert env.world.calls() == [] and env.world.asked == []
     payload = env.approvals.status(approval_id).request.payload
@@ -119,7 +118,7 @@ def test_a_gated_write_freezes_exactly_what_will_run_and_runs_nothing(env):
     assert review["command_line"] == "gh pr merge --merge --body-file m.md feature"
     assert review["repository"] == "acme/app" and review["session"] == SESSION
     assert review["files"][0]["lines"] == ["Merging."] and review["files"][0]["complete"]
-    assert payload["expires_at"] == 1000.0 + 3600
+    assert payload.get("expires_at") is None
     title, summary = central.inbox_text(env.approvals.status(approval_id))
     assert title == "GitHub write" and "gh pr merge" in summary and "acme/app" in summary
     assert _poll(env, approval_id)["result"] is None
@@ -160,17 +159,22 @@ def test_a_failing_command_reports_its_exit_code(env):
     assert env.desk.operator_result(env.approvals.status(approval_id))["exit_code"] == 4
 
 
-@pytest.mark.parametrize("outcome", ["declined", "expired"])
-def test_a_decline_or_expiry_never_runs_gh(env, outcome):
+def test_a_decline_never_runs_gh(env):
     approval_id = env.ask("pr", "merge", "5", "--merge").approval["id"]
-    if outcome == "declined":
-        _decide(env, approval_id, outcome="declined")
-    else:
-        env.clock.t += 3601
+    _decide(env, approval_id, outcome="declined")
     env.coordinator.reconcile_exact(approval_id)
     env.desk.materialize(env.approvals.status(approval_id))
-    assert _poll(env, approval_id)["result"] == {"approved": False, "outcome": outcome}
+    assert _poll(env, approval_id)["result"] == {"approved": False, "outcome": "declined"}
     assert env.world.calls() == [] and env.journal == {}
+
+
+def test_a_pending_approval_does_not_expire(env):
+    approval_id = env.ask("pr", "merge", "5", "--merge").approval["id"]
+    env.clock.t += 30 * 86400
+    env.coordinator.reconcile_exact(approval_id)
+    assert _poll(env, approval_id)["result"] is None
+    _decide(env, approval_id)
+    assert _poll(env, approval_id)["result"]["execution"]["exit_code"] == 0
 
 
 def test_another_machine_runs_nothing(env):
@@ -192,15 +196,6 @@ def test_an_interrupted_run_is_unknown_and_never_re_run(env):
     assert ex["ok"] is False and "interrupted" in ex["error"]
 
 
-def test_asking_again_while_pending_converges_and_after_a_decline_opens_anew(env):
-    first = env.ask("pr", "merge", "5", "--merge").approval["id"]
-    assert env.ask("pr", "merge", "5", "--merge").approval["id"] == first
-    other = env.ask("pr", "merge", "5", "--squash").approval["id"]
-    assert other != first
-    _decide(env, first, outcome="declined")
-    assert env.ask("pr", "merge", "5", "--merge").approval["id"] not in (first, other)
-
-
 @pytest.mark.parametrize("argv,needle", [
     (["pr", "view", "5"], "needs no approval"),
     (["pr", "comment", "5", "--body", "x"], "needs no approval"),
@@ -210,12 +205,6 @@ def test_asking_again_while_pending_converges_and_after_a_decline_opens_anew(env
 def test_the_planner_refuses_what_is_not_a_gated_write_of_the_session(env, argv, needle):
     with pytest.raises(gb.Refused, match=needle):
         env.desk.open(env.principal, {"repo": "app", "argv": argv})
-    assert env.approvals.list_statuses() == []
-
-
-def test_a_command_too_long_to_review_is_refused(env):
-    r = env.ask("pr", "merge", "5", "--merge", "--body", "x" * 4000)
-    assert r.refused and "--body-file" in r.stderr
     assert env.approvals.list_statuses() == []
 
 

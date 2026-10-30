@@ -85,7 +85,7 @@ def w(tmp_path, monkeypatch):
     return World(tmp_path, monkeypatch)
 
 
-def test_new_updated_and_deleted_branches_reach_the_session(w):
+def test_new_moved_and_deleted_branches_reach_the_session(w):
     git(w.seed, "checkout", "-q", "-b", "fresh")
     git(w.seed, "commit", "-q", "--allow-empty", "-m", "fresh work")
     git(w.seed, "checkout", "-q", "keep")
@@ -97,10 +97,10 @@ def test_new_updated_and_deleted_branches_reach_the_session(w):
     res = w.fetch()
 
     assert res["fetched"] and res["remote"] == "github.com/acme/app"
-    assert (res["new"], res["updated"], res["deleted"]) == (["fresh"], ["keep"], ["gone"])
     seen = w.remote_branches_seen_by_session()
     assert {"origin/fresh", "origin/keep", "origin/main"} <= seen and "origin/gone" not in seen
     assert git(w.wt, "rev-parse", "origin/fresh") == git(w.seed, "rev-parse", "fresh")
+    assert git(w.wt, "rev-parse", "origin/keep") == git(w.seed, "rev-parse", "keep")
     assert w.tokens_asked == [("acme", "acme-org")]
 
 

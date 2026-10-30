@@ -132,6 +132,23 @@ def test_organization_rows_replace_and_extend_the_seed(monkeypatch):
     assert "bogus" not in rules
 
 
+def test_an_unreadable_rule_set_is_an_error(monkeypatch):
+    from tools.graph import settings_ops
+
+    def read_set(set_id, *, org, peers):
+        raise OSError("database is locked")
+
+    monkeypatch.setattr(settings_ops, "read_set", read_set)
+    with pytest.raises(gb.Refused, match="could not be read"):
+        gb.rules_for("acme-org")
+
+
+def test_a_rule_with_an_invalid_pattern_is_an_error():
+    rules = {**gb.SEED_RULES, "bad": {"tier": "read", "command": "api", "method": "GET", "path": "repos/("}}
+    with pytest.raises(gb.Refused, match="invalid path pattern 'repos/\\('"):
+        tier("api", "repos/acme/app", rules=rules)
+
+
 # ---------------------------------------------------------------- scoping
 
 def targets(*argv, default="acme/app", branch="feature", files=None):
@@ -186,6 +203,8 @@ with open("@LOG@", "a") as f:
     f.write(json.dumps(rec) + "\n")
 if args[:2] == ["api", "user"]:
     print("octocat"); sys.exit(0)
+if args[:2] == ["api", "graphql"] and any("node(id:" in a for a in args):
+    print(open("@LOG@.nodes").read()); sys.exit(0)
 if args[:2] == ["run", "watch"] or "--watch" in args:
     print("first poll", flush=True); time.sleep(30)
 if args[:2] == ["release", "download"]:
@@ -438,8 +457,38 @@ def test_a_gated_write_outside_the_workspace_is_refused_before_asking(w):
     assert r.refused and asked == [] and "not a repository" in r.stderr
 
 
+# ---------------------------------------------------------------- GraphQL mutations (auto-05gqu)
+
+def _nodes(w, *repos):
+    import json
+    data = {f"n{i}": ({"repository": {"nameWithOwner": r}} if r else None) for i, r in enumerate(repos)}
+    Path(f"{w.log}.nodes").write_text(json.dumps({"data": data}))
 
 
-def test_a_graphql_mutation_runs_with_the_workspace_repositorys_token():
-    doc = "mutation { resolveReviewThread(input:{threadId:\"x\"}) { thread { id } } }"
-    assert targets("api", "graphql", "-f", f"query={doc}") == ["acme/app"]
+def test_a_routine_mutation_on_a_declared_repository_runs(w):
+    _nodes(w, "Acme/lib")
+    doc = "mutation { resolveReviewThread(input:{threadId:\"T1\"}) { thread { id } } }"
+    r = w.run("api", "graphql", "-f", f"query={doc}")
+    assert (r.exit_code, r.refused, r.tier) == (0, False, "routine_write"), r.stderr
+    read, mutation = w.calls()
+    # One read with the same token resolves the node to its repository.
+    assert "node(id: $i0)" in " ".join(read["argv"]) and "i0=T1" in read["argv"]
+    assert read["token"] == mutation["token"] == TOKEN
+    assert mutation["argv"] == ["api", "graphql", "-f", f"query={doc}"]
+
+
+def test_a_routine_mutation_on_an_undeclared_repository_is_refused_naming_it(w):
+    _nodes(w, "cli/cli")
+    doc = ("mutation($p:ID!) { requestReviews(input:{pullRequestId:$p, userIds:[\"U1\"], "
+           "clientMutationId:\"c\"}) { clientMutationId } }")
+    r = w.run("api", "graphql", "-f", f"query={doc}", "-f", "p=PR9")
+    assert r.refused and "cli/cli is not a repository of this session's workspace" in r.stderr
+    (read,) = w.calls()                                    # the mutation never ran
+    assert "i0=PR9" in read["argv"] and not any("U1" in a or "=c" in a for a in read["argv"])
+
+
+def test_a_routine_mutation_whose_repository_cannot_be_read_is_refused(w):
+    _nodes(w, None)
+    doc = "mutation { resolveReviewThread(input:{threadId:\"T1\"}) { thread { id } } }"
+    r = w.run("api", "graphql", "-f", f"query={doc}")
+    assert r.refused and "'T1'" in r.stderr and len(w.calls()) == 1

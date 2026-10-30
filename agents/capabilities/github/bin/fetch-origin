@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""fetch-origin [--repo <name>]
+"""fetch-origin
 
 Ask this session's dashboard to fetch the current repository from GitHub
 (auto-cn88i). The session holds no GitHub credential, so a plain
@@ -29,8 +29,7 @@ def repo_name() -> str:
 
 def main() -> int:
     ap = argparse.ArgumentParser(prog="fetch-origin", description=__doc__.split("\n\n")[1])
-    ap.add_argument("--repo", help="worktree repository name (default: from origin's URL)")
-    a = ap.parse_args()
+    ap.parse_args()
     session = os.environ.get("AUTONOMY_SESSION")
     dash = os.environ.get("AUTONOMY_DASHBOARD") or os.environ.get("GRAPH_API")
     if not session or not dash:
@@ -38,9 +37,9 @@ def main() -> int:
               file=sys.stderr)
         return 2
     try:
-        repo = a.repo or repo_name()
+        repo = repo_name()
     except subprocess.CalledProcessError:
-        print("fetch-origin: not in a git repository with an origin; pass --repo", file=sys.stderr)
+        print("fetch-origin: not in a git repository with an origin", file=sys.stderr)
         return 2
     req = urllib.request.Request(
         f"{dash.rstrip('/')}/api/worktrees/{session}/{repo}/fetch-origin",
@@ -63,9 +62,6 @@ def main() -> int:
         return 2
     if res.get("fetched"):
         print(f"fetched {res['remote']}: {res['branches']} branch(es)")
-        for kind, mark in (("new", "+"), ("updated", "*"), ("deleted", "-")):
-            for b in res.get(kind) or []:
-                print(f"  {mark} origin/{b} ({kind})")
         return 0
     if res.get("refused"):
         print("fetch-origin: refused:", file=sys.stderr)

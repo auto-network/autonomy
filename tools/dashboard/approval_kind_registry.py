@@ -380,11 +380,8 @@ _PRODUCTION_ROWS = (
     # A session's consequential gh command (merge, close, approve, rerun,
     # anything unclassified) through the dashboard's gh broker; the member
     # sees the exact command line and repository (github_write_central.py).
-    # FIXED one hour: the decision is about the pull request as the member
-    # saw it, and the waiting session is told and can ask again.
     ("github_write", "github", RequesterPolicy.SESSION_PRINCIPAL,
-     AuthorityRequirement.OPERATOR_SESSION,
-     ApprovalExpiryPolicy(ExpiryMode.FIXED, fixed_seconds=3600)),
+     AuthorityRequirement.OPERATOR_SESSION, ApprovalExpiryPolicy(ExpiryMode.NEVER)),
     # A session asks to create an organization (`graph org create`); the
     # operator's approval runs the one creation path, whose personal-root
     # ceremony founds it (tools/dashboard/org_create_central.py). NEVER

@@ -100,7 +100,7 @@ def test_production_catalog_field_map_is_exact():
         "vault_open": ("vault", "session_principal", "vault_policy", "fixed"),
         "vault_seal": ("vault", "session_principal", "operator_session", "never"),
         "serve_publish": ("links", "session_principal", "operator_session", "never"),
-        "github_write": ("github", "session_principal", "operator_session", "fixed"),
+        "github_write": ("github", "session_principal", "operator_session", "never"),
         "org_create": ("organizations", "session_principal", "personal_root", "never"),
         "passkey_gate_enrollment": ("remote_access", "internal_producer", "operator_session", "fixed"),
     }

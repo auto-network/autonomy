@@ -14,8 +14,11 @@ or `-` for stdin) are read here and sent with it. Help and version run the
 local gh.
 
 A consequential write waits here for the member's decision in Central, as the
-jira tools do: one held request at a time, until it is decided or expires
-(one hour). Declined or expired, nothing reached GitHub and it exits 1.
+jira tools do: one held request at a time, until it is decided. Declined,
+nothing reached GitHub and it exits 1.
+
+Outside a git checkout the repository is the one -R/--repo names; without it
+the command fails, as gh does.
 """
 import base64
 import json
@@ -36,13 +39,15 @@ def git(*args):
     return p.stdout.strip() if p.returncode == 0 else ""
 
 
-def repo_name():
+def repo_name(argv):
     url = git("config", "--get", "remote.origin.url").rstrip("/")
-    if url:
-        name = url.rsplit("/", 1)[-1].rsplit(":", 1)[-1]
-        return name[:-4] if name.endswith(".git") else name
-    repos = os.environ.get("AUTONOMY_FETCH_ORIGIN_REPOS", "").split()
-    return repos[0].rsplit("/", 1)[-1] if repos else ""
+    if not url:
+        given = [v for f, v in zip(argv, argv[1:]) if f in ("-R", "--repo")]
+        given += [t.split("=", 1)[1] for t in argv if t.startswith("--repo=")]
+        given += [t[2:] for t in argv if t.startswith("-R") and len(t) > 2]
+        url = given[-1].rstrip("/") if given else ""
+    name = url.rsplit("/", 1)[-1].rsplit(":", 1)[-1]
+    return name[:-4] if name.endswith(".git") else name
 
 
 def named_files(argv):
@@ -79,10 +84,15 @@ def main(argv):
             print(f"gh: {name}: {e.strerror}", file=sys.stderr)
             return 1
         files[name] = base64.b64encode(data).decode()
+    repo = repo_name(argv)
+    if not repo:
+        print("failed to run git: fatal: not a git repository (or any of the parent "
+              "directories): .git", file=sys.stderr)
+        return 1
     body = {"argv": argv, "files": files, "cwd": os.getcwd(),
             "toplevel": git("rev-parse", "--show-toplevel") or None}
     try:
-        res = call(dash, f"/api/worktrees/{session}/{repo_name()}/gh", body, WATCH_TIMEOUT_S)
+        res = call(dash, f"/api/worktrees/{session}/{repo}/gh", body, WATCH_TIMEOUT_S)
     except Unreachable as e:
         print(f"gh: {e}", file=sys.stderr)
         return 1
@@ -132,36 +142,25 @@ def wait_for_approval(dash, approval):
     """Hold for the member's decision on a gated write: the gh result once it
     ran, or None (after saying why) when it did not."""
     aid = approval["id"]
-    expires = int(approval.get("expires_in_s") or 3600)
     print(f"gh (dashboard broker): `{approval.get('command') or 'this command'}` on "
           f"{approval.get('repository') or 'the repository'} changes GitHub in a way the member "
-          f"approves first. Waiting for their decision in Central (approval {aid}; it expires "
-          f"in {max(1, expires // 60)} min, and nothing runs unless it is approved)...",
-          file=sys.stderr, flush=True)
-    deadline = time.time() + expires + 120
+          f"approves first. Waiting for their decision in Central (approval {aid}; nothing runs "
+          f"unless it is approved)...", file=sys.stderr, flush=True)
     failures = 0
     while True:
         try:
             env = call(dash, f"/api/approvals/{aid}?wait=55", timeout=75)
             failures = 0
-        except Unreachable as e:
+        except Unreachable:
             failures += 1
-            if time.time() > deadline:
-                print(f"gh: gave up waiting for approval {aid}: {e}", file=sys.stderr)
-                return None
             time.sleep(min(30, 2 * failures))
             continue
         result = env.get("result")
         if result is None:
-            if time.time() > deadline:
-                print(f"gh: approval {aid} is still undecided; nothing was sent to GitHub",
-                      file=sys.stderr)
-                return None
             continue
         if not result.get("approved"):
             outcome = result.get("outcome") or "declined"
             why = {"declined": "the member declined it",
-                   "expired": "it expired before the member decided",
                    "canceled": "it was canceled"}.get(outcome, outcome)
             print(f"gh: not run: {why} (approval {aid}). Nothing was sent to GitHub; confirm "
                   f"the intent with the member before asking again.", file=sys.stderr)

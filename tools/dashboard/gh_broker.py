@@ -29,14 +29,16 @@ Files a session names (``--input``, ``-F field=@file``, ``--body-file``)
 arrive inlined in the request. Downloads land in the session's worktree; a
 watch is bounded.
 
-Known limit: a GraphQL mutation names its objects by opaque node ids, so it
-is not scoped to the workspace's repositories; the token's own repository
-scope is the boundary there, as for reads that name no repository.
+A routine GraphQL mutation names its objects by node id: before it runs, one
+read with the same token resolves each id to its repository, and a repository
+the workspace does not declare refuses it (graph://96a69f45-524 comment
+c58f3bf6).
 """
 
 from __future__ import annotations
 
 import base64
+import json
 import logging
 import os
 import re
@@ -173,6 +175,9 @@ _DOWNLOADS = ("release download", "run download")
 #: GraphQL root fields that reach beyond one repository.
 _GRAPHQL_OUTSIDE = re.compile(
     r"\b(search|organization|user|repositoryOwner|node|nodes|enterprise|resource)\s*\(")
+#: A node id a mutation's input names: a literal or a variable (lists are not targets).
+_GRAPHQL_ID_ARG = re.compile(r"\b(\w*Id)\s*:\s*(?:\"([^\"]*)\"|\$(\w+))")
+_NODE_REPOSITORY = "repository { nameWithOwner }"
 
 
 class Refused(Exception):
@@ -307,21 +312,23 @@ def rules_for(org: str | None) -> dict[str, dict]:
     rules = {k: dict(v) for k, v in SEED_RULES.items()}
     if org:
         try:
-            for key, rs in settings_ops.read_set(SET_ID, org=org, peers=[]).to_dict().items():
-                if isinstance(rs.payload, dict) and rs.payload.get("tier") in TIERS:
-                    rules[key] = dict(rs.payload)
-        except Exception:
-            logger.warning("gh broker: could not read %s for %r; using the seed rules",
-                           SET_ID, org, exc_info=True)
+            members = settings_ops.read_set(SET_ID, org=org, peers=[]).to_dict()
+        except Exception as exc:
+            logger.warning("gh broker: could not read %s for %r", SET_ID, org, exc_info=True)
+            raise Refused(f"the gh rules ({SET_ID}) of {org!r} could not be read "
+                          f"({type(exc).__name__}); nothing was sent to GitHub") from None
+        for key, rs in members.items():
+            if isinstance(rs.payload, dict) and rs.payload.get("tier") in TIERS:
+                rules[key] = dict(rs.payload)
     return rules
 
 
 def _route_matches(rule: dict, path: str) -> bool:
     try:
         return re.fullmatch(rule.get("path") or "", path) is not None
-    except re.error:
-        logger.warning("gh broker: rule with an invalid path pattern ignored: %r", rule)
-        return False
+    except re.error as exc:
+        raise Refused(f"a gh rule has an invalid path pattern {rule.get('path')!r} ({exc}); "
+                      "nothing was sent to GitHub") from None
 
 
 def classify(p: Parsed, rules: dict[str, dict]) -> tuple[str, dict | None]:
@@ -433,7 +440,8 @@ def _targets(p: Parsed, default: str, branch: str | None) -> list[str]:
         doc = p.graphql or ""
         if _graphql_mutations(doc) is not None:
             # A mutation names its objects by node id: it runs with the
-            # workspace repository's token, whose scope bounds it.
+            # workspace repository's token; run() checks a routine one's
+            # repositories (mutation_repositories).
             return [default.lower()]
         if _GRAPHQL_OUTSIDE.search(doc):
             raise Refused("this GraphQL document reads beyond a repository (search, organization, "
@@ -454,6 +462,50 @@ def _targets(p: Parsed, default: str, branch: str | None) -> list[str]:
     raise Refused(f"`gh api {path}` reaches outside the workspace's repositories")
 
 
+
+
+def _mutation_target_ids(p: Parsed) -> list[str]:
+    """The node ids a GraphQL mutation document's inputs name; raises Refused
+    when there is none, or a variable is not given."""
+    doc = re.sub(r"#[^\n]*", "", p.graphql or "")
+    m = re.search(r"\bmutation\b[^{]*\{", doc)
+    ids = []
+    for name, literal, var in _GRAPHQL_ID_ARG.findall(doc[m.end():] if m else ""):
+        if name == "clientMutationId":
+            continue
+        if not literal and var not in p.fields:
+            raise Refused(f"the GraphQL mutation's {name} is the variable ${var}, which is not "
+                          "given with -f/-F")
+        ids.append(literal or p.fields[var])
+    if not ids:
+        raise Refused("the GraphQL mutation names no object by id, so its repository is unknown")
+    return ids
+
+
+def mutation_repositories(p: Parsed, slug: str, token: str) -> list[str]:
+    """The repository (``owner/name``) of each object a GraphQL mutation
+    names, read with one GraphQL query; raises Refused when one cannot be read."""
+    ids = _mutation_target_ids(p)
+    sel = (f"... on RepositoryNode {{ {_NODE_REPOSITORY} }} "
+           f"... on PullRequestReviewThread {{ {_NODE_REPOSITORY} }}")
+    query = ("query(" + ", ".join(f"$i{n}: ID!" for n in range(len(ids))) + ") { "
+             + " ".join(f"n{n}: node(id: $i{n}) {{ {sel} }}" for n in range(len(ids))) + " }")
+    args = ["api", "graphql", "-f", f"query={query}"]
+    for n, node_id in enumerate(ids):
+        args += ["-f", f"i{n}={node_id}"]
+    code, out, err, _ = execute(args, files={}, slug=slug, token=token)
+    try:
+        data = json.loads(out or b"{}").get("data") or {}
+    except ValueError:
+        data = {}
+    repos = []
+    for n, node_id in enumerate(ids):
+        name = ((data.get(f"n{n}") or {}).get("repository") or {}).get("nameWithOwner")
+        if not name:
+            raise Refused(f"the repository of {node_id!r}, which the GraphQL mutation names, "
+                          f"could not be read{': ' + err.strip()[:300] if code else ''}")
+        repos.append(name)
+    return repos
 
 
 # ---------------------------------------------------------------- preparation
@@ -776,6 +828,17 @@ def run(session: str, repo: str, argv: list[str], *, files: dict[str, bytes] | N
         token = token_for(pp.owner, org=pp.org)
     except GithubCredentialError as exc:
         return _refusal(str(exc), pp.tier)
+    if pp.tier == "routine_write" and pp.parsed.path == "graphql":
+        try:
+            repos = mutation_repositories(pp.parsed, pp.slug, token)
+        except Refused as exc:
+            return _refusal(str(exc), pp.tier)
+        allowed = {a.lower() for a in pp.allowed}
+        outside = sorted({r for r in repos if r.lower() not in allowed})
+        if outside:
+            logger.info("gh broker: %s refused a GraphQL mutation on %s", session, outside)
+            return _refusal(f"{', '.join(outside)} is not a repository of this session's "
+                            f"workspace ({', '.join(pp.allowed)})", pp.tier)
 
     watch = any(pp.parsed.command == c and (f is None or pp.parsed.has(f)) for c, f in _WATCH)
     timeout = (int(os.environ.get(WATCH_TIMEOUT_ENV) or DEFAULT_WATCH_TIMEOUT_S) if watch
