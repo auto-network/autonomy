@@ -634,7 +634,6 @@ def test_a_request_by_name_for_a_defined_name_takes_the_definition(org_store):
 @pytest.mark.parametrize("body,reason", [
     ({"definition": FORK_NAME, "tier": "secured"}, "defined at the audited tier"),
     ({"definition": "not.defined"}, "has no definition"),
-    ({"definition": FORK_NAME, "name": "other.name"}, "same credential name"),
     ({"definition": "org.shared"}, "auto-r2lpw.7"),
     ({"definition": "org.secured"}, "auto-r2lpw.10"),
 ])
@@ -677,7 +676,7 @@ def test_a_github_token_that_github_accepts_is_deposited(org_store, monkeypatch)
         seen = []
         approval_id, response = _defined_deposit(
             monkeypatch, approvals, bridge, FORK_NAME, FORK_DEFINITION, SECRET + "\n",
-            login=lambda token: seen.append(token) or "operator-gh",
+            login=lambda token: seen.append(token),
         )
         assert response.status_code == 201, response.text
         assert seen == [SECRET]

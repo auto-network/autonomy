@@ -12,7 +12,6 @@ names what was expected and never echoes the value.
 from __future__ import annotations
 
 import binascii
-import json
 import logging
 import subprocess
 import tempfile
@@ -75,9 +74,9 @@ def _gpg_private_key(value: str) -> None:
         raise KindRefused("the GPG key block does not start with a secret key")
 
 
-def github_user_login(token: str) -> str:
-    """The login GitHub reports for ``token`` (one ``GET /user``), or
-    :class:`KindRefused` when the call does not succeed."""
+def github_user_login(token: str) -> None:
+    """One ``GET /user`` with ``token``; :class:`KindRefused` when the call
+    does not succeed."""
     request = urllib.request.Request(GITHUB_USER_URL, headers={
         "Authorization": f"Bearer {token}",
         "Accept": "application/vnd.github+json",
@@ -85,20 +84,16 @@ def github_user_login(token: str) -> str:
         "User-Agent": "autonomy-dashboard",
     })
     try:
-        with urllib.request.urlopen(request, timeout=_GITHUB_TIMEOUT_SECONDS) as response:
-            body = json.loads(response.read().decode("utf-8"))
+        with urllib.request.urlopen(request, timeout=_GITHUB_TIMEOUT_SECONDS):
+            pass
     except urllib.error.HTTPError as exc:
         raise KindRefused(
             f"GitHub refused the token (GET /user returned {exc.code})"
         ) from None
-    except (urllib.error.URLError, OSError, ValueError) as exc:
+    except (urllib.error.URLError, OSError) as exc:
         raise KindRefused(
             f"could not check the token with GitHub ({type(exc).__name__})"
         ) from None
-    login = body.get("login") if isinstance(body, dict) else None
-    if not isinstance(login, str) or not login:
-        raise KindRefused("GitHub returned no account for the token")
-    return login
 
 
 def _github_token(value: str) -> None:

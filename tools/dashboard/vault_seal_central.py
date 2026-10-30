@@ -241,10 +241,6 @@ def build_request_planner():
                 "description, and replace"
             )
         named = body.get("definition")
-        if named is not None and body.get("name", named) != named:
-            raise ApprovalRequestRefused(
-                "vault_seal definition and name must be the same credential name"
-            )
         name = body.get("name", named)
         if not isinstance(name, str) or ":" in name:
             raise ApprovalRequestRefused(

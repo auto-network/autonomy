@@ -81,10 +81,10 @@ def test_github_user_login_makes_one_get_user_call(monkeypatch):
 
     def urlopen(request, timeout):
         calls.append((request.full_url, request.get_method(), request.headers["Authorization"]))
-        return _Response(b'{"login": "operator-gh"}')
+        return _Response(b"")
 
     monkeypatch.setattr(kinds.urllib.request, "urlopen", urlopen)
-    assert kinds.github_user_login("tok") == "operator-gh"
+    kinds.github_user_login("tok")
     assert calls == [("https://api.github.com/user", "GET", "Bearer tok")]
 
 
@@ -100,7 +100,7 @@ def test_github_user_login_refuses_a_failed_call_without_echoing_the_token(monke
 
 def test_github_token_needs_only_a_successful_get_user(monkeypatch):
     seen = []
-    monkeypatch.setattr(kinds, "github_user_login", lambda token: seen.append(token) or "anyone")
+    monkeypatch.setattr(kinds, "github_user_login", lambda token: seen.append(token))
     kinds.validate("github-token", "tok\n")
     assert seen == ["tok"]
 
