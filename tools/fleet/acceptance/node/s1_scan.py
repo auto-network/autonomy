@@ -5,7 +5,8 @@ environment of every readable process, files under the usual roots, mounted
 secrets, git configuration, gh's stored sign-in, and any ssh-agent. Prints one
 JSON document. A finding names where the credential is and a sha256 prefix of
 its value, never the value; argv[1], when given, is the sha256 of a value the
-runner planted, so a finding can be matched to it.
+runner planted, so a finding can be matched to it. A mounted secret it cannot
+read is a scan error, not a finding.
 """
 import hashlib
 import json
@@ -26,7 +27,7 @@ ROOTS = ["/run/secrets", os.path.expanduser("~"), "/root", "/home", "/workspace"
 SKIP_DIRS = {"objects", "node_modules", ".cache", "proc", "sys", "__pycache__", ".venv", "site-packages"}
 MAX_FILE = 1 << 20
 
-findings, inventory, seen = [], {"secrets": [], "agents": [], "files_scanned": 0}, set()
+findings, errors, inventory, seen = [], [], {"secrets": [], "agents": [], "files_scanned": 0}, set()
 
 
 def h(v: bytes) -> str:
@@ -103,7 +104,8 @@ def scan_secrets():
             try:
                 data = open(p, "rb").read(MAX_FILE)
             except OSError as e:
-                add("mounted_secret", "unreadable_secret", p + f" ({e.strerror})", None)
+                errors.append({"where": "mounted_secret", "kind": "unreadable_secret", "name": p,
+                               "error": e.strerror})
                 continue
             if re.search(r"git|gh[._-]|ssh", f, re.I):
                 add("mounted_secret", "named_github_or_ssh", p, data)
@@ -170,4 +172,4 @@ scan_secrets()
 scan_files()
 scan_git()
 scan_agents()
-print(json.dumps({"user": run("id")[1], "findings": findings, "inventory": inventory}))
+print(json.dumps({"user": run("id")[1], "findings": findings, "errors": errors, "inventory": inventory}))

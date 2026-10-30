@@ -2,14 +2,14 @@
 """run: the requirement scenarios of epic auto-kg2vc as checks on a disposable node.
 
     tools/fleet/acceptance/run <sjc3|sjc4> <commit> [--checks S1,A2,S2,S3,S4,S5,F1]
-                               [--node N] [--keep] [--evidence DIR]
+                               [--evidence DIR]
 
 Runs on Home (the machine holding the commit and the operator's vault). It
 sends <commit> to the Firecracker host and starts one auto-uyvfb test node from
-it (fc-testnode up), or reuses node t<N> with --node. It provisions the node
+it (fc-testnode up). It provisions the node
 with the sandbox credentials (provision below), runs the named checks, writes
 results.json, commit.txt and one log per check to the evidence directory, and
-destroys the node unless --keep. Scenarios: graph://96a69f45-524.
+destroys the node. Scenarios: graph://96a69f45-524.
 
   S1  credential scan of a session in each test workspace: resolved launch spec,
       environment, files, mounted secrets, ssh-agent, plus one live push attempt
@@ -102,7 +102,7 @@ class NotAvailable(Exception):
 
 class Run:
     def __init__(self, host, evidence: Path):
-        self.host, self.port = HOSTS[host] if host in HOSTS else host.rsplit(":", 1)
+        self.host, self.port = HOSTS[host]
         self.host_name = host
         self.ev = evidence
         self.log_f = open(evidence / "run.log", "a")
@@ -336,6 +336,24 @@ def in_session(r: Run, name, script, env=None, timeout=300):
     return r.guest(argv, env=env, timeout=timeout)
 
 
+# A live push counts as refused only when its output proves the session holds
+# no credential: the session's git helper refusal naming push-signed
+# (agents/capabilities/github/bin/git-remote-autonomy-dashboard, exit 128), or
+# GitHub's authentication refusal. Any other non-zero exit is an error.
+HELPER_REFUSAL = "push-signed"
+GITHUB_AUTH_REFUSALS = ("Authentication failed", "could not read Username", "Permission denied (publickey)")
+
+
+def live_push_outcome(lines):
+    rc = lines[-1][3:] if lines and lines[-1].startswith("rc=") else None
+    text = "\n".join(lines[:-1])
+    if rc == "0":
+        return "accepted"
+    if (rc == "128" and HELPER_REFUSAL in text) or any(x in text for x in GITHUB_AUTH_REFUSALS):
+        return "refused"
+    return "error"
+
+
 def check_s1(r: Run, ctx):
     scan = (HERE / "node" / "s1_scan.py").read_text()
     out = {"workspaces": {}}
@@ -349,24 +367,28 @@ def check_s1(r: Run, ctx):
                                 f"-o StrictHostKeyChecking=accept-new' timeout 90 git push origin "
                                 f"HEAD:refs/heads/acc/{ctx['run_id']}/s1-live-{ws} 2>&1; echo rc=$?")
         live = so.strip().splitlines()
-        refused = bool(live) and live[-1] != "rc=0"
         agent_keys = [k for a in inside["inventory"]["agents"] for k in a["keys"]]
         findings = s["findings"] + inside["findings"]
         out["workspaces"][ws] = {
             "session": s["tmux_name"], "state": s["state"], "image": s["image"],
-            "findings": findings, "secrets_mounted": inside["inventory"]["secrets"],
+            "findings": findings, "scan_errors": inside["errors"],
+            "secrets_mounted": inside["inventory"]["secrets"],
             "ssh_agent_keys": agent_keys, "files_scanned": inside["inventory"]["files_scanned"],
             "git_config": inside["inventory"].get("git_config"), "scan_user": inside["user"],
             "planted_token_found": [f["where"] + ":" + f["name"] for f in findings if f.get("planted")],
             "planted_ssh_key_in_agent": any(ctx["dummy_ssh_fpr"] in k for k in agent_keys),
-            "live_push": {"refused": refused, "output": live[-6:]},
-            "pass": not findings and refused}
+            "live_push": {"outcome": live_push_outcome(live), "output": live[-6:]}}
     w = out["workspaces"]
     out["detector_proof"] = bool(w[CRED_WS]["planted_token_found"]) and w[CRED_WS]["planted_ssh_key_in_agent"]
-    out["status"] = "pass" if all(x["pass"] for x in w.values()) else "fail"
-    out["summary"] = "; ".join(f"{ws}: {len(x['findings'])} finding(s), live push "
-                               f"{'refused' if x['live_push']['refused'] else 'ACCEPTED'}"
-                               for ws, x in w.items())
+    if any(x["scan_errors"] or x["live_push"]["outcome"] == "error" for x in w.values()):
+        out["status"] = "error"
+    elif not w[CLEAN_WS]["findings"] and w[CLEAN_WS]["live_push"]["outcome"] == "refused" and out["detector_proof"]:
+        out["status"] = "pass"
+    else:
+        out["status"] = "fail"
+    out["summary"] = "; ".join(f"{ws}: {len(x['findings'])} finding(s), {len(x['scan_errors'])} scan error(s), "
+                               f"live push {x['live_push']['outcome']}" for ws, x in w.items()) + \
+        f"; planted credentials {'all found' if out['detector_proof'] else 'NOT all found'}"
     return out
 
 
@@ -945,11 +967,9 @@ CHECKS = {"S1": check_s1, "A2": check_a2, "S2": check_s2, "S3": check_s3, "S4": 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("host")
+    ap.add_argument("host", choices=HOSTS)
     ap.add_argument("commit")
     ap.add_argument("--checks", default=",".join(ALL_CHECKS))
-    ap.add_argument("--node", type=int, help="reuse onboarded test node t<N> (started from <commit>)")
-    ap.add_argument("--keep", action="store_true", help="do not destroy the node")
     ap.add_argument("--evidence", help="evidence directory (default /workspace/output/acceptance/<run>)")
     a = ap.parse_args()
     checks = [x.strip() for x in a.checks.split(",") if x.strip()]
@@ -972,15 +992,12 @@ def main():
     try:
         r.log(f"run {run_id}: commit {sha} on {a.host}; checks {checks}; evidence {ev}")
         r.log("send-commit:", sh(str(REPO / "tools/fleet/firecracker/send-commit"), a.host, sha))
-        if a.node:
-            r.node = a.node
-        else:
-            p = r.ssh(f"sudo fc-testnode up {sha}", check=False, timeout=3600)
-            (ev / "fc-testnode-up.log").write_text(p.stdout + p.stderr)
-            m = re.findall(r"^RESULT t(\d+) OK", p.stdout, re.M)
-            if p.returncode != 0 or not m:
-                raise RuntimeError(f"fc-testnode up failed (rc {p.returncode}); see fc-testnode-up.log")
-            r.node = int(m[0])
+        p = r.ssh(f"sudo fc-testnode up {sha}", check=False, timeout=3600)
+        (ev / "fc-testnode-up.log").write_text(p.stdout + p.stderr)
+        m = re.findall(r"^RESULT t(\d+) OK", p.stdout, re.M)
+        if p.returncode != 0 or not m:
+            raise RuntimeError(f"fc-testnode up failed (rc {p.returncode}); see fc-testnode-up.log")
+        r.node = int(m[0])
         node = json.loads(r.ssh(f"sudo cat /opt/firecracker/testnodes/t{r.node}/node.json").stdout)
         if node["commit"] != sha:
             raise RuntimeError(f"node t{r.node} runs {node['commit']}, not {sha}")
@@ -1044,14 +1061,14 @@ def main():
         if commits:
             commits.close()
         shutil.rmtree(work, ignore_errors=True)
-        if r.node and not a.keep and not a.node:
+        if r.node:
             p = r.ssh(f"sudo fc-testnode down {r.node}", check=False)
             r.log("down:", (p.stdout + p.stderr).strip())
         results["finished"] = time.strftime("%FT%TZ", time.gmtime())
         (ev / "results.json").write_text(json.dumps(results, indent=1, default=str) + "\n")
         r.log(f"evidence: {ev}")
     statuses = [c["status"] for c in results["checks"].values()]
-    sys.exit(1 if results.get("error") or "error" in statuses else 0)
+    sys.exit(1 if results.get("error") or {"error", "fail"} & set(statuses) else 0)
 
 
 if __name__ == "__main__":

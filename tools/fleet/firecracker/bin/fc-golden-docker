@@ -20,7 +20,7 @@
 #      static Docker engine, fc-init-docker as /sbin/fc-init, fc-guest-agent);
 #   2. export it into a stage zvol with the node's compose file and .env, and a
 #      bake marker;
-#   3. boot the stage once (vm$FC_BAKE_IDX, default 250): the guest's dockerd
+#   3. boot the stage once (vm250): the guest's dockerd
 #      pulls or loads the images, then powers off. No node starts, so the
 #      golden carries no identity;
 #   4. copy the baked disk to data/fc/golden/<name> and snapshot @base.
@@ -45,12 +45,12 @@ else
   NAME=${2:-node-docker-$TAG}
 fi
 VOL=data/fc/golden/$NAME; STAGE=$VOL-stage
-B=${FC_BAKE_IDX:-250}; BVOL=data/fc/vm/vm$B
+B=250; BVOL=data/fc/vm/vm$B
 if zfs list -H "$VOL@base" >/dev/null 2>&1; then echo "exists: $VOL@base"; exit 0; fi
 for v in "$VOL" "$STAGE" "$BVOL"; do
   zfs list -H "$v" >/dev/null 2>&1 && { echo "leftover $v from an earlier run: zfs destroy -r $v" >&2; exit 2; }
 done
-systemctl is-active --quiet "fc-vm$B" && { echo "vm$B is running; set FC_BAKE_IDX to a free index" >&2; exit 2; }
+systemctl is-active --quiet "fc-vm$B" && { echo "vm$B is running" >&2; exit 2; }
 T0=$(date +%s.%N); lap() { printf '%-28s %6.1f s\n' "$1" "$(echo "$(date +%s.%N) - $T0" | bc)"; }
 
 if [ -n "$SHA" ]; then

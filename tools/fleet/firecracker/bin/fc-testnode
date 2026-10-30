@@ -2,7 +2,7 @@
 # fc-testnode: disposable Autonomy test nodes built from one commit of this
 # repository, on an SJC Firecracker host (run as root).
 #
-#   fc-testnode up <commit> [--count N] [--vcpu N] [--mem MiB]
+#   fc-testnode up <commit> [--count N]
 #   fc-testnode session <n>...          launch a session in node n's test workspace
 #   fc-testnode exec <n> -- <argv...>   run a command inside node n's guest
 #   fc-testnode probe <n> [host:port...] adversarial isolation check from inside node n
@@ -44,7 +44,7 @@ idx() { echo $((BASE + $1)); }
 die() { echo "fc-testnode: $*" >&2; exit 2; }
 now() { date +%s.%N; }
 since() { printf '%.1f' "$(echo "$(now) - $1" | bc)"; }
-gexec() { local n=$1; shift; fc-exec "$(idx "$n")" --timeout "${GEXEC_TIMEOUT:-600}" -- "$@"; }
+gexec() { local n=$1; shift; fc-exec "$(idx "$n")" --timeout 600 -- "$@"; }
 # Python run inside node n's dashboard container, as the dashboard's own user,
 # against the dashboard over https://localhost:8080.
 dpy() { local n=$1 code=$2; shift 2; gexec "$n" docker exec -u autonomy "$DASH" python3 -c "$code" "$@"; }
@@ -132,11 +132,11 @@ sys.exit(0 if ok else 1)
 '
 
 start_one() {
-  local n=$1 golden=$2 sha=$3 vcpu=$4 mem=$5 i ip t0 d=$STATE/t$1
+  local n=$1 golden=$2 sha=$3 i ip t0 d=$STATE/t$1
   i=$(idx "$n"); ip=$(fc-vm ip "$i"); t0=$(now)
   exec >"$d/up.log" 2>&1
   echo "t$n vm$i $ip golden=$golden $(date -u +%FT%TZ)"
-  fc-vm up "$i" --golden "$golden" --vcpu "$vcpu" --mem "$mem" || { echo "RESULT t$n FAIL fc-vm up"; return 1; }
+  fc-vm up "$i" --golden "$golden" --vcpu 2 --mem 4096 || { echo "RESULT t$n FAIL fc-vm up"; return 1; }
   local ok=0
   for _ in $(seq 1 900); do
     curl -sk --max-time 2 "https://$ip:8080/healthz" >/dev/null 2>&1 && { ok=1; break; }; sleep 0.2
@@ -165,10 +165,10 @@ PY
 }
 
 cmd_up() {
-  local c=${1:-}; [ -n "$c" ] || die "usage: fc-testnode up <commit> [--count N] [--vcpu N] [--mem MiB]"; shift
-  local count=1 vcpu=2 mem=4096
+  local c=${1:-}; [ -n "$c" ] || die "usage: fc-testnode up <commit> [--count N]"; shift
+  local count=1
   while [ $# -gt 0 ]; do case "$1" in
-    --count) count=$2; shift 2;; --vcpu) vcpu=$2; shift 2;; --mem) mem=$2; shift 2;;
+    --count) count=$2; shift 2;;
     *) die "bad argument $1";; esac; done
   local sha; sha=$(git -C "$REPO" rev-parse --verify --quiet "$c^{commit}") \
     || die "commit $c is not on this host; send it first: tools/fleet/firecracker/send-commit <host> $c"
@@ -189,7 +189,7 @@ cmd_up() {
   [ ${#nodes[@]} -eq "$count" ] || { for n in "${nodes[@]}"; do rmdir "$STATE/t$n"; done; die "only ${#nodes[@]} of $count node slots free (max $MAX per host)"; }
   local t1 pids=(); t1=$(now)
   echo "starting ${#nodes[@]} node(s) from $sha: ${nodes[*]/#/t}"
-  for n in "${nodes[@]}"; do start_one "$n" "$golden" "$sha" "$vcpu" "$mem" & pids+=($!); done
+  for n in "${nodes[@]}"; do start_one "$n" "$golden" "$sha" & pids+=($!); done
   local rc=0 p; for p in "${pids[@]}"; do wait "$p" || rc=1; done
   echo "all done after $(since "$t1") s"
   for n in "${nodes[@]}"; do grep -h '^RESULT' "$STATE/t$n/up.log" || echo "RESULT t$n FAIL (no result; see $STATE/t$n/up.log)"; done
@@ -214,7 +214,7 @@ cmd_session() {
   local n pids=() rc=0 p
   for n in "$@"; do
     [ -e "$STATE/t$n/password" ] || die "t$n is not an onboarded test node"
-    ( out=$(dpy "$n" "$PY_SESSION" "$(cat "$STATE/t$n/password")" "$WS_ID" "${SESSION_TIMEOUT:-300}") && r=0 || r=$?
+    ( out=$(dpy "$n" "$PY_SESSION" "$(cat "$STATE/t$n/password")" "$WS_ID" 300) && r=0 || r=$?
       echo "t$n $out"; exit $r ) & pids+=($!)
   done
   for p in "${pids[@]}"; do wait "$p" || rc=1; done

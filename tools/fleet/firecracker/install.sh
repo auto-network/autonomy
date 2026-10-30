@@ -41,7 +41,7 @@ install -m 0644 "$SRC/guest/Dockerfile" "$FC/guest/"
 install -m 0755 "$SRC/guest/fc-init-docker" "$SRC/guest/fc-guest-agent" "$FC/guest/"
 [ -d "$REPO/deploy/releases" ] && install -m 0644 "$REPO"/deploy/releases/*.env "$FC/releases/"
 # The repository fc-golden-docker --commit and fc-testnode build from; send-commit fills it.
-[ -d "$FC/repo.git" ] || { git init -q --bare "$FC/repo.git" && git -C "$FC/repo.git" config uploadpack.allowAnySHA1InWant true; }
+[ -d "$FC/repo.git" ] || { git init -q --bare "$FC/repo.git"; }
 ln -sfn "$FC/bin/fc-testnode" /usr/local/bin/fc-testnode
 ln -sfn "$FC/bin/fc-vm" /usr/local/bin/fc-vm   # fc-vm and fc-testnode are on PATH; the others run as /opt/firecracker/bin/<name>
 if ! cmp -s "$SRC/systemd/fc-net.service" /etc/systemd/system/fc-net.service; then
