@@ -110,7 +110,7 @@ counts, not a percentage of system security proved. See [MODEL.md](../../storage
 | vault.create_class | mutation | VaultPolicyClass: root_reaches_every_generation |
 | vault.cycle_secured_layer | mutation | VaultOrgPolicyClass: excluded_member_forward<br>VaultOrgPolicyClass: excluded_member_keeps_old |
 | vault.delete_orphan | mutation | **GAP** |
-| vault.extend_secured_layer | mutation | VaultOrgPolicyClass: late_joiner_history_full<br>VaultOrgPolicyClass: late_joiner_history_none |
+| vault.extend_secured_layer | mutation | VaultOrgPolicyClass: late_joiner_history_full |
 | vault.mint_secured_layer | mutation | VaultOrgPolicyClass: member_root_reaches_every_generation<br>VaultOrgPolicyClass: subset_non_member_excluded |
 | vault.revoke_class_factor | mutation | VaultPolicyClass: revoked_factor_excluded_forward<br>VaultPolicyClass: revoked_factor_keeps_old |
 

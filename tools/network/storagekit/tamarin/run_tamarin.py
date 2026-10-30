@@ -162,7 +162,6 @@ EXPECTATIONS = {
         "excluded_member_forward": "verified",
         "excluded_member_keeps_old": "verified",
         "late_joiner_history_full": "verified",
-        "late_joiner_history_none": "verified",
         "subset_non_member_excluded": "verified",
     },
     "VaultOrgPolicyClassNoMemberWrap.spthy": {
@@ -170,7 +169,6 @@ EXPECTATIONS = {
         "excluded_member_forward": "verified",
         "excluded_member_keeps_old": "verified",
         "late_joiner_history_full": "verified",
-        "late_joiner_history_none": "verified",
         "subset_non_member_excluded": "verified",
     },
     "VaultOrgPolicyClassNoReseal.spthy": {
@@ -178,7 +176,6 @@ EXPECTATIONS = {
         "excluded_member_forward": "falsified",
         "excluded_member_keeps_old": "verified",
         "late_joiner_history_full": "verified",
-        "late_joiner_history_none": "verified",
         "subset_non_member_excluded": "verified",
     },
     "VaultOrgPolicyClassNoHistory.spthy": {
@@ -186,17 +183,13 @@ EXPECTATIONS = {
         "excluded_member_forward": "verified",
         "excluded_member_keeps_old": "verified",
         "late_joiner_history_full": "falsified",
-        "late_joiner_history_none": "verified",
         "subset_non_member_excluded": "verified",
     },
-    # late_joiner_history_none falls too: it lets D collude with E, who
-    # holds a class key only once this calibration wraps E (theory header).
     "VaultOrgPolicyClassNoSubset.spthy": {
         "member_root_reaches_every_generation": "verified",
         "excluded_member_forward": "verified",
         "excluded_member_keeps_old": "verified",
         "late_joiner_history_full": "verified",
-        "late_joiner_history_none": "falsified",
         "subset_non_member_excluded": "falsified",
     },
     "VaultRootRotation.spthy": {

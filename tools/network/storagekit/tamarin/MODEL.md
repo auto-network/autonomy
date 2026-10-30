@@ -35,7 +35,7 @@ against.
 | `VaultOrgPolicyClassNoMemberWrap.spthy` | model 14 calibration A: **a remaining member's wrap deleted from the exclusion generation** | `member_root_reaches_every_generation` falsified, rest verified |
 | `VaultOrgPolicyClassNoReseal.spthy` | model 14 calibration B: **exclusion reuses the old class_key** | `excluded_member_forward` falsified, rest verified |
 | `VaultOrgPolicyClassNoHistory.spthy` | model 14 calibration C: **FULL admission wraps only the current class_key** | `late_joiner_history_full` falsified, rest verified |
-| `VaultOrgPolicyClassNoSubset.spthy` | model 14 calibration D: **class wrapped to every organization member** | `subset_non_member_excluded` (and `late_joiner_history_none`, see below) falsified, rest verified |
+| `VaultOrgPolicyClassNoSubset.spthy` | model 14 calibration D: **class wrapped to every organization member** | `subset_non_member_excluded` falsified, rest verified |
 | `VaultRootRotation.spthy` | model 9 green: personal-root rotation dual authority (bead auto-lythl) | all lemmas verified |
 | `VaultRootRotationNoCosign.spthy` | model 9 calibration A: **recovery co-signature check deleted** | `thief_cannot_rotate` falsified, rest verified |
 | `VaultRootRotationNoDeclaredPk.spthy` | model 9 calibration B: **recovery pk read from In() not the pinned declaration** | `thief_cannot_rotate` falsified, rest verified |
@@ -1065,7 +1065,8 @@ attribution defence into the record, which is unbuilt and not assumed.
 
 ## Model 14 — organization policy classes (`VaultOrgPolicyClass.spthy`)
 
-Bead auto-r2lpw.4; decision graph://52d41773-fb9 §5.2, §5.5, §5.6.
+Bead auto-r2lpw.4; decision graph://52d41773-fb9 §5.2, §5.5, §5.6,
+§5.7.
 Model 8 proves one person's classes; this model proves classes whose
 recipients are organization members. Each member has a personal root
 and an ORG persona class anchor sealed under it; the anchor derives the
@@ -1075,34 +1076,28 @@ wraps its class_key to the recipient of every class member and carries
 no personal-root anchor wrap, so every route to a class key is root →
 anchor record → recipient → wrap.
 
-Scenario, one class over five organization members: create {A, B}
-(g1) → write → exclude B (g2, fresh key to A) → write → admit C with
-history FULL (g2 re-wrapped to C, g1 wrapped to C) → admit D with
-history NONE (g3, fresh key to A, C, D) → write. E is an organization
-member never added to the class. Every record is Out when made, so a
+Scenario, one class (the secured layer of one audience, a secret
+group) over four organization members: create {A, B} (g1) → write →
+exclude B (g2, fresh key to A) → write → admit C with history FULL
+(g2 re-wrapped to C, g1 wrapped to C: `extend_class`, §5.5, §5.7) →
+write. E is an organization member never added to the audience. Every record is Out when made, so a
 revealed root is that member's full snapshot of both stores.
 
-Proved (green, 13 s, 6/6):
+Proved (green, 5/5):
 - **`member_root_reaches_every_generation`** (exists-trace) — with no
   root revealed, each member's own browser read (root → anchor →
   recipient → wrap → class key → CEK) opens every generation minted
-  while they are a class member: A g1–g3, B g1, C g2–g3, D g3.
+  while they are a class member: A g1–g2, B g1, C g2.
 - **`excluded_member_forward`** (MAIN, derived Dolev-Yao) — B's root,
-  even with E's, never yields the class key of g2 or g3 unless the root
-  of a member of that generation fell.
+  even with E's, never yields the class key of g2 unless the root of a
+  member of that generation fell.
 - **`excluded_member_keeps_old`** (exists-trace, deliberately) — the
   §5.6 future-only non-claim, and the vacuity guard for the MAIN
   premise: B's root alone opens what was sealed under g1.
 - **`late_joiner_history_full`** (exists-trace) — C's root alone opens
   content written under g1 and g2 before C's admission.
-- **`late_joiner_history_none`** — D's root, even with E's, never
-  yields the class key of g1 or g2.
 - **`subset_non_member_excluded`** — E's root never yields any class
-  key of the class unless a class member's root fell.
-
-The bead names one lemma `late_joiner_history`; it is two here because
-its FULL half is a reachability (exists-trace) claim and its NONE half
-a secrecy (all-traces) claim, which one Tamarin lemma cannot carry.
+  key of the audience unless an audience member's root fell.
 
 Four calibrations, each deleting one rule:
 - `VaultOrgPolicyClassNoMemberWrap.spthy` (A's wrap omitted from g2) →
@@ -1115,29 +1110,14 @@ Four calibrations, each deleting one rule:
   the current key) → `late_joiner_history_full` falsified: C reaches g2
   but nothing sealed before the exclusion.
 - `VaultOrgPolicyClassNoSubset.spthy` (g1 also wrapped to E) →
-  `subset_non_member_excluded` falsified in 10 steps. It also falsifies
-  `late_joiner_history_none`, by the same step: that lemma lets D
-  collude with E because E holds no class key, and here E does. The
-  harness expects both.
-
-**Design finding (calibration C).** The decision's §7.1 says "add
-appends a generation re-wrapping the same class key to one more
-recipient". Read literally, a FULL admission after an exclusion reaches
-the current generation only, not the generations the exclusion
-replaced, and so does not meet §5.5's FULL ("a new member reads
-everything the organization sealed before they joined"). §5.5's
-ancestor reach through bridges is the storage-generation chain
-(crib §6); the class-generation chain in §7.1 has no bridge. The green
-model therefore wraps every earlier generation's class key to a FULL
-joiner inside the admitter's ceremony; auto-189ri must do the same (or
-add a class-generation bridge) for the proof to describe the code.
+  `subset_non_member_excluded` falsified in 10 steps.
 
 Abstraction register:
 
 1. **HPKE seal → `aenc`**, for the anchor record, member wraps and the
    class → CEK seal; signatures (root-signed anchor record, persona-
-   signed class rows, the predecessor-chain check of §5.7) are not
-   modeled — class-change authority is auto-r2lpw.11 and its review is
+   signed class rows, the audience-fold validity check of §5.7
+   (auto-r2lpw.11)) are not modeled — class-change authority is auto-r2lpw.11 and its review is
    auto-r2lpw.5. The admitting and excluding member's `!Persona('A')`
    premises bind scope only.
 2. **Storage layer public.** The storage-state wrap around each sealed
@@ -1145,18 +1125,11 @@ Abstraction register:
    over-approximation of what any organization member holding the
    storage grants sees (S9: "C … gets only the still-sealed content
    key").
-3. **History NONE is a fresh generation.** auto-3s4sl defines NONE
-   causally (content whose write causally follows the admission). The
-   model mints g3 at D's admission; a concurrent writer still sealing
-   to g2 after it is allowed (`Write` takes any `!GenKey`), and D does
-   not read that content, matching the causal definition. "Since a
-   named generation" is not modeled; it is the FULL wraps from the
-   named generation onward.
-4. **The persona KEM key is not modeled.** §5.3's rule that the class
+3. **The persona KEM key is not modeled.** §5.3's rule that the class
    recipient is not the `PersonaKemCredential` key is a custody fact
    (the dashboard holds that key); with no wrap to it, nothing here
    could reach a class key through it.
-5. **Bounded scenario:** one class, three generations, one exclusion,
-   two admissions, five members (`Once*` restrictions; writes and reads
+4. **Bounded scenario:** one class, two generations, one exclusion,
+   one admission, four members (`Once*` restrictions; writes and reads
    repeat). Re-admission (M8), credential rotation and orphan deletion
    are out of scope.

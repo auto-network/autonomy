@@ -3,12 +3,10 @@
   wrapped to every organization member. Identical to
   VaultOrgPolicyClass.spthy except Create_Class also wraps generation
   1's key to E, an organization member never added to the class — the
-  class covers the organization, not the subset it names (§5.2).
+  class covers the organization, not the audience it names (§5.2).
 
   Expected: subset_non_member_excluded falsified — E's root opens the
-  generation-1 wrap. late_joiner_history_none falls with it, by the
-  same step: that lemma lets D collude with E because E holds no class
-  key, and here E does. Every other lemma must hold — E gains no key
+  generation-1 wrap. Every other lemma must hold — E gains no key
   minted after generation 1.
 */
 
@@ -33,8 +31,9 @@ rule Persona:
 restriction once_persona:
   "All x #i #j. OncePersona(x)@i & OncePersona(x)@j ==> #i = #j"
 
-/* Generation 1: a SUBSET class {A, B}. Fresh class key wrapped to the
-   two members' recipients; no anchor wrap; sealing public key out. */
+/* Generation 1: the secured layer of the audience {A, B}. Fresh class
+   key wrapped to the two members' recipients; no anchor wrap; sealing
+   public key out. */
 rule Create_Class:
   [ !Persona('A', ~rA, ~aA), !Persona('B', ~rB, ~aB), !Persona('E', ~rE, ~aE)
   , Fr(~k1) ]
@@ -69,29 +68,12 @@ rule Admit_C_Full:
   [ !Persona('A', ~rA, ~aA), !Persona('C', ~rC, ~aC)
   , !GenKey('g1', ~k1), !GenKey('g2', ~k2) ]
   --[ Admitted('C', 'full'), OnceAdmitC() ]->
-  [ !AdmittedC()
-  , Out(aenc(~k2, pk(recipientkey(~aC))))
+  [ Out(aenc(~k2, pk(recipientkey(~aC))))
   , Out(aenc(~k1, pk(recipientkey(~aC))))
   ]
 
 restriction once_admit_c:
   "All #i #j. OnceAdmitC()@i & OnceAdmitC()@j ==> #i = #j"
-
-/* Admit D with history scope NONE: a fresh generation 3 wrapped to the
-   current members (A, C) and D; no earlier key is wrapped to D. */
-rule Admit_D_None:
-  [ !Persona('A', ~rA, ~aA), !Persona('C', ~rC, ~aC)
-  , !Persona('D', ~rD, ~aD), !AdmittedC(), !GenKey('g2', ~k2), Fr(~k3) ]
-  --[ GenMinted('g3', ~k3), Admitted('D', 'none'), OnceAdmitD() ]->
-  [ !GenKey('g3', ~k3)
-  , Out(aenc(~k3, pk(recipientkey(~aA))))
-  , Out(aenc(~k3, pk(recipientkey(~aC))))
-  , Out(aenc(~k3, pk(recipientkey(~aD))))
-  , Out(pk(sealkey(~k3)))
-  ]
-
-restriction once_admit_d:
-  "All #i #j. OnceAdmitD()@i & OnceAdmitD()@j ==> #i = #j"
 
 /* A write under any generation: seal a fresh CEK to the generation's
    public sealing key (seal_cek — needs no secret, §5.8). */
@@ -124,15 +106,14 @@ rule Reveal_Root:
 
 /* The whole scenario runs, and each member reads through their own
    root every generation minted while they are a class member: A reads
-   g1, g2 and g3; B reads g1; C reads g2 and g3; D reads g3. */
+   g1 and g2; B reads g1; C reads g2. */
 lemma member_root_reaches_every_generation:
   exists-trace
-  "Ex c1 c2 c3 #w1 #w2 #w3 #a1 #a2 #a3 #b1 #cc2 #cc3 #d3.
-      Wrote('g1', c1)@w1 & Wrote('g2', c2)@w2 & Wrote('g3', c3)@w3
-    & MemberRead('A', c1)@a1 & MemberRead('A', c2)@a2 & MemberRead('A', c3)@a3
+  "Ex c1 c2 #w1 #w2 #a1 #a2 #b1 #cc2.
+      Wrote('g1', c1)@w1 & Wrote('g2', c2)@w2
+    & MemberRead('A', c1)@a1 & MemberRead('A', c2)@a2
     & MemberRead('B', c1)@b1
-    & MemberRead('C', c2)@cc2 & MemberRead('C', c3)@cc3
-    & MemberRead('D', c3)@d3
+    & MemberRead('C', c2)@cc2
     & not(Ex x #r. RevealedRoot(x)@r)"
 
 /* Forward exclusion: B, excluded at g2, never learns the class key of
@@ -144,8 +125,7 @@ lemma excluded_member_forward:
         GenMinted(g, k)@m & not(g = 'g1')
       & RevealedRoot('B')@r & K(k)@x
       & not(Ex #q. RevealedRoot('A')@q)
-      & not(Ex #q. RevealedRoot('C')@q)
-      & not(Ex #q. RevealedRoot('D')@q))"
+      & not(Ex #q. RevealedRoot('C')@q))"
 
 /* The future-only non-claim (§5.6, crib §18), stated so it stays
    stated, and the vacuity guard for excluded_member_forward: B's root
@@ -167,19 +147,8 @@ lemma late_joiner_history_full:
     & RevealedRoot('C')@r & K(c1)@x1 & K(c2)@x2
     & not(Ex y #q. RevealedRoot(y)@q & not(y = 'C'))"
 
-/* History scope NONE: D never learns the class key of any generation
-   minted before D's admission (g1, g2), even together with the root of
-   E, unless the root of a member holding that key also fell. */
-lemma late_joiner_history_none:
-  "not(Ex g k #m #r #x.
-        GenMinted(g, k)@m & not(g = 'g3')
-      & RevealedRoot('D')@r & K(k)@x
-      & not(Ex #q. RevealedRoot('A')@q)
-      & not(Ex #q. RevealedRoot('B')@q)
-      & not(Ex #q. RevealedRoot('C')@q))"
-
-/* Subset class: E, an organization member never added to the class,
-   never learns any of its class keys, unless a class member's root
+/* Secret group / audience: E, an organization member never added to
+   the audience, never learns any of its class keys, unless a class member's root
    fell. */
 lemma subset_non_member_excluded:
   "not(Ex g k #m #r #x.
@@ -187,7 +156,6 @@ lemma subset_non_member_excluded:
       & RevealedRoot('E')@r & K(k)@x
       & not(Ex #q. RevealedRoot('A')@q)
       & not(Ex #q. RevealedRoot('B')@q)
-      & not(Ex #q. RevealedRoot('C')@q)
-      & not(Ex #q. RevealedRoot('D')@q))"
+      & not(Ex #q. RevealedRoot('C')@q))"
 
 end

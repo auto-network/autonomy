@@ -3982,11 +3982,6 @@
           "framework": "tamarin",
           "lemma": "late_joiner_history_full",
           "theory": "VaultOrgPolicyClass"
-        },
-        {
-          "framework": "tamarin",
-          "lemma": "late_joiner_history_none",
-          "theory": "VaultOrgPolicyClass"
         }
       ],
       "source": {

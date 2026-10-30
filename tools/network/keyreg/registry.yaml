@@ -1465,7 +1465,6 @@ mutations:
       (graph://52d41773-fb9 §5.5, §7.2 flows 5 and 7).
     proofs:
       - {framework: tamarin, theory: VaultOrgPolicyClass, lemma: late_joiner_history_full}
-      - {framework: tamarin, theory: VaultOrgPolicyClass, lemma: late_joiner_history_none}
 
   vault.cycle_secured_layer:
     status: designed
