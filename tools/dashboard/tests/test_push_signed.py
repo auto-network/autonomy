@@ -17,7 +17,7 @@ from agents.capabilities.github.service import GithubCredentialError
 from tools.dashboard import commit_verify
 from tools.dashboard import push_signed as ps
 
-TOKEN = "ghp_TESTTOKENtesttokenTESTTOKENtesttoken12"
+TOKEN = "test-token-value-not-a-github-token"
 #: A policy that pushes signed commits and allows replacing a remote branch.
 POLICY = {"profile": "test", "push_requirement": "required",
           "signature_requirement": "signoff_and_gpg", "ref_update_permissions": "direct_target_allowed"}
