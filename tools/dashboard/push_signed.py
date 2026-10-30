@@ -140,12 +140,12 @@ def push_signed(session: str, repo: str, branch: str, expect: str | None = None,
     if not org:
         raise Refused(f"the organization of session {session!r} could not be determined")
     policy = policy_for(session, slug, org)
-    profile = policy.get("profile", "custom")
-    if policy.get("push_requirement") == "forbidden":
+    profile = policy["profile"]
+    if policy["push_requirement"] == "forbidden":
         raise Refused(f"the workspace's commit policy ({profile}) forbids pushing")
     shas = _new_commits(clone, head)
     verified = []
-    if _requires_gpg(str(policy.get("signature_requirement", "none"))):
+    if _requires_gpg(policy["signature_requirement"]):
         verified = _verify(clone, shas, org)
 
     rc, before, _ = _git(clone, "rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{branch}")
@@ -153,7 +153,7 @@ def push_signed(session: str, repo: str, branch: str, expect: str | None = None,
     fast_forward = before is None or _git(clone, "merge-base", "--is-ancestor", before, head)[0] == 0
     if expect is not None and not (before and len(expect) >= 7 and before.startswith(expect.lower())):
         raise Refused(f"the remote branch is at {before or '(absent)'}, not the expected {expect}")
-    if not fast_forward and policy.get("ref_update_permissions") == "fast_forward_only":
+    if not fast_forward and policy["ref_update_permissions"] == "fast_forward_only":
         raise Refused(f"non-fast-forward: the remote branch is at {before}, which {head[:12]} does not "
                       f"contain; the workspace's commit policy ({profile}) allows fast-forward "
                       f"updates only")
@@ -179,4 +179,4 @@ def push_signed(session: str, repo: str, branch: str, expect: str | None = None,
                 session, repo, branch, (before or "new")[:12], head[:12], len(shas),
                 len(verified), org)
     return {"pushed": True, "branch": branch, "remote_sha_before": before,
-            "remote_sha_after": head, "commits": verified}
+            "remote_sha_after": head, "commits": verified or [{"sha": s} for s in shas]}

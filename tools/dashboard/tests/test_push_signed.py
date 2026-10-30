@@ -177,7 +177,21 @@ def test_policy_without_gpg_pushes_unverified(w, monkeypatch):
         w.policy["signature_requirement"] = requirement
         (bad,) = w.branch(f"feat-{requirement}", "BAD unsigned")
         res = w.push(f"feat-{requirement}")
-        assert res["pushed"] and res["commits"] == [] and w.remote_sha(f"feat-{requirement}") == bad
+        assert res["pushed"] and res["commits"] == [{"sha": bad}]
+        assert w.remote_sha(f"feat-{requirement}") == bad
+
+
+@pytest.mark.parametrize("field", ["profile", "push_requirement", "signature_requirement",
+                                   "ref_update_permissions"])
+def test_policy_missing_a_field_fails_loudly(w, field):
+    """A malformed policy raises; it never falls through to a push."""
+    (a,) = w.branch("feat", "one")
+    w.push("feat")
+    w.branch("feat", "rewritten", start=w.main0)   # non-ff: every field is read
+    del w.policy[field]
+    with pytest.raises(KeyError):
+        w.push("feat", expect=a)
+    assert w.remote_sha("feat") == a
 
 
 def test_no_registered_key_is_a_refusal(w, monkeypatch):
