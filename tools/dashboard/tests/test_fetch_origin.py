@@ -18,7 +18,7 @@ from agents.session_launcher import github_redirect_env
 from tools.dashboard import fetch_origin as fo
 from tools.dashboard import push_signed as ps
 
-TOKEN = "ghp_TESTTOKENtesttokenTESTTOKENtesttoken12"
+TOKEN = "test-token-value-not-a-github-token"
 SESSION = "auto-1026-000002"
 ENV = {**os.environ, "GIT_AUTHOR_NAME": "T", "GIT_AUTHOR_EMAIL": "t@example.test",
        "GIT_COMMITTER_NAME": "T", "GIT_COMMITTER_EMAIL": "t@example.test",

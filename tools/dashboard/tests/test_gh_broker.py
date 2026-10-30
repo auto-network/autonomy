@@ -13,7 +13,7 @@ import pytest
 from agents.capabilities.github.service import GithubCredentialError
 from tools.dashboard import gh_broker as gb
 
-TOKEN = "ghp_TESTTOKENtesttokenTESTTOKENtesttoken12"
+TOKEN = "test-token-value-not-a-github-token"
 SESSION = "auto-1026-000005"
 ENV = {**os.environ, "GIT_AUTHOR_NAME": "T", "GIT_AUTHOR_EMAIL": "t@example.test",
        "GIT_COMMITTER_NAME": "T", "GIT_COMMITTER_EMAIL": "t@example.test",
