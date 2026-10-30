@@ -468,12 +468,27 @@ def attach_vault_subparser(sub) -> None:
     p_vault = sub.add_parser(
         "vault",
         help="Credentials: one verb layer over the audited and secured tiers",
+        description=(
+            "Credentials: one verb layer over the audited and secured tiers. "
+            "Pick the verb by who holds the secret: 'seal' when this process "
+            "already has the value (a file, a descriptor, or a terminal); "
+            "'request' when the operator has it (for example a token they just "
+            "created) -- it raises a Central prompt where they enter it, so "
+            "the value never passes through this session."
+        ),
     )
     vault_sub = p_vault.add_subparsers(dest="vault_subcmd", required=True)
 
     p_seal = vault_sub.add_parser(
         "seal",
         help="Seal a secret; the tier is a single flag, the secret never on argv",
+        description=(
+            "Seal a secret this process already holds; the tier is a single "
+            "flag and the secret is never on argv. If the operator holds the "
+            "value instead (for example a token they just created), use "
+            "'graph vault request <name>': it raises a Central prompt where "
+            "they enter it. --prompt needs an interactive terminal."
+        ),
     )
     p_seal.add_argument("name", help="Stable credential name (no org prefix)")
     _add_scope(p_seal)
@@ -500,7 +515,8 @@ def attach_vault_subparser(sub) -> None:
     )
     secret.add_argument(
         "--prompt", dest="secret_prompt", action="store_true",
-        help="read one hidden line interactively",
+        help="read one hidden line interactively (needs a terminal; for the "
+             "operator to enter a value, use 'graph vault request')",
     )
     p_seal.set_defaults(func=cmd_vault_seal)
 
