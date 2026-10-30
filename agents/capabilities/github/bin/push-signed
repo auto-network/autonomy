@@ -3,11 +3,12 @@
 
 Ask this session's dashboard to push <branch> of the current repository to
 GitHub (auto-ng9on). The session holds no GitHub credential: the dashboard
-verifies that every commit not yet on the remote carries the organization's
-registered signature, then pushes with the member's own token. It refuses,
-naming each commit, when any is unsigned, signed by another key, or altered;
-it refuses the default branch; and it refuses a non-fast-forward unless
---expect names the remote commit being replaced and the remote is still there.
+pushes with the member's own token, as the workspace's commit policy allows.
+When the policy requires a signature, every commit not on origin's tracking
+refs must carry the organization's registered signature; it refuses, naming
+each commit, when any is unsigned, signed by another key, or altered. It
+refuses the default branch, and a non-fast-forward unless the policy allows
+replacing and --expect names the remote commit being replaced.
 
 Exit 0 when pushed, 1 when refused, 2 on any other failure.
 """

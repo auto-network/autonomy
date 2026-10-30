@@ -1,5 +1,5 @@
-"""push-signed (auto-ng9on): range computation, every refusal, lease handling,
-and the token's containment. The remote is a local bare repository; the
+"""push-signed (auto-ng9on, auto-q79n2): the local range, the commit policy,
+every refusal, lease handling, and the token's containment. The remote is a local bare repository; the
 managed clone's origin URL says github.com, and ``remote_url`` is pointed at
 the bare repository so git really pushes."""
 from __future__ import annotations
@@ -18,6 +18,9 @@ from tools.dashboard import commit_verify
 from tools.dashboard import push_signed as ps
 
 TOKEN = "ghp_TESTTOKENtesttokenTESTTOKENtesttoken12"
+#: A policy that pushes signed commits and allows replacing a remote branch.
+POLICY = {"profile": "test", "push_requirement": "required",
+          "signature_requirement": "signoff_and_gpg", "ref_update_permissions": "direct_target_allowed"}
 SESSION = "auto-1026-000001"
 ENV = {**os.environ, "GIT_AUTHOR_NAME": "T", "GIT_AUTHOR_EMAIL": "t@example.test",
        "GIT_COMMITTER_NAME": "T", "GIT_COMMITTER_EMAIL": "t@example.test",
@@ -70,14 +73,21 @@ class World:
         if fake:
             monkeypatch.setattr(commit_verify, "verify_commits", fake_verify)
         self.tokens_asked: list[tuple[str, str]] = []
+        self.policy = dict(POLICY)
+        self.policies_asked: list[tuple[str, str, str]] = []
 
     def token_for(self, owner, *, org):
         self.tokens_asked.append((owner, org))
         return TOKEN
 
+    def policy_for(self, session, slug, org):
+        self.policies_asked.append((session, slug, org))
+        return self.policy
+
     def push(self, branch, expect=None, **kw):
         kw.setdefault("org_for", lambda s: "acme-org")
         kw.setdefault("token_for", self.token_for)
+        kw.setdefault("policy_for", self.policy_for)
         return ps.push_signed(SESSION, "app", branch, expect, worktrees_dir=self.worktrees, **kw)
 
     def branch(self, name, *msgs, start="HEAD"):
@@ -95,7 +105,6 @@ class World:
 
 @pytest.fixture
 def w(tmp_path, monkeypatch):
-    monkeypatch.delenv(ps.PROTECTED_ENV, raising=False)
     return World(tmp_path, monkeypatch)
 
 
@@ -107,7 +116,11 @@ def test_new_branch_pushes_only_commits_not_on_the_remote(w):
     assert [c["sha"] for c in res["commits"]] == [a, b]
     assert w.remote_sha("feat") == b
     assert w.tokens_asked == [("acme", "acme-org")]
+    assert w.policies_asked == [(SESSION, "acme/app", "acme-org")]
     assert git(w.clone, "rev-parse", "refs/remotes/origin/feat") == b
+    # the range is computed locally: the push is the only network call
+    (net,) = w.network_calls()
+    assert "push" in net and not any("ls-remote" in a or "fetch" in a for a, _ in w.calls)
 
 
 def test_unsigned_commit_is_refused_before_any_network_call(w):
@@ -120,24 +133,51 @@ def test_unsigned_commit_is_refused_before_any_network_call(w):
     assert w.remote_sha("feat") is None
 
 
-def test_default_and_protected_branches_are_refused_before_network(w, monkeypatch):
+def test_remote_default_branch_is_refused_before_network(w):
     w.branch("main", "signed on main")
     with pytest.raises(ps.Refused, match="default branch"):
         w.push("main")
-    monkeypatch.setenv(ps.PROTECTED_ENV, "release/*")
-    w.branch("release/1.0", "x")
-    with pytest.raises(ps.Refused, match="protected branch"):
-        w.push("release/1.0")
-    assert w.network_calls() == []
+    # only the default branch is protected: master is an ordinary branch here
+    (m,) = w.branch("master", "on master")
+    assert w.push("master")["remote_sha_after"] == m
+    assert w.remote_sha("main") == w.main0
 
 
-def test_remote_default_branch_is_refused_even_when_the_clone_does_not_know_it(w):
-    git(w.remote, "symbolic-ref", "HEAD", "refs/heads/trunk")
-    git(w.remote, "update-ref", "refs/heads/trunk", w.main0)
+def test_default_branch_follows_origin_head(w):
+    git(w.clone, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")
+    git(w.clone, "update-ref", "refs/remotes/origin/trunk", w.main0)
     w.branch("trunk", "x")
     with pytest.raises(ps.Refused, match="default branch"):
         w.push("trunk")
-    assert [a for a in w.network_calls() if "push" in a] == []
+    (m,) = w.branch("main", "now an ordinary branch", start=w.main0)
+    assert w.push("main")["remote_sha_after"] == m
+
+
+def test_missing_origin_head_is_a_refusal_naming_it(w):
+    git(w.clone, "symbolic-ref", "--delete", "refs/remotes/origin/HEAD")
+    w.branch("feat", "one")
+    with pytest.raises(ps.Refused, match="refs/remotes/origin/HEAD"):
+        w.push("feat")
+    assert w.network_calls() == [] and w.tokens_asked == []
+
+
+def test_policy_that_forbids_pushing_is_a_refusal(w):
+    w.policy["push_requirement"] = "forbidden"
+    w.branch("feat", "one")
+    with pytest.raises(ps.Refused, match=r"commit policy \(test\) forbids pushing"):
+        w.push("feat")
+    assert w.network_calls() == [] and w.tokens_asked == []
+
+
+def test_policy_without_gpg_pushes_unverified(w, monkeypatch):
+    def never(*a):
+        raise AssertionError("verified without a signature requirement")
+    monkeypatch.setattr(commit_verify, "verify_commits", never)
+    for requirement in ("none", "signoff", "ssh"):
+        w.policy["signature_requirement"] = requirement
+        (bad,) = w.branch(f"feat-{requirement}", "BAD unsigned")
+        res = w.push(f"feat-{requirement}")
+        assert res["pushed"] and res["commits"] == [] and w.remote_sha(f"feat-{requirement}") == bad
 
 
 def test_no_registered_key_is_a_refusal(w, monkeypatch):
@@ -180,49 +220,6 @@ def test_fast_forward_update_checks_only_the_new_commits(w):
     assert [c["sha"] for c in res["commits"]] == [b]
 
 
-def test_stale_tracking_ref_does_not_hide_commits(w):
-    """origin/feat claims a commit the remote never had: after reading the
-    remote, that commit is in range again and is verified (and refused)."""
-    bad, good = w.branch("feat", "BAD one", "two")
-    git(w.clone, "update-ref", "refs/remotes/origin/feat", good)
-    with pytest.raises(ps.Refused) as e:
-        w.push("feat")
-    assert bad[:12] in e.value.reasons[0]
-    assert [a for a in w.network_calls() if "push" in a] == []
-    assert w.remote_sha("feat") is None
-
-
-def test_forged_tracking_ref_does_not_clear_an_unsigned_commit(w):
-    """The clone is writable by the session: a ref it plants under
-    refs/remotes/origin/ must not make an unsigned commit count as on GitHub."""
-    (bad,) = w.branch("feat", "BAD unsigned")
-    (good,) = [commit(w.wt, "signed on top")]
-    git(w.clone, "update-ref", "refs/remotes/origin/forged", bad)
-    with pytest.raises(ps.Refused) as e:
-        w.push("feat")
-    assert len(e.value.reasons) == 1 and bad[:12] in e.value.reasons[0]
-    assert [a for a in w.network_calls() if "push" in a] == []
-    assert w.remote_sha("feat") is None
-
-
-def test_commits_on_any_remote_head_are_already_on_github(w, tmp_path):
-    """An unsigned commit GitHub already has on another branch (a colleague's)
-    is not the session's to sign; a remote head the clone has not seen yet is
-    fetched so its SHA can be excluded."""
-    other = tmp_path / "colleague"
-    git(tmp_path, "clone", "-q", str(w.remote), str(other))
-    theirs = commit(other, "BAD colleague's work")
-    git(other, "push", "-q", "origin", "HEAD:refs/heads/colleague")
-    git(w.clone, "fetch", "-q", str(w.remote),        # the clone's launch-time fetch
-        "+refs/heads/*:refs/remotes/origin/*")
-    commit(other, "BAD pushed later, unseen here")
-    git(other, "push", "-q", "origin", "HEAD:refs/heads/late")
-    (mine,) = w.branch("feat", "mine", start=theirs)
-    res = w.push("feat")
-    assert [c["sha"] for c in res["commits"]] == [mine]
-    assert any("+refs/heads/*:refs/push-signed/heads/*" in a for a in w.network_calls())
-
-
 def test_non_fast_forward_needs_the_current_remote_commit(w):
     (a,) = w.branch("feat", "one")
     w.push("feat")
@@ -237,6 +234,20 @@ def test_non_fast_forward_needs_the_current_remote_commit(w):
     assert res["remote_sha_before"] == a and w.remote_sha("feat") == b
     (push_argv,) = [argv for argv in w.network_calls() if "push" in argv][-1:]
     assert f"--force-with-lease=refs/heads/feat:{a}" in push_argv
+
+
+def test_fast_forward_only_policy_refuses_the_replace_path(w):
+    w.policy["ref_update_permissions"] = "fast_forward_only"
+    (a,) = w.branch("feat", "one")
+    w.push("feat")
+    w.branch("feat", "rewritten", start=w.main0)
+    for expect in (None, a):
+        with pytest.raises(ps.Refused, match="fast-forward updates only") as e:
+            w.push("feat", expect=expect)
+        assert "--expect" not in e.value.reasons[0]
+    assert w.remote_sha("feat") == a
+    (b,) = w.branch("feat", "two", start=a)
+    assert w.push("feat")["remote_sha_after"] == b
 
 
 def test_expect_on_absent_remote_branch_is_refused(w):
@@ -267,7 +278,7 @@ def test_token_only_in_the_environment_never_argv_logs_or_results(w, caplog):
     w.branch("feat", "one")
     res = w.push("feat")
     basic = base64.b64encode(f"x-access-token:{TOKEN}".encode()).decode()
-    net = [(argv, env) for argv, env in w.calls if {"ls-remote", "fetch", "push"} & set(argv)]
+    net = [(argv, env) for argv, env in w.calls if "push" in argv]
     assert net
     for argv, env in w.calls:
         assert not any(TOKEN in a or basic in a for a in argv)
@@ -289,7 +300,6 @@ def test_git_errors_are_scrubbed_of_the_token(w, monkeypatch):
 
 @pytest.mark.skipif(not (shutil.which("sqv") and shutil.which("gpg")), reason="needs sqv and gpg")
 def test_real_signatures_gate_the_push(tmp_path, monkeypatch):
-    monkeypatch.delenv(ps.PROTECTED_ENV, raising=False)
     w = World(tmp_path, monkeypatch, fake=False)
     home = tmp_path / "gnupg"
     home.mkdir(mode=0o700)

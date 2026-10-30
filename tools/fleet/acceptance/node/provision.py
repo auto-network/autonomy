@@ -14,7 +14,10 @@ and Settings; the output names entries, never values.
   ACC_DUMMY_SSH_KEY     a throwaway SSH private key -> audited acceptance-dummy-ssh (personal)
 
 It adds sandbox-app-org, the sandbox workspace owned by the autonomy
-organization, where the push checks (S2-S4) run their sessions. It also adds
+organization, where the push checks (S2-S4) run their sessions, with the
+Anchore workspaces' commit policy (enterprise.signed-pr-no-issue: pushing
+required, GPG signature required, fast-forward only), which push-signed
+follows. It also adds
 the autonomy-sandbox row of autonomy.github.credential#1 and a
 second workspace, sandbox-app-cred, configured the way the Anchore workspaces
 are: GH_TOKEN from an audited vault entry and an SSH key from a vault link into
@@ -89,16 +92,22 @@ def main():
         "repos": [{"host": "github.com", "repo": "autonomy-sandbox/sandbox-app",
                    "mount": "/workspace/sandbox-app", "writable": True}],
     }, ORG))
+    must("commit policy " + PUSH_WS, setting("autonomy.commit.policy", 1, "workspace:" + PUSH_WS, {
+        "workspace_id": PUSH_WS, "applies_to": "workspace",
+        "profile": "enterprise.signed-pr-no-issue", "override_mode": "none",
+    }, ORG))
     # Read back through the product's readers, so a write that did not take is seen here.
     from tools.dashboard.commit_verify import trusted_key
     from agents.capabilities.github.service import github_credential_entry
     from agents.workspace_settings import get_workspace
+    from tools.graph.commit_policy import resolve_commit_policy
     checks = {
         "signing_key_row_present": bool(trusted_key(ORG)),
         "github_credential_entry": github_credential_entry("autonomy-sandbox", org=ORG),
         "cred_workspace_env": dict(get_workspace(CRED_WS).env or {}),
         "cred_workspace_vault_links": [l.key for l in get_workspace(CRED_WS).vault_links],
         "push_workspace_org": get_workspace(PUSH_WS).graph_project,
+        "push_workspace_policy": resolve_commit_policy(workspace_id=PUSH_WS, org=ORG).profile,
     }
     print(json.dumps({"ok": True, "steps": steps, "readback": checks, "at": time.time()}, default=str))
 

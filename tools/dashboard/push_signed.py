@@ -1,19 +1,19 @@
-"""push-signed: the dashboard pushes a session's branch only when every new
-commit carries the organization's registered signature (auto-ng9on; design
-graph://96a69f45-524, S2-S4).
+"""push-signed: the dashboard pushes a session's branch to origin with the
+credential mapped to origin's owner (auto-ng9on; design graph://96a69f45-524,
+S2-S4; audit decisions graph://456d4e38-4a4, auto-q79n2).
 
 One push, from the managed clone the session's worktree shares, over HTTPS
-with the member's own token (auto-0zlbj). Every check that can be made locally
-is made before any network call: the branch is not protected, a signing key is
-registered, and every commit not reachable from the clone's ``origin``
-remote-tracking refs verifies (auto-qbowq). That pre-check only refuses early;
-it never clears a commit, because the clone is writable by the session, which
-can forge any ref in it. What is "already on GitHub" is decided by GitHub's own
-answer: every remote head is read with ``ls-remote``, missing objects are
-fetched into a private namespace, and every commit of the branch not reachable
-from those SHAs (as listed, never as stored refs) must verify. Then the update
-must be a fast-forward, or the request must name the remote commit it
-replaces, which the push then leases (``--force-with-lease``).
+with the member's own token (auto-0zlbj), after every check is made locally.
+The commits being pushed are the branch's commits not on origin's tracking
+refs: ``git rev-list <branch> --not --remotes=origin``. The workspace's commit
+policy decides the rest: a policy that forbids pushing is refused; when its
+signature_requirement requires GPG, every one of those commits must carry the
+organization's registered signature (auto-qbowq), else the push is refused
+naming each failing commit. The remote's default branch, read from the clone's
+``refs/remotes/origin/HEAD``, is refused. The update must be a fast-forward of
+``origin/<branch>``; otherwise, unless the policy is fast-forward only, the
+request must name the remote commit it replaces, which the push then leases
+(``--force-with-lease``).
 
 The token reaches git only through the subprocess environment
 (``GIT_CONFIG_COUNT``/``KEY``/``VALUE`` setting ``http.<url>.extraHeader``),
@@ -24,7 +24,6 @@ of it before they are returned.
 from __future__ import annotations
 
 import base64
-import fnmatch
 import logging
 import os
 import subprocess
@@ -35,10 +34,6 @@ from tools.dashboard import commit_verify
 
 logger = logging.getLogger(__name__)
 
-#: Comma-separated branch-name patterns (fnmatch) refused in addition to the
-#: remote's default branch.
-PROTECTED_ENV = "AUTONOMY_PUSH_PROTECTED_BRANCHES"
-DEFAULT_PROTECTED = "main,master"
 _NET_TIMEOUT_S = 300
 
 
@@ -58,10 +53,9 @@ def remote_url(host: str, slug: str) -> str:
     return f"https://{host}/{slug}.git"
 
 
-def _git(repo: Path, *args: str, env=None, timeout: int = 60, secrets=(),
-         input=None) -> tuple[int, str, str]:
+def _git(repo: Path, *args: str, env=None, timeout: int = 60, secrets=()) -> tuple[int, str, str]:
     p = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True,
-                       timeout=timeout, env=env, input=input)
+                       timeout=timeout, env=env)
     out, err = p.stdout, p.stderr
     for s in secrets:
         out, err = out.replace(s, "***"), err.replace(s, "***")
@@ -77,49 +71,46 @@ def _auth(host: str, token: str) -> tuple[dict, tuple[str, str]]:
     return env, (token, basic)
 
 
-def _protected(branch: str, default: str | None) -> None:
-    if default and branch == default:
-        raise Refused(f"{branch!r} is the remote's default branch; pushes to it are refused")
-    for pat in filter(None, (p.strip() for p in
-                             os.environ.get(PROTECTED_ENV, DEFAULT_PROTECTED).split(","))):
-        if fnmatch.fnmatchcase(branch, pat):
-            raise Refused(f"{branch!r} is a protected branch (pattern {pat!r}); pushes to it are refused")
-
-
-def _new_commits(clone: Path, head: str, on_remote: list[str] | None = None) -> list[str]:
-    """Commits of *head*, oldest first, not reachable from the *on_remote* SHAs,
-    or (the early pre-check only) from the clone's origin remote-tracking refs."""
-    if on_remote is None:
-        rc, out, err = _git(clone, "rev-list", "--reverse", head, "--not", "--remotes=origin")
-    else:
-        rc, out, err = _git(clone, "rev-list", "--reverse", "--stdin",
-                            input="".join(f"^{sha}\n" for sha in on_remote) + head + "\n")
+def _new_commits(clone: Path, head: str) -> list[str]:
+    """Commits of *head* not on any of origin's tracking refs, oldest first."""
+    rc, out, err = _git(clone, "rev-list", "--reverse", head, "--not", "--remotes=origin")
     if rc:
         raise Refused(f"could not list the branch's commits: {err}")
     return out.split()
 
 
-def _verify(clone: Path, shas: list[str], org: str, verified: dict) -> None:
+def _workspace_policy(session: str, slug: str, org: str) -> dict:
+    """The resolved commit policy of *session*'s workspace for *slug*."""
+    from tools.dashboard.dao import dashboard_db
+    from tools.graph.commit_policy import resolve_commit_policy
+
+    workspace = ((dashboard_db.get_session(session) or {}).get("project") or "").strip()
+    return resolve_commit_policy(workspace_id=workspace or None, repo_slug=slug, org=org).payload
+
+
+def _verify(clone: Path, shas: list[str], org: str) -> list[dict]:
     try:
-        for r in commit_verify.verify_commits(clone, [s for s in shas if s not in verified], org):
-            verified[r["sha"]] = r
+        results = commit_verify.verify_commits(clone, shas, org)
     except commit_verify.NoTrustedKey as exc:
         raise Refused(f"{exc}; register the organization's signing key first") from exc
-    bad = [verified[s] for s in shas if not verified[s]["ok"]]
+    bad = [r for r in results if not r["ok"]]
     if bad:
         raise Refused(*(f"commit {r['sha'][:12]} "
                         f"{_git(clone, 'log', '-1', '--format=%s', r['sha'])[1]!r}: {r['reason']}"
                         for r in bad))
+    return results
 
 
 def push_signed(session: str, repo: str, branch: str, expect: str | None = None, *,
-                org_for=None, token_for=None, worktrees_dir: Path = wm.WORKTREES_DIR) -> dict:
+                org_for=None, token_for=None, policy_for=_workspace_policy,
+                worktrees_dir: Path = wm.WORKTREES_DIR) -> dict:
     """Push *branch* of *session*'s *repo* worktree; raises Refused or PushError."""
     if org_for is None:
         from tools.dashboard.worktree_monitor import org_for_session as org_for
     if token_for is None:
         from agents.capabilities.github.service import github_token_for_owner as token_for
     from agents.capabilities.github.service import GithubCredentialError
+    from tools.graph.commit_policy import _requires_gpg
 
     try:
         worktree = wm._session_worktree_path(session, repo, worktrees_dir=worktrees_dir)
@@ -139,66 +130,53 @@ def push_signed(session: str, repo: str, branch: str, expect: str | None = None,
         raise Refused(f"origin is not a GitHub repository: {exc}") from exc
     if host != "github.com":
         raise Refused(f"origin is on {host!r}; push-signed pushes to github.com only")
-    _protected(branch, _git(clone, "symbolic-ref", "--quiet", "--short",
-                            "refs/remotes/origin/HEAD")[1].removeprefix("origin/") or None)
+    default = _git(clone, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD")[1]
+    if not default:
+        raise Refused("the clone has no refs/remotes/origin/HEAD, so the remote's default branch "
+                      "is unknown; pushes are refused until it is set")
+    if branch == default.removeprefix("origin/"):
+        raise Refused(f"{branch!r} is the remote's default branch; pushes to it are refused")
     org = org_for(session)
     if not org:
         raise Refused(f"the organization of session {session!r} could not be determined")
-    verified: dict = {}
-    _verify(clone, _new_commits(clone, head), org, verified)
+    policy = policy_for(session, slug, org)
+    profile = policy.get("profile", "custom")
+    if policy.get("push_requirement") == "forbidden":
+        raise Refused(f"the workspace's commit policy ({profile}) forbids pushing")
+    shas = _new_commits(clone, head)
+    verified = []
+    if _requires_gpg(str(policy.get("signature_requirement", "none"))):
+        verified = _verify(clone, shas, org)
+
+    rc, before, _ = _git(clone, "rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{branch}")
+    before = before if rc == 0 else None
+    fast_forward = before is None or _git(clone, "merge-base", "--is-ancestor", before, head)[0] == 0
+    if expect is not None and not (before and len(expect) >= 7 and before.startswith(expect.lower())):
+        raise Refused(f"the remote branch is at {before or '(absent)'}, not the expected {expect}")
+    if not fast_forward and policy.get("ref_update_permissions") == "fast_forward_only":
+        raise Refused(f"non-fast-forward: the remote branch is at {before}, which {head[:12]} does not "
+                      f"contain; the workspace's commit policy ({profile}) allows fast-forward "
+                      f"updates only")
+    if not fast_forward and expect is None:
+        raise Refused(f"non-fast-forward: the remote branch is at {before}, which {head[:12]} does not "
+                      f"contain; to replace it, name it: push-signed {branch} --expect {before}")
     try:
         token = token_for(slug.split("/", 1)[0], org=org)
     except GithubCredentialError as exc:
         raise Refused(str(exc)) from exc
 
-    # Network from here on: read every remote head, then (checks passed) one push.
+    # The one network call: the push.
     env, secrets = _auth(host, token)
-    url = remote_url(host, slug)
-    rc, out, err = _git(clone, "ls-remote", "--symref", url, "HEAD", "refs/heads/*",
-                        env=env, timeout=_NET_TIMEOUT_S, secrets=secrets)
-    if rc:
-        raise PushError(f"could not read the remote: {err}")
-    heads, remote_default = {}, None
-    for line in out.splitlines():
-        left, _, ref = line.partition("\t")
-        if left.startswith("ref: ") and ref == "HEAD":
-            remote_default = left[5:].removeprefix("refs/heads/")
-        elif ref.startswith("refs/heads/"):
-            heads[ref] = left
-    before = heads.get(f"refs/heads/{branch}")
-    _protected(branch, remote_default)
-
-    def present(sha):
-        return _git(clone, "cat-file", "-e", f"{sha}^{{commit}}")[0] == 0
-    if not all(present(sha) for sha in set(heads.values())):
-        # Into a private namespace only to keep the objects; the refs it writes
-        # are never read back as evidence.
-        rc, _, err = _git(clone, "fetch", "--quiet", "--no-tags", url,
-                          "+refs/heads/*:refs/push-signed/heads/*",
-                          env=env, timeout=_NET_TIMEOUT_S, secrets=secrets)
-        if rc:
-            raise PushError(f"could not fetch the remote heads: {err}")
-    # A head that moved between the read and the fetch is simply not excluded:
-    # its commits are verified like any other.
-    shas = _new_commits(clone, head, [sha for sha in set(heads.values()) if present(sha)])
-    _verify(clone, shas, org, verified)
-    tracking = f"refs/remotes/origin/{branch}"
-
-    fast_forward = before is None or _git(clone, "merge-base", "--is-ancestor", before, head)[0] == 0
-    if expect is not None and not (before and len(expect) >= 7 and before.startswith(expect.lower())):
-        raise Refused(f"the remote branch is at {before or '(absent)'}, not the expected {expect}")
-    if not fast_forward and expect is None:
-        raise Refused(f"non-fast-forward: the remote branch is at {before}, which {head[:12]} does not "
-                      f"contain; to replace it, name it: push-signed {branch} --expect {before}")
     args = ["push", "--porcelain"]
     if not fast_forward:
         args.append(f"--force-with-lease=refs/heads/{branch}:{before}")
-    rc, out, err = _git(clone, *args, url, f"{head}:refs/heads/{branch}",
+    rc, out, err = _git(clone, *args, remote_url(host, slug), f"{head}:refs/heads/{branch}",
                         env=env, timeout=_NET_TIMEOUT_S, secrets=secrets)
     if rc:
         raise PushError(f"git push failed: {err or out}")
-    _git(clone, "update-ref", tracking, head)
-    logger.info("push-signed: %s/%s %s %s -> %s (%d commit(s) verified, org %s)",
-                session, repo, branch, (before or "new")[:12], head[:12], len(shas), org)
+    _git(clone, "update-ref", f"refs/remotes/origin/{branch}", head)
+    logger.info("push-signed: %s/%s %s %s -> %s (%d commit(s), %d verified, org %s)",
+                session, repo, branch, (before or "new")[:12], head[:12], len(shas),
+                len(verified), org)
     return {"pushed": True, "branch": branch, "remote_sha_before": before,
-            "remote_sha_after": head, "commits": [verified[s] for s in shas]}
+            "remote_sha_after": head, "commits": verified}

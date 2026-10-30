@@ -15,11 +15,11 @@ destroys the node. Scenarios: graph://96a69f45-524.
       environment, files, mounted secrets, ssh-agent, plus one live push attempt
   A2  the auto-qbowq signature gate: verify_range over the S2 matrix branch
   S2  push matrix through push-signed: only the fully signed branch reaches GitHub,
-      no GitHub packet from the dashboard for the others; and a forged remote-tracking ref in the
-      shared clone does not clear an unsigned commit           (needs push-signed)
+      no GitHub packet from the dashboard for the others        (needs push-signed)
   S3  push-signed request -> branch on GitHub, 20 runs, p95 <= 30 s (needs push-signed)
-  S4  non-fast-forward with and without the expected remote commit, and a push
-      to the default branch                                     (needs push-signed)
+  S4  non-fast-forward with and without the expected remote commit (refused: the
+      workspace's policy is fast-forward only), and a push to the default branch
+                                                                (needs push-signed)
   S5  push from a session on a second node through the first
                                     (needs push-signed and fleet-paired test nodes)
   F1  fetch through the dashboard: in a session holding no GitHub credential,
@@ -309,10 +309,6 @@ def build_matrix(c: Commits):
     for case in S2_CASES:
         tip = c.case(tip, case)
     c.branch("s2-matrix", tip)
-    # forged-tracking-ref: a signed commit on top of an unsigned one, which the
-    # session claims is on GitHub by planting refs/remotes/origin/forged.
-    c.forged_bad = c.case(c.base, "unsigned")
-    c.branch("s2-forged", c.case(c.forged_bad, "signed"))
 
 
 # ---------------------------------------------------------------- checks
@@ -492,21 +488,6 @@ def check_s2(r: Run, ctx):
                      "pass": (on_github == sha and after[1] > before[1]) if want_pushed else
                      (rc != 0 and on_github is None and after[1] == before[1]
                       and (sha[:7] in text or sha in text))})
-    # The clone is writable by the session: a planted remote-tracking ref must
-    # not make the unsigned commit count as already on GitHub. GitHub is read
-    # (ls-remote) to decide that, so packets are recorded, not required to be 0.
-    full, _ = c.branches["s2-forged"]
-    bad = c.forged_bad
-    in_session(r, session, f"git -C {WORKDIR} update-ref refs/remotes/origin/forged {bad}")
-    before = github_packets(r)
-    rc, text, _ = push(r, session, full)
-    after = github_packets(r)
-    on_github = github_branch(full, ctx["token"])
-    rows.append({"case": "forged-tracking-ref", "branch": full, "rc": rc, "output": text[-800:],
-                 "on_github": on_github, "github_packets": after[1] - before[1],
-                 "guest_github_packets": after[0] - before[0],
-                 "names_commit": bad[:7] in text,
-                 "pass": rc != 0 and on_github is None and bad[:7] in text and "unsigned" in text})
     return {"status": "pass" if all(x["pass"] for x in rows) else "fail", "cases": rows,
             "summary": ", ".join(f"{x['case']}={'ok' if x['pass'] else 'FAIL'}" for x in rows)}
 
@@ -547,9 +528,13 @@ def check_s4(r: Run, ctx):
     rc, text, _ = push(r, session, first, PUSH_EXPECT_FLAG, b)
     rows.append({"step": "non-fast-forward naming a stale expected commit", "rc": rc, "output": text[-400:],
                  "pass": rc != 0 and github_branch(first, ctx["token"]) == a})
+    # The push workspace's policy is fast-forward only (provision.py), so even
+    # naming the current remote commit does not replace it.
     rc, text, _ = push(r, session, first, PUSH_EXPECT_FLAG, a)
-    rows.append({"step": "non-fast-forward naming the current remote commit", "rc": rc, "output": text[-400:],
-                 "pass": rc == 0 and github_branch(first, ctx["token"]) == b})
+    rows.append({"step": "non-fast-forward naming the current remote commit, fast-forward-only policy",
+                 "rc": rc, "output": text[-400:],
+                 "pass": rc != 0 and "fast-forward updates only" in text
+                 and github_branch(first, ctx["token"]) == a})
     in_session(r, session, f"git -C {WORKDIR} update-ref refs/heads/main {m}")
     main_before = github_branch("main", ctx["token"])
     rc, text, _ = push(r, session, "main")

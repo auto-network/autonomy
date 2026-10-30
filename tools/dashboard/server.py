@@ -15504,8 +15504,8 @@ def _other_sessions_request(request, session_name: str) -> bool:
 @remote_api.remote("fleet", session_field="session")
 async def api_worktree_push_signed(request):
     """POST /api/worktrees/{session}/{repo}/push-signed ``{branch, expect?}`` --
-    push the session's branch to GitHub if every new commit carries the
-    organization's signature (tools/dashboard/push_signed.py, auto-ng9on).
+    push the session's branch to GitHub as the workspace's commit policy
+    allows (tools/dashboard/push_signed.py, auto-ng9on, auto-q79n2).
     A session's own bearer may push only its own session's branches."""
     from tools.dashboard import push_signed
 
