@@ -4909,33 +4909,17 @@ async def api_monitor_dispatch_nag(request):
     })
 
 
-async def _dispatch_signin_body(request, path: str, *, delivery: bool):
-    """The validated body of a dispatch sign-in request, or the refusal.
-    Served to the dispatcher-monitor service token only, as voice-commit is
-    to its own (auto-u0q28 step 1)."""
-    from tools.graph.harness_credentials import HARNESSES
-
+async def _dispatch_signin_body(request, path: str):
+    """The body of a dispatch sign-in request, or the refusal. Served to the
+    dispatcher-monitor service token only, as voice-commit is to its own
+    (auto-u0q28 step 1)."""
     principal = api_auth.principal_from_request(request)
     if (principal.kind is not api_auth.ApiPrincipalKind.EXTERNAL_SERVICE
             or principal.application_scope != "dispatcher-monitor"
             or not principal.allows_api("POST", path)):
         return JSONResponse({"error": "dispatcher service credential required"},
                             status_code=403)
-    try:
-        body = await request.json()
-    except Exception:
-        return JSONResponse({"error": "invalid JSON body"}, status_code=400)
-    if body.get("harness") not in HARNESSES:
-        return JSONResponse({"error": f"harness must be one of {', '.join(HARNESSES)}"},
-                            status_code=400)
-    account_id = body.get("account_id")
-    if (account_id is not None or delivery) and (
-            not isinstance(account_id, str) or not account_id):
-        return JSONResponse({"error": "account_id must be a non-empty string"},
-                            status_code=400)
-    if delivery and (not isinstance(body.get("container"), str) or not body["container"]):
-        return JSONResponse({"error": "container is required"}, status_code=400)
-    return body
+    return await request.json()
 
 
 async def api_monitor_dispatch_signin_choose(request):
@@ -4950,8 +4934,7 @@ async def api_monitor_dispatch_signin_choose(request):
     session's own selection record."""
     from agents import session_launcher as sl
 
-    body = await _dispatch_signin_body(
-        request, "/api/monitor/dispatch-signins/choose", delivery=False)
+    body = await _dispatch_signin_body(request, "/api/monitor/dispatch-signins/choose")
     if isinstance(body, JSONResponse):
         return body
     chosen = await asyncio.to_thread(sl.choose_launch_signins, body["harness"],
@@ -4976,8 +4959,7 @@ async def api_monitor_dispatch_signin_deliver(request):
     ramfs. The reply names the files delivered — never a secret."""
     from agents import session_launcher as sl
 
-    body = await _dispatch_signin_body(
-        request, "/api/monitor/dispatch-signins/deliver", delivery=True)
+    body = await _dispatch_signin_body(request, "/api/monitor/dispatch-signins/deliver")
     if isinstance(body, JSONResponse):
         return body
     payloads = await asyncio.to_thread(sl.open_launch_signins, body["harness"],
