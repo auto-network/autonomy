@@ -24,6 +24,7 @@ import hashlib
 import json
 import logging
 import secrets
+import uuid
 from types import SimpleNamespace
 
 import pytest
@@ -464,14 +465,43 @@ def test_a_late_grant_still_delivers_but_not_into_an_ended_session(env):
     assert _code(env.delivery.deliver, approval_id, {"content_key": key}) == "session_gone"
     assert env.delivered == {}
 
+
+def _plant_unsigned_replacement(env, key, payload):
+    """Replace the live secured row for *key* with an unsigned new revision.
+
+    The write API now refuses this with signer_tier_persona_required (D8,
+    auto-r2lpw.15), so the drift is planted the way such a row arrives from
+    before D8 was enforced: sealed by the same helper, the old row deleted and
+    the new one inserted in one transaction, no envelope."""
+    sid = str(uuid.uuid4())
+    sealed = settings_ops._seal_vault_payload(
+        set_id=VAULT_SECURED_SET_ID, schema_revision=VAULT_CREDENTIAL_REVISION,
+        key=key, setting_id=sid, payload=payload, tier="secured", org=None,
+        policy_class_id=env.world.policy_class.class_id,
+    )
+    db = settings_ops._open(None, VAULT_SECURED_SET_ID)
+    try:
+        db.conn.execute(
+            "DELETE FROM settings WHERE set_id = ? AND key = ? "
+            "AND supersedes IS NULL AND excludes IS NULL",
+            (VAULT_SECURED_SET_ID, key),
+        )
+        db.conn.execute(
+            "INSERT INTO settings(id,set_id,schema_revision,key,payload,publication_state,"
+            "created_at,updated_at) VALUES(?,?,?,?,?,'raw','t','t')",
+            (sid, VAULT_SECURED_SET_ID, VAULT_CREDENTIAL_REVISION, key, json.dumps(sealed)),
+        )
+        db.conn.commit()
+    finally:
+        db.close()
+
+
 def test_a_drifted_setting_is_refused_before_the_key_touches_it(env):
     setting_id, _ = _seal(env, key="test.drift", value="first")
     approval_id = _request(env, key="test.drift")
     key = _content_key(env, env.delivery.bootstrap(approval_id)["bundle"])
     _grant(env, approval_id)
-    settings_ops.write_by_key(VAULT_SECURED_SET_ID, VAULT_CREDENTIAL_REVISION,
-                              "autonomy:test.drift", {"value": "second"}, org=None,
-                              vault_policy_class_id=env.world.policy_class.class_id)
+    _plant_unsigned_replacement(env, "autonomy:test.drift", {"value": "second"})
     assert _code(env.delivery.deliver, approval_id, {"content_key": key}) in {"binding_drift", "open_failed"}
     assert env.delivered == {}
 
