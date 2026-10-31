@@ -178,6 +178,13 @@ _KEM_CREDENTIAL_FIELDS = {
     2: _KEM_CREDENTIAL_V1_FIELDS | {"org_persona_class_recipient"},
 }
 MAX_KEM_CREDENTIAL_BYTES = 1024
+#: Canonical bytes version 2's field adds: ,"org_persona_class_recipient":"<64 hex>".
+_KEM_CREDENTIAL_V2_FIELD_BYTES = len(b',"org_persona_class_recipient":""') + 64
+#: Per-version size bound: the recipient field never costs an authority head.
+MAX_KEM_CREDENTIAL_BYTES_BY_VERSION = {
+    1: MAX_KEM_CREDENTIAL_BYTES,
+    2: MAX_KEM_CREDENTIAL_BYTES + _KEM_CREDENTIAL_V2_FIELD_BYTES,
+}
 MAX_KEM_CREDENTIAL_HEADS = 16
 
 
@@ -241,8 +248,9 @@ def _require_kem_credential(value: object, persona_pub: str) -> None:
         raw = canonical_json(value)
     except _IdkitMalformed as exc:
         raise SchemaError(f"kem_credential is not canonical-JSON-safe: {exc}") from None
-    if len(raw) > MAX_KEM_CREDENTIAL_BYTES:
-        raise SchemaError(f"kem_credential exceeds {MAX_KEM_CREDENTIAL_BYTES} canonical bytes")
+    limit = MAX_KEM_CREDENTIAL_BYTES_BY_VERSION[version]
+    if len(raw) > limit:
+        raise SchemaError(f"kem_credential exceeds {limit} canonical bytes")
     if value["persona"] != persona_pub:
         # A claim cannot bind another persona's credential onto its record.
         raise SchemaError("kem_credential.persona must equal member.claim.persona_pub")

@@ -196,3 +196,29 @@ def test_fold_rejects_a_substituted_recipient():
     state = sim.fold()
     assert state.valid[cid] is False
     assert state.reasons[cid] == R_CLAIM_BAD_CREDENTIAL
+
+
+@pytest.mark.parametrize("version", [1, 2])
+def test_both_versions_hold_seven_authority_heads_and_refuse_eight(version):
+    """The version-2 field never costs an authority head (realistic HLC):
+    version 1 fits seven heads in 1024 bytes (1013); version 2's limit grows
+    by exactly its field's 97 canonical bytes, so it fits seven too."""
+    from tools.network.ledger.events import (
+        MAX_KEM_CREDENTIAL_BYTES_BY_VERSION, _require_kem_credential,
+    )
+
+    assert (MAX_KEM_CREDENTIAL_BYTES_BY_VERSION[2]
+            - MAX_KEM_CREDENTIAL_BYTES_BY_VERSION[1]) == 97
+    persona = KeyPair.generate()
+    recipient = {} if version == 1 else {"org_persona_class_recipient": RECIPIENT}
+
+    def credential(head_count):
+        heads = sorted("%064x" % (0xF0 + i) for i in range(head_count))
+        built, _ = build_credential(persona, "ab" * 32, KEM_SEED, heads,
+                                    (1_761_900_000_000, 999), **recipient)
+        assert built.version == version
+        return built.to_dict()
+
+    assert _require_kem_credential(credential(7), persona.public_hex) is None
+    with pytest.raises(SchemaError, match="exceeds"):
+        _require_kem_credential(credential(8), persona.public_hex)

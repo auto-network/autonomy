@@ -23,7 +23,7 @@ import {
 export const PERSONAL_ROOT_RECIPIENT = 'personal-root-anchor';
 export const ORGANIZATION_PERSONA_RECIPIENT = 'organization-persona';
 export const ORG_PERSONA_ANCHOR_DISPLAY_NAME = 'Organization persona class anchor';
-const ORG_PERSONA_ANCHOR_ID = /^([0-9a-f]{64}):(0|[1-9][0-9]{0,8})$/;
+const ORG_PERSONA_ANCHOR_ID = /^([0-9a-f]{64}):(0|[1-9][0-9]*)$/;
 export const POLICY_RECIPIENT_PURPOSE = 'autonomy/vault-policy-recipient/v1';
 export const ROOT_ANCHOR_WRAP_PURPOSE = 'autonomy/vault-root-anchor-wrap/v1';
 export const ROOT_ANCHOR_ENROLL_DOMAIN = 'autonomy/vault-root-anchor-enroll/v1\n';

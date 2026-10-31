@@ -54,7 +54,7 @@ _SEED_LEN = 32
 _HEX_32 = 64
 # RFC 9180 suite byte + X25519 encapsulated key + 32-byte plaintext + tag.
 _SEALED_SEED_HEX_LEN = (1 + 32 + _SEED_LEN + 16) * 2
-_ORG_PERSONA_ANCHOR_ID = re.compile(r"^([0-9a-f]{64}):(0|[1-9][0-9]{0,8})$")
+_ORG_PERSONA_ANCHOR_ID = re.compile(r"^([0-9a-f]{64}):(0|[1-9][0-9]*)$")
 ORG_PERSONA_ANCHOR_DISPLAY_NAME = "Organization persona class anchor"
 
 
