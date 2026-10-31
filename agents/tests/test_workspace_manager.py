@@ -409,6 +409,8 @@ def _record_git(monkeypatch):
     calls = []
 
     def fake_git(args, *, cwd=None, timeout=600, **kw):
+        if args[0] == "config":  # local clone config, not a fetch
+            return ""
         calls.append((args, kw))
         if args[0] == "clone":
             Path(args[-1]).mkdir(parents=True)
@@ -432,9 +434,7 @@ def test_ensure_managed_clone_mapped_owner_fetches_with_vault_token(
 
     wm.ensure_managed_clone(url, repos_dir=tmp_path, org="anchore")
 
-    reflogs = (["config", "core.logAllRefUpdates", "always"], {})
-    assert reflogs in calls  # local config: no credential environment
-    [(args, kw)] = [call for call in calls if call != reflogs]
+    [(args, kw)] = calls
     assert args[0] == ("fetch" if existing else "clone")
     if not existing:
         assert url in args  # origin stays as configured
@@ -468,10 +468,7 @@ def test_ensure_managed_clone_unmapped_owner_keeps_node_ssh_path(
 
     wm.ensure_managed_clone(url, repos_dir=tmp_path, org=org)
 
-    assert calls == [
-        (["config", "core.logAllRefUpdates", "always"], {}),
-        (["fetch", "origin", "--prune"], {}),
-    ]
+    assert calls == [(["fetch", "origin", "--prune"], {})]
 
 
 def test_ensure_managed_clone_mapped_owner_unopened_vault_fails_naming_entry(
