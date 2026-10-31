@@ -110,7 +110,7 @@ def test_non_vault_set_is_refused(monkeypatch):
     client = _client(monkeypatch, _org_session())
     response = client.delete("/api/vault/credential/dashboard.feature_flags/x")
     assert response.status_code == 400, response.text
-    assert "not a vault credential set" in response.json()["error"]
+    assert "not a vaulted set" in response.json()["error"]
 
 
 def test_ambiguous_live_rows_refuse_removal_by_name(monkeypatch):

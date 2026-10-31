@@ -130,8 +130,8 @@ def test_retier_finds_and_removes_the_org_row(monkeypatch, store):
             assert r.status_code == 200, r.text
             removed.append(r.json()["key"])
 
-    tier, member = vault_cmd._find_member(Client(), NAME, "anchore")
-    assert (tier, member.key) == ("audited", f"anchore:{NAME}")
+    set_id, member = vault_cmd._find_member(Client(), NAME, "anchore")
+    assert (set_id, member.key) == (VAULT_AUDITED_SET_ID, f"anchore:{NAME}")
     Client().remove_vault_credential(VAULT_AUDITED_SET_ID, NAME, org="anchore")
     assert removed == [f"anchore:{NAME}"]
     assert _keys(store) == {NAME}

@@ -186,6 +186,7 @@ from tools.dashboard import org_runners
 from tools.dashboard import remote_api
 from tools.dashboard import beads_home  # noqa: E402
 from tools.dashboard import restricted_sets
+from tools.dashboard import vaulted_reads
 from tools.dashboard import web_push, web_push_routes
 from tools.dashboard import image_build_worker
 from tools.dashboard import web_gateway_supervisor
@@ -4265,6 +4266,44 @@ async def api_harness_accounts(request):
         for row in harness_accounts.stale_shared_accounts(rows):
             _schedule_org_claude_probe(row["source"], row["account_id"])
     return JSONResponse({"harness": harness, "accounts": rows})
+
+
+async def api_harness_account_write(request):
+    """POST /api/harness/account — apply parts to one harness account here.
+
+    Body: {harness, account_id, parts: {part: value|null}, org?: slug}
+
+    A container cannot open the account's sealed credential (no settings
+    route returns a vaulted payload: auto-u0q28), so it cannot merge a change
+    into it. It sends the parts it has; the dashboard opens, merges and
+    re-seals in-process (``harness_credentials.write_account``) and replies
+    with the account's public row only -- never a secret (operator option B,
+    2026-10-31). ``org`` names an organization's shared accounts: the
+    caller's own organization, or any the operator names."""
+    refused = api_auth.require_authenticated_api_caller(request)
+    if refused is not None:
+        return refused
+    from tools.dashboard.vault_routes import NamedOrgRefused, operator_org_for_request
+    from tools.graph import harness_credentials as hv
+
+    body = await request.json()
+    org = body.get("org")
+    principal = api_auth.principal_from_request(request)
+    if org is not None and not (principal.org_bound and principal.org == org):
+        try:
+            if operator_org_for_request(request, principal) != org:
+                return JSONResponse(
+                    {"error": f"cannot write organization {org!r}'s accounts"},
+                    status_code=403)
+        except NamedOrgRefused as exc:
+            return JSONResponse({"error": str(exc)}, status_code=exc.status_code)
+    try:
+        acct = await asyncio.to_thread(hv.write_account, body["harness"],
+                                       body["account_id"], body["parts"], org=org)
+    except (ValueError, RuntimeError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=409)
+    return JSONResponse({"account_id": acct.id, "public": acct.public,
+                         "openable": acct.openable})
 
 
 #: (organization, account id) -> monotonic time of the last probe started.
@@ -24072,14 +24111,14 @@ routes = [
     Route("/api/graph/tree", api_graph_tree, methods=["GET"]),
     # Settings primitive (graph://0d3f750f-f9c). Routes ordered specific → generic.
     Route("/api/graph/sets", api_graph_set_ids, methods=["GET"]),
-    Route("/api/graph/setting-resolve/{value}", restricted_sets.guard_read(api_graph_setting_resolve), methods=["GET"]),
-    Route("/api/graph/settings/{set_id}/{key}/chain", restricted_sets.guard_read(api_graph_settings_chain), methods=["GET"]),
-    Route("/api/graph/settings/{set_id}/{key}/check", restricted_sets.guard_read(api_graph_settings_check), methods=["GET"]),
+    Route("/api/graph/setting-resolve/{value}", vaulted_reads.guard_read(restricted_sets.guard_read(api_graph_setting_resolve)), methods=["GET"]),
+    Route("/api/graph/settings/{set_id}/{key}/chain", vaulted_reads.guard_read(restricted_sets.guard_read(api_graph_settings_chain)), methods=["GET"]),
+    Route("/api/graph/settings/{set_id}/{key}/check", vaulted_reads.guard_read(restricted_sets.guard_read(api_graph_settings_check)), methods=["GET"]),
     # Before {set_id}/{key}, or "contested" would be captured as a key.
-    Route("/api/graph/settings/{set_id}/contested", restricted_sets.guard_read(api_graph_settings_contested), methods=["GET"]),
-    Route("/api/graph/settings/{set_id}/{key}", restricted_sets.guard_read(api_graph_settings_get_by_key), methods=["GET"]),
+    Route("/api/graph/settings/{set_id}/contested", vaulted_reads.guard_read(restricted_sets.guard_read(api_graph_settings_contested)), methods=["GET"]),
+    Route("/api/graph/settings/{set_id}/{key}", vaulted_reads.guard_read(restricted_sets.guard_read(api_graph_settings_get_by_key)), methods=["GET"]),
     Route("/api/graph/settings/{set_id}/migrate", api_graph_settings_migrate, methods=["POST"]),
-    Route("/api/graph/settings/{set_id}", restricted_sets.guard_read(api_graph_settings_list), methods=["GET"]),
+    Route("/api/graph/settings/{set_id}", vaulted_reads.guard_read(restricted_sets.guard_read(api_graph_settings_list)), methods=["GET"]),
     Route("/api/graph/setting", api_graph_setting_create, methods=["POST"]),
     Route("/api/graph/setting/{id}/override", api_graph_setting_override, methods=["POST"]),
     Route("/api/graph/setting/{id}/exclude", api_graph_setting_exclude, methods=["POST"]),
@@ -24088,7 +24127,7 @@ routes = [
     Route("/api/graph/source/{id}/promote", api_graph_source_promote, methods=["POST"]),
     Route("/api/graph/setting/{id}/deprecate", api_graph_setting_deprecate, methods=["POST"]),
     Route("/api/graph/setting/{id}/undeprecate", api_graph_setting_undeprecate, methods=["POST"]),
-    Route("/api/graph/setting/{id}", restricted_sets.guard_read(api_graph_setting_get), methods=["GET"]),
+    Route("/api/graph/setting/{id}", vaulted_reads.guard_read(restricted_sets.guard_read(api_graph_setting_get)), methods=["GET"]),
     Route("/api/graph/setting/{id}", api_graph_setting_delete, methods=["DELETE"]),
     Route("/api/agent-actions/dispatch", api_agent_action_dispatch, methods=["POST"]),
     Route("/api/graph/{id}", api_graph_resolve),
@@ -24109,6 +24148,7 @@ routes = [
     Route("/api/stats", api_stats),
     Route("/api/harness_usage", api_harness_usage),
     Route("/api/harness/accounts", api_harness_accounts),
+    Route("/api/harness/account", api_harness_account_write, methods=["POST"]),
     Route("/api/attention", api_attention),
     Route("/api/dao/active_sessions", api_dao_active_sessions),
     Route("/api/_mock/harness-nonce", api_mock_harness_nonce),

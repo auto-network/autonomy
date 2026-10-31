@@ -699,7 +699,7 @@ class ClientBackend:
                 )
             return None
         # Reuse an already-released sealed index within this session: a prior
-        # approval materialized it at /run/secrets/<name> for the credential's
+        # approval materialized it at /run/secrets/<set-id>/<name> for the credential's
         # lifetime, and re-releasing an already-open store would ask the
         # operator to approve the same thing twice. The row exists (checked
         # above), so a present file is a genuine prior release, not a stray.
@@ -732,12 +732,13 @@ class ClientBackend:
     def _released_path(address: str) -> bytes | None:
         """The sealed index bytes if already released to this session's ramfs.
 
-        The rendezvous delivers to ``/run/secrets/<name>`` where ``name`` is
-        the bare address. Reading it back needs no approval — the operator
+        The rendezvous delivers to ``/run/secrets/<set-id>/<name>`` where
+        ``name`` is the bare address (vault_release.released_name). Reading it back needs no approval — the operator
         already granted this session that release. Returns ``None`` when no
         such file exists or it is not the expected 32-byte hex secret.
         """
-        path = os.path.join("/run/secrets", address)
+        from tools.graph.vault_release import released_name
+        path = os.path.join("/run/secrets", released_name(VAULT_SECURED_SET_ID, address))
         try:
             with open(path, "rb") as handle:
                 raw = bytes.fromhex(handle.read().decode("ascii").strip())

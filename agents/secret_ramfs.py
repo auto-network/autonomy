@@ -179,6 +179,24 @@ def _validated_name(label: str, value: str) -> str:
     return value
 
 
+#: A vault release's file component: its key, which may hold ``:``.
+_SECRET_KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
+
+
+def _validated_filename(value: str) -> str:
+    """A delivered file: a flat name, or ``<set-id>/<key>`` -- one directory
+    per vaulted set (auto-u0q28), so two sets' keys never collide."""
+    if not isinstance(value, str):
+        raise ProvisionError(f"unsafe filename for secret delivery: {value!r}")
+    if "/" in value:
+        directory, _, name = value.partition("/")
+        _validated_name("filename", directory)
+        if not _SECRET_KEY_RE.match(name) or name in (".", ".."):
+            raise ProvisionError(f"unsafe filename for secret delivery: {value!r}")
+        return value
+    return _validated_name("filename", value)
+
+
 def _container_pid(container: str) -> int:
     out = subprocess.run(
         ["docker", "inspect", "--format", "{{.State.Pid}}", container],
@@ -236,6 +254,10 @@ def _deliver_script(sizes: dict, uid: int) -> str:
         f'umask 077; '
     )
     for filename, size in sizes.items():
+        if "/" in filename:
+            d = filename.split("/", 1)[0]
+            script += (f'mkdir -p "{p}/{d}"; chown {int(uid)}:{int(uid)} "{p}/{d}"; '
+                       f'chmod 0700 "{p}/{d}"; ')
         script += (
             f'head -c {int(size)} > "{p}/{filename}.tmp"; '
             f'chown {int(uid)}:{int(uid)} "{p}/{filename}.tmp"; '
@@ -278,7 +300,7 @@ def deliver_secret_files(
     container-visible paths in order; on failure none is guaranteed written."""
     _validated_name("container", container)
     for filename in files:
-        _validated_name("filename", filename)
+        _validated_filename(filename)
     pid = _container_pid(container)
     image = _container_image(container)
     r = subprocess.run(
@@ -309,7 +331,7 @@ def destroy_secret_file(
     running and the unlink itself fails.
     """
     _validated_name("container", container)
-    _validated_name("filename", filename)
+    _validated_filename(filename)
     try:
         pid = _container_pid(container)
     except ProvisionError:
@@ -355,7 +377,7 @@ def read_secret_file(
     large, the helper failed); the error never carries file content.
     """
     _validated_name("container", container)
-    _validated_name("filename", filename)
+    _validated_filename(filename)
     try:
         pid = _container_pid(container)
     except ProvisionError:

@@ -1,6 +1,7 @@
 """Harness accounts in the vault (graph://5f2f5a49-00d v16 §10.9)."""
 from __future__ import annotations
 
+import json
 import sqlite3
 from datetime import datetime, timedelta, timezone
 
@@ -406,3 +407,73 @@ def test_unlock_schedules_the_fold(monkeypatch):
             break
         time.sleep(0.01)
     assert ran == [1]
+
+
+def test_a_container_change_is_merged_by_the_dashboard_not_read_here(monkeypatch):
+    """auto-u0q28 option B: no route returns the sealed credential, so a
+    container sends its parts and the dashboard merges them."""
+    posted = []
+
+    def post(path, body, org=None):
+        posted.append((path, body, org))
+        return {"account_id": "org-A", "public": {"alias": "a"}, "openable": True}
+
+    def forbidden(*a, **k):
+        raise AssertionError("a container cannot open the credential to merge it")
+
+    monkeypatch.setattr(hv, "signins_via_dashboard", lambda: True)
+    monkeypatch.setattr(hv, "_post_dashboard", post)
+    monkeypatch.setattr(hv, "read_account", forbidden)
+    acct = hv.write_account("claude", "org-A", {"access": "at-2"}, org="acme")
+    assert posted == [("/api/harness/account", {"harness": "claude", "account_id": "org-A",
+                                                "parts": {"access": "at-2"}, "org": "acme"},
+                       "acme")]
+    assert acct.public == {"alias": "a"} and acct.secret == {}
+
+
+def _account_write(principal, body, organization=None):
+    import asyncio
+
+    from starlette.requests import Request
+
+    from tools.dashboard import server
+
+    raw = json.dumps(body).encode()
+
+    async def receive():
+        return {"type": "http.request", "body": raw, "more_body": False}
+
+    request = Request({"type": "http", "method": "POST", "path": "/api/harness/account",
+                       "headers": [], "query_string": b"",
+                       "state": {"api_principal": principal,
+                                 "api_organization": organization}}, receive)
+    response = asyncio.run(server.api_harness_account_write(request))
+    return response.status_code, json.loads(response.body)
+
+
+def test_the_dashboard_merges_a_change_and_returns_no_secret(warm_vault, monkeypatch):
+    from tools.dashboard import api_auth
+
+    hv.write_account("claude", "org-A", {"alias": "a", "setup": "sk-KEEP",
+                                         "setup_minted_at": "2026-09-01T00:00:00Z"})
+    monkeypatch.setattr(api_auth, "require_authenticated_api_caller", lambda r: None)
+    session = api_auth.ApiPrincipal(api_auth.ApiPrincipalKind.LOCAL_SESSION, subject="host-1")
+    status, body = _account_write(session, {
+        "harness": "claude", "account_id": "org-A",
+        "parts": {"access": "at-NEW", "refresh": "rt-NEW", "expires": "9999999999999"}})
+    assert status == 200, body
+    assert "NEW" not in json.dumps(body) and "KEEP" not in json.dumps(body)
+    merged = hv.read_account("claude", "org-A")
+    assert (merged.get("setup"), merged.get("access")) == ("sk-KEEP", "at-NEW")
+
+
+def test_an_organization_s_accounts_are_written_only_by_its_sessions_or_the_operator(
+        warm_vault, monkeypatch):
+    from tools.dashboard import api_auth, vault_routes
+
+    monkeypatch.setattr(api_auth, "require_authenticated_api_caller", lambda r: None)
+    monkeypatch.setattr(vault_routes, "is_operator_terminal", lambda p: False)
+    other = api_auth.ApiPrincipal(api_auth.ApiPrincipalKind.ORG_SESSION, subject="s", org="beta")
+    status, _ = _account_write(other, {"harness": "claude", "account_id": "O1",
+                                       "parts": {"alias": "x"}, "org": "acme"}, "beta")
+    assert status == 403

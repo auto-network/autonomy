@@ -854,7 +854,8 @@ class HttpClient:
           the ``graph set read`` path relies on.
         - ``0``: post the approval and return a PENDING receipt immediately —
           no polling. The operator's decision wakes the session by
-          task-notification and the material lands at ``/run/secrets/<name>``
+          task-notification and the material lands at
+          ``/run/secrets/<set-id>/<key>``
           at decision time (its TTL starts then).
         - ``> 0``: post, then hold up to ``wait_seconds`` for a synchronous
           receipt, degrading to the pending receipt on timeout so an absent
@@ -867,14 +868,14 @@ class HttpClient:
         org = _resolve_client_org_arg(org)
         request_id = self._post_vault_open(set_id, key, org, ttl_seconds)
         if wait_seconds is not None and wait_seconds <= 0:
-            return self._pending_vault_receipt(request_id, key)
+            return self._pending_vault_receipt(request_id, set_id, key)
         budget = self._APPROVAL_WAIT_S if wait_seconds is None else float(wait_seconds)
         receipt = self._await_vault_open(request_id, org, budget)
         if receipt is not None:
             return receipt
         if wait_seconds is None:
             raise GraphHttpError("vault-open approval expired", 408)
-        return self._pending_vault_receipt(request_id, key)
+        return self._pending_vault_receipt(request_id, set_id, key)
 
     def request_vault_seal(
         self, name, *, tier, description, org, replace=False, wait_seconds=0,
@@ -969,16 +970,16 @@ class HttpClient:
         return request_id
 
     @staticmethod
-    def _pending_vault_receipt(request_id, key):
-        # The delivered filename is the credential's own name — the suffix asked
-        # for, without any server-derived org prefix — so the path is knowable
-        # before delivery. The material is not there until the wake arrives.
-        name = key.rsplit(":", 1)[-1]
+    def _pending_vault_receipt(request_id, set_id, key):
+        # The delivered path is the set and the key asked for
+        # (vault_release.released_name), so it is knowable before delivery.
+        # The material is not there until the wake arrives.
+        from .vault_release import released_name
         return {
             "pending": True,
             "approval_id": request_id,
-            "name": name,
-            "path": f"/run/secrets/{name}",
+            "name": key.rsplit(":", 1)[-1],
+            "path": f"/run/secrets/{released_name(set_id, key)}",
         }
 
     def _await_vault_open(self, request_id, org, budget):
@@ -1135,9 +1136,10 @@ class HttpClient:
         )
 
     def deliver_vault_credential(self, set_id, name, *, org, ttl_seconds=0):
-        """Deliver one AUDITED credential into this session's private ramfs,
-        unattended; returns the receipt ({"delivery": "session-ramfs", "path":
-        "/run/secrets/<name>"}). The value never crosses this client."""
+        """Deliver one AUDITED secret of a vaulted set into this session's
+        private ramfs, unattended; returns the receipt ({"delivery":
+        "session-ramfs", "path": "/run/secrets/<set-id>/<key>"}). The value
+        never crosses this client."""
         org = _resolve_client_org_arg(org)
         return self._request(
             "POST",

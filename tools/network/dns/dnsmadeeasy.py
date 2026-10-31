@@ -2,7 +2,7 @@
 """Thin DNS Made Easy API client and CLI (v2.0, HMAC-signed).
 
 Credentials come from the session's vault delivery, never argv:
-  /run/secrets/dnsmadeeasy.api-key and /run/secrets/dnsmadeeasy.secret-key
+  /run/secrets/autonomy.vault.audited/dnsmadeeasy.{api-key,secret-key}
   (``graph vault read dnsmadeeasy.api-key --org`` and ``…secret-key``), or the
   environment variables DNSMADEEASY_API_KEY / DNSMADEEASY_SECRET_KEY when a
   workspace row injects them (``credential:<org>:dnsmadeeasy.api-key``).
@@ -35,7 +35,9 @@ def _read_secret(env: str, file_name: str) -> str:
     value = os.environ.get(env, "").strip()
     if value:
         return value
-    path = Path("/run/secrets") / file_name
+    from tools.graph.schemas.vault_credential import VAULT_AUDITED_SET_ID
+    from tools.graph.vault_release import released_name
+    path = Path("/run/secrets") / released_name(VAULT_AUDITED_SET_ID, file_name)
     if path.exists():
         return path.read_text().strip()
     sys.exit(

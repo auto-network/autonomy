@@ -443,16 +443,20 @@ DISPATCH_DELIVER_PATH = "/api/monitor/dispatch-signins/deliver"
 
 
 def signins_via_dashboard() -> bool:
-    """True when this process reads accounts through the dashboard: a
+    """True when this process reaches accounts through the dashboard: a
     container that does not hold the delegate key."""
     return _in_container() and not _vault_open_here()
 
 
-def _post_dashboard(path: str, body: dict[str, Any]) -> dict[str, Any]:
-    """POST *body* to the dashboard with this process's bearer; the reply,
-    or RuntimeError with the dashboard's reason."""
+def _post_dashboard(path: str, body: dict[str, Any],
+                    org: str | None = None) -> dict[str, Any]:
+    """POST *body* to the dashboard with this process's bearer (and *org* as
+    the request's organization); the reply, or RuntimeError with the
+    dashboard's reason."""
     api = os.environ.get("GRAPH_API") or "https://localhost:8080"
     headers = {"Accept": "application/json", "Content-Type": "application/json"}
+    if org is not None:
+        headers["X-Graph-Org"] = org
     token = _bearer()
     if token:
         headers["Authorization"] = f"Bearer {token}"
@@ -652,6 +656,17 @@ def write_account(harness: str, account_id: str, parts: dict[str, str | None],
     key = account_key(harness, account_id)
     for part in parts:
         account_key(harness, account_id, part)
+    if signins_via_dashboard():
+        # No settings route returns the sealed credential, so the merge
+        # happens where it opens: the dashboard (auto-u0q28, option B).
+        reply = _post_dashboard("/api/harness/account", {
+            "harness": harness, "account_id": account_id, "parts": parts, "org": org,
+        }, org=org)
+        acct = Account(harness, account_id, public=reply.get("public") or {},
+                       source=org or PERSONAL)
+        acct.opened = False
+        acct.openable = bool(reply.get("openable"))
+        return acct
     existing = (read_account(harness, account_id, org=org)
                 or Account(harness, account_id, source=org or PERSONAL))
     secret_changes = {SECRET_PARTS[harness][p]: v for p, v in parts.items()

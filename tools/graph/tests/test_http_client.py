@@ -117,7 +117,7 @@ def test_request_vault_open_pending_posts_once_and_never_polls():
         "pending": True,
         "approval_id": "open-2",
         "name": "mac.ssh",
-        "path": "/run/secrets/mac.ssh",
+        "path": "/run/secrets/autonomy.vault.secured/mac.ssh",
     }
     assert [m for m, _ in captured] == ["POST"]
 
@@ -138,7 +138,7 @@ def test_request_vault_open_bounded_wait_degrades_to_pending_on_timeout():
 
     assert receipt["pending"] is True
     assert receipt["approval_id"] == "open-3"
-    assert receipt["path"] == "/run/secrets/mac.ssh"
+    assert receipt["path"] == "/run/secrets/autonomy.vault.secured/mac.ssh"
 
 
 def test_personal_seal_uses_narrow_endpoint_with_policy_but_no_opener_material():

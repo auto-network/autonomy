@@ -29,7 +29,6 @@ from tools.graph import settings_ops
 from tools.graph.schemas import registry as schema_registry
 from tools.graph.schemas.registry import SchemaValidationError
 from tools.graph.schemas.vault_credential import (
-    VAULT_AUDITED_SET_ID,
     VAULT_CREDENTIAL_REVISION,
     VAULT_SECURED_SET_ID,
 )
@@ -578,6 +577,10 @@ def _persona_deposit(approval_id: str, destination, signature) -> JSONResponse:
     return _deposit_receipt(approval_id, destination, setting_id)
 
 
+def _not_vaulted(set_id: str) -> JSONResponse:
+    return JSONResponse({"error": f"{set_id!r} is not a vaulted set"}, status_code=400)
+
+
 async def remove_vault_credential(request: Request):
     """Remove one sealed credential from the caller's own namespace.
 
@@ -591,11 +594,8 @@ async def remove_vault_credential(request: Request):
         return denied
     set_id = request.path_params["set_id"]
     name = request.path_params["name"]
-    if set_id not in (VAULT_SECURED_SET_ID, VAULT_AUDITED_SET_ID):
-        return JSONResponse(
-            {"error": f"{set_id!r} is not a vault credential set"},
-            status_code=400,
-        )
+    if schema_registry.declared_vault_tier(set_id) is None:
+        return _not_vaulted(set_id)
     # Local import: vault_open_approvals pulls in the approval machinery,
     # which this module must not load at import time.
     from tools.dashboard.vault_open_approvals import _setting_route
@@ -791,7 +791,10 @@ async def share_vault_credential(request: Request):
         return denied
     set_id = request.path_params["set_id"]
     name = request.path_params["name"]
-    if set_id == VAULT_SECURED_SET_ID:
+    tier = schema_registry.declared_vault_tier(set_id)
+    if tier is None:
+        return _not_vaulted(set_id)
+    if tier == "secured":
         return JSONResponse(
             {"error": (
                 "a secured secret is shared with the operator's factor and "
@@ -800,9 +803,10 @@ async def share_vault_credential(request: Request):
             )},
             status_code=400,
         )
-    if set_id != VAULT_AUDITED_SET_ID:
+    if schema_registry.declared_org_writeback_key_strategy(set_id) != "org_slug:credential_name":
         return JSONResponse(
-            {"error": f"{set_id!r} is not a vault credential set"}, status_code=400,
+            {"error": f"{set_id!r} has no organization namespace to share into"},
+            status_code=400,
         )
     try:
         body = await request.json()
@@ -857,9 +861,8 @@ async def share_vault_credential(request: Request):
             {"error": "the vault is cold; unlock the dashboard, then share again"},
             status_code=503,
         )
-    payload = getattr(source, "payload", None) or {}
-    value = payload.get("value") if isinstance(payload, dict) else None
-    if not isinstance(value, str) or not value:
+    payload = getattr(source, "payload", None)
+    if not isinstance(payload, dict) or not payload:
         return JSONResponse({"error": "source credential is malformed"}, status_code=500)
 
     existing = settings_ops.layers_for(set_id, destination_key, org=None)
@@ -870,7 +873,7 @@ async def share_vault_credential(request: Request):
         )
     try:
         setting_id = settings_ops.write_by_key(
-            set_id, VAULT_CREDENTIAL_REVISION, name, {"value": value}, org=to_org,
+            set_id, source.stored_revision, name, dict(payload), org=to_org,
         )
     except Exception as exc:
         logger.warning("vault_share write failed for %s -> %s: %s", source_key, destination_key, exc)
@@ -886,8 +889,9 @@ async def share_vault_credential(request: Request):
 
 
 async def deliver_vault_credential(request: Request):
-    """Deliver one AUDITED credential from the caller's namespace into the
-    caller's own private session ramfs, unattended.
+    """Deliver one AUDITED secret of any ``@vaulted`` set from the caller's
+    namespace into the caller's own private session ramfs, unattended, at
+    ``/run/secrets/<set-id>/<key>`` (auto-u0q28).
 
     POST /api/vault/credential/{set_id}/{name}/deliver  {"ttl_seconds": 0}
 
@@ -902,14 +906,15 @@ async def deliver_vault_credential(request: Request):
         return denied
     set_id = request.path_params["set_id"]
     name = request.path_params["name"]
-    if set_id == VAULT_SECURED_SET_ID:
+    tier = schema_registry.declared_vault_tier(set_id)
+    if tier is None:
+        return _not_vaulted(set_id)
+    if tier == "secured":
         return JSONResponse(
             {"error": "a secured secret is released through the operator ceremony "
                       "(request_vault_open), not unattended"},
             status_code=400,
         )
-    if set_id != VAULT_AUDITED_SET_ID:
-        return JSONResponse({"error": f"{set_id!r} is not a vault credential set"}, status_code=400)
     try:
         body = await request.json()
     except Exception:
@@ -929,9 +934,18 @@ async def deliver_vault_credential(request: Request):
                       "this caller is not a session"},
             status_code=400,
         )
+    if schema_registry.declared_home(set_id) == "machine" and principal.org_bound:
+        # Operator decision C (2026-10-31): a machine-homed secret goes only
+        # to a session launched on this machine (the live session row above)
+        # with operator authority -- never an organization's session.
+        return JSONResponse(
+            {"error": "a machine secret is delivered only to sessions launched on "
+                      "this machine with operator authority"},
+            status_code=403,
+        )
     from tools.dashboard.vault_open_approvals import _setting_route
     try:
-        routed_key, _scope = _setting_route(
+        routed_key, scope = _setting_route(
             principal, set_id, name,
             operator_org=operator_org_for_request(request, principal))
     except NamedOrgRefused as exc:
@@ -944,7 +958,7 @@ async def deliver_vault_credential(request: Request):
             message = "vault_deliver " + message[len("vault_open "):]
         return JSONResponse({"error": message}, status_code=400)
 
-    members = settings_ops.read_set(set_id, org=None, peers=[], key_equals=routed_key)
+    members = settings_ops.read_set(set_id, org=scope, peers=[], key_equals=routed_key)
     source = next(
         (m for m in (getattr(members, "members", None) or []) if getattr(m, "key", None) == routed_key),
         None,

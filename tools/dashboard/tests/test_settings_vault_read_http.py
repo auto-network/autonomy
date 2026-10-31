@@ -139,9 +139,11 @@ def remote(test_app):
 # ── the two clients agree ─────────────────────────────────────────────────
 
 
-def test_a_vault_secret_resolves_identically_in_process_and_over_http(
+def test_a_vault_secret_opens_in_process_and_never_over_http(
     graph_db_env, vault_schema, vault, remote
 ):
+    """auto-u0q28 rule 1: the dashboard opens the row in-process, and its
+    reply carries the row's metadata with no payload."""
     payload = {"access_token": SECRET, "refresh_token": "rt-also-secret"}
     setting_id = ops.add_setting(VAULT_SET, 1, "default", payload, org=ORG)
     assert is_vault_locator(
@@ -152,24 +154,24 @@ def test_a_vault_secret_resolves_identically_in_process_and_over_http(
     over_http = remote.read_set_member(VAULT_SET, "default", org=ORG)
 
     assert local.payload == payload
-    assert over_http.payload == payload
-    assert over_http.to_dict() == local.to_dict()
+    assert over_http.payload is None
+    assert {**over_http.to_dict(), "payload": payload} == local.to_dict()
     # And nothing in what came back says it was ever encrypted.
     assert "vault_error" not in over_http.to_dict()
     assert "sealed_content_key" not in over_http.to_dict()
 
 
-def test_the_wire_carries_the_value_and_never_the_locator(
+def test_the_wire_carries_neither_the_value_nor_the_locator(
     graph_db_env, vault_schema, vault, remote
 ):
-    """The response body itself, before any client-side reconstruction. A
-    keyed read carries the value; a whole-set read carries no value at all."""
+    """The response body itself, before any client-side reconstruction:
+    neither a keyed nor a whole-set read carries the value (auto-u0q28)."""
     ops.add_setting(VAULT_SET, 1, "default", {"access_token": SECRET}, org=ORG)
     member = remote._request(
         "GET", f"/api/graph/settings/{VAULT_SET}/default", headers={"X-Graph-Org": ORG},
     )
-    assert member["payload"] == {"access_token": SECRET}
-    assert not is_vault_locator(member["payload"])
+    assert member["key"] == "default" and member["payload"] is None
+    assert SECRET not in json.dumps(member)
     assert "autonomy.vault.v1." not in json.dumps(member)
     whole = remote._request(
         "GET", f"/api/graph/settings/{VAULT_SET}", headers={"X-Graph-Org": ORG},
@@ -211,8 +213,8 @@ def test_one_unopenable_secret_still_answers_for_the_rest_over_http(
     assert sorted(m.key for m in remote.read_set(VAULT_SET, org=ORG).members) == [
         "alpha", "beta", "gamma"]
     resolved = {k: remote.read_set_member(VAULT_SET, k, org=ORG) for k in ("alpha", "beta", "gamma")}
-    assert resolved["alpha"].payload == {"t": "alpha"}
-    assert resolved["gamma"].payload == {"t": "gamma"}
+    assert resolved["alpha"].vault_error is None and resolved["alpha"].payload is None
+    assert resolved["gamma"].vault_error is None and resolved["gamma"].payload is None
     assert resolved["beta"].vault_error.reason == settings_ops.VAULT_DECRYPTION_FAILED
 
 
@@ -295,16 +297,19 @@ def _no_dashboard_stdout_logging():
                 lg.addHandler(handler)
 
 
-def test_graph_set_read_prints_the_secret_through_the_dashboard(
+def test_graph_set_read_never_prints_the_secret_through_the_dashboard(
     graph_db_env, vault_schema, vault, test_app, monkeypatch, capsys
 ):
+    """auto-u0q28: a vaulted read is a delivery into the caller's ramfs. This
+    caller is no session, so there is nothing to deliver into, and the value
+    is not printed instead."""
     payload = {"access_token": SECRET}
     ops.add_setting(VAULT_SET, 1, "default", payload, org=ORG)
 
     with _live_server(test_app) as base_url:
         out, code = _graph_set_read(VAULT_SET, "default", base_url, monkeypatch, capsys)
-    assert code == 0
-    assert json.loads(out.out) == payload
+    assert code == 1
+    assert SECRET not in out.out + out.err
 
 
 def test_graph_set_read_refuses_rather_than_printing_a_null_value(
@@ -319,7 +324,6 @@ def test_graph_set_read_refuses_rather_than_printing_a_null_value(
         out, code = _graph_set_read(VAULT_SET, "default", base_url, monkeypatch, capsys)
     assert code == 1
     assert out.out.strip() == ""
-    assert settings_ops.VAULT_NO_KEY_HOLDER in out.err
     assert SECRET not in out.err
 
 

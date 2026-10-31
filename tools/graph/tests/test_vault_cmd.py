@@ -7,6 +7,10 @@ import argparse
 import pytest
 
 from tools.graph import vault_cmd
+from tools.graph.schemas.vault_credential import (
+    VAULT_AUDITED_SET_ID as AUDITED,
+    VAULT_SECURED_SET_ID as SECURED,
+)
 
 
 class FakeMember:
@@ -30,8 +34,9 @@ class FakeClient:
         self.added = []
         self.removed = []
 
-    def read_set(self, set_id, *, org=None, peers=None):
-        return FakeMembers(self.sets.get(set_id, []))
+    def read_set(self, set_id, *, org=None, peers=None, key_equals=None):
+        return FakeMembers([m for m in self.sets.get(set_id, [])
+                            if key_equals is None or m.key == key_equals])
 
     def seal_personal_setting(self, key, value, *, policy_class_id, org=None):
         self.sealed.append((key, value, policy_class_id, org))
@@ -114,7 +119,7 @@ def test_seal_audited_uses_add_setting_to_the_audited_set(monkeypatch):
     c = FakeClient()
     _use(monkeypatch, c, b"ghp_x")
     vault_cmd.cmd_vault_seal(_args(name="gh.token", tier="audited"))
-    assert c.added and c.added[0][0] == vault_cmd.VAULT_AUDITED_SET_ID
+    assert c.added and c.added[0][0] == AUDITED
     assert c.added[0][2] == {"value": "ghp_x"}
     assert not c.sealed
 
@@ -135,7 +140,7 @@ def test_an_explicit_org_prefix_in_the_name_is_an_error(monkeypatch):
 
 
 def test_tier_is_immutable_per_name_without_retier(monkeypatch):
-    c = FakeClient({vault_cmd.VAULT_AUDITED_SET_ID: [FakeMember("k")]})
+    c = FakeClient({AUDITED: [FakeMember("k")]})
     _use(monkeypatch, c)
     with pytest.raises(SystemExit):
         vault_cmd.cmd_vault_seal(_args(name="k", tier="secured"))
@@ -143,25 +148,25 @@ def test_tier_is_immutable_per_name_without_retier(monkeypatch):
 
 
 def test_retier_removes_from_the_other_tier_then_seals(monkeypatch):
-    c = FakeClient({vault_cmd.VAULT_AUDITED_SET_ID: [FakeMember("k")]})
+    c = FakeClient({AUDITED: [FakeMember("k")]})
     _use(monkeypatch, c, b"S")
     vault_cmd.cmd_vault_seal(_args(name="k", tier="secured", retier=True))
-    assert c.removed == [(vault_cmd.VAULT_AUDITED_SET_ID, "k", "personal")]
+    assert c.removed == [(AUDITED, "k", "personal")]
     assert c.sealed and c.sealed[0][0] == "k"
 
 
 def test_remove_locates_the_tier_and_removes(monkeypatch):
-    c = FakeClient({vault_cmd.VAULT_AUDITED_SET_ID: [FakeMember("k")]})
+    c = FakeClient({AUDITED: [FakeMember("k")]})
     _use(monkeypatch, c)
     vault_cmd.cmd_vault_remove(_args(name="k"))
-    assert c.removed == [(vault_cmd.VAULT_AUDITED_SET_ID, "k", "personal")]
+    assert c.removed == [(AUDITED, "k", "personal")]
 
 
 def test_secured_read_returns_a_pending_receipt_without_hanging(monkeypatch, capsys):
-    c = FakeClient({vault_cmd.VAULT_SECURED_SET_ID: [FakeMember("gh.token", sealed={"x": 1})]})
+    c = FakeClient({SECURED: [FakeMember("gh.token", sealed={"x": 1})]})
     seen = {}
 
-    def request_vault_open(set_id, name, *, org, wait_seconds):
+    def request_vault_open(set_id, name, *, org, wait_seconds, ttl_seconds=0):
         seen.update(set_id=set_id, name=name, org=org, wait_seconds=wait_seconds)
         return {"pending": True, "approval_id": "open-7", "name": name,
                 "path": f"/run/secrets/{name}"}
@@ -173,7 +178,7 @@ def test_secured_read_returns_a_pending_receipt_without_hanging(monkeypatch, cap
     # Default read is non-blocking: wait_seconds 0 → pending, and it announces
     # the approval id + the eventual path, never the value.
     assert seen["wait_seconds"] == 0
-    assert seen["set_id"] == vault_cmd.VAULT_SECURED_SET_ID
+    assert seen["set_id"] == SECURED
     assert "pending" in out.lower()
     assert "open-7" in out
     assert "/run/secrets/gh.token" in out
@@ -181,8 +186,8 @@ def test_secured_read_returns_a_pending_receipt_without_hanging(monkeypatch, cap
 
 def test_list_shows_names_and_tiers_never_values(monkeypatch, capsys):
     c = FakeClient({
-        vault_cmd.VAULT_SECURED_SET_ID: [FakeMember("a")],
-        vault_cmd.VAULT_AUDITED_SET_ID: [FakeMember("b", payload={"value": "SECRET"})],
+        SECURED: [FakeMember("a")],
+        AUDITED: [FakeMember("b", payload={"value": "SECRET"})],
     })
     _use(monkeypatch, c)
     vault_cmd.cmd_vault_list(_args())
@@ -197,16 +202,16 @@ def test_list_shows_names_and_tiers_never_values(monkeypatch, capsys):
 def test_find_member_matches_the_bearer_prefixed_key():
     """`graph vault list` shows `<org>:name`; read/remove/seal must address it
     by the bare name (the server already scoped the listing)."""
-    c = FakeClient({vault_cmd.VAULT_AUDITED_SET_ID: [FakeMember("blindhash:dnsmadeeasy.api-key")]})
-    tier, member = vault_cmd._find_member(c, "dnsmadeeasy.api-key", "personal")
-    assert tier == "audited" and member.key == "blindhash:dnsmadeeasy.api-key"
+    c = FakeClient({AUDITED: [FakeMember("blindhash:dnsmadeeasy.api-key")]})
+    set_id, member = vault_cmd._find_member(c, "dnsmadeeasy.api-key", "personal")
+    assert set_id == AUDITED and member.key == "blindhash:dnsmadeeasy.api-key"
     assert vault_cmd._find_member(c, "api-key", "personal") == (None, None)  # no suffix matching
 
 
 def test_audited_read_over_http_delivers_a_path_never_the_value(monkeypatch, capsys):
     member = FakeMember("autonomy:openrouter.api-key")
     member.payload = {"value": "sk-secret"}
-    c = FakeClient({vault_cmd.VAULT_AUDITED_SET_ID: [member]})
+    c = FakeClient({AUDITED: [member]})
     calls = []
     c.deliver_vault_credential = lambda set_id, name, *, org, ttl_seconds=0: (
         calls.append((set_id, name, org)) or {"delivery": "session-ramfs", "path": f"/run/secrets/{name}"}
@@ -216,16 +221,30 @@ def test_audited_read_over_http_delivers_a_path_never_the_value(monkeypatch, cap
     out = capsys.readouterr()
     assert out.out.strip() == "/run/secrets/openrouter.api-key"
     assert "sk-secret" not in out.out + out.err
-    assert calls == [(vault_cmd.VAULT_AUDITED_SET_ID, "openrouter.api-key", vault_cmd.CALLER_ORG)]
+    assert calls == [(AUDITED, "openrouter.api-key", vault_cmd.CALLER_ORG)]
 
 
 def test_audited_read_in_process_prints_inline_only_when_no_client_delivery_exists(monkeypatch, capsys):
     member = FakeMember("openrouter.api-key")
     member.payload = {"value": "sk-secret"}
-    c = FakeClient({vault_cmd.VAULT_AUDITED_SET_ID: [member]})  # no deliver/open: direct-host mode
+    c = FakeClient({AUDITED: [member]})  # no deliver/open: direct-host mode
     _use(monkeypatch, c)
+    monkeypatch.setattr("sys.stdout.isatty", lambda: True)
     vault_cmd.cmd_vault_read(_args(name="openrouter.api-key"))
     assert capsys.readouterr().out.strip() == "sk-secret"
+
+
+def test_an_in_process_read_prints_nothing_when_stdout_is_not_a_terminal(monkeypatch, capsys):
+    """Operator decision B: the in-process value goes to the operator's own
+    terminal only, never into a pipe or a transcript."""
+    member = FakeMember("openrouter.api-key")
+    member.payload = {"value": "sk-secret"}
+    _use(monkeypatch, FakeClient({AUDITED: [member]}))
+    monkeypatch.setattr("sys.stdout.isatty", lambda: False)
+    with pytest.raises(SystemExit):
+        vault_cmd.cmd_vault_read(_args(name="openrouter.api-key"))
+    out = capsys.readouterr()
+    assert "sk-secret" not in out.out + out.err
 
 
 def test_share_sends_no_org_header_by_default_and_the_slug_when_named(monkeypatch, capsys):
@@ -238,7 +257,7 @@ def test_share_sends_no_org_header_by_default_and_the_slug_when_named(monkeypatc
     _use(monkeypatch, c)
     vault_cmd.cmd_vault_share(_args(name="dnsmadeeasy.api-key", to_org="autonomy", replace=False, org=None))
     vault_cmd.cmd_vault_share(_args(name="dnsmadeeasy.api-key", to_org="autonomy", replace=True, org="blindhash"))
-    assert calls[0] == (vault_cmd.VAULT_AUDITED_SET_ID, "dnsmadeeasy.api-key", "autonomy", None, False)
+    assert calls[0] == (AUDITED, "dnsmadeeasy.api-key", "autonomy", None, False)
     assert calls[1][3] == "blindhash" and calls[1][4] is True
     out = capsys.readouterr().out
     assert "blindhash:dnsmadeeasy.api-key → autonomy:dnsmadeeasy.api-key" in out
@@ -257,32 +276,32 @@ class ScopedClient(FakeClient):
     def read_set(self, set_id, *, org=None, peers=None):
         return FakeMembers(self.stores.get(org, {}).get(set_id, []))
 
-    def request_vault_open(self, set_id, name, *, org, wait_seconds=0):
+    def request_vault_open(self, set_id, name, *, org, wait_seconds=0, ttl_seconds=0):
         self.opened.append((set_id, name, org))
         return {"path": f"/run/secrets/{name}"}
 
 
 def test_unscoped_read_prefers_the_org_vault(monkeypatch, capsys):
     c = ScopedClient({
-        vault_cmd.CALLER_ORG: {vault_cmd.VAULT_SECURED_SET_ID: [FakeMember("blindhash:k", sealed={})]},
-        "personal": {vault_cmd.VAULT_SECURED_SET_ID: [FakeMember("k", sealed={})]},
+        vault_cmd.CALLER_ORG: {SECURED: [FakeMember("blindhash:k", sealed={})]},
+        "personal": {SECURED: [FakeMember("k", sealed={})]},
     })
     _use(monkeypatch, c)
     vault_cmd.cmd_vault_read(_args(name="k", org=vault_cmd._UNSCOPED))
-    assert c.opened == [(vault_cmd.VAULT_SECURED_SET_ID, "k", vault_cmd.CALLER_ORG)]
+    assert c.opened == [(SECURED, "k", vault_cmd.CALLER_ORG)]
     assert capsys.readouterr().out.strip() == "/run/secrets/k"
 
 
 def test_unscoped_read_falls_back_to_the_personal_vault(monkeypatch):
-    c = ScopedClient({"personal": {vault_cmd.VAULT_SECURED_SET_ID: [FakeMember("k", sealed={})]}})
+    c = ScopedClient({"personal": {SECURED: [FakeMember("k", sealed={})]}})
     _use(monkeypatch, c)
     vault_cmd.cmd_vault_read(_args(name="k", org=vault_cmd._UNSCOPED))
-    assert c.opened == [(vault_cmd.VAULT_SECURED_SET_ID, "k", "personal")]
+    assert c.opened == [(SECURED, "k", "personal")]
 
 
 def test_explicit_personal_read_does_not_search_the_org_vault(monkeypatch, capsys):
     c = ScopedClient({
-        vault_cmd.CALLER_ORG: {vault_cmd.VAULT_SECURED_SET_ID: [FakeMember("blindhash:k", sealed={})]},
+        vault_cmd.CALLER_ORG: {SECURED: [FakeMember("blindhash:k", sealed={})]},
     })
     _use(monkeypatch, c)
     with pytest.raises(SystemExit):
@@ -345,3 +364,30 @@ def test_client_request_body_names_the_definition_or_the_description(monkeypatch
     assert bodies[1]["request"] == {
         "name": "x.token", "description": "why", "tier": "audited", "replace": False,
     }
+
+
+# ---- auto-u0q28: every @vaulted set the registry declares ------------------
+
+def test_read_and_list_cover_every_vaulted_set_in_the_registry(monkeypatch, capsys):
+    """Rule 4: a name is located across every vaulted set, not just the two
+    tier sets, and its read is a delivery of that set's row."""
+    sets = vault_cmd._vaulted_sets()
+    assert "autonomy.network.service-auth-secret" in sets
+    assert "autonomy.vault.harness-credential" in sets
+    assert "autonomy.org.harness.account" not in sets      # public, not vaulted
+    c = FakeClient({"autonomy.network.service-auth-secret": [FakeMember("oidc.client")]})
+    calls = []
+    c.deliver_vault_credential = lambda set_id, name, *, org, ttl_seconds=0: (
+        calls.append((set_id, name)) or {"path": f"/run/secrets/{set_id}/{name}"})
+    _use(monkeypatch, c)
+    vault_cmd.cmd_vault_list(_args())
+    assert "autonomy.network.service-auth-secret" in capsys.readouterr().out
+    vault_cmd.cmd_vault_read(_args(name="oidc.client"))
+    assert calls == [("autonomy.network.service-auth-secret", "oidc.client")]
+
+
+def test_a_suffix_never_matches_a_key_in_a_set_without_the_org_namespace():
+    c = FakeClient({"autonomy.vault.harness-credential": [FakeMember("claude:org-A")]})
+    assert vault_cmd._find_member(c, "org-A", "personal") == (None, None)
+    assert vault_cmd._find_member(c, "claude:org-A", "personal")[0] == \
+        "autonomy.vault.harness-credential"

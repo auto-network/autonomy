@@ -547,65 +547,22 @@ def cmd_set_read(args) -> None:
         return
 
     client = get_client()
-    # An organization-scoped caller cannot enumerate or directly read a
-    # personal-homed set.  For a schema that explicitly declares the derived
-    # org namespace, go straight to the narrow approval/release seam: the
-    # server turns this suffix into ``<bearer-org>:<suffix>`` and returns only
-    # a ramfs receipt after the operator ceremony.
+    # A vaulted set's value is never printed: the read is a delivery into
+    # this session's ramfs and the path is printed (auto-u0q28).
     from tools.graph import schemas
-    if (
-        schemas.declared_vault_tier(set_id) == "secured"
-        and schemas.declared_home(set_id) == "personal"
-        and schemas.declared_org_writeback_key_strategy(set_id)
-        == "org_slug:credential_name"
-    ):
-        opener = getattr(client, "request_vault_open", None)
-        if opener is None:
-            print(
-                "Error: secured Settings require dashboard approval; "
-                "retry without --force-host",
-                file=sys.stderr,
-            )
+    if schemas.declared_vault_tier(set_id) is not None:
+        from tools.graph.vault_release import print_release, release
+        try:
+            receipt = release(client, set_id, key, org=org,
+                              ttl_seconds=int(getattr(args, "ttl", 0) or 0))
+        except Exception as exc:  # the server's message is the useful part
+            print(f"Error: {exc}", file=sys.stderr)
             sys.exit(1)
-        receipt = opener(set_id, key, org=org,
-                          ttl_seconds=int(getattr(args, "ttl", 0) or 0))
-        print(receipt["path"])
+        print_release(receipt, key)
         return
-    # Read the one key: a whole-set read of a vaulted set returns metadata
-    # only, and this command prints the value.
     found = client.read_set_member(set_id, key, org=org)
     for m in ([found] if found is not None else []):
         if m.key == key:
-            # A vault secret that did not open has no payload, and printing
-            # its `null` would read as "this setting's value is null" — the
-            # one thing a refusal must never look like.
-            failure = getattr(m, "vault_error", None)
-            if failure is not None:
-                print(
-                    f"Error: {failure.reason}: {failure.message}", file=sys.stderr,
-                )
-                sys.exit(1)
-            sealed = getattr(m, "sealed_content_key", None)
-            if sealed is not None:
-                # A secured read is a delivered release, not a key-export
-                # operation.  The normal HTTP client creates a vault_open
-                # rendezvous; direct-host recovery mode deliberately cannot
-                # bypass the human ceremony or print the sealed CEK.
-                opener = getattr(client, "request_vault_open", None)
-                if opener is None:
-                    print(
-                        "Error: secured Settings require dashboard approval; "
-                        "retry without --force-host",
-                        file=sys.stderr,
-                    )
-                    sys.exit(1)
-                receipt = opener(set_id, key, org=org,
-                                 ttl_seconds=int(getattr(args, "ttl", 0) or 0))
-                # The common tool result contains only a path.  Secret bytes
-                # remain in the session's non-swappable ramfs and therefore do
-                # not enter the transcript/model context.
-                print(receipt["path"])
-                return
             print(json.dumps(m.payload, indent=2, default=str))
             _print_composition(set_id, key, org)
             return

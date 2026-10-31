@@ -1,8 +1,9 @@
-"""auto-26e8a declared default: organization-shared inference accounts are
-for members' launches. Through the dashboard's settings routes, a caller that
-is not the operator in person reads their credentials redacted;
-writes are open to agents (operator ruling 2026-10-02). The launcher opens them in-process, which is not a
-route (tests: agents/tests/test_org_shared_account_launch.py)."""
+"""auto-u0q28 rule 1: no settings read route returns a vaulted payload
+inline, to any caller -- the operator included. Rows of an ``@vaulted`` set
+come back with their metadata and ``payload: null``; a vaulted value leaves
+only as a delivery into the caller's ramfs. Writes stay open to agents
+(operator ruling 2026-10-02). The launcher opens rows in-process, which is
+not a route (tests: agents/tests/test_org_shared_account_launch.py)."""
 
 from __future__ import annotations
 
@@ -13,7 +14,7 @@ from starlette.applications import Starlette
 from starlette.middleware import Middleware
 from starlette.testclient import TestClient
 
-from tools.dashboard import restricted_sets, unlock_routes
+from tools.dashboard import restricted_sets, unlock_routes, vaulted_reads
 from tools.dashboard.tests.test_remote_api_authority import OPERATOR, Principal, _org
 from tools.graph.schemas.harness_account import (
     ORG_HARNESS_ACCOUNT_SET_ID as PUBLIC,
@@ -31,7 +32,8 @@ OTHER = {"id": "r3", "set_id": "autonomy.workspace", "key": "dev", "payload": {"
 def _settings_routes():
     from tools.dashboard import server
 
-    wanted = ("/api/graph/settings/{set_id}", "/api/graph/setting",
+    wanted = ("/api/graph/settings/{set_id}", "/api/graph/settings/{set_id}/{key}",
+              "/api/graph/settings/{set_id}/{key}/chain", "/api/graph/setting",
               "/api/graph/setting/{id}", "/api/graph/setting/{id}/override")
     return [r for r in server.routes if getattr(r, "path", None) in wanted]
 
@@ -41,8 +43,16 @@ def client(monkeypatch):
     from tools.graph import ops as graph_ops
 
     monkeypatch.setattr(unlock_routes, "gate_enforced", lambda: True)
-    monkeypatch.setattr(graph_ops, "read_set", lambda set_id, **_k: SimpleNamespace(
-        as_payload=lambda: {"members": [r for r in ROWS + [OTHER] if r["set_id"] == set_id]}))
+    def read_set(set_id, **_k):
+        rows = [r for r in ROWS + [OTHER] if r["set_id"] == set_id]
+        return SimpleNamespace(
+            as_payload=lambda: {"members": rows},
+            members=[SimpleNamespace(key=r["key"], to_dict=lambda r=r: r) for r in rows])
+
+    monkeypatch.setattr(graph_ops, "read_set", read_set)
+    monkeypatch.setattr(graph_ops, "chain_setting", lambda set_id, key, **_k: {
+        "layers": [{"kind": "base", "payload": r["payload"]}
+                   for r in ROWS + [OTHER] if r["set_id"] == set_id]})
     writes = []
     monkeypatch.setattr(graph_ops, "add_setting",
                         lambda *a, **k: writes.append(("add", a[0])) or "new-id")
@@ -64,22 +74,37 @@ def _as(principal):
     Principal.principal = principal
 
 
-def test_a_session_reads_shared_accounts_with_secrets_redacted(client):
-    _as(_org("acme"))
-    [secret] = client.get(f"/api/graph/settings/{SET}").json()["members"]
-    assert secret["payload"] == {"value": "[redacted]"}
+@pytest.mark.parametrize("principal", [_org("acme"), OPERATOR],
+                         ids=["org session", "operator"])
+def test_no_caller_reads_a_vaulted_payload_on_any_settings_route(client, principal):
+    _as(principal)
+    replies = [
+        client.get(f"/api/graph/settings/{SET}"),
+        client.get(f"/api/graph/settings/{SET}/claude:O1"),
+        client.get(f"/api/graph/settings/{SET}/claude:O1/chain"),
+        client.get("/api/graph/setting/r1"),
+    ]
+    for reply in replies:
+        assert reply.status_code == 200, reply.text
+        assert "at-SECRET" not in reply.text
+    [row] = replies[0].json()["members"]
+    assert row["payload"] is None and row["key"] == "claude:O1"     # metadata stays
+    assert replies[1].json()["payload"] is None
     [public] = client.get(f"/api/graph/settings/{PUBLIC}").json()["members"]
     assert public["payload"]["alias"] == "team"     # naming parts are public
-    assert client.get("/api/graph/setting/r1").json()["payload"]["value"] == "[redacted]"
     # Other sets are untouched.
     assert client.get("/api/graph/settings/autonomy.workspace").json()["members"][0][
         "payload"] == {"value": "x"}
 
 
-def test_the_operator_in_person_reads_them_in_full(client):
-    _as(OPERATOR)
-    [secret] = client.get(f"/api/graph/settings/{SET}").json()["members"]
-    assert secret["payload"]["access"] == "at-SECRET"
+def test_every_vaulted_set_is_withheld_and_no_other():
+    from tools.graph import schemas
+
+    for set_id in schemas.list_registered_set_ids():
+        row = {"set_id": set_id, "key": "k", "payload": {"value": "P"}}
+        out = vaulted_reads.withhold({"members": [row]})["members"][0]
+        vaulted = schemas.declared_vault_tier(set_id) is not None
+        assert (out["payload"] is None) == vaulted, set_id
 
 
 @pytest.mark.parametrize("method, path, body, expected", [
@@ -102,6 +127,15 @@ def test_redaction_hides_the_credential_and_leaves_the_public_row():
     out = restricted_sets.redact({"members": ROWS})
     assert out["members"][0]["payload"] == {"value": "[redacted]"}
     assert out["members"][1]["payload"]["alias"] == "team"
+
+
+def test_a_field_merely_named_set_id_does_not_break_withholding():
+    schema_row = {"id": "s1", "set_id": "autonomy.schema", "key": "dashboard.plugin-owned-setting#1",
+                  "payload": {"type": "object", "properties": {
+                      "set_id": {"description": "set_id of the owned Setting", "type": "string"}}}}
+    out = vaulted_reads.withhold({"members": [schema_row, ROWS[0]]})
+    assert out["members"][0] == schema_row
+    assert out["members"][1]["payload"] is None
 
 
 def test_a_field_merely_named_set_id_does_not_break_the_read():

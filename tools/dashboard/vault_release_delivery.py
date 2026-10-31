@@ -4,7 +4,7 @@ The vault-open executor necessarily holds plaintext briefly while it performs
 the settled server-side AES-GCM-SIV open.  This module is the only next hop:
 it records a value-free release ledger entry first, then writes the value —
 in its final shape, raw bytes — into the requesting session container's OWN
-mount-namespace ramfs at ``/run/secrets/<credential-name>`` through one
+mount-namespace ramfs at ``/run/secrets/<set-id>/<key>`` through one
 nsenter helper over stdin (:func:`agents.secret_ramfs.deliver_secret_file`).
 
 No shared host directory exists (the 2026-08-30 finding: a shared root gave
@@ -28,6 +28,7 @@ from agents.secret_ramfs import (
     deliver_secret_file,
 )
 from tools.dashboard.dao import vault_audit
+from tools.graph.vault_release import delivered_value, released_name
 
 
 _SAFE_COMPONENT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
@@ -52,11 +53,11 @@ def deliver_payload(
     """Write the released VALUE — in its final shape — into the requester's
     private in-container ramfs and return a receipt.
 
-    The consumer receives the raw credential bytes at a stable path named
-    after the credential itself (``/run/secrets/<credential-name>``, 0600) —
-    a file ssh, a CLI, or the workspace's own code uses directly. No
-    envelope: wrapping belongs to the store, never to the consumer, and a
-    structured secret delivers its document AS the value. The file has
+    The consumer receives the credential at a stable path named after its
+    set and key (``/run/secrets/<set-id>/<key>``, 0600; :func:`released_name`)
+    — a file ssh, a CLI, or the workspace's own code uses directly. No
+    envelope: a one-field schema delivers that field's raw value, any other
+    its document as JSON (:func:`delivered_value`). The file has
     SESSION LIFETIME — the kernel frees the private mount when the container
     exits; the request TTL bounds only the approval-to-delivery window.
 
@@ -65,35 +66,20 @@ def deliver_payload(
     bookkeeping; it can never leave an untracked plaintext file.  A helper
     failure marks the record ``delivery_failed``.
     """
-    if not isinstance(payload, dict):
-        raise VaultDeliveryError("a vault Setting payload must be an object")
-    value = payload.get("value")
-    if not isinstance(value, str) or not value:
-        raise VaultDeliveryError(
-            "a vault release delivers the value in its final shape; this "
-            "Setting's payload does not carry a single non-empty 'value'"
-        )
-
     release_id = _validated_component("release id", row.get("id"))
     session = _validated_component("session", row.get("session"))
     request = row.get("request") or {}
     setting = request.get("setting") or {}
-    setting_name = request.get("target")
-    if not isinstance(setting_name, str) or not setting_name:
-        set_id = setting.get("set_id")
-        key = setting.get("key")
-        if not isinstance(set_id, str) or not isinstance(key, str):
-            raise VaultDeliveryError("vault release has no frozen Setting target")
-        setting_name = f"{set_id}/{key}"
-    # The delivered filename is the credential's own name — the suffix the
-    # requester asked for, without the server-derived org prefix — so the
-    # path is stable across sessions and machines and needs no lookup.
+    set_id = setting.get("set_id")
     routed_key = setting.get("key")
-    if not isinstance(routed_key, str) or not routed_key:
-        routed_key = setting_name.rsplit("/", 1)[-1]
-    credential_name = _validated_component(
-        "credential name", routed_key.rsplit(":", 1)[-1],
-    )
+    if not isinstance(set_id, str) or not isinstance(routed_key, str) or not routed_key:
+        raise VaultDeliveryError("vault release has no frozen Setting target")
+    setting_name = request.get("target") or f"{set_id}/{routed_key}"
+    try:
+        value = delivered_value(set_id, payload)
+    except ValueError as exc:
+        raise VaultDeliveryError(str(exc)) from None
+    credential_name = released_name(set_id, routed_key)
 
     # The request-provided TTL is the credential's LIFETIME in the session's
     # ramfs, enforced from DELIVERY (the approval takes as long as the human

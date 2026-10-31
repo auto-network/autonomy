@@ -59,18 +59,18 @@ def test_record_first_then_private_write_returns_only_receipt(helper):
     assert receipt == {
         "release_id": "release-1",
         "delivery": "session-ramfs",
-        "path": "/run/secrets/mac.ssh",
+        "path": "/run/secrets/autonomy.vault.secured/mac.ssh",
         "ttl_seconds": 0,
     }
     (container, filename, data, record_at_write) = helper[0]
     assert container == "auto-requester"
-    assert filename == "mac.ssh"
+    assert filename == "autonomy.vault.secured/mac.ssh"
     # RAW bytes, byte-identical to the sealed value — no envelope.
     assert data == secret.encode()
     # The durable record committed BEFORE the helper ran.
     assert record_at_write is not None
     record = vault_audit.get("release-1")
-    assert record["container_path"] == "/run/secrets/mac.ssh"
+    assert record["container_path"] == "/run/secrets/autonomy.vault.secured/mac.ssh"
     # No host path exists — the locator names the container namespace.
     assert record["host_path"].startswith("container-ns:auto-requester:")
     # Default TTL 0 = full container lifespan: no deadline.
@@ -83,14 +83,14 @@ def test_org_derived_key_delivers_under_its_bare_credential_name(helper):
     receipt = delivery.deliver_payload(
         _row(key="blindhash:fleet-ssh-key"), {"value": "KEY BYTES"}, now=100.0,
     )
-    assert receipt["path"] == "/run/secrets/fleet-ssh-key"
-    assert helper[0][1] == "fleet-ssh-key"
+    assert receipt["path"] == "/run/secrets/autonomy.vault.secured/fleet-ssh-key"
+    assert helper[0][1] == "autonomy.vault.secured/fleet-ssh-key"
 
 
 def test_structured_payload_without_single_value_is_refused(helper):
-    """Envelopes are for the store, never the consumer: a structured secret
-    delivers its document AS the value."""
-    with pytest.raises(delivery.VaultDeliveryError, match="final shape"):
+    """A one-field schema delivers that field; a payload without it is
+    refused before anything is recorded."""
+    with pytest.raises(delivery.VaultDeliveryError, match="'value'"):
         delivery.deliver_payload(
             _row(), {"private_key": "no", "port": 22}, now=100.0,
         )
@@ -173,3 +173,27 @@ def test_a_browser_capability_release_is_held_for_the_session_never_delivered_to
     assert "ab" * 32 not in json.dumps(record)
     with pytest.raises(delivery.VaultDeliveryError):
         delivery.deliver_to_capability(_row(), {"value": "x"}, "mailbox")
+
+
+def _set_row(set_id, key):
+    return {"id": "release-1", "session": "auto-requester",
+            "request": {"ttl_seconds": 0, "setting": {"set_id": set_id, "key": key}}}
+
+
+def test_a_one_field_schema_delivers_that_field_whatever_its_name(helper):
+    """Operator decision A: service-auth-secret declares only client_secret."""
+    receipt = delivery.deliver_payload(
+        _set_row("autonomy.network.service-auth-secret", "acme.oidc"),
+        {"client_secret": "CS-1"}, now=100.0)
+    assert receipt["path"] == "/run/secrets/autonomy.network.service-auth-secret/acme.oidc"
+    assert helper[0][2] == b"CS-1"
+
+
+def test_a_schema_with_no_single_field_delivers_the_document_as_json(helper):
+    """Operator decision A: a harness credential is a document; its key keeps
+    the harness prefix, which is part of the key, not an org namespace."""
+    payload = {"harness": "claude", "access": "at", "refresh": "rt"}
+    receipt = delivery.deliver_payload(
+        _set_row("autonomy.vault.harness-credential", "claude:org-A"), payload, now=100.0)
+    assert receipt["path"] == "/run/secrets/autonomy.vault.harness-credential/claude:org-A"
+    assert json.loads(helper[0][2]) == payload

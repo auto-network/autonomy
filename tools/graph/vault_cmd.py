@@ -1,10 +1,10 @@
 """The ``graph vault`` verb layer over the two credential tiers.
 
-One command shape drives both ``autonomy.vault.audited`` and
-``autonomy.vault.secured``: the tier changes GATING, never SHAPE. The caller
-never types a set_id or a policy class — ``seal`` resolves the destination from
-scope and tier, and ``read``/``remove``/``list`` are tier-transparent, locating a
-name across the two sets. The secret never crosses argv or an environment value.
+The tier changes GATING, never SHAPE. The caller never types a set_id or a
+policy class — ``seal`` resolves the destination from scope and tier (the
+personal vault set of that tier), and ``read``/``remove``/``list`` locate a
+name across EVERY ``@vaulted`` set the schema registry declares (auto-u0q28).
+The secret never crosses argv or an environment value.
 """
 
 from __future__ import annotations
@@ -13,21 +13,34 @@ import os
 import sys
 from pathlib import Path
 
+from . import schemas
 from .client import get_client
 from .ops import CALLER_ORG
-from .schemas.vault_credential import (
-    VAULT_AUDITED_SET_ID,
-    VAULT_CREDENTIAL_REVISION,
-    VAULT_SECURED_SET_ID,
-)
+from .schemas.vault_credential import VAULT_CREDENTIAL_REVISION
 from .set_cmd import _read_secret_bytes
+from .vault_release import print_release, release
 
-#: tier -> its set id, the only place the mapping lives.
-_TIER_SET = {
-    "secured": VAULT_SECURED_SET_ID,
-    "audited": VAULT_AUDITED_SET_ID,
-}
-_SET_TIER = {v: k for k, v in _TIER_SET.items()}
+#: The namespace a vault set declares when a bare name addresses
+#: ``<org>:<name>`` in the operator's store.
+_ORG_NAMESPACE = "org_slug:credential_name"
+
+
+def _vaulted_sets() -> list[str]:
+    """Every ``@vaulted`` set the schema registry declares, sorted."""
+    return sorted(s for s in schemas.list_registered_set_ids()
+                  if schemas.declared_vault_tier(s) is not None)
+
+
+def _seal_set(tier: str) -> str:
+    """The set ``seal`` writes a *tier* secret to: the personal vault set of
+    that tier that addresses names by organization namespace."""
+    found = [s for s in _vaulted_sets()
+             if schemas.declared_vault_tier(s) == tier
+             and schemas.declared_home(s) == "personal"
+             and schemas.declared_org_writeback_key_strategy(s) == _ORG_NAMESPACE]
+    if len(found) != 1:
+        raise RuntimeError(f"no single personal {tier} vault set is registered: {found}")
+    return found[0]
 
 
 def _vault_org(args):
@@ -94,24 +107,28 @@ def _key_matches(stored_key: str, name: str) -> bool:
 
 
 def _find_member(client, name, org):
-    """The (tier, member) a name resolves to across both tiers, or (None, None).
+    """The (set_id, member) a name resolves to across every vaulted set, or
+    (None, None).
 
-    A NAMED ``--org SLUG`` addresses exactly ``SLUG:<name>`` (auto-kx7uo), and
-    an exact key wins over a suffix match, so a bare name never resolves to
-    another namespace's row of the same name."""
-    exact = (f"{org}:{name}" if isinstance(org, str)
-             and org not in ("personal", "machine") else name)
+    In a set with the organization namespace a NAMED ``--org SLUG``
+    addresses exactly ``SLUG:<name>`` (auto-kx7uo), and an exact key wins
+    over a suffix match, so a bare name never resolves to another
+    namespace's row of the same name. Any other set is addressed by its key."""
+    named = isinstance(org, str) and org not in ("personal", "machine")
     fallback = None
-    for tier, set_id in _TIER_SET.items():
+    for set_id in _vaulted_sets():
+        namespaced = schemas.declared_org_writeback_key_strategy(set_id) == _ORG_NAMESPACE
+        exact = f"{org}:{name}" if named and namespaced else name
         try:
             members = client.read_set(set_id, org=org)
         except Exception:  # noqa: BLE001 — a set the caller cannot read is "absent here"
             continue
         for m in members.members:
             if m.key == exact:
-                return tier, m
-            if fallback is None and exact == name and _key_matches(m.key, name):
-                fallback = (tier, m)
+                return set_id, m
+            if (fallback is None and namespaced and exact == name
+                    and _key_matches(m.key, name)):
+                fallback = (set_id, m)
     if fallback is not None:
         return fallback
     return None, None
@@ -157,7 +174,8 @@ def cmd_vault_seal(args) -> None:
 
     # Tier is immutable per name: refuse a name already at the other tier unless
     # --retier moves it, so a forgetful write cannot silently downgrade.
-    other_tier, other_member = _find_member(client, args.name, org)
+    other_set, other_member = _find_member(client, args.name, org)
+    other_tier = schemas.declared_vault_tier(other_set) if other_set else None
     if other_member is not None and other_tier != args.tier:
         if not args.retier:
             print(
@@ -166,7 +184,7 @@ def cmd_vault_seal(args) -> None:
                 file=sys.stderr,
             )
             sys.exit(1)
-        client.remove_vault_credential(_TIER_SET[other_tier], args.name, org=org)
+        client.remove_vault_credential(other_set, args.name, org=org)
         print(
             f"  ⚠ --retier: removed {args.name!r} from the {other_tier} tier",
             file=sys.stderr,
@@ -188,7 +206,7 @@ def cmd_vault_seal(args) -> None:
             )
         else:
             sid = client.add_setting(
-                VAULT_AUDITED_SET_ID, VAULT_CREDENTIAL_REVISION,
+                _seal_set("audited"), VAULT_CREDENTIAL_REVISION,
                 args.name, {"value": value}, org=org,
             )
     except Exception as exc:  # the server's message is the useful part
@@ -283,106 +301,57 @@ def cmd_vault_read(args) -> None:
         scopes = [_vault_org(args)]
         where = "in the --org vault" if args.org is not None else "in your personal vault"
     for org in scopes:
-        tier, member = _find_member(client, args.name, org)
+        set_id, member = _find_member(client, args.name, org)
         if member is not None:
             break
     else:
         print(f"Error: no vault secret named {args.name!r} {where}", file=sys.stderr)
         sys.exit(1)
-
-    if tier == "audited":
-        # Audited releases unattended: read_set already opened it with the warm
-        # delegate, or failed closed.
-        if member.vault_error is not None:
-            print(f"Error: {member.vault_error.message}", file=sys.stderr)
-            sys.exit(1)
-        _emit_release(client, _TIER_SET[tier], args.name, org, member)
-        return
-
-    # Secured: the human-factor release rendezvous. Default is async-notify —
-    # post the approval and return a pending receipt without polling; the
-    # operator's decision wakes this session by task-notification and the
-    # material lands at /run/secrets/<name> at decision time. --wait N is an
-    # opt-in bounded synchronous mode; its absence must never hang the agent.
-    opener = getattr(client, "request_vault_open", None)
-    if opener is None:
-        print(
-            "Error: secured secrets require dashboard approval; retry without "
-            "--force-host",
-            file=sys.stderr,
-        )
+    if member.vault_error is not None:
+        print(f"Error: {member.vault_error.message}", file=sys.stderr)
         sys.exit(1)
-    receipt = opener(
-        _TIER_SET[tier], args.name, org=org,
-        wait_seconds=getattr(args, "wait", 0) or 0,
-    )
-    if receipt.get("pending"):
-        print(
-            f"⧖ Vault release pending — approval {receipt['approval_id']} "
-            f"for {receipt['name']!r}.\n"
-            "  You will be notified when the operator decides; on approval the "
-            f"secret is placed at {receipt['path']}\n"
-            "  (do not read it until the notification arrives)."
-        )
-        return
-    print(receipt["path"])
-
-
-def _emit_release(client, set_id, name, org, member):
-    """A read result is a delivered release: print only the ramfs path, never the
-    value, so the plaintext never enters the transcript."""
-    sealed = getattr(member, "sealed_content_key", None)
-    opener = getattr(client, "request_vault_open", None)
-    if sealed is not None and opener is not None:
-        print(opener(set_id, name, org=org)["path"])
-        return
-    deliver = getattr(client, "deliver_vault_credential", None)
-    if deliver is not None:
-        # Over HTTP this verb delivers a PATH, never the value: the dashboard
-        # opens the audited row and its privileged helper writes it into this
-        # session's private ramfs (created on first delivery), exactly as a
-        # secured release does after the operator decides.
-        receipt = deliver(set_id, name, org=org)
-        print(receipt["path"])
-        return
-    # Direct-host recovery mode (--force-host, in-process client): there is
-    # no session ramfs to deliver into, and the operator asked for it inline.
-    payload = getattr(member, "payload", None)
-    if isinstance(payload, dict) and isinstance(payload.get("value"), str):
-        print(payload["value"])
-        return
-    print(f"Error: {name!r} did not open", file=sys.stderr)
-    sys.exit(1)
+    # A read is a delivery: only the path (or the pending approval) is
+    # printed, never the value. Secured: async-notify by default, --wait N an
+    # opt-in bounded wait; its absence must never hang the agent.
+    key = args.name if set_id and schemas.declared_org_writeback_key_strategy(
+        set_id) == _ORG_NAMESPACE else member.key
+    try:
+        receipt = release(client, set_id, key, org=org,
+                          wait_seconds=getattr(args, "wait", 0) or 0)
+    except Exception as exc:  # the server's message is the useful part
+        print(f"Error: {exc}", file=sys.stderr)
+        sys.exit(1)
+    print_release(receipt, args.name)
 
 
 def cmd_vault_remove(args) -> None:
     org = _vault_org(args)
     client = get_client()
-    tier, member = _find_member(client, args.name, org)
+    set_id, member = _find_member(client, args.name, org)
     if member is None:
         print(f"Error: no vault secret named {args.name!r}", file=sys.stderr)
         sys.exit(1)
-    client.remove_vault_credential(_TIER_SET[tier], args.name, org=org)
-    print(f"  ✓ removed {member.key}  ({tier})")
+    client.remove_vault_credential(set_id, args.name, org=org)
+    print(f"  ✓ removed {member.key}  ({schemas.declared_vault_tier(set_id)}, {set_id})")
 
 
 def cmd_vault_list(args) -> None:
     org = _vault_org(args)
     client = get_client()
     rows = []
-    for tier, set_id in _TIER_SET.items():
+    for set_id in _vaulted_sets():
         try:
             members = client.read_set(set_id, org=org)
         except Exception:  # noqa: BLE001
             continue
         for m in members.members:
-            rows.append((m.key, tier))
+            rows.append((m.key, schemas.declared_vault_tier(set_id), set_id))
     if not rows:
         print("(no vault secrets in this scope)")
         return
-    width = max(len(name) for name, _ in rows)
-    for name, tier in sorted(rows):
-        print(f"  {name:<{width}}  {tier}")
+    width = max(len(name) for name, _, _ in rows)
+    for name, tier, set_id in sorted(rows):
+        print(f"  {name:<{width}}  {tier:<8} {set_id}")
 
 
 def cmd_vault_status(args) -> None:
@@ -461,7 +430,7 @@ def cmd_vault_share(args) -> None:
     client = get_client()
     try:
         result = client.share_vault_credential(
-            VAULT_AUDITED_SET_ID, args.name, to_org=args.to_org, org=org,
+            _seal_set("audited"), args.name, to_org=args.to_org, org=org,
             replace=args.replace,
         )
     except Exception as exc:  # the server's message is the useful part
@@ -566,7 +535,7 @@ def attach_vault_subparser(sub) -> None:
     p_request.set_defaults(func=cmd_vault_request)
 
     p_read = vault_sub.add_parser(
-        "read", help="Release a secret to /run/secrets/<name> (path only, never the value)",
+        "read", help="Release a secret to /run/secrets/<set-id>/<name> (path only, never the value)",
     )
     p_read.add_argument("name")
     _add_scope(p_read, default=_UNSCOPED)

@@ -82,3 +82,29 @@ def test_secured_read_passes_ttl_and_defaults_to_lifespan(monkeypatch, capsys):
     # a caller with no --ttl attribute at all still defaults to lifespan
     set_cmd.cmd_set_read(argparse.Namespace(**base))
     assert seen == [0, 120, 0]
+
+
+def test_an_audited_vaulted_read_delivers_and_prints_only_the_path(monkeypatch, capsys):
+    """auto-u0q28: `graph set read` on ANY vaulted set (here a harness
+    credential, audited) is a delivery; the value is never printed."""
+    calls = []
+
+    class Client:
+        def read_set_member(self, *a, **k):
+            raise AssertionError("a vaulted read never reads the row inline")
+
+        def deliver_vault_credential(self, set_id, key, *, org, ttl_seconds=0):
+            calls.append((set_id, key, org))
+            return {"delivery": "session-ramfs",
+                    "path": f"/run/secrets/{set_id}/{key}"}
+
+        def request_vault_open(self, *a, **k):
+            raise AssertionError("an audited read needs no approval")
+
+    monkeypatch.setattr(set_cmd, "get_client", lambda: Client())
+    set_cmd.cmd_set_read(argparse.Namespace(
+        id_parts=["autonomy.vault.harness-credential", "claude:org-A"], org=None,
+        chain=False))
+    assert capsys.readouterr().out == \
+        "/run/secrets/autonomy.vault.harness-credential/claude:org-A\n"
+    assert [c[:2] for c in calls] == [("autonomy.vault.harness-credential", "claude:org-A")]

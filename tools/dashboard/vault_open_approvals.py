@@ -102,7 +102,9 @@ def _setting_route(
             ), None
         except ValueError as exc:
             raise ValueError(f"vault_open {exc}") from exc
-    return key, principal.org
+    # Any other home is read in the organization the request names (the
+    # operator's) or the bearer's own.
+    return key, operator_org or principal.org
 
 def _digest(value: object) -> str:
     return hashlib.sha256(canonical_json(value)).hexdigest()
@@ -258,11 +260,10 @@ def _ceremony_bootstrap(class_snapshot: dict, org: str | None) -> dict:
     }
 
 
-def _is_browser_store(set_id: str, key: str) -> bool:
+def _is_browser_store(key: str) -> bool:
     from tools.dashboard.plugins.browser import logins
-    from tools.graph.schemas.vault_credential import VAULT_SECURED_SET_ID
 
-    return set_id == VAULT_SECURED_SET_ID and hmac.compare_digest(key, logins.store_address())
+    return hmac.compare_digest(key, logins.store_address())
 
 
 def freeze_request(
@@ -298,7 +299,7 @@ def freeze_request(
     deliver_to = request.get("deliver_to", "session")
     if deliver_to not in DELIVERY_TARGETS:
         raise ValueError(f"vault_open deliver_to must be one of {DELIVERY_TARGETS}")
-    if deliver_to == "browser" and not _is_browser_store(set_id, key):
+    if deliver_to == "browser" and not _is_browser_store(key):
         # The review says "browser sign-in store"; only that key may claim it.
         raise ValueError("vault_open deliver_to browser is only for the browser sign-in store")
     ttl = request.get("ttl_seconds", DEFAULT_TTL_SECONDS)
