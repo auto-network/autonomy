@@ -1,12 +1,20 @@
-"""Launch a session in a workspace and report its resolved launch spec.
+"""Launch a session in a workspace, wait for it, and report its resolved launch spec.
 
-Runs inside a test node's dashboard container (ACC_PASSWORD in the
-environment). argv: workspace-id timeout-seconds [planted-sha256...].
+The one session launch-and-wait of the test nodes: fc-testnode session and
+tools/fleet/acceptance/run both run it. Runs inside a test node's dashboard
+container (ACC_PASSWORD in the environment). argv: workspace-id
+timeout-seconds [planted-sha256...].
 
-Launches through POST /api/session/create, waits for the lifecycle to reach
-ACTIVE (read through the dashboard's DAO, as fc-testnode session does), then
-reports the launch spec as it resolved: what the workspace declares (env
-credential references, vault links) and what Docker actually started
+Launches through POST /api/session/create and waits for the lifecycle to
+reach ACTIVE (read through the dashboard's DAO, read-only; the API exposes
+only is_live). Launched = ACTIVE, the session container running, and the
+workspace repository checked out inside it. When it is not, the session's
+persisted startup trace (GET /api/session/<name>/startup-trace) says why.
+Without a harness sign-in a codex session ENDs after about five minutes; that
+is expected on a node that holds no credential.
+
+It then reports the launch spec as it resolved: what the workspace declares
+(env credential references, vault links) and what Docker actually started
 (docker inspect: environment, mounts). Values are reported only as a sha256
 prefix and whether they match a planted value.
 """
@@ -75,8 +83,27 @@ for m in mounts:  # /dev/null sources are masks that hide a path, not secrets
                                                 (m["destination"] or "") + (m["source"] or ""), re.I):
         findings.append({"where": "launch_spec.mount", "kind": "secret_mount", "name": m["destination"],
                          "ref": m["source"]})
-ok = state == "ACTIVE" and (insp.get("State") or {}).get("Running") is True
-print(json.dumps({"ok": ok, "tmux_name": name, "workspace": ws, "state": state, "active_after_s": active_s,
+
+
+def sh(*a):
+    p = subprocess.run(a, capture_output=True, text=True)
+    return p.stdout.strip() or p.stderr.strip()
+
+
+mount = next((r.mount for r in spec.repos if r.mount), None) or spec.working_dir or "/workspace"
+head = sh("docker", "exec", name, "git", "-C", mount, "log", "-1", "--format=%h %s")
+origin = sh("docker", "exec", name, "git", "-C", mount, "remote", "get-url", "origin")
+running = (insp.get("State") or {}).get("Running") is True
+ok = state == "ACTIVE" and running and bool(head) and "fatal" not in head
+why = None
+if not ok:
+    row = dashboard_db.get_session(name) or {}
+    why = {k: v for k, v in row.items() if v and any(t in k for t in ("fail", "reason", "error", "startup", "last_message"))}
+    trace = w.call(f"/api/session/{name}/startup-trace")
+    why["startup_trace"] = {"outcome": trace.get("outcome"), "events": (trace.get("events") or [])[-8:]}
+print(json.dumps({"ok": ok, "why": why, "tmux_name": name, "workspace": ws, "state": state,
+                  "active_after_s": active_s, "container_running": running, "repo_head": head,
+                  "repo_origin": origin, "is_live_api": w.call("/api/session/" + name).get("is_live"),
                   "image": (insp.get("Config") or {}).get("Image"), "env_names": sorted(env_names),
                   "mounts": mounts, "findings": findings}))
 sys.exit(0 if ok else 1)

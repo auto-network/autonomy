@@ -90,47 +90,6 @@ print(json.dumps({"ok": True, "root_pub": me.get("root_pub"), "machine_id": mid,
                   "vault_generations": vault.get("generations"), "workspace": ws}))
 '
 
-# argv: password workspace-id timeout-seconds
-# Launched = the dashboard's lifecycle reaches ACTIVE (container started, the
-# harness's first message passed), the session container is running, and the
-# workspace repository is checked out inside it. The row is read through the
-# dashboard's own DAO (read-only; the API exposes only is_live). Without a
-# harness sign-in the codex harness exits after about five minutes and the
-# session then ENDs; that is expected on a node that holds no credential.
-PY_SESSION=$PY_COMMON'
-import subprocess
-from tools.dashboard.dao import dashboard_db
-pw, ws, limit = sys.argv[1], sys.argv[2], float(sys.argv[3])
-mount = "/workspace/" + ws
-w.unlock(pw)
-t0 = time.time()
-name = must("create", w.call("/api/session/create", {"project": ws}))["tmux_name"]
-state = None
-while time.time() - t0 < limit:
-    state = (dashboard_db.get_session(name) or {}).get("state")
-    if state in ("ACTIVE", "ENDED", "FAILED"):
-        break
-    time.sleep(0.5)
-active_s = round(time.time() - t0, 1)
-def sh(*a):
-    p = subprocess.run(a, capture_output=True, text=True)
-    return p.stdout.strip() or p.stderr.strip()
-running = sh("docker", "inspect", "-f", "{{.State.Running}}", name)
-head = sh("docker", "exec", name, "git", "-C", mount, "log", "-1", "--format=%h %s")
-origin = sh("docker", "exec", name, "git", "-C", mount, "remote", "get-url", "origin")
-ok = state == "ACTIVE" and running == "true" and "fatal" not in head
-why = None
-if not ok:
-    row = dashboard_db.get_session(name) or {}
-    why = {k: v for k, v in row.items() if v and any(t in k for t in ("fail", "reason", "error", "startup", "last_message"))}
-    why["log"] = [l.strip()[:300] for l in open("/app/data/logs/dashboard.log", errors="replace")
-                  if name in l and ("state=" in l or "ERROR" in l or "WARNING" in l)][-8:]
-print(json.dumps({"ok": ok, "why": why, "tmux_name": name, "state": state, "active_after_s": active_s,
-                  "container_running": running, "repo_head": head, "repo_origin": origin,
-                  "is_live_api": w.call("/api/session/" + name).get("is_live")}))
-sys.exit(0 if ok else 1)
-'
-
 start_one() {
   local n=$1 golden=$2 sha=$3 i ip t0 d=$STATE/t$1
   i=$(idx "$n"); ip=$(fc-vm ip "$i"); t0=$(now)
@@ -209,12 +168,26 @@ show() {
   echo "  destroy  sudo fc-testnode down $n"
 }
 
+# Launch one session in node n's test workspace and wait for it: the
+# acceptance tool's own launch-and-wait (tools/fleet/acceptance/node/session.py,
+# in the node's /app at this commit), so both define "launched" the same way and
+# a failure reports the session's startup trace. The node's password reaches the
+# dashboard container through fc-exec's stdin and vsock, never an argv.
+session_one() {
+  local n=$1
+  python3 -c 'import json,sys; print(json.dumps({"ACC_PASSWORD": open(sys.argv[1]).read().rstrip("\n")}))' \
+      "$STATE/t$n/password" \
+    | fc-exec "$(idx "$n")" --timeout 600 --env-stdin -- \
+        docker exec -u autonomy -w /app -e PYTHONPATH=/app -e ACC_PASSWORD "$DASH" \
+        python3 tools/fleet/acceptance/node/session.py "$WS_ID" 300
+}
+
 cmd_session() {
   [ $# -gt 0 ] || die "usage: fc-testnode session <n>..."
   local n pids=() rc=0 p
   for n in "$@"; do
     [ -e "$STATE/t$n/password" ] || die "t$n is not an onboarded test node"
-    ( out=$(dpy "$n" "$PY_SESSION" "$(cat "$STATE/t$n/password")" "$WS_ID" 300) && r=0 || r=$?
+    ( out=$(session_one "$n") && r=0 || r=$?
       echo "t$n $out"; exit $r ) & pids+=($!)
   done
   for p in "${pids[@]}"; do wait "$p" || rc=1; done
