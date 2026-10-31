@@ -73,6 +73,9 @@ NOT_A_HOST_PATH = {
         "there and a shredded lease's absent file is the CORRECT state",
     ("autonomy.vault.audit", "container_path"):
         "inside the container, carried for the audit only",
+    ("autonomy.github.gh-rule", "path"):
+        "a regular expression over a GitHub API route, not a filesystem "
+        "location",
 }
 
 
