@@ -42,7 +42,7 @@ const VAULT = {
   'autonomy.vault.secured': [],
 };
 
-let dom, calls, depositReply, nextApproval, mod;
+let dom, calls, depositReply, approvalReply, decisionReply, nextApproval, mod;
 
 function reply(status, body) {
   return { ok: status < 400, status, json: async () => body };
@@ -56,9 +56,9 @@ async function router(url, options = {}) {
     return reply(200, { members: REGISTRIES[options.headers['X-Graph-Org']] || [] });
   }
   if (settings && VAULT[settings[1]]) return reply(200, { members: VAULT[settings[1]] });
-  if (url === '/api/approvals') return reply(200, { id: 'central-seal-' + (++nextApproval) });
+  if (url === '/api/approvals') return approvalReply();
   if (url.startsWith('/api/vault/deposit/')) return depositReply(url, body);
-  if (url.endsWith('/approval-decision')) return reply(200, { resolution: { outcome: body.outcome } });
+  if (url.endsWith('/approval-decision')) return decisionReply(body);
   throw new Error('unexpected ' + url);
 }
 
@@ -81,6 +81,8 @@ test.beforeEach(async () => {
   calls = [];
   nextApproval = 0;
   depositReply = (url) => reply(201, { setting_id: 'row-' + url.split('/').pop() });
+  approvalReply = () => reply(200, { id: 'central-seal-' + (++nextApproval) });
+  decisionReply = (body) => reply(200, { resolution: { outcome: body.outcome } });
   dom.window.fetch = router;
   mod = await import('../static/js/onboarding-secrets.js');
   dom.window.eval(fs.readFileSync(
@@ -148,6 +150,9 @@ test('the screen lists the requested secrets and never an organization secret', 
   assert.ok(t('secret-entry-git.ssh-key'));
   assert.equal(q('[data-testid="secret-entry-git.ssh-key"] a').href, 'https://github.com/settings/keys');
   assert.match(q('[data-testid="secret-entry-git.ssh-key"] a').className, /break-all/);
+  // Release wording is vault-seal-approval.js releaseLabel(tier).
+  assert.equal(q('[data-testid="secret-entry-git.ssh-key"] dl').children[3].textContent,
+    'Unattended, to authorized sessions');
   assert.equal(t('secrets-count').firstElementChild.textContent, '1 of 3 stored');
 });
 
@@ -213,4 +218,27 @@ test('leaving the rest for later shows the summary, and Continue ends the step',
   assert.equal(done, 1);
   // Nothing was raised for secrets left for later.
   assert.ok(!calls.some((c) => c.url === '/api/approvals'));
+});
+
+test('a refused request shows the server\'s own reason', async () => {
+  approvalReply = () => reply(400, { error: 'invalid_request', detail: "'git.ssh-key' has no definition in this organization's registry" });
+  await anchore();
+  await type('git.ssh-key', 'KEY');
+  t('secret-store-git.ssh-key').click();
+  await until(() => t('secret-error-git.ssh-key')?.textContent, 'error');
+  assert.equal(t('secret-error-git.ssh-key').textContent,
+    "'git.ssh-key' has no definition in this organization's registry");
+  assert.ok(!calls.some((c) => c.url.startsWith('/api/vault/deposit/')));
+});
+
+test('a decline the server refuses is surfaced, not ignored', async () => {
+  depositReply = () => reply(400, { error: 'the value is not an SSH private key' });
+  decisionReply = () => reply(503, { error: 'unavailable' });
+  await anchore();
+  await type('git.ssh-key', 'nope');
+  t('secret-store-git.ssh-key').click();
+  await until(() => t('secret-error-git.ssh-key')?.textContent, 'error');
+  t('secret-later-git.ssh-key').click();
+  const c = dom.window.Alpine.$data(t('onboarding-secrets'));
+  await until(() => c.errors['git.ssh-key'] === 'unavailable', 'decline error');
 });

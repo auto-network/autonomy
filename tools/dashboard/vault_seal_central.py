@@ -95,8 +95,6 @@ TIER_LABELS = {
     "audited": "Released unattended to authorized sessions",
 }
 DEFAULT_TIER = "secured"
-#: Who the review names when the operator raised the request themselves.
-OPERATOR_REQUESTER_LABEL = "Your dashboard"
 
 #: A credential name is the whole contract with what consumes it (``github.token``,
 #: ``claude.oauth.refresh``): letters, digits, dots, dashes, underscores. The
@@ -164,6 +162,16 @@ def read_definition(org: str, name: str) -> dict | None:
 #: Organization-scope deposits are wired by the beads that build the
 #: organization vault sets (graph://52d41773-fb9 §7.1).
 ORGANIZATION_SCOPE_BEADS = {"audited": "auto-r2lpw.7", "secured": "auto-r2lpw.10"}
+
+
+def operator_display_name() -> str | None:
+    """The operator's own name (``autonomy.identity.personal``
+    ``display_name``): how a request the operator raised names its requester."""
+    from tools.dashboard.personal_profile import personal_identity_member
+
+    member = personal_identity_member()
+    payload = member.payload if member is not None else None
+    return payload.get("display_name") if isinstance(payload, Mapping) else None
 
 
 def existing_row_id(set_id: str, key: str) -> str | None:
@@ -312,7 +320,8 @@ def build_request_planner():
                 f"{name!r} already exists at the {tier} tier; pass replace to "
                 "rotate it"
             )
-        label = context.requester_ref.get("label") or session or OPERATOR_REQUESTER_LABEL
+        label = (operator_display_name() if session is None
+                 else context.requester_ref.get("label") or session)
         safe_review = {
             "title": definition["title"] if definition else "Vault a secret",
             "detail": description,

@@ -15,6 +15,7 @@
  * into the member's personal store), and the grant names the deposited row.
  */
 import { linkifyInto as linkifyPlain } from './components/approval-experiment.js';
+import { releaseLabel } from './components/vault-seal-approval.js';
 
 /* ── Pure derivations (verbatim from the design) ─────────────────────── */
 export var SECRET_KIND = {
@@ -33,15 +34,6 @@ export function requestedDefinitions(registry) {
   return (registry || []).filter(function (d) { return d.scope === 'member' && d.onboard === true; });
 }
 
-/* Release wording. Secured matches releaseLabel() in vault-seal-approval.js;
-   audited names the dashboard instead of sessions when access is dashboard. */
-export function releaseText(d) {
-  if (d.tier === 'secured') return 'Only with your approval, each time';
-  if (d.access === 'dashboard') return 'Unattended, to your dashboard; never to a session';
-  if (d.access === 'session') return 'Unattended, to authorized sessions';
-  return 'Unattended, to your dashboard and authorized sessions';
-}
-
 /* linkifyInto() from components/approval-experiment.js (its link rules:
    only https links whose visible text names the real host become anchors),
    with the design's anchor style. */
@@ -54,8 +46,14 @@ export function linkifyInto(el, text) {
 var VAULT_SETS = ['autonomy.vault.audited', 'autonomy.vault.secured'];
 var DEFINITION_SET = 'autonomy.vault.definition';
 
-async function _json(resp) {
-  return resp.json().catch(function () { return {}; });
+function _json(resp) {
+  return resp.json();
+}
+
+/* The server's own refusal text. */
+async function _error(resp) {
+  var body = await _json(resp);
+  return body.detail || body.error;
 }
 
 /* The organizations whose secrets step has something to ask (decision 12):
@@ -68,7 +66,7 @@ export async function loadOrgSecrets(orgs, fetchImpl) {
   var provided = {};
   for (var i = 0; i < VAULT_SETS.length; i++) {
     var resp = await f('/api/graph/settings/' + VAULT_SETS[i]);
-    if (!resp.ok) throw new Error('could not read your vault (' + resp.status + ')');
+    if (!resp.ok) throw new Error(await _error(resp));
     ((await _json(resp)).members || []).forEach(function (m) { provided[m.key] = true; });
   }
   var out = [];
@@ -115,18 +113,16 @@ export function createServer(org, fetchImpl) {
         var created = await post('/api/approvals',
           { kind: 'vault_seal', request: { definition: definition.name } },
           { 'X-Graph-Org': org.slug });
-        var c = await _json(created);
-        if (!created.ok || !c.id) return { error: c.detail || c.error || 'The request could not be made.' };
-        approvalId = open[definition.name] = c.id;
+        if (!created.ok) return { error: await _error(created) };
+        approvalId = open[definition.name] = (await _json(created)).id;
       }
       var deposited = await post('/api/vault/deposit/' + encodeURIComponent(approvalId), { value: value });
-      var d = await _json(deposited);
-      if (!deposited.ok) return { error: d.error || 'The value could not be stored.' };
-      return { record: { approval_id: approvalId, setting_id: d.setting_id } };
+      if (!deposited.ok) return { error: await _error(deposited) };
+      return { record: { approval_id: approvalId, setting_id: (await _json(deposited)).setting_id } };
     },
     store: async function (definition, record) {
       var resp = await decide(record.approval_id, 'granted', { setting_id: record.setting_id });
-      if (!resp.ok) throw new Error((await _json(resp)).error || 'The value could not be stored.');
+      if (!resp.ok) throw new Error(await _error(resp));
       delete open[definition.name];
       return { setting_id: record.setting_id };
     },
@@ -134,7 +130,9 @@ export function createServer(org, fetchImpl) {
       var approvalId = open[definition.name];
       if (!approvalId) return Promise.resolve();
       delete open[definition.name];
-      return decide(approvalId, 'declined', {}).catch(function () {});
+      return decide(approvalId, 'declined', {}).then(async function (resp) {
+        if (!resp.ok) throw new Error(await _error(resp));
+      });
     },
   };
 }
@@ -159,16 +157,20 @@ export function onboardingSecrets(input, server) {
     get laterCount() { var s = this; return this.requested.filter(function (d) { return s.statusOf(d.name) === 'later'; }).length; },
     get pendingCount() { return this.requested.length - this.storedCount - this.laterCount; },
     kind(d) { return SECRET_KIND[d.kind] || SECRET_KIND.file; },
-    release(d) { return releaseText(d); },
+    release(d) { return releaseLabel(d.tier); },
     toggle(d) {
       if (this.statusOf(d.name) === 'stored' || this.busy) return;
       this.open = this.open === d.name ? null : d.name;
     },
     later(d) {
-      server.discard(d);
+      this.discard(d);
       this.progress[d.name] = 'later';
       this.drafts[d.name] = ''; this.fileNames[d.name] = ''; this.errors[d.name] = '';
       this.openNext();
+    },
+    discard(d) {
+      var s = this;
+      server.discard(d).catch(function (e) { s.errors[d.name] = (e && e.message) || String(e); });
     },
     openNext() {
       var s = this, next = this.requested.find(function (d) { return s.statusOf(d.name) === 'pending'; });
@@ -204,7 +206,7 @@ export function onboardingSecrets(input, server) {
     },
     finish() {
       var s = this;
-      this.requested.forEach(function (d) { if (s.statusOf(d.name) === 'pending') { server.discard(d); s.progress[d.name] = 'later'; } });
+      this.requested.forEach(function (d) { if (s.statusOf(d.name) === 'pending') { s.discard(d); s.progress[d.name] = 'later'; } });
       this.drafts = {}; this.open = null; this.phase = 'summary';
     },
     provideNow(d) { this.phase = 'list'; this.open = d.name; },

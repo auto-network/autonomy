@@ -729,8 +729,31 @@ def test_a_value_of_the_wrong_kind_is_refused_before_sealing(org_store, monkeypa
 OPERATOR = api_auth.ApiPrincipal(api_auth.ApiPrincipalKind.OPERATOR_COOKIE, subject="sid-1")
 
 
+def _operator_identity(display_name="Dana Operator"):
+    from tools.graph.schemas.personal_identity import (
+        PERSONAL_IDENTITY_REVISION, PERSONAL_IDENTITY_SET_ID,
+    )
+    from tools.network.idkit.root_factor_policy import (
+        build_envelope, create_password_factor, emit_armored_envelope, factor_leaf,
+    )
+
+    factor, seed = create_password_factor(ROOT.public_hex, "pw.test", "operator-password",
+                                          iterations=10_000)
+    seed[:] = b"\x00" * len(seed)
+    armor = emit_armored_envelope(build_envelope(
+        ROOT, generation=1, factors=[factor], access=["pw.test"], policy=factor_leaf("pw.test")))
+    with settings_ops.identity_write_context():
+        settings_ops.upsert_by_key(
+            PERSONAL_IDENTITY_SET_ID, PERSONAL_IDENTITY_REVISION, "default",
+            {"armored_private_key": armor, "root_pub": ROOT.public_hex,
+             "display_name": display_name, "created_at": "2026-10-31T00:00:00Z"},
+            org=None,
+        )
+
+
 def test_the_verified_operator_requests_their_own_deposit(org_store):
     _define(FORK_NAME, FORK_DEFINITION)
+    _operator_identity()
     approvals, _bridge, _runtime = _composition()
     record = approvals.create_from_principal(
         central.KIND, OPERATOR, {"definition": FORK_NAME},
@@ -746,9 +769,10 @@ def test_the_verified_operator_requests_their_own_deposit(org_store):
         "session": None,
         "definition": {"name": FORK_NAME, "kind": "github-token", "access": "dashboard"},
     }
-    assert payload["safe_review"]["requester_label"] == "Your dashboard"
+    # The review names the operator by their own display name.
+    assert payload["safe_review"]["requester_label"] == "Dana Operator"
     assert central.inbox_text(approvals.status(APPROVAL_ID))[1] == (
-        f"Your dashboard needs {FORK_NAME} vaulted.")
+        f"Dana Operator needs {FORK_NAME} vaulted.")
 
 
 @pytest.mark.parametrize("operator", [None, HumanApprovalActor(decider_ref=ROOT.public_hex)])
