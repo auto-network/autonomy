@@ -15660,6 +15660,49 @@ async def api_worktree_fetch_origin(request):
     return JSONResponse(result)
 
 
+async def api_git_github(request):
+    """GET /api/git/github.com/{owner}/{repo}/info/refs?service=git-upload-pack and
+    POST .../git-upload-pack -- git's smart-HTTP fetch of a repository of an owner
+    the session's organization maps, served from the managed clone
+    (tools/dashboard/git_fetch.py, auto-pthzr). Only a session's own bearer;
+    never git-receive-pack."""
+    import gzip
+    from tools.dashboard import fetch_origin, git_fetch, push_signed
+    from tools.dashboard.worktree_monitor import org_for_session
+
+    principal = api_auth.principal_from_request(request)
+    if principal.kind not in (api_auth.ApiPrincipalKind.ORG_SESSION,
+                              api_auth.ApiPrincipalKind.LOCAL_SESSION) or not principal.subject:
+        return PlainTextResponse("a session's own bearer is required\n", status_code=403)
+    advertise = request.method == "GET"
+    if request.path_params["service"] != ("info/refs" if advertise else "git-upload-pack") or \
+            (advertise and request.query_params.get("service") != "git-upload-pack"):
+        return PlainTextResponse("only git-upload-pack (fetch) is served; push is refused\n",
+                                 status_code=403)
+    owner, repo = request.path_params["owner"], request.path_params["repo"]
+    org = principal.org or org_for_session(principal.subject)
+    try:
+        clone = await asyncio.to_thread(git_fetch.clone_for, owner, repo, org, refresh=advertise)
+    except push_signed.Refused as exc:
+        return PlainTextResponse(f"refused: {exc}\n", status_code=403)
+    except fetch_origin.FetchError as exc:
+        return PlainTextResponse(f"GitHub could not be read: {exc}\n", status_code=502)
+    headers = {"Cache-Control": "no-cache"}
+    if advertise:
+        body = await asyncio.to_thread(git_fetch.advertisement, clone)
+        return Response(body, headers=headers,
+                        media_type="application/x-git-upload-pack-advertisement")
+    body = await request.body()
+    if request.headers.get("content-encoding") == "gzip":
+        body = gzip.decompress(body)
+    try:
+        await asyncio.to_thread(git_fetch.check_wants, clone, body)
+    except push_signed.Refused as exc:
+        return PlainTextResponse(f"refused: {exc}\n", status_code=403)
+    return StreamingResponse(git_fetch.upload_pack(clone, body), headers=headers,
+                             media_type="application/x-git-upload-pack-result")
+
+
 #: Files a session inlines into a forwarded gh command (--input, --body-file, -F x=@file).
 GH_BROKER_MAX_BODY = 16 * 1024 * 1024
 
@@ -24177,6 +24220,7 @@ routes = [
     Route("/api/worktrees/{session}/{repo}/merge", api_worktree_merge, methods=["POST"]),
     Route("/api/worktrees/{session}/{repo}/push-signed", api_worktree_push_signed, methods=["POST"]),
     Route("/api/worktrees/{session}/{repo}/fetch-origin", api_worktree_fetch_origin, methods=["POST"]),
+    Route("/api/git/github.com/{owner}/{repo}/{service:path}", api_git_github, methods=["GET", "POST"]),
     Route("/api/worktrees/{session}/{repo}/gh", api_worktree_gh, methods=["POST"]),
     Route("/api/worktrees/{session}/{repo}/cherry-pick", api_worktree_cherry_pick, methods=["POST"]),
     Route("/api/worktrees/{session}/{repo}/discard", api_worktree_discard, methods=["POST"]),
