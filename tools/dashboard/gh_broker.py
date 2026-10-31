@@ -633,12 +633,17 @@ def _run_gh(args: list[str], env: dict, cwd: Path, timeout: int, secrets=()) -> 
 
 
 def _env(tmp: Path, slug: str) -> dict:
-    """gh's whole environment: nothing of this process's but PATH."""
-    return {"PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"), "HOME": str(tmp),
-            "GH_CONFIG_DIR": str(tmp / "config"), "GH_HOST": "github.com",
-            "GH_REPO": slug, "GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1",
-            "GH_NO_EXTENSION_UPDATE_NOTIFIER": "1", "GH_SPINNER_DISABLED": "1",
-            "LANG": "C.UTF-8"}
+    """gh's whole environment: nothing of this process's but PATH. An empty
+    *slug* (a command about no repository, such as ``auth status``) sets no
+    GH_REPO."""
+    env = {"PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"), "HOME": str(tmp),
+           "GH_CONFIG_DIR": str(tmp / "config"), "GH_HOST": "github.com",
+           "GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1",
+           "GH_NO_EXTENSION_UPDATE_NOTIFIER": "1", "GH_SPINNER_DISABLED": "1",
+           "LANG": "C.UTF-8"}
+    if slug:
+        env["GH_REPO"] = slug
+    return env
 
 
 def execute(args: list[str], *, files: dict[str, bytes], slug: str, token: str,

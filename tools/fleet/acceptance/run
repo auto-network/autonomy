@@ -129,9 +129,9 @@ class Run:
     def guest(self, argv, env=None, timeout=900):
         """Run argv in the node's guest (root) through fc-exec; env is passed
         on fc-exec's stdin and over vsock only. This commit's fc-exec is sent
-        with the command, so the host's installed copy (which may predate
-        --env-stdin and would drop env) is not relied on."""
-        fc_exec = base64.b64encode((FC_EXEC).read_bytes()).decode()
+        with the command: every fc-exec installed on the hosts today predates
+        --env-stdin and would ignore it, dropping env."""
+        fc_exec = base64.b64encode(FC_EXEC.read_bytes()).decode()
         cmd = ["sudo", "python3", "-c", f"import base64;exec(base64.b64decode('{fc_exec}'))",
                str(1000 + self.node), "--timeout", str(timeout), "--env-stdin", "--", *argv]
         p = self.ssh(shlex.join(cmd), stdin=json.dumps(env or {}) + "\n", check=False,

@@ -329,6 +329,7 @@ def test_probe_ready_and_rejected(store, monkeypatch):
     assert res.state == gp.STATE_READY
     assert rec.calls == [["gh", "auth", "status"]]
     assert rec.envs[0]["GH_TOKEN"] == TOKEN
+    assert "GH_REPO" not in rec.envs[0]   # a command about no repository names none
     assert TOKEN not in repr(res.to_dict())
 
     rec.result = ("", "HTTP 401 Unauthorized", 1, False)

@@ -593,30 +593,21 @@ async def run_gh_host(
     repo_slug: str | None = None,
     timeout: int = DEFAULT_TIMEOUT_SECONDS,
 ) -> tuple[str, str, int, bool]:
-    """Run ``gh`` in the dashboard process with ``token``, through the gh
-    broker's runner (tools/dashboard/gh_broker.py): an environment of
-    nothing of this process's but PATH, an empty temporary HOME, and the
-    token scrubbed from output. Returns ``(stdout, stderr, returncode,
-    timed_out)`` like :func:`run_cli`."""
-    import shutil
-    import tempfile
-
+    """Run ``gh`` in the dashboard process with ``token``, as the gh broker
+    runs it (tools/dashboard/gh_broker.execute): an environment of nothing
+    of this process's but PATH, an empty temporary HOME, and the token
+    scrubbed from output. Returns ``(stdout, stderr, returncode, timed_out)``
+    like :func:`run_cli`, including its 127 when gh is not installed."""
     from tools.dashboard import gh_broker
 
-    tmp = Path(tempfile.mkdtemp(prefix="gh-host-"))
     try:
-        env = {**gh_broker._env(tmp, repo_slug or ""), "GH_TOKEN": token}
-        if not repo_slug:
-            env.pop("GH_REPO")
-        try:
-            code, out, err, timed_out = await asyncio.to_thread(
-                gh_broker._run_gh, list(args), env, tmp, timeout, (token,),
-            )
-        except FileNotFoundError as exc:
-            return "", f"executable not found: {exc}", 127, False
-        return out.decode(errors="replace"), err, code, timed_out
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
+        code, out, err, timed_out = await asyncio.to_thread(
+            gh_broker.execute, list(args), files={}, slug=repo_slug or "",
+            token=token, timeout=timeout,
+        )
+    except FileNotFoundError as exc:
+        return "", f"executable not found: {exc}", 127, False
+    return out.decode(errors="replace"), err, code, timed_out
 
 
 # ── Row + container resolution ────────────────────────────────────────
