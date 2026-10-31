@@ -342,15 +342,14 @@ async def seal_personal_setting(request: Request):
                 status_code=403,
             )
         class_id = resolve_personal_root_class_id(class_id)
-        setting_id = settings_ops.write_by_key(
-            VAULT_SECURED_SET_ID,
-            VAULT_CREDENTIAL_REVISION,
-            routed_key,
-            {"value": value},
-            org=None,
-            state="raw",
-            vault_policy_class_id=class_id,
-        )
+        args = (VAULT_SECURED_SET_ID, VAULT_CREDENTIAL_REVISION, routed_key, {"value": value})
+        kwargs = dict(org=None, state="raw", vault_policy_class_id=class_id)
+        try:
+            setting_id = settings_ops.write_by_key(*args, **kwargs)
+        except settings_ops.SettingsSignerRefused as refused:
+            if refused.reason != "signer_tier_persona_required":
+                return _signer_refused_response(refused)
+            return _raise_persona_signature(principal, operator_org, key.strip(), args, kwargs)
         logger.info(
             "personal_vault_sealed caller_kind=%s caller=%s caller_org=%s "
             "key=%s policy_class=%s setting_id=%s",
@@ -423,9 +422,18 @@ async def deposit_vault_secret(request: Request):
         body = await request.json()
     except Exception:
         body = None
+    try:
+        destination = vault_seal_central.frozen_destination(payload)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    if isinstance(body, dict) and set(body) <= {"signature"}:
+        # The second step of a write that needs the member's persona
+        # signature (auto-r2lpw.15): {} returns the record to sign,
+        # {"signature"} stores the row with it.
+        return _persona_deposit(approval_id, destination, body.get("signature"))
     if not isinstance(body, dict) or set(body) != {"value"}:
         return JSONResponse(
-            {"error": "vault deposit accepts only value"}, status_code=400,
+            {"error": "vault deposit accepts only value, or a signature"}, status_code=400,
         )
     value = body.get("value")
     if not isinstance(value, str) or not value:
@@ -437,7 +445,6 @@ async def deposit_vault_secret(request: Request):
             {"error": "the secret exceeds the vault size limit"}, status_code=400,
         )
     try:
-        destination = vault_seal_central.frozen_destination(payload)
         if (
             not destination["replace"]
             and vault_seal_central.existing_row_id(
@@ -456,15 +463,20 @@ async def deposit_vault_secret(request: Request):
         class_id = None
         if destination["tier"] == "secured":
             class_id = resolve_personal_root_class_id("personal-root")
-        setting_id = settings_ops.write_by_key(
-            destination["set_id"],
-            VAULT_CREDENTIAL_REVISION,
-            destination["key"],
-            {"value": value},
-            org=None,
-            state="raw",
-            vault_policy_class_id=class_id,
-        )
+        args = (destination["set_id"], VAULT_CREDENTIAL_REVISION, destination["key"],
+                {"value": value})
+        kwargs = dict(org=None, state="raw", vault_policy_class_id=class_id)
+        try:
+            setting_id = settings_ops.write_by_key(*args, **kwargs)
+        except settings_ops.SettingsSignerRefused as refused:
+            if refused.reason != "signer_tier_persona_required":
+                raise
+            # The member must sign this write in their browser: prepare the
+            # sealed row and hand back the record (the value goes no further).
+            _PERSONA_WRITES[approval_id] = settings_ops.prepare_persona_write(*args, **kwargs)
+            return _sign_response(approval_id)
+    except settings_ops.SettingsSignerRefused as refused:
+        return _signer_refused_response(refused)
     except SchemaValidationError as exc:
         return JSONResponse({"error": f"schema validation failed: {exc}"}, status_code=400)
     except settings_ops.VaultSealerMissing as exc:
@@ -474,6 +486,61 @@ async def deposit_vault_secret(request: Request):
     finally:
         value = ""
         body = None
+    return _deposit_receipt(approval_id, destination, setting_id)
+
+
+def _raise_persona_signature(principal, operator_org, name: str, args: tuple,
+                             kwargs: dict) -> JSONResponse:
+    """A session's write that needs the member's persona signature
+    (auto-r2lpw.15): the value is sealed now and the member signs the record
+    in Central, through the ``vault_seal`` approval, after a root unlock."""
+    from tools.dashboard import vault_seal_central
+
+    try:
+        pending = settings_ops.prepare_persona_write(*args, **kwargs)
+    except settings_ops.SettingsSignerRefused as refused:
+        return _signer_refused_response(refused)
+    from tools.dashboard.approval_http_bridge import ApprovalHttpBridgeError
+
+    existing = vault_seal_central.existing_row_id(args[0], pending.record["key"])
+    try:
+        approval_id = vault_seal_central.request_persona_signature(
+            principal, name=name, tier="secured", replace=existing is not None,
+            operator_org=operator_org,
+        )
+    except ApprovalHttpBridgeError as exc:
+        return JSONResponse({"error": f"the signature request was refused: {exc}"},
+                            status_code=409)
+    _PERSONA_WRITES[approval_id] = pending
+    logger.info(
+        "personal_vault_seal_awaits_signature caller=%s key=%s approval=%s",
+        principal.subject, pending.record["key"], approval_id,
+    )
+    return JSONResponse({
+        "pending": True, "approval_id": approval_id,
+        "set_id": args[0], "key": pending.record["key"],
+    }, status_code=202)
+
+
+#: Persona-signed writes prepared and awaiting the member's signature, by the
+#: approval that raised them. In this process only: a restart drops them and
+#: the deposit is made again.
+_PERSONA_WRITES: dict = {}
+
+
+def _signer_refused_response(refused) -> JSONResponse:
+    return JSONResponse({
+        "error": f"the write was refused: {refused.reason}",
+        "reason": refused.reason,
+    }, status_code=409)
+
+
+def _sign_response(approval_id: str) -> JSONResponse:
+    pending = _PERSONA_WRITES[approval_id]
+    return JSONResponse({"sign": pending.record}, status_code=202)
+
+
+def _deposit_receipt(approval_id: str, destination, setting_id: str) -> JSONResponse:
     logger.info(
         "vault_seal_deposited approval=%s tier=%s key=%s setting_id=%s",
         approval_id, destination["tier"], destination["key"], setting_id,
@@ -485,6 +552,30 @@ async def deposit_vault_secret(request: Request):
         "tier": destination["tier"],
         "name": destination["name"],
     }, status_code=201)
+
+
+def _persona_deposit(approval_id: str, destination, signature) -> JSONResponse:
+    """The record awaiting this approval's persona signature, or (given the
+    signature) the row stored with it."""
+    pending = _PERSONA_WRITES.get(approval_id)
+    if pending is None or (pending.record["set_id"], pending.record["key"]) != (
+            destination["set_id"], destination["key"]):
+        return JSONResponse(
+            {"error": "no write is waiting for a signature on this request; deposit again"},
+            status_code=409,
+        )
+    if signature is None:
+        return _sign_response(approval_id)
+    if not isinstance(signature, str):
+        return JSONResponse({"error": "signature must be hex"}, status_code=400)
+    try:
+        setting_id = settings_ops.commit_persona_write(pending, signature)
+    except settings_ops.SettingsSignerRefused as refused:
+        return _signer_refused_response(refused)
+    except (KeyError, TypeError, ValueError, VaultError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    _PERSONA_WRITES.pop(approval_id, None)
+    return _deposit_receipt(approval_id, destination, setting_id)
 
 
 async def remove_vault_credential(request: Request):

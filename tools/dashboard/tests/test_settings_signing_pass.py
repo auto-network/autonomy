@@ -69,7 +69,18 @@ def founded(tmp_path, monkeypatch):
     settings_ops.override_setting(base, {"label": "a-patched"}, org=ORG)
     settings_ops.upsert_by_key(SET_ID, 1, "b", {"label": "b"}, org=ORG)
     settings_ops.add_setting(SET_ID, 1, "c", {"label": "c"}, org=ORG)
-    settings_ops.add_setting(ATTENDED_SET_ID, 1, "att", {"label": "attended"}, org=ORG)
+    # A persona-tier row from before D8 was enforced with no delegate held
+    # (auto-r2lpw.15): the write API refuses it now, so it is planted.
+    db = settings_ops._open(ORG, ATTENDED_SET_ID)
+    try:
+        db.conn.execute(
+            "INSERT INTO settings(id,set_id,schema_revision,key,payload,publication_state,"
+            "created_at,updated_at) VALUES('att-row',?,1,'att',?,'raw','t','t')",
+            (ATTENDED_SET_ID, json.dumps({"label": "attended"})),
+        )
+        db.conn.commit()
+    finally:
+        db.close()
     context = settings_ops.SigningContext(
         key=delegate, terminal_persona=member.public_hex, genesis_id=sim.genesis_id,
     )

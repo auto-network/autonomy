@@ -243,6 +243,33 @@ def request_from_capability(principal: api_auth.ApiPrincipal, *, name: str, tier
         _CAPABILITY_PRESENTATION.reset(token)
 
 
+#: Set only by :func:`request_persona_signature` around its own create: the
+#: value is already sealed and waits for the member's persona signature
+#: (auto-r2lpw.15), so the review asks for an unlock, not a value.
+_PERSONA_SIGNATURE: ContextVar[bool] = ContextVar("vault_seal_persona_signature", default=False)
+
+PERSONA_SIGNATURE_DESCRIPTION = (
+    "A session sealed this secret; storing it needs your signature, made by "
+    "unlocking your personal root."
+)
+
+
+def request_persona_signature(principal: api_auth.ApiPrincipal, *, name: str, tier: str,
+                              replace: bool, operator_org: str | None = None) -> str:
+    """File the ``vault_seal`` request that carries a session's sealed write
+    to the member for their persona signature (``graph vault seal``, the
+    value already sent). Only server code can call this."""
+    from tools.dashboard.approvals_routes import _approval_http_bridge
+
+    token = _PERSONA_SIGNATURE.set(True)
+    try:
+        return _approval_http_bridge().create(KIND, principal, {
+            "name": name, "tier": tier, "description": PERSONA_SIGNATURE_DESCRIPTION,
+            "replace": replace}, operator_org=operator_org)
+    finally:
+        _PERSONA_SIGNATURE.reset(token)
+
+
 def build_request_planner():
     def plan(context: ApprovalPlanningContext, body: Mapping[str, Any]) -> ApprovalRequestPlan:
         # The planner's OWN input checks raise ApprovalRequestRefused: each is
@@ -336,6 +363,8 @@ def build_request_planner():
         presentation = _CAPABILITY_PRESENTATION.get()
         if presentation is not None:
             safe_review["presentation"] = presentation
+        if _PERSONA_SIGNATURE.get():
+            safe_review["sign_only"] = True
         staged = {"v": 1, "set_id": set_id, "key": key, "tier": tier, "session": session}
         if definition is not None:
             # Frozen with the destination: the deposit validates the value by
@@ -607,6 +636,7 @@ __all__ = [
     "notification",
     "project_result",
     "read_definition",
+    "request_persona_signature",
     "routed_key",
     "row_matches_destination",
 ]

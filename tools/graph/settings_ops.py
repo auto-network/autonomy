@@ -198,6 +198,12 @@ def _rank_candidates(
         # carries the acceptance that FAILS while this branch survives it:
         # after the pass, an unsigned row in a founded org store must not
         # resolve. Ratified 2026-08-19 (crypto pillar).
+        if persona is None and schemas.declared_signer(
+                row["set_id"], int(row["schema_revision"])) == "persona":
+            # A set whose values need their member present resolves only a
+            # persona-signed row, in every store (auto-r2lpw.15, D8): a
+            # schema fact, so no ledger or fold is read.
+            continue
         if persona is not None:
             signed_at = _row_col(row, "signed_at")
             if signed_at is not None and not clock.settings_signed_at_is_plausible(
@@ -2878,6 +2884,25 @@ def prepare_signer(db, org: "str | None") -> PreparedSigner:
     return PreparedSigner(genesis, context, store_fold(db.conn))
 
 
+def persona_signature_required(
+    db, org: "str | None", set_id: str, schema_revision: int, key: str,
+) -> bool:
+    """Whether this write into *org*'s store needs the member's persona
+    signature (:func:`tools.network.settingskit.authority.persona_signature_required`).
+    ``org`` None is the personal store; the machine store never does."""
+    from tools.data_paths import LOCAL_STORE_KEYS
+    from tools.network.settingskit.authority import (
+        persona_signature_required as _required,
+    )
+
+    if org == "machine":
+        return False
+    return _required(
+        db.conn, organization_store=org is not None and org not in LOCAL_STORE_KEYS,
+        set_id=set_id, schema_revision=int(schema_revision), key=key,
+    )
+
+
 def _envelope_columns(
     db, org: "str | None", set_id: str, schema_revision: int, key: str, state: str,
     stored_payload: dict, *, deprecated: bool = False, successor_id: "str | None" = None,
@@ -2893,6 +2918,13 @@ def _envelope_columns(
     ``record_from_row`` rebuilds at the boundary.
     """
     unsigned = (None, None, None, None, None)
+    # D8: a value that needs its member present is refused here, before any
+    # delegate is consulted, in either store and whatever this process
+    # holds. The persona-signed inbound is commit_persona_write.
+    if persona_signature_required(db, org, set_id, schema_revision, key):
+        raise SettingsSignerRefused(
+            org or "personal", set_id, key, "signer_tier_persona_required",
+        )
     if prepared is None:
         prepared = prepare_signer(db, org)
     genesis, context = prepared.genesis, prepared.context
@@ -2917,11 +2949,6 @@ def _envelope_columns(
     from tools.network.settingskit.boundary import check_signer
     from tools.network.settingskit.envelope import build_record, sign_record
 
-    if schemas.declared_signer(set_id, int(schema_revision)) == "persona":
-        # D8: a value of this set may not be chosen with nobody present.
-        # The delegate signs unattended; only a persona envelope may write
-        # here, and no inbound for one exists yet.
-        raise SettingsSignerRefused(org, set_id, key, "signer_tier_persona_required")
     frontier = prepared.fold if prepared.fold is not None else store_fold(db.conn)
     if frontier is None:
         raise SettingsSignerRefused(org, set_id, key, "ledger_unavailable")
@@ -2945,6 +2972,153 @@ def _envelope_columns(
     # The terminal persona is the fold's answer for the key, now — what a
     # receiver will resolve it to — not the context's memory of it.
     return (signed_at, context.key.public_hex, signature, witness_json, verdict.persona)
+
+
+# ── persona-signed writes (auto-r2lpw.15) ───────────────────────────────────
+#
+# A write that needs its member present (persona_signature_required) is made
+# in two steps around a root unlock in the member's own browser: the
+# dashboard prepares the stored payload (a vaulted row's sealed form; sealing
+# needs no secret) and the unsigned addressed record, the browser signs that
+# record with the persona it derives from the opened root, and the dashboard
+# stores the row with that envelope once the boundary accepts the signer.
+# The persona key never leaves the browser.
+
+
+@dataclass(frozen=True)
+class PendingPersonaWrite:
+    """A prepared write awaiting its persona signature: the row id the
+    payload was sealed under and the exact record the persona signs."""
+
+    org: "str | None"
+    setting_id: str
+    record: dict
+
+
+def _persona_authority(db, org: "str | None", set_id: str, key: str) -> tuple:
+    """``(genesis_id, signing_key, witness)`` for a persona-signed row in
+    *org*'s store: the personal store's bound ``persona_personal``, or this
+    member's current key in the organization's fold."""
+    from tools.network.settingskit.authority import store_fold
+
+    fold = store_fold(db.conn)
+    if org is None or org == "personal":
+        if fold is None:
+            raise SettingsSignerRefused("personal", set_id, key, "signer_unknown")
+        return fold.genesis_id, fold.persona, None
+    if fold is None:
+        raise SettingsSignerRefused(org, set_id, key, "ledger_unavailable")
+    context = None
+    if _SIGNER_PROVIDER is not None:
+        try:
+            context = _SIGNER_PROVIDER(org)
+        except Exception:
+            logger.warning("persona write: signer provider failed for %r", org, exc_info=True)
+    if context is None:
+        raise SettingsSignerRefused(org, set_id, key, "signer_unknown")
+    member = fold.members.get(context.terminal_persona)
+    if member is None:
+        raise SettingsSignerRefused(org, set_id, key, "signer_not_member", context.terminal_persona)
+    genesis = context.genesis_id or _store_is_founded(db)
+    return genesis, member.current_key, context.witness
+
+
+def prepare_persona_write(
+    set_id: str,
+    schema_revision: int,
+    key: str,
+    payload: dict,
+    *,
+    org: "str | None | _CallerOrgSentinel",
+    state: str = "raw",
+    vault_policy_class_id: str | None = None,
+) -> PendingPersonaWrite:
+    """Validate and (for a vaulted set) seal *payload*, and build the record
+    the member's persona signs to store it. Nothing is written."""
+    from tools.network.clock import now_ms as _now_ms
+    from tools.network.settingskit.envelope import build_record
+
+    org = _resolve_org_arg(org)
+    key, org = _apply_org_writeback(set_id, key, org)
+    _guard_protected_set(set_id)
+    if state not in VALID_STATES:
+        raise ValueError(f"invalid state {state!r}; valid: {VALID_STATES}")
+    _assert_publication_band(set_id, schema_revision, state)
+    schemas.validate_payload(set_id, schema_revision, payload)
+    schemas.validate_key(set_id, schema_revision, key)
+    sid = str(uuid4())
+    stored_payload = payload
+    vault_tier = schemas.declared_vault_tier(set_id)
+    if vault_tier is not None:
+        stored_payload = _seal_vault_payload(
+            set_id=set_id, schema_revision=schema_revision, key=key,
+            setting_id=sid, payload=payload, tier=vault_tier, org=org,
+            policy_class_id=vault_policy_class_id,
+        )
+    db = _open_read(org, set_id)
+    try:
+        genesis, signing_key, witness = _persona_authority(db, org, set_id, key)
+    finally:
+        db.close()
+    record = build_record(
+        org=genesis, set_id=set_id, key=key, schema_revision=int(schema_revision),
+        publication_state=state, deprecated=False, successor_id=None,
+        payload=stored_payload, signed_at=int(_now_ms()),
+        signing_key=signing_key, witness=witness,
+    )
+    return PendingPersonaWrite(org=org, setting_id=sid, record=record)
+
+
+def commit_persona_write(pending: PendingPersonaWrite, signature: str) -> str:
+    """Store *pending*'s row with the persona's *signature* over its record,
+    replacing the key's live base row. The boundary runs first, against the
+    store's own authority: the signature over the record, the signer
+    resolved and authorized by :func:`check_signer`, and the signer a
+    member's own key rather than a delegate. Any refusal raises
+    :class:`SettingsSignerRefused` and writes nothing."""
+    from tools.network.idkit.errors import SignatureError
+    from tools.network.settingskit.authority import (
+        persona_signed, signing_key_strategy, store_fold,
+    )
+    from tools.network.settingskit.boundary import check_signer
+    from tools.network.settingskit.envelope import EnvelopeFormatError, verify_record
+
+    record, org = pending.record, pending.org
+    set_id, key = record["set_id"], record["key"]
+    revision, state = int(record["schema_revision"]), record["publication_state"]
+    where = org or "personal"
+    try:
+        verify_record(record, signature)
+    except (SignatureError, EnvelopeFormatError, ValueError, TypeError):
+        raise SettingsSignerRefused(where, set_id, key, "signature_invalid") from None
+
+    def envelope_for(db):
+        fold = store_fold(db.conn)
+        if fold is None:
+            raise SettingsSignerRefused(where, set_id, key, "ledger_unavailable")
+        genesis = fold.genesis_id if org in (None, "personal") else _store_is_founded(db)
+        if genesis != record["org"]:
+            raise SettingsSignerRefused(where, set_id, key, "signer_unknown")
+        verdict = check_signer(
+            fold, signing_key=record["signing_key"], set_id=set_id,
+            key_strategy=signing_key_strategy(set_id, revision), row_key=key,
+        )
+        if not verdict.ok:
+            raise SettingsSignerRefused(where, set_id, key, verdict.reason, verdict.persona)
+        if not persona_signed(fold, record["signing_key"]):
+            raise SettingsSignerRefused(
+                where, set_id, key, "signer_tier_persona_required", verdict.persona,
+            )
+        witness = record["witness"]
+        return (record["signed_at"], record["signing_key"], signature,
+                None if witness is None else json.dumps(witness, sort_keys=True),
+                verdict.persona)
+
+    replaces = _existing_base_id(set_id, revision, key, org)
+    return _store_base_row(
+        org, set_id, revision, key, state, pending.setting_id,
+        record["payload"], replaces, envelope_for,
+    )
 
 
 def add_setting(
@@ -3017,12 +3191,26 @@ def add_setting(
             org=org,
             policy_class_id=vault_policy_class_id,
         )
+    return _store_base_row(
+        org, set_id, schema_revision, key, state, sid, stored_payload, replaces,
+        lambda db: _envelope_columns(db, org, set_id, schema_revision, key, state, stored_payload),
+    )
+
+
+def _store_base_row(
+    org, set_id: str, schema_revision: int, key: str, state: str, sid: str,
+    stored_payload, replaces: "str | None", envelope_for,
+) -> str:
+    """Insert one base row whose payload is already in its stored form, in
+    the transaction that deletes the row it replaces (see :func:`add_setting`).
+    ``envelope_for(db)`` returns the five envelope columns, or raises to
+    write nothing."""
     now = _now_iso()
     expires_at = schemas.cache_expires_at(set_id, int(schema_revision), now)
     db = _open(org, set_id)
     replaced_snapshot = None
     try:
-        envelope = _envelope_columns(db, org, set_id, schema_revision, key, state, stored_payload)
+        envelope = envelope_for(db)
         if replaces is not None:
             db.conn.execute("BEGIN IMMEDIATE")
             named = db.conn.execute(

@@ -5,6 +5,7 @@ import { deriveAuditedRecipient, prepareVault, submitVault } from './vault-unloc
 import { prepareStorageDelegate } from './org-storage-delegate.js';
 import { completeFleetEnrollment, fleetRuntimePost } from './fleet-enrollment.js';
 import { reportStepOutcome } from './step-report.js';
+import { PERSONAL_PERSONA_ROUTE, personalPersonaBinding } from './persona-write.js';
 
 const PURPOSE = 'autonomy/identity/sign-in-preparation/v1';
 
@@ -78,6 +79,11 @@ export async function prepareSignon(rootSeed, encrypted, signon) {
   const maintenance = await signon._internals.prepareRootMaintenance(rootSeed,
     organizations, fleetError || personalServeError ? null : runtime, inputs.personal_serve);
   posts.push(...maintenance);
+  // The root names persona_personal at every unlock, so the personal store
+  // can verify a persona-signed row (auto-r2lpw.16/.15); the route stores a
+  // binding only when it differs from the one held.
+  posts.push({ step: 'personal-persona', url: PERSONAL_PERSONA_ROUTE,
+    body: await personalPersonaBinding(rootSeed) });
   if (!fleetError && runtime.enabled) {
     // Whether THIS submission actually carries the personal registration: a
     // prepared binding post for the personal scope, not an inference from

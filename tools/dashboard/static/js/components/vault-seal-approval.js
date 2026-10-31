@@ -10,8 +10,43 @@ async function request(url, body) {
   });
   let value = null;
   try { value = await response.json(); } catch (_) { value = null; }
-  if (!response.ok) throw new Error((value && value.error) || 'The request could not be completed.');
+  if (!response.ok) {
+    const error = new Error((value && value.error) || 'The request could not be completed.');
+    error.reason = value && value.reason;
+    throw error;
+  }
   return value || {};
+}
+
+/* A deposit whose write needs the member's persona signature (auto-r2lpw.15)
+ * answers with the record to sign instead of a row. The root is unlocked
+ * once: if the personal store knows no persona yet, the root first binds
+ * persona_personal and the deposit is made again; then the persona the
+ * record names signs it here, and only the signature is sent. */
+export async function depositWithSignature(url, body, openRoot) {
+  let opened = null;
+  const unlock = async () => {
+    opened = opened || await openRoot();
+    if (!opened) throw new Error('Approval cancelled.');
+    return opened;
+  };
+  try {
+    let receipt;
+    try {
+      receipt = await request(url, body);
+    } catch (error) {
+      if (error.reason !== 'signer_unknown') throw error;
+      const { personalPersonaBinding, PERSONAL_PERSONA_ROUTE } = await import('../ceremony/persona-write.js');
+      await request(PERSONAL_PERSONA_ROUTE, await personalPersonaBinding((await unlock()).seed));
+      receipt = await request(url, body);
+    }
+    if (!receipt.sign) return receipt;
+    const { signPersonaRecord } = await import('../ceremony/persona-write.js');
+    const signature = await signPersonaRecord((await unlock()).seed, receipt.sign);
+    return await request(url, { signature });
+  } finally {
+    if (opened && opened.seed) opened.seed.fill(0);
+  }
 }
 
 export function releaseLabel(tier) {
@@ -42,6 +77,18 @@ export function vaultSealReview(review) {
       consequence: 'Sealed into your vault on this dashboard. No session ever receives it: only the browser broker reads it, at sign-in, on the site above.',
       secretEntry: { label: Field, placeholder: `Type the ${field} for ${host}` },
       success: `${Field} added`, receipt: `${host} · browser sign-in`,
+    };
+  }
+  if (review.sign_only) {
+    // A session sent the value; storing it needs the member's signature.
+    return {
+      title: 'Sign this secret', intro: review.detail || '',
+      target: { type: 'Secret', name, byline: review.key && review.key !== name ? 'Stored as ' + review.key : '' },
+      facts: [['Release', releaseLabel(review.tier)],
+        ...(review.replace ? [['Replaces', 'the existing value under this name']] : [])],
+      consequence: 'You unlock your personal root to sign the sealed value. Nothing is stored until you do.',
+      secretEntry: null,
+      success: 'Secret stored', receipt: releaseLabel(review.tier),
     };
   }
   const facts = [['Release', releaseLabel(review.tier)]];
@@ -79,7 +126,7 @@ async function signInSibling(item, items) {
   return null;
 }
 
-export async function openVaultSealApproval(item, { onResolved, onClose, items }) {
+export async function openVaultSealApproval(item, { onResolved, onClose, items, ceremony = null }) {
   const review = item.safeReview || {};
   const path = '/api/attention/items/' + encodeURIComponent(item.id);
   const approvalId = review.approval_id;
@@ -117,14 +164,29 @@ export async function openVaultSealApproval(item, { onResolved, onClose, items }
       unavailable: !approvalId || !item.actions.includes('granted') ? 'This request is no longer available.' : '',
     },
     async authorize(options, snapshot) {
+      const url = '/api/vault/deposit/' + encodeURIComponent(approvalId);
+      const openRoot = async () => {
+        const { openRoot: open } = ceremony || await import('../ceremony/open-root.js');
+        const opened = await open({ ...options, title: 'Sign this secret',
+          detail: 'Unlock your personal root to sign it.' });
+        if (opened && options.onAuthenticated) options.onAuthenticated();
+        return opened;
+      };
+      if (review.sign_only) {
+        if (snapshot) delete snapshot.secret;
+        const signed = await depositWithSignature(url, {}, openRoot);
+        if (!signed.setting_id) throw new Error('The vault did not confirm the deposit.');
+        return { setting_id: signed.setting_id };
+      }
       const value = snapshot && typeof snapshot.secret === 'string' ? snapshot.secret : '';
       if (snapshot) delete snapshot.secret;
       if (!value.trim()) throw new Error('Enter the secret before approving.');
       if (options.signal && options.signal.aborted) throw new Error('Approval cancelled.');
-      const receipt = await request('/api/vault/deposit/' + encodeURIComponent(approvalId), { value });
+      const receipt = await depositWithSignature(url, { value }, openRoot);
       if (!receipt.setting_id) throw new Error('The vault did not confirm the deposit.');
       if (sibling) {
-        const second = await request('/api/vault/deposit/' + encodeURIComponent(sibling.approvalId), { value: snapshot.secret2 });
+        const second = await depositWithSignature('/api/vault/deposit/' + encodeURIComponent(sibling.approvalId),
+          { value: snapshot.secret2 }, openRoot);
         delete snapshot.secret2;
         sibling.settingId = second.setting_id;
       }

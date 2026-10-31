@@ -1292,6 +1292,41 @@ async def patch_factor_metadata(request: Request) -> JSONResponse:
     return JSONResponse({"ok": True, **payload})
 
 
+async def post_personal_persona(request: Request) -> JSONResponse:
+    """Store the root's binding of ``persona_personal`` on the personal
+    identity row (auto-r2lpw.16 fields, written here by auto-r2lpw.15).
+
+    The browser signs it at every root unlock. It is self-authenticating:
+    the identity schema verifies the signature against the row's own root
+    before anything is written, so only the root can name its persona. A
+    binding equal to the one held writes nothing."""
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"ok": False, "error": "body must be JSON"}, status_code=400)
+    if not isinstance(body, dict) or set(body) != {"persona_pub", "persona_binding_sig"}:
+        return JSONResponse({"ok": False, "error": (
+            "body carries exactly persona_pub and persona_binding_sig"
+        )}, status_code=400)
+    member = _personal_member()
+    if member is None or not isinstance(member.payload, dict):
+        return JSONResponse({"ok": False, "error": "no personal identity"}, status_code=409)
+    if all(member.payload.get(k) == body[k] for k in body):
+        return JSONResponse({"ok": True, "changed": False})
+    from tools.graph.schemas.registry import SchemaValidationError
+
+    payload = {**member.payload, **body}
+    try:
+        with settings_ops.identity_write_context():
+            settings_ops.upsert_by_key(
+                PERSONAL_IDENTITY_SET_ID, PERSONAL_IDENTITY_REVISION,
+                member.key, payload, org=None,
+            )
+    except SchemaValidationError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+    return JSONResponse({"ok": True, "changed": True})
+
+
 async def patch_factor_recipient_metadata(request: Request) -> JSONResponse:
     """Rename one passkey device without changing the signed generation."""
     factor_id = request.path_params.get("factor_id")
@@ -2280,6 +2315,7 @@ ROUTES = [
     Route("/api/identity/profile", patch_profile, methods=["PATCH"]),
     Route("/api/identity/profile/avatar", post_avatar, methods=["POST"]),
     Route("/api/identity/profile/avatar", delete_avatar, methods=["DELETE"]),
+    Route("/api/identity/personal-persona", post_personal_persona, methods=["POST"]),
     Route("/api/identity/factor-policy", get_factor_policy, methods=["GET"]),
     Route("/api/identity/factor-policy/preview", post_factor_policy_preview,
           methods=["POST"]),

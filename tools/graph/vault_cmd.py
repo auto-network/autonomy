@@ -194,10 +194,24 @@ def cmd_vault_seal(args) -> None:
     except Exception as exc:  # the server's message is the useful part
         print(f"Error: {exc}", file=sys.stderr)
         sys.exit(1)
-    ident = sid[:11] if isinstance(sid, str) else str(sid)
     named = _named_seal_org(args)
     landed = f"{named}:{args.name}" if named else args.name
+    if isinstance(sid, dict) and sid.get("pending"):
+        _print_awaiting_signature(landed, sid)
+        return
+    ident = sid[:11] if isinstance(sid, str) else str(sid)
     print(f"  ✓ {args.tier} secret sealed: {landed}  ({ident})")
+
+
+def _print_awaiting_signature(landed: str, receipt: dict) -> None:
+    """A sealed write that needs the member's persona signature waits in
+    Central (auto-r2lpw.15); the decision wakes this session."""
+    print(
+        f"⧖ {landed} is sealed and awaits your signature — approval "
+        f"{receipt['approval_id']}.\n"
+        "  Open it in Central and unlock your personal root to store it; this "
+        "session is notified when it is decided."
+    )
 
 
 def cmd_vault_request(args) -> None:

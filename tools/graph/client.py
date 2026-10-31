@@ -1078,6 +1078,10 @@ class HttpClient:
             headers=_settings_headers(org),
         )
         self.last_write_report = result
+        if result.get("pending"):
+            # Storing it needs the member's persona signature (auto-r2lpw.15):
+            # the receipt names the Central approval that carries it.
+            return result
         return result.get("id")
 
     def override_setting(self, target_id, payload, *, org, state="raw"):

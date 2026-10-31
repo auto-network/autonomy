@@ -450,7 +450,8 @@ w.fetch = async (url, options) => {
       payload.delegate_audited_public_key, 'autonomy/identity/sign-in-preparation/v1');
     return Response.json({ sealed: Buffer.from(sealed).toString('hex') });
   }
-  if (url.startsWith('/api/identity/vault-anchors') || url === '/api/identity/unlock/vault-keys') {
+  if (url.startsWith('/api/identity/vault-anchors') || url === '/api/identity/unlock/vault-keys'
+      || url === '/api/identity/personal-persona') {
     assert.ok(seed.every(byte => byte === 0), 'root seed cleared before handoff');
     return Response.json({ ok: true });
   }

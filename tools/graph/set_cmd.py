@@ -1027,6 +1027,11 @@ def cmd_set_seal(args) -> None:
     finally:
         payload["value"] = ""
         secret[:] = b"\x00" * len(secret)
+    if isinstance(sid, dict) and sid.get("pending"):
+        from .vault_cmd import _print_awaiting_signature
+
+        _print_awaiting_signature(sid.get("key") or args.key, sid)
+        return
     if not isinstance(sid, str) or not sid:
         print("Error: secured Setting write returned no identifier", file=sys.stderr)
         sys.exit(1)

@@ -166,3 +166,38 @@ def judge_row(fold, row, *, key_strategy: Optional[str] = None) -> SignerVerdict
         fold, signing_key=str(row["signing_key"]), set_id=str(row["set_id"]),
         key_strategy=strategy, row_key=str(row["key"]),
     )
+
+
+def persona_signature_required(
+    conn: sqlite3.Connection, *, organization_store: bool, set_id: str,
+    schema_revision: int, key: str, row_id: Optional[str] = None,
+) -> bool:
+    """Whether a write of ``(set_id, key)`` into *conn*'s store needs its
+    member's persona signature (auto-r2lpw.15; graph://52d41773-fb9 §5.7,
+    graph://21a0da9e-1c2 D8).
+
+    In an organization store, every row of a set declaring
+    ``@signer("persona")``. In either store, a write that replaces an
+    existing secured secret: a live base row of the same set and key is
+    already held (other than *row_id*, the row itself arriving again). The
+    machine store is never asked: its rows are written unsigned and cross
+    nothing."""
+    from tools.graph.schemas.registry import declared_signer, declared_vault_tier
+
+    if organization_store and declared_signer(set_id, int(schema_revision)) == "persona":
+        return True
+    if declared_vault_tier(set_id) != "secured":
+        return False
+    held = conn.execute(
+        "SELECT id FROM settings WHERE set_id = ? AND key = ? "
+        "AND supersedes IS NULL AND excludes IS NULL AND id IS NOT ?",
+        (set_id, key, row_id),
+    ).fetchone()
+    return held is not None
+
+
+def persona_signed(fold, signing_key: str) -> bool:
+    """Whether *signing_key* is a member's own key in *fold*, not a
+    delegate acting for one: the only signature that proves the member was
+    present."""
+    return fold.persona_for_key(signing_key) is not None

@@ -114,7 +114,7 @@ test('first completion prepares connection setup before full runtime activation'
   const prepared = await prepareSignon(rootSeed, encrypted, signon);
   assert.deepEqual(prepared.posts.map(p => p.url), [
     '/api/fleet/enrollment/local-completion', '/api/network/register',
-    '/api/network/serve-cert', '/api/fleet/runtime',
+    '/api/network/serve-cert', '/api/identity/personal-persona', '/api/fleet/runtime',
   ]);
   const body = prepared.posts.at(-1).body;
   assert.equal(body.reachability_cert.org, '7d8c2e1a-1111-4111-8111-111111111111');

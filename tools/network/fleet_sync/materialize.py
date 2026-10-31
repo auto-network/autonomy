@@ -707,6 +707,32 @@ def store_is_organization(conn: sqlite3.Connection) -> bool:
     return False   # pragma: no cover
 
 
+def _store_stem(conn: sqlite3.Connection) -> str | None:
+    for _seq, name, path in conn.execute("PRAGMA database_list"):
+        if name == "main":
+            return Path(str(path)).stem if path else None
+    return None   # pragma: no cover
+
+
+def _persona_signature_required(
+    conn: sqlite3.Connection, row: dict[str, object], organization_store: bool,
+    personal_store: bool,
+) -> bool:
+    """Whether *row* needs its member's persona signature to enter this
+    store (auto-r2lpw.15): the predicate the write API applies, here at
+    ingest. Only organization stores and the personal store are asked; the
+    machine store crosses nothing."""
+    if not (organization_store or personal_store) or row.get("set_id") == LEDGER_EVENT_SET_ID:
+        return False
+    from tools.network.settingskit.authority import persona_signature_required
+
+    return persona_signature_required(
+        conn, organization_store=organization_store, set_id=str(row["set_id"]),
+        schema_revision=int(row["schema_revision"]), key=str(row["key"]),
+        row_id=None if row.get("id") is None else str(row["id"]),
+    )
+
+
 def _verify_settings_row(row: dict[str, object], genesis: str | None) -> str | None:
     """Step 1 only: None when the row's envelope verifies against its own
     signing key; otherwise the quarantine reason. Steps 2 to 6 are
@@ -808,8 +834,10 @@ def materialize(
     """
     if require_signed is None:
         require_signed = REQUIRE_SIGNED_ORG_ROWS
-    if require_signed and not store_is_organization(conn):
+    organization_store = store_is_organization(conn)
+    if require_signed and not organization_store:
         require_signed = False   # personal and machine rows are unsigned by design
+    personal_store = _store_stem(conn) == "personal"
 
     grouped: dict[str, list[Mutation]] = {table: [] for table in _TABLE_ORDER}
     for mutation in mutations:
@@ -827,6 +855,18 @@ def materialize(
     # already replicated into it, or from a genesis event inside this very
     # batch (a joiner's bootstrap carries both in one pass).
     genesis = store_genesis_id(conn) or genesis_from_mutations(grouped["settings"])
+    if personal_store and not organization_store:
+        # The personal store has no ledger: a persona-signed personal row is
+        # addressed to the personal genesis id of the bound persona_personal
+        # (auto-r2lpw.16), never to the leftover August ledger's genesis.
+        # Read only when a signed row arrives.
+        genesis = None
+        if any(not m.tombstone and dict(m.values).get("signature") is not None
+               for m in grouped["settings"]):
+            from tools.network.settingskit.authority import store_fold
+
+            view = store_fold(conn)
+            genesis = view.genesis_id if view is not None else None
     transaction = conn if manage_transaction else nullcontext()
     with transaction:
         for table in _TABLE_ORDER:
@@ -844,6 +884,15 @@ def materialize(
             # batch targets its own address, so an address's own operations
             # keep their order and its final state is unchanged.
             written = {tuple(m.address) for m in table_mutations if not m.tombstone}
+            # Which writes need their member's persona signature, judged
+            # against the store as this batch found it: a replacement
+            # arrives as the old row's tombstone and the new row, and the
+            # tombstone is applied first (auto-r2lpw.15).
+            persona_required = {
+                tuple(m.address) for m in table_mutations
+                if table == "settings" and not m.tombstone
+                and _persona_signature_required(conn, _row(m), organization_store, personal_store)
+            }
             # Among the writes, ledger event rows go first: a signed row that
             # arrives in the same batch as the claim or delegation that
             # authorizes it is judged against a fold that already holds them.
@@ -882,7 +931,13 @@ def materialize(
                         # folded in (authority.store_fold).
                         from tools.network.settingskit.authority import store_fold
 
-                        verdict = _judge_settings_row(conn, row, store_fold(conn))
+                        fold = store_fold(conn)
+                        verdict = _judge_settings_row(conn, row, fold)
+                        if verdict is None and tuple(mutation.address) in persona_required:
+                            from tools.network.settingskit.authority import persona_signed
+
+                            if not persona_signed(fold, str(row["signing_key"])):
+                                verdict = SIGNER_PENDING_PREFIX + "tier_persona_required"
                     if verdict is not None:
                         rejected.append(
                             (mutation.table, tuple(mutation.address), verdict)
@@ -891,7 +946,7 @@ def materialize(
                 elif (
                     table == "settings" and require_signed and genesis is not None
                     and row.get("set_id") != LEDGER_EVENT_SET_ID
-                ):
+                ) or tuple(mutation.address) in persona_required:
                     rejected.append((mutation.table, tuple(mutation.address), UNSIGNED_REASON))
                     continue
                 if table == "attachments":
