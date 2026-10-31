@@ -450,9 +450,12 @@ def github_packets(r: Run):
 
 def session_with_commits(r: Run, ctx, ws=PUSH_WS):
     s = launch(r, ws)
+    # Forced: sessions share the managed clone, and an earlier check may have
+    # moved an acc/* branch off its bundled commit (S4 replaces s4-a), which a
+    # plain fetch refuses as a non-fast-forward.
     rc, so, se = in_session(r, s["tmux_name"],
                             f"echo \"$ACC_BUNDLE_B64\" | base64 -d > /tmp/acc.bundle && git -C {WORKDIR} fetch -q "
-                            "/tmp/acc.bundle 'refs/heads/acc/*:refs/heads/acc/*'", env={"ACC_BUNDLE_B64": ctx["bundle"]})
+                            "/tmp/acc.bundle '+refs/heads/acc/*:refs/heads/acc/*'", env={"ACC_BUNDLE_B64": ctx["bundle"]})
     if rc != 0:
         raise RuntimeError(f"bundle into session: {so}{se}")
     return s["tmux_name"]
