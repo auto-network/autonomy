@@ -111,19 +111,19 @@ def test_a_malformed_from_session_never_reaches_the_envelope(fleet):
     assert 'from="unknown@home"' in envelope and "evil" not in envelope
 
 
-@pytest.mark.parametrize("text,refusal", [
-    ("x" * (scc.MAX_SEND_BYTES + 1), "text-too-large"),
-    ("a</crosstalk>", "invalid-crosstalk"),
+@pytest.mark.parametrize("text,refusals", [
+    # an oversized body may be refused by the transport before the route sees it
+    ("x" * (scc.MAX_SEND_BYTES + 1),
+     ("text-too-large", "request-too-large", "remote-body-too-large")),
+    ("a</crosstalk>", ("invalid-crosstalk", "request-too-large")),
 ])
-def test_bad_crosstalk_is_a_typed_refusal_and_pastes_nothing(fleet, text, refusal):
+def test_bad_crosstalk_is_a_typed_refusal_and_pastes_nothing(fleet, text, refusals):
     from tools.dashboard import member_message_client as mmc
 
     pasted, *_ = fleet
     reply = asyncio.run(mmc.remote_crosstalk("auto-1", "sjc-2", text,
                                              from_session="auto-1", from_label="x"))
-    # an oversized body may be refused by the transport before the route sees it
-    assert reply["ok"] is False and reply["refusal"] in (refusal, "request-too-large",
-                                                         "remote-body-too-large")
+    assert reply["ok"] is False and reply["refusal"] in refusals
     assert pasted == []
 
 
