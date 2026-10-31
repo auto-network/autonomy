@@ -1453,6 +1453,45 @@ def _signin_payloads(claude_account: str | None,
     return payloads
 
 
+def open_launch_signins(harness: str, account_id: str | None = None
+                        ) -> tuple[dict[str, bytes], dict[str, str], dict | None] | str:
+    """The sign-ins a launch of *harness* carries, chosen and opened here
+    the way :func:`launch_session` opens them, for a launcher that cannot
+    open the vault itself (the dispatcher's container, auto-u0q28 step 1).
+
+    Returns ``(payloads, accounts, selection)`` -- ``{filename: content}``,
+    ``{filename: account id}`` for a re-delivery, and the selection record
+    -- or a refusal naming what is missing. A Claude setup token travels as
+    the carried ``CLAUDE_CODE_OAUTH_TOKEN`` file, as on a carried launch."""
+    accounts: dict[str, str] = {}
+    if harness == "claude":
+        creds = _resolve_credentials_via_substrate(prefer_alias=None, account_id=account_id)
+        if creds is None:
+            return "no launchable Claude account in this machine's vault"
+        if creds.get("type") == "token":
+            return (_carried_env_files({"CLAUDE_CODE_OAUTH_TOKEN": creds["token"]}),
+                    accounts, creds.get("selection"))
+        payloads = _signin_payloads(creds["harness_token"], accounts_out=accounts,
+                                    harness="claude")
+        if payloads is None:
+            return "the chosen Claude account could not be opened"
+        return payloads, accounts, creds.get("selection")
+    from tools.graph import harness_credentials as hv
+    picked: dict[str, Any] = {}
+    selection: dict | None = None
+    chosen, sel = choose(harness, account_id=account_id)
+    if chosen is None and account_id:
+        return f"{harness} account {account_id} is not a launchable account here"
+    if chosen is not None:
+        acct = hv.read_credential(harness, chosen.id)
+        if acct is not None:
+            picked[harness] = acct
+            selection = sel
+            selection["source"] = "personal"
+    payloads = _signin_payloads(None, accounts_out=accounts, harness=harness, picked=picked)
+    return payloads or {}, accounts, selection
+
+
 def _open_signin(filename: str, account_id: str) -> bytes | None:
     """Reopen one sign-in from the vault by the account a launch chose."""
     if filename.startswith(VAULT_LINK_FILE_PREFIX):
@@ -2560,7 +2599,22 @@ def launch_session(
     # An organization-shared account is opened here even on a carried launch:
     # it is the organization's, not this machine owner's (D10).
     org_account = bool(account_id and account_org)
-    if harness == "claude" and (carried is None or org_account):
+    # A launcher that cannot open the vault (the dispatcher's container) has
+    # the dashboard choose, open and deliver its sign-ins (auto-u0q28 step 1);
+    # it learns only the account id and the filenames to wait for.
+    from_dashboard: dict | None = None
+    if (carried is None and account_org is None and claude_alias is None
+            and not (harness == "claude" and os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"))):
+        from tools.graph import harness_credentials as _hv
+        if _hv.signins_via_dashboard():
+            try:
+                from_dashboard = _hv.request_signins(name, harness, account_id)
+            except Exception as exc:
+                print(f"  ERROR: the dashboard did not deliver sign-ins for "
+                      f"{session_type} session '{name}': {exc}", file=sys.stderr)
+                return None
+            _lap("dashboard_signins")
+    if harness == "claude" and (carried is None or org_account) and from_dashboard is None:
         if account_id:
             creds = _resolve_credentials_via_substrate(
                 prefer_alias=None, account_id=account_id, account_org=account_org)
@@ -2580,7 +2634,9 @@ def launch_session(
     # sign-in, so the record names the account the session actually holds.
     picked: dict[str, Any] = {}
     selection: dict | None = None
-    if carried is not None and not org_account:
+    if from_dashboard is not None:
+        selection = from_dashboard.get("selection")
+    elif carried is not None and not org_account:
         selection = {"method": "carried"}
     elif harness == "claude" and creds is not None:
         selection = creds.get("selection") or {"method": "environment"}
@@ -2664,6 +2720,8 @@ def launch_session(
             meta_doc["harness_token"] = creds["harness_token"]
         elif harness in picked:
             meta_doc["harness_token"] = picked[harness].id
+        elif from_dashboard is not None and from_dashboard.get("account_id"):
+            meta_doc["harness_token"] = from_dashboard["account_id"]
         if selection is not None:
             # The meta file is mounted into the session: it names only this
             # session's account and reading, never the other accounts.
@@ -2783,6 +2841,8 @@ def launch_session(
                 signins.update(org_signins)
                 if creds is not None and creds.get("type") == "token":
                     carried_env["CLAUDE_CODE_OAUTH_TOKEN"] = creds["token"]
+    elif from_dashboard is not None:
+        signins = {}   # the dashboard delivers them
     else:
         signins = _signin_payloads(
             creds.get("harness_token")
@@ -3042,13 +3102,14 @@ def launch_session(
     # Entrypoint, image, and arguments. With sign-ins to deliver, a prefix
     # after the image waits for them in /run/secrets and links them into
     # place before exec'ing the harness argv (signin_argv_prefix).
+    awaited = [*signins, *(from_dashboard or {}).get("signins", ())]
     if vault_payloads:
         # Vault links must exist before the image's entrypoint runs its
         # ssh-agent block and /startup.sh, so the one link step runs AS the
         # entrypoint and hands off to the image's own (read above, exec form)
         # with the same argv as always. The tmpfs gives the session user the
         # directory the Anchore scripts read from; it holds only symlinks.
-        _prefix = signin_argv_prefix(signins, vault_dests)
+        _prefix = signin_argv_prefix(awaited, vault_dests)
         image_head = ["--entrypoint", _prefix[0]]
         if any(d == VAULT_LINK_DIR or d.startswith(VAULT_LINK_DIR + "/")
                for d in vault_dests.values()):
@@ -3057,7 +3118,7 @@ def launch_session(
                                       f"gid={SESSION_SECRET_UID},mode=0700"]
         image_head += [image, *_prefix[1:], *vault_entrypoint]
     else:
-        image_head = [image, *signin_argv_prefix(signins)]
+        image_head = [image, *signin_argv_prefix(awaited)]
     # Base images have ENTRYPOINT=["claude", "--dangerously-skip-permissions"];
     # dind-based images have a shell wrapper that does `exec "$@"` so the
     # caller must pass the full command starting with `claude`.

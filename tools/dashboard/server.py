@@ -4578,7 +4578,7 @@ def _ensure_dispatcher_service_token() -> None:
     401 and no credential was ever handed back — so the dispatcher's
     register/deregister silently failed on every dispatch. This mints a
     scoped service token good for EXACTLY the monitor routes and the
-    vault-set read the launcher needs, stores
+    sign-in delivery the launcher needs, stores
     only its hash (machine-local auth.db), and writes the secret into the
     ramfs key cache (0600, never the data volume: auto-es7ja), which the
     dispatcher's read-only key-cache bind sees and reads per call.
@@ -4598,12 +4598,12 @@ def _ensure_dispatcher_service_token() -> None:
             # cannot reach the host tmux server from its own container, so it
             # POSTs the nag here and the dashboard delivers it.
             {"method": "POST", "path": "/api/monitor/dispatch-nag"},
-            # The harness accounts live in the vault (record graph://5f2f5a49-00d
-            # v16 §10.9) and open only where the delegate key is: here. The
-            # dispatcher's launcher reads them through this route with this
-            # token; the dashboard opens the rows and answers over the compose
-            # network. Without it every dispatched launch fails at credentials.
-            {"method": "GET", "path": "/api/graph/settings/autonomy.vault.audited"},
+            # The harness accounts open only where the delegate key is: here.
+            # The dispatcher's launcher asks this route to choose, open and
+            # deliver a launch's sign-ins into its container; it receives the
+            # account id and filenames, never a secret, and holds no settings
+            # read (auto-u0q28 step 1).
+            {"method": "POST", "path": "/api/monitor/dispatch-signins"},
         ],
         application_scope="dispatcher-monitor",
         resource_audience="dashboard-local",
@@ -4905,6 +4905,54 @@ async def api_monitor_dispatch_nag(request):
         "delivered": delivered,
         "failed": failed,
         "offline": offline,
+    })
+
+
+async def api_monitor_dispatch_signins(request):
+    """POST /api/monitor/dispatch-signins — deliver a dispatched launch's sign-ins.
+
+    Body: {container: str, harness: "claude"|"codex"|"grok", account_id?: str}
+
+    The dispatcher's container cannot open the vault. Its launcher calls this
+    before ``docker run``; the dashboard chooses the account (or takes
+    *account_id*), opens it here and delivers the sign-ins into the
+    container's private ramfs once it is running (``deliver_signins_in_background``).
+    The reply names the account and the filenames the launcher's argv waits
+    for — never a secret (auto-u0q28 step 1). Served to the
+    dispatcher-monitor service token only, as voice-commit is to its own."""
+    from agents import session_launcher as sl
+    from tools.graph.harness_credentials import HARNESSES
+
+    principal = api_auth.principal_from_request(request)
+    if (principal.kind is not api_auth.ApiPrincipalKind.EXTERNAL_SERVICE
+            or principal.application_scope != "dispatcher-monitor"
+            or not principal.allows_api("POST", "/api/monitor/dispatch-signins")):
+        return JSONResponse({"error": "dispatcher service credential required"},
+                            status_code=403)
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "invalid JSON body"}, status_code=400)
+    container = body.get("container")
+    harness = body.get("harness")
+    account_id = body.get("account_id")
+    if not isinstance(container, str) or not container:
+        return JSONResponse({"error": "container is required"}, status_code=400)
+    if harness not in HARNESSES:
+        return JSONResponse({"error": f"harness must be one of {', '.join(HARNESSES)}"},
+                            status_code=400)
+    if account_id is not None and (not isinstance(account_id, str) or not account_id):
+        return JSONResponse({"error": "account_id must be a non-empty string"},
+                            status_code=400)
+    opened = await asyncio.to_thread(sl.open_launch_signins, harness, account_id)
+    if isinstance(opened, str):
+        return JSONResponse({"error": opened}, status_code=409)
+    payloads, accounts, selection = opened
+    sl.deliver_signins_in_background(container, payloads, accounts)
+    return JSONResponse({
+        "account_id": (selection or {}).get("account_id"),
+        "signins": sorted(payloads),
+        "selection": sl._own_selection(selection) if selection else None,
     })
 
 
@@ -24187,6 +24235,7 @@ routes = [
     Route("/api/monitor/register", api_monitor_register, methods=["POST"]),
     Route("/api/monitor/deregister", api_monitor_deregister, methods=["POST"]),
     Route("/api/monitor/dispatch-nag", api_monitor_dispatch_nag, methods=["POST"]),
+    Route("/api/monitor/dispatch-signins", api_monitor_dispatch_signins, methods=["POST"]),
 
     # Embed resolution + attachment serving
     Route("/api/resolve/{id}", api_resolve_embed),

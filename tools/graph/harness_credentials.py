@@ -434,6 +434,48 @@ def _read_one(set_id: str, key: str, org: str | None) -> Any | None:
         raise
 
 
+#: The route a launcher that cannot open the vault (the dispatcher's
+#: container) asks to deliver its launch's sign-ins (auto-u0q28, step 1).
+#: The dispatcher's scoped token holds this route and no settings read.
+DISPATCH_SIGNINS_PATH = "/api/monitor/dispatch-signins"
+
+
+def signins_via_dashboard() -> bool:
+    """True when this process reads accounts through the dashboard: a
+    container that does not hold the delegate key."""
+    return _in_container() and not _vault_open_here()
+
+
+def request_signins(container: str, harness: str,
+                    account_id: str | None = None) -> dict[str, Any]:
+    """Ask the dashboard to choose an account of *harness* (or take
+    *account_id*), open it and deliver its sign-ins into *container*'s
+    private ramfs. Returns the reply -- ``account_id``, the ``signins``
+    filenames and the ``selection`` record, never a secret. Raises
+    RuntimeError with the dashboard's reason when it refuses."""
+    api = os.environ.get("GRAPH_API") or "https://localhost:8080"
+    headers = {"Accept": "application/json", "Content-Type": "application/json"}
+    token = _bearer()
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    ctx = ssl.create_default_context()
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    body = json.dumps({"container": container, "harness": harness,
+                       "account_id": account_id}).encode()
+    req = urllib.request.Request(f"{api}{DISPATCH_SIGNINS_PATH}", data=body,
+                                 headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(req, context=ctx, timeout=60) as resp:
+            return json.load(resp)
+    except urllib.error.HTTPError as exc:
+        try:
+            reason = json.load(exc).get("error")
+        except (ValueError, AttributeError):
+            reason = None
+        raise RuntimeError(reason or f"HTTP {exc.code}") from None
+
+
 def read_credential(harness: str, account_id: str, *,
                     org: str | None = None) -> Account | None:
     """The chosen account: its public row and exactly its one credential
