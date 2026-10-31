@@ -145,6 +145,14 @@ def live(tmp_path, monkeypatch):
     monkeypatch.setattr(link_serving_supervisor, "serve_cert_requirement",
                         lambda org: {"required": False})
 
+    async def enroll_anchor(request):
+        # A first credential's ORG persona class anchor (auto-r2lpw.8): the
+        # real envelope check, root-signed by this personal root.
+        from tools.vault.root_anchor import RootAnchorRecord, parse_org_persona_anchor_id
+        anchor = RootAnchorRecord.from_dict((await request.json())["anchor"])
+        assert parse_org_persona_anchor_id(anchor.anchor_id) is not None
+        return JSONResponse({"anchor": anchor.to_dict()}, status_code=201)
+
     async def existing_personal_class(request):
         return JSONResponse({"anchors": [], "classes": [{
             "governance": {"form": "root-reachable"},
@@ -158,6 +166,7 @@ def live(tmp_path, monkeypatch):
         Route("/api/identity/unlock/preparation", signon_preparation.get_preparation),
         Route("/api/identity/ceremony-error", reported, methods=["POST"]),
         Route("/api/identity/vault-anchors", existing_personal_class),
+        Route("/api/identity/vault-anchors", enroll_anchor, methods=["POST"]),
         Route(
             "/api/network/org-key/sealed",
             network_routes.post_sealed_org_key, methods=["POST"],

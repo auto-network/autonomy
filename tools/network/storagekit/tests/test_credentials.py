@@ -20,6 +20,7 @@ from tools.network.storagekit import (
     select_current_credential,
 )
 from tools.network.storagekit.credentials import (
+    CREDENTIAL_FIELDS,
     CredentialError,
     PersonaKemCredential,
     build,
@@ -73,6 +74,69 @@ class TestBuild:
         assert kem_private != signer.private_hex
 
 
+RECIPIENT = derive_encapsulation_keypair(bytes([7]) * 32, "recipient-test")[1]
+
+
+class TestVersion2:
+    """A field set per version: version 1 has nine fields, version 2 adds the
+    ORG persona class recipient inside the signed binding."""
+
+    def test_recipient_is_bound_signed_and_roundtrips(self, signer):
+        credential, _ = build(
+            signer, GENESIS, SEED, HEADS, HLC0, org_persona_class_recipient=RECIPIENT,
+        )
+        assert credential.version == 2
+        assert credential.binding_dict()["org_persona_class_recipient"] == RECIPIENT
+        assert credential.kem_key_id == compute_kem_key_id(credential.binding_dict())
+        assert set(credential.to_dict()) == set(CREDENTIAL_FIELDS[2])
+        assert validate(credential.to_json()) == credential
+        assert validate(credential.to_dict()) == credential
+
+    def test_new_kem_key_id_for_same_key(self, signer, minted):
+        v1, _ = minted
+        v2, _ = build(signer, GENESIS, SEED, HEADS, HLC0, org_persona_class_recipient=RECIPIENT)
+        assert v2.kem_public_key == v1.kem_public_key
+        assert v2.kem_key_id != v1.kem_key_id
+
+    def test_version_one_still_valid(self, minted):
+        v1, _ = minted
+        assert v1.version == 1
+        assert set(v1.to_dict()) == set(CREDENTIAL_FIELDS[1])
+        assert len(CREDENTIAL_FIELDS[1]) == 9
+        assert validate(v1.to_json()) == v1
+
+    def test_rejections(self, signer, minted):
+        v1, _ = minted
+        v2, _ = build(signer, GENESIS, SEED, HEADS, HLC0, org_persona_class_recipient=RECIPIENT)
+        wire = v2.to_dict()
+        # Field sets do not mix across versions.
+        with pytest.raises(MalformedRecordError):
+            validate({**v1.to_dict(), "org_persona_class_recipient": RECIPIENT})
+        with pytest.raises(MalformedRecordError):
+            validate({k: v for k, v in wire.items() if k != "org_persona_class_recipient"})
+        with pytest.raises(MalformedRecordError):
+            PersonaKemCredential.from_json(canonical_json({**v1.to_dict(), "version": 2}))
+        # The recipient is under the binding: changing it breaks kem_key_id.
+        other = derive_encapsulation_keypair(bytes([8]) * 32, "recipient-test")[1]
+        with pytest.raises(MalformedRecordError):
+            validate({**wire, "org_persona_class_recipient": other})
+        with pytest.raises(MalformedRecordError):
+            validate({**wire, "org_persona_class_recipient": "XY" * 32})
+        # Never the persona KEM key.
+        with pytest.raises(MalformedRecordError):
+            build(signer, GENESIS, SEED, HEADS, HLC0,
+                  org_persona_class_recipient=v1.kem_public_key)
+
+    def test_fold_accepts_both_versions(self):
+        sim, _, member, _ = _member_sim()
+        state = sim.fold()
+        v1, _ = build(member, sim.genesis_id, SEED, [sim.genesis_id], HLC0)
+        v2, _ = build(member, sim.genesis_id, SEED, [sim.genesis_id], HLC0,
+                      org_persona_class_recipient=RECIPIENT)
+        assert verify_against_fold(v1.to_dict(), state) == v1
+        assert verify_against_fold(v2.to_dict(), state) == v2
+
+
 class TestValidate:
     def test_wire_and_dict_roundtrip(self, minted):
         credential, _ = minted
@@ -84,6 +148,7 @@ class TestValidate:
         credential, _ = minted
         cases = [
             (dataclasses.replace(credential, version=2), MalformedRecordError),
+            (dataclasses.replace(credential, version=3), MalformedRecordError),
             (dataclasses.replace(credential, suite_id=0), SuiteError),
             (dataclasses.replace(credential, suite_id=True), SuiteError),
             (dataclasses.replace(credential, persona="zz" * 32), MalformedRecordError),

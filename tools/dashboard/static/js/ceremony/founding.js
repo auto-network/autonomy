@@ -24,6 +24,7 @@ import {
   openSealedArmor,
   sealToEncapsulationKey,
 } from './sealing.js';
+import { resolveOrgPersonaAnchor } from './root-anchor.js';
 
 // Registry requests are root-direct: the organization root signs
 // {v, method, path, ts, signer, payload} under this domain (the same bytes
@@ -303,12 +304,16 @@ async function deriveX25519EncapsulationKey(kemSeed, genesisId) {
   }
 }
 
+// orgPersonaClassRecipient (the member's ORG persona class recipient public
+// key) makes the credential version 2, mirroring credentials.build; without
+// it the credential is version 1.
 async function buildPersonaKemCredential({
   persona,
   genesisId,
   kemSeed,
   authorityHeads,
   createdHlc,
+  orgPersonaClassRecipient = null,
 }) {
   if (
     !persona
@@ -332,6 +337,14 @@ async function buildPersonaKemCredential({
     authority_heads: normalizeHeads(authorityHeads),
     created_hlc: normalizeHlc(createdHlc),
   };
+  if (orgPersonaClassRecipient !== null) {
+    requireLowerHex(orgPersonaClassRecipient, 64, 'orgPersonaClassRecipient');
+    if (orgPersonaClassRecipient === encapsulation.publicHex) {
+      throw new Error('orgPersonaClassRecipient must not be the persona KEM key');
+    }
+    binding.version = 2;
+    binding.org_persona_class_recipient = orgPersonaClassRecipient;
+  }
   const kemKeyId = await sha256Hex(canonicalJson(binding));
   const signed = {
     ...binding,
@@ -358,6 +371,7 @@ async function buildFoundingBatch({
   personalRootSeed,
   now,
   kemSeed = null,
+  personalRootPub = null,
 }) {
   if (typeof orgId !== 'string' || !orgId) {
     throw new Error('orgId must be the stable local organization id');
@@ -410,13 +424,28 @@ async function buildFoundingBatch({
 
   let kemCredential = null;
   let kemPrivateKey = null;
+  let orgPersonaAnchor = null;
   if (kemSeed !== null && kemSeed !== undefined) {
+    // With the personal root's public key the founder's first credential
+    // carries a fresh ORG persona class recipient (version 2); the caller
+    // stores orgPersonaAnchor before submitting the batch.
+    let orgPersonaClassRecipient = null;
+    if (personalRootPub !== null) {
+      const resolved = await resolveOrgPersonaAnchor({
+        seed: personalRootSeed,
+        signingKey: await importEd25519RootSigningKey(personalRootSeed),
+        rootPub: requireLowerHex(personalRootPub, 64, 'personalRootPub'),
+      }, { genesisId, createdAt: new Date(now).toISOString() });
+      orgPersonaAnchor = resolved.anchor;
+      orgPersonaClassRecipient = resolved.recipientPublicKey;
+    }
     const built = await buildPersonaKemCredential({
       persona,
       genesisId,
       kemSeed,
       authorityHeads: [genesisId],
       createdHlc: [now, 0],
+      orgPersonaClassRecipient,
     });
     kemCredential = built.credential;
     kemPrivateKey = built.kemPrivateKey;
@@ -454,6 +483,7 @@ async function buildFoundingBatch({
     wires: events.map((event) => canonicalJson(event)),
     kemCredential,
     kemPrivateKey,
+    orgPersonaAnchor,
   };
 }
 
@@ -614,7 +644,7 @@ async function foundExistingOrganizationShell({
     kemSeed = await deriveKemSeed(opened.seed, 0);
     batch = await buildFoundingBatch({ orgId, rootPub: generated.rootPub,
       rootSigningKey: generated.rootSigningKey, personalRootSeed: opened.seed,
-      kemSeed, now: timestamp });
+      kemSeed, now: timestamp, personalRootPub: inputs.vault.root_pub });
     // The new ledger exists locally as this signed batch. Its genesis and
     // final head are already known: no root-open server lookup is needed.
     preparedVault = await vault.prepareVault(opened.seed, inputs.vault, audited);
@@ -661,6 +691,21 @@ async function foundExistingOrganizationShell({
       throw new Error(
         `sealed organization key endpoint failed with ${sealedResponse.status}: `
         + `${typeof sealedResult === 'string' ? sealedResult : JSON.stringify(sealedResult)}`,
+      );
+    }
+
+    // The anchor is stored before the claim publishes its recipient, so no
+    // published recipient lacks the envelope its seed is sealed in.
+    const anchorResponse = await transport.fetch('/api/identity/vault-anchors', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ anchor: batch.orgPersonaAnchor }),
+    });
+    if (!anchorResponse.ok) {
+      const anchorResult = await responseBody(anchorResponse);
+      throw new Error(
+        `organization persona anchor endpoint failed with ${anchorResponse.status}: `
+        + `${typeof anchorResult === 'string' ? anchorResult : JSON.stringify(anchorResult)}`,
       );
     }
 

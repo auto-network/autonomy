@@ -13,11 +13,19 @@ already has:
 Consequently root-factor churn changes only the armor.  It never changes this
 record or any policy class.  A root rotation re-seals this one anchor seed to
 the new root-derived recipient; individual Settings remain untouched.
+
+The ORG persona class anchor (graph://52d41773-fb9 §5.3) is the same envelope,
+one per member per organization: its ``anchor_id`` is ``<genesis_id>:<n>``
+(``n`` advances with each credential rotation, auto-biqme) and its seed derives
+the ``organization-persona`` recipient instead of ``personal-root-anchor``.
+The anchor id alone names the recipient kind, and it is inside both the root
+signature and the seal purpose, so one envelope cannot be read as the other.
 """
 
 from __future__ import annotations
 
 import hashlib
+import re
 import secrets
 from dataclasses import dataclass
 
@@ -31,8 +39,10 @@ from tools.network.idkit.sealing import (
 
 from .errors import FactorError, VaultError
 from .recipients import (
+    ORGANIZATION_PERSONA_RECIPIENT,
     PERSONAL_ROOT_RECIPIENT,
     PublishedRecipient,
+    recipient_keypair_from_seed,
     recipient_public_from_seed,
 )
 
@@ -44,6 +54,38 @@ _SEED_LEN = 32
 _HEX_32 = 64
 # RFC 9180 suite byte + X25519 encapsulated key + 32-byte plaintext + tag.
 _SEALED_SEED_HEX_LEN = (1 + 32 + _SEED_LEN + 16) * 2
+_ORG_PERSONA_ANCHOR_ID = re.compile(r"^([0-9a-f]{64}):(0|[1-9][0-9]{0,8})$")
+ORG_PERSONA_ANCHOR_DISPLAY_NAME = "Organization persona class anchor"
+
+
+def org_persona_anchor_id(genesis_id: str, n: int = 0) -> str:
+    """``<genesis_id>:<n>``: the member's n-th ORG persona class anchor."""
+    anchor_id = f"{genesis_id}:{n}" if type(n) is int else ""
+    if _ORG_PERSONA_ANCHOR_ID.fullmatch(anchor_id) is None:
+        raise VaultError("org persona anchor id needs a genesis id and a counter")
+    return anchor_id
+
+
+def parse_org_persona_anchor_id(anchor_id: object) -> tuple[str, int] | None:
+    """``(genesis_id, n)`` for an ORG persona class anchor id, else None."""
+    match = _ORG_PERSONA_ANCHOR_ID.fullmatch(anchor_id) if isinstance(anchor_id, str) else None
+    return (match.group(1), int(match.group(2))) if match else None
+
+
+def anchor_recipient_kind(anchor_id: str) -> str:
+    """The recipient kind an anchor's seed derives, named by its id."""
+    if parse_org_persona_anchor_id(anchor_id) is not None:
+        return ORGANIZATION_PERSONA_RECIPIENT
+    return PERSONAL_ROOT_RECIPIENT
+
+
+def org_persona_class_recipient(anchor_seed: bytes) -> tuple[str, str]:
+    """``(private_hex, public_hex)`` of the ORG persona class recipient.
+
+    Purpose ``autonomy/vault-policy-recipient/v1|organization-persona``; the
+    JavaScript twin is root-anchor.js ``deriveOrgPersonaClassRecipient``.
+    """
+    return recipient_keypair_from_seed(anchor_seed, ORGANIZATION_PERSONA_RECIPIENT)
 
 
 def _require_hex32(value: object, label: str) -> str:
@@ -131,9 +173,13 @@ class RootAnchorRecord:
             raise VaultError("root anchor is not signed by its personal root") from exc
         return record
 
+    @property
+    def recipient_kind(self) -> str:
+        return anchor_recipient_kind(self.anchor_id)
+
     def published_recipient(self) -> PublishedRecipient:
         return PublishedRecipient(
-            self.anchor_id, PERSONAL_ROOT_RECIPIENT, self.public_key,
+            self.anchor_id, self.recipient_kind, self.public_key,
         )
 
 
@@ -158,7 +204,9 @@ def create_root_anchor(
         "anchor_id": anchor_id,
         "display_name": display_name,
         "root_pub": root.public_hex,
-        "public_key": recipient_public_from_seed(seed, PERSONAL_ROOT_RECIPIENT),
+        "public_key": recipient_public_from_seed(
+            seed, anchor_recipient_kind(anchor_id),
+        ),
         "sealed_seed": seal(
             seed, root_recipient, purpose,
         ).hex(),
@@ -182,8 +230,27 @@ def open_root_anchor(record: RootAnchorRecord, root_seed: bytes) -> bytes:
         raise VaultError("the opened personal root does not open this vault anchor") from exc
     if (
         len(seed) != _SEED_LEN
-        or recipient_public_from_seed(seed, PERSONAL_ROOT_RECIPIENT)
+        or recipient_public_from_seed(seed, record.recipient_kind)
         != record.public_key
     ):
         raise VaultError("the root anchor seed does not match its published recipient")
     return seed
+
+
+def create_org_persona_anchor(
+    root: KeyPair,
+    *,
+    genesis_id: str,
+    created_at: str,
+    n: int = 0,
+    anchor_seed: bytes | None = None,
+) -> tuple[RootAnchorRecord, bytes]:
+    """Create the member's ORG persona class anchor for one organization
+    (Python harness/reference; the ceremonies mint it in the browser)."""
+    return create_root_anchor(
+        root,
+        anchor_id=org_persona_anchor_id(genesis_id, n),
+        display_name=ORG_PERSONA_ANCHOR_DISPLAY_NAME,
+        created_at=created_at,
+        anchor_seed=anchor_seed,
+    )

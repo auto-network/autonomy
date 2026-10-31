@@ -3,7 +3,7 @@
 import { deriveEncapsulationKeypair, importEd25519RootSigningKey } from './primitives.js';
 import { deriveKemSeed, buildPersonaKemCredential } from './founding.js';
 import { derivePersona } from './ledger-event.js';
-import { createRootAnchorEnvelope } from './root-anchor.js';
+import { createRootAnchorEnvelope, resolveOrgPersonaAnchor } from './root-anchor.js';
 import { reportStepOutcome } from './step-report.js';
 
 const PERSONAL_ROOT_ANCHOR_ID = 'personal-root-default';
@@ -22,6 +22,7 @@ export async function prepareVault(rootSeed, prepared, audited, organizations = 
     delegate_audited_private_key: audited.privateKeyHex,
     delegate_audited_public_key: audited.publicKeyHex } };
   result.keys.organization_kem_keys = [];
+  result.org_persona_anchors = [];
   result.failures = [];
   if (organizations.length) {
     const kemSeed = await deriveKemSeed(rootSeed, 0);
@@ -40,12 +41,20 @@ export async function prepareVault(rootSeed, prepared, audited, organizations = 
           if (!credential && recovery.provisioning) {
             const persona = await derivePersona(rootSeed, recovery.genesis_id);
             if (recovery.provisioning.personas.includes(persona.publicHex)) {
+              // A first credential carries the ORG persona class recipient
+              // (version 2); a new anchor is stored before it is published.
+              const resolved = await resolveOrgPersonaAnchor({ seed: rootSeed,
+                signingKey: await importEd25519RootSigningKey(rootSeed),
+                rootPub: prepared.root_pub }, { genesisId: recovery.genesis_id,
+                existing: prepared.inventory?.org_persona_anchors || [] });
               ({ credential: publication } = await buildPersonaKemCredential({
                 persona, genesisId: recovery.genesis_id, kemSeed,
                 authorityHeads: recovery.provisioning.authority_heads,
                 createdHlc: recovery.provisioning.created_hlc,
+                orgPersonaClassRecipient: resolved.recipientPublicKey,
               }));
               credential = publication;
+              if (resolved.created) result.org_persona_anchors.push(resolved.anchor);
             }
           }
           if (!credential) throw new Error('organization-encryption-key-mismatch');
@@ -87,6 +96,10 @@ export async function submitVault(prepared, fetchImpl = fetch) {
     return result;
   }
   if (prepared.anchor) await post('/api/identity/vault-anchors', { anchor: prepared.anchor });
+  // Before the handoff publishes any credential naming their recipients.
+  for (const anchor of prepared.org_persona_anchors || []) {
+    await post('/api/identity/vault-anchors', { anchor });
+  }
   if (prepared.class_anchor_id) await post(
     '/api/identity/vault-anchors/' + encodeURIComponent(prepared.class_anchor_id) + '/classes',
     { display_name: PERSONAL_ROOT_CLASS_NAME });

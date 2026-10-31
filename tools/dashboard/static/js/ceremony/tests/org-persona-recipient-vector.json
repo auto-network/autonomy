@@ -1,0 +1,63 @@
+{
+  "purpose": "autonomy/vault-policy-recipient/v1|organization-persona",
+  "recipients": [
+    {
+      "anchor_seed_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "private_key_hex": "f9d6b649b4f41bdbd24ba244d795d42ad9e9cbca8a9287802033c476662ad8d6",
+      "public_key_hex": "8fd115b92cdede538064d07891cf1ccc6e99918297bdea1c811f89edfecb6630"
+    },
+    {
+      "anchor_seed_hex": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+      "private_key_hex": "39d617e5dcc716d57bdd5fdd7a6264f51972a1f6b13a85d6d6349c2e2b8692cd",
+      "public_key_hex": "7581ee38457271a470d9e6112ac3340803be463af1ade1c840a52e1c0cc14256"
+    },
+    {
+      "anchor_seed_hex": "1f1e1d1c1b1a191817161514131211100f0e0d0c0b0a09080706050403020100",
+      "private_key_hex": "dbc2cf6a68ec5193cc67e4cc95e2a4669ec10fdc3b5991f0c9d2bb22703b32bb",
+      "public_key_hex": "a61b38965b3b695bdf133a43d44a6ff9d0192d9d099eb8e8c0156531f9749230"
+    }
+  ],
+  "root_seed_hex": "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
+  "root_pub": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+  "genesis_id": "abababababababababababababababababababababababababababababababab",
+  "anchor": {
+    "v": 1,
+    "anchor_id": "abababababababababababababababababababababababababababababababab:0",
+    "display_name": "Organization persona class anchor",
+    "root_pub": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+    "public_key": "8fd115b92cdede538064d07891cf1ccc6e99918297bdea1c811f89edfecb6630",
+    "sealed_seed": "01fe396b0c4e892a47188f1ceb8f0f8f589ec2a6e1c1a201f18a74b081c27de32839d417e09296b26d6396a2655b0ce8cab77aeb6f36d720530eaeae4cf3b4f311239cc67775cd63970d7d1e0c36d1b4b1",
+    "created_at": "2026-10-31T08:00:00Z",
+    "signature": "52c11b4cccf2212877393c04bcc424f870b05f7c22d8ad2942cb0d12cda677f5fd7fa99b2fc0072aff19f59333160d27c366c81f7cc69cdff794bea382bd7e00"
+  },
+  "credential_inputs": {
+    "kem_seed_hex": "6465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f80818283",
+    "authority_heads": [
+      "abababababababababababababababababababababababababababababababab",
+      "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+    ],
+    "created_hlc": [
+      1761900000000,
+      3
+    ]
+  },
+  "credential": {
+    "version": 2,
+    "suite_id": 1,
+    "genesis_id": "abababababababababababababababababababababababababababababababab",
+    "persona": "3ac39de70c72a08b1ec0943e8502f63f0a541fc97fc742861dd1d4d9326aad9c",
+    "kem_public_key": "9decd33c0f6cf8a991e7b5b8d9a189c1bb34b4c51a322f403128e19c677c3e43",
+    "authority_heads": [
+      "abababababababababababababababababababababababababababababababab",
+      "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+    ],
+    "created_hlc": [
+      1761900000000,
+      3
+    ],
+    "org_persona_class_recipient": "8fd115b92cdede538064d07891cf1ccc6e99918297bdea1c811f89edfecb6630",
+    "kem_key_id": "c12235b4a0596c0755175df0ce7b60ae76d55470627f94ea58a313becd5cc2f6",
+    "signature": "0dec42851b677702556a3de5585f00a273d6a8b1fd80b63b596d8f86732f8eb8ed31a371fc34a646b439efb6084681b7beab7e06bac30a4db0ce25b958a0ee0c"
+  },
+  "kem_private_key_hex": "9c3fd9a749dc41e3a3cda0589a5020d67f3366785de63ca0a9be2f551f65e7ba"
+}

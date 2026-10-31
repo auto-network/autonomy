@@ -19,7 +19,11 @@ import { openArmorWithPassword as realOpenArmor } from '../ceremony/root-factor-
 import { mintMemberClaim as realMint, claimKey as realClaimKey } from '../ceremony/claim.js';
 import { deriveKemSeed as realDeriveKemSeed } from '../ceremony/founding.js';
 import { derivePersona as realDerivePersona } from '../ceremony/ledger-event.js';
-import { deriveEncapsulationKeypair as realDeriveEncapsulationKeypair } from '../ceremony/primitives.js';
+import {
+  deriveEncapsulationKeypair as realDeriveEncapsulationKeypair,
+  importEd25519RootSigningKey,
+} from '../ceremony/primitives.js';
+import { resolveOrgPersonaAnchor } from '../ceremony/root-anchor.js';
 
 async function defaultFetchPersonal() {
   const resp = await fetch('/api/identity/personal', {
@@ -31,11 +35,43 @@ async function defaultFetchPersonal() {
   return resp.json();
 }
 
+/* The joiner's ORG persona class anchor for this organization, stored on
+ * their own dashboard BEFORE the claim publishes its recipient; a retried
+ * accept reuses the stored envelope. Returns the recipient's public key only.
+ */
+export async function defaultEnsureOrgPersonaAnchor({
+  seed, rootPub, genesisId, fetchImpl = fetch,
+}) {
+  const listed = await fetchImpl('/api/identity/vault-anchors', {
+    headers: { Accept: 'application/json' }, credentials: 'same-origin',
+  });
+  if (!listed.ok) {
+    throw new Error(`organization persona anchors unavailable (${listed.status})`);
+  }
+  const inventory = await listed.json();
+  const resolved = await resolveOrgPersonaAnchor({
+    seed, rootPub, signingKey: await importEd25519RootSigningKey(seed),
+  }, { genesisId, existing: inventory.org_persona_anchors || [] });
+  if (resolved.created) {
+    const stored = await fetchImpl('/api/identity/vault-anchors', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      body: JSON.stringify({ anchor: resolved.anchor }),
+    });
+    if (!stored.ok) {
+      throw new Error(`organization persona anchor refused (${stored.status})`);
+    }
+  }
+  return resolved.recipientPublicKey;
+}
+
 export function makeCeremony({
   fetchPersonal = defaultFetchPersonal,
   decryptArmor = realOpenArmor,
   mintMemberClaim = realMint,
   deriveKemSeed = realDeriveKemSeed,
+  ensureOrgPersonaAnchor = defaultEnsureOrgPersonaAnchor,
 } = {}) {
   return async function runCeremony({ context, inputs, passphrase }) {
     if (typeof passphrase !== 'string' || !passphrase) {
@@ -55,12 +91,16 @@ export function makeCeremony({
       // Initial admission uses the same root/counter derivation as founding
       // and later sign-in (crib §§1c,14,15). This is not a transport key.
       kemSeed = await deriveKemSeed(opened.seed, 0);
+      const orgPersonaClassRecipient = await ensureOrgPersonaAnchor({
+        seed: opened.seed, rootPub: personal.root_pub, genesisId: context.genesisId,
+      });
       const minted = await mintMemberClaim({
         context,
         personalRootSeed: opened.seed,
         inviteRef: inputs.inviteRef,
         token: inputs.bearer || null,
         kemSeed,
+        orgPersonaClassRecipient,
       });
       return {
         event: minted.event,
@@ -97,6 +137,7 @@ export function makeRootCeremony({
   openRoot,
   mintMemberClaim = realMint,
   deriveKemSeed = realDeriveKemSeed,
+  ensureOrgPersonaAnchor = defaultEnsureOrgPersonaAnchor,
 }) {
   if (typeof openRoot !== 'function') {
     throw new Error('makeRootCeremony needs the openRoot control');
@@ -112,6 +153,9 @@ export function makeRootCeremony({
     let kemSeed = null;
     try {
       kemSeed = await deriveKemSeed(opened.seed, 0);
+      const orgPersonaClassRecipient = await ensureOrgPersonaAnchor({
+        seed: opened.seed, rootPub: opened.rootPub, genesisId: context.genesisId,
+      });
       const minted = await mintMemberClaim({
         context,
         personalRootSeed: opened.seed,
@@ -119,6 +163,7 @@ export function makeRootCeremony({
         token: inputs.bearer || null,
         profile,
         kemSeed,
+        orgPersonaClassRecipient,
       });
       return {
         event: minted.event,

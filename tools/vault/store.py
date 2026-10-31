@@ -10,7 +10,8 @@ idiom. Four tables:
   SAME ``class_id``, so this upserts. No class_key is ever stored here.
 * ``vault_factors`` — a password factor's armor (its persisted, password-gated
   material). A passkey factor stores no seed; the PRF output is produced live.
-* ``root_anchors`` — root-signed envelopes for stable personal vault anchors.
+* ``root_anchors`` — root-signed envelopes for stable personal vault anchors,
+  and for the member's ORG persona class anchors (``<genesis_id>:<n>``).
 * ``vault_secrets`` — a setting's ``sealed_cek`` plus its **reference to its
   class**: ``policy_class_id`` and the ``required_policy`` the setting demands.
   The data key opens ONLY through the named class.
@@ -34,7 +35,7 @@ from .recipients import PERSONAL_ROOT_RECIPIENT
 from .errors import ConcurrencyError, PolicyClassError, VaultError
 from .factors import PublishedFactor
 from .policy_class import PolicyClassRecord
-from .root_anchor import RootAnchorRecord
+from .root_anchor import RootAnchorRecord, parse_org_persona_anchor_id
 
 
 def _assert_append_only_successor(old: PolicyClassRecord, new: PolicyClassRecord) -> None:
@@ -346,10 +347,22 @@ class VaultStore:
             raise VaultError(f"no root anchor {anchor_id!r}")
         return RootAnchorRecord.from_dict(json.loads(row[0]))
 
-    def root_anchor_ids(self) -> list[str]:
+    def _anchor_ids(self) -> list[str]:
         return [r[0] for r in self.db.execute(
             "SELECT anchor_id FROM root_anchors ORDER BY anchor_id"
         ).fetchall()]
+
+    def root_anchor_ids(self) -> list[str]:
+        """The personal-root anchors; ORG persona class anchors excluded."""
+        return [i for i in self._anchor_ids() if parse_org_persona_anchor_id(i) is None]
+
+    def org_persona_anchor_ids(self, genesis_id: str | None = None) -> list[str]:
+        """The ORG persona class anchors, optionally for one organization."""
+        return [
+            i for i in self._anchor_ids()
+            if (parsed := parse_org_persona_anchor_id(i)) is not None
+            and (genesis_id is None or parsed[0] == genesis_id)
+        ]
 
     def class_ids(self) -> list[str]:
         return [r[0] for r in self.db.execute(

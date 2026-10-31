@@ -4,6 +4,12 @@
  * turns that freshly opened root into the stable recipient seed used by a
  * root-reachable policy class. Neither the root seed nor the anchor seed is
  * persisted or sent except for the anchor seed's one approval-bound opener.
+ *
+ * The ORG persona class anchor (graph://52d41773-fb9 §5.3) is the same
+ * envelope, one per member per organization, with anchor_id
+ * `<genesis_id>:<n>`; that id names the recipient kind its seed derives
+ * (`organization-persona`). Its seed and recipient private key never leave
+ * the browser; only the envelope (sealed seed, public key) is sent.
  */
 import {
   bytesToHex,
@@ -15,6 +21,9 @@ import {
 } from './primitives.js';
 
 export const PERSONAL_ROOT_RECIPIENT = 'personal-root-anchor';
+export const ORGANIZATION_PERSONA_RECIPIENT = 'organization-persona';
+export const ORG_PERSONA_ANCHOR_DISPLAY_NAME = 'Organization persona class anchor';
+const ORG_PERSONA_ANCHOR_ID = /^([0-9a-f]{64}):(0|[1-9][0-9]{0,8})$/;
 export const POLICY_RECIPIENT_PURPOSE = 'autonomy/vault-policy-recipient/v1';
 export const ROOT_ANCHOR_WRAP_PURPOSE = 'autonomy/vault-root-anchor-wrap/v1';
 export const ROOT_ANCHOR_ENROLL_DOMAIN = 'autonomy/vault-root-anchor-enroll/v1\n';
@@ -44,6 +53,29 @@ function recipientPurpose(kind) {
   return `${POLICY_RECIPIENT_PURPOSE}|${kind}`;
 }
 
+/** `<genesis_id>:<n>`: the member's n-th ORG persona class anchor. */
+export function orgPersonaAnchorId(genesisId, n = 0) {
+  const anchorId = `${genesisId}:${n}`;
+  if (!Number.isSafeInteger(n) || !ORG_PERSONA_ANCHOR_ID.test(anchorId)) {
+    throw new Error('org persona anchor id needs a genesis id and a counter');
+  }
+  return anchorId;
+}
+
+/** The recipient kind an anchor's seed derives, named by its id. */
+export function anchorRecipientKind(anchorId) {
+  return typeof anchorId === 'string' && ORG_PERSONA_ANCHOR_ID.test(anchorId)
+    ? ORGANIZATION_PERSONA_RECIPIENT : PERSONAL_ROOT_RECIPIENT;
+}
+
+/** The ORG persona class recipient keypair; mirrors tools/vault/recipients.py
+ * recipient_keypair_from_seed(seed, ORGANIZATION_PERSONA_RECIPIENT). */
+export function deriveOrgPersonaClassRecipient(anchorSeed) {
+  return deriveEncapsulationKeypair(
+    anchorSeed, recipientPurpose(ORGANIZATION_PERSONA_RECIPIENT),
+  );
+}
+
 export async function createRootAnchorEnvelope(
   openedRoot,
   {
@@ -67,7 +99,7 @@ export async function createRootAnchorEnvelope(
     const purpose = await rootAnchorWrapPurpose(anchorId, openedRoot.rootPub);
     const rootRecipient = await deriveEncapsulationKeypair(openedRoot.seed, purpose);
     const anchorRecipient = await deriveEncapsulationKeypair(
-      seed, recipientPurpose(PERSONAL_ROOT_RECIPIENT),
+      seed, recipientPurpose(anchorRecipientKind(anchorId)),
     );
     const sealed = await sealToEncapsulationKey(
       seed, rootRecipient.publicKeyHex, purpose,
@@ -142,12 +174,53 @@ export async function openRootAnchorEnvelope(anchor, rootSeed) {
   try {
     if (seed.length !== 32) throw new Error('root anchor opened malformed material');
     const recipient = await deriveEncapsulationKeypair(
-      seed, recipientPurpose(PERSONAL_ROOT_RECIPIENT),
+      seed, recipientPurpose(anchorRecipientKind(anchor.anchor_id)),
     );
     if (recipient.publicKeyHex !== anchor.public_key) {
       throw new Error('root anchor seed does not match its published recipient');
     }
     return new Uint8Array(seed);
+  } finally {
+    seed.fill(0);
+  }
+}
+
+/**
+ * The member's first ORG persona class anchor for one organization (n = 0),
+ * for a ceremony about to publish their first PersonaKemCredential.
+ *
+ * An envelope already stored for this root and organization (*existing*, the
+ * public inventory) is reused only after it opens under the freshly opened
+ * root, so a retried ceremony publishes the recipient whose seed the member
+ * holds; otherwise a new random anchor is minted. Returns the envelope, whether
+ * it is new (the caller must store it before publishing the credential), and
+ * the recipient's PUBLIC key. The seed and private key are zeroed here.
+ */
+export async function resolveOrgPersonaAnchor(
+  openedRoot,
+  { genesisId, existing = [], createdAt = new Date().toISOString() },
+) {
+  const anchorId = orgPersonaAnchorId(genesisId, 0);
+  const stored = (existing || []).find(
+    (item) => item?.anchor_id === anchorId && item?.root_pub === openedRoot?.rootPub,
+  );
+  let anchor = stored || null;
+  let seed;
+  if (anchor) {
+    seed = await openRootAnchorEnvelope(anchor, openedRoot.seed);
+  } else {
+    seed = crypto.getRandomValues(new Uint8Array(32));
+    anchor = await createRootAnchorEnvelope(openedRoot, {
+      anchorId, displayName: ORG_PERSONA_ANCHOR_DISPLAY_NAME, createdAt,
+      anchorSeed: seed,
+    });
+  }
+  try {
+    const recipient = await deriveOrgPersonaClassRecipient(seed);
+    if (recipient.publicKeyHex !== anchor.public_key) {
+      throw new Error('org persona anchor does not match its recipient');
+    }
+    return { anchor, created: !stored, recipientPublicKey: recipient.publicKeyHex };
   } finally {
     seed.fill(0);
   }

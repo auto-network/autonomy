@@ -10,7 +10,7 @@ from tools.dashboard import vault_routes
 from tools.dashboard.api_auth import ApiPrincipal, ApiPrincipalKind
 from tools.vault.factors import create_password_factor
 from tools.network.idkit.keys import KeyPair
-from tools.vault.root_anchor import create_root_anchor
+from tools.vault.root_anchor import create_org_persona_anchor, create_root_anchor
 from tools.vault.policy_class import create_root_reachable_class
 from tools.vault.store import VaultStore
 
@@ -170,6 +170,50 @@ def test_anchor_from_another_root_is_refused_before_persistence(monkeypatch, tmp
     assert "different personal root" in response.json()["error"]
     with VaultStore(path) as store:
         assert store.root_anchor_ids() == []
+
+
+def test_org_persona_anchor_enrolls_beside_the_personal_one_and_is_listed_apart(
+    monkeypatch, tmp_path,
+):
+    """An ORG persona class anchor (auto-r2lpw.8) shares the enrollment route,
+    is insert-only, and never appears among the personal anchors, so the
+    personal bootstrap cannot adopt it as the personal-root anchor."""
+    path = tmp_path / "vault.db"
+    root = KeyPair.generate()
+    personal, _ = create_root_anchor(
+        root, anchor_id="personal-root-default",
+        display_name="Personal root vault access", created_at="2026-08-24T00:00:00Z",
+    )
+    org_anchor, _ = create_org_persona_anchor(
+        root, genesis_id="ab" * 32, created_at="2026-10-31T00:00:00Z",
+    )
+    replacement, _ = create_org_persona_anchor(
+        root, genesis_id="ab" * 32, created_at="2026-10-31T00:00:01Z",
+    )
+    monkeypatch.setattr(vault_routes, "_store", lambda: VaultStore(path))
+    monkeypatch.setattr(vault_routes, "_guard", lambda request: None)
+    monkeypatch.setattr(vault_routes, "_personal_root_pub", lambda: root.public_hex)
+    app = Starlette(routes=vault_routes.ROUTES)
+
+    with TestClient(app) as client:
+        for anchor in (org_anchor, personal, org_anchor):
+            enrolled = client.post("/api/identity/vault-anchors",
+                                   json={"anchor": anchor.to_dict()})
+            assert enrolled.status_code == 201, enrolled.text
+        replaced = client.post("/api/identity/vault-anchors",
+                               json={"anchor": replacement.to_dict()})
+        # A root class is never minted to an ORG persona recipient.
+        org_class = client.post(
+            f"/api/identity/vault-anchors/{org_anchor.anchor_id}/classes",
+            json={"display_name": "not a personal class"},
+        )
+        inventory = client.get("/api/identity/vault-anchors").json()
+
+    assert replaced.status_code == 400
+    assert org_class.status_code == 400
+    assert inventory["anchors"] == [personal.to_dict()]
+    assert inventory["org_persona_anchors"] == [org_anchor.to_dict()]
+    assert inventory["classes"] == []
 
 
 def test_personal_setting_route_pins_write_to_personal_and_never_echoes_value(

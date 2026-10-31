@@ -19,7 +19,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { submitSignon } from '../static/js/ceremony/signon-phases.js';
-import { prepareVault, deriveAuditedRecipient } from '../static/js/ceremony/vault-unlock.js';
+import { prepareVault, deriveAuditedRecipient, submitVault } from '../static/js/ceremony/vault-unlock.js';
+import {
+  deriveOrgPersonaClassRecipient, openRootAnchorEnvelope, resolveOrgPersonaAnchor,
+} from '../static/js/ceremony/root-anchor.js';
+import { importEd25519RootSigningKey } from '../static/js/ceremony/primitives.js';
 import { deriveKemSeed } from '../static/js/ceremony/founding.js';
 import { deriveEncapsulationKeypair } from '../static/js/ceremony/primitives.js';
 import { derivePersona } from '../static/js/ceremony/ledger-event.js';
@@ -50,19 +54,28 @@ function prepared(posts) {
   };
 }
 
-test('missing member credential is signed locally for the existing handoff', async () => {
-  const root = new Uint8Array(32).fill(37);
+// RFC 8032 test vector 1: a personal root whose public key is known.
+const RFC_ROOT_HEX = '9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60';
+const RFC_ROOT_PUB = 'd75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a';
+const rfcRoot = () => Uint8Array.from(Buffer.from(RFC_ROOT_HEX, 'hex'));
+
+async function provisioningOrg(root) {
   const genesis = 'ab'.repeat(32);
   const persona = await derivePersona(root, genesis);
-  const org = { slug: 'initial', genesis_id: genesis, encryption_recovery: {
+  return { genesis, persona, org: { slug: 'initial', genesis_id: genesis, encryption_recovery: {
     genesis_id: genesis, counter: 0, credentials: [], provisioning: {
       personas: [persona.publicHex], authority_heads: [genesis], created_hlc: [1000, 0],
     },
-  } };
+  } } };
+}
+
+test('missing member credential is signed locally for the existing handoff', async () => {
+  const root = rfcRoot();
+  const { genesis, persona, org } = await provisioningOrg(root);
   const originalFetch = globalThis.fetch;
   globalThis.fetch = () => { throw new Error('network while root is open'); };
   try {
-    const result = await prepareVault(root, { inventory: {
+    const result = await prepareVault(root, { root_pub: RFC_ROOT_PUB, inventory: {
       classes: [{ governance: { form: 'root-reachable' } }], anchors: [],
     } }, await deriveAuditedRecipient(root), [org]);
     assert.deepEqual(result.failures, []);
@@ -74,7 +87,61 @@ test('missing member credential is signed locally for the existing handoff', asy
     kemSeed.fill(0);
     assert.equal(item.kem_credential.kem_public_key, pair.publicKeyHex);
     assert.equal(item.persona_kem_private_key, pair.privateKeyHex);
+    // A first credential is version 2, naming a freshly minted anchor's recipient.
+    assert.equal(item.kem_credential.version, 2);
+    assert.equal(result.org_persona_anchors.length, 1);
+    const anchor = result.org_persona_anchors[0];
+    assert.equal(anchor.anchor_id, genesis + ':0');
+    assert.equal(item.kem_credential.org_persona_class_recipient, anchor.public_key);
+    assert.notEqual(anchor.public_key, pair.publicKeyHex);
   } finally { root.fill(0); globalThis.fetch = originalFetch; }
+});
+
+test('sign-in publication stores the anchor first and sends no anchor seed or recipient private key (S10)', async () => {
+  const root = rfcRoot();
+  const { genesis, org } = await provisioningOrg(root);
+  const prepared = await prepareVault(root, { root_pub: RFC_ROOT_PUB, inventory: {
+    classes: [{ governance: { form: 'root-reachable' } }], anchors: [], org_persona_anchors: [],
+  } }, await deriveAuditedRecipient(root), [org]);
+  const requests = [];
+  const fetchImpl = async (url, options = {}) => {
+    requests.push({ url, body: options.body || '' });
+    return reply(200, { ok: true });
+  };
+  await submitVault(prepared, fetchImpl);
+  assert.deepEqual(requests.map(r => r.url),
+    ['/api/identity/vault-anchors', '/api/identity/unlock/vault-keys']);
+  const anchor = JSON.parse(requests[0].body).anchor;
+  const seed = await openRootAnchorEnvelope(anchor, root);
+  const recipient = await deriveOrgPersonaClassRecipient(seed);
+  const seedHex = Buffer.from(seed).toString('hex');
+  seed.fill(0);
+  const handoff = JSON.parse(requests[1].body).organization_kem_keys[0];
+  assert.equal(handoff.kem_credential.org_persona_class_recipient, recipient.publicKeyHex);
+  assert.notEqual(handoff.persona_kem_private_key, recipient.privateKeyHex);
+  for (const request of requests) {
+    assert.equal(request.body.includes(seedHex), false, `anchor seed in ${request.url}`);
+    assert.equal(request.body.includes(recipient.privateKeyHex), false,
+      `recipient private key in ${request.url}`);
+  }
+  root.fill(0);
+});
+
+test('a stored anchor is reused: no second anchor, the credential names its recipient', async () => {
+  const root = rfcRoot();
+  const { genesis, org } = await provisioningOrg(root);
+  const { anchor: stored, recipientPublicKey } = await resolveOrgPersonaAnchor({
+    seed: root, signingKey: await importEd25519RootSigningKey(root), rootPub: RFC_ROOT_PUB,
+  }, { genesisId: genesis });
+  const prepared = await prepareVault(root, { root_pub: RFC_ROOT_PUB, inventory: {
+    classes: [{ governance: { form: 'root-reachable' } }], anchors: [],
+    org_persona_anchors: [stored],
+  } }, await deriveAuditedRecipient(root), [org]);
+  assert.deepEqual(prepared.failures, []);
+  assert.deepEqual(prepared.org_persona_anchors, []);
+  assert.equal(prepared.keys.organization_kem_keys[0].kem_credential.org_persona_class_recipient,
+    recipientPublicKey);
+  root.fill(0);
 });
 
 test('organization derivation matches counter-zero credential and isolates mismatches with no network', async () => {

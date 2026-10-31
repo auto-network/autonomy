@@ -15,6 +15,8 @@ const PERSONA = 'f'.repeat(64);
 const CLAIMKEY = 'c'.repeat(64);
 const INPUTS = { org: 'o', inviteRef: INVITE, bearer: BEARER };
 const CONTEXT = { orgSlug: 'o', genesisId: 'b'.repeat(64) };
+const ROOT_PUB = 'a'.repeat(64);
+const RECIPIENT = 'd'.repeat(64);
 
 function fakes(over = {}) {
   const openedSeed = new Uint8Array(32).fill(7);
@@ -23,7 +25,14 @@ function fakes(over = {}) {
   const base = {
     fetchPersonal: async () => {
       seen.fetched = true;
-      return { armored_private_key: 'ARMOR' };
+      return { armored_private_key: 'ARMOR', root_pub: ROOT_PUB };
+    },
+    ensureOrgPersonaAnchor: async (args) => {
+      seen.anchorArgs = args;
+      // The anchor is resolved while the root is open, before the mint.
+      assert.equal(args.seed.some((b) => b !== 0), true);
+      assert.equal(seen.mintArgs, undefined);
+      return RECIPIENT;
     },
     decryptArmor: async (armor, passphrase) => {
       seen.armor = armor;
@@ -65,6 +74,11 @@ function fakes(over = {}) {
   assert.equal(seen.mintArgs.personalRootSeed, openedSeed);
   assert.equal(seen.mintArgs.kemSeed, kemSeed);
   assert.equal(seen.mintArgs.context, CONTEXT);
+  // The joiner's first credential names their ORG persona class recipient.
+  assert.equal(seen.anchorArgs.seed, openedSeed);
+  assert.equal(seen.anchorArgs.rootPub, ROOT_PUB);
+  assert.equal(seen.anchorArgs.genesisId, CONTEXT.genesisId);
+  assert.equal(seen.mintArgs.orgPersonaClassRecipient, RECIPIENT);
 
   assert.deepEqual(out.event, { kind: 'member.claim' });
   assert.equal(out.personaPub, PERSONA);

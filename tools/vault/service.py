@@ -178,9 +178,7 @@ def create_policy_class(
     """
     factors = [store.get_published_factor(fid) for fid in factor_ids]
     if recovery is None:
-        anchor_ids = [row[0] for row in store.db.execute(
-            "SELECT anchor_id FROM root_anchors ORDER BY anchor_id"
-        ).fetchall()]
+        anchor_ids = store.root_anchor_ids()
         if len(anchor_ids) != 1:
             raise VaultError(
                 "a policy class needs the personal root sealed in: pass "

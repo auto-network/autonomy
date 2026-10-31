@@ -185,6 +185,14 @@ def test_root_unlock_enables_organization_channel_key_write(tmp_path, monkeypatc
                     kem_seed=derive_kem_seed(seed) if has_kem_credential else None,
                 )
 
+        async def enroll_anchor(request):
+            # A first credential's ORG persona class anchor (auto-r2lpw.8): the
+            # real envelope check, root-signed by this personal root.
+            from tools.vault.root_anchor import RootAnchorRecord, parse_org_persona_anchor_id
+            anchor = RootAnchorRecord.from_dict((await request.json())["anchor"])
+            assert parse_org_persona_anchor_id(anchor.anchor_id) is not None
+            return JSONResponse({"anchor": anchor.to_dict()}, status_code=201)
+
         async def existing_personal_class(request):
             return JSONResponse({"anchors": [], "classes": [{
                 "governance": {"form": "root-reachable"},
@@ -210,6 +218,7 @@ def test_root_unlock_enables_organization_channel_key_write(tmp_path, monkeypatc
             Route("/api/identity/unlock/preparation", signon_preparation.get_preparation),
             Route("/api/identity/ceremony-error", reported_failure, methods=["POST"]),
             Route("/api/identity/vault-anchors", existing_personal_class),
+            Route("/api/identity/vault-anchors", enroll_anchor, methods=["POST"]),
             Route("/api/network/ledger/heads", network_routes.get_ledger_heads),
             Route("/api/network/ledger/delegate", network_routes.post_ledger_delegate, methods=["POST"]),
             Route("/api/network/unlock-report", network_routes.post_unlock_maintenance_report, methods=["POST"]),

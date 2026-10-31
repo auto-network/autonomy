@@ -156,8 +156,7 @@ def _require_approvals(value: object, what: str = "approvals") -> list:
     return value
 
 
-#: Contract §5 credential record: exactly these nine fields.
-_KEM_CREDENTIAL_FIELDS = frozenset(
+_KEM_CREDENTIAL_V1_FIELDS = frozenset(
     {
         "version",
         "suite_id",
@@ -170,6 +169,14 @@ _KEM_CREDENTIAL_FIELDS = frozenset(
         "signature",
     }
 )
+#: Contract §5 credential record, one exact field set per version: version 1
+#: has these nine fields; version 2 adds the member's ORG persona class
+#: recipient public key (graph://52d41773-fb9 §5.4). Mirrors
+#: storagekit.credentials.CREDENTIAL_FIELDS.
+_KEM_CREDENTIAL_FIELDS = {
+    1: _KEM_CREDENTIAL_V1_FIELDS,
+    2: _KEM_CREDENTIAL_V1_FIELDS | {"org_persona_class_recipient"},
+}
 MAX_KEM_CREDENTIAL_BYTES = 1024
 MAX_KEM_CREDENTIAL_HEADS = 16
 
@@ -181,13 +188,20 @@ def _require_kem_credential(value: object, persona_pub: str) -> None:
     is the fold handler's; full currency/roster checks live in
     storagekit. Any violation raises :class:`SchemaError` (L8).
     """
-    if not isinstance(value, dict) or set(value) != _KEM_CREDENTIAL_FIELDS:
+    if not isinstance(value, dict):
+        raise SchemaError("kem_credential must be an object")
+    version = value.get("version")
+    if type(version) is not int or version not in _KEM_CREDENTIAL_FIELDS:
         raise SchemaError(
-            "kem_credential must carry exactly the contract §5 fields: "
+            "kem_credential.version must be one of "
             f"{sorted(_KEM_CREDENTIAL_FIELDS)}"
         )
-    if type(value["version"]) is not int or value["version"] < 1:
-        raise SchemaError("kem_credential.version must be a positive integer")
+    expected = _KEM_CREDENTIAL_FIELDS[version]
+    if set(value) != expected:
+        raise SchemaError(
+            f"kem_credential version {version} must carry exactly the "
+            f"contract §5 fields: {sorted(expected)}"
+        )
     # The seal-suite identifier is idkit's integer wire tag; exact-type,
     # bool-rejecting (the require_suite discipline).
     if type(value["suite_id"]) is not int or not 0 <= value["suite_id"] <= 255:
@@ -195,6 +209,15 @@ def _require_kem_credential(value: object, persona_pub: str) -> None:
     _require_hash(value["genesis_id"], "kem_credential.genesis_id")
     _require_key(value["persona"], "kem_credential.persona")
     _require_key(value["kem_public_key"], "kem_credential.kem_public_key")
+    if version >= 2:
+        _require_key(
+            value["org_persona_class_recipient"],
+            "kem_credential.org_persona_class_recipient",
+        )
+        if value["org_persona_class_recipient"] == value["kem_public_key"]:
+            raise SchemaError(
+                "kem_credential.org_persona_class_recipient must not be the persona KEM key"
+            )
     _require_hash(value["kem_key_id"], "kem_credential.kem_key_id")
     require_hash_list(
         value["authority_heads"],

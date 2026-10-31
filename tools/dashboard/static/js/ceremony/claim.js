@@ -157,6 +157,9 @@ async function mintMemberClaim({
   kemSeed,
   nowMs = Date.now(),
   credentialHlc = null,
+  // The joiner's ORG persona class recipient public key (root-anchor.js
+  // resolveOrgPersonaAnchor): present, the credential is version 2.
+  orgPersonaClassRecipient = null,
 }) {
   const resolved = requireContext(context);
   requireHash(inviteRef, 'inviteRef');
@@ -202,6 +205,7 @@ async function mintMemberClaim({
       kemSeed: encapsulationSeed,
       authorityHeads: eventPosition.parents,
       createdHlc,
+      orgPersonaClassRecipient,
     }));
   } finally {
     seed.fill(0);

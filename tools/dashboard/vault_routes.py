@@ -87,6 +87,11 @@ def root_anchor_inventory():
             for anchor in (store.get_root_anchor(i) for i in store.root_anchor_ids())
             if anchor.root_pub == root_pub
         ]
+        org_persona_anchors = [
+            anchor.to_dict()
+            for anchor in (store.get_root_anchor(i) for i in store.org_persona_anchor_ids())
+            if anchor.root_pub == root_pub
+        ]
         anchor_ids = {anchor["anchor_id"] for anchor in anchors}
         classes = [
             record.to_dict()
@@ -95,7 +100,8 @@ def root_anchor_inventory():
             and record.governance.get("form") == "root-reachable"
             and record.governance.get("anchor_id") in anchor_ids
         ]
-    return {"anchors": anchors, "classes": classes}
+    return {"anchors": anchors, "classes": classes,
+            "org_persona_anchors": org_persona_anchors}
 
 
 async def enroll_root_anchor(request: Request):

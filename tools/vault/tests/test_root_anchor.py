@@ -20,11 +20,22 @@ from tools.vault.policy_class import (
     open_cek,
     seal_cek,
 )
+from tools.vault.recipients import (
+    ORGANIZATION_PERSONA_RECIPIENT,
+    PERSONAL_ROOT_RECIPIENT,
+    recipient_public_from_seed,
+)
 from tools.vault.root_anchor import (
     RootAnchorRecord,
+    anchor_recipient_kind,
+    create_org_persona_anchor,
     create_root_anchor,
     open_root_anchor,
+    org_persona_anchor_id,
+    org_persona_class_recipient,
+    parse_org_persona_anchor_id,
 )
+from tools.vault.factors import create_password_factor
 from tools.vault.store import VaultStore
 
 
@@ -227,3 +238,89 @@ def test_browser_refuses_a_store_substituted_anchor_before_decrypting():
         assert "not signed by this personal root" in result.stderr
     finally:
         store.close()
+
+
+# ── ORG persona class anchor (auto-r2lpw.8, graph://52d41773-fb9 §5.3) ──────
+
+GENESIS = "ab" * 32
+
+
+def test_org_persona_anchor_id_names_genesis_counter_and_kind():
+    assert org_persona_anchor_id(GENESIS) == f"{GENESIS}:0"
+    assert org_persona_anchor_id(GENESIS, 3) == f"{GENESIS}:3"
+    assert parse_org_persona_anchor_id(f"{GENESIS}:3") == (GENESIS, 3)
+    for not_org in ("personal-root-default", f"{GENESIS}:", f"{GENESIS}:01",
+                    f"{GENESIS[:-2]}:0", f"{GENESIS.upper()}:0", None):
+        assert parse_org_persona_anchor_id(not_org) is None
+    for bad in (-1, True, "0"):
+        with pytest.raises(VaultError):
+            org_persona_anchor_id(GENESIS, bad)
+    assert anchor_recipient_kind(f"{GENESIS}:0") == ORGANIZATION_PERSONA_RECIPIENT
+    assert anchor_recipient_kind("personal-root-default") == PERSONAL_ROOT_RECIPIENT
+
+
+def test_org_persona_anchor_seals_a_random_seed_to_the_root_and_derives_the_recipient():
+    root = KeyPair.generate()
+    record, seed = create_org_persona_anchor(
+        root, genesis_id=GENESIS, created_at="2026-10-31T00:00:00Z",
+    )
+    again, other_seed = create_org_persona_anchor(
+        root, genesis_id=GENESIS, created_at="2026-10-31T00:00:00Z",
+    )
+    assert seed != other_seed and len(seed) == 32  # random per anchor
+    assert record.anchor_id == f"{GENESIS}:0"
+    assert set(record.to_dict()) == {
+        "v", "anchor_id", "display_name", "root_pub", "public_key",
+        "sealed_seed", "created_at", "signature",
+    }
+    assert seed.hex() not in json.dumps(record.to_dict())
+    assert RootAnchorRecord.from_dict(record.to_dict()) == record
+    assert open_root_anchor(record, bytes.fromhex(root.private_hex)) == seed
+
+    private_hex, public_hex = org_persona_class_recipient(seed)
+    assert record.public_key == public_hex
+    assert record.published_recipient().recipient_kind == ORGANIZATION_PERSONA_RECIPIENT
+    assert public_hex != recipient_public_from_seed(seed, PERSONAL_ROOT_RECIPIENT)
+    assert private_hex not in json.dumps(record.to_dict())
+
+    with pytest.raises(VaultError):
+        open_root_anchor(record, bytes.fromhex(KeyPair.generate().private_hex))
+
+
+def test_relabeling_an_anchor_kind_breaks_its_signature():
+    root = KeyPair.generate()
+    record, _ = create_org_persona_anchor(root, genesis_id=GENESIS, created_at="t")
+    with pytest.raises(VaultError):
+        RootAnchorRecord.from_dict({**record.to_dict(), "anchor_id": "personal-root-default"})
+
+
+def test_store_keeps_org_persona_anchors_out_of_the_personal_anchor_set():
+    root = KeyPair.generate()
+    personal, _ = create_root_anchor(
+        root, anchor_id="personal-root-default",
+        display_name="Personal root vault access", created_at="t",
+    )
+    first, _ = create_org_persona_anchor(root, genesis_id=GENESIS, created_at="t")
+    other_org, _ = create_org_persona_anchor(root, genesis_id="cd" * 32, created_at="t")
+    rotated, _ = create_org_persona_anchor(root, genesis_id=GENESIS, n=1, created_at="t")
+    store = VaultStore()
+    for record in (first, personal, other_org, rotated):
+        service.enroll_root_anchor(store, record.to_dict())
+
+    assert store.root_anchor_ids() == ["personal-root-default"]
+    assert store.org_persona_anchor_ids() == sorted(
+        [first.anchor_id, rotated.anchor_id, other_org.anchor_id]
+    )
+    assert store.org_persona_anchor_ids(GENESIS) == [first.anchor_id, rotated.anchor_id]
+    assert store.get_root_anchor(first.anchor_id) == first
+    # Insert-only, one per id.
+    replacement, _ = create_org_persona_anchor(root, genesis_id=GENESIS, created_at="t")
+    with pytest.raises(VaultError):
+        store.put_root_anchor(replacement)
+
+    # The sole personal anchor is still found for personal classes.
+    factor = create_password_factor("pw", factor_id="pw")
+    store.put_password_factor("pw", factor.published.public_key, factor.armor)
+    class_id = service.create_policy_class(store, "password", ["pw"], created_at="t")
+    wraps = store.get_class(class_id).generations[0].wraps
+    assert {w.factor_type for w in wraps} == {"password", PERSONAL_ROOT_RECIPIENT}

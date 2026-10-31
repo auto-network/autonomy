@@ -145,3 +145,54 @@ def test_rekey_retires_the_credential():
     member = sim.fold().members[persona.public_hex]
     assert member.current_key == new_key.public_hex
     assert member.kem_credential is None
+
+
+# ── version 2: the ORG persona class recipient (auto-r2lpw.8) ───────────────
+
+RECIPIENT = KeyPair.generate().public_hex  # any 32-byte hex key shape
+
+
+def _v2_dict(sim, persona, recipient=RECIPIENT):
+    credential, _ = build_credential(
+        persona, sim.genesis_id, KEM_SEED, [sim.genesis_id], HLC0,
+        org_persona_class_recipient=recipient,
+    )
+    return credential.to_dict()
+
+
+def test_version_two_credential_admits_and_projects():
+    from tools.network.ledger.events import _KEM_CREDENTIAL_FIELDS
+
+    sim, persona, invite_key, iid = _org_with_invite()
+    credential = _v2_dict(sim, persona)
+    assert set(credential) == _KEM_CREDENTIAL_FIELDS[2]
+    cid = _claim(sim, invite_key, iid, persona, credential)
+    state = sim.fold()
+    assert state.valid[cid] is True
+    projected = state.members[persona.public_hex].kem_credential
+    assert projected["org_persona_class_recipient"] == RECIPIENT
+
+
+def test_field_set_per_version_at_append():
+    sim, persona, invite_key, iid = _org_with_invite()
+    v1 = _credential_dict(sim, persona)
+    v2 = _v2_dict(sim, persona)
+    v1_with_recipient = {**v1, "org_persona_class_recipient": RECIPIENT}
+    v2_without = {k: v for k, v in v2.items() if k != "org_persona_class_recipient"}
+    unknown_version = {**v1, "version": 3}
+    bad_recipient = {**v2, "org_persona_class_recipient": "XY" * 32}
+    recipient_is_kem_key = {**v2, "org_persona_class_recipient": v2["kem_public_key"]}
+    for bad in (v1_with_recipient, v2_without, unknown_version, bad_recipient,
+                recipient_is_kem_key):
+        with pytest.raises(SchemaError):
+            _claim(sim, invite_key, iid, persona, bad)
+
+
+def test_fold_rejects_a_substituted_recipient():
+    sim, persona, invite_key, iid = _org_with_invite()
+    credential = {**_v2_dict(sim, persona),
+                  "org_persona_class_recipient": KeyPair.generate().public_hex}
+    cid = _claim(sim, invite_key, iid, persona, credential)
+    state = sim.fold()
+    assert state.valid[cid] is False
+    assert state.reasons[cid] == R_CLAIM_BAD_CREDENTIAL

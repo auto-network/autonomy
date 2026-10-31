@@ -28,6 +28,7 @@ receives no grants.
 from __future__ import annotations
 
 import hashlib
+import json
 from dataclasses import dataclass, fields, replace
 
 from cryptography.hazmat.primitives import hashes
@@ -44,7 +45,11 @@ from .errors import MalformedRecordError, RecordSignatureError, StorageError
 from .records import parse_canonical, signing_input
 from .state import _require_hex, _require_id_tuple
 
-CREDENTIAL_VERSION = 1
+#: Version 2 adds ``org_persona_class_recipient`` (graph://52d41773-fb9
+#: §5.4): the member's ORG persona class recipient public key, inside the
+#: signed binding. Version 1 credentials stay valid until rotated
+#: (auto-biqme); each version has its own exact field set.
+CREDENTIAL_VERSION = 2
 CREDENTIAL_DOMAIN = b"autonomy.storage.persona-kem-credential.v1\n"
 SUITE_ID = suites.SEAL_SUITE
 
@@ -90,9 +95,12 @@ class PersonaKemCredential:
     authority_heads: tuple
     created_hlc: tuple  # (ts_ms, count), advisory
     signature: str
+    # Version 2 only: X25519 public hex of the ORG persona class recipient —
+    # a different key from kem_public_key, never a signer.
+    org_persona_class_recipient: str | None = None
 
     def binding_dict(self) -> dict:
-        return {
+        binding = {
             "version": self.version,
             "suite_id": self.suite_id,
             "genesis_id": self.genesis_id,
@@ -101,6 +109,9 @@ class PersonaKemCredential:
             "authority_heads": list(self.authority_heads),
             "created_hlc": list(self.created_hlc),
         }
+        if self.version >= 2:
+            binding["org_persona_class_recipient"] = self.org_persona_class_recipient
+        return binding
 
     def signed_dict(self) -> dict:
         return {**self.binding_dict(), "kem_key_id": self.kem_key_id}
@@ -116,11 +127,29 @@ class PersonaKemCredential:
 
     @classmethod
     def from_json(cls, wire: bytes) -> "PersonaKemCredential":
-        data = parse_canonical(_FIELDS, wire)
+        try:
+            version = json.loads(bytes(wire)).get("version")
+        except (ValueError, UnicodeDecodeError, AttributeError, TypeError) as exc:
+            raise MalformedRecordError("credential wire is not a JSON object") from exc
+        data = parse_canonical(_fields_for(version), wire)
         return _from_fields(data)
 
 
-_FIELDS = tuple(f.name for f in fields(PersonaKemCredential))
+_V1_FIELDS = tuple(
+    f.name for f in fields(PersonaKemCredential)
+    if f.name != "org_persona_class_recipient"
+)
+#: The exact wire field set of each accepted credential version.
+CREDENTIAL_FIELDS = {
+    1: frozenset(_V1_FIELDS),
+    2: frozenset(_V1_FIELDS) | {"org_persona_class_recipient"},
+}
+
+
+def _fields_for(version) -> frozenset:
+    if type(version) is not int or version not in CREDENTIAL_FIELDS:
+        raise MalformedRecordError(f"unsupported credential version: {version!r}")
+    return CREDENTIAL_FIELDS[version]
 
 
 def _from_fields(data: dict) -> PersonaKemCredential:
@@ -178,11 +207,17 @@ def build(
     created_hlc,
     *,
     suite_id: int = SUITE_ID,
+    org_persona_class_recipient: str | None = None,
 ) -> tuple:
     """Derive the org-bound encapsulation keypair, bind, and sign.
 
     Returns ``(credential, kem_private_hex)`` — the private key goes to
     the caller's device store, never into the record.
+
+    With *org_persona_class_recipient* (the public half derived from the
+    member's ORG persona class anchor) the credential is version 2; without
+    it, version 1 — the form every credential published before version 2
+    carries, still built by the Python founding and join paths.
 
     Seed hygiene (caller contract): the KEM keypair is a function of
     ``(kem_seed, genesis_id)`` only — two personas sharing a seed in one
@@ -193,7 +228,7 @@ def build(
         kem_seed, kem_purpose(genesis_id)
     )
     unsigned = PersonaKemCredential(
-        version=CREDENTIAL_VERSION,
+        version=1 if org_persona_class_recipient is None else CREDENTIAL_VERSION,
         suite_id=suite_id,
         genesis_id=genesis_id,
         persona=signing.public_hex,
@@ -202,6 +237,7 @@ def build(
         authority_heads=_require_id_tuple(sorted(set(authority_heads)), "authority_heads"),
         created_hlc=_require_hlc(created_hlc),
         signature="0" * _SIG_HEX_LEN,
+        org_persona_class_recipient=org_persona_class_recipient,
     )
     bound = replace(unsigned, kem_key_id=compute_kem_key_id(unsigned.binding_dict()))
     credential = replace(bound, signature=signing.sign_hex(bound.signing_input()))
@@ -228,9 +264,10 @@ def validate(record) -> PersonaKemCredential:
     if isinstance(record, (bytes, bytearray)):
         credential = PersonaKemCredential.from_json(bytes(record))
     elif isinstance(record, dict):
-        if set(record) != set(_FIELDS):
-            missing = sorted(set(_FIELDS) - set(record))
-            unknown = sorted(set(record) - set(_FIELDS))
+        expected = _fields_for(record.get("version"))
+        if set(record) != expected:
+            missing = sorted(expected - set(record))
+            unknown = sorted(set(record) - expected)
             raise MalformedRecordError(
                 f"credential fields do not match: missing {missing}, unknown {unknown}"
             )
@@ -240,8 +277,7 @@ def validate(record) -> PersonaKemCredential:
     else:
         raise MalformedRecordError("credential must be wire bytes, a dict, or a record")
 
-    if credential.version != CREDENTIAL_VERSION:
-        raise MalformedRecordError(f"unsupported credential version: {credential.version!r}")
+    _fields_for(credential.version)
     suites.require_suite(credential.suite_id, suites.SEAL_SUITES)
     _require_hex(credential.genesis_id, _ID_HEX_LEN, "genesis_id")
     _require_hex(credential.persona, _KEY_HEX_LEN, "persona")
@@ -250,6 +286,17 @@ def validate(record) -> PersonaKemCredential:
     except IdkitError as exc:
         raise MalformedRecordError("persona is not a valid Ed25519 public key") from exc
     _require_hex(credential.kem_public_key, _KEY_HEX_LEN, "kem_public_key")
+    if credential.version >= 2:
+        _require_hex(
+            credential.org_persona_class_recipient, _KEY_HEX_LEN,
+            "org_persona_class_recipient",
+        )
+        if credential.org_persona_class_recipient == credential.kem_public_key:
+            raise MalformedRecordError(
+                "org_persona_class_recipient must not be the persona KEM key"
+            )
+    elif credential.org_persona_class_recipient is not None:
+        raise MalformedRecordError("a version 1 credential has no class recipient")
     _require_hex(credential.kem_key_id, _ID_HEX_LEN, "kem_key_id")
     _require_id_tuple(credential.authority_heads, "authority_heads")
     _require_hlc(credential.created_hlc)
