@@ -477,3 +477,18 @@ def test_an_organization_s_accounts_are_written_only_by_its_sessions_or_the_oper
     status, _ = _account_write(other, {"harness": "claude", "account_id": "O1",
                                        "parts": {"alias": "x"}, "org": "acme"}, "beta")
     assert status == 403
+
+
+def test_an_organization_session_cannot_write_the_operator_s_personal_accounts(
+        warm_vault, monkeypatch):
+    """Validator auto-1031-043648: org null names the personal sets, which an
+    organization's session may not change."""
+    from tools.dashboard import api_auth
+
+    hv.write_account("claude", "org-A", {"alias": "mine"})
+    monkeypatch.setattr(api_auth, "require_authenticated_api_caller", lambda r: None)
+    acme = api_auth.ApiPrincipal(api_auth.ApiPrincipalKind.ORG_SESSION, subject="s", org="acme")
+    status, _ = _account_write(acme, {"harness": "claude", "account_id": "org-A",
+                                      "parts": {"alias": "theirs"}, "org": None}, "acme")
+    assert status == 403
+    assert hv.read_account("claude", "org-A").get("alias") == "mine"

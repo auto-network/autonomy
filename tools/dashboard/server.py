@@ -4288,6 +4288,11 @@ async def api_harness_account_write(request):
     body = await request.json()
     org = body.get("org")
     principal = api_auth.principal_from_request(request)
+    if org is None and principal.org_bound and principal.org != "personal":
+        # The personal sets are the operator's: an organization's session
+        # writes only its own organization's accounts.
+        return JSONResponse({"error": "an organization session cannot write the "
+                                      "operator's personal accounts"}, status_code=403)
     if org is not None and not (principal.org_bound and principal.org == org):
         try:
             if operator_org_for_request(request, principal) != org:
