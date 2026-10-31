@@ -76,12 +76,7 @@ def _destroy_delivered(rec: dict) -> None:
         except OSError:
             logger.exception("vault sweep: could not unlink legacy %s", host_path)
         return
-    # The file's path under the session's ramfs: a flat name, or
-    # ``<set-id>/<key>`` for a vault release (auto-u0q28).
-    container_path = rec.get("container_path") or ""
-    prefix = secret_ramfs.SESSION_SECRET_DST + "/"
-    filename = (container_path[len(prefix):] if container_path.startswith(prefix)
-                else posixpath.basename(container_path))
+    filename = posixpath.basename(rec.get("container_path") or "")
     if not filename:
         return
     secret_ramfs.destroy_secret_file(rec["session"], filename)

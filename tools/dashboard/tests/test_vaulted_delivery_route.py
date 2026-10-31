@@ -1,7 +1,6 @@
 """auto-u0q28 rules 1-2: the deliver route serves every ``@vaulted`` set by
 its declared tier and home, never by its name; the value lands in the
-caller's ramfs at ``/run/secrets/<set-id>/<key>`` and only the path comes
-back. Exercised through the route against a real warm personal store."""
+caller's ramfs and only the path comes back. Exercised through the route against a real warm personal store."""
 
 from __future__ import annotations
 
@@ -33,11 +32,10 @@ def test_a_harness_credential_is_delivered_as_its_document(monkeypatch, store): 
     r = client.post("/api/vault/credential/autonomy.vault.harness-credential/claude:org-A/deliver",
                     json={})
     assert r.status_code == 200, r.text
-    assert r.json()["path"] == "/run/secrets/autonomy.vault.harness-credential/claude:org-A"
+    assert r.json()["path"] == "/run/secrets/org-A"
     assert "SECRET" not in r.text
     [(container, filename, data)] = written
-    assert (container, filename) == (CONTAINER.subject,
-                                     "autonomy.vault.harness-credential/claude:org-A")
+    assert (container, filename) == (CONTAINER.subject, "org-A")
     assert json.loads(data)["access"] == "at-SECRET"
 
 

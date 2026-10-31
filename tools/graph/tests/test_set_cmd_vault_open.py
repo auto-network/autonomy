@@ -96,7 +96,7 @@ def test_an_audited_vaulted_read_delivers_and_prints_only_the_path(monkeypatch, 
         def deliver_vault_credential(self, set_id, key, *, org, ttl_seconds=0):
             calls.append((set_id, key, org))
             return {"delivery": "session-ramfs",
-                    "path": f"/run/secrets/{set_id}/{key}"}
+                    "path": "/run/secrets/org-A"}
 
         def request_vault_open(self, *a, **k):
             raise AssertionError("an audited read needs no approval")
@@ -105,6 +105,5 @@ def test_an_audited_vaulted_read_delivers_and_prints_only_the_path(monkeypatch, 
     set_cmd.cmd_set_read(argparse.Namespace(
         id_parts=["autonomy.vault.harness-credential", "claude:org-A"], org=None,
         chain=False))
-    assert capsys.readouterr().out == \
-        "/run/secrets/autonomy.vault.harness-credential/claude:org-A\n"
+    assert capsys.readouterr().out == "/run/secrets/org-A\n"
     assert [c[:2] for c in calls] == [("autonomy.vault.harness-credential", "claude:org-A")]

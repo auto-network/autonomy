@@ -378,7 +378,7 @@ def test_read_and_list_cover_every_vaulted_set_in_the_registry(monkeypatch, caps
     c = FakeClient({"autonomy.network.service-auth-secret": [FakeMember("oidc.client")]})
     calls = []
     c.deliver_vault_credential = lambda set_id, name, *, org, ttl_seconds=0: (
-        calls.append((set_id, name)) or {"path": f"/run/secrets/{set_id}/{name}"})
+        calls.append((set_id, name)) or {"path": f"/run/secrets/{name}"})
     _use(monkeypatch, c)
     vault_cmd.cmd_vault_list(_args())
     assert "autonomy.network.service-auth-secret" in capsys.readouterr().out

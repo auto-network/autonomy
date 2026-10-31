@@ -2,7 +2,7 @@
 
 For any set whose schema is ``@vaulted`` the dashboard never returns the
 value inline. A read is a delivery into this session's private ramfs at
-``/run/secrets/<set-id>/<key>``, and what the caller prints is the path:
+``/run/secrets/<name>``, and what the caller prints is the path:
 
 * audited tier -- delivered at once (``POST /api/vault/credential/.../deliver``);
 * secured tier -- delivered after the operator approves (``vault_open``).
@@ -39,17 +39,6 @@ def delivered_value(set_id: str, payload: dict) -> str:
     if not payload:
         raise ValueError("this Setting's payload is empty")
     return json.dumps(payload, indent=2, sort_keys=True)
-
-
-def released_name(set_id: str, key: str) -> str:
-    """The file a release of *key* lands in under the session's ramfs:
-    ``<set-id>/<key>`` (operator decision 2026-10-31). A key whose
-    ``<org>:`` prefix the server derives (the set declares the
-    ``org_slug:credential_name`` namespace) is named by its credential name,
-    so the path is the same in every session that reads it."""
-    if schemas.declared_org_writeback_key_strategy(set_id) == "org_slug:credential_name":
-        key = key.rsplit(":", 1)[-1]
-    return f"{set_id}/{key}"
 
 
 def release(client, set_id: str, key: str, *, org, ttl_seconds: int = 0,

@@ -890,8 +890,8 @@ async def share_vault_credential(request: Request):
 
 async def deliver_vault_credential(request: Request):
     """Deliver one AUDITED secret of any ``@vaulted`` set from the caller's
-    namespace into the caller's own private session ramfs, unattended, at
-    ``/run/secrets/<set-id>/<key>`` (auto-u0q28).
+    namespace into the caller's own private session ramfs, unattended
+    (auto-u0q28).
 
     POST /api/vault/credential/{set_id}/{name}/deliver  {"ttl_seconds": 0}
 

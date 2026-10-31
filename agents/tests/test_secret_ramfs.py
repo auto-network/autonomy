@@ -130,20 +130,6 @@ def test_deliver_refuses_unsafe_names():
         secret_ramfs.deliver_secret_file("bad name", "key", b"x")
 
 
-def test_a_vault_release_lands_in_its_set_directory():
-    """auto-u0q28: /run/secrets/<set-id>/<key>, one directory level, owned by
-    the session uid and 0700 like the ramfs root."""
-    script = secret_ramfs._deliver_script(
-        {"autonomy.vault.harness-credential/claude:org-A": 5}, 1000)
-    d = "/run/secrets/autonomy.vault.harness-credential"
-    assert script.index(f'mkdir -p "{d}"') < script.index(f'head -c 5 > "{d}/claude:org-A.tmp"')
-    assert f'chmod 0700 "{d}"' in script
-    for bad in ("a/b/c", "a/..", "../x", "/abs", "a/"):
-        with pytest.raises(secret_ramfs.ProvisionError):
-            secret_ramfs._validated_filename(bad)
-    assert secret_ramfs._validated_filename("autonomy.vault.audited/gh.token")
-
-
 def test_deliver_fails_closed_on_helper_error(monkeypatch):
     def fake_run(cmd, *, input=None, capture_output=None, timeout=None):
         class R:

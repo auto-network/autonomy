@@ -160,7 +160,7 @@ Read them in place; never copy them elsewhere or print them:
 - `{{ link.path }}`{{ ' — ' ~ (link.name or link.description) if (link.name or link.description) else '' }}
 {% endfor %}
 
-`graph vault list --org {{ org }}` shows this org's vault entries; `graph vault read <name> --org {{ org }}` releases one to `/run/secrets/<set-id>/<name>` (for this org's vault, `/run/secrets/autonomy.vault.audited/<name>` or `autonomy.vault.secured/<name>`).
+`graph vault list --org {{ org }}` shows this org's vault entries; `graph vault read <name> --org {{ org }}` releases one to `/run/secrets/<name>`.
 {% endif %}
 {% if config.env %}
 

@@ -535,7 +535,7 @@ def attach_vault_subparser(sub) -> None:
     p_request.set_defaults(func=cmd_vault_request)
 
     p_read = vault_sub.add_parser(
-        "read", help="Release a secret to /run/secrets/<set-id>/<name> (path only, never the value)",
+        "read", help="Release a secret to /run/secrets/<name> (path only, never the value)",
     )
     p_read.add_argument("name")
     _add_scope(p_read, default=_UNSCOPED)

@@ -73,9 +73,9 @@ if [[ -n "$VAULT_KEY" ]]; then
     PRIVATE_KEY="$(printf '%s\n' "$read_out" | tail -n 1)"
     if [[ "$PRIVATE_KEY" != /* ]]; then
         # A secured release is asynchronous: the read returns "pending" at
-        # once and the vault places the key at /run/secrets/<set-id>/<name>
-        # when the operator approves. Wait for the file, bounded by VAULT_WAIT.
-        pending="/run/secrets/autonomy.vault.secured/$VAULT_KEY"
+        # once and the vault places the key at /run/secrets/<name> when the
+        # operator approves. Wait for the file, bounded by VAULT_WAIT.
+        pending="/run/secrets/$VAULT_KEY"
         if printf '%s' "$read_out" | grep -q "release pending"; then
             echo "==> Waiting up to ${VAULT_WAIT}s for the approval ($pending)"
             for _ in $(seq 1 "$VAULT_WAIT"); do [[ -s "$pending" ]] && break; sleep 1; done

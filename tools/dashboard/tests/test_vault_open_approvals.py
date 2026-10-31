@@ -232,13 +232,13 @@ def test_a_granted_release_is_delivered_once_with_the_operators_key(env, caplog)
     done = env.delivery.deliver(approval_id, {"content_key": key})
     receipt = done["receipt"]
     assert receipt == {"release_id": approval_id, "delivery": "session-ramfs",
-                       "path": "/run/secrets/autonomy.vault.secured/test.disposable", "ttl_seconds": 60}
-    assert env.delivered[("auto-real", "autonomy.vault.secured/test.disposable")].decode() == value
+                       "path": "/run/secrets/test.disposable", "ttl_seconds": 60}
+    assert env.delivered[("auto-real", "test.disposable")].decode() == value
     status = env.approvals.status(approval_id)
     assert env.delivery.state(status) == central.DELIVERED
     assert env.delivery.requester_result(status) == {
         "approved": True, "execution": {"ok": True, "receipt": receipt}}
-    assert env.delivery.operator_result(status)["path"] == "/run/secrets/autonomy.vault.secured/test.disposable"
+    assert env.delivery.operator_result(status)["path"] == "/run/secrets/test.disposable"
     assert env.notes[-1][0:2] == ("auto-real", approval_id)
     assert env.notes[-1][2]["status"] == "released"
 
@@ -304,7 +304,7 @@ def test_the_root_reachable_anchor_releases_exact_bytes(env):
                        policy_class=root_class)
     _grant(env, approval_id)
     env.delivery.deliver(approval_id, {"content_key": key})
-    assert env.delivered[("auto-real", "autonomy.vault.secured/test.root-reachable-ssh")].decode() == value
+    assert env.delivered[("auto-real", "test.root-reachable-ssh")].decode() == value
     assert anchor_seed.hex() not in json.dumps(env.approvals.status(approval_id).request.payload)
 
 
