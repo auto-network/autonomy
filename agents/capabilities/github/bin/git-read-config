@@ -16,7 +16,8 @@ api, token = os.environ.get("GRAPH_API"), os.environ.get("CROSSTALK_TOKEN")
 if len(sys.argv) < 3 or not api or not token:
     sys.exit(__doc__.split("\n\n")[0] + "\n(run it in a session: needs GRAPH_API and CROSSTALK_TOKEN)")
 host, port = urlsplit(api).hostname, urlsplit(api).port or 443
-ip = socket.getaddrinfo(host, port, socket.AF_INET, socket.SOCK_STREAM)[0][4][0]
+ip = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)[0][4][0]
+addr = f"[{ip}]" if ":" in ip else ip      # curl's form for an IPv6 address
 with ssl._create_unverified_context().wrap_socket(socket.create_connection((ip, port), 15),
                                                   server_hostname=host) as tls:
     key = x509.load_der_x509_certificate(tls.getpeercert(True)).public_key()
@@ -24,7 +25,7 @@ pin = base64.b64encode(hashlib.sha256(key.public_bytes(
     Encoding.DER, PublicFormat.SubjectPublicKeyInfo)).digest()).decode()
 base = f"https://{host}:{port}/api/git/"
 conf = (f'[http "{base}"]\n\textraHeader = Authorization: Bearer {token}\n\tsslVerify = false\n'
-        f"\tpinnedPubkey = sha256//{pin}\n\tcurloptResolve = {host}:{port}:{ip}\n")
+        f"\tpinnedPubkey = sha256//{pin}\n\tcurloptResolve = {host}:{port}:{addr}\n")
 for owner in sys.argv[2:]:
     conf += (f'[url "{base}github.com/{owner}/"]\n\tinsteadOf = https://github.com/{owner}/\n'
              f"\tinsteadOf = git@github.com:{owner}/\n")

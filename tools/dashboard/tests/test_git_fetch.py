@@ -119,11 +119,14 @@ class World:
                          middleware=[Middleware(BaseHTTPMiddleware, dispatch=principal)])
 
     def serve(self):
-        with socket.socket() as s:
-            s.bind(("127.0.0.1", 0))
+        # the server listens where the session resolves the dashboard's name
+        family, *_, sockaddr = socket.getaddrinfo("localhost", 0, type=socket.SOCK_STREAM)[0]
+        self.ip = sockaddr[0]
+        with socket.socket(family) as s:
+            s.bind((self.ip, 0))
             self.port = s.getsockname()[1]
         cert, key = _cert(self.tmp, "dashboard")
-        self.server = uvicorn.Server(uvicorn.Config(self.app(), host="127.0.0.1", port=self.port,
+        self.server = uvicorn.Server(uvicorn.Config(self.app(), host=self.ip, port=self.port,
                                                     log_level="error", ssl_certfile=cert,
                                                     ssl_keyfile=key))
         self.thread = threading.Thread(target=self.server.run, daemon=True)
@@ -149,7 +152,7 @@ class World:
         return git(cwd or self.tmp, *args, env={**ENV, "GIT_CONFIG_GLOBAL": str(conf)}, check=check)
 
     def get(self, path: str, bearer: str | None = BEARER) -> int:
-        req = urllib.request.Request(f"https://127.0.0.1:{self.port}{path}",
+        req = urllib.request.Request(f"https://localhost:{self.port}{path}",
                                      headers={"Authorization": f"Bearer {bearer}"} if bearer else {})
         try:
             with urllib.request.urlopen(req, context=ssl._create_unverified_context(), timeout=30) as r:
@@ -251,7 +254,8 @@ def test_a_request_without_the_bearer_is_refused(w):
 def test_the_config_pins_the_dashboards_key_and_refuses_another(w):
     conf = w.write_config("acme")
     text = conf.read_text()
-    assert f"curloptResolve = localhost:{w.port}:127.0.0.1" in text
+    addr = f"[{w.ip}]" if ":" in w.ip else w.ip
+    assert f"curloptResolve = localhost:{w.port}:{addr}" in text
     other = x509.load_pem_x509_certificate(Path(_cert(w.tmp, "other")[0]).read_bytes())
     spki = other.public_key().public_bytes(serialization.Encoding.DER,
                                            serialization.PublicFormat.SubjectPublicKeyInfo)

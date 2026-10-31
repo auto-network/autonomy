@@ -27,7 +27,6 @@ from tools.dashboard.fetch_origin import FetchError
 
 ORIGIN = b"refs/remotes/origin/"
 _SHA = re.compile(r"[0-9a-f]{40}")
-_NAME = re.compile(r"^[A-Za-z0-9_.-]+$")
 #: upload-pack sees only GitHub's refs, and accepts a wanted commit reachable from them.
 SERVE = ("-c", "uploadpack.hideRefs=refs/", "-c", "uploadpack.hideRefs=!refs/tags/",
          "-c", "uploadpack.hideRefs=!refs/remotes/origin/", "-c", "uploadpack.hideRefs=HEAD",
@@ -43,8 +42,6 @@ def clone_for(owner: str, repo: str, org: str | None, *, refresh: bool, token_fo
     from agents.capabilities.github.service import GithubCredentialError
 
     repo = repo.removesuffix(".git")
-    if not (_NAME.match(owner) and _NAME.match(repo)) or repo in (".", ".."):
-        raise Refused(f"{owner}/{repo} is not a GitHub repository name")
     if not org:
         raise Refused("the organization of this session could not be determined")
     try:
