@@ -456,10 +456,25 @@ class ApprovalService:
         return root
 
     def _requester_from_principal(
-        self, registration: ApprovalKindRegistration, principal: api_auth.ApiPrincipal,
+        self,
+        registration: ApprovalKindRegistration,
+        principal: api_auth.ApiPrincipal,
+        operator: HumanApprovalActor | None = None,
     ) -> dict[str, str]:
         policy = registration.requester_policy
-        if policy is RequesterPolicy.SESSION_PRINCIPAL:
+        if (
+            policy is RequesterPolicy.SESSION_PRINCIPAL_OR_OPERATOR
+            and principal.kind is api_auth.ApiPrincipalKind.OPERATOR_COOKIE
+        ):
+            # The verified operator raises the request for themselves: the
+            # requester is the person who decides it (auto-9ynrc.2).
+            if not isinstance(operator, HumanApprovalActor) or not operator.verified:
+                raise ApprovalServiceError("unauthenticated")
+            return {"kind": "person", "id": operator.decider_ref}
+        if policy in (
+            RequesterPolicy.SESSION_PRINCIPAL,
+            RequesterPolicy.SESSION_PRINCIPAL_OR_OPERATOR,
+        ):
             if principal.kind not in (
                 api_auth.ApiPrincipalKind.LOCAL_SESSION,
                 api_auth.ApiPrincipalKind.ORG_SESSION,
@@ -504,8 +519,12 @@ class ApprovalService:
         *,
         operator_org: str | None = None,
         stable_approval_id: str | None = None,
+        operator: HumanApprovalActor | None = None,
     ) -> ApprovalRecord:
         """Create a requester's approval.
+
+        ``operator`` is the verified human actor of an operator-cookie
+        principal; only a kind whose policy accepts the operator uses it.
 
         ``stable_approval_id`` is for a kind whose HTTP adapter derives a
         deterministic id server-side from the authenticated requester and the
@@ -514,7 +533,7 @@ class ApprovalService:
         """
         registration = self._registration(kind)
         safe_body = self._validate_outer(body)
-        requester = self._requester_from_principal(registration, principal)
+        requester = self._requester_from_principal(registration, principal, operator)
         approval_id = stable_approval_id if stable_approval_id is not None else self._id_factory()
         if not isinstance(approval_id, str) or not _SOURCE_ID_RE.fullmatch(approval_id):
             raise ApprovalServiceError("invalid_request", "approval ID generator failed")

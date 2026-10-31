@@ -25,6 +25,9 @@ def _identifier(value: Any, label: str) -> str:
 
 class RequesterPolicy(str, Enum):
     SESSION_PRINCIPAL = "session_principal"
+    #: A session, or the verified operator raising the request for themselves
+    #: (member onboarding's vault_seal deposits, auto-9ynrc.2 decision 11).
+    SESSION_PRINCIPAL_OR_OPERATOR = "session_principal_or_operator"
     REGISTERED_SERVICE = "registered_service"
     INTERNAL_PRODUCER = "internal_producer"
 
@@ -370,7 +373,9 @@ _PRODUCTION_ROWS = (
     # (vault_seal_central.py). Sealing needs no vault factor — writes are
     # public-key — so an unlocked operator session is the authority. NEVER
     # expires: the request waits in Central until the operator gets to it.
-    ("vault_seal", "vault", RequesterPolicy.SESSION_PRINCIPAL,
+    # Member onboarding raises it as the operator, for the operator's own
+    # deposit (auto-9ynrc.2).
+    ("vault_seal", "vault", RequesterPolicy.SESSION_PRINCIPAL_OR_OPERATOR,
      AuthorityRequirement.OPERATOR_SESSION, ApprovalExpiryPolicy(ExpiryMode.NEVER)),
     # An agent session asks to publish a serve link (create it, point an
     # existing one at itself, or widen its access); the operator sees the exact

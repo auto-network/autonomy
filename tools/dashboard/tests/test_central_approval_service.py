@@ -98,7 +98,7 @@ def test_production_catalog_field_map_is_exact():
         "fleet_machine_admission": ("fleet", "internal_producer", "personal_root", "trusted_source_deadline"),
         "external_service_access": ("dropbox", "internal_producer", "operator_session", "never"),
         "vault_open": ("vault", "session_principal", "vault_policy", "fixed"),
-        "vault_seal": ("vault", "session_principal", "operator_session", "never"),
+        "vault_seal": ("vault", "session_principal_or_operator", "operator_session", "never"),
         "serve_publish": ("links", "session_principal", "operator_session", "never"),
         "github_write": ("github", "session_principal", "operator_session", "never"),
         "org_create": ("organizations", "session_principal", "personal_root", "never"),

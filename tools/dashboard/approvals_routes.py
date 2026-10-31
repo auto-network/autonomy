@@ -564,6 +564,14 @@ async def create_approval(request: Request) -> JSONResponse:
                 operator_org_for_request, request, principal)
         except NamedOrgRefused as exc:
             return _central_no_store({"error": str(exc)}, status_code=exc.status_code)
+    operator = None
+    if principal.kind is api_auth.ApiPrincipalKind.OPERATOR_COOKIE:
+        # The operator may raise a kind whose policy accepts them (vault_seal
+        # from member onboarding, auto-9ynrc.2); the service refuses the rest.
+        try:
+            operator = resolve_human_approval_actor(request)
+        except ApprovalServiceError:
+            operator = None
     try:
         approval_id = await asyncio.to_thread(
             bridge.create,
@@ -571,6 +579,7 @@ async def create_approval(request: Request) -> JSONResponse:
             principal,
             body["request"],
             **({"operator_org": operator_org} if operator_org else {}),
+            **({"operator": operator} if operator is not None else {}),
         )
     except ApprovalHttpBridgeError as exc:
         return _central_error(exc)

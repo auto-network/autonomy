@@ -214,8 +214,9 @@ PRODUCTION_KIND_INVENTORY = {
     ),
     # Born on Central (no legacy rendezvous row to migrate): the deposit
     # happens before the decision, so the resolution IS the terminal result.
+    # The operator may raise their own (member onboarding, auto-9ynrc.2).
     "vault_seal": (
-        "session_principal", "terminal execution.setting_id", "native", False,
+        "session_principal_or_operator", "terminal execution.setting_id", "native", False,
     ),
     # Born on Central: the session's machine publishes when the Grant arrives.
     "serve_publish": (

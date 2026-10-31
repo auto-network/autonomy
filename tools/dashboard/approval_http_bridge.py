@@ -147,7 +147,10 @@ class ApprovalHttpRegistry:
                 registration = approvals.kinds[kind]
             except KeyError as exc:
                 raise ValueError(f"unknown approval HTTP kind: {kind}") from exc
-            if registration.requester_policy is not RequesterPolicy.SESSION_PRINCIPAL:
+            if registration.requester_policy not in (
+                RequesterPolicy.SESSION_PRINCIPAL,
+                RequesterPolicy.SESSION_PRINCIPAL_OR_OPERATOR,
+            ):
                 raise ValueError("generic requester HTTP is session-principal-only")
             applications = registration.application_scope_policy.applications
             if len(applications) != 1:
@@ -288,6 +291,7 @@ class ApprovalHttpBridge:
         request_payload: Mapping[str, Any],
         *,
         operator_org: str | None = None,
+        operator: HumanApprovalActor | None = None,
     ) -> str:
         adapter = self.registry.adapter_for_create(kind)
         if adapter is None:
@@ -302,6 +306,7 @@ class ApprovalHttpBridge:
             row = self.approvals.create_from_principal(
                 kind, principal, request_payload,
                 **({"operator_org": operator_org} if operator_org else {}),
+                **({"operator": operator} if operator is not None else {}),
                 **({"stable_approval_id": stable_id} if stable_id is not None else {}))
         except ApprovalServiceError as exc:
             raise ApprovalHttpBridgeError(

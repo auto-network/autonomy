@@ -722,3 +722,130 @@ def test_a_value_of_the_wrong_kind_is_refused_before_sealing(org_store, monkeypa
         assert approvals.store.get_resolution(approval_id) is None
     finally:
         attention_routes.configure_runtime(previous)
+
+
+# ── the operator's own deposit: member onboarding (auto-9ynrc.2) ─────────
+
+OPERATOR = api_auth.ApiPrincipal(api_auth.ApiPrincipalKind.OPERATOR_COOKIE, subject="sid-1")
+
+
+def test_the_verified_operator_requests_their_own_deposit(org_store):
+    _define(FORK_NAME, FORK_DEFINITION)
+    approvals, _bridge, _runtime = _composition()
+    record = approvals.create_from_principal(
+        central.KIND, OPERATOR, {"definition": FORK_NAME},
+        operator_org="autonomy", operator=_actor(),
+    )
+    payload = record.payload
+    ApprovalRequestV1.validate(payload)
+    # The requester is the person who decides it; no session to wake.
+    assert payload["requester_ref"] == {"kind": "person", "id": ROOT.public_hex}
+    assert payload["decider"] == {"kind": "person", "id": ROOT.public_hex}
+    assert payload["staged"] == {
+        "v": 1, "set_id": VAULT_AUDITED_SET_ID, "key": FORK_KEY, "tier": "audited",
+        "session": None,
+        "definition": {"name": FORK_NAME, "kind": "github-token", "access": "dashboard"},
+    }
+    assert payload["safe_review"]["requester_label"] == "Your dashboard"
+    assert central.inbox_text(approvals.status(APPROVAL_ID))[1] == (
+        f"Your dashboard needs {FORK_NAME} vaulted.")
+
+
+@pytest.mark.parametrize("operator", [None, HumanApprovalActor(decider_ref=ROOT.public_hex)])
+def test_an_operator_cookie_without_a_verified_actor_cannot_request(org_store, operator):
+    _define(FORK_NAME, FORK_DEFINITION)
+    approvals, _bridge, _runtime = _composition()
+    with pytest.raises(ApprovalServiceError, match="unauthenticated"):
+        approvals.create_from_principal(
+            central.KIND, OPERATOR, {"definition": FORK_NAME},
+            operator_org="autonomy", operator=operator,
+        )
+    assert approvals.store.get_request(APPROVAL_ID) is None
+
+
+def test_a_kind_that_accepts_only_sessions_refuses_the_operator():
+    from tools.dashboard import mailbox_central
+
+    registry = build_production_registry(
+        runtimes={mailbox_central.KIND: mailbox_central.build_approval_runtime()})
+    approvals = ApprovalService(
+        registry=registry, store=InMemoryApprovalStore(),
+        personal_root_resolver=lambda: ROOT.public_hex, id_factory=lambda: APPROVAL_ID,
+    )
+    with pytest.raises(ApprovalServiceError, match="unauthenticated"):
+        approvals.create_from_principal(
+            mailbox_central.KIND, OPERATOR, {"to": "a@example.test"}, operator=_actor())
+
+
+@pytest.mark.parametrize("tier,set_id", [
+    ("audited", VAULT_AUDITED_SET_ID), ("secured", VAULT_SECURED_SET_ID),
+])
+def test_the_operators_deposit_lands_in_their_personal_store_through_the_deposit_route(
+    org_store, monkeypatch, tier, set_id,
+):
+    _graph_db, world = org_store
+    _define(FORK_NAME, {**FORK_DEFINITION, "tier": tier})
+
+    def login(token):
+        if token != SECRET:
+            raise kinds.KindRefused("GitHub refused the token (GET /user returned 401)")
+
+    monkeypatch.setattr(kinds, "github_user_login", login)
+    monkeypatch.setattr(
+        vault_routes, "resolve_personal_root_class_id",
+        lambda _selector: world.policy_class.class_id,
+    )
+    approvals, bridge, runtime = _composition()
+    previous = attention_routes.configure_runtime(runtime)
+    woken = []
+    try:
+        approval_id = bridge.create(
+            central.KIND, OPERATOR, {"definition": FORK_NAME},
+            operator_org="autonomy", operator=_actor(),
+        )
+        with _deposit_client(monkeypatch) as client:
+            refused = client.post(f"/api/vault/deposit/{approval_id}", json={"value": "not a token"})
+            deposited = client.post(f"/api/vault/deposit/{approval_id}", json={"value": SECRET})
+        # The definition's kind check runs on the operator's deposit too.
+        assert refused.status_code == 400
+        assert deposited.status_code == 201, deposited.text
+        setting_id = deposited.json()["setting_id"]
+        assert central.existing_row_id(set_id, FORK_KEY) == setting_id
+        approvals.decide(approval_id, _actor(), outcome="granted",
+                         decision={"setting_id": setting_id})
+        coordinator = central.VaultSealCoordinator(
+            approvals=approvals, notify=lambda session, spec: woken.append(session) or "absent")
+        coordinator.reconcile_exact(approval_id)
+    finally:
+        attention_routes.configure_runtime(previous)
+    assert approvals.status(approval_id).resolution.payload["outcome"] == "granted"
+    assert woken == [None]
+
+
+def test_the_create_route_passes_the_operators_verified_actor(org_store, monkeypatch):
+    from tools.dashboard import approvals_routes
+
+    _define(FORK_NAME, FORK_DEFINITION)
+    approvals, bridge, runtime = _composition()
+    previous = attention_routes.configure_runtime(runtime)
+    monkeypatch.setattr(api_auth, "principal_from_request", lambda _request: OPERATOR)
+    monkeypatch.setattr(vault_routes, "operator_org_for_request", lambda _r, _p: "autonomy")
+    try:
+        client = TestClient(Starlette(routes=approvals_routes.ROUTES), base_url="https://localhost:8080")
+        body = {"kind": central.KIND, "request": {"definition": FORK_NAME}}
+
+        def unverified(_request):
+            raise ApprovalServiceError("unauthenticated")
+
+        monkeypatch.setattr(approvals_routes, "resolve_human_approval_actor", unverified)
+        with client:
+            assert client.post("/api/approvals", json=body).status_code == 401
+        monkeypatch.setattr(approvals_routes, "resolve_human_approval_actor", lambda _r: _actor())
+        with client:
+            created = client.post("/api/approvals", json=body)
+    finally:
+        attention_routes.configure_runtime(previous)
+    assert created.status_code == 200, created.text
+    payload = approvals.store.get_request(created.json()["id"]).payload
+    assert payload["requester_ref"] == {"kind": "person", "id": ROOT.public_hex}
+    assert payload["staged"]["key"] == FORK_KEY

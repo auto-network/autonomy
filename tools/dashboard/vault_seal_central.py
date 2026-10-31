@@ -14,6 +14,9 @@ This kind is that ask, on Central:
    the definition's title, description and tier, and freezes its kind (the
    deposit validator) and access; an organization-scope definition is
    refused until auto-r2lpw.7 / auto-r2lpw.10 build the organization sets.
+   The operator may raise the request for themselves (member onboarding,
+   auto-9ynrc.2): the requester is then the deciding person, and there is
+   no session to wake.
 2. Central shows the request; the operator opens it, reads the description,
    types the secret and approves.
 3. The browser first POSTs the value to ``/api/vault/deposit/{approval_id}``
@@ -92,6 +95,8 @@ TIER_LABELS = {
     "audited": "Released unattended to authorized sessions",
 }
 DEFAULT_TIER = "secured"
+#: Who the review names when the operator raised the request themselves.
+OPERATOR_REQUESTER_LABEL = "Your dashboard"
 
 #: A credential name is the whole contract with what consumes it (``github.token``,
 #: ``claude.oauth.refresh``): letters, digits, dots, dashes, underscores. The
@@ -287,7 +292,10 @@ def build_request_planner():
             raise ApprovalRequestRefused("vault_seal replace must be a boolean")
         # The session name is proven from the frozen requester identity and
         # kept only to wake it; the row still stores no raw subject as identity.
-        session = _requesting_session(context)
+        # The operator raising their own deposit (member onboarding,
+        # auto-9ynrc.2) has no session to wake.
+        session = (None if context.requester_ref.get("kind") == "person"
+                   else _requesting_session(context))
         set_id = TIER_SET[tier]
         key = routed_key(context, set_id, name)
         # Tier is immutable per name (mirrors ``graph vault seal``): a deposit
@@ -304,7 +312,7 @@ def build_request_planner():
                 f"{name!r} already exists at the {tier} tier; pass replace to "
                 "rotate it"
             )
-        label = context.requester_ref.get("label") or session
+        label = context.requester_ref.get("label") or session or OPERATOR_REQUESTER_LABEL
         safe_review = {
             "title": definition["title"] if definition else "Vault a secret",
             "detail": description,

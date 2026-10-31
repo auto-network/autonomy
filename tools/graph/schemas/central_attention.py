@@ -279,6 +279,8 @@ class ApprovalRequestV1(SettingSchema):
         )
         if requester.get("kind") not in (
             "session",
+            # The operator raising a request for themselves (auto-9ynrc.2).
+            "person",
             "registered_service",
             "internal_service",
             "external_service",

@@ -19,6 +19,10 @@
  *     working, domain-bound passkeys. Access only, never signing.
  *   Step 3 (Organizations): what's already on this machine ("found
  *     here"), plus the entry into the C1 create-org ceremony.
+ *   Secrets (after Finish, bead auto-9ynrc.2): for each organization the
+ *     member belongs to whose registry asks members for secrets they have
+ *     not provided, the secrets screen of onboarding-secrets.js — one
+ *     organization at a time, then the overlay closes.
  *
  * ACTIVATION: on load, /api/identity/status decides. No personal
  * identity or no passkey → the flow opens (resuming at the first
@@ -265,9 +269,54 @@
 
   function close() {
     O = null;
+    _secretsDone = null;
     var el = document.getElementById('network-onboarding');
     if (el) el.remove();
   }
+
+  // ── secrets step (auto-9ynrc.2) ────────────────────────────────────
+
+  var _secretsDone = null;
+
+  function _overlayShell() {
+    var existing = document.getElementById('network-onboarding');
+    if (existing) existing.remove();
+    var overlay = document.createElement('div');
+    overlay.id = 'network-onboarding';
+    overlay.setAttribute('data-testid', 'network-onboarding');
+    overlay.className = 'fixed inset-0 z-[70] bg-gray-900 text-gray-100 overflow-y-auto';
+    return overlay;
+  }
+
+  // One secrets screen per organization that still asks for something;
+  // "Continue" on the last one closes onboarding. Nothing to ask → close.
+  async function openSecrets(orgs) {
+    var mod = await import('./onboarding-secrets.js');
+    var queue = await mod.loadOrgSecrets(orgs || (O && O.orgs) || []);
+    if (!queue.length) { close(); return 0; }
+    var index = 0;
+    function show() {
+      var entry = queue[index];
+      window.Alpine.data('onboardingSecrets', function () {
+        return mod.onboardingSecrets(entry, mod.createServer(entry.org));
+      });
+      var overlay = _overlayShell();
+      overlay.setAttribute('data-step', 'secrets');
+      overlay.setAttribute('data-org', entry.org.slug);
+      overlay.innerHTML = mod.SECRETS_MARKUP;
+      document.body.appendChild(overlay);
+    }
+    _secretsDone = function () {
+      index += 1;
+      if (index < queue.length) show(); else close();
+    };
+    show();
+    return queue.length;
+  }
+
+  window.addEventListener('onboarding-secrets:done', function () {
+    if (_secretsDone) _secretsDone();
+  });
 
   function _notNow() {
     _snooze();
@@ -434,15 +483,13 @@
   }
 
   function _render() {
-    var existing = document.getElementById('network-onboarding');
-    if (existing) existing.remove();
-    if (!O) return;
-
-    var overlay = document.createElement('div');
-    overlay.id = 'network-onboarding';
-    overlay.setAttribute('data-testid', 'network-onboarding');
+    if (!O) {
+      var existing = document.getElementById('network-onboarding');
+      if (existing) existing.remove();
+      return;
+    }
+    var overlay = _overlayShell();
     overlay.setAttribute('data-step', String(O.step));
-    overlay.className = 'fixed inset-0 z-[70] bg-gray-900 text-gray-100 overflow-y-auto';
     overlay.innerHTML =
       '<div class="min-h-full flex flex-col items-center md:justify-center px-5 py-6 md:p-8">' +
       '<div class="text-lg md:text-xl font-bold text-indigo-400 self-start md:self-center md:mb-6">Autonomy</div>' +
@@ -523,8 +570,9 @@
           .then(function () { _identityChanged(); _goto(3); })
           .catch(_fail);
       } else {
-        close();
         _identityChanged();
+        _busySet(true);
+        openSecrets(O.orgs).catch(_fail);
       }
     });
   }
@@ -541,6 +589,7 @@
     open: open,
     close: close,
     maybeOpen: maybeOpen,
+    openSecrets: openSecrets,
     // Internals exposed for the L2.B sweep; enforcement lives in the
     // real ceremony paths above.
     _internals: {
