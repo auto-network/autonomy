@@ -9,7 +9,7 @@ import json
 import pytest
 
 from agents import session_launcher as sl
-from agents.tests.test_choose_reads_no_vault import accounts  # noqa: F401 -- fixture
+from agents.tests.test_choose_reads_no_vault import _forbid_vault, accounts  # noqa: F401
 from agents.tests.test_session_launcher import (  # noqa: F401 -- fixtures
     _run,
     captured_run,
@@ -22,21 +22,29 @@ from tools.graph import harness_credentials as hv
 from tools.graph.tests.test_harness_credentials import warm_vault  # noqa: F401 -- fixture
 
 
-# ── the dashboard side: open_launch_signins over a real warm vault ──
+# ── the dashboard side over a real warm vault ──
+
+def test_the_choice_reads_public_rows_only(accounts, monkeypatch):  # noqa: F811
+    _forbid_vault(monkeypatch)
+    assert sl.choose_launch_signins("claude", "org-A")[:2] == (
+        "org-A", [sl.CLAUDE_BUNDLE_FILENAME])
+    assert sl.choose_launch_signins("claude", "org-B")[:2] == (
+        "org-B", [f"{sl.ENV_FILE_PREFIX}CLAUDE_CODE_OAUTH_TOKEN"])
+    assert sl.choose_launch_signins("codex")[:2] == ("cx-1", [sl.CODEX_AUTH_FILENAME])
+    assert sl.choose_launch_signins("grok")[:2] == ("gk-1", [sl.GROK_AUTH_FILENAME])
+    assert isinstance(sl.choose_launch_signins("codex", "nope"), str)
+
 
 def test_a_claude_bundle_account_opens_as_its_bundle_file(accounts):  # noqa: F811
-    payloads, accts, selection = sl.open_launch_signins("claude", "org-A")
+    payloads = sl.open_launch_signins("claude", "org-A")
     assert set(payloads) == {sl.CLAUDE_BUNDLE_FILENAME}
     bundle = json.loads(payloads[sl.CLAUDE_BUNDLE_FILENAME])["claudeAiOauth"]
     assert (bundle["accessToken"], bundle["refreshToken"]) == ("at-A", "rt-A")
-    assert accts == {sl.CLAUDE_BUNDLE_FILENAME: "org-A"}
-    assert selection["account_id"] == "org-A"
 
 
 def test_a_claude_setup_token_travels_as_the_carried_env_file(accounts):  # noqa: F811
-    payloads, accts, selection = sl.open_launch_signins("claude", "org-B")
-    assert payloads == {f"{sl.ENV_FILE_PREFIX}CLAUDE_CODE_OAUTH_TOKEN": b"sk-B"}
-    assert selection["account_id"] == "org-B"
+    assert sl.open_launch_signins("claude", "org-B") == {
+        f"{sl.ENV_FILE_PREFIX}CLAUDE_CODE_OAUTH_TOKEN": b"sk-B"}
 
 
 @pytest.mark.parametrize("harness, account, filename, expect", [
@@ -44,47 +52,53 @@ def test_a_claude_setup_token_travels_as_the_carried_env_file(accounts):  # noqa
     ("grok", "gk-1", sl.GROK_AUTH_FILENAME, b'{"t": 1}')])
 def test_codex_and_grok_open_their_one_account(accounts, harness, account,  # noqa: F811
                                                filename, expect):
-    payloads, accts, selection = sl.open_launch_signins(harness, None)
+    payloads = sl.open_launch_signins(harness, account)
     assert set(payloads) == {filename} and expect in payloads[filename]
-    assert accts == {filename: account}
-    assert selection["account_id"] == account
 
 
-def test_an_unknown_account_is_refused_by_name(accounts):  # noqa: F811
-    assert "nope" in sl.open_launch_signins("codex", "nope")
+def test_an_account_that_does_not_open_is_refused(accounts):  # noqa: F811
+    assert isinstance(sl.open_launch_signins("codex", "nope"), str)
     assert isinstance(sl.open_launch_signins("claude", "nope"), str)
 
 
-# ── the launcher side: no vault read, the argv waits for what was delivered ──
+# ── the launcher side: choose before docker run, deliver after it ──
 
-def _dashboard_mode(monkeypatch, reply=None, error=None):
-    asked = []
+CHOICE = {"account_id": "org-A", "signins": [sl.CLAUDE_BUNDLE_FILENAME],
+          "selection": {"harness": "claude", "account_id": "org-A", "method": "only",
+                        "candidates_count": 1, "excluded_count": 0}}
 
-    def request(container, harness, account_id=None):
-        asked.append((container, harness, account_id))
+
+def _dashboard_mode(monkeypatch, choice=CHOICE, error=None):
+    calls = []
+
+    def request_choice(harness, account_id=None):
+        calls.append(("choose", harness, account_id))
         if error is not None:
             raise RuntimeError(error)
-        return reply
+        return choice
+
+    def request_delivery(container_id, harness, account_id):
+        calls.append(("deliver", container_id, harness, account_id))
+        return {"delivered": choice["signins"]}
 
     def forbidden(*a, **k):
         raise AssertionError("the launcher opened the vault itself")
 
     monkeypatch.setattr(hv, "signins_via_dashboard", lambda: True)
-    monkeypatch.setattr(hv, "request_signins", request)
+    monkeypatch.setattr(hv, "request_signin_choice", request_choice)
+    monkeypatch.setattr(hv, "request_signin_delivery", request_delivery)
     for name in ("list_public", "read_credential", "list_accounts", "read_account"):
         monkeypatch.setattr(hv, name, forbidden)
-    return asked
+    return calls
 
 
-def test_a_dispatched_launch_waits_for_the_signins_the_dashboard_delivers(
+def test_a_dispatched_launch_chooses_first_and_delivers_to_the_container_it_ran(
         tmp_path, monkeypatch, fake_crosstalk, captured_run, signin_deliveries):
-    asked = _dashboard_mode(monkeypatch, {
-        "account_id": "org-A", "signins": [sl.CLAUDE_BUNDLE_FILENAME],
-        "selection": {"harness": "claude", "account_id": "org-A", "method": "only",
-                      "candidates_count": 1, "excluded_count": 0}})
+    calls = _dashboard_mode(monkeypatch)
     run = tmp_path / "run"
     assert _run(name="auto-d1", output_dir=str(run), harness="claude") == "fake-container-id"
-    assert asked == [("auto-d1", "claude", None)]
+    assert calls == [("choose", "claude", None),
+                     ("deliver", "fake-container-id", "claude", "org-A")]
     script = " ".join(captured_run[0])
     assert f"{sl.CLAUDE_BUNDLE_FILENAME}:{sl.CLAUDE_BUNDLE_CONTAINER_PATH}" in script
     assert "CLAUDE_CODE_OAUTH_TOKEN=" not in script
@@ -93,9 +107,22 @@ def test_a_dispatched_launch_waits_for_the_signins_the_dashboard_delivers(
     assert meta["harness_token"] == meta["account_selection"]["account_id"] == "org-A"
 
 
-def test_a_refusal_from_the_dashboard_refuses_the_launch(
-        tmp_path, monkeypatch, fake_crosstalk, captured_run, signin_deliveries, capsys):
-    _dashboard_mode(monkeypatch, error="no launchable Claude account in this machine's vault")
-    assert _run(name="auto-d2", output_dir=str(tmp_path / "run"), harness="claude") is None
+def test_a_refused_launch_requests_no_delivery(
+        tmp_path, monkeypatch, fake_crosstalk, captured_run, signin_deliveries):
+    from agents import launch_preflight
+
+    calls = _dashboard_mode(monkeypatch)
+    monkeypatch.setattr(launch_preflight, "preflight", lambda **kw: [
+        launch_preflight.LaunchProblem("image", "session-widgets", "not built")])
+    assert _run(name="auto-d3", output_dir=str(tmp_path / "run"), harness="claude") is None
     assert captured_run == []
-    assert "no launchable Claude account" in capsys.readouterr().err
+    assert [c[0] for c in calls] == ["choose"]
+
+
+def test_a_refused_choice_refuses_the_launch(
+        tmp_path, monkeypatch, fake_crosstalk, captured_run, signin_deliveries, capsys):
+    calls = _dashboard_mode(monkeypatch,
+                            error="no launchable claude account in this machine's vault")
+    assert _run(name="auto-d2", output_dir=str(tmp_path / "run"), harness="claude") is None
+    assert captured_run == [] and [c[0] for c in calls] == ["choose"]
+    assert "no launchable claude account" in capsys.readouterr().err

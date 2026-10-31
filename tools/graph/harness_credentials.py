@@ -434,10 +434,12 @@ def _read_one(set_id: str, key: str, org: str | None) -> Any | None:
         raise
 
 
-#: The route a launcher that cannot open the vault (the dispatcher's
-#: container) asks to deliver its launch's sign-ins (auto-u0q28, step 1).
-#: The dispatcher's scoped token holds this route and no settings read.
-DISPATCH_SIGNINS_PATH = "/api/monitor/dispatch-signins"
+#: The routes a launcher that cannot open the vault (the dispatcher's
+#: container) asks to choose its launch's account before docker run, and to
+#: deliver that account's sign-ins after it (auto-u0q28, step 1). The
+#: dispatcher's scoped token holds these routes and no settings read.
+DISPATCH_CHOOSE_PATH = "/api/monitor/dispatch-signins/choose"
+DISPATCH_DELIVER_PATH = "/api/monitor/dispatch-signins/deliver"
 
 
 def signins_via_dashboard() -> bool:
@@ -446,13 +448,9 @@ def signins_via_dashboard() -> bool:
     return _in_container() and not _vault_open_here()
 
 
-def request_signins(container: str, harness: str,
-                    account_id: str | None = None) -> dict[str, Any]:
-    """Ask the dashboard to choose an account of *harness* (or take
-    *account_id*), open it and deliver its sign-ins into *container*'s
-    private ramfs. Returns the reply -- ``account_id``, the ``signins``
-    filenames and the ``selection`` record, never a secret. Raises
-    RuntimeError with the dashboard's reason when it refuses."""
+def _post_dashboard(path: str, body: dict[str, Any]) -> dict[str, Any]:
+    """POST *body* to the dashboard with this process's bearer; the reply,
+    or RuntimeError with the dashboard's reason."""
     api = os.environ.get("GRAPH_API") or "https://localhost:8080"
     headers = {"Accept": "application/json", "Content-Type": "application/json"}
     token = _bearer()
@@ -461,9 +459,7 @@ def request_signins(container: str, harness: str,
     ctx = ssl.create_default_context()
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE
-    body = json.dumps({"container": container, "harness": harness,
-                       "account_id": account_id}).encode()
-    req = urllib.request.Request(f"{api}{DISPATCH_SIGNINS_PATH}", data=body,
+    req = urllib.request.Request(f"{api}{path}", data=json.dumps(body).encode(),
                                  headers=headers, method="POST")
     try:
         with urllib.request.urlopen(req, context=ctx, timeout=60) as resp:
@@ -474,6 +470,23 @@ def request_signins(container: str, harness: str,
         except (ValueError, AttributeError):
             reason = None
         raise RuntimeError(reason or f"HTTP {exc.code}") from None
+
+
+def request_signin_choice(harness: str, account_id: str | None = None) -> dict[str, Any]:
+    """Ask the dashboard which account of *harness* a launch uses (or to
+    take *account_id*), from public rows only. Returns ``account_id``, the
+    ``signins`` filenames the argv waits for and the ``selection`` record."""
+    return _post_dashboard(DISPATCH_CHOOSE_PATH,
+                           {"harness": harness, "account_id": account_id})
+
+
+def request_signin_delivery(container_id: str, harness: str, account_id: str) -> dict[str, Any]:
+    """Ask the dashboard to open *account_id* and deliver its sign-ins into
+    the running container *container_id*. Returns the delivered filenames;
+    RuntimeError when nothing was delivered."""
+    return _post_dashboard(DISPATCH_DELIVER_PATH, {"container": container_id,
+                                                   "harness": harness,
+                                                   "account_id": account_id})
 
 
 def read_credential(harness: str, account_id: str, *,

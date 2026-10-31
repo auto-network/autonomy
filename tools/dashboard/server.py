@@ -4599,11 +4599,12 @@ def _ensure_dispatcher_service_token() -> None:
             # POSTs the nag here and the dashboard delivers it.
             {"method": "POST", "path": "/api/monitor/dispatch-nag"},
             # The harness accounts open only where the delegate key is: here.
-            # The dispatcher's launcher asks this route to choose, open and
-            # deliver a launch's sign-ins into its container; it receives the
-            # account id and filenames, never a secret, and holds no settings
-            # read (auto-u0q28 step 1).
-            {"method": "POST", "path": "/api/monitor/dispatch-signins"},
+            # The dispatcher's launcher asks the dashboard to choose a launch's
+            # account before docker run and to deliver its sign-ins into the
+            # container after; it receives the account id and filenames, never
+            # a secret, and holds no settings read (auto-u0q28 step 1).
+            {"method": "POST", "path": "/api/monitor/dispatch-signins/choose"},
+            {"method": "POST", "path": "/api/monitor/dispatch-signins/deliver"},
         ],
         application_scope="dispatcher-monitor",
         resource_audience="dashboard-local",
@@ -4908,52 +4909,86 @@ async def api_monitor_dispatch_nag(request):
     })
 
 
-async def api_monitor_dispatch_signins(request):
-    """POST /api/monitor/dispatch-signins — deliver a dispatched launch's sign-ins.
-
-    Body: {container: str, harness: "claude"|"codex"|"grok", account_id?: str}
-
-    The dispatcher's container cannot open the vault. Its launcher calls this
-    before ``docker run``; the dashboard chooses the account (or takes
-    *account_id*), opens it here and delivers the sign-ins into the
-    container's private ramfs once it is running (``deliver_signins_in_background``).
-    The reply names the account and the filenames the launcher's argv waits
-    for — never a secret (auto-u0q28 step 1). Served to the
-    dispatcher-monitor service token only, as voice-commit is to its own."""
-    from agents import session_launcher as sl
+async def _dispatch_signin_body(request, path: str, *, delivery: bool):
+    """The validated body of a dispatch sign-in request, or the refusal.
+    Served to the dispatcher-monitor service token only, as voice-commit is
+    to its own (auto-u0q28 step 1)."""
     from tools.graph.harness_credentials import HARNESSES
 
     principal = api_auth.principal_from_request(request)
     if (principal.kind is not api_auth.ApiPrincipalKind.EXTERNAL_SERVICE
             or principal.application_scope != "dispatcher-monitor"
-            or not principal.allows_api("POST", "/api/monitor/dispatch-signins")):
+            or not principal.allows_api("POST", path)):
         return JSONResponse({"error": "dispatcher service credential required"},
                             status_code=403)
     try:
         body = await request.json()
     except Exception:
         return JSONResponse({"error": "invalid JSON body"}, status_code=400)
-    container = body.get("container")
-    harness = body.get("harness")
-    account_id = body.get("account_id")
-    if not isinstance(container, str) or not container:
-        return JSONResponse({"error": "container is required"}, status_code=400)
-    if harness not in HARNESSES:
+    if body.get("harness") not in HARNESSES:
         return JSONResponse({"error": f"harness must be one of {', '.join(HARNESSES)}"},
                             status_code=400)
-    if account_id is not None and (not isinstance(account_id, str) or not account_id):
+    account_id = body.get("account_id")
+    if (account_id is not None or delivery) and (
+            not isinstance(account_id, str) or not account_id):
         return JSONResponse({"error": "account_id must be a non-empty string"},
                             status_code=400)
-    opened = await asyncio.to_thread(sl.open_launch_signins, harness, account_id)
-    if isinstance(opened, str):
-        return JSONResponse({"error": opened}, status_code=409)
-    payloads, accounts, selection = opened
-    sl.deliver_signins_in_background(container, payloads, accounts)
+    if delivery and (not isinstance(body.get("container"), str) or not body["container"]):
+        return JSONResponse({"error": "container is required"}, status_code=400)
+    return body
+
+
+async def api_monitor_dispatch_signin_choose(request):
+    """POST /api/monitor/dispatch-signins/choose — the account a dispatched launch uses.
+
+    Body: {harness: "claude"|"codex"|"grok", account_id?: str}
+
+    The dispatcher's container cannot open the vault. Before ``docker run``
+    its launcher asks which account the launch uses (or names one); the
+    dashboard chooses from the public rows only and opens nothing. The reply
+    names the account, the sign-in filenames the argv waits for and the
+    session's own selection record."""
+    from agents import session_launcher as sl
+
+    body = await _dispatch_signin_body(
+        request, "/api/monitor/dispatch-signins/choose", delivery=False)
+    if isinstance(body, JSONResponse):
+        return body
+    chosen = await asyncio.to_thread(sl.choose_launch_signins, body["harness"],
+                                     body.get("account_id"))
+    if isinstance(chosen, str):
+        return JSONResponse({"error": chosen}, status_code=409)
+    account_id, signins, selection = chosen
     return JSONResponse({
-        "account_id": (selection or {}).get("account_id"),
-        "signins": sorted(payloads),
+        "account_id": account_id,
+        "signins": signins,
         "selection": sl._own_selection(selection) if selection else None,
     })
+
+
+async def api_monitor_dispatch_signin_deliver(request):
+    """POST /api/monitor/dispatch-signins/deliver — deliver a dispatched launch's sign-ins.
+
+    Body: {container: <id docker run returned>, harness: str, account_id: str}
+
+    After ``docker run`` succeeded, the dashboard opens the chosen account
+    here and writes its sign-ins into that running container's private
+    ramfs. The reply names the files delivered — never a secret."""
+    from agents import session_launcher as sl
+
+    body = await _dispatch_signin_body(
+        request, "/api/monitor/dispatch-signins/deliver", delivery=True)
+    if isinstance(body, JSONResponse):
+        return body
+    payloads = await asyncio.to_thread(sl.open_launch_signins, body["harness"],
+                                       body["account_id"])
+    if isinstance(payloads, str):
+        return JSONResponse({"error": payloads}, status_code=409)
+    failed = await asyncio.to_thread(sl.deliver_signins, body["container"], payloads)
+    if failed:
+        return JSONResponse({"error": f"sign-ins not delivered: {', '.join(failed)}"},
+                            status_code=502)
+    return JSONResponse({"delivered": sorted(payloads)})
 
 
 # ── Session groups — the Session Board's columns (auto-q9y6e.2) ──────────
@@ -24235,7 +24270,10 @@ routes = [
     Route("/api/monitor/register", api_monitor_register, methods=["POST"]),
     Route("/api/monitor/deregister", api_monitor_deregister, methods=["POST"]),
     Route("/api/monitor/dispatch-nag", api_monitor_dispatch_nag, methods=["POST"]),
-    Route("/api/monitor/dispatch-signins", api_monitor_dispatch_signins, methods=["POST"]),
+    Route("/api/monitor/dispatch-signins/choose", api_monitor_dispatch_signin_choose,
+          methods=["POST"]),
+    Route("/api/monitor/dispatch-signins/deliver", api_monitor_dispatch_signin_deliver,
+          methods=["POST"]),
 
     # Embed resolution + attachment serving
     Route("/api/resolve/{id}", api_resolve_embed),

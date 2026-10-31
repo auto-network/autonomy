@@ -1453,43 +1453,53 @@ def _signin_payloads(claude_account: str | None,
     return payloads
 
 
-def open_launch_signins(harness: str, account_id: str | None = None
-                        ) -> tuple[dict[str, bytes], dict[str, str], dict | None] | str:
-    """The sign-ins a launch of *harness* carries, chosen and opened here
-    the way :func:`launch_session` opens them, for a launcher that cannot
-    open the vault itself (the dispatcher's container, auto-u0q28 step 1).
+def choose_launch_signins(harness: str, account_id: str | None = None
+                          ) -> tuple[str | None, list[str], dict | None] | str:
+    """The account a launch of *harness* will use and the sign-in filenames
+    its argv waits for, chosen from the PUBLIC rows only (:func:`choose`),
+    for a launcher that cannot open the vault itself (the dispatcher's
+    container, auto-u0q28 step 1). Nothing is opened: the sign-ins are
+    opened and delivered after docker run (:func:`open_launch_signins`).
 
-    Returns ``(payloads, accounts, selection)`` -- ``{filename: content}``,
-    ``{filename: account id}`` for a re-delivery, and the selection record
-    -- or a refusal naming what is missing. A Claude setup token travels as
-    the carried ``CLAUDE_CODE_OAUTH_TOKEN`` file, as on a carried launch."""
-    accounts: dict[str, str] = {}
+    Returns ``(account id, filenames, selection)``, or a refusal naming what
+    is missing. A Codex or Grok launch with no account has no sign-in, as
+    in :func:`_signin_payloads`. A Claude account with a fresh setup token
+    signs in by the carried ``CLAUDE_CODE_OAUTH_TOKEN`` file, as on a
+    carried launch; any other by its OAuth bundle."""
+    chosen, selection = choose(harness, account_id=account_id)
+    if chosen is None:
+        if harness == "claude" or account_id:
+            return (f"no launchable {harness} account"
+                    + (f" {account_id}" if account_id else "") + " in this machine's vault")
+        return None, [], None
+    selection["source"] = "personal"
+    if harness == "claude":
+        filename = (f"{ENV_FILE_PREFIX}CLAUDE_CODE_OAUTH_TOKEN"
+                    if chosen.setup_token_fresh() else CLAUDE_BUNDLE_FILENAME)
+    else:
+        filename = {"codex": CODEX_AUTH_FILENAME, "grok": GROK_AUTH_FILENAME}[harness]
+    return chosen.id, [filename], selection
+
+
+def open_launch_signins(harness: str, account_id: str) -> dict[str, bytes] | str:
+    """The sign-ins of the chosen *account_id* (:func:`choose_launch_signins`),
+    opened here -- exactly that account's one credential -- as
+    ``{filename: content}``, or a refusal naming what did not open."""
     if harness == "claude":
         creds = _resolve_credentials_via_substrate(prefer_alias=None, account_id=account_id)
         if creds is None:
-            return "no launchable Claude account in this machine's vault"
+            return f"the Claude account {account_id} could not be opened"
         if creds.get("type") == "token":
-            return (_carried_env_files({"CLAUDE_CODE_OAUTH_TOKEN": creds["token"]}),
-                    accounts, creds.get("selection"))
-        payloads = _signin_payloads(creds["harness_token"], accounts_out=accounts,
-                                    harness="claude")
-        if payloads is None:
-            return "the chosen Claude account could not be opened"
-        return payloads, accounts, creds.get("selection")
+            return _carried_env_files({"CLAUDE_CODE_OAUTH_TOKEN": creds["token"]})
+        payloads = _signin_payloads(account_id, harness="claude")
+        return payloads if payloads else f"the Claude account {account_id} could not be opened"
     from tools.graph import harness_credentials as hv
-    picked: dict[str, Any] = {}
-    selection: dict | None = None
-    chosen, sel = choose(harness, account_id=account_id)
-    if chosen is None and account_id:
-        return f"{harness} account {account_id} is not a launchable account here"
-    if chosen is not None:
-        acct = hv.read_credential(harness, chosen.id)
-        if acct is not None:
-            picked[harness] = acct
-            selection = sel
-            selection["source"] = "personal"
-    payloads = _signin_payloads(None, accounts_out=accounts, harness=harness, picked=picked)
-    return payloads or {}, accounts, selection
+    acct = hv.read_credential(harness, account_id)
+    payloads = (_signin_payloads(None, harness=harness, picked={harness: acct})
+                if acct is not None else None)
+    if not payloads:
+        return f"the {harness} account {account_id} could not be opened"
+    return payloads
 
 
 def _open_signin(filename: str, account_id: str) -> bytes | None:
@@ -2602,18 +2612,20 @@ def launch_session(
     # A launcher that cannot open the vault (the dispatcher's container) has
     # the dashboard choose, open and deliver its sign-ins (auto-u0q28 step 1);
     # it learns only the account id and the filenames to wait for.
+    # The account is chosen here, before docker run, from public rows only;
+    # its sign-ins are opened and delivered after the run succeeds.
     from_dashboard: dict | None = None
-    if (carried is None and account_org is None and claude_alias is None
+    if (detach and carried is None and account_org is None and claude_alias is None
             and not (harness == "claude" and os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"))):
         from tools.graph import harness_credentials as _hv
         if _hv.signins_via_dashboard():
             try:
-                from_dashboard = _hv.request_signins(name, harness, account_id)
+                from_dashboard = _hv.request_signin_choice(harness, account_id)
             except Exception as exc:
-                print(f"  ERROR: the dashboard did not deliver sign-ins for "
+                print(f"  ERROR: the dashboard chose no account for "
                       f"{session_type} session '{name}': {exc}", file=sys.stderr)
                 return None
-            _lap("dashboard_signins")
+            _lap("dashboard_choice")
     if harness == "claude" and (carried is None or org_account) and from_dashboard is None:
         if account_id:
             creds = _resolve_credentials_via_substrate(
@@ -3254,6 +3266,15 @@ def launch_session(
         # ramfs now. One that cannot be delivered leaves a container that
         # would start its harness signed out, so the launch fails instead.
         failed = deliver_signins(name, signins) if signins else []
+        if not failed and from_dashboard is not None and from_dashboard.get("account_id"):
+            from tools.graph import harness_credentials as _hv
+            try:
+                _hv.request_signin_delivery(container_id, harness,
+                                            from_dashboard["account_id"])
+            except Exception as exc:
+                logger.error("session_launcher: the dashboard did not deliver "
+                             "sign-ins into %s: %s", name, exc)
+                failed = list(from_dashboard.get("signins") or ())
         if failed:
             print(
                 f"  ERROR: sign-in delivery into {session_type} '{name}' "
