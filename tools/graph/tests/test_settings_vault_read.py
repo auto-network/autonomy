@@ -49,7 +49,7 @@ PLAIN_SET = "autonomy.test.vault-read-plain"
 
 @pytest.fixture
 def graph_db_env(tmp_path, monkeypatch):
-    db_path = tmp_path / "graph.db"
+    db_path = tmp_path / "personal.db"
     monkeypatch.setenv("GRAPH_DB", str(db_path))
     monkeypatch.delenv("GRAPH_API", raising=False)
     yield db_path
