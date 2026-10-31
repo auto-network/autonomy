@@ -16,8 +16,10 @@ and Settings; the output names entries, never values.
 It adds sandbox-app-org, the sandbox workspace owned by the autonomy
 organization, where the push checks (S2-S4) run their sessions, with the
 Anchore workspaces' commit policy (enterprise.signed-pr-no-issue: pushing
-required, GPG signature required, fast-forward only), which push-signed
-follows. It also adds
+required, GPG signature required, a pushed branch replaceable with --expect),
+which push-signed follows, and sandbox-app-ff, the same workspace under the
+fast-forward-only cross-user-shared profile, where S4 shows the replace
+refused. It also adds
 the autonomy-sandbox row of autonomy.github.credential#1 and a
 second workspace, sandbox-app-cred, configured the way the Anchore workspaces
 are: GH_TOKEN from an audited vault entry and an SSH key from a vault link into
@@ -35,6 +37,7 @@ from tools.vault import warm_client as w  # noqa: E402
 ORG = "autonomy"
 CRED_WS = "sandbox-app-cred"
 PUSH_WS = "sandbox-app-org"
+FF_WS = "sandbox-app-ff"
 steps = []
 
 
@@ -96,6 +99,17 @@ def main():
         "workspace_id": PUSH_WS, "applies_to": "workspace",
         "profile": "enterprise.signed-pr-no-issue", "override_mode": "none",
     }, ORG))
+    must("workspace " + FF_WS, setting("autonomy.workspace", 2, FF_WS, {
+        "name": "Sandbox app, organization workspace, fast-forward only (test)",
+        "image": "autonomy-session-platform", "harness": "codex",
+        "working_dir": "/workspace/sandbox-app",
+        "repos": [{"host": "github.com", "repo": "autonomy-sandbox/sandbox-app",
+                   "mount": "/workspace/sandbox-app", "writable": True}],
+    }, ORG))
+    must("commit policy " + FF_WS, setting("autonomy.commit.policy", 1, "workspace:" + FF_WS, {
+        "workspace_id": FF_WS, "applies_to": "workspace",
+        "profile": "cross-user-shared", "override_mode": "none",
+    }, ORG))
     # Read back through the product's readers, so a write that did not take is seen here.
     from tools.dashboard.commit_verify import trusted_key
     from agents.capabilities.github.service import github_credential_entry
@@ -108,6 +122,7 @@ def main():
         "cred_workspace_vault_links": [l.key for l in get_workspace(CRED_WS).vault_links],
         "push_workspace_org": get_workspace(PUSH_WS).graph_project,
         "push_workspace_policy": resolve_commit_policy(workspace_id=PUSH_WS, org=ORG).profile,
+        "ff_workspace_policy": resolve_commit_policy(workspace_id=FF_WS, org=ORG).profile,
     }
     print(json.dumps({"ok": True, "steps": steps, "readback": checks, "at": time.time()}, default=str))
 

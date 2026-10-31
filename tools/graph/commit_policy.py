@@ -132,7 +132,10 @@ BUILTIN_PROFILES: dict[str, dict] = {
         "signature_requirement": "signoff_and_gpg",
         "signing_boundary": "human_local_crypto_required",
         "provider_credential_boundary": "broker_required",
-        "ref_update_permissions": "fast_forward_only",
+        # A pushed branch may be replaced (after an amend or rebase): the
+        # approval is the commit signature plus the --expect lease, with no
+        # dialog (operator decision 2026-10-31, graph://96a69f45-524; auto-jsj3v).
+        "ref_update_permissions": "force_with_lease_approval",
         "reviewer_audience": ["operator", "provider_reviewers"],
         # No Autonomy-Provenance trailer on these repositories' commits
         # (operator ruling, 2026-10-06: "No provenance trailing on Anchore commits").
@@ -153,7 +156,10 @@ BUILTIN_PROFILES: dict[str, dict] = {
         "signature_requirement": "signoff_and_gpg",
         "signing_boundary": "human_local_crypto_required",
         "provider_credential_boundary": "broker_required",
-        "ref_update_permissions": "fast_forward_only",
+        # A pushed branch may be replaced (after an amend or rebase): the
+        # approval is the commit signature plus the --expect lease, with no
+        # dialog (operator decision 2026-10-31, graph://96a69f45-524; auto-jsj3v).
+        "ref_update_permissions": "force_with_lease_approval",
         "reviewer_audience": ["operator", "provider_reviewers"],
         # No Autonomy-Provenance trailer on these repositories' commits
         # (operator ruling, 2026-10-06: "No provenance trailing on Anchore commits").
@@ -647,10 +653,20 @@ def describe_commit_policy(resolved: ResolvedCommitPolicy) -> str:
             "pushes the branch with your own credential once it has verified "
             "that every commit not yet on the remote carries your signature, "
             "and refuses otherwise, naming each commit.",
-            "Pushes to the default branch are refused. To replace a remote "
-            "branch after a rebase, name the remote commit you are replacing: "
-            "`push-signed <branch> --expect <remote-sha>`.",
+            "Pushes to the default branch are refused.",
         ])
+        # push-signed refuses a replace under fast_forward_only alone.
+        if payload.get("ref_update_permissions") != "fast_forward_only":
+            lines.append(
+                "To replace a branch you already pushed (after an amend or "
+                "rebase), name the remote commit you are replacing: "
+                "`push-signed <branch> --expect <remote-sha>`. Every new commit "
+                "must still carry your signature; there is no other approval.")
+        else:
+            lines.append(
+                "Replacing a pushed branch is refused: this policy allows "
+                "fast-forward updates only. Push amended or rebased work to a "
+                "new branch.")
     if resolved.errors:
         lines.extend(["", "Policy is currently incoherent:"])
         lines.extend(f"- {err}" for err in resolved.errors)

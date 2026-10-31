@@ -743,3 +743,37 @@ def test_enterprise_profiles_forbid_the_provenance_trailer():
     for name, profile in BUILTIN_PROFILES.items():
         if not name.startswith("enterprise."):
             assert profile["author_policy"].get("provenance_trailer", True) is True
+
+
+def test_only_the_enterprise_profiles_allow_replacing_a_pushed_branch():
+    """auto-jsj3v: the Anchore profiles replace a pushed branch with the commit
+    signature plus the --expect lease as the only approval; every other
+    built-in profile stays fast-forward only."""
+    from tools.graph.commit_policy import BUILTIN_PROFILES
+    for name, profile in BUILTIN_PROFILES.items():
+        want = ("force_with_lease_approval" if name in ("enterprise.signed-pr", "enterprise.signed-pr-no-issue")
+                else "fast_forward_only")
+        assert profile["ref_update_permissions"] == want, name
+
+
+def test_enterprise_workspace_primer_names_push_signed_expect(multi_org_env):
+    seed_workspace_policy(workspace_id="widgets-ng", org="anchore", profile="enterprise.signed-pr-no-issue")
+    workspace = WorkspaceV1(
+        id="widgets-ng", name="Widgets", description="", image="autonomy-session-platform",
+        graph_project="anchore",
+        repos=(RepoMount(host="github.com", repo="o/r", mount="/workspace/repo", writable=True),),
+    )
+    out = render_workspace_primer(workspace)
+    assert "`push-signed <branch> --expect <remote-sha>`" in out
+    assert "Replacing a pushed branch is refused" not in out
+
+
+def test_fast_forward_only_push_instructions_say_replacement_is_refused():
+    from tools.graph.commit_policy import BUILTIN_PROFILES, ResolvedCommitPolicy
+    payload = {k: v for k, v in BUILTIN_PROFILES["enterprise.signed-pr-no-issue"].items() if k != "profile"}
+    payload["ref_update_permissions"] = "fast_forward_only"
+    text = describe_commit_policy(ResolvedCommitPolicy(
+        key="workspace:w", source="x", profile="custom", payload=payload, errors=()))
+    assert "Push with `push-signed <branch>`" in text
+    assert "Replacing a pushed branch is refused" in text
+    assert "--expect" not in text

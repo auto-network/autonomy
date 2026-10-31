@@ -98,6 +98,11 @@ REF_UPDATE_PERMISSIONS = (
     "direct_target_allowed",
     "fast_forward_only",
     "protected_branch_disallowed",
+    # A pushed branch may be replaced, leased on the remote commit it replaces
+    # (push-signed <branch> --expect <remote-sha>). The approval is the commit
+    # signature -- every new commit must verify, as for any push -- plus that
+    # lease; push-signed opens no approval dialog (operator decision
+    # 2026-10-31, graph://96a69f45-524).
     "force_with_lease_approval",
 )
 OVERRIDE_MODES = ("none", "narrow")

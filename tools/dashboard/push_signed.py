@@ -13,7 +13,10 @@ naming each failing commit. The remote's default branch, read from the clone's
 ``refs/remotes/origin/HEAD``, is refused. The update must be a fast-forward of
 ``origin/<branch>``; otherwise, unless the policy is fast-forward only, the
 request must name the remote commit it replaces, which the push then leases
-(``--force-with-lease``).
+(``--force-with-lease``). Under ``force_with_lease_approval`` (the Anchore
+profiles) the approval for that replace is the commit signature -- every new
+commit must verify, as for any push -- plus the ``--expect`` lease; push-signed
+opens no approval dialog (operator decision 2026-10-31, graph://96a69f45-524).
 
 The token reaches git only through the subprocess environment
 (``GIT_CONFIG_COUNT``/``KEY``/``VALUE`` setting ``http.<url>.extraHeader``),
