@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import os
 import sqlite3
 
 import pytest
@@ -19,7 +20,11 @@ from tools.graph.schemas.registry import (
     home,
     vaulted,
 )
+from tools.network.idkit import KeyPair, derive_personal_persona
 from tools.network.idkit.canonical import canonical_json
+from tools.network.settingskit import authority
+from tools.network.settingskit.envelope import sign_record
+from tools.network.settingskit.personal import PersonalAuthorityView
 from tools.network.storagekit import object_header
 from tools.vault import ClassOpenError, PASSWORD_POLICY, create_class
 from tools.vault.errors import VaultError
@@ -161,7 +166,7 @@ def test_personal_secured_setting_seals_cold_and_opens_only_with_factor(
     assert opened == {"value": SECRET}
 
 
-def test_personal_secured_replacement_opens_under_its_own_revision(personal_world):
+def test_personal_secured_replacement_opens_under_its_own_revision(personal_world, monkeypatch):
     db_path, policy_class, seed = personal_world
     key = "autonomy:mac.ssh.disposable-proof"
     base_id = settings_ops.write_by_key(
@@ -172,7 +177,15 @@ def test_personal_secured_replacement_opens_under_its_own_revision(personal_worl
         org=None,
         vault_policy_class_id=policy_class.class_id,
     )
-    replacement_id = settings_ops.write_by_key(
+    # Replacing a live secured secret needs persona_personal's signature (D8,
+    # auto-r2lpw.15/.16): the member's persona, bound to the root, signs the
+    # record the write path prepared, as after a root unlock.
+    seed_root = os.urandom(32)
+    persona = derive_personal_persona(seed_root)
+    monkeypatch.setattr(authority, "personal_store_view", lambda: PersonalAuthorityView(
+        root_pub=KeyPair.from_private_hex(seed_root.hex()).public_hex,
+        persona_pub=persona.public_hex))
+    pending = settings_ops.prepare_persona_write(
         SET_ID,
         1,
         key,
@@ -180,6 +193,8 @@ def test_personal_secured_replacement_opens_under_its_own_revision(personal_worl
         org=None,
         vault_policy_class_id=policy_class.class_id,
     )
+    replacement_id = settings_ops.commit_persona_write(
+        pending, sign_record(persona, pending.record))
     assert replacement_id != base_id
 
     member = settings_ops.read_set(SET_ID, org=None, peers=[], key_equals=key).members[0]

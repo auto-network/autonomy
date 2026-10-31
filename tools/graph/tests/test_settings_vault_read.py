@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -22,7 +23,11 @@ import pytest
 from tools.graph import ops, schemas, settings_ops
 from tools.graph.schemas.registry import SCHEMAS, UPCONVERTERS
 from tools.graph.tests.vault_read_harness import VaultWorld, clear_seams
+from tools.network.idkit import KeyPair, derive_personal_persona
 from tools.network.idkit.canonical import canonical_json
+from tools.network.settingskit import authority
+from tools.network.settingskit.envelope import sign_record
+from tools.network.settingskit.personal import PersonalAuthorityView
 from tools.network.storagekit import object_header
 from tools.vault.errors import VaultError
 from tools.vault.policy_class import open_cek
@@ -499,7 +504,7 @@ def test_a_secured_setting_resolves_to_a_sealed_key_and_not_to_a_value(
 
 
 def test_a_frozen_secured_setting_opens_to_plaintext_at_the_one_chokepoint(
-    graph_db_env, secured_schema, vault
+    graph_db_env, secured_schema, vault, monkeypatch
 ):
     """The approval-facing seam consumes a factor and returns the payload,
     while its frozen Setting digest prevents a later row from being substituted.
@@ -536,9 +541,18 @@ def test_a_frozen_secured_setting_opens_to_plaintext_at_the_one_chokepoint(
         org=None,
     ) == {"access_token": SECRET}
 
-    settings_ops.write_by_key(
+    # Replacing a live secured secret needs persona_personal's signature (D8,
+    # auto-r2lpw.15/.16): the member's persona, bound to the root, signs the
+    # record the write path prepared, as after a root unlock.
+    seed_root = os.urandom(32)
+    persona = derive_personal_persona(seed_root)
+    monkeypatch.setattr(authority, "personal_store_view", lambda: PersonalAuthorityView(
+        root_pub=KeyPair.from_private_hex(seed_root.hex()).public_hex,
+        persona_pub=persona.public_hex))
+    pending = settings_ops.prepare_persona_write(
         SECURED_SET, 1, "default", {"access_token": "replacement"}, org=None,
     )
+    settings_ops.commit_persona_write(pending, sign_record(persona, pending.record))
     with pytest.raises(VaultError, match="changed before approval"):
         settings_ops.open_secured_setting(
             SECURED_SET,

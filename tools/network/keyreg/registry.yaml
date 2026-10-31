@@ -2123,6 +2123,16 @@ purposes:
   autonomy/personal-vault/revision-id/v1:
     description: Derives a personal vault object's revision identifier.
     used_by: [tools/vault/personal_object.py]
+  autonomy/personal-scope/v1:
+    description: >-
+      Domain of the fixed personal genesis id, sha256(label || root_pub), from
+      which persona_personal derives (graph://52d41773-fb9 §12 item 3).
+    used_by: [tools/network/idkit/persona.py]
+  autonomy/personal-persona/v1:
+    description: >-
+      Kind of the root-signed statement binding persona_personal to the
+      personal root (auto-r2lpw.16 option A, graph://52d41773-fb9).
+    used_by: [tools/network/idkit/persona.py]
 
 # ── Workflow planning: actors, artifacts, goals ─────────────────────────────
 # The org invite -> join -> admission -> sync workflow of graph://cde6c8c6-041,

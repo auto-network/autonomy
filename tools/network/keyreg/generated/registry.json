@@ -4158,6 +4158,18 @@
         "tools/vault/personal_object.py"
       ]
     },
+    "autonomy/personal-persona/v1": {
+      "description": "Kind of the root-signed statement binding persona_personal to the personal root (auto-r2lpw.16 option A, graph://52d41773-fb9).",
+      "used_by": [
+        "tools/network/idkit/persona.py"
+      ]
+    },
+    "autonomy/personal-scope/v1": {
+      "description": "Domain of the fixed personal genesis id, sha256(label || root_pub), from which persona_personal derives (graph://52d41773-fb9 \u00a712 item 3).",
+      "used_by": [
+        "tools/network/idkit/persona.py"
+      ]
+    },
     "autonomy/personal-vault-content/v1": {
       "description": "Encrypts personal vault object content.",
       "used_by": [
