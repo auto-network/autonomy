@@ -39,7 +39,7 @@ from .persona import (
     SERVING_MACHINE_KEY_SALT,
     PERSONA_SALT,
     PERSONA_SEED_LEN,
-    PERSONAL_PERSONA_BINDING_DOMAIN,
+    PERSONAL_PERSONA_BINDING_KIND,
     PERSONAL_SCOPE_DOMAIN,
     derive_machine_key,
     derive_personal_persona,
@@ -101,7 +101,7 @@ __all__ = [
     "PERSONA_SALT",
     "PERSONA_SEED_LEN",
     "PERSONAL_SCOPE_DOMAIN",
-    "PERSONAL_PERSONA_BINDING_DOMAIN",
+    "PERSONAL_PERSONA_BINDING_KIND",
     # sealing
     "seal",
     "seal_open",

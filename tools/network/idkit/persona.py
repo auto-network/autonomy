@@ -54,10 +54,10 @@ PERSONA_SEED_LEN = 32
 #: ``sha256(PERSONAL_SCOPE_DOMAIN || root_pub bytes)`` instead. Frozen —
 #: changing it re-keys every personal persona.
 PERSONAL_SCOPE_DOMAIN = b"autonomy/personal-scope/v1"
-#: Domain of the root-signed statement binding ``persona_personal`` to the
+#: ``kind`` of the root-signed statement binding ``persona_personal`` to the
 #: root (auto-r2lpw.16 option A). A verifier holds only ``root_pub`` and so
 #: cannot derive the persona's public key; the root says it instead. Frozen.
-PERSONAL_PERSONA_BINDING_DOMAIN = b"autonomy.identity.personal-persona-binding.v1\n"
+PERSONAL_PERSONA_BINDING_KIND = "autonomy/personal-persona/v1"
 PERSONAL_PERSONA_BINDING_VERSION = 1
 
 _GENESIS_ID_HEX_LEN = 64  # SHA-256 hexdigest
@@ -120,15 +120,16 @@ def derive_personal_persona(personal_root_seed: bytes) -> KeyPair:
 def personal_persona_binding_input(root_pub: str, persona_pub: str) -> bytes:
     """The exact bytes the personal root signs to name ``persona_personal``.
 
-    ``PERSONAL_PERSONA_BINDING_DOMAIN || canonical_json({v, root_pub,
-    genesis_id, persona_pub})`` with ``genesis_id = personal_genesis_id(
+    ``canonical_json({v: 1, kind: PERSONAL_PERSONA_BINDING_KIND, root_pub,
+    genesis_id, persona_pub})`` — the decided statement, no prefix — with ``genesis_id = personal_genesis_id(
     root_pub)``. The statement carries no time and no sequence: it is true
     for as long as *root_pub* is the root, and a root rotation retires it by
     changing ``root_pub`` (nothing to revoke).
     """
     _decode_hex(persona_pub, _GENESIS_ID_HEX_LEN, "persona_pub")
-    return PERSONAL_PERSONA_BINDING_DOMAIN + canonical_json({
+    return canonical_json({
         "v": PERSONAL_PERSONA_BINDING_VERSION,
+        "kind": PERSONAL_PERSONA_BINDING_KIND,
         "root_pub": root_pub,
         "genesis_id": personal_genesis_id(root_pub),
         "persona_pub": persona_pub,

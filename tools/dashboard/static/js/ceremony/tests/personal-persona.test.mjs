@@ -46,10 +46,6 @@ for (const vector of fixture.roots) {
 
   const input = await personalPersonaBindingInput(vector.root_pub, vector.persona_pub);
   assert.equal(bytesToHex(input), vector.binding_input_hex, `${label}: binding input`);
-  assert.ok(
-    vector.binding_input_hex.startsWith(fixture.binding_domain_hex),
-    `${label}: binding input opens with its domain`,
-  );
   const signature = new Uint8Array(
     await webcrypto.subtle.sign({ name: 'Ed25519' }, root.signingKey, input),
   );
@@ -70,6 +66,22 @@ for (const vector of fixture.roots) {
   );
 }
 assert.equal(genesisIds.size, fixture.roots.length, 'one genesis id per root');
+
+// The binding input is exactly the decided statement, written out by hand
+// here (sorted keys, no whitespace, no prefix) for one fixed root, so a
+// construction both builders share but the decision does not still fails.
+{
+  const vector = fixture.roots[0];
+  const decided = `{"genesis_id":"${vector.personal_genesis_id}",`
+    + '"kind":"autonomy/personal-persona/v1",'
+    + `"persona_pub":"${vector.persona_pub}","root_pub":"${vector.root_pub}","v":1}`;
+  assert.equal(fixture.binding_kind, 'autonomy/personal-persona/v1', 'binding kind');
+  assert.equal(
+    new TextDecoder().decode(hexToBytes(vector.binding_input_hex)),
+    decided,
+    'binding input is exactly canonical_json of the decided statement',
+  );
+}
 
 const flipped = fixture.flipped_root_pub;
 assert.equal(await personalGenesisId(flipped.root_pub), flipped.personal_genesis_id, 'flipped: genesis id');

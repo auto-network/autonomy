@@ -19,7 +19,7 @@ const PERSONA_SALT = 'autonomy.identity.persona.v1';
 // Mirrors of tools/network/idkit/persona.py (auto-r2lpw.16): the personal
 // store's fixed genesis id domain and the root-signed persona binding.
 const PERSONAL_SCOPE_DOMAIN = 'autonomy/personal-scope/v1';
-const PERSONAL_PERSONA_BINDING_DOMAIN = 'autonomy.identity.personal-persona-binding.v1\n';
+const PERSONAL_PERSONA_BINDING_KIND = 'autonomy/personal-persona/v1';
 const PERSONAL_PERSONA_BINDING_VERSION = 1;
 const PKCS8_ED25519_PREFIX = [
   0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06,
@@ -279,18 +279,17 @@ async function derivePersonalPersona(personalRootSeed) {
   }
 }
 
-// The exact bytes the personal root signs to bind persona_personal.
+// The exact bytes the personal root signs to bind persona_personal: the
+// canonical statement itself, no domain prefix.
 async function personalPersonaBindingInput(rootPubHex, personaPubHex) {
   requireLowerHex(personaPubHex, 64, 'personaPub');
-  return domainBytes(
-    PERSONAL_PERSONA_BINDING_DOMAIN,
-    canonicalJson({
-      v: PERSONAL_PERSONA_BINDING_VERSION,
-      root_pub: rootPubHex,
-      genesis_id: await personalGenesisId(rootPubHex),
-      persona_pub: personaPubHex,
-    }),
-  );
+  return textEncoder.encode(canonicalJson({
+    v: PERSONAL_PERSONA_BINDING_VERSION,
+    kind: PERSONAL_PERSONA_BINDING_KIND,
+    root_pub: rootPubHex,
+    genesis_id: await personalGenesisId(rootPubHex),
+    persona_pub: personaPubHex,
+  }));
 }
 
 export {

@@ -22,7 +22,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from tools.network.idkit import (
-    PERSONAL_PERSONA_BINDING_DOMAIN,
+    PERSONAL_PERSONA_BINDING_KIND,
     PERSONAL_SCOPE_DOMAIN,
     KeyPair,
     derive_persona,
@@ -60,7 +60,7 @@ def build_vectors() -> dict:
     flipped_root_pub = first[:-1] + flipped
     return {
         "personal_scope_domain_hex": PERSONAL_SCOPE_DOMAIN.hex(),
-        "binding_domain_hex": PERSONAL_PERSONA_BINDING_DOMAIN.hex(),
+        "binding_kind": PERSONAL_PERSONA_BINDING_KIND,
         "roots": roots,
         "flipped_root_pub": {
             "root_pub": flipped_root_pub,
