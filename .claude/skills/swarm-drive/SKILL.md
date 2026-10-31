@@ -108,6 +108,7 @@ verbatim refusal text and the `functional_check.sh` pipeline path.
 9. An agent's checkout can be GitHub's stale master: the managed clone's local master is sometimes reset to `origin/master` (incident 2026-10-31, bead auto-y30fi). Builders are safe because they run `graph worktree sync` first. Agent-action sessions (dry runs, reviews) have NO dashboard worktree record, so `graph worktree sync` fails there — check freshness instead with `M=$(git rev-parse refs/dashboard/synced-source/master) && git merge-base --is-ancestor "$M" HEAD` (the dry-run action's Step 0). A bead-date comparison is not a freshness test.
 10. `pgrep -af <name> | grep <x>` counts its own command line — use `pgrep -f` with an exact pattern, or check the process table and the resource (dataset, socket) directly, before concluding something is running.
 11. Root causes are stated only from evidence that names the trigger (log line, reflog entry, reproduction). A plausible code-reading is a hypothesis — say so, and let the dry run or validator test it before writing it into a bead as fact.
+12. A brand-new builder's `graph worktree sync` can fail with "dashboard has no worktree for session" because the worktree monitor registers the session's row a few seconds to a minute after launch (observed 2026-10-31: sync at 07:56Z, row registered 07:57:37Z). Tell builders to retry the sync after ~30 s; the coordinator rebases onto master at merge anyway.
 
 ## Proof this works
 
