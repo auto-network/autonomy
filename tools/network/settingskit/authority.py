@@ -16,13 +16,10 @@ signer check against a cached fold is microseconds. Measured in
 
 from __future__ import annotations
 
-import logging
 import sqlite3
 from typing import Optional
 
 from tools.network.settingskit.boundary import SignerVerdict, check_signer
-
-logger = logging.getLogger(__name__)
 
 LEDGER_EVENT_SET_ID = "autonomy.org.ledger-event"
 
@@ -100,15 +97,10 @@ def personal_store_view():
     operator's personal identity row (auto-r2lpw.16), or None when the row
     is absent or carries no persona binding that verifies against its
     ``root_pub``."""
+    from tools.dashboard.personal_profile import personal_identity_member
     from tools.network.settingskit.personal import personal_view_from_identity
 
-    try:
-        from tools.dashboard.personal_profile import personal_identity_member
-
-        member = personal_identity_member()
-    except Exception:
-        logger.warning("personal authority: the personal identity is unreadable", exc_info=True)
-        return None
+    member = personal_identity_member()
     return personal_view_from_identity(member.payload if member is not None else None)
 
 
