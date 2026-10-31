@@ -244,18 +244,13 @@ def test_a_request_without_the_bearer_is_refused(w):
     assert w.tokens_asked == []
 
 
-def test_the_config_pins_the_dashboards_key_and_refuses_another(w):
+def test_a_build_without_dns_for_the_dashboard_reaches_it_by_the_resolved_address(w):
     conf = w.write_config("acme")
     text = conf.read_text()
     addr = f"[{w.ip}]" if ":" in w.ip else w.ip
     assert f"curloptResolve = localhost:{w.port}:{addr}" in text
-    other = x509.load_pem_x509_certificate(Path(_cert(w.tmp, "other")[0]).read_bytes())
-    spki = other.public_key().public_bytes(serialization.Encoding.DER,
-                                           serialization.PublicFormat.SubjectPublicKeyInfo)
-    import base64, hashlib
-    wrong = base64.b64encode(hashlib.sha256(spki).digest()).decode()
-    pinned = [l for l in text.splitlines() if "pinnedPubkey" in l][0].split("sha256//")[1]
-    conf.write_text(text.replace(pinned, wrong))
-    seen = len(w.requests)
-    r = w.client(conf, "ls-remote", "https://github.com/acme/app.git", check=False)
-    assert r.returncode != 0 and len(w.requests) == seen
+    assert "pinnedPubkey" not in text
+    # A name no resolver answers: only the config's mapping reaches the dashboard.
+    conf.write_text(text.replace("localhost", "dashboard.invalid"))
+    w.client(conf, "clone", "-q", "https://github.com/acme/app.git", "out")
+    assert git(w.tmp / "out", "rev-parse", "HEAD").stdout == git(w.seed, "rev-parse", "main").stdout

@@ -4,13 +4,12 @@
 Write a git config FILE that sends git's fetches of OWNER's GitHub repositories
 to this session's dashboard, which reads them from GitHub (auto-pthzr): give it
 to a docker build as a secret mounted at /etc/gitconfig. Push there is refused.
-Every value is this session's own view of $GRAPH_API: its host, the address it
-resolves to, and its TLS public key, pinned in place of certificate checks.
+Every value is this session's own view of $GRAPH_API: its host and the address
+it resolves to. As elsewhere in sessions, the dashboard's certificate is not
+verified (decision D6, graph://96a69f45-524), for that address only.
 """
-import base64, hashlib, os, socket, ssl, sys
+import os, socket, sys
 from urllib.parse import urlsplit
-from cryptography import x509
-from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 api, token = os.environ.get("GRAPH_API"), os.environ.get("CROSSTALK_TOKEN")
 if len(sys.argv) < 3 or not api or not token:
@@ -18,14 +17,9 @@ if len(sys.argv) < 3 or not api or not token:
 host, port = urlsplit(api).hostname, urlsplit(api).port or 443
 ip = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)[0][4][0]
 addr = f"[{ip}]" if ":" in ip else ip      # curl's form for an IPv6 address
-with ssl._create_unverified_context().wrap_socket(socket.create_connection((ip, port), 15),
-                                                  server_hostname=host) as tls:
-    key = x509.load_der_x509_certificate(tls.getpeercert(True)).public_key()
-pin = base64.b64encode(hashlib.sha256(key.public_bytes(
-    Encoding.DER, PublicFormat.SubjectPublicKeyInfo)).digest()).decode()
 base = f"https://{host}:{port}/api/git/"
 conf = (f'[http "{base}"]\n\textraHeader = Authorization: Bearer {token}\n\tsslVerify = false\n'
-        f"\tpinnedPubkey = sha256//{pin}\n\tcurloptResolve = {host}:{port}:{addr}\n")
+        f"\tcurloptResolve = {host}:{port}:{addr}\n")
 for owner in sys.argv[2:]:
     conf += (f'[url "{base}github.com/{owner}/"]\n\tinsteadOf = https://github.com/{owner}/\n'
              f"\tinsteadOf = git@github.com:{owner}/\n")
