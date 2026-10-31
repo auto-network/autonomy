@@ -91,23 +91,26 @@ def _member_reads(locator, kem_private):
         return None
 
 
-def _provision(world, grantor, newcomer_credential, cache, grantor_kem_state):
-    """Expansion: grant a NEWLY-INVITED member the current generation head.
+def _admission_dashboard(monkeypatch, world, grantor, cache):
+    """The approver's dashboard seams, as its unlock leaves them.
 
-    The crib's expansion path — "one head capability grant, no state advance"
-    — so a member who joined AFTER a secret was vaulted can read it. The
-    grantor holds the current generation's secret in the sealer cache; this
-    seals it to the newcomer's credential and persists the grant."""
-    from tools.network.storagekit import distribution
+    Provisioning then runs the PRODUCTION helper that ``claim_service.admit``
+    and the sign-in repair both call; only its process seams — the shared
+    key cache, the storage author and the fold — point at this world."""
+    from tools.dashboard import unlock_routes
 
-    with KeyControlStore(_scoped_db(TEST_SET, ORG)) as kc:
-        descriptor = kc.states[grantor_kem_state]
-    grant = distribution.grant_current_head(
-        grantor, descriptor.domain_id, newcomer_credential, descriptor,
-        cache.secrets[grantor_kem_state], world.frontier(),
+    monkeypatch.setattr(unlock_routes, "_VAULT_CACHE", {"cache": cache})
+    monkeypatch.setattr(unlock_routes, "_agent_delegate", lambda org: grantor)
+    monkeypatch.setattr(
+        unlock_routes, "_fold_for", lambda slug: _ledger_provider(world)(TEST_SET, slug)
     )
+    return lambda: unlock_routes.provision_organization_members(ORG)
+
+
+def _publish(world, persona):
+    """The member publishes their KEM credential into key control."""
     with KeyControlStore(_scoped_db(TEST_SET, ORG)) as kc:
-        kc.accept_grant(grant)
+        kc.accept_credential(world.principals[persona.public_hex]["credential"])
 
 
 def test_a_remint_grants_two_surviving_members_in_one_mint(tmp_path, monkeypatch):
@@ -140,18 +143,16 @@ def test_a_remint_grants_two_surviving_members_in_one_mint(tmp_path, monkeypatch
         setting_id="s-1", payload={"value": "secret-one"}, tier="audited", org=ORG,
     )
     assert _member_reads(loc1, alice_kem) == {"value": "secret-one"}
-    g1_state = next(iter(cache.secrets))
+    provision = _admission_dashboard(monkeypatch, world, alice, cache)
 
     # Admit Bob and Carol; both receive the current head by expansion only.
     bob = world.admit(seed_index=40)
     bob_kem = world.principals[bob.public_hex]["kem_private"]
     carol = world.admit(seed_index=41)
     carol_kem = world.principals[carol.public_hex]["kem_private"]
-    with KeyControlStore(_scoped_db(TEST_SET, ORG)) as kc:
-        kc.accept_credential(world.principals[bob.public_hex]["credential"])
-        kc.accept_credential(world.principals[carol.public_hex]["credential"])
-    _provision(world, alice, world.principals[bob.public_hex]["credential"], cache, g1_state)
-    _provision(world, alice, world.principals[carol.public_hex]["credential"], cache, g1_state)
+    _publish(world, bob)
+    _publish(world, carol)
+    assert provision() == 2
     assert _member_reads(loc1, bob_kem) == {"value": "secret-one"}
     assert _member_reads(loc1, carol_kem) == {"value": "secret-one"}
 
@@ -196,15 +197,15 @@ def test_a_kicked_out_member_cannot_read_a_rewritten_org_secret(tmp_path, monkey
         setting_id="s-1", payload={"value": "secret-one"}, tier="audited", org=ORG,
     )
     assert _member_reads(loc1, alice_kem) == {"value": "secret-one"}
-    g1_state = next(iter(cache.secrets))  # the current generation Alice minted
+    provision = _admission_dashboard(monkeypatch, world, alice, cache)
 
     # 4. NOW invite Bob, after the secret already exists. Enroll + provision him
-    #    the current head (expansion).
+    #    the current head (expansion) through the admission helper.
     bob = world.admit(seed_index=40)
     bob_kem = world.principals[bob.public_hex]["kem_private"]
-    with KeyControlStore(_scoped_db(TEST_SET, ORG)) as kc:
-        kc.accept_credential(world.principals[bob.public_hex]["credential"])
-    _provision(world, alice, world.principals[bob.public_hex]["credential"], cache, g1_state)
+    _publish(world, bob)
+    assert _member_reads(loc1, bob_kem) is None, "admitted but not yet provisioned"
+    assert provision() == 1
 
     # 5. Bob — who joined AFTER it was vaulted — can read the existing secret.
     assert _member_reads(loc1, bob_kem) == {"value": "secret-one"}, (
@@ -229,3 +230,67 @@ def test_a_kicked_out_member_cannot_read_a_rewritten_org_secret(tmp_path, monkey
         "the new generation was granted to their stored credential instead of "
         "only to current members"
     )
+
+
+def _founded(tmp_path, monkeypatch):
+    monkeypatch.setenv("AUTONOMY_DATA_ROOT", str(tmp_path))
+    monkeypatch.setenv("AUTONOMY_ORGS_DIR", str(tmp_path / "orgs"))
+    (tmp_path / "orgs").mkdir(parents=True, exist_ok=True)
+    world = World(member_count=1)
+    alice = world.member(0)
+    _publish(world, alice)
+    cache = VaultKeyCache()
+    seal = build_vault_sealer(cache, lambda org: alice, _ledger_provider(world))
+    return world, alice, cache, seal
+
+
+def _write(seal, setting_id, value):
+    return seal(
+        set_id=TEST_SET, schema_revision=1, key="github.token",
+        setting_id=setting_id, payload={"value": value}, tier="audited", org=ORG,
+    )
+
+
+def test_m3_a_member_admitted_before_a_write_reads_it(tmp_path, monkeypatch):
+    """M3: admitted (and provisioned) first, then a secret is written."""
+    world, alice, cache, seal = _founded(tmp_path, monkeypatch)
+    _write(seal, "s-0", "founding")  # the organization's first generation
+    provision = _admission_dashboard(monkeypatch, world, alice, cache)
+
+    bob = world.admit(seed_index=40)
+    bob_kem = world.principals[bob.public_hex]["kem_private"]
+    _publish(world, bob)
+    assert provision() == 1
+    assert provision() == 0, "a provisioned member is not granted twice"
+
+    loc = _write(seal, "s-1", "after-admission")
+    assert _member_reads(loc, bob_kem) == {"value": "after-admission"}
+
+
+def test_m8_a_readmitted_member_reads_generations_minted_while_removed(tmp_path, monkeypatch):
+    """M8, FULL history: re-admission grants the current head, whose bridges
+    reach every ancestor, including the generation minted while removed."""
+    world, alice, cache, seal = _founded(tmp_path, monkeypatch)
+    loc1 = _write(seal, "s-1", "before-removal")
+    provision = _admission_dashboard(monkeypatch, world, alice, cache)
+
+    bob = world.admit(seed_index=40)
+    bob_kem = world.principals[bob.public_hex]["kem_private"]
+    _publish(world, bob)
+    assert provision() == 1
+
+    world.remove(bob)
+    loc2 = _write(seal, "s-2", "while-removed")  # mints a generation Bob is not granted
+    assert _member_reads(loc2, bob_kem) is None
+    assert provision() == 0, "a removed member is not provisioned"
+
+    # Re-admit the SAME persona with a fresh invite and claim.
+    invite_key = type(bob).generate()
+    invite_id = world.sim.invite(world.sim.root, "member", invite_key=invite_key)
+    world.claims[bob.public_hex] = world.sim.claim(invite_id, invite_key, bob)
+    assert provision() == 1
+
+    assert _member_reads(loc1, bob_kem) == {"value": "before-removal"}
+    assert _member_reads(loc2, bob_kem) == {"value": "while-removed"}
+    loc3 = _write(seal, "s-3", "after-readmission")
+    assert _member_reads(loc3, bob_kem) == {"value": "after-readmission"}

@@ -233,6 +233,10 @@ def admit(org: str, event_wire) -> dict:
         store.refresh_projections()
         _project_member(org, claim.payload)
         genesis_id = store.ledger.genesis_id
+    # Admission grants the newcomer the organization's existing generations
+    # (graph://52d41773-fb9 §5.5); without a delegate here, sign-in repairs it.
+    from tools.dashboard.unlock_routes import provision_organization_members
+    provision_organization_members(org)
     from tools.dashboard import membership_checkpoint as cp
     checkpoint = cp.publish_after_membership_change(org)
     out = {
