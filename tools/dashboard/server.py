@@ -185,7 +185,6 @@ from tools.dashboard import org_membership_routes
 from tools.dashboard import org_runners
 from tools.dashboard import remote_api
 from tools.dashboard import beads_home  # noqa: E402
-from tools.dashboard import restricted_sets
 from tools.dashboard import vaulted_reads
 from tools.dashboard import web_push, web_push_routes
 from tools.dashboard import image_build_worker
@@ -24111,14 +24110,14 @@ routes = [
     Route("/api/graph/tree", api_graph_tree, methods=["GET"]),
     # Settings primitive (graph://0d3f750f-f9c). Routes ordered specific → generic.
     Route("/api/graph/sets", api_graph_set_ids, methods=["GET"]),
-    Route("/api/graph/setting-resolve/{value}", vaulted_reads.guard_read(restricted_sets.guard_read(api_graph_setting_resolve)), methods=["GET"]),
-    Route("/api/graph/settings/{set_id}/{key}/chain", vaulted_reads.guard_read(restricted_sets.guard_read(api_graph_settings_chain)), methods=["GET"]),
-    Route("/api/graph/settings/{set_id}/{key}/check", vaulted_reads.guard_read(restricted_sets.guard_read(api_graph_settings_check)), methods=["GET"]),
+    Route("/api/graph/setting-resolve/{value}", vaulted_reads.guard_read(api_graph_setting_resolve), methods=["GET"]),
+    Route("/api/graph/settings/{set_id}/{key}/chain", vaulted_reads.guard_read(api_graph_settings_chain), methods=["GET"]),
+    Route("/api/graph/settings/{set_id}/{key}/check", vaulted_reads.guard_read(api_graph_settings_check), methods=["GET"]),
     # Before {set_id}/{key}, or "contested" would be captured as a key.
-    Route("/api/graph/settings/{set_id}/contested", vaulted_reads.guard_read(restricted_sets.guard_read(api_graph_settings_contested)), methods=["GET"]),
-    Route("/api/graph/settings/{set_id}/{key}", vaulted_reads.guard_read(restricted_sets.guard_read(api_graph_settings_get_by_key)), methods=["GET"]),
+    Route("/api/graph/settings/{set_id}/contested", vaulted_reads.guard_read(api_graph_settings_contested), methods=["GET"]),
+    Route("/api/graph/settings/{set_id}/{key}", vaulted_reads.guard_read(api_graph_settings_get_by_key), methods=["GET"]),
     Route("/api/graph/settings/{set_id}/migrate", api_graph_settings_migrate, methods=["POST"]),
-    Route("/api/graph/settings/{set_id}", vaulted_reads.guard_read(restricted_sets.guard_read(api_graph_settings_list)), methods=["GET"]),
+    Route("/api/graph/settings/{set_id}", vaulted_reads.guard_read(api_graph_settings_list), methods=["GET"]),
     Route("/api/graph/setting", api_graph_setting_create, methods=["POST"]),
     Route("/api/graph/setting/{id}/override", api_graph_setting_override, methods=["POST"]),
     Route("/api/graph/setting/{id}/exclude", api_graph_setting_exclude, methods=["POST"]),
@@ -24127,7 +24126,7 @@ routes = [
     Route("/api/graph/source/{id}/promote", api_graph_source_promote, methods=["POST"]),
     Route("/api/graph/setting/{id}/deprecate", api_graph_setting_deprecate, methods=["POST"]),
     Route("/api/graph/setting/{id}/undeprecate", api_graph_setting_undeprecate, methods=["POST"]),
-    Route("/api/graph/setting/{id}", vaulted_reads.guard_read(restricted_sets.guard_read(api_graph_setting_get)), methods=["GET"]),
+    Route("/api/graph/setting/{id}", vaulted_reads.guard_read(api_graph_setting_get), methods=["GET"]),
     Route("/api/graph/setting/{id}", api_graph_setting_delete, methods=["DELETE"]),
     Route("/api/agent-actions/dispatch", api_agent_action_dispatch, methods=["POST"]),
     Route("/api/graph/{id}", api_graph_resolve),

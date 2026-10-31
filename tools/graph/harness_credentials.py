@@ -359,18 +359,14 @@ def _remove(row_id: str, org: str | None = None) -> None:
 # ── reading ──────────────────────────────────────────────────
 
 
-#: What the dashboard's settings routes return in place of a credential a
-#: caller may not read (tools.dashboard.restricted_sets.REDACTED).
-_REDACTED = {"value": "[redacted]"}
-
-
 def _payload(row: Any) -> dict[str, Any] | None:
-    """The row's opened payload, or None when it did not open -- a vault
-    refusal, or the routes' redaction marker, which is never a credential."""
+    """The row's opened payload, or None when it did not open: a vault
+    refusal, or a vaulted row read through the settings routes, which carry
+    no payload (auto-u0q28)."""
     if getattr(row, "vault_error", None) is not None:
         return None
     payload = getattr(row, "payload", None)
-    if not isinstance(payload, dict) or payload == _REDACTED:
+    if not isinstance(payload, dict):
         return None
     return payload
 

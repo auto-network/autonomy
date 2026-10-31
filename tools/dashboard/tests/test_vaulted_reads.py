@@ -14,7 +14,7 @@ from starlette.applications import Starlette
 from starlette.middleware import Middleware
 from starlette.testclient import TestClient
 
-from tools.dashboard import restricted_sets, unlock_routes, vaulted_reads
+from tools.dashboard import unlock_routes, vaulted_reads
 from tools.dashboard.tests.test_remote_api_authority import OPERATOR, Principal, _org
 from tools.graph.schemas.harness_account import (
     ORG_HARNESS_ACCOUNT_SET_ID as PUBLIC,
@@ -123,12 +123,6 @@ def test_a_session_may_add_replace_or_remove_a_shared_account(client, method, pa
         assert client.writes == [expected]
 
 
-def test_redaction_hides_the_credential_and_leaves_the_public_row():
-    out = restricted_sets.redact({"members": ROWS})
-    assert out["members"][0]["payload"] == {"value": "[redacted]"}
-    assert out["members"][1]["payload"]["alias"] == "team"
-
-
 def test_a_field_merely_named_set_id_does_not_break_withholding():
     schema_row = {"id": "s1", "set_id": "autonomy.schema", "key": "dashboard.plugin-owned-setting#1",
                   "payload": {"type": "object", "properties": {
@@ -136,17 +130,3 @@ def test_a_field_merely_named_set_id_does_not_break_withholding():
     out = vaulted_reads.withhold({"members": [schema_row, ROWS[0]]})
     assert out["members"][0] == schema_row
     assert out["members"][1]["payload"] is None
-
-
-def test_a_field_merely_named_set_id_does_not_break_the_read():
-    """A JSON schema's properties include a field called set_id whose value is
-    a dict (the stored autonomy.schema row dashboard.plugin-owned-setting#1).
-    Looking that dict up raised TypeError and turned every agent's read of the
-    schema set into a 500 (16 times on SJC-2, 2026-10-03/04). It must pass
-    through untouched, and restricted rows beside it must still be redacted."""
-    schema_row = {"id": "s1", "set_id": "autonomy.schema", "key": "dashboard.plugin-owned-setting#1",
-                  "payload": {"type": "object", "properties": {
-                      "set_id": {"description": "set_id of the owned Setting", "type": "string"}}}}
-    out = restricted_sets.redact({"members": [schema_row, ROWS[0]]})
-    assert out["members"][0] == schema_row
-    assert out["members"][1]["payload"] == {"value": "[redacted]"}
