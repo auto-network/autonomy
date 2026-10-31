@@ -17,6 +17,7 @@ import pytest
 from agents.capabilities.github import probe as gp
 from agents.capabilities.github import service as wg
 from agents.workspace_manager import WorktreeState
+from tools.dashboard import gh_broker
 from tools.graph import settings_ops
 from tools.graph.schemas.github_credential import SET_ID
 from tools.graph.schemas.vault_credential import VAULT_AUDITED_SET_ID
@@ -178,13 +179,28 @@ def _row(live: bool) -> WorktreeState:
 
 
 class Recorder:
+    """Stands in for gh: the container path (``service.run_cli``) and the
+    host path (the gh broker's runner, ``gh_broker._run_gh``)."""
+
     def __init__(self, result=("{}", "", 0, False)):
-        self.calls, self.envs, self.result = [], [], result
+        self.calls, self.envs, self.homes, self.result = [], [], [], result
 
     async def run_cli(self, cmd, *, timeout=30, env=None):
         self.calls.append(list(cmd))
         self.envs.append(env)
         return self.result
+
+    def run_gh(self, args, env, cwd, timeout, secrets=()):
+        self.calls.append(["gh", *args])
+        self.envs.append(env)
+        self.homes.append(Path(env["HOME"]).is_dir())
+        out, err, code, timed_out = self.result
+        return code, out.encode(), err, timed_out
+
+    def install(self, monkeypatch):
+        monkeypatch.setattr(wg, "run_cli", self.run_cli)
+        monkeypatch.setattr(gh_broker, "_run_gh", self.run_gh)
+        return self
 
 
 def _sandbox_slug(monkeypatch):
@@ -200,8 +216,7 @@ def test_host_mode_runs_gh_with_the_owners_vault_token(store, monkeypatch):
         _map("autonomy-sandbox", "autonomy:github.token.autonomy-sandbox", "autonomy"),
         _vault("autonomy:github.token.autonomy-sandbox", "autonomy"),
     )
-    rec = Recorder()
-    monkeypatch.setattr(wg, "run_cli", rec.run_cli)
+    rec = Recorder().install(monkeypatch)
 
     result = asyncio.run(wg.source_control_review_read_by_id_v1(
         "auto-x", "sandbox-app", org="autonomy", review_id="1", rows=[_row(False)],
@@ -213,6 +228,27 @@ def test_host_mode_runs_gh_with_the_owners_vault_token(store, monkeypatch):
     assert TOKEN not in repr(result.to_dict())
 
 
+def test_host_mode_gh_gets_the_brokers_environment_only(store, monkeypatch):
+    """Host-mode gh runs as the broker runs it: nothing of the dashboard's
+    environment but PATH, and a temporary HOME removed afterwards."""
+    _sandbox_slug(monkeypatch)
+    store(
+        _map("autonomy-sandbox", "autonomy:github.token.autonomy-sandbox", "autonomy"),
+        _vault("autonomy:github.token.autonomy-sandbox", "autonomy"),
+    )
+    monkeypatch.setenv("DASHBOARD_ONLY_SECRET", "must-not-reach-gh")
+    rec = Recorder().install(monkeypatch)
+
+    asyncio.run(wg.source_control_review_read_by_id_v1(
+        "auto-x", "sandbox-app", org="autonomy", review_id="1", rows=[_row(False)],
+    ))
+
+    [env] = rec.envs
+    assert "DASHBOARD_ONLY_SECRET" not in env
+    assert env["GH_REPO"] == "autonomy-sandbox/sandbox-app"
+    assert rec.homes == [True] and not Path(env["HOME"]).exists()
+
+
 def test_mapped_owner_with_cold_vault_fails_without_container_fallback(store, monkeypatch):
     """A live container holding its own token is not used in place of the
     owner's mapped credential: that would act as an identity nobody chose."""
@@ -221,8 +257,7 @@ def test_mapped_owner_with_cold_vault_fails_without_container_fallback(store, mo
         _map("autonomy-sandbox", "autonomy:github.token.autonomy-sandbox", "autonomy"),
         _cold("autonomy:github.token.autonomy-sandbox", "autonomy"),
     )
-    rec = Recorder()
-    monkeypatch.setattr(wg, "run_cli", rec.run_cli)
+    rec = Recorder().install(monkeypatch)
 
     result = asyncio.run(wg.source_control_review_read_by_id_v1(
         "auto-x", "sandbox-app", org="autonomy", review_id="1", rows=[_row(True)],
@@ -250,8 +285,7 @@ def test_discovery_uses_the_owner_credential(store, monkeypatch):
         _map("anchore", "anchore:github.token", "anchore"),
         _vault("anchore:github.token", "anchore"),
     )
-    rec = Recorder(("[]", "", 0, False))
-    monkeypatch.setattr(wg, "run_cli", rec.run_cli)
+    rec = Recorder(("[]", "", 0, False)).install(monkeypatch)
     stdout, failure = asyncio.run(wg.source_control_repo_reviews_v1(
         "github.com", "anchore/widgets", org="anchore"))
     assert (stdout, failure) == ("[]", None)
@@ -290,8 +324,7 @@ def test_probe_ready_and_rejected(store, monkeypatch):
         _map("anchore", "anchore:github.token", "anchore"),
         _vault("anchore:github.token", "anchore"),
     )
-    rec = Recorder(("Logged in", "", 0, False))
-    monkeypatch.setattr(wg, "run_cli", rec.run_cli)
+    rec = Recorder(("Logged in", "", 0, False)).install(monkeypatch)
     res = asyncio.run(gp.probe_host_v1("anchore", org="anchore"))
     assert res.state == gp.STATE_READY
     assert rec.calls == [["gh", "auth", "status"]]

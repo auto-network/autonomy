@@ -26,7 +26,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import os
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -587,6 +586,39 @@ async def run_cli(
         return "", f"timeout after {timeout}s", -1, True
 
 
+async def run_gh_host(
+    args: list[str],
+    *,
+    token: str,
+    repo_slug: str | None = None,
+    timeout: int = DEFAULT_TIMEOUT_SECONDS,
+) -> tuple[str, str, int, bool]:
+    """Run ``gh`` in the dashboard process with ``token``, through the gh
+    broker's runner (tools/dashboard/gh_broker.py): an environment of
+    nothing of this process's but PATH, an empty temporary HOME, and the
+    token scrubbed from output. Returns ``(stdout, stderr, returncode,
+    timed_out)`` like :func:`run_cli`."""
+    import shutil
+    import tempfile
+
+    from tools.dashboard import gh_broker
+
+    tmp = Path(tempfile.mkdtemp(prefix="gh-host-"))
+    try:
+        env = {**gh_broker._env(tmp, repo_slug or ""), "GH_TOKEN": token}
+        if not repo_slug:
+            env.pop("GH_REPO")
+        try:
+            code, out, err, timed_out = await asyncio.to_thread(
+                gh_broker._run_gh, list(args), env, tmp, timeout, (token,),
+            )
+        except FileNotFoundError as exc:
+            return "", f"executable not found: {exc}", 127, False
+        return out.decode(errors="replace"), err, code, timed_out
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 # ── Row + container resolution ────────────────────────────────────────
 
 
@@ -1064,9 +1096,8 @@ async def _execute_op(
     if token is not None:
         # Host mode: token only in the child env — never argv, never logs.
         cmd = ["gh", *gh_args]
-        host_env = {**os.environ, "GH_TOKEN": token, "GH_PROMPT_DISABLED": "1"}
-        stdout, stderr, exit_code, timed_out = await run_cli(
-            cmd, timeout=timeout, env=host_env,
+        stdout, stderr, exit_code, timed_out = await run_gh_host(
+            gh_args, token=token, repo_slug=repo_slug, timeout=timeout,
         )
     else:
         cmd = ["docker", "exec", container_name, "gh", *gh_args]
@@ -1295,16 +1326,15 @@ async def source_control_repo_reviews_v1(
     except GithubCredentialError as exc:
         logger.info("github discovery: %s", exc)
         return None, FAILURE_NO_HOST_TOKEN
-    cmd = [
-        "gh", "pr", "list",
+    args = [
+        "pr", "list",
         "--repo", repo_slug,
         "--state", "open",
         "--limit", str(limit),
         "--json", DISCOVERY_PR_LIST_FIELDS,
     ]
-    stdout, stderr, exit_code, timed_out = await run_cli(
-        cmd, timeout=timeout,
-        env={**os.environ, "GH_TOKEN": token, "GH_PROMPT_DISABLED": "1"},
+    stdout, stderr, exit_code, timed_out = await run_gh_host(
+        args, token=token, repo_slug=repo_slug, timeout=timeout,
     )
     failure = classify_failure(stdout, stderr, exit_code, timed_out)
     if failure is not None:
@@ -1634,6 +1664,7 @@ __all__ = [
     "classify_failure",
     "classify_rest_failure",
     "run_cli",
+    "run_gh_host",
     "normalize_review_payload",
     "normalize_review_stack",
     "parse_pull_response",

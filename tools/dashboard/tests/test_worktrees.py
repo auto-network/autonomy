@@ -1844,6 +1844,14 @@ class TestGithubHostExecution:
             gh_results=[("{\"number\": 577}", "", 0, False)],
         )
         monkeypatch.setattr(wg, "run_cli", recorder.run_cli)
+        from tools.dashboard import gh_broker
+
+        def run_gh(args, env, cwd, timeout, secrets=()):
+            out, err, code, timed_out = asyncio.run(
+                recorder.run_cli(["gh", *args], timeout=timeout, env=env))
+            return code, out.encode(), err, timed_out
+
+        monkeypatch.setattr(gh_broker, "_run_gh", run_gh)
         monkeypatch.setattr(
             wg, "derive_repo_host_and_slug",
             lambda _p: ("github.com", "anchore/widgets_ng"),
@@ -3034,11 +3042,13 @@ class TestWorktreeMonitorDiscovery:
         from agents.capabilities.github import service as wg
         captured = {}
 
-        async def fake_run(cmd, *, timeout=30, env=None):
-            captured["cmd"] = cmd
-            return "[]", "", 0, False
+        from tools.dashboard import gh_broker
 
-        monkeypatch.setattr(wg, "run_cli", fake_run)
+        def fake_run(args, env, cwd, timeout, secrets=()):
+            captured["cmd"] = ["gh", *args]
+            return 0, b"[]", "", False
+
+        monkeypatch.setattr(gh_broker, "_run_gh", fake_run)
         monkeypatch.setattr(wg, "github_token_for_owner", lambda _o, **_kw: "tok")
         stdout, failure = asyncio.run(
             wg.source_control_repo_reviews_v1("github.com", "anchore/widgets_ng"))

@@ -147,8 +147,6 @@ async def probe_host_v1(
     ``details.error`` says which, naming owner and entry. DEGRADED mirrors
     the container probe's classification of a ``gh`` failure.
     """
-    import os
-
     from tools.graph.schemas.github_credential import SET_ID
     from tools.graph.schemas.vault_credential import VAULT_AUDITED_SET_ID
 
@@ -167,10 +165,8 @@ async def probe_host_v1(
             details={"owner": owner, "org": org,
                      "credential": exc.credential, "error": str(exc)},
         )
-    stdout, stderr, exit_code, timed_out = await service.run_cli(
-        list(PROBE_COMMAND),
-        timeout=timeout,
-        env={**os.environ, "GH_TOKEN": token, "GH_PROMPT_DISABLED": "1"},
+    stdout, stderr, exit_code, timed_out = await service.run_gh_host(
+        list(PROBE_COMMAND)[1:], token=token, timeout=timeout,
     )
     failure = service.classify_failure(stdout, stderr, exit_code, timed_out)
     if failure is None:
