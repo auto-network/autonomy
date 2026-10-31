@@ -121,7 +121,9 @@ def test_bad_crosstalk_is_a_typed_refusal_and_pastes_nothing(fleet, text, refusa
     pasted, *_ = fleet
     reply = asyncio.run(mmc.remote_crosstalk("auto-1", "sjc-2", text,
                                              from_session="auto-1", from_label="x"))
-    assert reply["ok"] is False and reply["refusal"] in (refusal, "request-too-large")
+    # an oversized body may be refused by the transport before the route sees it
+    assert reply["ok"] is False and reply["refusal"] in (refusal, "request-too-large",
+                                                         "remote-body-too-large")
     assert pasted == []
 
 

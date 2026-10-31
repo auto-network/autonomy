@@ -201,6 +201,10 @@ def test_root_unlock_enables_organization_channel_key_write(tmp_path, monkeypatc
         async def reported_failure(request):
             return JSONResponse({"ok": True})
 
+        async def personal_persona_binding(request):
+            # The personal identity row is outside this scenario (a fixture below).
+            return JSONResponse({"ok": True, "changed": True})
+
         from tools.dashboard import membership_checkpoint as cp
         from tools.network.ledger.membership_commitment import validate_checkpoint
         checkpoints = []
@@ -224,6 +228,7 @@ def test_root_unlock_enables_organization_channel_key_write(tmp_path, monkeypatc
             Route("/api/network/unlock-report", network_routes.post_unlock_maintenance_report, methods=["POST"]),
             Route("/api/network/membership-checkpoint", registry_acceptance, methods=["POST"]),
             Route("/api/identity/unlock/vault-keys", unlock_routes.post_unlock_vault_keys, methods=["POST"]),
+            Route("/api/identity/personal-persona", personal_persona_binding, methods=["POST"]),
         ])
         from tools.graph.schemas.network_identity import (
             NETWORK_BINDING_SET_ID, NETWORK_BINDING_REVISION,

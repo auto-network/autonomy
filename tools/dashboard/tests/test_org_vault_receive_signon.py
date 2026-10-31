@@ -86,6 +86,8 @@ def _receiver():
             Route('/api/identity/unlock/vault-keys', scenario.unlock_routes.post_unlock_vault_keys, methods=['POST']),
             Route('/api/network/unlock-report', report, methods=['POST']),
             Route('/api/identity/ceremony-error', report, methods=['POST']),
+            # The personal identity row is a fixture here (_personal_member above).
+            Route('/api/identity/personal-persona', report, methods=['POST']),
             Route('/api/network/membership-checkpoint', unexpected_checkpoint, methods=['POST']),
         ])
         with pytest.MonkeyPatch.context() as delivery:

@@ -390,6 +390,8 @@ def status_api(monkeypatch):
 
     monkeypatch.setattr(service_status, "service_status", fake_status)
     monkeypatch.setattr(service_status, "refresh_service", fake_refresh)
+    # No link targets any session here, so an organization session owns none.
+    monkeypatch.setattr(service_publication, "_target_member_by_key", lambda org, key: None)
     app = Starlette(
         routes=[
             Route("/api/network/service-targets/{reservation_id}/status",
