@@ -10,11 +10,17 @@ import {
   bytesToHex,
   canonicalJson,
   domainBytes,
+  hexToBytes,
 } from './primitives.js';
 
 const EVENT_DOMAIN = 'autonomy.ledger.event.v1\n';
 const EVENT_VERSION = 1;
 const PERSONA_SALT = 'autonomy.identity.persona.v1';
+// Mirrors of tools/network/idkit/persona.py (auto-r2lpw.16): the personal
+// store's fixed genesis id domain and the root-signed persona binding.
+const PERSONAL_SCOPE_DOMAIN = 'autonomy/personal-scope/v1';
+const PERSONAL_PERSONA_BINDING_DOMAIN = 'autonomy.identity.personal-persona-binding.v1\n';
+const PERSONAL_PERSONA_BINDING_VERSION = 1;
 const PKCS8_ED25519_PREFIX = [
   0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06,
   0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20,
@@ -246,11 +252,55 @@ async function derivePersona(personalRootSeed, genesisId) {
   }
 }
 
+// sha256(PERSONAL_SCOPE_DOMAIN || root_pub bytes), 64 lowercase hex: the
+// personal store's genesis id. No ledger event carries it.
+async function personalGenesisId(rootPubHex) {
+  requireLowerHex(rootPubHex, 64, 'rootPub');
+  const domain = textEncoder.encode(PERSONAL_SCOPE_DOMAIN);
+  const pub = hexToBytes(rootPubHex);
+  const input = new Uint8Array(domain.length + pub.length);
+  input.set(domain, 0);
+  input.set(pub, domain.length);
+  return bytesToHex(new Uint8Array(await webCrypto.subtle.digest('SHA-256', input)));
+}
+
+// persona_personal: derivePersona over the personal genesis id of the
+// seed's OWN public key, so the two can never come from different roots.
+async function derivePersonalPersona(personalRootSeed) {
+  const seed = new Uint8Array(personalRootSeed);
+  try {
+    if (seed.length !== 32) {
+      throw new Error('personalRootSeed must be exactly 32 raw bytes');
+    }
+    const root = await importDerivedPersonaKey(seed);
+    return await derivePersona(seed, await personalGenesisId(root.publicHex));
+  } finally {
+    seed.fill(0);
+  }
+}
+
+// The exact bytes the personal root signs to bind persona_personal.
+async function personalPersonaBindingInput(rootPubHex, personaPubHex) {
+  requireLowerHex(personaPubHex, 64, 'personaPub');
+  return domainBytes(
+    PERSONAL_PERSONA_BINDING_DOMAIN,
+    canonicalJson({
+      v: PERSONAL_PERSONA_BINDING_VERSION,
+      root_pub: rootPubHex,
+      genesis_id: await personalGenesisId(rootPubHex),
+      persona_pub: personaPubHex,
+    }),
+  );
+}
+
 export {
   buildEvent,
   derivePersona,
+  derivePersonalPersona,
   eventId,
   importDerivedPersonaKey,
+  personalGenesisId,
+  personalPersonaBindingInput,
   signEvent,
   signingInput,
 };

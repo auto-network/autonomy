@@ -190,6 +190,23 @@ class PersonalIdentityV1(SettingSchema):
         required=False,
         description="ISO-8601 UTC timestamp of the last re-arm, if any.",
     )
+    persona_pub: str = field(
+        required=False,
+        description=(
+            "Public key of persona_personal, the persona the personal store "
+            "signs persona-required writes with (64 lowercase hex; "
+            "auto-r2lpw.16). Derived from the root seed, so a verifier "
+            "holding only root_pub learns it from persona_binding_sig."
+        ),
+    )
+    persona_binding_sig: str = field(
+        required=False,
+        description=(
+            "The root's signature binding persona_pub "
+            "(tools.network.idkit.personal_persona_binding_input; 128 "
+            "lowercase hex). Present exactly when persona_pub is."
+        ),
+    )
 
     @classmethod
     def validate(cls, payload: Any) -> None:
@@ -264,6 +281,29 @@ class PersonalIdentityV1(SettingSchema):
                     f"{cls.__name__}: 'root_pub' does not match the armor's "
                     "enclosed public key"
                 )
+
+        if ("persona_pub" in payload) != ("persona_binding_sig" in payload):
+            raise SchemaValidationError(
+                f"{cls.__name__}: 'persona_pub' and 'persona_binding_sig' "
+                "are written together or not at all"
+            )
+        if "persona_pub" in payload:
+            persona_pub = _require_str(payload, "persona_pub", cls.__name__,
+                                       max_len=PERSONAL_PUB_HEX_LEN)
+            signature = _require_str(payload, "persona_binding_sig", cls.__name__,
+                                     max_len=2 * PERSONAL_PUB_HEX_LEN)
+            from tools.network.idkit import verify_personal_persona_binding
+            from tools.network.idkit.errors import IdkitError
+
+            try:
+                verify_personal_persona_binding(
+                    armor_data["root_pub"], persona_pub, signature,
+                )
+            except IdkitError as e:
+                raise SchemaValidationError(
+                    f"{cls.__name__}: 'persona_binding_sig' is not the root's "
+                    f"binding of 'persona_pub': {e}"
+                ) from e
 
         _require_str(payload, "display_name", cls.__name__, max_len=120)
         _require_iso_ts(payload, "created_at", cls.__name__)

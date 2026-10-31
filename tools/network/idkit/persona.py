@@ -17,13 +17,15 @@ and organization, unlinkable across organizations.
 
 from __future__ import annotations
 
+import hashlib
 import os
 
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
+from .canonical import canonical_json
 from .errors import MalformedError
-from .keys import KeyPair, _decode_hex
+from .keys import KeyPair, _decode_hex, verify_signature
 
 #: Versioned HKDF domain separator — frozen; changing it re-keys every persona.
 PERSONA_SALT = b"autonomy.identity.persona.v1"
@@ -47,6 +49,16 @@ MACHINE_KEY_SALT = b"autonomy.identity.machine.v1"
 #: Changing it re-keys every serving machine.
 SERVING_MACHINE_KEY_SALT = b"autonomy.identity.serving-machine.v1"
 PERSONA_SEED_LEN = 32
+#: Domain of the fixed PERSONAL genesis id (graph://52d41773-fb9 §12 item 3).
+#: The personal store has no ledger, so no genesis event: its genesis id is
+#: ``sha256(PERSONAL_SCOPE_DOMAIN || root_pub bytes)`` instead. Frozen —
+#: changing it re-keys every personal persona.
+PERSONAL_SCOPE_DOMAIN = b"autonomy/personal-scope/v1"
+#: Domain of the root-signed statement binding ``persona_personal`` to the
+#: root (auto-r2lpw.16 option A). A verifier holds only ``root_pub`` and so
+#: cannot derive the persona's public key; the root says it instead. Frozen.
+PERSONAL_PERSONA_BINDING_DOMAIN = b"autonomy.identity.personal-persona-binding.v1\n"
+PERSONAL_PERSONA_BINDING_VERSION = 1
 
 _GENESIS_ID_HEX_LEN = 64  # SHA-256 hexdigest
 _MACHINE_ID_HEX_LEN = 64  # 256-bit random machine identifier
@@ -74,6 +86,67 @@ def derive_persona(personal_root_seed: bytes, genesis_id: str) -> KeyPair:
         info=genesis_id.encode("ascii"),
     ).derive(personal_root_seed)
     return KeyPair.from_private_hex(derived.hex())
+
+
+def personal_genesis_id(root_pub: str) -> str:
+    """The personal store's fixed genesis id for the root key *root_pub*.
+
+    ``sha256(PERSONAL_SCOPE_DOMAIN || bytes.fromhex(root_pub))`` as 64
+    lowercase hex — the shape :func:`derive_persona` requires. No ledger event
+    carries it: it is a function of the root public key alone, so a
+    personal-root rotation changes it, and with it the personal persona.
+    *root_pub* is the 64-lowercase-hex raw Ed25519 public key; raises
+    :class:`MalformedError` on anything else.
+    """
+    raw = _decode_hex(root_pub, _GENESIS_ID_HEX_LEN, "root_pub")
+    return hashlib.sha256(PERSONAL_SCOPE_DOMAIN + raw).hexdigest()
+
+
+def derive_personal_persona(personal_root_seed: bytes) -> KeyPair:
+    """``persona_personal``: the persona the personal store signs with.
+
+    ``derive_persona(seed, personal_genesis_id(root_pub))`` where *root_pub*
+    is the public half of *personal_root_seed* itself, so the genesis id can
+    never be computed from a different root than the persona.
+    """
+    if not isinstance(personal_root_seed, bytes) or len(personal_root_seed) != PERSONA_SEED_LEN:
+        raise MalformedError(
+            f"personal_root_seed must be exactly {PERSONA_SEED_LEN} raw bytes"
+        )
+    root_pub = KeyPair.from_private_hex(personal_root_seed.hex()).public_hex
+    return derive_persona(personal_root_seed, personal_genesis_id(root_pub))
+
+
+def personal_persona_binding_input(root_pub: str, persona_pub: str) -> bytes:
+    """The exact bytes the personal root signs to name ``persona_personal``.
+
+    ``PERSONAL_PERSONA_BINDING_DOMAIN || canonical_json({v, root_pub,
+    genesis_id, persona_pub})`` with ``genesis_id = personal_genesis_id(
+    root_pub)``. The statement carries no time and no sequence: it is true
+    for as long as *root_pub* is the root, and a root rotation retires it by
+    changing ``root_pub`` (nothing to revoke).
+    """
+    _decode_hex(persona_pub, _GENESIS_ID_HEX_LEN, "persona_pub")
+    return PERSONAL_PERSONA_BINDING_DOMAIN + canonical_json({
+        "v": PERSONAL_PERSONA_BINDING_VERSION,
+        "root_pub": root_pub,
+        "genesis_id": personal_genesis_id(root_pub),
+        "persona_pub": persona_pub,
+    })
+
+
+def sign_personal_persona_binding(root: KeyPair, persona_pub: str) -> str:
+    """The root's signature (hex) over :func:`personal_persona_binding_input`."""
+    return root.sign_hex(personal_persona_binding_input(root.public_hex, persona_pub))
+
+
+def verify_personal_persona_binding(root_pub: str, persona_pub: str, signature: str) -> None:
+    """Raise unless *signature* is *root_pub*'s binding of *persona_pub*.
+
+    :class:`~.errors.SignatureError` on a signature that does not verify,
+    :class:`MalformedError` on malformed inputs.
+    """
+    verify_signature(root_pub, signature, personal_persona_binding_input(root_pub, persona_pub))
 
 
 def derive_machine_key(personal_root_seed: bytes, machine_id: str) -> KeyPair:

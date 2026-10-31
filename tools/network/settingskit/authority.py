@@ -16,10 +16,13 @@ signer check against a cached fold is microseconds. Measured in
 
 from __future__ import annotations
 
+import logging
 import sqlite3
 from typing import Optional
 
 from tools.network.settingskit.boundary import SignerVerdict, check_signer
+
+logger = logging.getLogger(__name__)
 
 LEDGER_EVENT_SET_ID = "autonomy.org.ledger-event"
 
@@ -79,18 +82,56 @@ def ledger_depth(conn: sqlite3.Connection) -> tuple:
     return (int(row[0] or 0), row[1])
 
 
+def _is_personal_store(conn: sqlite3.Connection) -> bool:
+    """Whether *conn*'s store is the operator's personal store, judged by
+    the store's own name exactly as ``materialize.store_is_organization``
+    judges it — never by a genesis (the personal store still carries the
+    leftover rows of the August personal ledger)."""
+    from pathlib import Path
+
+    for _seq, name, path in conn.execute("PRAGMA database_list"):
+        if name == "main":
+            return bool(path) and Path(str(path)).stem == "personal"
+    return False   # pragma: no cover
+
+
+def personal_store_view():
+    """The synthesized one-member authority of the personal store, from the
+    operator's personal identity row (auto-r2lpw.16), or None when the row
+    is absent or carries no persona binding that verifies against its
+    ``root_pub``."""
+    from tools.network.settingskit.personal import personal_view_from_identity
+
+    try:
+        from tools.dashboard.personal_profile import personal_identity_member
+
+        member = personal_identity_member()
+    except Exception:
+        logger.warning("personal authority: the personal identity is unreadable", exc_info=True)
+        return None
+    return personal_view_from_identity(member.payload if member is not None else None)
+
+
 def store_fold(conn: sqlite3.Connection):
-    """The fold of the organization ledger held in *conn*'s store, or None
-    when the store holds no ledger (unfounded, or a personal/machine store).
-    Rebuilt only when :func:`ledger_depth` changes; otherwise the cached
-    state is returned untouched. A ledger that cannot be ingested (a
-    malformed or orphaned event row) folds as None, so every signed row is
-    parked rather than judged against a partial authority."""
+    """The authority *conn*'s store judges signed rows against, or None.
+
+    For an organization store, the fold of its ledger, None when it holds
+    none (unfounded, or the machine store). Rebuilt only when
+    :func:`ledger_depth` changes; otherwise the cached state is returned
+    untouched. A ledger that cannot be ingested (a malformed or orphaned
+    event row) folds as None, so every signed row is parked rather than
+    judged against a partial authority.
+
+    For the personal store, which has no ledger, the synthesized one-member
+    view of :func:`personal_store_view`, read afresh on every call: it is
+    one owned read, and a re-armed identity takes effect at once."""
     from tools.network.ledger import Event, Ledger, fold
     from tools.network.ledger.settings_bridge import read_event_wires
 
     from tools.network.clock import SETTINGS_AUTHORITY_FOLD_WINDOW_MS, now_ms
 
+    if _is_personal_store(conn):
+        return personal_store_view()
     depth = ledger_depth(conn)
     path = _store_path(conn)
     now = now_ms()
