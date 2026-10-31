@@ -8,16 +8,16 @@ ref advertisement refreshes the managed clone of that repository through the
 launch-time fetch (``workspace_manager._ensure_managed_clone_locked``) with
 the owner's token, as fetch-origin does, then serves it as GitHub would:
 ``refs/remotes/origin/*`` advertised as ``refs/heads/*``, origin's HEAD as
-HEAD, tags as they are. Every other ref of the clone (session branches, the
-local default branch) is hidden from both the advertisement and the
-reachability check for wanted commits. Push is never served.
+HEAD, tags as they are; the clone's other refs (session branches, the local
+default branch) are left out of the advertisement. A wanted commit may be any
+commit the clone's refs reach, so a session can fetch another session's
+unpushed commit by id. Push is never served.
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
-import re
 import subprocess
 from pathlib import Path
 
@@ -26,11 +26,8 @@ from tools.dashboard.push_signed import Refused, _git, _NET_TIMEOUT_S
 from tools.dashboard.fetch_origin import FetchError
 
 ORIGIN = b"refs/remotes/origin/"
-_SHA = re.compile(r"[0-9a-f]{40}")
-#: upload-pack sees only GitHub's refs, and accepts a wanted commit reachable from them.
-SERVE = ("-c", "uploadpack.hideRefs=refs/", "-c", "uploadpack.hideRefs=!refs/tags/",
-         "-c", "uploadpack.hideRefs=!refs/remotes/origin/", "-c", "uploadpack.hideRefs=HEAD",
-         "-c", "uploadpack.allowReachableSHA1InWant=true")
+#: A wanted commit may be any commit the clone's refs reach, not only a tip.
+SERVE = ("-c", "uploadpack.allowReachableSHA1InWant=true")
 
 
 def clone_for(owner: str, repo: str, org: str | None, *, refresh: bool, token_for=None,
@@ -73,18 +70,6 @@ def _lines(raw: bytes):
     while i + 4 <= len(raw) and (n := int(raw[i:i + 4], 16)):
         yield raw[i + 4:i + n].rstrip(b"\n")
         i += n
-
-
-def check_wants(clone: Path, body: bytes) -> None:
-    """Refuse a request wanting a commit GitHub's refs do not reach. upload-pack's
-    own reachability check also counts hidden refs (git 2.43), so it would hand
-    out another session's unpushed commits by hash."""
-    wants = [line.split()[1].decode() for line in _lines(body) if line.startswith(b"want ")]
-    if not all(_SHA.fullmatch(w) for w in wants):
-        raise Refused("a want is not a full commit id")
-    rc, unreached, _ = _git(clone, "rev-list", *wants, "--not", "--remotes=origin", "--tags")
-    if rc or unreached:
-        raise Refused("a wanted commit is not on GitHub's branches or tags")
 
 
 def advertisement(clone: Path) -> bytes:

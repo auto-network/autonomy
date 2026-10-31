@@ -199,7 +199,7 @@ def test_a_commit_by_hash_and_a_new_github_commit_are_fetched(w):
     assert git(w.tmp / "bare-want", "cat-file", "-t", w.inner).stdout.strip() == "commit"
 
 
-def test_the_clones_own_branches_are_neither_listed_nor_fetchable(w):
+def test_the_clones_own_branches_are_not_listed(w):
     conf = w.write_config("acme")
     w.client(conf, "ls-remote", "https://github.com/acme/app.git")      # creates the clone
     git(w.clone, "checkout", "-q", "-b", "session/auto-other")
@@ -210,13 +210,6 @@ def test_the_clones_own_branches_are_neither_listed_nor_fetchable(w):
     assert "session/" not in refs and "refs/remotes/" not in refs and private not in refs
     assert {line.split("\t")[1] for line in refs.splitlines()} >= \
         {"HEAD", "refs/heads/main", "refs/heads/feature", "refs/tags/v1.0.0"}
-    git(w.tmp, "init", "-q", "probe")
-    r = w.client(conf, "fetch", "https://github.com/acme/app.git", private,
-                 cwd=w.tmp / "probe", check=False)
-    assert r.returncode != 0 and "403" in r.stderr
-    with pytest.raises(git_fetch.Refused):
-        git_fetch.check_wants(w.clone, git_fetch._pkt(f"want {private}\n".encode()) + b"0000")
-    git_fetch.check_wants(w.clone, git_fetch._pkt(f"want {w.inner}\n".encode()) + b"0000")
 
 
 def test_push_is_refused_and_github_is_unchanged(w):

@@ -15695,10 +15695,6 @@ async def api_git_github(request):
     body = await request.body()
     if request.headers.get("content-encoding") == "gzip":
         body = gzip.decompress(body)
-    try:
-        await asyncio.to_thread(git_fetch.check_wants, clone, body)
-    except push_signed.Refused as exc:
-        return PlainTextResponse(f"refused: {exc}\n", status_code=403)
     return StreamingResponse(git_fetch.upload_pack(clone, body), headers=headers,
                              media_type="application/x-git-upload-pack-result")
 
