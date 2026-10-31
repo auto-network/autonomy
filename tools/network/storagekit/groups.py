@@ -19,19 +19,27 @@ Write-authority is the admission predicate (design Decision 3): version
 one implements ``admin-set`` — only a charter-declared admin's signature
 makes a valid add/remove; anyone else's record "is simply not a valid
 group event" and is skipped at replay, never applied. Content
-decryption is the grant set: :func:`group_member_credentials` mirrors
-``_current_member_credentials`` (``tools/vault/key_sealer.py``) so the
-generation/grant/re-mint machinery is unchanged — only the recipient
-set differs (design Decision 2, the single seam).
+decryption is the grant set: a group is an :class:`Audience` like the
+organization, so the generation/grant/re-mint machinery is unchanged —
+only the recipient set, the storage domain and the domain's loss heads
+differ (design Decision 2, the single seam).
+
+The records live on the organization ledger as ``group.charter``,
+``group.add`` and ``group.remove`` events (decision note
+``graph://52d41773-fb9`` §7.1). The fold verifies them with this module
+and adds what a record cannot carry — that its author, and a charter's
+admins, are current organization members in the event's causal ancestry
+— and exposes each group's membership and loss heads
+(``FoldState.groups``, ``FoldState.group_members``).
 
 Version-one boundaries, each deliberate:
 
-- ``public`` visibility only: the log lives beside the org's data and
-  the parent roster check runs centrally at replay. The ``private``
+- ``public`` visibility only: the log lives on the organization ledger
+  and the parent roster check runs centrally at replay. The ``private``
   placement (log sealed to members) changes storage, not this fold.
-- Charter acceptance requires the author to be a current organization
-  member. The delegated group-creation capability (charter auditable
-  against an org-root cert) is the tightening tracked by auto-tjd1c.
+- Any current organization member may charter. The delegated
+  group-creation capability (charter auditable against an org-root
+  cert) is the tightening tracked by auto-tjd1c.
 - Persona references intersect on the members' CURRENT keys as the
   parent fold reports them. Following a ``member.rekey`` lineage from a
   charter-era key to its successor is a documented follow-up; nothing
@@ -46,7 +54,7 @@ from tools.network.idkit import KeyPair, canonical_json
 from tools.network.idkit import verify_signature as idkit_verify_signature
 from tools.network.idkit.errors import IdkitError
 
-from .credentials import domain_member_keys, select_current_credential
+from .credentials import domain_member_keys
 from .errors import MalformedRecordError, RecordSignatureError
 from .records import record_id, signing_input
 
@@ -90,6 +98,7 @@ class GroupCharter:
     version: int
     group_id: str
     name: str
+    description: str
     visibility: str
     admission: str
     admins: tuple
@@ -103,6 +112,7 @@ class GroupCharter:
             "version": self.version,
             "group_id": self.group_id,
             "name": self.name,
+            "description": self.description,
             "visibility": self.visibility,
             "admission": self.admission,
             "admins": list(self.admins),
@@ -170,6 +180,7 @@ def create_charter(
     admins,
     initial_members,
     created_hlc,
+    description: str = "",
 ) -> GroupCharter:
     _require_hex(group_id, _ID_HEX_LEN, "group_id")
     admins = tuple(admins)
@@ -180,10 +191,13 @@ def create_charter(
         _require_hex(key, _KEY_HEX_LEN, "persona key")
     if not isinstance(name, str) or not name:
         raise MalformedRecordError("charter name must be a non-empty string")
+    if not isinstance(description, str):
+        raise MalformedRecordError("charter description must be a string")
     unsigned = GroupCharter(
         version=GROUP_VERSION,
         group_id=group_id,
         name=name,
+        description=description,
         visibility="public",
         admission="admin-set",
         admins=admins,
@@ -243,25 +257,15 @@ def verify_charter(charter: GroupCharter) -> None:
         raise RecordSignatureError("charter signature does not verify") from exc
 
 
-def accept_charter(fold, charter: GroupCharter) -> None:
-    """Version-one chartering authority: a current organization member.
-
-    The delegated group-creation capability (an org-root cert making
-    every charter auditable) is the tracked tightening; until it lands,
-    a charter from outside the organization is refused here.
-    """
-    verify_charter(charter)
-    if charter.author not in domain_member_keys(fold):
-        raise RecordSignatureError("charter author is not a current organization member")
-
-
-def _event_valid(charter: GroupCharter, event: GroupEvent) -> bool:
+def event_valid(charter: GroupCharter, event: GroupEvent) -> bool:
     """The admission predicate: is this record a group event at all?
 
     A failing record is not an error to surface — it is simply not a
     valid group event (design Decision 3) and replay skips it. Malformed
     shapes, wrong-group or wrong-charter records, non-admin authors, and
-    bad signatures all land here.
+    bad signatures all land here. That the author is still a current
+    organization member is the ledger fold's half of the check: it needs
+    the event's causal ancestry, which a record alone does not carry.
     """
     try:
         if event.version != GROUP_VERSION or event.op not in _OPS:
@@ -291,7 +295,7 @@ def replay_group(charter: GroupCharter, events) -> frozenset:
     """
     verify_charter(charter)
     members = set(charter.initial_members)
-    valid = [e for e in events if _event_valid(charter, e)]
+    valid = [e for e in events if event_valid(charter, e)]
     valid.sort(key=lambda e: (tuple(e.hlc), _OP_RANK[e.op], e.event_id))
     for event in valid:
         if event.op == "add":
@@ -304,24 +308,6 @@ def replay_group(charter: GroupCharter, events) -> frozenset:
 def group_member_keys(fold, charter: GroupCharter, events) -> frozenset:
     """Effective membership: the derived fold's defining intersection."""
     return replay_group(charter, events) & domain_member_keys(fold)
-
-
-def group_member_credentials(fold, charter, events, key_control, authority_ancestry) -> tuple:
-    """The grant recipients a GROUP mint seals to — the single seam.
-
-    Mirrors ``_current_member_credentials`` exactly: every effective
-    member resolved to its ONE current credential; a persona removed
-    from the group or the organization is absent from the intersection
-    and receives nothing; a member without a published credential is
-    skipped rather than invented.
-    """
-    recipients = []
-    for persona in sorted(group_member_keys(fold, charter, events)):
-        candidates = key_control.credentials_for_persona(persona)
-        if not candidates:
-            continue
-        recipients.append(select_current_credential(candidates, authority_ancestry))
-    return tuple(recipients)
 
 
 def group_content_domain_id(genesis_id: str, group_id: str) -> str:
@@ -346,48 +332,160 @@ def group_content_domain_id(genesis_id: str, group_id: str) -> str:
     ).hexdigest()
 
 
-def group_head_grants(
-    grantor,
-    charter: GroupCharter,
-    events,
-    fold,
-    credentials_by_persona,
-    head_descriptor,
-    head_secret,
-    frontier,
-    existing_grants=(),
-) -> tuple:
-    """One grant per (effective group member x this head): the group mint.
+# -- the records as ledger events ------------------------------------------------------
+#
+# Charters and group events are organization ledger events (decision note
+# graph://52d41773-fb9 §7.1): ``group.charter``, ``group.add`` and
+# ``group.remove``, each carrying the signed record above verbatim under
+# ``record``. The ledger validates the shape here at parse time; signature,
+# admin and current-membership checks are the fold's, so an invalid group event
+# still replicates and is marked invalid with a named reason.
 
-    The group twin of ``distribution.provision_missing``: identical grant
-    primitive, identical dedup against already-minted grants, identical
-    skip for a member without a published credential — only the recipient
-    set differs, computed by the derived fold instead of the whole-domain
-    roster. Removal (from the group or from the organization) excludes a
-    persona from the next fan-out with no other machinery: minting a
-    fresh state and fanning out to the survivors IS the re-mint.
+CHARTER_EVENT = "group.charter"
+EVENT_TYPE_FOR_OP = {"add": "group.add", "remove": "group.remove"}
+
+_CHARTER_FIELDS = frozenset(f.name for f in fields(GroupCharter))
+_EVENT_FIELDS = frozenset(f.name for f in fields(GroupEvent))
+_SIG_HEX_LEN = 128
+
+
+def ledger_payload(record) -> dict:
+    """The ledger-event payload carrying *record* (a charter or a group event)."""
+    if isinstance(record, GroupCharter):
+        kind = CHARTER_EVENT
+    elif isinstance(record, GroupEvent):
+        kind = EVENT_TYPE_FOR_OP[record.op]
+    else:
+        raise MalformedRecordError("not a group record")
+    return {"type": kind, "record": record._payload(signed=True)}
+
+
+def _require_fields(value: object, expected: frozenset, what: str) -> dict:
+    if not isinstance(value, dict) or set(value) != expected:
+        raise MalformedRecordError(f"{what} must carry exactly {sorted(expected)}")
+    return value
+
+
+def _require_str(value: object, what: str) -> str:
+    if not isinstance(value, str):
+        raise MalformedRecordError(f"{what} must be a string")
+    return value
+
+
+def _require_keys(value: object, what: str) -> tuple:
+    if not isinstance(value, list):
+        raise MalformedRecordError(f"{what} must be a list of persona keys")
+    return tuple(_require_hex(key, _KEY_HEX_LEN, what) for key in value)
+
+
+def _require_version(value: object) -> int:
+    if type(value) is not int:
+        raise MalformedRecordError("version must be an integer")
+    return value
+
+
+def record_from_ledger_payload(payload: dict):
+    """The group record a ``group.*`` ledger payload carries; shape only.
+
+    Raises :class:`MalformedRecordError` for anything that is not a
+    well-formed record of the payload's type. Says nothing about the
+    signature or the author's authority — the fold decides those.
     """
-    from .distribution import grant_current_head
-
-    provisioned = {
-        (grant.storage_state_id, grant.recipient_kem_key_id)
-        for grant in existing_grants
-    }
-    minted = []
-    for persona in sorted(group_member_keys(fold, charter, events)):
-        credential = credentials_by_persona.get(persona)
-        if credential is None:
-            continue
-        if (head_descriptor.state_id, credential.kem_key_id) in provisioned:
-            continue
-        minted.append(
-            grant_current_head(
-                grantor,
-                head_descriptor.domain_id,
-                credential,
-                head_descriptor,
-                head_secret,
-                frontier,
-            )
+    kind = payload.get("type")
+    if set(payload) != {"type", "record"}:
+        raise MalformedRecordError(f"{kind} payload must carry exactly type and record")
+    raw = payload["record"]
+    if kind == CHARTER_EVENT:
+        raw = _require_fields(raw, _CHARTER_FIELDS, "charter")
+        name = _require_str(raw["name"], "charter name")
+        if not name:
+            raise MalformedRecordError("charter name must be a non-empty string")
+        return GroupCharter(
+            version=_require_version(raw["version"]),
+            group_id=_require_hex(raw["group_id"], _ID_HEX_LEN, "group_id"),
+            name=name,
+            description=_require_str(raw["description"], "charter description"),
+            visibility=_require_str(raw["visibility"], "visibility"),
+            admission=_require_str(raw["admission"], "admission"),
+            admins=_require_keys(raw["admins"], "admins"),
+            initial_members=_require_keys(raw["initial_members"], "initial_members"),
+            author=_require_hex(raw["author"], _KEY_HEX_LEN, "author"),
+            created_hlc=_require_hlc(raw["created_hlc"], "created_hlc"),
+            signature=_require_hex(raw["signature"], _SIG_HEX_LEN, "signature"),
         )
-    return tuple(minted)
+    op = next((op for op, name in EVENT_TYPE_FOR_OP.items() if name == kind), None)
+    if op is None:
+        raise MalformedRecordError(f"{kind!r} is not a group event type")
+    raw = _require_fields(raw, _EVENT_FIELDS, "group event")
+    if raw["op"] != op:
+        raise MalformedRecordError(f"a {kind} event must carry op {op!r}")
+    return GroupEvent(
+        version=_require_version(raw["version"]),
+        group_id=_require_hex(raw["group_id"], _ID_HEX_LEN, "group_id"),
+        charter_id=_require_hex(raw["charter_id"], _ID_HEX_LEN, "charter_id"),
+        op=op,
+        subject=_require_hex(raw["subject"], _KEY_HEX_LEN, "subject"),
+        author=_require_hex(raw["author"], _KEY_HEX_LEN, "author"),
+        hlc=_require_hlc(raw["hlc"], "hlc"),
+        signature=_require_hex(raw["signature"], _SIG_HEX_LEN, "signature"),
+    )
+
+
+# -- audiences -------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Audience:
+    """Who an organization secret is for (decision note §5.2).
+
+    Either the organization — the implicit audience, membership the
+    roster, the organization content domain — or one secret group —
+    membership its replayed events ∩ the roster, its own content domain.
+    Every storage path takes one of these and nothing else differs: the
+    generation, grant, bridge and lazy re-mint machinery is the same.
+
+    ``members`` are current member keys (``domain_member_keys``'s form).
+    ``loss_heads`` are the contractions a write to the domain must cover:
+    the organization's, plus — for a group — that group's removals.
+    """
+
+    domain_id: str
+    members: frozenset
+    loss_heads: tuple
+    group_id: "str | None" = None
+
+
+def organization_audience(fold) -> Audience:
+    from tools.network.ledger.projections import organization_content_domain_id
+
+    return Audience(
+        domain_id=organization_content_domain_id(fold.genesis_id),
+        members=domain_member_keys(fold),
+        loss_heads=tuple(fold.loss_heads),
+    )
+
+
+def group_audience(fold, group_id: str) -> Audience:
+    """The audience of a group chartered in *fold*; KeyError when there is none."""
+    view = fold.groups[group_id]
+    return Audience(
+        domain_id=view.domain_id,
+        members=fold.group_members(group_id),
+        loss_heads=view.loss_heads,
+        group_id=group_id,
+    )
+
+
+def audiences(fold) -> tuple:
+    """Every audience of the organization: itself, then each chartered group."""
+    return (organization_audience(fold),) + tuple(
+        group_audience(fold, group_id) for group_id in sorted(fold.groups)
+    )
+
+
+def audience_for_domain(fold, domain_id: str) -> "Audience | None":
+    """The audience whose storage domain is *domain_id*, or None."""
+    for audience in audiences(fold):
+        if audience.domain_id == domain_id:
+            return audience
+    return None

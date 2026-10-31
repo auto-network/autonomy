@@ -29,13 +29,12 @@ from __future__ import annotations
 import hashlib
 import os
 
-from tools.network.ledger.projections import organization_content_domain_id
-
 from . import bridge as bridge_mod
 from . import object_header
 from . import state as state_mod
 from .acceptance import AuthorityError, DomainError, resolve_member_key
 from .errors import StorageError
+from .groups import audience_for_domain
 from .lifecycle import StateAdvanceRequired, select_safe_state
 
 
@@ -84,12 +83,13 @@ def create_object(
     is the FoldState at the writer's cited heads; *ancestry* the
     causal-closure seam the safety predicate runs over.
     """
-    if domain_id != organization_content_domain_id(frontier.genesis_id):
+    audience = audience_for_domain(frontier, domain_id)
+    if audience is None:
         raise DomainError("create names a different storage domain")
-    if resolve_member_key(frontier, author.public_hex) is None:
+    if resolve_member_key(frontier, author.public_hex, audience.members) is None:
         raise AuthorityError("author does not resolve to a domain member")
     selected = select_safe_state(
-        domain_id, frontier.loss_heads, available_states.values(), ancestry
+        domain_id, audience.loss_heads, available_states.values(), ancestry
     )
     state_secret = _reach_secret(
         selected.state_id, held_secrets, bridges, descriptors or {}

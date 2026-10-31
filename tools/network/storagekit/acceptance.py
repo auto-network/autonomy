@@ -47,6 +47,7 @@ from .credentials import (
     select_current_credential,
 )
 from .errors import StorageError
+from .groups import Audience, audience_for_domain
 from .records import record_id
 
 
@@ -90,16 +91,18 @@ def scope_storage_grant(domain_id: str) -> str:
 # -- membership resolution -------------------------------------------------------------
 
 
-def resolve_member_key(fold, key: str) -> Optional[str]:
+def resolve_member_key(fold, key: str, members=None) -> Optional[str]:
     """Resolve *key* to a domain member's current key, or None.
 
     A member current key resolves to itself; any other key resolves by
     walking the fold's usable delegation edges upward (breadth-first,
     cycle-guarded) to the first member current key reached. This is the
     ONLY way a key authorizes a storage operation — no wildcard, no
-    generic scope holding (§8).
+    generic scope holding (§8). *members* is the audience's member set
+    (default: the organization roster).
     """
-    members = domain_member_keys(fold)
+    if members is None:
+        members = domain_member_keys(fold)
     if key in members:
         return key
     seen = {key}
@@ -115,22 +118,29 @@ def resolve_member_key(fold, key: str) -> Optional[str]:
     return None
 
 
-def _domain_guard(fold, genesis_id: str, domain_id: str) -> None:
+def _domain_guard(fold, genesis_id: str, domain_id: str) -> Audience:
+    """The audience the record's domain belongs to: the organization, or a
+    secret group chartered at *fold*. Any other domain is refused."""
     if genesis_id != fold.genesis_id:
         raise DomainError("record is bound to a different organization")
-    if domain_id != projections.organization_content_domain_id(fold.genesis_id):
+    audience = audience_for_domain(fold, domain_id)
+    if audience is None:
         raise DomainError("record names a different storage domain")
+    return audience
 
 
-def loss_projection_digest(fold) -> str:
+def loss_projection_digest(fold, domain_id: Optional[str] = None) -> str:
     """The single digest definition — the state-mint path reuses this so
-    mint and accept agree byte-for-byte."""
-    return record_id(projections.projection_bytes(projections.build_loss_heads(fold)))
+    mint and accept agree byte-for-byte. *domain_id* defaults to the
+    organization content domain."""
+    return record_id(
+        projections.projection_bytes(projections.build_loss_heads(fold, domain_id))
+    )
 
 
-def _require_loss_coverage(fold, covered_loss_heads, ancestry) -> None:
+def _require_loss_coverage(audience: Audience, covered_loss_heads, ancestry) -> None:
     covered_closure = ancestry(covered_loss_heads)
-    for head in fold.loss_heads:
+    for head in audience.loss_heads:
         if head not in covered_closure:
             raise LossCoverageError(
                 f"projected contraction {head} is not covered by the record's "
@@ -175,12 +185,14 @@ def accept_state(
     """Admissibility of a storage-state descriptor at its cited frontier."""
     state_mod.verify_structure(descriptor)  # forged/malformed rejected first
     fold = fold_at(descriptor.authority_heads)
-    _domain_guard(fold, descriptor.genesis_id, descriptor.domain_id)
-    creator = resolve_member_key(fold, descriptor.creator_persona)
+    audience = _domain_guard(fold, descriptor.genesis_id, descriptor.domain_id)
+    creator = resolve_member_key(fold, descriptor.creator_persona, audience.members)
     if creator is None:
         raise ScopeError("descriptor creator does not resolve to a domain member")
-    _require_loss_coverage(fold, descriptor.covered_loss_heads, ancestry)
-    if descriptor.loss_projection_digest != loss_projection_digest(fold):
+    _require_loss_coverage(audience, descriptor.covered_loss_heads, ancestry)
+    if descriptor.loss_projection_digest != loss_projection_digest(
+        fold, descriptor.domain_id
+    ):
         raise LossCoverageError(
             "descriptor loss_projection_digest does not match the projection "
             "at the cited frontier"
@@ -250,8 +262,8 @@ def accept_grant(
                 "grant frontier does not causally include the descriptor's heads"
             )
     fold = fold_at(grant.authority_heads)
-    _domain_guard(fold, grant.genesis_id, grant.domain_id)
-    grantor = resolve_member_key(fold, grant.grantor_persona)
+    audience = _domain_guard(fold, grant.genesis_id, grant.domain_id)
+    grantor = resolve_member_key(fold, grant.grantor_persona, audience.members)
     if grantor is None:
         raise ScopeError("grantor does not resolve to a domain member")
     # Recipient checks: grants are persona-addressed — delegation
@@ -260,7 +272,7 @@ def accept_grant(
         raise AuthorityError("grant is not addressed to the presented credential")
     if recipient_credential.genesis_id != fold.genesis_id:
         raise AuthorityError("recipient credential is bound to another organization")
-    if recipient_credential.persona not in domain_member_keys(fold):
+    if recipient_credential.persona not in audience.members:
         raise AuthorityError("recipient is not a current content-holding member")
     peers = [c for c in known_credentials if c.persona == recipient_credential.persona]
     current = select_current_credential([*peers, recipient_credential], ancestry)
@@ -286,11 +298,11 @@ def accept_object(
     ):
         raise AuthorityError("header does not reference the presented descriptor")
     fold = fold_at(header.writer_authority_heads)
-    _domain_guard(fold, header.genesis_id, header.domain_id)
-    author = resolve_member_key(fold, header.author_persona)
+    audience = _domain_guard(fold, header.genesis_id, header.domain_id)
+    author = resolve_member_key(fold, header.author_persona, audience.members)
     if author is None:
         raise AuthorityError("header author does not resolve to a domain member")
     # The referenced state must cover every contraction at the writer's
     # frontier — a state minted before a contraction entered is unusable.
-    _require_loss_coverage(fold, state_descriptor.covered_loss_heads, ancestry)
+    _require_loss_coverage(audience, state_descriptor.covered_loss_heads, ancestry)
     return AcceptedObject(header=header, author_member=author)

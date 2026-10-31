@@ -113,6 +113,12 @@ R_BAD_RECOVERY_CONTINUITY = "bad-recovery-continuity"
 R_RECOVERY_NOT_DECLARED = "recovery-continuity-not-declared"
 R_CHECKPOINT_UNAUTHORIZED = "checkpoint-unauthorized"
 R_KEY_EPOCH_UNAUTHORIZED = "key-epoch-unauthorized"
+# Secret-group events (decision note graph://52d41773-fb9 §5.7, §7.1).
+R_GROUP_BAD_RECORD = "group-bad-record"
+R_GROUP_AUTHOR_NOT_MEMBER = "group-author-not-member"
+R_GROUP_ADMIN_NOT_MEMBER = "group-admin-not-member"
+R_GROUP_UNKNOWN_CHARTER = "group-unknown-charter"
+R_GROUP_UNAUTHORIZED = "group-unauthorized"
 
 INVITE_LIVE = "live"
 INVITE_CLAIMED = "claimed"
@@ -291,6 +297,25 @@ class MemberView:
     kem_credential: Optional[dict] = None
 
 
+@dataclass(frozen=True)
+class GroupView:
+    """One chartered secret group at a frontier (``storagekit.groups``).
+
+    ``events`` are the group's valid add/remove records still in effect;
+    ``loss_heads`` the contractions a write to its domain must cover: the
+    organization's plus the group's valid removals, maximal under ancestry.
+    A group whose membership is empty stays listed: that is an orphan, and
+    there is no group-delete event.
+    """
+
+    group_id: str
+    charter: object  # storagekit.groups.GroupCharter
+    charter_event_id: str
+    domain_id: str
+    events: tuple
+    loss_heads: tuple
+
+
 class FoldState:
     """The folded authority state at a set of heads. Read-only."""
 
@@ -341,6 +366,8 @@ class FoldState:
         self.invite_uses: Dict[str, dict] = folder.invite_capacities(ctx)
         self.checkpoints: tuple = folder.checkpoints_at(ctx)
         self.loss_heads: tuple = folder.loss_heads_at(ctx)
+        #: Chartered secret groups by group id (graph://52d41773-fb9 §7.1).
+        self.groups: Dict[str, GroupView] = folder.groups_at(ctx, self.loss_heads)
         self.delegation_parents: Dict[str, tuple] = folder.delegation_parents_at(ctx)
 
         # Backward key resolution (auto-7c7po): every key a persona has ever
@@ -429,6 +456,11 @@ class FoldState:
 
     def holds(self, key: str, scope: str) -> bool:
         return set_covers(self._held.get(key, frozenset()), scope)
+
+    def group_members(self, group_id: str) -> frozenset:
+        """A group's effective membership: ``replay_group`` ∩ the roster."""
+        view = self.groups[group_id]
+        return _groups().group_member_keys(self, view.charter, view.events)
 
     def roles(self, persona: str) -> tuple:
         member = self.members.get(persona)
@@ -521,6 +553,8 @@ class _Folder:
         self.rekeys: Dict[str, _Rekey] = {}
         self.rotations: Dict[str, _Rotation] = {}
         self.checkpoint_ids: List[str] = []
+        self.group_charters: Dict[str, object] = {}
+        self.group_events: Dict[str, object] = {}
 
         self._ttl_present = False
         # Single-use grant nonces (auto-le0kg v2): one ADMITTED delegate
@@ -1180,6 +1214,109 @@ class _Folder:
         self.checkpoint_ids.append(event.event_id)
         return None
 
+    # -- secret groups ---------------------------------------------------------------
+    #
+    # The records are storagekit.groups'; the fold adds what a record cannot
+    # carry: that its author is a current organization member in the event's
+    # own causal ancestry, and (for a charter) that every admin is one.
+
+    def _member_keys_at(self, ctx: frozenset, extra: frozenset = frozenset()) -> frozenset:
+        """``domain_member_keys`` at *ctx*: current keys of role-holding members."""
+        members, persona_roles = self.members_at(ctx, extra)
+        return frozenset(
+            current for pid, (_c, _i, current) in members.items() if persona_roles.get(pid)
+        )
+
+    def _h_group_charter(self, event, ctx) -> Optional[str]:
+        from tools.network.storagekit.errors import StorageError
+
+        groups = _groups()
+        charter = groups.record_from_ledger_payload(event.payload)
+        try:
+            groups.verify_charter(charter)
+        except StorageError:
+            return R_GROUP_BAD_RECORD
+        members = self._member_keys_at(ctx)
+        if charter.author not in members:
+            return R_GROUP_AUTHOR_NOT_MEMBER
+        if not set(charter.admins) <= members:
+            return R_GROUP_ADMIN_NOT_MEMBER
+        self.group_charters[event.event_id] = charter
+        return None
+
+    def _h_group_add(self, event, ctx) -> Optional[str]:
+        return self._group_change(event, ctx)
+
+    def _h_group_remove(self, event, ctx) -> Optional[str]:
+        return self._group_change(event, ctx)
+
+    def _group_change(self, event, ctx) -> Optional[str]:
+        groups = _groups()
+        record = groups.record_from_ledger_payload(event.payload)
+        charter = next(
+            (
+                c
+                for cid, c in sorted(self.group_charters.items())
+                if cid in ctx and c.charter_id == record.charter_id
+            ),
+            None,
+        )
+        if charter is None:
+            return R_GROUP_UNKNOWN_CHARTER
+        if not groups.event_valid(charter, record):
+            return R_GROUP_UNAUTHORIZED
+        if record.author not in self._member_keys_at(ctx):
+            return R_GROUP_AUTHOR_NOT_MEMBER
+        self.group_events[event.event_id] = record
+        return None
+
+    def _group_record_alive(self, eid: str, author: str, view: frozenset) -> bool:
+        """A group event loses a race with a revocation concurrent with it that
+        ends its author's membership (revoke beats concurrent grant, L3): an
+        admin's event signed before the admin's removal but not seen by the
+        remover has no effect."""
+        concurrent = self._concurrent_revocations(eid, view)
+        if not concurrent:
+            return True
+        return author in self._member_keys_at(self.anc[eid], concurrent)
+
+    def groups_at(self, ctx: frozenset, org_loss_heads: tuple) -> Dict[str, "GroupView"]:
+        groups = _groups()
+        chartered: Dict[str, tuple] = {}
+        # One charter per group id: the lowest event id wins, as the fold breaks
+        # every equal-rank conflict.
+        for cid in sorted(self.group_charters):
+            charter = self.group_charters[cid]
+            if cid in ctx and self._group_record_alive(cid, charter.author, ctx):
+                chartered.setdefault(charter.group_id, (cid, charter))
+        views: Dict[str, GroupView] = {}
+        for group_id, (cid, charter) in sorted(chartered.items()):
+            events, removals = [], set()
+            for eid in sorted(self.group_events):
+                record = self.group_events[eid]
+                if eid not in ctx or record.charter_id != charter.charter_id:
+                    continue
+                if record.op == "remove":
+                    removals.add(eid)  # over-inclusive: every valid removal counts
+                if self._group_record_alive(eid, record.author, ctx):
+                    events.append(record)
+            candidates = set(org_loss_heads) | removals
+            views[group_id] = GroupView(
+                group_id=group_id,
+                charter=charter,
+                charter_event_id=cid,
+                domain_id=groups.group_content_domain_id(self.genesis_id, group_id),
+                events=tuple(events),
+                loss_heads=tuple(
+                    sorted(
+                        c
+                        for c in candidates
+                        if not any(c in self.anc[o] for o in candidates if o != c)
+                    )
+                ),
+            )
+        return views
+
     # -- root lineage --------------------------------------------------------------
 
     def lineage_at(self, ctx: frozenset) -> list:
@@ -1648,8 +1785,9 @@ class _Folder:
         tie-breaks) is still a contraction. Scope removal is decided by
         the coverage order (``attenuates``), not raw set difference, so a
         redefinition to a covering pattern is not a contraction.
-        Deliberately over-inclusive in the safe direction (§6). Version
-        one has a single org-wide domain, so no per-domain filter applies.
+        Deliberately over-inclusive in the safe direction (§6). These are
+        the organization domain's loss heads, and every secret group's
+        include them (:meth:`groups_at`).
         Maximality is over the causal-ancestry map: a candidate ancestral
         to another candidate is dominated. Sorted by event id.
         """
@@ -1674,6 +1812,14 @@ class _Folder:
                 if not any(c in self.anc[o] for o in candidates if o != c)
             )
         )
+
+
+def _groups():
+    """``storagekit.groups``, imported on first use: storagekit imports the
+    ledger at load, so the ledger reaches back only at fold time."""
+    from tools.network.storagekit import groups
+
+    return groups
 
 
 def _neg_id(event_id: str) -> tuple:

@@ -59,20 +59,20 @@ from typing import Callable
 
 from tools.graph import settings_ops
 from tools.network.storagekit.keycontrol import KeyControlStore
-from tools.network.storagekit.credentials import (
-    domain_member_keys,
-    select_current_credential,
-)
+from tools.network.storagekit.credentials import select_current_credential
+from tools.network.storagekit.groups import group_audience, organization_audience
 from tools.vault.storage_object import Holdings, seal_revision
 from tools.vault.store import VaultStore
 
 
-def _current_member_credentials(frontier, key_control, authority_ancestry) -> tuple:
+def member_credentials(frontier, members, key_control, authority_ancestry) -> tuple:
     """The grant recipients a mint seals to — crib §line-167.
 
     ``∀ p ∈ domain principals: seal(G_new, p.current_credential)``. The
-    recipients are the CURRENT domain members read from the fold
-    (``domain_member_keys``), each resolved to its ONE current credential
+    recipients are the CURRENT members of the audience — *members*, read
+    from the fold: the roster (``domain_member_keys``) for the organization,
+    ``FoldState.group_members`` for a secret group — each resolved to its ONE
+    current credential
     (``select_current_credential``) — not every credential the store has ever
     held. A removed member is absent from the fold and receives nothing, which
     is how revocation (R6) holds; a superseded credential loses the tie-break,
@@ -86,7 +86,7 @@ def _current_member_credentials(frontier, key_control, authority_ancestry) -> tu
         if member.roles and member.kem_credential:
             key_control.accept_credential(member.kem_credential)
     recipients = []
-    for persona in sorted(domain_member_keys(frontier)):
+    for persona in sorted(members):
         candidates = key_control.credentials_for_persona(persona)
         if not candidates:
             continue  # a current member who has not published a credential yet
@@ -169,6 +169,7 @@ def build_vault_sealer(
         tier: str,
         org: "str | None",
         policy_class_id: "str | None" = None,
+        group_id: "str | None" = None,
     ) -> str:
         author = author_provider(org)
         if author is None:
@@ -187,6 +188,17 @@ def build_vault_sealer(
                 f"genesis, so an unfounded organization cannot hold one."
             )
         frontier, fold_at, authority_ancestry = ledger
+        # The audience: the organization unless the write names a secret
+        # group, which must be chartered in this fold (§5.2).
+        if group_id is None:
+            audience = organization_audience(frontier)
+        elif group_id in frontier.groups:
+            audience = group_audience(frontier, group_id)
+        else:
+            raise VaultSealerNotReady(
+                f"{set_id} names secret group {group_id!r}, which organization "
+                f"{org!r} has not chartered at this frontier"
+            )
         from tools.vault.key_holder import _scoped_db
 
         policy_class = None
@@ -232,15 +244,16 @@ def build_vault_sealer(
                 # store's own reachability.
                 ancestry=authority_ancestry,
                 content_store=content_store,
+                audience=audience,
                 tier=tier,
                 policy_class=policy_class,
-                # Every credential published in this store receives a grant
+                # Every current audience member's credential receives a grant
                 # when this write mints a generation — the durable recovery
                 # copy _land_advance persists. Without this, advance.grants
                 # is () and grant persistence keeps nothing: the generation
                 # dies with the process cache (graph://991c3b85-06e).
-                recipient_credentials=_current_member_credentials(
-                    frontier, key_control, authority_ancestry
+                recipient_credentials=member_credentials(
+                    frontier, audience.members, key_control, authority_ancestry
                 ),
             )
             if sealed.advance is not None:

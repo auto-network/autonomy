@@ -977,29 +977,36 @@ OrgAdmission.tla admission event (auto-qrmlg.12; operator ruling 2026-09-25): th
 <a id="workflow-group-add"></a>
 ## group.add
 
-**Status:** designed
+**Status:** built
 
 **Authority:** persona_signing_key
 
 **Preconditions**
 
-- Valid only under the charter's admission predicate - admin-set, so the author is a charter admin - and the author is a current organization member; any other record is not a group event and replay skips it.
+- The charter is a valid group.charter in the event's causal ancestry.
+- Valid only under the charter's admission predicate - admin-set, so the author is a charter admin - and the author is a current organization member.
 - The subject is in the group only while also on the roster (the fold intersects the roster).
 
 **Writes**
 
 - organization ledger event group.add carrying a GroupEvent (op add)
 
-**Source:** `tools/network/storagekit/groups.py:make_group_event` (module-op)
+**Refusals**
+
+- group-unknown-charter
+- group-unauthorized
+- group-author-not-member
+
+**Source:** `tools/network/ledger/fold.py:_h_group_add` (fold)
 
 **Crib:** §7, §15, §18
 
-Provisions the newcomer's CapabilityGrants to the group's current storage generation through storage.provision_missing with the group fold as the member set (bridges give full history), and wraps the newcomer into the group's secured layer (vault.extend_secured_layer) inside the admin's unlock when the admin is a group member (graph://52d41773-fb9 §5.5, §7.2 flow 5).
+Provisions the newcomer's CapabilityGrants to the group's current storage generation through storage.provision_missing with the group fold as the member set (unlock_routes.provision_organization_members, every audience; bridges give full history). Wrapping the newcomer into the group's secured layer (vault.extend_secured_layer) is auto-189ri (graph://52d41773-fb9 §5.5, §7.2 flow 5).
 
 <a id="workflow-group-charter"></a>
 ## group.charter
 
-**Status:** designed
+**Status:** built
 
 **Authority:** persona_signing_key
 
@@ -1015,32 +1022,45 @@ Provisions the newcomer's CapabilityGrants to the group's current storage genera
 - admins
 - initial members)
 
-**Source:** `tools/network/storagekit/groups.py:accept_charter` (module-op)
+**Refusals**
+
+- group-bad-record
+- group-author-not-member
+- group-admin-not-member
+
+**Source:** `tools/network/ledger/fold.py:_h_group_charter` (fold)
 
 **Crib:** §7, §18
 
-Creates a secret group: an audience whose membership is replay_group(group events) ∩ roster and whose content lives in its own storage domain (group_content_domain_id). groups.py is built as a library with no production caller; storing charters as ledger events, the description field and key-control acceptance of group domains are designed (auto-olrwj, graph://52d41773-fb9 §5.2, §7.1, §7.4).
+Creates a secret group: an audience whose membership is replay_group(group events) ∩ roster (FoldState.group_members) and whose content lives in its own storage domain (group_content_domain_id), which key control accepts (storagekit.groups.audience_for_domain). Two charters with one group id: the lowest event id wins. A charter or group event whose author's membership is revoked concurrently has no effect. Signing in the admin's browser is auto-bwfsh (graph://52d41773-fb9 §5.2, §7.1, §7.2 flow 9). Helpers: storagekit.groups.record_from_ledger_payload, verify_charter.
 
 <a id="workflow-group-remove"></a>
 ## group.remove
 
-**Status:** designed
+**Status:** built
 
 **Authority:** persona_signing_key
 
 **Preconditions**
 
+- The charter is a valid group.charter in the event's causal ancestry.
 - Valid only under the charter's admission predicate - admin-set, so the author is a charter admin - and the author is a current organization member.
 
 **Writes**
 
 - organization ledger event group.remove carrying a GroupEvent (op remove)
 
-**Source:** `tools/network/storagekit/groups.py:make_group_event` (module-op)
+**Refusals**
+
+- group-unknown-charter
+- group-unauthorized
+- group-author-not-member
+
+**Source:** `tools/network/ledger/fold.py:_h_group_remove` (fold)
 
 **Crib:** §7, §16, §18
 
-A contraction of the group's storage domain: the next write to the group mints a new storage generation granted only to the remaining members (designed - today only organization ledger contractions trigger a re-mint, auto-olrwj, graph://52d41773-fb9 §7.4). The secured layer shows cycle pending until vault.cycle_secured_layer runs. Future-only: the removed member keeps every revision sealed before. Leaving the organization (the ledger revoke) removes a person from every group with no group event.
+A contraction of the group's storage domain: the group's loss heads are the organization's plus its valid removals, maximal under ancestry (projections.build_loss_heads with the group's domain), so the next write to the group mints a new storage generation granted only to the remaining members. The secured layer shows cycle pending until vault.cycle_secured_layer runs. Future-only: the removed member keeps every revision sealed before. Leaving the organization (the ledger revoke) removes a person from every group with no group event.
 
 <a id="workflow-link-mint_channel_key"></a>
 ## link.mint_channel_key

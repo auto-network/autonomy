@@ -1558,21 +1558,24 @@ def _agent_delegate(org):
 
 
 def provision_organization_members(slug) -> int:
-    """Grant every unprovisioned current member the organization's held heads.
+    """Grant every unprovisioned current member of every audience its held heads.
 
     Crib §15 / graph://52d41773-fb9 §5.5: the approver's dashboard runs this on
     admission, and any holder's sign-in runs it as the repair. It reads the
     seams the sealer is given — the fold, the storage delegate, the shared
     key cache — and grants only the current heads: a head reaches every
-    ancestor through its bridges, which is FULL history. Returns how many
-    grants were persisted; 0 when this process holds no delegate, no keys or
-    no founded ledger, so the next holder's sign-in provisions instead.
+    ancestor through its bridges, which is FULL history. The audiences are the
+    organization and each chartered secret group, so the same call provisions
+    a newcomer after a group add and a member's superseding credential after a
+    rotation (its new ``kem_key_id`` is unprovisioned). Returns how many grants
+    were persisted; 0 when this process holds no delegate, no keys or no
+    founded ledger, so the next holder's sign-in provisions instead.
     """
-    from tools.network.ledger.projections import organization_content_domain_id
     from tools.network.storagekit.distribution import provision_missing
+    from tools.network.storagekit.groups import audiences
     from tools.network.storagekit.keycontrol import KeyControlStore
     from tools.vault.db_content_store import vault_db_path_for
-    from tools.vault.key_sealer import _current_member_credentials
+    from tools.vault.key_sealer import member_credentials
     from tools.vault.storage_object import Holdings
 
     grantor = _agent_delegate(slug)
@@ -1581,29 +1584,32 @@ def provision_organization_members(slug) -> int:
     if grantor is None or cache is None or ledger is None:
         return 0
     frontier, _fold_at, authority_ancestry = ledger
-    domain_id = organization_content_domain_id(frontier.genesis_id)
     secrets = cache.secrets
+    persisted = 0
     with KeyControlStore(vault_db_path_for(slug)) as key_control:
-        credentials = _current_member_credentials(frontier, key_control, authority_ancestry)
         holdings = Holdings(
             secrets=secrets,
             descriptors=key_control.states,
             bridges=list(key_control.accepted_bridges()),
         )
-        grants = provision_missing(
-            grantor,
-            domain_id,
-            frontier,
-            {credential.persona: credential for credential in credentials},
-            # The organization audience only; a group's domain has its own fold.
-            [head for head in holdings.usable_heads() if head.domain_id == domain_id],
-            secrets,
-            key_control.accepted_grants(),
-            sorted(frontier.heads),
-        )
-        for grant in grants:
-            key_control.accept_grant(grant)
-    return len(grants)
+        for audience in audiences(frontier):
+            credentials = member_credentials(
+                frontier, audience.members, key_control, authority_ancestry
+            )
+            grants = provision_missing(
+                grantor,
+                audience.domain_id,
+                audience.members,
+                {credential.persona: credential for credential in credentials},
+                holdings.usable_heads(audience.domain_id),
+                secrets,
+                key_control.accepted_grants(),
+                sorted(frontier.heads),
+            )
+            for grant in grants:
+                key_control.accept_grant(grant)
+            persisted += len(grants)
+    return persisted
 
 
 # ── Surviving a GRACEFUL hot reload (auto-a1pub) ─────────────────────────────

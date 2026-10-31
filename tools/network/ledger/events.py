@@ -593,6 +593,22 @@ def _v_key_epoch(p: dict) -> None:
     _require_key(p["persona"], "key.epoch.persona")
 
 
+def _v_group_record(p: dict) -> None:
+    """A secret-group charter or membership change (decision note
+    graph://52d41773-fb9 §7.1): the signed ``groups.py`` record under
+    ``record``. Shape only — its signature, its author's standing and the
+    admission predicate are judged by the fold, so an unauthorized group
+    event still replicates and is marked invalid with a named reason."""
+    # Imported here: storagekit imports the ledger, never the reverse at load.
+    from tools.network.storagekit.errors import MalformedRecordError
+    from tools.network.storagekit.groups import record_from_ledger_payload
+
+    try:
+        record_from_ledger_payload(p)
+    except MalformedRecordError as exc:
+        raise SchemaError(f"{p.get('type')}: {exc}") from None
+
+
 #: The closed authority vocabulary (L8). Nothing else enters the ledger.
 EVENT_TYPES = {
     "genesis": _v_genesis,
@@ -608,6 +624,9 @@ EVENT_TYPES = {
     "key.rotate": _v_key_rotate,
     "key.epoch": _v_key_epoch,
     "checkpoint": _v_checkpoint,
+    "group.charter": _v_group_record,
+    "group.add": _v_group_record,
+    "group.remove": _v_group_record,
 }
 
 

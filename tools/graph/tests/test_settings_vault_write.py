@@ -21,6 +21,7 @@ from tools.graph import ops, schemas, settings_ops
 from tools.graph.schemas.registry import SCHEMAS, UPCONVERTERS
 from tools.network.storagekit.store import ContentStore
 from tools.network.storagekit.tests.conftest import World
+from tools.network.storagekit.groups import organization_audience
 from tools.vault.storage_object import (
     Holdings,
     is_vault_locator,
@@ -115,6 +116,7 @@ class Vault:
         return seal_revision(
             author=self.author,
             frontier=self.world.fold(),
+            audience=organization_audience(self.world.fold()),
             set_id=set_id,
             key=key,
             setting_id=setting_id,

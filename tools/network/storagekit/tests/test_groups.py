@@ -1,11 +1,16 @@
-"""The group derived fold: replay(group events) ∩ parent roster.
+"""Secret groups on the organization ledger: replay(group events) ∩ roster.
 
 Pins the operator-ratified subgroup properties (design
-``graph://fe4499fa-0e9``): temporal independence, cascade on parent
-removal, the member-outside-the-org unrepresentability, the admin-set
-admission predicate (a non-admin's record is not an event), safety-biased
-remove-wins ties, tamper and cross-charter rejection, and the
-recipient-resolution seam that mirrors ``_current_member_credentials``.
+``graph://fe4499fa-0e9``) through the production path — ``group.charter``,
+``group.add`` and ``group.remove`` ledger events folded by the real fold
+(decision note ``graph://52d41773-fb9`` §5.2, §5.7, §7.1): temporal
+independence, cascade on parent removal, the member-outside-the-org
+unrepresentability, the admin-set admission predicate, a removed admin's
+events, safety-biased ties, orphaned groups, the group domain's loss heads,
+and key control accepting a group domain only for its members (§7.4).
+
+Group events are signed directly with the World's member keys; the
+browser signing path is auto-bwfsh.
 """
 
 from __future__ import annotations
@@ -13,14 +18,28 @@ from __future__ import annotations
 import dataclasses
 import os
 
-from tools.network.idkit import KeyPair
+import pytest
 
-from tools.network.storagekit.errors import RecordSignatureError
+from tools.network.idkit import KeyPair
+from tools.network.ledger.errors import SchemaError
+from tools.network.ledger.events import Event
+from tools.network.ledger.projections import (
+    build_loss_heads,
+    organization_content_domain_id,
+)
+from tools.network.storagekit import acceptance, capability, distribution, state
+from tools.network.storagekit.acceptance import (
+    AuthorityError,
+    DomainError,
+    ScopeError,
+    loss_projection_digest,
+)
 from tools.network.storagekit.groups import (
-    accept_charter,
+    audience_for_domain,
     create_charter,
-    group_member_credentials,
-    group_member_keys,
+    group_audience,
+    group_content_domain_id,
+    ledger_payload,
     make_group_event,
     replay_group,
 )
@@ -31,44 +50,42 @@ HLC1 = (1_800_000_000_001, 0)
 HLC2 = (1_800_000_000_002, 0)
 
 
-def _gid() -> str:
-    return os.urandom(32).hex()
-
-
 def _pub(world: World, index: int) -> str:
     return world.member(index).public_hex
 
 
-class _Credentials:
-    """The credentials_for_persona seam, backed by the World's principals."""
+def _charter(world: World, author: KeyPair, admins, members, *, parents=None, **kw):
+    charter = create_charter(
+        author, os.urandom(32).hex(), kw.pop("name", "infra"), admins, members, HLC0, **kw
+    )
+    event_id = world.sim.emit(author, ledger_payload(charter), parents=parents)
+    return charter, event_id
 
-    def __init__(self, world: World):
-        self._world = world
 
-    def credentials_for_persona(self, persona: str) -> list:
-        entry = self._world.principals.get(persona)
-        return [entry["credential"]] if entry else []
+def _change(world: World, author: KeyPair, charter, op, subject, hlc=HLC1, parents=None):
+    record = make_group_event(author, charter, op, subject, hlc)
+    return world.sim.emit(author, ledger_payload(record), parents=parents)
+
+
+# -- membership ------------------------------------------------------------------------
 
 
 def test_initial_members_intersect_the_parent_roster():
     world = World(member_count=3)
     alice, bob = _pub(world, 0), _pub(world, 1)
-    charter = create_charter(
-        world.member(0), _gid(), "infra", [alice], [alice, bob], HLC0
-    )
-    accept_charter(world.fold(), charter)
-    assert group_member_keys(world.fold(), charter, []) == {alice, bob}
+    outsider = KeyPair.generate().public_hex
+    charter, _ = _charter(world, world.member(0), [alice], [alice, bob, outsider])
+    assert world.fold().group_members(charter.group_id) == {alice, bob}
 
 
 def test_temporal_independence_admits_a_later_org_joiner():
     world = World(member_count=2)
     alice = _pub(world, 0)
-    charter = create_charter(world.member(0), _gid(), "infra", [alice], [alice], HLC0)
+    charter, _ = _charter(world, world.member(0), [alice], [alice])
     # Carol joins the ORGANIZATION only after the charter exists.
     carol = world.admit(seed_index=70)
-    add = make_group_event(world.member(0), charter, "add", carol.public_hex, HLC1)
-    members = group_member_keys(world.fold(), charter, [add])
-    assert carol.public_hex in members, (
+    _change(world, world.member(0), charter, "add", carol.public_hex)
+    assert carol.public_hex in world.fold().group_members(charter.group_id), (
         "the genesis never needed to know a later joiner — the fold joins the "
         "two logs by reference at fold time"
     )
@@ -77,199 +94,272 @@ def test_temporal_independence_admits_a_later_org_joiner():
 def test_org_removal_cascades_with_no_group_event():
     world = World(member_count=3)
     alice, bob = _pub(world, 0), _pub(world, 1)
-    charter = create_charter(
-        world.member(0), _gid(), "infra", [alice], [alice, bob], HLC0
-    )
-    assert bob in group_member_keys(world.fold(), charter, [])
+    charter, _ = _charter(world, world.member(0), [alice], [alice, bob])
+    assert bob in world.fold().group_members(charter.group_id)
     world.remove(world.member(1))
-    assert bob not in group_member_keys(world.fold(), charter, []), (
+    fold = world.fold()
+    assert bob not in fold.group_members(charter.group_id), (
         "membership is an intersection with the live parent, not a copy"
     )
     # The group's own log still references him; only the intersection dropped.
-    assert bob in replay_group(charter, [])
+    view = fold.groups[charter.group_id]
+    assert bob in replay_group(view.charter, view.events)
 
 
 def test_a_non_org_member_is_unrepresentable():
     world = World(member_count=2)
     alice = _pub(world, 0)
     outsider = KeyPair.generate().public_hex
-    charter = create_charter(world.member(0), _gid(), "infra", [alice], [alice], HLC0)
-    add = make_group_event(world.member(0), charter, "add", outsider, HLC1)
-    assert outsider in replay_group(charter, [add])
-    assert outsider not in group_member_keys(world.fold(), charter, [add])
-
-
-def test_a_non_admins_record_is_not_an_event():
-    world = World(member_count=3)
-    alice, carol = _pub(world, 0), _pub(world, 2)
-    charter = create_charter(world.member(0), _gid(), "infra", [alice], [alice], HLC0)
-    # Bob is a full organization member but not a charter admin.
-    forged = make_group_event(world.member(1), charter, "add", carol, HLC1)
-    assert carol not in group_member_keys(world.fold(), charter, [forged])
+    charter, _ = _charter(world, world.member(0), [alice], [alice])
+    event_id = _change(world, world.member(0), charter, "add", outsider)
+    fold = world.fold()
+    assert fold.valid[event_id]
+    assert outsider not in fold.group_members(charter.group_id)
 
 
 def test_remove_outranks_add_at_an_identical_hlc():
     world = World(member_count=3)
     alice, carol = _pub(world, 0), _pub(world, 2)
-    charter = create_charter(world.member(0), _gid(), "infra", [alice], [alice], HLC0)
+    charter, _ = _charter(world, world.member(0), [alice], [alice])
     add = make_group_event(world.member(0), charter, "add", carol, HLC1)
     remove = make_group_event(world.member(0), charter, "remove", carol, HLC1)
     for order in ([add, remove], [remove, add]):
-        assert carol not in group_member_keys(world.fold(), charter, order)
+        assert carol not in replay_group(charter, order)
 
 
 def test_last_operation_per_subject_wins_across_hlcs():
     world = World(member_count=3)
     alice, carol = _pub(world, 0), _pub(world, 2)
-    charter = create_charter(world.member(0), _gid(), "infra", [alice], [alice], HLC0)
-    add = make_group_event(world.member(0), charter, "add", carol, HLC1)
-    remove = make_group_event(world.member(0), charter, "remove", carol, HLC0)
-    # The remove predates the add; arrival order must not matter.
-    for order in ([add, remove], [remove, add]):
-        assert carol in group_member_keys(world.fold(), charter, order)
+    charter, _ = _charter(world, world.member(0), [alice], [alice])
+    # The remove is appended to the ledger AFTER the add but carries the
+    # earlier record HLC: replay order is the records', not arrival order.
+    _change(world, world.member(0), charter, "add", carol, hlc=HLC1)
+    _change(world, world.member(0), charter, "remove", carol, hlc=HLC0)
+    assert carol in world.fold().group_members(charter.group_id)
 
 
-def test_a_tampered_event_is_not_an_event():
-    world = World(member_count=3)
-    alice, bob, carol = _pub(world, 0), _pub(world, 1), _pub(world, 2)
-    charter = create_charter(world.member(0), _gid(), "infra", [alice], [alice], HLC0)
-    add = make_group_event(world.member(0), charter, "add", carol, HLC1)
-    swapped = dataclasses.replace(add, subject=bob)
-    members = group_member_keys(world.fold(), charter, [swapped])
-    assert bob not in members and carol not in members
+def test_an_orphaned_group_stays_listed_with_no_members():
+    """Flow 9: there is no group-delete event; the last member's removal
+    leaves the group chartered with an empty membership."""
+    world = World(member_count=2)
+    alice, bob = _pub(world, 0), _pub(world, 1)
+    charter, _ = _charter(world, world.member(0), [alice], [alice, bob])
+    _change(world, world.member(0), charter, "remove", bob, hlc=HLC1)
+    _change(world, world.member(0), charter, "remove", alice, hlc=HLC2)
+    fold = world.fold()
+    assert charter.group_id in fold.groups
+    assert fold.group_members(charter.group_id) == frozenset()
 
 
-def test_an_event_binds_to_its_exact_charter():
+# -- authority (S9, S11) ---------------------------------------------------------------
+
+
+def test_a_non_admins_event_is_invalid_and_changes_nothing():
     world = World(member_count=3)
     alice, carol = _pub(world, 0), _pub(world, 2)
-    charter_a = create_charter(world.member(0), _gid(), "a", [alice], [alice], HLC0)
-    charter_b = create_charter(world.member(0), _gid(), "b", [alice], [alice], HLC0)
-    add = make_group_event(world.member(0), charter_a, "add", carol, HLC1)
-    assert carol not in group_member_keys(world.fold(), charter_b, [add])
+    charter, _ = _charter(world, world.member(0), [alice], [alice])
+    # Bob is a full organization member but not a charter admin.
+    forged = _change(world, world.member(1), charter, "add", carol)
+    fold = world.fold()
+    assert fold.valid[forged] is False
+    assert fold.reasons[forged] == "group-unauthorized"
+    assert carol not in fold.group_members(charter.group_id)
 
 
-def test_charter_acceptance_requires_a_current_member_author():
+def test_a_tampered_record_is_invalid():
+    world = World(member_count=3)
+    alice, bob, carol = _pub(world, 0), _pub(world, 1), _pub(world, 2)
+    charter, _ = _charter(world, world.member(0), [alice], [alice])
+    record = make_group_event(world.member(0), charter, "add", carol, HLC1)
+    swapped = dataclasses.replace(record, subject=bob)
+    # The ledger event itself is honestly signed; only the record lies.
+    event_id = world.sim.emit(world.member(0), ledger_payload(swapped))
+    fold = world.fold()
+    assert fold.reasons[event_id] == "group-unauthorized"
+    assert fold.group_members(charter.group_id) == {alice}
+
+
+def test_an_event_naming_no_chartered_group_is_invalid():
     world = World(member_count=2)
     alice = _pub(world, 0)
+    unpublished = create_charter(
+        world.member(0), os.urandom(32).hex(), "never", [alice], [alice], HLC0
+    )
+    event_id = _change(world, world.member(0), unpublished, "add", _pub(world, 1))
+    fold = world.fold()
+    assert fold.reasons[event_id] == "group-unknown-charter"
+    assert unpublished.group_id not in fold.groups
+
+
+def test_an_outsiders_charter_is_invalid():
+    world = World(member_count=2)
     outsider = KeyPair.generate()
-    good = create_charter(world.member(0), _gid(), "infra", [alice], [alice], HLC0)
-    accept_charter(world.fold(), good)
-    bad = create_charter(outsider, _gid(), "rogue", [outsider.public_hex], [], HLC0)
-    try:
-        accept_charter(world.fold(), bad)
-    except RecordSignatureError:
-        pass
-    else:
-        raise AssertionError("an outsider's charter must be refused")
-
-
-def test_recipients_mirror_the_member_credential_seam():
-    world = World(member_count=3)
-    alice, bob = _pub(world, 0), _pub(world, 1)
-    charter = create_charter(
-        world.member(0), _gid(), "infra", [alice], [alice, bob], HLC0
+    charter, event_id = _charter(
+        world, outsider, [outsider.public_hex], [_pub(world, 0)]
     )
-    creds = group_member_credentials(
-        world.fold(), charter, [], _Credentials(world), world.ancestry
-    )
-    assert sorted(c.persona for c in creds) == sorted([alice, bob])
-    # Cascade reaches the recipient set with no group event.
-    world.remove(world.member(1))
-    creds = group_member_credentials(
-        world.fold(), charter, [], _Credentials(world), world.ancestry
-    )
-    assert [c.persona for c in creds] == [alice]
+    fold = world.fold()
+    assert fold.reasons[event_id] == "group-author-not-member"
+    assert charter.group_id not in fold.groups
 
 
-# -- sealed content follows group membership ---------------------------------------
+def test_a_charter_naming_a_non_member_admin_is_invalid():
+    world = World(member_count=2)
+    alice = _pub(world, 0)
+    outsider = KeyPair.generate().public_hex
+    charter, event_id = _charter(world, world.member(0), [alice, outsider], [alice])
+    fold = world.fold()
+    assert fold.reasons[event_id] == "group-admin-not-member"
+    assert charter.group_id not in fold.groups
 
 
-def _mint_group_state(world: World, group_id: str):
-    from tools.network.storagekit import state
-    from tools.network.storagekit.acceptance import loss_projection_digest
-    from tools.network.storagekit.groups import group_content_domain_id
-
-    heads = sorted(world.sim.ledger.heads())
-    fold_state = world.sim.fold(heads=heads)
-    domain = group_content_domain_id(world.gen, group_id)
-    return state.generate(
-        world.member(0), world.gen, domain, (), heads,
-        sorted(fold_state.loss_heads), loss_projection_digest(fold_state),
-    ) + (heads,)
-
-
-def test_group_grants_reach_members_and_only_members():
-    from tools.network.storagekit import capability
-    from tools.network.storagekit.errors import StorageError
-    from tools.network.storagekit.groups import group_head_grants
-
+def test_an_admin_who_left_the_organization_cannot_change_the_group():
     world = World(member_count=3)
     alice, bob, carol = (_pub(world, i) for i in range(3))
-    charter = create_charter(
-        world.member(0), _gid(), "infra", [alice], [alice, bob], HLC0
+    charter, _ = _charter(world, world.member(0), [alice, bob], [alice, bob])
+    world.remove(world.member(1))
+    late = _change(world, world.member(1), charter, "add", carol)
+    fold = world.fold()
+    assert fold.reasons[late] == "group-author-not-member"
+    assert carol not in fold.group_members(charter.group_id)
+
+
+def test_an_admins_event_concurrent_with_their_removal_has_no_effect():
+    """auto-r2lpw.5 review F4: signed by an admin before the admin's removal
+    and delivered after it. The event is valid at its own ancestry but loses
+    the race with the concurrent revoke, so it changes nothing."""
+    world = World(member_count=3)
+    alice, bob, carol = (_pub(world, i) for i in range(3))
+    charter, _ = _charter(world, world.member(0), [alice, bob], [alice, bob])
+    before = world.frontier()
+    revoke = world.remove(world.member(1), parents=before)  # the remover never saw it
+    racing = _change(world, world.member(1), charter, "add", carol, parents=before)
+    assert revoke not in world.ancestry([racing]) and racing not in world.ancestry([revoke])
+    fold = world.fold()
+    assert fold.valid[racing], "valid at issuance: Bob was a member when he signed"
+    assert carol not in fold.group_members(charter.group_id)
+    # The same event in a history where Bob was never removed takes effect.
+    assert carol in world.fold(heads=[racing]).group_members(charter.group_id)
+
+
+def test_the_ledger_parses_and_refuses_malformed_group_payloads():
+    world = World(member_count=1)
+    alice = world.member(0)
+    charter, event_id = _charter(
+        world, alice, [alice.public_hex], [alice.public_hex], description="the infra team"
     )
-    descriptor, secret, heads = _mint_group_state(world, charter.group_id)
-    creds = {p: world.principals[p]["credential"] for p in world.principals}
+    wire = world.sim.ledger.get(event_id).to_json()
+    assert Event.from_json(wire).payload["record"]["description"] == "the infra team"
 
-    grants = group_head_grants(
-        world.member(0), charter, [], world.fold(), creds, descriptor, secret, heads
-    )
-    recipients = {g.recipient_kem_key_id for g in grants}
-    assert recipients == {creds[alice].kem_key_id, creds[bob].kem_key_id}, (
-        "the mint fans out to exactly the effective group members"
-    )
-
-    by_kem = {g.recipient_kem_key_id: g for g in grants}
-    for member in (alice, bob):
-        recovered = capability.accept(
-            by_kem[creds[member].kem_key_id],
-            world.principals[member]["kem_private"],
-            descriptor,
-        )
-        assert recovered == secret
-
-    # Carol holds no grant, and a grant addressed to Bob does not open
-    # for her key material: exclusion is cryptographic, not a filter.
-    try:
-        capability.accept(
-            by_kem[creds[bob].kem_key_id],
-            world.principals[carol]["kem_private"],
-            descriptor,
-        )
-    except (StorageError, Exception):
-        pass
-    else:
-        raise AssertionError("a non-member must not open another member's grant")
+    record = make_group_event(alice, charter, "add", alice.public_hex, HLC1)
+    payload = ledger_payload(record)
+    payload["type"] = "group.remove"  # op and type disagree
+    with pytest.raises(SchemaError):
+        world.sim.emit(alice, payload)
 
 
-def test_group_remint_after_removal_reaches_survivors_only():
-    from tools.network.storagekit.groups import group_head_grants
+# -- the group's storage domain (§7.4) -------------------------------------------------
 
+
+def test_a_group_removal_is_a_contraction_of_the_group_domain_only():
     world = World(member_count=3)
     alice, bob = _pub(world, 0), _pub(world, 1)
-    charter = create_charter(
-        world.member(0), _gid(), "infra", [alice], [alice, bob], HLC0
+    charter, _ = _charter(world, world.member(0), [alice], [alice, bob])
+    other, _ = _charter(world, world.member(0), [alice], [alice, bob], name="other")
+    removal = _change(world, world.member(0), charter, "remove", bob)
+    fold = world.fold()
+    assert fold.loss_heads == ()
+    assert fold.groups[charter.group_id].loss_heads == (removal,)
+    assert fold.groups[other.group_id].loss_heads == ()
+
+    # An organization contraction is every group's too, and maximality holds:
+    # a later org revoke dominates the group removal it descends from.
+    revoke = world.remove(world.member(2))
+    fold = world.fold()
+    assert fold.loss_heads == (revoke,)
+    assert fold.groups[charter.group_id].loss_heads == (revoke,)
+    assert fold.groups[other.group_id].loss_heads == (revoke,)
+
+
+def test_loss_projection_names_the_domain():
+    world = World(member_count=2)
+    alice, bob = _pub(world, 0), _pub(world, 1)
+    charter, _ = _charter(world, world.member(0), [alice], [alice, bob])
+    removal = _change(world, world.member(0), charter, "remove", bob)
+    fold = world.fold()
+    group_domain = group_content_domain_id(world.gen, charter.group_id)
+    projection = build_loss_heads(fold, group_domain)
+    assert projection["body"] == {"domain_id": group_domain, "loss_heads": [removal]}
+    assert build_loss_heads(fold)["body"]["domain_id"] == organization_content_domain_id(
+        world.gen
     )
+    assert loss_projection_digest(fold, group_domain) != loss_projection_digest(fold)
+
+
+def _group_state(world, creator, charter):
+    fold = world.fold()
+    audience = group_audience(fold, charter.group_id)
+    descriptor, secret = state.generate(
+        creator, world.gen, audience.domain_id, (), sorted(fold.heads),
+        sorted(audience.loss_heads), loss_projection_digest(fold, audience.domain_id),
+    )
+    return descriptor, secret
+
+
+def test_key_control_accepts_a_group_domain_for_its_members_only():
+    world = World(member_count=3)
+    alice, bob, carol = (_pub(world, i) for i in range(3))
+    charter, _ = _charter(world, world.member(0), [alice], [alice, bob])
+    fold_at = lambda heads: world.fold(heads)  # noqa: E731
     creds = {p: world.principals[p]["credential"] for p in world.principals}
 
-    d1, s1, heads1 = _mint_group_state(world, charter.group_id)
-    first = group_head_grants(
-        world.member(0), charter, [], world.fold(), creds, d1, s1, heads1
-    )
-    assert len(first) == 2
+    descriptor, secret = _group_state(world, world.member(0), charter)
+    acceptance.accept_state(descriptor, fold_at, world.ancestry)
 
-    # Group-remove Bob, then mint fresh: the fan-out to survivors IS the
-    # re-mint, with no other machinery.
-    drop = make_group_event(world.member(0), charter, "remove", bob, HLC1)
-    d2, s2, heads2 = _mint_group_state(world, charter.group_id)
-    second = group_head_grants(
-        world.member(0), charter, [drop], world.fold(), creds, d2, s2, heads2
+    grant = distribution.grant_current_head(
+        world.member(0), descriptor.domain_id, creds[bob], descriptor, secret,
+        world.frontier(),
     )
-    assert {g.recipient_kem_key_id for g in second} == {creds[alice].kem_key_id}
+    acceptance.accept_grant(grant, fold_at, world.ancestry, creds[bob], descriptor)
+    assert capability.accept(grant, world.principals[bob]["kem_private"], descriptor) == secret
 
-    # Dedup: re-running the fan-out with the minted grants known mints nothing.
-    again = group_head_grants(
-        world.member(0), charter, [drop], world.fold(), creds, d2, s2, heads2,
-        existing_grants=second,
+    to_carol = distribution.grant_current_head(
+        world.member(0), descriptor.domain_id, creds[carol], descriptor, secret,
+        world.frontier(),
     )
-    assert again == ()
+    with pytest.raises(AuthorityError):
+        acceptance.accept_grant(to_carol, fold_at, world.ancestry, creds[carol], descriptor)
+
+    # Carol, an organization member outside the group, cannot mint into it.
+    carols, _ = _group_state(world, world.member(2), charter)
+    with pytest.raises(ScopeError):
+        acceptance.accept_state(carols, fold_at, world.ancestry)
+
+
+def test_a_domain_no_group_charters_is_refused():
+    world = World(member_count=1)
+    stray = group_content_domain_id(world.gen, os.urandom(32).hex())
+    fold = world.fold()
+    assert audience_for_domain(fold, stray) is None
+    descriptor, _ = state.generate(
+        world.member(0), world.gen, stray, (), sorted(fold.heads), (),
+        loss_projection_digest(fold),
+    )
+    with pytest.raises(DomainError):
+        acceptance.accept_state(descriptor, lambda h: world.fold(h), world.ancestry)
+
+
+def test_a_group_state_minted_before_a_group_removal_no_longer_covers_it():
+    world = World(member_count=2)
+    alice, bob = _pub(world, 0), _pub(world, 1)
+    charter, _ = _charter(world, world.member(0), [alice], [alice, bob])
+    stale, _ = _group_state(world, world.member(0), charter)
+    _change(world, world.member(0), charter, "remove", bob)
+    fresh, _ = _group_state(world, world.member(0), charter)
+    fold_at = lambda heads: world.fold(heads)  # noqa: E731
+    acceptance.accept_state(fresh, fold_at, world.ancestry)
+    with pytest.raises(acceptance.LossCoverageError):
+        acceptance._require_loss_coverage(
+            group_audience(world.fold(), charter.group_id),
+            stale.covered_loss_heads,
+            world.ancestry,
+        )

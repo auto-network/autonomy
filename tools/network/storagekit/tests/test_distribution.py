@@ -12,6 +12,7 @@ from tools.network.idkit import KeyPair
 from tools.network.ledger.projections import organization_content_domain_id
 from tools.network.ledger.tests.conftest import Sim
 from tools.network.storagekit import capability, credentials, object_header, state
+from tools.network.storagekit.credentials import domain_member_keys
 from tools.network.storagekit.acceptance import accept_object, loss_projection_digest
 from tools.network.storagekit.distribution import (
     AT_RISK,
@@ -134,7 +135,7 @@ def test_provision_missing_mint_set(org):
         )
     ]
     minted = provision_missing(
-        org.m1, org.dom, fold_state, creds,
+        org.m1, org.dom, domain_member_keys(fold_state), creds,
         [org.h1, org.h2],  # h2's secret is not held: skipped entirely
         {org.h1.state_id: org.s_h1},
         existing, org.frontier(),
@@ -145,7 +146,7 @@ def test_provision_missing_mint_set(org):
 
     # Nothing left to mint once the minted grants are recorded.
     assert provision_missing(
-        org.m1, org.dom, fold_state, creds, [org.h1],
+        org.m1, org.dom, domain_member_keys(fold_state), creds, [org.h1],
         {org.h1.state_id: org.s_h1}, list(existing) + list(minted), org.frontier(),
     ) == ()
 
@@ -160,7 +161,7 @@ def test_provision_missing_covers_newly_admitted(org):
     creds = {newcomer.public_hex: new_cred}
     # Invoked from the approval act: mints for the just-admitted persona.
     minted = provision_missing(
-        org.m1, org.dom, org.fold(), creds, [org.h1],
+        org.m1, org.dom, domain_member_keys(org.fold()), creds, [org.h1],
         {org.h1.state_id: org.s_h1}, [], org.frontier(),
     )
     assert [g.recipient_kem_key_id for g in minted] == [new_cred.kem_key_id]

@@ -80,7 +80,7 @@ def grant_current_head(
 def provision_missing(
     grantor,
     domain_id: str,
-    fold,
+    members,
     credentials_by_persona,
     head_descriptors,
     head_secrets,
@@ -91,9 +91,14 @@ def provision_missing(
 
     Mint-on-observation — any holder runs this on observing the roster;
     the admission-approval act runs it too, fusing grant issuance into
-    the admitting countersignature. A member without a published current
-    credential is skipped here and surfaces through commit status.
-    Returns the minted grants, deterministically ordered.
+    the admitting countersignature. *members* is the audience's member
+    set — the organization roster (``domain_member_keys``) or a secret
+    group's (``FoldState.group_members``) — and *domain_id* its storage
+    domain: one call serves admission, a group add, and the re-grant to a
+    rotated credential, whose new ``kem_key_id`` is simply unprovisioned.
+    A member without a published current credential is skipped here and
+    surfaces through commit status. Returns the minted grants,
+    deterministically ordered.
     """
     provisioned = {
         (grant.storage_state_id, grant.recipient_kem_key_id)
@@ -104,7 +109,7 @@ def provision_missing(
         key=lambda d: d.state_id,
     )
     minted = []
-    for persona in sorted(domain_member_keys(fold)):
+    for persona in sorted(members):
         credential = credentials_by_persona.get(persona)
         if credential is None:
             continue

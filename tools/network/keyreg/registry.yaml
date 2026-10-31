@@ -1369,8 +1369,7 @@ mutations:
       - {framework: tamarin, theory: VaultPolicyClass, lemma: revoked_factor_keeps_old}
 
   group.charter:
-    status: designed
-    source: {kind: module-op, file: tools/network/storagekit/groups.py, symbol: accept_charter}
+    source: {kind: fold, file: tools/network/ledger/fold.py, symbol: _h_group_charter}
     authority: [persona_signing_key]
     preconditions:
       - The author is a current organization member (any current member may charter in version one; delegated chartering is auto-tjd1c).
@@ -1378,51 +1377,57 @@ mutations:
       - Version one only - public placement, admin-set admission.
     effects:
       writes: [organization ledger event group.charter carrying a GroupCharter (public name and description, admins, initial members)]
+    refusals: [group-bad-record, group-author-not-member, group-admin-not-member]
     crib: ["§7", "§18"]
     notes: >-
       Creates a secret group: an audience whose membership is
-      replay_group(group events) ∩ roster and whose content lives in its own
-      storage domain (group_content_domain_id). groups.py is built as a
-      library with no production caller; storing charters as ledger events,
-      the description field and key-control acceptance of group domains are
-      designed (auto-olrwj, graph://52d41773-fb9 §5.2, §7.1, §7.4).
+      replay_group(group events) ∩ roster (FoldState.group_members) and whose
+      content lives in its own storage domain (group_content_domain_id), which
+      key control accepts (storagekit.groups.audience_for_domain). Two charters
+      with one group id: the lowest event id wins. A charter or group event
+      whose author's membership is revoked concurrently has no effect. Signing
+      in the admin's browser is auto-bwfsh (graph://52d41773-fb9 §5.2, §7.1,
+      §7.2 flow 9). Helpers: storagekit.groups.record_from_ledger_payload,
+      verify_charter.
 
   group.add:
-    status: designed
-    source: {kind: module-op, file: tools/network/storagekit/groups.py, symbol: make_group_event}
+    source: {kind: fold, file: tools/network/ledger/fold.py, symbol: _h_group_add}
     authority: [persona_signing_key]
     preconditions:
-      - Valid only under the charter's admission predicate - admin-set, so the author is a charter admin - and the author is a current organization member; any other record is not a group event and replay skips it.
+      - The charter is a valid group.charter in the event's causal ancestry.
+      - Valid only under the charter's admission predicate - admin-set, so the author is a charter admin - and the author is a current organization member.
       - The subject is in the group only while also on the roster (the fold intersects the roster).
     effects:
       writes: [organization ledger event group.add carrying a GroupEvent (op add)]
+    refusals: [group-unknown-charter, group-unauthorized, group-author-not-member]
     crib: ["§7", "§15", "§18"]
     notes: >-
       Provisions the newcomer's CapabilityGrants to the group's current
       storage generation through storage.provision_missing with the group
-      fold as the member set (bridges give full history), and wraps the
-      newcomer into the group's secured layer (vault.extend_secured_layer)
-      inside the admin's unlock when the admin is a group member
+      fold as the member set (unlock_routes.provision_organization_members,
+      every audience; bridges give full history). Wrapping the newcomer into
+      the group's secured layer (vault.extend_secured_layer) is auto-189ri
       (graph://52d41773-fb9 §5.5, §7.2 flow 5).
 
   group.remove:
-    status: designed
-    source: {kind: module-op, file: tools/network/storagekit/groups.py, symbol: make_group_event}
+    source: {kind: fold, file: tools/network/ledger/fold.py, symbol: _h_group_remove}
     authority: [persona_signing_key]
     preconditions:
+      - The charter is a valid group.charter in the event's causal ancestry.
       - Valid only under the charter's admission predicate - admin-set, so the author is a charter admin - and the author is a current organization member.
     effects:
       writes: [organization ledger event group.remove carrying a GroupEvent (op remove)]
+    refusals: [group-unknown-charter, group-unauthorized, group-author-not-member]
     crib: ["§7", "§16", "§18"]
     notes: >-
-      A contraction of the group's storage domain: the next write to the
-      group mints a new storage generation granted only to the remaining
-      members (designed - today only organization ledger contractions
-      trigger a re-mint, auto-olrwj, graph://52d41773-fb9 §7.4). The secured
-      layer shows cycle pending until vault.cycle_secured_layer runs.
-      Future-only: the removed member keeps every revision sealed before.
-      Leaving the organization (the ledger revoke) removes a person from
-      every group with no group event.
+      A contraction of the group's storage domain: the group's loss heads are
+      the organization's plus its valid removals, maximal under ancestry
+      (projections.build_loss_heads with the group's domain), so the next
+      write to the group mints a new storage generation granted only to the
+      remaining members. The secured layer shows cycle pending until
+      vault.cycle_secured_layer runs. Future-only: the removed member keeps
+      every revision sealed before. Leaving the organization (the ledger
+      revoke) removes a person from every group with no group event.
 
   vault.mint_secured_layer:
     status: designed

@@ -26,6 +26,7 @@ from tools.network.storagekit.store import ContentStore
 from tools.network.storagekit.tests.conftest import World
 from tools.vault import policy_class as policy_class_mod
 from tools.vault.factors import open_password_seed
+from tools.network.storagekit.groups import organization_audience
 from tools.vault.storage_object import AUDITED, SECURED, Holdings, seal_revision
 from tools.vault.testkit import make_test_identity
 
@@ -194,6 +195,7 @@ class VaultWorld:
         sealed = seal_revision(
             author=self.author,
             frontier=self.world.fold(),
+            audience=organization_audience(self.world.fold()),
             set_id=set_id,
             key=key,
             setting_id=setting_id,

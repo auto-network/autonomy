@@ -27,6 +27,7 @@ from tools.vault.recipients import (
     PublishedRecipient,
     recipient_public_from_seed,
 )
+from tools.network.storagekit.groups import organization_audience
 from tools.vault.storage_object import (
     AUDITED,
     LOCATOR_PREFIX,
@@ -209,6 +210,7 @@ def test_writing_a_secret_produces_an_object_and_reveals_nothing_in_the_locator(
     sealed = seal_revision(
         author=author,
         frontier=world.fold(),
+        audience=organization_audience(world.fold()),
         set_id="dashboard.claude.credentials",
         key="default",
         setting_id="row-1",
@@ -242,10 +244,14 @@ def test_the_same_setting_written_twice_is_two_revisions_of_one_object(world, st
         content_store=store,
     )
     first = seal_revision(
-        frontier=world.fold(), setting_id="row-1", payload={"v": 1}, **common
+        frontier=world.fold(),
+        audience=organization_audience(world.fold()),
+        setting_id="row-1", payload={"v": 1}, **common
     )
     second = seal_revision(
-        frontier=world.fold(), setting_id="row-2", payload={"v": 2}, **common
+        frontier=world.fold(),
+        audience=organization_audience(world.fold()),
+        setting_id="row-2", payload={"v": 2}, **common
     )
 
     a, b = parse_locator(first.locator), parse_locator(second.locator)
@@ -277,6 +283,7 @@ def test_a_write_after_a_contraction_mints_its_own_generation_and_does_not_wait(
         sealed = seal_revision(
             author=author,
             frontier=frontier,
+            audience=organization_audience(frontier),
             set_id="dashboard.claude.credentials",
             key="default",
             setting_id="row-after-removal",
@@ -309,6 +316,7 @@ def test_the_minted_generation_names_the_contraction_it_covers(world, store):
     sealed = seal_revision(
         author=author,
         frontier=world.fold(),
+        audience=organization_audience(world.fold()),
         set_id="dashboard.claude.credentials",
         key="default",
         setting_id="row-after-removal",
@@ -346,8 +354,20 @@ def test_a_second_write_after_the_advance_reuses_the_generation(world, store):
         content_store=store,
     )
 
-    first = seal_revision(frontier=world.fold(), setting_id="r1", payload={"v": 1}, **common)
-    second = seal_revision(frontier=world.fold(), setting_id="r2", payload={"v": 2}, **common)
+    first = seal_revision(
+        frontier=world.fold(),
+        audience=organization_audience(world.fold()),
+        setting_id="r1",
+        payload={"v": 1},
+        **common,
+    )
+    second = seal_revision(
+        frontier=world.fold(),
+        audience=organization_audience(world.fold()),
+        setting_id="r2",
+        payload={"v": 2},
+        **common,
+    )
 
     assert first.advance is not None
     assert second.advance is None
@@ -366,6 +386,7 @@ def test_the_removed_member_cannot_read_what_was_written_after_it_left(world, st
     sealed = seal_revision(
         author=author,
         frontier=world.fold(),
+        audience=organization_audience(world.fold()),
         set_id="dashboard.claude.credentials",
         key="default",
         setting_id="row-after-removal",
@@ -395,6 +416,7 @@ def test_a_member_holding_no_capability_cannot_write(world, store):
         seal_revision(
             author=stranger,
             frontier=world.fold(),
+            audience=organization_audience(world.fold()),
             set_id="dashboard.claude.credentials",
             key="default",
             setting_id="row-1",
@@ -420,6 +442,7 @@ def test_a_secured_setting_needs_the_human_factor_on_top_of_membership(
     sealed = seal_revision(
         author=author,
         frontier=world.fold(),
+        audience=organization_audience(world.fold()),
         set_id="dashboard.claude.credentials",
         key="default",
         setting_id="row-1",
@@ -501,6 +524,7 @@ def test_a_secured_body_is_chacha20_inside_a_gcm_siv_storage_object(world, store
     sealed = seal_revision(
         author=author,
         frontier=world.fold(),
+        audience=organization_audience(world.fold()),
         set_id="dashboard.claude.credentials",
         key="default",
         setting_id="row-1",
@@ -538,6 +562,7 @@ def test_a_gcm_siv_secured_body_is_refused(world, store, monkeypatch):
     sealed = seal_revision(
         author=author,
         frontier=world.fold(),
+        audience=organization_audience(world.fold()),
         set_id="dashboard.claude.credentials",
         key="default",
         setting_id="row-1",
@@ -568,6 +593,7 @@ def test_a_secured_setting_is_refused_rather_than_downgraded(world, store):
         seal_revision(
             author=author,
             frontier=world.fold(),
+            audience=organization_audience(world.fold()),
             set_id="dashboard.claude.credentials",
             key="default",
             setting_id="row-1",
@@ -593,11 +619,15 @@ def test_a_secured_key_does_not_open_another_setting_of_the_same_class(world, st
         policy_class=record,
     )
     first = seal_revision(
-        frontier=world.fold(), set_id="s.one", key="k", setting_id="r1",
+        frontier=world.fold(),
+        audience=organization_audience(world.fold()),
+        set_id="s.one", key="k", setting_id="r1",
         payload={"v": 1}, **common,
     )
     second = seal_revision(
-        frontier=world.fold(), set_id="s.two", key="k", setting_id="r2",
+        frontier=world.fold(),
+        audience=organization_audience(world.fold()),
+        set_id="s.two", key="k", setting_id="r2",
         payload={"v": 2}, **common,
     )
 

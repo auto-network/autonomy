@@ -116,7 +116,7 @@ def _publish(world, persona):
 def test_a_remint_grants_two_surviving_members_in_one_mint(tmp_path, monkeypatch):
     """The n=2 recipient-set proof: one mint seals to TWO simultaneous members.
 
-    ``_current_member_credentials`` has only ever produced a single-recipient
+    ``member_credentials`` has only ever produced a single-recipient
     set in every prior end-to-end run (the R6 test seals before the second
     member joins and again after he is removed). This test forces the mint to
     run while two members are simultaneously current: found with Alice, admit

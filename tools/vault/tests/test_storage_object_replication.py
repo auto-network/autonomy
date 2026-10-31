@@ -21,6 +21,7 @@ from tools.network.storagekit import capability, distribution
 from tools.network.storagekit.errors import StorageError
 from tools.network.storagekit.store import ContentStore
 from tools.network.storagekit.tests.conftest import World
+from tools.network.storagekit.groups import organization_audience
 from tools.vault.storage_object import (
     Holdings,
     open_revision,
@@ -77,6 +78,7 @@ def test_written_here_read_there_by_someone_else(world, stores):
     sealed = seal_revision(
         author=writer,
         frontier=world.fold(),
+        audience=organization_audience(world.fold()),
         set_id="dashboard.claude.credentials",
         key="default",
         setting_id="row-1",
@@ -127,6 +129,7 @@ def test_the_replicated_bytes_alone_reveal_nothing(world, stores):
     sealed = seal_revision(
         author=writer,
         frontier=world.fold(),
+        audience=organization_audience(world.fold()),
         set_id="dashboard.claude.credentials",
         key="default",
         setting_id="row-1",
@@ -166,6 +169,7 @@ def test_a_grant_addressed_to_one_member_does_not_open_for_another(world, stores
     sealed = seal_revision(
         author=writer,
         frontier=world.fold(),
+        audience=organization_audience(world.fold()),
         set_id="dashboard.claude.credentials",
         key="default",
         setting_id="row-1",
@@ -211,6 +215,7 @@ def test_a_generation_minted_in_line_replicates_and_still_reads(world, stores):
     sealed = seal_revision(
         author=writer,
         frontier=world.fold(),
+        audience=organization_audience(world.fold()),
         set_id="dashboard.claude.credentials",
         key="default",
         setting_id="row-after-removal",

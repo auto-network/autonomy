@@ -52,7 +52,6 @@ import os
 from dataclasses import dataclass, field as dataclass_field, replace as dataclass_replace
 
 from tools.network.idkit.canonical import canonical_json
-from tools.network.ledger.projections import organization_content_domain_id
 from tools.network.storagekit import (
     acceptance,
     bridge as bridge_mod,
@@ -322,14 +321,19 @@ class Holdings:
             if state_id in reachable
         }
 
-    def usable_heads(self) -> list:
+    def usable_heads(self, domain_id: "str | None" = None) -> list:
         """The maximal usable states — the ones to bridge a new state to.
 
         A state that some other usable state already names as a parent is
         reachable through it, so bridging to it as well adds an edge that
-        carries nothing.
+        carries nothing. *domain_id* keeps only one audience's states: a
+        bridge never crosses storage domains.
         """
-        usable = self.usable_states()
+        usable = {
+            state_id: descriptor
+            for state_id, descriptor in self.usable_states().items()
+            if domain_id is None or descriptor.domain_id == domain_id
+        }
         covered = {
             parent
             for descriptor in usable.values()
@@ -366,7 +370,7 @@ class SealedRevision:
 # ── the write path (contract §10) ──────────────────────────────────────────
 
 
-def _advance_in_line(author, domain_id, genesis_id, frontier, holdings, recipient_credentials):
+def _advance_in_line(author, audience, genesis_id, frontier, holdings, recipient_credentials):
     """Mint the generation this write needs, here, now.
 
     The gate is precisely that the writer holds the secret of a state whose
@@ -381,11 +385,12 @@ def _advance_in_line(author, domain_id, genesis_id, frontier, holdings, recipien
     reading old content and grants about other members reading the new
     content. Both are handed onward; neither is awaited.
     """
-    required = sorted(frontier.loss_heads)
-    parents = holdings.usable_heads()
+    domain_id = audience.domain_id
+    required = sorted(audience.loss_heads)
+    parents = holdings.usable_heads(domain_id)
     parent_secrets = holdings.reachable_secrets()
     authority_heads = sorted(frontier.heads)
-    digest = acceptance.loss_projection_digest(frontier)
+    digest = acceptance.loss_projection_digest(frontier, domain_id)
 
     if required:
         descriptor, secret, bridges = lifecycle.advance_state(
@@ -398,7 +403,7 @@ def _advance_in_line(author, domain_id, genesis_id, frontier, holdings, recipien
             {p.state_id: parent_secrets[p.state_id] for p in parents},
             authority_heads,
         )
-    elif holdings.descriptors:
+    elif any(d.domain_id == domain_id for d in holdings.descriptors.values()):
         # Nothing is outstanding, yet no state was usable: this writer holds
         # no secret that reaches one. That is the unprovisioned member, which
         # is already broken for reading and is the capability-grant gap (§8),
@@ -435,6 +440,7 @@ def seal_revision(
     holdings: Holdings,
     ancestry,
     content_store,
+    audience,
     tier: str = AUDITED,
     policy_class=None,
     recipient_credentials=(),
@@ -445,6 +451,12 @@ def seal_revision(
     *holdings* is MUTATED when a generation is minted, so the next write in
     the same session finds it rather than minting a second one.
 
+    *audience* (``storagekit.groups.Audience``) names who the secret is for:
+    its storage domain, its members and the contractions a write to that
+    domain must cover. The organization and a secret group take this one
+    path; ``recipient_credentials`` are that audience's members' current
+    credentials.
+
     Returns the sealed revision, including the :class:`StateAdvance` when one
     happened — its descriptor, bridges and grants are the caller's to hand to
     the broker. They are deliberately not published from here: publishing is
@@ -454,7 +466,7 @@ def seal_revision(
     if tier not in TIERS:
         raise VaultError(f"unknown tier {tier!r}; this build provides {sorted(TIERS)}")
     genesis_id = frontier.genesis_id
-    domain_id = organization_content_domain_id(genesis_id)
+    domain_id = audience.domain_id
     object_id = object_id_for(genesis_id, set_id, key)
     revision_id = revision_id_for(genesis_id, setting_id)
 
@@ -470,7 +482,7 @@ def seal_revision(
 
     header, body, advance = _create_with_inline_advance(
         author=author,
-        domain_id=domain_id,
+        audience=audience,
         genesis_id=genesis_id,
         frontier=frontier,
         holdings=holdings,
@@ -551,7 +563,7 @@ class _SecuredBody:
 def _create_with_inline_advance(
     *,
     author,
-    domain_id,
+    audience,
     genesis_id,
     frontier,
     holdings,
@@ -569,6 +581,7 @@ def _create_with_inline_advance(
     because the design's whole claim about this path is that the safe state
     comes into existence inside the writer's own operation.
     """
+    domain_id = audience.domain_id
     context = dict(
         genesis_id=genesis_id,
         domain_id=domain_id,
@@ -584,7 +597,7 @@ def _create_with_inline_advance(
             # once that state is chosen — which is why the safety selection
             # runs first and the payload is wrapped against its result.
             state_id = lifecycle.select_safe_state(
-                domain_id, frontier.loss_heads, selected_states.values(), ancestry
+                domain_id, audience.loss_heads, selected_states.values(), ancestry
             ).state_id
             body_plaintext = inner.wrap(
                 plaintext,
@@ -613,7 +626,7 @@ def _create_with_inline_advance(
         pass
 
     advance = _advance_in_line(
-        author, domain_id, genesis_id, frontier, holdings, recipient_credentials
+        author, audience, genesis_id, frontier, holdings, recipient_credentials
     )
     holdings.secrets[advance.descriptor.state_id] = advance.secret
     holdings.descriptors[advance.descriptor.state_id] = advance.descriptor
