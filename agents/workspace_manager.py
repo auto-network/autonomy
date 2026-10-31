@@ -2244,15 +2244,25 @@ def _refresh_local_branch_from_remote(
         )
         return
 
+    # Clearing the marker deletes its reflog, so read its history first and
+    # put it in the reset line (auto-y30fi).
+    rc, marker_reflog, _ = _git_output(
+        ["reflog", "show", "--date=iso", "-n", "10", _managed_clone_synced_source_ref(branch)],
+        repo,
+        timeout=timeout,
+    )
+    marker_history = "; ".join(marker_reflog.splitlines()) if rc == 0 else ""
     _git_output(["update-ref", local_ref, remote_ref], repo, timeout=timeout)
     _managed_clone_clear_synced_source_ref(repo, branch)
     _clone_reset_logger.info(
-        "workspace: reset divergent local %s in %s back to origin (local=%s remote=%s marker=%s)",
+        "workspace: reset divergent local %s in %s back to origin "
+        "(local=%s remote=%s marker=%s marker_reflog=[%s])",
         branch,
         repo,
         local_head,
         remote_head,
         sync_head,
+        marker_history,
     )
 
 

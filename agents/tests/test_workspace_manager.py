@@ -319,9 +319,14 @@ def test_reset_to_origin_logs_local_remote_and_marker_to_dashboard_log(tmp_path,
                         "commit", "-q", "-m", name], check=True)
         return _git_out(clone, "rev-parse", "HEAD")
 
+    subprocess.run(["git", "-C", str(clone), "config", "core.logAllRefUpdates", "always"],
+                   check=True)  # as ensure_managed_clone sets it
+    marker = wm._managed_clone_synced_source_ref("main")
+    subprocess.run(["git", "-C", str(clone), "update-ref", "-m", "first sync", marker, base],
+                   check=True)
     marked = commit("marked.txt")
-    subprocess.run(["git", "-C", str(clone), "update-ref",
-                    wm._managed_clone_synced_source_ref("main"), marked], check=True)
+    subprocess.run(["git", "-C", str(clone), "update-ref", "-m", "second sync", marker, marked],
+                   check=True)
     local = commit("unmarked.txt")  # local moves past the marker: not preserved
 
     with caplog.at_level(logging.INFO, logger="agents.managed_clone"):
@@ -333,6 +338,11 @@ def test_reset_to_origin_logs_local_remote_and_marker_to_dashboard_log(tmp_path,
     assert f"local={local}" in message
     assert f"remote={base}" in message
     assert f"marker={marked}" in message
+    # The marker's history, newest first, read before the clear deleted it.
+    history = message.split("marker_reflog=[", 1)[1]
+    assert history.index(f"{marked[:7]}") < history.index(f"{base[:7]}")
+    assert "second sync" in history and "first sync" in history
+    assert _git_out(clone, "reflog", "show", "--all").count("sync") == 0
     assert log_channels.channel_for(record.name) == log_channels.CATCH_ALL
 
 
