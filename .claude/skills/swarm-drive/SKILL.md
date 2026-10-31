@@ -103,6 +103,11 @@ verbatim refusal text and the `functional_check.sh` pipeline path.
 4. Cross-container `/workspace/output` is per-session — use the git session branch (clean) or a graph attachment (fallback) to move artifacts.
 5. The workspace default model can differ from the generic default (e.g. `autonomy-developer` → fable, generic → opus-4-8). If an exact model matters, it comes through the workspace/action config.
 6. Prefer a clean rebuild in a correctly-configured session over vendoring a mis-launched session's untested draft (tests must bind to the spec, not the implementation).
+7. A CrossTalk to a session created seconds earlier fails ("target session not found") until the session registers — retry a few times, 5 s apart.
+8. `graph bead` assigns its own id (e.g. `auto-olrwj`), never the next `.N` child — create the bead first, then cite its id in notes and other beads.
+9. An agent's checkout can be GitHub's stale master: the managed clone's local master is sometimes reset to `origin/master` (incident 2026-10-31, bead auto-y30fi). Builders are safe because they run `graph worktree sync` first. Agent-action sessions (dry runs, reviews) have NO dashboard worktree record, so `graph worktree sync` fails there — check freshness instead with `M=$(git rev-parse refs/dashboard/synced-source/master) && git merge-base --is-ancestor "$M" HEAD` (the dry-run action's Step 0). A bead-date comparison is not a freshness test.
+10. `pgrep -af <name> | grep <x>` counts its own command line — use `pgrep -f` with an exact pattern, or check the process table and the resource (dataset, socket) directly, before concluding something is running.
+11. Root causes are stated only from evidence that names the trigger (log line, reflog entry, reproduction). A plausible code-reading is a hypothesis — say so, and let the dry run or validator test it before writing it into a bead as fact.
 
 ## Proof this works
 
