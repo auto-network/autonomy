@@ -72,6 +72,11 @@ LOCAL_WORKSPACE_REPOS_DIR = DATA_DIR / "workspace-repos"
 _LOCAL_WORKSPACE_COMPONENT_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 
 logger = logging.getLogger(__name__)
+# This module's logger is routed to the ``monitors`` log channel
+# (tools/dashboard/log_channels.py). The reset of a managed clone's default
+# branch back to origin logs here instead, a name outside that route, so it
+# reaches the catch-all ``dashboard.log`` (auto-y30fi).
+_clone_reset_logger = logging.getLogger("agents.managed_clone")
 
 
 def _refuse_pytest_against_real_worktrees(worktrees_dir: Path, op: str) -> None:
@@ -374,6 +379,7 @@ def _ensure_managed_clone_locked(url: str, clone_path: Path, *, git_timeout: int
                                  auth: dict | None = None) -> Path:
     auth = auth or {}
     if clone_path.exists():
+        _keep_all_reflogs(clone_path)
         logger.info("workspace: fetching %s", clone_path)
         _run_git(["fetch", "origin", "--prune"], cwd=clone_path, timeout=git_timeout, **auth)
         # Refresh the local integration branch when it is merely stale behind
@@ -393,7 +399,18 @@ def _ensure_managed_clone_locked(url: str, clone_path: Path, *, git_timeout: int
             clone_args.append("--no-hardlinks")
         clone_args += [url, str(clone_path)]
         _run_git(clone_args, timeout=git_timeout, **auth)
+        _keep_all_reflogs(clone_path)
     return clone_path
+
+
+def _keep_all_reflogs(clone_path: Path) -> None:
+    """Keep reflogs for every ref, including refs/dashboard/synced-source/*.
+
+    Git logs only branches and remote-tracking refs by default; the
+    synced-source marker needs ``always`` so its history is on record
+    (auto-y30fi).
+    """
+    _run_git(["config", "core.logAllRefUpdates", "always"], cwd=clone_path, timeout=15)
 
 
 def _worktree_basename(url: str) -> str:
@@ -2229,12 +2246,13 @@ def _refresh_local_branch_from_remote(
 
     _git_output(["update-ref", local_ref, remote_ref], repo, timeout=timeout)
     _managed_clone_clear_synced_source_ref(repo, branch)
-    logger.info(
-        "workspace: reset divergent local %s in %s back to origin (local=%s remote=%s)",
+    _clone_reset_logger.info(
+        "workspace: reset divergent local %s in %s back to origin (local=%s remote=%s marker=%s)",
         branch,
         repo,
         local_head,
         remote_head,
+        sync_head,
     )
 
 

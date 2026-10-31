@@ -270,6 +270,72 @@ def test_ensure_managed_clone_clones_then_fetches(tmp_path, monkeypatch):
     assert second == first
 
 
+def _git_out(repo: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-C", str(repo), *args], check=True, capture_output=True, text=True,
+    ).stdout.strip()
+
+
+def test_ensure_managed_clone_keeps_reflog_for_synced_source_marker(tmp_path, monkeypatch):
+    """auto-y30fi step 1: the synced-source marker's history is on record,
+    in new clones and in clones that existed before this change."""
+    upstream = _make_upstream(tmp_path)
+    repos_dir = tmp_path / "repos"
+    monkeypatch.setattr(
+        wm, "managed_clone_path",
+        lambda u, *, repos_dir=repos_dir: repos_dir / "local" / "upstream.git",
+    )
+    marker = wm._managed_clone_synced_source_ref("main")
+
+    clone = wm.ensure_managed_clone(str(upstream), repos_dir=repos_dir)
+    assert _git_out(clone, "config", "core.logAllRefUpdates") == "always"
+    head = _git_out(clone, "rev-parse", "HEAD")
+    subprocess.run(["git", "-C", str(clone), "update-ref", marker, head], check=True)
+    assert _git_out(clone, "reflog", "show", "--format=%H", marker) == head
+
+    # An existing clone without the setting gains it on the next ensure.
+    subprocess.run(["git", "-C", str(clone), "config", "--unset", "core.logAllRefUpdates"],
+                   check=True)
+    wm.ensure_managed_clone(str(upstream), repos_dir=repos_dir)
+    assert _git_out(clone, "config", "core.logAllRefUpdates") == "always"
+
+
+def test_reset_to_origin_logs_local_remote_and_marker_to_dashboard_log(tmp_path, caplog):
+    """auto-y30fi step 1: the reset message carries local, remote and marker
+    values, on a logger the log channels leave in the catch-all dashboard.log."""
+    from tools.dashboard import log_channels
+
+    upstream = _make_upstream(tmp_path)
+    clone = tmp_path / "clone"
+    subprocess.run(["git", "clone", "-q", str(upstream), str(clone)], check=True)
+    for key, value in (("user.email", "t@t"), ("user.name", "t")):
+        subprocess.run(["git", "-C", str(clone), "config", key, value], check=True)
+    base = _git_out(clone, "rev-parse", "HEAD")
+
+    def commit(name: str) -> str:
+        (clone / name).write_text(name)
+        subprocess.run(["git", "-C", str(clone), "add", name], check=True)
+        subprocess.run(["git", "-C", str(clone), "-c", "commit.gpgsign=false",
+                        "commit", "-q", "-m", name], check=True)
+        return _git_out(clone, "rev-parse", "HEAD")
+
+    marked = commit("marked.txt")
+    subprocess.run(["git", "-C", str(clone), "update-ref",
+                    wm._managed_clone_synced_source_ref("main"), marked], check=True)
+    local = commit("unmarked.txt")  # local moves past the marker: not preserved
+
+    with caplog.at_level(logging.INFO, logger="agents.managed_clone"):
+        wm._refresh_local_branch_from_remote(clone, "main")
+
+    assert _git_out(clone, "rev-parse", "refs/heads/main") == base
+    [record] = [r for r in caplog.records if "back to origin" in r.getMessage()]
+    message = record.getMessage()
+    assert f"local={local}" in message
+    assert f"remote={base}" in message
+    assert f"marker={marked}" in message
+    assert log_channels.channel_for(record.name) == log_channels.CATCH_ALL
+
+
 def test_ensure_managed_clone_fetches_one_clone_at_a_time(tmp_path, monkeypatch):
     """Parallel launches of one workspace must not fetch into one clone at
     once (git ref-lock races); different clones still fetch together."""
@@ -356,7 +422,9 @@ def test_ensure_managed_clone_mapped_owner_fetches_with_vault_token(
 
     wm.ensure_managed_clone(url, repos_dir=tmp_path, org="anchore")
 
-    [(args, kw)] = calls
+    reflogs = (["config", "core.logAllRefUpdates", "always"], {})
+    assert reflogs in calls  # local config: no credential environment
+    [(args, kw)] = [call for call in calls if call != reflogs]
     assert args[0] == ("fetch" if existing else "clone")
     if not existing:
         assert url in args  # origin stays as configured
@@ -390,7 +458,10 @@ def test_ensure_managed_clone_unmapped_owner_keeps_node_ssh_path(
 
     wm.ensure_managed_clone(url, repos_dir=tmp_path, org=org)
 
-    assert calls == [(["fetch", "origin", "--prune"], {})]
+    assert calls == [
+        (["config", "core.logAllRefUpdates", "always"], {}),
+        (["fetch", "origin", "--prune"], {}),
+    ]
 
 
 def test_ensure_managed_clone_mapped_owner_unopened_vault_fails_naming_entry(
