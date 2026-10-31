@@ -109,6 +109,7 @@ verbatim refusal text and the `functional_check.sh` pipeline path.
 10. `pgrep -af <name> | grep <x>` counts its own command line — use `pgrep -f` with an exact pattern, or check the process table and the resource (dataset, socket) directly, before concluding something is running.
 11. Root causes are stated only from evidence that names the trigger (log line, reflog entry, reproduction). A plausible code-reading is a hypothesis — say so, and let the dry run or validator test it before writing it into a bead as fact.
 12. A brand-new builder's `graph worktree sync` can fail with "dashboard has no worktree for session" because the worktree monitor registers the session's row a few seconds to a minute after launch (observed 2026-10-31: sync at 07:56Z, row registered 07:57:37Z). Tell builders to retry the sync after ~30 s; the coordinator rebases onto master at merge anyway.
+13. Merge strictly: `if git -C <repo> merge --ff-only <branch>; then ...record GATE, close...; fi` — never `merge ... | tail -1 && ...`, which hides git's exit code (observed 2026-10-31: master had moved, the ff was refused, and the chain still closed auto-r2lpw.8 naming the wrong commit). After a refused ff, rebase onto the new master and re-check what moved underneath. And never `pkill -f <pattern>` from a shell whose own command line contains the pattern — it kills itself.
 
 ## Proof this works
 
