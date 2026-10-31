@@ -155,6 +155,31 @@ erDiagram                 # entity-relationship
 
 For full Mermaid syntax: <https://mermaid.js.org>
 
+In a `sequenceDiagram`, `;` ends a statement, even inside message text:
+`A->>B: BEGIN; lock row` fails to parse ("got 'NEWLINE'"), and GitHub
+fails on it too. Use a comma, or split the message. `;` is only safe as a
+separator between flowchart statements, as in `flowchart LR; A --> B`.
+
+## Diagrams in graph notes
+
+The graph note viewer shows a Mermaid code block as plain text. To put a
+diagram in a note, attach the rendered file:
+
+1. Render each diagram: `mermaid-render --in d1.mmd --out d1.svg`.
+2. In the note body, write `![<alt text>]({1})` where the first diagram
+   goes, `{2}` for the second, and so on.
+3. Attach the files in that order:
+   `graph note -c - --attach d1.svg --attach d2.svg < body.md`, or
+   `graph note update <src_id> -c - --attach d1.svg < body.md`. `graph note`
+   replaces each `{n}` with a `graph://<attachment>` link; a body-only update
+   keeps the note's existing numbered slots.
+
+The viewer shows the attachment as an image (`<img>`), and an `.svg`
+attachment is served as `image/svg+xml`, so the SVG from `mermaid-render`
+works as is; no PNG is needed. When the document also lives in a
+repository, keep the Mermaid source there (GitHub renders it) and use the
+rendered files only in the note.
+
 ## Architecture reference
 
 For the full architectural model — schema chain, package_root layout,

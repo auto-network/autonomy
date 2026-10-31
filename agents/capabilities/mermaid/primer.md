@@ -33,6 +33,12 @@ perfectly. The dashboard tile renderer displays it inline.
 - `mermaid-render` is the render-only sibling (writes SVG to file/stdout
   without sharing).
 - `mermaid-share --probe` exits 0 if the renderer is healthy.
+- The graph note viewer shows Mermaid code blocks as plain text. For a
+  diagram in a note, render it (`mermaid-render --in d.mmd --out d.svg`),
+  write `![alt]({1})` in the body, and attach it:
+  `graph note -c - --attach d.svg < body.md` (`{2}`, `{3}` for more).
+- In a `sequenceDiagram`, never put `;` in message text: it ends the
+  statement and the parse fails. Use a comma.
 
 For the long-form skill (auto-layout vs hand-laid decision tree, full
 palette specification, the hand-laid HTML scaffold), run:
