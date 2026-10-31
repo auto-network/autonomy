@@ -110,6 +110,7 @@ verbatim refusal text and the `functional_check.sh` pipeline path.
 11. Root causes are stated only from evidence that names the trigger (log line, reflog entry, reproduction). A plausible code-reading is a hypothesis — say so, and let the dry run or validator test it before writing it into a bead as fact.
 12. A brand-new builder's `graph worktree sync` can fail with "dashboard has no worktree for session" because the worktree monitor registers the session's row a few seconds to a minute after launch (observed 2026-10-31: sync at 07:56Z, row registered 07:57:37Z). Tell builders to retry the sync after ~30 s; the coordinator rebases onto master at merge anyway.
 13. Merge strictly: `if git -C <repo> merge --ff-only <branch>; then ...record GATE, close...; fi` — never `merge ... | tail -1 && ...`, which hides git's exit code (observed 2026-10-31: master had moved, the ff was refused, and the chain still closed auto-r2lpw.8 naming the wrong commit). After a refused ff, rebase onto the new master and re-check what moved underneath. And never `pkill -f <pattern>` from a shell whose own command line contains the pattern — it kills itself.
+14. The coordinator's merge-time test run covers the WHOLE test directories the change touches (and the dashboard tests of any module it edits), run on the branch AND on master in the same throwaway container; only failures new on the branch count. A hand-picked file list let auto-r2lpw.15 merge with a regression in test_vault_open_approvals.py (2026-10-31, fixed 108a6cf69).
 
 ## Proof this works
 
