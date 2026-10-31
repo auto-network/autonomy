@@ -14,22 +14,37 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+from dataclasses import dataclass
 
 import pytest
 
 from tools.graph import settings_ops
-from tools.graph.schemas.registry import SettingSchema, field, home, vaulted
-from tools.graph.tests.test_settings_signing import (  # noqa: F401 - fixture
-    ATTENDED_SET_ID, ORG, _provider_for, _rows, founded_org,
-)
+from tools.graph.db import GraphDB
+from tools.graph.schemas.registry import SettingSchema, field, home, signer, vaulted
 from tools.network.idkit import KeyPair, derive_personal_persona, sign_personal_persona_binding
-from tools.network.ledger.store import org_ledger_db_path
+from tools.network.ledger.projections import organization_content_domain_id
+from tools.network.ledger.store import LedgerStore, org_ledger_db_path
+from tools.network.ledger.tests.conftest import Sim
 from tools.network.settingskit import authority
 from tools.network.settingskit.authority import judge_row
 from tools.network.settingskit.envelope import record_from_row, sign_record, verify_record
 from tools.network.settingskit.personal import PersonalAuthorityView
+from tools.network.storagekit import storage_delegate_scopes
 
+ORG = "anchore"
+ORG_UUID = "22222222-2222-4222-8222-222222222222"
+ATTENDED_SET_ID = "test.persona.attended"
 SECRET_SET_ID = "test.persona.secured"
+
+
+@home("organization")
+@signer("persona")
+class _PersonaAttendedV1(SettingSchema):
+    """An organization set whose rows only the member's persona may sign."""
+
+    set_id = ATTENDED_SET_ID
+    schema_revision = 1
+    label: str = field(required=True, description="a label")
 
 
 @home("personal")
@@ -42,8 +57,57 @@ class _PersonalSecuredV1(SettingSchema):
     value: str = field(required=True, description="the secret")
 
 
+@dataclass
+class Founded:
+    genesis_id: str
+    member: KeyPair      # a member whose role holds the storage scopes
+    delegate: KeyPair    # that member's storage delegate (the process key)
+
+
+@pytest.fixture
+def founded_org(tmp_path, monkeypatch):
+    orgs_dir = tmp_path / "orgs"
+    monkeypatch.setenv("AUTONOMY_ORGS_DIR", str(orgs_dir))
+    GraphDB.close_all_pooled()
+    GraphDB.create_org_db("personal", type_="personal", path=orgs_dir / "personal.db").close()
+    GraphDB.create_org_db(ORG, root=orgs_dir, org_id=ORG_UUID).close()
+    sim = Sim(org=ORG_UUID)
+    scopes = storage_delegate_scopes(organization_content_domain_id(sim.genesis_id))
+    sim.role_define(sim.root, "member", scope_set=scopes, requires="self")
+    member = KeyPair.generate()
+    sim.claim(sim.invite(sim.root, "member", invite_key=member), member, member)
+    delegate = KeyPair.generate()
+    sim.delegate(member, delegate, scopes, ttl=60_000)
+    with LedgerStore(org_ledger_db_path(ORG)) as store:
+        store.append_bundle(list(sim.ledger.events()))
+    monkeypatch.setattr(settings_ops, "_SIGNER_PROVIDER", None)
+    monkeypatch.setattr(settings_ops, "_UNSIGNED_WARNED", set())
+    authority.forget()
+    yield Founded(sim.genesis_id, member, delegate)
+    authority.forget()
+    GraphDB.close_all_pooled()
+
+
+def _provider_for(founded):
+    context = settings_ops.SigningContext(
+        key=founded.delegate, terminal_persona=founded.member.public_hex,
+        genesis_id=founded.genesis_id, witness=None,
+    )
+    return lambda org: context if org == ORG else None
+
+
+def _rows(org, set_id):
+    conn = sqlite3.connect(org_ledger_db_path(org))
+    conn.row_factory = sqlite3.Row
+    try:
+        return [dict(r) for r in conn.execute(
+            "SELECT * FROM settings WHERE set_id=? ORDER BY created_at, rowid", (set_id,))]
+    finally:
+        conn.close()
+
+
 def _attended(org=ORG):
-    return [dict(r) for r in _rows(org, ATTENDED_SET_ID)]
+    return _rows(org, ATTENDED_SET_ID)
 
 
 # ── organization store: a @signer("persona") set ──────────────────────────
@@ -148,7 +212,7 @@ def personal(founded_org, monkeypatch):
 
 
 def _secrets():
-    return [dict(r) for r in _rows("personal", SECRET_SET_ID)]
+    return _rows("personal", SECRET_SET_ID)
 
 
 def test_a_first_personal_secret_needs_no_signature(personal):
