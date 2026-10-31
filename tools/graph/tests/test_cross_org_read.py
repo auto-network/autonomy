@@ -600,7 +600,7 @@ def test_org_key_namespaced_set_isolates_reads_to_the_callers_namespace(orgs_roo
     caller's reads to its own <org>: rows — it never sees another org's key
     names. The store owner (personal/machine) sees all. Generic — driven by
     the declared key shape, not the set id (the 2026-08-31 cross-org
-    key-name leak, seen on vault.secured, credential-file, and image-build)."""
+    key-name leak, seen on vault.secured, a since-deleted credential set, and image-build)."""
     from tools.graph.schemas.registry import (
         SettingSchema, field, keyed_per_entity, home,
         org_writeback_namespace, publication_band,
@@ -645,7 +645,7 @@ def test_org_key_namespaced_set_isolates_reads_to_the_callers_namespace(orgs_roo
     # (image-build: 'org:workspace_id'), not only @org_writeback_namespace,
     # while leaving org-HOMED sets (keyed by workspace_id) alone.
     assert settings_ops._set_is_org_key_namespaced("autonomy.workspace.image-build")
-    assert settings_ops._set_is_org_key_namespaced("autonomy.credential-file")
+    assert settings_ops._set_is_org_key_namespaced("autonomy.vault.audited")
     assert not settings_ops._set_is_org_key_namespaced("autonomy.workspace")
     assert not settings_ops._set_is_org_key_namespaced("autonomy.workspace.mount")
     # A BARE org-slug key (autonomy.org — the org's own identity row, keyed
@@ -700,7 +700,7 @@ def test_an_org_namespaced_set_whose_key_admits_the_bare_slug_shows_it(orgs_root
     # The allowance is specific to a strategy that admits the bare key; the
     # vault-style sets keep the plain prefix filter.
     assert settings_ops._org_namespace_admits_bare_key("autonomy.test.orgns.bare")
-    assert not settings_ops._org_namespace_admits_bare_key("autonomy.credential-file")
+    assert not settings_ops._org_namespace_admits_bare_key("autonomy.vault.audited")
 
 
 def test_org_identity_rows_enumerate_across_orgs(orgs_root):

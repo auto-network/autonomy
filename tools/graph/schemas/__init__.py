@@ -145,7 +145,6 @@ from . import link_operation  # noqa: F401 — autonomy.machine.link-operation#1
 from . import sealed_row  # noqa: F401 — autonomy.sealed-settings.row#1
 from . import commit_signing_key  # noqa: F401 — autonomy.commit.signing-key#1
 from . import beads_tracker_home  # noqa: F401 — autonomy.beads.tracker-home#1
-from . import credential_file  # noqa: F401 — autonomy.credential-file#1
 from . import github_credential  # noqa: F401 — autonomy.github.credential#1
 from . import vault_definition  # noqa: F401 — autonomy.vault.definition#1
 from . import github_gh_rule  # noqa: F401 — autonomy.github.gh-rule#1

@@ -20,10 +20,20 @@ from tools.graph.schemas.registry import (
     SchemaValidationError,
     SettingSchema,
     field,
+    home,
     keyed_per_entity,
     validate_payload,
 )
-SECRETS = "autonomy.credential-file"
+SECRETS = "probe.reference.secrets"
+
+
+@home("machine")
+@keyed_per_entity(key_strategy="org_slug:name")
+class _Secrets(SettingSchema):
+    """A reference target in the machine store, keyed ``<org>:<name>``."""
+    set_id = SECRETS
+    schema_revision = 1
+    value: str = field(required=True, description="the secret")
 
 
 @pytest.fixture
@@ -39,7 +49,7 @@ def acme(tmp_path, monkeypatch):
 def _provision(org: str, target_key: str) -> None:
     """Provision the credential a reference points at."""
     settings_ops.add_setting(
-        SECRETS, 1, f"{org}:{target_key}", {"path": "/run/secrets/x"},
+        SECRETS, 1, f"{org}:{target_key}", {"value": "x"},
         org="machine",
     )
 

@@ -69,9 +69,6 @@ what a SECURED locator already carries. It was a hand-built version of the
 decorator, so ``vault.secured`` is not a rename of it but the same idea
 expressed once.
 
-``autonomy.credential-file`` (a machine-scoped path to a plaintext file, which
-cannot travel by construction) was the stage before a vault existed; a
-lifecycle of stages was always a migration path, not permanent homes.
 """
 
 from __future__ import annotations

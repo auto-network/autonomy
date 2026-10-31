@@ -5175,7 +5175,7 @@ def _set_is_org_key_namespaced(set_id: str) -> bool:
     True when the set declares an @org_writeback_namespace (org sessions
     write into ``org_slug:<suffix>``) OR its primary key strategy is COMPOUND
     with ``org`` / ``org_slug`` as the first of several segments
-    (``org:workspace_id``, ``org_slug:host``). Those keys are per-org rows in
+    (``org:workspace_id``). Those keys are per-org rows in
     one shared store, so an org caller's read is scoped to its ``<org>:``
     prefix.
 
@@ -6199,8 +6199,7 @@ def read_set(
     # side of the boundary the write side already enforces
     # (derive_org_writeback_key / the org-prefixed key strategy). Generic by
     # construction — it triggers on the declared key SHAPE, not on any set id
-    # (today: vault.secured, vault.audited, credential-file,
-    # workspace.image-build). An
+    # (today: vault.secured, vault.audited, workspace.image-build). An
     # org-HOMED set needs no filter: its own per-org database already isolates
     # it, and its key is not org-prefixed. Values stay sealed regardless — a
     # @vaulted read returns ciphertext / a sealed locator, never plaintext.

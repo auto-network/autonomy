@@ -143,18 +143,14 @@ def test_mapped_entry_absent_from_the_vault_names_owner_and_entry(store):
     assert err.value.mapped
 
 
-def test_no_environment_or_file_fallback(store, monkeypatch, tmp_path):
-    """A token in the environment, or an old credential-file row with a
-    readable token file, never stands in for the vault."""
-    token_file = tmp_path / "gh.token"
-    token_file.write_text("file-token\n")
+def test_no_environment_fallback(store, monkeypatch):
+    """A token in the environment never stands in for the vault, and no set
+    but the mapping and the vault is consulted."""
     monkeypatch.setenv("GH_TOKEN", "env-token")
     monkeypatch.setenv("GITHUB_TOKEN", "env-token")
     fake = store(
         _map("anchore", "anchore:github.token", "anchore"),
         _cold("anchore:github.token", "anchore"),
-        {("autonomy.credential-file", "anchore:github.com", "machine"):
-            {"payload": {"path": str(token_file)}}},
     )
     with pytest.raises(wg.GithubCredentialError):
         wg.github_token_for_owner("anchore", org="anchore")

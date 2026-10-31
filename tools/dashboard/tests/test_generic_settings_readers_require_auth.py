@@ -224,7 +224,6 @@ def test_every_secret_bearing_set_is_band_pinned():
 
     for set_id in (
         "autonomy.commit.signing-key",
-        "autonomy.credential-file",
         "autonomy.vault.audited",
         "autonomy.vault.secured",
         "autonomy.vault.policy-class",

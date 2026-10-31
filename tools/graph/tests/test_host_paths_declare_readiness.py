@@ -35,7 +35,6 @@ from tools.graph.schemas import registry
 #: outstanding set: it shrinks only when a field stops holding a host path.
 HOST_PATH_FIELDS = {
     ("autonomy.artifact-path", "path"),
-    ("autonomy.credential-file", "path"),
     ("autonomy.harness.bootstrap", "path"),
     ("autonomy.workspace.mount", "host_path"),
     ("autonomy.workspace", "repos[].base_source"),
