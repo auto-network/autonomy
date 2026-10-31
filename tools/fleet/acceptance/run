@@ -63,6 +63,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import shutil
 import statistics
 import subprocess
@@ -74,6 +75,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
+FC_EXEC = REPO / "tools/fleet/firecracker/bin/fc-exec"
 HOSTS = {"sjc3": ("operator@203.0.113.10", "1227"), "sjc4": ("operator@203.0.113.10", "1228")}
 SSH_KEY = os.environ.get("FC_SSH_KEY", os.path.expanduser("~/.ssh/sjc"))
 DASH = "autonomy-dashboard-1"
@@ -125,11 +127,15 @@ class Run:
         return p
 
     def guest(self, argv, env=None, timeout=900):
-        """Run argv in the node's guest (root); env is passed over vsock only."""
-        relay = base64.b64encode((HERE / "hostrelay.py").read_bytes()).decode()
-        req = json.dumps({"idx": 1000 + self.node, "argv": argv, "env": env or {}, "timeout": timeout})
-        p = self.ssh(f"sudo python3 -c \"import base64;exec(base64.b64decode('{relay}'))\"",
-                     stdin=req + "\n", check=False, timeout=timeout + 60)
+        """Run argv in the node's guest (root) through fc-exec; env is passed
+        on fc-exec's stdin and over vsock only. This commit's fc-exec is sent
+        with the command, so the host's installed copy (which may predate
+        --env-stdin and would drop env) is not relied on."""
+        fc_exec = base64.b64encode((FC_EXEC).read_bytes()).decode()
+        cmd = ["sudo", "python3", "-c", f"import base64;exec(base64.b64decode('{fc_exec}'))",
+               str(1000 + self.node), "--timeout", str(timeout), "--env-stdin", "--", *argv]
+        p = self.ssh(shlex.join(cmd), stdin=json.dumps(env or {}) + "\n", check=False,
+                     timeout=timeout + 60)
         return p.returncode, p.stdout, p.stderr
 
     def dash_py(self, script, args=(), env=None, timeout=900):

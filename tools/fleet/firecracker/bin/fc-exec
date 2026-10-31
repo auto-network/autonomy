@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
-"""fc-exec <idx> [--timeout S] -- <argv...>: run a command inside guest vm<idx>.
+"""fc-exec <idx> [--timeout S] [--env-stdin] -- <argv...>: run a command inside guest vm<idx>.
 
 Talks to fc-guest-agent (guest/fc-guest-agent, in Docker-enabled goldens) over
 the VM's vsock socket, streams the command's output, and exits with its exit
 code. Needs root (the socket lives in the VM's jail). Exit 255 when the agent
 cannot be reached (VM down, still booting, or a golden without the agent).
+
+--env-stdin reads one JSON object of environment variables from stdin and
+hands it to the agent with argv, so a secret travels from the caller's stdin
+over vsock into the guest process: never in an argv, a file, or a log here.
 """
 import json
 import socket
@@ -19,6 +23,12 @@ def main(argv):
     idx, rest = argv[0], argv[1:argv.index("--")]
     cmd = argv[argv.index("--") + 1:]
     timeout = float(rest[rest.index("--timeout") + 1]) if "--timeout" in rest else None
+    env = {}
+    if "--env-stdin" in rest:
+        env = json.loads(sys.stdin.readline() or "{}")
+        if not isinstance(env, dict) or not all(
+                isinstance(k, str) and isinstance(v, str) for k, v in env.items()):
+            sys.exit("fc-exec: --env-stdin wants one JSON object of string values")
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     s.settimeout(5)
     try:
@@ -36,7 +46,7 @@ def main(argv):
         print(f"fc-exec: vm{idx} agent unreachable: {e}", file=sys.stderr)
         return 255
     s.settimeout(timeout)
-    s.sendall(json.dumps({"argv": cmd}).encode() + b"\n")
+    s.sendall(json.dumps({"argv": cmd, "env": env}).encode() + b"\n")
     out, buf = sys.stdout.buffer, b""
     while True:
         chunk = s.recv(65536)
