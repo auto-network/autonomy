@@ -332,7 +332,7 @@ def cmd_vault_remove(args) -> None:
         print(f"Error: no vault secret named {args.name!r}", file=sys.stderr)
         sys.exit(1)
     client.remove_vault_credential(set_id, args.name, org=org)
-    print(f"  ✓ removed {member.key}  ({schemas.declared_vault_tier(set_id)}, {set_id})")
+    print(f"  ✓ removed {member.key}  ({schemas.declared_vault_tier(set_id)})")
 
 
 def cmd_vault_list(args) -> None:
@@ -345,13 +345,13 @@ def cmd_vault_list(args) -> None:
         except Exception:  # noqa: BLE001
             continue
         for m in members.members:
-            rows.append((m.key, schemas.declared_vault_tier(set_id), set_id))
+            rows.append((m.key, schemas.declared_vault_tier(set_id)))
     if not rows:
         print("(no vault secrets in this scope)")
         return
-    width = max(len(name) for name, _, _ in rows)
-    for name, tier, set_id in sorted(rows):
-        print(f"  {name:<{width}}  {tier:<8} {set_id}")
+    width = max(len(name) for name, _ in rows)
+    for name, tier in sorted(rows):
+        print(f"  {name:<{width}}  {tier}")
 
 
 def cmd_vault_status(args) -> None:
