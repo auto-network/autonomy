@@ -340,6 +340,13 @@ def _owner_git_auth(url: str, org: str | None) -> dict:
         token = github_token_for_owner(owner, org=org)
     except GithubCredentialError as exc:
         raise WorkspaceError(f"cannot fetch {url}: {exc}") from exc
+    return _token_git_auth(host, token)
+
+
+def _token_git_auth(host: str, token: str) -> dict:
+    """``_run_git`` keyword arguments that reach ``host`` over https with
+    ``token`` in the subprocess environment only (push_signed._auth), with the
+    SSH forms of an origin rewritten to https for that one process."""
     from tools.dashboard.push_signed import _auth
 
     env, secrets = _auth(host, token)

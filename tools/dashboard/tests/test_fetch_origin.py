@@ -48,15 +48,22 @@ class World:
         self.wt = self.worktrees / SESSION / f"app-{SESSION}"
         git(self.clone, "worktree", "add", "-q", "-b", f"session/{SESSION}", str(self.wt))
         self.calls: list[tuple[list, dict]] = []
+        self.github = str(self.remote)   # where https://github.com/acme/app.git leads
         real_run = subprocess.run
 
         def spy(argv, *a, **kw):
             self.calls.append((list(argv), dict(kw.get("env") or {})))
-            kw["env"] = {**(kw.get("env") or ENV), "GIT_CONFIG_GLOBAL": "/dev/null"}
+            env = {**(kw.get("env") or ENV), "GIT_CONFIG_GLOBAL": "/dev/null"}
+            if env.get("GIT_CONFIG_KEY_0", "").endswith(".extraHeader"):
+                # the dashboard's authenticated git, not a session's
+                n = int(env["GIT_CONFIG_COUNT"])
+                env[f"GIT_CONFIG_KEY_{n}"] = f"url.{self.github}.insteadOf"
+                env[f"GIT_CONFIG_VALUE_{n}"] = "https://github.com/acme/app.git"
+                env["GIT_CONFIG_COUNT"] = str(n + 1)
+            kw["env"] = env
             return real_run(argv, *a, **kw)
 
         monkeypatch.setattr(ps.subprocess, "run", spy)
-        monkeypatch.setattr(fo, "remote_url", lambda host, slug: str(self.remote))
         self.tokens_asked: list[tuple[str, str]] = []
 
     def token_for(self, owner, *, org):
@@ -104,6 +111,14 @@ def test_new_moved_and_deleted_branches_reach_the_session(w):
     assert w.tokens_asked == [("acme", "acme-org")]
 
 
+def test_the_local_default_branch_follows_github(w):
+    """The launch-time fetch path refreshes refs/heads/main too, so a session
+    branching from the clone's main after fetch-origin starts from GitHub's."""
+    w.on_github("commit", "-q", "--allow-empty", "-m", "landed on main")
+    w.fetch()
+    assert git(w.clone, "rev-parse", "refs/heads/main") == git(w.seed, "rev-parse", "main")
+
+
 def test_a_planted_tracking_ref_is_replaced_by_githubs_head(w):
     git(w.wt, "commit", "-q", "--allow-empty", "-m", "session's own")
     git(w.wt, "update-ref", "refs/remotes/origin/keep", "HEAD")
@@ -123,8 +138,8 @@ def test_token_only_in_the_environment_never_argv_logs_or_results(w, caplog):
     assert TOKEN not in caplog.text and basic not in caplog.text and "fetch-origin" in caplog.text
 
 
-def test_git_errors_are_scrubbed_of_the_token(w, monkeypatch):
-    monkeypatch.setattr(fo, "remote_url", lambda host, slug: f"/nonexistent/{TOKEN}")
+def test_git_errors_are_scrubbed_of_the_token(w):
+    w.github = f"/nonexistent/{TOKEN}"
     with pytest.raises(fo.FetchError) as e:
         w.fetch()
     assert TOKEN not in str(e.value) and "***" in str(e.value)

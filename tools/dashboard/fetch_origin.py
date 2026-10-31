@@ -5,10 +5,14 @@ graph://96a69f45-524, F2).
 A session holds no GitHub credential, so its own ``git fetch origin`` cannot
 reach GitHub (the launcher points it at a message naming ``fetch-origin``).
 The dashboard fetches instead, with the member's token for the repository's
-owner (auto-0zlbj), and every ``refs/remotes/origin/*`` it writes is in the
-clone the session already reads: GitHub's heads replace the tracking refs and
-a head deleted on GitHub is pruned. The token reaches git only through the
-subprocess environment, as for push-signed.
+owner (auto-0zlbj), through the launch-time fetch
+(``workspace_manager._ensure_managed_clone_locked``): every
+``refs/remotes/origin/*`` it writes is in the clone the session already reads,
+GitHub's heads replace the tracking refs, a head deleted on GitHub is pruned,
+and the local default branch is refreshed as at launch. The token reaches git
+only through the subprocess environment (``workspace_manager._token_git_auth``),
+as for push-signed. Unlike the launch, an owner with no mapped credential is
+refused rather than fetched over the node's SSH key.
 """
 
 from __future__ import annotations
@@ -17,7 +21,7 @@ import logging
 from pathlib import Path
 
 from agents import workspace_manager as wm
-from tools.dashboard.push_signed import Refused, _auth, _git, _NET_TIMEOUT_S, remote_url
+from tools.dashboard.push_signed import Refused, _git, _NET_TIMEOUT_S
 
 logger = logging.getLogger(__name__)
 
@@ -51,8 +55,9 @@ def fetch_origin(session: str, repo: str, *, org_for=None, token_for=None,
     clone = wm._find_managed_clone_for_worktree(worktree)
     if clone is None:
         raise Refused(f"managed clone not found for worktree {worktree}")
+    url = _git(clone, "config", "--get", "remote.origin.url")[1]
     try:
-        host, slug = wm.parse_repo_url(_git(clone, "config", "--get", "remote.origin.url")[1])
+        host, slug = wm.parse_repo_url(url)
     except wm.WorkspaceError as exc:
         raise Refused(f"origin is not a GitHub repository: {exc}") from exc
     if host != "github.com":
@@ -65,14 +70,12 @@ def fetch_origin(session: str, repo: str, *, org_for=None, token_for=None,
     except GithubCredentialError as exc:
         raise Refused(str(exc)) from exc
 
-    env, secrets = _auth(host, token)
-    # One fetch into the clone at a time: the launch-time fetch takes this lock too.
     with wm._clone_lock(clone):
-        rc, _, err = _git(clone, "fetch", "--quiet", "--prune", "--no-write-fetch-head",
-                          remote_url(host, slug), f"+refs/heads/*:{TRACKING}*",
-                          env=env, timeout=_NET_TIMEOUT_S, secrets=secrets)
-        if rc:
-            raise FetchError(f"git fetch failed: {err}")
+        try:
+            wm._ensure_managed_clone_locked(url, clone, git_timeout=_NET_TIMEOUT_S,
+                                            auth=wm._token_git_auth(host, token))
+        except wm.WorkspaceError as exc:
+            raise FetchError(str(exc)) from exc
         after = _tracking(clone)
     logger.info("fetch-origin: %s/%s from %s: %d branches (org %s)",
                 session, repo, slug, len(after), org)
