@@ -147,6 +147,10 @@ def test_one_org_store_failure_does_not_block_another_org_restore(tmp_path, monk
         def accepted_grants(self): return (grant,)
     monkeypatch.setattr('tools.network.ledger.LedgerStore', Ledger)
     monkeypatch.setattr('tools.network.storagekit.keycontrol.KeyControlStore', Store)
+    # The placeholder grant has no ledger; acceptance has its own tests (N10).
+    from tools.vault import unlock as vault_unlock
+    monkeypatch.setattr(u, '_fold_for', lambda slug: (None, None, None))
+    monkeypatch.setattr(vault_unlock, '_admissible', lambda *_: True)
     assert u.restore_vault_across_hot_reload()
     assert settings_ops._personal_delegate_audited_key == 'd' * 64
     assert u._VAULT_CACHE['cache'].secrets == {descriptor.state_id: secret}
