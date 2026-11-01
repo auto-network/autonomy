@@ -1,0 +1,15 @@
+# Overlay for workflow.mjs --org-vault, on top of onboarding.isolated.compose.yaml.
+# A session launched on a Compose node joins its dashboard's network and reaches
+# it as https://dashboard:8080 (agents/session_launcher.py). Here each dashboard
+# answers to "dashboard" on its own network only, so alice's sessions reach
+# alice and bob's reach bob, as on a real node. Test infrastructure, not
+# product behaviour.
+services:
+  alice:
+    networks:
+      alice-net:
+        aliases: [dashboard]
+  bob:
+    networks:
+      bob-net:
+        aliases: [dashboard]

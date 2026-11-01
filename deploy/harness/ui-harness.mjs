@@ -5,7 +5,7 @@ import {mkdirSync,writeFileSync,mkdtempSync,existsSync,readFileSync} from 'node:
 import {homedir,tmpdir} from 'node:os';
 import {fileURLToPath} from 'node:url';
 
-export function createWorkflow({scope,output,initialServices=[]}={}){
+export function createWorkflow({scope,output,initialServices=[],orgVault=false}={}){
 
 const directory=fileURLToPath(new URL('.',import.meta.url));
 const repository=fileURLToPath(new URL('../../',import.meta.url));
@@ -53,10 +53,19 @@ function command(bin,args,input,options={}){
 }
 // SIM_ISOLATE_DASHBOARDS=1: the dashboards share no network with each other,
 // only with the relay, so organization sync must use the relay fallback.
-const isolateDashboards=process.env.SIM_ISOLATE_DASHBOARDS==='1';
+// orgVault (workflow.mjs --org-vault): sessions must work as on a real Compose
+// node, so each dashboard is "dashboard" on its own network (isolated topology
+// plus onboarding.org-vault.compose.yaml) and /app is a real git checkout the
+// launcher's platform snapshot can clone. Test infrastructure, not product
+// behaviour; the other scenarios' topology and mounts are unchanged.
+const isolateDashboards=process.env.SIM_ISOLATE_DASHBOARDS==='1'||orgVault;
+// The directory mounted at /app: the worktree itself, or (orgVault) the
+// harness's build checkout of it, rsynced with the same files.
+let sourceDirectory=repository;
 function composeArgs(project){
   const files=['-f',directory+'onboarding.compose.yaml'];
   if(isolateDashboards)files.push('-f',directory+'onboarding.isolated.compose.yaml');
+  if(orgVault)files.push('-f',directory+'onboarding.org-vault.compose.yaml');
   return ['compose','-p',project,...files];
 }
 function composeDown(composeFile,project,extraEnv){
@@ -70,7 +79,7 @@ function launchFleetJoiner(installCode){
   const prefix='AUTONOMY_FLEET_INVITE=';
   if(typeof installCode!=='string'||!installCode.startsWith(prefix))throw new Error('Missing copied Fleet install code');
   command('docker',[...composeArgs(run),'up','-d','--wait','--wait-timeout','150','bob'],undefined,{
-    env:{...process.env,SIM_SOURCE_DIR:repository,SIM_TLS_DIR:tlsDirectory,
+    env:{...process.env,SIM_SOURCE_DIR:sourceDirectory,SIM_TLS_DIR:tlsDirectory,
       SIM_RELAY_PORT:relayPort,SIM_ALICE_PORT:alicePort,SIM_BOB_PORT:bobPort,
       SIM_FLEET_INVITE:installCode.slice(prefix.length)},
   });
@@ -283,6 +292,21 @@ try{
   // dependency declarations differ (or the runtime image is missing).
   // SIM_NODE_IMAGE / SIM_BASE_IMAGE run the same workflows on another base
   // image (e.g. free-threaded Python) without replacing the default image.
+  // The production Dockerfile needs a real .git directory, not a worktree
+  // pointer. Maintain this build-only checkout automatically; copy current
+  // files (including uncommitted edits), never product data. Docker caches
+  // unchanged layers. Callers need only this script, not manual build steps.
+  const buildDirectory=tmpdir()+'/autonomy-workflow-build-'+createHash('sha256').update(repository).digest('hex').slice(0,16);
+  function syncBuildCheckout(){
+    if(!existsSync(buildDirectory+'/.git'))command('git',['clone','--local','--no-hardlinks','--no-checkout','--quiet',repository,buildDirectory]);
+    const revision=command('git',['-C',repository,'rev-parse','HEAD']).trim();
+    if(command('git',['-C',buildDirectory,'rev-parse','HEAD']).trim()!==revision){
+      command('git',['-C',buildDirectory,'fetch','--quiet',repository,'HEAD']);
+      command('git',['-C',buildDirectory,'update-ref','HEAD',revision]);
+    }
+    command('rsync',['-a','--delete','--exclude=.git','--exclude=.venv','--exclude=node_modules',
+      '--exclude=data','--exclude=.browser_profile','--exclude=__pycache__','--exclude=.pytest_cache',repository,buildDirectory+'/']);
+  }
   const nodeImage=process.env.SIM_NODE_IMAGE||'autonomy-node:onboarding';
   process.env.SIM_NODE_IMAGE=nodeImage;
   const baseImage=process.env.SIM_BASE_IMAGE;
@@ -292,20 +316,8 @@ try{
     ...runtimeFiles.map(path=>'/app/'+path)],{encoding:'utf8',timeout:30000});
   const actual=(installed.stdout||'').trim().split('\n').map(line=>line.split(/\s+/)[0]);
   if(installed.status!==0 || JSON.stringify(actual)!==JSON.stringify(expected)){
-  // The production Dockerfile needs a real .git directory, not a worktree
-  // pointer. Maintain this build-only checkout automatically; copy current
-  // files (including uncommitted edits), never product data. Docker caches
-  // unchanged layers. Callers need only this script, not manual build steps.
   console.log('Preparing current worktree and building simulation image...');
-  const buildDirectory=tmpdir()+'/autonomy-workflow-build-'+createHash('sha256').update(repository).digest('hex').slice(0,16);
-  if(!existsSync(buildDirectory+'/.git'))command('git',['clone','--local','--no-hardlinks','--no-checkout','--quiet',repository,buildDirectory]);
-  const revision=command('git',['-C',repository,'rev-parse','HEAD']).trim();
-  if(command('git',['-C',buildDirectory,'rev-parse','HEAD']).trim()!==revision){
-    command('git',['-C',buildDirectory,'fetch','--quiet',repository,'HEAD']);
-    command('git',['-C',buildDirectory,'update-ref','HEAD',revision]);
-  }
-  command('rsync',['-a','--delete','--exclude=.git','--exclude=.venv','--exclude=node_modules',
-    '--exclude=data','--exclude=.browser_profile','--exclude=__pycache__','--exclude=.pytest_cache',repository,buildDirectory+'/']);
+  syncBuildCheckout();
   const build=spawnSync('docker',['build',...(baseImage?['--build-arg','BASE_IMAGE='+baseImage]:[]),'-f',buildDirectory+'/deploy/Dockerfile','-t',nodeImage,buildDirectory],
     {encoding:'utf8',timeout:1200000,maxBuffer:16*1024*1024});
   writeFileSync(output+'/build.log',(build.stdout||'')+(build.stderr||''));
@@ -320,8 +332,15 @@ try{
   command('python3',['-m','tools.dashboard.scripts.build_relay_note_viewer'],undefined,{cwd:repository});
   // Mountpoints for the per-person volumes; /app is bind-mounted read-only.
   for(const mountpoint of ['orgs','attachments'])mkdirSync(repository+mountpoint,{recursive:true});
-  process.env.SIM_SOURCE_DIR=repository;
-  evidence.build={source:repository,mode:'bind-mounted-current-worktree',includesUncommittedChanges:true,
+  if(orgVault){
+    // The built CSS and viewer included; then the mountpoints in the checkout too.
+    syncBuildCheckout();
+    // data/ is excluded from the copy; the volumes mounted under /app need it.
+    for(const mountpoint of ['data','orgs','attachments'])mkdirSync(buildDirectory+'/'+mountpoint,{recursive:true});
+    sourceDirectory=buildDirectory+'/';
+  }
+  process.env.SIM_SOURCE_DIR=sourceDirectory;
+  evidence.build={source:sourceDirectory,mode:orgVault?'bind-mounted-build-checkout':'bind-mounted-current-worktree',includesUncommittedChanges:true,
     image:command('docker',['image','inspect',nodeImage,'--format','{{.Id}}']).trim()};
   evidence.preparationMs=Date.now()-preparationStarted;
   console.log('Current source ready in '+evidence.preparationMs+'ms; starting services.');
@@ -337,7 +356,7 @@ try{
   if(!existsSync(nssDirectory+'/cert9.db'))command('certutil',['-N','-d','sql:'+nssDirectory,'--empty-password']);
   command('certutil',['-A','-d','sql:'+nssDirectory,'-t','P,,','-n',run,'-i',tlsDirectory+'/server.crt']);
   const composeFile=directory+'onboarding.compose.yaml';
-  const composeEnv=()=>({...process.env,SIM_SOURCE_DIR:repository,SIM_TLS_DIR:tlsDirectory,SIM_RELAY_HOST:process.env.SIM_RELAY_HOST,SIM_RELAY_PORT:relayPort,SIM_ALICE_PORT:alicePort,SIM_BOB_PORT:bobPort});
+  const composeEnv=()=>({...process.env,SIM_SOURCE_DIR:sourceDirectory,SIM_TLS_DIR:tlsDirectory,SIM_RELAY_HOST:process.env.SIM_RELAY_HOST,SIM_RELAY_PORT:relayPort,SIM_ALICE_PORT:alicePort,SIM_BOB_PORT:bobPort});
   // A scenario may stop and start a dashboard mid-run (the note-serving proof
   // stops the publisher to make the relay fall over to the other machine).
   const compose=(...args)=>command('docker',[...composeArgs(run),...args],undefined,{env:composeEnv(),maxBuffer:64*1024*1024});
@@ -400,7 +419,7 @@ scenario({browser,js,action,waitFor,waitValue,lockAndUnlock,memberRows,click,tex
   // relay said while the workflow ran, captured before anything is torn down.
   try{
     const composeFile=directory+'onboarding.compose.yaml';
-    const composeEnv={...process.env,SIM_SOURCE_DIR:repository,SIM_TLS_DIR:tlsDirectory,SIM_RELAY_HOST:process.env.SIM_RELAY_HOST||'127.0.0.1',SIM_RELAY_PORT:relayPort,SIM_ALICE_PORT:alicePort,SIM_BOB_PORT:bobPort};
+    const composeEnv={...process.env,SIM_SOURCE_DIR:sourceDirectory,SIM_TLS_DIR:tlsDirectory,SIM_RELAY_HOST:process.env.SIM_RELAY_HOST||'127.0.0.1',SIM_RELAY_PORT:relayPort,SIM_ALICE_PORT:alicePort,SIM_BOB_PORT:bobPort};
     const serviceLog=command('docker',[...composeArgs(run),'logs','--no-color','--timestamps'],undefined,{env:composeEnv,maxBuffer:64*1024*1024});
     writeFileSync(output+'/services.log',serviceLog);
     // Each dashboard's fleet channel log and its connectors' logs (a
@@ -446,7 +465,7 @@ scenario({browser,js,action,waitFor,waitValue,lockAndUnlock,memberRows,click,tex
     for(const person of openedBrowsers)try{browser(person,'close');}catch(error){evidence.cleanup.errors.push(error.message);}
     try{
       const composeFile=directory+'onboarding.compose.yaml';
-      const composeEnv={...process.env,SIM_SOURCE_DIR:repository,SIM_TLS_DIR:tlsDirectory,SIM_RELAY_HOST:process.env.SIM_RELAY_HOST||'127.0.0.1',SIM_RELAY_PORT:relayPort,SIM_ALICE_PORT:alicePort,SIM_BOB_PORT:bobPort};
+      const composeEnv={...process.env,SIM_SOURCE_DIR:sourceDirectory,SIM_TLS_DIR:tlsDirectory,SIM_RELAY_HOST:process.env.SIM_RELAY_HOST||'127.0.0.1',SIM_RELAY_PORT:relayPort,SIM_ALICE_PORT:alicePort,SIM_BOB_PORT:bobPort};
       composeDown(composeFile,run,composeEnv);
       pruneComposeContainers(run);
     }catch(error){evidence.cleanup.errors.push(error.message);}

@@ -19,6 +19,28 @@ UI operation, or observation). A product fix is separate from a harness change.
   normal input events, calls DOM click, waits for observable UI events, and reads UI.
 - No injected HTTP/WebSocket calls, application imports, ceremony calls, application
   state writes, server function calls, CLI product operations, or database access.
+  - Ruling, coordinator host-1020-220308, 2026-11-01: a session's own request is
+    allowed. In the product, a vault deposit, a secret-group change and a vault read
+    are made by a session through its CLI (`graph vault request`, `graph vault group`,
+    `graph vault read`); that is the requester's surface, not a harness shortcut.
+    Running the same command in the session container with `docker exec` stands in
+    for the agent typing it. Every product transition stays in the browser: the
+    Central review, the typed value, the root unlock, signing, sealing, sync and
+    release. Registry definitions and workspaces the scenario needs are test data,
+    written on the node with `graph set add` as setup. Basis, the operator: "we
+    don't need to drive every single click through the UI, but we need to know that
+    the product is actually functioning properly through the UI after everything is
+    set up" (session auto-0911-184859, turn 986, 2026-09-12T19:28Z). The rule above
+    is from turn 1024 (19:46Z) and applies to product steps the harness does instead
+    of the product.
+  - For those sessions, `--org-vault` runs make the simulation match a real Compose
+    node (coordinator host-1020-220308, 2026-11-01): the dashboards are on separate
+    networks, each answering to `dashboard` on its own
+    (onboarding.org-vault.compose.yaml), so a session reaches its dashboard at
+    https://dashboard:8080; and /app is the harness's build checkout, a real git
+    clone, so the launcher's platform snapshot (graph, bd, tools in the session)
+    clones from it. This is test infrastructure, not product behaviour. The other
+    scenarios' topology and mounts are unchanged.
 - No mocks, response replacements, copied product state, sleeps, or polling loops.
 - DOM controls must be unique, visible and enabled. Listeners precede actions.
   Timeouts bound failures only.

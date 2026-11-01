@@ -3,16 +3,23 @@ import {randomBytes} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
 import {writeFileSync} from 'node:fs';
 import {createWorkflow} from './ui-harness.mjs';
+import {orgVaultSteps} from './org-vault-steps.mjs';
 const onboardingOnly=process.argv.includes('--onboarding-only');
+// --org-vault: the organization vault proofs (org-vault-steps.mjs) on this scenario.
+const orgVault=process.argv.includes('--org-vault');
 // --reach=autonomy: a diagnostic onboarding run that chooses the Autonomy Network
 // in step 2 and records what the product reports for the personal publication
 // (connector, certificate, gateway) once its own polling stops. The simulation's
 // relay issues no certificate, so the run ends there; it exists to witness the
 // personal connector behind a live publication (Windows run 5, 2026-09-27).
 const reachMode=(process.argv.find(arg=>arg.startsWith('--reach='))||'--reach=local').slice('--reach='.length);
-createWorkflow({scope:onboardingOnly?'identity-and-organization-onboarding':'membership',output:process.argv.slice(2).find(arg=>!arg.startsWith('--'))}).runScenario(({browser,js,action,waitFor,waitValue,lockAndUnlock,memberRows,click,textOf,setPersonalProfile,openOrganizationSettings,save,withStep,evidence,directory,run,output,alicePort,bobPort,relayOrigin,compose})=>{
+createWorkflow({orgVault,scope:onboardingOnly?'identity-and-organization-onboarding':'membership',output:process.argv.slice(2).find(arg=>!arg.startsWith('--'))}).runScenario(({browser,js,action,waitFor,waitValue,lockAndUnlock,memberRows,click,textOf,setPersonalProfile,openOrganizationSettings,save,withStep,evidence,directory,run,output,alicePort,bobPort,relayOrigin,compose})=>{
+  const vault=orgVault?orgVaultSteps({browser,js,action,waitFor,click,save,withStep,compose,evidence,alicePort,bobPort}):null;
   withStep('alice','open alice home',()=>{browser('alice','open','https://localhost:'+alicePort+'/');browser('alice','set','viewport','1280','900');});
   withStep('alice','save fresh start',()=>save('alice','fresh-start',browser('alice','snapshot','-i')));
+  // The browser's first page after a cold start can outlast one evaluation's
+  // bound; the browser tool's own element wait, twice at most.
+  withStep('alice','wait welcome',()=>{try{browser('alice','wait','[data-testid="welcome-begin"]');}catch(error){browser('alice','wait','[data-testid="welcome-begin"]');}});
   withStep('alice','begin alice onboarding',()=>action('alice','[data-testid="welcome-begin"]',{},'#onboarding-name'));
   const alicePassword=withStep('alice','create alice password',()=>randomBytes(24).toString('base64url'));
   withStep('alice','submit alice identity',()=>action('alice','#onboarding-primary',{'#onboarding-name':'Alice','#onboarding-password':alicePassword,'#onboarding-password2':alicePassword},
@@ -107,6 +114,7 @@ createWorkflow({scope:onboardingOnly?'identity-and-organization-onboarding':'mem
     const listed=withStep('alice','copy invitation from the list',()=>js('alice',`(async()=>{let copied=null;Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async t=>{copied=t;}}});document.querySelector('[data-invite] [data-action="copy"]').click();for(let i=0;i<50&&copied===null;i++)await new Promise(r=>setTimeout(r,20));return copied;})()`));
     if(listed!==invitation)throw new Error('Invitations copies a different link than the one shown at publish: '+listed);
     withStep('alice','save invitation-published',()=>save('alice','invitation-published',browser('alice','snapshot','-i')));
+    if(vault)vault.beforeInvite(alicePassword);
 
     withStep('bob','open bob home',()=>{browser('bob','open','https://localhost:'+bobPort+'/');browser('bob','set','viewport','1280','900');});
     withStep('bob','begin bob onboarding',()=>action('bob','[data-testid="welcome-begin"]',{},'#onboarding-name'));
@@ -219,6 +227,7 @@ createWorkflow({scope:onboardingOnly?'identity-and-organization-onboarding':'mem
     evidence.bobMembersAfterSync=memberRows('bob');
     evidence.bobPhotosAfterSync=js('bob',`Array.from(document.querySelectorAll('[data-member] .mem-avatar img[src^="/api/attachment/"]')).filter(i=>i.complete&&i.naturalWidth>0).length`);
     withStep('bob','save bob-member-directory-synced',()=>save('bob','bob-member-directory-synced',browser('bob','snapshot','-i')));
+    if(vault)vault.afterAdmission(alicePassword,bobPassword);
     evidence.status='passed';
   }
 });
