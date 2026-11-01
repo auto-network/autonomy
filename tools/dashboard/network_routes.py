@@ -1584,13 +1584,15 @@ async def post_ledger_invite(request: Request) -> JSONResponse:
 
 
 async def post_ledger_revoke(request: Request) -> JSONResponse:
-    """Append one client-signed revoke that deactivates an invitation.
+    """Append one client-signed revoke that deactivates an invitation or
+    removes a member.
 
-    The browser mints and signs the revoke (Membership screen, auto-j1833);
-    this route verifies the signature, gates on current heads, TRIAL-FOLDS the
-    event so an unauthorized revoke is refused rather than appended as an
-    invalid row, and restricts targets to invite events — claims, delegations,
-    and keys are revoked through their own surfaces.
+    The browser mints and signs the revoke (Membership screen, auto-j1833;
+    member removal, auto-r2lpw.18); this route verifies the signature, gates
+    on current heads, TRIAL-FOLDS the event so an unauthorized revoke is
+    refused rather than appended as an invalid row, and restricts targets to
+    invite and member claim/admission events — delegations and keys are
+    revoked through their own surfaces.
     """
     if _mock_mode():
         return JSONResponse(
@@ -1642,7 +1644,7 @@ async def post_ledger_revoke(request: Request) -> JSONResponse:
         if event.type != "revoke":
             raise ValueError("event type must be revoke")
         if "target_event" not in event.payload:
-            raise ValueError("invitation deactivation revokes by target_event")
+            raise ValueError("this route revokes by target_event")
         event.verify_sig()
     except (LedgerError, ValueError, TypeError) as exc:
         return JSONResponse(
@@ -1673,9 +1675,11 @@ async def post_ledger_revoke(request: Request) -> JSONResponse:
                 target = store.get(event.payload["target_event"])
             except Exception:
                 target = None
-            if target is None or target.type != "invite":
+            if target is None or target.type not in (
+                "invite", "member.claim", "member.admission",
+            ):
                 return JSONResponse(
-                    {"ok": False, "error": "target is not an invitation"},
+                    {"ok": False, "error": "target is not an invitation or a member"},
                     status_code=400,
                 )
             # Trial-fold before appending: an unauthorized revoke must be a

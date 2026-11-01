@@ -22,6 +22,7 @@ from tools.network.ledger.events import HLC, make_event
 from tools.network.ledger.found import found_org_ledger
 from tools.network.ledger import store as ledger_store_module
 from tools.network.ledger.store import LedgerStore
+from tools.dashboard.tests._member_removal_kit import admit, charter_group
 
 
 NOW_MS = 1_777_000_000_000
@@ -138,13 +139,13 @@ def test_join_url_joins_by_invite_ref_and_carries_no_bearer(founded, monkeypatch
         org_membership_routes, "_link_grants",
         lambda slug: {live_id: {
             "url": "https://relay.example/l/" + "cd" * 16,
-            "label": "Dean's invite",
+            "label": "Rowan's invite",
         }},
     )
     body = _client().get("/api/orgs/testorg/membership").json()
     invites = {row["invite_id"]: row for row in body["invites"]}
     assert invites[live_id]["join_url"] == "https://relay.example/l/" + "cd" * 16
-    assert invites[live_id]["label"] == "Dean's invite"
+    assert invites[live_id]["label"] == "Rowan's invite"
     # Mint-side secrecy: the bearer exists only in the minting browser. It
     # must never appear on invite rows (the pending-claim body is different:
     # a claimant SUBMITS its token to this operator, and countersignatures
@@ -167,7 +168,7 @@ def test_invite_row_carries_channel_pub_for_complete_url(founded, monkeypatch):
         org_membership_routes, "_link_grants",
         lambda slug: {live_id: {
             "url": "https://relay.example/l/" + "cd" * 16,
-            "label": "Dean's invite",
+            "label": "Rowan's invite",
             "bearer": BEARER,
             "channel_pub": "9a" * 32,
         }},
@@ -191,7 +192,7 @@ def test_staged_bearer_claim_surfaces_progress_and_signed_profile(founded):
             "type": "member.claim",
             "invite_ref": live_id,
             "persona_pub": joiner.public_hex,
-            "profile": {"display_name": "Dean"},
+            "profile": {"display_name": "Rowan"},
             "approvals": [],
             "token": BEARER,
         },
@@ -211,7 +212,7 @@ def test_staged_bearer_claim_surfaces_progress_and_signed_profile(founded):
     assert pending["invite_binding"] == "bearer"
     assert pending["invite_ref"] == live_id
     assert pending["granted_role"] == "owner"
-    assert pending["introduction"] == {"display_name": "Dean"}
+    assert pending["introduction"] == {"display_name": "Rowan"}
     assert pending["have"] == 0
     assert pending["need"] == 1
     assert pending["ready"] is False
@@ -273,7 +274,7 @@ def test_pending_row_names_the_link_it_came_in_on(founded, monkeypatch):
     )
     monkeypatch.setattr(
         org_membership_routes, "_link_grants",
-        lambda slug: {live_id: {"url": "https://x/l/" + "cd" * 16, "label": "Dean's invite"}},
+        lambda slug: {live_id: {"url": "https://x/l/" + "cd" * 16, "label": "Rowan's invite"}},
     )
     joiner = derive_persona(JOINER_SEED, record.genesis_id)
     claim = make_event(
@@ -287,4 +288,97 @@ def test_pending_row_names_the_link_it_came_in_on(founded, monkeypatch):
     )
     store.stage_pending_claim(claim, now=int(time.time() * 1000))
     [pending] = _client().get("/api/orgs/testorg/membership").json()["pending_claims"]
-    assert pending["invite_label"] == "Dean's invite"
+    assert pending["invite_label"] == "Rowan's invite"
+
+
+# -- removing a member (auto-r2lpw.18) ------------------------------------
+
+SAM_SEED = b"\x66" * 32
+GROUP_NAME = "zz-secret-group-name"
+
+
+def _viewer(monkeypatch, persona):
+    from tools.graph import org_ops
+
+    monkeypatch.setattr(org_ops, "persona_pub_for_org", lambda genesis: persona)
+
+
+def _define_member_role(store, founder):
+    store.append(make_event(
+        founder,
+        {"type": "role.define", "name": "member", "scope_set": [],
+         "claim_requires": "self", "version": 1},
+        list(store.heads()), HLC(NOW_MS + 1_500, 0),
+    ))
+
+
+def test_viewer_may_remove_only_for_an_owner(founded, monkeypatch):
+    store, record, founder = founded
+    _define_member_role(store, founder)
+    riley = derive_persona(JOINER_SEED, record.genesis_id)
+    admit(store, founder, riley, NOW_MS + 2_000, role="member")
+    assert store.fold().members[riley.public_hex].roles == ("member",)
+
+    _viewer(monkeypatch, founder.public_hex)
+    assert _client().get("/api/orgs/testorg/membership").json()["viewer_may_remove"] is True
+    _viewer(monkeypatch, riley.public_hex)
+    assert _client().get("/api/orgs/testorg/membership").json()["viewer_may_remove"] is False
+    _viewer(monkeypatch, None)
+    assert _client().get("/api/orgs/testorg/membership").json()["viewer_may_remove"] is False
+
+
+def test_member_rows_carry_the_claim_the_revoke_names(founded):
+    store, record, founder = founded
+    riley = derive_persona(JOINER_SEED, record.genesis_id)
+    claim_id = admit(store, founder, riley, NOW_MS + 2_000)
+    rows = {m["persona"]: m for m in _client().get("/api/orgs/testorg/membership").json()["members"]}
+    assert rows[riley.public_hex]["claim_id"] == claim_id
+    assert rows[founder.public_hex]["claim_id"] == record.founder_claim_id
+
+
+def _removal(persona):
+    return _client().get(f"/api/orgs/testorg/membership/members/{persona}/removal")
+
+
+def test_orphans_if_removed_exactly_when_the_member_is_a_groups_sole_member(founded):
+    store, record, founder = founded
+    riley = derive_persona(JOINER_SEED, record.genesis_id)
+    sam = derive_persona(SAM_SEED, record.genesis_id)
+    admit(store, founder, riley, NOW_MS + 2_000)
+    admit(store, founder, sam, NOW_MS + 3_000)
+    # Shared by the founder and Riley: removing either leaves the other.
+    charter_group(store, founder, [founder.public_hex, riley.public_hex], NOW_MS + 4_000)
+    assert _removal(riley.public_hex).json() == {"view": {"orphans_if_removed": False}}
+    assert _removal(sam.public_hex).json() == {"view": {"orphans_if_removed": False}}
+    # A group whose only member is Sam (its admin, the founder, is not in it).
+    charter_group(store, founder, [sam.public_hex], NOW_MS + 5_000, name="sam-only")
+    assert _removal(sam.public_hex).json() == {"view": {"orphans_if_removed": True}}
+    assert _removal(riley.public_hex).json() == {"view": {"orphans_if_removed": False}}
+    assert _removal(founder.public_hex).json() == {"view": {"orphans_if_removed": False}}
+
+
+def test_an_already_empty_group_is_not_an_orphan_of_this_removal(founded):
+    store, record, founder = founded
+    sam = derive_persona(SAM_SEED, record.genesis_id)
+    admit(store, founder, sam, NOW_MS + 2_000)
+    # Chartered with no current member: nobody's removal orphans it.
+    charter_group(store, founder, [], NOW_MS + 3_000)
+    assert _removal(sam.public_hex).json() == {"view": {"orphans_if_removed": False}}
+
+
+def test_unknown_member_has_no_removal_view(founded):
+    assert _removal("ab" * 32).status_code == 404
+
+
+def test_no_group_is_named_in_the_membership_or_removal_view(founded):
+    store, record, founder = founded
+    sam = derive_persona(SAM_SEED, record.genesis_id)
+    admit(store, founder, sam, NOW_MS + 2_000)
+    group_id = charter_group(store, founder, [sam.public_hex], NOW_MS + 3_000, name=GROUP_NAME)
+    for text in (
+        _client().get("/api/orgs/testorg/membership").text,
+        _removal(sam.public_hex).text,
+    ):
+        assert GROUP_NAME not in text
+        assert group_id not in text
+    assert set(_removal(sam.public_hex).json()["view"]) == {"orphans_if_removed"}

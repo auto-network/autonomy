@@ -19,6 +19,11 @@ from tools.network.ledger.events import HLC, make_event
 from tools.network.ledger.found import found_org_ledger
 from tools.network.ledger import store as ledger_store_module
 from tools.network.ledger.store import LedgerStore
+from tools.dashboard.tests._member_removal_kit import (
+    admit,
+    charter_group,
+    group_event_count,
+)
 
 
 NOW_MS = 1_777_000_000_000
@@ -67,10 +72,13 @@ def _client() -> TestClient:
     return TestClient(Starlette(routes=network_routes.ROUTES))
 
 
-def _revoke_wire(store, author, target_event, *, parents=None):
+def _revoke_wire(store, author, target_event, *, parents=None, reason=None):
+    payload = {"type": "revoke", "target_event": target_event}
+    if reason is not None:
+        payload["reason"] = reason
     event = make_event(
         author,
-        {"type": "revoke", "target_event": target_event},
+        payload,
         list(store.heads()) if parents is None else parents,
         HLC(NOW_MS + 5_000, 0),
     )
@@ -110,11 +118,62 @@ def test_stale_heads_get_a_retryable_409(founded):
     assert response.status_code == 409
 
 
-def test_non_invite_targets_are_refused(founded):
+def test_non_invite_non_member_targets_are_refused(founded):
     store, record, founder, _invite_id = founded
     response = _client().post("/api/network/ledger/revoke", json={
         "org": "testorg",
-        "event": _revoke_wire(store, founder, record.founder_claim_id),
+        "event": _revoke_wire(store, founder, record.role_define_id),
     })
     assert response.status_code == 400
-    assert "not an invitation" in response.json()["error"]
+    assert "not an invitation or a member" in response.json()["error"]
+
+
+# -- removing a member (auto-r2lpw.18) ------------------------------------
+
+
+def test_owner_removes_member_and_every_group_fold_drops_them(founded):
+    """The revoke of a member's claim removes them from the roster, and so
+    from every secret group's fold ∩ roster, with no group event written."""
+    store, record, founder, _invite_id = founded
+    bob = derive_persona(OTHER_SEED, record.genesis_id)
+    bob_claim = admit(store, founder, bob, NOW_MS + 2_000)
+    group_id = charter_group(
+        store, founder, [founder.public_hex, bob.public_hex], NOW_MS + 3_000,
+    )
+    assert store.fold().group_members(group_id) == {
+        founder.public_hex, bob.public_hex,
+    }
+    groups_before = group_event_count(store)
+
+    response = _client().post("/api/network/ledger/revoke", json={
+        "org": "testorg",
+        "event": _revoke_wire(store, founder, bob_claim, reason="left the team"),
+    })
+    assert response.status_code == 200, response.text
+    with LedgerStore(store.path) as fresh:
+        fold = fresh.fold()
+        assert bob.public_hex not in fold.members
+        assert fold.group_members(group_id) == {founder.public_hex}
+        assert group_event_count(fresh) == groups_before, "no group event"
+        revoke = fresh.get(response.json()["revoke_id"])
+        assert revoke.payload == {
+            "type": "revoke", "target_event": bob_claim, "reason": "left the team",
+        }
+
+
+def test_member_revoke_outside_the_sponsor_chain_is_refused(founded):
+    """Under today's fold rule a revoke of a claim needs the root, the member,
+    or the sponsor chain; another member's revoke is refused, not appended."""
+    store, record, founder, _invite_id = founded
+    bob = derive_persona(OTHER_SEED, record.genesis_id)
+    carol = derive_persona(b"\x55" * 32, record.genesis_id)
+    admit(store, founder, bob, NOW_MS + 2_000)
+    carol_claim = admit(store, founder, carol, NOW_MS + 3_000)
+    before = len(store.events())
+    response = _client().post("/api/network/ledger/revoke", json={
+        "org": "testorg", "event": _revoke_wire(store, bob, carol_claim),
+    })
+    assert response.status_code == 403
+    assert "revoke-unauthorized" in response.json()["error"]
+    assert len(store.events()) == before
+    assert carol.public_hex in store.fold().members

@@ -143,6 +143,13 @@ def _org_key_owner_kem_pub(slug: str) -> Optional[str]:
     return None
 
 
+def _viewer_may_remove(state, viewer_persona: Optional[str]) -> bool:
+    """Owner-only action (design 213d8a4c): the viewer holds the ledger role
+    ``owner``. Whether the fold then accepts the revoke is the fold's rule."""
+    member = state.members.get(viewer_persona) if viewer_persona else None
+    return bool(member and "owner" in member.roles)
+
+
 def _membership_view(slug: str) -> dict:
     from tools.graph import org_ops as org_ops_module
     from tools.network.ledger.fold import scope_invite, scope_role_grant
@@ -168,6 +175,8 @@ def _membership_view(slug: str) -> dict:
                 "roles": list(view.roles),
                 "sponsor": view.sponsor,
                 "current_key": view.current_key,
+                # The revoke that removes this member names this event.
+                "claim_id": view.claim_id,
             }
             for persona, view in sorted(state.members.items())
         ]
@@ -181,6 +190,7 @@ def _membership_view(slug: str) -> dict:
             viewer_lookup = None
         if viewer_lookup and viewer_lookup in state.members:
             viewer_key = state.members[viewer_lookup].current_key
+        viewer_may_remove = _viewer_may_remove(state, viewer_lookup)
         holders_by_role: dict[str, list[str]] = {}
         for persona, view in state.members.items():
             for role_name in view.roles:
@@ -269,7 +279,7 @@ def _membership_view(slug: str) -> dict:
                 # published a live credential to every reader of this route
                 # for no consumer.
                 # The claimant's persona-signed self-introduction ("I am
-                # Dean" + optional avatar). Interim source: the claim body's
+                # Rowan" + optional avatar). Interim source: the claim body's
                 # vestigial profile field; auto-zxcvr moves it to the
                 # detached staging-row packet without changing this contract
                 # (ledger-purity ruling, graph://9282a825-4ce comments).
@@ -332,12 +342,53 @@ def _membership_view(slug: str) -> dict:
         "invites": invites,
         "pending_claims": pending,
         "viewer_persona": viewer_persona,
+        "viewer_may_remove": viewer_may_remove,
         # The encapsulation key the org root is sealed to. The browser
         # compares it with the key it derives from the operator's personal
         # root to decide whether "Define role" can run here; the server
         # never decides that, because it never holds the personal root.
         "org_key_owner_kem_pub": _org_key_owner_kem_pub(slug),
     }
+
+
+def _removal_view(slug: str, persona: str) -> Optional[dict]:
+    """One member's removal view: only whether removing them would leave some
+    secret group with no member (group fold ∩ roster == {them}). No group is
+    named. ``None`` when the org is unfounded or *persona* is not a member."""
+    from tools.network.ledger.store import LedgerStore, org_ledger_db_path
+
+    path = org_ledger_db_path(slug)
+    if not path.exists():
+        return None
+    with LedgerStore(path) as store:
+        state = store.fold(now=int(time.time() * 1000))
+        member = state.members.get(persona)
+        if member is None:
+            return None
+        sole = frozenset({member.current_key})
+        return {
+            "orphans_if_removed": any(
+                state.group_members(group_id) == sole for group_id in state.groups
+            ),
+        }
+
+
+async def get_removal_view(request: Request) -> JSONResponse:
+    refusal = api_auth.require_global_api_authority(request)
+    if refusal is not None:
+        return refusal
+    slug = request.path_params.get("slug") or ""
+    persona = request.path_params.get("persona") or ""
+    try:
+        view = await asyncio.to_thread(_removal_view, slug, persona)
+    except Exception:
+        logger.exception("removal view failed for %s", slug)
+        return JSONResponse(
+            {"error": "membership state is unavailable"}, status_code=503
+        )
+    if view is None:
+        return JSONResponse({"error": "no such member"}, status_code=404)
+    return JSONResponse({"view": view})
 
 
 async def get_membership(request: Request) -> JSONResponse:
@@ -658,6 +709,10 @@ async def delete_org_icon(request: Request) -> JSONResponse:
 
 ROUTES = [
     Route("/api/orgs/{slug}/membership", get_membership, methods=["GET"]),
+    Route(
+        "/api/orgs/{slug}/membership/members/{persona}/removal",
+        get_removal_view, methods=["GET"],
+    ),
     Route("/api/orgs/{slug}/charter", put_charter, methods=["PUT"]),
     Route("/api/orgs/{slug}/icon", post_org_icon, methods=["POST"]),
     Route("/api/orgs/{slug}/icon", delete_org_icon, methods=["DELETE"]),

@@ -384,6 +384,11 @@
   .orgset-dialog[data-view="list"] .orgset-back { display: none; }
 }
 
+/* A screen's subscreen takes the whole dialog body, rail included, with the
+ * back chevron returning to the screen (Membership's remove view). */
+.orgset-dialog[data-view="subscreen"] .orgset-rail { display: none; }
+.orgset-dialog[data-view="subscreen"] .orgset-back { display: flex; }
+
 @media (prefers-reduced-motion: reduce) {
   .orgset-overlay,
   .orgset-dialog { transition: none; }

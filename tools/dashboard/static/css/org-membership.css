@@ -105,3 +105,19 @@ data-view) — the rail is the list step, the pane is the detail step. */
 .mem-form .mem-cap-choice small { grid-column: 2; color: #6b7280; font-size: .56rem; font-weight: 500; line-height: .85rem; }
 .mem-form .mem-cap-choice input { margin: 0; align-self: center; }
 .mem-loss { color: #fcd34d; }
+/* Approved design 213d8a4c (design 18886c7c), verbatim. New for member removal (auto-r2lpw.18): the remove subscreen takes the
+   whole dialog body; a destructive variant of .mem-secondary in the
+   colors of .mem-icon-btn.danger; the warning box in the colors of
+   .mem-row.warn. */
+.mem-secondary.danger { border-color: rgba(127,29,29,.6); color: #fca5a5; }
+.mem-secondary.danger:hover { border-color: #f87171; background: rgba(69,10,10,.4); }
+.mem-danger-sm:disabled { opacity: .45; cursor: default; }
+.mem-subscreen { max-width: 32rem; margin: 0 auto; }
+.mem-subscreen h3 { margin: .2rem 0 .7rem; color: #e5e7eb; font-size: .9rem; font-weight: 650; }
+.mem-subscreen p { margin: .55rem 0 0; color: #9ca3af; font-size: .66rem; line-height: 1.05rem; }
+.mem-warning { margin: .7rem 0 0; padding: .6rem .75rem; border: 1px solid rgba(180,83,9,.7); border-radius: .55rem; background: rgba(120,53,15,.18); color: #fcd34d; font-size: .64rem; line-height: 1.02rem; }
+.mem-subscreen .mem-panel-actions { margin-top: 1rem; }
+.mem-subscreen .mem-danger-sm { min-height: 2.15rem; padding: 0 .8rem; }
+@media (max-width: 767px) {
+  .mem-subscreen .mem-panel-actions > * { flex: 1; }
+}

@@ -133,6 +133,12 @@
     this.roleStep = null;      // null | 'define' | 'version'
     this.roleDraft = null;     // {name, scopes, requires, threshold, baseVersion, baseScopes}
     this.mintRole = null;      // the picker's current choice
+    this.removing = null;      // the member the remove view is open for
+    this.removeView = null;    // that member's removal view, once loaded
+    this.removeOrg = null;     // {name, image} of this organization
+    this.removeReason = '';
+    this.removeNote = '';
+    this.removed = null;       // {name, org}: the show-once removal panel
   }
 
   // The one shared serializer builds the complete #k=..&t=.. viewer URL from
@@ -260,6 +266,11 @@
       this.root.innerHTML = '<div class="mem-empty">This organization has no membership ledger yet. Founding it happens when the organization signs on to auto.network for the first time.</div>';
       return;
     }
+    if (this.removing) {
+      this.root.innerHTML = this.removeHtml();
+      this.bindRemove();
+      return;
+    }
     var html = '';
     if (this.error) html += '<p class="mem-error">' + esc(this.error) + '</p>';
     html += '<nav class="mem-tabs" role="tablist">'
@@ -276,7 +287,14 @@
 
   Controller.prototype.membersHtml = function () {
     var self = this;
-    var html = '<div class="mem-section">'
+    var html = '';
+    if (this.removed) {
+      html += '<div class="mem-section"><div class="mem-panel" data-testid="member-removed">'
+        + '<p style="margin:0;color:#e5e7eb">' + esc(this.removed.name + ' was removed from ' + this.removed.org + '.') + '</p>'
+        + '<div class="mem-panel-actions" style="margin-top:.6rem"><button type="button" class="mem-primary" data-action="removed-done">Done</button></div>'
+        + '</div></div>';
+    }
+    html += '<div class="mem-section">'
       + '<input type="search" class="mem-search" placeholder="Search members" aria-label="Search members" value="' + esc(this.memberSearch) + '">';
     var roles = this.view.role_defs || [];
     if (roles.length > 1) {
@@ -308,7 +326,12 @@
           + '</dl><div class="mem-detail-actions">'
           + '<button type="button" class="mem-secondary" data-action="message">Message</button>'
           + '<button type="button" class="mem-secondary" data-action="profile">View profile</button>'
-          + '</div>' + self.roleActionsHtml(member) + '</div>';
+          + '</div>' + self.roleActionsHtml(member)
+          + (self.view.viewer_may_remove && member.persona !== self.view.viewer_persona
+            ? '<div class="mem-detail-actions" style="margin-top:.45rem">'
+              + '<button type="button" class="mem-secondary danger" data-action="open-remove" data-persona="' + esc(member.persona) + '">Remove from organization</button></div>'
+            : '')
+          + '</div>';
       }
       return '<div><div class="mem-trow" role="button" tabindex="0" data-member="' + esc(member.persona) + '">'
         + avatarHtml(member, name, member.online)
@@ -749,6 +772,16 @@
     if (requires) requires.onchange = function () { self.roleDraft.requires = requires.value; self.render(); };
     var threshold = this.root.querySelector('[data-role-threshold]');
     if (threshold) threshold.oninput = function () { self.roleDraft.threshold = threshold.value; };
+    this.root.querySelectorAll('[data-action="open-remove"]').forEach(function (button) {
+      button.onclick = function (event) {
+        event.stopPropagation();
+        var member = self.members().find(function (m) { return m.persona === button.dataset.persona; });
+        if (member) self.openRemove(member);
+      };
+    });
+    this.root.querySelectorAll('[data-action="removed-done"]').forEach(function (button) {
+      button.onclick = function () { self.removed = null; self.render(); };
+    });
     this.root.querySelectorAll('[data-action="grant-role"],[data-action="revoke-role"]').forEach(function (button) {
       button.onclick = function (event) {
         event.stopPropagation();
@@ -1241,16 +1274,34 @@
     this.error = '';
     this.render();
     var opened = null;
-    Promise.all([
-      this.openRoot('Deactivate ' + this.inviteTitle(invite),
-        'Unlock your personal root to sign the revocation.'),
+    this.openRoot('Deactivate ' + this.inviteTitle(invite),
+      'Unlock your personal root to sign the revocation.').then(function (root) {
+      opened = root;
+      if (!opened) return null;
+      return self.signAndPostRevoke(opened, { type: 'revoke', target_event: invite.invite_id });
+    }).then(function (posted) {
+      self.busy = null;
+      self.confirmDeactivate = null;
+      if (!posted) return self.render();
+      return self.refresh();
+    }).catch(function (error) {
+      self.busy = null;
+      self.error = (error && error.message) || String(error);
+      self.render();
+    }).finally(function () { zero(opened); });
+  };
+
+  // One persona-signed revoke at the current heads, re-signed through 409
+  // races; the route trial-folds it and refuses what the fold refuses.
+  Controller.prototype.signAndPostRevoke = function (opened, payload) {
+    var self = this;
+    var modules = hooks().ledgerModules ? Promise.resolve(hooks().ledgerModules) : Promise.all([
       import('/static/js/ceremony/ledger-event.js'),
       import('/static/js/ceremony/primitives.js'),
-    ]).then(function (loaded) {
-      opened = loaded[0];
-      if (!opened) return null;
-      var ledger = loaded[1];
-      var primitives = loaded[2];
+    ]);
+    return modules.then(function (loaded) {
+      var ledger = loaded[0];
+      var primitives = loaded[1];
       return ledger.derivePersona(new Uint8Array(opened.seed), self.view.genesis_id).then(function (persona) {
         var attempt = function (remaining) {
           return request('/api/network/ledger/heads?org=' + encodeURIComponent(self.slug)).then(function (heads) {
@@ -1258,7 +1309,7 @@
               authorKey: persona.publicHex,
               parents: heads.heads,
               hlc: [Date.now(), 0],
-              payload: { type: 'revoke', target_event: invite.invite_id },
+              payload: payload,
             });
             return ledger.signEvent(event, persona.signingKey).then(function (signed) {
               return request('/api/network/ledger/revoke', {
@@ -1274,16 +1325,175 @@
         };
         return attempt(2);
       });
-    }).then(function (posted) {
+    });
+  };
+
+  // ── removing a member (auto-r2lpw.18; approved design 213d8a4c) ──────
+  //
+  // An owner-only action. The remove view takes the whole dialog body; its
+  // "Review and remove" opens the shared approval, whose one root unlock signs
+  // the ledger revoke of the member's claim and then cycles the secured layer.
+
+  // The secured-layer cycle of every audience the remover belongs to that
+  // included the removed member (graph://52d41773-fb9 §7.2 flow 6), run with
+  // the same open root. auto-189ri supplies it; until then there is nothing
+  // to cycle and this resolves at once.
+  Controller.prototype.cycleSecuredLayers = function (args) {
+    return Promise.resolve(hooks().cycleSecuredLayers ? hooks().cycleSecuredLayers(args) : null);
+  };
+
+  Controller.prototype.removeHtml = function () {
+    var member = this.removing;
+    var name = memberName(member);
+    var org = (this.removeOrg || { name: this.slug }).name;
+    var opening = this.busy === 'remove';
+    return '<section class="org-membership mem-subscreen mem-form" data-testid="remove-member">'
+      + '<h3>' + esc('Remove ' + name + ' from ' + org) + '</h3>'
+      + '<div class="mem-row">' + avatarHtml(member, name, member.online)
+      + '<div class="mem-main"><div class="mem-line1"><strong>' + esc(name) + '</strong></div>'
+      + '<div class="mem-line2">' + esc(memberByline(member)) + '</div></div></div>'
+      + '<p>' + esc(name + ' will no longer be a member of ' + org + '. Nothing changes until you approve.') + '</p>'
+      + (this.removeView && this.removeView.orphans_if_removed
+        ? '<div class="mem-warning" role="alert" data-testid="remove-orphan-warning">'
+          + esc('Some secrets can be opened only by ' + name + '. If you remove them first, no one else will be able to open those secrets. Ask ' + name + ' to give a colleague access before removing them.')
+          + '</div>'
+        : '')
+      + '<label for="mem-remove-reason">Reason (optional)</label>'
+      + '<textarea id="mem-remove-reason" rows="3" maxlength="500">' + esc(this.removeReason) + '</textarea>'
+      + '<p class="mem-hint">Saved with the removal. Members of the organization can read it.</p>'
+      + (this.removeNote ? '<p class="mem-once">' + esc(this.removeNote) + '</p>' : '')
+      + '<div class="mem-panel-actions">'
+      + '<button type="button" class="mem-secondary" data-action="cancel-remove">Cancel</button>'
+      + '<button type="button" class="mem-danger-sm" data-action="review-remove"' + (opening || !this.removeView ? ' disabled' : '') + '>'
+      + (opening ? 'Opening' : 'Review and remove') + '</button>'
+      + '</div></section>';
+  };
+  function memberByline(member) {
+    return roleWord(member.roles) + (member.joined_at ? ' · joined ' + timeLabel(member.joined_at, '') : '');
+  }
+  Controller.prototype.bindRemove = function () {
+    var self = this;
+    var reason = this.root.querySelector('#mem-remove-reason');
+    if (reason) reason.oninput = function () { self.removeReason = reason.value; };
+    var cancel = this.root.querySelector('[data-action="cancel-remove"]');
+    if (cancel) cancel.onclick = function () { self.cancelRemove(); };
+    var review = this.root.querySelector('[data-action="review-remove"]');
+    if (review) review.onclick = function () { self.reviewRemove(); };
+  };
+
+  Controller.prototype.openRemove = function (member) {
+    var self = this;
+    this.removing = member;
+    this.removeView = null;
+    this.removeReason = '';
+    this.removeNote = '';
+    this.error = '';
+    this.removed = null;
+    window.AutonomyOrgSettings.subscreen({
+      title: 'Remove member', backLabel: 'Back to members',
+      onBack: function () { self.cancelRemove(); },
+    });
+    this.render();
+    Promise.all([
+      request('/api/orgs/' + encodeURIComponent(this.slug) + '/membership/members/'
+        + encodeURIComponent(member.persona) + '/removal'),
+      this.orgIdentity(),
+    ]).then(function (loaded) {
+      if (self.removing !== member) return;
+      self.removeOrg = loaded[1];
+      self.removeView = loaded[0].view;
+      self.render();
+    }).catch(function (error) {
+      if (self.removing !== member) return;
+      self.removeNote = (error && error.message) || String(error);
+      self.render();
+    });
+  };
+  Controller.prototype.cancelRemove = function () {
+    if (this.busy) return;
+    this.removing = null; this.removeView = null; this.removeReason = ''; this.removeNote = '';
+    window.AutonomyOrgSettings.endSubscreen();
+    this.render();
+  };
+  Controller.prototype.reviewRemove = function () {
+    if (this.busy || !this.removing) return;
+    var self = this;
+    var member = this.removing;
+    var name = memberName(member);
+    var org = this.removeOrg || { name: this.slug, image: '' };
+    var reason = this.removeReason.trim();
+    var facts = [];
+    if (reason) facts.push(['Reason', reason]);
+    var outcome = null;
+    var opened = null;
+    this.busy = 'remove';
+    this.removeNote = '';
+    this.render();
+    this.loadApprovalDialog().then(function (module) {
       self.busy = null;
-      self.confirmDeactivate = null;
-      if (!posted) return self.render();
-      return self.refresh();
+      self.render();
+      module.openApprovalDialog({
+        review: {
+          kind: 'operation',
+          title: 'Remove ' + name + ' from ' + org.name,
+          intro: 'Approving removes ' + name + ' from ' + org.name + '. Nothing changes until you approve.',
+          organization: { name: org.name, image: org.image },
+          target: { type: 'Member', name: name, byline: memberByline(member) },
+          facts: facts,
+          requester: { kind: 'Requested from', name: 'Membership · Members', byline: 'This screen, by you' },
+        },
+        authorize: function (options) {
+          return self.openRootIn('Remove ' + name + ' from ' + org.name,
+            'Unlock your personal root to sign the removal.', options || {}).then(function (root) {
+            opened = root;
+            if (!opened) throw new Error('Approval cancelled.');
+            if (options && options.onAuthenticated) options.onAuthenticated();
+            return opened;
+          });
+        },
+        execute: function () {
+          var payload = { type: 'revoke', target_event: member.claim_id };
+          if (reason) payload.reason = reason;
+          return self.signAndPostRevoke(opened, payload).then(function (posted) {
+            return self.cycleSecuredLayers({
+              fetchImpl: window.fetch.bind(window), org: self.slug, genesisId: self.view.genesis_id,
+              personalRootSeed: opened.seed, removedPersona: member.persona,
+              removedKey: member.current_key, revokeId: posted.revoke_id,
+            });
+          }).then(function () {
+            outcome = 'done';
+            return { approved: true, execution: { ok: true } };
+          }, function (err) {
+            outcome = (err && err.message) || String(err);
+            throw err;
+          }).finally(function () { zero(opened); });
+        },
+        result: {
+          working: 'Removing ' + name, success: name + ' removed',
+          copy: name + ' was removed from ' + org.name + '.',
+          fact: { name: name, byline: 'Removed from ' + org.name },
+        },
+        onClose: function () {
+          zero(opened);
+          if (outcome === 'done') return self.applyRemoval(member);
+          if (outcome) self.removeNote = name + ' was not removed: ' + outcome + '. Nothing changed.';
+          else self.removeNote = 'Nothing changed. ' + name + ' is still a member.';
+          self.render();
+        },
+      });
     }).catch(function (error) {
       self.busy = null;
-      self.error = (error && error.message) || String(error);
+      self.removeNote = (error && error.message) || String(error);
       self.render();
-    }).finally(function () { zero(opened); });
+    });
+  };
+  // The refreshed view after the server accepts the removal.
+  Controller.prototype.applyRemoval = function (member) {
+    this.removed = { name: memberName(member), org: (this.removeOrg || { name: this.slug }).name };
+    this.removing = null; this.removeView = null; this.expandedMember = null; this.removeReason = '';
+    window.AutonomyOrgSettings.endSubscreen();
+    this.render();
+    return this.refresh();
   };
 
   api.register({
@@ -1300,7 +1510,7 @@
         controller.render();
         var timer = setInterval(function () {
           if (!root.isConnected) { clearInterval(timer); return; }
-          if (controller.busy || controller.mintStep || controller.roleStep) return;
+          if (controller.busy || controller.mintStep || controller.roleStep || controller.removing) return;
           controller.refresh();
         }, 5000);
         return root;

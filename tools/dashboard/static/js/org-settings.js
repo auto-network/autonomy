@@ -35,6 +35,8 @@
     if (host && host.parentNode) host.parentNode.removeChild(host);
     host = null;
     state = { slug: null, screenId: null, view: 'list', identity: null };
+    subscreenBack = null;
+    subscreenTitle = '';
     root.document.removeEventListener('keydown', onKey);
     root.removeEventListener('resize', fitTitle);
     root.document.body.style.overflow = '';
@@ -56,6 +58,33 @@
     state.view = view;
     var dialog = host && host.querySelector('.orgset-dialog');
     if (dialog) dialog.setAttribute('data-view', view);
+  }
+
+  // subscreen({title, backLabel, onBack}) — the current screen takes the
+  // whole dialog body for one task: the rail hides, the title names the
+  // task, and the back chevron calls onBack. endSubscreen() restores it.
+  var subscreenBack = null, subscreenTitle = '';
+  function setBack(label) {
+    var back = host && host.querySelector('.orgset-back');
+    if (!back) return;
+    back.setAttribute('aria-label', label);
+    back.setAttribute('title', label);
+  }
+  function subscreen(opts) {
+    if (!host) return;
+    subscreenBack = opts.onBack;
+    subscreenTitle = opts.title;
+    setBack(opts.backLabel);
+    show('subscreen');
+    renderHeader();
+  }
+  function endSubscreen() {
+    if (!host || !subscreenBack) return;
+    subscreenBack = null;
+    subscreenTitle = '';
+    setBack('Back to screens');
+    show('detail');
+    renderHeader();
   }
 
   function selectScreen(id) {
@@ -85,9 +114,10 @@
     }
     title.appendChild(badge);
     title.appendChild(el('span', 'orgset-org-name', name));
-    if (screen && screen.windowTitle) {
+    var windowName = subscreenTitle || (screen && screen.windowTitle);
+    if (windowName) {
       title.appendChild(el('span', 'orgset-title-separator', '–'));
-      title.appendChild(el('span', 'orgset-window-name', screen.windowTitle));
+      title.appendChild(el('span', 'orgset-window-name', windowName));
     }
     fitTitle();
   }
@@ -209,7 +239,10 @@
     back.setAttribute('aria-label', 'Back to screens');
     back.setAttribute('title', 'Back to screens');
     back.setAttribute('data-testid', 'orgset-back');
-    back.addEventListener('click', function () { show('list'); });
+    back.addEventListener('click', function () {
+      if (subscreenBack) { subscreenBack(); return; }
+      show('list');
+    });
     header.appendChild(back);
     header.appendChild(el('h2', 'orgset-title', slug));
     var closer = el('button', 'orgset-close', '×');
@@ -253,6 +286,8 @@
     open: open,
     close: close,
     register: register,
+    subscreen: subscreen,
+    endSubscreen: endSubscreen,
     screens: function () { return screens.slice(); },
   };
 
