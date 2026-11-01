@@ -210,3 +210,91 @@ def test_m8_a_readmitted_member_reads_generations_minted_while_removed(tmp_path,
     assert _member_reads(loc2, bob_kem) == {"value": "while-removed"}
     loc3 = _write(seal, "s-3", "after-readmission")
     assert _member_reads(loc3, bob_kem) == {"value": "after-readmission"}
+
+
+# ── the organization lifecycle, at L2 (auto-r2lpw.13) ────────────────────────
+#
+# Appendix A coverage (graph://52d41773-fb9; bead auto-r2lpw.13). Each row is
+# exercised by run_lifecycle here (L2 below; L3 in
+# tools/dashboard/tests/membership_sim/test_org_vault_lifecycle.py), or names
+# the test that covers it. "No test" rows are reported to the coordinator.
+#
+#   M1  here: each member opens what its audiences hold after the first writes
+#   M2  here: C reads the audited secret written before C joined
+#   M3  here: org.later, written after C's admission; also test_m3_... above
+#   M4  here: resealed revisions after B's removal; test_a_kicked_out_... above
+#   M5  here: new secrets after B's removal (pair.new)
+#   M6  here: B still opens the revisions sealed before the removal
+#   M7  test_a_remint_grants_two_surviving_members_in_one_mint (above)
+#   M8  here: re-admitted B opens everything, including what was sealed while away
+#   M9  waits for auto-biqme (coordinator ruling, 2026-11-01). Partly:
+#       tools/vault/tests/test_group_audience_end_to_end.py::test_rotation_reprovisions_every_audience_of_the_member
+#   M10 here: A's second machine writes with its own delegate; every member reads
+#   M11 here: removing A and B orphans the group
+#   M12 no test
+#   M13 partly: tools/dashboard/tests/test_vault_credential_share.py::test_cold_vault_is_a_503_not_a_wrong_value,
+#       tools/dashboard/tests/test_unlock_vault_keys.py::test_an_unlock_without_the_audited_recipient_still_fails_closed
+#   M14 tools/vault/tests/test_group_audience_end_to_end.py::test_m14_s9_a_group_removal_remints_on_the_next_write
+#   S1  here: each audience's first generation wraps exactly its members
+#   S2  here (persona-signed deposits); root locked:
+#       tools/graph/tests/test_persona_signed_writes.py::test_root_locked_write_is_refused_with_a_delegate_held
+#   S3  tools/dashboard/tests/test_vault_open_org_secured.py::test_each_member_opens_with_their_own_anchor_and_membership_alone_does_not
+#   S4  here: each member opens with its own anchor
+#   S5  here: C opens the secured organization secret written before C joined
+#   S6  here: B opens no secured revision sealed after the cycle, even with storage access
+#   S7  no test for organization secured secrets
+#   S8  tools/dashboard/tests/test_secured_body_open_crossimpl.py::test_organization_header_body_opens
+#   S9  here: B opens the group's secrets, C neither opens nor writes them, the
+#       removal and reseal; group add and non-admin events:
+#       tools/vault/tests/test_group_audience_end_to_end.py::test_s9_a_group_add_opens_the_full_history,
+#       tools/network/storagekit/tests/test_groups.py::test_a_non_admins_event_is_invalid_and_changes_nothing
+#   S10 partly (browser side): tools/dashboard/tests/secured_layer_ceremony.test.mjs; no dashboard-process test
+#   S11 here: orphan deletion by the owner only; generations:
+#       tools/graph/tests/test_organization_secret_authority.py; admins who left:
+#       tools/network/storagekit/tests/test_groups.py::test_an_admin_who_left_the_organization_cannot_change_the_group;
+#       the last-member warning: no test (a dashboard message, auto-r2lpw.18)
+#   A1  tools/dashboard/tests/test_vault_org_seal.py::test_an_audited_org_seal_stores_for_the_organization
+#   A2  tools/dashboard/tests/test_vault_seal_central.py::test_an_organization_scope_deposit_lands_in_the_organization_store
+#   A3  here: C's writes to the group refused; the rest:
+#       tools/graph/tests/test_organization_secret_authority.py,
+#       tools/network/fleet_sync/tests/test_organization_secret_ingest.py
+#   A4  partly: tools/network/fleet_sync/tests/test_organization_secret_ingest.py (the row lands; it is not opened)
+#   A5  agents/tests/test_session_launcher.py::test_a_vault_link_rides_the_signin_carrier_and_runs_before_the_images_entrypoint
+#   A6  tools/dashboard/tests/test_vaulted_reads.py::test_no_caller_reads_a_vaulted_payload_on_any_settings_route
+#   A7  tools/graph/tests/test_vault_cmd.py::test_unscoped_read_prefers_the_org_vault
+#   A8  no test (the migration is operational work, auto-gjr3i)
+#   A9  tools/dashboard/tests/test_vault_access.py::test_in_session_delivery_refuses_a_dashboard_secret,
+#       tools/dashboard/tests/test_vault_seal_central.py::test_a_defined_name_renders_its_definition_and_freezes_its_destination
+
+
+def test_the_organization_lifecycle_at_l2(tmp_path, monkeypatch):
+    """Every kind of secret through one membership ledger, in process with
+    the production sealer (graph://52d41773-fb9 §8; the steps and their
+    Appendix A rows are in org_vault_harness.run_lifecycle)."""
+    from tools.graph import settings_ops
+    from tools.vault.tests.org_vault_harness import LifecycleOrg, run_lifecycle
+
+    monkeypatch.setenv("AUTONOMY_DATA_ROOT", str(tmp_path))
+    monkeypatch.setenv("AUTONOMY_ORGS_DIR", str(tmp_path / "orgs"))
+    monkeypatch.setattr(settings_ops, "_SIGNER_PROVIDER", None)
+    monkeypatch.setattr(settings_ops, "_vault_sealer", None)
+    try:
+        run_lifecycle(LifecycleOrg(tmp_path))
+    finally:
+        settings_ops.set_personal_delegate_audited_key(None)
+        from tools.graph.db import GraphDB
+        GraphDB.close_all_pooled()
+
+
+def test_one_person_in_two_organizations_publishes_unlinkable_recipients():
+    """Row 18 (graph://52d41773-fb9 §4): the same root, a member of two
+    organizations, publishes a different ORG persona class recipient in each,
+    so the two memberships cannot be linked by it."""
+    from tools.network.idkit import KeyPair
+    from tools.vault.root_anchor import create_org_persona_anchor, org_persona_class_recipient
+
+    root = KeyPair.generate()
+    seeds = [create_org_persona_anchor(root, genesis_id=g * 64, created_at="2026-11-01T00:00:00Z")[1]
+             for g in ("a", "b")]
+    first, second = (org_persona_class_recipient(seed)[1] for seed in seeds)
+    assert first != second
