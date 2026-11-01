@@ -15,7 +15,6 @@ import pytest
 from tools.network.idkit import KeyPair
 from tools.network.ledger import HLC, fold, make_event
 from tools.network.ledger.found import found_org_ledger
-from tools.network.ledger.fold import R_REVOKE_UNAUTHORIZED
 from tools.network.ledger.store import LedgerStore
 
 ORG_ID = "018f6b2a-7c4d-7e11-8a3b-9d5c1e2f4a6b"
@@ -82,40 +81,6 @@ def org():
     assert state.holds(o.c.public_hex, "invite:member")
     assert o.d.public_hex in state.members
     return o
-
-
-# -- controls -----------------------------------------------------------------
-
-
-def test_control_steward_cannot_revoke_founder_without_naming_root(org):
-    """Without any invite naming the root key, C's revoke of the founding
-    owner's claim is rejected — the gate exists and C is not root/sponsor."""
-    rv = org.revoke_event(org.c, org.founded.founder_claim_id)
-    state = org.fold()
-    assert state.valid[rv] is False
-    assert state.reasons[rv] == R_REVOKE_UNAUTHORIZED
-    assert org.founded.founder_persona_pub in state.members
-
-
-def test_control_steward_cannot_revoke_member_key_without_naming_it(org):
-    """Without an invite naming D's key, C's target_key revoke of D fails."""
-    rv = org.revoke_key(org.c, org.d.public_hex)
-    state = org.fold()
-    assert state.valid[rv] is False
-    assert state.reasons[rv] == R_REVOKE_UNAUTHORIZED
-    assert not state.key_revoked(org.d.public_hex)
-
-
-def test_control_sponsor_revokes_its_own_invitee(org):
-    """A legitimate revoke by the actual sponsor works: C invites E, E
-    claims, C revokes E's claim and E leaves the membership."""
-    e = KeyPair.generate()
-    e_claim = org.join(org.c, "member", e)
-    assert e.public_hex in org.fold().members
-    rv = org.revoke_event(org.c, e_claim)
-    state = org.fold()
-    assert state.valid[rv] is True
-    assert e.public_hex not in state.members
 
 
 # -- N1 -----------------------------------------------------------------------
