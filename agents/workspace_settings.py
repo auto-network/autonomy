@@ -14,10 +14,7 @@ Composition rules:
   implicit in the Setting primitive; surfaced by iterating orgs via
   :func:`tools.graph.org_ops.list_orgs`.
 * ``vault_links`` on the workspace row → :class:`VaultLink` tuple: secret
-  files delivered from the audited vault at launch (auto-2eqpb). They
-  replaced ``autonomy.workspace.artifact#1``, whose plaintext disk files
-  under ``data/artifacts`` no other fleet machine had; nothing reads that
-  set any more.
+  files delivered from the audited vault at launch (auto-2eqpb).
 * ``autonomy.org#1`` → :class:`OrgOverride` for the identity cascade in
   ``tools.dashboard.org_identity``.
 

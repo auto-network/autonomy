@@ -12,7 +12,8 @@ Fields stripped before write (carried by other layers):
 
 * ``graph_project`` — implicit from which DB the Setting lives in.
   Also renamed to ``graph_org`` and dropped entirely in auto-0wj9.
-* ``artifacts`` — owned by ``autonomy.workspace.artifact#1`` (auto-S3).
+* ``artifacts`` — not carried; workspace disk artifacts were removed
+  (auto-2eqpb).
 
 The migration is idempotent: rows already present (matching
 ``set_id + key + schema_revision`` in the target DB) are skipped.
@@ -99,8 +100,8 @@ def _build_payload(raw: dict) -> dict:
     """Project ``projects:<id>:`` dict onto the ``autonomy.workspace#1``
     payload shape.
 
-    Drops ``graph_project`` (implicit) and ``artifacts`` (handled by
-    auto-S3). Drops keys whose value is ``None`` (yaml omission) so we
+    Drops ``graph_project`` (implicit) and ``artifacts`` (removed,
+    auto-2eqpb). Drops keys whose value is ``None`` (yaml omission) so we
     don't persist noise like ``working_dir: null``.
     """
     payload: dict[str, Any] = {}

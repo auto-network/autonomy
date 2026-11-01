@@ -92,7 +92,6 @@ from . import org_install_seed  # noqa: F401 — autonomy.machine.org-install-se
 from . import personal_fleet_reachability  # noqa: F401 — autonomy.personal.fleet-reachability#1
 from . import fleet_diagnostic_target  # noqa: F401 — autonomy.fleet.diagnostic-target#1
 from . import workspace  # noqa: F401
-from . import workspace_artifact  # noqa: F401 — autonomy.workspace.artifact#1
 from . import dispatch_limits  # noqa: F401 — autonomy.dispatch.limits#1
 from . import peer_connections  # noqa: F401 — autonomy.network.peer-connections#1
 from . import browser_defaults  # noqa: F401 — autonomy.browser.defaults#1

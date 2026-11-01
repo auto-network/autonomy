@@ -47,7 +47,6 @@ from tools.graph.schemas.workspace_capability_enable import (
     SCHEMA_REVISION as WORKSPACE_CAPABILITY_ENABLE_REVISION,
 )
 from tools.graph.schemas.workspace import WORKSPACE_REVISION, WORKSPACE_SET_ID
-from tools.graph.schemas.workspace_artifact import SET_ID as ARTIFACT_SET_ID
 from tools.graph.schemas.mount import SET_ID as MOUNT_SET_ID
 
 
@@ -114,8 +113,6 @@ def test_workspace_composition_reads_dependent_sets_once_for_many_workspaces(
     composed = _compose_workspaces(members, org="autonomy", graph_project="autonomy")
 
     assert set(composed) == {"one", "two"}
-    # The disk-artifact set is no longer read (auto-2eqpb part 3).
-    assert reads.count(ARTIFACT_SET_ID) == 0
     assert reads.count(MOUNT_SET_ID) == 1
     assert reads.count(WORKSPACE_CAPABILITY_ENABLE_SET_ID) == 1
 

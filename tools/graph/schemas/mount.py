@@ -67,7 +67,6 @@ SYNOPSIS = {
     ],
     "related_set_ids": [
         "autonomy.workspace#1",
-        "autonomy.workspace.artifact#1",
     ],
 }
 
@@ -341,9 +340,7 @@ class WorkspaceMountV2(BaseModel):
     )
     description: str | None = None
     # Long-form guidance shown when the mount is MISSING — the only part that
-    # tells the operator what to DO (where to get the file). Carried forward from
-    # autonomy.workspace.artifact#1's `help`, which the collapse would otherwise
-    # silently drop.
+    # tells the operator what to DO (where to get the file).
     help: str | None = None
     required: bool = True
 

@@ -16,8 +16,6 @@ Notes on shape:
   reference scanner in ``org_ops.find_references``.
 * No ``graph_project`` field — renamed to ``graph_org`` and then dropped
   entirely in auto-0wj9 (the setting *is* the org).
-* No ``artifacts`` field — workspace artifacts are a separate Setting
-  shape (``autonomy.workspace.artifact#1``) migrated by auto-S3.
 """
 
 from __future__ import annotations
@@ -51,7 +49,6 @@ SYNOPSIS = {
         "image", "harness", "dispatch labels", "repos",
     ],
     "related_set_ids": [
-        "autonomy.workspace.artifact#1",
         "autonomy.workspace.mount#1",
         "autonomy.workspace.capability.enable#1",
     ],

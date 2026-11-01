@@ -42,9 +42,7 @@ SYNOPSIS = {
         "artifact", "path", "host filesystem",
         "artifact override", "personal override",
     ],
-    "related_set_ids": [
-        "autonomy.workspace.artifact#1",
-    ],
+    "related_set_ids": [],
 }
 
 

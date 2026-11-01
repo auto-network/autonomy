@@ -114,7 +114,6 @@ def test_registered_schemas_appear_as_meta_settings(graph_db_env):
         "autonomy.workspace#1",
         "autonomy.org#1",
         "autonomy.workspace.mount#1",
-        "autonomy.workspace.artifact#1",
         "autonomy.capability.contract#1",
     ):
         assert expected in keys, f"missing schema meta-Setting: {expected}"
