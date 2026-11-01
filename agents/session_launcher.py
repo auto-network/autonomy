@@ -1216,8 +1216,8 @@ SIGNIN_CONTAINER_WAIT_S = 300
 # value is opened from the audited vault in memory, delivered into the
 # session's private ramfs as ``vault.<entry>``, and linked at the declared
 # path. Two differences, both so the links exist before anything reads them:
-# the link step runs BEFORE the image's own entrypoint (its ssh-agent block
-# and /startup.sh read the linked files), and /etc/autonomy/artifacts --
+# the link step runs BEFORE the image's own entrypoint (its /startup.sh
+# reads the linked files), and /etc/autonomy/artifacts --
 # where the Anchore scripts read them, and which the unprivileged session
 # user cannot create -- is a small tmpfs owned by that user. It holds only
 # symlinks; the values stay in the ramfs.
@@ -3121,8 +3121,8 @@ def launch_session(
     # place before exec'ing the harness argv (signin_argv_prefix).
     awaited = [*signins, *(from_dashboard or {}).get("signins", ())]
     if vault_payloads:
-        # Vault links must exist before the image's entrypoint runs its
-        # ssh-agent block and /startup.sh, so the one link step runs AS the
+        # Vault links must exist before the image's entrypoint runs
+        # /startup.sh, so the one link step runs AS the
         # entrypoint and hands off to the image's own (read above, exec form)
         # with the same argv as always. The tmpfs gives the session user the
         # directory the Anchore scripts read from; it holds only symlinks.

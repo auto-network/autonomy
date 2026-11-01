@@ -3029,7 +3029,7 @@ def vault(monkeypatch):
 def test_a_vault_link_rides_the_signin_carrier_and_runs_before_the_images_entrypoint(
         tmp_path, fake_crosstalk, captured_run, signin_deliveries, vault):
     """One link step, placed AS the entrypoint, so the link exists before
-    the image's own entrypoint runs its ssh-agent block and /startup.sh;
+    the image's own entrypoint runs /startup.sh;
     then exactly that entrypoint, with the same argv as always."""
     _run(name="auto-v", output_dir=str(tmp_path / "run"), harness="codex",
          vault_links=(DOCKER_LINK,))
