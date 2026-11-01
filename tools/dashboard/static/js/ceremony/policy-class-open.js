@@ -141,4 +141,4 @@ async function openContentKey(bundle, openers) {
   }
 }
 
-export { openContentKey };
+export { classSealKeyPurpose, openContentKey, openWrap, wrapPurpose };

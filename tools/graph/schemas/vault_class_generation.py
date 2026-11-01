@@ -26,7 +26,7 @@ CLASS_GENERATION_REVISION = 1
 
 
 @home("organization")
-@append_only_log(strict=True)
+@append_only_log(strict=True, key="audience:gen_id")
 @signer("persona")
 class OrgClassGenerationV1(SettingSchema):
     """One generation of an audience's secured layer, or its extension."""
@@ -42,6 +42,14 @@ class OrgClassGenerationV1(SettingSchema):
     frontier: list = field(
         required=True,
         description="The organization ledger heads the wraps were computed at.",
+    )
+    minted_at: str = field(
+        required=True,
+        description=(
+            "ISO-8601 UTC time the generation was minted, set by the minting "
+            "browser and copied unchanged by every extension: when the key was "
+            "last cycled (§7.2 flow 7a)."
+        ),
     )
     sealing_public_key: str = field(
         required=True,

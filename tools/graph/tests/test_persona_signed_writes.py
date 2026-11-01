@@ -30,14 +30,9 @@ from tools.network.settingskit.authority import judge_row
 from tools.network.settingskit.envelope import record_from_row, sign_record, verify_record
 from tools.network.settingskit.personal import PersonalAuthorityView
 from tools.network.storagekit import storage_delegate_scopes
-from tools.graph.tests.persona_write_harness import (  # noqa: F401 -- fixture
-    ORG,
-    ORG_UUID,
-    Founded,
-    _provider_for,
-    founded_org,
-)
 
+ORG = "anchore"
+ORG_UUID = "22222222-2222-4222-8222-222222222222"
 ATTENDED_SET_ID = "test.persona.attended"
 SECRET_SET_ID = "test.persona.secured"
 
@@ -60,6 +55,45 @@ class _PersonalSecuredV1(SettingSchema):
     set_id = SECRET_SET_ID
     schema_revision = 1
     value: str = field(required=True, description="the secret")
+
+
+@dataclass
+class Founded:
+    genesis_id: str
+    member: KeyPair      # a member whose role holds the storage scopes
+    delegate: KeyPair    # that member's storage delegate (the process key)
+
+
+@pytest.fixture
+def founded_org(tmp_path, monkeypatch):
+    orgs_dir = tmp_path / "orgs"
+    monkeypatch.setenv("AUTONOMY_ORGS_DIR", str(orgs_dir))
+    GraphDB.close_all_pooled()
+    GraphDB.create_org_db("personal", type_="personal", path=orgs_dir / "personal.db").close()
+    GraphDB.create_org_db(ORG, root=orgs_dir, org_id=ORG_UUID).close()
+    sim = Sim(org=ORG_UUID)
+    scopes = storage_delegate_scopes(organization_content_domain_id(sim.genesis_id))
+    sim.role_define(sim.root, "member", scope_set=scopes, requires="self")
+    member = KeyPair.generate()
+    sim.claim(sim.invite(sim.root, "member", invite_key=member), member, member)
+    delegate = KeyPair.generate()
+    sim.delegate(member, delegate, scopes, ttl=60_000)
+    with LedgerStore(org_ledger_db_path(ORG)) as store:
+        store.append_bundle(list(sim.ledger.events()))
+    monkeypatch.setattr(settings_ops, "_SIGNER_PROVIDER", None)
+    monkeypatch.setattr(settings_ops, "_UNSIGNED_WARNED", set())
+    authority.forget()
+    yield Founded(sim.genesis_id, member, delegate)
+    authority.forget()
+    GraphDB.close_all_pooled()
+
+
+def _provider_for(founded):
+    context = settings_ops.SigningContext(
+        key=founded.delegate, terminal_persona=founded.member.public_hex,
+        genesis_id=founded.genesis_id, witness=None,
+    )
+    return lambda org: context if org == ORG else None
 
 
 def _rows(org, set_id):

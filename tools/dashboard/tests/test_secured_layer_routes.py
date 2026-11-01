@@ -22,7 +22,7 @@ from starlette.testclient import TestClient
 from tools.dashboard import api_auth, vault_routes
 from tools.graph import settings_ops
 from tools.graph.schemas.vault_class_generation import CLASS_GENERATION_SET_ID
-from tools.graph.tests.persona_write_harness import (  # noqa: F401 -- fixture
+from tools.graph.tests.settings_signing_harness import (  # noqa: F401 -- fixture
     ORG,
     _provider_for,
     founded_org,
@@ -58,7 +58,7 @@ class Holder:
         return {"persona": self.persona, "recipient": self.recipient}
 
     def me(self):
-        return {"persona": self.persona, "recipientPrivateHex": self.private}
+        return {"persona": self.persona, "anchorSeedHex": self.seed.hex()}
 
 
 def _vector(mode, payload):
@@ -85,7 +85,8 @@ def _python_row(holders, class_key):
     g = _mint_generation(ORGANIZATION_POLICY, [PublishedRecipient(
         h.persona, ORGANIZATION_PERSONA_RECIPIENT, h.recipient) for h in holders],
         CLASS, "a" * 24, class_key)
-    return {"class_id": CLASS, "frontier": ["h"], **g.to_dict()}
+    return {"class_id": CLASS, "frontier": ["h"], "minted_at": "2026-11-01T06:00:00Z",
+            **g.to_dict()}
 
 
 needs_node = pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
@@ -101,6 +102,7 @@ def test_python_opens_a_generation_the_browser_minted():
                            "recipients": [a.public(), b.public()]})
     assert {w["factor_id"] for w in row["wraps"]} == {a.persona, b.persona}
     assert all(w["factor_type"] == ORGANIZATION_PERSONA_RECIPIENT for w in row["wraps"])
+    assert row["minted_at"].endswith("Z")
     assert _python_opens(row, a) == _python_opens(row, b)
 
 
@@ -111,15 +113,8 @@ def test_the_browser_extends_a_python_generation_to_a_newcomer_with_the_same_key
     extended = _vector("extend", {"row": _python_row([a], class_key), "me": a.me(),
                                   "newcomers": [newcomer.public()], "frontier": ["h2"]})
     assert extended["gen_id"] == "a" * 24 and extended["frontier"] == ["h2"]
+    assert extended["minted_at"] == "2026-11-01T06:00:00Z"     # copied, not re-stamped
     assert _python_opens(extended, newcomer) == class_key
-
-
-@needs_node
-def test_the_browser_opens_a_python_generation():
-    a = Holder(1)
-    class_key = os.urandom(32)
-    opened = _vector("open", {"row": _python_row([a], class_key), "me": a.me()})
-    assert opened["class_key"] == class_key.hex()
 
 
 # ── the routes ───────────────────────────────────────────────────────────
@@ -146,7 +141,8 @@ def test_a_generation_the_member_signed_is_stored_and_becomes_current(client, fo
     # The member has published no recipient yet, so the audience's exact
     # recipient set is empty and so are the wraps.
     g = _mint_generation(ORGANIZATION_POLICY, [], state["genesis_id"], "g1", os.urandom(32))
-    row = {"class_id": state["genesis_id"], "frontier": state["heads"], **g.to_dict()}
+    row = {"class_id": state["genesis_id"], "frontier": state["heads"],
+           "minted_at": "2026-11-01T06:00:00Z", **g.to_dict()}
     prepared = client.post(f"/api/vault/secured-layer/{ORG}/generation", json={"record": row})
     assert prepared.status_code == 202, prepared.text
     sign = prepared.json()["sign"]
@@ -157,6 +153,7 @@ def test_a_generation_the_member_signed_is_stored_and_becomes_current(client, fo
     assert stored.status_code == 201, stored.text
     [member] = settings_ops.read_owned_set(CLASS_GENERATION_SET_ID, org=ORG).members
     assert member.signing_key == founded_org.member.public_hex
+    assert member.key == f"{state['genesis_id']}:g1"          # <audience>:<gen_id>
     [organization] = audience_state(ORG)["audiences"]
     assert [r["gen_id"] for r in organization["generations"]] == ["g1"]
 
@@ -166,7 +163,8 @@ def test_a_signature_by_another_key_stores_nothing(client):
 
     state = client.get(f"/api/vault/secured-layer?org={ORG}").json()
     g = _mint_generation(ORGANIZATION_POLICY, [], state["genesis_id"], "g1", os.urandom(32))
-    row = {"class_id": state["genesis_id"], "frontier": state["heads"], **g.to_dict()}
+    row = {"class_id": state["genesis_id"], "frontier": state["heads"],
+           "minted_at": "2026-11-01T06:00:00Z", **g.to_dict()}
     prepared = client.post(f"/api/vault/secured-layer/{ORG}/generation", json={"record": row})
     forged = client.post(f"/api/vault/secured-layer/{ORG}/generation", json={
         "setting_id": prepared.json()["setting_id"],

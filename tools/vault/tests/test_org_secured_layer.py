@@ -55,12 +55,12 @@ def _fold(members, groups=None):
     )
 
 
-def _row(class_id, gen, wrapped_to, *, frontier=("h1",)):
+def _row(class_id, gen, wrapped_to, *, frontier=("h1",), minted_at="2026-11-01T06:00:00Z"):
     """The row a browser writes for generation *gen* wrapped to *wrapped_to*."""
     g = _mint_generation(ORGANIZATION_POLICY, [m.factor() for m in wrapped_to],
                          class_id, gen, os.urandom(32))
     return {"class_id": class_id, "gen_id": gen, "frontier": list(frontier),
-            "sealing_public_key": g.sealing_public_key,
+            "minted_at": minted_at, "sealing_public_key": g.sealing_public_key,
             "wraps": [w.to_dict() for w in g.wraps]}
 
 
@@ -105,9 +105,9 @@ def test_the_current_generation_is_the_newest_valid_one(monkeypatch):
     a, b = Member(1), Member(2)
     fold = _fold([a, b])
     _use(monkeypatch, [
-        (_row(GENESIS, "g1", [a, b]), a.persona, "2026-11-01T06:00:00Z"),
-        (_row(GENESIS, "g2", [a, b]), a.persona, "2026-11-01T06:05:00Z"),
-        (_row(GENESIS, "g3", [a]), a.persona, "2026-11-01T06:10:00Z"),      # invalid: omits b
+        (_row(GENESIS, "g2", [a, b], minted_at="2026-11-01T06:05:00Z"), a.persona, "x"),
+        (_row(GENESIS, "g1", [a, b], minted_at="2026-11-01T06:00:00Z"), a.persona, "x"),
+        (_row(GENESIS, "g3", [a], minted_at="2026-11-01T06:10:00Z"), a.persona, "x"),  # omits b
     ])
     record = layer.current_class("acme", GENESIS, fold_at=lambda heads: fold)
     assert [g.gen_id for g in record.generations] == ["g1", "g2"]
@@ -136,17 +136,16 @@ def test_a_group_of_two_in_an_organization_of_three(monkeypatch):
                  setting_name="scale.ssh", required_policy=ORGANIZATION_POLICY)
 
 
-def test_an_extension_row_replaces_its_generations_wraps(monkeypatch):
+def test_an_extended_generation_keeps_its_mint_time(monkeypatch):
+    """Rows are keyed <audience>:<gen_id>, so the reader sees an extended
+    generation's newest row; its minted_at (copied by the browser) is when the
+    key was last cycled, not when it was extended (§7.2 flow 7a)."""
     a, b = Member(1), Member(2)
-    before, after = _fold([a]), _fold([a, b])
-    g1 = _row(GENESIS, "g1", [a], frontier=("before",))
-    extended = dict(_row(GENESIS, "g1", [a, b], frontier=("after",)))
-    _use(monkeypatch, [(g1, a.persona, "2026-11-01T06:00:00Z"),
-                       (extended, a.persona, "2026-11-01T06:07:00Z")])
-    fold_at = lambda heads: before if heads == ["before"] else after  # noqa: E731
-    generations = layer.current_generations("acme", fold_at=fold_at)[GENESIS]
-    assert generations["generation"] == 1                      # still one generation
-    assert generations["minted_at"] == "2026-11-01T06:00:00Z"  # minted, not extended
+    extended = _row(GENESIS, "g1", [a, b], frontier=("after",), minted_at="2026-11-01T06:00:00Z")
+    _use(monkeypatch, [(extended, a.persona, "2026-11-01T06:07:00Z")])
+    generations = layer.current_generations("acme", fold_at=lambda heads: _fold([a, b]))[GENESIS]
+    assert generations["generation"] == 1
+    assert generations["minted_at"] == "2026-11-01T06:00:00Z"
 
 
 def test_generation_rows_are_read_from_the_organization_store(tmp_path, monkeypatch):

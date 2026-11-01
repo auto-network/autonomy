@@ -21,13 +21,12 @@ from tools.vault.policy_class import ORGANIZATION_POLICY, Generation, PolicyClas
 
 
 def _rows(org: str) -> list:
-    """Every live generation row of *org*'s own store, oldest first:
-    ``(payload, signing_key, created_at)``."""
+    """Every live generation row of *org*'s own store (one per
+    ``<audience>:<gen_id>``, its newest): ``(payload, signing_key, created_at)``."""
     from tools.graph import settings_ops
 
     members = settings_ops.read_owned_set(CLASS_GENERATION_SET_ID, org=org).members
-    return [(m.payload, m.signing_key, m.created_at)
-            for m in sorted(members, key=lambda m: m.created_at)]
+    return [(m.payload, m.signing_key, m.created_at) for m in members]
 
 
 def _audience_members(fold, audience_id: str):
@@ -72,19 +71,15 @@ def generation_valid(row: dict, author: str | None, fold_at) -> bool:
 
 
 def _valid_generations(org: str, fold_at) -> dict:
-    """``{audience_id: [(gen_id, minted_at, newest valid row), ...]}``, each
-    list in minting order."""
+    """``{audience_id: [(gen_id, minted_at, row), ...]}``: each audience's
+    valid generations in minting order, the newest last (§7.1: the current
+    generation is the newest valid one)."""
     out: dict = {}
-    for row, author, created_at in _rows(org):
-        if not generation_valid(row, author, fold_at):
-            continue
-        gens = out.setdefault(row["class_id"], {})
-        if row["gen_id"] in gens:
-            minted_at, _older = gens[row["gen_id"]]
-            gens[row["gen_id"]] = (minted_at, row)       # extended
-        else:
-            gens[row["gen_id"]] = (created_at, row)
-    return {aid: [(gid, minted, row) for gid, (minted, row) in gens.items()]
+    for row, author, _created_at in _rows(org):
+        if generation_valid(row, author, fold_at):
+            out.setdefault(row["class_id"], {})[row["gen_id"]] = row
+    return {aid: sorted(((gid, row["minted_at"], row) for gid, row in gens.items()),
+                        key=lambda g: g[1])
             for aid, gens in out.items()}
 
 
@@ -119,8 +114,8 @@ def current_generations(org: str, *, fold_at=None) -> dict:
     """Per audience with a valid generation, its newest one:
     ``{audience_id: {"gen_id", "generation", "minted_at", "cycle_pending"}}``.
     ``generation`` is its 1-based position among the audience's valid
-    generations; ``minted_at`` the ISO-8601 UTC time its first row was
-    written; ``cycle_pending`` whether it still wraps someone who is no
+    generations; ``minted_at`` the ISO-8601 UTC time its minting browser
+    recorded; ``cycle_pending`` whether it still wraps someone who is no
     longer in the audience (§7.2 flow 7a: derived, and no person is named).
     ``fold_at(None)`` is the ledger at its current heads."""
     fold_at = fold_at or _ledger_fold_at(org)
@@ -151,12 +146,12 @@ def audience_state(org: str) -> dict:
         fold = store.fold(heads=heads)
     generations = _valid_generations(org, _ledger_fold_at(org))
     audiences = []
-    for audience_id in [fold.genesis_id, *sorted(fold.groups)]:
+    for audience_id in [fold.genesis_id, *fold.groups]:
         members = _audience_members(fold, audience_id) or {}
         audiences.append({
             "audience_id": audience_id,
             "members": [{"persona": m.persona, "recipient": _recipient(m)}
-                        for m in sorted(members.values(), key=lambda m: m.persona)],
+                        for m in members.values()],
             "generations": [row for _gid, _minted, row in generations.get(audience_id, [])],
         })
     return {"org": org, "genesis_id": fold.genesis_id, "heads": heads,
