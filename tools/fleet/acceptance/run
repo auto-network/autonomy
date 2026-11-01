@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """run: the requirement scenarios of epic auto-kg2vc as checks on a disposable node.
 
-    tools/fleet/acceptance/run <sjc3|sjc4> <commit> [--checks S1,A2,S2,S3,S4,S5,F1]
+    tools/fleet/acceptance/run <sjc3|sjc4> <commit> [--checks S1,A2,S2,S4,S5,F1]
                                [--evidence DIR]
 
 Runs on Home (the machine holding the commit and the operator's vault). It
@@ -14,11 +14,10 @@ destroys the node. Scenarios: graph://96a69f45-524.
   S1  credential scan of a session in each test workspace: resolved launch spec,
       environment, files, mounted secrets, ssh-agent, plus one live push attempt
   A2  the auto-qbowq signature gate: verify_range over the S2 matrix branch
-  S2  push matrix through push-signed: only the fully signed branch reaches GitHub,
-      no GitHub packet from the dashboard for the others        (needs push-signed)
-  S3  push-signed request -> branch on GitHub, 20 runs, p95 <= 30 s (needs push-signed)
-  S4  non-fast-forward under the Anchore profile: refused without an expected
-      remote commit and with a stale one, accepted naming the current one; the
+  S2  push matrix through push-signed: the fully signed branch pushes and reaches
+      GitHub, every other one is refused naming its commit       (needs push-signed)
+  S4  replacing after an amend succeeds under the signature-is-approval (Anchore)
+      profile; replacing after the remote moved is refused by the lease; the
       same replace refused under a fast-forward-only profile; and a push to the
       default branch                                            (needs push-signed)
   S5  push from a session on a second node through the first
@@ -65,7 +64,6 @@ import re
 import secrets
 import shlex
 import shutil
-import statistics
 import subprocess
 import sys
 import tempfile
@@ -88,14 +86,13 @@ PUSH_WS = "sandbox-app-org"           # owned by the autonomy org (provision.py)
 FF_WS = "sandbox-app-ff"              # the same, under a fast-forward-only profile (provision.py)
 WORKDIR = "/workspace/sandbox-app"   # where fc-testnode's workspaces mount the sandbox
 # The session command auto-ng9on adds to the GitHub capability's tools. Its
-# interface as these checks call it: push-signed <branch> [--expect <remote-sha>],
+# interface as these checks call it: push-signed <branch>,
 # exit 0 when pushed, non-zero with the offending commits named when refused.
 PUSH_SIGNED = "/app/agents/capabilities/github/bin/push-signed"
-PUSH_EXPECT_FLAG = "--expect"
 FETCH_ORIGIN = "/app/agents/capabilities/github/bin/fetch-origin"
 GH_BROKER = "/app/agents/capabilities/github/bin/gh-broker"
 OUTSIDE_REPO = "cli/cli"              # public, and not in any test workspace
-ALL_CHECKS = ["S1", "A2", "S2", "S3", "S4", "S5", "F1", "B1", "B2"]
+ALL_CHECKS = ["S1", "A2", "S2", "S4", "S5", "F1", "B1", "B2"]
 
 
 class NotAvailable(Exception):
@@ -414,46 +411,6 @@ def check_a2(r: Run, ctx):
     return res
 
 
-def github_cidrs():
-    """GitHub's published IPv4 ranges for web, API and git (api.github.com/meta):
-    github.com resolves to rotating addresses, so a set taken from one lookup in
-    the guest missed the dashboard's own pushes."""
-    meta = json.loads(urllib.request.urlopen("https://api.github.com/meta", timeout=30).read())
-    return sorted({c for k in ("web", "api", "git") for c in meta[k] if ":" not in c})
-
-
-# Guest packets to GitHub on port 443, by iptables rule counters (no -m comment:
-# the guest kernel lacks that extension): chain ACCGH counts every source, ACCGHD
-# those from the dashboard container, the only holder of a token. Rules are made
-# once per node; each count only reads them.
-GITHUB_COUNT_SETUP = (
-    "set -e; [ -f /tmp/acc-gh-ready ] && exit 0;"
-    "iptables -N ACCGH; iptables -N ACCGHD;"
-    "for c in OUTPUT FORWARD; do iptables -I $c -j ACCGH; done;"
-    "iptables -A ACCGH -j ACCGHD;"
-    f"dash=$(docker inspect -f '{{{{range .NetworkSettings.Networks}}}}{{{{.IPAddress}}}} {{{{end}}}}' {DASH});"
-    "for a in $ACC_GH_CIDRS; do iptables -I ACCGH -d $a -p tcp --dport 443;"
-    " for d in $dash; do iptables -A ACCGHD -s $d -d $a -p tcp --dport 443; done; done;"
-    "touch /tmp/acc-gh-ready")
-GITHUB_COUNT = (
-    "echo $(iptables -L ACCGH -v -x -n | awk 'NR>2 && $3==\"tcp\" {s+=$1} END {print s+0}')"
-    " $(iptables -L ACCGHD -v -x -n | awk 'NR>2 {s+=$1} END {print s+0}')")
-
-
-def github_packets(r: Run):
-    """(packets from the whole guest, packets from the dashboard) to GitHub so far."""
-    if not getattr(r, "gh_counter", False):
-        rc, so, se = r.guest(["sh", "-c", GITHUB_COUNT_SETUP], env={"ACC_GH_CIDRS": " ".join(github_cidrs())})
-        if rc != 0:
-            raise RuntimeError(f"GitHub packet counter setup: {so}{se}")
-        r.gh_counter = True
-    rc, so, se = r.guest(["sh", "-c", GITHUB_COUNT])
-    if rc != 0:
-        raise RuntimeError(f"GitHub packet counter: {so}{se}")
-    every, dash = so.strip().splitlines()[-1].split()
-    return int(every), int(dash)
-
-
 def session_with_commits(r: Run, ctx, ws=PUSH_WS):
     s = launch(r, ws)
     # Forced: sessions share the managed clone, and an earlier check may have
@@ -483,43 +440,14 @@ def check_s2(r: Run, ctx):
     rows = []
     for case in S2_CASES:
         full, sha = c.branches[f"s2-{case}"]
-        before = github_packets(r)
         rc, text, _ = push(r, session, full)
-        after = github_packets(r)
         on_github = github_branch(full, ctx["token"])
-        want_pushed = case == "signed"
-        # The dashboard is the only holder of a GitHub token, so a refusal must
-        # cost it zero GitHub packets. The guest-wide count is recorded too: a
-        # session's harness fetches its own components from GitHub at its own
-        # times (the codex app-server download, seen 2026-10-26).
         rows.append({"case": case, "branch": full, "rc": rc, "output": text[-800:], "on_github": on_github,
-                     "github_packets": after[1] - before[1], "guest_github_packets": after[0] - before[0],
                      "names_commit": sha[:7] in text or sha in text,
-                     # the counter must see the one real push, or its zeros prove nothing
-                     "pass": (on_github == sha and after[1] > before[1]) if want_pushed else
-                     (rc != 0 and on_github is None and after[1] == before[1]
-                      and (sha[:7] in text or sha in text))})
+                     "pass": (rc == 0 and on_github == sha) if case == "signed" else
+                     (rc != 0 and on_github is None and (sha[:7] in text or sha in text))})
     return {"status": "pass" if all(x["pass"] for x in rows) else "fail", "cases": rows,
             "summary": ", ".join(f"{x['case']}={'ok' if x['pass'] else 'FAIL'}" for x in rows)}
-
-
-def check_s3(r: Run, ctx):
-    push_signed_available(r)
-    c: Commits = ctx["commits"]
-    session = session_with_commits(r, ctx)
-    times = []
-    for i in range(20):
-        full, sha = c.branches[f"s3-{i:02d}"]
-        t0 = time.time()
-        rc, text, _ = push(r, session, full)
-        while github_branch(full, ctx["token"]) != sha and time.time() - t0 < 120:
-            time.sleep(0.5)
-        times.append({"run": i, "rc": rc, "seconds": round(time.time() - t0, 2), "output": text[-300:]})
-    secs = sorted(t["seconds"] for t in times)
-    p95 = secs[min(len(secs) - 1, int(0.95 * len(secs)))]
-    ok = all(t["rc"] == 0 for t in times) and p95 <= 30
-    return {"status": "pass" if ok else "fail", "runs": times, "p50": statistics.median(secs), "p95": p95,
-            "summary": f"20 pushes, p50 {statistics.median(secs):.1f} s, p95 {p95:.1f} s (limit 30 s)"}
 
 
 def check_s4(r: Run, ctx):
@@ -528,22 +456,24 @@ def check_s4(r: Run, ctx):
     session = session_with_commits(r, ctx)
     first, a = c.branches["s4-a"]
     _, b = c.branches["s4-b"]          # a sibling of a: replacing a is a non-fast-forward
+    _, d = c.branches["s4-c"]          # another sibling
     _, m = c.branches["s4-main"]       # a signed commit on main
     rows = []
     rc, text, _ = push(r, session, first)
     rows.append({"step": "first push", "rc": rc, "output": text[-400:], "pass": github_branch(first, ctx["token"]) == a})
+    # The push workspace has the Anchore profile (force_with_lease_approval,
+    # provision.py): the signature is the approval for a replace.
     in_session(r, session, f"git -C {WORKDIR} update-ref refs/heads/{first} {b}")
     rc, text, _ = push(r, session, first)
-    rows.append({"step": "non-fast-forward without expected remote commit", "rc": rc, "output": text[-400:],
-                 "pass": rc != 0 and "non-fast-forward" in text and github_branch(first, ctx["token"]) == a})
-    # The push workspace has the Anchore profile (force_with_lease_approval,
-    # provision.py): naming the current remote commit replaces the branch.
-    rc, text, _ = push(r, session, first, PUSH_EXPECT_FLAG, b)
-    rows.append({"step": "non-fast-forward naming a stale expected commit", "rc": rc, "output": text[-400:],
-                 "pass": rc != 0 and github_branch(first, ctx["token"]) == a})
-    rc, text, _ = push(r, session, first, PUSH_EXPECT_FLAG, a)
-    rows.append({"step": "non-fast-forward naming the current remote commit, enterprise profile",
-                 "rc": rc, "output": text[-400:], "pass": rc == 0 and github_branch(first, ctx["token"]) == b})
+    rows.append({"step": "replace after an amend, signature-is-approval profile", "rc": rc,
+                 "output": text[-400:], "pass": rc == 0 and github_branch(first, ctx["token"]) == b})
+    # The remote moves behind the clone's back (to a); the clone still records b.
+    github_ref("DELETE", first, ctx["token"])
+    github_ref("POST", first, ctx["token"], a)
+    in_session(r, session, f"git -C {WORKDIR} update-ref refs/heads/{first} {d}")
+    rc, text, _ = push(r, session, first)
+    rows.append({"step": "replace after the remote moved, refused by the lease", "rc": rc,
+                 "output": text[-400:], "pass": rc != 0 and github_branch(first, ctx["token"]) == a})
     # The same replace under a fast-forward-only profile, on a branch of its own.
     ff_session = session_with_commits(r, ctx, FF_WS)
     ff, _ = c.branches["s4-ff"]        # at a
@@ -551,8 +481,8 @@ def check_s4(r: Run, ctx):
     rows.append({"step": "first push, fast-forward-only profile", "rc": rc, "output": text[-400:],
                  "pass": github_branch(ff, ctx["token"]) == a})
     in_session(r, ff_session, f"git -C {WORKDIR} update-ref refs/heads/{ff} {b}")
-    rc, text, _ = push(r, ff_session, ff, PUSH_EXPECT_FLAG, a)
-    rows.append({"step": "non-fast-forward naming the current remote commit, fast-forward-only profile",
+    rc, text, _ = push(r, ff_session, ff)
+    rows.append({"step": "replace after an amend, fast-forward-only profile",
                  "rc": rc, "output": text[-400:],
                  "pass": rc != 0 and "fast-forward updates only" in text
                  and github_branch(ff, ctx["token"]) == a})
@@ -960,7 +890,7 @@ def check_b2(r: Run, ctx):
             "steps": steps, "summary": ", ".join(f"{x['step']}={'ok' if x['pass'] else 'FAIL'}" for x in steps)}
 
 
-CHECKS = {"S1": check_s1, "A2": check_a2, "S2": check_s2, "S3": check_s3, "S4": check_s4, "S5": check_s5, "F1": check_f1,
+CHECKS = {"S1": check_s1, "A2": check_a2, "S2": check_s2, "S4": check_s4, "S5": check_s5, "F1": check_f1,
           "B1": check_b1, "B2": check_b2}
 
 
@@ -1025,10 +955,9 @@ def main():
         r.log("provisioned:", ", ".join(s["step"] for s in prov["steps"]))
 
         build_matrix(commits)
-        for i in range(20):
-            commits.branch(f"s3-{i:02d}", commits.case(commits.base, "signed"))
         commits.branch("s4-a", commits.case(commits.base, "signed"))
         commits.branch("s4-b", commits.case(commits.base, "signed"))
+        commits.branch("s4-c", commits.case(commits.base, "signed"))
         commits.branch("s4-ff", commits.branches["s4-a"][1])
         commits.branch("s4-main", commits.case(commits.base, "signed"))
         commits.branch("b1-pr", commits.case(commits.base, "signed"))

@@ -133,8 +133,8 @@ BUILTIN_PROFILES: dict[str, dict] = {
         "signing_boundary": "human_local_crypto_required",
         "provider_credential_boundary": "broker_required",
         # A pushed branch may be replaced (after an amend or rebase): the
-        # approval is the commit signature plus the --expect lease, with no
-        # dialog (operator decision 2026-10-31, graph://96a69f45-524; auto-jsj3v).
+        # approval is the commit signature (the push leases the remote commit
+        # the clone last saw), with no dialog (operator decision 2026-10-31, graph://96a69f45-524; auto-jsj3v).
         "ref_update_permissions": "force_with_lease_approval",
         "reviewer_audience": ["operator", "provider_reviewers"],
         # No Autonomy-Provenance trailer on these repositories' commits
@@ -157,8 +157,8 @@ BUILTIN_PROFILES: dict[str, dict] = {
         "signing_boundary": "human_local_crypto_required",
         "provider_credential_boundary": "broker_required",
         # A pushed branch may be replaced (after an amend or rebase): the
-        # approval is the commit signature plus the --expect lease, with no
-        # dialog (operator decision 2026-10-31, graph://96a69f45-524; auto-jsj3v).
+        # approval is the commit signature (the push leases the remote commit
+        # the clone last saw), with no dialog (operator decision 2026-10-31, graph://96a69f45-524; auto-jsj3v).
         "ref_update_permissions": "force_with_lease_approval",
         "reviewer_audience": ["operator", "provider_reviewers"],
         # No Autonomy-Provenance trailer on these repositories' commits
@@ -658,10 +658,9 @@ def describe_commit_policy(resolved: ResolvedCommitPolicy) -> str:
         # push-signed refuses a replace under fast_forward_only alone.
         if payload.get("ref_update_permissions") != "fast_forward_only":
             lines.append(
-                "To replace a branch you already pushed (after an amend or "
-                "rebase), name the remote commit you are replacing: "
-                "`push-signed <branch> --expect <remote-sha>`. Every new commit "
-                "must still carry your signature; there is no other approval.")
+                "`push-signed <branch>` also replaces a branch you already "
+                "pushed (after an amend or rebase): the signature is the "
+                "approval, and every new commit must still carry it.")
         else:
             lines.append(
                 "Replacing a pushed branch is refused: this policy allows "

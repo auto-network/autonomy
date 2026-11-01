@@ -14,9 +14,9 @@ and Settings; the output names entries, never values.
   ACC_DUMMY_SSH_KEY     a throwaway SSH private key -> audited acceptance-dummy-ssh (personal)
 
 It adds sandbox-app-org, the sandbox workspace owned by the autonomy
-organization, where the push checks (S2-S4) run their sessions, with the
+organization, where the push checks (S2, S4) run their sessions, with the
 Anchore workspaces' commit policy (enterprise.signed-pr-no-issue: pushing
-required, GPG signature required, a pushed branch replaceable with --expect),
+required, GPG signature required, a pushed branch replaceable with the signature as approval),
 which push-signed follows, and sandbox-app-ff, the same workspace under the
 fast-forward-only cross-user-shared profile, where S4 shows the replace
 refused. It also adds

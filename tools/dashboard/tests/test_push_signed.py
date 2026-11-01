@@ -84,11 +84,11 @@ class World:
         self.policies_asked.append((session, slug, org))
         return self.policy
 
-    def push(self, branch, expect=None, **kw):
+    def push(self, branch, **kw):
         kw.setdefault("org_for", lambda s: "acme-org")
         kw.setdefault("token_for", self.token_for)
         kw.setdefault("policy_for", self.policy_for)
-        return ps.push_signed(SESSION, "app", branch, expect, worktrees_dir=self.worktrees, **kw)
+        return ps.push_signed(SESSION, "app", branch, worktrees_dir=self.worktrees, **kw)
 
     def branch(self, name, *msgs, start="HEAD"):
         git(self.wt, "checkout", "-q", "-B", name, start)
@@ -221,17 +221,12 @@ def test_fast_forward_update_checks_only_the_new_commits(w):
     assert [c["sha"] for c in res["commits"]] == [b]
 
 
-def test_non_fast_forward_needs_the_current_remote_commit(w):
+def test_non_fast_forward_under_signature_is_approval_replaces_with_the_lease(w):
+    w.policy["ref_update_permissions"] = "force_with_lease_approval"
     (a,) = w.branch("feat", "one")
     w.push("feat")
     (b,) = w.branch("feat", "rewritten", start=w.main0)
-    with pytest.raises(ps.Refused, match="non-fast-forward") as e:
-        w.push("feat")
-    assert f"--expect {a}" in e.value.reasons[0]
-    with pytest.raises(ps.Refused, match="not the expected"):
-        w.push("feat", expect=b)
-    assert w.remote_sha("feat") == a
-    res = w.push("feat", expect=a[:12])
+    res = w.push("feat")
     assert res["remote_sha_before"] == a and w.remote_sha("feat") == b
     (push_argv,) = [argv for argv in w.network_calls() if "push" in argv][-1:]
     assert f"--force-with-lease=refs/heads/feat:{a}" in push_argv
@@ -242,22 +237,15 @@ def test_fast_forward_only_policy_refuses_the_replace_path(w):
     (a,) = w.branch("feat", "one")
     w.push("feat")
     w.branch("feat", "rewritten", start=w.main0)
-    for expect in (None, a):
-        with pytest.raises(ps.Refused, match="fast-forward updates only") as e:
-            w.push("feat", expect=expect)
-        assert "--expect" not in e.value.reasons[0]
+    with pytest.raises(ps.Refused, match="fast-forward updates only"):
+        w.push("feat")
     assert w.remote_sha("feat") == a
     (b,) = w.branch("feat", "two", start=a)
     assert w.push("feat")["remote_sha_after"] == b
 
 
-def test_expect_on_absent_remote_branch_is_refused(w):
-    (a,) = w.branch("feat", "one")
-    with pytest.raises(ps.Refused, match="absent"):
-        w.push("feat", expect=a)
-
-
-def test_lease_refuses_when_the_remote_moves_during_the_push(w, monkeypatch):
+def test_lease_refuses_when_the_remote_moved_since_the_clone_saw_it(w, monkeypatch):
+    w.policy["ref_update_permissions"] = "force_with_lease_approval"
     (a,) = w.branch("feat", "one")
     w.push("feat")
     (b,) = w.branch("feat", "rewritten", start=w.main0)
@@ -270,7 +258,7 @@ def test_lease_refuses_when_the_remote_moves_during_the_push(w, monkeypatch):
         return real(repo, *args, **kw)
     monkeypatch.setattr(ps, "_git", racing)
     with pytest.raises(ps.PushError):
-        w.push("feat", expect=a)
+        w.push("feat")
     assert w.remote_sha("feat") == other
 
 

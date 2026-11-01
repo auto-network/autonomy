@@ -11,12 +11,13 @@ signature_requirement requires GPG, every one of those commits must carry the
 organization's registered signature (auto-qbowq), else the push is refused
 naming each failing commit. The remote's default branch, read from the clone's
 ``refs/remotes/origin/HEAD``, is refused. The update must be a fast-forward of
-``origin/<branch>``; otherwise, unless the policy is fast-forward only, the
-request must name the remote commit it replaces, which the push then leases
-(``--force-with-lease``). Under ``force_with_lease_approval`` (the Anchore
-profiles) the approval for that replace is the commit signature -- every new
-commit must verify, as for any push -- plus the ``--expect`` lease; push-signed
-opens no approval dialog (operator decision 2026-10-31, graph://96a69f45-524).
+``origin/<branch>`` unless the policy is fast-forward only; otherwise the push
+replaces the branch with ``--force-with-lease`` against the commit the clone's
+``refs/remotes/origin/<branch>`` records, so a remote that moved since is
+refused. Under ``force_with_lease_approval`` (the Anchore profiles) the
+approval for that replace is the commit signature -- every new commit must
+verify, as for any push; push-signed opens no approval dialog (operator
+decision 2026-10-31, graph://96a69f45-524).
 
 The token reaches git only through the subprocess environment
 (``GIT_CONFIG_COUNT``/``KEY``/``VALUE`` setting ``http.<url>.extraHeader``),
@@ -104,7 +105,7 @@ def _verify(clone: Path, shas: list[str], org: str) -> list[dict]:
     return results
 
 
-def push_signed(session: str, repo: str, branch: str, expect: str | None = None, *,
+def push_signed(session: str, repo: str, branch: str, *,
                 org_for=None, token_for=None, policy_for=_workspace_policy,
                 worktrees_dir: Path = wm.WORKTREES_DIR) -> dict:
     """Push *branch* of *session*'s *repo* worktree; raises Refused or PushError."""
@@ -154,15 +155,10 @@ def push_signed(session: str, repo: str, branch: str, expect: str | None = None,
     rc, before, _ = _git(clone, "rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{branch}")
     before = before if rc == 0 else None
     fast_forward = before is None or _git(clone, "merge-base", "--is-ancestor", before, head)[0] == 0
-    if expect is not None and not (before and len(expect) >= 7 and before.startswith(expect.lower())):
-        raise Refused(f"the remote branch is at {before or '(absent)'}, not the expected {expect}")
     if not fast_forward and policy["ref_update_permissions"] == "fast_forward_only":
         raise Refused(f"non-fast-forward: the remote branch is at {before}, which {head[:12]} does not "
                       f"contain; the workspace's commit policy ({profile}) allows fast-forward "
                       f"updates only")
-    if not fast_forward and expect is None:
-        raise Refused(f"non-fast-forward: the remote branch is at {before}, which {head[:12]} does not "
-                      f"contain; to replace it, name it: push-signed {branch} --expect {before}")
     try:
         token = token_for(slug.split("/", 1)[0], org=org)
     except GithubCredentialError as exc:
@@ -174,7 +170,7 @@ def push_signed(session: str, repo: str, branch: str, expect: str | None = None,
     if not fast_forward:
         args.append(f"--force-with-lease=refs/heads/{branch}:{before}")
     rc, out, err = _git(clone, *args, remote_url(host, slug), f"{head}:refs/heads/{branch}",
-                        env=env, timeout=_NET_TIMEOUT_S, secrets=secrets)
+                        env=env, timeout=None, secrets=secrets)
     if rc:
         raise PushError(f"git push failed: {err or out}")
     _git(clone, "update-ref", f"refs/remotes/origin/{branch}", head)

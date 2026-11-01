@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""push-signed <branch> [--expect <remote-sha>] [--repo <name>]
+"""push-signed <branch> [--repo <name>]
 
 Ask this session's dashboard to push <branch> of the current repository to
 GitHub (auto-ng9on). The session holds no GitHub credential: the dashboard
@@ -8,7 +8,7 @@ When the policy requires a signature, every commit not on origin's tracking
 refs must carry the organization's registered signature; it refuses, naming
 each commit, when any is unsigned, signed by another key, or altered. It
 refuses the default branch, and a non-fast-forward unless the policy allows
-replacing and --expect names the remote commit being replaced.
+replacing; a replace is refused if the remote moved since the clone last saw it.
 
 Exit 0 when pushed, 1 when refused, 2 on any other failure.
 """
@@ -32,7 +32,6 @@ def repo_name() -> str:
 def main() -> int:
     ap = argparse.ArgumentParser(prog="push-signed", description=__doc__.split("\n\n")[1])
     ap.add_argument("branch")
-    ap.add_argument("--expect", help="the remote commit a non-fast-forward push replaces")
     ap.add_argument("--repo", help="worktree repository name (default: from origin's URL)")
     a = ap.parse_args()
     session = os.environ.get("AUTONOMY_SESSION")
@@ -46,7 +45,7 @@ def main() -> int:
     except subprocess.CalledProcessError:
         print("push-signed: not in a git repository with an origin; pass --repo", file=sys.stderr)
         return 2
-    body = {"branch": a.branch, **({"expect": a.expect} if a.expect else {})}
+    body = {"branch": a.branch}
     req = urllib.request.Request(
         f"{dash.rstrip('/')}/api/worktrees/{session}/{repo}/push-signed",
         data=json.dumps(body).encode(), method="POST",
@@ -55,7 +54,7 @@ def main() -> int:
     # Sessions do not verify the dashboard's certificate (decision D6, graph://96a69f45-524).
     ctx = ssl._create_unverified_context()
     try:
-        with urllib.request.urlopen(req, timeout=600, context=ctx) as resp:
+        with urllib.request.urlopen(req, context=ctx) as resp:
             res = json.loads(resp.read() or b"{}")
     except urllib.error.HTTPError as e:
         raw = e.read()

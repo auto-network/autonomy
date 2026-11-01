@@ -15611,7 +15611,7 @@ def _other_sessions_request(request, session_name: str) -> bool:
 
 @remote_api.remote("fleet", session_field="session")
 async def api_worktree_push_signed(request):
-    """POST /api/worktrees/{session}/{repo}/push-signed ``{branch, expect?}`` --
+    """POST /api/worktrees/{session}/{repo}/push-signed ``{branch}`` --
     push the session's branch to GitHub as the workspace's commit policy
     allows (tools/dashboard/push_signed.py, auto-ng9on, auto-q79n2).
     A session's own bearer may push only its own session's branches."""
@@ -15625,12 +15625,11 @@ async def api_worktree_push_signed(request):
     except ValueError:
         body = None
     branch = body.get("branch") if isinstance(body, dict) else None
-    expect = body.get("expect") if isinstance(body, dict) else None
-    if not isinstance(branch, str) or not branch or not isinstance(expect, (str, type(None))):
-        return JSONResponse({"error": "body must be {branch, expect?}"}, status_code=400)
+    if not isinstance(branch, str) or not branch:
+        return JSONResponse({"error": "body must be {branch}"}, status_code=400)
     try:
         result = await asyncio.to_thread(push_signed.push_signed, session_name,
-                                         request.path_params["repo"], branch, expect)
+                                         request.path_params["repo"], branch)
     except push_signed.Refused as exc:
         return JSONResponse({"refused": True, "branch": branch, "reasons": exc.reasons},
                             status_code=409)
