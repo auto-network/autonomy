@@ -10,10 +10,10 @@ the delegate it granted signs no organization Settings row as that persona:
 not at the write boundary, not at the sync-ingest verdict. Storage acceptance
 already refuses the delegate in that state.
 
-What is not exercised: the fleet kick of a machine. A kick is a personal
-fleet-roster action and writes nothing to the organization ledger; the
-org-side consequence the operator relies on after a kick is the recovery
-rekey, which is what these tests perform.
+These tests prove exactly two triggers: a recovery rekey and a root
+revocation of the member key. A fleet kick alone is not tested and not
+covered: it writes nothing to the organization ledger, so it changes nothing
+these checks read.
 """
 
 from __future__ import annotations
@@ -68,8 +68,8 @@ def _enrolled_member_with_delegate(founded):
 
 
 def _recovery_rekey(founded, persona, recovery):
-    """The owner moves the persona to a fresh key with the recovery key
-    (what follows a kick of a compromised machine). Returns the new key."""
+    """The owner moves the persona to a fresh key with the recovery key,
+    which revokes the key it leaves. Returns the new key."""
     sim = founded.sim
     new_key = KeyPair.generate()
     sig = sign_rekey_recovery(recovery, sim.genesis_id, persona.public_hex,
