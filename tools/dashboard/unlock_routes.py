@@ -531,6 +531,25 @@ async def post_unlock_passkey(request: Request) -> JSONResponse:
             "this credential is not enrolled for this host"
         )}, status_code=403)
 
+    # The assertion is checked against the key the root-signed enrollment
+    # statement names, never the row's own public_key: passkey rows sync
+    # across the fleet unsigned (R4).
+    from tools.network.idkit import enrollment
+    from tools.network.idkit.errors import IdkitError
+
+    try:
+        personal = _personal_member()
+        root_pub = personal.payload.get("root_pub") if personal is not None else None
+        statement = enrollment.verify(row.payload.get("statement"), root_pub=root_pub)
+    except (IdkitError, TypeError) as e:
+        return JSONResponse({"ok": False, "error": (
+            f"this credential's enrollment statement did not verify: {e}"
+        )}, status_code=403)
+    if statement.credential_id != raw_id or statement.rp_id != pending["rp_id"]:
+        return JSONResponse({"ok": False, "error": (
+            "this credential's enrollment statement names another credential"
+        )}, status_code=403)
+
     from webauthn import verify_authentication_response
     from webauthn.helpers.exceptions import InvalidAuthenticationResponse
 
@@ -540,7 +559,7 @@ async def post_unlock_passkey(request: Request) -> JSONResponse:
             expected_challenge=_b64url_decode(challenge_key),
             expected_rp_id=pending["rp_id"],
             expected_origin=pending["origin"],
-            credential_public_key=_b64url_decode(row.payload["public_key"]),
+            credential_public_key=bytes.fromhex(statement.credential_public_key),
             credential_current_sign_count=int(row.payload.get("sign_count") or 0),
             require_user_verification=True,
         )
