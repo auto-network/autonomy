@@ -88,7 +88,7 @@ class TestLabelToImageRouting:
         assert mapping["widgets"] == "session-widgets"
 
     def test_project_for_bead_matches_on_dispatch_label(self, test_projects):
-        bead = {"id": "auto-x", "labels": ["dashboard"]}
+        bead = {"id": "auto-x", "labels": ["org:autonomy", "dashboard"]}
         project = dispatcher.project_for_bead(bead)
         assert project is not None
         assert project.id == "autonomy"
@@ -98,7 +98,7 @@ class TestLabelToImageRouting:
 
     def test_project_for_bead_first_label_wins(self, test_projects):
         """Bead with multiple matching labels: first project in registry wins."""
-        bead = {"id": "auto-x", "labels": ["widgets"]}
+        bead = {"id": "auto-x", "labels": ["widgets"], "_tracker_org": "anchore"}
         project = dispatcher.project_for_bead(bead)
         assert project is not None
         assert project.id == "widgets"
@@ -106,7 +106,7 @@ class TestLabelToImageRouting:
         assert project.default_tags == ("widgets",)
 
     def test_image_for_bead_uses_project_image(self, test_projects):
-        image = dispatcher.image_for_bead({"labels": ["dashboard"]})
+        image = dispatcher.image_for_bead({"labels": ["org:autonomy", "dashboard"]})
         assert image == "autonomy-session-platform"
 
 

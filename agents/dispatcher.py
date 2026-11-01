@@ -947,15 +947,18 @@ def _build_label_image_map() -> dict[str, str]:
 def project_for_bead(bead: dict) -> WorkspaceV1 | None:
     """Return the workspace whose ``dispatch_labels`` match any bead label.
 
-    Workspaces are scanned in Setting-enumeration order; first match wins.
-    Returns None when no workspace claims the bead — caller falls back to
-    the rig default.
+    Only workspaces of the organization the bead runs as
+    (:func:`dispatch_org_for_bead`) are considered, so another organization's
+    workspace never claims it by declaring the same label (E8). They are
+    scanned in Setting-enumeration order; first match wins. Returns None
+    when no workspace claims the bead — caller falls back to the rig default.
     """
     labels = set(bead.get("labels") or ())
     if not labels:
         return None
+    org = dispatch_org_for_bead(bead)
     for cfg in load_workspaces().values():
-        if labels.intersection(cfg.dispatch_labels):
+        if cfg.graph_project == org and labels.intersection(cfg.dispatch_labels):
             return cfg
     return None
 
