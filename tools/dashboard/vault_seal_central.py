@@ -114,6 +114,11 @@ MAX_DESCRIPTION_CHARS = 2000
 MAX_VALUE_BYTES = 64 * 1024
 _ALLOWED_REQUEST_FIELDS = {"name", "definition", "tier", "description", "replace"}
 _SETTING_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{8,128}$")
+_PERSONA_RE = re.compile(r"^[0-9a-f]{64}$")
+_EVENT_ID_RE = re.compile(r"^[0-9a-f]{64}$")
+#: A secret-group event (graph://52d41773-fb9 §7.2 flow 9): the operator
+#: signs it in the same dialog after a root unlock.
+GROUP_OPS = ("charter", "add", "remove")
 
 
 def _clean_text(value: Any, *, label: str, maximum: int) -> str:
@@ -283,6 +288,8 @@ def build_request_planner():
         # The planner's OWN input checks raise ApprovalRequestRefused: each is
         # written for the requester and returned to them as the reason. What
         # a helper raises stays an opaque invalid_request (auto-gf08k).
+        if isinstance(body, Mapping) and "group" in body:
+            return _plan_group(context, body)
         if not isinstance(body, Mapping) or set(body) - _ALLOWED_REQUEST_FIELDS:
             raise ApprovalRequestRefused(
                 "vault_seal request accepts only name, definition, tier, "
@@ -404,6 +411,121 @@ def build_request_planner():
     return plan
 
 
+# ── Secret-group events (auto-bwfsh) ────────────────────────────────────
+
+
+def _personas(value: Any, *, label: str, minimum: int) -> list:
+    if (not isinstance(value, list) or len(value) < minimum
+            or not all(isinstance(p, str) and _PERSONA_RE.fullmatch(p) for p in value)):
+        raise ApprovalRequestRefused(f"vault_seal group {label} must be persona keys")
+    return list(value)
+
+
+def organization_fold(org: str):
+    """``org``'s folded authority state at its current heads."""
+    from tools.network.ledger import LedgerStore, org_ledger_db_path
+
+    path = org_ledger_db_path(org)
+    if not path.exists():
+        raise ApprovalRequestRefused("this organization's ledger is not founded here")
+    with LedgerStore(path) as store:
+        return store.fold(heads=store.heads())
+
+
+def _plan_group(context: ApprovalPlanningContext, body: Mapping[str, Any]) -> ApprovalRequestPlan:
+    """A charter, add or remove for the requester's organization, frozen
+    for the operator to sign in the browser (flow 9)."""
+    from tools.network.storagekit import groups
+    from tools.network.storagekit.errors import StorageError
+
+    org = definition_org(context)
+    group = body.get("group")
+    if set(body) != {"group"} or not isinstance(group, Mapping) or org is None:
+        raise ApprovalRequestRefused(
+            "a vault_seal group request carries only group, from an organization")
+    op = group.get("op")
+    if op not in GROUP_OPS:
+        raise ApprovalRequestRefused("vault_seal group op must be charter, add or remove")
+    if op == "charter":
+        if set(group) - {"op", "name", "description", "admins", "members"}:
+            raise ApprovalRequestRefused("a charter carries name, description, admins and members")
+        name = _clean_text(group.get("name"), label="group name", maximum=128)
+        description = group.get("description", "")
+        if not isinstance(description, str) or len(description) > MAX_DESCRIPTION_CHARS:
+            raise ApprovalRequestRefused("vault_seal group description must be a string")
+        frozen = {"op": op, "org": org, "name": name, "description": description,
+                  "admins": _personas(group.get("admins"), label="admins", minimum=1),
+                  "members": _personas(group.get("members", []), label="members", minimum=0)}
+        title = f"Charter secret group {name}"
+    else:
+        if set(group) != {"op", "group", "subject"} or not isinstance(group.get("group"), str):
+            raise ApprovalRequestRefused("an add or remove carries group and subject")
+        state = organization_fold(org)
+        try:
+            group_id = groups.resolve_group(state, group["group"])
+        except StorageError as exc:
+            raise ApprovalRequestRefused(str(exc)) from exc
+        name = state.groups[group_id].charter.name
+        subject = _personas([group.get("subject")], label="subject", minimum=1)[0]
+        frozen = {"op": op, "org": org, "group_id": group_id, "name": name, "subject": subject}
+        title = (f"Add a member to secret group {name}" if op == "add"
+                 else f"Remove a member from secret group {name}")
+    session = (None if context.requester_ref.get("kind") == "person"
+               else _requesting_session(context))
+    label = (operator_display_name() if session is None
+             else context.requester_ref.get("label") or session)
+    return ApprovalRequestPlan(
+        subject_ref=f"vault-group:{op}/{frozen.get('group_id') or name}",
+        safe_review={"title": title, "detail": frozen.get("description", ""),
+                     "requester_label": label, "approval_id": context.approval_id,
+                     "name": name, "sign_only": True, "group": dict(frozen)},
+        request={"group": dict(group)},
+        staged={"v": 1, "group": frozen, "session": session},
+    )
+
+
+def frozen_group(payload: Mapping[str, Any]) -> dict[str, Any] | None:
+    """The frozen group event of a group request, or ``None`` for a deposit."""
+    staged = payload.get("staged")
+    group = staged.get("group") if isinstance(staged, Mapping) else None
+    return dict(group) if isinstance(group, Mapping) else None
+
+
+def event_matches_group(event, frozen: Mapping[str, Any]) -> bool:
+    """Whether ledger ``event`` is exactly the frozen group request, signed by
+    the record's own author."""
+    from tools.network.storagekit import groups
+    from tools.network.storagekit.errors import StorageError
+
+    if frozen["op"] == "charter":
+        if event.type != groups.CHARTER_EVENT:
+            return False
+    elif event.type != groups.EVENT_TYPE_FOR_OP[frozen["op"]]:
+        return False
+    try:
+        record = groups.record_from_ledger_payload(event.payload)
+    except StorageError:
+        return False
+    if record.author != event.author_key:
+        return False
+    if frozen["op"] == "charter":
+        return (record.name == frozen["name"] and record.description == frozen["description"]
+                and list(record.admins) == frozen["admins"]
+                and list(record.initial_members) == frozen["members"])
+    return (record.charter_id == frozen["group_id"] and record.op == frozen["op"]
+            and record.subject == frozen["subject"])
+
+
+def _group_event_in_ledger(event_id: str, frozen: Mapping[str, Any]) -> bool:
+    from tools.network.ledger import LedgerStore, org_ledger_db_path
+
+    with LedgerStore(org_ledger_db_path(frozen["org"])) as store:
+        if event_id not in store:
+            return False
+        event = store.get(event_id)
+    return event_matches_group(event, frozen)
+
+
 def frozen_destination(payload: Mapping[str, Any]) -> dict[str, Any]:
     """The server-frozen destination of one request, or ``ValueError``."""
     staged = payload.get("staged")
@@ -460,6 +582,15 @@ def _validate_decision(
         if decision:
             raise ValueError("a declined vault_seal carries no decision payload")
         return {}
+    frozen = frozen_group(request_payload)
+    if frozen is not None:
+        event_id = decision.get("event_id") if isinstance(decision, Mapping) else None
+        if (set(decision or {}) != {"event_id"} or not isinstance(event_id, str)
+                or not _EVENT_ID_RE.fullmatch(event_id)):
+            raise ValueError("a vault_seal group approval carries only the appended event_id")
+        if not _group_event_in_ledger(event_id, frozen):
+            raise ValueError("the named event is not the frozen group event")
+        return {"event_id": event_id, "op": frozen["op"]}
     if not isinstance(decision, Mapping) or set(decision) != {"setting_id"}:
         raise ValueError("vault_seal approval carries only the deposited setting_id")
     setting_id = decision.get("setting_id")
@@ -490,6 +621,8 @@ def inbox_text(status: ApprovalStatus) -> tuple[str, str | None]:
     review = status.request.payload.get("safe_review") or {}
     name = review.get("name") or "a secret"
     label = review.get("requester_label") or "A session"
+    if review.get("group"):
+        return review["title"], f"{label} asks you to sign it."
     return f"Vault a secret: {name}", f"{label} needs {name} vaulted."
 
 
@@ -503,6 +636,9 @@ def project_result(status: ApprovalStatus) -> Mapping[str, Any] | None:
     if resolution is None or resolution.payload.get("outcome") != "granted":
         return None
     decision = resolution.payload.get("decision")
+    if isinstance(decision, Mapping) and decision.get("event_id"):
+        return {"approved": True, "execution": {
+            "ok": True, "op": decision.get("op"), "event_id": decision["event_id"]}}
     if not isinstance(decision, Mapping) or not decision.get("setting_id"):
         raise RuntimeError("vault_seal resolution names no deposited row")
     request = status.request.payload.get("request") or {}
@@ -522,6 +658,8 @@ def project_result(status: ApprovalStatus) -> Mapping[str, Any] | None:
 def build_http_adapter() -> ApprovalHttpKindAdapter:
     def project_request(payload: Mapping[str, Any]) -> Mapping[str, Any]:
         request = payload.get("request")
+        if isinstance(request, Mapping) and isinstance(request.get("group"), Mapping):
+            return {"group": dict(request["group"])}
         if not isinstance(request, Mapping) or not request.get("name"):
             raise RuntimeError("vault_seal request is unavailable")
         return {
@@ -563,6 +701,15 @@ def notification(status: ApprovalStatus) -> dict[str, Any] | None:
     approval_id = status.request.approval_id
     spec = {"notification_id": f"vault-seal:{approval_id}", "kind": "vault-seal"}
     outcome = resolution.payload.get("outcome")
+    frozen = frozen_group(status.request.payload)
+    if frozen is not None:
+        what = f"secret group {frozen['name']} ({frozen['op']})"
+        signed = outcome == "granted"
+        spec.update(status="signed" if signed else str(outcome or "closed"),
+                    summary=f"{'Signed' if signed else 'Not signed'}: {what}",
+                    body=(f"The operator signed the {what}." if signed
+                          else f"The operator did not sign the {what} ({outcome})."))
+        return spec
     if outcome == "granted":
         tier = request.get("tier") or DEFAULT_TIER
         how = (

@@ -421,6 +421,9 @@ async def deposit_vault_secret(request: Request):
         body = await request.json()
     except Exception:
         body = None
+    frozen_group = vault_seal_central.frozen_group(payload)
+    if frozen_group is not None:
+        return await _group_deposit(frozen_group, body)
     try:
         destination = vault_seal_central.frozen_destination(payload)
     except ValueError as exc:
@@ -487,6 +490,50 @@ async def deposit_vault_secret(request: Request):
         value = ""
         body = None
     return _deposit_receipt(approval_id, destination, setting_id)
+
+
+async def _group_deposit(frozen: dict, body) -> JSONResponse:
+    """The operator's half of a secret-group event (auto-bwfsh, flow 9).
+
+    ``{}`` returns what the browser signs: the frozen event and the
+    organization's genesis id, from which it derives the persona after a root
+    unlock. ``{"event"}`` is the ledger event it signed, carrying the signed
+    groups record: it must be exactly the frozen request, and the fold decides
+    authority when it is appended. A group add then provisions the newcomer
+    through the one provisioning call.
+    """
+    from tools.dashboard import vault_seal_central
+    from tools.dashboard.network_routes import append_client_signed_event
+    from tools.network.ledger import Event, LedgerError
+
+    if body == {}:
+        try:
+            genesis_id = vault_seal_central.organization_fold(frozen["org"]).genesis_id
+        except Exception as exc:  # noqa: BLE001 — the planner's own refusal text
+            return JSONResponse({"error": str(exc)}, status_code=404)
+        return JSONResponse({"sign_group": {**frozen, "genesis_id": genesis_id}}, status_code=202)
+    if not isinstance(body, dict) or set(body) != {"event"} or not isinstance(body["event"], str):
+        return JSONResponse({"error": "a group event deposit carries only event"}, status_code=400)
+    try:
+        event = Event.from_json(body["event"])
+        event.verify_sig()
+    except (LedgerError, ValueError, TypeError) as exc:
+        return JSONResponse({"error": f"group event rejected: {exc}"}, status_code=400)
+    if not vault_seal_central.event_matches_group(event, frozen):
+        return JSONResponse({"error": "the signed event is not this request's group event"},
+                            status_code=400)
+    try:
+        outcome = await asyncio.to_thread(
+            append_client_signed_event, frozen["org"], event, label=f"group {frozen['op']}")
+    except (LedgerError, OSError) as exc:
+        return JSONResponse({"error": f"could not append the group event: {exc}"}, status_code=400)
+    if isinstance(outcome, JSONResponse):
+        return outcome
+    if frozen["op"] == "add":
+        from tools.dashboard.unlock_routes import provision_organization_members
+
+        await asyncio.to_thread(provision_organization_members, frozen["org"])
+    return JSONResponse({"event_id": outcome, "op": frozen["op"]}, status_code=201)
 
 
 def _raise_persona_signature(principal, operator_org, name: str, args: tuple,

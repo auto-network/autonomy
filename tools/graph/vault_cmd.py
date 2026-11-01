@@ -456,6 +456,33 @@ def cmd_vault_share(args) -> None:
     )
 
 
+def cmd_vault_group(args) -> None:
+    """Charter a secret group, or add or remove a member (auto-bwfsh). The
+    event is signed by the operator's persona in Central after a root unlock;
+    the organization's ledger decides whether the signer may make it."""
+    if args.org is None:
+        print("Error: a secret group belongs to an organization; pass --org",
+              file=sys.stderr)
+        sys.exit(1)
+    if args.group_subcmd == "create":
+        group = {"op": "charter", "name": args.name, "description": args.description or "",
+                 "admins": list(args.admin), "members": list(args.member or [])}
+    else:
+        group = {"op": args.group_subcmd, "group": args.group, "subject": args.persona}
+    client = get_client()
+    try:
+        receipt = client.request_vault_group(group, org=_vault_org(args))
+    except Exception as exc:  # the server's message is the useful part
+        print(f"Error: {exc}", file=sys.stderr)
+        sys.exit(1)
+    print(
+        f"⧖ Secret group {group['op']} awaits your signature — approval "
+        f"{receipt['approval_id']}.\n"
+        "  Open it in Central and unlock your personal root to sign it; this "
+        "session is notified when it is decided."
+    )
+
+
 def attach_vault_subparser(sub) -> None:
     """Wire up ``graph vault ...`` onto an existing subparsers object."""
     p_vault = sub.add_parser(
@@ -512,6 +539,27 @@ def attach_vault_subparser(sub) -> None:
              "operator to enter a value, use 'graph vault request')",
     )
     p_seal.set_defaults(func=cmd_vault_seal)
+
+    p_group = vault_sub.add_parser(
+        "group",
+        help="Secret groups: charter one, add or remove a member (signed in Central)",
+    )
+    group_sub = p_group.add_subparsers(dest="group_subcmd", required=True)
+    p_create = group_sub.add_parser("create", help="Charter a secret group")
+    p_create.add_argument("name", help="The group's public name")
+    p_create.add_argument("--admin", action="append", required=True, metavar="PERSONA",
+                          help="an admin's persona key (repeatable)")
+    p_create.add_argument("--member", action="append", metavar="PERSONA",
+                          help="an initial member's persona key (repeatable)")
+    p_create.add_argument("--description", metavar="TEXT", help="the group's public description")
+    for op in ("add", "remove"):
+        p_op = group_sub.add_parser(op, help=f"{op.capitalize()} a member")
+        p_op.add_argument("group", help="the group's name or id")
+        p_op.add_argument("persona", help="the member's persona key")
+    for p_g in (p_create, *(group_sub.choices[o] for o in ("add", "remove"))):
+        p_g.add_argument("--org", dest="org", nargs="?", const=_ORG_SENTINEL, default=None,
+                         metavar="SLUG", help="the organization (this session's, or a slug)")
+        p_g.set_defaults(func=cmd_vault_group)
 
     p_request = vault_sub.add_parser(
         "request",

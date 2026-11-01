@@ -876,6 +876,23 @@ class HttpClient:
             raise GraphHttpError("vault-open approval expired", 408)
         return self._pending_vault_receipt(request_id, key)
 
+    def request_vault_group(self, group, *, org):
+        """Ask the operator to sign one secret-group event (auto-bwfsh):
+        ``group`` is ``{"op": "charter", ...}`` or ``{"op": "add"|"remove",
+        "group", "subject"}``. Posts a Central ``vault_seal`` approval and
+        returns its pending receipt; the decision wakes the session."""
+        org = _resolve_client_org_arg(org)
+        created = self._request(
+            "POST",
+            "/api/approvals",
+            body={"kind": "vault_seal", "request": {"group": dict(group)}},
+            headers=_settings_headers(org),
+        )
+        request_id = (created or {}).get("id")
+        if not isinstance(request_id, str) or not request_id:
+            raise GraphHttpError("dashboard created no vault request", 500)
+        return {"pending": True, "approval_id": request_id}
+
     def request_vault_seal(
         self, name, *, tier, description, org, replace=False, wait_seconds=0,
     ):

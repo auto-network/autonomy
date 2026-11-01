@@ -13,6 +13,7 @@ async function request(url, body) {
   if (!response.ok) {
     const error = new Error((value && value.error) || 'The request could not be completed.');
     error.reason = value && value.reason;
+    error.status = response.status;
     throw error;
   }
   return value || {};
@@ -39,6 +40,13 @@ export async function depositWithSignature(url, body, openRoot) {
       const { personalPersonaBinding, PERSONAL_PERSONA_ROUTE } = await import('../ceremony/persona-write.js');
       await request(PERSONAL_PERSONA_ROUTE, await personalPersonaBinding((await unlock()).seed));
       receipt = await request(url, body);
+    }
+    if (receipt.sign_group) {
+      // A secret-group event (auto-bwfsh): the persona signs the group record
+      // and the ledger event carrying it, in this same unlock.
+      const { signedGroupDeposit } = await import('../ceremony/group-event.js');
+      return await signedGroupDeposit(receipt.sign_group, (await unlock()).seed,
+        { post: groupBody => request(url, groupBody) });
     }
     if (!receipt.sign) return receipt;
     const { signPersonaRecord } = await import('../ceremony/persona-write.js');
@@ -77,6 +85,21 @@ export function vaultSealReview(review) {
       consequence: 'Sealed into your vault on this dashboard. No session ever receives it: only the browser broker reads it, at sign-in, on the site above.',
       secretEntry: { label: Field, placeholder: `Type the ${field} for ${host}` },
       success: `${Field} added`, receipt: `${host} · browser sign-in`,
+    };
+  }
+  if (review.group) {
+    // A secret-group event (auto-bwfsh): nothing is typed, only signed.
+    const g = review.group;
+    const facts = g.op === 'charter'
+      ? [['Admins', g.admins.join(', ')], ['Members', g.members.join(', ') || 'none']]
+      : [['Member', g.subject]];
+    return {
+      title: review.title, intro: review.detail || '',
+      target: { type: 'Secret group', name: g.name, byline: g.group_id || '' },
+      facts,
+      consequence: 'You unlock your personal root to sign this change to the organization ledger.',
+      secretEntry: null,
+      success: 'Signed', receipt: 'Secret group ' + g.name,
     };
   }
   if (review.sign_only) {
@@ -175,6 +198,10 @@ export async function openVaultSealApproval(item, { onResolved, onClose, items, 
       if (review.sign_only) {
         if (snapshot) delete snapshot.secret;
         const signed = await depositWithSignature(url, {}, openRoot);
+        if (review.group) {
+          if (!signed.event_id) throw new Error('The ledger did not confirm the event.');
+          return { event_id: signed.event_id };
+        }
         if (!signed.setting_id) throw new Error('The vault did not confirm the deposit.');
         return { setting_id: signed.setting_id };
       }

@@ -483,3 +483,22 @@ def audience_for_domain(fold, domain_id: str) -> "Audience | None":
         if audience.domain_id == domain_id:
             return audience
     return None
+
+
+def resolve_group(fold, to: str) -> str:
+    """The group id *to* names: a group id, or a public group name that
+    exactly one chartered group carries (graph://52d41773-fb9 §12 item 5,
+    decision 8: names need not be unique). An unknown or ambiguous name is
+    refused; an ambiguous one names the candidates' ids, so a member can
+    pass one of them."""
+    if to in fold.groups:
+        return to
+    matches = sorted(gid for gid, view in fold.groups.items() if view.charter.name == to)
+    if not matches:
+        raise MalformedRecordError(f"no secret group is named {to!r}")
+    if len(matches) > 1:
+        raise MalformedRecordError(
+            f"{to!r} names {len(matches)} secret groups; pass one of their ids: "
+            + ", ".join(matches)
+        )
+    return matches[0]

@@ -1724,6 +1724,54 @@ async def post_ledger_revoke(request: Request) -> JSONResponse:
 _ROLE_EVENT_KINDS = ("role.define", "role.grant", "role.revoke")
 
 
+def append_client_signed_event(org: str, event, *, label: str, check=None):
+    """Append one browser-signed, signature-verified ledger ``event`` to
+    ``org``'s ledger: gate on the current heads, run ``check(state, event)``
+    (a refusal or ``None``), TRIAL-FOLD so an unauthorized event is a refusal
+    naming the fold's reason, then append. Returns the event id or a
+    ``JSONResponse`` refusal. Blocking: call it from a worker thread."""
+    from tools.network.ledger import Ledger, LedgerStore, org_ledger_db_path
+    from tools.network.ledger.fold import fold
+
+    store_path = org_ledger_db_path(org)
+    if not store_path.exists():
+        return JSONResponse(
+            {"ok": False, "error": "organization ledger is not founded"},
+            status_code=404,
+        )
+    with LedgerStore(store_path) as store:
+        current_heads = store.heads()
+        if event.parents != current_heads:
+            return JSONResponse(
+                {
+                    "ok": False,
+                    "error": "authority ledger advanced; refresh and retry",
+                },
+                status_code=409,
+            )
+        if check is not None:
+            refused = check(store.fold(heads=current_heads), event)
+            if refused is not None:
+                return refused
+        scratch = Ledger()
+        scratch.ingest(store.ledger.events())
+        scratch.add(event)
+        verdict = fold(scratch)
+        if not verdict.valid.get(event.event_id, False):
+            reason = verdict.reasons.get(event.event_id, "invalid")
+            return JSONResponse(
+                {
+                    "ok": False,
+                    "error": f"{label} refused: {reason}",
+                    "reason": reason,
+                },
+                status_code=403,
+            )
+        event_id = store.append(event)
+        store.refresh_projections()
+    return event_id
+
+
 async def _append_role_event(request: Request, kind: str) -> JSONResponse:
     if kind not in _ROLE_EVENT_KINDS:  # pragma: no cover - programming error
         raise ValueError(kind)
@@ -1758,14 +1806,7 @@ async def _append_role_event(request: Request, kind: str) -> JSONResponse:
             status_code=400,
         )
 
-    from tools.network.ledger import (
-        Event,
-        Ledger,
-        LedgerError,
-        LedgerStore,
-        org_ledger_db_path,
-    )
-    from tools.network.ledger.fold import fold
+    from tools.network.ledger import Event, LedgerError
 
     noun = kind.split(".", 1)[1]
     try:
@@ -1779,70 +1820,37 @@ async def _append_role_event(request: Request, kind: str) -> JSONResponse:
             status_code=400,
         )
 
-    store_path = org_ledger_db_path(requested_org)
-    if not store_path.exists():
-        return JSONResponse(
-            {"ok": False, "error": "organization ledger is not founded"},
-            status_code=404,
-        )
-    # Ledger open/fold/append runs in a worker thread: an append waits on
-    # the org DB write lock and must not stall the event loop (auto-kd6tl).
-    def _append_role():
-        with LedgerStore(store_path) as store:
-            current_heads = store.heads()
-            if event.parents != current_heads:
+    def _role_check(state, event):
+        if kind == "role.define":
+            # Versions are contiguous per name: the fold resolves a name
+            # to its highest version, so a gap or a replay would either
+            # silently lose to the current definition or shadow one the
+            # author never saw. The browser computes max+1 from the same
+            # projection; this re-check keeps a stale client honest.
+            current = state.role_defs.get(event.payload["name"])
+            expected = (current.version + 1) if current is not None else 1
+            if event.payload["version"] != expected:
                 return JSONResponse(
                     {
                         "ok": False,
-                        "error": "authority ledger advanced; refresh and retry",
+                        "error": (
+                            f"role definition version must be {expected}"
+                            f" for {event.payload['name']!r}"
+                        ),
+                        "expected_version": expected,
                     },
-                    status_code=409,
-                )
-            state = store.fold(heads=current_heads)
-            if kind == "role.define":
-                # Versions are contiguous per name: the fold resolves a name
-                # to its highest version, so a gap or a replay would either
-                # silently lose to the current definition or shadow one the
-                # author never saw. The browser computes max+1 from the same
-                # projection; this re-check keeps a stale client honest.
-                current = state.role_defs.get(event.payload["name"])
-                expected = (current.version + 1) if current is not None else 1
-                if event.payload["version"] != expected:
-                    return JSONResponse(
-                        {
-                            "ok": False,
-                            "error": (
-                                f"role definition version must be {expected}"
-                                f" for {event.payload['name']!r}"
-                            ),
-                            "expected_version": expected,
-                        },
-                        status_code=400,
-                    )
-            elif event.payload["role"] not in state.role_defs:
-                return JSONResponse(
-                    {"ok": False, "error": "role is not defined"},
                     status_code=400,
                 )
-            # Trial-fold before appending: an unauthorized role change must be
-            # a refusal carrying the fold's reason, never an invalid row.
-            scratch = Ledger()
-            scratch.ingest(store.ledger.events())
-            scratch.add(event)
-            verdict = fold(scratch)
-            if not verdict.valid.get(event.event_id, False):
-                reason = verdict.reasons.get(event.event_id, "invalid")
-                return JSONResponse(
-                    {
-                        "ok": False,
-                        "error": f"role {noun} refused: {reason}",
-                        "reason": reason,
-                    },
-                    status_code=403,
-                )
-            event_id = store.append(event)
-            store.refresh_projections()
-        return event_id
+        elif event.payload["role"] not in state.role_defs:
+            return JSONResponse(
+                {"ok": False, "error": "role is not defined"},
+                status_code=400,
+            )
+        return None
+
+    def _append_role():
+        return append_client_signed_event(
+            requested_org, event, label=f"role {noun}", check=_role_check)
 
     try:
         outcome = await asyncio.to_thread(_append_role)
