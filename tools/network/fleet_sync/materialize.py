@@ -749,14 +749,14 @@ def _held_organization_rows(conn: sqlite3.Connection, mutations, table: str,
     store as the batch found it (auto-r2lpw.11)."""
     if table != "settings" or not organization_store:
         return {}
-    from tools.network.settingskit.authority import guarded_sets, held_payload
+    from tools.network.settingskit.authority import held_payload, organization_secret_kind
 
     held = {}
     for m in mutations:
         if m.tombstone:
             continue
         row = _row(m)
-        if row.get("set_id") in guarded_sets():
+        if organization_secret_kind(str(row["set_id"]), int(row["schema_revision"])) is not None:
             held[tuple(m.address)] = held_payload(
                 conn, set_id=str(row["set_id"]), key=str(row["key"]),
                 row_id=None if row.get("id") is None else str(row["id"]))
@@ -771,8 +771,8 @@ def _organization_write_verdict(conn: sqlite3.Connection, row: dict[str, object]
     from tools.network.settingskit.authority import organization_write_refused, store_fold_at
 
     reason = organization_write_refused(
-        fold, set_id=str(row["set_id"]), key=str(row["key"]),
-        signer_persona=str(row.get("terminal_persona") or ""),
+        fold, set_id=str(row["set_id"]), schema_revision=int(row["schema_revision"]),
+        key=str(row["key"]), signer_persona=str(row.get("terminal_persona") or ""),
         incoming=_stored_payload(row), held=held, fold_at=store_fold_at(conn),
     )
     return None if reason is None else SIGNER_PENDING_PREFIX + reason.removeprefix("signer_")

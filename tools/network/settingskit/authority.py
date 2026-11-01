@@ -230,15 +230,30 @@ REFUSED_UNSIGNED = "signer_unsigned_organization_secret"
 REFUSED_ORPHAN_NOT_OWNER = "signer_orphan_needs_owner"
 
 
-def guarded_sets() -> tuple:
-    """The organization sets whose writes this rule governs."""
-    from tools.graph.schemas.vault_class_generation import CLASS_GENERATION_SET_ID
-    from tools.graph.schemas.vault_credential import (
-        ORG_VAULT_AUDITED_SET_ID,
-        ORG_VAULT_SECURED_SET_ID,
-    )
+#: The key strategy a secured-layer generation schema declares: each row
+#: is keyed by the audience it belongs to (``<audience>:<gen_id>``).
+AUDIENCE_GENERATION_KEY = "audience:gen_id"
+SECRET, GENERATION = "secret", "generation"
 
-    return (ORG_VAULT_AUDITED_SET_ID, ORG_VAULT_SECURED_SET_ID, CLASS_GENERATION_SET_ID)
+
+def organization_secret_kind(set_id: str, schema_revision: int) -> Optional[str]:
+    """Which organization-secret rule governs writes of this set, from its
+    schema's declarations alone: ``SECRET`` for an organization-homed
+    ``@vaulted`` set, ``GENERATION`` for an organization-homed set whose rows
+    are keyed by audience (``@append_only_log(key="audience:gen_id")``), else
+    None."""
+    try:
+        from tools.graph.schemas.registry import SCHEMAS, declared_home, declared_vault_tier
+    except ImportError:   # pragma: no cover - dependency-light callers
+        return None
+    if declared_home(set_id) != "organization":
+        return None
+    if declared_vault_tier(set_id) is not None:
+        return SECRET
+    cls = SCHEMAS.get(f"{set_id}#{int(schema_revision)}")
+    if getattr(cls, "_key_strategy", None) == AUDIENCE_GENERATION_KEY:
+        return GENERATION
+    return None
 
 
 def held_payload(conn: sqlite3.Connection, *, set_id: str, key: str,
@@ -280,8 +295,8 @@ def _audience_keys(fold, locator):
     return None if audience is None else audience.members
 
 
-def organization_write_refused(fold, *, set_id: str, key: str, signer_persona: str,
-                               incoming, held, fold_at) -> Optional[str]:
+def organization_write_refused(fold, *, set_id: str, schema_revision: int, key: str,
+                               signer_persona: str, incoming, held, fold_at) -> Optional[str]:
     """Why a signed write of ``(set_id, key)`` may not enter an organization
     store, or None. *incoming* is its stored payload, *held* the key's live
     row's (None for a new secret).
@@ -293,13 +308,12 @@ def organization_write_refused(fold, *, set_id: str, key: str, signer_persona: s
       and 4).
     - A secured-layer generation: valid at the frontier it cites (author a
       member, wraps exactly the audience's published recipients)."""
-    if set_id not in guarded_sets():
+    kind = organization_secret_kind(set_id, schema_revision)
+    if kind is None:
         return None
     member = fold.members.get(signer_persona)
     member_key = member.current_key if member is not None else None
-    from tools.graph.schemas.vault_class_generation import CLASS_GENERATION_SET_ID
-
-    if set_id == CLASS_GENERATION_SET_ID:
+    if kind == GENERATION:
         from tools.vault.org_secured_layer import generation_valid
 
         class_id, gen_id = key.split(":", 1)
@@ -309,15 +323,14 @@ def organization_write_refused(fold, *, set_id: str, key: str, signer_persona: s
     return None if keys is not None and member_key in keys else REFUSED_NOT_AUDIENCE
 
 
-def organization_delete_refused(fold, *, set_id: str, persona: str, held) -> Optional[str]:
+def organization_delete_refused(fold, *, set_id: str, schema_revision: int, persona: str,
+                                held) -> Optional[str]:
     """Why deleting an organization secret is refused, or None (write API
     only, decision 6): the deleter is a current member of its audience; an
     ORPHANED group's secret may be deleted only by a holder of the ledger
     role ``owner``, who need not be in the group (operator: "Orphan only by
     owner")."""
-    from tools.graph.schemas.vault_class_generation import CLASS_GENERATION_SET_ID
-
-    if set_id not in guarded_sets() or set_id == CLASS_GENERATION_SET_ID:
+    if organization_secret_kind(set_id, schema_revision) != SECRET:
         return None
     from tools.network.storagekit.groups import group_orphaned
     from tools.vault.storage_object import parse_locator

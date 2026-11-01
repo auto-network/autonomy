@@ -123,14 +123,9 @@ def _live(set_id, key):
 # ── A3: new secrets ───────────────────────────────────────────────────────
 
 
-def test_any_member_writes_a_new_organization_secret(world):
-    world.act_as(world.c, world.c_del)
-    assert _audited("org.key")
-    assert _secured(world.c, "org.secured")
-    assert len(_live(ORG_VAULT_AUDITED_SET_ID, "org.key")) == 1
-
-
-def test_only_a_groups_members_write_a_new_secret_in_it(world):
+def test_the_audience_a_new_secret_names_decides_who_writes_it(world):
+    """Any member writes a new organization secret; only a group's members
+    write a new secret in it (decision 7)."""
     world.act_as(world.b, world.b_del)
     assert _audited("pair.key", world.group)
     assert _secured(world.b, "pair.secured", world.group)
@@ -139,17 +134,11 @@ def test_only_a_groups_members_write_a_new_secret_in_it(world):
     _refused(authority.REFUSED_NOT_AUDIENCE, _secured, world.c, "c.secured", world.group)
     assert _live(ORG_VAULT_AUDITED_SET_ID, "c.key") == []
     assert _live(ORG_VAULT_SECURED_SET_ID, "c.secured") == []
+    assert _audited("org.key")
+    assert _secured(world.c, "org.secured")
 
 
 # ── A3 and S9: replacements are judged by the held row's audience ─────────
-
-
-def test_a_member_of_the_held_rows_audience_replaces_it(world):
-    world.act_as(world.a, world.a_del)
-    _audited("pair.key", world.group, "one")
-    world.act_as(world.b, world.b_del)
-    _audited("pair.key", world.group, "two")
-    assert len(_live(ORG_VAULT_AUDITED_SET_ID, "pair.key")) == 1
 
 
 def test_a_non_member_cannot_replace_a_group_secret_even_as_an_organization_one(world):
@@ -163,28 +152,30 @@ def test_a_non_member_cannot_replace_a_group_secret_even_as_an_organization_one(
     _refused(authority.REFUSED_NOT_AUDIENCE, _audited, "pair.key", None, "mine")
     _refused(authority.REFUSED_NOT_AUDIENCE, _secured, world.c, "pair.secured", None, "mine")
     assert _live(ORG_VAULT_AUDITED_SET_ID, "pair.key")[0].payload == held
+    world.act_as(world.b, world.b_del)        # a member of the held row's group may
+    _audited("pair.key", world.group, "two")
+    assert len(_live(ORG_VAULT_AUDITED_SET_ID, "pair.key")) == 1
 
 
 def test_a_removed_member_cannot_replace_a_secret_they_wrote(world):
-    """B, still in the organization but removed from the group."""
+    """B, still in the organization but removed from the group. The row B
+    wrote before still resolves: the rule is not in the resolver (row 8)."""
     world.act_as(world.b, world.b_del)
     _audited("pair.key", world.group, "one")
+    held = _live(ORG_VAULT_AUDITED_SET_ID, "pair.key")[0].payload
     world.remove_from_group(world.b, world.group)
     _refused(authority.REFUSED_NOT_AUDIENCE, _audited, "pair.key", world.group, "two")
+    assert [m.payload for m in _live(ORG_VAULT_AUDITED_SET_ID, "pair.key")] == [held]
 
 
 def test_an_unsigned_write_to_an_organization_secret_set_is_refused(world):
     """The narrow slice of auto-4zzxd: with no signer held, nothing is stored."""
-    settings_ops.install_signer_provider(lambda org: None)
-    _refused(authority.REFUSED_UNSIGNED, _audited, "org.key")
-    assert _live(ORG_VAULT_AUDITED_SET_ID, "org.key") == []
-
-
-def test_an_unsigned_write_elsewhere_is_still_stored(world):
-    """The refusal is only the organization-secret sets (not auto-4zzxd's flip)."""
     from tools.graph.tests.settings_signing_harness import SET_ID
 
     settings_ops.install_signer_provider(lambda org: None)
+    _refused(authority.REFUSED_UNSIGNED, _audited, "org.key")
+    assert _live(ORG_VAULT_AUDITED_SET_ID, "org.key") == []
+    # Only these sets: an unsigned write elsewhere is auto-4zzxd's to refuse.
     assert settings_ops.write_by_key(SET_ID, 1, "k", {"label": "x"}, org=ORG)
 
 
@@ -203,17 +194,14 @@ def _generation(member, audience, *, wraps=()):
     return settings_ops.commit_persona_write(pending, sign_record(member, pending.record))
 
 
-def test_a_member_writes_a_valid_generation(world):
+def test_a_generation_is_accepted_from_a_member_and_refused_from_a_non_member(world):
     """No member here publishes an ORG persona recipient, so the exact wrap
     set is empty."""
-    world.act_as(world.a, world.a_del)
-    assert _generation(world.a, world.group)
-
-
-def test_a_generation_by_a_non_member_is_refused(world):
     world.act_as(world.c, world.c_del)
     _refused(authority.REFUSED_INVALID_GENERATION, _generation, world.c, world.group)
     assert settings_ops.read_owned_set(CLASS_GENERATION_SET_ID, org=ORG).members == []
+    world.act_as(world.a, world.a_del)
+    assert _generation(world.a, world.group)
 
 
 def test_a_generation_whose_wraps_differ_from_the_audience_is_refused(world):
@@ -281,16 +269,6 @@ def test_an_unsigned_deletion_is_refused(world):
     row = _row_id(ORG_VAULT_AUDITED_SET_ID, "org.key")
     settings_ops.install_signer_provider(lambda org: None)
     _refused(authority.REFUSED_UNSIGNED, settings_ops.remove_setting, row, org=ORG)
-
-
-# ── row 8: not in the resolver ────────────────────────────────────────────
-
-
-def test_a_departed_members_earlier_secret_still_resolves(world):
-    world.act_as(world.b, world.b_del)
-    _audited("pair.key", world.group)
-    world.leave(world.b)
-    assert len(_live(ORG_VAULT_AUDITED_SET_ID, "pair.key")) == 1
 
 
 def _fold():

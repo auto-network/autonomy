@@ -87,19 +87,17 @@ def _held(w, set_id, key):
         "SELECT terminal_persona, payload FROM settings WHERE set_id=? AND key=?", (set_id, key))]
 
 
-def test_a_new_group_secret_lands_only_from_a_group_member(world):
+def test_a_new_secret_lands_only_from_a_member_of_the_audience_it_names(world):
+    """Only a group's members for a group secret; any member for an
+    organization one."""
     w = world
     _put(w, 100, _audited(w, w.alice_del, w.alice, "pair.key", w.group, 1_000))
     _put(w, 101, _audited(w, w.carol_del, w.carol, "carol.key", w.group, 1_001))
+    _put(w, 102, _audited(w, w.carol_del, w.carol, "org.key", None, 1_002))
     assert _held(w, ORG_VAULT_AUDITED_SET_ID, "pair.key") == [(w.alice.public_hex, _locator(w, w.group))]
     assert _held(w, ORG_VAULT_AUDITED_SET_ID, "carol.key") == []
-    assert _quarantine(w.b_db) == [("settings_signer_not_audience_member", 0)]
-
-
-def test_any_member_writes_a_new_organization_secret(world):
-    w = world
-    _put(w, 100, _audited(w, w.carol_del, w.carol, "org.key", None, 1_000))
     assert _held(w, ORG_VAULT_AUDITED_SET_ID, "org.key") == [(w.carol.public_hex, _locator(w))]
+    assert _quarantine(w.b_db) == [("settings_signer_not_audience_member", 0)]
 
 
 def test_a_replacement_is_judged_by_the_held_rows_audience(world):

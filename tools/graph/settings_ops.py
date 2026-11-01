@@ -3020,9 +3020,11 @@ def _envelope_columns(
         # auto-r2lpw.11, the narrow slice of auto-4zzxd (design row 16): an
         # organization secret or secured-layer generation written unsigned
         # would pass every authority rule by not signing, so it is refused.
-        from tools.network.settingskit.authority import REFUSED_UNSIGNED, guarded_sets
+        from tools.network.settingskit.authority import (
+            REFUSED_UNSIGNED, organization_secret_kind,
+        )
 
-        if set_id in guarded_sets():
+        if organization_secret_kind(set_id, schema_revision) is not None:
             raise SettingsSignerRefused(org, set_id, key, REFUSED_UNSIGNED)
         if org not in _UNSIGNED_WARNED:
             _UNSIGNED_WARNED.add(org)
@@ -3051,7 +3053,8 @@ def _envelope_columns(
     )
     if not verdict.ok:
         raise SettingsSignerRefused(org, set_id, key, verdict.reason, verdict.persona)
-    _refuse_organization_write(db, org, set_id, key, verdict.persona, stored_payload, frontier)
+    _refuse_organization_write(db, org, set_id, schema_revision, key, verdict.persona,
+                               stored_payload, frontier)
 
     signed_at = int(_now_ms())
     record = build_record(
@@ -3068,19 +3071,19 @@ def _envelope_columns(
     return (signed_at, context.key.public_hex, signature, witness_json, verdict.persona)
 
 
-def _refuse_organization_write(db, org, set_id: str, key: str, persona, stored_payload,
-                               frontier) -> None:
+def _refuse_organization_write(db, org, set_id: str, schema_revision: int, key: str, persona,
+                               stored_payload, frontier) -> None:
     """The organization-secret write rule (auto-r2lpw.11,
     :func:`tools.network.settingskit.authority.organization_write_refused`),
     judged against the held live row of this store."""
     from tools.network.settingskit.authority import (
-        guarded_sets, held_payload, organization_write_refused, store_fold_at,
+        held_payload, organization_secret_kind, organization_write_refused, store_fold_at,
     )
 
-    if set_id not in guarded_sets():
+    if organization_secret_kind(set_id, schema_revision) is None:
         return
     reason = organization_write_refused(
-        frontier, set_id=set_id, key=key, signer_persona=persona, incoming=stored_payload,
+        frontier, set_id=set_id, schema_revision=int(schema_revision), key=key, signer_persona=persona, incoming=stored_payload,
         held=held_payload(db.conn, set_id=set_id, key=key), fold_at=store_fold_at(db.conn),
     )
     if reason is not None:
@@ -3228,7 +3231,7 @@ def commit_persona_write(pending: PendingPersonaWrite, signature: str) -> str:
             raise SettingsSignerRefused(
                 where, set_id, key, "signer_tier_persona_required", verdict.persona,
             )
-        _refuse_organization_write(db, where, set_id, key, verdict.persona,
+        _refuse_organization_write(db, where, set_id, revision, key, verdict.persona,
                                    record["payload"], fold)
         witness = record["witness"]
         return (record["signed_at"], record["signing_key"], signature,
@@ -4637,12 +4640,13 @@ def _refuse_organization_delete(db, org, row) -> None:
     (:func:`tools.network.settingskit.authority.organization_delete_refused`).
     *row* carries ``set_id``, ``schema_revision``, ``key`` and ``payload``."""
     from tools.network.settingskit.authority import (
-        REFUSED_UNSIGNED, guarded_sets, organization_delete_refused, signing_key_strategy,
+        REFUSED_UNSIGNED, SECRET, organization_delete_refused, organization_secret_kind,
+        signing_key_strategy,
     )
     from tools.network.settingskit.boundary import check_signer
 
     set_id, key = row["set_id"], row["key"]
-    if set_id not in guarded_sets():
+    if organization_secret_kind(set_id, int(row["schema_revision"])) != SECRET:
         return
     prepared = prepare_signer(db, org)
     if prepared.context is None or prepared.fold is None:
@@ -4654,7 +4658,8 @@ def _refuse_organization_delete(db, org, row) -> None:
     if not verdict.ok:
         raise SettingsSignerRefused(org, set_id, key, verdict.reason, verdict.persona)
     reason = organization_delete_refused(
-        prepared.fold, set_id=set_id, persona=verdict.persona, held=json.loads(row["payload"]),
+        prepared.fold, set_id=set_id, schema_revision=int(row["schema_revision"]),
+        persona=verdict.persona, held=json.loads(row["payload"]),
     )
     if reason is not None:
         raise SettingsSignerRefused(org, set_id, key, reason, verdict.persona)
