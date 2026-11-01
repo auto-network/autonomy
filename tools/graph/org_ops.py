@@ -386,9 +386,9 @@ def get_org(slug: str, *, root: Path | str | None = None) -> OrgRef | None:
 def show_org(slug: str, *, root: Path | str | None = None) -> dict | None:
     """Return ``{"org": {...}, "identity": {...} | None}`` or ``None``.
 
-    Identity comes from the highest-precedence ``autonomy.org#1`` Setting
-    in the org's own DB (canonical wins; absent → None and the cascade
-    falls through to the generated fallback at the consumer layer).
+    Identity is the ``autonomy.org`` base row the settings resolver ranks
+    first in the org's own DB (absent → None and the cascade falls through
+    to the generated fallback at the consumer layer).
     """
     org = get_org(slug, root=root)
     if org is None:
@@ -401,27 +401,24 @@ def show_org(slug: str, *, root: Path | str | None = None) -> dict | None:
     # ro open (create=False) is safe.
     db = _open_org_db_ro(Path(org.db_path))
     try:
-        row = db.conn.execute(
-            "SELECT id, set_id, schema_revision, key, payload, "
-            "publication_state, supersedes, excludes, deprecated, "
-            "successor_id, created_at, updated_at "
-            "FROM settings "
-            "WHERE set_id = ? AND key = ? AND excludes IS NULL "
-            "ORDER BY "
-            "  CASE publication_state "
-            "    WHEN 'canonical' THEN 0 "
-            "    WHEN 'published' THEN 1 "
-            "    WHEN 'curated' THEN 2 "
-            "    ELSE 3 END, "
-            # Same-rung tie: a higher schema revision wins (the resolver's
-            # own order) — a rev-2 charter edit outranks the rev-1 founding
-            # seed even when both writes land in the same second.
-            "  schema_revision DESC, "
-            "  created_at DESC LIMIT 1",
+        rows = db.conn.execute(
+            "SELECT rowid AS _rowid, * FROM settings "
+            "WHERE set_id = ? AND key = ? AND deprecated = 0",
             (ORG_IDENTITY_SET_ID, slug),
-        ).fetchone()
+        ).fetchall()
     finally:
         db.close()
+    # The row the settings resolver chooses, by its own base ranking: a
+    # second copy of the rule (newest created_at) picked a joiner's unsigned
+    # seed over the founder's signed charter, which keeps its founding
+    # created_at when edited (auto-v7xu9).
+    from tools.graph.settings_ops import _rank_candidates
+
+    excluded = {r["excludes"] for r in rows if r["excludes"] is not None}
+    bases = [(slug, r) for r in rows
+             if r["excludes"] is None and r["supersedes"] is None and r["id"] not in excluded]
+    ranked = _rank_candidates(bases, reading_org=slug, now=None)
+    row = ranked[0][1] if ranked else None
     identity = None
     if row:
         try:

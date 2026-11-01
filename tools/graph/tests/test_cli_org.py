@@ -150,6 +150,34 @@ def test_show_org_with_identity(orgs_root, stub_org_schema, tmp_path):
     assert detail["identity"]["publication_state"] == "canonical"
 
 
+def test_show_org_returns_the_resolvers_row_not_the_newest(orgs_root, stub_org_schema, tmp_path):
+    """A joiner's machine holds the founder's SIGNED identity row, which keeps
+    its founding created_at when the charter is edited, and its own newer
+    UNSIGNED seed at the same key (auto-v7xu9). show_org returns the row the
+    settings resolver ranks first, the signed one, not the newest."""
+    import sqlite3
+
+    payload_file = tmp_path / "seed.json"
+    payload_file.write_text(json.dumps({"name": "Anchore"}))
+    _make("anchore", identity=str(payload_file))      # the joiner's unsigned seed
+    db = sqlite3.connect(orgs_root / "anchore.db")
+    seed = db.execute("SELECT schema_revision, created_at FROM settings "
+                      "WHERE set_id='autonomy.org' AND key='anchore'").fetchone()
+    db.execute(
+        "INSERT INTO settings(id, set_id, schema_revision, key, payload, publication_state, "
+        "created_at, updated_at, signed_at, signing_key, signature, terminal_persona) "
+        "VALUES('founder-row', 'autonomy.org', ?, 'anchore', ?, 'canonical', "
+        "'2000-01-01T00:00:00Z', ?, ?, ?, ?, ?)",
+        (seed[0], json.dumps({"name": "Anchore", "byline": "Synced from the founder"}), seed[1],
+         1_700_000_000_000, "ab" * 32, "cd" * 64, "ef" * 32))
+    db.commit()
+    db.close()
+
+    detail = org_ops.show_org("anchore")
+    assert detail["identity"]["id"] == "founder-row"
+    assert detail["identity"]["payload"]["byline"] == "Synced from the founder"
+
+
 # ── remove ────────────────────────────────────────────────
 
 
