@@ -1338,8 +1338,31 @@
   // included the removed member (graph://52d41773-fb9 §7.2 flow 6), run with
   // the same open root. auto-189ri supplies it; until then there is nothing
   // to cycle and this resolves at once.
-  Controller.prototype.cycleSecuredLayers = function (args) {
-    return Promise.resolve(hooks().cycleSecuredLayers ? hooks().cycleSecuredLayers(args) : null);
+  // The audiences this removal cycles (graph://52d41773-fb9 flow 6): those
+  // the remover belongs to that included the removed member, read before the
+  // revoke. An audience with no generation has no secured layer to cycle.
+  Controller.prototype.affectedAudiences = function (member) {
+    var viewer = this.view.viewer_persona;
+    return request('/api/vault/secured-layer?org=' + encodeURIComponent(this.slug)).then(function (layer) {
+      return (layer.audiences || []).filter(function (audience) {
+        var members = audience.members.map(function (m) { return m.persona; });
+        return audience.generations.length
+          && members.indexOf(viewer) !== -1 && members.indexOf(member.persona) !== -1;
+      }).map(function (audience) { return audience.audience_id; });
+    });
+  };
+
+  // One new generation per affected audience, wrapped to the survivors, in
+  // the same unlock (auto-189ri cycleAudience).
+  Controller.prototype.cycleSecuredLayers = function (seed, audienceIds) {
+    var org = this.slug;
+    return this.loadSecuredLayer().then(function (layer) {
+      return audienceIds.reduce(function (done, audienceId) {
+        return done.then(function () {
+          return layer.cycleAudience({ seed: seed, org: org, audienceId: audienceId });
+        });
+      }, Promise.resolve());
+    });
   };
 
   Controller.prototype.removeHtml = function () {
@@ -1454,18 +1477,16 @@
         execute: function () {
           var payload = { type: 'revoke', target_event: member.claim_id };
           if (reason) payload.reason = reason;
-          return self.signAndPostRevoke(opened, payload).then(function (posted) {
+          var affected = [];
+          return self.affectedAudiences(member).then(function (ids) {
+            affected = ids;
+            return self.signAndPostRevoke(opened, payload);
+          }).then(function () {
             // The revoke is on the ledger: the member is removed. An audience
             // left uncycled here is cycled at the next unlock of any of its
             // remaining members (graph://52d41773-fb9 §5.6).
             outcome = 'done';
-            return Promise.resolve().then(function () {
-              return self.cycleSecuredLayers({
-                fetchImpl: window.fetch.bind(window), org: self.slug, genesisId: self.view.genesis_id,
-                personalRootSeed: opened.seed, removedPersona: member.persona,
-                removedKey: member.current_key, revokeId: posted.revoke_id,
-              });
-            }).catch(function () {});
+            return self.cycleSecuredLayers(opened.seed, affected).catch(function () {});
           }, function (err) {
             outcome = (err && err.message) || String(err);
             throw err;

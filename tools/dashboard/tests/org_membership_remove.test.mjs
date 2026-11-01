@@ -2,7 +2,7 @@
 // "Remove from organization" (owners only) opens a full-screen remove view;
 // "Review and remove" opens the shared approval, whose one root unlock signs
 // the ledger revoke of the member's claim and then runs the secured-layer
-// cycle adapter with the same open root. Approved design 213d8a4c.
+// auto-189ri cycleAudience for each affected audience, with the same open root. Approved design 213d8a4c.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -29,6 +29,22 @@ const VIEW = (overrides = {}) => ({
   role_defs: [{ name: 'owner', scope_set: ['*'], claim_requires: 'self', version: 1 }],
   ...overrides,
 });
+// The secured layer before the removal: the organization audience and group
+// G1 include both the remover and Sam; G2 does not include the remover; G3
+// includes both but has no generation yet. Only the first two are cycled.
+const AVERY = 'a1'.repeat(32);
+const audience = (audience_id, personas, generations) => ({
+  audience_id, members: personas.map(persona => ({ persona, recipient: 'r-' + persona.slice(0, 4) })), generations,
+});
+const SECURED_LAYER = {
+  genesis_id: GENESIS, heads: ['aa'.repeat(32)],
+  audiences: [
+    audience(GENESIS, [ME, SAM, AVERY], [{ gen_id: 'g0', wraps: [] }]),
+    audience('11'.repeat(32), [ME, SAM], [{ gen_id: 'g1', wraps: [] }]),
+    audience('22'.repeat(32), [SAM, AVERY], [{ gen_id: 'g2', wraps: [] }]),
+    audience('33'.repeat(32), [ME, SAM], []),
+  ],
+};
 const ORPHAN_TEXT = 'Some secrets can be opened only by Sam. If you remove them first, no one else will be able to open those secrets. Ask Sam to give a colleague access before removing them.';
 
 let window, page, events, dialog, settings, opened;
@@ -59,7 +75,7 @@ async function setup(t, { view = VIEW(), removal = { orphans_if_removed: false }
     openRoot: () => { events.push('unlock'); opened = { seed: new Uint8Array(32).fill(7) }; return opened; },
     approvalDialog: { openApprovalDialog: options => { dialog = options; return {}; } },
     ledgerModules: [ledgerEvent, primitives],
-    cycleSecuredLayers: args => { events.push(['cycle', args.removedPersona, args.revokeId, args.personalRootSeed[0]]); },
+    securedLayer: { cycleAudience: args => { events.push(['cycle', args.audienceId, args.org, args.seed[0]]); return { gen_id: 'g', generation: 2 }; } },
   };
   window.fetch = async (url, options = {}) => {
     const method = options.method || 'GET';
@@ -70,6 +86,7 @@ async function setup(t, { view = VIEW(), removal = { orphans_if_removed: false }
     if (url === '/api/orgs') return reply(200, { orgs: [{ org: { slug: 'boatlore' }, identity: { payload: { name: 'Boatlore', favicon: '' } } }] });
     if (url === '/api/network/ledger/heads?org=boatlore') return reply(200, { heads: ['aa'.repeat(32)] });
     if (url === '/api/network/ledger/revoke') return revoke;
+    if (url === '/api/vault/secured-layer?org=boatlore') return reply(200, SECURED_LAYER);
     throw new Error('Unexpected request ' + method + ' ' + url);
   };
   window.eval(SOURCE);
@@ -184,9 +201,12 @@ test('one unlock signs the revoke of the claim, then cycles with the same open r
   assert.equal(event.author_key, persona.publicHex, 'signed by the remover persona');
 
   const order = events.map(e => (typeof e === 'string' ? e : e[0] === 'cycle' ? 'cycle' : e[1]));
+  assert.ok(order.indexOf('/api/vault/secured-layer?org=boatlore') < order.indexOf('/api/network/ledger/revoke'),
+    'the affected audiences are read before the revoke');
   assert.ok(order.indexOf('/api/network/ledger/revoke') < order.indexOf('cycle'), order.join(' | '));
-  const cycle = events.find(e => e[0] === 'cycle');
-  assert.deepEqual(plain(cycle), ['cycle', SAM, 'r1', 7], 'the cycle runs inside the same unlock');
+  const cycles = events.filter(e => e[0] === 'cycle').map(plain);
+  assert.deepEqual(cycles, [['cycle', GENESIS, 'boatlore', 7], ['cycle', '11'.repeat(32), 'boatlore', 7]],
+    'exactly the audiences with a generation that held both the remover and Sam, in the same unlock');
   assert.ok(opened.seed === null || opened.seed.every(byte => byte === 0), 'the root is zeroed after');
 
   dialog.onClose();
@@ -229,7 +249,7 @@ test('a removal the ledger refuses says nothing changed and does not cycle', asy
 
 test('once the revoke is accepted the removal succeeded, even if the cycle step fails', async (t) => {
   const root = await setup(t);
-  window.AutonomyMembershipTestHooks.cycleSecuredLayers = () => { events.push(['cycle']); throw new Error('cycle broke'); };
+  window.AutonomyMembershipTestHooks.securedLayer = { cycleAudience: () => { events.push(['cycle']); throw new Error('cycle broke'); } };
   await review(root);
   await dialog.authorize({});
   const outcome = await dialog.execute();
