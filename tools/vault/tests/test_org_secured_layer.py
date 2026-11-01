@@ -1,0 +1,229 @@
+"""auto-189ri commit 1: the secured layer of an organization audience.
+
+Generations are wrapped only to the audience's members' ORG persona class
+recipients (graph://52d41773-fb9 §5.2); a generation row is valid only if
+its author is a current audience member and its wraps are exactly the
+audience's members with a published recipient at the cited frontier
+(§5.7); the current generation is the newest valid one (§7.1)."""
+
+from __future__ import annotations
+
+import os
+from types import SimpleNamespace
+
+import pytest
+
+from tools.vault import org_secured_layer as layer
+from tools.vault.errors import PolicyClassError
+from tools.vault.policy_class import (
+    ORGANIZATION_POLICY,
+    _mint_generation,
+    open_cek,
+    seal_cek,
+)
+from tools.vault.recipients import ORGANIZATION_PERSONA_RECIPIENT, PublishedRecipient
+from tools.vault.root_anchor import org_persona_class_recipient
+
+GENESIS = "0" * 64
+GROUP = "9" * 64
+
+
+class Member:
+    """A member as the fold shows it, with an ORG persona anchor seed."""
+
+    def __init__(self, n, *, published=True):
+        self.persona = f"{n:064x}"
+        self.current_key = self.persona
+        self.roles = ("member",)
+        self.anchor_seed = os.urandom(32)
+        _priv, self.recipient = org_persona_class_recipient(self.anchor_seed)
+        self.kem_credential = ({"org_persona_class_recipient": self.recipient}
+                               if published else {"version": 1})
+
+    def factor(self):
+        return PublishedRecipient(self.persona, ORGANIZATION_PERSONA_RECIPIENT, self.recipient)
+
+
+def _fold(members, groups=None):
+    groups = groups or {}
+    return SimpleNamespace(
+        genesis_id=GENESIS,
+        members={m.persona: m for m in members},
+        groups={gid: object() for gid in groups},
+        group_members=lambda gid: frozenset(m.current_key for m in groups[gid]),
+    )
+
+
+def _row(class_id, gen, wrapped_to, *, frontier=("h1",)):
+    """The row a browser writes for generation *gen* wrapped to *wrapped_to*."""
+    g = _mint_generation(ORGANIZATION_POLICY, [m.factor() for m in wrapped_to],
+                         class_id, gen, os.urandom(32))
+    return {"class_id": class_id, "gen_id": gen, "frontier": list(frontier),
+            "sealing_public_key": g.sealing_public_key,
+            "wraps": [w.to_dict() for w in g.wraps]}
+
+
+def _use(monkeypatch, rows):
+    """*rows* as ``(payload, author, created_at)``, as the store returns them."""
+    monkeypatch.setattr(layer, "_rows", lambda org: list(rows))
+
+
+def test_an_organization_class_wraps_only_org_persona_recipients():
+    a = Member(1)
+    generation = _mint_generation(ORGANIZATION_POLICY, [a.factor()], GENESIS, "g1",
+                                  os.urandom(32))
+    assert [(w.factor_id, w.factor_type) for w in generation.wraps] == [
+        (a.persona, ORGANIZATION_PERSONA_RECIPIENT)]      # no personal-root wrap
+    with pytest.raises(PolicyClassError):
+        _mint_generation(ORGANIZATION_POLICY, [PublishedRecipient(
+            a.persona, "personal-root-anchor", a.recipient)], GENESIS, "g1", os.urandom(32))
+
+
+def test_a_generation_is_valid_only_for_exactly_the_audiences_published_members():
+    a, b, legacy = Member(1), Member(2), Member(3, published=False)
+    fold = _fold([a, b, legacy])
+    fold_at = lambda heads: fold  # noqa: E731
+    assert layer.generation_valid(_row(GENESIS, "g1", [a, b]), a.persona, fold_at)
+    # S1: a generation that omits or adds a recipient is never valid.
+    assert not layer.generation_valid(_row(GENESIS, "g1", [a]), a.persona, fold_at)
+    outsider = Member(4)
+    assert not layer.generation_valid(_row(GENESIS, "g1", [a, b, outsider]), a.persona, fold_at)
+    # A wrap whose public key is not the member's published recipient.
+    forged = _row(GENESIS, "g1", [a, b])
+    forged["wraps"][0]["public_key"] = Member(5).recipient
+    assert not layer.generation_valid(forged, a.persona, fold_at)
+    # Row 8: an author who is not a current audience member.
+    assert not layer.generation_valid(_row(GENESIS, "g1", [a, b]), outsider.persona, fold_at)
+    # A frontier the ledger cannot fold.
+    def unfoldable(heads):
+        raise KeyError(heads)
+    assert not layer.generation_valid(_row(GENESIS, "g1", [a, b]), a.persona, unfoldable)
+
+
+def test_the_current_generation_is_the_newest_valid_one(monkeypatch):
+    a, b = Member(1), Member(2)
+    fold = _fold([a, b])
+    _use(monkeypatch, [
+        (_row(GENESIS, "g1", [a, b]), a.persona, "2026-11-01T06:00:00Z"),
+        (_row(GENESIS, "g2", [a, b]), a.persona, "2026-11-01T06:05:00Z"),
+        (_row(GENESIS, "g3", [a]), a.persona, "2026-11-01T06:10:00Z"),      # invalid: omits b
+    ])
+    record = layer.current_class("acme", GENESIS, fold_at=lambda heads: fold)
+    assert [g.gen_id for g in record.generations] == ["g1", "g2"]
+    assert record.current().gen_id == "g2"
+    assert layer.current_generations("acme", fold_at=lambda heads: fold) == {
+        GENESIS: {"gen_id": "g2", "generation": 2, "minted_at": "2026-11-01T06:05:00Z",
+                  "recipients": [a.persona, b.persona]}}
+    assert layer.current_class("acme", GROUP, fold_at=lambda heads: fold) is None
+
+
+def test_a_group_of_two_in_an_organization_of_three(monkeypatch):
+    """S9 (operator, t751): A seals to the class of a group of A and B;
+    B opens it with B's own recipient; C, never in the group, cannot."""
+    a, b, c = Member(1), Member(2), Member(3)
+    fold = _fold([a, b, c], groups={GROUP: [a, b]})
+    _use(monkeypatch, [(_row(GROUP, "g1", [a, b]), a.persona, "2026-11-01T06:00:00Z")])
+    record = layer.current_class("acme", GROUP, fold_at=lambda heads: fold)
+    cek = os.urandom(32)
+    sealed = seal_cek(record, cek, genesis_id=GENESIS, setting_name="scale.ssh",
+                      required_policy=ORGANIZATION_POLICY)
+    opened = open_cek(record, {b.persona: b.anchor_seed}, sealed, genesis_id=GENESIS,
+                      setting_name="scale.ssh", required_policy=ORGANIZATION_POLICY)
+    assert opened == cek
+    with pytest.raises(Exception):
+        open_cek(record, {c.persona: c.anchor_seed}, sealed, genesis_id=GENESIS,
+                 setting_name="scale.ssh", required_policy=ORGANIZATION_POLICY)
+
+
+def test_an_extension_row_replaces_its_generations_wraps(monkeypatch):
+    a, b = Member(1), Member(2)
+    before, after = _fold([a]), _fold([a, b])
+    g1 = _row(GENESIS, "g1", [a], frontier=("before",))
+    extended = dict(_row(GENESIS, "g1", [a, b], frontier=("after",)))
+    _use(monkeypatch, [(g1, a.persona, "2026-11-01T06:00:00Z"),
+                       (extended, a.persona, "2026-11-01T06:07:00Z")])
+    fold_at = lambda heads: before if heads == ["before"] else after  # noqa: E731
+    generations = layer.current_generations("acme", fold_at=fold_at)[GENESIS]
+    assert generations["generation"] == 1                      # still one generation
+    assert generations["minted_at"] == "2026-11-01T06:00:00Z"  # minted, not extended
+    assert generations["recipients"] == [a.persona, b.persona]
+
+
+def test_generation_rows_are_read_from_the_organization_store(tmp_path, monkeypatch):
+    import json
+
+    from tools.graph.db import GraphDB
+    from tools.graph.schemas.vault_class_generation import CLASS_GENERATION_SET_ID
+
+    monkeypatch.setenv("AUTONOMY_DATA_ROOT", str(tmp_path))
+    monkeypatch.setenv("AUTONOMY_ORGS_DIR", str(tmp_path / "orgs"))
+    (tmp_path / "orgs").mkdir()
+    db = GraphDB.create_org_db("acme", type_="shared", path=tmp_path / "orgs" / "acme.db")
+    row = _row(GENESIS, "g1", [Member(1)])
+    for rid, created_at, live in (("r2", "2026-11-01T06:05:00Z", True),
+                                  ("r1", "2026-11-01T06:00:00Z", True),
+                                  ("r0", "2026-11-01T05:00:00Z", False)):
+        db.conn.execute(
+            "INSERT INTO settings(id, set_id, schema_revision, key, payload, "
+            "publication_state, created_at, updated_at, signed_at, signing_key, "
+            "signature, terminal_persona, excludes) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (rid, CLASS_GENERATION_SET_ID, 1, rid, json.dumps(row), "raw", created_at,
+             created_at, 1, "a" * 64, "0" * 128, "a" * 64, None if live else "r1"))
+    db.conn.commit()
+    db.close()
+    try:
+        rows = layer._rows("acme")
+    finally:
+        GraphDB.close_all_pooled()
+    assert [created for _p, _a, created in rows] == ["2026-11-01T06:00:00Z",
+                                                     "2026-11-01T06:05:00Z"]
+    assert rows[0] == (row, "a" * 64, "2026-11-01T06:00:00Z")
+
+
+def test_an_organization_secured_write_seals_to_its_audiences_current_class(tmp_path, monkeypatch):
+    import importlib.util
+    import sys
+    from pathlib import Path
+
+    from tools.graph.schemas.vault_credential import ORG_VAULT_AUDITED_SET_ID
+    from tools.network.storagekit.keycontrol import KeyControlStore
+    from tools.vault import key_sealer, storage_object
+    from tools.vault.key_holder import VaultKeyCache, _scoped_db
+
+    sk = Path(__file__).resolve().parents[2] / "network" / "storagekit" / "tests"
+    if "sk_org_conftest" not in sys.modules:
+        sys.path.insert(0, str(sk))
+        spec = importlib.util.spec_from_file_location("sk_org_conftest", sk / "conftest.py")
+        module = importlib.util.module_from_spec(spec)
+        sys.modules["sk_org_conftest"] = module
+        spec.loader.exec_module(module)
+    monkeypatch.setenv("AUTONOMY_DATA_ROOT", str(tmp_path))
+    monkeypatch.setenv("AUTONOMY_ORGS_DIR", str(tmp_path / "orgs"))
+    (tmp_path / "orgs").mkdir()
+    world = sys.modules["sk_org_conftest"].World(member_count=1)
+    alice = world.member(0)
+    with KeyControlStore(_scoped_db(ORG_VAULT_AUDITED_SET_ID, "acme")) as kc:
+        kc.accept_credential(world.principals[alice.public_hex]["credential"])
+    a = Member(1)
+    gen = _row(world.fold().genesis_id, "g1", [a])
+    record = layer.PolicyClassRecord(
+        class_id=world.fold().genesis_id, policy=ORGANIZATION_POLICY,
+        generations=(layer.Generation.from_dict(gen),), created_at="t")
+    asked = []
+    monkeypatch.setattr(layer, "current_class",
+                        lambda org, audience, fold_at=None: asked.append(audience) or record)
+    seal = key_sealer.build_vault_sealer(VaultKeyCache(), lambda org: alice, lambda _s, _o: (
+        world.fold(), lambda heads: world.fold(heads=list(heads)), world.ancestry))
+    # A secured write to an organization-homed set; the org audited set stands
+    # in for the secured one auto-r2lpw.10 adds (only the home is consulted).
+    monkeypatch.setattr(key_sealer, "declared_home", lambda set_id: "organization")
+    locator = seal(set_id=ORG_VAULT_AUDITED_SET_ID, schema_revision=1, key="scale.ssh",
+                   setting_id="s-1", payload={"value": "v"}, tier="secured", org="acme")
+    parsed = storage_object.parse_locator(locator)
+    assert asked == [world.fold().genesis_id]
+    assert (parsed["policy_class_id"], parsed["required_policy"]) == (
+        world.fold().genesis_id, ORGANIZATION_POLICY)
+    monkeypatch.setattr(layer, "current_class", lambda org, audience, fold_at=None: None)
+    with pytest.raises(key_sealer.VaultSealerNotReady, match="no secured layer yet"):
+        seal(set_id=ORG_VAULT_AUDITED_SET_ID, schema_revision=1, key="scale.ssh",
+             setting_id="s-2", payload={"value": "v"}, tier="secured", org="acme")

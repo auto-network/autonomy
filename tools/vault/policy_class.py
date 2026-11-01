@@ -84,6 +84,7 @@ from .factors import (
     factor_private_from_seed,
 )
 from .recipients import (
+    ORGANIZATION_PERSONA_RECIPIENT,
     PERSONAL_ROOT_RECIPIENT,
     PublishedRecipient,
     recipient_private_from_seed,
@@ -107,7 +108,11 @@ CEK_PUBLIC_SEAL_FORMAT = "hpke-x25519-v1"
 PASSWORD_POLICY = "password"
 PRF_POLICY = "prf"
 BOTH_POLICY = "both"
-POLICIES = (PASSWORD_POLICY, PRF_POLICY, BOTH_POLICY)
+#: An organization audience's secured layer (auto-189ri, graph://52d41773-fb9
+#: §5.2): every wrap goes to a member's ORG persona class recipient, and no
+#: personal-root anchor is wrapped. Personal classes are unchanged.
+ORGANIZATION_POLICY = "organization"
+POLICIES = (PASSWORD_POLICY, PRF_POLICY, BOTH_POLICY, ORGANIZATION_POLICY)
 
 #: which factor type each single-wrap policy admits
 _SINGLE_TYPE = {PASSWORD_POLICY: PASSWORD, PRF_POLICY: PASSKEY}
@@ -407,7 +412,16 @@ def _mint_generation(
     # and the root anchor are told apart by factor_type alone — no normalization.
     recovery = [f for f in factors if f.factor_type == PERSONAL_ROOT_RECIPIENT]
     members = [f for f in factors if f.factor_type != PERSONAL_ROOT_RECIPIENT]
-    if policy in (PASSWORD_POLICY, PRF_POLICY):
+    if policy == ORGANIZATION_POLICY:
+        wraps = []
+        for f in factors:
+            if f.factor_type != ORGANIZATION_PERSONA_RECIPIENT:
+                raise PolicyClassError(
+                    "an organization class wraps only ORG persona class recipients, "
+                    f"got {f.factor_type!r}"
+                )
+            wraps.append(_seal_wrap(class_key, f, class_id, gen_id, policy, ROLE_SINGLE))
+    elif policy in (PASSWORD_POLICY, PRF_POLICY):
         want = _SINGLE_TYPE[policy]
         wraps = []
         for f in members:
@@ -459,7 +473,7 @@ def _open_generation(record: PolicyClassRecord, gen: Generation, seeds) -> tuple
         if len(key) != _CLASS_KEY_LEN:
             raise ClassOpenError("the personal-root vault anchor opened malformed material")
         return key, {}
-    if policy in (PASSWORD_POLICY, PRF_POLICY):
+    if policy in (PASSWORD_POLICY, PRF_POLICY, ORGANIZATION_POLICY):
         for wrap in gen.wraps:
             seed = seeds.get(wrap.factor_id)
             if seed is None:

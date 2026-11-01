@@ -58,6 +58,7 @@ from pathlib import Path
 from typing import Callable
 
 from tools.graph import settings_ops
+from tools.graph.schemas.registry import declared_home
 from tools.network.storagekit.keycontrol import KeyControlStore
 from tools.network.storagekit.credentials import select_current_credential
 from tools.network.storagekit.groups import group_audience, organization_audience
@@ -203,7 +204,20 @@ def build_vault_sealer(
         from tools.vault.key_holder import _scoped_db
 
         policy_class = None
-        if tier == "secured":
+        if tier == "secured" and declared_home(set_id) == "organization":
+            # An organization audience's secured layer (auto-189ri): the
+            # newest valid generation of the audience's class, read from the
+            # organization store (graph://52d41773-fb9 §7.2 flow 2).
+            from tools.vault.org_secured_layer import current_class
+
+            audience_id = group_id or frontier.genesis_id
+            policy_class = current_class(org, audience_id, fold_at=fold_at)
+            if policy_class is None:
+                raise VaultSealerNotReady(
+                    f"{set_id}: audience {audience_id!r} of organization {org!r} "
+                    "has no secured layer yet; its first secured deposit mints it"
+                )
+        elif tier == "secured":
             if not isinstance(policy_class_id, str) or not policy_class_id:
                 raise VaultSealerNotReady(
                     "a secured Setting write must name the policy class whose "
