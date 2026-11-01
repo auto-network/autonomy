@@ -222,24 +222,45 @@ test('a secret-group request signs the group record and its ledger event in one 
   assert.deepEqual(posts[2],['/api/attention/items/central-vault-seal-1/approval-decision','POST',{outcome:'granted',decision:{event_id:eventId}}]);
   assert.equal(unlocks,1);
 });
-test('a group add reconciles the group\'s secured layer in the same unlock (auto-189ri)',async()=>{
-  const admin='a'.repeat(64),genesis='c'.repeat(64),group='9'.repeat(64),eventId='e'.repeat(64);
-  const frozen={op:'add',org:'acme',group_id:group,name:'Ops',subject:'b'.repeat(64)};
+test('a group add wraps the newcomer into the group\'s secured layer in the same unlock (auto-189ri)',async()=>{
+  const layer=await import('../static/js/ceremony/secured-layer.js');
+  const { createRootAnchorEnvelope, deriveOrgPersonaClassRecipient, orgPersonaAnchorId } = await import('../static/js/ceremony/root-anchor.js');
+  const { derivePersona, importDerivedPersonaKey } = await import('../static/js/ceremony/ledger-event.js');
+  const { importEd25519RootSigningKey } = await import('../static/js/ceremony/primitives.js');
+  const genesis='c'.repeat(64),group='9'.repeat(64),eventId='e'.repeat(64);
+  const seed=new Uint8Array(32).fill(7);
+  const persona=(await derivePersona(new Uint8Array(seed),genesis)).publicHex;
+  const anchorSeed=new Uint8Array(32).fill(70);
+  const anchor=await createRootAnchorEnvelope({seed:new Uint8Array(seed),signingKey:await importEd25519RootSigningKey(new Uint8Array(seed)),
+    rootPub:(await importDerivedPersonaKey(new Uint8Array(seed))).publicHex},{anchorId:orgPersonaAnchorId(genesis,0),anchorSeed:new Uint8Array(anchorSeed)});
+  const mine=(await deriveOrgPersonaClassRecipient(anchorSeed)).publicKeyHex;
+  const newcomer={persona:'b'.repeat(64),recipient:(await deriveOrgPersonaClassRecipient(new Uint8Array(32).fill(71))).publicKeyHex};
+  const generation=await layer.mintGeneration({classId:group,frontier:['h0'],recipients:[{persona,recipient:mine}]});
+  const frozen={op:'add',org:'acme',group_id:group,name:'Ops',subject:newcomer.persona};
+  const stored=[];
   global.fetch=async(url,options)=>{
     const body=options?.body?JSON.parse(options.body):undefined;calls.push([url,options?.method||'GET',body]);
     if(url.startsWith('/api/vault/deposit/'))return {ok:true,status:body.event?201:202,json:async()=>body.event?{event_id:eventId,op:'add'}:{sign_group:{...frozen,genesis_id:genesis}}};
     if(url==='/api/network/ledger/heads?org=acme')return {ok:true,status:200,json:async()=>({heads:['d'.repeat(64)]})};
-    if(url==='/api/vault/secured-layer?org=acme')return {ok:true,status:200,json:async()=>({genesis_id:genesis,heads:['d'.repeat(64)],audiences:[]})};
-    if(url==='/api/identity/vault-anchors')return {ok:true,status:200,json:async()=>({org_persona_anchors:[]})};
+    if(url==='/api/vault/secured-layer?org=acme')return {ok:true,status:200,json:async()=>({genesis_id:genesis,heads:['h1'],audiences:[{audience_id:group,
+      members:[{persona,recipient:mine},newcomer],generations:[generation]}]})};
+    if(url==='/api/identity/vault-anchors')return {ok:true,status:200,json:async()=>({org_persona_anchors:[anchor]})};
+    if(url==='/api/vault/secured-layer/acme/generation'){
+      if(body.record){stored.push(body.record);return {ok:true,status:202,json:async()=>({setting_id:'s1',sign:{org:genesis,set_id:'autonomy.org.vault.class-generation',
+        key:group+':'+body.record.gen_id,schema_revision:1,publication_state:'raw',deprecated:false,successor_id:null,payload:body.record,signed_at:1,signing_key:persona,witness:null}})};}
+      return {ok:true,status:201,json:async()=>({setting_id:'s1'})};
+    }
     if(url.endsWith('/approval-decision'))return {ok:true,status:200,json:async()=>({resolution:{outcome:body.outcome}})};
     if(url==='/api/attention/items/central-vault-seal-1')return {ok:true,status:200,json:async()=>({review:{application_result:{approved:true,execution:{ok:true,event_id:eventId}}}})};
     throw new Error('unexpected '+url);
   };
-  const ceremony={openRoot:async()=>({seed:new Uint8Array(32).fill(7)})};
+  const ceremony={openRoot:async()=>({seed:new Uint8Array(seed)})};
   dialog=await openVaultSealApproval({...item(),safeReview:{approval_id:'central-vault-seal-1',name:'Ops',
     title:'Add a member to secret group Ops',detail:'',requester_label:'auto-real',sign_only:true,group:frozen}},
     {onResolved(){resolved++},onClose(){closed++},items:[],ceremony});
   q('#primary').click();
   await until(()=>q('#result-title')?.textContent==='Signed');
-  assert.ok(calls.some(([url])=>url==='/api/vault/secured-layer?org=acme'));
+  const [row]=stored;
+  assert.equal(row.gen_id,generation.gen_id);
+  assert.deepEqual(row.wraps.map(w=>w.factor_id).sort(),[persona,newcomer.persona].sort());
 });

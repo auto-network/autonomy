@@ -51,14 +51,14 @@ async function deriveMachineSeed(seed, machineId) {
   }, key, 256));
 }
 
-async function fixture({ orgUuid, firstCompletion = false }) {
+async function fixture({ orgUuid, firstCompletion = false, organizations = [] }) {
   const rootSeed = webcrypto.getRandomValues(new Uint8Array(32));
   const rootPub = await ed25519PublicHex(rootSeed);
   const machineId = 'ab'.repeat(32);
   const machinePub = await ed25519PublicHex(await deriveMachineSeed(rootSeed, machineId));
   const inputs = {
     vault: { root_pub: rootPub, inventory: { anchors: [], classes: [{ governance: { form: 'root-reachable' } }] } },
-    organizations: [],
+    organizations,
     completion: null,
     personal_serve: {},
     runtime: {
@@ -155,4 +155,26 @@ test('the single mint carries every runtime field: serving seeds AND org sync ce
   assert.ok(post.body.org_sync_certs && post.body.org_sync_certs['fresh-org'],
     'the org sync certificate is minted by the one mint; on 2026-09-13 it was added to a copy and missed');
   assert.ok(rootSeed.some(byte => byte !== 0), 'the caller keeps its own seed');
+});
+
+test('sign-in reconciles each organization\'s secured layer while the root seed is open (auto-189ri)', async () => {
+  const genesis = 'a'.repeat(64);
+  const org = { slug: 'acme', genesis_id: genesis, serve_cert: { required: false },
+    storage_delegate: { organization: 'acme', genesis_id: genesis, remint_below_ms: 0,
+      delegate_metadata: { key_exists: true, expires_at: Date.now() + 1e9, key_reference: 'k' } } };
+  const { rootSeed, encrypted, signon } = await fixture({ orgUuid: 'o', organizations: [org] });
+  const seen = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    seen.push({ url, seedFirst: rootSeed[0], seedSum: rootSeed.reduce((a, b) => a + b, 0) });
+    return { ok: true, status: 200, json: async () => ({ genesis_id: genesis, heads: [], audiences: [] }) };
+  };
+  try {
+    await prepareSignon(rootSeed, encrypted, signon);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+  const state = seen.find(s => s.url === '/api/vault/secured-layer?org=acme');
+  assert.ok(state, 'the secured layer of acme was reconciled during sign-in');
+  assert.ok(state.seedSum > 0, 'the root seed was still open');
 });

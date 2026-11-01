@@ -840,6 +840,14 @@
     if (hooks().inviteCeremony) return Promise.resolve(hooks().inviteCeremony);
     return import('/static/js/ceremony/org-invite.js');
   };
+  Controller.prototype.loadClaim = function () {
+    if (hooks().claim) return Promise.resolve(hooks().claim);
+    return import('/static/js/ceremony/claim.js');
+  };
+  Controller.prototype.loadSecuredLayer = function () {
+    if (hooks().securedLayer) return Promise.resolve(hooks().securedLayer);
+    return import('/static/js/ceremony/secured-layer.js');
+  };
   Controller.prototype.loadLinkSigning = function () {
     if (hooks().linkSigning) return Promise.resolve(hooks().linkSigning);
     return import('/static/js/components/link-signing.js');
@@ -1142,7 +1150,7 @@
     Promise.all([
       this.openRoot('Approve ' + claimantName(claim) + ' joining this organization',
         'Unlock your personal root to countersign their request.'),
-      import('/static/js/ceremony/claim.js'),
+      this.loadClaim(),
     ]).then(function (loaded) {
       opened = loaded[0];
       if (!opened) return null;
@@ -1176,7 +1184,7 @@
       // the member now, with an admission event carrying the invitee's
       // signed claim unchanged (no second ceremony on either side).
       if (!(result && result.status === 'ready' && result.admission && opened)) return result;
-      return import('/static/js/ceremony/claim.js').then(function (claimModule) {
+      return self.loadClaim().then(function (claimModule) {
         var context = {
           transport: { fetch: window.fetch.bind(window) },
           orgSlug: self.slug,
@@ -1208,7 +1216,7 @@
           // In this same unlock, wrap the newcomer into the secured layer of
           // every audience I belong to (auto-189ri, §7.2 flow 5). If it does
           // not complete, a member's next unlock does it (§5.5).
-          return import('./ceremony/secured-layer.js').then(function (layer) {
+          return self.loadSecuredLayer().then(function (layer) {
             return layer.reconcileAudiences({ seed: opened.seed, org: self.slug });
           }).then(function () { return admitted; }, function () { return admitted; });
         });

@@ -42,9 +42,11 @@ async function rootOf(byte) {
 function dashboard(state, anchors, persona) {
   const bodies = [];
   const stored = [];
+  const reads = [];
   const fetchImpl = async (url, options = {}) => {
     const body = options.body ? JSON.parse(options.body) : undefined;
     if (options.body) bodies.push(options.body);
+    else reads.push(url);
     let value;
     if (url.startsWith('/api/vault/secured-layer?')) value = state;
     else if (url === '/api/identity/vault-anchors') value = { org_persona_anchors: anchors };
@@ -58,7 +60,7 @@ function dashboard(state, anchors, persona) {
     } else value = { setting_id: body.setting_id };
     return { ok: true, status: 200, json: async () => value };
   };
-  return { fetchImpl, bodies, stored };
+  return { fetchImpl, bodies, stored, reads };
 }
 
 function recordRandom() {
@@ -82,11 +84,14 @@ test('a first deposit mints generation 1 for the members, and no secret is in an
     result = await layer.ensureGeneration({ seed: me.seed, org: ORG, audienceId: GENESIS, fetchImpl: d.fetchImpl });
   } finally { random.restore(); }
   assert.equal(result.generation, 1);
+  assert.deepEqual(d.reads, ['/api/vault/secured-layer?org=acme']);   // one state read
   const [row] = d.stored;
   assert.deepEqual(row.wraps.map(w => w.factor_id).sort(), [me.persona, other.persona].sort());
   assert.deepEqual(row.frontier, ['h1']);
   // S10: nothing that opens the class reaches the dashboard.
   const secrets = [bytesToHex(me.seed), bytesToHex(me.anchorSeed), bytesToHex(other.anchorSeed),
+    (await deriveOrgPersonaClassRecipient(me.anchorSeed)).privateKeyHex,
+    (await deriveOrgPersonaClassRecipient(other.anchorSeed)).privateKeyHex,
     ...random.seen.filter(hex => hex.length === 64)];          // the 32-byte class key
   for (const body of d.bodies) for (const s of secrets) assert.ok(!body.includes(s));
 });
@@ -124,9 +129,11 @@ test('an unlock cycles a generation that still wraps a member who left', async (
     members: [{ persona: me.persona, recipient: me.recipient }], generations: [old] }] };
   const d = dashboard(state, [me.anchor], me.persona);
   await layer.reconcileAudiences({ seed: me.seed, org: ORG, fetchImpl: d.fetchImpl });
-  const [row] = d.stored;
-  assert.notEqual(row.gen_id, old.gen_id);
-  assert.deepEqual(row.wraps.map(w => w.factor_id), [me.persona]);
+  const [rewrapped, cycled] = d.stored;
+  assert.equal(rewrapped.gen_id, old.gen_id);                         // the old generation, without them
+  assert.deepEqual(rewrapped.wraps.map(w => w.factor_id), [me.persona]);
+  assert.notEqual(cycled.gen_id, old.gen_id);                         // and a fresh key for new writes
+  assert.deepEqual(cycled.wraps.map(w => w.factor_id), [me.persona]);
 });
 
 test('an unlock leaves alone an audience I am not in', async () => {
@@ -139,4 +146,42 @@ test('an unlock leaves alone an audience I am not in', async () => {
   const d = dashboard(state, [me.anchor], me.persona);
   await layer.reconcileAudiences({ seed: me.seed, org: ORG, fetchImpl: d.fetchImpl });
   assert.deepEqual(d.stored, []);
+});
+
+test('a deposit to an audience that already has a generation mints nothing', async () => {
+  const me = await rootOf(5);
+  const one = await layer.mintGeneration({ classId: GENESIS, frontier: ['h0'],
+    recipients: [{ persona: me.persona, recipient: me.recipient }] });
+  const state = { genesis_id: GENESIS, heads: ['h5'], audiences: [{ audience_id: GENESIS,
+    members: [{ persona: me.persona, recipient: me.recipient }], generations: [one] }] };
+  const d = dashboard(state, [me.anchor], me.persona);
+  const result = await layer.ensureGeneration({ seed: me.seed, org: ORG, audienceId: GENESIS,
+    fetchImpl: d.fetchImpl });
+  assert.deepEqual(result, { gen_id: one.gen_id, generation: 1 });
+  assert.deepEqual(d.stored, []);
+});
+
+test('a newcomer gets the key of a generation that wrapped a member who left (full history)', async () => {
+  const me = await rootOf(6);
+  const departed = await member(13);
+  const newcomer = await member(14);
+  const old = await layer.mintGeneration({ classId: GENESIS, frontier: ['h0'], recipients: [
+    { persona: me.persona, recipient: me.recipient },
+    { persona: departed.persona, recipient: departed.recipient }] });
+  const state = { genesis_id: GENESIS, heads: ['h6'], audiences: [{ audience_id: GENESIS,
+    members: [{ persona: me.persona, recipient: me.recipient },
+      { persona: newcomer.persona, recipient: newcomer.recipient }], generations: [old] }] };
+  const d = dashboard(state, [me.anchor], me.persona);
+  await layer.reconcileAudiences({ seed: me.seed, org: ORG, fetchImpl: d.fetchImpl });
+  const rewrapped = d.stored.find(r => r.gen_id === old.gen_id);
+  // Exactly the current members: the newcomer added, the departed member dropped.
+  assert.deepEqual(rewrapped.wraps.map(w => w.factor_id).sort(), [me.persona, newcomer.persona].sort());
+  assert.deepEqual(rewrapped.frontier, ['h6']);
+  const theirs = rewrapped.wraps.find(w => w.factor_id === newcomer.persona);
+  const mine = old.wraps.find(w => w.factor_id === me.persona);
+  assert.equal(
+    bytesToHex(await openWrap(theirs, bytesToHex(newcomer.anchorSeed), GENESIS, old.gen_id, 'organization')),
+    bytesToHex(await openWrap(mine, bytesToHex(me.anchorSeed), GENESIS, old.gen_id, 'organization')));
+  // My own wrap is kept unchanged.
+  assert.deepEqual(rewrapped.wraps.find(w => w.factor_id === me.persona), mine);
 });
