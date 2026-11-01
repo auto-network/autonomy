@@ -215,3 +215,118 @@ def persona_signed(fold, signing_key: str) -> bool:
     delegate acting for one: the only signature that proves the member was
     present."""
     return fold.persona_for_key(signing_key) is not None
+
+
+# ── Organization secrets: who may write, replace or delete (auto-r2lpw.11) ──
+#
+# graph://52d41773-fb9 §5.7. One rule, run at the write API and at fleet-sync
+# ingest against the receiving store's current fold, never in the resolver
+# (rows written by a member who later left keep resolving). Deletion follows
+# the same membership rule at the write API only (decision 6).
+
+REFUSED_NOT_AUDIENCE = "signer_not_audience_member"
+REFUSED_INVALID_GENERATION = "signer_generation_invalid"
+REFUSED_UNSIGNED = "signer_unsigned_organization_secret"
+REFUSED_ORPHAN_NOT_OWNER = "signer_orphan_needs_owner"
+
+
+def guarded_sets() -> tuple:
+    """The organization sets whose writes this rule governs."""
+    from tools.graph.schemas.vault_class_generation import CLASS_GENERATION_SET_ID
+    from tools.graph.schemas.vault_credential import (
+        ORG_VAULT_AUDITED_SET_ID,
+        ORG_VAULT_SECURED_SET_ID,
+    )
+
+    return (ORG_VAULT_AUDITED_SET_ID, ORG_VAULT_SECURED_SET_ID, CLASS_GENERATION_SET_ID)
+
+
+def held_payload(conn: sqlite3.Connection, *, set_id: str, key: str,
+                 row_id: Optional[str] = None):
+    """The stored payload of the key's live base row (other than *row_id*),
+    or None when the key holds none."""
+    import json
+
+    row = conn.execute(
+        "SELECT payload FROM settings WHERE set_id = ? AND key = ? "
+        "AND supersedes IS NULL AND excludes IS NULL AND id IS NOT ? "
+        "ORDER BY created_at DESC LIMIT 1",
+        (set_id, key, row_id),
+    ).fetchone()
+    return None if row is None else json.loads(row[0])
+
+
+def store_fold_at(conn: sqlite3.Connection):
+    """``fold_at(heads)`` over *conn*'s store ledger, for a check at the
+    frontier a row cites."""
+    from tools.network.ledger import Event, Ledger, fold
+    from tools.network.ledger.settings_bridge import read_event_wires
+
+    ledger = Ledger()
+    ledger.ingest([Event.from_json(w.encode("utf-8")) for w in read_event_wires(conn).values()])
+    return lambda heads: fold(ledger, heads=list(heads))
+
+
+def _audience_keys(fold, locator):
+    """The current member keys of the audience a vault locator's domain is."""
+    from tools.network.storagekit.groups import audience_for_domain
+    from tools.vault.storage_object import VaultError, parse_locator
+
+    try:
+        domain_id = parse_locator(locator)["domain_id"]
+    except VaultError:
+        return None                       # not a locator: no audience to be in
+    audience = audience_for_domain(fold, domain_id)
+    return None if audience is None else audience.members
+
+
+def organization_write_refused(fold, *, set_id: str, key: str, signer_persona: str,
+                               incoming, held, fold_at) -> Optional[str]:
+    """Why a signed write of ``(set_id, key)`` may not enter an organization
+    store, or None. *incoming* is its stored payload, *held* the key's live
+    row's (None for a new secret).
+
+    - A new secret: the signer is a member of the audience its locator names
+      (any member for the organization; for a group, its members, decision 7).
+    - A replacement: the signer is a current member of the EXISTING row's
+      audience, so nobody outside it takes the secret over (operator, rows 1
+      and 4).
+    - A secured-layer generation: valid at the frontier it cites (author a
+      member, wraps exactly the audience's published recipients)."""
+    if set_id not in guarded_sets():
+        return None
+    member = fold.members.get(signer_persona)
+    member_key = member.current_key if member is not None else None
+    from tools.graph.schemas.vault_class_generation import CLASS_GENERATION_SET_ID
+
+    if set_id == CLASS_GENERATION_SET_ID:
+        from tools.vault.org_secured_layer import generation_valid
+
+        class_id, gen_id = key.split(":", 1)
+        row = {**incoming, "class_id": class_id, "gen_id": gen_id}
+        return None if generation_valid(row, member_key, fold_at) else REFUSED_INVALID_GENERATION
+    keys = _audience_keys(fold, held if held is not None else incoming)
+    return None if keys is not None and member_key in keys else REFUSED_NOT_AUDIENCE
+
+
+def organization_delete_refused(fold, *, set_id: str, persona: str, held) -> Optional[str]:
+    """Why deleting an organization secret is refused, or None (write API
+    only, decision 6): the deleter is a current member of its audience; an
+    ORPHANED group's secret may be deleted only by a holder of the ledger
+    role ``owner``, who need not be in the group (operator: "Orphan only by
+    owner")."""
+    from tools.graph.schemas.vault_class_generation import CLASS_GENERATION_SET_ID
+
+    if set_id not in guarded_sets() or set_id == CLASS_GENERATION_SET_ID:
+        return None
+    from tools.network.storagekit.groups import group_orphaned
+    from tools.vault.storage_object import parse_locator
+
+    domain_id = parse_locator(held)["domain_id"]
+    for group_id, view in fold.groups.items():
+        if view.domain_id == domain_id and group_orphaned(fold, group_id):
+            return None if "owner" in fold.roles(persona) else REFUSED_ORPHAN_NOT_OWNER
+    member = fold.members.get(persona)
+    keys = _audience_keys(fold, held)
+    return None if member is not None and keys is not None and member.current_key in keys \
+        else REFUSED_NOT_AUDIENCE

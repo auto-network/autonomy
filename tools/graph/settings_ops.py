@@ -3017,6 +3017,13 @@ def _envelope_columns(
     if genesis is None:
         return unsigned
     if context is None:
+        # auto-r2lpw.11, the narrow slice of auto-4zzxd (design row 16): an
+        # organization secret or secured-layer generation written unsigned
+        # would pass every authority rule by not signing, so it is refused.
+        from tools.network.settingskit.authority import REFUSED_UNSIGNED, guarded_sets
+
+        if set_id in guarded_sets():
+            raise SettingsSignerRefused(org, set_id, key, REFUSED_UNSIGNED)
         if org not in _UNSIGNED_WARNED:
             _UNSIGNED_WARNED.add(org)
             logger.warning(
@@ -3044,6 +3051,7 @@ def _envelope_columns(
     )
     if not verdict.ok:
         raise SettingsSignerRefused(org, set_id, key, verdict.reason, verdict.persona)
+    _refuse_organization_write(db, org, set_id, key, verdict.persona, stored_payload, frontier)
 
     signed_at = int(_now_ms())
     record = build_record(
@@ -3058,6 +3066,25 @@ def _envelope_columns(
     # The terminal persona is the fold's answer for the key, now — what a
     # receiver will resolve it to — not the context's memory of it.
     return (signed_at, context.key.public_hex, signature, witness_json, verdict.persona)
+
+
+def _refuse_organization_write(db, org, set_id: str, key: str, persona, stored_payload,
+                               frontier) -> None:
+    """The organization-secret write rule (auto-r2lpw.11,
+    :func:`tools.network.settingskit.authority.organization_write_refused`),
+    judged against the held live row of this store."""
+    from tools.network.settingskit.authority import (
+        guarded_sets, held_payload, organization_write_refused, store_fold_at,
+    )
+
+    if set_id not in guarded_sets():
+        return
+    reason = organization_write_refused(
+        frontier, set_id=set_id, key=key, signer_persona=persona, incoming=stored_payload,
+        held=held_payload(db.conn, set_id=set_id, key=key), fold_at=store_fold_at(db.conn),
+    )
+    if reason is not None:
+        raise SettingsSignerRefused(org, set_id, key, reason, persona)
 
 
 # ── persona-signed writes (auto-r2lpw.15) ───────────────────────────────────
@@ -3201,6 +3228,8 @@ def commit_persona_write(pending: PendingPersonaWrite, signature: str) -> str:
             raise SettingsSignerRefused(
                 where, set_id, key, "signer_tier_persona_required", verdict.persona,
             )
+        _refuse_organization_write(db, where, set_id, key, verdict.persona,
+                                   record["payload"], fold)
         witness = record["witness"]
         return (record["signed_at"], record["signing_key"], signature,
                 None if witness is None else json.dumps(witness, sort_keys=True),
@@ -4600,6 +4629,37 @@ def undeprecate_setting(
         _call_emit_hook(operation="undeprecate", snapshot=snapshot, org=org)
 
 
+def _refuse_organization_delete(db, org, row) -> None:
+    """Deletion of an organization secret (auto-r2lpw.11; write API only,
+    decision 6): the deleting member, this process's signer for *org*, must
+    be a current member of the secret's audience, or a holder of the role
+    ``owner`` when that audience is an orphaned group
+    (:func:`tools.network.settingskit.authority.organization_delete_refused`).
+    *row* carries ``set_id``, ``schema_revision``, ``key`` and ``payload``."""
+    from tools.network.settingskit.authority import (
+        REFUSED_UNSIGNED, guarded_sets, organization_delete_refused, signing_key_strategy,
+    )
+    from tools.network.settingskit.boundary import check_signer
+
+    set_id, key = row["set_id"], row["key"]
+    if set_id not in guarded_sets():
+        return
+    prepared = prepare_signer(db, org)
+    if prepared.context is None or prepared.fold is None:
+        raise SettingsSignerRefused(org or "personal", set_id, key, REFUSED_UNSIGNED)
+    verdict = check_signer(
+        prepared.fold, signing_key=prepared.context.key.public_hex, set_id=set_id,
+        key_strategy=signing_key_strategy(set_id, int(row["schema_revision"])), row_key=key,
+    )
+    if not verdict.ok:
+        raise SettingsSignerRefused(org, set_id, key, verdict.reason, verdict.persona)
+    reason = organization_delete_refused(
+        prepared.fold, set_id=set_id, persona=verdict.persona, held=json.loads(row["payload"]),
+    )
+    if reason is not None:
+        raise SettingsSignerRefused(org, set_id, key, reason, verdict.persona)
+
+
 def remove_settings_by_key_prefix(
     set_id: str,
     *,
@@ -4631,12 +4691,13 @@ def remove_settings_by_key_prefix(
         like = _prefix_like_pattern(prefix)
         rows = db.conn.execute(
             "SELECT id, set_id, schema_revision, key, publication_state, "
-            "deprecated FROM settings "
+            "deprecated, payload FROM settings "
             "WHERE set_id = ? AND key LIKE ? ESCAPE '\\'",
             (set_id, like),
         ).fetchall()
         for row in rows:
             _assert_not_permanent(row["set_id"], row["schema_revision"], "deleted")
+            _refuse_organization_delete(db, org, row)
             deleted_keys.append((
                 row["set_id"], int(row["schema_revision"]), row["key"],
                 row["publication_state"], bool(row["deprecated"]),
@@ -4678,13 +4739,14 @@ def remove_setting(
     try:
         row = db.conn.execute(
             "SELECT set_id, schema_revision, key, publication_state, "
-            "deprecated FROM settings WHERE id = ?",
+            "deprecated, payload FROM settings WHERE id = ?",
             (setting_id,),
         ).fetchone()
         if not row:
             _reject_peer_setting_target(setting_id, org)
             raise LookupError(f"setting not found: {setting_id!r}")
         _assert_not_permanent(row["set_id"], row["schema_revision"], "deleted")
+        _refuse_organization_delete(db, org, row)
         if row["publication_state"] != "raw":
             raise ValueError(
                 f"can only remove raw Settings; this is "
@@ -4723,7 +4785,7 @@ def remove_raw_settings(
             placeholders = ",".join("?" for _value in chunk)
             rows = db.conn.execute(
                 "SELECT id, set_id, schema_revision, key, publication_state, "
-                f"deprecated FROM settings WHERE id IN ({placeholders})",
+                f"deprecated, payload FROM settings WHERE id IN ({placeholders})",
                 chunk,
             ).fetchall()
             found = {row["id"] for row in rows}
@@ -4734,6 +4796,7 @@ def remove_raw_settings(
                 _guard_protected_set(set_id)
             for row in rows:
                 _assert_not_permanent(row["set_id"], row["schema_revision"], "deleted")
+                _refuse_organization_delete(db, org, row)
             non_raw = [row for row in rows if row["publication_state"] != "raw"]
             if non_raw:
                 raise ValueError(

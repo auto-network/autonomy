@@ -742,6 +742,42 @@ def _persona_signature_required(
     )
 
 
+def _held_organization_rows(conn: sqlite3.Connection, mutations, table: str,
+                            organization_store: bool) -> dict:
+    """``{address: held payload or None}`` for each write in *mutations* to
+    an organization secret or secured-layer generation set, read from this
+    store as the batch found it (auto-r2lpw.11)."""
+    if table != "settings" or not organization_store:
+        return {}
+    from tools.network.settingskit.authority import guarded_sets, held_payload
+
+    held = {}
+    for m in mutations:
+        if m.tombstone:
+            continue
+        row = _row(m)
+        if row.get("set_id") in guarded_sets():
+            held[tuple(m.address)] = held_payload(
+                conn, set_id=str(row["set_id"]), key=str(row["key"]),
+                row_id=None if row.get("id") is None else str(row["id"]))
+    return held
+
+
+def _organization_write_verdict(conn: sqlite3.Connection, row: dict[str, object], fold,
+                                held) -> str | None:
+    """The write API's organization-secret rule, at ingest: None to write,
+    else a signer quarantine reason, re-judged on later drains as the other
+    signer refusals are (auto-r2lpw.11)."""
+    from tools.network.settingskit.authority import organization_write_refused, store_fold_at
+
+    reason = organization_write_refused(
+        fold, set_id=str(row["set_id"]), key=str(row["key"]),
+        signer_persona=str(row.get("terminal_persona") or ""),
+        incoming=_stored_payload(row), held=held, fold_at=store_fold_at(conn),
+    )
+    return None if reason is None else SIGNER_PENDING_PREFIX + reason.removeprefix("signer_")
+
+
 def _stored_payload(row: dict[str, object]):
     """The incoming row's stored payload (a vaulted row's locator), decoded
     from its column; None when it carries none."""
@@ -932,6 +968,11 @@ def materialize(
                 if table == "settings" and not m.tombstone
                 and _persona_signature_required(conn, _row(m), organization_store, personal_store)
             }
+            # The live row each organization secret or generation would
+            # replace, read before the tombstones apply for the same reason
+            # (auto-r2lpw.11: a replacement is judged by the held row's
+            # audience).
+            held_rows = _held_organization_rows(conn, table_mutations, table, organization_store)
             # Among the writes, ledger event rows go first: a signed row that
             # arrives in the same batch as the claim or delegation that
             # authorizes it is judged against a fold that already holds them.
@@ -987,6 +1028,9 @@ def materialize(
 
                             if not persona_signed(fold, str(row["signing_key"])):
                                 verdict = SIGNER_PENDING_PREFIX + "tier_persona_required"
+                        if verdict is None and tuple(mutation.address) in held_rows:
+                            verdict = _organization_write_verdict(
+                                conn, row, fold, held_rows[tuple(mutation.address)])
                     if verdict is not None:
                         rejected.append(
                             (mutation.table, tuple(mutation.address), verdict)

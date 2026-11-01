@@ -502,3 +502,9 @@ def resolve_group(fold, to: str) -> str:
             + ", ".join(matches)
         )
     return matches[0]
+
+
+def group_orphaned(fold, group_id: str) -> bool:
+    """Whether a chartered group is ORPHANED: its fold ∩ roster is empty
+    (graph://52d41773-fb9 §5.7), the same answer on every replica."""
+    return not fold.group_members(group_id)
