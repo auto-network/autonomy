@@ -645,6 +645,19 @@ def _seal_vault_payload(
         class_db = _scoped_db(VAULT_POLICY_CLASS_SET_ID, org)
         with VaultStore(class_db) as class_store:
             policy_class = class_store.get_class(policy_class_id)
+            root_pub = None
+            if policy_class.governance:
+                # The anchor row syncs last-writer-wins too: trust only the
+                # operator's own personal root, never whoever signed the row.
+                from tools.graph.org_ops import _personal_identity_member
+
+                anchor = class_store.get_root_anchor(policy_class.governance["anchor_id"])
+                personal = _personal_identity_member()
+                root_pub = personal.payload.get("root_pub") if personal else None
+                if not root_pub or anchor.root_pub != root_pub:
+                    raise VaultSealerMissing(
+                        "the policy class's anchor is not carried by the personal root"
+                    )
         return personal_object.seal_revision(
             set_id=set_id,
             key=key,
@@ -652,6 +665,7 @@ def _seal_vault_payload(
             payload=payload,
             policy_class=policy_class,
             access=access,
+            root_pub=root_pub,
         )
 
     # A personal AUDITED Setting is cold-writable owner-at-rest data: its CEK

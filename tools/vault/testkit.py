@@ -135,3 +135,21 @@ def enroll_test_anchor(store, *, anchor_id: str = "personal-root-default"):
     )
     _service.enroll_root_anchor(store, record.to_dict())
     return seed, record.published_recipient()
+
+
+def signed_personal_root_inventory(root) -> dict:
+    """``GET /api/identity/vault-anchors`` for *root*: its anchor and a
+    root-reachable class whose generation *root* signed (auto-hz14e)."""
+    from .policy_class import create_root_reachable_class
+    from .root_anchor import create_root_anchor
+
+    anchor, _seed = create_root_anchor(
+        root, anchor_id="personal-root-default",
+        display_name="Personal root vault access", created_at="2026-08-24T00:00:00Z",
+    )
+    record = create_root_reachable_class(
+        anchor.published_recipient(), display_name="Personal root vault",
+        created_at="2026-08-24T00:00:01Z", root=root,
+    )
+    return {"anchors": [anchor.to_dict()], "classes": [record.to_dict()],
+            "org_persona_anchors": []}

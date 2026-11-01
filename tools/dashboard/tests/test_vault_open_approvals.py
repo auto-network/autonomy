@@ -290,7 +290,8 @@ def test_the_root_reachable_anchor_releases_exact_bytes(env):
                                              created_at="2026-08-24T00:01:00Z")
     root_class = create_root_reachable_class(anchor.published_recipient(),
                                              display_name="Personal root vault",
-                                             created_at="2026-08-24T00:02:00Z")
+                                             created_at="2026-08-24T00:02:00Z",
+                                             root=root)
     env.world.policy_class = root_class
     with VaultStore(env.graph_db) as store:
         store.put_root_anchor(anchor)

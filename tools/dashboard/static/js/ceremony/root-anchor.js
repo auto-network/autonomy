@@ -225,3 +225,77 @@ export async function resolveOrgPersonaAnchor(
     seed.fill(0);
   }
 }
+
+// Root-signed generations of the personal root-reachable class (bead
+// auto-hz14e), byte-compatible with tools/vault/policy_class.py. The class row
+// syncs last-writer-wins, so the sealer trusts a generation only when the
+// personal root signed it — which is why it is minted here, while the root is
+// open, and never by the server.
+const CLASS_WRAP_PURPOSE = 'autonomy/vault-policy-class/v1';
+const CLASS_SEAL_KEY_PURPOSE = 'autonomy/vault-policy-class/sealing-key/v1';
+export const GENERATION_ROOT_SIGN_DOMAIN = 'autonomy/vault-policy-class-generation/v1\n';
+
+function randomHex(bytes) {
+  return bytesToHex(crypto.getRandomValues(new Uint8Array(bytes)));
+}
+
+function generationSigningBytes(record, gen) {
+  return concat(encoder.encode(GENERATION_ROOT_SIGN_DOMAIN), encoder.encode(canonicalJson({
+    class_id: record.class_id,
+    policy: record.policy,
+    governance: record.governance,
+    gen_id: gen.gen_id,
+    sealing_public_key: gen.sealing_public_key,
+    wraps: gen.wraps,
+  })));
+}
+
+/** Mint a fresh generation of `record` wrapped only to `anchor`, root-signed. */
+export async function mintRootGeneration(openedRoot, record, anchor) {
+  const genId = randomHex(12);
+  const classKey = crypto.getRandomValues(new Uint8Array(32));
+  try {
+    const wrapped = await sealToEncapsulationKey(classKey, anchor.public_key,
+      `${CLASS_WRAP_PURPOSE}|${record.class_id}|${genId}|${record.policy}|single`);
+    const sealPurpose = `${CLASS_SEAL_KEY_PURPOSE}|${await sha256Hex(encoder.encode(
+      canonicalJson({ class_id: record.class_id, gen_id: genId })))}`;
+    const { publicKeyHex } = await deriveEncapsulationKeypair(classKey, sealPurpose);
+    const gen = { gen_id: genId, wraps: [{ factor_id: anchor.anchor_id,
+      factor_type: PERSONAL_ROOT_RECIPIENT, role: 'single',
+      public_key: anchor.public_key, wrapped: bytesToHex(wrapped) }],
+    sealing_public_key: publicKeyHex };
+    const signature = await crypto.subtle.sign('Ed25519', openedRoot.signingKey,
+      generationSigningBytes(record, gen));
+    return { ...gen, root_signature: bytesToHex(new Uint8Array(signature)) };
+  } finally {
+    classKey.fill(0);
+  }
+}
+
+/** Mint the personal root-reachable class with its first, root-signed generation. */
+export async function mintRootReachableClass(openedRoot, anchor, {
+  displayName, createdAt = new Date().toISOString(),
+}) {
+  const governance = { v: 1, form: 'root-reachable', anchor_id: anchor.anchor_id,
+    display_name: displayName };
+  const record = { class_id: randomHex(16),
+    policy: 'expr-sha256:' + await sha256Hex(encoder.encode(canonicalJson(governance))),
+    generations: [], created_at: createdAt, governance };
+  record.generations = [await mintRootGeneration(openedRoot, record, anchor)];
+  return record;
+}
+
+/** Whether the CURRENT generation of `record` verifies against `rootPub`. */
+export async function rootGenerationSigned(record, rootPub) {
+  const gen = record?.generations?.[record.generations.length - 1];
+  if (!gen?.root_signature) return false;
+  try {
+    const key = await crypto.subtle.importKey('raw', hexToBytes(rootPub),
+      { name: 'Ed25519' }, false, ['verify']);
+    const { root_signature: signature, ...unsigned } = gen;
+    return await crypto.subtle.verify('Ed25519', key, hexToBytes(signature),
+      generationSigningBytes(record, unsigned));
+  } catch {
+    return false;
+  }
+}

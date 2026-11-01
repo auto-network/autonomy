@@ -3,7 +3,10 @@ import process from 'node:process';
 import { importEd25519RootSigningKey } from '../primitives.js';
 import {
   createRootAnchorEnvelope,
+  mintRootGeneration,
+  mintRootReachableClass,
   openRootAnchorEnvelope,
+  rootGenerationSigned,
 } from '../root-anchor.js';
 
 const input = JSON.parse(await new Promise((resolve) => {
@@ -31,6 +34,18 @@ try {
       },
     );
     process.stdout.write(JSON.stringify({ anchor: envelope }));
+  } else if (input.action === 'mint_class') {
+    const signingKey = await importEd25519RootSigningKey(rootSeed);
+    const record = await mintRootReachableClass({ signingKey }, input.anchor,
+      { displayName: input.display_name, createdAt: input.created_at });
+    process.stdout.write(JSON.stringify({ policy_class: record }));
+  } else if (input.action === 'mint_generation') {
+    const signingKey = await importEd25519RootSigningKey(rootSeed);
+    const generation = await mintRootGeneration({ signingKey }, input.record, input.anchor);
+    process.stdout.write(JSON.stringify({ generation }));
+  } else if (input.action === 'verify') {
+    const signed = await rootGenerationSigned(input.record, input.root_pub);
+    process.stdout.write(JSON.stringify({ signed }));
   } else {
     throw new Error(`unknown action ${input.action}`);
   }

@@ -47,6 +47,7 @@ def _receiver():
         vault_routes, link_serving_supervisor, service_certificate_manager)
     from tools.network.storagekit.keycontrol import KeyControlStore
     from tools.vault.db_content_store import vault_db_path_for
+    from tools.vault.testkit import signed_personal_root_inventory
 
     inputs = json.loads(sys.stdin.readline())
     mode = inputs.get('mode', 'signin')
@@ -75,8 +76,9 @@ def _receiver():
         mp.setattr(service_certificate_manager, 'request_reconcile', lambda: None)
         mp.setattr(identity_routes, '_personal_member',
             lambda: SimpleNamespace(payload={'root_pub': inputs['root_pub']}))
-        mp.setattr(vault_routes, 'root_anchor_inventory', lambda: {
-            'anchors': [], 'classes': [{'governance': {'form': 'root-reachable'}}]})
+        personal_inventory = signed_personal_root_inventory(
+            scenario.KeyPair.from_private_hex(inputs['terms']['seed']))
+        mp.setattr(vault_routes, 'root_anchor_inventory', lambda: personal_inventory)
         mp.setattr(fleet, 'runtime_preparation', lambda: JSONResponse({'enabled': False}))
         mp.setattr(fleet, '_local_completion_state', lambda: (None, None, None))
         mp.setattr(link_serving_supervisor, 'serve_cert_state', lambda org: {})

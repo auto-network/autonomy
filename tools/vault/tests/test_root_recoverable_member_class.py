@@ -128,11 +128,13 @@ def test_store_refuses_a_member_class_without_the_root_anchor():
 def test_store_accepts_member_classes_with_the_anchor_and_the_root_class():
     from tools.vault.store import VaultStore
     from tools.vault.policy_class import create_root_reachable_class
+    from tools.network.idkit.keys import KeyPair
     store = VaultStore(":memory:")
     _, pk = factor("pk.solo")
     anchor_seed, root = anchor()
     store.put_class(create_class("prf", [pk], created_at=NOW, recovery=root))
-    store.put_class(create_root_reachable_class(root, display_name="Personal", created_at=NOW))
+    store.put_class(create_root_reachable_class(
+        root, display_name="Personal", created_at=NOW, root=KeyPair.generate()))
 
 
 def test_the_root_anchor_can_never_be_revoked():

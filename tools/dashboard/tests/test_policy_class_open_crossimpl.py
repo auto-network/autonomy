@@ -72,12 +72,12 @@ def _root_reachable_vector():
         root, anchor_id="personal-root-default", display_name="t", created_at=AT,
     )
     record = pc.create_root_reachable_class(
-        anchor.published_recipient(), display_name="v", created_at=AT,
+        anchor.published_recipient(), display_name="v", created_at=AT, root=root,
     )
     cek = bytes(range(32, 64))
     sealed = pc.seal_cek(
         record, cek, genesis_id=GENESIS, setting_name=SETTING,
-        required_policy=record.policy,
+        required_policy=record.policy, root_pub=root.public_hex,
     )
     fid = anchor.published_recipient().factor_id
     return record, sealed, cek, {fid: anchor_seed.hex()}

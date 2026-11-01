@@ -14,7 +14,10 @@ from tools.network.idkit.keys import KeyPair
 from tools.vault import service
 from tools.vault.errors import ClassOpenError, VaultError
 from tools.vault.policy_class import (
+    Generation,
+    PolicyClassError,
     PolicyClassRecord,
+    create_root_reachable_class,
     governance_policy,
     is_root_reachable,
     open_cek,
@@ -50,13 +53,20 @@ def _world():
     )
     store = VaultStore()
     service.enroll_root_anchor(store, anchor.to_dict())
-    class_id = service.create_root_policy_class(
-        store,
-        anchor.anchor_id,
-        display_name="Personal root vault",
-        created_at="2026-08-24T00:00:01Z",
+    class_id = service.enroll_root_policy_class(
+        store, anchor.anchor_id, _root_class(root, anchor).to_dict(),
+        root_pub=root.public_hex,
     )
     return root, anchor, seed, store, store.get_class(class_id)
+
+
+def _root_class(root, anchor):
+    return create_root_reachable_class(
+        anchor.published_recipient(),
+        display_name="Personal root vault",
+        created_at="2026-08-24T00:00:01Z",
+        root=root,
+    )
 
 
 def test_root_gesture_opens_anchor_then_class_and_cek():
@@ -77,6 +87,7 @@ def test_root_gesture_opens_anchor_then_class_and_cek():
             genesis_id="genesis-personal",
             setting_name="mac.ssh.private-key",
             required_policy=record.policy,
+            root_pub=root.public_hex,
         )
         assert open_cek(
             record,
@@ -143,11 +154,9 @@ def test_concurrent_login_bootstrap_mints_only_one_root_class(tmp_path):
 
     def ensure(_index):
         with VaultStore(path) as store:
-            return service.ensure_root_policy_class(
-                store,
-                anchor.anchor_id,
-                display_name="Personal root vault",
-                created_at="2026-08-24T00:00:01Z",
+            return service.enroll_root_policy_class(
+                store, anchor.anchor_id, _root_class(root, anchor).to_dict(),
+                root_pub=root.public_hex,
             )
 
     with ThreadPoolExecutor(max_workers=2) as pool:
@@ -236,6 +245,100 @@ def test_browser_refuses_a_store_substituted_anchor_before_decrypting():
         )
         assert result.returncode != 0
         assert "not signed by this personal root" in result.stderr
+    finally:
+        store.close()
+
+
+# ── root-signed generations (auto-hz14e / auto-9k41b) ───────────────────
+
+def _seal(record, root_pub):
+    return seal_cek(record, b"\x01" * 32, genesis_id="g", setting_name="s",
+                    required_policy=record.policy, root_pub=root_pub)
+
+
+def _appended(root, anchor, record, *, signer=None):
+    """*record* plus a fresh generation minted in the browser by *signer*."""
+    generation = _node({
+        "action": "mint_generation", "root_seed": (signer or root).private_hex,
+        "record": record.to_dict(), "anchor": anchor.to_dict(),
+    })["generation"]
+    return generation, dataclasses.replace(
+        record, generations=record.generations + (Generation.from_dict(generation),))
+
+
+def test_seal_refuses_a_generation_the_personal_root_did_not_sign():
+    root, anchor, _seed, store, record = _world()
+    try:
+        assert _seal(record, root.public_hex)["gen_id"] == record.current().gen_id
+        unsigned = dataclasses.replace(record, generations=(
+            dataclasses.replace(record.current(), root_signature=None),))
+        foreign = _appended(root, anchor, record, signer=KeyPair.generate())[1]
+        tampered = dataclasses.replace(record, generations=(dataclasses.replace(
+            record.current(), sealing_public_key="00" * 32),))
+        for bad, root_pub in ((unsigned, root.public_hex), (foreign, root.public_hex),
+                              (tampered, root.public_hex), (record, None),
+                              (record, KeyPair.generate().public_hex)):
+            with pytest.raises(PolicyClassError):
+                _seal(bad, root_pub)
+    finally:
+        store.close()
+
+
+def test_browser_minted_class_is_accepted_sealed_to_and_opened_by_python():
+    root, anchor, seed, store, _record = _world()
+    try:
+        value = _node({
+            "action": "mint_class", "root_seed": root.private_hex,
+            "anchor": anchor.to_dict(), "display_name": "Personal root vault",
+            "created_at": "2026-11-01T00:00:00Z",
+        })["policy_class"]
+        fresh = VaultStore()
+        fresh.put_root_anchor(anchor)
+        class_id = service.enroll_root_policy_class(
+            fresh, anchor.anchor_id, value, root_pub=root.public_hex)
+        minted = fresh.get_class(class_id)
+        assert _node({"action": "verify", "record": value, "root_pub": root.public_hex,
+                      "root_seed": root.private_hex})["signed"] is True
+        sealed = _seal(minted, root.public_hex)
+        assert open_cek(minted, {anchor.anchor_id: seed}, sealed, genesis_id="g",
+                        setting_name="s", required_policy=minted.policy) == b"\x01" * 32
+        with pytest.raises(VaultError, match="different personal root"):
+            service.enroll_root_policy_class(
+                fresh, anchor.anchor_id, value,
+                root_pub=KeyPair.generate().public_hex)
+    finally:
+        store.close()
+
+
+def test_legacy_unsigned_class_gains_a_signed_generation_and_keeps_old_secrets():
+    root, anchor, seed, store, record = _world()
+    try:
+        legacy = dataclasses.replace(record, generations=(
+            dataclasses.replace(record.current(), root_signature=None),))
+        legacy_store = VaultStore()
+        legacy_store.put_root_anchor(anchor)
+        legacy_store.put_class(legacy)
+        # A secret sealed to generation 1 before the fix (same key; the
+        # signed twin stands in for the pre-fix sealer).
+        old = _seal(record, root.public_hex)
+        assert _node({"action": "verify", "record": legacy.to_dict(),
+                      "root_pub": root.public_hex,
+                      "root_seed": root.private_hex})["signed"] is False
+        with pytest.raises(PolicyClassError, match="unlock to re-sign"):
+            _seal(legacy, root.public_hex)
+
+        with pytest.raises(VaultError):  # a foreign signer cannot append
+            service.append_root_generation(
+                legacy_store, legacy.class_id,
+                _appended(root, anchor, legacy, signer=KeyPair.generate())[0],
+                root_pub=root.public_hex)
+        generation, _ = _appended(root, anchor, legacy)
+        migrated = service.append_root_generation(
+            legacy_store, legacy.class_id, generation, root_pub=root.public_hex)
+        assert migrated.generations[0] == legacy.generations[0]
+        assert _seal(migrated, root.public_hex)["gen_id"] == generation["gen_id"]
+        assert open_cek(migrated, {anchor.anchor_id: seed}, old, genesis_id="g",
+                        setting_name="s", required_policy=migrated.policy) == b"\x01" * 32
     finally:
         store.close()
 

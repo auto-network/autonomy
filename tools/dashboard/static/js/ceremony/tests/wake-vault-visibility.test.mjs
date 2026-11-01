@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { wakeVault } from '../vault-unlock.js';
+import { signedPersonalInventory } from './signed-inventory.mjs';
 import {
   STEP_FAILURES_STORAGE_KEY,
   describeStepFailure,
@@ -44,13 +45,8 @@ function fakeSessionStorage() {
 
 // Anchor inventory answering "ready, nothing to create" so wakeVault reaches
 // the key hand-off with minimal stubbing.
-const READY_INVENTORY = {
-  anchors: [{ anchor_id: 'personal-root-default' }],
-  classes: [{
-    class_id: 'class-1',
-    governance: { form: 'root-reachable', anchor_id: 'personal-root-default' },
-  }],
-};
+const READY_INVENTORY = await signedPersonalInventory(ROOT_SEED,
+  'd75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a');
 
 function handoffFetch(handoffStatus, captured) {
   return async (url, options = {}) => {

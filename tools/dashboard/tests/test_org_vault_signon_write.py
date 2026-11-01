@@ -31,6 +31,7 @@ from tools.network.idkit import KeyPair
 from tools.network.ledger import LedgerStore, org_ledger_db_path
 from tools.network.ledger.found import found_org_ledger
 from tools.network.storagekit.credentials import derive_kem_seed
+from tools.vault.testkit import signed_personal_root_inventory
 
 
 ORG = "vault-signon-org"
@@ -168,6 +169,7 @@ def test_root_unlock_enables_organization_channel_key_write(tmp_path, monkeypatc
     root = KeyPair.generate()
     organization_root = KeyPair.generate()
     seed = bytes.fromhex(root.private_hex)
+    personal_inventory = signed_personal_root_inventory(root)
     now = int(time.time() * 1000) - 1000
     founded = {}
     try:
@@ -194,9 +196,7 @@ def test_root_unlock_enables_organization_channel_key_write(tmp_path, monkeypatc
             return JSONResponse({"anchor": anchor.to_dict()}, status_code=201)
 
         async def existing_personal_class(request):
-            return JSONResponse({"anchors": [], "classes": [{
-                "governance": {"form": "root-reachable"},
-            }]})
+            return JSONResponse(personal_inventory)
 
         async def reported_failure(request):
             return JSONResponse({"ok": True})
@@ -279,8 +279,7 @@ def test_root_unlock_enables_organization_channel_key_write(tmp_path, monkeypatc
                                        founded[ORG].founder_persona_pub, source="found")
         monkeypatch.setattr(identity_routes, "_personal_member",
                             lambda: SimpleNamespace(payload={"root_pub": root.public_hex}))
-        monkeypatch.setattr(vault_routes, "root_anchor_inventory", lambda: {
-            "anchors": [], "classes": [{"governance": {"form": "root-reachable"}}]})
+        monkeypatch.setattr(vault_routes, "root_anchor_inventory", lambda: personal_inventory)
         monkeypatch.setattr(fleet, "runtime_preparation",
                             lambda: JSONResponse({"enabled": False}))
         monkeypatch.setattr(fleet, "_local_completion_state", lambda: (None, None, None))

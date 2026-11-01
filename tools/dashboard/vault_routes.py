@@ -122,32 +122,46 @@ async def enroll_root_anchor(request: Request):
 
 
 async def create_root_class(request: Request):
-    """Mint a class to an enrolled anchor's public recipient (no opener)."""
+    """Store the class a browser minted and root-signed for an enrolled anchor."""
     if (denied := _guard(request)) is not None:
         return denied
     try:
         body = await request.json()
-        if set(body) != {"display_name"}:
-            raise VaultError("root class creation accepts only display_name")
-        display_name = body.get("display_name")
-        if not isinstance(display_name, str) or not display_name.strip():
-            raise VaultError("root class display_name must be non-empty")
+        if set(body) != {"policy_class"}:
+            raise VaultError("root class creation accepts only policy_class")
         with _store() as store:
-            anchor = store.get_root_anchor(request.path_params["anchor_id"])
-            if anchor.root_pub != _personal_root_pub():
-                raise VaultError("root anchor belongs to a different personal root")
             before = set(store.class_ids())
-            class_id = service.ensure_root_policy_class(
+            class_id = service.enroll_root_policy_class(
                 store,
-                anchor.anchor_id,
-                display_name=display_name.strip(),
-                created_at=_now(),
+                request.path_params["anchor_id"],
+                body["policy_class"],
+                root_pub=_personal_root_pub(),
             )
             record = store.get_class(class_id)
         return JSONResponse(
             {"policy_class": record.to_dict()},
             status_code=200 if class_id in before else 201,
         )
+    except (KeyError, TypeError, ValueError, VaultError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def append_root_class_generation(request: Request):
+    """Append a browser-minted, root-signed generation (legacy unsigned classes)."""
+    if (denied := _guard(request)) is not None:
+        return denied
+    try:
+        body = await request.json()
+        if set(body) != {"generation"}:
+            raise VaultError("generation append accepts only generation")
+        with _store() as store:
+            record = store.get_class(request.path_params["class_id"])
+            if (record.governance or {}).get("anchor_id") != request.path_params["anchor_id"]:
+                raise VaultError("the class is not bound to this anchor")
+            record = service.append_root_generation(
+                store, record.class_id, body["generation"], root_pub=_personal_root_pub(),
+            )
+        return JSONResponse({"policy_class": record.to_dict()}, status_code=201)
     except (KeyError, TypeError, ValueError, VaultError) as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
 
@@ -1198,6 +1212,11 @@ ROUTES = [
     Route(
         "/api/identity/vault-anchors/{anchor_id}/classes",
         create_root_class,
+        methods=["POST"],
+    ),
+    Route(
+        "/api/identity/vault-anchors/{anchor_id}/classes/{class_id}/generations",
+        append_root_class_generation,
         methods=["POST"],
     ),
     Route("/api/identity/vault-settings", seal_personal_setting, methods=["POST"]),

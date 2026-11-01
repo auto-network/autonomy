@@ -4,7 +4,8 @@ import test from 'node:test';
 import {
   ensurePersonalRootVault, wakeVault,
 } from '../vault-unlock.js';
-import { openRootAnchorEnvelope } from '../root-anchor.js';
+import { openRootAnchorEnvelope, rootGenerationSigned } from '../root-anchor.js';
+import { signedPersonalInventory } from './signed-inventory.mjs';
 
 // RFC 8032 test vector 1: a known Ed25519 seed and its public key.
 const ROOT_SEED = Uint8Array.from(Buffer.from(
@@ -26,6 +27,7 @@ function reply(status, value) {
 test('first root-opening login creates the stable anchor and class automatically', async () => {
   const calls = [];
   let enrolledAnchor = null;
+  let mintedClass = null;
   const fetchImpl = async (url, options = {}) => {
     const method = options.method || 'GET';
     calls.push([method, url]);
@@ -40,7 +42,8 @@ test('first root-opening login creates the stable anchor and class automatically
       return reply(201, { anchor: enrolledAnchor });
     }
     if (method === 'POST' && url.endsWith('/classes')) {
-      return reply(201, { policy_class: { class_id: 'class-1' } });
+      mintedClass = JSON.parse(options.body).policy_class;
+      return reply(201, { policy_class: mintedClass });
     }
     throw new Error(`unexpected request ${method} ${url}`);
   };
@@ -50,6 +53,9 @@ test('first root-opening login creates the stable anchor and class automatically
     fetchImpl,
     now: Date.parse('2026-08-24T08:00:00Z'),
   });
+  // The browser minted the class and the personal root signed its generation.
+  assert.equal(mintedClass.governance.anchor_id, 'personal-root-default');
+  assert.equal(await rootGenerationSigned(mintedClass, ROOT_PUB), true);
 
   assert.deepEqual(result, { ready: true, created: true, reason: null });
   assert.equal(enrolledAnchor.anchor_id, 'personal-root-default');
@@ -69,17 +75,9 @@ test('later logins reuse the existing root-reachable class without writes', asyn
   const calls = [];
   const fetchImpl = async (url, options = {}) => {
     calls.push([options.method || 'GET', url]);
-    return reply(200, {
-      anchors: [{ anchor_id: 'personal-root-default' }],
-      classes: [{
-        class_id: 'class-1',
-        governance: {
-          form: 'root-reachable',
-          anchor_id: 'personal-root-default',
-        },
-      }],
-    });
+    return reply(200, inventory);
   };
+  const inventory = await signedPersonalInventory(ROOT_SEED, ROOT_PUB);
 
   const result = await ensurePersonalRootVault({
     personalRootSeed: ROOT_SEED,
@@ -92,7 +90,7 @@ test('later logins reuse the existing root-reachable class without writes', asyn
 
 test('a partial bootstrap finishes the class without reopening or replacing the anchor', async () => {
   const calls = [];
-  const anchor = { anchor_id: 'personal-root-default' };
+  const [anchor] = (await signedPersonalInventory(ROOT_SEED, ROOT_PUB)).anchors;
   const fetchImpl = async (url, options = {}) => {
     const method = options.method || 'GET';
     calls.push([method, url]);
@@ -114,12 +112,41 @@ test('a partial bootstrap finishes the class without reopening or replacing the 
   ]);
 });
 
+test('a legacy unsigned class gains a root-signed generation, never a signature on the old one', async () => {
+  const inventory = await signedPersonalInventory(ROOT_SEED, ROOT_PUB);
+  const legacy = inventory.classes[0];
+  delete legacy.generations[0].root_signature;
+  const calls = [];
+  let appended = null;
+  const fetchImpl = async (url, options = {}) => {
+    const method = options.method || 'GET';
+    calls.push([method, url]);
+    if (method === 'GET') return reply(200, inventory);
+    if (method === 'POST' && url.endsWith('/generations')) {
+      appended = JSON.parse(options.body).generation;
+      return reply(201, {});
+    }
+    throw new Error(`unexpected request ${method} ${url}`);
+  };
+
+  const result = await ensurePersonalRootVault({ personalRootSeed: ROOT_SEED, fetchImpl });
+  assert.deepEqual(result, { ready: true, created: true, reason: null });
+  assert.deepEqual(calls, [
+    ['GET', '/api/identity/vault-anchors'],
+    ['POST', '/api/identity/vault-anchors/personal-root-default/classes/'
+      + legacy.class_id + '/generations'],
+  ]);
+  assert.notEqual(appended.gen_id, legacy.generations[0].gen_id);
+  assert.notEqual(appended.sealing_public_key, legacy.generations[0].sealing_public_key);
+  assert.equal(await rootGenerationSigned(
+    { ...legacy, generations: [...legacy.generations, appended] }, ROOT_PUB), true);
+});
+
 test('warm-up uses decryption keys only', async () => {
   const handoffs = [];
+  const inventory = await signedPersonalInventory(ROOT_SEED, ROOT_PUB);
   const fetchImpl = async (url, options = {}) => {
-    if (url === '/api/identity/vault-anchors') return reply(200, {
-      anchors: [], classes: [{ governance: { form: 'root-reachable' } }],
-    });
+    if (url === '/api/identity/vault-anchors') return reply(200, inventory);
     if (url === '/api/identity/unlock/vault-keys' && options.method === 'POST') {
       handoffs.push(JSON.parse(options.body));
       return reply(200, { ok: true });

@@ -9,6 +9,7 @@ Settings/application layer, while this layer enforces confidentiality.
 from __future__ import annotations
 
 import secrets
+from dataclasses import replace
 
 from tools.network.idkit.enrollment import verified_provisioning_key
 
@@ -22,13 +23,17 @@ from .factors import (
 )
 from .password_wrap import PasswordWrapError, canonicalize_password_wrap
 from .policy_class import (
+    Generation,
+    PolicyClassRecord,
     create_class,
-    create_root_reachable_class,
     extend_class,
+    is_root_reachable,
     open_cek,
     revoke_factor,
     seal_cek,
+    verify_root_generation,
 )
+from .recipients import PERSONAL_ROOT_RECIPIENT
 from .store import VaultSecretRecord, VaultStore
 from .root_anchor import RootAnchorRecord
 
@@ -190,39 +195,52 @@ def create_policy_class(
     return record.class_id
 
 
-def create_root_policy_class(
-    store: VaultStore,
-    anchor_id: str,
-    *,
-    display_name: str,
-    created_at: str,
-) -> str:
-    """Create the default class inherited from the personal root's policy."""
-    anchor = store.get_root_anchor(anchor_id)
-    record = create_root_reachable_class(
-        anchor.published_recipient(),
-        display_name=display_name,
-        created_at=created_at,
-    )
-    store.put_class(record)
-    return record.class_id
+def _check_root_generation(record, gen, anchor: RootAnchorRecord, root_pub: str) -> None:
+    """*gen* is the canonical anchor-only generation of *record*, root-signed."""
+    if (
+        not is_root_reachable(record)
+        or record.governance["anchor_id"] != anchor.anchor_id
+        or anchor.recipient_kind != PERSONAL_ROOT_RECIPIENT
+    ):
+        raise VaultError("the class is not root-reachable through this personal anchor")
+    if anchor.root_pub != root_pub:
+        raise VaultError("root anchor belongs to a different personal root")
+    if (
+        len(gen.wraps) != 1
+        or gen.wraps[0].factor_id != anchor.anchor_id
+        or gen.wraps[0].factor_type != PERSONAL_ROOT_RECIPIENT
+        or gen.wraps[0].public_key != anchor.public_key
+    ):
+        raise VaultError("root-reachable generation must wrap only to its anchor")
+    verify_root_generation(record, gen, root_pub)
 
 
-def ensure_root_policy_class(
-    store: VaultStore,
-    anchor_id: str,
-    *,
-    display_name: str,
-    created_at: str,
+def enroll_root_policy_class(
+    store: VaultStore, anchor_id: str, value: dict, *, root_pub: str,
 ) -> str:
-    """Atomically create or reuse the one class inherited from an anchor."""
-    anchor = store.get_root_anchor(anchor_id)
-    candidate = create_root_reachable_class(
-        anchor.published_recipient(),
-        display_name=display_name,
-        created_at=created_at,
-    )
-    return store.put_root_class_once(candidate, anchor_id).class_id
+    """Store or reuse the one class a browser minted and root-signed for an anchor."""
+    record = PolicyClassRecord.from_dict(value)
+    if len(record.generations) != 1:
+        raise VaultError("a new root-reachable class has exactly one generation")
+    _check_root_generation(record, record.current(), store.get_root_anchor(anchor_id), root_pub)
+    return store.put_root_class_once(record, anchor_id).class_id
+
+
+def append_root_generation(
+    store: VaultStore, class_id: str, value: dict, *, root_pub: str,
+) -> PolicyClassRecord:
+    """Append a browser-minted, root-signed generation to a root-reachable class."""
+    record = store.get_class(class_id)
+    gen = Generation.from_dict(value)
+    if any(g.gen_id == gen.gen_id for g in record.generations):
+        raise VaultError("generation id already exists in this class")
+    if not record.governance:
+        raise VaultError("the class is not root-reachable")
+    successor = replace(record, generations=record.generations + (gen,))
+    anchor = store.get_root_anchor(record.governance["anchor_id"])
+    _check_root_generation(successor, gen, anchor, root_pub)
+    store.put_class(successor)
+    return successor
 
 
 def enroll_root_anchor(store: VaultStore, value: dict) -> RootAnchorRecord:

@@ -17,6 +17,7 @@ from tools.graph import settings_ops
 from tools.graph.db import GraphDB
 from tools.network.idkit import KeyPair
 from tools.vault import personal_object
+from tools.vault.testkit import signed_personal_root_inventory
 
 
 JS = r"""
@@ -26,9 +27,7 @@ const { wakeVault } = await import(input.module);
 let handoff;
 const fetchImpl = async (url, options = {}) => {
   const reply = value => ({ ok: true, status: 200, json: async () => value });
-  if (url === '/api/identity/vault-anchors') return reply({
-    anchors: [], classes: [{ governance: { form: 'root-reachable' } }],
-  });
+  if (url === '/api/identity/vault-anchors') return reply(input.inventory);
   if (url !== '/api/identity/unlock/vault-keys' || options.method !== 'POST') {
     throw Error('unexpected call: ' + (options.method || 'GET') + ' ' + url);
   }
@@ -78,7 +77,8 @@ def test_personal_signin_and_reload_without_a_ledger(tmp_path, monkeypatch):
     with TestClient(app) as client:
         result = subprocess.run(
             ["node", "--input-type=module", "-e", JS],
-            input=json.dumps({"module": module.as_uri(), "seed": root.private_hex}),
+            input=json.dumps({"module": module.as_uri(), "seed": root.private_hex,
+                             "inventory": signed_personal_root_inventory(root)}),
             capture_output=True, text=True, timeout=30,
         )
         assert result.returncode == 0, result.stderr

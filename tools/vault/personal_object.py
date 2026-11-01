@@ -216,8 +216,12 @@ def seal_revision(
     payload,
     policy_class,
     access: str | None = None,
+    root_pub: str | None = None,
 ) -> str:
     """Seal using public material only; no factor or warm key is consulted.
+
+    *root_pub* is the operator's personal root; a root-reachable class seals
+    only to a generation it signed (:func:`tools.vault.policy_class.seal_cek`).
 
     Every object this function seals is `secured` (the envelope tier is fixed
     below), so the body is `SECURED_BODY_SUITE` (ChaCha20-Poly1305) — the
@@ -248,6 +252,7 @@ def seal_revision(
             genesis_id=_GENESIS_ID,
             setting_name=object_id,
             required_policy=policy_class.policy,
+            root_pub=root_pub,
         )
     finally:
         content_key[:] = b"\x00" * len(content_key)

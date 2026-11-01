@@ -3,7 +3,10 @@
 import { deriveEncapsulationKeypair, importEd25519RootSigningKey } from './primitives.js';
 import { deriveKemSeed, buildPersonaKemCredential } from './founding.js';
 import { derivePersona } from './ledger-event.js';
-import { createRootAnchorEnvelope, resolveOrgPersonaAnchor } from './root-anchor.js';
+import {
+  createRootAnchorEnvelope, mintRootGeneration, mintRootReachableClass,
+  resolveOrgPersonaAnchor, rootGenerationSigned,
+} from './root-anchor.js';
 import { reportStepOutcome } from './step-report.js';
 
 const PERSONAL_ROOT_ANCHOR_ID = 'personal-root-default';
@@ -69,19 +72,31 @@ export async function prepareVault(rootSeed, prepared, audited, organizations = 
     } finally { kemSeed.fill(0); }
   }
   const inventory = prepared.inventory;
-  if (!rootReachableClass(inventory)) {
-    let anchor = inventory.anchors.find(a => a.anchor_id === PERSONAL_ROOT_ANCHOR_ID)
-      || inventory.anchors[0];
+  const existing = rootReachableClass(inventory);
+  // The root is open here and nowhere later: the class generation that every
+  // personal secured seal targets is minted and root-signed now (auto-hz14e).
+  if (!existing || !await rootGenerationSigned(existing, prepared.root_pub)) {
+    const openedRoot = { seed: rootSeed, rootPub: prepared.root_pub,
+      signingKey: await importEd25519RootSigningKey(rootSeed) };
+    let anchor = existing
+      ? inventory.anchors.find(a => a.anchor_id === existing.governance.anchor_id)
+      : inventory.anchors.find(a => a.anchor_id === PERSONAL_ROOT_ANCHOR_ID)
+        || inventory.anchors[0];
     if (!anchor) {
-      let signingKey = await importEd25519RootSigningKey(rootSeed);
-      try {
-        anchor = await createRootAnchorEnvelope({ seed: rootSeed, signingKey,
-          rootPub: prepared.root_pub }, { anchorId: PERSONAL_ROOT_ANCHOR_ID,
-          displayName: 'Personal root vault access', createdAt: new Date().toISOString() });
-        result.anchor = anchor;
-      } finally { signingKey = null; }
+      anchor = await createRootAnchorEnvelope(openedRoot, { anchorId: PERSONAL_ROOT_ANCHOR_ID,
+        displayName: 'Personal root vault access', createdAt: new Date().toISOString() });
+      result.anchor = anchor;
     }
     result.class_anchor_id = anchor.anchor_id;
+    if (existing) {
+      // A legacy unsigned class is never signed after the fact: append a fresh
+      // root-minted generation; old generations keep opening existing secrets.
+      result.root_generation = { class_id: existing.class_id,
+        generation: await mintRootGeneration(openedRoot, existing, anchor) };
+    } else {
+      result.root_class = await mintRootReachableClass(openedRoot, anchor,
+        { displayName: PERSONAL_ROOT_CLASS_NAME });
+    }
   }
   return result;
 }
@@ -100,9 +115,12 @@ export async function submitVault(prepared, fetchImpl = fetch) {
   for (const anchor of prepared.org_persona_anchors || []) {
     await post('/api/identity/vault-anchors', { anchor });
   }
-  if (prepared.class_anchor_id) await post(
-    '/api/identity/vault-anchors/' + encodeURIComponent(prepared.class_anchor_id) + '/classes',
-    { display_name: PERSONAL_ROOT_CLASS_NAME });
+  const classes = prepared.class_anchor_id && '/api/identity/vault-anchors/'
+    + encodeURIComponent(prepared.class_anchor_id) + '/classes';
+  if (prepared.root_class) await post(classes, { policy_class: prepared.root_class });
+  if (prepared.root_generation) await post(classes + '/'
+    + encodeURIComponent(prepared.root_generation.class_id) + '/generations',
+  { generation: prepared.root_generation.generation });
   return await post('/api/identity/unlock/vault-keys', prepared.keys);
 }
 
@@ -143,13 +161,13 @@ export async function ensurePersonalRootVault({
   if (!response.ok) {
     return { ready: false, created: false, reason: `anchor-inventory-${response.status}` };
   }
-  if (rootReachableClass(inventory)) {
+  const existing = rootReachableClass(inventory);
+  let anchor = (inventory.anchors || []).find((item) => item?.anchor_id === (
+    existing ? existing.governance.anchor_id : PERSONAL_ROOT_ANCHOR_ID
+  )) || (existing ? null : (inventory.anchors || [])[0]) || null;
+  if (existing && anchor && await rootGenerationSigned(existing, anchor.root_pub)) {
     return { ready: true, created: false, reason: null };
   }
-
-  let anchor = (inventory.anchors || []).find(
-    (item) => item?.anchor_id === PERSONAL_ROOT_ANCHOR_ID,
-  ) || (inventory.anchors || [])[0] || null;
 
   if (!anchor) {
     const personalResponse = await fetchImpl('/api/identity/personal', {
@@ -198,15 +216,28 @@ export async function ensurePersonalRootVault({
     }
   }
 
-  const minted = await fetchImpl(
-    `/api/identity/vault-anchors/${encodeURIComponent(anchor.anchor_id)}/classes`,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      credentials: 'same-origin',
-      body: JSON.stringify({ display_name: PERSONAL_ROOT_CLASS_NAME }),
-    },
-  );
+  const openedRoot = { signingKey: await importEd25519RootSigningKey(personalRootSeed) };
+  const classes = `/api/identity/vault-anchors/${encodeURIComponent(anchor.anchor_id)}/classes`;
+  const postJson = (url, payload) => fetchImpl(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    credentials: 'same-origin',
+    body: JSON.stringify(payload),
+  });
+  if (existing) {
+    // Legacy unsigned class: append a root-signed generation (auto-hz14e).
+    const appended = await postJson(
+      `${classes}/${encodeURIComponent(existing.class_id)}/generations`,
+      { generation: await mintRootGeneration(openedRoot, existing, anchor) },
+    );
+    if (!appended.ok) {
+      return { ready: false, created: false, reason: `root-generation-${appended.status}` };
+    }
+    return { ready: true, created: true, reason: null };
+  }
+  const minted = await postJson(classes, { policy_class: await mintRootReachableClass(
+    openedRoot, anchor, { displayName: PERSONAL_ROOT_CLASS_NAME, createdAt: new Date(now).toISOString() },
+  ) });
   if (!minted.ok) {
     ({ response, inventory } = await rootAnchorInventory(fetchImpl));
     if (!response.ok || !rootReachableClass(inventory, anchor.anchor_id)) {

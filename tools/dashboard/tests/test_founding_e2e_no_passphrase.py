@@ -34,6 +34,7 @@ from tools.graph.schemas.network_identity import (
     ORG_ROOT_ARMOR_PURPOSE,
 )
 from tools.network.idkit.keys import KeyPair
+from tools.vault.testkit import signed_personal_root_inventory
 from tools.network.idkit.sealing import derive_encapsulation_keypair
 from tools.network.idkit.sealing import open as seal_open
 from tools.network.ledger.store import LedgerStore, org_ledger_db_path
@@ -128,6 +129,8 @@ def live(tmp_path, monkeypatch):
     # The operator's personal identity, derived from the seed the browser
     # unlocks: its root and the audited recipient the preparation seals to.
     root_pub = KeyPair.from_private_hex(PERSONAL_ROOT_SEED.hex()).public_hex
+    personal_inventory = signed_personal_root_inventory(
+        KeyPair.from_private_hex(PERSONAL_ROOT_SEED.hex()))
     _, audited_public = derive_delegate_audited_recipient(PERSONAL_ROOT_SEED)
     with VaultStore(_scoped_db(VAULT_POLICY_CLASS_SET_ID, None)) as store:
         store.put_delegate_audited_recipient(audited_public)
@@ -135,8 +138,7 @@ def live(tmp_path, monkeypatch):
                         lambda: SimpleNamespace(payload={"root_pub": root_pub}))
     # Personal policy inventory, fleet runtime and serving certificates are
     # outside the founding sequence.
-    monkeypatch.setattr(vault_routes, "root_anchor_inventory", lambda: {
-        "anchors": [], "classes": [{"governance": {"form": "root-reachable"}}]})
+    monkeypatch.setattr(vault_routes, "root_anchor_inventory", lambda: personal_inventory)
     monkeypatch.setattr(fleet_enrollment_routes, "runtime_preparation",
                         lambda: JSONResponse({"enabled": False}))
     monkeypatch.setattr(fleet_enrollment_routes, "_local_completion_state",
@@ -154,9 +156,7 @@ def live(tmp_path, monkeypatch):
         return JSONResponse({"anchor": anchor.to_dict()}, status_code=201)
 
     async def existing_personal_class(request):
-        return JSONResponse({"anchors": [], "classes": [{
-            "governance": {"form": "root-reachable"},
-        }]})
+        return JSONResponse(personal_inventory)
 
     async def reported(request):
         return JSONResponse({"ok": True})

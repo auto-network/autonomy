@@ -27,6 +27,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
+import { signedPersonalInventory } from '../static/js/ceremony/tests/signed-inventory.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const { JSDOM } = createRequire(import.meta.url)('jsdom');
@@ -124,7 +125,7 @@ async function router(url, opts) {
     const pair = await deriveEncapsulationKeypair(SERVER.rootSeed,
       'autonomy/vault/delegate-audited-recipient/v1');
     const payload = { vault: { root_pub: SERVER.rootPub,
-      inventory: { anchors: [], classes: [{ governance: { form: 'root-reachable' } }] } },
+      inventory: await signedPersonalInventory(SERVER.rootSeed, SERVER.rootPub) },
       organizations: [], runtime: { enabled: false }, completion: null, personal_serve: {} };
     if (SERVER.preparationFailure === 'vault') payload.vault = { error: 'recovery-unavailable' };
     if (SERVER.preparationFailure === 'runtime') payload.runtime = { error: 'runtime-status-unreadable' };

@@ -62,6 +62,7 @@ from dataclasses import dataclass, replace
 
 
 from tools.network.idkit.canonical import canonical_json
+from tools.network.idkit.keys import KeyPair, verify_signature
 from tools.network.idkit.sealing import (
     SealingError,
     derive_encapsulation_keypair,
@@ -123,6 +124,10 @@ ROLE_B = "b"  # passkey  share of a `both` split
 _BOTH_ROLE_TYPE = {PASSWORD: ROLE_A, PASSKEY: ROLE_B}
 
 _CLASS_KEY_LEN = 32
+#: Ed25519 domain under which the personal root signs a root-reachable
+#: generation (bead auto-hz14e). The class row syncs last-writer-wins, so the
+#: signature, not the row, is what says the root minted this sealing key.
+GENERATION_ROOT_SIGN_DOMAIN = b"autonomy/vault-policy-class-generation/v1\n"
 ROOT_REACHABLE_FORM = "root-reachable"
 ROOT_GOVERNANCE_VERSION = 1
 
@@ -165,11 +170,14 @@ class Generation:
     gen_id: str
     wraps: tuple[Wrap, ...]
     sealing_public_key: str | None = None
+    root_signature: str | None = None
 
     def to_dict(self) -> dict:
         result = {"gen_id": self.gen_id, "wraps": [w.to_dict() for w in self.wraps]}
         if self.sealing_public_key is not None:
             result["sealing_public_key"] = self.sealing_public_key
+        if self.root_signature is not None:
+            result["root_signature"] = self.root_signature
         return result
 
     @classmethod
@@ -184,10 +192,14 @@ class Generation:
                 raise PolicyClassError(
                     "generation sealing_public_key must be 64 lowercase hex characters"
                 )
+            root_signature = d.get("root_signature")
+            if root_signature is not None and not isinstance(root_signature, str):
+                raise PolicyClassError("generation root_signature must be a hex string")
             return cls(
                 d["gen_id"],
                 tuple(Wrap.from_dict(w) for w in d["wraps"]),
                 sealing_public_key,
+                root_signature,
             )
         except PolicyClassError:
             raise
@@ -326,6 +338,36 @@ def is_root_reachable(record: PolicyClassRecord) -> bool:
         record.governance
         and record.governance.get("form") == ROOT_REACHABLE_FORM
     )
+
+
+def generation_signing_bytes(record: PolicyClassRecord, gen: Generation) -> bytes:
+    """What the personal root signs for *gen*: everything a sealer trusts."""
+    return GENERATION_ROOT_SIGN_DOMAIN + canonical_json({
+        "class_id": record.class_id,
+        "policy": record.policy,
+        "governance": record.governance,
+        "gen_id": gen.gen_id,
+        "sealing_public_key": gen.sealing_public_key,
+        "wraps": [w.to_dict() for w in gen.wraps],
+    })
+
+
+def verify_root_generation(
+    record: PolicyClassRecord, gen: Generation, root_pub: str
+) -> None:
+    """Refuse *gen* unless the personal root *root_pub* signed it."""
+    if not gen.root_signature:
+        raise PolicyClassError(
+            f"generation {gen.gen_id!r} of class {record.class_id!r} is not "
+            "signed by the personal root; unlock to re-sign the personal vault class"
+        )
+    try:
+        verify_signature(root_pub, gen.root_signature, generation_signing_bytes(record, gen))
+    except Exception as exc:
+        raise PolicyClassError(
+            f"generation {gen.gen_id!r} of class {record.class_id!r} is not "
+            "signed by the personal root"
+        ) from exc
 
 
 def _wrap_purpose(class_id: str, gen_id: str, policy: str, role: str) -> str:
@@ -568,11 +610,14 @@ def create_root_reachable_class(
     display_name: str,
     class_id: str | None = None,
     created_at: str,
+    root: KeyPair,
 ) -> PolicyClassRecord:
     """Mint the default personal class behind one stable root anchor.
 
     The class record names no password or passkey.  The root armor owns that
     policy; this class has one public recipient reached after the root opens.
+    The opened *root* signs the generation (Python reference; the ceremonies
+    mint it in the browser, root-anchor.js ``mintRootReachableClass``).
     """
     if anchor.recipient_kind != PERSONAL_ROOT_RECIPIENT:
         raise PolicyClassError("a root-reachable class requires a root anchor")
@@ -587,13 +632,16 @@ def create_root_reachable_class(
     _, sealing_public_key = derive_encapsulation_keypair(
         class_key, _class_seal_key_purpose(class_id, gen_id),
     )
-    return PolicyClassRecord(
+    record = PolicyClassRecord(
         class_id,
         policy,
         (Generation(gen_id, (wrap,), sealing_public_key),),
         created_at,
         governance,
     )
+    gen = record.current()
+    signed = replace(gen, root_signature=root.sign_hex(generation_signing_bytes(record, gen)))
+    return replace(record, generations=(signed,))
 
 
 # ── open ─────────────────────────────────────────────────────────────────
@@ -738,6 +786,7 @@ def seal_cek(
     genesis_id: str,
     setting_name: str,
     required_policy: str,
+    root_pub: str | None = None,
 ) -> dict:
     """Seal a setting's *cek* under the class's CURRENT generation.
 
@@ -748,11 +797,19 @@ def seal_cek(
     naming setting demands; it must equal the class's policy, else
     :class:`PolicyMismatchError` — this stops a setting from being sealed under a
     class with a weaker factor set than it requires.
+
+    A root-reachable class seals only to a current generation the personal
+    root *root_pub* signed: its row syncs last-writer-wins, so any fleet
+    machine can append a generation keyed by a class key it chose.
     """
     _check_policy_match(record, required_policy)
     if not isinstance(cek, (bytes, bytearray)) or not cek:
         raise PolicyClassError("cek must be non-empty bytes")
     gen = record.current()
+    if is_root_reachable(record):
+        if not root_pub:
+            raise PolicyClassError("sealing to a root-reachable class needs the personal root")
+        verify_root_generation(record, gen, root_pub)
     if gen.sealing_public_key is None:
         raise PolicyClassError(
             "current generation has no public sealing key; append a public-sealing generation"

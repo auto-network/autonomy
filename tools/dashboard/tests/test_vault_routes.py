@@ -11,7 +11,12 @@ from tools.dashboard.api_auth import ApiPrincipal, ApiPrincipalKind
 from tools.vault.factors import create_password_factor
 from tools.network.idkit.keys import KeyPair
 from tools.vault.root_anchor import create_org_persona_anchor, create_root_anchor
-from tools.vault.policy_class import create_root_reachable_class
+from tools.vault.policy_class import (
+    PolicyClassRecord,
+    create_root_reachable_class,
+    verify_root_generation,
+)
+from tools.vault.recipients import PERSONAL_ROOT_RECIPIENT, PublishedRecipient
 from tools.vault.store import VaultStore
 
 
@@ -119,14 +124,21 @@ def test_root_signed_anchor_enrolls_then_mints_a_root_reachable_class(
             "/api/identity/vault-anchors", json={"anchor": anchor.to_dict()},
         )
         assert enrolled.status_code == 201, enrolled.text
-        minted = client.post(
-            f"/api/identity/vault-anchors/{anchor.anchor_id}/classes",
-            json={"display_name": "Personal root vault"},
-        )
+        classes = f"/api/identity/vault-anchors/{anchor.anchor_id}/classes"
+        # The server mints nothing: a bare name, an unsigned class and a class
+        # signed by another root are all refused before persistence.
+        assert client.post(classes, json={"display_name": "Personal root vault"}
+                           ).status_code == 400
+        for signer in (None, KeyPair.generate()):
+            bad = _signed_class(anchor, signer or root)
+            if signer is None:
+                bad["generations"][0].pop("root_signature")
+            refused = client.post(classes, json={"policy_class": bad})
+            assert refused.status_code == 400, refused.text
+        minted = client.post(classes, json={"policy_class": _signed_class(anchor, root)})
         assert minted.status_code == 201, minted.text
         minted_again = client.post(
-            f"/api/identity/vault-anchors/{anchor.anchor_id}/classes",
-            json={"display_name": "Personal root vault"},
+            classes, json={"policy_class": _signed_class(anchor, root)},
         )
         assert minted_again.status_code == 200, minted_again.text
         inventory = client.get("/api/identity/vault-anchors")
@@ -145,6 +157,55 @@ def test_root_signed_anchor_enrolls_then_mints_a_root_reachable_class(
     assert policy_class["generations"][0]["wraps"][0]["factor_type"] == (
         "personal-root-anchor"
     )
+
+
+def _signed_class(anchor, root, recipient=None) -> dict:
+    return create_root_reachable_class(
+        recipient or anchor.published_recipient(),
+        display_name="Personal root vault",
+        created_at="2026-08-24T00:00:01Z",
+        root=root,
+    ).to_dict()
+
+
+def test_legacy_unsigned_root_class_appends_only_a_root_signed_generation(
+    monkeypatch, tmp_path,
+):
+    path = tmp_path / "vault.db"
+    root = KeyPair.generate()
+    anchor, _seed = create_root_anchor(
+        root, anchor_id="personal-default",
+        display_name="Personal root vault access", created_at="2026-08-24T00:00:00Z",
+    )
+    legacy = _signed_class(anchor, root)
+    legacy["generations"][0].pop("root_signature")
+    with VaultStore(path) as store:
+        store.put_root_anchor(anchor)
+        store.put_class(PolicyClassRecord.from_dict(legacy))
+
+    def generation(signer):
+        # Same class_id and governance: a generation signed for the legacy class.
+        return create_root_reachable_class(
+            anchor.published_recipient(), display_name="Personal root vault",
+            created_at="t", class_id=legacy["class_id"], root=signer,
+        ).current().to_dict()
+
+    monkeypatch.setattr(vault_routes, "_store", lambda: VaultStore(path))
+    monkeypatch.setattr(vault_routes, "_guard", lambda request: None)
+    monkeypatch.setattr(vault_routes, "_personal_root_pub", lambda: root.public_hex)
+    url = (f"/api/identity/vault-anchors/{anchor.anchor_id}/classes/"
+           f"{legacy['class_id']}/generations")
+    with TestClient(Starlette(routes=vault_routes.ROUTES)) as client:
+        foreign = client.post(url, json={"generation": generation(KeyPair.generate())})
+        appended = client.post(url, json={"generation": generation(root)})
+
+    assert foreign.status_code == 400, foreign.text
+    assert appended.status_code == 201, appended.text
+    with VaultStore(path) as store:
+        record = store.get_class(legacy["class_id"])
+    assert len(record.generations) == 2
+    assert record.generations[0].to_dict() == legacy["generations"][0]
+    verify_root_generation(record, record.current(), root.public_hex)
 
 
 def test_anchor_from_another_root_is_refused_before_persistence(monkeypatch, tmp_path):
@@ -205,7 +266,9 @@ def test_org_persona_anchor_enrolls_beside_the_personal_one_and_is_listed_apart(
         # A root class is never minted to an ORG persona recipient.
         org_class = client.post(
             f"/api/identity/vault-anchors/{org_anchor.anchor_id}/classes",
-            json={"display_name": "not a personal class"},
+            json={"policy_class": _signed_class(org_anchor, root, PublishedRecipient(
+                org_anchor.anchor_id, PERSONAL_ROOT_RECIPIENT, org_anchor.public_key,
+            ))},
         )
         inventory = client.get("/api/identity/vault-anchors").json()
 
@@ -231,6 +294,7 @@ def test_personal_setting_route_pins_write_to_personal_and_never_echoes_value(
         anchor.published_recipient(),
         display_name="Personal root vault",
         created_at="2026-08-24T00:01:00Z",
+        root=root,
     )
     with VaultStore(path) as store:
         store.put_root_anchor(anchor)
@@ -296,6 +360,7 @@ def test_org_bearer_is_confined_to_its_derived_credential_namespace(
         anchor.published_recipient(),
         display_name="Personal root vault",
         created_at="2026-08-24T00:01:00Z",
+        root=root,
     )
     with VaultStore(path) as store:
         store.put_root_anchor(anchor)
@@ -442,6 +507,7 @@ def test_personal_setting_route_failure_never_echoes_value(monkeypatch, tmp_path
         anchor.published_recipient(),
         display_name="Personal root vault",
         created_at="2026-08-24T00:01:00Z",
+        root=root,
     )
     with VaultStore(path) as store:
         store.put_root_anchor(anchor)
