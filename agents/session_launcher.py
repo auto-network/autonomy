@@ -176,11 +176,13 @@ def fetch_origin_repos(repos, org: str | None) -> tuple[str, ...]:
     return tuple(out)
 
 
-def github_redirect_env(repos) -> dict[str, str]:
+def github_redirect_env(repos, alias_hosts=()) -> dict[str, str]:
     """Session git configuration, as environment (GIT_CONFIG_COUNT/KEY/VALUE),
     sending the workspace's own GitHub repositories (``owner/name`` slugs) to
     git-remote-autonomy-dashboard in cap-bin, which fails at once naming
-    fetch-origin and push-signed (auto-cn88i). Every other GitHub URL keeps
+    fetch-origin and push-signed (auto-cn88i). ``alias_hosts`` are the
+    workspace's github-* ssh-config alias hosts (wm.github_host); their SSH
+    forms are redirected like github.com's. Every other GitHub URL keeps
     working: ``insteadOf`` matches prefixes, so a declared ``acme/app`` also
     catches ``acme/app-other``; the base keeps the URL verbatim and the helper
     passes any https URL that is not in AUTONOMY_FETCH_ORIGIN_REPOS on to git's own
@@ -191,9 +193,11 @@ def github_redirect_env(repos) -> dict[str, str]:
     if not slugs:
         return {}
     env = {"AUTONOMY_FETCH_ORIGIN_REPOS": " ".join(slugs)}
+    prefixes = ["https://github.com/"] + [
+        p for h in ["github.com", *sorted(set(alias_hosts))] for p in (f"git@{h}:", f"ssh://git@{h}/")]
     i = 0
     for slug in slugs:
-        for prefix in ("https://github.com/", "git@github.com:", "ssh://git@github.com/"):
+        for prefix in prefixes:
             env[f"GIT_CONFIG_KEY_{i}"] = f"url.autonomy-dashboard::{prefix}{slug}.insteadOf"
             env[f"GIT_CONFIG_VALUE_{i}"] = f"{prefix}{slug}"
             i += 1
@@ -2431,6 +2435,7 @@ def launch_session(
     account_org: str | None = None,
     initial_message: str | None = None,
     github_repos: tuple = (),
+    github_alias_hosts: tuple = (),
 ) -> str | None:
     """Launch an agent container session.
 
@@ -2457,6 +2462,8 @@ def launch_session(
         extra_env: Additional environment variables {key: value}.
         github_repos: The workspace's GitHub repositories (``owner/name``);
             git in the session sends them to fetch-origin/push-signed.
+        github_alias_hosts: The workspace's github-* ssh-config alias hosts,
+            whose SSH URLs git in the session sends there too.
         output_dir: Pre-created output directory. If None, a new directory under
                     data/agent-runs/ is created using name + UTC timestamp.
         model: Optional model id to pass to the selected harness. When omitted,
@@ -3103,7 +3110,7 @@ def launch_session(
     for k, v in shim_env.items():
         cmd.extend(["-e", f"{k}={v}"])
     if shim_env and github_via_dashboard:
-        for k, v in github_redirect_env(github_repos).items():
+        for k, v in github_redirect_env(github_repos, github_alias_hosts).items():
             cmd.extend(["-e", f"{k}={v}"])
 
     cmd.extend(["-w", working_dir])

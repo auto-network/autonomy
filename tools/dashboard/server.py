@@ -85,6 +85,7 @@ from agents import workspace_settings
 from agents.primer_renderer import render_workspace_primer
 from agents.workspace_manager import (
     GitFileChange,
+    github_host,
     RebaseRequiredError,
     WORKTREES_DIR,
     WorktreeCommit,
@@ -10457,6 +10458,9 @@ def _run_project_session_start(job: LifecycleJob, writer: SessionLifecycleStateW
             selection_out=selection,
             github_repos=fetch_origin_repos(getattr(proj, "repos", ()),
                                             getattr(proj, "graph_project", None)),
+            github_alias_hosts=tuple({
+                r.host for r in getattr(proj, "repos", ())
+                if github_host(r.host or "") and r.host.lower() != "github.com"}),
         )
         carried = None
         if selection:

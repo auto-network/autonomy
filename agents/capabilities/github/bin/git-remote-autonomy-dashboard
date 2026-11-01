@@ -2,7 +2,8 @@
 # git remote helper for the workspace's own GitHub repositories in a session
 # that holds no GitHub credential (auto-cn88i). The launcher rewrites each
 # declared repository's https://github.com/, git@github.com: and
-# ssh://git@github.com/ URL to "autonomy-dashboard::<the same URL>" through
+# ssh://git@github.com/ URL, and the git@ and ssh:// URLs of a github-* alias
+# host, to "autonomy-dashboard::<the same URL>" through
 # url.<base>.insteadOf in the session's environment, so git fetch, pull, push
 # and ls-remote of those repositories land here and stop at once with the
 # commands that do work. insteadOf matches prefixes, so a declared acme/app
@@ -10,8 +11,10 @@
 # handed to git's own https transport unchanged.
 url=$2
 path=${url#https://github.com/}
-path=${path#ssh://git@github.com/}
-path=${path#git@github.com:}
+case $path in
+    ssh://git@github.com/*|ssh://git@github-*/*) path=${path#ssh://git@*/} ;;
+    git@github.com:*|git@github-*:*) path=${path#git@*:} ;;
+esac
 path=${path%/}
 path=${path%.git}
 want=$(printf '%s' "$path" | tr 'A-Z' 'a-z')

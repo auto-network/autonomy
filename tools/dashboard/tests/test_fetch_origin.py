@@ -194,9 +194,10 @@ def test_refusals_fetch_nothing(w, case):
 REDIRECT = github_redirect_env(("acme/app",))
 
 
-def _session_git(cwd, *args, path_dir: Path = GITHUB_BIN, trace: bool = False):
+def _session_git(cwd, *args, path_dir: Path = GITHUB_BIN, trace: bool = False,
+                 redirect: dict = REDIRECT):
     """git as a session runs it: the launcher's redirect env, cap-bin on PATH."""
-    env = {**ENV, **REDIRECT, "PATH": f"{path_dir}:{os.environ['PATH']}",
+    env = {**ENV, **redirect, "PATH": f"{path_dir}:{os.environ['PATH']}",
            "GIT_TERMINAL_PROMPT": "0", **({"GIT_TRACE": "1"} if trace else {})}
     return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True,
                           env=env, timeout=20)
@@ -210,6 +211,19 @@ def _session_git(cwd, *args, path_dir: Path = GITHUB_BIN, trace: bool = False):
 def test_session_git_to_the_workspace_repo_fails_naming_the_commands(w, url, cmd):
     git(w.clone, "remote", "set-url", "origin", url)
     p = _session_git(w.wt, *cmd)
+    assert p.returncode != 0
+    assert "fetch-origin" in p.stderr and "push-signed" in p.stderr
+    assert url in p.stderr
+
+
+@pytest.mark.parametrize("url", ["git@github-autonomy:acme/app.git",
+                                 "ssh://git@github-autonomy/acme/app.git"])
+def test_session_git_to_an_alias_origin_fails_naming_the_commands(w, url):
+    """A github-* ssh-config alias origin is GitHub (coordinator ruling P2 = A,
+    2026-11-01): the session's plain git fetch gets the same redirect."""
+    git(w.clone, "remote", "set-url", "origin", url)
+    p = _session_git(w.wt, "fetch", "origin",
+                     redirect=github_redirect_env(("acme/app",), ("github-autonomy",)))
     assert p.returncode != 0
     assert "fetch-origin" in p.stderr and "push-signed" in p.stderr
     assert url in p.stderr
@@ -239,3 +253,21 @@ def test_redirect_is_session_environment_only(w):
     git(w.clone, "fetch", "-q", "origin")
     # and the same git in the session reaches non-GitHub remotes as before
     assert _session_git(w.wt, "fetch", "-q", "origin").returncode == 0
+
+
+def test_the_remote_helper_treats_only_github_hosts_as_github(tmp_path):
+    """git-remote-autonomy-dashboard matches github.com and github-* ssh aliases
+    (P2 = A, 2026-11-01), not any SSH host: a declared slug on another host is
+    not given the GitHub message."""
+    helper = Path(__file__).resolve().parents[3] / "agents/capabilities/github/bin/git-remote-autonomy-dashboard"
+    env = {"PATH": os.environ["PATH"], "AUTONOMY_FETCH_ORIGIN_REPOS": "acme/app"}
+
+    def stderr(url):
+        return subprocess.Popen(["bash", str(helper), "origin", url], env=env, cwd=tmp_path,
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.PIPE, text=True).communicate()[1]
+
+    for url in ("git@github.com:acme/app.git", "ssh://git@github-autonomy/acme/app",
+                "git@github-autonomy:acme/app.git"):
+        assert "fetch-origin" in stderr(url), url
+    assert "fetch-origin" not in stderr("git@gitlab.example.com:acme/app.git")
