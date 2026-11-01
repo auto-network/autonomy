@@ -960,6 +960,9 @@ async def post_join_outcome(request: Request) -> JSONResponse:
     if _mock_mode():
         return JSONResponse({"ok": False, "error": "mock dashboard installs no organizations"},
                             status_code=502)
+    refused = require_global_api_authority(request)   # installing an org is the operator's (N9)
+    if refused is not None:
+        return refused
     try:
         body = await request.json()
     except Exception:
