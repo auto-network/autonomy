@@ -1385,9 +1385,12 @@ def _strip_absent_vault_fields(d: dict) -> dict:
     from an ordinary one. Both hold exactly when the two fields are absent
     rather than present-and-null.
     """
-    for name in ("vault_error", "sealed_content_key", "vault_access"):
+    for name in ("vault_error", "sealed_content_key"):
         if d.get(name) is None:
             d.pop(name, None)
+    # The release checks read access in process; no read surface carries it
+    # (auto-r2lpw.12), so a secret that opened stays indistinguishable.
+    d.pop("vault_access", None)
     return d
 
 

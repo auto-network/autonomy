@@ -18,6 +18,7 @@ from .registry import (
     append_only_log,
     field,
     home,
+    publication_band,
     signer,
 )
 
@@ -25,7 +26,26 @@ CLASS_GENERATION_SET_ID = "autonomy.org.vault.class-generation"
 CLASS_GENERATION_REVISION = 1
 
 
+SYNOPSIS = {
+    "summary": (
+        "One secured-layer generation of an organization audience (the "
+        "organization, or a secret group): a class key wrapped to each "
+        "member's ORG persona class recipient, persona-signed, holding no "
+        "secret."
+    ),
+    "nouns": [
+        "secured layer", "class generation", "policy class", "audience",
+        "secret group", "cycle", "extend",
+    ],
+    "related_set_ids": [
+        "autonomy.org.vault.audited#1",
+        "autonomy.vault.policy-class#1",
+    ],
+}
+
+
 @home("organization")
+@publication_band(max="raw")
 @append_only_log(strict=True, key="audience:gen_id")
 @signer("persona")
 class OrgClassGenerationV1(SettingSchema):
