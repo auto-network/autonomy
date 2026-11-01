@@ -13,7 +13,6 @@ async function request(url, body) {
   if (!response.ok) {
     const error = new Error((value && value.error) || 'The request could not be completed.');
     error.reason = value && value.reason;
-    error.status = response.status;
     throw error;
   }
   return value || {};

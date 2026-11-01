@@ -449,9 +449,11 @@ def _plan_group(context: ApprovalPlanningContext, body: Mapping[str, Any]) -> Ap
     if op == "charter":
         if set(group) - {"op", "name", "description", "admins", "members"}:
             raise ApprovalRequestRefused("a charter carries name, description, admins and members")
-        name = _clean_text(group.get("name"), label="group name", maximum=128)
+        name = group.get("name")
+        if not isinstance(name, str) or not name.strip():
+            raise ApprovalRequestRefused("vault_seal group name must be a non-empty string")
         description = group.get("description", "")
-        if not isinstance(description, str) or len(description) > MAX_DESCRIPTION_CHARS:
+        if not isinstance(description, str):
             raise ApprovalRequestRefused("vault_seal group description must be a string")
         frozen = {"op": op, "org": org, "name": name, "description": description,
                   "admins": _personas(group.get("admins"), label="admins", minimum=1),

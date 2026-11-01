@@ -53,31 +53,23 @@ export async function signGroupRecord(record, op, signingKey) {
 }
 
 /**
- * Sign the frozen group event and hand the ledger event to `post`
- * (the deposit route), re-signing on a 409 when the ledger advanced.
- * `frozen` is the deposit's `sign_group` answer; `seed` the unlocked root.
+ * Sign the frozen group event at the current heads and hand the ledger event
+ * to `post` (the deposit route). `frozen` is the deposit's `sign_group`
+ * answer; `seed` the unlocked root.
  */
-export async function signedGroupDeposit(frozen, seed, { post, fetchImpl = fetch, attempts = 3 }) {
+export async function signedGroupDeposit(frozen, seed, { post, fetchImpl = fetch }) {
   const persona = await derivePersona(seed, frozen.genesis_id);
   const hlc = [Date.now(), 0];
   const signed = await signGroupRecord(groupRecord(frozen, persona.publicHex, hlc),
     frozen.op, persona.signingKey);
   const payload = { type: EVENT_TYPES[frozen.op], record: signed };
-  for (let attempt = 0; attempt < attempts; attempt += 1) {
-    const response = await fetchImpl(
-      '/api/network/ledger/heads?org=' + encodeURIComponent(frozen.org),
-      { headers: { Accept: 'application/json' } });
-    const heads = await response.json();
-    if (!response.ok) throw new Error(heads.error || 'The ledger heads could not be read.');
-    const event = await signEvent(buildEvent({
-      authorKey: persona.publicHex, parents: heads.heads, hlc, payload,
-    }), persona.signingKey);
-    try {
-      return await post({ event: canonicalJson(event) });
-    } catch (error) {
-      if (error.status === 409 && attempt < attempts - 1) continue;
-      throw error;
-    }
-  }
-  throw new Error('the authority ledger kept advancing; try again');
+  const response = await fetchImpl(
+    '/api/network/ledger/heads?org=' + encodeURIComponent(frozen.org),
+    { headers: { Accept: 'application/json' } });
+  const heads = await response.json();
+  if (!response.ok) throw new Error(heads.error || 'The ledger heads could not be read.');
+  const event = await signEvent(buildEvent({
+    authorKey: persona.publicHex, parents: heads.heads, hlc, payload,
+  }), persona.signingKey);
+  return post({ event: canonicalJson(event) });
 }
