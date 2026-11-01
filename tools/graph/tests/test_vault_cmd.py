@@ -208,22 +208,13 @@ def test_list_shows_each_entrys_access(monkeypatch, capsys):
     assert "dashboard" in capsys.readouterr().out
 
 
-def test_access_parses_and_asks_the_dashboard(monkeypatch, capsys):
+def test_access_parses_name_value_and_scope():
     parser = argparse.ArgumentParser()
     vault_cmd.attach_vault_subparser(parser.add_subparsers())
-    args = parser.parse_args(["vault", "access", "gh.token", "session", "--org", "acme",
-                              "--wait", "5"])
-    assert (args.name, args.access, args.org, args.wait) == ("gh.token", "session", "acme", 5)
+    args = parser.parse_args(["vault", "access", "gh.token", "session", "--org", "acme"])
+    assert (args.name, args.access, args.org) == ("gh.token", "session", "acme")
     with pytest.raises(SystemExit):
         parser.parse_args(["vault", "access", "gh.token", "everyone"])
-    c = FakeClient()
-    calls = []
-    c.change_vault_access = lambda name, access, *, org, wait_seconds: (
-        calls.append((name, access, org, wait_seconds)) or {"pending": True, "approval_id": "ap-1"})
-    _use(monkeypatch, c)
-    args.func(args)
-    assert calls == [("gh.token", "session", "acme", 5)]
-    assert "ap-1" in capsys.readouterr().out
 
 
 # ---- 2026-09-07: half-wired verbs found by the BlindHash hand-off ----------

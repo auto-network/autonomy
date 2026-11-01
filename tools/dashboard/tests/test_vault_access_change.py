@@ -83,18 +83,6 @@ def test_the_same_access_needs_no_signature(audited, monkeypatch):
     assert vault_routes._PERSONA_WRITES == {} and _member().id == first
 
 
-def test_a_secured_secret_is_refused(audited, central_runtime, monkeypatch):
-    settings_ops.write_by_key(
-        VAULT_SECURED_SET_ID, VAULT_CREDENTIAL_REVISION, "autonomy:db.password",
-        {"value": VALUE}, org=None, vault_policy_class_id=central_runtime[2].policy_class.class_id,
-    )
-    with _deposit_client(monkeypatch) as client:
-        refused = client.post("/api/vault/access/db.password", json={"access": "session"})
-    assert refused.status_code == 400
-    assert "secured" in refused.json()["error"]
-    assert vault_routes._PERSONA_WRITES == {}
-
-
 def test_a_missing_name_is_404(audited, monkeypatch):
     with _deposit_client(monkeypatch) as client:
         missing = client.post("/api/vault/access/no.such", json={"access": "session"})

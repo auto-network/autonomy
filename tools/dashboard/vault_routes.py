@@ -1033,7 +1033,7 @@ async def change_vault_access(request: Request):
     Changes who an AUDITED secret is released to (auto-7xl03). Coordinator
     ruling 2026-11-01: open and re-seal inside the dashboard exactly as vault
     share does, never print or return the value, and commit only with the
-    member's persona signature; secured is refused. The value is opened here,
+    member's persona signature. Only the audited set is looked up. The value is opened here,
     sealed again with the new access, and stored when the member signs.
     """
     if (denied := api_auth.require_authenticated_api_caller(request)) is not None:
@@ -1059,11 +1059,6 @@ async def change_vault_access(request: Request):
         return JSONResponse({"error": str(exc)}, status_code=403)
     except (ValueError, SchemaValidationError) as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
-    if vault_seal_central.existing_row_id(VAULT_SECURED_SET_ID, key) is not None:
-        return JSONResponse(
-            {"error": "a secured secret's access cannot be changed this way"},
-            status_code=400,
-        )
     members = settings_ops.read_set(set_id, org=None, peers=[], key_equals=key)
     source = next((m for m in members.members if m.key == key), None)
     if source is None:

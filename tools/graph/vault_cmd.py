@@ -369,7 +369,7 @@ def cmd_vault_access(args) -> None:
     client = get_client()
     try:
         receipt = client.change_vault_access(
-            args.name, args.access, org=_vault_org(args), wait_seconds=args.wait)
+            args.name, args.access, org=_vault_org(args))
     except Exception as exc:  # the server's message is the useful part
         print(f"Error: {exc}", file=sys.stderr)
         sys.exit(1)
@@ -639,10 +639,6 @@ def attach_vault_subparser(sub) -> None:
     p_access.add_argument("name", help="Stable credential name (no org prefix)")
     p_access.add_argument("access", choices=ACCESS)
     _add_scope(p_access)
-    p_access.add_argument(
-        "--wait", type=int, default=0, metavar="N",
-        help="opt-in bounded wait (seconds) for your signature",
-    )
     p_access.set_defaults(func=cmd_vault_access)
     p_remove = vault_sub.add_parser("remove", help="Remove a secret by name (either tier)")
     p_remove.add_argument("name")
