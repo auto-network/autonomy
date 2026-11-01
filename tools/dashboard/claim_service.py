@@ -288,7 +288,37 @@ def _persona_checkpoint_work(org: str, persona_pub: str, genesis_id: str) -> dic
 BOOTSTRAP_EVENT_PAGE = 4096
 
 
-def bootstrap(org: str, invite_ref: str, persona_pub: str, after: int = 0) -> dict:
+#: Domain of the persona's bootstrap proof (ceremony/claim.js signBootstrapProof).
+BOOTSTRAP_DOMAIN = b"autonomy.org-join.bootstrap.v1\n"
+
+
+def bootstrap_statement(genesis_id: str, invite_ref: str, persona_pub: str) -> bytes:
+    """The bytes a persona signs to prove itself to the bootstrap op."""
+    from tools.network.idkit import canonical_json
+
+    return BOOTSTRAP_DOMAIN + canonical_json({
+        "genesis_id": genesis_id, "invite_ref": invite_ref, "persona_pub": persona_pub,
+    })
+
+
+def _bootstrap_proof_ok(genesis_id, invite_ref: str, persona_pub: str, proof) -> bool:
+    """Whether *proof* is *persona_pub*'s signature over this organization and
+    invitation: holding the link and naming a member key proves nothing (N6),
+    as _h_delegate requires the child's signature for the same reason."""
+    from tools.network.idkit import verify_signature
+
+    if not isinstance(proof, str) or not isinstance(genesis_id, str):
+        return False
+    try:
+        verify_signature(persona_pub, proof, bootstrap_statement(genesis_id, invite_ref, persona_pub))
+    except Exception:
+        return False
+    return True
+
+
+def bootstrap(
+    org: str, invite_ref: str, persona_pub: str, after: int = 0, proof=None,
+) -> dict:
     """What an ADMITTED member needs to install the organization locally.
 
     Served over the org:join channel only once the fold shows *persona_pub*
@@ -296,7 +326,8 @@ def bootstrap(org: str, invite_ref: str, persona_pub: str, after: int = 0) -> di
     re-folds from genesis and verifies for itself), the org's registry
     binding (org uuid, root key, registry url — the joiner checks them
     against the genesis event before storing), and the org's presentation.
-    A persona the fold does not admit gets ``pending``, never the ledger.
+    A persona the fold does not admit, or a request without the persona's
+    signed *proof*, gets ``pending``, never the ledger.
     """
     _require_hex(invite_ref, "invite_ref")
     _require_hex(persona_pub, "persona_pub")
@@ -307,6 +338,8 @@ def bootstrap(org: str, invite_ref: str, persona_pub: str, after: int = 0) -> di
     # snapshot; reviewer deviation D1 on b01b938e).
     checkpoint = _current_checkpoint(org)
     with _open(org) as store:
+        if not _bootstrap_proof_ok(store.ledger.genesis_id, invite_ref, persona_pub, proof):
+            return {"status": "pending"}
         state = store.fold(now=int(time.time() * 1000))
         member = state.members.get(persona_pub)
         if member is None or not state.valid.get(getattr(member, "claim_id", ""), True):

@@ -16,7 +16,11 @@
  * primitives themselves are covered by ceremony/claim.js's own tests.
  */
 import { openArmorWithPassword as realOpenArmor } from '../ceremony/root-factor-policy.js';
-import { mintMemberClaim as realMint, claimKey as realClaimKey } from '../ceremony/claim.js';
+import {
+  mintMemberClaim as realMint,
+  claimKey as realClaimKey,
+  signBootstrapProof,
+} from '../ceremony/claim.js';
 import { deriveKemSeed as realDeriveKemSeed } from '../ceremony/founding.js';
 import { derivePersona as realDerivePersona } from '../ceremony/ledger-event.js';
 import {
@@ -137,6 +141,7 @@ export function makeRootCeremony({
   openRoot,
   mintMemberClaim = realMint,
   deriveKemSeed = realDeriveKemSeed,
+  derivePersona = realDerivePersona,
   ensureOrgPersonaAnchor = defaultEnsureOrgPersonaAnchor,
 }) {
   if (typeof openRoot !== 'function') {
@@ -165,12 +170,17 @@ export function makeRootCeremony({
         kemSeed,
         orgPersonaClassRecipient,
       });
+      const persona = await derivePersona(opened.seed, context.genesisId);
       return {
         event: minted.event,
         personaPub: minted.personaPub,
         claimKey: minted.claimKey,
         kemPrivateKey: minted.kemPrivateKey,
         kemCredential: minted.kemCredential,
+        // Proves this persona to the bootstrap op after admission (N6).
+        bootstrapProof: await signBootstrapProof({
+          persona, genesisId: context.genesisId, inviteRef: inputs.inviteRef,
+        }),
       };
     } finally {
       if (opened && opened.seed) opened.seed.fill(0);
@@ -185,8 +195,9 @@ export function makeRootCeremony({
  * who was already admitted can re-derive them on a later visit and finish
  * joining over the same link -- ``status`` then ``bootstrap`` -- without a
  * second claim, which the ledger would refuse (persona exists) or could not
- * take (single-use invitation consumed). Nothing is signed and nothing is
- * sent; the root seed and the KEM seed are zeroed on every path.
+ * take (single-use invitation consumed). The only thing signed is the
+ * bootstrap proof; nothing is sent here; the root seed and the KEM seed are
+ * zeroed on every path.
  */
 export function makeRootIdentityCeremony({
   openRoot,
@@ -217,6 +228,7 @@ export function makeRootIdentityCeremony({
         claimKey: await claimKey(inviteRef, persona.publicHex),
         kemPrivateKey: kem.privateKeyHex,
         kemCredential: { kem_public_key: kem.publicKeyHex },
+        bootstrapProof: await signBootstrapProof({ persona, genesisId, inviteRef }),
       };
     } finally {
       if (opened && opened.seed) opened.seed.fill(0);

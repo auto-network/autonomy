@@ -87,6 +87,7 @@ export class JoinSession {
     this.brand = null;
     this.claimKey = null;
     this.personaPub = null;
+    this.bootstrapProof = null;
     // The invitee's own per-org KEM key material, captured from the ceremony
     // seam. NEVER transmitted -- the page persists it locally only once the
     // claim is admitted, so the new member can read org-sealed data (finding b).
@@ -198,6 +199,7 @@ export class JoinSession {
     do {
       reply = await sendOp(this.channel, {
         v: 1, op: 'bootstrap', persona_pub: this.personaPub, after: events.length,
+        proof: this.bootstrapProof,
       });
       if (!reply || reply.status !== 'ok' || !Array.isArray(reply.events)) {
         throw new Error('the organization did not release its install material');
@@ -232,6 +234,7 @@ export class JoinSession {
     });
     this.claimKey = minted.claimKey;
     this.personaPub = minted.personaPub;
+    this.bootstrapProof = minted.bootstrapProof || null;
     this.kemPrivateKey = minted.kemPrivateKey || null;
     this.kemCredential = minted.kemCredential || null;
     let reply;
@@ -278,6 +281,7 @@ export class JoinSession {
     };
     this.claimKey = derived.claimKey;
     this.personaPub = derived.personaPub;
+    this.bootstrapProof = derived.bootstrapProof || null;
     this.kemPrivateKey = derived.kemPrivateKey || null;
     this.kemCredential = derived.kemCredential || null;
     return this.pollOnce();

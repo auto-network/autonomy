@@ -1046,14 +1046,17 @@ def _serve_join(grant: dict, org: str | None, request: dict) -> bytes:
             result = service.submit(org, raw)
         elif op == "bootstrap":
             # The admitted member's local install material (events, binding,
-            # brand). The fold gates it: a non-member persona gets pending.
+            # brand). The persona's signed proof and the fold gate it: an
+            # unproven or non-member persona gets pending.
             persona_pub = request.get("persona_pub")
             if not isinstance(persona_pub, str) or not persona_pub:
                 return BAD_REQUEST
             after = request.get("after", 0)
             if not isinstance(after, int) or isinstance(after, bool) or after < 0:
                 return BAD_REQUEST
-            result = service.bootstrap(org, invite_ref, persona_pub, after=after)
+            result = service.bootstrap(
+                org, invite_ref, persona_pub, after=after, proof=request.get("proof"),
+            )
             if result.get("status") == "ok":
                 result = {**result, **(_org_brand_for_invite(org) or {})}
         else:  # status

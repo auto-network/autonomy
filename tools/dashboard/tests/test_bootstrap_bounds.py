@@ -106,6 +106,8 @@ class _Store:
 
 def _admitted_bootstrap(monkeypatch, n: int):
     monkeypatch.setattr(claim_service, "_open", lambda org: _Store(n))
+    # These tests are about paging; the persona's proof is tested elsewhere.
+    monkeypatch.setattr(claim_service, "_bootstrap_proof_ok", lambda *a: True)
     monkeypatch.setattr(claim_service, "_own_persona", lambda genesis: None)
     monkeypatch.setattr(claim_service, "_reachability_rows", lambda org, own: [])
     monkeypatch.setattr(claim_service, "_member_profiles", lambda org, rows, own: [])

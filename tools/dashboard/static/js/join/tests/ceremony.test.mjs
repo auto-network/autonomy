@@ -7,7 +7,8 @@
  */
 import assert from 'node:assert/strict';
 
-import { makeCeremony, makeRootCeremony } from '../ceremony.js';
+import { makeCeremony, makeRootCeremony, makeRootIdentityCeremony } from '../ceremony.js';
+import { hexToBytes } from '../../ceremony/primitives.js';
 
 const INVITE = 'e'.repeat(64);
 const BEARER = 'bearer-token-xyz';
@@ -166,6 +167,28 @@ for (const step of ['deriveKemSeed', 'mintMemberClaim']) {
   const run = makeRootCeremony({ openRoot: async () => null,
     deriveKemSeed: () => { throw new Error('must not derive after cancellation'); } });
   assert.equal(await run({ context: CONTEXT, inputs: INPUTS }), null);
+}
+
+// N6: the identity ceremony returns the persona's bootstrap proof, a real
+// Ed25519 signature that verifies against personaPub over the statement the
+// server checks (claim_service.bootstrap_statement; the expected bytes below
+// are the server's own output for these inputs).
+{
+  const genesisId = 'a'.repeat(64);
+  const inviteRef = 'b'.repeat(64);
+  const run = makeRootIdentityCeremony({
+    openRoot: async () => ({ seed: new Uint8Array(32).fill(7) }),
+    deriveKemSeed: async () => new Uint8Array(32),
+    deriveEncapsulationKeypair: async () => ({ privateKeyHex: '', publicKeyHex: '' }),
+  });
+  const out = await run({ genesisId, inviteRef });
+  const statement = 'autonomy.org-join.bootstrap.v1\n{"genesis_id":"' + genesisId
+    + '","invite_ref":"' + inviteRef + '","persona_pub":"' + out.personaPub + '"}';
+  const key = await globalThis.crypto.subtle.importKey(
+    'raw', hexToBytes(out.personaPub), 'Ed25519', false, ['verify']);
+  assert.equal(await globalThis.crypto.subtle.verify(
+    'Ed25519', key, hexToBytes(out.bootstrapProof), new TextEncoder().encode(statement),
+  ), true, 'bootstrap proof verifies against the persona over the server statement');
 }
 
 console.log('ceremony: all assertions passed');

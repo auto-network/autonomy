@@ -676,6 +676,8 @@ def test_context_after_admission_is_gone_but_names_the_ledger(world):
     })["status"] == "admitted"
     material = world.channel({
         "v": 1, "op": "bootstrap", "persona_pub": world.persona.public_hex, "after": 0,
+        "proof": world.persona.sign_hex(claim_service.bootstrap_statement(
+            world.founded.genesis_id, world.invite_ref, world.persona.public_hex)),
     })
     assert material["status"] == "ok"
     assert material["events"]

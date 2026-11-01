@@ -21,6 +21,7 @@ import {
 import { buildPersonaKemCredential } from './founding.js';
 
 const APPROVAL_DOMAIN = 'autonomy.ledger.approval.v1\n';
+const BOOTSTRAP_DOMAIN = 'autonomy.org-join.bootstrap.v1\n';
 const HEX_64 = /^[0-9a-f]{64}$/;
 
 let webCrypto = globalThis.crypto;
@@ -261,6 +262,27 @@ async function buildClaimApproval({
     ),
   );
   return { key: approverPub, sig: bytesToHex(sig) };
+}
+
+// The org:join link serves an admitted member's install material only to a
+// requester that proves it holds the persona key it names (N6): the persona
+// signs this statement, scoped to the organization and the invitation.
+async function signBootstrapProof({ persona, genesisId, inviteRef }) {
+  requireHash(genesisId, 'genesisId');
+  requireHash(inviteRef, 'inviteRef');
+  const sig = await webCrypto.subtle.sign(
+    'Ed25519',
+    persona.signingKey,
+    domainBytes(
+      BOOTSTRAP_DOMAIN,
+      canonicalJson({
+        genesis_id: genesisId,
+        invite_ref: inviteRef,
+        persona_pub: persona.publicHex,
+      }),
+    ),
+  );
+  return bytesToHex(sig);
 }
 
 // The approver's admission event (OrgAdmission.tla admission event): the
@@ -562,6 +584,7 @@ export {
   getClaimStatus,
   mintMemberClaim,
   signAdmission,
+  signBootstrapProof,
   signCheckpointRecord,
   signClaimApproval,
   submitAdmission,

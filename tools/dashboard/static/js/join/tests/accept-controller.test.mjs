@@ -299,6 +299,7 @@ console.log('accept-controller: all assertions passed');
   const session = new JoinSession({ inputs: INPUTS });
   session.context = {};
   session.personaPub = PERSONA;
+  session.bootstrapProof = 'ab'.repeat(32);
   const channel = new ScriptedChannel((req) => {
     assert.equal(req.op, 'bootstrap');
     if (req.after === 0) return { v: 1, status: 'ok', events: ['e0', 'e1'], more: true, binding: { org_uuid: ORG } };
@@ -311,6 +312,8 @@ console.log('accept-controller: all assertions passed');
   assert.deepEqual(material.events, ['e0', 'e1', 'e2']);
   assert.equal(material.binding.org_uuid, ORG);
   assert.deepEqual(channel.sent.map((m) => m.after), [0, 2]);
+  // Every page carries the persona's bootstrap proof (N6).
+  assert.deepEqual(channel.sent.map((m) => m.proof), ['ab'.repeat(32), 'ab'.repeat(32)]);
 }
 
 // bootstrap() keeps the FIRST page's checkpoint: the sponsor reads its
