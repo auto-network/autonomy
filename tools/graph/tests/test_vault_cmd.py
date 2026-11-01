@@ -219,6 +219,30 @@ def test_access_parses_name_value_and_scope():
 
 # ---- 2026-09-07: half-wired verbs found by the BlindHash hand-off ----------
 
+def test_access_sends_name_access_and_org_to_the_dashboard(monkeypatch, capsys):
+    """cmd_vault_access goes through the real HttpClient: the request it builds
+    names the secret in the route, carries {access}, and scopes it to the org."""
+    from tools.graph.client import HttpClient
+
+    client = HttpClient("https://dashboard.test")
+    sent = []
+
+    def transport(method, path, *, body=None, headers=None, **kw):
+        sent.append((method, path, body, dict(headers or {})))
+        return {"pending": True, "approval_id": "ap-1"}
+
+    monkeypatch.setattr(client, "_request", transport)
+    monkeypatch.setattr(vault_cmd, "get_client", lambda: client)
+    parser = argparse.ArgumentParser()
+    vault_cmd.attach_vault_subparser(parser.add_subparsers())
+    args = parser.parse_args(["vault", "access", "github.token", "dashboard", "--org", "anchore"])
+    args.func(args)
+    [(method, path, body, headers)] = sent
+    assert (method, path, body) == ("POST", "/api/vault/access/github.token", {"access": "dashboard"})
+    assert "anchore" in headers.values()
+    assert "ap-1" in capsys.readouterr().out
+
+
 def test_find_member_matches_the_bearer_prefixed_key():
     """`graph vault list` shows `<org>:name`; read/remove/seal must address it
     by the bare name (the server already scoped the listing)."""

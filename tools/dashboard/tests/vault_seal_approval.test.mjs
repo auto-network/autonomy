@@ -306,3 +306,17 @@ test('a failed secured-layer step still zeroes the root seed (auto-r2lpw.10)',as
   assert.equal(seeds.length,1);
   assert.ok(seeds[0].every(b=>b===0),'the root seed is zeroed after the failure');
 });
+
+test('an access change reads as one: the title states the action, the section below names the secret, no secret field (auto-7xl03)',async()=>{
+  const change=item();change.safeReview={...change.safeReview,sign_only:true,
+    access_change:{from:'all',to:'dashboard'}};
+  await open(change);
+  const text=document.querySelector('[data-testid=approval-dialog]').shadowRoot.textContent;
+  assert.equal(q('#title').textContent,'Change who can read this secret?');
+  assert.equal(q('#resource').textContent,'autonomy:github.token');
+  assert.match(q('#facts').textContent,/Access nowAll: the dashboard and authorized sessions/);
+  assert.match(q('#facts').textContent,/New accessDashboard only: never delivered into a session/);
+  assert.match(q('#consequence').textContent,/The secret itself is not changed and is never shown/);
+  assert.equal(q('#secret-label-text')?.offsetParent ?? null,null);
+  assert.doesNotMatch(text,/Vault a secret|Sign this secret\?|Unattended, to authorized sessions/);
+});

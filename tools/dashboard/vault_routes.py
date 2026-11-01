@@ -601,7 +601,8 @@ async def _group_deposit(frozen: dict, body) -> JSONResponse:
 
 
 def _raise_persona_signature(principal, operator_org, name: str, args: tuple,
-                             kwargs: dict, destination: dict | None = None) -> JSONResponse:
+                             kwargs: dict, destination: dict | None = None,
+                             access_change: dict | None = None) -> JSONResponse:
     """A session's write that needs the member's persona signature
     (auto-r2lpw.15): the value is sealed now and the member signs the record
     in Central, through the ``vault_seal`` approval, after a root unlock."""
@@ -631,6 +632,7 @@ def _raise_persona_signature(principal, operator_org, name: str, args: tuple,
             principal, name=name, tier=schema_registry.declared_vault_tier(args[0]),
             replace=existing is not None,
             operator_org=operator_org, destination=destination,
+            access_change=access_change,
         )
     except ApprovalHttpBridgeError as exc:
         return JSONResponse({"error": f"the signature request was refused: {exc}"},
@@ -1078,6 +1080,7 @@ async def change_vault_access(request: Request):
         return _raise_persona_signature(
             principal, operator_org, name, args,
             dict(org=None, state="raw", vault_access=body["access"]),
+            access_change={"from": source.vault_access or "all", "to": body["access"]},
         )
     except (SchemaValidationError, VaultError) as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)

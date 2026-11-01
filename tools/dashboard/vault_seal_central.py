@@ -256,6 +256,13 @@ _PERSONA_SIGNATURE: ContextVar[bool] = ContextVar("vault_seal_persona_signature"
 _PERSONA_DESTINATION: ContextVar[dict | None] = ContextVar(
     "vault_seal_persona_destination", default=None)
 
+#: Set only by :func:`request_persona_signature` when the write changes an
+#: existing secret's access (``graph vault access``, auto-7xl03): the review
+#: then reads as an access change, not a deposit. Operator, 2026-11-01:
+#: "Let the title say what's happening and let the section immediately below
+#: identify the secret."
+_ACCESS_CHANGE: ContextVar[dict | None] = ContextVar("vault_seal_access_change", default=None)
+
 PERSONA_SIGNATURE_DESCRIPTION = (
     "A session sealed this secret; storing it needs your signature, made by "
     "unlocking your personal root."
@@ -264,7 +271,8 @@ PERSONA_SIGNATURE_DESCRIPTION = (
 
 def request_persona_signature(principal: api_auth.ApiPrincipal, *, name: str, tier: str,
                               replace: bool, operator_org: str | None = None,
-                              destination: dict | None = None) -> str:
+                              destination: dict | None = None,
+                              access_change: dict | None = None) -> str:
     """File the ``vault_seal`` request that carries a session's sealed write
     to the member for their persona signature (``graph vault seal``, the
     value already sent). Only server code can call this."""
@@ -272,12 +280,14 @@ def request_persona_signature(principal: api_auth.ApiPrincipal, *, name: str, ti
 
     token = _PERSONA_SIGNATURE.set(True)
     where = _PERSONA_DESTINATION.set(destination)
+    change = _ACCESS_CHANGE.set(access_change)
     try:
         return _approval_http_bridge().create(KIND, principal, {
             "name": name, "tier": tier, "description": PERSONA_SIGNATURE_DESCRIPTION,
             "replace": replace}, operator_org=operator_org)
     finally:
         _PERSONA_DESTINATION.reset(where)
+        _ACCESS_CHANGE.reset(change)
         _PERSONA_SIGNATURE.reset(token)
 
 
@@ -403,6 +413,8 @@ def build_request_planner():
             # generation in this unlock if it has none (rows 12, 28).
             safe_review["org"] = dest_org
             safe_review["audience_id"] = group_id or organization_fold(dest_org).genesis_id
+        if _ACCESS_CHANGE.get() is not None:
+            safe_review["access_change"] = dict(_ACCESS_CHANGE.get())
         staged = {"v": 1, "set_id": set_id, "key": key, "tier": tier, "session": session}
         if dest_org is not None:
             staged["org"] = dest_org

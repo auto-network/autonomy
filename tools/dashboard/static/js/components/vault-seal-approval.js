@@ -68,6 +68,14 @@ export function releaseLabel(tier) {
   return tier === 'audited' ? 'Unattended, to authorized sessions' : 'Only with your approval, each time';
 }
 
+export function accessLabel(access) {
+  return {
+    dashboard: 'Dashboard only: never delivered into a session',
+    session: 'Sessions: delivered into authorized sessions',
+    all: 'All: the dashboard and authorized sessions',
+  }[access] || access;
+}
+
 /* What the review says. A browser sign-in secret, filed by the browser
  * capability on the server (never by a request body), names the site and how
  * the value is used: only the browser broker reads it, at sign-in, so nothing
@@ -107,6 +115,20 @@ export function vaultSealReview(review) {
       consequence: 'You unlock your personal root to sign this change to the organization ledger.',
       secretEntry: null,
       success: 'Signed', receipt: 'Secret group ' + g.name,
+    };
+  }
+  if (review.access_change) {
+    // `graph vault access` (auto-7xl03): the stored secret is unchanged; only
+    // who it is released to changes. The title says what is happening and the
+    // section below names the secret (operator, 2026-11-01).
+    const { from, to } = review.access_change;
+    return {
+      title: 'Change who can read this secret', intro: '',
+      target: { type: 'Secret', name: review.key || name },
+      facts: [['Access now', accessLabel(from)], ['New access', accessLabel(to)]],
+      consequence: 'You unlock your personal root to sign this change. The secret itself is not changed and is never shown.',
+      secretEntry: null,
+      success: 'Access changed', receipt: accessLabel(to),
     };
   }
   if (review.sign_only) {
@@ -197,7 +219,8 @@ export async function openVaultSealApproval(item, { onResolved, onClose, items, 
       const url = '/api/vault/deposit/' + encodeURIComponent(approvalId);
       const openRoot = async () => {
         const { openRoot: open } = ceremony || await import('../ceremony/open-root.js');
-        const opened = await open({ ...options, title: 'Sign this secret',
+        const opened = await open({ ...options,
+          title: review.access_change ? 'Sign this change' : 'Sign this secret',
           detail: 'Unlock your personal root to sign it.' });
         if (opened && options.onAuthenticated) options.onAuthenticated();
         return opened;
