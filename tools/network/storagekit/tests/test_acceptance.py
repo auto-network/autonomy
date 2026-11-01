@@ -62,9 +62,9 @@ class Org:
         self.dom = organization_content_domain_id(self.gen)
 
     def _admit(self):
-        persona, invite_key = KeyPair.generate(), KeyPair.generate()
-        iid = self.sim.invite(self.sim.root, "member", invite_key=invite_key)
-        return persona, self.sim.claim(iid, invite_key, persona)
+        persona = KeyPair.generate()
+        iid = self.sim.invite(self.sim.root, "member", invite_key=persona)
+        return persona, self.sim.claim(iid, persona, persona)
 
     def seams(self):
         s = self.sim

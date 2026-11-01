@@ -121,20 +121,18 @@ class TestHashTiebreak:
     def test_concurrent_claims_single_deterministic_winner(self):
         sim = Sim()
         sim.role_define(sim.root, "member", [])
-        ik = KeyPair.generate()
-        p1, p2 = KeyPair.generate(), KeyPair.generate()
-        invite = sim.invite(sim.root, "member", invite_key=ik)
+        persona = KeyPair.generate()
+        invite = sim.invite(sim.root, "member", invite_key=persona)
         base = sim.ledger.heads()
-        c1 = sim.claim(invite, ik, p1, parents=base)
-        c2 = sim.claim(invite, ik, p2, parents=base)
+        # Two concurrent claims of the one key-bound invite, from two devices
+        # of the persona it is bound to: one deterministic winner.
+        c1 = sim.claim(invite, persona, persona, parents=base, profile={"device": "a"})
+        c2 = sim.claim(invite, persona, persona, parents=base, profile={"device": "b"})
         sim.checkpoint(sim.root)
         winner = min(c1, c2)
-        winner_persona = p1 if winner == c1 else p2
-        loser_persona = p2 if winner == c1 else p1
         for state in replay_states(sim):
-            assert set(state.members) == {winner_persona.public_hex}
-            assert state.members[winner_persona.public_hex].claim_id == winner
-            assert loser_persona.public_hex not in state.members
+            assert set(state.members) == {persona.public_hex}
+            assert state.members[persona.public_hex].claim_id == winner
 
     def test_concurrent_rotations_single_deterministic_winner(self):
         sim = Sim()

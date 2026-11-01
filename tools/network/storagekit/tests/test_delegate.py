@@ -86,9 +86,9 @@ class World:
 
     def _admit(self):
         s = self.sim
-        persona, invite_key = KeyPair.generate(), KeyPair.generate()
-        iid = s.invite(s.root, "member", invite_key=invite_key)
-        s.claim(iid, invite_key, persona)
+        persona = KeyPair.generate()
+        iid = s.invite(s.root, "member", invite_key=persona)
+        s.claim(iid, persona, persona)
         return persona
 
     def _hlc(self, ts=None) -> HLC:

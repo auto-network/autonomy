@@ -46,11 +46,11 @@ def _joined_org():
     """A founded org with one admitted member; returns (sim, founder persona,
     member persona, the member's claim invite ref)."""
     sim, founder = org_with_owner()
-    persona, ik = KeyPair.generate(), KeyPair.generate()
+    persona = KeyPair.generate()
     if "member" not in sim.fold().role_defs:
         sim.role_define(sim.root, "member", ["link:publish"], requires="self")
-    invite_id = sim.invite(sim.root, "member", invite_key=ik)
-    sim.claim(invite_id, ik, persona)
+    invite_id = sim.invite(sim.root, "member", invite_key=persona)
+    sim.claim(invite_id, persona, persona)
     return sim, founder, persona, invite_id
 
 

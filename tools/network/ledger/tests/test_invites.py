@@ -42,10 +42,10 @@ def org_with_member_role(requires="self"):
 class TestLifecycle:
     def test_full_join_flow(self):
         sim, sponsor = org_with_member_role()
-        ik, persona = KeyPair.generate(), KeyPair.generate()
-        invite = sim.invite(sponsor, "member", invite_key=ik)
+        persona = KeyPair.generate()
+        invite = sim.invite(sponsor, "member", invite_key=persona)
         assert fold(sim.ledger).invites[invite] == INVITE_LIVE
-        claim = sim.claim(invite, ik, persona)
+        claim = sim.claim(invite, persona, persona)
         state = fold(sim.ledger)
         assert state.valid[claim] is True
         member = state.members[persona.public_hex]
@@ -115,14 +115,14 @@ class TestLifecycle:
 
     def test_invite_single_use(self):
         sim, sponsor = org_with_member_role()
-        ik, p1, p2 = KeyPair.generate(), KeyPair.generate(), KeyPair.generate()
-        invite = sim.invite(sponsor, "member", invite_key=ik)
-        sim.claim(invite, ik, p1)
-        second = sim.claim(invite, ik, p2)  # causally after the first
+        p1 = KeyPair.generate()
+        invite = sim.invite(sponsor, "member", invite_key=p1)
+        first = sim.claim(invite, p1, p1)
+        second = sim.claim(invite, p1, p1, profile={"again": True})  # causally after the first
         state = fold(sim.ledger)
         assert state.valid[second] is False
         assert state.reasons[second] == R_INVITE_ALREADY_CLAIMED
-        assert p2.public_hex not in state.members
+        assert state.members[p1.public_hex].claim_id == first
 
     def test_multi_use_token_admits_up_to_the_bound(self):
         """A max_uses=2 bearer invite admits two countersigned claims and
@@ -173,12 +173,12 @@ class TestLifecycle:
         """Byte-identical default: no max_uses -> single-use, status 'claimed'
         at one member, capacity max_uses=1."""
         sim, sponsor = org_with_member_role()
-        ik, p1 = KeyPair.generate(), KeyPair.generate()
-        invite = sim.invite(sponsor, "member", invite_key=ik)
+        p1 = KeyPair.generate()
+        invite = sim.invite(sponsor, "member", invite_key=p1)
         assert fold(sim.ledger).invite_uses[invite] == {
             "max_uses": 1, "used": 0, "remaining": 1,
         }
-        sim.claim(invite, ik, p1)
+        sim.claim(invite, p1, p1)
         state = fold(sim.ledger)
         assert state.invites[invite] == INVITE_CLAIMED
         assert state.invite_uses[invite] == {"max_uses": 1, "used": 1, "remaining": 0}
@@ -215,11 +215,11 @@ class TestLifecycle:
 
     def test_persona_key_is_unique(self):
         sim, sponsor = org_with_member_role()
-        ik1, ik2, persona = KeyPair.generate(), KeyPair.generate(), KeyPair.generate()
-        i1 = sim.invite(sponsor, "member", invite_key=ik1)
-        i2 = sim.invite(sponsor, "member", invite_key=ik2)
-        sim.claim(i1, ik1, persona)
-        dup = sim.claim(i2, ik2, persona)
+        persona = KeyPair.generate()
+        i1 = sim.invite(sponsor, "member", invite_key=persona)
+        i2 = sim.invite(sponsor, "member", invite_key=persona)
+        sim.claim(i1, persona, persona)
+        dup = sim.claim(i2, persona, persona)
         state = fold(sim.ledger)
         assert state.valid[dup] is False
         assert state.reasons[dup] == R_PERSONA_EXISTS
@@ -248,16 +248,16 @@ class TestExpiry:
 class TestClaimRequires:
     def test_sponsor_countersignature_required(self):
         sim, sponsor = org_with_member_role(requires="sponsor")
-        ik, persona = KeyPair.generate(), KeyPair.generate()
-        invite = sim.invite(sponsor, "member", invite_key=ik)
-        bare = sim.claim(invite, ik, persona)
+        persona = KeyPair.generate()
+        invite = sim.invite(sponsor, "member", invite_key=persona)
+        bare = sim.claim(invite, persona, persona)
         state = fold(sim.ledger)
         assert state.valid[bare] is False
         assert state.reasons[bare] == R_APPROVAL_MISSING
 
-        persona2, ik2 = KeyPair.generate(), KeyPair.generate()
-        invite2 = sim.invite(sponsor, "member", invite_key=ik2)
-        ok = sim.claim(invite2, ik2, persona2, approvers=[sponsor])
+        persona2 = KeyPair.generate()
+        invite2 = sim.invite(sponsor, "member", invite_key=persona2)
+        ok = sim.claim(invite2, persona2, persona2, approvers=[sponsor])
         state = fold(sim.ledger)
         assert state.valid[ok] is True
         assert persona2.public_hex in state.members
@@ -269,22 +269,22 @@ class TestClaimRequires:
         sim.delegate(sim.root, sponsor, ["invite:member"])
         sim.delegate(sim.root, admin, ["role:grant:member"])
 
-        ik1, p1 = KeyPair.generate(), KeyPair.generate()
-        i1 = sim.invite(sponsor, "member", invite_key=ik1)
-        bad = sim.claim(i1, ik1, p1, approvers=[rando])
+        p1 = KeyPair.generate()
+        i1 = sim.invite(sponsor, "member", invite_key=p1)
+        bad = sim.claim(i1, p1, p1, approvers=[rando])
         state = fold(sim.ledger)
         assert state.valid[bad] is False
         assert state.reasons[bad] == R_APPROVAL_MISSING
 
-        ik2, p2 = KeyPair.generate(), KeyPair.generate()
-        i2 = sim.invite(sponsor, "member", invite_key=ik2)
-        ok = sim.claim(i2, ik2, p2, approvers=[admin])
+        p2 = KeyPair.generate()
+        i2 = sim.invite(sponsor, "member", invite_key=p2)
+        ok = sim.claim(i2, p2, p2, approvers=[admin])
         assert fold(sim.ledger).valid[ok] is True
 
     def test_forged_approval_signature_rejected(self):
         sim, sponsor = org_with_member_role(requires="sponsor")
-        ik, persona = KeyPair.generate(), KeyPair.generate()
-        invite = sim.invite(sponsor, "member", invite_key=ik)
+        persona = KeyPair.generate()
+        invite = sim.invite(sponsor, "member", invite_key=persona)
         payload = {
             "type": "member.claim",
             "invite_ref": invite,
@@ -292,7 +292,7 @@ class TestClaimRequires:
             "profile": {},
             "approvals": [{"key": sponsor.public_hex, "sig": "0" * 128}],
         }
-        claim = sim.emit(ik, payload)
+        claim = sim.emit(persona, payload)
         state = fold(sim.ledger)
         assert state.valid[claim] is False
         assert state.reasons[claim] == R_APPROVAL_BAD
@@ -322,11 +322,11 @@ class TestInviteCascadeAndRaces:
 
     def test_claim_vs_revoke_race_revoke_wins(self):
         sim, sponsor = org_with_member_role()
-        ik, persona = KeyPair.generate(), KeyPair.generate()
-        invite = sim.invite(sponsor, "member", invite_key=ik)
+        persona = KeyPair.generate()
+        invite = sim.invite(sponsor, "member", invite_key=persona)
         base = sim.ledger.heads()
         sim.revoke_event(sponsor, invite, parents=base)
-        claim = sim.claim(invite, ik, persona, parents=base)  # concurrent
+        claim = sim.claim(invite, persona, persona, parents=base)  # concurrent
         sim.checkpoint(sim.root)
         for state in replay_states(sim):
             assert state.valid[claim] is True  # issuance-valid in its ancestry…
@@ -336,16 +336,16 @@ class TestInviteCascadeAndRaces:
 
     def test_claim_vs_inviter_demotion_race_demotion_wins(self):
         sim, sponsor = org_with_member_role()
-        ik, persona = KeyPair.generate(), KeyPair.generate()
+        persona = KeyPair.generate()
         g_s = next(
             e.event_id
             for e in sim.ledger.events()
             if e.type == "delegate" and e.payload["child_pub"] == sponsor.public_hex
         )
-        invite = sim.invite(sponsor, "member", invite_key=ik)
+        invite = sim.invite(sponsor, "member", invite_key=persona)
         base = sim.ledger.heads()
         sim.revoke_event(sim.root, g_s, parents=base)
-        claim = sim.claim(invite, ik, persona, parents=base)  # concurrent with demotion
+        claim = sim.claim(invite, persona, persona, parents=base)  # concurrent with demotion
         sim.checkpoint(sim.root)
         for state in replay_states(sim):
             assert persona.public_hex not in state.members
@@ -354,18 +354,18 @@ class TestInviteCascadeAndRaces:
 
     def test_revoke_after_claim_does_not_unmake_member(self):
         sim, sponsor = org_with_member_role()
-        ik, persona = KeyPair.generate(), KeyPair.generate()
-        invite = sim.invite(sponsor, "member", invite_key=ik)
-        sim.claim(invite, ik, persona)
+        persona = KeyPair.generate()
+        invite = sim.invite(sponsor, "member", invite_key=persona)
+        sim.claim(invite, persona, persona)
         sim.revoke_event(sponsor, invite)  # causally AFTER the claim
         for state in replay_states(sim):
             assert persona.public_hex in state.members
 
     def test_membership_explicitly_revocable(self):
         sim, sponsor = org_with_member_role()
-        ik, persona = KeyPair.generate(), KeyPair.generate()
-        invite = sim.invite(sponsor, "member", invite_key=ik)
-        claim = sim.claim(invite, ik, persona)
+        persona = KeyPair.generate()
+        invite = sim.invite(sponsor, "member", invite_key=persona)
+        claim = sim.claim(invite, persona, persona)
         rev = sim.revoke_event(sponsor, claim)  # sponsor removes the member
         for state in replay_states(sim):
             assert state.valid[rev] is True
@@ -441,17 +441,17 @@ class TestApproverThreshold:
         sim.delegate(sim.root, admin1, ["role:grant:member"])
         sim.delegate(sim.root, admin2, ["role:grant:member"])
 
-        invite_key, persona = KeyPair.generate(), KeyPair.generate()
-        iid = sim.invite(sim.root, "member", invite_key=invite_key)
-        under = sim.claim(iid, invite_key, persona, approvers=[admin1])
+        persona = KeyPair.generate()
+        iid = sim.invite(sim.root, "member", invite_key=persona)
+        under = sim.claim(iid, persona, persona, approvers=[admin1])
         state = sim.fold()
         assert state.valid[under] is False
         assert state.reasons[under] == R_APPROVAL_MISSING
         assert persona.public_hex not in state.members
 
-        invite_key2, persona2 = KeyPair.generate(), KeyPair.generate()
-        iid2 = sim.invite(sim.root, "member", invite_key=invite_key2)
-        met = sim.claim(iid2, invite_key2, persona2, approvers=[admin1, admin2])
+        persona2 = KeyPair.generate()
+        iid2 = sim.invite(sim.root, "member", invite_key=persona2)
+        met = sim.claim(iid2, persona2, persona2, approvers=[admin1, admin2])
         state = sim.fold()
         assert state.valid[met] is True
         assert persona2.public_hex in state.members
@@ -465,17 +465,17 @@ class TestApproverThreshold:
         sim.delegate(sim.root, sponsor, ["invite:member"])
         sim.delegate(sim.root, admin, ["role:grant:member"])
 
-        invite_key, persona = KeyPair.generate(), KeyPair.generate()
-        iid = sim.invite(sponsor, "member", invite_key=invite_key)
-        met = sim.claim(iid, invite_key, persona, approvers=[sponsor, admin])
+        persona = KeyPair.generate()
+        iid = sim.invite(sponsor, "member", invite_key=persona)
+        met = sim.claim(iid, persona, persona, approvers=[sponsor, admin])
         state = sim.fold()
         assert state.valid[met] is True  # sponsor vouch + one admin = two
 
         # One admin plus a signer with no admission authority: below the bar.
         rando = KeyPair.generate()
-        invite_key2, persona2 = KeyPair.generate(), KeyPair.generate()
-        iid2 = sim.invite(sponsor, "member", invite_key=invite_key2)
-        under = sim.claim(iid2, invite_key2, persona2, approvers=[admin, rando])
+        persona2 = KeyPair.generate()
+        iid2 = sim.invite(sponsor, "member", invite_key=persona2)
+        under = sim.claim(iid2, persona2, persona2, approvers=[admin, rando])
         state = sim.fold()
         assert state.valid[under] is False
         assert state.reasons[under] == R_APPROVAL_MISSING

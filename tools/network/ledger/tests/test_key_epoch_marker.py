@@ -30,8 +30,7 @@ def member_org():
     sim = Sim()
     sim.role_define(sim.root, "member", ["link:publish"])
     persona = KeyPair.generate()
-    invite_key = KeyPair.generate()
-    sim.claim(sim.invite(sim.root, "member", invite_key=invite_key), invite_key, persona)
+    sim.claim(sim.invite(sim.root, "member", invite_key=persona), persona, persona)
     return sim, persona
 
 

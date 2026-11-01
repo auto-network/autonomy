@@ -81,9 +81,8 @@ def joined_org(root_seed):
     sim = Sim()
     sim.role_define(sim.root, "member", ["link:publish"])
     persona = derive_persona(root_seed, sim.genesis_id)
-    invite_key = KeyPair.generate()
-    invite = sim.invite(sim.root, "member", invite_key=invite_key)
-    sim.claim(invite, invite_key, persona)
+    invite = sim.invite(sim.root, "member", invite_key=persona)
+    sim.claim(invite, persona, persona)
     return sim, persona
 
 

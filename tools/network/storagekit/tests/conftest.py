@@ -227,9 +227,9 @@ class World:
         }
 
     def admit(self, seed_index: int = 99) -> KeyPair:
-        persona, invite_key = KeyPair.generate(), KeyPair.generate()
-        iid = self.sim.invite(self.sim.root, "member", invite_key=invite_key)
-        cid = self.sim.claim(iid, invite_key, persona)
+        persona = KeyPair.generate()
+        iid = self.sim.invite(self.sim.root, "member", invite_key=persona)
+        cid = self.sim.claim(iid, persona, persona)
         credential, kem_private = credentials.build(
             persona, self.gen, bytes(range(seed_index, seed_index + 32)), [self.gen], HLC0
         )

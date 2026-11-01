@@ -61,9 +61,9 @@ class Org:
         }
 
     def _admit(self):
-        persona, invite_key = KeyPair.generate(), KeyPair.generate()
-        iid = self.sim.invite(self.sim.root, "member", invite_key=invite_key)
-        return persona, self.sim.claim(iid, invite_key, persona)
+        persona = KeyPair.generate()
+        iid = self.sim.invite(self.sim.root, "member", invite_key=persona)
+        return persona, self.sim.claim(iid, persona, persona)
 
     def mint(self, creator, parents=()):
         heads = sorted(self.sim.ledger.heads())
@@ -152,9 +152,9 @@ def test_provision_missing_mint_set(org):
 
 
 def test_provision_missing_covers_newly_admitted(org):
-    newcomer, invite_key = KeyPair.generate(), KeyPair.generate()
-    iid = org.sim.invite(org.sim.root, "member", invite_key=invite_key)
-    org.sim.claim(iid, invite_key, newcomer)
+    newcomer = KeyPair.generate()
+    iid = org.sim.invite(org.sim.root, "member", invite_key=newcomer)
+    org.sim.claim(iid, newcomer, newcomer)
     new_cred, _ = credentials.build(
         newcomer, org.gen, bytes(range(7, 39)), [org.gen], HLC0
     )
@@ -266,9 +266,9 @@ def test_single_member_org_commits_on_creator_alone():
     solo = Org.__new__(Org)
     solo.sim = Sim()
     solo.sim.role_define(solo.sim.root, "member", scope_set=["link:publish"])
-    founder, invite_key = KeyPair.generate(), KeyPair.generate()
-    iid = solo.sim.invite(solo.sim.root, "member", invite_key=invite_key)
-    solo.sim.claim(iid, invite_key, founder)
+    founder = KeyPair.generate()
+    iid = solo.sim.invite(solo.sim.root, "member", invite_key=founder)
+    solo.sim.claim(iid, founder, founder)
     solo.gen = solo.sim.genesis_id
     solo.dom = organization_content_domain_id(solo.gen)
     descriptor, secret = Org.mint(solo, founder)

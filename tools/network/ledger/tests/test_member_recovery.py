@@ -20,9 +20,9 @@ from .conftest import Sim, key
 
 def _enrolled_member(sim, recovery_pub):
     sim.role_define(sim.root, "member", ["link:publish"])
-    ik, persona = KeyPair.generate(), KeyPair.generate()
-    invite = sim.invite(sim.root, "member", invite_key=ik)
-    sim.claim(invite, ik, persona,
+    persona = KeyPair.generate()
+    invite = sim.invite(sim.root, "member", invite_key=persona)
+    sim.claim(invite, persona, persona,
               recovery={"policy": "recovery-key", "recovery_pub": recovery_pub})
     return persona
 
@@ -56,9 +56,9 @@ def test_recovery_refused_when_not_enrolled():
     sim = Sim()
     # policy "none": no recovery enrolled.
     sim.role_define(sim.root, "member", ["link:publish"])
-    ik, persona = KeyPair.generate(), KeyPair.generate()
-    invite = sim.invite(sim.root, "member", invite_key=ik)
-    sim.claim(invite, ik, persona)  # no recovery
+    persona = KeyPair.generate()
+    invite = sim.invite(sim.root, "member", invite_key=persona)
+    sim.claim(invite, persona, persona)  # no recovery
     recovery, new_key = KeyPair.generate(), KeyPair.generate()
     sig = sign_rekey_recovery(recovery, sim.genesis_id, key(persona), key(persona), key(new_key))
     ev = sim.rekey(new_key, persona, persona, new_key, recovery_sig=sig)
@@ -106,9 +106,9 @@ def test_recovery_pub_equal_to_persona_is_refused_at_claim():
 def test_recovery_pub_equal_to_root_is_refused_in_fold():
     sim = Sim()
     sim.role_define(sim.root, "member", ["link:publish"])
-    ik, persona = KeyPair.generate(), KeyPair.generate()
-    invite = sim.invite(sim.root, "member", invite_key=ik)
-    ev = sim.claim(invite, ik, persona,
+    persona = KeyPair.generate()
+    invite = sim.invite(sim.root, "member", invite_key=persona)
+    ev = sim.claim(invite, persona, persona,
                    recovery={"policy": "recovery-key", "recovery_pub": sim.root.public_hex})
     state = fold(sim.ledger)
     assert state.valid[ev] is False and state.reasons[ev] == R_RECOVERY_EQUALS_ROOT

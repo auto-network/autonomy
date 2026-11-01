@@ -18,9 +18,9 @@ KEM_SEED = bytes(range(32))
 def _org_with_invite():
     sim = Sim()
     sim.role_define(sim.root, "member", scope_set=["link:publish"])
-    persona, invite_key = KeyPair.generate(), KeyPair.generate()
-    iid = sim.invite(sim.root, "member", invite_key=invite_key)
-    return sim, persona, invite_key, iid
+    persona = KeyPair.generate()
+    iid = sim.invite(sim.root, "member", invite_key=persona)
+    return sim, persona, persona, iid
 
 
 def _credential_dict(sim, persona, genesis_id=None, seed=KEM_SEED):

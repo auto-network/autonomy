@@ -43,9 +43,9 @@ def test_member_sponsors_a_member(registry):
     assert_holds(state, alice, "invite:member")
 
     # alice sponsors bob: her single vouch is have 1 / need 1.
-    bob, ik = KeyPair.generate(), KeyPair.generate()
-    inv = org.invite("member", sponsor=alice, invite_key=ik)
-    claim = org.claim(inv, ik, bob, approvers=[alice])
+    bob = KeyPair.generate()
+    inv = org.invite("member", sponsor=alice, invite_key=bob)
+    claim = org.claim(inv, bob, bob, approvers=[alice])
     state = org.fold()
     assert_verdict(state, inv, admitted=True)
     assert_verdict(state, claim, admitted=True)
@@ -58,9 +58,9 @@ def test_member_sponsors_a_member(registry):
     assert_holds(state, bob, "link:publish", expected=False)
 
     # Without the sponsor's vouch the claim stays pending.
-    carol, ik2 = KeyPair.generate(), KeyPair.generate()
-    inv2 = org.invite("member", sponsor=alice, invite_key=ik2)
-    unvouched = org.claim(inv2, ik2, carol, approvers=[])
+    carol = KeyPair.generate()
+    inv2 = org.invite("member", sponsor=alice, invite_key=carol)
+    unvouched = org.claim(inv2, carol, carol, approvers=[])
     state = org.fold()
     assert_verdict(state, unvouched, admitted=False, reason=R_APPROVAL_MISSING)
     assert_not_member(state, carol)

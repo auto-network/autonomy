@@ -77,18 +77,18 @@ def org_with_owner():
     owner's ``*`` scope, with no special casing."""
     sim = Sim()
     sim.role_define(sim.root, "owner", ["*"], requires="self")
-    founder, ik = KeyPair.generate(), KeyPair.generate()
-    invite = sim.invite(sim.root, "owner", invite_key=ik)
-    sim.claim(invite, ik, founder)
+    founder = KeyPair.generate()
+    invite = sim.invite(sim.root, "owner", invite_key=founder)
+    sim.claim(invite, founder, founder)
     return sim, founder
 
 
 def add_member(sim, role="member", scopes=("link:publish",)):
     if role not in sim.fold().role_defs:
         sim.role_define(sim.root, role, list(scopes), requires="self")
-    persona, ik = KeyPair.generate(), KeyPair.generate()
-    invite = sim.invite(sim.root, role, invite_key=ik)
-    sim.claim(invite, ik, persona)
+    persona = KeyPair.generate()
+    invite = sim.invite(sim.root, role, invite_key=persona)
+    sim.claim(invite, persona, persona)
     return persona
 
 

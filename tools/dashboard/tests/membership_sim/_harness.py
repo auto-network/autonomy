@@ -158,9 +158,9 @@ class Org:
         sim = Sim(org=org)
         sim.role_define(sim.root, "owner", list(owner.scope_set),
                         requires=owner.requires, approver_threshold=owner.threshold)
-        founder, ik = KeyPair.generate(), KeyPair.generate()
-        inv = sim.invite(sim.root, "owner", invite_key=ik)
-        sim.claim(inv, ik, founder)
+        founder = KeyPair.generate()
+        inv = sim.invite(sim.root, "owner", invite_key=founder)
+        sim.claim(inv, founder, founder)
         self = cls(sim=sim, founder=founder, personas={"founder": founder})
         for name, spec in (roles or {}).items():
             self.define_role(name, spec)
@@ -188,7 +188,8 @@ class Org:
     def claim(self, invite_id: str, signer: KeyPair, persona: KeyPair, *,
               approvers: Iterable[KeyPair] = (), token: Optional[str] = None) -> str:
         """A persona claims *invite_id*, carrying countersignatures from
-        *approvers*. For a key-bound invite *signer* is the invite key."""
+        *approvers*. For a key-bound invite *signer* is the invite key, which
+        must be the persona's own key."""
         return self.sim.claim(invite_id, signer, persona,
                               approvers=tuple(approvers), token=token)
 
@@ -197,9 +198,9 @@ class Org:
         """Key-bound invite + claim in one step; registers the persona under
         *name*. Whether the claim is actually admitted is the fold's call —
         read it with ``assert_member`` / ``assert_verdict``."""
-        persona, ik = KeyPair.generate(), KeyPair.generate()
-        inv = self.invite(role, sponsor=sponsor, invite_key=ik)
-        self.claim(inv, ik, persona, approvers=approvers)
+        persona = KeyPair.generate()
+        inv = self.invite(role, sponsor=sponsor, invite_key=persona)
+        self.claim(inv, persona, persona, approvers=approvers)
         self.personas[name] = persona
         return persona
 

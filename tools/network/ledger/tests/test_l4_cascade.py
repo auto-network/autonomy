@@ -118,10 +118,10 @@ class TestCascade:
         the sponsorship trail is provenance, not a liveness dependency."""
         sim = Sim()
         sim.role_define(sim.root, "member", ["link:publish"])
-        sponsor, ik, persona = KeyPair.generate(), KeyPair.generate(), KeyPair.generate()
+        sponsor, persona = KeyPair.generate(), KeyPair.generate()
         g_s = sim.delegate(sim.root, sponsor, ["invite:member"])
-        invite = sim.invite(sponsor, "member", invite_key=ik)
-        sim.claim(invite, ik, persona)
+        invite = sim.invite(sponsor, "member", invite_key=persona)
+        sim.claim(invite, persona, persona)
         sim.revoke_event(sim.root, g_s)  # demote sponsor AFTER the claim
         for state in replay_states(sim):
             assert persona.public_hex in state.members

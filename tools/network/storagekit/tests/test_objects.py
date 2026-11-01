@@ -41,9 +41,9 @@ class World:
         self.sim = Sim()
         s = self.sim
         s.role_define(s.root, "member", scope_set=["link:publish"])
-        self.member, invite_key = KeyPair.generate(), KeyPair.generate()
-        iid = s.invite(s.root, "member", invite_key=invite_key)
-        s.claim(iid, invite_key, self.member)
+        self.member = KeyPair.generate()
+        iid = s.invite(s.root, "member", invite_key=self.member)
+        s.claim(iid, self.member, self.member)
         self.gen = s.genesis_id
         self.dom = organization_content_domain_id(self.gen)
 

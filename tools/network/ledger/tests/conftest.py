@@ -381,13 +381,13 @@ def random_events(seed: int, n: int = 40) -> list:
                 ts,
             )
         elif op == "invite":
-            invite_key = KeyPair.generate()
+            persona = KeyPair.generate()  # the invite binds the persona's key
             role = rng.choice(ROLE_POOL)
             iid = emit(
                 author,
                 {
                     "type": "invite",
-                    "invite_pub": invite_key.public_hex,
+                    "invite_pub": persona.public_hex,
                     "granted_role": role,
                     "expiry": FAR,
                     "sponsor": author.public_hex,
@@ -395,17 +395,16 @@ def random_events(seed: int, n: int = 40) -> list:
                 parents,
                 ts,
             )
-            pending_invites.append((iid, invite_key, role))
+            pending_invites.append((iid, persona, role))
         elif op == "claim":
             if not pending_invites:
                 continue
-            iid, ikey, _role = rng.choice(pending_invites)
-            persona = KeyPair.generate()
+            iid, persona, _role = rng.choice(pending_invites)
             if rng.random() < 0.7 and iid in ts_of:
                 parents = sorted(set(parents) | {iid})
                 ts = next_ts(parents)
             emit(
-                ikey,
+                persona,
                 {
                     "type": "member.claim",
                     "invite_ref": iid,

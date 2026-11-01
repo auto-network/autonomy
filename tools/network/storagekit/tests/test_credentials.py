@@ -223,12 +223,12 @@ def _member_sim():
     """Genesis + founder-style member + one invited member, all role-holding."""
     sim = Sim()
     sim.role_define(sim.root, "member", scope_set=["link:publish"])
-    founder, founder_invite = KeyPair.generate(), KeyPair.generate()
-    fid = sim.invite(sim.root, "member", invite_key=founder_invite)
-    sim.claim(fid, founder_invite, founder)  # the founding self-claim analog
-    member, invite_key = KeyPair.generate(), KeyPair.generate()
-    iid = sim.invite(sim.root, "member", invite_key=invite_key)
-    claim_id = sim.claim(iid, invite_key, member)
+    founder = KeyPair.generate()
+    fid = sim.invite(sim.root, "member", invite_key=founder)
+    sim.claim(fid, founder, founder)  # the founding self-claim analog
+    member = KeyPair.generate()
+    iid = sim.invite(sim.root, "member", invite_key=member)
+    claim_id = sim.claim(iid, member, member)
     return sim, founder, member, claim_id
 
 

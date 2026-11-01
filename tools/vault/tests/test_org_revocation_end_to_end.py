@@ -202,9 +202,8 @@ def test_m8_a_readmitted_member_reads_generations_minted_while_removed(tmp_path,
     assert provision() == 0, "a removed member is not provisioned"
 
     # Re-admit the SAME persona with a fresh invite and claim.
-    invite_key = type(bob).generate()
-    invite_id = world.sim.invite(world.sim.root, "member", invite_key=invite_key)
-    world.claims[bob.public_hex] = world.sim.claim(invite_id, invite_key, bob)
+    invite_id = world.sim.invite(world.sim.root, "member", invite_key=bob)
+    world.claims[bob.public_hex] = world.sim.claim(invite_id, bob, bob)
     assert provision() == 1
 
     assert _member_reads(loc1, bob_kem) == {"value": "before-removal"}

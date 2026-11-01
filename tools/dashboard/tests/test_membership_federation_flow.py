@@ -51,15 +51,15 @@ def _found_org_with_members(n_members: int):
     [members])."""
     sim = Sim(org=ORG_UUID)
     sim.role_define(sim.root, "owner", ["*"], requires="self")
-    founder, ik = KeyPair.generate(), KeyPair.generate()
-    inv = sim.invite(sim.root, "owner", invite_key=ik)
-    sim.claim(inv, ik, founder)
+    founder = KeyPair.generate()
+    inv = sim.invite(sim.root, "owner", invite_key=founder)
+    sim.claim(inv, founder, founder)
     sim.role_define(sim.root, "member", ["link:publish"], requires="self")
     members = []
     for _ in range(n_members):
-        persona, mik = KeyPair.generate(), KeyPair.generate()
-        minv = sim.invite(sim.root, "member", invite_key=mik)
-        sim.claim(minv, mik, persona)
+        persona = KeyPair.generate()
+        minv = sim.invite(sim.root, "member", invite_key=persona)
+        sim.claim(minv, persona, persona)
         members.append(persona)
     return sim, founder, members
 

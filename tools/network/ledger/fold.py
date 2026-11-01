@@ -89,6 +89,7 @@ R_INVITE_EXPIRED = "invite-expired"
 R_INVITE_ALREADY_CLAIMED = "invite-already-claimed"
 R_INVITE_EXHAUSTED = "invite-exhausted"
 R_CLAIM_WRONG_KEY = "claim-wrong-key"
+R_CLAIM_NOT_PERSONA = "claim-not-persona"
 R_CLAIM_BAD_TOKEN = "claim-bad-token"
 R_CLAIM_BAD_CREDENTIAL = "claim-bad-credential"
 R_PERSONA_EXISTS = "persona-exists"
@@ -932,6 +933,11 @@ class _Folder:
         if invite.invite_pub is not None:
             if event.author_key != invite.invite_pub:
                 return R_CLAIM_WRONG_KEY
+            # Possession: the persona signs its own claim, as on the token
+            # path; an invite-key signer naming another persona_pub could
+            # take over a removed member (auto-q9f2v).
+            if event.author_key != p["persona_pub"]:
+                return R_CLAIM_NOT_PERSONA
         else:
             token = p.get("token")
             if (

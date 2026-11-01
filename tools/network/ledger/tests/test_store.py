@@ -173,11 +173,11 @@ class TestRebuildFromZero:
         sim = populated_sim()
         store = store_from(sim)
         before = store.refresh_projections()
-        persona2, ik2 = KeyPair.generate(), KeyPair.generate()
+        persona2 = KeyPair.generate()
         sponsor = KeyPair.generate()
         sim.delegate(sim.root, sponsor, ["invite:member"])
-        invite = sim.invite(sponsor, "member", invite_key=ik2)
-        sim.claim(invite, ik2, persona2)
+        invite = sim.invite(sponsor, "member", invite_key=persona2)
+        sim.claim(invite, persona2, persona2)
         store.append_bundle(sim.ledger.events())  # idempotent for known ids
         after = store.rebuild_projections()
         assert after != before

@@ -35,9 +35,8 @@ def registry(tmp_path):
 
 
 def _claim_with(org, persona, approvers):
-    ik = KeyPair.generate()
-    inv = org.invite("member", invite_key=ik)
-    return org.claim(inv, ik, persona, approvers=approvers)
+    inv = org.invite("member", invite_key=persona)
+    return org.claim(inv, persona, persona, approvers=approvers)
 
 
 def test_two_of_two_admits_only_on_the_second_countersignature(registry):

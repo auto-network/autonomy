@@ -90,13 +90,13 @@ class TestEscalationAttempts:
         viral — but only for that role, and only while the member holds it."""
         sim.role_define(sim.root, "member", ["invite:member"])
         sim.role_define(sim.root, "admin", [])
-        ik1, p1 = KeyPair.generate(), KeyPair.generate()
-        i1 = sim.invite(sim.root, "member", invite_key=ik1)
-        sim.claim(i1, ik1, p1)
+        p1 = KeyPair.generate()
+        i1 = sim.invite(sim.root, "member", invite_key=p1)
+        sim.claim(i1, p1, p1)
 
-        ik2, p2 = KeyPair.generate(), KeyPair.generate()
-        i2 = sim.invite(p1, "member", invite_key=ik2)  # member invites a peer
-        sim.claim(i2, ik2, p2)
+        p2 = KeyPair.generate()
+        i2 = sim.invite(p1, "member", invite_key=p2)  # member invites a peer
+        sim.claim(i2, p2, p2)
         bad = sim.invite(p1, "admin", invite_key=KeyPair.generate())  # overreach
 
         state = fold(sim.ledger)
@@ -114,14 +114,14 @@ class TestEscalationAttempts:
         """Member's key revoked concurrently with the member sponsoring an
         invite claim: the revoke wins over the whole downstream."""
         sim.role_define(sim.root, "member", ["invite:member"])
-        ik1, p1 = KeyPair.generate(), KeyPair.generate()
-        i1 = sim.invite(sim.root, "member", invite_key=ik1)
-        sim.claim(i1, ik1, p1)
+        p1 = KeyPair.generate()
+        i1 = sim.invite(sim.root, "member", invite_key=p1)
+        sim.claim(i1, p1, p1)
         base = sim.ledger.heads()
         sim.revoke_key(sim.root, p1, parents=base)
-        ik2, p2 = KeyPair.generate(), KeyPair.generate()
-        i2 = sim.invite(p1, "member", invite_key=ik2, parents=base)
-        c2 = sim.claim(i2, ik2, p2, parents=[i2])
+        p2 = KeyPair.generate()
+        i2 = sim.invite(p1, "member", invite_key=p2, parents=base)
+        c2 = sim.claim(i2, p2, p2, parents=[i2])
         sim.checkpoint(sim.root)
         for state in replay_states(sim):
             assert state.valid[i2] is True  # authorized in its own ancestry

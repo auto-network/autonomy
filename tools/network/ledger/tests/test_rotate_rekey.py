@@ -102,9 +102,9 @@ class TestRekey:
     def build_member(self):
         sim = Sim()
         sim.role_define(sim.root, "member", ["link:publish"])
-        ik, persona = KeyPair.generate(), KeyPair.generate()
-        invite = sim.invite(sim.root, "member", invite_key=ik)
-        sim.claim(invite, ik, persona)
+        persona = KeyPair.generate()
+        invite = sim.invite(sim.root, "member", invite_key=persona)
+        sim.claim(invite, persona, persona)
         return sim, persona
 
     def test_self_rekey_moves_roles_to_new_key(self):

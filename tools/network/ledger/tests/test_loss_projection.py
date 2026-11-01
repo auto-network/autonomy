@@ -48,10 +48,10 @@ def test_role_revoke_is_a_loss_head(sim):
 
 
 def test_member_rekey_is_a_loss_head(sim):
-    invite_key, persona, new_key = (KeyPair.generate() for _ in range(3))
+    persona, new_key = (KeyPair.generate() for _ in range(2))
     sim.role_define(sim.root, "member", scope_set=["link:publish"])
-    iid = sim.invite(sim.root, "member", invite_key=invite_key)
-    sim.claim(iid, invite_key, persona)
+    iid = sim.invite(sim.root, "member", invite_key=persona)
+    sim.claim(iid, persona, persona)
     rk = sim.rekey(persona, persona, persona, new_key)
     state = sim.fold()
     assert state.members[persona.public_hex].current_key == new_key.public_hex

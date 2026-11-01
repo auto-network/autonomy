@@ -53,29 +53,29 @@ def test_a_member_joins_after_one_approval_and_holds_no_governance():
         "member": RoleSpec(scope_set=(), requires="admin-ack", threshold=1),
     })
     token, token_hash = _bearer()
-    dean = KeyPair.generate()
+    rowan = KeyPair.generate()
     # Later steps cite the invite id, so the rounds are driven separately.
     first = drive_actions(org, [
         Step("invite", lambda o: o.invite("member", sponsor=o.founder, token_hash=token_hash)),
     ])
     second = drive_actions(org, [
-        Step("claim_unapproved", lambda o: o.claim(first["invite"], dean, dean, token=token)),
+        Step("claim_unapproved", lambda o: o.claim(first["invite"], rowan, rowan, token=token)),
     ])
     state = org.fold()
     assert_verdict(state, second["claim_unapproved"], admitted=False, reason=R_APPROVAL_MISSING)
-    assert_not_member(state, dean)
+    assert_not_member(state, rowan)
 
     third = drive_actions(org, [
         Step("claim_approved", lambda o: o.claim(
-            first["invite"], dean, dean, token=token, approvers=[o.founder])),
+            first["invite"], rowan, rowan, token=token, approvers=[o.founder])),
     ])
     state = org.fold()
     assert_verdict(state, third["claim_approved"], admitted=True)
-    assert_member(state, dean, roles=["member"])
+    assert_member(state, rowan, roles=["member"])
     for scope in GOVERNANCE_SCOPES:
-        assert_holds(state, dean, scope, expected=False)
+        assert_holds(state, rowan, scope, expected=False)
     # In the storage domain: the persona's current key is a domain member.
-    assert dean.public_hex in mc.member_pubs(state)
+    assert rowan.public_hex in mc.member_pubs(state)
 
 
 # ── (b) narrowing is a loss head; widening and covering are not ───
@@ -252,19 +252,19 @@ def test_d_member_invites_member_and_the_sponsor_vouch_admits():
     # sponsor's (here the root's) countersignature.
     alice = org.admit("alice", "member", approvers=[org.sim.root])
     assert_member(org.fold(), alice, roles=["member"])
-    bob, ik = KeyPair.generate(), KeyPair.generate()
+    bob = KeyPair.generate()
     first = drive_actions(org, [
-        Step("alice_invites", lambda o: o.invite("member", sponsor=alice, invite_key=ik)),
+        Step("alice_invites", lambda o: o.invite("member", sponsor=alice, invite_key=bob)),
     ])
     second = drive_actions(org, [
-        Step("unvouched", lambda o: o.claim(first["alice_invites"], ik, bob)),
+        Step("unvouched", lambda o: o.claim(first["alice_invites"], bob, bob)),
     ])
     state = org.fold()
     assert_verdict(state, first["alice_invites"], admitted=True)
     assert_verdict(state, second["unvouched"], admitted=False, reason=R_APPROVAL_MISSING)
 
     third = drive_actions(org, [
-        Step("vouched", lambda o: o.claim(first["alice_invites"], ik, bob, approvers=[alice])),
+        Step("vouched", lambda o: o.claim(first["alice_invites"], bob, bob, approvers=[alice])),
     ])
     state = org.fold()
     assert_verdict(state, third["vouched"], admitted=True)
@@ -295,14 +295,14 @@ def test_e_n_of_m_counts_distinct_eligible_approvers_derived_from_scopes():
     carol = org.admit("carol", "admin")
     assert "reviewer" not in {w["role"] for w in unassemblable_thresholds(org.fold())}
 
-    dave, ik = KeyPair.generate(), KeyPair.generate()
+    dave = KeyPair.generate()
     first = drive_actions(org, [
-        Step("invite", lambda o: o.invite("reviewer", invite_key=ik)),
+        Step("invite", lambda o: o.invite("reviewer", invite_key=dave)),
     ])
     inv = first["invite"]
     second = drive_actions(org, [
-        Step("one_admin", lambda o: o.claim(inv, ik, dave, approvers=[bob])),
-        Step("admin_plus_ineligible", lambda o: o.claim(inv, ik, dave, approvers=[bob, alice])),
+        Step("one_admin", lambda o: o.claim(inv, dave, dave, approvers=[bob])),
+        Step("admin_plus_ineligible", lambda o: o.claim(inv, dave, dave, approvers=[bob, alice])),
     ])
     state = org.fold()
     for name in ("one_admin", "admin_plus_ineligible"):
@@ -310,7 +310,7 @@ def test_e_n_of_m_counts_distinct_eligible_approvers_derived_from_scopes():
     assert_not_member(state, dave)
 
     third = drive_actions(org, [
-        Step("two_admins", lambda o: o.claim(inv, ik, dave, approvers=[bob, carol])),
+        Step("two_admins", lambda o: o.claim(inv, dave, dave, approvers=[bob, carol])),
     ])
     state = org.fold()
     assert_verdict(state, third["two_admins"], admitted=True)

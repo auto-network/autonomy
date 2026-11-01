@@ -247,8 +247,8 @@ class TestDelegateSignedAdvance:
         from tools.network.storagekit.delegate import storage_delegate_scopes
         sim = Sim()
         sim.role_define(sim.root, "owner", ["*"], requires="self")
-        founder, ik = KeyPair.generate(), KeyPair.generate()
-        sim.claim(sim.invite(sim.root, "owner", invite_key=ik), ik, founder)
+        founder = KeyPair.generate()
+        sim.claim(sim.invite(sim.root, "owner", invite_key=founder), founder, founder)
         child = KeyPair.generate()
         gid = sim.delegate(founder, child, storage_delegate_scopes("dd" * 32, checkpointer=True),
                            ttl=3_600_000)
