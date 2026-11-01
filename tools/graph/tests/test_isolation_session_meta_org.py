@@ -146,3 +146,20 @@ def test_isolation_session_written_meta_cannot_redirect_ingest_org(node, how, ch
         f"death-path ingest opened {opened_path}, not organization B's DB"
     )
     assert transcript.name in [Path(p).name for p in _session_ids(SESSION_ORG)]
+
+
+def test_a_session_cannot_borrow_another_sessions_token_org(node):
+    """A session builds agent-runs/<another session>/ inside its own run dir
+    and leaves a transcript there: it is filed by the token of the session
+    whose run dir really holds it, never the other session's."""
+    from tools.dashboard.dao import auth_db
+
+    auth_db.insert_token("1" * 64, "auto-1101-999999", "autonomy")   # another org's session
+    sessions, _transcript = _launch_layout(node)
+    borrowed = (sessions.parent / "agent-runs" / "auto-1101-999999-20261101-000000"
+                / "sessions" / "-workspace-repo" / "6a1d3b9f-1111-4222-8333-944445555666.jsonl")
+    borrowed.parent.mkdir(parents=True)
+    borrowed.write_text((sessions / "-workspace-repo" / _transcript.name).read_text())
+
+    assert ingest.session_target_org(borrowed) == SESSION_ORG
+

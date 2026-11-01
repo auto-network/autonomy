@@ -1044,16 +1044,18 @@ def _host_home_mount() -> Path | None:
 
 def _token_org_for_run(file_path: Path) -> str | None:
     """The org a launched session's token was minted for, for a transcript
-    in its ``agent-runs/<session>[-YYYYMMDD-HHMMSS]/`` run dir. The session
+    in its ``<data>/agent-runs/<session>[-YYYYMMDD-HHMMSS]/`` run dir. The session
     can write everything in that dir, ``.session_meta.json`` included, so
     its own ``org`` there is not believed when this record exists (E12)."""
-    parts = file_path.parts
-    if "agent-runs" not in parts[:-1]:
+    try:
+        # The session's own run dir, directly under the data root: a session
+        # can create agent-runs/<another session>/ inside its own output.
+        parts = file_path.relative_to(DATA_ROOT / "agent-runs").parts
+    except ValueError:
         return None
-    index = len(parts) - 1 - parts[::-1].index("agent-runs")
-    if index + 1 >= len(parts):
+    if len(parts) < 2:
         return None
-    name = re.sub(r"-\d{8}-\d{6}$", "", parts[index + 1])
+    name = re.sub(r"-\d{8}-\d{6}$", "", parts[0])
     from tools.dashboard.dao import auth_db
 
     return auth_db.org_for_session(name)
