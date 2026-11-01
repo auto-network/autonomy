@@ -14004,6 +14004,13 @@ async def api_design_create(request):
 
     if not variants:
         return JSONResponse({"error": "At least one variant required"}, status_code=400)
+    if design_id:
+        # The write check create_design leaves to the route (E10): a revision
+        # is appended only to a design this caller's org may see; another
+        # org's design is the same 404 as an absent one.
+        existing = await asyncio.to_thread(get_design, design_id)
+        if existing and api_auth.caller_org_scope_hides(request, existing.get("org")):
+            return JSONResponse({"error": "not found"}, status_code=404)
 
     # Ensure fixture is stored as JSON string
     if fixture and not isinstance(fixture, str):
