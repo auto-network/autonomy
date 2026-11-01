@@ -16,7 +16,7 @@ import sqlite3
 import pytest
 
 from tools.graph import settings_ops
-from tools.graph.tests.test_settings_signing import (  # noqa: F401 - fixture
+from tools.graph.tests.settings_signing_harness import (  # noqa: F401 - fixture
     ORG,
     SET_ID,
     _provider_for,
