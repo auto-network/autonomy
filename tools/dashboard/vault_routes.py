@@ -507,6 +507,8 @@ async def deposit_vault_secret(request: Request):
         return JSONResponse(
             {"error": "the secret exceeds the vault size limit"}, status_code=400,
         )
+    from tools.vault.key_sealer import VaultSealerNotReady
+
     try:
         if (
             destination["org"] is None
@@ -548,6 +550,10 @@ async def deposit_vault_secret(request: Request):
         return JSONResponse({"error": f"schema validation failed: {exc}"}, status_code=400)
     except settings_ops.VaultSealerMissing as exc:
         return JSONResponse({"error": str(exc)}, status_code=423)
+    except VaultSealerNotReady as exc:
+        # An organization audience with no secured layer, at either seal: the
+        # same 409 and remedy as the CLI path.
+        return JSONResponse({"error": str(exc)}, status_code=409)
     except (KeyError, TypeError, ValueError, VaultError) as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
     finally:

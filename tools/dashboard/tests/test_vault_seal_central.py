@@ -1016,3 +1016,38 @@ def test_an_organization_secured_deposit_seals_to_its_group(central_runtime, mon
     assert (set_id, key) == (ORG_VAULT_SECURED_SET_ID, "cosign-release-key")
     assert kwargs["org"] == "autonomy" and kwargs["vault_group_id"] == GROUP
     assert kwargs["vault_policy_class_id"] is None     # the audience's class, not personal-root
+
+
+_NO_LAYER = ("audience has no secured layer yet: deposit this secret once through Central, "
+             "which mints it in your browser, or ask a member to")
+
+
+@pytest.mark.parametrize("stage", ["first seal", "persona seal"])
+def test_a_deposit_to_an_audience_with_no_secured_layer_is_a_409_with_the_remedy(
+        central_runtime, monkeypatch, stage):
+    """The live harness's 500 (2026-11-01, alice node): the sealer refuses an
+    audience with no valid generation, at the first seal or at the persona
+    path's seal, and the deposit route answers as the CLI path does."""
+    from tools.vault.key_sealer import VaultSealerNotReady
+
+    approvals, bridge, _world = central_runtime
+    _fold_with_release(monkeypatch)
+
+    def no_layer(*a, **k):
+        raise VaultSealerNotReady(_NO_LAYER)
+
+    if stage == "first seal":
+        monkeypatch.setattr(vault_routes.settings_ops, "write_by_key", no_layer)
+    else:
+        def persona_required(*a, **k):
+            raise vault_routes.settings_ops.SettingsSignerRefused(
+                "autonomy", a[0], a[2], "signer_tier_persona_required")
+        monkeypatch.setattr(vault_routes.settings_ops, "write_by_key", persona_required)
+        monkeypatch.setattr(vault_routes.settings_ops, "prepare_persona_write", no_layer)
+    _define("cosign-release-key", {**FORK_DEFINITION, "kind": "file", "scope": "organization",
+                                   "tier": "secured", "audience": "release"})
+    approval_id = bridge.create(central.KIND, _org_principal(), {"definition": "cosign-release-key"})
+    with _deposit_client(monkeypatch) as client:
+        response = client.post(f"/api/vault/deposit/{approval_id}", json={"value": "key-bytes"})
+    assert response.status_code == 409, response.text
+    assert response.json() == {"error": _NO_LAYER}
