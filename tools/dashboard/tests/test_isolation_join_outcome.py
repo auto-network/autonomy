@@ -109,4 +109,3 @@ def test_a_session_cannot_record_a_persona_for_this_operator(monkeypatch, sessio
         f"a session recorded persona {recorded.payload.get('persona_pub')} for the operator "
         f"in an organization the session invented"
     )
-

@@ -126,4 +126,3 @@ def test_after_the_root_revokes_a_member_key_its_delegate_is_refused(founded_org
     verdict = check_signer(fold, signing_key=delegate.public_hex, set_id=SET_ID,
                            key_strategy="delegate", row_key="x")
     assert not verdict.ok, f"a revoked member key's delegate still signs: {verdict}"
-

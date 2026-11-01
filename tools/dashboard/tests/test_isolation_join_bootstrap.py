@@ -102,4 +102,3 @@ def test_a_link_holder_naming_any_member_gets_no_directory_or_addresses(linked):
             f"served to an unproven key: events={len(body.get('events') or [])}, "
             f"member_profiles={body.get('member_profiles')}"
         )
-

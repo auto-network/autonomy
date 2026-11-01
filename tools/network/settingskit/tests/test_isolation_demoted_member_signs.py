@@ -94,4 +94,3 @@ def test_a_demoted_members_row_is_refused_at_ingest(founded_org):
     _demote(founded_org)
     verdict = authority.judge_row(_store_fold(), row)
     assert not verdict.ok, f"sync ingest accepts a row from a member with no role: {verdict}"
-
