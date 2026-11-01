@@ -179,7 +179,7 @@ CARRIED = {"method": "carried"}
 def _carried_parent(**kw):
     _parent(selection=kw.pop("selection", CARRIED), owner=PERSONA, **kw)
     WORKSPACES["alpha"]["dev"].vault_links = (
-        SimpleNamespace(key="vault-x-key", vault="x", required=True, path="/p"),)
+        SimpleNamespace(key="vault-x-key", vault="x", path="/p"),)
 
 
 @pytest.fixture(autouse=True)

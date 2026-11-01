@@ -762,18 +762,16 @@ def test_vault_links_are_keyed_by_the_org_that_carried_the_row():
     org's, so a row can never reach another org's vault entry."""
     workspace = _workspace_from_setting(
         {"name": "Widgets NG", "image": "session-widgets-ng", "vault_links": [
-            {"vault": "docker-config", "path": "/etc/autonomy/artifacts/docker-config.json",
-             "name": "Docker config", "description": "registry auth", "help": "ask"},
-            {"vault": "enterprise-license", "path": "/etc/autonomy/artifacts/license.yaml",
-             "required": False},
+            {"vault": "docker-config", "path": "/etc/autonomy/artifacts/docker-config.json"},
+            {"vault": "enterprise-license", "path": "/etc/autonomy/artifacts/license.yaml"},
         ]},
         workspace_id="widgets-ng", graph_project="anchore", mounts={},
     )
     first, second = workspace.vault_links
-    assert (first.key, first.path, first.name, first.required) == (
-        "anchore:docker-config", "/etc/autonomy/artifacts/docker-config.json",
-        "Docker config", True)
-    assert (second.key, second.required) == ("anchore:enterprise-license", False)
+    assert (first.key, first.vault, first.path) == (
+        "anchore:docker-config", "docker-config",
+        "/etc/autonomy/artifacts/docker-config.json")
+    assert second.key == "anchore:enterprise-license"
 
 
 def test_a_workspace_without_vault_links_has_none():

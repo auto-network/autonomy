@@ -95,7 +95,7 @@ def vault_link_key(org: str, vault: str) -> str:
     from .vault_credential import VAULT_AUDITED_SET_ID
 
     return derive_org_writeback_key(VAULT_AUDITED_SET_ID, org, vault)
-_VAULT_LINK_FIELDS = {"vault", "path", "name", "description", "help", "required"}
+_VAULT_LINK_FIELDS = {"vault", "path"}
 
 
 def _validate_vault_links(links: list, owner: str) -> None:
@@ -120,13 +120,6 @@ def _validate_vault_links(links: list, owner: str) -> None:
             raise SchemaValidationError(
                 f"{where}.path must be an absolute, normalized container "
                 f"file path, got {path!r}")
-        for key in ("name", "description", "help"):
-            if key in link and not isinstance(link[key], str):
-                raise SchemaValidationError(f"{where}.{key} must be a string")
-        if len(link.get("name") or "") > 60:
-            raise SchemaValidationError(f"{where}.name is a short title (max 60 chars)")
-        if "required" in link and not isinstance(link["required"], bool):
-            raise SchemaValidationError(f"{where}.required must be a boolean")
         if vault in seen_vault or path in seen_path:
             raise SchemaValidationError(
                 f"{where} repeats a vault entry or a path another link uses")
@@ -140,21 +133,20 @@ class _VaultLinkIssue:
 
     __slots__ = ("kind", "detail", "field", "subject", "looked_in", "severity",
                  "frame", "remediation_id", "remediation_params",
-                 "name", "description", "help")
+                 "name", "description")
 
-    def __init__(self, *, detail, field, subject, severity, link,
+    def __init__(self, *, detail, field, subject, name, description,
                  kind="missing_vault_credential"):
         self.kind = kind
         self.detail = detail
-        # The link's own display text as separate fields, so a reader never
+        # The secret's display text as separate fields, so a reader never
         # parses ``detail``.
-        self.name = str(link.get("name") or "")
-        self.description = str(link.get("description") or "")
-        self.help = str(link.get("help") or "")
+        self.name = name
+        self.description = description
         self.field = field
         self.subject = subject
         self.looked_in = "the operator's audited vault (autonomy.vault.audited)"
-        self.severity = severity
+        self.severity = "blocking"
         self.frame = "settings-store"
         # Sealing fixes an absent entry; when the store could not be read the
         # entry may already be sealed, so that finding offers no action.
@@ -165,7 +157,9 @@ class _VaultLinkIssue:
 
 def vault_link_findings(links, org: str, *, exists=None) -> list:
     """``missing_vault_credential`` for each declared link whose entry is not
-    in the audited vault -- blocking when required, advisory otherwise. An
+    in the audited vault, named and described by the org's registry
+    definition of the entry (``autonomy.vault.definition``: title,
+    description) -- or by the entry name alone when it has none. An
     existence probe only (nothing decrypted), so it answers the same while
     the vault is cold."""
     if exists is None:
@@ -177,6 +171,7 @@ def vault_link_findings(links, org: str, *, exists=None) -> list:
             # store (org None). Nothing is decrypted.
             return settings_ops._existing_base_id(
                 VAULT_AUDITED_SET_ID, VAULT_CREDENTIAL_REVISION, key, None) is not None
+    from .vault_definition import read_definition
     findings = []
     for i, link in enumerate(links or ()):
         key = vault_link_key(org, link["vault"])
@@ -191,20 +186,18 @@ def vault_link_findings(links, org: str, *, exists=None) -> list:
                 detail=(f"could not read the vault store to look for {key!r} "
                         f"({type(exc).__name__}: {exc})"[:300]),
                 field=f"vault_links[{i}]", subject=key,
-                severity="blocking" if link.get("required", True) else "advisory",
-                link=link))
+                name=link["vault"], description=""))
             continue
         if present:
             continue
-        what = " — ".join(t for t in (link.get("name"), link.get("description")) if t)
+        defined = read_definition(org, link["vault"]) or {}
+        name = str(defined.get("title") or link["vault"])
+        description = str(defined.get("description") or "")
         detail = (f"vault entry {key!r} for {link['path']} is not in the vault"
-                  + (f" ({what})" if what else ""))
-        if link.get("help"):
-            detail += f". {link['help']}"
+                  f" ({' — '.join(t for t in (name, description) if t)})")
         findings.append(_VaultLinkIssue(
             detail=detail, field=f"vault_links[{i}]", subject=key,
-            severity="blocking" if link.get("required", True) else "advisory",
-            link=link))
+            name=name, description=description))
     return findings
 
 
@@ -528,20 +521,15 @@ class WorkspaceV1(SettingSchema):
                 "vault: each is delivered into the session's private ramfs "
                 "(/run/secrets) and linked at `path` before setup starts. "
                 "`vault` names the entry without an org prefix; the launcher "
-                "opens <this workspace's org>:<vault>. A required link whose "
-                "entry cannot be opened refuses the launch, by name."
+                "opens <this workspace's org>:<vault>. What the secret is "
+                "comes from the org's registry definition of that name "
+                "(autonomy.vault.definition), never from the link."
             ),
             "element": {
                 "vault": {"type": "string", "required": True,
                           "description": "Vault entry name, no org prefix (e.g. docker-config)"},
                 "path": {"type": "string", "required": True,
                          "description": "Absolute container path the program reads"},
-                "name": {"type": "string", "description": "Short title, max 60 chars"},
-                "description": {"type": "string",
-                                "description": "What the secret is"},
-                "help": {"type": "string", "description": "How to obtain it"},
-                "required": {"type": "boolean", "default": True,
-                             "description": "Refuse the launch when it cannot be opened"},
             },
         },
     }

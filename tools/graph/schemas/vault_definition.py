@@ -19,6 +19,8 @@ definition, and every row in an organization store is signed and attributed
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+
 from .registry import (
     SettingSchema,
     field,
@@ -125,3 +127,13 @@ class VaultDefinitionV1(SettingSchema):
             "'365 days'). Not enforced."
         ),
     )
+
+
+def read_definition(org: str, name: str) -> dict | None:
+    """``org``'s registry definition of ``name`` (``autonomy.vault.definition``),
+    or ``None`` when the name is not defined there."""
+    from tools.graph import settings_ops
+
+    row = settings_ops.read_set_key(SET_ID, name, org=org, peers=[])
+    payload = (row or {}).get("payload")
+    return dict(payload) if isinstance(payload, Mapping) else None

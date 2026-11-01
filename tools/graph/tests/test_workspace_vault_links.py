@@ -11,9 +11,19 @@ from tools.graph.schemas.workspace import (
     WorkspaceV1, WorkspaceV2, vault_link_findings,
 )
 
-LINK = {"vault": "docker-config", "path": "/etc/autonomy/artifacts/docker-config.json",
-        "name": "Docker config", "description": "Anchore registry auth",
-        "help": "Ask the operator to seal it"}
+LINK = {"vault": "docker-config", "path": "/etc/autonomy/artifacts/docker-config.json"}
+
+#: The org registry the findings read, ``(org, name) -> definition``.
+DEFINITIONS: dict = {}
+
+
+@pytest.fixture(autouse=True)
+def _registry(monkeypatch):
+    from tools.graph.schemas import vault_definition
+
+    DEFINITIONS.clear()
+    monkeypatch.setattr(vault_definition, "read_definition",
+                        lambda org, name: DEFINITIONS.get((org, name)))
 
 
 @pytest.mark.parametrize("schema", [WorkspaceV1, WorkspaceV2])
@@ -27,8 +37,12 @@ def test_a_vault_link_validates_on_both_revisions(schema):
     {**LINK, "path": "relative/path"},
     {**LINK, "path": "/etc/../root/x"},
     {**LINK, "path": "/etc/autonomy//x"},
-    {**LINK, "required": "yes"},
-    {**LINK, "name": "x" * 61},
+    # What the secret is lives in the org's registry definition, never
+    # repeated on each workspace's link.
+    {**LINK, "name": "Docker config"},
+    {**LINK, "description": "Anchore registry auth"},
+    {**LINK, "help": "Ask the operator to seal it"},
+    {**LINK, "required": True},
     {**LINK, "extra": True},
     {"path": "/a"},
 ])
@@ -47,25 +61,33 @@ def test_two_links_may_not_share_an_entry_or_a_path():
 
 
 def test_an_absent_entry_is_missing_vault_credential_naming_it():
-    optional = {**LINK, "vault": "enterprise-license",
-                "path": "/etc/autonomy/artifacts/license.yaml", "required": False}
-    present = {"anchore:enterprise-license"}
-    (finding,) = vault_link_findings([LINK, optional], "anchore",
+    license_link = {"vault": "license.yaml",
+                    "path": "/etc/autonomy/artifacts/license.yaml"}
+    present = {"anchore:license.yaml"}
+    (finding,) = vault_link_findings([LINK, license_link], "anchore",
                                      exists=lambda key: key in present)
     assert finding.kind == "missing_vault_credential"
     assert finding.severity == "blocking"
     assert finding.subject == "anchore:docker-config"
     assert finding.field == "vault_links[0]"
-    assert "Docker config — Anchore registry auth" in finding.detail
-    assert "Ask the operator to seal it" in finding.detail
+    # No registry definition: the entry is still named, with no description.
+    assert (finding.name, finding.description) == ("docker-config", "")
+    assert "(docker-config)" in finding.detail
     assert finding.remediation_id == "workspace.env.credential.v1"
     assert finding.remediation_params == {}
 
 
-def test_an_optional_absent_entry_is_advisory():
-    optional = {**LINK, "required": False}
-    (finding,) = vault_link_findings([optional], "anchore", exists=lambda key: False)
-    assert finding.severity == "advisory"
+def test_the_finding_is_described_by_the_orgs_registry_definition():
+    """What the secret is comes from ``autonomy.vault.definition`` in the
+    workspace's org, looked up by the entry name -- not from the link."""
+    DEFINITIONS[("anchore", "docker-config")] = {
+        "title": "Docker config", "description": "Anchore registry auth"}
+    DEFINITIONS[("other", "docker-config")] = {
+        "title": "Wrong org", "description": "never read"}
+    (finding,) = vault_link_findings([LINK], "anchore", exists=lambda key: False)
+    assert (finding.name, finding.description) == (
+        "Docker config", "Anchore registry auth")
+    assert "Docker config — Anchore registry auth" in finding.detail
 
 
 def test_the_readiness_hook_probes_existence_without_opening(monkeypatch):
@@ -102,14 +124,6 @@ def test_the_remediation_is_registered_for_the_kind_with_no_params():
     (finding,) = vault_link_findings([LINK], "anchore", exists=lambda key: False)
     assert validate_registered_ref({"id": finding.remediation_id,
                                     "params": finding.remediation_params}) == ()
-
-
-def test_findings_carry_the_links_display_text_as_fields():
-    """The doctor and the settings cards read name/description/help
-    directly, never parse detail."""
-    (finding,) = vault_link_findings([LINK], "anchore", exists=lambda key: False)
-    assert (finding.name, finding.description, finding.help) == (
-        "Docker config", "Anchore registry auth", "Ask the operator to seal it")
 
 
 def test_an_unreadable_store_is_unreadable_vault_not_missing():

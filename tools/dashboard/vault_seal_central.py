@@ -73,7 +73,7 @@ from tools.dashboard.dashboard_access_central import (
 )
 from tools.dashboard.mailbox_central import _requesting_session
 from tools.graph import schemas, settings_ops
-from tools.graph.schemas.vault_definition import SET_ID as DEFINITION_SET_ID
+from tools.graph.schemas.vault_definition import read_definition
 from tools.graph.schemas.vault_credential import (
     ORG_VAULT_AUDITED_SET_ID,
     VAULT_AUDITED_SET_ID,
@@ -162,14 +162,6 @@ def definition_org(context: ApprovalPlanningContext) -> str | None:
             and org not in (None, "", "personal")):
         return org
     return None
-
-
-def read_definition(org: str, name: str) -> dict | None:
-    """``org``'s registry definition of ``name`` (``autonomy.vault.definition``),
-    or ``None`` when the name is not defined there."""
-    row = settings_ops.read_set_key(DEFINITION_SET_ID, name, org=org, peers=[])
-    payload = (row or {}).get("payload")
-    return dict(payload) if isinstance(payload, Mapping) else None
 
 
 #: Organization-scope deposits are wired by the beads that build the
@@ -804,7 +796,6 @@ __all__ = [
     "inbox_text",
     "notification",
     "project_result",
-    "read_definition",
     "request_persona_signature",
     "routed_key",
     "row_matches_destination",

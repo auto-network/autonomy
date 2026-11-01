@@ -328,11 +328,11 @@ def test_the_start_worker_refuses_a_member_session_without_carried_credentials(
 
 # ── vault links on a member's launch (auto-2eqpb) ──────────────────────────
 
-def _link(vault="docker-config", required=True):
+def _link(vault="docker-config"):
     from agents.workspace_settings import VaultLink
 
     return VaultLink(key=f"alpha:{vault}", vault=vault,
-                     path=f"/etc/autonomy/artifacts/{vault}", required=required)
+                     path=f"/etc/autonomy/artifacts/{vault}")
 
 
 def test_home_carries_each_vault_link_from_its_own_vault(server, monkeypatch):
@@ -340,26 +340,17 @@ def test_home_carries_each_vault_link_from_its_own_vault(server, monkeypatch):
     monkeypatch.setattr(sl, "_resolve_credential", lambda key: values.get(key))
     monkeypatch.setattr(sl, "_resolve_credentials_via_substrate",
                         lambda **_k: {"type": "token", "token": "tok", "harness_token": "a"})
+    # An entry this vault lacks is not carried; the launch goes on without
+    # it and the workspace doctor reports it (missing_vault_credential).
     carried = server._member_launch_credentials(
-        _proj(vault_links=(_link(), _link("optional-thing", required=False))), "claude", None)
+        _proj(vault_links=(_link(), _link("absent-thing"))), "claude", None)
     assert carried["credentials"] == {"github.token": "ghp_HOME", "alpha:docker-config": "cfg"}
 
 
-def test_home_refuses_when_a_required_vault_link_will_not_open(server, monkeypatch):
-    monkeypatch.setattr(sl, "_resolve_credential",
-                        lambda key: "ghp_HOME" if key == "github.token" else None)
-    detail = server._member_launch_credentials(_proj(vault_links=(_link(),)), "claude", None)
-    assert isinstance(detail, str) and "alpha:docker-config" in detail
-
-
-def test_the_runner_refuses_an_uncarried_required_vault_link_before_registering(
-        server, monkeypatch):
-    proj = _proj(vault_links=(_link(), _link("optional-thing", required=False)))
-    status, data, seen = _member_launch(server, monkeypatch, _body(), {"dev": proj})
-    assert (status, data["refusal"]) == (403, "credential-refused")
-    assert "vault link alpha:docker-config was not carried" in data["error"]
-    assert "optional-thing" not in data["error"]
-    assert seen == {}                 # nothing registered
+def test_the_runner_launches_without_an_uncarried_vault_link(server, monkeypatch):
+    proj = _proj(vault_links=(_link(),))
+    status, _data, seen = _member_launch(server, monkeypatch, _body(), {"dev": proj})
+    assert status == 202 and "alpha:docker-config" not in seen["carried"].credentials
 
 
 def test_the_runner_accepts_a_carried_vault_link(server, monkeypatch):

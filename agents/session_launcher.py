@@ -1224,33 +1224,30 @@ VAULT_LINK_ACCOUNT_PREFIX = "vault:"
 
 
 def _vault_link_payloads(vault_links, carried=None):
-    """``(payloads, dests, accounts, refusals)`` for a launch's vault links.
+    """``(payloads, dests, accounts)`` for a launch's vault links.
 
     payloads: ``{vault.<entry>: bytes}``; dests: ``{vault.<entry>: path}``;
-    accounts: the pending-record account per file; refusals: the required
-    links that could not be opened, by key. A carried launch (a member's,
-    on a runner) reads only what was carried, never this machine's vault."""
+    accounts: the pending-record account per file. A link that cannot be
+    opened is not delivered; the workspace doctor reports it as
+    ``missing_vault_credential``. A carried launch (a member's, on a
+    runner) reads only what was carried, never this machine's vault."""
     payloads: dict[str, bytes] = {}
     dests: dict[str, str] = {}
     accounts: dict[str, str] = {}
-    refusals: list[str] = []
     for link in vault_links or ():
         if carried is not None:
             value = carried.credentials.get(link.key)
         else:
             value = _resolve_credential(link.key)
         if not value:
-            if link.required:
-                refusals.append(link.key)
-            else:
-                logger.warning("vault link %s (%s) could not be opened; launching "
-                               "without it", link.key, link.path)
+            logger.warning("vault link %s (%s) could not be opened; launching "
+                           "without it", link.key, link.path)
             continue
         filename = f"{VAULT_LINK_FILE_PREFIX}{link.vault}"
         payloads[filename] = value.encode("utf-8")
         dests[filename] = link.path
         accounts[filename] = f"{VAULT_LINK_ACCOUNT_PREFIX}{link.key}"
-    return payloads, dests, accounts, refusals
+    return payloads, dests, accounts
 
 
 def _image_entrypoint(image: str) -> list[str] | None:
@@ -2882,19 +2879,9 @@ def launch_session(
             file=sys.stderr,
         )
         return None
-    # The workspace's vault links (auto-2eqpb), on the same carrier. A
-    # required one that cannot be opened -- absent, or the vault cold --
-    # refuses the launch by name; it is never dropped silently.
-    vault_payloads, vault_dests, vault_accounts, vault_refusals = (
+    # The workspace's vault links (auto-2eqpb), on the same carrier.
+    vault_payloads, vault_dests, vault_accounts = (
         _vault_link_payloads(vault_links, carried))
-    if vault_refusals:
-        print(
-            f"  ERROR: refusing to launch session '{name}': required vault "
-            f"link(s) could not be opened: {', '.join(vault_refusals)} "
-            "(absent from the audited vault, or the vault is cold)",
-            file=sys.stderr,
-        )
-        return None
     if vault_payloads:
         vault_entrypoint = _image_entrypoint(image)
         if vault_entrypoint is None:

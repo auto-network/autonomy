@@ -83,8 +83,8 @@ def main():
         "repos": [{"host": "github.com", "repo": "autonomy-sandbox/sandbox-app",
                    "mount": "/workspace/sandbox-app", "writable": True}],
         "env": {"GH_TOKEN": "credential:autonomy:github.token.acceptance-dummy"},
-        "vault_links": [{"vault": "acceptance-dummy-ssh", "path": "/etc/autonomy/artifacts/id_ed25519",
-                         "name": "Dummy GitHub SSH key (test)"}],
+        "vault_links": [{"vault": "acceptance-dummy-ssh",
+                         "path": "/etc/autonomy/artifacts/id_ed25519"}],
     }, "personal"))
     # The push checks run in a workspace OWNED by the organization, as the
     # Anchore workspaces are: push-signed verifies against the session's org.

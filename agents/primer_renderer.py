@@ -648,8 +648,18 @@ def render_workspace_primer(config: WorkspaceV1, *, host_terminal: bool = False,
         # The Background Setup section is guidance, not launch input; a
         # settings hiccup here must not take the primer (and launch) down.
         has_startup = False
+    # What each linked secret is comes from the org's registry definition
+    # of the entry (auto-2eqpb), never from the link.
+    from tools.graph.schemas.vault_definition import read_definition
+
+    vault_titles = {
+        link.vault: str((read_definition(config.graph_project, link.vault) or {})
+                        .get("title") or link.vault)
+        for link in config.vault_links
+    }
     return template.render(
         config=config,
+        vault_titles=vault_titles,
         host_terminal=host_terminal,
         where=where,
         has_startup=has_startup,

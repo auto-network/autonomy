@@ -3013,8 +3013,7 @@ def test_a_claude_session_with_a_vault_account_gets_only_its_bundle(monkeypatch)
 from agents.workspace_settings import VaultLink  # noqa: E402
 
 DOCKER_LINK = VaultLink(key="anchore:docker-config", vault="docker-config",
-                        path="/etc/autonomy/artifacts/docker-config.json",
-                        name="Docker config")
+                        path="/etc/autonomy/artifacts/docker-config.json")
 IMAGE_ENTRYPOINT = ["/usr/local/bin/autonomy-entrypoint.sh"]
 
 
@@ -3044,20 +3043,12 @@ def test_a_vault_link_rides_the_signin_carrier_and_runs_before_the_images_entryp
     assert cmd[i + 5] == "codex"
 
 
-def test_a_required_vault_link_that_cannot_open_refuses_by_name(
-        tmp_path, fake_creds, fake_crosstalk, captured_run, signin_deliveries, vault, capsys):
-    vault.clear()                     # absent, or the vault is cold
-    assert _run(name="auto-w", output_dir=str(tmp_path / "run"),
-                vault_links=(DOCKER_LINK,)) is None
-    assert captured_run == []
-    assert "anchore:docker-config" in capsys.readouterr().err
-
-
-def test_an_optional_vault_link_that_cannot_open_is_skipped(
+def test_a_vault_link_that_cannot_open_is_not_delivered(
         tmp_path, fake_creds, fake_crosstalk, captured_run, signin_deliveries, vault):
+    """Absent, or the vault cold: the launch goes on without it; the workspace
+    doctor reports the entry as missing_vault_credential."""
     vault.clear()
-    optional = VaultLink(**{**DOCKER_LINK.__dict__, "required": False})
-    _run(name="auto-x", output_dir=str(tmp_path / "run"), vault_links=(optional,))
+    _run(name="auto-x", output_dir=str(tmp_path / "run"), vault_links=(DOCKER_LINK,))
     cmd = captured_run[0]
     assert "--entrypoint" not in cmd and "--tmpfs" not in cmd
 
@@ -3119,12 +3110,12 @@ def test_a_carried_launch_reads_only_what_was_carried(monkeypatch):
     monkeypatch.setattr(session_launcher, "_resolve_credential",
                         lambda key: pytest.fail("a carried launch opened this machine's vault"))
     carried = session_launcher.CarriedCredentials(credentials={"anchore:docker-config": "c"})
-    payloads, dests, accounts, refusals = session_launcher._vault_link_payloads(
+    payloads, dests, accounts = session_launcher._vault_link_payloads(
         (DOCKER_LINK,), carried)
-    assert payloads == {"vault.docker-config": b"c"} and refusals == []
-    _, _, _, refusals = session_launcher._vault_link_payloads(
+    assert payloads == {"vault.docker-config": b"c"}
+    payloads, _, _ = session_launcher._vault_link_payloads(
         (DOCKER_LINK,), session_launcher.CarriedCredentials())
-    assert refusals == ["anchore:docker-config"]
+    assert payloads == {}
 
 
 def test_the_image_entrypoint_is_read_not_assumed(monkeypatch):

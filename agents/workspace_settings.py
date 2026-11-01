@@ -341,10 +341,6 @@ class VaultLink:
     key: str
     vault: str
     path: str
-    name: str = ""
-    description: str = ""
-    help: str = ""
-    required: bool = True
 
 
 @dataclass(frozen=True)
@@ -640,10 +636,6 @@ def _workspace_from_setting(
             VaultLink(
                 key=_vault_link_key(graph_project, link["vault"]),
                 vault=str(link["vault"]), path=str(link["path"]),
-                name=str(link.get("name") or ""),
-                description=str(link.get("description") or ""),
-                help=str(link.get("help") or ""),
-                required=bool(link.get("required", True)),
             )
             for link in (setting_payload.get("vault_links") or ())
             if isinstance(link, dict) and link.get("vault") and link.get("path")

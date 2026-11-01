@@ -272,14 +272,18 @@ def test_a_thing_without_a_thing_identity_keeps_one_reason(org):
 
 
 def test_a_schema_hook_finding_carries_what_the_thing_is(org):
-    """Findings rebuilt from a ``readiness_findings`` hook used to drop the
-    declaration's name, description and help, so the card showed a raw key."""
+    """Findings rebuilt from a ``readiness_findings`` hook used to drop what
+    the thing is, so the card showed a raw key. For a vault link that is the
+    org's registry definition of the entry (auto-2eqpb)."""
+    settings_ops.add_setting(
+        "autonomy.vault.definition", 1, "docker-config", {
+            "title": "Docker registry login",
+            "description": "Pull credentials for the private registry",
+            "kind": "file", "scope": "organization", "tier": "audited",
+        }, org="anchore", state="raw")
     _workspace("alpha", vault_links=[{
         "vault": "docker-config",
         "path": "/home/agent/.docker/config.json",
-        "name": "Docker registry login",
-        "description": "Pull credentials for the private registry",
-        "help": "Ask the registry admin for a robot account",
     }])
 
     things = [t for t in _things()
@@ -289,4 +293,3 @@ def test_a_schema_hook_finding_carries_what_the_thing_is(org):
     thing = things[0]
     assert thing["name"] == "Docker registry login"
     assert thing["description"] == "Pull credentials for the private registry"
-    assert thing["help"] == "Ask the registry admin for a robot account"

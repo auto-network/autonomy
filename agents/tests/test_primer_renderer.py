@@ -1509,21 +1509,25 @@ def test_where_section_for_a_local_launch():
     assert "launched from **" not in out
 
 
-def test_the_primer_names_each_vault_link_by_path_never_a_value():
+def test_the_primer_names_each_vault_link_by_path_never_a_value(monkeypatch):
     """The session learns where its secret files are (auto-2eqpb), never what
-    they hold; the old /etc/autonomy/artifacts mount listing is gone."""
+    they hold; the old /etc/autonomy/artifacts mount listing is gone. Each is
+    titled by the org's registry definition, else by its entry name."""
     from agents.workspace_settings import VaultLink
+    from tools.graph.schemas import vault_definition
 
-    out = render_workspace_primer(_cfg(vault_links=(
+    cfg = _cfg(vault_links=(
         VaultLink(key="anchore:docker-config", vault="docker-config",
-                  path="/etc/autonomy/artifacts/docker-config.json",
-                  name="Docker config"),
-        VaultLink(key="anchore:github-ssh-key", vault="github-ssh-key",
-                  path="/etc/autonomy/artifacts/id_ed25519",
-                  description="GitHub deploy key"),
-    )))
+                  path="/etc/autonomy/artifacts/docker-config.json"),
+        VaultLink(key="anchore:license.yaml", vault="license.yaml",
+                  path="/etc/autonomy/artifacts/license.yaml"),
+    ))
+    definitions = {(cfg.graph_project, "docker-config"): {"title": "Docker config"}}
+    monkeypatch.setattr(vault_definition, "read_definition",
+                        lambda org, name: definitions.get((org, name)))
+    out = render_workspace_primer(cfg)
     assert "`/etc/autonomy/artifacts/docker-config.json` — Docker config" in out
-    assert "`/etc/autonomy/artifacts/id_ed25519` — GitHub deploy key" in out
+    assert "`/etc/autonomy/artifacts/license.yaml` — license.yaml" in out
     assert "/run/secrets" in out and "mounted read-only" not in out
     # An org session's bare `graph vault list` shows the personal store, which
     # is empty to it; the primer names the --org form (2026-10-10).

@@ -11882,12 +11882,8 @@ def _member_launch_credentials(proj, harness: str, model: str | None,
     # and never read from the runner's vault.
     for link in getattr(proj, "vault_links", ()) or ():
         value = sl._resolve_credential(link.key)
-        if value is None:
-            if link.required:
-                return (f"vault link {link.key} could not be opened from this "
-                        "machine's vault")
-            continue
-        credentials[link.key] = value
+        if value is not None:
+            credentials[link.key] = value
     for name in host_names:
         value = os.environ.get(name)
         if value is not None:
@@ -12120,11 +12116,6 @@ async def _create_org_member_session(body: dict, caller) -> JSONResponse:
             proj.env, proj.env_from_host, proj.capabilities)
         missing = [f"credential {k} was not carried"
                    for k in sorted(keys) if k not in carried.credentials]
-        # A required vault link not carried refuses HERE, before the launch
-        # is registered -- not later in the lifecycle worker.
-        missing += [f"vault link {link.key} was not carried"
-                    for link in getattr(proj, "vault_links", ()) or ()
-                    if link.required and link.key not in carried.credentials]
         harness = body.get("harness") or proj.harness or "claude"
         account, account_org = body.get("account"), body.get("account_org")
         if account or account_org:
