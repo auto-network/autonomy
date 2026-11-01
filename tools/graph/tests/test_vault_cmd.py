@@ -240,7 +240,10 @@ def test_access_sends_name_access_and_org_to_the_dashboard(monkeypatch, capsys):
     [(method, path, body, headers)] = sent
     assert (method, path, body) == ("POST", "/api/vault/access/github.token", {"access": "dashboard"})
     assert "anchore" in headers.values()
-    assert "ap-1" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "ap-1" in out
+    assert "Changing who can read github.token to dashboard" in out
+    assert "is sealed" not in out and "to store it" not in out
 
 
 def test_find_member_matches_the_bearer_prefixed_key():

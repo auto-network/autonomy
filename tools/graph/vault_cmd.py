@@ -374,7 +374,12 @@ def cmd_vault_access(args) -> None:
         print(f"Error: {exc}", file=sys.stderr)
         sys.exit(1)
     if receipt.get("pending"):
-        _print_awaiting_signature(args.name, receipt)
+        print(
+            f"⧖ Changing who can read {args.name} to {args.access} waits for your "
+            f"signature — approval {receipt['approval_id']}.\n"
+            "  Open it in Central and unlock your personal root to sign the change; "
+            "the secret itself is not changed."
+        )
     elif receipt.get("approved") is False:
         print(f"Error: access of {args.name!r} not changed "
               f"({receipt.get('outcome') or 'declined'})", file=sys.stderr)
