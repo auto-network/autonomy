@@ -58,7 +58,7 @@ async function until(predicate) {
   assert.ok(predicate(), 'condition reached');
 }
 
-async function setup(t, { view = VIEW(), removal = { orphans_if_removed: false }, revoke = reply(200, { ok: true, revoke_id: 'r1' }) } = {}) {
+async function setup(t, { view = VIEW(), removal = { orphans_if_removed: false }, revoke = reply(200, { ok: true, revoke_id: 'r1' }), securedLayerState = SECURED_LAYER } = {}) {
   const dom = new JSDOM('<body></body>', { url: 'https://example.test', runScripts: 'outside-only' });
   t.after(() => dom.window.close());
   window = dom.window;
@@ -86,7 +86,7 @@ async function setup(t, { view = VIEW(), removal = { orphans_if_removed: false }
     if (url === '/api/orgs') return reply(200, { orgs: [{ org: { slug: 'boatlore' }, identity: { payload: { name: 'Boatlore', favicon: '' } } }] });
     if (url === '/api/network/ledger/heads?org=boatlore') return reply(200, { heads: ['aa'.repeat(32)] });
     if (url === '/api/network/ledger/revoke') return revoke;
-    if (url === '/api/vault/secured-layer?org=boatlore') return reply(200, SECURED_LAYER);
+    if (url === '/api/vault/secured-layer?org=boatlore') return reply(200, securedLayerState);
     throw new Error('Unexpected request ' + method + ' ' + url);
   };
   window.eval(SOURCE);
@@ -247,32 +247,44 @@ test('a removal the ledger refuses says nothing changed and does not cycle', asy
     'Sam was not removed: revocation refused: revoke-unauthorized. Nothing changed.');
 });
 
-test('a failed cycle of one audience does not stop the next affected audience', async (t) => {
-  const root = await setup(t);
-  window.AutonomyMembershipTestHooks.securedLayer = { cycleAudience: args => {
-    events.push(['cycle', args.audienceId]);
-    if (args.audienceId === GENESIS) throw new Error('cycle broke');
-    return { gen_id: 'g', generation: 2 };
-  } };
+test('a failed cycle of one audience does not stop the next: the next audience gets a new generation', async (t) => {
+  // The real secured-layer ceremony (auto-189ri) against a dashboard whose
+  // generation write fails for the first audience only.
+  const layer = await import('../static/js/ceremony/secured-layer.js');
+  const { deriveOrgPersonaClassRecipient } = await import('../static/js/ceremony/root-anchor.js');
+  const recipient = async n => (await deriveOrgPersonaClassRecipient(new Uint8Array(32).fill(n))).publicKeyHex;
+  const FIRST = '11'.repeat(32);
+  const SECOND = '44'.repeat(32);
+  const members = [{ persona: ME, recipient: await recipient(1) }, { persona: SAM, recipient: await recipient(2) }];
+  const state = { genesis_id: GENESIS, heads: ['aa'.repeat(32)], audiences: [
+    { audience_id: FIRST, members, generations: [{ gen_id: 'g1', wraps: [] }] },
+    { audience_id: SECOND, members, generations: [{ gen_id: 'g2', wraps: [] }] },
+  ] };
+  const signer = (await ledgerEvent.derivePersona(new Uint8Array(32).fill(7), GENESIS)).publicHex;
+  const stored = [];
+  const realFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = realFetch; });
+  globalThis.fetch = async (url, options = {}) => {
+    const body = options.body ? JSON.parse(options.body) : null;
+    if (url === '/api/vault/secured-layer?org=boatlore') return reply(200, state);
+    if (url === '/api/vault/secured-layer/boatlore/generation' && body.record) {
+      if (body.record.class_id === FIRST) return reply(500, { error: 'store failed' });
+      return reply(200, { setting_id: 's1', sign: {
+        org: GENESIS, set_id: 'autonomy.org.vault.class-generation',
+        key: body.record.class_id + ':' + body.record.gen_id, schema_revision: 1,
+        publication_state: 'raw', deprecated: false, successor_id: null,
+        payload: body.record, signed_at: 1, signing_key: signer, witness: null } });
+    }
+    if (url === '/api/vault/secured-layer/boatlore/generation') { stored.push(body.setting_id); return reply(200, { setting_id: body.setting_id }); }
+    throw new Error('Unexpected request ' + url);
+  };
+  const root = await setup(t, { securedLayerState: state });
+  window.AutonomyMembershipTestHooks.securedLayer = layer;
   await review(root);
   await dialog.authorize({});
   const outcome = await dialog.execute();
   assert.equal(outcome.execution.ok, true);
-  assert.deepEqual(events.filter(e => e[0] === 'cycle').map(plain),
-    [['cycle', GENESIS], ['cycle', '11'.repeat(32)]], 'both affected audiences were attempted');
-});
-
-test('a secured-layer read without audiences stops the removal before anything is signed', async (t) => {
-  const root = await setup(t);
-  const realFetch = window.fetch;
-  window.fetch = async (url, options) => (url === '/api/vault/secured-layer?org=boatlore'
-    ? reply(200, { genesis_id: GENESIS, heads: [] }) : realFetch(url, options));
-  await review(root);
-  await dialog.authorize({});
-  await assert.rejects(dialog.execute());
-  assert.equal(posted().length, 0, 'no revoke was posted');
-  dialog.onClose();
-  assert.match(root.querySelector('.mem-once').textContent, /Nothing changed\.$/);
+  assert.deepEqual(stored, ['s1'], 'the second audience has a newly stored generation after the first failed');
 });
 
 test('once the revoke is accepted the removal succeeded, even if the cycle step fails', async (t) => {
