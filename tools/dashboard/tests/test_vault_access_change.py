@@ -46,7 +46,6 @@ def audited(central_runtime, monkeypatch):
     monkeypatch.setattr(api_auth, "principal_from_request", lambda _r: principal)
     monkeypatch.setattr(approvals_routes, "_approval_http_bridge", lambda: bridge)
     vault_routes._PERSONA_WRITES.clear()
-    vault_routes._ACCESS_CHANGES.clear()
     return approvals, persona, first
 
 
@@ -129,3 +128,22 @@ def test_an_unregistered_persona_is_registered_in_the_browser_then_signs(audited
     assert stored.status_code == 201, stored.text
     assert _member().vault_access == "dashboard"
     assert _member().payload == {"value": VALUE}
+
+
+def test_a_waiting_change_survives_a_dashboard_restart(audited, monkeypatch):
+    """The pending change is rebuilt from the frozen request, not from process
+    memory: a restart between raising and signing loses nothing (the operator
+    could not sign any of seven raised changes after merges reloaded the
+    dashboard, 2026-11-01)."""
+    approvals, persona, first = audited
+    with _deposit_client(monkeypatch) as client:
+        approval_id = client.post(
+            "/api/vault/access/github.token", json={"access": "dashboard"}).json()["approval_id"]
+        for held in ("_PERSONA_WRITES", "_ACCESS_CHANGES"):   # a restart empties process memory
+            getattr(vault_routes, held, {}).clear()
+        url = f"/api/vault/deposit/{approval_id}"
+        asked = client.post(url, json={})
+        assert asked.status_code == 202, asked.text
+        stored = client.post(url, json={"signature": sign_record(persona, asked.json()["sign"])})
+    assert stored.status_code == 201, stored.text
+    assert _member().vault_access == "dashboard"

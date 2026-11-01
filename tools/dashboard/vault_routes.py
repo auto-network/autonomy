@@ -691,8 +691,8 @@ def _deposit_receipt(approval_id: str, destination, setting_id: str) -> JSONResp
 def _persona_deposit(approval_id: str, destination, signature) -> JSONResponse:
     """The record awaiting this approval's persona signature, or (given the
     signature) the row stored with it."""
-    if approval_id not in _PERSONA_WRITES and approval_id in _ACCESS_CHANGES:
-        if (refused := _prepare_access_change(approval_id)) is not None:
+    if approval_id not in _PERSONA_WRITES and destination.get("access_change"):
+        if (refused := _prepare_access_change(approval_id, destination)) is not None:
             return refused
     pending = _PERSONA_WRITES.get(approval_id)
     if pending is None or (pending.org, pending.record["set_id"], pending.record["key"],
@@ -1100,21 +1100,18 @@ async def change_vault_access(request: Request):
     except ApprovalHttpBridgeError as exc:
         return JSONResponse({"error": f"the signature request was refused: {exc}"},
                             status_code=409)
-    _ACCESS_CHANGES[approval_id] = (set_id, key, body["access"])
     return JSONResponse({"pending": True, "approval_id": approval_id,
                          "set_id": set_id, "key": key}, status_code=202)
 
 
-#: Access changes raised in Central and not yet prepared, by approval id:
-#: (set id, key, new access). In this process only, like _PERSONA_WRITES.
-_ACCESS_CHANGES: dict = {}
-
-
-def _prepare_access_change(approval_id: str) -> "JSONResponse | None":
-    """Prepare a raised access change for signature: the secret is read and
-    sealed again with its new access now, so the value is never held while
-    the request waits. ``None`` when prepared, else the refusal."""
-    set_id, key, access = _ACCESS_CHANGES[approval_id]
+def _prepare_access_change(approval_id: str, destination: dict) -> "JSONResponse | None":
+    """Prepare a raised access change for signature from the request's frozen
+    destination, so a dashboard restart while it waits loses nothing: the
+    secret is read and sealed again with its new access now, so the value is
+    never held while the request waits. ``None`` when prepared, else the
+    refusal."""
+    set_id, key = destination["set_id"], destination["key"]
+    access = destination["access_change"]["to"]
     members = settings_ops.read_set(set_id, org=None, peers=[], key_equals=key)
     source = next((m for m in members.members if m.key == key), None)
     if source is None:
@@ -1133,7 +1130,6 @@ def _prepare_access_change(approval_id: str) -> "JSONResponse | None":
         return _signer_refused_response(refused)
     except (SchemaValidationError, VaultError) as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
-    _ACCESS_CHANGES.pop(approval_id, None)
     return None
 
 

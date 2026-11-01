@@ -420,6 +420,10 @@ def build_request_planner():
             staged["org"] = dest_org
         if group_id is not None:
             staged["group_id"] = group_id
+        if _ACCESS_CHANGE.get() is not None:
+            # Frozen with the destination, so the signature step rebuilds the
+            # change from the request after a dashboard restart.
+            staged["access_change"] = dict(_ACCESS_CHANGE.get())
         if definition is not None:
             # Frozen with the destination: the deposit validates the value by
             # kind, and access is the default stored on the secret.
@@ -581,6 +585,8 @@ def frozen_destination(payload: Mapping[str, Any]) -> dict[str, Any]:
         "session": staged.get("session"),
         "definition": dict(staged["definition"]) if isinstance(
             staged.get("definition"), Mapping) else None,
+        "access_change": dict(staged["access_change"]) if isinstance(
+            staged.get("access_change"), Mapping) else None,
     }
 
 
