@@ -76,6 +76,8 @@ def resolve_signer_persona(fold, signing_key: str) -> Optional[str]:
     while frontier:
         current = frontier.pop(0)
         for parent in parents.get(current, ()):
+            if fold.key_revoked(parent):
+                continue   # a revoked key's delegates act for no one (N4)
             persona = fold.persona_for_key(parent)
             if persona is not None:
                 return persona
