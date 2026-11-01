@@ -33,6 +33,7 @@ class FakeClient:
         self.sets = sets or {}
         self.sealed = []
         self.added = []
+        self.org_sealed = []
         self.removed = []
 
     def read_set(self, set_id, *, org=None, peers=None, key_equals=None):
@@ -46,6 +47,10 @@ class FakeClient:
     def add_setting(self, set_id, rev, key, payload, *, org=None, **kw):
         self.added.append((set_id, key, payload, org))
         return "sid-audited-0"
+
+    def seal_org_setting(self, name, value, *, tier, to=None, org):
+        self.org_sealed.append((name, value, tier, to, org))
+        return "sid-org-0"
 
     def remove_vault_credential(self, set_id, name, *, org):
         self.removed.append((set_id, name, org))
@@ -73,26 +78,24 @@ def test_seal_secured_uses_the_personal_seal_seam(monkeypatch):
     assert not c.added
 
 
-def test_seal_secured_forwards_a_named_org_to_the_seal_endpoint(monkeypatch):
-    # `--org SLUG` must reach the server so it can refuse a named org the
-    # caller cannot prove, instead of the CLI dropping it and the endpoint
-    # silently sealing personal (auto-ha7se).
+def test_seal_secured_with_an_org_seals_into_the_organization_set(monkeypatch):
+    """auto-r2lpw.10: `--org SLUG --tier secured [--to GROUP]` reaches the
+    org-seal route, which seals into the organization's own secured set."""
     c = FakeClient()
     _use(monkeypatch, c, b"ghp_x")
-    vault_cmd.cmd_vault_seal(_args(name="gh.token", tier="secured", org="anchore"))
-    assert c.sealed == [("gh.token", "ghp_x", "personal-root", "anchore")]
+    vault_cmd.cmd_vault_seal(_args(name="scale.ssh", tier="secured", org="anchore",
+                                   audience="ScaleHarness"))
+    vault_cmd.cmd_vault_seal(_args(name="b", tier="secured", org=vault_cmd._ORG_SENTINEL))
+    assert c.org_sealed == [("scale.ssh", "ghp_x", "secured", "ScaleHarness", "anchore"),
+                            ("b", "ghp_x", "secured", None, vault_cmd.CALLER_ORG)]
+    assert c.sealed == []
 
 
-def test_seal_secured_default_and_bare_org_forward_no_named_org(monkeypatch):
-    # The default (--personal) and bare --org (this session's own org) send no
-    # named slug, preserving the bearer-derived routing exactly as before.
+def test_seal_audited_with_an_org_may_name_a_group(monkeypatch):
     c = FakeClient()
-    _use(monkeypatch, c, b"ghp_x")
-    vault_cmd.cmd_vault_seal(_args(name="a", tier="secured"))  # default --personal
-    vault_cmd.cmd_vault_seal(
-        _args(name="b", tier="secured", org=vault_cmd._ORG_SENTINEL)
-    )
-    assert [row[3] for row in c.sealed] == [None, None]
+    _use(monkeypatch, c, b"tok")
+    vault_cmd.cmd_vault_seal(_args(name="ghcr", tier="audited", org="autonomy", audience="release"))
+    assert c.org_sealed == [("ghcr", "tok", "audited", "release", "autonomy")]
 
 
 def test_seal_surfaces_a_server_refusal_as_a_clean_error(monkeypatch, capsys):
@@ -100,7 +103,7 @@ def test_seal_surfaces_a_server_refusal_as_a_clean_error(monkeypatch, capsys):
     # CLI: a clean stderr message and a non-zero exit, never an uncaught
     # traceback nor a reported success.
     class Refusing(FakeClient):
-        def seal_personal_setting(self, key, value, *, policy_class_id, org=None):
+        def seal_org_setting(self, name, value, *, tier, to=None, org):
             raise RuntimeError(
                 "cannot seal into organization 'anchore' from an unscoped or "
                 "host session"
@@ -401,7 +404,7 @@ def test_seal_audited_with_a_named_org_writes_the_organization_set(monkeypatch):
     c = FakeClient()
     _use(monkeypatch, c, b"tok")
     vault_cmd.cmd_vault_seal(_args(name="jira.token", tier="audited", org="anchore"))
-    assert c.added == [(ORG_AUDITED, "jira.token", {"value": "tok"}, "anchore")]
+    assert c.org_sealed == [("jira.token", "tok", "audited", None, "anchore")]
 
 
 def test_seal_audited_with_a_bare_org_writes_the_organization_set(monkeypatch):
@@ -409,7 +412,7 @@ def test_seal_audited_with_a_bare_org_writes_the_organization_set(monkeypatch):
     _use(monkeypatch, c, b"tok")
     vault_cmd.cmd_vault_seal(_args(name="jira.token", tier="audited",
                                    org=vault_cmd._ORG_SENTINEL))
-    assert c.added == [(ORG_AUDITED, "jira.token", {"value": "tok"}, vault_cmd.CALLER_ORG)]
+    assert c.org_sealed == [("jira.token", "tok", "audited", None, vault_cmd.CALLER_ORG)]
 
 
 def test_find_member_searches_the_organization_set_first_whatever_the_set_order(monkeypatch):

@@ -73,9 +73,10 @@ from tools.dashboard.dashboard_access_central import (
 )
 from tools.dashboard.mailbox_central import _requesting_session
 from tools.graph import schemas, settings_ops
-from tools.graph.schemas.vault_definition import read_definition
+from tools.graph.schemas.vault_definition import ORGANIZATION_AUDIENCE, read_definition
 from tools.graph.schemas.vault_credential import (
     ORG_VAULT_AUDITED_SET_ID,
+    ORG_VAULT_SECURED_SET_ID,
     VAULT_AUDITED_SET_ID,
     VAULT_CREDENTIAL_REVISION,
     VAULT_SECURED_SET_ID,
@@ -97,6 +98,7 @@ TIER_SET = {
 #: deposits to (graph://52d41773-fb9 §7.1); secured arrives with auto-r2lpw.10.
 ORGANIZATION_TIER_SET = {
     "audited": ORG_VAULT_AUDITED_SET_ID,
+    "secured": ORG_VAULT_SECURED_SET_ID,
 }
 TIER_LABELS = {
     "secured": "Requires your approval each time it is read",
@@ -164,9 +166,6 @@ def definition_org(context: ApprovalPlanningContext) -> str | None:
     return None
 
 
-#: Organization-scope deposits are wired by the beads that build the
-#: organization vault sets (graph://52d41773-fb9 §7.1).
-ORGANIZATION_SCOPE_BEADS = {"secured": "auto-r2lpw.10"}
 
 
 def operator_display_name() -> str | None:
@@ -252,6 +251,10 @@ def request_from_capability(principal: api_auth.ApiPrincipal, *, name: str, tier
 #: value is already sealed and waits for the member's persona signature
 #: (auto-r2lpw.15), so the review asks for an unlock, not a value.
 _PERSONA_SIGNATURE: ContextVar[bool] = ContextVar("vault_seal_persona_signature", default=False)
+#: With it, the pending row's own destination when it is an organization's
+#: (auto-r2lpw.10): {"org", "set_id", "key", "group_id"}.
+_PERSONA_DESTINATION: ContextVar[dict | None] = ContextVar(
+    "vault_seal_persona_destination", default=None)
 
 PERSONA_SIGNATURE_DESCRIPTION = (
     "A session sealed this secret; storing it needs your signature, made by "
@@ -260,18 +263,21 @@ PERSONA_SIGNATURE_DESCRIPTION = (
 
 
 def request_persona_signature(principal: api_auth.ApiPrincipal, *, name: str, tier: str,
-                              replace: bool, operator_org: str | None = None) -> str:
+                              replace: bool, operator_org: str | None = None,
+                              destination: dict | None = None) -> str:
     """File the ``vault_seal`` request that carries a session's sealed write
     to the member for their persona signature (``graph vault seal``, the
     value already sent). Only server code can call this."""
     from tools.dashboard.approvals_routes import _approval_http_bridge
 
     token = _PERSONA_SIGNATURE.set(True)
+    where = _PERSONA_DESTINATION.set(destination)
     try:
         return _approval_http_bridge().create(KIND, principal, {
             "name": name, "tier": tier, "description": PERSONA_SIGNATURE_DESCRIPTION,
             "replace": replace}, operator_org=operator_org)
     finally:
+        _PERSONA_DESTINATION.reset(where)
         _PERSONA_SIGNATURE.reset(token)
 
 
@@ -312,13 +318,6 @@ def build_request_planner():
                 raise ApprovalRequestRefused(
                     f"{name!r} is defined at the {definition['tier']} tier"
                 )
-            if (definition.get("scope") == "organization"
-                    and definition["tier"] not in ORGANIZATION_TIER_SET):
-                raise ApprovalRequestRefused(
-                    f"{name!r} is an organization-scope secret; organization "
-                    "deposits arrive with "
-                    f"{ORGANIZATION_SCOPE_BEADS[definition['tier']]}"
-                )
             tier = definition["tier"]
             description_text = definition.get("description")
         else:
@@ -339,11 +338,30 @@ def build_request_planner():
         # auto-9ynrc.2) has no session to wake.
         session = (None if context.requester_ref.get("kind") == "person"
                    else _requesting_session(context))
-        if definition is not None and definition.get("scope") == "organization":
-            # The organization's own store, keyed by the bare name (auto-r2lpw.7).
+        group_id = None
+        persona_destination = _PERSONA_DESTINATION.get()
+        if persona_destination is not None:
+            # A session's sealed write to an organization store, awaiting the
+            # member's persona signature: freeze where the row already is.
+            dest_org = persona_destination["org"]
+            set_id, key = persona_destination["set_id"], persona_destination["key"]
+            group_id = persona_destination.get("group_id")
+        elif definition is not None and definition.get("scope") == "organization":
+            # The organization's own store, keyed by the bare name (auto-r2lpw.7),
+            # for the definition's audience: the organization or a secret
+            # group (auto-r2lpw.10, graph://52d41773-fb9 §5.2).
             dest_org = org
             set_id = ORGANIZATION_TIER_SET[tier]
             key = name
+            audience = definition.get("audience", ORGANIZATION_AUDIENCE)
+            if audience != ORGANIZATION_AUDIENCE:
+                from tools.network.storagekit import groups
+                from tools.network.storagekit.errors import StorageError
+
+                try:
+                    group_id = groups.resolve_group(organization_fold(org), audience)
+                except StorageError as exc:
+                    raise ApprovalRequestRefused(str(exc)) from exc
         else:
             dest_org = None
             set_id = TIER_SET[tier]
@@ -380,9 +398,16 @@ def build_request_planner():
             safe_review["presentation"] = presentation
         if _PERSONA_SIGNATURE.get():
             safe_review["sign_only"] = True
+        if dest_org is not None and tier == "secured":
+            # The depositor's browser mints the audience's first secured-layer
+            # generation in this unlock if it has none (rows 12, 28).
+            safe_review["org"] = dest_org
+            safe_review["audience_id"] = group_id or organization_fold(dest_org).genesis_id
         staged = {"v": 1, "set_id": set_id, "key": key, "tier": tier, "session": session}
         if dest_org is not None:
             staged["org"] = dest_org
+        if group_id is not None:
+            staged["group_id"] = group_id
         if definition is not None:
             # Frozen with the destination: the deposit validates the value by
             # kind, and access is the default stored on the secret.
@@ -535,6 +560,7 @@ def frozen_destination(payload: Mapping[str, Any]) -> dict[str, Any]:
         raise ValueError("this request has no frozen vault destination")
     return {
         "org": org,
+        "group_id": staged.get("group_id"),
         "set_id": staged["set_id"],
         "key": staged["key"],
         "tier": staged["tier"],

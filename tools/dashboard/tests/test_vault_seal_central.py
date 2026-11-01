@@ -34,6 +34,7 @@ from tools.graph import ops, settings_ops
 from tools.graph.schemas.central_attention import ApprovalRequestV1
 from tools.graph.schemas.vault_credential import (
     ORG_VAULT_AUDITED_SET_ID,
+    ORG_VAULT_SECURED_SET_ID,
     VAULT_AUDITED_SET_ID,
     VAULT_CREDENTIAL_REVISION,
     VAULT_SECURED_SET_ID,
@@ -635,7 +636,6 @@ def test_a_request_by_name_for_a_defined_name_takes_the_definition(org_store):
 @pytest.mark.parametrize("body,reason", [
     ({"definition": FORK_NAME, "tier": "secured"}, "defined at the audited tier"),
     ({"definition": "not.defined"}, "has no definition"),
-    ({"definition": "org.secured"}, "auto-r2lpw.10"),
 ])
 def test_definition_requests_that_do_not_match_the_registry_are_refused(org_store, body, reason):
     _define(FORK_NAME, FORK_DEFINITION)
@@ -950,3 +950,69 @@ def test_an_organization_scope_deposit_lands_in_the_organization_store(
     resolution = approvals.decide(
         approval_id, _actor(), outcome="granted", decision={"setting_id": setting_id})
     assert resolution.payload["decision"]["set_id"] == ORG_VAULT_AUDITED_SET_ID
+
+
+# ── auto-r2lpw.10: organization-scope secured definitions and audiences ────
+
+
+GROUP = "9" * 64
+
+
+def _fold_with_release(monkeypatch):
+    from types import SimpleNamespace
+
+    fold = SimpleNamespace(genesis_id="c" * 64, groups={
+        GROUP: SimpleNamespace(charter=SimpleNamespace(name="release"))})
+    monkeypatch.setattr(central, "organization_fold", lambda org: fold)
+    return fold
+
+
+@pytest.mark.parametrize("audience,group", [("organization", None), ("release", GROUP)])
+def test_an_organization_secured_definition_freezes_its_audience(org_store, monkeypatch,
+                                                                 audience, group):
+    fold = _fold_with_release(monkeypatch)
+    _define("cosign-release-key", {**FORK_DEFINITION, "kind": "file", "scope": "organization",
+                                   "tier": "secured", "audience": audience})
+    approvals, _bridge, _runtime = _composition()
+    record = approvals.create_from_principal(central.KIND, _org_principal(),
+                                             {"definition": "cosign-release-key"})
+    staged, review = record.payload["staged"], record.payload["safe_review"]
+    assert staged["set_id"] == ORG_VAULT_SECURED_SET_ID and staged["org"] == "autonomy"
+    assert staged.get("group_id") == group
+    # The browser mints the audience's first generation in the deposit's unlock.
+    assert review["org"] == "autonomy" and review["audience_id"] == (group or fold.genesis_id)
+
+
+def test_a_sealed_write_awaiting_the_persona_freezes_its_organization_destination(org_store):
+    approvals, _bridge, _runtime = _composition()
+    sign = central._PERSONA_SIGNATURE.set(True)
+    where = central._PERSONA_DESTINATION.set({"org": "autonomy", "set_id": ORG_VAULT_SECURED_SET_ID,
+                                              "key": "scale.ssh", "group_id": GROUP})
+    try:
+        record = approvals.create_from_principal(central.KIND, _org_principal(), {
+            "name": "scale.ssh", "tier": "secured",
+            "description": central.PERSONA_SIGNATURE_DESCRIPTION, "replace": False})
+    finally:
+        central._PERSONA_DESTINATION.reset(where)
+        central._PERSONA_SIGNATURE.reset(sign)
+    destination = central.frozen_destination(record.payload)
+    assert (destination["org"], destination["set_id"], destination["key"],
+            destination["group_id"]) == ("autonomy", ORG_VAULT_SECURED_SET_ID, "scale.ssh", GROUP)
+
+
+def test_an_organization_secured_deposit_seals_to_its_group(central_runtime, monkeypatch):
+    approvals, bridge, _world = central_runtime
+    _fold_with_release(monkeypatch)
+    written = []
+    monkeypatch.setattr(vault_routes.settings_ops, "write_by_key",
+                        lambda *a, **k: written.append((a[0], a[2], k)) or "setting-new")
+    _define("cosign-release-key", {**FORK_DEFINITION, "kind": "file", "scope": "organization",
+                                   "tier": "secured", "audience": "release"})
+    approval_id = bridge.create(central.KIND, _org_principal(), {"definition": "cosign-release-key"})
+    with _deposit_client(monkeypatch) as client:
+        response = client.post(f"/api/vault/deposit/{approval_id}", json={"value": "key-bytes"})
+    assert response.status_code == 201, response.text
+    [(set_id, key, kwargs)] = written
+    assert (set_id, key) == (ORG_VAULT_SECURED_SET_ID, "cosign-release-key")
+    assert kwargs["org"] == "autonomy" and kwargs["vault_group_id"] == GROUP
+    assert kwargs["vault_policy_class_id"] is None     # the audience's class, not personal-root

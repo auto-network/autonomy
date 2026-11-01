@@ -87,6 +87,7 @@ from .registry import (
 VAULT_AUDITED_SET_ID = "autonomy.vault.audited"
 VAULT_SECURED_SET_ID = "autonomy.vault.secured"
 ORG_VAULT_AUDITED_SET_ID = "autonomy.org.vault.audited"
+ORG_VAULT_SECURED_SET_ID = "autonomy.org.vault.secured"
 VAULT_CREDENTIAL_REVISION = 1
 
 
@@ -186,4 +187,28 @@ class OrgVaultAuditedCredentialV1(SettingSchema):
     value: str = field(
         required=True,
         description="The secret itself, as in the personal audited set.",
+    )
+
+
+@home("organization")
+@publication_band(max="raw")
+@keyed_per_entity(key_strategy="setting_name")
+@signer("persona")
+@vaulted("secured")
+class OrgVaultSecuredCredentialV1(SettingSchema):
+    """An organization's secured secret, in the organization's own store
+    (auto-r2lpw.10, graph://52d41773-fb9 §7.1).
+
+    Sealed into its audience's storage domain (the organization, or a secret
+    group) and its content key sealed to that audience's current secured
+    layer, so only a member opens it, in their own browser after a root
+    unlock. The row is signed by the depositor's persona (§5.7).
+    """
+
+    set_id = ORG_VAULT_SECURED_SET_ID
+    schema_revision = VAULT_CREDENTIAL_REVISION
+
+    value: str = field(
+        required=True,
+        description="The secret itself, as in the personal secured set.",
     )

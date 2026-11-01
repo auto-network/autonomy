@@ -611,6 +611,7 @@ def _seal_vault_payload(
     org: str | None,
     policy_class_id: str | None = None,
     access: str | None = None,
+    group_id: str | None = None,
 ) -> str:
     """The locator this row stores in place of *payload*.
 
@@ -711,6 +712,10 @@ def _seal_vault_payload(
         sealer_args["policy_class_id"] = policy_class_id
     if access is not None:
         sealer_args["access"] = access
+    if group_id is not None:
+        # The audience: a secret group's storage domain and secured layer
+        # instead of the organization's (auto-r2lpw.10, §5.2).
+        sealer_args["group_id"] = group_id
     locator = sealer(**sealer_args)
     if not (
         vault_storage_object.is_vault_locator(locator)
@@ -3100,6 +3105,7 @@ def prepare_persona_write(
     state: str = "raw",
     vault_policy_class_id: str | None = None,
     vault_access: str | None = None,
+    vault_group_id: str | None = None,
 ) -> PendingPersonaWrite:
     """Validate and (for a vaulted set) seal *payload*, and build the record
     the member's persona signs to store it. Nothing is written."""
@@ -3123,6 +3129,7 @@ def prepare_persona_write(
             set_id=set_id, schema_revision=schema_revision, key=key,
             setting_id=sid, payload=payload, tier=vault_tier, org=org,
             policy_class_id=vault_policy_class_id, access=vault_access,
+            group_id=vault_group_id,
         )
     db = _open_read(org, set_id)
     try:
@@ -3201,6 +3208,7 @@ def add_setting(
     vault_policy_class_id: str | None = None,
     replaces: str | None = None,
     vault_access: str | None = None,
+    vault_group_id: str | None = None,
 ) -> str:
     """Create a base Setting in org's DB.
 
@@ -3262,6 +3270,7 @@ def add_setting(
             org=org,
             policy_class_id=vault_policy_class_id,
             access=vault_access,
+            group_id=vault_group_id,
         )
     return _store_base_row(
         org, set_id, schema_revision, key, state, sid, stored_payload, replaces,
@@ -3994,6 +4003,7 @@ def write_by_key(
     state: str = "raw",
     vault_policy_class_id: str | None = None,
     vault_access: str | None = None,
+    vault_group_id: str | None = None,
 ) -> str:
     """Write a complete payload to ``key``, by whichever call the set allows.
 
@@ -4042,6 +4052,7 @@ def write_by_key(
         return add_setting(
             set_id, schema_revision, key, payload, org=org, state=state,
             vault_policy_class_id=vault_policy_class_id, vault_access=vault_access,
+            vault_group_id=vault_group_id,
         )
 
     existing = _existing_base_id(set_id, int(schema_revision), key, org)
@@ -4049,12 +4060,13 @@ def write_by_key(
         return add_setting(
             set_id, schema_revision, key, payload, org=org, state=state,
             vault_policy_class_id=vault_policy_class_id, vault_access=vault_access,
+            vault_group_id=vault_group_id,
         )
     # A vaulted set with an existing row: the new value replaces it whole.
     return add_setting(
         set_id, schema_revision, key, payload, org=org, state=state,
         vault_policy_class_id=vault_policy_class_id, replaces=existing,
-        vault_access=vault_access,
+        vault_access=vault_access, vault_group_id=vault_group_id,
     )
 
 

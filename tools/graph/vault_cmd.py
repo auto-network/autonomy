@@ -16,7 +16,7 @@ from pathlib import Path
 from . import schemas
 from .client import get_client
 from .ops import CALLER_ORG
-from .schemas.vault_credential import ORG_VAULT_AUDITED_SET_ID, VAULT_CREDENTIAL_REVISION
+from .schemas.vault_credential import VAULT_CREDENTIAL_REVISION
 from .set_cmd import _read_secret_bytes
 from .vault_release import print_release, release
 
@@ -165,7 +165,7 @@ def cmd_vault_seal(args) -> None:
             file=sys.stderr,
         )
         sys.exit(1)
-    if args.audience is not None and args.tier == "audited":
+    if args.audience is not None and args.tier == "audited" and args.org is None:
         print(
             "Error: --to names an audience, which only a secured secret has; an "
             "audited secret releases to the delegate, not a policy class",
@@ -202,17 +202,16 @@ def cmd_vault_seal(args) -> None:
     # than silently sealed personal (auto-ha7se). Surface a refusal as a clean
     # error + non-zero exit instead of an uncaught traceback.
     try:
-        if args.tier == "secured":
+        if org != "personal":
+            # An organization's secret lives in its own store, for the audience
+            # --to names or the organization (auto-r2lpw.7, auto-r2lpw.10).
+            sid = client.seal_org_setting(args.name, value, tier=args.tier,
+                                          to=args.audience, org=org)
+        elif args.tier == "secured":
             policy_class = args.audience or "personal-root"
             sid = client.seal_personal_setting(
                 args.name, value, policy_class_id=policy_class,
                 org=_named_seal_org(args),
-            )
-        elif org != "personal":
-            # An organization's audited secret lives in its own store (auto-r2lpw.7).
-            sid = client.add_setting(
-                ORG_VAULT_AUDITED_SET_ID, VAULT_CREDENTIAL_REVISION,
-                args.name, {"value": value}, org=org,
             )
         else:
             sid = client.add_setting(
@@ -517,8 +516,9 @@ def attach_vault_subparser(sub) -> None:
         help="secured (human factor) or audited (unattended). Default: secured",
     )
     p_seal.add_argument(
-        "--to", dest="audience", default=None, metavar="CLASS",
-        help="audience policy class (secured only). Default: personal-root",
+        "--to", dest="audience", default=None, metavar="AUDIENCE",
+        help="with --org: the secret group (name or id); default the organization. "
+             "Without --org: the personal policy class (secured only; default personal-root)",
     )
     p_seal.add_argument(
         "--retier", action="store_true",

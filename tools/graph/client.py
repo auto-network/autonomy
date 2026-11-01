@@ -1101,6 +1101,21 @@ class HttpClient:
             return result
         return result.get("id")
 
+    def seal_org_setting(self, name, value, *, tier, to=None, org):
+        """``graph vault seal --org`` (auto-r2lpw.10): seal into the
+        organization's own set of *tier*, for the audience *to* names (a
+        secret group, by name or id) or the organization. Returns the row id,
+        or the pending receipt when storing needs the member's persona."""
+        org = _resolve_client_org_arg(org)
+        body = {"name": name, "value": value, "tier": tier}
+        if to:
+            body["to"] = to
+        result = self._request("POST", "/api/vault/org-seal", body=body,
+                               headers=_settings_headers(org))
+        if result.get("pending"):
+            return result
+        return result.get("id")
+
     def override_setting(self, target_id, payload, *, org, state="raw"):
         org = _resolve_client_org_arg(org)
         body = {"payload": payload, "state": state}

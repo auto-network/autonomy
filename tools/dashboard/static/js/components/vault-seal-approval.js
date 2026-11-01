@@ -216,7 +216,23 @@ export async function openVaultSealApproval(item, { onResolved, onClose, items, 
       if (snapshot) delete snapshot.secret;
       if (!value.trim()) throw new Error('Enter the secret before approving.');
       if (options.signal && options.signal.aborted) throw new Error('Approval cancelled.');
-      const receipt = await depositWithSignature(url, { value }, openRoot);
+      let opened = null;
+      const openOnce = async () => (opened = opened || await openRoot());
+      let receipt;
+      try {
+        if (review.tier === 'secured' && review.org && review.audience_id) {
+          // An organization secured deposit: if the audience has no secured
+          // layer yet, this browser mints its first generation in this same
+          // unlock (auto-r2lpw.10, rows 12, 28); the class key never leaves it.
+          const layer = await import('../ceremony/secured-layer.js');
+          const root = await openOnce();
+          if (!root) throw new Error('Approval cancelled.');
+          await layer.ensureGeneration({ seed: root.seed, org: review.org, audienceId: review.audience_id });
+        }
+        receipt = await depositWithSignature(url, { value }, openOnce);
+      } finally {
+        if (opened && opened.seed) opened.seed.fill(0);
+      }
       if (!receipt.setting_id) throw new Error('The vault did not confirm the deposit.');
       if (sibling) {
         const second = await depositWithSignature('/api/vault/deposit/' + encodeURIComponent(sibling.approvalId),

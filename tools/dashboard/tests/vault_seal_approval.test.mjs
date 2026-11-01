@@ -264,3 +264,26 @@ test('a group add wraps the newcomer into the group\'s secured layer in the same
   assert.equal(row.gen_id,generation.gen_id);
   assert.deepEqual(row.wraps.map(w=>w.factor_id).sort(),[persona,newcomer.persona].sort());
 });
+test('an organization secured deposit ensures the audience\'s secured layer before the value is sent (auto-r2lpw.10)',async()=>{
+  const genesis='c'.repeat(64);
+  const order=[];let unlocks=0;
+  global.fetch=async(url,options)=>{
+    const body=options?.body?JSON.parse(options.body):undefined;calls.push([url,options?.method||'GET',body]);order.push((options?.method||'GET')+' '+url);
+    if(url==='/api/vault/secured-layer?org=acme')return {ok:true,status:200,json:async()=>({genesis_id:genesis,heads:['h'],
+      audiences:[{audience_id:genesis,members:[],generations:[{gen_id:'g1',wraps:[],class_id:genesis}]}]})};
+    if(url.startsWith('/api/vault/deposit/'))return {ok:true,status:201,json:async()=>({setting_id:'row-1'})};
+    if(url.endsWith('/approval-decision'))return {ok:true,status:200,json:async()=>({resolution:{outcome:body.outcome}})};
+    if(url==='/api/attention/items/central-vault-seal-1')return {ok:true,status:200,json:async()=>({review:{application_result:{approved:true,execution:{ok:true,setting_id:'row-1'}}}})};
+    throw new Error('unexpected '+url);
+  };
+  const ceremony={openRoot:async()=>{unlocks++;return {seed:new Uint8Array(32).fill(7)};}};
+  dialog=await openVaultSealApproval({...item(),safeReview:{...item().safeReview,name:'scale.ssh',key:'scale.ssh',
+    tier:'secured',org:'acme',audience_id:genesis}},{onResolved(){resolved++},onClose(){closed++},items:[],ceremony});
+  q('#secret-value').value='ssh-key';q('#secret-value').dispatchEvent(new window.Event('input'));
+  q('#primary').click();
+  await until(()=>q('#result-title')?.textContent==='Secret vaulted');
+  const state=order.indexOf('GET /api/vault/secured-layer?org=acme');
+  const deposit=order.findIndex(o=>o.startsWith('POST /api/vault/deposit/'));
+  assert.ok(state>=0&&state<deposit,'the secured layer is ensured before the value is sent');
+  assert.equal(unlocks,1);
+});

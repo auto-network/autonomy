@@ -215,7 +215,8 @@ def build_vault_sealer(
             if policy_class is None:
                 raise VaultSealerNotReady(
                     f"{set_id}: audience {audience_id!r} of organization {org!r} "
-                    "has no secured layer yet; its first secured deposit mints it"
+                    "has no secured layer yet: deposit this secret once through "
+                    "Central, which mints it in your browser, or ask a member to"
                 )
         elif tier == "secured":
             if not isinstance(policy_class_id, str) or not policy_class_id:

@@ -376,6 +376,51 @@ async def seal_personal_setting(request: Request):
         return JSONResponse({"error": str(exc)}, status_code=400)
 
 
+async def seal_org_setting(request: Request):
+    """POST /api/vault/org-seal {name, value, tier, to?}: ``graph vault seal
+    --org`` (auto-r2lpw.10). Seals into the organization's own set of that
+    tier, for the audience *to* names (a secret group, by name or id) or the
+    organization. An audited write stores now; a secured one is signed by the
+    member's persona in Central after a root unlock (§7.2 flows 1, 2)."""
+    if (denied := api_auth.require_authenticated_api_caller(request)) is not None:
+        return denied
+    from tools.dashboard import vault_seal_central
+    from tools.network.storagekit import groups
+    from tools.network.storagekit.errors import StorageError
+    from tools.vault.key_sealer import VaultSealerNotReady
+
+    body = await request.json()
+    principal = api_auth.principal_from_request(request)
+    try:
+        operator_org = operator_org_for_request(request, principal)
+    except NamedOrgRefused as exc:
+        return JSONResponse({"error": str(exc)}, status_code=exc.status_code)
+    org = operator_org or (principal.org if principal.kind is api_auth.ApiPrincipalKind.ORG_SESSION
+                           and principal.org not in (None, "", "personal") else None)
+    if org is None:
+        return JSONResponse({"error": "name the organization"}, status_code=400)
+    name, tier = body["name"], body["tier"]
+    set_id = vault_seal_central.ORGANIZATION_TIER_SET[tier]
+    group_id = None
+    if body.get("to"):
+        try:
+            group_id = groups.resolve_group(vault_seal_central.organization_fold(org), body["to"])
+        except StorageError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+    args = (set_id, VAULT_CREDENTIAL_REVISION, name, {"value": body["value"]})
+    kwargs = dict(org=org, state="raw", vault_group_id=group_id)
+    try:
+        setting_id = settings_ops.write_by_key(*args, **kwargs)
+    except settings_ops.SettingsSignerRefused as refused:
+        if refused.reason != "signer_tier_persona_required":
+            return _signer_refused_response(refused)
+        return _raise_persona_signature(principal, operator_org, name, args, kwargs, destination={
+            "org": org, "set_id": set_id, "key": name, "group_id": group_id})
+    except VaultSealerNotReady as exc:
+        return JSONResponse({"error": str(exc)}, status_code=409)
+    return JSONResponse({"id": setting_id, "set_id": set_id, "key": name}, status_code=201)
+
+
 async def deposit_vault_secret(request: Request):
     """POST /api/vault/deposit/{approval_id}  {"value": ...} -> the sealed row.
 
@@ -466,11 +511,14 @@ async def deposit_vault_secret(request: Request):
             # while the value can still be inspected (auto-9ynrc.1).
             vault_definition_kinds.validate(definition["kind"], value)
         class_id = None
-        if destination["tier"] == "secured":
+        if destination["tier"] == "secured" and destination["org"] is None:
             class_id = resolve_personal_root_class_id("personal-root")
         args = (destination["set_id"], VAULT_CREDENTIAL_REVISION, destination["key"],
                 {"value": value})
-        kwargs = dict(org=destination["org"], state="raw", vault_policy_class_id=class_id)
+        # An organization destination seals to its audience (auto-r2lpw.10):
+        # the organization, or the frozen secret group.
+        kwargs = dict(org=destination["org"], state="raw", vault_policy_class_id=class_id,
+                      vault_group_id=destination["group_id"])
         try:
             setting_id = settings_ops.write_by_key(*args, **kwargs)
         except settings_ops.SettingsSignerRefused as refused:
@@ -539,7 +587,7 @@ async def _group_deposit(frozen: dict, body) -> JSONResponse:
 
 
 def _raise_persona_signature(principal, operator_org, name: str, args: tuple,
-                             kwargs: dict) -> JSONResponse:
+                             kwargs: dict, destination: dict | None = None) -> JSONResponse:
     """A session's write that needs the member's persona signature
     (auto-r2lpw.15): the value is sealed now and the member signs the record
     in Central, through the ``vault_seal`` approval, after a root unlock."""
@@ -553,11 +601,12 @@ def _raise_persona_signature(principal, operator_org, name: str, args: tuple,
         return _signer_refused_response(refused)
     from tools.dashboard.approval_http_bridge import ApprovalHttpBridgeError
 
-    existing = vault_seal_central.existing_row_id(args[0], pending.record["key"])
+    existing = (None if destination is not None
+                else vault_seal_central.existing_row_id(args[0], pending.record["key"]))
     try:
         approval_id = vault_seal_central.request_persona_signature(
             principal, name=name, tier="secured", replace=existing is not None,
-            operator_org=operator_org,
+            operator_org=operator_org, destination=destination,
         )
     except ApprovalHttpBridgeError as exc:
         return JSONResponse({"error": f"the signature request was refused: {exc}"},
@@ -1143,6 +1192,7 @@ ROUTES = [
     ),
     Route("/api/identity/vault-settings", seal_personal_setting, methods=["POST"]),
     Route("/api/vault/deposit/{approval_id}", deposit_vault_secret, methods=["POST"]),
+    Route("/api/vault/org-seal", seal_org_setting, methods=["POST"]),
     Route(
         "/api/vault/credential/{set_id}/{name}",
         remove_vault_credential,
