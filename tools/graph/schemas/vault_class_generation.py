@@ -18,7 +18,6 @@ from .registry import (
     append_only_log,
     field,
     home,
-    publication_band,
     signer,
 )
 
@@ -27,8 +26,7 @@ CLASS_GENERATION_REVISION = 1
 
 
 @home("organization")
-@publication_band(max="raw")
-@append_only_log
+@append_only_log(strict=True)
 @signer("persona")
 class OrgClassGenerationV1(SettingSchema):
     """One generation of an audience's secured layer, or its extension."""

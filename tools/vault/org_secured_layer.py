@@ -16,47 +16,34 @@ Refusing an invalid row at the write API and at ingest is auto-r2lpw.11.
 
 from __future__ import annotations
 
-import json
-
 from tools.graph.schemas.vault_class_generation import CLASS_GENERATION_SET_ID
-from tools.vault.policy_class import (
-    ORGANIZATION_POLICY,
-    ROLE_SINGLE,
-    Generation,
-    PolicyClassRecord,
-)
-from tools.vault.recipients import ORGANIZATION_PERSONA_RECIPIENT
+from tools.vault.policy_class import ORGANIZATION_POLICY, Generation, PolicyClassRecord
 
 
 def _rows(org: str) -> list:
-    """Every live generation row of *org*'s store, oldest first:
+    """Every live generation row of *org*'s own store, oldest first:
     ``(payload, signing_key, created_at)``."""
     from tools.graph import settings_ops
 
-    db = settings_ops._open_read(org, CLASS_GENERATION_SET_ID)
-    try:
-        found = db.conn.execute(
-            "SELECT payload, signing_key, created_at FROM settings "
-            "WHERE set_id = ? AND supersedes IS NULL AND excludes IS NULL "
-            "ORDER BY created_at, rowid",
-            (CLASS_GENERATION_SET_ID,),
-        ).fetchall()
-    finally:
-        db.close()
-    return [(json.loads(payload), signing_key, created_at)
-            for payload, signing_key, created_at in found]
+    members = settings_ops.read_owned_set(CLASS_GENERATION_SET_ID, org=org).members
+    return [(m.payload, m.signing_key, m.created_at)
+            for m in sorted(members, key=lambda m: m.created_at)]
 
 
 def _audience_members(fold, audience_id: str):
-    """``{current_key: MemberView}`` of the audience *audience_id* in *fold*,
-    or None when the fold has no such audience."""
+    """``{current_key: MemberView}`` of the audience *audience_id* in *fold*
+    (``storagekit.groups``: the organization by its genesis id, or a
+    chartered group), or None when the fold has no such audience."""
+    from tools.network.storagekit.groups import group_audience, organization_audience
+
     if audience_id == fold.genesis_id:
-        keys = {m.current_key for m in fold.members.values() if m.roles}
+        audience = organization_audience(fold)
     elif audience_id in fold.groups:
-        keys = set(fold.group_members(audience_id))
+        audience = group_audience(fold, audience_id)
     else:
         return None
-    return {m.current_key: m for m in fold.members.values() if m.current_key in keys}
+    return {m.current_key: m for m in fold.members.values()
+            if m.current_key in audience.members}
 
 
 def _recipient(member) -> str | None:
@@ -81,12 +68,7 @@ def generation_valid(row: dict, author: str | None, fold_at) -> bool:
     expected = {(m.persona, _recipient(m)) for m in members.values() if _recipient(m)}
     wraps = row["wraps"]
     actual = {(w.get("factor_id"), w.get("public_key")) for w in wraps}
-    return (
-        len(actual) == len(wraps)
-        and all(w.get("factor_type") == ORGANIZATION_PERSONA_RECIPIENT
-                and w.get("role") == ROLE_SINGLE for w in wraps)
-        and actual == expected
-    )
+    return len(actual) == len(wraps) and actual == expected
 
 
 def _valid_generations(org: str, fold_at) -> dict:
@@ -135,17 +117,23 @@ def current_class(org: str, audience_id: str, *, fold_at=None) -> PolicyClassRec
 
 def current_generations(org: str, *, fold_at=None) -> dict:
     """Per audience with a valid generation, its newest one:
-    ``{audience_id: {"gen_id", "generation", "minted_at", "recipients"}}``.
+    ``{audience_id: {"gen_id", "generation", "minted_at", "cycle_pending"}}``.
     ``generation`` is its 1-based position among the audience's valid
     generations; ``minted_at`` the ISO-8601 UTC time its first row was
-    written; ``recipients`` the persona keys it is wrapped to."""
+    written; ``cycle_pending`` whether it still wraps someone who is no
+    longer in the audience (§7.2 flow 7a: derived, and no person is named).
+    ``fold_at(None)`` is the ledger at its current heads."""
+    fold_at = fold_at or _ledger_fold_at(org)
+    current = fold_at(None)
     out = {}
-    for audience_id, gens in _valid_generations(org, fold_at or _ledger_fold_at(org)).items():
+    for audience_id, gens in _valid_generations(org, fold_at).items():
         gen_id, minted_at, row = gens[-1]
+        members = _audience_members(current, audience_id) or {}
+        personas = {m.persona for m in members.values()}
         out[audience_id] = {
             "gen_id": gen_id,
             "generation": len(gens),
             "minted_at": minted_at,
-            "recipients": [w["factor_id"] for w in row["wraps"]],
+            "cycle_pending": any(w["factor_id"] not in personas for w in row["wraps"]),
         }
     return out

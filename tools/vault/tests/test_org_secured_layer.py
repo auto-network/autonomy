@@ -49,7 +49,8 @@ def _fold(members, groups=None):
     return SimpleNamespace(
         genesis_id=GENESIS,
         members={m.persona: m for m in members},
-        groups={gid: object() for gid in groups},
+        loss_heads=(),
+        groups={gid: SimpleNamespace(domain_id="d-" + gid, loss_heads=()) for gid in groups},
         group_members=lambda gid: frozenset(m.current_key for m in groups[gid]),
     )
 
@@ -113,7 +114,7 @@ def test_the_current_generation_is_the_newest_valid_one(monkeypatch):
     assert record.current().gen_id == "g2"
     assert layer.current_generations("acme", fold_at=lambda heads: fold) == {
         GENESIS: {"gen_id": "g2", "generation": 2, "minted_at": "2026-11-01T06:05:00Z",
-                  "recipients": [a.persona, b.persona]}}
+                  "cycle_pending": False}}
     assert layer.current_class("acme", GROUP, fold_at=lambda heads: fold) is None
 
 
@@ -146,7 +147,6 @@ def test_an_extension_row_replaces_its_generations_wraps(monkeypatch):
     generations = layer.current_generations("acme", fold_at=fold_at)[GENESIS]
     assert generations["generation"] == 1                      # still one generation
     assert generations["minted_at"] == "2026-11-01T06:00:00Z"  # minted, not extended
-    assert generations["recipients"] == [a.persona, b.persona]
 
 
 def test_generation_rows_are_read_from_the_organization_store(tmp_path, monkeypatch):
@@ -160,15 +160,13 @@ def test_generation_rows_are_read_from_the_organization_store(tmp_path, monkeypa
     (tmp_path / "orgs").mkdir()
     db = GraphDB.create_org_db("acme", type_="shared", path=tmp_path / "orgs" / "acme.db")
     row = _row(GENESIS, "g1", [Member(1)])
-    for rid, created_at, live in (("r2", "2026-11-01T06:05:00Z", True),
-                                  ("r1", "2026-11-01T06:00:00Z", True),
-                                  ("r0", "2026-11-01T05:00:00Z", False)):
+    for rid, created_at in (("r2", "2026-11-01T06:05:00Z"), ("r1", "2026-11-01T06:00:00Z")):
         db.conn.execute(
             "INSERT INTO settings(id, set_id, schema_revision, key, payload, "
             "publication_state, created_at, updated_at, signed_at, signing_key, "
-            "signature, terminal_persona, excludes) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "signature, terminal_persona) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
             (rid, CLASS_GENERATION_SET_ID, 1, rid, json.dumps(row), "raw", created_at,
-             created_at, 1, "a" * 64, "0" * 128, "a" * 64, None if live else "r1"))
+             created_at, 1, "a" * 64, "0" * 128, "a" * 64))
     db.conn.commit()
     db.close()
     try:
@@ -227,3 +225,42 @@ def test_an_organization_secured_write_seals_to_its_audiences_current_class(tmp_
     with pytest.raises(key_sealer.VaultSealerNotReady, match="no secured layer yet"):
         seal(set_id=ORG_VAULT_AUDITED_SET_ID, schema_revision=1, key="scale.ssh",
              setting_id="s-2", payload={"value": "v"}, tier="secured", org="acme")
+
+
+def test_the_generation_set_is_registered_strict_append_only_and_persona_signed():
+    import subprocess
+    import sys
+
+    # A fresh process that imports only the schema package: the set must be
+    # registered by the package itself, not by this test importing its module.
+    probe = ("from tools.graph import schemas; from tools.graph.schemas import registry; "
+             "s = 'autonomy.org.vault.class-generation'; c = registry.SCHEMAS[s + '#1']; "
+             "print(registry.declared_home(s), registry.signer_declaration(s, 1)['tier'], "
+             "c._access_pattern, c._strict_append_only, registry.declared_vault_tier(s))")
+    out = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True,
+                         timeout=60, cwd=os.path.dirname(os.path.dirname(
+                             os.path.dirname(os.path.dirname(os.path.abspath(__file__))))))
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.split() == ["organization", "persona", "append_only_log", "True", "None"]
+
+
+def test_a_duplicated_wrap_makes_the_generation_invalid():
+    """Row 9: the wraps are EXACTLY the audience's members with a recipient."""
+    a, b = Member(1), Member(2)
+    fold = _fold([a, b])
+    row = _row(GENESIS, "g1", [a, b])
+    row["wraps"].append(dict(row["wraps"][0]))
+    assert not layer.generation_valid(row, a.persona, lambda heads: fold)
+
+
+def test_a_generation_that_still_wraps_a_departed_member_is_cycle_pending(monkeypatch):
+    """§7.2 flow 7a: derived from the newest generation's wraps against the
+    audience now; a member with no recipient yet does not make it pending."""
+    a, b, legacy = Member(1), Member(2), Member(3, published=False)
+    minted, after_removal = _fold([a, b, legacy]), _fold([a, legacy])
+    _use(monkeypatch, [(_row(GENESIS, "g1", [a, b], frontier=("minted",)), a.persona,
+                        "2026-11-01T06:00:00Z")])
+    fold_at = lambda heads: minted if heads == ["minted"] else after_removal  # noqa: E731
+    assert layer.current_generations("acme", fold_at=fold_at)[GENESIS]["cycle_pending"] is True
+    still = lambda heads: minted  # noqa: E731
+    assert layer.current_generations("acme", fold_at=still)[GENESIS]["cycle_pending"] is False

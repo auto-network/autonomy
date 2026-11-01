@@ -1290,10 +1290,15 @@ class ResolvedSetting(Generic[T]):
     #: A vaulted row's ``access`` (auto-r2lpw.12), read from its stored
     #: payload without opening it: who may receive the secret.
     vault_access: str | None = None
+    #: The key that signed the row, or None for an unsigned row: an
+    #: in-process reader's view of who wrote it (auto-189ri). Never
+    #: serialized, so no read surface changes.
+    signing_key: str | None = None
 
     def to_dict(self) -> dict:
         """Serialize the Setting as a dict (payload included as-is)."""
         d = asdict(self)
+        d.pop("signing_key", None)
         return _strip_absent_vault_fields(d)
 
 
@@ -2622,6 +2627,7 @@ def _row_to_resolved(row, *, org: str | None = None,
         target_revision=target_revision,
         org=org,
         upconverted=False,
+        signing_key=_row_col(row, "signing_key"),
     )
 
 
