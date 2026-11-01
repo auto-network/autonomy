@@ -392,13 +392,12 @@ def warm_vault_key():
 
 
 def test_unlock_schedules_the_fold(monkeypatch):
-    from tools.dashboard import mcp_relay_routes, node_ssh, unlock_routes
+    from tools.dashboard import mcp_relay_routes, unlock_routes
     from tools.dashboard.plugins.backup import credentials as backup_credentials
 
     ran = []
     monkeypatch.setattr(backup_credentials, "release_offsite_in_background", lambda: None)
     monkeypatch.setattr(mcp_relay_routes, "release_relay_credentials", lambda: None)
-    monkeypatch.setattr(node_ssh, "release_node_ssh_key", lambda: None)
     monkeypatch.setattr(hv, "fold_where_due", lambda: ran.append(1))
     unlock_routes._schedule_vault_releases()
     import time

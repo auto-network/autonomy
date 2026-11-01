@@ -425,7 +425,7 @@ def _record_git(monkeypatch):
 def test_ensure_managed_clone_mapped_owner_fetches_with_vault_token(
         tmp_path, monkeypatch, existing):
     """An owner the workspace's org maps in autonomy.github.credential is
-    fetched over https with that owner's vault token, never the node key."""
+    fetched over https with that owner's vault token."""
     _fake_owner_credentials(monkeypatch, mapped={("anchore", "anchore")})
     calls = _record_git(monkeypatch)
     url = "git@github.com:anchore/widgets.git"
@@ -458,10 +458,10 @@ def test_ensure_managed_clone_mapped_owner_fetches_with_vault_token(
     ("autonomy", "git@github.com:anchore/widgets.git"),     # another org's mapping
     ("anchore", "git@gitlab.example.com:anchore/widgets.git"),  # not GitHub
 ])
-def test_ensure_managed_clone_unmapped_owner_keeps_node_ssh_path(
+def test_ensure_managed_clone_unmapped_owner_fetches_with_no_credential(
         tmp_path, monkeypatch, org, url):
-    """No mapping: the fetch is exactly today's (SSH via node.github-ssh-key),
-    with no token read and no environment of its own."""
+    """No mapping: the fetch runs as configured, with no token read and no
+    environment of its own."""
     _fake_owner_credentials(monkeypatch, mapped={("anchore", "anchore")}, opened=False)
     calls = _record_git(monkeypatch)
     wm.managed_clone_path(url, repos_dir=tmp_path).mkdir(parents=True)
@@ -474,7 +474,7 @@ def test_ensure_managed_clone_unmapped_owner_keeps_node_ssh_path(
 def test_ensure_managed_clone_mapped_owner_unopened_vault_fails_naming_entry(
         tmp_path, monkeypatch):
     """A mapped owner whose entry does not open fails the launch; it does not
-    fall back to the node key."""
+    fetch without the token."""
     _fake_owner_credentials(monkeypatch, mapped={("anchore", "anchore")}, opened=False)
     calls = _record_git(monkeypatch)
     with pytest.raises(wm.WorkspaceError, match="anchore:github.token.*unlock the vault"):

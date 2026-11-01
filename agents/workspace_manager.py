@@ -276,27 +276,11 @@ def _run_git(args: list[str], *, cwd: Path | None = None, timeout: int = 600,
         stderr = result.stderr or ""
         for secret in secrets:
             stderr = stderr.replace(secret, "***")
-        hint = ""
-        if "Permission denied (publickey)" in stderr \
-                and not _node_ssh_key_released():
-            # The node's GitHub key comes only from the vault (auto-zhbje):
-            # say that, not git's bare "Permission denied".
-            hint = (" -- the node's GitHub SSH key is not released: unlock the "
-                    "vault on the dashboard (vault entry node.github-ssh-key)")
         raise WorkspaceError(
             f"git {' '.join(args)} failed "
-            f"(cwd={cwd}, rc={result.returncode}): {stderr.strip()}{hint}"
+            f"(cwd={cwd}, rc={result.returncode}): {stderr.strip()}"
         )
     return result.stdout
-
-
-def _node_ssh_key_released() -> bool:
-    """Whether the dashboard has released the node's GitHub key into its
-    ramfs key cache (tools/dashboard/node_ssh.py)."""
-    from agents.secret_ramfs import KEYCACHE_MOUNT
-
-    root = os.environ.get("AUTONOMY_KEYCACHE_MOUNT") or KEYCACHE_MOUNT
-    return os.path.isfile(os.path.join(root, "node-ssh", "id_ed25519"))
 
 
 _CLONE_LOCKS: dict[Path, threading.Lock] = {}
@@ -312,12 +296,13 @@ def _owner_git_auth(url: str, org: str | None) -> dict:
     """``_run_git`` keyword arguments that fetch a github.com ``url`` with
     ``org``'s audited vault token for the repository's owner (auto-4kn86), or
     ``{}`` when ``org`` maps no ``autonomy.github.credential`` for that owner:
-    those keep fetching over SSH with node.github-ssh-key.
+    git then fetches the origin as configured with no credential, so a private
+    repository's fetch fails with git's own error.
 
     The token reaches git only through the subprocess environment, as for
     fetch-origin and push-signed; the origin URL stays as configured and is
     rewritten to https for this one process. A mapped owner whose entry does
-    not open fails the launch naming the entry -- never the node key.
+    not open fails the launch naming the entry.
     """
     if not org or _is_local_url(url):
         return {}
