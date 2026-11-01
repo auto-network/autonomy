@@ -2143,11 +2143,10 @@ def test_every_session_gets_the_github_session_tools(tmp_path, fake_creds, fake_
     assert tool.read_text() == src.read_text(encoding="utf-8")
 
 
-def test_session_without_github_credential_gets_the_git_redirect(
+def test_session_with_github_repositories_gets_the_git_redirect(
     tmp_path, fake_creds, fake_crosstalk, captured_run,
 ):
-    """git in a session with no GitHub credential sends the workspace's own
-    GitHub repositories to the remote helper that names fetch-origin
+    """git in a session sends the workspace's own GitHub repositories to the remote helper that names fetch-origin
     (auto-cn88i), through its environment only."""
     _run(output_dir=str(tmp_path / "run"), capabilities=(), extra_env={"PLAIN": "x"},
          github_repos=("acme/app", "acme/lib"))
@@ -2159,7 +2158,7 @@ def test_session_without_github_credential_gets_the_git_redirect(
     assert "GIT_CONFIG_VALUE_1=git@github.com:acme/app" in envs
 
 
-def test_session_without_github_credential_gets_the_gh_broker_shim(
+def test_session_with_github_repositories_gets_the_gh_broker_shim(
     tmp_path, fake_creds, fake_crosstalk, captured_run,
 ):
     """Under the fetch-origin rule, gh forwards to the dashboard's broker
@@ -2174,15 +2173,11 @@ def test_session_without_github_credential_gets_the_gh_broker_shim(
         assert tool.read_text() == (src / name).read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize("kw", [
-    {},                                                                    # no GitHub repositories
-    {"github_repos": ("acme/app",), "extra_env": {"GH_TOKEN": "credential:github.token"}},
-])
-def test_other_sessions_keep_gh_as_it_was(tmp_path, fake_creds, fake_crosstalk, captured_run,
-                                         monkeypatch, kw):
-    monkeypatch.setattr(session_launcher, "_resolve_credential", lambda key: "ghp_REAL")
+def test_workspace_without_github_repositories_gets_no_gh_broker_shim(
+    tmp_path, fake_creds, fake_crosstalk, captured_run,
+):
     run_dir = tmp_path / "run"
-    _run(output_dir=str(run_dir), capabilities=(), **kw)
+    _run(output_dir=str(run_dir), capabilities=())
     present = {p.name for p in (run_dir / "cap-bin").iterdir()}
     assert not present & set(session_launcher.GITHUB_BROKER_TOOLS)
 
@@ -2195,16 +2190,22 @@ def test_workspace_without_github_repositories_gets_no_git_redirect(
                    for e in _envs(captured_run[0]))
 
 
-@pytest.mark.parametrize("name", session_launcher.GITHUB_CREDENTIAL_ENV)
-def test_session_still_holding_a_github_credential_keeps_direct_git(
+@pytest.mark.parametrize("name", ("GH_TOKEN", "GITHUB_TOKEN"))
+def test_a_github_token_in_the_env_does_not_restore_direct_github_access(
     tmp_path, fake_creds, fake_crosstalk, captured_run, monkeypatch, name,
 ):
-    """The Anchore workspaces carry GH_TOKEN until auto-7xl03: their git keeps
-    reaching GitHub directly."""
+    """The launcher has no direct-token path (auto-7xl03): a workspace with
+    GitHub repositories gets the git redirect and the gh broker whatever its
+    env holds."""
     monkeypatch.setattr(session_launcher, "_resolve_credential", lambda key: "ghp_REAL")
-    _run(output_dir=str(tmp_path / "run"), capabilities=(),
+    run_dir = tmp_path / "run"
+    _run(output_dir=str(run_dir), capabilities=(),
          extra_env={name: "credential:github.token"}, github_repos=("acme/app",))
-    assert not any(e.startswith("GIT_CONFIG_") for e in _envs(captured_run[0]))
+    envs = _envs(captured_run[0])
+    for k, v in session_launcher.github_redirect_env(("acme/app",)).items():
+        assert f"{k}={v}" in envs
+    present = {p.name for p in (run_dir / "cap-bin").iterdir()}
+    assert set(session_launcher.GITHUB_BROKER_TOOLS) <= present
 
 def _agent_test_capability() -> MaterializedCapability:
     return MaterializedCapability(

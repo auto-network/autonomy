@@ -149,9 +149,6 @@ GITHUB_SESSION_TOOLS = ("push-signed", "fetch-origin", "git-remote-autonomy-dash
 #: Added when the session's gh goes through the dashboard's broker (auto-l3j2q):
 #: the gh shim, its forwarder, and the binding helper the shim names.
 GITHUB_BROKER_TOOLS = ("gh", "gh-broker", "declare-review-binding.sh")
-#: Workspace env names that carry a GitHub credential into a session today
-#: (the Anchore workspaces, until auto-7xl03 removes them).
-GITHUB_CREDENTIAL_ENV = ("GH_TOKEN", "GITHUB_TOKEN")
 def fetch_origin_repos(repos, org: str | None) -> tuple[str, ...]:
     """The workspace's GitHub repositories (``RepoMount``) that fetch-origin can
     serve: those whose owner has an ``autonomy.github.credential`` row in
@@ -2812,10 +2809,9 @@ def launch_session(
     # (2026-08-30, fourth shared-root incident).
     mounts = dict(mounts or {})
     # Git and gh reach the workspace's GitHub repositories through the dashboard
-    # (fetch-origin, push-signed, the gh broker) when the session holds no GitHub
-    # credential; a session that still carries one keeps direct access until
-    # auto-7xl03 removes it.
-    github_via_dashboard = bool(github_repos) and not set(GITHUB_CREDENTIAL_ENV) & set(extra_env or {})
+    # (fetch-origin, push-signed, the gh broker); a session holds no GitHub
+    # credential of its own.
+    github_via_dashboard = bool(github_repos)
     plan, shim_env = build_mount_plan(
         run_dir=run_dir,
         sessions_dir=sessions_dir,
