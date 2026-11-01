@@ -211,3 +211,53 @@ class TestRetrofitFoundLedgers:
         out = capsys.readouterr().out
         assert "autonomy: founded" in out
         assert "keyless: keyed_and_founded" in out
+
+
+def _founder_credential(slug):
+    with LedgerStore(org_ledger_db_path(slug)) as store:
+        [claim] = [e for e in store.events() if e.type == "member.claim"]
+        return store.fold().genesis_id, credentials.validate(claim.payload["kem_credential"])
+
+
+def _personal_anchor_recipient(env, genesis_id):
+    from tools.vault.key_holder import _scoped_db
+    from tools.vault.root_anchor import open_root_anchor, org_persona_anchor_id, org_persona_class_recipient
+    from tools.vault.store import VaultStore
+
+    with VaultStore(_scoped_db("autonomy.identity.personal", None)) as store:
+        anchor = store.get_root_anchor(org_persona_anchor_id(genesis_id, 0))
+    return org_persona_class_recipient(open_root_anchor(anchor, env.personal_seed))[1]
+
+
+class TestFounderRecipient:
+    """auto-j7zm6: the headless founding issues the founder a version-2
+    credential, as the dashboard's founding does: its ORG persona class
+    recipient is that of an anchor in the personal store, sealed under the
+    founder's personal root."""
+
+    def test_a_retrofit_founding_publishes_the_founders_recipient(self, env):
+        org_ops.retrofit_found_ledgers(PASSWORD)
+        genesis_id, cred = _founder_credential("autonomy")
+        assert cred.version == 2
+        assert cred.org_persona_class_recipient == _personal_anchor_recipient(env, genesis_id)
+
+    def test_a_resumed_founding_publishes_it_too(self, env):
+        org = org_ops.get_org("autonomy")
+        with LedgerStore(org_ledger_db_path("autonomy")) as store:
+            store.append(make_event(env.legacy_root, {
+                "type": "genesis", "org": org.id, "root_pub": env.legacy_root.public_hex,
+            }, [], HLC(T0, 0)))
+        org_ops.retrofit_found_ledgers(PASSWORD)
+        genesis_id, cred = _founder_credential("autonomy")
+        assert cred.org_persona_class_recipient == _personal_anchor_recipient(env, genesis_id)
+
+    def test_the_anchor_is_reused_not_minted_twice(self, env):
+        from tools.vault.key_holder import _scoped_db
+        from tools.vault.service import personal_org_persona_recipient
+        from tools.vault.store import VaultStore
+
+        genesis_id = "ab" * 32
+        first = personal_org_persona_recipient(env.personal_root, genesis_id)
+        assert personal_org_persona_recipient(env.personal_root, genesis_id) == first
+        with VaultStore(_scoped_db("autonomy.identity.personal", None)) as store:
+            assert len(store.org_persona_anchor_ids(genesis_id)) == 1

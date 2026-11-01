@@ -1226,6 +1226,10 @@ def retrofit_found_ledgers(
     )  # wrong password raises HERE, before any org is touched
     personal_seed = bytes.fromhex(personal_kp.private_hex)
     now_ms = int(time.time() * 1000) if now is None else now
+    from tools.vault.service import personal_org_persona_recipient
+
+    def org_persona_recipient(genesis_id):
+        return personal_org_persona_recipient(personal_kp, genesis_id)
 
     report = RetrofitReport()
     from .db import LOCAL_STORE_SLUGS
@@ -1259,8 +1263,10 @@ def retrofit_found_ledgers(
                         now=now_ms,
                         # Same closed §5 allowance as the fresh founding
                         # (auto-uh2dp): every founder claim carries a
-                        # PersonaKemCredential, retrofit included.
+                        # PersonaKemCredential, retrofit included, with the
+                        # founder's ORG persona class recipient (auto-j7zm6).
                         kem_seed=_credentials.derive_kem_seed(personal_seed),
+                        org_persona_recipient=org_persona_recipient,
                     )
                 else:  # interrupted prior run: guarded, identity-preserving
                     founded = resume_org_founding(
@@ -1269,6 +1275,7 @@ def retrofit_found_ledgers(
                         org_root=org_root,
                         personal_root_seed=personal_seed,
                         kem_seed=_credentials.derive_kem_seed(personal_seed),
+                        org_persona_recipient=org_persona_recipient,
                     )
                 store.refresh_projections()
                 entry["outcome"] = "keyed_and_founded" if minted else "founded"

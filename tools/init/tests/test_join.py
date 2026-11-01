@@ -308,3 +308,34 @@ def test_production_transport_does_not_leak_a_token_bearing_failure(monkeypatch)
     assert caught.value.__cause__ is None
     assert caught.value.__context__ is not None
     assert caught.value.__suppress_context__
+
+
+def test_a_headless_join_publishes_the_members_recipient(volume):
+    """auto-j7zm6: the claim carries a version-2 credential, as the
+    dashboard's join does: its ORG persona class recipient is that of an
+    anchor in the personal store, sealed under the member's personal root."""
+    import json
+
+    from tools.graph import settings_ops
+    from tools.graph.schemas.personal_identity import PERSONAL_IDENTITY_SET_ID
+    from tools.network.ledger import Event
+    from tools.network.storagekit import credentials
+    from tools.vault.key_holder import _scoped_db
+    from tools.vault.root_anchor import open_root_anchor, org_persona_anchor_id, org_persona_class_recipient
+    from tools.vault.store import VaultStore
+
+    org = FakeOrg(submit_status="pending")
+    join_org(invitation(), org, password=PASSWORD)
+    submit = [r for r in org.requests if r["op"] == "submit"][0]
+    cred = credentials.validate(Event.from_json(submit["event"].encode()).payload["kem_credential"])
+    assert cred.version == 2
+
+    member = [m for m in settings_ops.read_owned_set(PERSONAL_IDENTITY_SET_ID, org=None).members
+              if isinstance(m.payload, dict)][0]
+    seed = bytes.fromhex(open_armor_with_password(member.payload["armored_private_key"],
+                                                  PASSWORD).private_hex)
+    with VaultStore(_scoped_db("autonomy.identity.personal", None)) as store:
+        anchor = store.get_root_anchor(org_persona_anchor_id(GENESIS, 0))
+    assert cred.org_persona_class_recipient == org_persona_class_recipient(
+        open_root_anchor(anchor, seed))[1]
+    json.dumps(cred.to_dict())

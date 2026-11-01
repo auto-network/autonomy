@@ -250,6 +250,43 @@ def enroll_root_anchor(store: VaultStore, value: dict) -> RootAnchorRecord:
     return record
 
 
+def ensure_org_persona_anchor(store: VaultStore, root, genesis_id: str, *, created_at: str) -> str:
+    """The member's ORG persona class anchor in organization *genesis_id*
+    (graph://52d41773-fb9 §5.3), sealed under the personal *root*: the one
+    already in *store*, or a new one put there. Returns its recipient's public
+    key for the member's version-2 credential.
+
+    The headless founding and joining create a new credential exactly as the
+    dashboard ceremonies do (auto-j7zm6), so the anchor lands in the personal
+    store where the browser finds it."""
+    from .root_anchor import (
+        create_org_persona_anchor, open_root_anchor, org_persona_anchor_id,
+        org_persona_class_recipient,
+    )
+
+    anchor_id = org_persona_anchor_id(genesis_id, 0)
+    if anchor_id in store.org_persona_anchor_ids(genesis_id):
+        anchor = store.get_root_anchor(anchor_id)
+        if anchor.root_pub != root.public_hex:
+            raise VaultError(f"{anchor_id!r} is sealed under another personal root")
+        seed = open_root_anchor(anchor, bytes.fromhex(root.private_hex))
+    else:
+        anchor, seed = create_org_persona_anchor(root, genesis_id=genesis_id, created_at=created_at)
+        store.put_root_anchor(anchor)
+    return org_persona_class_recipient(seed)[1]
+
+
+def personal_org_persona_recipient(root, genesis_id: str) -> str:
+    """:func:`ensure_org_persona_anchor` in the personal store."""
+    from datetime import datetime, timezone
+
+    from .key_holder import _scoped_db
+
+    with VaultStore(_scoped_db("autonomy.identity.personal", None)) as store:
+        return ensure_org_persona_anchor(
+            store, root, genesis_id, created_at=datetime.now(timezone.utc).isoformat())
+
+
 def enroll_into_class(
     store: VaultStore,
     class_id: str,

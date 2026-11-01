@@ -35,7 +35,7 @@ production founding path is auto-kz3vu / auto-5dh9a.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Optional
+from typing import Callable, Optional
 
 from tools.network.idkit import KeyPair, derive_persona
 
@@ -78,6 +78,7 @@ def found_org_ledger(
     now: int,
     kem_seed: Optional[bytes] = None,
     recovery_pub: Optional[str] = None,
+    org_persona_recipient: Optional[Callable[[str], str]] = None,
 ) -> FoundedLedger:
     """Found the ledger in one atomic sequence of four appends.
 
@@ -108,7 +109,11 @@ def found_org_ledger(
         from tools.network.storagekit import credentials as _credentials
 
         record, kem_private = _credentials.build(
-            founder, genesis_id, kem_seed, [genesis_id], (now, 0)
+            founder, genesis_id, kem_seed, [genesis_id], (now, 0),
+            # The founder's ORG persona class recipient (auto-j7zm6): a new
+            # credential is version 2, as the dashboard's founding issues it.
+            org_persona_class_recipient=(
+                org_persona_recipient(genesis_id) if org_persona_recipient else None),
         )
         credential = record.to_dict()
 
@@ -170,6 +175,7 @@ def resume_org_founding(
     org_root: KeyPair,
     personal_root_seed: bytes,
     kem_seed: Optional[bytes] = None,
+    org_persona_recipient: Optional[Callable[[str], str]] = None,
 ) -> FoundedLedger:
     """Complete an interrupted founding onto its existing genesis.
 
@@ -297,7 +303,9 @@ def resume_org_founding(
         from tools.network.storagekit import credentials as _credentials
 
         record, kem_private = _credentials.build(
-            founder, genesis_id, kem_seed, [genesis_id], (genesis.hlc.ts, 0)
+            founder, genesis_id, kem_seed, [genesis_id], (genesis.hlc.ts, 0),
+            org_persona_class_recipient=(
+                org_persona_recipient(genesis_id) if org_persona_recipient else None),
         )
         credential = record.to_dict()
     if claim is None:

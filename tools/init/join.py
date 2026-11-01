@@ -294,9 +294,17 @@ def _initial_claim(
     # (§1c), never a device; an explicit kem_seed is honoured for tests.
     if kem_seed is None:
         kem_seed = credentials_mod.derive_kem_seed(seed)
+    # A new credential is version 2, carrying the member's ORG persona class
+    # recipient, as the dashboard's join issues it (auto-j7zm6); its anchor
+    # goes to the personal store, where the browser finds it.
+    from tools.network.idkit import KeyPair
+    from tools.vault.service import personal_org_persona_recipient
+
     record, _private = credentials_mod.build(
         persona, genesis_id, kem_seed, list(context["heads"]),
         tuple(context["max_hlc"]),
+        org_persona_class_recipient=personal_org_persona_recipient(
+            KeyPair.from_private_hex(seed.hex()), genesis_id),
     )
     credential = record.to_dict()
     ts, _count = context["max_hlc"]
