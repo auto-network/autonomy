@@ -36,7 +36,6 @@ import hmac
 import json
 import logging
 import re
-import subprocess
 from collections.abc import Mapping
 from typing import Any, Callable
 
@@ -305,33 +304,9 @@ def _payload(request: Mapping[str, Any]) -> str:
     return "".join(request["payload_chunks"])
 
 
-def _verify_with_registered_key(payload: bytes, signature: str, org: str) -> None:
-    """Refuses (ValueError) unless *signature* is a valid signature over
-    *payload* by *org*'s registered signing key (commit_verify, sqv)."""
-    from tools.dashboard import commit_verify
-    # Grant time refuses only a signature that definitely fails. When this
-    # machine holds no key for the org, or cannot run the verifier, the grant
-    # proceeds as before (logged): push-signed is the strict gate and refuses
-    # anything it cannot verify (decision graph://96a69f45-524).
-    try:
-        key = commit_verify.trusted_key(org)
-        reason, signer = commit_verify.verify_signature(payload, signature, key)
-    except (commit_verify.NoTrustedKey, OSError, subprocess.SubprocessError) as exc:
-        logger.warning("commit_sign: signature for %s not verified at grant time: %s", org, exc)
-        return
-    if reason != commit_verify.OK:
-        logger.info("commit_sign: refused a %s signature for %s", reason, org)
-        raise ValueError(f"the signature does not verify against {org!r}'s key: {reason}")
-    logger.info("commit_sign: signature by %s verified for %s", signer, org)
-
-
-def _validate_decision(_context, request, decision, is_grant, *,
-                       verify: Callable[[bytes, str, str], None] = _verify_with_registered_key,
-                       ) -> dict[str, Any]:
+def _validate_decision(_context, _request, decision, is_grant) -> dict[str, Any]:
     """The browser sends the armored signature; it is stored as its lines
-    (Central strings carry no newlines) and joined back for the requester.
-    A grant is accepted only if the signature verifies over the frozen
-    commit bytes against the organization's registered key."""
+    (Central strings carry no newlines) and joined back for the requester."""
     if not is_grant:
         if decision:
             raise ValueError("a decline carries no payload")
@@ -344,22 +319,13 @@ def _validate_decision(_context, request, decision, is_grant, *,
     signature = signature.replace("\r\n", "\n")
     if _CONTROL_RE.search(signature) or not _ARMOR_RE.fullmatch(signature):
         raise ValueError("the signature is not an ASCII-armored PGP signature")
-    commit = request["request"]
-    verify(base64.b64decode(_payload(commit)), signature, commit["org"])
     return {"signature_lines": signature.rstrip("\n").split("\n")}
 
 
-def build_approval_runtime(
-    *,
-    signature_verifier: Callable[[bytes, str, str], None] = _verify_with_registered_key,
-    **planner_options,
-) -> ApprovalKindRuntime:
-    def validate(context, request, decision, is_grant):
-        return _validate_decision(context, request, decision, is_grant, verify=signature_verifier)
-
+def build_approval_runtime(**planner_options) -> ApprovalKindRuntime:
     return ApprovalKindRuntime(
         request_planner=build_request_planner(**planner_options),
-        decision_validator=validate,
+        decision_validator=_validate_decision,
         resolution_consumer_id=CONSUMER_ID,
         result_ref_builder=lambda approval_id, _request, _decision: f"commit-sign:{approval_id}",
     )

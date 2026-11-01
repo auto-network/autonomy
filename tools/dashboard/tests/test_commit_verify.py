@@ -16,7 +16,6 @@ from pathlib import Path
 
 import pytest
 
-from tools.dashboard import commit_sign_central as cs
 from tools.dashboard import commit_verify as cv
 
 pytestmark = pytest.mark.skipif(
@@ -149,43 +148,13 @@ def test_split_drops_the_signature_and_its_continuation_lines(world):
     assert cv.split_signed_commit(unsigned) == (unsigned, None)
 
 
-# ── the commit_sign grant ────────────────────────────────────────────
-
-
-def _detached(world, payload: bytes) -> str:
-    return _run("gpg", "--batch", "--armor", "--detach-sign", "--local-user", world["fpr_a"],
-                env=world["env_a"], input=payload).decode()
-
-
-def _request(payload: bytes, org="acme"):
-    encoded = base64.b64encode(payload).decode()
-    return {"request": {"repo": "repo", "org": org, "payload_chunks": [encoded]}}
-
+# ── the dashboard's signer ─────────────────────────────────────────
 
 STAGED = (b"tree " + b"a" * 40 + b"\nauthor A <a@x> 0 +0000\n"
           b"committer A <a@x> 0 +0000\n\nsign me\n")
 
 
-def test_a_grant_whose_signature_verifies_is_accepted(world, registered):
-    sig = _detached(world, STAGED)
-    out = cs._validate_decision(None, _request(STAGED), {"signature": sig}, True)
-    assert out == {"signature_lines": sig.rstrip("\n").split("\n")}
-
-
-def test_a_grant_whose_signature_does_not_verify_is_refused(world, registered):
-    sig = _detached(world, STAGED + b"x")
-    with pytest.raises(ValueError):
-        cs._validate_decision(None, _request(STAGED, "acme"), {"signature": sig}, True)
-
-
-def test_a_grant_for_an_org_with_no_key_here_is_not_refused(world, registered):
-    """Grant time refuses only a definite failure; push-signed is the strict gate."""
-    sig = _detached(world, STAGED)
-    out = cs._validate_decision(None, _request(STAGED, "nope"), {"signature": sig}, True)
-    assert out["signature_lines"]
-
-
-def test_an_openpgp_js_signature_verifies(world, registered):
+def test_an_openpgp_js_signature_verifies(world):
     """The dashboard's real signer: worktrees.js _doSign's calls, same bundle."""
     node = shutil.which("node")
     if not node:
@@ -205,7 +174,5 @@ const [armoredKey, passphrase, data] = JSON.parse(fs.readFileSync(0, 'utf8'));
     import json
     sig = _run(node, "-e", script, str(OPENPGP_JS), input=json.dumps(
         [world["key_a"], PASS, base64.b64encode(STAGED).decode()]).encode()).decode()
-    out = cs._validate_decision(None, _request(STAGED), {"signature": sig}, True)
-    assert out["signature_lines"][0] == "-----BEGIN PGP SIGNATURE-----"
-    with pytest.raises(ValueError):
-        cs._validate_decision(None, _request(STAGED + b"!"), {"signature": sig}, True)
+    assert cv.verify_signature(STAGED, sig, world["key_a"]) == (cv.OK, world["fpr_a"])
+    assert cv.verify_signature(STAGED + b"!", sig, world["key_a"])[0] == cv.BAD_SIGNATURE

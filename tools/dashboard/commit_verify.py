@@ -31,7 +31,6 @@ BAD_SIGNATURE = "bad_signature"
 OK = "ok"
 
 SQV = "sqv"
-_TIMEOUT_S = 30
 _SIG_HEADERS = (b"gpgsig", b"gpgsig-sha256")
 _FPR_RE = re.compile(r"\b([0-9A-Fa-f]{40}|[0-9A-Fa-f]{64})\b")
 
@@ -95,7 +94,7 @@ def verify_signature(payload: bytes, signature: str, key: str) -> tuple[str, str
         # The positional (sig, data) form is accepted by sqv 1.x through 1.3.
         proc = subprocess.run(
             [SQV, "--keyring", str(d / "key.asc"), str(d / "sig.asc"), str(d / "payload")],
-            capture_output=True, text=True, timeout=_TIMEOUT_S, check=False)
+            capture_output=True, text=True, check=False)
     if proc.returncode == 0:
         m = _FPR_RE.search(proc.stdout)
         return OK, (m.group(1).upper() if m else None)
@@ -106,7 +105,7 @@ def verify_signature(payload: bytes, signature: str, key: str) -> tuple[str, str
 
 def _git(repo: str | Path, *args: str) -> bytes:
     return subprocess.run(["git", "-C", str(repo), *args], capture_output=True,
-                          check=True, timeout=_TIMEOUT_S).stdout
+                          check=True).stdout
 
 
 def _verify(repo: str | Path, sha: str, key: str) -> VerifyResult:

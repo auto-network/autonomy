@@ -50,7 +50,6 @@ HERE = "h" * 43
 TREE = "a" * 40
 PARENT = "b" * 40
 SIG = "-----BEGIN PGP SIGNATURE-----\n\niQEzBAABCAAdFiEE\n=abcd\n-----END PGP SIGNATURE-----\n"
-BAD = "-----BEGIN PGP SIGNATURE-----\n\nBAD"
 
 
 def _commit(message="fix the thing\n\nbecause it broke\n"):
@@ -77,16 +76,7 @@ def env():
                    if row.payload["requester_ref"]["id"] == requester_id
                    and not store.get_resolution(rid))
 
-    verified = []
-
-    def verify(payload, signature, org):
-        # The real check (sqv against the registered key) is test_commit_verify's.
-        if signature.startswith(BAD):
-            raise ValueError("bad_signature")
-        verified.append((payload, org))
-
     registry = build_production_registry(runtimes={cs.KIND: cs.build_approval_runtime(
-        signature_verifier=verify,
         destination_resolver=lambda: machine["destination"], machine_label=lambda: "Home",
         machine_pub=lambda: "p" * 64,
         worktree_for_tree=lambda session, tree: trees.get((session, tree)),
@@ -111,7 +101,7 @@ def env():
                                       adapters={cs.KIND: cs.build_http_adapter(desk)}),
         wait_hub=ApprovalWaitHub())
     yield SimpleNamespace(approvals=approvals, bridge=bridge, desk=desk,
-                          machine=machine, calls=calls, store=store, verified=verified)
+                          machine=machine, calls=calls, store=store)
     bridge.close()
 
 
@@ -202,19 +192,6 @@ def test_a_grant_carries_exactly_an_armored_signature(env, decision):
     rid = env.bridge.create(cs.KIND, _agent(), _body())
     with pytest.raises(ApprovalServiceError):
         _decide(env, rid, decision=decision)
-
-
-def test_a_grant_is_verified_over_the_frozen_bytes_for_the_sessions_org(env):
-    rid = env.bridge.create(cs.KIND, _agent(), _body())
-    _decide(env, rid)
-    assert env.verified == [(_commit(), "acme")]
-
-
-def test_a_grant_whose_signature_does_not_verify_is_refused(env):
-    rid = env.bridge.create(cs.KIND, _agent(), _body())
-    with pytest.raises(ApprovalServiceError):
-        _decide(env, rid, decision={"signature": BAD + "\n=abcd\n-----END PGP SIGNATURE-----\n"})
-    assert env.approvals.status(rid).resolution is None
 
 
 def test_only_the_requester_receives_the_signature(env):
@@ -459,34 +436,3 @@ def test_an_old_shims_session_field_is_dropped_never_used(monkeypatch, body, acc
     else:
         assert response.status_code == 400 and created == []
 
-
-# ---- grant-time verification refuses only a definite failure ----------------
-
-def test_grant_time_check_passes_when_this_machine_holds_no_key(monkeypatch):
-    """No registered key here, or no verifier: the grant proceeds (logged);
-    push-signed is the strict gate."""
-    from tools.dashboard import commit_verify
-
-    def no_key(org):
-        raise commit_verify.NoTrustedKey(f"no commit-signing key is registered for {org!r}")
-
-    monkeypatch.setattr(commit_verify, "trusted_key", no_key)
-    assert cs._verify_with_registered_key(b"payload", "sig", "acme") is None
-
-    monkeypatch.setattr(commit_verify, "trusted_key", lambda org: "KEY")
-
-    def no_sqv(payload, signature, key):
-        raise FileNotFoundError("sqv")
-
-    monkeypatch.setattr(commit_verify, "verify_signature", no_sqv)
-    assert cs._verify_with_registered_key(b"payload", "sig", "acme") is None
-
-
-def test_grant_time_check_refuses_a_definite_failure(monkeypatch):
-    from tools.dashboard import commit_verify
-    monkeypatch.setattr(commit_verify, "trusted_key", lambda org: "KEY")
-    for reason in (commit_verify.BAD_SIGNATURE, commit_verify.UNKNOWN_KEY):
-        monkeypatch.setattr(commit_verify, "verify_signature",
-                            lambda payload, signature, key, r=reason: (r, None))
-        with pytest.raises(ValueError, match=reason):
-            cs._verify_with_registered_key(b"payload", "sig", "acme")
