@@ -12,8 +12,6 @@ auto-189ri and auto-r2lpw.11.
 
 from __future__ import annotations
 
-import os
-
 import pytest
 
 from tools.network.ledger import LedgerStore
@@ -54,7 +52,7 @@ def org(tmp_path, monkeypatch):
     for persona in (alice, bob, carol):
         _publish(world, persona)
     charter = create_charter(
-        alice, os.urandom(32).hex(), "ScaleHarness", [alice.public_hex],
+        alice, "ScaleHarness", [alice.public_hex],
         [alice.public_hex, bob.public_hex], HLC0, description="the scale team",
     )
     world.sim.emit(alice, ledger_payload(charter))
@@ -220,3 +218,40 @@ def test_s11_a_forged_group_event_replicates_invalid_and_changes_nothing(org):
         assert fold.group_members(charter.group_id) == {alice.public_hex, bob.public_hex}
     assert provision() == 0
     assert _member_reads(loc1, _kem(world, carol)) is None
+
+
+def test_s11_a_recharter_by_a_non_member_is_another_empty_group(org):
+    """The hijack reproduction (operator 2026-10-28: a class must not be
+    hijacked by a non-member). Bob, an organization member outside the group
+    {Alice, Carol}, publishes a copy of its charter naming himself — with a
+    carrier event id that sorts below the original's, which is what took the
+    group over when the group id was chosen rather than derived. The copy is
+    a different group; the original keeps its members, its key and its
+    secret."""
+    world, alice, bob, carol, _, seal, provision = org
+    original = create_charter(
+        alice, "Finance", [alice.public_hex],
+        [alice.public_hex, carol.public_hex], HLC0, description="approvers",
+    )
+    original_event = world.sim.emit(alice, ledger_payload(original))
+    loc = _write(seal, "f-1", "payroll", group_id=original.group_id, key="fin.key")
+    provision()
+
+    for attempt in range(64):
+        copy = create_charter(
+            bob, "Finance", [bob.public_hex], [bob.public_hex],
+            (HLC0[0], attempt), description="approvers",
+        )
+        copy_event = world.sim.emit(bob, ledger_payload(copy))
+        if copy_event < original_event:
+            break
+    assert copy_event < original_event
+
+    fold = world.fold()
+    assert copy.group_id != original.group_id
+    assert fold.group_members(original.group_id) == {alice.public_hex, carol.public_hex}
+    assert fold.group_members(copy.group_id) == {bob.public_hex}
+    assert provision() == 0, "nothing in the original group is provisioned to Bob"
+    assert _kem_id(world, bob) not in _group_grant_recipients(world, original)
+    assert _member_reads(loc, _kem(world, bob)) is None
+    assert _member_reads(loc, _kem(world, carol)) == {"value": "payroll"}

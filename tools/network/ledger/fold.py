@@ -1283,8 +1283,10 @@ class _Folder:
     def groups_at(self, ctx: frozenset, org_loss_heads: tuple) -> Dict[str, "GroupView"]:
         groups = _groups()
         chartered: Dict[str, tuple] = {}
-        # One charter per group id: the lowest event id wins, as the fold breaks
-        # every equal-rank conflict.
+        # A group id is its charter's record id, so two charters never share
+        # one. A group is live if ANY ledger event carrying its charter record
+        # is valid and alive; the records are identical, so which carrier is
+        # named does not matter.
         for cid in sorted(self.group_charters):
             charter = self.group_charters[cid]
             if cid in ctx and self._group_record_alive(cid, charter.author, ctx):

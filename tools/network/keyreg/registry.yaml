@@ -1383,9 +1383,11 @@ mutations:
       Creates a secret group: an audience whose membership is
       replay_group(group events) ∩ roster (FoldState.group_members) and whose
       content lives in its own storage domain (group_content_domain_id), which
-      key control accepts (storagekit.groups.audience_for_domain). Two charters
-      with one group id: the lowest event id wins. A charter or group event
-      whose author's membership is revoked concurrently has no effect. Signing
+      key control accepts (storagekit.groups.audience_for_domain). The group
+      id is the signed charter's record id, so an edited copy is another,
+      empty group; a group is live if any event carrying its charter is. A
+      charter or group event whose author's membership is revoked
+      concurrently has no effect. Signing
       in the admin's browser is auto-bwfsh (graph://52d41773-fb9 §5.2, §7.1,
       §7.2 flow 9). Helpers: storagekit.groups.record_from_ledger_payload,
       verify_charter.

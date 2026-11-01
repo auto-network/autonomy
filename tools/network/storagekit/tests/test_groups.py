@@ -56,7 +56,7 @@ def _pub(world: World, index: int) -> str:
 
 def _charter(world: World, author: KeyPair, admins, members, *, parents=None, **kw):
     charter = create_charter(
-        author, os.urandom(32).hex(), kw.pop("name", "infra"), admins, members, HLC0, **kw
+        author, kw.pop("name", "infra"), admins, members, HLC0, **kw
     )
     event_id = world.sim.emit(author, ledger_payload(charter), parents=parents)
     return charter, event_id
@@ -154,6 +154,34 @@ def test_an_orphaned_group_stays_listed_with_no_members():
 # -- authority (S9, S11) ---------------------------------------------------------------
 
 
+def test_a_group_id_is_its_charters_record_id():
+    world = World(member_count=3)
+    alice, bob = _pub(world, 0), _pub(world, 1)
+    charter, _ = _charter(world, world.member(0), [alice], [alice])
+    assert charter.group_id == charter.charter_id
+    # An edited copy, signed by anyone, is another record and so another group.
+    copy, _ = _charter(world, world.member(1), [bob], [bob])
+    fold = world.fold()
+    assert copy.group_id != charter.group_id
+    assert fold.group_members(charter.group_id) == {alice}
+    assert fold.group_members(copy.group_id) == {bob}
+
+
+def test_an_identical_charter_carried_by_another_event_changes_nothing():
+    """A group is live if any event carrying its charter record is valid: a
+    byte-identical copy re-carried by another member is the same group, with
+    the same admins and members."""
+    world = World(member_count=3)
+    alice, bob = _pub(world, 0), _pub(world, 1)
+    charter, _ = _charter(world, world.member(0), [alice], [alice, bob])
+    again = world.sim.emit(world.member(1), ledger_payload(charter))
+    fold = world.fold()
+    assert fold.valid[again]
+    assert list(fold.groups) == [charter.group_id]
+    assert fold.group_members(charter.group_id) == {alice, bob}
+    assert fold.groups[charter.group_id].charter.admins == (alice,)
+
+
 def test_a_non_admins_event_is_invalid_and_changes_nothing():
     world = World(member_count=3)
     alice, carol = _pub(world, 0), _pub(world, 2)
@@ -183,7 +211,7 @@ def test_an_event_naming_no_chartered_group_is_invalid():
     world = World(member_count=2)
     alice = _pub(world, 0)
     unpublished = create_charter(
-        world.member(0), os.urandom(32).hex(), "never", [alice], [alice], HLC0
+        world.member(0), "never", [alice], [alice], HLC0
     )
     event_id = _change(world, world.member(0), unpublished, "add", _pub(world, 1))
     fold = world.fold()

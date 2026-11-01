@@ -96,7 +96,6 @@ class GroupCharter:
     """The founding record: who may write, starting from whom."""
 
     version: int
-    group_id: str
     name: str
     description: str
     visibility: str
@@ -110,7 +109,6 @@ class GroupCharter:
     def _payload(self, *, signed: bool) -> dict:
         payload = {
             "version": self.version,
-            "group_id": self.group_id,
             "name": self.name,
             "description": self.description,
             "visibility": self.visibility,
@@ -134,13 +132,18 @@ class GroupCharter:
     def charter_id(self) -> str:
         return record_id(self.wire())
 
+    @property
+    def group_id(self) -> str:
+        """The group's identity IS its signed charter's record id: a copy
+        edited by anyone else is another record, so another group."""
+        return self.charter_id
+
 
 @dataclass(frozen=True)
 class GroupEvent:
     """One membership change, valid only under its charter's predicate."""
 
     version: int
-    group_id: str
     charter_id: str
     op: str
     subject: str
@@ -151,7 +154,6 @@ class GroupEvent:
     def _payload(self, *, signed: bool) -> dict:
         payload = {
             "version": self.version,
-            "group_id": self.group_id,
             "charter_id": self.charter_id,
             "op": self.op,
             "subject": self.subject,
@@ -175,14 +177,12 @@ class GroupEvent:
 
 def create_charter(
     author: KeyPair,
-    group_id: str,
     name: str,
     admins,
     initial_members,
     created_hlc,
     description: str = "",
 ) -> GroupCharter:
-    _require_hex(group_id, _ID_HEX_LEN, "group_id")
     admins = tuple(admins)
     initial_members = tuple(initial_members)
     if not admins:
@@ -195,7 +195,6 @@ def create_charter(
         raise MalformedRecordError("charter description must be a string")
     unsigned = GroupCharter(
         version=GROUP_VERSION,
-        group_id=group_id,
         name=name,
         description=description,
         visibility="public",
@@ -222,7 +221,6 @@ def make_group_event(
     _require_hex(subject, _KEY_HEX_LEN, "subject")
     unsigned = GroupEvent(
         version=GROUP_VERSION,
-        group_id=charter.group_id,
         charter_id=charter.charter_id,
         op=op,
         subject=subject,
@@ -246,7 +244,6 @@ def verify_charter(charter: GroupCharter) -> None:
         raise MalformedRecordError("version one accepts only public visibility")
     if charter.admission != "admin-set":
         raise MalformedRecordError("version one accepts only the admin-set predicate")
-    _require_hex(charter.group_id, _ID_HEX_LEN, "group_id")
     if not charter.admins:
         raise MalformedRecordError("charter must declare at least one admin")
     try:
@@ -262,15 +259,13 @@ def event_valid(charter: GroupCharter, event: GroupEvent) -> bool:
 
     A failing record is not an error to surface — it is simply not a
     valid group event (design Decision 3) and replay skips it. Malformed
-    shapes, wrong-group or wrong-charter records, non-admin authors, and
+    shapes, wrong-charter records, non-admin authors, and
     bad signatures all land here. That the author is still a current
     organization member is the ledger fold's half of the check: it needs
     the event's causal ancestry, which a record alone does not carry.
     """
     try:
         if event.version != GROUP_VERSION or event.op not in _OPS:
-            return False
-        if event.group_id != charter.group_id:
             return False
         if event.charter_id != charter.charter_id:
             return False
@@ -316,9 +311,10 @@ def group_content_domain_id(genesis_id: str, group_id: str) -> str:
     ``SHA-256("autonomy/storage-domain/v1" || genesis_id ||
     "group-content" || group_id)`` — mirroring the organization content
     domain's derivation and anchored the same way: on the genesis event
-    id (invariant across a ``key.rotate``) plus the stable group id
-    (invariant across membership churn, per the ratified rule that an
-    audience identifier never derives from its member list).
+    id (invariant across a ``key.rotate``) plus the group id — the signed
+    charter's record id, fixed at chartering and invariant across
+    membership churn (the ratified rule that an audience identifier never
+    derives from its current member list).
     """
     import hashlib
 
@@ -402,7 +398,6 @@ def record_from_ledger_payload(payload: dict):
             raise MalformedRecordError("charter name must be a non-empty string")
         return GroupCharter(
             version=_require_version(raw["version"]),
-            group_id=_require_hex(raw["group_id"], _ID_HEX_LEN, "group_id"),
             name=name,
             description=_require_str(raw["description"], "charter description"),
             visibility=_require_str(raw["visibility"], "visibility"),
@@ -421,7 +416,6 @@ def record_from_ledger_payload(payload: dict):
         raise MalformedRecordError(f"a {kind} event must carry op {op!r}")
     return GroupEvent(
         version=_require_version(raw["version"]),
-        group_id=_require_hex(raw["group_id"], _ID_HEX_LEN, "group_id"),
         charter_id=_require_hex(raw["charter_id"], _ID_HEX_LEN, "charter_id"),
         op=op,
         subject=_require_hex(raw["subject"], _KEY_HEX_LEN, "subject"),
