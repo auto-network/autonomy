@@ -2100,6 +2100,20 @@ async def post_sealed_org_key(request: Request) -> JSONResponse:
     return JSONResponse({"ok": True, "root_pub": sealed["root_pub"]})
 
 
+def _genesis_root_pub(org: str) -> str | None:
+    """The root_pub of *org*'s genesis event, or None when it has no ledger."""
+    from tools.network.ledger import LedgerStore, org_ledger_db_path
+
+    store_path = org_ledger_db_path(org)
+    if not store_path.exists():
+        return None
+    with LedgerStore(store_path) as store:
+        genesis_id = store.ledger.genesis_id
+        if genesis_id is None:
+            return None
+        return store.ledger.get(genesis_id).payload.get("root_pub")
+
+
 async def post_register(request: Request) -> JSONResponse:
     """Forward the C1 registration envelope to the registry (§4.1).
 
@@ -2152,6 +2166,15 @@ async def post_register(request: Request) -> JSONResponse:
         return JSONResponse({"ok": False, "error": (
             "registration must be self-signed by the root_pub being bound"
         )}, status_code=403)
+
+    # A founded organization registers its genesis root and no other key: the
+    # stored org-key row is unsigned and arrives by sync (R3). The personal
+    # org has no ledger.
+    genesis_root = await asyncio.to_thread(_genesis_root_pub, org)
+    if genesis_root is not None and payload["root_pub"] != genesis_root:
+        return JSONResponse({"ok": False, "error": (
+            "the registration's root_pub is not the organization's genesis root"
+        )}, status_code=409)
 
     try:
         recoverable = _root_pub_has_stored_armor(org, payload["root_pub"])
