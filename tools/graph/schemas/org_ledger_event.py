@@ -57,7 +57,7 @@ _EVENT_ID_RE = re.compile(r"^[0-9a-f]{64}$")
 
 @publication_band(min="raw", max="published")
 @home("organization")
-@append_only_log(key="event_id_sha256")
+@append_only_log(key="event_id_sha256", permanent=True)
 class OrgLedgerEventV1(SettingSchema):
     """One signed authority event, keyed by its content hash.
 

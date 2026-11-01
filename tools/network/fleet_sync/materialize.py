@@ -307,6 +307,12 @@ def _tombstones_permanent_row(conn: sqlite3.Connection, mutation: Mutation) -> b
     return False
 
 
+def _declared_permanent(row: dict[str, object]) -> bool:
+    from tools.graph import schemas
+
+    return schemas.declared_permanent(str(row["set_id"]), int(row["schema_revision"]))
+
+
 def _delete(conn: sqlite3.Connection, mutation: Mutation) -> None:
     policy = TABLE_POLICIES[mutation.table]
     if policy.kind in {PolicyKind.IMMUTABLE, PolicyKind.IMMUTABLE_PRUNABLE}:
@@ -915,6 +921,11 @@ def materialize(
                     deleted += 1
                     continue
                 row = _row(mutation)
+                if table == "settings" and row.get("deprecated") and _declared_permanent(row):
+                    # A permanent row is never retired: the deprecate the
+                    # writer refuses is refused here too (N2).
+                    rejected.append((mutation.table, tuple(mutation.address), PERMANENT_ROW_REASON))
+                    continue
                 if table == "settings" and row.get("set_id") == FLEET_ROSTER_SET_ID:
                     verdict = _verify_roster_row(conn, row)
                     if verdict is not None:
