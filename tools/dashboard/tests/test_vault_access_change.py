@@ -46,6 +46,7 @@ def audited(central_runtime, monkeypatch):
     monkeypatch.setattr(api_auth, "principal_from_request", lambda _r: principal)
     monkeypatch.setattr(approvals_routes, "_approval_http_bridge", lambda: bridge)
     vault_routes._PERSONA_WRITES.clear()
+    vault_routes._ACCESS_CHANGES.clear()
     return approvals, persona, first
 
 
@@ -104,3 +105,27 @@ def test_a_secured_only_name_is_404_and_untouched(audited, central_runtime, monk
         missing = client.post("/api/vault/access/db.password", json={"access": "session"})
     assert missing.status_code == 404
     assert vault_routes._PERSONA_WRITES == {}
+
+
+def test_an_unregistered_persona_is_registered_in_the_browser_then_signs(audited, monkeypatch):
+    """The operator's personal persona is not registered yet: the access change
+    is still raised in Central, and the write is prepared only when the
+    browser asks for the record, so the browser can register the persona and
+    ask again, as a deposit does (depositWithSignature)."""
+    approvals, persona, first = audited
+    view = authority.personal_store_view()
+    registered = {"view": None}
+    monkeypatch.setattr(authority, "personal_store_view", lambda: registered["view"])
+    with _deposit_client(monkeypatch) as client:
+        asked = client.post("/api/vault/access/github.token", json={"access": "dashboard"})
+        assert asked.status_code == 202, asked.text
+        url = f"/api/vault/deposit/{asked.json()['approval_id']}"
+        unknown = client.post(url, json={})
+        assert unknown.status_code == 409 and unknown.json()["reason"] == "signer_unknown"
+        assert _member().id == first
+        registered["view"] = view       # the browser registers the persona
+        record = client.post(url, json={}).json()["sign"]
+        stored = client.post(url, json={"signature": sign_record(persona, record)})
+    assert stored.status_code == 201, stored.text
+    assert _member().vault_access == "dashboard"
+    assert _member().payload == {"value": VALUE}

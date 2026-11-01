@@ -601,8 +601,7 @@ async def _group_deposit(frozen: dict, body) -> JSONResponse:
 
 
 def _raise_persona_signature(principal, operator_org, name: str, args: tuple,
-                             kwargs: dict, destination: dict | None = None,
-                             access_change: dict | None = None) -> JSONResponse:
+                             kwargs: dict, destination: dict | None = None) -> JSONResponse:
     """A session's write that needs the member's persona signature
     (auto-r2lpw.15): the value is sealed now and the member signs the record
     in Central, through the ``vault_seal`` approval, after a root unlock."""
@@ -632,7 +631,6 @@ def _raise_persona_signature(principal, operator_org, name: str, args: tuple,
             principal, name=name, tier=schema_registry.declared_vault_tier(args[0]),
             replace=existing is not None,
             operator_org=operator_org, destination=destination,
-            access_change=access_change,
         )
     except ApprovalHttpBridgeError as exc:
         return JSONResponse({"error": f"the signature request was refused: {exc}"},
@@ -683,6 +681,9 @@ def _deposit_receipt(approval_id: str, destination, setting_id: str) -> JSONResp
 def _persona_deposit(approval_id: str, destination, signature) -> JSONResponse:
     """The record awaiting this approval's persona signature, or (given the
     signature) the row stored with it."""
+    if approval_id not in _PERSONA_WRITES and approval_id in _ACCESS_CHANGES:
+        if (refused := _prepare_access_change(approval_id)) is not None:
+            return refused
     pending = _PERSONA_WRITES.get(approval_id)
     if pending is None or (pending.org, pending.record["set_id"], pending.record["key"],
                            pending.group_id) != (destination["org"], destination["set_id"],
@@ -1075,15 +1076,55 @@ async def change_vault_access(request: Request):
             {"error": "the vault is cold; unlock the dashboard, then try again"},
             status_code=503,
         )
-    args = (set_id, source.stored_revision, key, dict(source.payload))
+    from tools.dashboard.approval_http_bridge import ApprovalHttpBridgeError
+
+    # The write is prepared when the member's browser asks for the record to
+    # sign (_persona_deposit), as a deposit's is: a personal persona that is
+    # not registered yet is then registered by the browser and the request
+    # retried (depositWithSignature), instead of refusing here.
     try:
-        return _raise_persona_signature(
-            principal, operator_org, name, args,
-            dict(org=None, state="raw", vault_access=body["access"]),
+        approval_id = vault_seal_central.request_persona_signature(
+            principal, name=name, tier="audited", replace=True, operator_org=operator_org,
             access_change={"from": source.vault_access or "all", "to": body["access"]},
         )
+    except ApprovalHttpBridgeError as exc:
+        return JSONResponse({"error": f"the signature request was refused: {exc}"},
+                            status_code=409)
+    _ACCESS_CHANGES[approval_id] = (set_id, key, body["access"])
+    return JSONResponse({"pending": True, "approval_id": approval_id,
+                         "set_id": set_id, "key": key}, status_code=202)
+
+
+#: Access changes raised in Central and not yet prepared, by approval id:
+#: (set id, key, new access). In this process only, like _PERSONA_WRITES.
+_ACCESS_CHANGES: dict = {}
+
+
+def _prepare_access_change(approval_id: str) -> "JSONResponse | None":
+    """Prepare a raised access change for signature: the secret is read and
+    sealed again with its new access now, so the value is never held while
+    the request waits. ``None`` when prepared, else the refusal."""
+    set_id, key, access = _ACCESS_CHANGES[approval_id]
+    members = settings_ops.read_set(set_id, org=None, peers=[], key_equals=key)
+    source = next((m for m in members.members if m.key == key), None)
+    if source is None:
+        return JSONResponse({"error": f"{key!r} no longer exists"}, status_code=409)
+    if source.vault_error is not None:
+        return JSONResponse(
+            {"error": "the vault is cold; unlock the dashboard, then try again"},
+            status_code=503,
+        )
+    try:
+        _PERSONA_WRITES[approval_id] = settings_ops.prepare_persona_write(
+            set_id, source.stored_revision, key, dict(source.payload),
+            org=None, state="raw", vault_access=access,
+        )
+    except settings_ops.SettingsSignerRefused as refused:
+        return _signer_refused_response(refused)
     except (SchemaValidationError, VaultError) as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
+    _ACCESS_CHANGES.pop(approval_id, None)
+    return None
 
 
 async def deliver_vault_credential(request: Request):
