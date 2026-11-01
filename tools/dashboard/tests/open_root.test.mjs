@@ -124,6 +124,37 @@ test('frozen vault root uses the supplied armor and no live identity reads', asy
   } finally {global.fetch=previousFetch;root.seed.fill(0);}
 });
 
+test('an organization secured open: root unlock, then my ORG persona anchor (auto-r2lpw.9)', async () => {
+  const {collectVaultOpeners}=await import('../static/js/ceremony/open-vault.js');
+  const {createRootAnchorEnvelope,deriveOrgPersonaClassRecipient,orgPersonaAnchorId}=await import('../static/js/ceremony/root-anchor.js');
+  const {derivePersona}=await import('../static/js/ceremony/ledger-event.js');
+  const {mintGeneration}=await import('../static/js/ceremony/secured-layer.js');
+  const {openWrap}=await import('../static/js/ceremony/policy-class-open.js');
+  const genesis='c'.repeat(64);
+  const root=await mintRoot();
+  const signingKey=await primitivesSigningKey(root.seed);
+  const anchorSeed=crypto.getRandomValues(new Uint8Array(32));
+  const anchor=await createRootAnchorEnvelope({...root,signingKey},{anchorId:orgPersonaAnchorId(genesis,0),anchorSeed:new Uint8Array(anchorSeed)});
+  const persona=(await derivePersona(new Uint8Array(root.seed),genesis)).publicHex;
+  const recipient=(await deriveOrgPersonaClassRecipient(anchorSeed)).publicKeyHex;
+  const generation=await mintGeneration({classId:genesis,frontier:['h'],recipients:[{persona,recipient}]});
+  const armor=await aV3Password(root,'org password');let state;
+  const previousFetch=global.fetch;
+  global.fetch=async url=>{
+    if(url==='/api/identity/vault-anchors')return {ok:true,status:200,json:async()=>({org_persona_anchors:[anchor]})};
+    throw Error('unexpected '+url);
+  };
+  try {
+    const pending=collectVaultOpeners({v:3,genesis_id:genesis,root:{armor,armor_version:3,root_pub:root.rootPub,methods:['password'],passkeys:[]}},
+      {view:value=>state=value});
+    assert.ok(await until(()=>!!state));state.password('org password');const gathered=await pending;
+    // The opener is keyed by my persona in this organization: my wrap's factor id.
+    assert.deepEqual(Object.keys(gathered.openers),[persona]);
+    const key=await openWrap(generation.wraps[0],gathered.openers[persona],genesis,generation.gen_id,'organization');
+    assert.equal(key.length,32);
+  } finally {global.fetch=previousFetch;root.seed.fill(0);}
+});
+
 async function primitivesSigningKey(seed) {
   const prefix=Buffer.from('302e020100300506032b657004220420','hex');
   return crypto.subtle.importKey('pkcs8',Buffer.concat([prefix,seed]),{name:'Ed25519'},false,['sign']);

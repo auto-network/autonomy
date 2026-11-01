@@ -98,6 +98,10 @@ function state(fetchImpl, org) {
 
 /** My persona and ORG persona anchor seed in the organization `genesisId`,
  * from the unlocked root `seed`; null before my anchor exists. */
+export async function openMyOrgPersona(seed, genesisId, { anchors = null, fetchImpl = fetch } = {}) {
+  return me(fetchImpl, seed, genesisId, anchors);
+}
+
 async function me(fetchImpl, seed, genesisId, anchors) {
   const known = anchors || (await json(fetchImpl, '/api/identity/vault-anchors')).org_persona_anchors;
   const anchor = (known || []).find(a => a.anchor_id === orgPersonaAnchorId(genesisId, 0));

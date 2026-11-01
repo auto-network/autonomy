@@ -277,6 +277,21 @@ export function clearVaultOpeners(gathered) {
 
 // Bind the existing vault mechanisms to the shared factor view. No vault DOM.
 export async function collectVaultOpeners(ceremony, {view, signal, ...dependencies} = {}) {
+  if(ceremony?.v === 3) {
+    // An organization audience's secured layer (auto-r2lpw.9, §7.2 flow 4):
+    // root unlock, then my ORG persona anchor in this organization; the
+    // opener is keyed by my persona, the factor id of my generation wrap.
+    const {openFrozenRoot} = await import('./open-root.js');
+    const opened = await openFrozenRoot(ceremony.root, {view, signal});
+    if(!opened) throw new Error('Approval cancelled.');
+    try {
+      const {openMyOrgPersona} = await import('./secured-layer.js');
+      const mine = await (dependencies.openMyOrgPersona || openMyOrgPersona)(opened.seed, ceremony.genesis_id);
+      if(!mine) throw new Error('You have no secured access in this organization yet.');
+      if(signal?.aborted) throw new Error('Approval cancelled.');
+      return {openers:{[mine.persona]:mine.anchorSeedHex},seeds:[]};
+    } finally {opened.seed.fill(0);}
+  }
   if(ceremony?.v === 2) {
     const {root, anchor, governance} = ceremony;
     if(!root || !anchor || governance?.form !== 'root-reachable'

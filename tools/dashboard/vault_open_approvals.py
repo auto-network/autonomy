@@ -40,7 +40,7 @@ from tools.network.idkit.canonical import canonical_json
 from tools.vault.errors import VaultError
 from tools.vault.key_holder import _scoped_db
 from tools.vault.store import VaultStore
-from tools.vault.policy_class import ROOT_REACHABLE_FORM
+from tools.vault.policy_class import ORGANIZATION_POLICY, ROOT_REACHABLE_FORM
 from tools.vault.recipients import PERSONAL_ROOT_RECIPIENT
 
 
@@ -116,6 +116,23 @@ def _class_snapshot(
     *,
     gen_id: str | None = None,
 ) -> tuple[dict, object]:
+    if org not in (None, "", "personal", "machine"):
+        # An organization audience's secured layer (auto-r2lpw.9): its class
+        # is the audience's valid generations in the organization store, and
+        # the browser derives its ORG persona under the organization's genesis.
+        from tools.dashboard.vault_seal_central import organization_fold
+        from tools.vault.org_secured_layer import current_class
+
+        record = current_class(org, class_id)
+        if record is None:
+            raise VaultError(f"audience {class_id!r} has no secured layer")
+        generation = record.generation(gen_id) if gen_id else record.current()
+        return {
+            "class_id": record.class_id,
+            "policy": record.policy,
+            "generation": generation.to_dict(),
+            "genesis_id": organization_fold(org).genesis_id,
+        }, record
     with VaultStore(_scoped_db(VAULT_POLICY_CLASS_SET_ID, org)) as store:
         record = store.get_class(class_id)
     # A secured Setting may name an older generation. Its factor roster must
@@ -130,6 +147,74 @@ def _class_snapshot(
     if record.governance is not None:
         snapshot["governance"] = record.governance
     return snapshot, record
+
+
+def _root_opener(expected_root_pub: str | None) -> dict:
+    """The personal-root unlock inputs (armor, passkeys, opener methods) for
+    a ceremony that opens the root in the browser, optionally pinned to the
+    root a vault anchor names."""
+    personal = _personal_member()
+    if personal is None or not isinstance(personal.payload, dict):
+        raise VaultError("no personal root is enrolled")
+    root_pub = personal.payload.get("root_pub")
+    if expected_root_pub is not None and root_pub != expected_root_pub:
+        raise VaultError("the vault anchor is not carried by the current personal root")
+    armor = personal.payload.get("armored_private_key")
+    if not isinstance(armor, str) or not armor:
+        raise VaultError("the personal root has no canonical armor")
+    # A v3 root-factor-policy armor: factors + AND/OR policy in the
+    # envelope. The browser opens it with openFactorPolicyArmor; here we
+    # freeze the passkey roster and which opener methods can satisfy the
+    # policy (password alone, passkey alone, or one of each).
+    try:
+        envelope = parse_armored_envelope(armor)
+    except Exception as exc:
+        raise VaultError(
+            "the personal root armor is not a root-factor-policy armor"
+        ) from exc
+    if envelope.get("root_pub") != root_pub:
+        raise VaultError("the vault anchor is not carried by the current personal root")
+    types = {f["factor_id"]: f["type"] for f in envelope["factors"]}
+    root_credential_ids = {
+        f.get("credential_id")
+        for f in envelope["factors"]
+        if f.get("type") == "passkey" and isinstance(f.get("credential_id"), str)
+    }
+    passkeys = []
+    for member in _passkey_rows():
+        payload = member.payload if isinstance(member.payload, dict) else {}
+        if payload.get("credential_id") not in root_credential_ids:
+            continue
+        passkeys.append(_with_prf_input({
+            "credential_id": payload.get("credential_id"),
+            "label": payload.get("label"),
+            "rp_id": payload.get("rp_id"),
+            "transports": payload.get("transports") or [],
+        }, payload))
+    pw_ids = [fid for fid, t in types.items() if t == "password"]
+    pk_ids = [fid for fid, t in types.items() if t == "passkey"]
+    methods = []
+    if any(policy_satisfied(envelope["policy"], [fid]) for fid in pw_ids):
+        methods.append("password")
+    if any(policy_satisfied(envelope["policy"], [fid]) for fid in pk_ids):
+        methods.append("passkey")
+    if not methods and any(
+        policy_satisfied(envelope["policy"], [p, k])
+        for p in pw_ids for k in pk_ids
+    ):
+        methods.append("both")
+    if not methods:
+        raise VaultError("the personal root has no interactive opener")
+    if any(m in {"passkey", "both"} for m in methods) and not passkeys:
+        raise VaultError("the personal root passkey has no enrolled credential")
+    return {
+        "armor": armor,
+        "armor_version": 3,
+        "root_pub": root_pub,
+        "require_pair": False,
+        "passkeys": passkeys,
+        "methods": methods,
+    }
 
 
 def _ceremony_bootstrap(class_snapshot: dict, org: str | None) -> dict:
@@ -153,72 +238,18 @@ def _ceremony_bootstrap(class_snapshot: dict, org: str | None) -> dict:
             or wraps[0].get("public_key") != anchor.public_key
         ):
             raise VaultError("root-reachable class and personal anchor disagree")
-        personal = _personal_member()
-        if personal is None or not isinstance(personal.payload, dict):
-            raise VaultError("no personal root is enrolled")
-        if personal.payload.get("root_pub") != anchor.root_pub:
-            raise VaultError("the vault anchor is not carried by the current personal root")
-        armor = personal.payload.get("armored_private_key")
-        if not isinstance(armor, str) or not armor:
-            raise VaultError("the personal root has no canonical armor")
-        # A v3 root-factor-policy armor: factors + AND/OR policy in the
-        # envelope. The browser opens it with openFactorPolicyArmor; here we
-        # freeze the passkey roster and which opener methods can satisfy the
-        # policy (password alone, passkey alone, or one of each).
-        try:
-            envelope = parse_armored_envelope(armor)
-        except Exception as exc:
-            raise VaultError(
-                "the personal root armor is not a root-factor-policy armor"
-            ) from exc
-        if envelope.get("root_pub") != anchor.root_pub:
-            raise VaultError("the vault anchor is not carried by the current personal root")
-        types = {f["factor_id"]: f["type"] for f in envelope["factors"]}
-        root_credential_ids = {
-            f.get("credential_id")
-            for f in envelope["factors"]
-            if f.get("type") == "passkey" and isinstance(f.get("credential_id"), str)
-        }
-        passkeys = []
-        for member in _passkey_rows():
-            payload = member.payload if isinstance(member.payload, dict) else {}
-            if payload.get("credential_id") not in root_credential_ids:
-                continue
-            passkeys.append(_with_prf_input({
-                "credential_id": payload.get("credential_id"),
-                "label": payload.get("label"),
-                "rp_id": payload.get("rp_id"),
-                "transports": payload.get("transports") or [],
-            }, payload))
-        pw_ids = [fid for fid, t in types.items() if t == "password"]
-        pk_ids = [fid for fid, t in types.items() if t == "passkey"]
-        methods = []
-        if any(policy_satisfied(envelope["policy"], [fid]) for fid in pw_ids):
-            methods.append("password")
-        if any(policy_satisfied(envelope["policy"], [fid]) for fid in pk_ids):
-            methods.append("passkey")
-        if not methods and any(
-            policy_satisfied(envelope["policy"], [p, k])
-            for p in pw_ids for k in pk_ids
-        ):
-            methods.append("both")
-        if not methods:
-            raise VaultError("the personal root has no interactive opener")
-        if any(m in {"passkey", "both"} for m in methods) and not passkeys:
-            raise VaultError("the personal root passkey has no enrolled credential")
         return {
             "v": 2,
             "governance": governance,
             "anchor": anchor.to_dict(),
-            "root": {
-                "armor": armor,
-                "armor_version": 3,
-                "root_pub": anchor.root_pub,
-                "require_pair": False,
-                "passkeys": passkeys,
-                "methods": methods,
-            },
+            "root": _root_opener(anchor.root_pub),
         }
+    if class_snapshot.get("policy") == ORGANIZATION_POLICY:
+        # An organization audience's secured layer: the browser opens the
+        # root, then the member's ORG persona anchor in this organization
+        # (auto-r2lpw.9, §7.2 flow 4). Nothing that opens the class is here.
+        return {"v": 3, "genesis_id": class_snapshot["genesis_id"],
+                "root": _root_opener(None)}
     factors = []
     seen: set[str] = set()
     with VaultStore(_scoped_db(VAULT_POLICY_CLASS_SET_ID, org)) as store:
