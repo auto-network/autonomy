@@ -1,5 +1,5 @@
 """Isolation: a workspace defined in one organization must not change what
-another organization's launches and dispatches resolve (sweep finding E7).
+another organization's launches and dispatches resolve (sweep findings E7, E8).
 
 The fixture is a real per-org Settings tree: ``anchore.db`` (sorts before
 ``autonomy``), ``autonomy.db`` and ``personal.db``. Workspace rows are written
@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import pytest
 
+from agents import dispatcher
 from agents.workspace_settings import (
     get_workspace,
     invalidate_caches,
@@ -82,3 +83,24 @@ def test_an_id_two_organizations_define_is_refused_without_an_organization(two_o
         ws = get_workspace(SHARED_ID)
         pytest.fail(f"an org-less lookup resolved {SHARED_ID!r} to {ws.graph_project}'s row")
     assert SHARED_ID not in load_workspaces()
+
+
+# ── E8: dispatch routing by dispatch_labels ─────────────────────────
+
+
+def test_bead_is_not_routed_to_foreign_workspace_sharing_a_label(two_orgs):
+    """A bead belonging to organization A is routed only to a workspace of
+    organization A, even if a workspace in organization B declares a
+    matching dispatch label."""
+    _workspace(ORG_A, "autonomy-rig", A_IMAGE, labels=("area:core",))
+    _workspace(ORG_B, "anchore-rig", B_IMAGE, labels=("area:core",))
+
+    ws = dispatcher.project_for_bead({"labels": ["org:autonomy", "area:core"]})
+
+    assert ws is not None
+    assert (ws.id, ws.graph_project) == ("autonomy-rig", ORG_A), (
+        f"{ORG_A} bead routed to {ws.graph_project}'s workspace {ws.id!r}"
+    )
+    assert dispatcher.image_for_bead(
+        {"labels": ["org:autonomy", "area:core"]}
+    ) == A_IMAGE
