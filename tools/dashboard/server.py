@@ -22541,7 +22541,7 @@ async def api_agent_action_dispatch(request):
                 status_code=409,
             )
         try:
-            workspace = workspace_settings.get_workspace(explicit_workspace)
+            workspace = workspace_settings.get_workspace(explicit_workspace, org=target_org)
         except KeyError:
             return JSONResponse(
                 {"error": "unknown workspace", "workspace": explicit_workspace},

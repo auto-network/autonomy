@@ -1158,19 +1158,28 @@ def _load_workspaces_uncached() -> dict[str, WorkspaceV1]:
         ).members
         return _compose_workspaces(members, org=None)
     out = {}
+    collided = set()
     for ref in refs:
         for wid, workspace in _workspaces_in_org(ref.slug).items():
-            # First org registration wins on id collision (registry order
-            # mirrors :func:`list_orgs` alphabetic sort).
-            out.setdefault(wid, workspace)
+            if wid in out:
+                collided.add(wid)
+            out[wid] = workspace
+    # An id two organizations define names neither: without the caller's
+    # organization, picking one launched another org's workspace (E7).
+    for wid in collided:
+        del out[wid]
     return out
 
 
-def get_workspace(workspace_id: str) -> WorkspaceV1:
-    """Look up a single workspace by id. Raises :class:`KeyError` if unknown."""
-    workspaces = load_workspaces()
+def get_workspace(workspace_id: str, *, org: str | None = None) -> WorkspaceV1:
+    """Look up a single workspace by id, in *org* when the caller knows it.
+    Raises :class:`KeyError` if unknown, or if no *org* is given and more
+    than one organization defines the id."""
+    workspaces = _workspaces_in_org(org) if org is not None else load_workspaces()
     if workspace_id not in workspaces:
-        raise KeyError(f"unknown workspace: {workspace_id!r}")
+        raise KeyError(f"unknown workspace: {workspace_id!r}"
+                       + ("" if org is not None else
+                          " (or defined in more than one organization: name the organization)"))
     return workspaces[workspace_id]
 
 
