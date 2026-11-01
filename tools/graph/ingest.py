@@ -1054,12 +1054,9 @@ def _token_org_for_run(file_path: Path) -> str | None:
     if index + 1 >= len(parts):
         return None
     name = re.sub(r"-\d{8}-\d{6}$", "", parts[index + 1])
-    try:
-        from tools.dashboard.dao import auth_db
+    from tools.dashboard.dao import auth_db
 
-        return auth_db.org_for_session(name)
-    except Exception:
-        return None
+    return auth_db.org_for_session(name)
 
 
 def session_target_org(file_path: Path | str, default: str | None = None) -> str | None:
