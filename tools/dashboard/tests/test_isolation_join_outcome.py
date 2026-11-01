@@ -3,8 +3,9 @@
 Finding N9 (bead auto-ncs44): ``POST /api/network/join/outcome`` creates an
 organization database, a registry binding and a persona record from the
 request body. The join page drives it from the operator's own browser. The
-property tested here: an agent session's bearer, which is bound to some
-organization, cannot make this machine install an organization. Every body
+property tested here: an agent session's bearer, whether bound to an
+organization or to the operator's personal org, cannot make this machine
+install an organization. Every body
 in this file is a complete, self-consistent org that the session itself
 founded (its own root, its own registry URL, a persona it chose), which is
 what any caller can build.
@@ -72,31 +73,37 @@ def _installed_genesis_ids() -> set[str]:
     return out
 
 
-ORG_SESSION = api_auth.ApiPrincipal(
-    api_auth.ApiPrincipalKind.ORG_SESSION, subject="auto-1101-000000", org="autonomy")
-OPERATOR = api_auth.ApiPrincipal(api_auth.ApiPrincipalKind.OPERATOR_COOKIE, subject="sid")
+SESSIONS = {
+    "org-bound": api_auth.ApiPrincipal(
+        api_auth.ApiPrincipalKind.ORG_SESSION, subject="auto-1101-000000", org="autonomy"),
+    "personal": api_auth.ApiPrincipal(
+        api_auth.ApiPrincipalKind.LOCAL_SESSION, subject="host-1101-000000"),
+}
 
 
-def test_an_org_bound_session_cannot_install_an_organization(monkeypatch):
-    """N9: a session bearer bound to an organization posts a complete org it
-    founded itself; this machine must not install it."""
+@pytest.mark.parametrize("session", SESSIONS)
+def test_a_session_cannot_install_an_organization(monkeypatch, session):
+    """N9: a session bearer, bound to an organization or to the operator's
+    personal org, posts a complete org it founded itself; this machine must
+    not install it."""
     sim, _persona, body = _attacker_body()
     _registry_says(monkeypatch, _state_of(sim, 1))
-    r = _client(ORG_SESSION).post("/api/network/join/outcome", json=body)
+    r = _client(SESSIONS[session]).post("/api/network/join/outcome", json=body)
     installed = sim.genesis_id in _installed_genesis_ids()
     assert r.status_code in (401, 403) and not installed, (
-        f"an org-bound session installed an organization: HTTP {r.status_code} "
+        f"a {session} session installed an organization: HTTP {r.status_code} "
         f"{r.text[:200]}; installed={installed}"
     )
 
 
-def test_an_org_bound_session_cannot_record_a_persona_for_this_operator(monkeypatch):
+@pytest.mark.parametrize("session", SESSIONS)
+def test_a_session_cannot_record_a_persona_for_this_operator(monkeypatch, session):
     """N9: the install writes 'this node holds persona X in org Y' into the
     operator's personal store. A session must not be able to write it."""
     from tools.graph import org_ops
-    sim, persona, body = _attacker_body()
+    sim, _persona, body = _attacker_body()
     _registry_says(monkeypatch, _state_of(sim, 1))
-    _client(ORG_SESSION).post("/api/network/join/outcome", json=body)
+    _client(SESSIONS[session]).post("/api/network/join/outcome", json=body)
     recorded = org_ops._persona_member(sim.genesis_id)
     assert recorded is None, (
         f"a session recorded persona {recorded.payload.get('persona_pub')} for the operator "

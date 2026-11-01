@@ -960,7 +960,11 @@ async def post_join_outcome(request: Request) -> JSONResponse:
     if _mock_mode():
         return JSONResponse({"ok": False, "error": "mock dashboard installs no organizations"},
                             status_code=502)
-    refused = require_global_api_authority(request)   # installing an org is the operator's (N9)
+    # Installing an organization is the human operator's act, from the join
+    # page: no session bearer, personal or org-bound, may do it (N9).
+    from tools.dashboard.attention_routes import operator_mutation_guard
+
+    refused = operator_mutation_guard(request)
     if refused is not None:
         return refused
     try:
