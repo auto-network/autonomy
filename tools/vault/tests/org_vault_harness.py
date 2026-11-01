@@ -104,21 +104,32 @@ def _publish(world, persona):
         kc.accept_credential(world.principals[persona.public_hex]["credential"])
 
 
+
 # ── the organization lifecycle (auto-r2lpw.13) ─────────────────────────────
 #
 # One organization whose ledger is replayed through admissions and removals,
 # with every kind of secret written and opened at each step through the
-# production paths: settings_ops writes (signed by a member's storage delegate
-# for audited secrets, by the member's persona for secured ones and for
-# secured-layer generations), the production sealer, key-control
-# provisioning, the real key holder, and policy_class.open_cek with the
-# member's ORG persona anchor. The ledger is the testkit Sim, synced into the
-# organization's own store so the write API and the secured layer judge
-# against it (graph://52d41773-fb9 §8).
+# production paths:
+#   - production founding (the founder derived from a root seed);
+#   - settings_ops writes, signed by a member's storage delegate for audited
+#     secrets and by the member's persona for secured ones;
+#   - the production sealer and provisioning;
+#   - each member's dashboard unlocking its own grants;
+#   - the real key holder, and policy_class.open_cek with the member's ORG
+#     persona anchor.
+# Secured-layer generations are minted, extended and cycled by the browser's
+# own module (secured-layer.js, run through node) against the real vault
+# routes served on a local port. The ledger is the testkit Sim, continued from
+# the founded ledger and synced into the organization's own store, so the
+# write API and the secured layer judge against it (graph://52d41773-fb9 §8).
 
 import json as _json  # noqa: E402
 import os as _os  # noqa: E402
+import socket as _socket  # noqa: E402
 import sqlite3 as _sqlite3  # noqa: E402
+import subprocess as _subprocess  # noqa: E402
+import threading as _threading  # noqa: E402
+import time as _time  # noqa: E402
 
 from tools.graph import settings_ops as _ops  # noqa: E402
 from tools.graph.schemas.vault_class_generation import CLASS_GENERATION_SET_ID  # noqa: E402
@@ -127,6 +138,9 @@ from tools.graph.schemas.vault_credential import (  # noqa: E402
     ORG_VAULT_SECURED_SET_ID,
 )
 from tools.network.idkit import KeyPair  # noqa: E402
+from tools.network.idkit.persona import derive_persona  # noqa: E402
+from tools.network.ledger.found import found_org_ledger  # noqa: E402
+from tools.network.ledger.ledger import Ledger  # noqa: E402
 from tools.network.ledger.projections import organization_content_domain_id  # noqa: E402
 from tools.network.ledger.store import LedgerStore, org_ledger_db_path  # noqa: E402
 from tools.network.ledger.tests.conftest import Sim  # noqa: E402
@@ -137,71 +151,129 @@ from tools.network.storagekit import groups as _groups  # noqa: E402
 from tools.network.storagekit import storage_delegate_scopes  # noqa: E402
 from tools.vault import org_secured_layer as _layer  # noqa: E402
 from tools.vault.key_sealer import build_vault_sealer  # noqa: E402
-from tools.vault.policy_class import ORGANIZATION_POLICY, _mint_generation, open_cek  # noqa: E402
-from tools.vault.recipients import ORGANIZATION_PERSONA_RECIPIENT, PublishedRecipient  # noqa: E402
-from tools.vault.root_anchor import org_persona_class_recipient  # noqa: E402
+from tools.vault.policy_class import ORGANIZATION_POLICY, open_cek  # noqa: E402
+from tools.vault.root_anchor import (  # noqa: E402
+    create_org_persona_anchor,
+    open_root_anchor,
+    org_persona_class_recipient,
+)
 from tools.vault.storage_object import open_revision_for_member, parse_locator  # noqa: E402
 
 LIFECYCLE_ORG_UUID = "11111111-1111-4111-8111-111111111111"
-_HLC0 = (1_800_000_000_000, 0)
+_T0 = 1_700_000_000_000
+_HLC0 = (_T0, 0)
+_REPO = Path(__file__).resolve().parents[3]
+_RECONCILE_VECTOR = (_REPO / "tools/dashboard/static/js/ceremony/node/"
+                     "secured-layer-reconcile-vector.mjs")
+_GENERATION_FIELDS = {"class_id", "gen_id", "frontier", "minted_at", "sealing_public_key", "wraps"}
+_WRAP_FIELDS = {"factor_id", "factor_type", "role", "public_key", "wrapped"}
+
+
+class _Recorder:
+    """ASGI middleware: every request body the dashboard routes receive."""
+
+    def __init__(self, app, sink):
+        self.app, self.sink = app, sink
+
+    async def __call__(self, scope, receive, send):
+        async def recorded():
+            message = await receive()
+            if message["type"] == "http.request":
+                self.sink.append((scope.get("path"), message.get("body", b"")))
+            return message
+        await self.app(scope, recorded if scope["type"] == "http" else receive, send)
 
 
 class LifecycleOrg(World):
     """A founded organization, on disk, whose members act through their own
-    storage delegate and persona. Built on the storagekit ``World`` seams
-    (``fold``, ``ancestry``, ``frontier``, ``remove``) with one ``Sim``, which
-    a caller may supply (the L3 run hands in the one the registry commits).
+    dashboard: a storage delegate, a key cache unlocked from their own
+    grants, and their persona. Built on the storagekit ``World`` seams
+    (``fold``, ``ancestry``, ``frontier``, ``remove``).
 
-    ``on_membership(org, persona, admitted)`` runs after every admission,
-    re-admission and removal, so a layer can check its own view of
-    membership (L3: the registry admits or refuses that member)."""
+    ``on_membership(org, persona, admitted)`` runs after the founding and
+    after every admission, re-admission and removal, so a layer can check
+    its own view of membership (L3: the registry admits or refuses that
+    member)."""
 
-    def __init__(self, tmp_path, *, sim=None, on_membership=None):
+    def __init__(self, tmp_path, monkeypatch, *, org_uuid=LIFECYCLE_ORG_UUID, on_membership=None):
         from tools.graph.db import GraphDB
 
         orgs = tmp_path / "orgs"
         orgs.mkdir(parents=True, exist_ok=True)
         GraphDB.close_all_pooled()
         GraphDB.create_org_db("personal", type_="personal", path=orgs / "personal.db").close()
-        GraphDB.create_org_db(ORG, root=orgs, org_id=LIFECYCLE_ORG_UUID).close()
-        self.sim = sim or Sim(org=LIFECYCLE_ORG_UUID)
-        self.gen = self.sim.genesis_id
-        self.dom = organization_content_domain_id(self.gen)
+        GraphDB.create_org_db(ORG, root=orgs, org_id=org_uuid).close()
         self.principals, self.claims, self.snapshots, self.feed = {}, {}, {}, []
-        self.scopes = storage_delegate_scopes(self.dom)
         self.on_membership = on_membership or (lambda org, persona, admitted: None)
-        self.class_keys: dict = {}          # (audience, gen_id) -> class key, as the minting browser holds it
-        self.generations: dict = {}         # audience -> [gen_id, ...] in minting order
-        for role in ("owner", "member"):
-            self.sim.role_define(self.sim.root, role, scope_set=[*self.scopes, "link:publish"],
-                                 requires="self")
-        self.cache = VaultKeyCache()
-        self.actor = None
-        _ops.set_vault_sealer(build_vault_sealer(
-            self.cache, lambda org: self.principals[self.actor.public_hex]["delegate"],
-            _ledger_provider(self)))
+        self.dashboards: dict = {}           # persona -> its own dashboard's key cache
+        self.random_seen: list = []          # every 32-byte value the browser drew
+        self.bodies: list = []               # every request body the routes received
+        self._monkeypatch = monkeypatch
+        self.founder = self._found(org_uuid)
+        self.sim.role_define(self.sim.root, "member", scope_set=[*self.scopes, "link:publish"],
+                             requires="self")
+        self._serve_routes()
+        self._changed(self.founder, True)
 
-    # -- membership ---------------------------------------------------------
+    # -- founding and membership -------------------------------------------------
 
-    def admit(self, role: str = "member", seed_index: int = 0) -> KeyPair:
-        """Invite and claim, the claim carrying the member's version-2
-        credential (its ORG persona class recipient); then the member's
-        storage delegate and the credential's publication into key control."""
-        persona = KeyPair.generate()
-        anchor = _os.urandom(32)
-        credential, kem_private = _credentials.build(
-            persona, self.gen, bytes(range(seed_index, seed_index + 32)), [self.gen], _HLC0,
-            org_persona_class_recipient=org_persona_class_recipient(anchor)[1])
-        self.principals[persona.public_hex] = {
-            "keypair": persona, "credential": credential, "kem_private": kem_private,
-            "held": {}, "anchor": anchor, "role": role,
+    def _identity(self, seed):
+        """A member's root-derived identity in this organization: the persona,
+        the ORG persona class anchor (sealed to the root) and the KEM seed."""
+        root = KeyPair.from_private_hex(seed.hex())
+        anchor, anchor_seed = create_org_persona_anchor(
+            root, genesis_id=self.gen, created_at="2026-11-01T00:00:00Z")
+        assert open_root_anchor(anchor, seed) == anchor_seed
+        return derive_persona(seed, self.gen), anchor, anchor_seed
+
+    def _found(self, org_uuid):
+        """Production founding, with the founder's root seed, then the Sim
+        continued from that ledger."""
+        seed, org_root = _os.urandom(32), KeyPair.generate()
+        with LedgerStore(org_ledger_db_path(ORG)) as store:
+            founded = found_org_ledger(store, org_id=org_uuid, org_root=org_root,
+                                       personal_root_seed=seed, now=_T0,
+                                       kem_seed=_credentials.derive_kem_seed(seed))
+            events = store.events()
+        self.sim = sim = Sim.__new__(Sim)
+        sim.root, sim.ledger, sim._ts, sim.recovery_key = org_root, Ledger(), _T0 + 10_000, None
+        sim.ledger.ingest(events)
+        sim.genesis_id = self.gen = founded.genesis_id
+        self.dom = organization_content_domain_id(self.gen)
+        self.scopes = storage_delegate_scopes(self.dom)
+        founder, anchor, anchor_seed = self._identity(seed)
+        assert founder.public_hex == founded.founder_persona_pub
+        self.principals[founder.public_hex] = {
+            "keypair": founder, "credential": founded.kem_credential,
+            "kem_private": founded.kem_private_key, "held": {}, "seed": seed,
+            "anchor": anchor, "anchor_seed": anchor_seed, "role": "owner",
         }
-        self._claim(persona)
+        self.claims[founder.public_hex] = founded.founder_claim_id
+        self._delegate(founder)
+        return founder
+
+    def _delegate(self, persona):
         delegate = KeyPair.generate()
         self.sim.delegate(persona, delegate, self.scopes, ttl=10 ** 12)
         self.principals[persona.public_hex]["delegate"] = delegate
         with KeyControlStore(_scoped_db(ORG_VAULT_AUDITED_SET_ID, ORG)) as kc:
-            kc.accept_credential(credential)
+            kc.accept_credential(self.principals[persona.public_hex]["credential"])
+        return delegate
+
+    def admit(self, role: str = "member", seed_index: int = 0) -> KeyPair:
+        """Invite and claim; the claim carries the member's version-2
+        credential, which publishes its ORG persona class recipient."""
+        seed = _os.urandom(32)
+        persona, anchor, anchor_seed = self._identity(seed)
+        credential, kem_private = _credentials.build(
+            persona, self.gen, _credentials.derive_kem_seed(seed), [self.gen], _HLC0,
+            org_persona_class_recipient=org_persona_class_recipient(anchor_seed)[1])
+        self.principals[persona.public_hex] = {
+            "keypair": persona, "credential": credential.to_dict(), "kem_private": kem_private,
+            "held": {}, "seed": seed, "anchor": anchor, "anchor_seed": anchor_seed, "role": role,
+        }
+        self._claim(persona)
+        self._delegate(persona)
         self._changed(persona, True)
         return persona
 
@@ -209,12 +281,12 @@ class LifecycleOrg(World):
         p = self.principals[persona.public_hex]
         invite_key = KeyPair.generate()
         invite = self.sim.invite(self.sim.root, p["role"], invite_key=invite_key)
-        self.claims[persona.public_hex] = self.sim.emit(invite_key, {
+        claim = self.sim.emit(invite_key, {
             "type": "member.claim", "invite_ref": invite, "persona_pub": persona.public_hex,
-            "profile": {}, "approvals": [], "kem_credential": p["credential"].to_dict(),
+            "profile": {}, "approvals": [], "kem_credential": p["credential"],
         })
-        assert self.fold().valid.get(self.claims[persona.public_hex]), \
-            self.fold().reasons.get(self.claims[persona.public_hex])
+        assert self.fold().valid.get(claim), self.fold().reasons.get(claim)
+        self.claims[persona.public_hex] = claim
 
     def readmit(self, persona):
         """The same persona, a fresh invite and claim (matrix M8)."""
@@ -251,77 +323,123 @@ class LifecycleOrg(World):
         self.sync()
         self.on_membership(self, persona, admitted)
 
-    # -- acting as a member ---------------------------------------------------
+    # -- each member's dashboard ---------------------------------------------------
 
-    def act_as(self, persona, delegate=None):
-        """This process now holds *persona*'s signing context (its storage
-        delegate, or *delegate* for another of the member's machines)."""
+    def unlock(self, persona, delegate=None):
+        """*persona*'s dashboard unlocks: its key cache holds exactly the
+        generation keys its own grants open. Returns that cache."""
+        cache = VaultKeyCache()
+        with KeyControlStore(_scoped_db(ORG_VAULT_AUDITED_SET_ID, ORG)) as kc:
+            keys = open_generation_keys(self.principals[persona.public_hex]["kem_private"],
+                                        kc.accepted_grants(), kc.states)
+        for state_id, generation_key in keys.items():
+            cache.add(state_id, generation_key)
+        self.dashboards[(persona.public_hex, delegate)] = cache
+        return cache
+
+    def act_as(self, persona, delegate=None, *, unlock=True):
+        """This process is now *persona*'s dashboard (or, with *delegate*,
+        another of the member's machines): its signing context and its sealer
+        over its own key cache, unlocked afresh unless *unlock* is False."""
         self.actor = persona
         key = delegate or self.principals[persona.public_hex]["delegate"]
+        cache = self.unlock(persona, delegate) if unlock or (persona.public_hex, delegate) \
+            not in self.dashboards else self.dashboards[(persona.public_hex, delegate)]
+        self.cache = cache
         _ops.install_signer_provider(lambda org: _ops.SigningContext(
             key=key, terminal_persona=persona.public_hex, genesis_id=self.gen) if org == ORG else None)
+        _ops.set_vault_sealer(build_vault_sealer(cache, lambda org: key, _ledger_provider(self)))
+        self._author = key
         _authority.forget()
 
     def provision(self) -> int:
-        """The production provisioning call, run as the acting member's
-        dashboard (the same call admission and sign-in repair make)."""
+        """The production provisioning call, run as the acting dashboard (the
+        same call admission and sign-in repair make)."""
         from tools.dashboard import unlock_routes
 
-        held_cache = dict(unlock_routes._VAULT_CACHE)
-        unlock_routes._VAULT_CACHE.clear()
-        unlock_routes._VAULT_CACHE["cache"] = self.cache
-        original = (unlock_routes._agent_delegate, unlock_routes._fold_for)
-        unlock_routes._agent_delegate = lambda org: self.principals[self.actor.public_hex]["delegate"]
-        unlock_routes._fold_for = lambda slug: _ledger_provider(self)(ORG_VAULT_AUDITED_SET_ID, slug)
-        try:
-            return unlock_routes.provision_organization_members(ORG)
-        finally:
-            unlock_routes._agent_delegate, unlock_routes._fold_for = original
-            unlock_routes._VAULT_CACHE.clear()
-            unlock_routes._VAULT_CACHE.update(held_cache)
+        mp = self._monkeypatch
+        mp.setitem(unlock_routes._VAULT_CACHE, "cache", self.cache)
+        mp.setattr(unlock_routes, "_agent_delegate", lambda org: self._author)
+        mp.setattr(unlock_routes, "_fold_for",
+                   lambda slug: _ledger_provider(self)(ORG_VAULT_AUDITED_SET_ID, slug))
+        return unlock_routes.provision_organization_members(ORG)
 
-    # -- the secured layer (what the member's browser does) -------------------
+    # -- the secured layer: the browser's own module ---------------------------------
 
-    def _recipients(self, audience):
-        fold = self.fold()
-        members = _layer._audience_members(fold, audience)
-        return [PublishedRecipient(m.persona, ORGANIZATION_PERSONA_RECIPIENT, _layer._recipient(m))
-                for m in members.values() if _layer._recipient(m)]
+    def _serve_routes(self):
+        """The dashboard's vault routes on a local port, as the member's
+        browser reaches them; every request body is recorded (S10)."""
+        import uvicorn
+        from starlette.applications import Starlette
+        from starlette.middleware import Middleware
 
-    def _publish_generation(self, audience, gen_id, class_key, minted_at):
-        generation = _mint_generation(ORGANIZATION_POLICY, self._recipients(audience),
-                                      audience, gen_id, class_key).to_dict()
-        row = {"frontier": self.frontier(), "minted_at": minted_at,
-               "sealing_public_key": generation["sealing_public_key"],
-               "wraps": generation["wraps"]}
-        pending = _ops.prepare_persona_write(CLASS_GENERATION_SET_ID, 1, f"{audience}:{gen_id}",
-                                             row, org=ORG)
-        return _ops.commit_persona_write(pending, sign_record(self.actor, pending.record))
+        from tools.dashboard import api_auth, vault_routes
+
+        self._monkeypatch.setattr(api_auth, "require_global_api_authority", lambda request: None)
+        app = Starlette(routes=vault_routes.ROUTES,
+                        middleware=[Middleware(_Recorder, sink=self.bodies)])
+        with _socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        self._server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port,
+                                                     log_level="warning"))
+        _threading.Thread(target=self._server.run, daemon=True).start()
+        deadline = _time.monotonic() + 15
+        while not self._server.started:
+            assert _time.monotonic() < deadline, "the vault routes did not start"
+            _time.sleep(0.02)
+        self.base = f"http://127.0.0.1:{port}"
+
+    def close(self):
+        self._server.should_exit = True
+
+    def _browser(self, mode, **extra):
+        p = self.principals[self.actor.public_hex]
+        payload = {"mode": mode, "base": self.base, "seed": p["seed"].hex(), "org": ORG,
+                   "anchors": [p["anchor"].to_dict()], **extra}
+        proc = _subprocess.run(
+            ["node", str(_RECONCILE_VECTOR)], cwd=_REPO, capture_output=True, text=True,
+            timeout=120, env={**_os.environ, "AUTONOMY_VECTOR_INPUT": _json.dumps(payload)})
+        assert proc.returncode == 0, proc.stderr
+        out = _json.loads(proc.stdout.strip().splitlines()[-1])
+        self.random_seen.extend(out["random"])
+        return out["result"]
+
+    def ensure_generation(self, audience):
+        """The acting member's browser at a first secured deposit to *audience*."""
+        return self._browser("ensure", audienceId=audience)
 
     def reconcile(self):
-        """The acting member's browser after a membership change
-        (secured-layer.js reconcileAudiences): for each audience, mint the
-        first generation, extend the current one to a newcomer, or cycle it
-        when it still wraps someone who has left."""
-        audiences = [self.gen] + sorted(self.fold().groups)
-        for audience in audiences:
-            expected = {r.factor_id for r in self._recipients(audience)}
-            gens = self.generations.setdefault(audience, [])
-            valid = _layer._valid_generations(ORG, _layer._ledger_fold_at(ORG)).get(audience)
-            current = valid[-1][2] if valid else None
-            wrapped = {w["factor_id"] for w in current["wraps"]} if current else set()
-            if not expected or wrapped == expected:
-                continue
-            if current is None or wrapped - expected:            # first, or cycle
-                gen_id = f"gen-{len(gens) + 1:02d}"
-                key = _os.urandom(32)
-                minted_at = f"2026-11-01T{10 + len(gens):02d}:00:00Z"
-                gens.append(gen_id)
-                self.class_keys[(audience, gen_id)] = (key, minted_at)
-            else:                                                 # extend
-                gen_id = gens[-1]
-            key, minted_at = self.class_keys[(audience, gen_id)]
-            self._publish_generation(audience, gen_id, key, minted_at)
+        """The acting member's browser at an unlock after a membership change."""
+        return self._browser("reconcile")
+
+    def custody_violations(self):
+        """S10, dashboard side: request bodies the routes received that carry
+        a root seed, an anchor seed, a recipient private key, a KEM private
+        key or a class key, or a generation row with a field beyond its
+        schema's. Empty when the dashboard was handed none of them."""
+        secrets = set(self.random_seen)
+        for p in self.principals.values():
+            secrets.update({p["seed"].hex(), p["anchor_seed"].hex(),
+                            org_persona_class_recipient(p["anchor_seed"])[0], p["kem_private"]})
+        found = []
+        for path, body in self.bodies:
+            text = body.decode("utf-8", "replace")
+            found += [(path, "secret") for s in secrets if s and s in text]
+            record = _json.loads(text).get("record") if text.startswith("{") else None
+            if isinstance(record, dict) and (set(record) - _GENERATION_FIELDS or any(
+                    set(w) - _WRAP_FIELDS for w in record.get("wraps", []))):
+                found.append((path, "field"))
+        return found
+
+    def newest_generation(self, audience):
+        """The gen_id of the audience's newest valid generation."""
+        return _layer._valid_generations(ORG, _layer._ledger_fold_at(ORG))[audience][-1][0]
+
+    def wraps(self, audience):
+        """The factor ids the audience's newest valid generation wraps."""
+        valid = _layer._valid_generations(ORG, _layer._ledger_fold_at(ORG))[audience]
+        return {w["factor_id"] for w in valid[-1][2]["wraps"]}
 
     # -- writes --------------------------------------------------------------
 
@@ -344,10 +462,6 @@ class LifecycleOrg(World):
             conn.close()
         return None if row is None else _json.loads(row[0])
 
-    def revision(self, set_id, key):
-        """The live row's locator, kept so a later step can open an older revision."""
-        return self.locator(set_id, key)
-
     # -- the member's personal secret (the control) ---------------------------
 
     def write_personal(self, persona, key, value):
@@ -357,7 +471,7 @@ class LifecycleOrg(World):
         from tools.vault.store import VaultStore
 
         private_hex, public_hex = derive_delegate_audited_recipient(
-            self.principals[persona.public_hex]["anchor"])
+            self.principals[persona.public_hex]["seed"])
         with VaultStore(_scoped_db(VAULT_AUDITED_SET_ID, None)) as store:
             store.put_delegate_audited_recipient(public_hex)
         self.principals[persona.public_hex]["personal_key"] = private_hex
@@ -395,20 +509,24 @@ class LifecycleOrg(World):
         except Exception:  # noqa: BLE001 — no grant, no read
             return None
 
-    def opens_secured(self, persona, locator, *, storage_of=None):
+    def opens_secured(self, persona, locator, *, storage_of=None, anchor_seed=None, record=None):
         """What *persona* opens at a secured *locator*: storage grants for the
-        sealed revision, then the class key from their own ORG persona anchor
-        (their root unlock). None when either is missing. *storage_of* lends
-        another member's storage grants, so the class layer is judged alone."""
+        sealed revision, then the class key from their ORG persona anchor seed
+        (their root unlock opens it). None when either is missing.
+        *storage_of* lends another member's storage grants, so the class
+        layer is judged alone; *anchor_seed* is the seed a given root unlock
+        opened (S7); *record* is a class record the member kept from earlier,
+        instead of the audience's current one (S6)."""
         control = self._control(storage_of or persona, ORG_VAULT_SECURED_SET_ID)
+        seed = anchor_seed or self.principals[persona.public_hex]["anchor_seed"]
         try:
             sealed = open_revision_for_member(locator, holdings=control.holdings,
                                               content_store=control.content_store)
             ref = parse_locator(locator)
-            record = _layer.current_class(ORG, sealed.policy_class_id)
-            cek = open_cek(record, {persona.public_hex: self.principals[persona.public_hex]["anchor"]},
-                           sealed.sealed_cek, genesis_id=ref["genesis_id"],
-                           setting_name=ref["object_id"], required_policy=ORGANIZATION_POLICY)
+            record = record or _layer.current_class(ORG, sealed.policy_class_id)
+            cek = open_cek(record, {persona.public_hex: seed}, sealed.sealed_cek,
+                           genesis_id=ref["genesis_id"], setting_name=ref["object_id"],
+                           required_policy=ORGANIZATION_POLICY)
             return open_revision(locator, holdings=control.holdings,
                                  content_store=control.content_store, content_key=cek)["value"]
         except Exception:  # noqa: BLE001 — no grant or no wrap, no open
@@ -418,35 +536,73 @@ class LifecycleOrg(World):
 def _refused(call, *args, **kwargs):
     """The refusal's reason: the write API's signer reason, or ``"storage"``
     when the storage layer refuses to seal into a domain the author is not a
-    member of (before any row is signed)."""
+    member of (before any row is signed): its dashboard holds no key that
+    reaches the domain, or the author does not resolve to a member."""
     from tools.network.storagekit.acceptance import AuthorityError
+    from tools.network.storagekit.lifecycle import StateAdvanceRequired
 
     try:
         call(*args, **kwargs)
     except _ops.SettingsSignerRefused as refused:
         return refused.reason
-    except AuthorityError:
+    except (AuthorityError, StateAdvanceRequired):
         return "storage"
     raise AssertionError(f"{call.__name__} was not refused")
 
 
+def _root_factor_churn(org, persona, locator, value):
+    """S7: *persona*'s root under one password, then a second factor added,
+    then the first revoked (the production root-factor envelope). Each
+    unlock opens the root, its ORG persona anchor and the organization's
+    secured secret; the revoked password no longer opens the root."""
+    from tools.network.idkit.root_factor_policy import (
+        build_envelope, create_password_factor, emit_armored_envelope, factor_leaf,
+        open_armor_with_password,
+    )
+
+    p = org.principals[persona.public_hex]
+    root = KeyPair.from_private_hex(p["seed"].hex())
+    one, _seed1 = create_password_factor(root.public_hex, "password-1", "first password")
+    two, _seed2 = create_password_factor(root.public_hex, "password-2", "second password")
+    either = {"op": "or", "children": [factor_leaf("password-1"), factor_leaf("password-2")]}
+    stages = [
+        (1, [one], ["password-1"], factor_leaf("password-1"), ["first password"]),
+        (2, [one, two], ["password-1", "password-2"], either, ["first password", "second password"]),
+        (3, [two], ["password-2"], factor_leaf("password-2"), ["second password"]),
+    ]
+    for generation, factors, access, policy, passwords in stages:
+        armor = emit_armored_envelope(build_envelope(
+            root, generation=generation, factors=factors, access=access, policy=policy))
+        for password in passwords:
+            opened = open_armor_with_password(armor, password)
+            anchor_seed = open_root_anchor(p["anchor"], bytes.fromhex(opened.private_hex))
+            assert org.opens_secured(persona, locator, anchor_seed=anchor_seed) == value
+    try:
+        open_armor_with_password(armor, "first password")
+    except Exception:  # noqa: BLE001 — a revoked factor opens nothing
+        return
+    raise AssertionError("the revoked password still opened the root")
+
+
 def run_lifecycle(org: LifecycleOrg) -> dict:
-    """The one scenario (graph://52d41773-fb9 §8; bead auto-r2lpw.13): O the
-    founder and owner, never in the group; members A, B, C. Each assertion
-    names its Appendix A row. Returns the members, for a layer's own checks."""
-    o = org.admit(role="owner", seed_index=10)
-    a, b = org.admit(seed_index=20), org.admit(seed_index=30)
+    """The one scenario (graph://52d41773-fb9 §8; bead auto-r2lpw.13): O
+    founds the organization and is its owner, never in the group; members A,
+    B, C. Each assertion names its Appendix A row. Returns the cast, for a
+    layer's own checks."""
+    o = org.founder
+    a, b = org.admit(), org.admit()
     org.act_as(a)
     group = org.charter(a, "pair", [a, b])
-    org.reconcile()
 
-    def wraps(audience):
-        valid = _layer._valid_generations(ORG, _layer._ledger_fold_at(ORG))[audience]
-        return {w["factor_id"] for w in valid[-1][2]["wraps"]}
-
-    # S1: each audience's first generation wraps exactly its members.
-    assert wraps(org.gen) == {o.public_hex, a.public_hex, b.public_hex}
-    assert wraps(group) == {a.public_hex, b.public_hex}
+    # S1, S2: A's first secured deposits mint each audience's first
+    # generation in A's browser, wrapped exactly to the members that publish
+    # a recipient. O was founded with a version-1 credential, which carries
+    # none, so O holds no secured key until a credential rotation
+    # (auto-biqme; filed by the coordinator as a gap in founding).
+    org.ensure_generation(org.gen)
+    org.ensure_generation(group)
+    assert org.wraps(org.gen) == {a.public_hex, b.public_hex}
+    assert org.wraps(group) == {a.public_hex, b.public_hex}
 
     # A writes every kind of secret (rows 3, 8): audited and secured for the
     # organization, audited and secured for the group, and a personal one.
@@ -463,34 +619,37 @@ def run_lifecycle(org: LifecycleOrg) -> dict:
         assert org.reads_personal(a, "a.personal") == "p-1"
 
     # M1, S4: each member opens what its audiences hold, with its own factor.
-    for m in (o, a, b):
+    for m in (a, b):
         assert org.opens_audited(m, loc["org.audited"]) == "o-1"
         assert org.opens_secured(m, loc["org.secured"]) == "s-1"
-    for m in (a, b):
         assert org.opens_audited(m, loc["pair.audited"]) == "ga-1"
         assert org.opens_secured(m, loc["pair.secured"]) == "gs-1"
+    assert org.opens_audited(o, loc["org.audited"]) == "o-1"
+    assert org.opens_secured(o, loc["org.secured"]) is None           # the founding gap above
     assert org.opens_audited(o, loc["pair.audited"]) is None          # O is not in the group
     assert org.opens_secured(o, loc["pair.secured"]) is None
     personal_unaffected()
 
-    # Admit C. A's dashboard provisions and A's browser extends (M2, S5:
-    # history FULL, row 10).
-    c = org.admit(seed_index=40)
+    # S7: A's root factors change; A still opens, and the revoked one opens nothing.
+    _root_factor_churn(org, a, loc["org.secured"], "s-1")
+
+    # Admit C. A's dashboard provisions and A's browser extends at the unlock
+    # (M2, S5: history FULL, row 10).
+    c = org.admit()
     org.act_as(a)
     assert org.provision() >= 1
     org.reconcile()
-    assert c.public_hex in wraps(org.gen) and c.public_hex not in wraps(group)
+    assert c.public_hex in org.wraps(org.gen) and c.public_hex not in org.wraps(group)
     assert org.opens_audited(c, loc["org.audited"]) == "o-1"
     assert org.opens_secured(c, loc["org.secured"]) == "s-1"
     # S9: C, a current member outside the group, opens nothing of the group's
-    # and cannot write to it (row 11, A3).
+    # and cannot write to it (row 11, A3). Re-addressed to the organization,
+    # the seal succeeds and the write API refuses by the held row's audience;
+    # sealed into the group's own domain, storage refuses C first.
     assert org.opens_audited(c, loc["pair.audited"]) is None
     assert org.opens_secured(c, loc["pair.secured"]) is None
     org.act_as(c)
     not_member = _authority.REFUSED_NOT_AUDIENCE
-    # Re-addressed to the organization, the seal succeeds and the write API's
-    # rule refuses by the held row's audience; sealed into the group's own
-    # domain, storage refuses C first.
     assert _refused(org.write_audited, "pair.audited", "c-1") == not_member
     assert _refused(org.write_secured, "pair.secured", "c-1") == not_member
     assert _refused(org.write_secured, "pair.secured", "c-1", group) == "storage"
@@ -503,8 +662,8 @@ def run_lifecycle(org: LifecycleOrg) -> dict:
     org.write_audited("org.later", "o-2")
     assert org.opens_audited(c, org.locator(ORG_VAULT_AUDITED_SET_ID, "org.later")) == "o-2"
 
-    # M10: A adds a machine. Its dashboard writes with its own delegate, and
-    # A, on either machine, and the other members read.
+    # M10: A adds a machine. Its dashboard unlocks A's own grants and writes
+    # with its own delegate; every member reads.
     machine = org.add_machine(a)
     org.act_as(a, machine)
     org.write_audited("org.from-machine", "m-1")
@@ -512,47 +671,76 @@ def run_lifecycle(org: LifecycleOrg) -> dict:
     assert all(org.opens_audited(m, at) == "m-1" for m in (o, a, b, c))
     personal_unaffected()
 
-    # Remove B (rows 12, 13). A's browser cycles the generations that still
-    # wrap B, and A reseals and writes new secrets.
+    # Remove B (rows 12, 13). C's dashboard is unlocked now, before anything
+    # is written after the removal (M12 below).
+    before = {aud: org.newest_generation(aud) for aud in (org.gen, group)}
+    kept = {aud: _layer.current_class(ORG, aud) for aud in (org.gen, group)}   # what B could keep
     org.remove(b)
+    org.unlock(c)
     org.act_as(a)
     org.reconcile()
-    assert b.public_hex not in wraps(org.gen) | wraps(group)
+    assert b.public_hex not in org.wraps(org.gen) | org.wraps(group)
+    # S6: a NEW generation (a new class key) for each audience B was in, so a
+    # class key B may have kept seals nothing written from now on.
+    assert all(org.newest_generation(aud) != gen_id for aud, gen_id in before.items())
     org.write_audited("org.audited", "o-1b")
     org.write_secured("org.secured", "s-1b")
     org.write_audited("pair.audited", "ga-1b", group)
     org.write_secured("pair.secured", "gs-1b", group)
     org.write_secured("pair.new", "gn-1", group)
+    # M12: C, on its own dashboard unlocked before A's writes, writes at the
+    # same time. Each dashboard mints the organization's next storage
+    # generation without seeing the other's; every current member reads both
+    # values and the removed member reads neither (no lost grant).
+    org.write_audited("org.by-a", "a-1")
+    org.act_as(c, unlock=False)
+    org.write_audited("org.by-c", "c-1")
+    concurrent = {v: org.locator(ORG_VAULT_AUDITED_SET_ID, k)
+                  for k, v in (("org.by-a", "a-1"), ("org.by-c", "c-1"))}
+    for value, at in concurrent.items():
+        assert all(org.opens_audited(m, at) == value for m in (o, a, c)), value
+        assert org.opens_audited(b, at) is None, value
     after = {k: org.locator(s, k) for s, k in (
         (ORG_VAULT_AUDITED_SET_ID, "org.audited"), (ORG_VAULT_SECURED_SET_ID, "org.secured"),
         (ORG_VAULT_AUDITED_SET_ID, "pair.audited"), (ORG_VAULT_SECURED_SET_ID, "pair.secured"),
         (ORG_VAULT_SECURED_SET_ID, "pair.new"))}
+    secured = {"org.secured", "pair.secured", "pair.new"}
     # M4, M5, S6, S9: B opens no resealed or new revision; A opens all.
     for name, at in after.items():
-        opens = org.opens_secured if "secured" in name or name == "pair.new" else org.opens_audited
+        opens = org.opens_secured if name in secured else org.opens_audited
         assert opens(b, at) is None, name
         assert opens(a, at) is not None, name
     # S6, the class layer alone: even with storage access (A's grants), B's
-    # own factor opens no secured revision sealed after the cycle, while it
-    # still opens one sealed before it.
-    for name in ("org.secured", "pair.secured", "pair.new"):
+    # own factor opens no secured revision. The browser re-wrapped every
+    # earlier generation to the current members, dropping B's wrap
+    # (secured-layer.js reconcileAudiences, §5.5), so this includes the ones
+    # sealed before the removal.
+    for name in secured:
         assert org.opens_secured(b, after[name], storage_of=a) is None, name
-    assert org.opens_secured(b, loc["pair.secured"], storage_of=a) == "gs-1"
-    # M6, row 14: what B held before the removal still opens for B.
+    assert org.opens_secured(b, loc["pair.secured"], storage_of=a) is None
+    # S6: the class B held before its removal, with every wrap it had, opens no
+    # secured revision sealed after it: those are sealed to the new generation.
+    for name, aud in (("org.secured", org.gen), ("pair.secured", group), ("pair.new", group)):
+        assert org.opens_secured(b, after[name], storage_of=a, record=kept[aud]) is None, name
+    # M6, row 14: B's storage keys for what was sealed before the removal are
+    # not revoked, so the earlier audited revision still opens for B.
     assert org.opens_audited(b, loc["org.audited"]) == "o-1"
-    assert org.opens_secured(b, loc["pair.secured"]) == "gs-1"
+    # S9, A3: removed B, on its own dashboard with the group keys it kept,
+    # cannot write into the group: storage refuses an author who is not a member.
+    org.act_as(b)
+    assert _refused(org.write_audited, "pair.by-b", "b-1", group) == "storage"
     personal_unaffected()
 
     # Re-admit B (row 15, M8): B is back in the group (its events still name
-    # B), and after provisioning and extension opens everything, including
-    # what was sealed while B was away.
+    # B), and after provisioning and the browser's extension, opens
+    # everything, including what was sealed while B was away.
     org.readmit(b)
     org.act_as(a)
     assert org.provision() >= 1
     org.reconcile()
-    assert b.public_hex in wraps(group)
+    assert b.public_hex in org.wraps(group)
     for name, at in after.items():
-        opens = org.opens_secured if "secured" in name or name == "pair.new" else org.opens_audited
+        opens = org.opens_secured if name in secured else org.opens_audited
         assert opens(b, at) is not None, name
     personal_unaffected()
 
@@ -560,7 +748,7 @@ def run_lifecycle(org: LifecycleOrg) -> dict:
     # auto-biqme, by the coordinator's ruling of 2026-11-01.
 
     # Remove A and B: the group is orphaned (row 17, M11, S11). A non-owner
-    # cannot delete its secrets; O, the owner outside the group, can.
+    # cannot delete its secrets; O, the founder and owner outside the group, can.
     org.remove(a)
     org.remove(b)
     assert _groups.group_orphaned(org.fold(), group)
@@ -576,4 +764,10 @@ def run_lifecycle(org: LifecycleOrg) -> dict:
     assert all(org.locator(s, k) is None for s, k in (
         (ORG_VAULT_AUDITED_SET_ID, "pair.audited"), (ORG_VAULT_SECURED_SET_ID, "pair.secured")))
     personal_unaffected()
+
+    # S10, dashboard side: across every browser ceremony above, no request
+    # the dashboard received carried a root seed, an anchor seed, a recipient
+    # private key, a KEM private key or a class key.
+    assert any(path.endswith("/generation") for path, _body in org.bodies)
+    assert org.custody_violations() == []
     return {"o": o, "a": a, "b": b, "c": c, "group": group}

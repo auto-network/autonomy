@@ -16,6 +16,10 @@ is the bug.
 
 from __future__ import annotations
 
+import shutil
+
+import pytest
+
 from tools.network.storagekit.keycontrol import KeyControlStore
 from tools.vault.key_holder import VaultKeyCache, _scoped_db
 from tools.vault.key_sealer import build_vault_sealer
@@ -217,7 +221,9 @@ def test_m8_a_readmitted_member_reads_generations_minted_while_removed(tmp_path,
 # Appendix A coverage (graph://52d41773-fb9; bead auto-r2lpw.13). Each row is
 # exercised by run_lifecycle here (L2 below; L3 in
 # tools/dashboard/tests/membership_sim/test_org_vault_lifecycle.py), or names
-# the test that covers it. "No test" rows are reported to the coordinator.
+# the test or run that covers it. O founds the organization through production
+# founding; the secured layer is minted, extended and cycled by the browser's
+# own secured-layer.js through node, against the real vault routes.
 #
 #   M1  here: each member opens what its audiences hold after the first writes
 #   M2  here: C reads the audited secret written before C joined
@@ -231,28 +237,40 @@ def test_m8_a_readmitted_member_reads_generations_minted_while_removed(tmp_path,
 #       tools/vault/tests/test_group_audience_end_to_end.py::test_rotation_reprovisions_every_audience_of_the_member
 #   M10 here: A's second machine writes with its own delegate; every member reads
 #   M11 here: removing A and B orphans the group
-#   M12 no test
+#   M12 here: two dashboards, unlocked at the same point, write after B's
+#       removal; every current member reads both values, B neither
 #   M13 partly: tools/dashboard/tests/test_vault_credential_share.py::test_cold_vault_is_a_503_not_a_wrong_value,
 #       tools/dashboard/tests/test_unlock_vault_keys.py::test_an_unlock_without_the_audited_recipient_still_fails_closed
 #   M14 tools/vault/tests/test_group_audience_end_to_end.py::test_m14_s9_a_group_removal_remints_on_the_next_write
-#   S1  here: each audience's first generation wraps exactly its members
+#   S1  here: each audience's first generation, minted by the browser's
+#       ensureGeneration, wraps exactly its members with a recipient (O, founded
+#       with a version-1 credential, has none: the founding gap the coordinator
+#       filed; O gets a secured key after auto-biqme)
 #   S2  here (persona-signed deposits); root locked:
 #       tools/graph/tests/test_persona_signed_writes.py::test_root_locked_write_is_refused_with_a_delegate_held
 #   S3  tools/dashboard/tests/test_vault_open_org_secured.py::test_each_member_opens_with_their_own_anchor_and_membership_alone_does_not
 #   S4  here: each member opens with its own anchor
 #   S5  here: C opens the secured organization secret written before C joined
-#   S6  here: B opens no secured revision sealed after the cycle, even with storage access
-#   S7  no test for organization secured secrets
+#   S6  here: a new generation per audience after B's removal, and B's factor
+#       opens no secured revision, even with storage access (the browser also
+#       re-wraps earlier generations without B)
+#   S7  here: A's root under one password, then two, then the first revoked;
+#       each opens A's anchor and the secured secret; the revoked one opens nothing
 #   S8  tools/dashboard/tests/test_secured_body_open_crossimpl.py::test_organization_header_body_opens
 #   S9  here: B opens the group's secrets, C neither opens nor writes them, the
 #       removal and reseal; group add and non-admin events:
 #       tools/vault/tests/test_group_audience_end_to_end.py::test_s9_a_group_add_opens_the_full_history,
 #       tools/network/storagekit/tests/test_groups.py::test_a_non_admins_event_is_invalid_and_changes_nothing
-#   S10 partly (browser side): tools/dashboard/tests/secured_layer_ceremony.test.mjs; no dashboard-process test
+#   S10 here, dashboard side: no request the vault routes received during the
+#       browser ceremonies carried a root seed, anchor seed, recipient or KEM
+#       private key, or class key, and generation rows carry only their schema's
+#       fields; browser side: tools/dashboard/tests/secured_layer_ceremony.test.mjs
 #   S11 here: orphan deletion by the owner only; generations:
 #       tools/graph/tests/test_organization_secret_authority.py; admins who left:
 #       tools/network/storagekit/tests/test_groups.py::test_an_admin_who_left_the_organization_cannot_change_the_group;
-#       the last-member warning: no test (a dashboard message, auto-r2lpw.18)
+#       the last-member warning: tools/dashboard/tests/org_membership_remove.test.mjs,
+#       "the fixed orphan warning shows exactly when orphans_if_removed is true"
+#       (auto-r2lpw.18, master ccbd4359b)
 #   A1  tools/dashboard/tests/test_vault_org_seal.py::test_an_audited_org_seal_stores_for_the_organization
 #   A2  tools/dashboard/tests/test_vault_seal_central.py::test_an_organization_scope_deposit_lands_in_the_organization_store
 #   A3  here: C's writes to the group refused; the rest:
@@ -262,15 +280,19 @@ def test_m8_a_readmitted_member_reads_generations_minted_while_removed(tmp_path,
 #   A5  agents/tests/test_session_launcher.py::test_a_vault_link_rides_the_signin_carrier_and_runs_before_the_images_entrypoint
 #   A6  tools/dashboard/tests/test_vaulted_reads.py::test_no_caller_reads_a_vaulted_payload_on_any_settings_route
 #   A7  tools/graph/tests/test_vault_cmd.py::test_unscoped_read_prefers_the_org_vault
-#   A8  no test (the migration is operational work, auto-gjr3i)
+#   A8  covered by auto-gjr3i's operational run (the migration is operational
+#       work; no code path to test here)
 #   A9  tools/dashboard/tests/test_vault_access.py::test_in_session_delivery_refuses_a_dashboard_secret,
 #       tools/dashboard/tests/test_vault_seal_central.py::test_a_defined_name_renders_its_definition_and_freezes_its_destination
 
 
 def test_the_organization_lifecycle_at_l2(tmp_path, monkeypatch):
     """Every kind of secret through one membership ledger, in process with
-    the production sealer (graph://52d41773-fb9 §8; the steps and their
-    Appendix A rows are in org_vault_harness.run_lifecycle)."""
+    the production sealer and the browser's secured-layer module through
+    node (graph://52d41773-fb9 §8; the steps and their Appendix A rows are
+    in org_vault_harness.run_lifecycle)."""
+    if shutil.which("node") is None:
+        pytest.skip("node is not installed")
     from tools.graph import settings_ops
     from tools.vault.tests.org_vault_harness import LifecycleOrg, run_lifecycle
 
@@ -278,9 +300,11 @@ def test_the_organization_lifecycle_at_l2(tmp_path, monkeypatch):
     monkeypatch.setenv("AUTONOMY_ORGS_DIR", str(tmp_path / "orgs"))
     monkeypatch.setattr(settings_ops, "_SIGNER_PROVIDER", None)
     monkeypatch.setattr(settings_ops, "_vault_sealer", None)
+    org = LifecycleOrg(tmp_path, monkeypatch)
     try:
-        run_lifecycle(LifecycleOrg(tmp_path))
+        run_lifecycle(org)
     finally:
+        org.close()
         settings_ops.set_personal_delegate_audited_key(None)
         from tools.graph.db import GraphDB
         GraphDB.close_all_pooled()

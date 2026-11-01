@@ -11,9 +11,10 @@ ledger the vault judges against and the registry's view never diverge.
 
 from __future__ import annotations
 
+import shutil
+
 import pytest
 
-from tools.network.ledger.tests.conftest import Sim
 from tools.vault.tests.org_vault_harness import LifecycleOrg, run_lifecycle
 
 from ..test_link_serving_tunnel import ORG_UUID
@@ -29,6 +30,7 @@ def registry(tmp_path):
         reg.stop()
 
 
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
 def test_the_organization_lifecycle_at_l3(registry, tmp_path, monkeypatch):
     from tools.graph import settings_ops
     from tools.graph.db import GraphDB
@@ -38,25 +40,27 @@ def test_the_organization_lifecycle_at_l3(registry, tmp_path, monkeypatch):
     monkeypatch.setattr(settings_ops, "_SIGNER_PROVIDER", None)
     monkeypatch.setattr(settings_ops, "_vault_sealer", None)
 
-    sim = Sim(org=ORG_UUID)
-    registry.register(sim.root)
     seq = iter(range(1_000))
     verdicts = []
 
     def on_membership(org, persona, admitted):
         at = next(seq)
-        registry.commit_checkpoint(sim, seq=at)
-        seen = identity_admitted(registry, Org(sim=sim, founder=persona), persona, seq=at)
+        if at == 0:                                   # the founding: bind the root first
+            registry.register(org.sim.root)
+        registry.commit_checkpoint(org.sim, seq=at)
+        seen = identity_admitted(registry, Org(sim=org.sim, founder=persona), persona, seq=at)
         verdicts.append((admitted, seen))
         assert seen is admitted, ("admitted" if admitted else "removed") + " member, registry disagrees"
 
+    org = LifecycleOrg(tmp_path, monkeypatch, org_uuid=ORG_UUID, on_membership=on_membership)
     try:
-        cast = run_lifecycle(LifecycleOrg(tmp_path, sim=sim, on_membership=on_membership))
+        cast = run_lifecycle(org)
     finally:
+        org.close()
         settings_ops.set_personal_delegate_audited_key(None)
         GraphDB.close_all_pooled()
-    # Every membership change was checked: O, A, B and C admitted, B removed,
-    # B re-admitted, then A and B removed.
+    # Every membership change was checked: O founds, A, B and C admitted, B
+    # removed, B re-admitted, then A and B removed.
     assert [admitted for admitted, _seen in verdicts] == \
         [True, True, True, True, False, True, False, False]
     assert cast["group"]
