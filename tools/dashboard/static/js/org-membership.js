@@ -1344,7 +1344,7 @@
   Controller.prototype.affectedAudiences = function (member) {
     var viewer = this.view.viewer_persona;
     return request('/api/vault/secured-layer?org=' + encodeURIComponent(this.slug)).then(function (layer) {
-      return (layer.audiences || []).filter(function (audience) {
+      return layer.audiences.filter(function (audience) {
         var members = audience.members.map(function (m) { return m.persona; });
         return audience.generations.length
           && members.indexOf(viewer) !== -1 && members.indexOf(member.persona) !== -1;
@@ -1353,13 +1353,17 @@
   };
 
   // One new generation per affected audience, wrapped to the survivors, in
-  // the same unlock (auto-189ri cycleAudience).
+  // the same unlock (auto-189ri cycleAudience). Every affected audience is
+  // attempted: one that fails is cycled at a remaining member's next unlock
+  // (§5.6), and does not stop the others.
   Controller.prototype.cycleSecuredLayers = function (seed, audienceIds) {
     var org = this.slug;
     return this.loadSecuredLayer().then(function (layer) {
       return audienceIds.reduce(function (done, audienceId) {
         return done.then(function () {
-          return layer.cycleAudience({ seed: seed, org: org, audienceId: audienceId });
+          return Promise.resolve()
+            .then(function () { return layer.cycleAudience({ seed: seed, org: org, audienceId: audienceId }); })
+            .catch(function () {});
         });
       }, Promise.resolve());
     });

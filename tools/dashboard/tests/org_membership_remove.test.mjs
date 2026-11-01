@@ -247,6 +247,34 @@ test('a removal the ledger refuses says nothing changed and does not cycle', asy
     'Sam was not removed: revocation refused: revoke-unauthorized. Nothing changed.');
 });
 
+test('a failed cycle of one audience does not stop the next affected audience', async (t) => {
+  const root = await setup(t);
+  window.AutonomyMembershipTestHooks.securedLayer = { cycleAudience: args => {
+    events.push(['cycle', args.audienceId]);
+    if (args.audienceId === GENESIS) throw new Error('cycle broke');
+    return { gen_id: 'g', generation: 2 };
+  } };
+  await review(root);
+  await dialog.authorize({});
+  const outcome = await dialog.execute();
+  assert.equal(outcome.execution.ok, true);
+  assert.deepEqual(events.filter(e => e[0] === 'cycle').map(plain),
+    [['cycle', GENESIS], ['cycle', '11'.repeat(32)]], 'both affected audiences were attempted');
+});
+
+test('a secured-layer read without audiences stops the removal before anything is signed', async (t) => {
+  const root = await setup(t);
+  const realFetch = window.fetch;
+  window.fetch = async (url, options) => (url === '/api/vault/secured-layer?org=boatlore'
+    ? reply(200, { genesis_id: GENESIS, heads: [] }) : realFetch(url, options));
+  await review(root);
+  await dialog.authorize({});
+  await assert.rejects(dialog.execute());
+  assert.equal(posted().length, 0, 'no revoke was posted');
+  dialog.onClose();
+  assert.match(root.querySelector('.mem-once').textContent, /Nothing changed\.$/);
+});
+
 test('once the revoke is accepted the removal succeeded, even if the cycle step fails', async (t) => {
   const root = await setup(t);
   window.AutonomyMembershipTestHooks.securedLayer = { cycleAudience: () => { events.push(['cycle']); throw new Error('cycle broke'); } };
