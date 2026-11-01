@@ -54,3 +54,26 @@ test('a checkpointer whose grant predates the checkpoint scope mints anew despit
   }
   assert.equal(reachedMint, true);
 });
+
+test('a fleet kick revokes the current delegate and re-mints one citing the revoke (N4)', async () => {
+  const { rotateStorageDelegate } = await import('../static/js/ceremony/org-storage-delegate.js');
+  const { eventId, signingInput } = await import('../static/js/ceremony/ledger-event.js');
+  const { hexToBytes } = await import('../static/js/ceremony/primitives.js');
+  const root = new Uint8Array(32).fill(17);
+  const current = 'ef'.repeat(32);
+  const result = await rotateStorageDelegate(root, { ...context, delegate_metadata: {
+    key_exists: true, expires_at: now + 80 * day, key_reference: 'existing', public_key: current,
+  } }, now);
+  const revoke = JSON.parse(result.revoke);
+  const grant = JSON.parse(result.delegate.event);
+  assert.equal(result.organization, 'example');
+  assert.deepEqual(revoke.payload, { type: 'revoke', target_key: current });
+  assert.deepEqual(revoke.parents, context.parents);
+  assert.equal(revoke.author_key, grant.author_key);   // the persona, as for the grant
+  const persona = await crypto.subtle.importKey('raw', hexToBytes(revoke.author_key), 'Ed25519', false, ['verify']);
+  assert.equal(await crypto.subtle.verify('Ed25519', persona, hexToBytes(revoke.sig), signingInput(revoke)), true);
+  assert.equal(result.delegate.action, 'new');   // re-minted although the stored key is fresh
+  assert.deepEqual(grant.parents, [await eventId(revoke)]);
+  assert.notEqual(grant.payload.child_pub, current);
+  root.fill(0);
+});
