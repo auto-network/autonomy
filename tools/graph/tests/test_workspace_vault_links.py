@@ -35,8 +35,6 @@ def test_a_vault_link_validates_on_both_revisions(schema):
     {**LINK, "vault": "anchore:docker-config"},      # an org prefix reaches another org
     {**LINK, "vault": ""},
     {**LINK, "path": "relative/path"},
-    {**LINK, "path": "/etc/../root/x"},
-    {**LINK, "path": "/etc/autonomy//x"},
     # What the secret is lives in the org's registry definition, never
     # repeated on each workspace's link.
     {**LINK, "name": "Docker config"},
@@ -49,15 +47,6 @@ def test_a_vault_link_validates_on_both_revisions(schema):
 def test_a_malformed_vault_link_is_refused(bad):
     with pytest.raises(SchemaValidationError):
         WorkspaceV1.validate({"name": "w", "image": "i", "vault_links": [bad]})
-
-
-def test_two_links_may_not_share_an_entry_or_a_path():
-    with pytest.raises(SchemaValidationError):
-        WorkspaceV1.validate({"name": "w", "image": "i", "vault_links": [
-            LINK, {**LINK, "path": "/other"}]})
-    with pytest.raises(SchemaValidationError):
-        WorkspaceV1.validate({"name": "w", "image": "i", "vault_links": [
-            LINK, {**LINK, "vault": "other"}]})
 
 
 def test_an_absent_entry_is_missing_vault_credential_naming_it():

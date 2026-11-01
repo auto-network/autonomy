@@ -96,11 +96,8 @@ def _workspace_vault_links(workspace_id: str) -> tuple:
     when the workspace is unknown."""
     if not workspace_id:
         return ()
-    try:
-        ws = load_workspaces().get(workspace_id)
-        return ws.vault_links if ws else ()
-    except Exception:
-        return ()
+    ws = load_workspaces().get(workspace_id)
+    return ws.vault_links if ws else ()
 
 
 def _workspace_network_host(workspace_id: str) -> bool:

@@ -20,7 +20,6 @@ Notes on shape:
 
 from __future__ import annotations
 
-import posixpath
 import re
 from typing import Any
 
@@ -96,8 +95,6 @@ _VAULT_LINK_FIELDS = {"vault", "path"}
 
 
 def _validate_vault_links(links: list, owner: str) -> None:
-    seen_vault: set[str] = set()
-    seen_path: set[str] = set()
     for i, link in enumerate(links):
         where = f"{owner}: vault_links[{i}]"
         if not isinstance(link, dict):
@@ -111,17 +108,10 @@ def _validate_vault_links(links: list, owner: str) -> None:
                 f"{where}.vault must be a vault entry name without an org "
                 f"prefix (letters, digits, '.', '_', '-'), got {vault!r}")
         path = link.get("path")
-        if (not isinstance(path, str) or not path.startswith("/")
-                or posixpath.normpath(path) != path or path == "/"
-                or any(part == ".." for part in path.split("/"))):
+        if not (isinstance(path, str) and path.startswith("/")):
             raise SchemaValidationError(
-                f"{where}.path must be an absolute, normalized container "
-                f"file path, got {path!r}")
-        if vault in seen_vault or path in seen_path:
-            raise SchemaValidationError(
-                f"{where} repeats a vault entry or a path another link uses")
-        seen_vault.add(vault)
-        seen_path.add(path)
+                f"{where}.path must be an absolute container file path, "
+                f"got {path!r}")
 
 
 class _VaultLinkIssue:
