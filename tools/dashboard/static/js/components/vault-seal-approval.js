@@ -73,7 +73,7 @@ export function accessLabel(access) {
     dashboard: 'Dashboard only: never delivered into a session',
     session: 'Sessions: delivered into authorized sessions',
     all: 'All: the dashboard and authorized sessions',
-  }[access] || access;
+  }[access];
 }
 
 /* What the review says. A browser sign-in secret, filed by the browser
@@ -124,7 +124,7 @@ export function vaultSealReview(review) {
     const { from, to } = review.access_change;
     return {
       title: 'Change who can read this secret', intro: '',
-      target: { type: 'Secret', name: review.key || name },
+      target: { type: 'Secret', name: review.key },
       facts: [['Access now', accessLabel(from)], ['New access', accessLabel(to)]],
       consequence: 'You unlock your personal root to sign this change. The secret itself is not changed and is never shown.',
       secretEntry: null,
