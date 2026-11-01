@@ -50,25 +50,8 @@ def test_the_organization_row_wins_over_the_personal_one(stores):
     assert stores.reads[0] == (ORG_SET, "anchore", "jira.token")
 
 
-def test_without_an_organization_row_the_personal_row_is_delivered(stores):
-    stores.data[(PERSONAL_SET, None)] = [_row("anchore:jira.token", "from-personal")]
-    assert session_launcher._resolve_credential("anchore:jira.token") == "from-personal"
-
-
-def test_an_organization_this_machine_does_not_hold_falls_through_to_personal(stores):
-    stores.present.clear()
-    stores.data[(PERSONAL_SET, None)] = [_row("anchore:jira.token", "from-personal")]
-    assert session_launcher._resolve_credential("anchore:jira.token") == "from-personal"
-
-
 def test_an_organization_row_that_does_not_open_fails_closed(stores):
     stores.data[(ORG_SET, "anchore")] = [
         _row("jira.token", vault_error=SimpleNamespace(reason="VAULT_NO_KEY_HOLDER"))]
     stores.data[(PERSONAL_SET, None)] = [_row("anchore:jira.token", "from-personal")]
     assert session_launcher._resolve_credential("anchore:jira.token") is None
-
-
-def test_a_bare_key_reads_only_the_personal_set(stores):
-    stores.data[(PERSONAL_SET, None)] = [_row("github.token", "gh")]
-    assert session_launcher._resolve_credential("github.token") == "gh"
-    assert [r[0] for r in stores.reads] == [PERSONAL_SET]

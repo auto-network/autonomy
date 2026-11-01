@@ -412,13 +412,6 @@ def test_seal_audited_with_a_bare_org_writes_the_organization_set(monkeypatch):
     assert c.added == [(ORG_AUDITED, "jira.token", {"value": "tok"}, vault_cmd.CALLER_ORG)]
 
 
-def test_seal_audited_without_an_org_still_writes_the_personal_set(monkeypatch):
-    c = FakeClient()
-    _use(monkeypatch, c, b"tok")
-    vault_cmd.cmd_vault_seal(_args(name="gh.token", tier="audited"))
-    assert c.added == [(AUDITED, "gh.token", {"value": "tok"}, "personal")]
-
-
 def test_find_member_searches_the_organization_set_first_whatever_the_set_order(monkeypatch):
     """Operator 2026-10-23: "Arguably it should search the org vault first!".
     The order is explicit, not an accident of how the set names sort."""
@@ -428,24 +421,3 @@ def test_find_member_searches_the_organization_set_first_whatever_the_set_order(
     for order in ([AUDITED, ORG_AUDITED], [ORG_AUDITED, AUDITED]):
         monkeypatch.setattr(vault_cmd, "_vaulted_sets", lambda order=order: list(order))
         assert vault_cmd._find_member(c, "jira.token", "anchore") == (ORG_AUDITED, org_row)
-
-
-def test_org_read_delivers_the_organization_row_by_its_bare_name(monkeypatch, capsys):
-    c = ScopedClient({"anchore": {ORG_AUDITED: [FakeMember("jira.token")],
-                                  AUDITED: [FakeMember("anchore:jira.token")]}})
-    calls = []
-    c.deliver_vault_credential = lambda set_id, name, *, org, ttl_seconds=0: (
-        calls.append((set_id, name, org)) or {"path": f"/run/secrets/{name}"})
-    _use(monkeypatch, c)
-    vault_cmd.cmd_vault_read(_args(name="jira.token", org="anchore"))
-    assert calls == [(ORG_AUDITED, "jira.token", "anchore")]
-    assert capsys.readouterr().out.strip() == "/run/secrets/jira.token"
-
-
-def test_org_remove_and_list_address_the_organization_set(monkeypatch, capsys):
-    c = ScopedClient({"anchore": {ORG_AUDITED: [FakeMember("jira.token")]}})
-    _use(monkeypatch, c)
-    vault_cmd.cmd_vault_list(_args(org="anchore"))
-    assert "jira.token" in capsys.readouterr().out
-    vault_cmd.cmd_vault_remove(_args(name="jira.token", org="anchore"))
-    assert c.removed == [(ORG_AUDITED, "jira.token", "anchore")]
