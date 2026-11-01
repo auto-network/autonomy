@@ -1398,6 +1398,7 @@ def _serialize_member(m: ResolvedSetting) -> dict:
     through unchanged.
     """
     d = dict(m.__dict__)
+    d.pop("signing_key", None)    # an in-process reader's view only (auto-189ri)
     payload = d.get("payload")
     if hasattr(payload, "model_dump"):
         d["payload"] = payload.model_dump()

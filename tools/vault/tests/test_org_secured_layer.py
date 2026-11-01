@@ -264,3 +264,21 @@ def test_a_generation_that_still_wraps_a_departed_member_is_cycle_pending(monkey
     assert layer.current_generations("acme", fold_at=fold_at)[GENESIS]["cycle_pending"] is True
     still = lambda heads: minted  # noqa: E731
     assert layer.current_generations("acme", fold_at=still)[GENESIS]["cycle_pending"] is False
+
+
+def test_a_rows_signer_is_on_no_serialized_member():
+    """signing_key is an in-process reader's view: neither the key-indexed
+    to_dict nor the list payload the settings routes return carries it."""
+    import json
+
+    from tools.graph.settings_ops import ResolvedSetting, SetMembers
+
+    member = ResolvedSetting(
+        id="r", set_id="s", stored_revision=1, key="k", payload={"v": 1}, state="raw",
+        supersedes=None, excludes=None, deprecated=False, successor_id=None,
+        created_at="t", updated_at="t", signing_key="a" * 64)
+    assert member.signing_key == "a" * 64
+    assert "signing_key" not in member.to_dict()
+    listed = SetMembers(members=[member]).as_payload()
+    assert "signing_key" not in listed["members"][0]
+    assert "a" * 64 not in json.dumps(listed)
