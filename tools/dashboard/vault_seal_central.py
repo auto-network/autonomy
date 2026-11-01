@@ -12,8 +12,10 @@ This kind is that ask, on Central:
    A name the requester's organization defines in its well-known secret
    registry (``autonomy.vault.definition``, graph://52d41773-fb9 §9) takes
    the definition's title, description and tier, and freezes its kind (the
-   deposit validator) and access; an organization-scope definition is
-   refused until auto-r2lpw.7 / auto-r2lpw.10 build the organization sets.
+   deposit validator) and access. An organization-scope audited definition
+   deposits into that organization's own store (``autonomy.org.vault.audited``,
+   auto-r2lpw.7); an organization-scope secured one is refused until
+   auto-r2lpw.10 builds its set.
    The operator may raise the request for themselves (member onboarding,
    auto-9ynrc.2): the requester is then the deciding person, and there is
    no session to wake.
@@ -73,6 +75,7 @@ from tools.dashboard.mailbox_central import _requesting_session
 from tools.graph import schemas, settings_ops
 from tools.graph.schemas.vault_definition import SET_ID as DEFINITION_SET_ID
 from tools.graph.schemas.vault_credential import (
+    ORG_VAULT_AUDITED_SET_ID,
     VAULT_AUDITED_SET_ID,
     VAULT_CREDENTIAL_REVISION,
     VAULT_SECURED_SET_ID,
@@ -89,6 +92,11 @@ CONSUMER_ID = "vault_seal.deposit.v1"
 TIER_SET = {
     "secured": VAULT_SECURED_SET_ID,
     "audited": VAULT_AUDITED_SET_ID,
+}
+#: tier -> the organization-homed set an organization-scope definition
+#: deposits to (graph://52d41773-fb9 §7.1); secured arrives with auto-r2lpw.10.
+ORGANIZATION_TIER_SET = {
+    "audited": ORG_VAULT_AUDITED_SET_ID,
 }
 TIER_LABELS = {
     "secured": "Requires your approval each time it is read",
@@ -161,7 +169,7 @@ def read_definition(org: str, name: str) -> dict | None:
 
 #: Organization-scope deposits are wired by the beads that build the
 #: organization vault sets (graph://52d41773-fb9 §7.1).
-ORGANIZATION_SCOPE_BEADS = {"audited": "auto-r2lpw.7", "secured": "auto-r2lpw.10"}
+ORGANIZATION_SCOPE_BEADS = {"secured": "auto-r2lpw.10"}
 
 
 def operator_display_name() -> str | None:
@@ -174,13 +182,14 @@ def operator_display_name() -> str | None:
     return payload.get("display_name") if isinstance(payload, Mapping) else None
 
 
-def existing_row_id(set_id: str, key: str) -> str | None:
-    """The live base row for ``key`` in the operator's store, or ``None``.
+def existing_row_id(set_id: str, key: str, org: str | None = None) -> str | None:
+    """The live base row for ``key`` in the operator's store (``org=None``) or
+    in organization ``org``'s store, or ``None``.
 
     A pure existence probe: nothing is decrypted, so it answers the same when
-    the vault is cold. Both tiers live in the personal store, so ``org=None``.
+    the vault is cold.
     """
-    return settings_ops._existing_base_id(set_id, VAULT_CREDENTIAL_REVISION, key, None)
+    return settings_ops._existing_base_id(set_id, VAULT_CREDENTIAL_REVISION, key, org)
 
 
 def _one_line(value: Any) -> Any:
@@ -305,7 +314,8 @@ def build_request_planner():
                 raise ApprovalRequestRefused(
                     f"{name!r} is defined at the {definition['tier']} tier"
                 )
-            if definition.get("scope") == "organization":
+            if (definition.get("scope") == "organization"
+                    and definition["tier"] not in ORGANIZATION_TIER_SET):
                 raise ApprovalRequestRefused(
                     f"{name!r} is an organization-scope secret; organization "
                     "deposits arrive with "
@@ -331,18 +341,26 @@ def build_request_planner():
         # auto-9ynrc.2) has no session to wake.
         session = (None if context.requester_ref.get("kind") == "person"
                    else _requesting_session(context))
-        set_id = TIER_SET[tier]
-        key = routed_key(context, set_id, name)
+        if definition is not None and definition.get("scope") == "organization":
+            # The organization's own store, keyed by the bare name (auto-r2lpw.7).
+            dest_org = org
+            set_id = ORGANIZATION_TIER_SET[tier]
+            key = name
+        else:
+            dest_org = None
+            set_id = TIER_SET[tier]
+            key = routed_key(context, set_id, name)
         # Tier is immutable per name (mirrors ``graph vault seal``): a deposit
         # must never silently move a secret between release rules, and an
         # accidental re-request must not overwrite a live credential.
         other_tier = "audited" if tier == "secured" else "secured"
-        if existing_row_id(TIER_SET[other_tier], key) is not None:
+        other_set = (TIER_SET if dest_org is None else ORGANIZATION_TIER_SET).get(other_tier)
+        if other_set is not None and existing_row_id(other_set, key, dest_org) is not None:
             raise ApprovalRequestRefused(
                 f"{name!r} already exists at the {other_tier} tier; remove it or "
                 f"request the {other_tier} tier"
             )
-        if not replace and existing_row_id(set_id, key) is not None:
+        if not replace and existing_row_id(set_id, key, dest_org) is not None:
             raise ApprovalRequestRefused(
                 f"{name!r} already exists at the {tier} tier; pass replace to "
                 "rotate it"
@@ -366,6 +384,8 @@ def build_request_planner():
         if _PERSONA_SIGNATURE.get():
             safe_review["sign_only"] = True
         staged = {"v": 1, "set_id": set_id, "key": key, "tier": tier, "session": session}
+        if dest_org is not None:
+            staged["org"] = dest_org
         if definition is not None:
             # Frozen with the destination: the deposit validates the value by
             # kind, and access is the default stored on the secret.
@@ -374,7 +394,8 @@ def build_request_planner():
                 "access": definition.get("access", "all"),
             }
         return ApprovalRequestPlan(
-            subject_ref=f"vault-seal:{set_id}/{key}",
+            subject_ref=(f"vault-seal:{set_id}/{key}" if dest_org is None
+                         else f"vault-seal:{dest_org}/{set_id}/{key}"),
             safe_review=safe_review,
             request={
                 "name": name, "tier": tier, "description": description,
@@ -390,15 +411,19 @@ def frozen_destination(payload: Mapping[str, Any]) -> dict[str, Any]:
     """The server-frozen destination of one request, or ``ValueError``."""
     staged = payload.get("staged")
     request = payload.get("request")
+    org = staged.get("org") if isinstance(staged, Mapping) else None
+    sets = TIER_SET if org is None else ORGANIZATION_TIER_SET
     if (
         not isinstance(staged, Mapping) or staged.get("v") != 1
         or not isinstance(request, Mapping)
-        or staged.get("tier") not in TIER_SET
-        or staged.get("set_id") != TIER_SET[staged["tier"]]
+        or (org is not None and (not isinstance(org, str) or not org))
+        or staged.get("tier") not in sets
+        or staged.get("set_id") != sets[staged["tier"]]
         or not isinstance(staged.get("key"), str) or not staged["key"]
     ):
         raise ValueError("this request has no frozen vault destination")
     return {
+        "org": org,
         "set_id": staged["set_id"],
         "key": staged["key"],
         "tier": staged["tier"],
@@ -418,7 +443,7 @@ def row_matches_destination(setting_id: str, destination: Mapping[str, Any]) -> 
     proof of deposit. Nothing is decrypted.
     """
     layers = settings_ops.layers_for(
-        destination["set_id"], destination["key"], org=None,
+        destination["set_id"], destination["key"], org=destination.get("org"),
     )
     base = layers.get("base")
     candidates = []

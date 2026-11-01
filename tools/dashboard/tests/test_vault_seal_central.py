@@ -33,6 +33,7 @@ from tools.dashboard.tests._serving_vault_kit import publish_recipient
 from tools.graph import ops, settings_ops
 from tools.graph.schemas.central_attention import ApprovalRequestV1
 from tools.graph.schemas.vault_credential import (
+    ORG_VAULT_AUDITED_SET_ID,
     VAULT_AUDITED_SET_ID,
     VAULT_CREDENTIAL_REVISION,
     VAULT_SECURED_SET_ID,
@@ -634,7 +635,6 @@ def test_a_request_by_name_for_a_defined_name_takes_the_definition(org_store):
 @pytest.mark.parametrize("body,reason", [
     ({"definition": FORK_NAME, "tier": "secured"}, "defined at the audited tier"),
     ({"definition": "not.defined"}, "has no definition"),
-    ({"definition": "org.shared"}, "auto-r2lpw.7"),
     ({"definition": "org.secured"}, "auto-r2lpw.10"),
 ])
 def test_definition_requests_that_do_not_match_the_registry_are_refused(org_store, body, reason):
@@ -873,3 +873,99 @@ def test_the_create_route_passes_the_operators_verified_actor(org_store, monkeyp
     payload = approvals.store.get_request(created.json()["id"]).payload
     assert payload["requester_ref"] == {"kind": "person", "id": ROOT.public_hex}
     assert payload["staged"]["key"] == FORK_KEY
+
+
+# ── auto-r2lpw.7: an organization-scope audited definition deposits to the
+# organization's own store ──────────────────────────────────────────
+
+
+ORG_DEFINITION_NAME = "org.shared"
+
+
+def _org_definition():
+    return {**FORK_DEFINITION, "kind": "file", "scope": "organization"}
+
+
+class _PerWriteStore:
+    """The world's content store, opened for each write: an organization
+    deposit seals through the world's sealer on the route's thread, and a
+    SQLite handle does not cross threads (as ``PerReadStore`` for reads)."""
+
+    def __init__(self, path):
+        self.path = path
+
+    def put_object(self, header, body):
+        from tools.network.storagekit.store import ContentStore
+
+        with ContentStore(self.path) as store:
+            return store.put_object(header, body)
+
+
+@pytest.fixture
+def org_deposit_runtime(central_runtime):
+    approvals, bridge, world = central_runtime
+    original, world.content_store = world.content_store, _PerWriteStore(world._root / "content")
+    try:
+        yield approvals, bridge, world
+    finally:
+        world.content_store = original
+
+
+def test_an_organization_scope_audited_definition_freezes_the_organization_set(org_store):
+    _define(ORG_DEFINITION_NAME, _org_definition())
+    approvals, _bridge, _runtime = _composition()
+    record = approvals.create_from_principal(
+        central.KIND, _org_principal(), {"definition": ORG_DEFINITION_NAME},
+    )
+    staged = record.payload["staged"]
+    assert staged["set_id"] == ORG_VAULT_AUDITED_SET_ID
+    assert staged["key"] == ORG_DEFINITION_NAME            # bare: the store is the org's
+    assert staged["org"] == "autonomy"
+    assert record.payload["subject_ref"] == (
+        f"vault-seal:autonomy/{ORG_VAULT_AUDITED_SET_ID}/{ORG_DEFINITION_NAME}")
+
+
+def test_an_organization_scope_deposit_lands_in_the_organization_store(
+        org_deposit_runtime, monkeypatch):
+    approvals, bridge, _world = org_deposit_runtime
+    approval_id, response = _defined_deposit(
+        monkeypatch, approvals, bridge, ORG_DEFINITION_NAME, _org_definition(), "file-body")
+    assert response.status_code == 201, response.text
+    receipt = response.json()
+    assert receipt["set_id"] == ORG_VAULT_AUDITED_SET_ID
+    assert receipt["key"] == ORG_DEFINITION_NAME
+    setting_id = receipt["setting_id"]
+
+    org_layers = settings_ops.layers_for(ORG_VAULT_AUDITED_SET_ID, ORG_DEFINITION_NAME, org="autonomy")
+    assert org_layers["base"]["id"] == setting_id
+    assert "file-body" not in json.dumps(org_layers)
+    personal = settings_ops.layers_for(ORG_VAULT_AUDITED_SET_ID, ORG_DEFINITION_NAME, org=None)
+    assert not personal.get("base")
+
+    # The grant is accepted against the organization destination it froze.
+    resolution = approvals.decide(
+        approval_id, _actor(), outcome="granted", decision={"setting_id": setting_id})
+    assert resolution.payload["decision"]["set_id"] == ORG_VAULT_AUDITED_SET_ID
+
+
+def test_an_organization_scope_request_is_refused_when_the_secret_exists(
+        org_deposit_runtime, monkeypatch):
+    approvals, bridge, _world = org_deposit_runtime
+    _id, first = _defined_deposit(
+        monkeypatch, approvals, bridge, ORG_DEFINITION_NAME, _org_definition(), "v1")
+    assert first.status_code == 201, first.text
+    approvals2, _bridge2, _runtime2 = _composition()
+    with pytest.raises(ApprovalServiceError, match="invalid_request") as info:
+        approvals2.create_from_principal(
+            central.KIND, _org_principal(), {"definition": ORG_DEFINITION_NAME})
+    assert "already exists" in str(info.value.__cause__)
+
+
+def test_a_frozen_organization_destination_must_name_the_organization_set():
+    staged = {"v": 1, "set_id": VAULT_AUDITED_SET_ID, "key": "k", "tier": "audited",
+              "org": "autonomy"}
+    with pytest.raises(ValueError):
+        central.frozen_destination({"staged": staged, "request": {"name": "k"}})
+    staged["set_id"] = ORG_VAULT_AUDITED_SET_ID
+    assert central.frozen_destination(
+        {"staged": staged, "request": {"name": "k"}})["org"] == "autonomy"

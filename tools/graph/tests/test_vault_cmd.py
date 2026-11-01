@@ -8,6 +8,7 @@ import pytest
 
 from tools.graph import vault_cmd
 from tools.graph.schemas.vault_credential import (
+    ORG_VAULT_AUDITED_SET_ID as ORG_AUDITED,
     VAULT_AUDITED_SET_ID as AUDITED,
     VAULT_SECURED_SET_ID as SECURED,
 )
@@ -391,3 +392,60 @@ def test_a_suffix_never_matches_a_key_in_a_set_without_the_org_namespace():
     assert vault_cmd._find_member(c, "org-A", "personal") == (None, None)
     assert vault_cmd._find_member(c, "claude:org-A", "personal")[0] == \
         "autonomy.vault.harness-credential"
+
+
+# ── auto-r2lpw.7: the organization's own audited set ─────────────────
+
+
+def test_seal_audited_with_a_named_org_writes_the_organization_set(monkeypatch):
+    c = FakeClient()
+    _use(monkeypatch, c, b"tok")
+    vault_cmd.cmd_vault_seal(_args(name="jira.token", tier="audited", org="anchore"))
+    assert c.added == [(ORG_AUDITED, "jira.token", {"value": "tok"}, "anchore")]
+
+
+def test_seal_audited_with_a_bare_org_writes_the_organization_set(monkeypatch):
+    c = FakeClient()
+    _use(monkeypatch, c, b"tok")
+    vault_cmd.cmd_vault_seal(_args(name="jira.token", tier="audited",
+                                   org=vault_cmd._ORG_SENTINEL))
+    assert c.added == [(ORG_AUDITED, "jira.token", {"value": "tok"}, vault_cmd.CALLER_ORG)]
+
+
+def test_seal_audited_without_an_org_still_writes_the_personal_set(monkeypatch):
+    c = FakeClient()
+    _use(monkeypatch, c, b"tok")
+    vault_cmd.cmd_vault_seal(_args(name="gh.token", tier="audited"))
+    assert c.added == [(AUDITED, "gh.token", {"value": "tok"}, "personal")]
+
+
+def test_find_member_searches_the_organization_set_first_whatever_the_set_order(monkeypatch):
+    """Operator 2026-10-23: "Arguably it should search the org vault first!".
+    The order is explicit, not an accident of how the set names sort."""
+    org_row = FakeMember("jira.token")
+    personal_row = FakeMember("anchore:jira.token")
+    c = FakeClient({ORG_AUDITED: [org_row], AUDITED: [personal_row]})
+    for order in ([AUDITED, ORG_AUDITED], [ORG_AUDITED, AUDITED]):
+        monkeypatch.setattr(vault_cmd, "_vaulted_sets", lambda order=order: list(order))
+        assert vault_cmd._find_member(c, "jira.token", "anchore") == (ORG_AUDITED, org_row)
+
+
+def test_org_read_delivers_the_organization_row_by_its_bare_name(monkeypatch, capsys):
+    c = ScopedClient({"anchore": {ORG_AUDITED: [FakeMember("jira.token")],
+                                  AUDITED: [FakeMember("anchore:jira.token")]}})
+    calls = []
+    c.deliver_vault_credential = lambda set_id, name, *, org, ttl_seconds=0: (
+        calls.append((set_id, name, org)) or {"path": f"/run/secrets/{name}"})
+    _use(monkeypatch, c)
+    vault_cmd.cmd_vault_read(_args(name="jira.token", org="anchore"))
+    assert calls == [(ORG_AUDITED, "jira.token", "anchore")]
+    assert capsys.readouterr().out.strip() == "/run/secrets/jira.token"
+
+
+def test_org_remove_and_list_address_the_organization_set(monkeypatch, capsys):
+    c = ScopedClient({"anchore": {ORG_AUDITED: [FakeMember("jira.token")]}})
+    _use(monkeypatch, c)
+    vault_cmd.cmd_vault_list(_args(org="anchore"))
+    assert "jira.token" in capsys.readouterr().out
+    vault_cmd.cmd_vault_remove(_args(name="jira.token", org="anchore"))
+    assert c.removed == [(ORG_AUDITED, "jira.token", "anchore")]

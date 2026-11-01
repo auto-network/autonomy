@@ -80,11 +80,13 @@ from .registry import (
     keyed_per_entity,
     org_writeback_namespace,
     publication_band,
+    signer,
     vaulted,
 )
 
 VAULT_AUDITED_SET_ID = "autonomy.vault.audited"
 VAULT_SECURED_SET_ID = "autonomy.vault.secured"
+ORG_VAULT_AUDITED_SET_ID = "autonomy.org.vault.audited"
 VAULT_CREDENTIAL_REVISION = 1
 
 
@@ -123,8 +125,8 @@ class VaultAuditedCredentialV1(SettingSchema):
     session seals under the bearer-derived ``<org>:credential_name`` key, cold
     to the operator's audited delegate public key, landing in the operator's
     own store. The org scoping is a namespace on a personal-home row, not a
-    second database — an organization holding its OWN audited key so its
-    sessions read unattended is a distinct, later capability.
+    second database. An organization's own audited secrets, in its own store,
+    are ``autonomy.org.vault.audited`` (auto-r2lpw.7).
     """
 
     set_id = VAULT_AUDITED_SET_ID
@@ -160,4 +162,28 @@ class VaultSecuredCredentialV1(SettingSchema):
     value: str = field(
         required=True,
         description="The secret itself, as in the audited set.",
+    )
+
+
+@home("organization")
+@publication_band(max="raw")
+@keyed_per_entity(key_strategy="setting_name")
+@signer("delegate")
+@vaulted("audited")
+class OrgVaultAuditedCredentialV1(SettingSchema):
+    """An organization's audited secret, in the organization's own store
+    (auto-r2lpw.7, graph://52d41773-fb9 §7.1).
+
+    Sealed to the organization's key generations, so every current member
+    opens it unattended. The store is the organization's, so the key is the
+    bare credential name: there is no ``<org>:`` namespace. Any current
+    member's delegate signs a write (§5.7).
+    """
+
+    set_id = ORG_VAULT_AUDITED_SET_ID
+    schema_revision = VAULT_CREDENTIAL_REVISION
+
+    value: str = field(
+        required=True,
+        description="The secret itself, as in the personal audited set.",
     )

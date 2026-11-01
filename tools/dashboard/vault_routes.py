@@ -447,7 +447,7 @@ async def deposit_vault_secret(request: Request):
         if (
             not destination["replace"]
             and vault_seal_central.existing_row_id(
-                destination["set_id"], destination["key"],
+                destination["set_id"], destination["key"], destination["org"],
             ) is not None
         ):
             raise VaultError(
@@ -464,7 +464,7 @@ async def deposit_vault_secret(request: Request):
             class_id = resolve_personal_root_class_id("personal-root")
         args = (destination["set_id"], VAULT_CREDENTIAL_REVISION, destination["key"],
                 {"value": value})
-        kwargs = dict(org=None, state="raw", vault_policy_class_id=class_id)
+        kwargs = dict(org=destination["org"], state="raw", vault_policy_class_id=class_id)
         try:
             setting_id = settings_ops.write_by_key(*args, **kwargs)
         except settings_ops.SettingsSignerRefused as refused:

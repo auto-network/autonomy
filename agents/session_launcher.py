@@ -490,7 +490,10 @@ def _resolve_credential(key: str) -> str | None:
     cannot serialize a secret.
     """
     from tools.graph import ops as _ops, settings_ops as _settings_ops
-    from tools.graph.schemas.vault_credential import VAULT_AUDITED_SET_ID
+    from tools.graph.db import GraphDBMissing
+    from tools.graph.schemas.vault_credential import (
+        ORG_VAULT_AUDITED_SET_ID, VAULT_AUDITED_SET_ID,
+    )
 
     # Fail CLOSED on a cold vault. With no key holder registered no decryption
     # is possible, so read_set cannot return plaintext — and this must NOT be
@@ -504,31 +507,41 @@ def _resolve_credential(key: str) -> str | None:
         )
         return None
 
-    # The audited set is @home("personal"); org=None routes to personal.db
-    # regardless of the acting org (required, not a default — auto-0815).
-    try:
-        members = _ops.read_set(VAULT_AUDITED_SET_ID, org=None, peers=[], key_equals=key)
-    except Exception:
-        logger.exception("credential %r: vault set read failed", key)
-        return None
-
-    for row in getattr(members, "members", []) or []:
-        if getattr(row, "key", None) != key:
-            continue
-        if getattr(row, "vault_error", None) is not None:
-            # Row exists but did not open (e.g. VAULT_NO_KEY_HOLDER) — a vault
-            # state, fail closed; never the value, never confused with absence.
-            logger.error(
-                "credential %r: vault open failed (%s)", key,
-                getattr(row.vault_error, "reason", "unknown"),
-            )
+    # An ``<org>:<name>`` key is first that organization's own audited set,
+    # keyed by the bare name (auto-r2lpw.7), then the personal ``<org>:`` row
+    # (operator 2026-10-23: "Arguably it should search the org vault first!").
+    # The personal audited set is @home("personal"); org=None routes to
+    # personal.db regardless of the acting org (required, not a default — auto-0815).
+    candidates = [(VAULT_AUDITED_SET_ID, None, key)]
+    org, sep, name = key.partition(":")
+    if sep and org and name:
+        candidates.insert(0, (ORG_VAULT_AUDITED_SET_ID, org, name))
+    for set_id, org, stored_key in candidates:
+        try:
+            members = _ops.read_set(set_id, org=org, peers=[], key_equals=stored_key)
+        except GraphDBMissing:
+            continue  # this machine holds no copy of that organization
+        except Exception:
+            logger.exception("credential %r: vault set read failed", key)
             return None
-        payload = getattr(row, "payload", None)
-        if isinstance(payload, dict):
-            val = payload.get("value")
-            if isinstance(val, str) and val:
-                return val
-        return None  # row present but malformed -> fail closed
+
+        for row in getattr(members, "members", []) or []:
+            if getattr(row, "key", None) != stored_key:
+                continue
+            if getattr(row, "vault_error", None) is not None:
+                # Row exists but did not open (e.g. VAULT_NO_KEY_HOLDER) — a vault
+                # state, fail closed; never the value, never confused with absence.
+                logger.error(
+                    "credential %r: vault open failed (%s)", key,
+                    getattr(row.vault_error, "reason", "unknown"),
+                )
+                return None
+            payload = getattr(row, "payload", None)
+            if isinstance(payload, dict):
+                val = payload.get("value")
+                if isinstance(val, str) and val:
+                    return val
+            return None  # row present but malformed -> fail closed
     return None  # key genuinely absent -> "not configured", caller drops binding
 
 

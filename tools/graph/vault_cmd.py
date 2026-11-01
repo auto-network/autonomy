@@ -16,7 +16,7 @@ from pathlib import Path
 from . import schemas
 from .client import get_client
 from .ops import CALLER_ORG
-from .schemas.vault_credential import VAULT_CREDENTIAL_REVISION
+from .schemas.vault_credential import ORG_VAULT_AUDITED_SET_ID, VAULT_CREDENTIAL_REVISION
 from .set_cmd import _read_secret_bytes
 from .vault_release import print_release, release
 
@@ -116,7 +116,11 @@ def _find_member(client, name, org):
     namespace's row of the same name. Any other set is addressed by its key."""
     named = isinstance(org, str) and org not in ("personal", "machine")
     fallback = None
-    for set_id in _vaulted_sets():
+    # The organization vault is searched before the personal vault
+    # (operator 2026-10-23: "Arguably it should search the org vault first!").
+    ordered = sorted(_vaulted_sets(),
+                     key=lambda s: schemas.declared_home(s) != "organization")
+    for set_id in ordered:
         namespaced = schemas.declared_org_writeback_key_strategy(set_id) == _ORG_NAMESPACE
         exact = f"{org}:{name}" if named and namespaced else name
         try:
@@ -203,6 +207,12 @@ def cmd_vault_seal(args) -> None:
             sid = client.seal_personal_setting(
                 args.name, value, policy_class_id=policy_class,
                 org=_named_seal_org(args),
+            )
+        elif org != "personal":
+            # An organization's audited secret lives in its own store (auto-r2lpw.7).
+            sid = client.add_setting(
+                ORG_VAULT_AUDITED_SET_ID, VAULT_CREDENTIAL_REVISION,
+                args.name, {"value": value}, org=org,
             )
         else:
             sid = client.add_setting(
