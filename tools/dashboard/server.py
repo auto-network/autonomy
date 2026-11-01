@@ -12895,6 +12895,15 @@ async def api_session_resume(request):
         body = await request.json()
     except Exception:
         return JSONResponse({"error": "invalid JSON body"}, status_code=400)
+    if not (isinstance(body, dict) and body.get("source_id")):
+        # A caller-chosen session_uuid and transcript path carry no
+        # organization to check (the source_id path checks the source's):
+        # resuming that way is the human operator's act (E11).
+        from tools.dashboard.attention_routes import operator_mutation_guard
+
+        refused = operator_mutation_guard(request)
+        if refused is not None:
+            return refused
     return await _resume_session(request, body)
 
 
