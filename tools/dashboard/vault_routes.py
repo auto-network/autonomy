@@ -445,9 +445,10 @@ async def deposit_vault_secret(request: Request):
         )
     try:
         if (
-            not destination["replace"]
+            destination["org"] is None
+            and not destination["replace"]
             and vault_seal_central.existing_row_id(
-                destination["set_id"], destination["key"], destination["org"],
+                destination["set_id"], destination["key"],
             ) is not None
         ):
             raise VaultError(

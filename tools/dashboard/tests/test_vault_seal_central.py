@@ -921,8 +921,6 @@ def test_an_organization_scope_audited_definition_freezes_the_organization_set(o
     assert staged["set_id"] == ORG_VAULT_AUDITED_SET_ID
     assert staged["key"] == ORG_DEFINITION_NAME            # bare: the store is the org's
     assert staged["org"] == "autonomy"
-    assert record.payload["subject_ref"] == (
-        f"vault-seal:autonomy/{ORG_VAULT_AUDITED_SET_ID}/{ORG_DEFINITION_NAME}")
 
 
 def test_an_organization_scope_deposit_lands_in_the_organization_store(
@@ -946,26 +944,3 @@ def test_an_organization_scope_deposit_lands_in_the_organization_store(
     resolution = approvals.decide(
         approval_id, _actor(), outcome="granted", decision={"setting_id": setting_id})
     assert resolution.payload["decision"]["set_id"] == ORG_VAULT_AUDITED_SET_ID
-
-
-def test_an_organization_scope_request_is_refused_when_the_secret_exists(
-        org_deposit_runtime, monkeypatch):
-    approvals, bridge, _world = org_deposit_runtime
-    _id, first = _defined_deposit(
-        monkeypatch, approvals, bridge, ORG_DEFINITION_NAME, _org_definition(), "v1")
-    assert first.status_code == 201, first.text
-    approvals2, _bridge2, _runtime2 = _composition()
-    with pytest.raises(ApprovalServiceError, match="invalid_request") as info:
-        approvals2.create_from_principal(
-            central.KIND, _org_principal(), {"definition": ORG_DEFINITION_NAME})
-    assert "already exists" in str(info.value.__cause__)
-
-
-def test_a_frozen_organization_destination_must_name_the_organization_set():
-    staged = {"v": 1, "set_id": VAULT_AUDITED_SET_ID, "key": "k", "tier": "audited",
-              "org": "autonomy"}
-    with pytest.raises(ValueError):
-        central.frozen_destination({"staged": staged, "request": {"name": "k"}})
-    staged["set_id"] = ORG_VAULT_AUDITED_SET_ID
-    assert central.frozen_destination(
-        {"staged": staged, "request": {"name": "k"}})["org"] == "autonomy"

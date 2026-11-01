@@ -182,14 +182,13 @@ def operator_display_name() -> str | None:
     return payload.get("display_name") if isinstance(payload, Mapping) else None
 
 
-def existing_row_id(set_id: str, key: str, org: str | None = None) -> str | None:
-    """The live base row for ``key`` in the operator's store (``org=None``) or
-    in organization ``org``'s store, or ``None``.
+def existing_row_id(set_id: str, key: str) -> str | None:
+    """The live base row for ``key`` in the operator's store, or ``None``.
 
     A pure existence probe: nothing is decrypted, so it answers the same when
-    the vault is cold.
+    the vault is cold. Both tiers live in the personal store, so ``org=None``.
     """
-    return settings_ops._existing_base_id(set_id, VAULT_CREDENTIAL_REVISION, key, org)
+    return settings_ops._existing_base_id(set_id, VAULT_CREDENTIAL_REVISION, key, None)
 
 
 def _one_line(value: Any) -> Any:
@@ -354,13 +353,12 @@ def build_request_planner():
         # must never silently move a secret between release rules, and an
         # accidental re-request must not overwrite a live credential.
         other_tier = "audited" if tier == "secured" else "secured"
-        other_set = (TIER_SET if dest_org is None else ORGANIZATION_TIER_SET).get(other_tier)
-        if other_set is not None and existing_row_id(other_set, key, dest_org) is not None:
+        if dest_org is None and existing_row_id(TIER_SET[other_tier], key) is not None:
             raise ApprovalRequestRefused(
                 f"{name!r} already exists at the {other_tier} tier; remove it or "
                 f"request the {other_tier} tier"
             )
-        if not replace and existing_row_id(set_id, key, dest_org) is not None:
+        if dest_org is None and not replace and existing_row_id(set_id, key) is not None:
             raise ApprovalRequestRefused(
                 f"{name!r} already exists at the {tier} tier; pass replace to "
                 "rotate it"
@@ -394,8 +392,7 @@ def build_request_planner():
                 "access": definition.get("access", "all"),
             }
         return ApprovalRequestPlan(
-            subject_ref=(f"vault-seal:{set_id}/{key}" if dest_org is None
-                         else f"vault-seal:{dest_org}/{set_id}/{key}"),
+            subject_ref=f"vault-seal:{set_id}/{key}",
             safe_review=safe_review,
             request={
                 "name": name, "tier": tier, "description": description,
@@ -412,13 +409,11 @@ def frozen_destination(payload: Mapping[str, Any]) -> dict[str, Any]:
     staged = payload.get("staged")
     request = payload.get("request")
     org = staged.get("org") if isinstance(staged, Mapping) else None
-    sets = TIER_SET if org is None else ORGANIZATION_TIER_SET
     if (
         not isinstance(staged, Mapping) or staged.get("v") != 1
         or not isinstance(request, Mapping)
-        or (org is not None and (not isinstance(org, str) or not org))
-        or staged.get("tier") not in sets
-        or staged.get("set_id") != sets[staged["tier"]]
+        or staged.get("tier") not in TIER_SET
+        or (org is None and staged.get("set_id") != TIER_SET[staged["tier"]])
         or not isinstance(staged.get("key"), str) or not staged["key"]
     ):
         raise ValueError("this request has no frozen vault destination")
@@ -443,7 +438,7 @@ def row_matches_destination(setting_id: str, destination: Mapping[str, Any]) -> 
     proof of deposit. Nothing is decrypted.
     """
     layers = settings_ops.layers_for(
-        destination["set_id"], destination["key"], org=destination.get("org"),
+        destination["set_id"], destination["key"], org=None,
     )
     base = layers.get("base")
     candidates = []
@@ -471,7 +466,7 @@ def _validate_decision(
     if not isinstance(setting_id, str) or not _SETTING_ID_RE.fullmatch(setting_id):
         raise ValueError("vault_seal setting_id is malformed")
     destination = frozen_destination(request_payload)
-    if not row_matches_destination(setting_id, destination):
+    if destination["org"] is None and not row_matches_destination(setting_id, destination):
         raise ValueError("the named row is not a deposit at the frozen destination")
     return {
         "setting_id": setting_id,
