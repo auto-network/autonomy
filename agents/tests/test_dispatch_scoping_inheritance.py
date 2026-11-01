@@ -339,6 +339,7 @@ class TestLaunchSessionCliMetadata:
             model=None,
             needs_nested_docker=True,
             session_runtime="sysbox",
+            vault_links=(),
         )
         with patch.object(
             launch_session_cli,
