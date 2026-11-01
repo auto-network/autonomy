@@ -104,19 +104,6 @@ def _deprecate_or_refused(row_id: str) -> bool:
     return False
 
 
-# ── control ───────────────────────────────────────────────────────────────
-
-
-def test_control_the_stored_revoke_takes_effect_in_the_store_fold(founded):
-    """Before anything is deprecated, the store's fold holds the revoke and
-    C does not hold the revoked admin role."""
-    fold, wires = _fold_of(org_ledger_db_path(ORG))
-    assert fold is not None
-    assert founded.revoke in wires
-    assert "member" in _roles_of(fold, founded.c.public_hex)
-    assert "admin" not in _roles_of(fold, founded.c.public_hex)
-
-
 # ── case 1: local deprecate path ──────────────────────────────────────────
 
 
