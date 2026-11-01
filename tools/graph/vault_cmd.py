@@ -17,6 +17,7 @@ from . import schemas
 from .client import get_client
 from .ops import CALLER_ORG
 from .schemas.vault_credential import VAULT_CREDENTIAL_REVISION
+from .schemas.vault_definition import ACCESS
 from .set_cmd import _read_secret_bytes
 from .vault_release import print_release, release
 
@@ -354,13 +355,32 @@ def cmd_vault_list(args) -> None:
         except Exception:  # noqa: BLE001
             continue
         for m in members.members:
-            rows.append((m.key, schemas.declared_vault_tier(set_id)))
+            rows.append((m.key, schemas.declared_vault_tier(set_id), m.vault_access))
     if not rows:
         print("(no vault secrets in this scope)")
         return
-    width = max(len(name) for name, _ in rows)
-    for name, tier in sorted(rows):
-        print(f"  {name:<{width}}  {tier}")
+    width = max(len(name) for name, _, _ in rows)
+    for name, tier, access in sorted(rows):
+        print(f"  {name:<{width}}  {tier:<8}  {access}")
+
+
+def cmd_vault_access(args) -> None:
+    """Change who an audited secret is released to; the member signs it."""
+    client = get_client()
+    try:
+        receipt = client.change_vault_access(
+            args.name, args.access, org=_vault_org(args), wait_seconds=args.wait)
+    except Exception as exc:  # the server's message is the useful part
+        print(f"Error: {exc}", file=sys.stderr)
+        sys.exit(1)
+    if receipt.get("pending"):
+        _print_awaiting_signature(args.name, receipt)
+    elif receipt.get("approved") is False:
+        print(f"Error: access of {args.name!r} not changed "
+              f"({receipt.get('outcome') or 'declined'})", file=sys.stderr)
+        sys.exit(2)
+    else:
+        print(f"  ✓ {args.name} access: {args.access}")
 
 
 def cmd_vault_status(args) -> None:
@@ -613,6 +633,17 @@ def attach_vault_subparser(sub) -> None:
     p_share.add_argument("--to-org", required=True, dest="to_org", help="Destination organization slug")
     p_share.add_argument("--replace", action="store_true", help="Overwrite an existing destination row")
     p_share.set_defaults(func=cmd_vault_share)
+    p_access = vault_sub.add_parser(
+        "access", help="Change who an audited secret is released to; you sign it in Central",
+    )
+    p_access.add_argument("name", help="Stable credential name (no org prefix)")
+    p_access.add_argument("access", choices=ACCESS)
+    _add_scope(p_access)
+    p_access.add_argument(
+        "--wait", type=int, default=0, metavar="N",
+        help="opt-in bounded wait (seconds) for your signature",
+    )
+    p_access.set_defaults(func=cmd_vault_access)
     p_remove = vault_sub.add_parser("remove", help="Remove a secret by name (either tier)")
     p_remove.add_argument("name")
     _add_scope(p_remove)

@@ -628,7 +628,8 @@ def _raise_persona_signature(principal, operator_org, name: str, args: tuple,
                 else vault_seal_central.existing_row_id(args[0], pending.record["key"]))
     try:
         approval_id = vault_seal_central.request_persona_signature(
-            principal, name=name, tier="secured", replace=existing is not None,
+            principal, name=name, tier=schema_registry.declared_vault_tier(args[0]),
+            replace=existing is not None,
             operator_org=operator_org, destination=destination,
         )
     except ApprovalHttpBridgeError as exc:
@@ -1026,6 +1027,67 @@ async def share_vault_credential(request: Request):
     })
 
 
+async def change_vault_access(request: Request):
+    """POST /api/vault/access/{name}  {"access": "dashboard"|"session"|"all"}
+
+    Changes who an AUDITED secret is released to (auto-7xl03). Coordinator
+    ruling 2026-11-01: open and re-seal inside the dashboard exactly as vault
+    share does, never print or return the value, and commit only with the
+    member's persona signature; secured is refused. The value is opened here,
+    sealed again with the new access, and stored when the member signs.
+    """
+    if (denied := api_auth.require_authenticated_api_caller(request)) is not None:
+        return denied
+    from tools.dashboard import vault_seal_central
+    from tools.dashboard.vault_open_approvals import _setting_route
+
+    name = request.path_params["name"]
+    try:
+        body = await request.json()
+    except Exception:
+        body = None
+    if not isinstance(body, dict) or set(body) != {"access"}:
+        return JSONResponse({"error": "body must be {access}"}, status_code=400)
+    principal = api_auth.principal_from_request(request)
+    set_id = vault_seal_central.TIER_SET["audited"]
+    try:
+        operator_org = operator_org_for_request(request, principal)
+        key, _scope = _setting_route(principal, set_id, name, operator_org=operator_org)
+    except NamedOrgRefused as exc:
+        return JSONResponse({"error": str(exc)}, status_code=exc.status_code)
+    except PermissionError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=403)
+    except (ValueError, SchemaValidationError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    if vault_seal_central.existing_row_id(VAULT_SECURED_SET_ID, key) is not None:
+        return JSONResponse(
+            {"error": "a secured secret's access cannot be changed this way"},
+            status_code=400,
+        )
+    members = settings_ops.read_set(set_id, org=None, peers=[], key_equals=key)
+    source = next((m for m in members.members if m.key == key), None)
+    if source is None:
+        return JSONResponse(
+            {"error": f"no audited secret named {name!r} in your vault namespace"},
+            status_code=404,
+        )
+    if source.vault_access == body["access"]:
+        return JSONResponse({"key": key, "access": source.vault_access})
+    if source.vault_error is not None:
+        return JSONResponse(
+            {"error": "the vault is cold; unlock the dashboard, then try again"},
+            status_code=503,
+        )
+    args = (set_id, source.stored_revision, key, dict(source.payload))
+    try:
+        return _raise_persona_signature(
+            principal, operator_org, name, args,
+            dict(org=None, state="raw", vault_access=body["access"]),
+        )
+    except (SchemaValidationError, VaultError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
 async def deliver_vault_credential(request: Request):
     """Deliver one AUDITED secret of any ``@vaulted`` set from the caller's
     namespace into the caller's own private session ramfs, unattended
@@ -1232,6 +1294,7 @@ ROUTES = [
         share_vault_credential,
         methods=["POST"],
     ),
+    Route("/api/vault/access/{name}", change_vault_access, methods=["POST"]),
     Route(
         "/api/vault/credential/{set_id}/{name}/deliver",
         deliver_vault_credential,

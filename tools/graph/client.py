@@ -931,6 +931,11 @@ class HttpClient:
         request_id = (created or {}).get("id")
         if not isinstance(request_id, str) or not request_id:
             raise GraphHttpError("dashboard created no vault request", 500)
+        return self._wait_vault_seal(request_id, name, tier, org, wait_seconds)
+
+    def _wait_vault_seal(self, request_id, name, tier, org, wait_seconds):
+        """A ``vault_seal`` request's pending receipt, or its decision when
+        it arrives within ``wait_seconds``."""
         pending = {
             "pending": True, "approval_id": request_id, "name": name, "tier": tier,
         }
@@ -1193,6 +1198,19 @@ class HttpClient:
             body={"to_org": to_org, "replace": bool(replace)},
             headers=_settings_headers(org),
         )
+
+    def change_vault_access(self, name, access, *, org, wait_seconds=0):
+        """Ask the member to sign a new ``access`` for one audited secret
+        (auto-7xl03); the dashboard re-seals it and returns the approval."""
+        org = _resolve_client_org_arg(org)
+        receipt = self._request(
+            "POST", f"/api/vault/access/{urllib.parse.quote(name, safe='')}",
+            body={"access": access}, headers=_settings_headers(org),
+        )
+        if not receipt.get("pending"):
+            return receipt
+        return self._wait_vault_seal(
+            receipt["approval_id"], name, "audited", org, wait_seconds)
 
     def remove_vault_credential(self, set_id, name, *, org):
         """Remove one sealed credential by its bare name.
@@ -1600,6 +1618,7 @@ def _dict_to_resolved_setting(d: dict):
             if isinstance(failure, dict) else None
         ),
         sealed_content_key=d.get("sealed_content_key"),
+        vault_access=d.get("vault_access"),
     )
 
 

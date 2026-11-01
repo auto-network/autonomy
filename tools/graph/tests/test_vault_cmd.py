@@ -15,8 +15,9 @@ from tools.graph.schemas.vault_credential import (
 
 
 class FakeMember:
-    def __init__(self, key, payload=None, vault_error=None, sealed=None):
+    def __init__(self, key, payload=None, vault_error=None, sealed=None, vault_access=None):
         self.key = key
+        self.vault_access = vault_access
         self.id = "id-" + key
         self.payload = payload
         self.vault_error = vault_error
@@ -199,6 +200,30 @@ def test_list_shows_names_and_tiers_never_values(monkeypatch, capsys):
     assert "a" in out and "b" in out
     assert "secured" in out and "audited" in out
     assert "SECRET" not in out
+
+
+def test_list_shows_each_entrys_access(monkeypatch, capsys):
+    _use(monkeypatch, FakeClient({AUDITED: [FakeMember("b", vault_access="dashboard")]}))
+    vault_cmd.cmd_vault_list(_args())
+    assert "dashboard" in capsys.readouterr().out
+
+
+def test_access_parses_and_asks_the_dashboard(monkeypatch, capsys):
+    parser = argparse.ArgumentParser()
+    vault_cmd.attach_vault_subparser(parser.add_subparsers())
+    args = parser.parse_args(["vault", "access", "gh.token", "session", "--org", "acme",
+                              "--wait", "5"])
+    assert (args.name, args.access, args.org, args.wait) == ("gh.token", "session", "acme", 5)
+    with pytest.raises(SystemExit):
+        parser.parse_args(["vault", "access", "gh.token", "everyone"])
+    c = FakeClient()
+    calls = []
+    c.change_vault_access = lambda name, access, *, org, wait_seconds: (
+        calls.append((name, access, org, wait_seconds)) or {"pending": True, "approval_id": "ap-1"})
+    _use(monkeypatch, c)
+    args.func(args)
+    assert calls == [("gh.token", "session", "acme", 5)]
+    assert "ap-1" in capsys.readouterr().out
 
 
 # ---- 2026-09-07: half-wired verbs found by the BlindHash hand-off ----------
