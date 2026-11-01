@@ -469,6 +469,18 @@ def resolve_scoped_service_token(
     return {"name": row["tmux_name"], **scope}
 
 
+def org_for_session(tmux_name: str) -> str | None:
+    """The org the session's newest token was minted for, or None.
+
+    The authoritative record of which organization a launched session acts
+    for: written by the launcher, never by the session (E12)."""
+    row = get_conn().execute(
+        "SELECT org FROM session_tokens WHERE tmux_name = ? "
+        "ORDER BY created_at DESC LIMIT 1", (tmux_name,),
+    ).fetchone()
+    return row[0] if row else None
+
+
 def revoke_token(tmux_name: str) -> None:
     """Revoke all tokens for a given tmux session."""
     conn = get_conn()

@@ -1042,11 +1042,33 @@ def _host_home_mount() -> Path | None:
     return HOST_HOME_MOUNT
 
 
+def _token_org_for_run(file_path: Path) -> str | None:
+    """The org a launched session's token was minted for, for a transcript
+    in its ``agent-runs/<session>[-YYYYMMDD-HHMMSS]/`` run dir. The session
+    can write everything in that dir, ``.session_meta.json`` included, so
+    its own ``org`` there is not believed when this record exists (E12)."""
+    parts = file_path.parts
+    if "agent-runs" not in parts[:-1]:
+        return None
+    index = len(parts) - 1 - parts[::-1].index("agent-runs")
+    if index + 1 >= len(parts):
+        return None
+    name = re.sub(r"-\d{8}-\d{6}$", "", parts[index + 1])
+    try:
+        from tools.dashboard.dao import auth_db
+
+        return auth_db.org_for_session(name)
+    except Exception:
+        return None
+
+
 def session_target_org(file_path: Path | str, default: str | None = None) -> str | None:
     """Return the org slug a session file should land in, or ``None``.
 
     Resolution order:
 
+    0. For a transcript in a launched session's run dir, the org its
+       session token was minted for (:func:`_token_org_for_run`).
     1. ``.session_meta.json`` near *file_path* (container sessions) —
        returns ``org`` (canonical, auto-nuupw).
     2. Claude-Code host project dir lookup
@@ -1066,6 +1088,9 @@ def session_target_org(file_path: Path | str, default: str | None = None) -> str
     Helper for per-org DB write routing. Pure read; no mutation.
     """
     file_path = Path(file_path)
+    from_token = _token_org_for_run(file_path)
+    if from_token:
+        return from_token
     meta = _load_session_meta(file_path)
     from_meta = meta.get("org")
     if from_meta:
