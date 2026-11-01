@@ -40,6 +40,7 @@ from uuid import uuid4
 
 from .db import GraphDB, GraphDBNotReady, _org_db_path, _pooled_read_handle, resolve_caller_db_path
 from . import schemas
+from .schemas.vault_credential import VAULT_AUDITED_SET_ID, VAULT_SECURED_SET_ID
 
 
 logger = logging.getLogger(__name__)
@@ -323,6 +324,50 @@ class SettingsSignerRefused(PermissionError):
             f"signed settings: this process may not sign {set_id!r} key {key!r} "
             f"in organization {org!r}: {reason}"
         )
+
+
+class VaultNameInOtherTier(ValueError):
+    """A vault write named a key already live in the other tier (auto-yxhvm).
+
+    One name is one secret at one tier: an audited row with a secured row's
+    name would shadow it, and a read would deliver it with no approval.
+    Nothing is sealed or written. Move a name with ``graph vault seal
+    --retier``, which removes the other tier's row first."""
+
+    def __init__(self, set_id: str, key: str, other_set_id: str):
+        self.set_id, self.key, self.other_set_id = set_id, key, other_set_id
+        super().__init__(
+            f"{key!r} already exists in {other_set_id}; one name lives in one "
+            f"vault tier, so it cannot also be written to {set_id}"
+        )
+
+
+#: Each vault tier's set, mapped to the other tier's set of the same store.
+_OTHER_VAULT_TIER = {
+    VAULT_AUDITED_SET_ID: VAULT_SECURED_SET_ID,
+    VAULT_SECURED_SET_ID: VAULT_AUDITED_SET_ID,
+}
+
+
+def _refuse_name_in_other_tier(set_id: str, key: str, org: "str | None") -> None:
+    """Raise :class:`VaultNameInOtherTier` when *key* is live in the other
+    vault tier. *key* is the routed key (``<org>:name`` for an org caller), so
+    the probe reads exactly the row the other tier holds for that name."""
+    other = _OTHER_VAULT_TIER.get(set_id)
+    if other is None:
+        return
+    db = _open_read(org, other)
+    try:
+        row = db.conn.execute(
+            "SELECT 1 FROM settings WHERE set_id = ? AND key = ? "
+            "  AND supersedes IS NULL AND excludes IS NULL AND NOT deprecated "
+            "LIMIT 1",
+            (other, key),
+        ).fetchone()
+    finally:
+        db.close()
+    if row is not None:
+        raise VaultNameInOtherTier(set_id, key, other)
 
 
 class VaultSealerMissing(RuntimeError):
@@ -3050,6 +3095,7 @@ def prepare_persona_write(
     stored_payload = payload
     vault_tier = schemas.declared_vault_tier(set_id)
     if vault_tier is not None:
+        _refuse_name_in_other_tier(set_id, key, org)
         stored_payload = _seal_vault_payload(
             set_id=set_id, schema_revision=schema_revision, key=key,
             setting_id=sid, payload=payload, tier=vault_tier, org=org,
@@ -3178,6 +3224,7 @@ def add_setting(
     stored_payload = payload
     vault_tier = schemas.declared_vault_tier(set_id)
     if vault_tier is not None:
+        _refuse_name_in_other_tier(set_id, key, org)
         # Before the insert, and with the row id already chosen: the revision
         # identifier is derived from it, so the object and the row that names
         # it are one write or neither.

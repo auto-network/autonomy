@@ -345,6 +345,8 @@ async def seal_personal_setting(request: Request):
         kwargs = dict(org=None, state="raw", vault_policy_class_id=class_id)
         try:
             setting_id = settings_ops.write_by_key(*args, **kwargs)
+        except settings_ops.VaultNameInOtherTier as exc:
+            return JSONResponse({"error": str(exc)}, status_code=409)
         except settings_ops.SettingsSignerRefused as refused:
             if refused.reason != "signer_tier_persona_required":
                 return _signer_refused_response(refused)
@@ -545,6 +547,8 @@ def _raise_persona_signature(principal, operator_org, name: str, args: tuple,
 
     try:
         pending = settings_ops.prepare_persona_write(*args, **kwargs)
+    except settings_ops.VaultNameInOtherTier as exc:
+        return JSONResponse({"error": str(exc)}, status_code=409)
     except settings_ops.SettingsSignerRefused as refused:
         return _signer_refused_response(refused)
     from tools.dashboard.approval_http_bridge import ApprovalHttpBridgeError
@@ -923,6 +927,8 @@ async def share_vault_credential(request: Request):
         setting_id = settings_ops.write_by_key(
             set_id, source.stored_revision, name, dict(payload), org=to_org,
         )
+    except settings_ops.VaultNameInOtherTier as exc:
+        return JSONResponse({"error": str(exc)}, status_code=409)
     except Exception as exc:
         logger.warning("vault_share write failed for %s -> %s: %s", source_key, destination_key, exc)
         return JSONResponse({"error": f"destination write failed: {type(exc).__name__}"}, status_code=500)
