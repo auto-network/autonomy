@@ -158,6 +158,7 @@ from tools.vault.root_anchor import (  # noqa: E402
     org_persona_class_recipient,
 )
 from tools.vault.storage_object import open_revision_for_member, parse_locator  # noqa: E402
+from tools.network.ledger.tests.conftest import NO_RECIPIENT
 
 LIFECYCLE_ORG_UUID = "11111111-1111-4111-8111-111111111111"
 _T0 = 1_700_000_000_000
@@ -233,7 +234,7 @@ class LifecycleOrg(World):
         with LedgerStore(org_ledger_db_path(ORG)) as store:
             founded = found_org_ledger(store, org_id=org_uuid, org_root=org_root,
                                        personal_root_seed=seed, now=_T0,
-                                       kem_seed=_credentials.derive_kem_seed(seed))
+                                       org_persona_recipient=NO_RECIPIENT, kem_seed=_credentials.derive_kem_seed(seed))
             events = store.events()
         self.sim = sim = Sim.__new__(Sim)
         sim.root, sim.ledger, sim._ts, sim.recovery_key = org_root, Ledger(), _T0 + 10_000, None
@@ -279,9 +280,9 @@ class LifecycleOrg(World):
 
     def _claim(self, persona):
         p = self.principals[persona.public_hex]
-        invite_key = KeyPair.generate()
-        invite = self.sim.invite(self.sim.root, p["role"], invite_key=invite_key)
-        claim = self.sim.emit(invite_key, {
+        # Key-bound to the persona, which signs its own claim (auto-q9f2v).
+        invite = self.sim.invite(self.sim.root, p["role"], invite_key=persona)
+        claim = self.sim.emit(persona, {
             "type": "member.claim", "invite_ref": invite, "persona_pub": persona.public_hex,
             "profile": {}, "approvals": [], "kem_credential": p["credential"],
         })
