@@ -376,7 +376,9 @@ class TestInviteCascadeAndRaces:
         sim, sponsor = org_with_member_role()
         ik, persona = KeyPair.generate(), KeyPair.generate()
         invite = sim.invite(sponsor, "member", invite_key=ik)
-        sim.revoke_key(sponsor, ik)
+        # The root, not the sponsor: naming a key in an invite gives the
+        # sponsor no authority over it (N1); the sponsor revokes the invite.
+        sim.revoke_key(sim.root, ik)
         claim = sim.claim(invite, ik, persona)
         state = fold(sim.ledger)
         assert state.valid[claim] is False

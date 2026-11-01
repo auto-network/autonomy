@@ -1665,8 +1665,9 @@ class _Folder:
         return result
 
     def _upstream(self, author: str, key: str, ctx: frozenset) -> bool:
-        """Provenance: is *key* downstream of *author* — via delegations,
-        invites, or sponsored claims?
+        """Provenance: is *key* downstream of *author* — via delegations
+        or sponsored claims? An invite's ``invite_pub`` is not an edge: the
+        invite does not prove the key is held; the claim signed by it does.
 
         Follows issuance-valid edges regardless of later revocation —
         revocation authority tracks who granted what, and stays with the
@@ -1677,9 +1678,6 @@ class _Folder:
         for gid, g in self.grants.items():
             if gid in ctx and self.valid[gid]:
                 edges.setdefault(g.author, set()).add(g.child)
-        for iid, invite in self.invites.items():
-            if iid in ctx and self.valid[iid] and invite.invite_pub is not None:
-                edges.setdefault(invite.author, set()).add(invite.invite_pub)
         for cid, claim in self.claims.items():
             if cid in ctx and self.valid[cid]:
                 sponsor = self.invites[claim.invite_ref].author
