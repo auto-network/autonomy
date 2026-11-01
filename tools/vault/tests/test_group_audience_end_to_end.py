@@ -28,7 +28,7 @@ from tools.network.storagekit.groups import (
 from tools.network.storagekit.keycontrol import KeyControlStore
 from tools.vault.key_holder import VaultKeyCache, _scoped_db
 from tools.vault.key_sealer import build_vault_sealer
-from tools.vault.tests.test_org_revocation_end_to_end import (
+from tools.vault.tests.org_vault_harness import (
     ORG,
     TEST_SET,
     World,
