@@ -376,7 +376,7 @@ def _slug(value: str) -> str | None:
 
 
 def session_repos(session: str, worktrees_dir: Path = wm.WORKTREES_DIR) -> dict[str, dict]:
-    """The session's worktrees whose origin is on github.com:
+    """The session's worktrees whose origin is on GitHub (wm.github_host):
     ``{repo name: {"slug", "worktree"}}``."""
     out = {}
     base = worktrees_dir / session
@@ -392,7 +392,7 @@ def session_repos(session: str, worktrees_dir: Path = wm.WORKTREES_DIR) -> dict[
             host, slug = wm.parse_repo_url(rc.stdout.strip())
         except wm.WorkspaceError:
             continue
-        if host == "github.com":
+        if wm.github_host(host):
             out[wm._logical_repo_name(wt.name, session)] = {"slug": slug, "worktree": wt}
     return out
 

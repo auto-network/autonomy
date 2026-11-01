@@ -237,6 +237,14 @@ def parse_repo_url(url: str) -> tuple[str, str]:
     return m.group("host"), path
 
 
+def github_host(host: str) -> bool:
+    """Whether ``host`` is GitHub: ``github.com``, or an ssh-config alias of it
+    such as ``github-autonomy``, which reaches GitHub over https with a token
+    like github.com itself."""
+    host = host.lower()
+    return host == "github.com" or host.startswith("github-")
+
+
 def managed_clone_path(url: str, *, repos_dir: Path = REPOS_DIR) -> Path:
     """Return the filesystem path where ``url`` is cloned under ``repos_dir``."""
     if _is_local_url(url):
@@ -310,7 +318,7 @@ def _owner_git_auth(url: str, org: str | None) -> dict:
         host, slug = parse_repo_url(url)
     except WorkspaceError:
         return {}
-    if host.lower() != "github.com" or "/" not in slug:
+    if not github_host(host) or "/" not in slug:
         return {}
     from agents.capabilities.github.service import (
         GithubCredentialError, github_credential_entry, github_token_for_owner,
@@ -329,16 +337,18 @@ def _owner_git_auth(url: str, org: str | None) -> dict:
 
 
 def _token_git_auth(host: str, token: str) -> dict:
-    """``_run_git`` keyword arguments that reach ``host`` over https with
+    """``_run_git`` keyword arguments that reach https://github.com/ with
     ``token`` in the subprocess environment only (push_signed._auth), with the
-    SSH forms of an origin rewritten to https for that one process."""
+    SSH forms of an origin on github.com, or on the ssh-config alias ``host``,
+    rewritten to https://github.com/ for that one process."""
     from tools.dashboard.push_signed import _auth
 
-    env, secrets = _auth(host, token)
+    env, secrets = _auth(token)
     base = int(env["GIT_CONFIG_COUNT"])
-    rewrites = (f"git@{host}:", f"ssh://git@{host}/")
+    hosts = ["github.com"] + ([host] if host != "github.com" else [])
+    rewrites = [p for h in hosts for p in (f"git@{h}:", f"ssh://git@{h}/")]
     for i, prefix in enumerate(rewrites, start=base):
-        env[f"GIT_CONFIG_KEY_{i}"] = f"url.https://{host}/.insteadOf"
+        env[f"GIT_CONFIG_KEY_{i}"] = "url.https://github.com/.insteadOf"
         env[f"GIT_CONFIG_VALUE_{i}"] = prefix
     env["GIT_CONFIG_COUNT"] = str(base + len(rewrites))
     return {"env": env, "secrets": secrets}

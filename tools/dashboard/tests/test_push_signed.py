@@ -18,6 +18,8 @@ from tools.dashboard import commit_verify
 from tools.dashboard import push_signed as ps
 
 TOKEN = "test-token-value-not-a-github-token"
+#: The real push URL; World points ``ps.remote_url`` at the bare repository.
+REMOTE_URL = ps.remote_url
 #: A policy that pushes signed commits and allows replacing a remote branch.
 POLICY = {"profile": "test", "push_requirement": "required",
           "signature_requirement": "signoff_and_gpg", "ref_update_permissions": "direct_target_allowed"}
@@ -69,7 +71,7 @@ class World:
             return real_run(argv, *a, **kw)
 
         monkeypatch.setattr(ps.subprocess, "run", spy)
-        monkeypatch.setattr(ps, "remote_url", lambda host, slug: str(self.remote))
+        monkeypatch.setattr(ps, "remote_url", lambda slug: str(self.remote))
         if fake:
             monkeypatch.setattr(commit_verify, "verify_commits", fake_verify)
         self.tokens_asked: list[tuple[str, str]] = []
@@ -279,8 +281,27 @@ def test_token_only_in_the_environment_never_argv_logs_or_results(w, caplog):
     assert "push-signed" in caplog.text
 
 
+def test_an_alias_origin_pushes_to_github(w, monkeypatch):
+    """An origin on a github-* ssh-config alias (coordinator ruling P2 = A,
+    2026-11-01) pushes to https://github.com/<slug> with the owner's token."""
+    git(w.clone, "remote", "set-url", "origin", "git@github-autonomy:acme/app.git")
+    urls = []
+
+    def bare(slug):
+        urls.append(REMOTE_URL(slug))
+        return str(w.remote)
+    monkeypatch.setattr(ps, "remote_url", bare)
+    (a,) = w.branch("feat", "one")
+
+    assert w.push("feat")["remote_sha_after"] == a
+    assert urls == ["https://github.com/acme/app.git"] and w.remote_sha("feat") == a
+    assert w.tokens_asked == [("acme", "acme-org")]
+    [(_, env)] = [(argv, env) for argv, env in w.calls if "push" in argv]
+    assert env["GIT_CONFIG_KEY_0"] == "http.https://github.com/.extraHeader"
+
+
 def test_git_errors_are_scrubbed_of_the_token(w, monkeypatch):
-    monkeypatch.setattr(ps, "remote_url", lambda host, slug: f"/nonexistent/{TOKEN}")
+    monkeypatch.setattr(ps, "remote_url", lambda slug: f"/nonexistent/{TOKEN}")
     w.branch("feat", "one")
     with pytest.raises(ps.PushError) as e:
         w.push("feat")

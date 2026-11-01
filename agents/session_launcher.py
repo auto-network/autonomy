@@ -157,11 +157,12 @@ def fetch_origin_repos(repos, org: str | None) -> tuple[str, ...]:
     unmapped owner (a public repository read anonymously today) keeps plain git.
     """
     from agents.capabilities.github.service import GithubCredentialError, github_credential_entry
+    from agents.workspace_manager import github_host
 
     mapped: dict[str, bool] = {}
     out = []
     for r in repos or ():
-        if (getattr(r, "host", None) or "").lower() != "github.com" or not getattr(r, "repo", None):
+        if not github_host(getattr(r, "host", None) or "") or not getattr(r, "repo", None):
             continue
         owner = r.repo.strip("/").split("/", 1)[0]
         if owner not in mapped:

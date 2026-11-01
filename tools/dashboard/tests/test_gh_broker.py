@@ -294,6 +294,15 @@ def test_another_worktree_of_the_session_is_in_scope_with_its_owners_case(w):
     assert r.exit_code == 0 and w.asked == [("Acme", "acme-org")]
 
 
+def test_a_worktree_whose_origin_is_a_github_alias_is_in_scope(w):
+    """An origin on a github-* ssh-config alias is GitHub (coordinator ruling
+    P2 = A, 2026-11-01)."""
+    git(w.worktrees / SESSION / f"lib-{SESSION}", "remote", "set-url", "origin",
+        "git@github-autonomy:Acme/lib.git")
+    r = w.run("pr", "list", repo="lib")
+    assert r.exit_code == 0 and w.calls()[0]["repo"] == "Acme/lib"
+
+
 @pytest.mark.parametrize("argv,needle", [
     (["pr", "view", "1", "-R", "cli/cli"], "not a repository of this session's workspace"),
     (["api", "repos/cli/cli"], "not a repository of this session's workspace"),

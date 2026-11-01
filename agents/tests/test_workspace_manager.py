@@ -452,6 +452,26 @@ def test_ensure_managed_clone_mapped_owner_fetches_with_vault_token(
     assert out == "https://github.com/anchore/widgets.git"
 
 
+def test_owner_git_auth_alias_host_fetches_github_with_vault_token(monkeypatch):
+    """An origin on a github-* ssh-config alias (coordinator ruling P2 = A,
+    2026-11-01) is GitHub: the mapped owner's token reaches
+    https://github.com/, and the real git resolves the alias origin there."""
+    _fake_owner_credentials(monkeypatch, mapped={("auto-network", "autonomy")})
+    url = "git@github-autonomy:auto-network/autonomy.git"
+
+    auth = wm._owner_git_auth(url, "autonomy")
+
+    env = auth["env"]
+    assert "tok-sekrit" in auth["secrets"]
+    pairs = {(env[f"GIT_CONFIG_KEY_{i}"], env[f"GIT_CONFIG_VALUE_{i}"])
+             for i in range(int(env["GIT_CONFIG_COUNT"]))}
+    assert any(k == "http.https://github.com/.extraHeader" for k, _ in pairs)
+    for alias in (url, "ssh://git@github-autonomy/auto-network/autonomy.git"):
+        out = subprocess.run(["git", "ls-remote", "--get-url", alias], env=env,
+                             capture_output=True, text=True, check=True).stdout.strip()
+        assert out == "https://github.com/auto-network/autonomy.git"
+
+
 @pytest.mark.parametrize("org, url", [
     ("anchore", "git@github.com:auto-network/autonomy.git"),   # owner not mapped
     (None, "git@github.com:anchore/widgets.git"),           # no org named

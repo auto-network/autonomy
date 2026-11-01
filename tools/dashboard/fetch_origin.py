@@ -60,7 +60,7 @@ def fetch_origin(session: str, repo: str, *, org_for=None, token_for=None,
         host, slug = wm.parse_repo_url(url)
     except wm.WorkspaceError as exc:
         raise Refused(f"origin is not a GitHub repository: {exc}") from exc
-    if host != "github.com":
+    if not wm.github_host(host):
         raise Refused(f"origin is on {host!r}; fetch-origin fetches from github.com only")
     org = org_for(session)
     if not org:

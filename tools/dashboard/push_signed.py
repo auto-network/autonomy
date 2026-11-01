@@ -53,8 +53,8 @@ class PushError(Exception):
     """The remote could not be read or the push itself failed."""
 
 
-def remote_url(host: str, slug: str) -> str:
-    return f"https://{host}/{slug}.git"
+def remote_url(slug: str) -> str:
+    return f"https://github.com/{slug}.git"
 
 
 def _git(repo: Path, *args: str, env=None, timeout: int = 60, secrets=()) -> tuple[int, str, str]:
@@ -66,10 +66,10 @@ def _git(repo: Path, *args: str, env=None, timeout: int = 60, secrets=()) -> tup
     return p.returncode, out.strip(), err.strip()
 
 
-def _auth(host: str, token: str) -> tuple[dict, tuple[str, str]]:
+def _auth(token: str) -> tuple[dict, tuple[str, str]]:
     basic = base64.b64encode(f"x-access-token:{token}".encode()).decode()
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_COUNT": "2",
-           "GIT_CONFIG_KEY_0": f"http.https://{host}/.extraHeader",
+           "GIT_CONFIG_KEY_0": "http.https://github.com/.extraHeader",
            "GIT_CONFIG_VALUE_0": f"Authorization: Basic {basic}",
            "GIT_CONFIG_KEY_1": "credential.helper", "GIT_CONFIG_VALUE_1": ""}
     return env, (token, basic)
@@ -132,7 +132,7 @@ def push_signed(session: str, repo: str, branch: str, *,
         host, slug = wm.parse_repo_url(_git(clone, "config", "--get", "remote.origin.url")[1])
     except wm.WorkspaceError as exc:
         raise Refused(f"origin is not a GitHub repository: {exc}") from exc
-    if host != "github.com":
+    if not wm.github_host(host):
         raise Refused(f"origin is on {host!r}; push-signed pushes to github.com only")
     default = _git(clone, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD")[1]
     if not default:
@@ -165,11 +165,11 @@ def push_signed(session: str, repo: str, branch: str, *,
         raise Refused(str(exc)) from exc
 
     # The one network call: the push.
-    env, secrets = _auth(host, token)
+    env, secrets = _auth(token)
     args = ["push", "--porcelain"]
     if not fast_forward:
         args.append(f"--force-with-lease=refs/heads/{branch}:{before}")
-    rc, out, err = _git(clone, *args, remote_url(host, slug), f"{head}:refs/heads/{branch}",
+    rc, out, err = _git(clone, *args, remote_url(slug), f"{head}:refs/heads/{branch}",
                         env=env, timeout=None, secrets=secrets)
     if rc:
         raise PushError(f"git push failed: {err or out}")

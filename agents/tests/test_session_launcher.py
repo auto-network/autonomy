@@ -3204,9 +3204,10 @@ def test_fetch_origin_repos_only_owners_mapped_in_the_org(monkeypatch):
              NS(host="github.com", repo="operator-gh/blindhash"),
              NS(host="GitHub.com", repo="autonomy-sandbox/other"),
              NS(host="gitlab.com", repo="autonomy-sandbox/mirror"),
-             NS(host=None, repo=None))
+             NS(host=None, repo=None),
+             NS(host="github-autonomy", repo="autonomy-sandbox/aliased"))
     assert session_launcher.fetch_origin_repos(repos, "autonomy") == (
-        "autonomy-sandbox/sandbox-app", "autonomy-sandbox/other")
+        "autonomy-sandbox/sandbox-app", "autonomy-sandbox/other", "autonomy-sandbox/aliased")
     assert sorted(set(asked)) == [("autonomy-sandbox", "autonomy"), ("operator-gh", "autonomy")]
     assert session_launcher.fetch_origin_repos(repos[1:2], "autonomy") == ()
     assert session_launcher.github_redirect_env(session_launcher.fetch_origin_repos(repos[1:2], "autonomy")) == {}

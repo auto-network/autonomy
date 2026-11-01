@@ -49,6 +49,7 @@ class World:
         git(self.clone, "worktree", "add", "-q", "-b", f"session/{SESSION}", str(self.wt))
         self.calls: list[tuple[list, dict]] = []
         self.github = str(self.remote)   # where https://github.com/acme/app.git leads
+        self.github_url = "https://github.com/acme/app.git"
         real_run = subprocess.run
 
         def spy(argv, *a, **kw):
@@ -58,7 +59,7 @@ class World:
                 # the dashboard's authenticated git, not a session's
                 n = int(env["GIT_CONFIG_COUNT"])
                 env[f"GIT_CONFIG_KEY_{n}"] = f"url.{self.github}.insteadOf"
-                env[f"GIT_CONFIG_VALUE_{n}"] = "https://github.com/acme/app.git"
+                env[f"GIT_CONFIG_VALUE_{n}"] = self.github_url
                 env["GIT_CONFIG_COUNT"] = str(n + 1)
             kw["env"] = env
             return real_run(argv, *a, **kw)
@@ -143,6 +144,29 @@ def test_git_errors_are_scrubbed_of_the_token(w):
     with pytest.raises(fo.FetchError) as e:
         w.fetch()
     assert TOKEN not in str(e.value) and "***" in str(e.value)
+
+
+def test_an_alias_origin_is_fetched_from_github(w):
+    """An origin on a github-* ssh-config alias (coordinator ruling P2 = A,
+    2026-11-01) is fetched over https://github.com/ with the owner's token."""
+    alias = "git@github-autonomy:acme/app.git"
+    git(w.clone, "remote", "set-url", "origin", alias)
+    # git applies insteadOf once, so the stand-in GitHub is reached from the alias URL
+    w.github_url = alias
+    w.on_github("checkout", "-q", "-b", "fresh")
+
+    res = w.fetch()
+
+    assert res["fetched"] and w.tokens_asked == [("acme", "acme-org")]
+    assert "origin/fresh" in w.remote_branches_seen_by_session()
+    [(argv, env)] = w.fetches()
+    assert env["GIT_CONFIG_KEY_0"] == "http.https://github.com/.extraHeader"
+    # under the dashboard's own env (recorded before the stand-in rule is added;
+    # Popen, because subprocess.run is the spy here) the alias goes to github.com
+    real = {**env, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
+    out, _ = subprocess.Popen(["git", "ls-remote", "--get-url", alias], env=real,
+                              cwd=w.remote.parent, stdout=subprocess.PIPE, text=True).communicate()
+    assert out.strip() == "https://github.com/acme/app.git"
 
 
 @pytest.mark.parametrize("case", ["no-credential", "no-org", "not-github", "no-worktree"])
