@@ -319,6 +319,24 @@ def rotate(item: dict) -> None:
     accept(item["delegate"])
 
 
+def rotate_all(items: list) -> None:
+    """Rotate every storage delegate this persona holds, or refuse: a kick
+    carries the rotation of each founded organization with a recorded
+    delegate. Raises on the first failure, before the kick is stored."""
+    rows = settings_ops.read_owned_set(NETWORK_STORAGE_DELEGATE_SET_ID, org=None).members
+    held = {row.payload.get("organization") for row in rows if isinstance(row.payload, dict)}
+    held = {org for org in held if isinstance(org, str) and org_ledger_db_path(org).exists()}
+    missing = held - {item.get("organization") for item in items}
+    if missing:
+        raise ValueError("the kick must rotate the storage delegate of: " + ", ".join(sorted(missing)))
+    for item in items:
+        try:
+            rotate(item)
+        except Exception as exc:
+            raise ValueError(
+                f"storage delegate rotation failed for {item.get('organization')}: {exc}") from exc
+
+
 def _is_founder(org: str, persona_pub: str) -> bool:
     """Whether *persona_pub* is the persona that founded *org* (the founding
     claim's). Only the founder re-saves the identity row its own founding

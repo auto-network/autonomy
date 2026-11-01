@@ -5,70 +5,15 @@ ceremony regression covers real audited sealing and decryption.
 """
 import copy
 import time
-from types import SimpleNamespace
 
 import pytest
 
 from tools.dashboard import org_storage_delegate as osd
+from tools.dashboard.tests.org_storage_delegate_harness import handoff  # noqa: F401 - fixture
 from tools.graph.schemas.network_identity import NETWORK_STORAGE_DELEGATE_SET_ID as INDEX
 from tools.graph.schemas.vault_credential import VAULT_AUDITED_SET_ID as SECRET
-from tools.network.idkit import KeyPair, derive_persona
-from tools.network.ledger import Event, HLC, LedgerStore, make_event, mint_grant_nonce, sign_delegate_proof
-from tools.network.ledger.found import found_org_ledger
-
-
-@pytest.fixture
-def handoff(tmp_path, monkeypatch):
-    path = tmp_path / "org.db"
-    root = KeyPair.generate()
-    seed = bytes.fromhex(KeyPair.generate().private_hex)
-    with LedgerStore(path) as store:
-        founded = found_org_ledger(store, org_id="org", org_root=root,
-                                  personal_root_seed=seed, now=int(time.time() * 1000) - 1000)
-    persona = derive_persona(seed, founded.genesis_id)
-    monkeypatch.setattr(osd, "org_ledger_db_path", lambda org: path)
-    rows, writes = {}, []
-
-    def read(set_id, key, **kwargs):
-        return copy.deepcopy(rows.get((set_id, key)))
-
-    def add(set_id, revision, key, payload, **kwargs):
-        assert (set_id, key) not in rows, "duplicate secret write"
-        rows[set_id, key] = {"id": key, "payload": dict(payload)}
-        writes.append(("add", set_id, key))
-
-    def override(row_id, patch, **kwargs):
-        next(row for row in rows.values() if row["id"] == row_id)["payload"].update(patch)
-        writes.append(("override", row_id))
-
-    def upsert(set_id, revision, key, payload, **kwargs):
-        rows[set_id, key] = {"id": key, "payload": dict(payload)}
-        writes.append(("upsert", set_id, key))
-
-    monkeypatch.setattr(osd.settings_ops, "read_set_key", read)
-    monkeypatch.setattr(osd.settings_ops, "chain_setting", read)
-    monkeypatch.setattr(osd.settings_ops, "add_setting", add)
-    monkeypatch.setattr(osd.settings_ops, "override_setting", override)
-    monkeypatch.setattr(osd.settings_ops, "upsert_by_key", upsert)
-
-    def mint(scope=None):
-        context = osd.prepare("org")
-        key = KeyPair.generate()
-        nonce = mint_grant_nonce()
-        scope = sorted(scope) if scope is not None else context["scope"]
-        with LedgerStore(path) as store:
-            ts = max(int(time.time() * 1000), max(e.hlc.ts for e in store.events()) + 1)
-        event = make_event(persona, {
-            "type": "delegate", "child_pub": key.public_hex, "scope": scope,
-            "can_redelegate": False, "ttl": osd.TTL_MS, "grant_nonce": nonce,
-            "proof": sign_delegate_proof(key, founded.genesis_id, persona.public_hex, scope,
-                                         can_redelegate=False, ttl=osd.TTL_MS, grant_nonce=nonce),
-        }, context["parents"], HLC(ts, 0))
-        return {"organization": "org", "action": "new", "private_key": key.private_hex,
-                "event": event.to_json().decode()}
-
-    return SimpleNamespace(path=path, rows=rows, writes=writes, mint=mint,
-                           genesis=founded.genesis_id)
+from tools.network.idkit import KeyPair
+from tools.network.ledger import Event, LedgerStore
 
 
 def test_exact_replay_adds_no_event_secret_revision_or_metadata_write(handoff):

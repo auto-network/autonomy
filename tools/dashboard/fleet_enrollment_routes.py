@@ -26,6 +26,7 @@ from tools.dashboard import (
     identity_routes,
     link_serving,
     link_serving_supervisor,
+    org_storage_delegate,
     unlock_routes,
 )
 from tools.graph.db import _org_db_path
@@ -1465,35 +1466,19 @@ async def kick_machine(request: Request) -> JSONResponse:
                 "refusing to kick the machine currently serving the tunnel; "
                 "select another server first"
             )
+        # The kicked machine holds each organization's storage delegate (the
+        # personal vault replicated it): the browser revoked and re-minted
+        # them under the open root; the kick is stored only once all rotated
+        # (N4).
+        org_storage_delegate.rotate_all(body.get("delegates") or [])
         fleet_roster.store_entry(entry, org=None)
     except (ValueError, TypeError, fleet_roster.FleetRosterError) as exc:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
-    # The kicked machine held each organization's storage delegate; the
-    # browser revoked and re-minted them under the open root (N4).
-    delegates = await asyncio.to_thread(_rotate_delegates, body.get("delegates") or [])
     return JSONResponse({
         "ok": True,
         "machine_id": entry.machine_id,
         "entry_id": entry.entry_id,
-        "delegates": delegates,
     })
-
-
-def _rotate_delegates(items: list) -> dict:
-    """Rotate each organization's storage delegate; runs in a worker thread."""
-    from tools.dashboard import org_storage_delegate
-
-    results = {}
-    for item in items:
-        org = item["organization"]
-        try:
-            org_storage_delegate.rotate(item)
-            results[org] = {"ok": True}
-        except Exception as exc:
-            logging.getLogger(__name__).warning(
-                "organization delegate rotation refused for %s: %s", org, exc)
-            results[org] = {"ok": False, "error": str(exc)}
-    return results
 
 
 async def deactivate_invite(request: Request) -> JSONResponse:
