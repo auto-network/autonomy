@@ -813,6 +813,10 @@ def _verify_roster_row(conn: sqlite3.Connection, row: dict[str, object]) -> str 
         fleet_roster.verify(entry, anchor_root_pub=root_pub)
     except (fleet_roster.FleetRosterError, ValueError, TypeError, KeyError):
         return "settings_signature_invalid"
+    if row.get("key") != entry.entry_id:
+        # The log is keyed by content id; a signed entry stored under
+        # another entry's key would replace it, a kick among them (N7).
+        return "settings_signature_invalid"
     return None
 
 

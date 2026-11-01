@@ -601,7 +601,9 @@ def test_a_roster_entry_is_verified_once_as_it_arrives(tmp_path):
                 a_db.conn.execute(
                     "INSERT INTO settings (id,set_id,schema_revision,key,payload,publication_state)"
                     " VALUES (?,'autonomy.fleet.roster',2,?,?,'raw')",
-                    (str(uuid.uuid4()), str(uuid.uuid4()),
+                    # Writers key an entry by its content id (fleet_roster.
+                    # store_entry); the refused two keep unrelated keys.
+                    (str(uuid.uuid4()), entry.entry_id if entry is good else str(uuid.uuid4()),
                      json.dumps(fleet_roster._entry_payload(entry))),
                 )
         _exchange(a, "a" * 64, b)
