@@ -21181,6 +21181,8 @@ def _settings_set_summary_row(
     storage_by_set: dict[str, dict[str, Any]],
     activity_snapshot: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    from tools.graph import schemas
+
     member_count, _member_keys, read_error = _settings_member_snapshot(
         set_id, org=org)
     storage = storage_by_set.get(set_id, {})
@@ -21194,6 +21196,9 @@ def _settings_set_summary_row(
         "payload_bytes": int(storage.get("payload_bytes") or 0),
         "deprecated_row_count": int(storage.get("deprecated_row_count") or 0),
         "latest_updated_at": storage.get("latest_updated_at"),
+        # The schema's @vaulted tier (None for an ordinary set): the page
+        # shows such rows read-only with a write-only replace (auto-3842r).
+        "vaulted": schemas.declared_vault_tier(set_id),
     }
     if activity_snapshot is not None:
         row["activity"] = _settings_activity_windows_for_set(

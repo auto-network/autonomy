@@ -167,6 +167,7 @@ if (!window.__settingsFetchInstalled) {
                         return !!member.deprecated;
                     }).length,
                     latest_updated_at: stub.diagTimestamp,
+                    vaulted: (stub.vaulted || {})[setId] || null,
                 };
             });
         }
@@ -592,6 +593,94 @@ class TestSettingsPlugin:
         assert body.get("key") == "settings", body
         assert body.get("payload", {}).get("label") == "edited", body
         assert result.get("rerendered_includes_label"), result
+
+    def test_vaulted_row_is_read_only_with_write_only_replace(self):
+        """A set whose schema is @vaulted (the summary row's ``vaulted``):
+        the drawer shows no value, the button reads "Replace value", the
+        editor opens empty, and Replace POSTs only what was typed through
+        the page's ordinary write (auto-3842r)."""
+        _install_stub_and_navigate({
+            "orgs": [{"org": {"slug": "autonomy"}}],
+            "sets": {"autonomy": ["dashboard.plugin", "example.sealed"]},
+            "vaulted": {"example.sealed": "audited"},
+            "members": {
+                "dashboard.plugin": [
+                    {"key": "settings", "payload": {"enabled": True},
+                     "state": "raw", "stored_revision": 1,
+                     "schema_revision": 1, "deprecated": False},
+                ],
+                "example.sealed": [
+                    {"key": "token", "payload": None, "state": "raw",
+                     "stored_revision": 2, "schema_revision": 1,
+                     "deprecated": False},
+                ],
+            },
+            "saveResponse": {"ok": True, "status": 201, "body": {"id": "new-id"}},
+            "refreshPluginsCalls": 0,
+        })
+        _navigate_and_check("/sessions", "", wait_ms=400)
+        _navigate_and_check("/settings", "", wait_ms=900)
+        time.sleep(0.6)
+        result = _ab_eval_batch(
+            """
+            var r = {};
+            var s = Array.from(document.querySelectorAll(
+                '[data-testid="set-row"]')).find(function (b) {
+                return b.dataset.setId === 'example.sealed';
+            });
+            if (s) s.click();
+            return new Promise(function (resolve) {
+                setTimeout(function () {
+                    var row = Array.from(document.querySelectorAll(
+                        '[data-testid="member-row"]')).find(function (tr) {
+                        return tr.dataset.memberKey === 'token';
+                    });
+                    if (row) row.click();
+                    setTimeout(function () {
+                        var v = document.querySelector('[data-testid="member-vaulted"]');
+                        r.vaulted_text = v ? v.textContent.replace(/\s+/g, ' ').trim() : '';
+                        r.payload_shown = !!document.querySelector(
+                            '[data-testid="member-payload"]');
+                        var btn = document.querySelector('[data-testid="edit-button"]');
+                        var label = btn ? btn.querySelector('span') : null;
+                        r.button_label = label ? label.textContent.trim() : '';
+                        if (btn) btn.click();
+                        setTimeout(function () {
+                            var ta = document.querySelector('[data-testid="payload-editor"]');
+                            r.editor_initial = ta ? ta.value : null;
+                            if (ta) {
+                                ta.value = '{"value": "new-secret"}';
+                                ta.dispatchEvent(new Event('input', {bubbles: true}));
+                            }
+                            var save = document.querySelector('[data-testid="save-button"]');
+                            r.save_label = save ? save.textContent.trim() : '';
+                            window.__settingsFetchSpy = [];
+                            if (save) save.click();
+                            setTimeout(function () {
+                                var posts = window.__settingsFetchSpy.filter(function (c) {
+                                    return c.url === '/api/graph/setting' && c.method === 'POST';
+                                });
+                                r.post_count = posts.length;
+                                r.post_body = posts.length ? posts[0].body : null;
+                                resolve(r);
+                            }, 600);
+                        }, 200);
+                    }, 200);
+                }, 400);
+            });
+            """
+        )
+        assert result.get("vaulted_text") == (
+            "Vaulted (audited). The value is not shown here."), result
+        assert result.get("payload_shown") is False, result
+        assert result.get("button_label") == "Replace value", result
+        assert result.get("editor_initial") == "", result
+        assert result.get("save_label") == "Replace", result
+        assert result.get("post_count") == 1, result
+        body = json.loads(result.get("post_body") or "{}")
+        assert body.get("set_id") == "example.sealed", body
+        assert body.get("key") == "token", body
+        assert body.get("payload") == {"value": "new-secret"}, body
 
     def test_invalid_payload_surfaces_server_error(self):
         """Server returns 4xx with an error message; the inline error

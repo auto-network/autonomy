@@ -150,19 +150,26 @@
                       class="text-[11px] font-mono px-2 py-1 rounded border border-gray-700 hover:bg-gray-800"
                       @click="toggleEdit()"
                       data-testid="edit-button">
-                      <span x-show="!editing">Edit payload</span>
+                      <span x-show="!editing" x-text="currentVaulted ? 'Replace value' : 'Edit payload'"></span>
                       <span x-show="editing">Cancel</span>
                     </button>
                     <button
                       x-show="editing"
                       class="text-[11px] font-mono px-2 py-1 rounded bg-indigo-600 hover:bg-indigo-500 text-white"
                       @click="save()"
-                      data-testid="save-button">Save</button>
+                      data-testid="save-button"
+                      x-text="currentVaulted ? 'Replace' : 'Save'"></button>
                   </div>
                 </div>
 
                 <div class="p-4 space-y-3">
-                  <template x-if="!editing">
+                  <template x-if="!editing && currentVaulted">
+                    <div class="text-xs font-mono text-gray-400 bg-gray-950/60 rounded p-3"
+                         data-testid="member-vaulted">
+                      Vaulted (<span x-text="currentVaulted"></span>). The value is not shown here.
+                    </div>
+                  </template>
+                  <template x-if="!editing && !currentVaulted">
                     <pre class="text-xs font-mono text-gray-200 bg-gray-950/60 rounded p-3 overflow-x-auto"
                          data-testid="member-payload"
                          x-text="formatPayload(currentMember && currentMember.payload)"></pre>
@@ -172,6 +179,7 @@
                     <div class="space-y-2">
                       <textarea
                         x-model="editorText"
+                        :placeholder="currentVaulted ? 'New value (JSON payload)' : ''"
                         class="w-full min-h-[180px] text-xs font-mono bg-gray-950/60 border border-gray-700 rounded p-3 focus:outline-none focus:ring-1 focus:ring-indigo-500"
                         data-testid="payload-editor"></textarea>
                       <template x-if="errorMessage">

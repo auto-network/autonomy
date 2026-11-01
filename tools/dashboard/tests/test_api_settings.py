@@ -506,6 +506,25 @@ def test_get_set_ids_summary(graph_db_env, example_schema, client):
     assert row["deprecated_row_count"] == 0
     assert row["payload_bytes"] > 0
     assert row["latest_updated_at"] is not None
+    assert row["vaulted"] is None
+
+
+def test_set_summary_carries_the_schema_vault_tier(graph_db_env, client):
+    """A set's summary row names its schema's @vaulted tier (auto-3842r), so
+    the Settings page shows its rows read-only from the schema alone."""
+    from tools.dashboard import server
+    from tools.graph.schemas.registry import vaulted
+
+    @vaulted("secured")
+    class VaultedV1(schemas.SettingSchema):
+        set_id = "autonomy.test.vaulted"
+        schema_revision = 1
+
+    schemas.register_schema("autonomy.test.vaulted", 1, VaultedV1)
+    row = server._settings_set_summary_row(
+        "autonomy.test.vaulted", org=ops.CALLER_ORG, storage_by_set={},
+    )
+    assert row["vaulted"] == "secured"
 
 
 # ── Read flag plumbing ─────────────────────────────────────

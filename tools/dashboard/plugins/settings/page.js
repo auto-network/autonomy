@@ -87,6 +87,14 @@ function settingsPage() {
       return list.find(m => m.key === this.selectedKey) || null;
     },
 
+    // The selected set's @vaulted tier, from its schema (auto-3842r): a
+    // vaulted row is read-only and its value is never read back.
+    get currentVaulted() {
+      const row = (this.sets[this.selectedOrg] || [])
+        .find(r => r.set_id === this.selectedSetId);
+      return (row && row.vaulted) || null;
+    },
+
     get diagWindowBlock() {
       return this.diagSummary && this.diagSummary[this.diagWindow]
         ? this.diagSummary[this.diagWindow]
@@ -177,7 +185,8 @@ function settingsPage() {
 
     _refreshEditorFromMember() {
       const member = this.currentMember;
-      this.editorText = this.formatPayload(member && member.payload);
+      this.editorText = this.currentVaulted
+        ? '' : this.formatPayload(member && member.payload);
     },
 
     // ── Display helpers ───────────────────────────────────────
