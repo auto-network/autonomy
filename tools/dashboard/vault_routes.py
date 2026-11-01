@@ -534,7 +534,11 @@ async def deposit_vault_secret(request: Request):
         # An organization destination seals to its audience (auto-r2lpw.10):
         # the organization, or the frozen secret group.
         kwargs = dict(org=destination["org"], state="raw", vault_policy_class_id=class_id,
-                      vault_group_id=destination["group_id"])
+                      vault_group_id=destination["group_id"],
+                      # The access the registry definition declares is stored
+                      # on the secret at deposit (vault_definition: "dashboard
+                      # (never delivered into a session), session, or all").
+                      vault_access=definition["access"] if definition is not None else None)
         try:
             setting_id = settings_ops.write_by_key(*args, **kwargs)
         except settings_ops.SettingsSignerRefused as refused:

@@ -188,7 +188,7 @@ class VaultWorld:
 
     # -- the two seams --------------------------------------------------------
 
-    def sealer(self, *, set_id, schema_revision, key, setting_id, payload, tier, org):
+    def sealer(self, *, set_id, schema_revision, key, setting_id, payload, tier, org, access=None):
         secured = tier == SECURED
         if secured and self.policy_class is None:
             self.mint_policy_class()
@@ -212,6 +212,7 @@ class VaultWorld:
             content_store=self.content_store,
             tier=tier,
             policy_class=self.policy_class if secured else None,
+            access=access,          # as the production sealer stores it (auto-r2lpw.12)
         )
         self.sync()
         return sealed.locator

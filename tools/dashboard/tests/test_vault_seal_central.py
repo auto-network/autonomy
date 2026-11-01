@@ -1051,3 +1051,24 @@ def test_a_deposit_to_an_audience_with_no_secured_layer_is_a_409_with_the_remedy
         response = client.post(f"/api/vault/deposit/{approval_id}", json={"value": "key-bytes"})
     assert response.status_code == 409, response.text
     assert response.json() == {"error": _NO_LAYER}
+
+
+@pytest.mark.parametrize("access", ["dashboard", "session"])
+def test_a_central_deposit_stores_the_definitions_access_on_the_secret(
+        org_deposit_runtime, monkeypatch, access):
+    """The live harness (2026-11-01, proof b): a deposit from an
+    access="dashboard" definition was stored with access "all" and delivered
+    into a session. The registry schema defines the field as "The access
+    stored on the secret at deposit" (vault_definition.py), so the deposit
+    route stores the frozen definition's access in the row it seals."""
+    from tools.vault.personal_object import row_access
+
+    approvals, bridge, _world = org_deposit_runtime
+    name = f"access-{access}"
+    approval_id, response = _defined_deposit(
+        monkeypatch, approvals, bridge, name, {**_org_definition(), "access": access}, "file-body")
+    assert response.status_code == 201, response.text
+    base = settings_ops.layers_for(ORG_VAULT_AUDITED_SET_ID, name, org="autonomy")["base"]
+    payload = base["payload"]
+    assert row_access(json.loads(payload) if isinstance(payload, str) and payload.startswith('"')
+                      else payload) == access
