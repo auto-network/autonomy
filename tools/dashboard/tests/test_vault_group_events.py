@@ -30,6 +30,7 @@ from tools.network.ledger.events import make_event
 from tools.network.ledger.found import found_org_ledger
 from tools.network.storagekit import credentials as cm
 from tools.network.storagekit import groups
+from tools.network.ledger.tests.conftest import NO_RECIPIENT
 
 ORG = "acme"
 T0 = 1_700_000_000_000  # in the past: the browser stamps events with the real clock
@@ -47,7 +48,7 @@ def org(monkeypatch, tmp_path):
     with LedgerStore(org_ledger_db_path(ORG)) as store:
         res = found_org_ledger(store, org_id=ORG, org_root=KeyPair.generate(),
                                personal_root_seed=SEED, now=T0,
-                               kem_seed=cm.derive_kem_seed(SEED))
+                               org_persona_recipient=NO_RECIPIENT, kem_seed=cm.derive_kem_seed(SEED))
     provisioned: list = []
     monkeypatch.setattr(unlock_routes, "provision_organization_members",
                         lambda slug: provisioned.append(slug) or 0)

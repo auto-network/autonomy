@@ -33,6 +33,7 @@ from tools.graph.schemas.network_identity import (
 )
 from tools.graph.schemas.personal_identity import PERSONAL_IDENTITY_SET_ID
 from tools.network.idkit import KeyPair
+from tools.network.ledger.tests.conftest import NO_RECIPIENT
 
 PASSWORD = "week-glacier-thirty-nine"
 
@@ -89,7 +90,7 @@ def _found(env, slug: str):
         founded = found_org_ledger(
             store, org_id=ref.id, org_root=org_root,
             personal_root_seed=env.personal_seed, now=int(time.time() * 1000),
-            kem_seed=derive_kem_seed(env.personal_seed),
+            org_persona_recipient=NO_RECIPIENT, kem_seed=derive_kem_seed(env.personal_seed),
         )
     org_ops._seal_org_root_setting(slug, org_root, env.personal_seed)
     org_ops._record_persona_setting(

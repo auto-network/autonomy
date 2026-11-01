@@ -21,6 +21,7 @@ from starlette.routing import Route
 from starlette.testclient import TestClient
 
 from tools.dashboard import network_routes
+from tools.network.ledger.tests.conftest import NO_RECIPIENT
 
 
 @pytest.fixture
@@ -75,7 +76,7 @@ def test_a_real_delegate_event_becomes_DURABLE(client, tmp_path):
     with LedgerStore(path) as store:
         res = found_org_ledger(store, org_id="personal", org_root=root,
                                personal_root_seed=seed, now=T0,
-                               kem_seed=cm.derive_kem_seed(seed))
+                               org_persona_recipient=NO_RECIPIENT, kem_seed=cm.derive_kem_seed(seed))
         founder = derive_persona(seed, res.genesis_id)
         before = len(store)
 

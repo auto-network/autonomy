@@ -36,6 +36,7 @@ from tools.dashboard.approval_service import (
 )
 from tools.graph import org_ops
 from tools.network.idkit import KeyPair
+from tools.network.ledger.tests.conftest import NO_RECIPIENT
 
 DECIDER = "a" * 64
 HERE = "h" * 43
@@ -115,7 +116,7 @@ def _found(slug, org_id):
     with LedgerStore(org_ledger_db_path(slug)) as store:
         founded = found_org_ledger(store, org_id=ref.id, org_root=org_root,
                                    personal_root_seed=personal, now=int(time.time() * 1000),
-                                   kem_seed=derive_kem_seed(personal))
+                                   org_persona_recipient=NO_RECIPIENT, kem_seed=derive_kem_seed(personal))
     return org_root.public_hex, founded
 
 

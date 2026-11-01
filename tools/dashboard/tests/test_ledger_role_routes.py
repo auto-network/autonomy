@@ -19,6 +19,7 @@ from starlette.routing import Route
 from starlette.testclient import TestClient
 
 from tools.dashboard import network_routes
+from tools.network.ledger.tests.conftest import NO_RECIPIENT
 
 T0 = 1_800_000_000_000
 
@@ -70,7 +71,7 @@ class Org:
             res = found_org_ledger(
                 store, org_id="personal", org_root=self.root,
                 personal_root_seed=self.seed, now=T0,
-                kem_seed=cm.derive_kem_seed(self.seed),
+                org_persona_recipient=NO_RECIPIENT, kem_seed=cm.derive_kem_seed(self.seed),
             )
             self.genesis_id = res.genesis_id
             self.size = len(store)

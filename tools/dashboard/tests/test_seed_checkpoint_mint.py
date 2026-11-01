@@ -26,6 +26,7 @@ from tools.network.registry.signing import sign_request
 from tools.network.storagekit import credentials as cm
 
 from .membership_sim._harness import Registry
+from tools.network.ledger.tests.conftest import NO_RECIPIENT
 
 SLUG = "acme-local"
 UUID = "2d4b90cb-1e89-452b-82cb-68ca44fd8e52"
@@ -58,7 +59,7 @@ def _found():
     with LedgerStore(org_ledger_db_path(SLUG)) as store:
         res = found_org_ledger(
             store, org_id=SLUG, org_root=root, personal_root_seed=seed,
-            now=T0, kem_seed=cm.derive_kem_seed(seed))
+            now=T0, org_persona_recipient=NO_RECIPIENT, kem_seed=cm.derive_kem_seed(seed))
     persona = derive_persona(seed, res.genesis_id)
     return root, persona, res.genesis_id
 

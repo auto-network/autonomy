@@ -28,6 +28,7 @@ from tools.dashboard import link_channel_key, network_routes, unlock_routes, org
 from tools.graph import settings_ops, org_ops
 from tools.graph.db import GraphDB
 from tools.network.idkit import KeyPair
+from tools.network.ledger.tests.conftest import NO_RECIPIENT
 from tools.network.ledger import LedgerStore, org_ledger_db_path
 from tools.network.ledger.found import found_org_ledger
 from tools.network.storagekit.credentials import derive_kem_seed
@@ -184,7 +185,7 @@ def test_root_unlock_enables_organization_channel_key_write(tmp_path, monkeypatc
                 founded[org] = found_org_ledger(
                     ledger, org_id=org, org_root=organization_root,
                     personal_root_seed=seed, now=now,
-                    kem_seed=derive_kem_seed(seed) if has_kem_credential else None,
+                    org_persona_recipient=NO_RECIPIENT, kem_seed=derive_kem_seed(seed) if has_kem_credential else None,
                 )
 
         async def enroll_anchor(request):

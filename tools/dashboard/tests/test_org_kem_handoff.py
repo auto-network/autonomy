@@ -19,6 +19,7 @@ from tools.network.storagekit.errors import StorageError
 from tools.network.storagekit.keycontrol import KeyControlStore
 from tools.vault.key_holder import VaultKeyCache
 from tools.vault.unlock import current_recovery_credentials, recover_organization_generations
+from tools.network.ledger.tests.conftest import NO_RECIPIENT
 
 
 @pytest.fixture
@@ -35,7 +36,7 @@ def org(tmp_path, monkeypatch, request):
     with LedgerStore(org_ledger_db_path(slug)) as ledger:
         founded = found_org_ledger(ledger, org_id=slug, org_root=KeyPair.generate(),
             personal_root_seed=bytes.fromhex(root.private_hex), now=int(time.time() * 1000) - 1000,
-            kem_seed=(credentials.derive_kem_seed(bytes.fromhex(root.private_hex))
+            org_persona_recipient=NO_RECIPIENT, kem_seed=(credentials.derive_kem_seed(bytes.fromhex(root.private_hex))
                       if getattr(request, "param", True) else None))
     monkeypatch.setattr(unlock_routes, "_VAULT_CACHE", {"cache": VaultKeyCache()})
     yield slug, founded, root

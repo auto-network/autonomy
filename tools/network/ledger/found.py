@@ -69,6 +69,16 @@ class FoundedLedger:
     kem_private_key: Optional[str]
 
 
+def _recipient(org_persona_recipient, genesis_id):
+    """The new credential's ORG persona class recipient (auto-j7zm6): a new
+    credential is version 2 (graph://52d41773-fb9 §12 item 2), so a caller
+    that builds one must say where its recipient comes from."""
+    if org_persona_recipient is None:
+        raise ValueError("a new credential carries the ORG persona class recipient: "
+                         "pass org_persona_recipient(genesis_id)")
+    return org_persona_recipient(genesis_id)
+
+
 def found_org_ledger(
     store: LedgerStore,
     *,
@@ -112,8 +122,7 @@ def found_org_ledger(
             founder, genesis_id, kem_seed, [genesis_id], (now, 0),
             # The founder's ORG persona class recipient (auto-j7zm6): a new
             # credential is version 2, as the dashboard's founding issues it.
-            org_persona_class_recipient=(
-                org_persona_recipient(genesis_id) if org_persona_recipient else None),
+            org_persona_class_recipient=_recipient(org_persona_recipient, genesis_id),
         )
         credential = record.to_dict()
 
@@ -304,8 +313,7 @@ def resume_org_founding(
 
         record, kem_private = _credentials.build(
             founder, genesis_id, kem_seed, [genesis_id], (genesis.hlc.ts, 0),
-            org_persona_class_recipient=(
-                org_persona_recipient(genesis_id) if org_persona_recipient else None),
+            org_persona_class_recipient=_recipient(org_persona_recipient, genesis_id),
         )
         credential = record.to_dict()
     if claim is None:

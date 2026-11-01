@@ -24,6 +24,7 @@ from tools.network.idkit.sealing import derive_encapsulation_keypair
 from tools.network.ledger.found import found_org_ledger
 from tools.network.ledger.store import LedgerStore, org_ledger_db_path
 from tools.network.storagekit.credentials import kem_purpose, validate
+from tools.network.ledger.tests.conftest import NO_RECIPIENT
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 NODE_DRIVER = (
@@ -266,7 +267,7 @@ def test_node_founding_posts_atomic_batch_and_folds_owner(
             org_root=root,
             personal_root_seed=PERSONAL_ROOT_SEED,
             now=NOW,
-            kem_seed=KEM_SEED,
+            org_persona_recipient=NO_RECIPIENT, kem_seed=KEM_SEED,
         )
         optional_reference_ids = [
             optional_reference.genesis_id,

@@ -34,6 +34,7 @@ from tools.vault.key_holder import VaultKeyCache, build_key_holder
 from tools.vault.key_sealer import build_vault_sealer
 from tools.vault.storage_object import open_revision
 from tools.vault.unlock import open_generation_keys
+from tools.network.ledger.tests.conftest import NO_RECIPIENT
 
 ORG = "admission-grants"
 TEST_SET = "test.vault.org.admission"
@@ -69,7 +70,7 @@ class _Org:
             self.founded = found_org_ledger(
                 store, org_id=ORG, org_root=self.root,
                 personal_root_seed=founder_seed, now=self._ts,
-                kem_seed=derive_kem_seed(founder_seed),
+                org_persona_recipient=NO_RECIPIENT, kem_seed=derive_kem_seed(founder_seed),
             )
         self.genesis = self.founded.genesis_id
         self.founder = derive_persona(founder_seed, self.genesis)

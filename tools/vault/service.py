@@ -266,10 +266,7 @@ def ensure_org_persona_anchor(store: VaultStore, root, genesis_id: str, *, creat
 
     anchor_id = org_persona_anchor_id(genesis_id, 0)
     if anchor_id in store.org_persona_anchor_ids(genesis_id):
-        anchor = store.get_root_anchor(anchor_id)
-        if anchor.root_pub != root.public_hex:
-            raise VaultError(f"{anchor_id!r} is sealed under another personal root")
-        seed = open_root_anchor(anchor, bytes.fromhex(root.private_hex))
+        seed = open_root_anchor(store.get_root_anchor(anchor_id), bytes.fromhex(root.private_hex))
     else:
         anchor, seed = create_org_persona_anchor(root, genesis_id=genesis_id, created_at=created_at)
         store.put_root_anchor(anchor)

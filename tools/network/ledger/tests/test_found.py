@@ -18,6 +18,7 @@ from tools.network.ledger.fold import (
     R_INVITE_ALREADY_CLAIMED, R_INVITE_EXPIRED, R_RECOVERY_CONTINUITY_MISSING,
 )
 from tools.network.ledger.store import LedgerStore
+from tools.network.ledger.tests.conftest import NO_RECIPIENT
 
 ORG_ID = "018f6b2a-7c4d-7e11-8a3b-9d5c1e2f4a6b"  # uuid7-style orgs.id
 T0 = 1_800_000_000_000
@@ -109,7 +110,7 @@ def test_kem_seed_path_carries_a_working_credential():
         org_root=org_root,
         personal_root_seed=seed,
         now=T0,
-        kem_seed=kem_seed,
+        org_persona_recipient=NO_RECIPIENT, kem_seed=kem_seed,
     )
     from tools.network.storagekit.credentials import validate
 
@@ -380,3 +381,25 @@ def test_founding_rejects_recovery_pub_equals_root_pub():
             personal_root_seed=os.urandom(32), now=T0,
             recovery_pub=org_root.public_hex,
         )
+
+
+def test_a_new_credential_must_name_its_recipient():
+    """auto-j7zm6: a new credential is version 2 (graph://52d41773-fb9 §12
+    item 2), so a founding that builds one without saying where the ORG
+    persona class recipient comes from is refused, never silently version 1;
+    a resumed founding likewise."""
+    from tools.network.ledger.found import resume_org_founding
+
+    org_root = KeyPair.generate()
+    seed, kem_seed = os.urandom(32), os.urandom(32)
+    with pytest.raises(ValueError, match="org_persona_recipient"):
+        found_org_ledger(LedgerStore(), org_id=ORG_ID, org_root=org_root,
+                         personal_root_seed=seed, now=T0, kem_seed=kem_seed)
+    store = LedgerStore()
+    from tools.network.ledger import HLC, make_event
+
+    store.append(make_event(org_root, {"type": "genesis", "org": ORG_ID,
+                                       "root_pub": org_root.public_hex}, [], HLC(T0, 0)))
+    with pytest.raises(ValueError, match="org_persona_recipient"):
+        resume_org_founding(store, org_id=ORG_ID, org_root=org_root,
+                            personal_root_seed=seed, kem_seed=kem_seed)

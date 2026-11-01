@@ -436,3 +436,11 @@ def shuffled_ledger(events, rng) -> Ledger:
     ledger = Ledger()
     ledger.ingest(batch)
     return ledger
+
+
+def NO_RECIPIENT(genesis_id):
+    """Test-only seam for found_org_ledger / resume_org_founding: build the
+    founder a version-1 credential ON PURPOSE (no ORG persona class
+    recipient). Production foundings pass the personal-store anchor's
+    recipient (auto-j7zm6)."""
+    return None
