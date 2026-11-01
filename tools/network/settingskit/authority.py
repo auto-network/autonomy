@@ -171,6 +171,7 @@ def judge_row(fold, row, *, key_strategy: Optional[str] = None) -> SignerVerdict
 def persona_signature_required(
     conn: sqlite3.Connection, *, organization_store: bool, set_id: str,
     schema_revision: int, key: str, row_id: Optional[str] = None,
+    stored_payload=None,
 ) -> bool:
     """Whether a write of ``(set_id, key)`` into *conn*'s store needs its
     member's persona signature (auto-r2lpw.15; graph://52d41773-fb9 §5.7,
@@ -179,21 +180,34 @@ def persona_signature_required(
     In an organization store, every row of a set declaring
     ``@signer("persona")``. In either store, a write that replaces an
     existing secured secret: a live base row of the same set and key is
-    already held (other than *row_id*, the row itself arriving again). The
-    machine store is never asked: its rows are written unsigned and cross
-    nothing."""
+    already held (other than *row_id*, the row itself arriving again). In
+    either store, a write that replaces a vaulted secret with a different
+    ``access`` than the held row's (auto-r2lpw.12; *stored_payload* is the
+    incoming row's stored form). The machine store is never asked: its rows
+    are written unsigned and cross nothing."""
+    import json
+
     from tools.graph.schemas.registry import declared_signer, declared_vault_tier
 
     if organization_store and declared_signer(set_id, int(schema_revision)) == "persona":
         return True
-    if declared_vault_tier(set_id) != "secured":
+    tier = declared_vault_tier(set_id)
+    if tier is None:
         return False
     held = conn.execute(
-        "SELECT id FROM settings WHERE set_id = ? AND key = ? "
+        "SELECT id, payload FROM settings WHERE set_id = ? AND key = ? "
         "AND supersedes IS NULL AND excludes IS NULL AND id IS NOT ?",
         (set_id, key, row_id),
     ).fetchone()
-    return held is not None
+    if held is None:
+        return False
+    if tier == "secured":
+        return True
+    if stored_payload is None:
+        return False
+    from tools.vault.personal_object import row_access
+
+    return row_access(stored_payload) != row_access(json.loads(held[1]))
 
 
 def persona_signed(fold, signing_key: str) -> bool:

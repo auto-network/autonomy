@@ -109,6 +109,22 @@ _LOCATOR_FIELDS = frozenset(
     }
 )
 
+#: Who may receive a secret (graph://52d41773-fb9 §5.9, auto-r2lpw.12): only
+#: the member's dashboard, sessions, or both. The registry's enum, extensible.
+#: A row that names none is ``all``: a code default every existing row hits.
+ACCESS_VALUES = ("dashboard", "session", "all")
+DEFAULT_ACCESS = "all"
+#: The one value a session is refused.
+DASHBOARD_ONLY = "dashboard"
+
+
+def check_access(access) -> str:
+    """``access`` if it is one of :data:`ACCESS_VALUES`, else a refusal."""
+    if access not in ACCESS_VALUES:
+        raise VaultError(f"vault access must be one of {list(ACCESS_VALUES)}, got {access!r}")
+    return access
+
+
 _ID_FIELDS = (
     "genesis_id",
     "domain_id",
@@ -174,6 +190,7 @@ def build_locator(
     tier: str,
     policy_class_id: str | None = None,
     required_policy: str | None = None,
+    access: str | None = None,
 ) -> str:
     """The OPAQUE SCALAR a vault setting stores in place of its payload.
 
@@ -214,18 +231,21 @@ def build_locator(
             "alone yields its content key, and naming a class it does not use "
             "would assert a human factor nothing enforces"
         )
-    body = canonical_json(
-        {
-            "genesis_id": genesis_id,
-            "domain_id": domain_id,
-            "object_id": object_id,
-            "revision_id": revision_id,
-            "storage_state_id": storage_state_id,
-            "tier": tier,
-            "policy_class_id": policy_class_id,
-            "required_policy": required_policy,
-        }
-    )
+    fields = {
+        "genesis_id": genesis_id,
+        "domain_id": domain_id,
+        "object_id": object_id,
+        "revision_id": revision_id,
+        "storage_state_id": storage_state_id,
+        "tier": tier,
+        "policy_class_id": policy_class_id,
+        "required_policy": required_policy,
+    }
+    if access is not None:
+        # Outside the AEAD, inside the scalar: the release check reads it
+        # without opening the secret, and no merge can split it from its row.
+        fields["access"] = check_access(access)
+    body = canonical_json(fields)
     return LOCATOR_PREFIX + base64.urlsafe_b64encode(body).decode("ascii").rstrip("=")
 
 
@@ -248,7 +268,7 @@ def parse_locator(payload) -> dict:
         data = json.loads(base64.urlsafe_b64decode(encoded + padding))
     except Exception as exc:  # noqa: BLE001 — any decode failure is one refusal
         raise VaultError(f"vault locator does not decode: {exc}") from exc
-    if not isinstance(data, dict) or set(data) != _LOCATOR_FIELDS:
+    if not isinstance(data, dict) or set(data) - {"access"} != _LOCATOR_FIELDS:
         raise VaultError(
             f"a vault locator must carry exactly {sorted(_LOCATOR_FIELDS)} — got "
             f"{sorted(data) if isinstance(data, dict) else type(data).__name__}"
@@ -261,6 +281,8 @@ def parse_locator(payload) -> dict:
     for name in _ID_FIELDS:
         if not isinstance(data[name], str) or not data[name]:
             raise VaultError(f"vault locator {name} must be a non-empty string")
+    if "access" in data:
+        check_access(data["access"])
     if data["tier"] == SECURED:
         if not data["policy_class_id"] or not data["required_policy"]:
             raise VaultError("a secured locator must name its policy class")
@@ -445,6 +467,7 @@ def seal_revision(
     policy_class=None,
     recipient_credentials=(),
     body_suite_id: str = suites.BODY_SUITE_DEFAULT,
+    access: str | None = None,
 ) -> SealedRevision:
     """Encrypt one setting revision and return the locator the row keeps.
 
@@ -505,6 +528,7 @@ def seal_revision(
             tier=tier,
             policy_class_id=policy_class.class_id if tier == SECURED else None,
             required_policy=policy_class.policy if tier == SECURED else None,
+            access=access,
         ),
         header=header,
         body=body,

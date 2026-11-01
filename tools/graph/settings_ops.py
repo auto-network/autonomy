@@ -610,8 +610,12 @@ def _seal_vault_payload(
     tier: str,
     org: str | None,
     policy_class_id: str | None = None,
+    access: str | None = None,
 ) -> str:
     """The locator this row stores in place of *payload*.
+
+    ``access`` (auto-r2lpw.12) is stored outside the AEAD when given; a row
+    without it is ``all``.
 
     Fails closed on every path: no sealer, a sealer that raises, or a sealer
     returning anything but a locator all abort the write with the plaintext
@@ -646,6 +650,7 @@ def _seal_vault_payload(
             setting_id=setting_id,
             payload=payload,
             policy_class=policy_class,
+            access=access,
         )
 
     # A personal AUDITED Setting is cold-writable owner-at-rest data: its CEK
@@ -684,6 +689,7 @@ def _seal_vault_payload(
             setting_id=setting_id,
             payload=payload,
             delegate_public_hex=delegate_public_hex,
+            access=access,
         )
 
     sealer = _vault_sealer
@@ -703,6 +709,8 @@ def _seal_vault_payload(
     )
     if policy_class_id is not None:
         sealer_args["policy_class_id"] = policy_class_id
+    if access is not None:
+        sealer_args["access"] = access
     locator = sealer(**sealer_args)
     if not (
         vault_storage_object.is_vault_locator(locator)
@@ -1279,6 +1287,9 @@ class ResolvedSetting(Generic[T]):
     upconverted: bool = False
     vault_error: VaultReadFailure | None = None
     sealed_content_key: dict | None = None
+    #: A vaulted row's ``access`` (auto-r2lpw.12), read from its stored
+    #: payload without opening it: who may receive the secret.
+    vault_access: str | None = None
 
     def to_dict(self) -> dict:
         """Serialize the Setting as a dict (payload included as-is)."""
@@ -1369,7 +1380,7 @@ def _strip_absent_vault_fields(d: dict) -> dict:
     from an ordinary one. Both hold exactly when the two fields are absent
     rather than present-and-null.
     """
-    for name in ("vault_error", "sealed_content_key"):
+    for name in ("vault_error", "sealed_content_key", "vault_access"):
         if d.get(name) is None:
             d.pop(name, None)
     return d
@@ -2930,6 +2941,7 @@ def prepare_signer(db, org: "str | None") -> PreparedSigner:
 
 def persona_signature_required(
     db, org: "str | None", set_id: str, schema_revision: int, key: str,
+    stored_payload=None,
 ) -> bool:
     """Whether this write into *org*'s store needs the member's persona
     signature (:func:`tools.network.settingskit.authority.persona_signature_required`).
@@ -2944,6 +2956,7 @@ def persona_signature_required(
     return _required(
         db.conn, organization_store=org is not None and org not in LOCAL_STORE_KEYS,
         set_id=set_id, schema_revision=int(schema_revision), key=key,
+        stored_payload=stored_payload,
     )
 
 
@@ -2965,7 +2978,7 @@ def _envelope_columns(
     # D8: a value that needs its member present is refused here, before any
     # delegate is consulted, in either store and whatever this process
     # holds. The persona-signed inbound is commit_persona_write.
-    if persona_signature_required(db, org, set_id, schema_revision, key):
+    if persona_signature_required(db, org, set_id, schema_revision, key, stored_payload):
         raise SettingsSignerRefused(
             org or "personal", set_id, key, "signer_tier_persona_required",
         )
@@ -3076,6 +3089,7 @@ def prepare_persona_write(
     org: "str | None | _CallerOrgSentinel",
     state: str = "raw",
     vault_policy_class_id: str | None = None,
+    vault_access: str | None = None,
 ) -> PendingPersonaWrite:
     """Validate and (for a vaulted set) seal *payload*, and build the record
     the member's persona signs to store it. Nothing is written."""
@@ -3098,7 +3112,7 @@ def prepare_persona_write(
         stored_payload = _seal_vault_payload(
             set_id=set_id, schema_revision=schema_revision, key=key,
             setting_id=sid, payload=payload, tier=vault_tier, org=org,
-            policy_class_id=vault_policy_class_id,
+            policy_class_id=vault_policy_class_id, access=vault_access,
         )
     db = _open_read(org, set_id)
     try:
@@ -3176,6 +3190,7 @@ def add_setting(
     state: str = "raw",
     vault_policy_class_id: str | None = None,
     replaces: str | None = None,
+    vault_access: str | None = None,
 ) -> str:
     """Create a base Setting in org's DB.
 
@@ -3236,6 +3251,7 @@ def add_setting(
             tier=vault_tier,
             org=org,
             policy_class_id=vault_policy_class_id,
+            access=vault_access,
         )
     return _store_base_row(
         org, set_id, schema_revision, key, state, sid, stored_payload, replaces,
@@ -3967,6 +3983,7 @@ def write_by_key(
     org: "str | None | _CallerOrgSentinel",
     state: str = "raw",
     vault_policy_class_id: str | None = None,
+    vault_access: str | None = None,
 ) -> str:
     """Write a complete payload to ``key``, by whichever call the set allows.
 
@@ -4014,19 +4031,20 @@ def write_by_key(
     if append_only:
         return add_setting(
             set_id, schema_revision, key, payload, org=org, state=state,
-            vault_policy_class_id=vault_policy_class_id,
+            vault_policy_class_id=vault_policy_class_id, vault_access=vault_access,
         )
 
     existing = _existing_base_id(set_id, int(schema_revision), key, org)
     if existing is None:
         return add_setting(
             set_id, schema_revision, key, payload, org=org, state=state,
-            vault_policy_class_id=vault_policy_class_id,
+            vault_policy_class_id=vault_policy_class_id, vault_access=vault_access,
         )
     # A vaulted set with an existing row: the new value replaces it whole.
     return add_setting(
         set_id, schema_revision, key, payload, org=org, state=state,
         vault_policy_class_id=vault_policy_class_id, replaces=existing,
+        vault_access=vault_access,
     )
 
 
@@ -5380,6 +5398,18 @@ def _close_vault_key_controls(controls) -> None:
             logger.debug("closing a vault content store failed", exc_info=True)
 
 
+def _stored_access(stored_payload) -> str | None:
+    """The ``access`` a vaulted row's stored payload carries, or ``None``
+    when it cannot be read (the row then fails to open as well)."""
+    from tools.vault import personal_object
+    from tools.vault.errors import VaultError
+
+    try:
+        return personal_object.row_access(stored_payload)
+    except VaultError:
+        return None
+
+
 def _unwrap_vault_locator(
     locator, *, set_id: str, key: str, setting_id: str, declared_tier: str,
     org: str | None, cache: dict,
@@ -6475,6 +6505,8 @@ def read_set(
                     merged_payload = json_merge_patch(merged_payload, ov_payload)
 
             resolved = _row_to_resolved(chosen_row, org=chosen_org)
+            if declared_tier is not None:
+                resolved.vault_access = _stored_access(merged_payload)
 
             # A vaulted set read without naming a key returns metadata only:
             # listing a vault never opens (decrypts) the values in it. A caller

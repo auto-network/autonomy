@@ -326,6 +326,11 @@ def freeze_request(
     )
     if member is None:
         raise ValueError(f"no secured Setting matches {set_id}/{routed_key}")
+    from tools.vault.storage_object import DASHBOARD_ONLY
+
+    if deliver_to == "session" and member.vault_access == DASHBOARD_ONLY:
+        # Only the member's dashboard uses it; never a session (auto-r2lpw.12).
+        raise PermissionError("this secret is not released into sessions")
     if member.vault_error is not None:
         raise ValueError(member.vault_error.message)
     sealed = member.sealed_content_key

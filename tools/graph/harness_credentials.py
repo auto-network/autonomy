@@ -494,6 +494,8 @@ def read_credential(harness: str, account_id: str, *,
     """The chosen account: its public row and exactly its one credential
     row, opened. The single vault read of a launch (auto-raepo); None when
     the account has no public row."""
+    from tools.vault.storage_object import DASHBOARD_ONLY
+
     key = account_key(harness, account_id)
     account_set, credential_set = _sets_for(org)
     public = _read_one(account_set, key, org)
@@ -505,7 +507,10 @@ def read_credential(harness: str, account_id: str, *,
     credential = _read_one(credential_set, key, org)
     if credential is not None:
         acct.credential_id = getattr(credential, "id", None)
-        opened = _payload(credential)
+        # A dashboard-only secret is never delivered into a session
+        # (auto-r2lpw.12): the account is as if it did not open.
+        opened = (None if getattr(credential, "vault_access", None) == DASHBOARD_ONLY
+                  else _payload(credential))
         if opened is None:
             acct.openable = False
         else:

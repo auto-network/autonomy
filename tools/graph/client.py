@@ -1585,6 +1585,7 @@ def _dict_to_resolved_setting(d: dict):
             if isinstance(failure, dict) else None
         ),
         sealed_content_key=d.get("sealed_content_key"),
+        vault_access=d.get("vault_access"),
     )
 
 

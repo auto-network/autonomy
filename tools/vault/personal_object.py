@@ -26,7 +26,14 @@ from tools.network.storagekit.errors import StorageError
 
 from .errors import VaultError
 from .policy_class import seal_cek
-from .storage_object import SECURED_BODY_SUITE, SealedContentKey
+from .storage_object import (
+    DEFAULT_ACCESS,
+    SECURED_BODY_SUITE,
+    SealedContentKey,
+    check_access,
+    is_vault_locator,
+    parse_locator,
+)
 
 
 LOCATOR_PREFIX = "autonomy.vault.personal.v1."
@@ -125,6 +132,31 @@ def _encode(envelope: dict) -> str:
     return LOCATOR_PREFIX + wire.rstrip("=")
 
 
+def _decode(locator) -> dict:
+    encoded = locator[len(LOCATOR_PREFIX):]
+    try:
+        raw = base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4))
+        if base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=") != encoded:
+            raise ValueError("non-canonical base64url")
+        return json.loads(raw)
+    except Exception as exc:  # noqa: BLE001 - malformed wire is one refusal
+        raise VaultError(f"personal vault locator does not decode: {exc}") from exc
+
+
+def row_access(payload) -> str:
+    """The ``access`` a vault row's stored payload carries outside its AEAD
+    (a personal envelope or an organization locator), read without opening
+    the secret; ``all`` when the row names none (auto-r2lpw.12)."""
+    if is_personal_locator(payload):
+        envelope = _decode(payload)
+        access = envelope.get("access", DEFAULT_ACCESS) if isinstance(envelope, dict) else None
+    elif is_vault_locator(payload):
+        access = parse_locator(payload).get("access", DEFAULT_ACCESS)
+    else:
+        return DEFAULT_ACCESS
+    return check_access(access)
+
+
 def _parse(locator, *, set_id: str, key: str) -> dict:
     if not is_personal_locator(locator):
         raise VaultError("this is not a personal vault locator")
@@ -136,8 +168,10 @@ def _parse(locator, *, set_id: str, key: str) -> dict:
         envelope = json.loads(raw)
     except Exception as exc:  # noqa: BLE001 - malformed wire is one refusal
         raise VaultError(f"personal vault locator does not decode: {exc}") from exc
-    if not isinstance(envelope, dict) or set(envelope) != _FIELDS:
+    if not isinstance(envelope, dict) or set(envelope) - {"access"} != _FIELDS:
         raise VaultError("personal vault locator has an unexpected field set")
+    if "access" in envelope:
+        check_access(envelope["access"])
     if envelope["v"] != _ENVELOPE_VERSION or envelope["tier"] != "secured":
         raise VaultError("unsupported personal vault envelope")
     if envelope["object_id"] != object_id_for(set_id, key):
@@ -184,6 +218,7 @@ def seal_revision(
     setting_id: str,
     payload,
     policy_class,
+    access: str | None = None,
 ) -> str:
     """Seal using public material only; no factor or warm key is consulted.
 
@@ -219,20 +254,25 @@ def seal_revision(
         )
     finally:
         content_key[:] = b"\x00" * len(content_key)
-    return _encode(
-        {
-            "v": _ENVELOPE_VERSION,
-            "tier": "secured",
-            "object_id": object_id,
-            "revision_id": revision_id,
-            "policy_class_id": policy_class.class_id,
-            "required_policy": policy_class.policy,
-            "body_suite_id": body_suite_id,
-            "nonce": nonce.hex(),
-            "ciphertext": ciphertext.hex(),
-            "sealed_cek": sealed,
-        }
-    )
+    return _encode(_with_access({
+        "v": _ENVELOPE_VERSION,
+        "tier": "secured",
+        "object_id": object_id,
+        "revision_id": revision_id,
+        "policy_class_id": policy_class.class_id,
+        "required_policy": policy_class.policy,
+        "body_suite_id": body_suite_id,
+        "nonce": nonce.hex(),
+        "ciphertext": ciphertext.hex(),
+        "sealed_cek": sealed,
+    }, access))
+
+
+def _with_access(envelope: dict, access) -> dict:
+    """The envelope, carrying an explicit ``access`` outside the AEAD."""
+    if access is not None:
+        envelope["access"] = check_access(access)
+    return envelope
 
 
 def secured_body(locator, *, set_id: str, key: str, setting_id: str) -> dict:
@@ -330,6 +370,7 @@ def seal_audited_revision(
     payload,
     delegate_public_hex: str,
     body_suite_id: str = suites.BODY_SUITE_DEFAULT,
+    access: str | None = None,
 ) -> str:
     """Seal one personal AUDITED revision COLD, to the delegate's public key.
 
@@ -362,18 +403,16 @@ def seal_audited_revision(
         )
     finally:
         content_key[:] = b"\x00" * len(content_key)
-    return _encode(
-        {
-            "v": _ENVELOPE_VERSION,
-            "tier": "audited",
-            "object_id": object_id,
-            "revision_id": revision_id,
-            "body_suite_id": body_suite_id,
-            "nonce": nonce.hex(),
-            "ciphertext": ciphertext.hex(),
-            "delegate_sealed_cek": sealed_cek.hex(),
-        }
-    )
+    return _encode(_with_access({
+        "v": _ENVELOPE_VERSION,
+        "tier": "audited",
+        "object_id": object_id,
+        "revision_id": revision_id,
+        "body_suite_id": body_suite_id,
+        "nonce": nonce.hex(),
+        "ciphertext": ciphertext.hex(),
+        "delegate_sealed_cek": sealed_cek.hex(),
+    }, access))
 
 
 def _parse_audited(locator, *, set_id: str, key: str) -> dict:
@@ -387,8 +426,10 @@ def _parse_audited(locator, *, set_id: str, key: str) -> dict:
         envelope = json.loads(raw)
     except Exception as exc:  # noqa: BLE001 - malformed wire is one refusal
         raise VaultError(f"personal vault locator does not decode: {exc}") from exc
-    if not isinstance(envelope, dict) or set(envelope) != _AUDITED_FIELDS:
+    if not isinstance(envelope, dict) or set(envelope) - {"access"} != _AUDITED_FIELDS:
         raise VaultError("personal vault locator has an unexpected field set")
+    if "access" in envelope:
+        check_access(envelope["access"])
     if envelope["v"] != _ENVELOPE_VERSION or envelope["tier"] != "audited":
         raise VaultError("unsupported personal vault envelope")
     if envelope["object_id"] != object_id_for(set_id, key):

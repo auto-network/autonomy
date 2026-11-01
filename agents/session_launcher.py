@@ -494,6 +494,7 @@ def _resolve_credential(key: str) -> str | None:
     from tools.graph.schemas.vault_credential import (
         ORG_VAULT_AUDITED_SET_ID, VAULT_AUDITED_SET_ID,
     )
+    from tools.vault.storage_object import DASHBOARD_ONLY
 
     # Fail CLOSED on a cold vault. With no key holder registered no decryption
     # is possible, so read_set cannot return plaintext — and this must NOT be
@@ -528,6 +529,13 @@ def _resolve_credential(key: str) -> str | None:
         for row in getattr(members, "members", []) or []:
             if getattr(row, "key", None) != stored_key:
                 continue
+            if getattr(row, "vault_access", None) == DASHBOARD_ONLY:
+                # Only the member's dashboard uses it; never a session
+                # (auto-r2lpw.12). The caller drops the binding, or refuses
+                # the launch when the link is required.
+                logger.error("credential %r: access is dashboard; not delivered "
+                             "into a session", key)
+                return None
             if getattr(row, "vault_error", None) is not None:
                 # Row exists but did not open (e.g. VAULT_NO_KEY_HOLDER) — a vault
                 # state, fail closed; never the value, never confused with absence.

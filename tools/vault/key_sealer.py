@@ -170,6 +170,7 @@ def build_vault_sealer(
         org: "str | None",
         policy_class_id: "str | None" = None,
         group_id: "str | None" = None,
+        access: "str | None" = None,
     ) -> str:
         author = author_provider(org)
         if author is None:
@@ -255,6 +256,7 @@ def build_vault_sealer(
                 recipient_credentials=member_credentials(
                     frontier, audience.members, key_control, authority_ancestry
                 ),
+                access=access,
             )
             if sealed.advance is not None:
                 _land_advance(

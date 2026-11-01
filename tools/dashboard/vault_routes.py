@@ -924,8 +924,11 @@ async def share_vault_credential(request: Request):
             status_code=409,
         )
     try:
+        # The copy keeps the source's access, so sharing never widens who may
+        # receive the secret (auto-r2lpw.12).
         setting_id = settings_ops.write_by_key(
             set_id, source.stored_revision, name, dict(payload), org=to_org,
+            vault_access=getattr(source, "vault_access", None),
         )
     except settings_ops.VaultNameInOtherTier as exc:
         return JSONResponse({"error": str(exc)}, status_code=409)
@@ -1021,6 +1024,13 @@ async def deliver_vault_credential(request: Request):
         return JSONResponse(
             {"error": f"no sealed credential named {name!r} in your vault namespace"},
             status_code=404,
+        )
+    from tools.vault.storage_object import DASHBOARD_ONLY
+
+    if getattr(source, "vault_access", None) == DASHBOARD_ONLY:
+        # Only the member's dashboard uses it; never a session (auto-r2lpw.12).
+        return JSONResponse(
+            {"error": "this secret is not released into sessions"}, status_code=403,
         )
     if getattr(source, "vault_error", None) is not None:
         return JSONResponse(

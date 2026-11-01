@@ -736,7 +736,17 @@ def _persona_signature_required(
         conn, organization_store=organization_store, set_id=str(row["set_id"]),
         schema_revision=int(row["schema_revision"]), key=str(row["key"]),
         row_id=None if row.get("id") is None else str(row["id"]),
+        stored_payload=_stored_payload(row),
     )
+
+
+def _stored_payload(row: dict[str, object]):
+    """The incoming row's stored payload (a vaulted row's locator), decoded
+    from its column; None when it carries none."""
+    payload = row.get("payload")
+    if isinstance(payload, (bytes, str)):
+        return json.loads(payload)
+    return payload
 
 
 def _verify_settings_row(row: dict[str, object], genesis: str | None) -> str | None:

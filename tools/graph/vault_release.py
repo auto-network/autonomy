@@ -68,6 +68,9 @@ def _read_in_process(client, set_id: str, key: str, org, tier: str) -> dict:
     member = next((m for m in members if getattr(m, "key", None) == key), None)
     if member is None:
         raise RuntimeError(f"no vault secret {set_id}/{key}")
+    if getattr(member, "vault_access", None) == "dashboard":
+        # Only the member's dashboard uses it; never a session (auto-r2lpw.12).
+        raise RuntimeError("this secret is not released into sessions")
     failure = getattr(member, "vault_error", None)
     if failure is not None:
         raise RuntimeError(f"{failure.reason}: {failure.message}")
