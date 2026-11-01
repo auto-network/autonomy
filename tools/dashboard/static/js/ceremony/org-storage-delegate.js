@@ -1,6 +1,6 @@
 /** Local-only organization delegate preparation; retained in personal audited Settings. */
 import { bytesToHex, canonicalJson, domainBytes } from './primitives.js';
-import { derivePersona, buildEvent, signEvent } from './ledger-event.js';
+import { derivePersona, buildEvent, signEvent, eventId } from './ledger-event.js';
 
 export async function prepareStorageDelegate(rootSeed, context, now = Date.now()) {
   const metadata = context.delegate_metadata || {};
@@ -37,4 +37,27 @@ export async function prepareStorageDelegate(rootSeed, context, now = Date.now()
     key = null;
     persona.signingKey = null;
   }
+}
+
+// A fleet kick retires this organization's storage delegate (N4): its
+// private key sat in the personal audited vault the kicked machine holds.
+// The persona revokes the delegate's key, then a fresh delegate is minted
+// whose grant cites the revoke. Null when no delegate is recorded.
+export async function rotateStorageDelegate(rootSeed, context, now = Date.now()) {
+  const current = (context.delegate_metadata || {}).public_key;
+  if (!current) return null;
+  const persona = await derivePersona(rootSeed, context.genesis_id);
+  let revoke;
+  try {
+    revoke = await signEvent(buildEvent({
+      authorKey: persona.publicHex, parents: context.parents,
+      hlc: [now, 0], payload: { type: 'revoke', target_key: current },
+    }), persona.signingKey);
+  } finally {
+    persona.signingKey = null;
+  }
+  const delegate = await prepareStorageDelegate(rootSeed, {
+    ...context, parents: [await eventId(revoke)], remint_required: true,
+  }, now + 1);
+  return { organization: context.organization, revoke: canonicalJson(revoke), delegate };
 }

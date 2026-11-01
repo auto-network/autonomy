@@ -1429,9 +1429,9 @@ async def kick_machine(request: Request) -> JSONResponse:
         body = await request.json()
     except Exception:
         return JSONResponse({"ok": False, "error": "body must be JSON"}, status_code=400)
-    if not isinstance(body, dict) or set(body) != {"roster_entry"}:
+    if not isinstance(body, dict) or not {"roster_entry"} <= set(body) <= {"roster_entry", "delegates"}:
         return JSONResponse(
-            {"ok": False, "error": "body must carry exactly roster_entry"},
+            {"ok": False, "error": "body must carry roster_entry and optionally delegates"},
             status_code=400,
         )
     try:
@@ -1468,11 +1468,32 @@ async def kick_machine(request: Request) -> JSONResponse:
         fleet_roster.store_entry(entry, org=None)
     except (ValueError, TypeError, fleet_roster.FleetRosterError) as exc:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+    # The kicked machine held each organization's storage delegate; the
+    # browser revoked and re-minted them under the open root (N4).
+    delegates = await asyncio.to_thread(_rotate_delegates, body.get("delegates") or [])
     return JSONResponse({
         "ok": True,
         "machine_id": entry.machine_id,
         "entry_id": entry.entry_id,
+        "delegates": delegates,
     })
+
+
+def _rotate_delegates(items: list) -> dict:
+    """Rotate each organization's storage delegate; runs in a worker thread."""
+    from tools.dashboard import org_storage_delegate
+
+    results = {}
+    for item in items:
+        org = item["organization"]
+        try:
+            org_storage_delegate.rotate(item)
+            results[org] = {"ok": True}
+        except Exception as exc:
+            logging.getLogger(__name__).warning(
+                "organization delegate rotation refused for %s: %s", org, exc)
+            results[org] = {"ok": False, "error": str(exc)}
+    return results
 
 
 async def deactivate_invite(request: Request) -> JSONResponse:

@@ -330,10 +330,24 @@ function fleetPage() {
           detail: 'Unlock your personal root to sign the revocation.',
         });
         if (!opened) return;
+        // The kicked machine holds each organization's storage delegate (it
+        // replicated in the personal vault): revoke and re-mint them while
+        // the root is open, before the kick zeroes it (N4).
+        const phases = await import('/static/js/ceremony/signon-phases.js');
+        const delegateCeremony = await import('/static/js/ceremony/org-storage-delegate.js');
+        const { inputs } = await phases.openPreparation(
+          opened.seed, await phases.fetchPreparation(window.fetch.bind(window)));
+        const delegates = [];
+        for (const org of inputs.organizations) {
+          if (org.error || !org.storage_delegate) continue;
+          const rotated = await delegateCeremony.rotateStorageDelegate(opened.seed, org.storage_delegate);
+          if (rotated) delegates.push(rotated);
+        }
         const kick = await import('/static/js/ceremony/fleet-kick.js');
         const signed = await kick.signFleetKick(opened, machine);
         await this._postJson('/api/fleet/machines/kick', {
           roster_entry: signed.roster_entry,
+          delegates,
         });
         this.confirmRemove = null;
         await this.load({ quiet: true });

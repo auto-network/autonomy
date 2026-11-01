@@ -303,6 +303,22 @@ def accept(item: dict) -> None:
         logger.exception("organization identity row not signed after delegate acceptance for %r", org)
 
 
+def rotate(item: dict) -> None:
+    """A fleet kick's handoff (N4): append the persona's revoke of this
+    organization's current delegate, then accept the re-minted one. The
+    kicked machine held the old delegate's key in the personal vault."""
+    org = item["organization"]
+    metadata = prepare(org)["delegate_metadata"]
+    revoke = Event.from_json(item["revoke"])
+    revoke.verify_sig()
+    if (revoke.type != "revoke" or revoke.payload.get("target_key") != metadata.get("public_key")
+            or revoke.author_key != metadata.get("persona_pub")):
+        raise ValueError("the revoke does not retire this organization's current delegate")
+    with LedgerStore(org_ledger_db_path(org)) as store:
+        store.append(revoke)
+    accept(item["delegate"])
+
+
 def _is_founder(org: str, persona_pub: str) -> bool:
     """Whether *persona_pub* is the persona that founded *org* (the founding
     claim's). Only the founder re-saves the identity row its own founding
