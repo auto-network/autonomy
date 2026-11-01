@@ -3,9 +3,10 @@ secured-layer generation (auto-189ri, graph://52d41773-fb9 §7.1).
 
 Every audience (the organization, or a chartered secret group) has a secured
 layer: a policy class whose generations are wrapped only to the audience's
-members' ORG persona class recipients. A row is one generation, signed by its
-author's persona; a later row naming the same ``gen_id`` is that generation
-extended to a newcomer. The class has no membership of its own: a row is
+members' ORG persona class recipients. A row is one generation, keyed
+``<audience>:<gen_id>`` and signed by its author's persona (the signature
+covers the key); a later row for the same key is that generation extended to
+a newcomer. The class has no membership of its own: a row is
 valid only against the audience at the frontier it cites
 (``tools/vault/org_secured_layer.py``). Minting, extending and cycling run in
 the member's browser; no class key is ever in a row.
@@ -54,11 +55,6 @@ class OrgClassGenerationV1(SettingSchema):
     set_id = CLASS_GENERATION_SET_ID
     schema_revision = CLASS_GENERATION_REVISION
 
-    class_id: str = field(
-        required=True,
-        description="The audience: the organization's genesis id, or a group_id.",
-    )
-    gen_id: str = field(required=True, description="The generation's id.")
     frontier: list = field(
         required=True,
         description="The organization ledger heads the wraps were computed at.",

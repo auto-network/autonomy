@@ -159,12 +159,14 @@ def test_generation_rows_are_read_from_the_organization_store(tmp_path, monkeypa
     (tmp_path / "orgs").mkdir()
     db = GraphDB.create_org_db("acme", type_="shared", path=tmp_path / "orgs" / "acme.db")
     row = _row(GENESIS, "g1", [Member(1)])
-    for rid, created_at in (("r2", "2026-11-01T06:05:00Z"), ("r1", "2026-11-01T06:00:00Z")):
+    stored = {k: v for k, v in row.items() if k not in ("class_id", "gen_id")}
+    for rid, key, created_at in (("r2", f"{GENESIS}:g2", "2026-11-01T06:05:00Z"),
+                                 ("r1", f"{GENESIS}:g1", "2026-11-01T06:00:00Z")):
         db.conn.execute(
             "INSERT INTO settings(id, set_id, schema_revision, key, payload, "
             "publication_state, created_at, updated_at, signed_at, signing_key, "
             "signature, terminal_persona) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-            (rid, CLASS_GENERATION_SET_ID, 1, rid, json.dumps(row), "raw", created_at,
+            (rid, CLASS_GENERATION_SET_ID, 1, key, json.dumps(stored), "raw", created_at,
              created_at, 1, "a" * 64, "0" * 128, "a" * 64))
     db.conn.commit()
     db.close()
@@ -172,9 +174,11 @@ def test_generation_rows_are_read_from_the_organization_store(tmp_path, monkeypa
         rows = layer._rows("acme")
     finally:
         GraphDB.close_all_pooled()
-    assert [created for _p, _a, created in rows] == ["2026-11-01T06:00:00Z",
-                                                     "2026-11-01T06:05:00Z"]
-    assert rows[0] == (row, "a" * 64, "2026-11-01T06:00:00Z")
+    # The key names the generation: the reader puts class_id and gen_id back.
+    by_gen = {r["gen_id"]: (r, author, created) for r, author, created in rows}
+    assert set(by_gen) == {"g1", "g2"}
+    assert by_gen["g1"] == ({**stored, "class_id": GENESIS, "gen_id": "g1"}, "a" * 64,
+                            "2026-11-01T06:00:00Z")
 
 
 def test_an_organization_secured_write_seals_to_its_audiences_current_class(tmp_path, monkeypatch):

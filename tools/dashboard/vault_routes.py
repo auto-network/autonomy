@@ -1103,10 +1103,13 @@ async def secured_layer_generation(request: Request):
     body = await request.json()
     if "record" in body:
         record = body["record"]
+        # The key names the generation; the signed record covers the key, so
+        # the payload does not repeat it.
+        payload = {k: v for k, v in record.items() if k not in ("class_id", "gen_id")}
         try:
             pending = settings_ops.prepare_persona_write(
                 CLASS_GENERATION_SET_ID, CLASS_GENERATION_REVISION,
-                f"{record['class_id']}:{record['gen_id']}", record,
+                f"{record['class_id']}:{record['gen_id']}", payload,
                 org=request.path_params["org"],
             )
         except settings_ops.SettingsSignerRefused as refused:

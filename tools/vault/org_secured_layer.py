@@ -26,7 +26,12 @@ def _rows(org: str) -> list:
     from tools.graph import settings_ops
 
     members = settings_ops.read_owned_set(CLASS_GENERATION_SET_ID, org=org).members
-    return [(m.payload, m.signing_key, m.created_at) for m in members]
+    rows = []
+    for m in members:
+        class_id, gen_id = m.key.split(":", 1)      # the key names the generation
+        rows.append(({**m.payload, "class_id": class_id, "gen_id": gen_id},
+                     m.signing_key, m.created_at))
+    return rows
 
 
 def _audience_members(fold, audience_id: str):
