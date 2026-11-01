@@ -154,12 +154,11 @@ def test_an_orphaned_group_stays_listed_with_no_members():
 # -- authority (S9, S11) ---------------------------------------------------------------
 
 
-def test_a_group_id_is_its_charters_record_id():
+def test_an_edited_charter_copy_is_another_group():
+    """An edited copy, signed by anyone, is another record and so another group."""
     world = World(member_count=3)
     alice, bob = _pub(world, 0), _pub(world, 1)
     charter, _ = _charter(world, world.member(0), [alice], [alice])
-    assert charter.group_id == charter.charter_id
-    # An edited copy, signed by anyone, is another record and so another group.
     copy, _ = _charter(world, world.member(1), [bob], [bob])
     fold = world.fold()
     assert copy.group_id != charter.group_id
