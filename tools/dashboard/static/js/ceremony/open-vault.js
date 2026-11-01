@@ -286,7 +286,7 @@ export async function collectVaultOpeners(ceremony, {view, signal, ...dependenci
     if(!opened) throw new Error('Approval cancelled.');
     try {
       const {openMyOrgPersona} = await import('./secured-layer.js');
-      const mine = await (dependencies.openMyOrgPersona || openMyOrgPersona)(opened.seed, ceremony.genesis_id);
+      const mine = await openMyOrgPersona(opened.seed, ceremony.genesis_id);
       if(!mine) throw new Error('You have no secured access in this organization yet.');
       if(signal?.aborted) throw new Error('Approval cancelled.');
       return {openers:{[mine.persona]:mine.anchorSeedHex},seeds:[]};
