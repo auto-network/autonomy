@@ -321,6 +321,7 @@ class FoldState:
 
     def __init__(self, folder: "_Folder"):
         ctx = folder.ctx
+        self._folder = folder
         self.heads: tuple = folder.heads
         self.org: str = folder.org
         self.genesis_id: str = folder.genesis_id
@@ -456,6 +457,10 @@ class FoldState:
 
     def holds(self, key: str, scope: str) -> bool:
         return set_covers(self._held.get(key, frozenset()), scope)
+
+    def may_revoke_member(self, author: str, claim_id: str) -> bool:
+        """The fold's own revoke rule for a member's claim, at this state."""
+        return self._folder.may_revoke_member(author, claim_id, self._folder.ctx)
 
     def group_members(self, group_id: str) -> frozenset:
         """A group's effective membership: ``replay_group`` ∩ the roster."""
@@ -753,14 +758,7 @@ class _Folder:
         elif target.type in ("member.claim", "member.admission"):
             # A member admitted by an admission event is recorded under
             # that event's id; revoking it removes the member the same way.
-            claim = self.claims[target_id]
-            sponsor = self.invites[claim.invite_ref].author
-            allowed = (
-                is_root
-                or author == claim.persona_pub
-                or author == sponsor
-                or self._upstream(author, sponsor, ctx)
-            )
+            allowed = self.may_revoke_member(author, target_id, ctx)
         else:
             return R_REVOKE_BAD_TARGET
 
@@ -770,6 +768,18 @@ class _Folder:
             id=event.event_id, author=author, target_event=target_id, target_key=None
         )
         return None
+
+    def may_revoke_member(self, author: str, claim_id: str, ctx: frozenset) -> bool:
+        """May *author* revoke the member recorded under *claim_id*: the
+        root, the member, their sponsor, or a key upstream of the sponsor."""
+        claim = self.claims[claim_id]
+        sponsor = self.invites[claim.invite_ref].author
+        return (
+            author == self.root_at(ctx)
+            or author == claim.persona_pub
+            or author == sponsor
+            or self._upstream(author, sponsor, ctx)
+        )
 
     def _h_role_define(self, event, ctx) -> Optional[str]:
         p = event.payload

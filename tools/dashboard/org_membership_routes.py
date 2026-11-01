@@ -177,6 +177,8 @@ def _membership_view(slug: str) -> dict:
                 "current_key": view.current_key,
                 # The revoke that removes this member names this event.
                 "claim_id": view.claim_id,
+                # When they joined: that claim or admission event's time (ms).
+                "joined_at": store.get(view.claim_id).hlc.ts,
             }
             for persona, view in sorted(state.members.items())
         ]
@@ -191,6 +193,14 @@ def _membership_view(slug: str) -> dict:
         if viewer_lookup and viewer_lookup in state.members:
             viewer_key = state.members[viewer_lookup].current_key
         viewer_may_remove = _viewer_may_remove(state, viewer_lookup)
+        # Which members this viewer may remove: an owner whose revoke of
+        # that member's claim the fold would accept.
+        for row in members:
+            row["removable_by_viewer"] = bool(
+                viewer_may_remove
+                and row["persona"] != viewer_lookup
+                and state.may_revoke_member(viewer_key, row["claim_id"])
+            )
         holders_by_role: dict[str, list[str]] = {}
         for persona, view in state.members.items():
             for role_name in view.roles:
@@ -379,13 +389,7 @@ async def get_removal_view(request: Request) -> JSONResponse:
         return refusal
     slug = request.path_params.get("slug") or ""
     persona = request.path_params.get("persona") or ""
-    try:
-        view = await asyncio.to_thread(_removal_view, slug, persona)
-    except Exception:
-        logger.exception("removal view failed for %s", slug)
-        return JSONResponse(
-            {"error": "membership state is unavailable"}, status_code=503
-        )
+    view = await asyncio.to_thread(_removal_view, slug, persona)
     if view is None:
         return JSONResponse({"error": "no such member"}, status_code=404)
     return JSONResponse({"view": view})

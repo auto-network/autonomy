@@ -18,7 +18,8 @@ const ME = '7c'.repeat(32);
 const SAM = 'c5'.repeat(32);
 const SAM_CLAIM = 'e1'.repeat(32);
 const member = (persona, display_name, roles, extra = {}) => ({
-  persona, display_name, roles, sponsor: ME, current_key: persona, claim_id: persona === SAM ? SAM_CLAIM : 'f0'.repeat(32), ...extra,
+  persona, display_name, roles, sponsor: ME, current_key: persona, claim_id: persona === SAM ? SAM_CLAIM : 'f0'.repeat(32),
+  removable_by_viewer: persona !== ME, ...extra,
 });
 const VIEW = (overrides = {}) => ({
   founded: true, genesis_id: GENESIS, org_uuid: 'org-uuid-1', heads: [],
@@ -106,6 +107,15 @@ test('only an owner sees Remove from organization, and never on their own row', 
   assert.equal(root.querySelector('[data-action="open-remove"]'), null, 'not on the viewer');
 
   root = await setup(t, { view: VIEW({ viewer_may_remove: false }) });
+  expand(root, SAM);
+  assert.ok(root.querySelector('.mem-detail'));
+  assert.equal(root.querySelector('[data-action="open-remove"]'), null);
+});
+
+test('an owner sees no Remove on a member the ledger would not let them revoke', async (t) => {
+  const root = await setup(t, { view: VIEW({ members: [
+    member(ME, 'Jeremy', ['owner']), member(SAM, 'Sam', ['member'], { removable_by_viewer: false }),
+  ] }) });
   expand(root, SAM);
   assert.ok(root.querySelector('.mem-detail'));
   assert.equal(root.querySelector('[data-action="open-remove"]'), null);
@@ -215,4 +225,19 @@ test('a removal the ledger refuses says nothing changed and does not cycle', asy
   dialog.onClose();
   assert.equal(root.querySelector('.mem-once').textContent,
     'Sam was not removed: revocation refused: revoke-unauthorized. Nothing changed.');
+});
+
+test('once the revoke is accepted the removal succeeded, even if the cycle step fails', async (t) => {
+  const root = await setup(t);
+  window.AutonomyMembershipTestHooks.cycleSecuredLayers = () => { events.push(['cycle']); throw new Error('cycle broke'); };
+  await review(root);
+  await dialog.authorize({});
+  const outcome = await dialog.execute();
+  assert.equal(outcome.execution.ok, true);
+  assert.equal(posted().length, 1);
+  assert.ok(events.some(e => e[0] === 'cycle'), 'the cycle step ran');
+  dialog.onClose();
+  await until(() => root.querySelector('[data-testid="member-removed"]'));
+  assert.equal(root.querySelector('[data-testid="member-removed"] p').textContent, 'Sam was removed from Boatlore.');
+  assert.ok(!root.textContent.includes('Nothing changed'));
 });

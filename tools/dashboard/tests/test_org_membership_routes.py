@@ -382,3 +382,33 @@ def test_no_group_is_named_in_the_membership_or_removal_view(founded):
         assert GROUP_NAME not in text
         assert group_id not in text
     assert set(_removal(sam.public_hex).json()["view"]) == {"orphans_if_removed"}
+
+
+def test_member_rows_carry_when_the_member_joined(founded):
+    """joined_at is the time of the member's own claim (the event claim_id
+    names), in ms like the view's other times."""
+    store, record, founder = founded
+    riley = derive_persona(JOINER_SEED, record.genesis_id)
+    claim_id = admit(store, founder, riley, NOW_MS + 2_000)
+    rows = {m["persona"]: m for m in _client().get("/api/orgs/testorg/membership").json()["members"]}
+    assert rows[riley.public_hex]["joined_at"] == store.get(claim_id).hlc.ts == NOW_MS + 2_000
+    assert rows[founder.public_hex]["joined_at"] == store.get(record.founder_claim_id).hlc.ts
+
+
+def test_removable_by_viewer_follows_the_folds_revoke_rule(founded, monkeypatch):
+    """Both are owners; only the one in Sam's sponsor chain may remove Sam."""
+    store, record, founder = founded
+    avery = derive_persona(JOINER_SEED, record.genesis_id)
+    sam = derive_persona(SAM_SEED, record.genesis_id)
+    admit(store, founder, avery, NOW_MS + 2_000)
+    admit(store, founder, sam, NOW_MS + 3_000)
+
+    def rows():
+        body = _client().get("/api/orgs/testorg/membership").json()
+        assert body["viewer_may_remove"] is True
+        return {m["persona"]: m["removable_by_viewer"] for m in body["members"]}
+
+    _viewer(monkeypatch, founder.public_hex)
+    assert rows() == {founder.public_hex: False, avery.public_hex: True, sam.public_hex: True}
+    _viewer(monkeypatch, avery.public_hex)
+    assert rows() == {founder.public_hex: False, avery.public_hex: False, sam.public_hex: False}

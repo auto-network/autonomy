@@ -327,7 +327,7 @@
           + '<button type="button" class="mem-secondary" data-action="message">Message</button>'
           + '<button type="button" class="mem-secondary" data-action="profile">View profile</button>'
           + '</div>' + self.roleActionsHtml(member)
-          + (self.view.viewer_may_remove && member.persona !== self.view.viewer_persona
+          + (self.view.viewer_may_remove && member.removable_by_viewer && member.persona !== self.view.viewer_persona
             ? '<div class="mem-detail-actions" style="margin-top:.45rem">'
               + '<button type="button" class="mem-secondary danger" data-action="open-remove" data-persona="' + esc(member.persona) + '">Remove from organization</button></div>'
             : '')
@@ -1455,17 +1455,22 @@
           var payload = { type: 'revoke', target_event: member.claim_id };
           if (reason) payload.reason = reason;
           return self.signAndPostRevoke(opened, payload).then(function (posted) {
-            return self.cycleSecuredLayers({
-              fetchImpl: window.fetch.bind(window), org: self.slug, genesisId: self.view.genesis_id,
-              personalRootSeed: opened.seed, removedPersona: member.persona,
-              removedKey: member.current_key, revokeId: posted.revoke_id,
-            });
-          }).then(function () {
+            // The revoke is on the ledger: the member is removed. An audience
+            // left uncycled here is cycled at the next unlock of any of its
+            // remaining members (graph://52d41773-fb9 §5.6).
             outcome = 'done';
-            return { approved: true, execution: { ok: true } };
+            return Promise.resolve().then(function () {
+              return self.cycleSecuredLayers({
+                fetchImpl: window.fetch.bind(window), org: self.slug, genesisId: self.view.genesis_id,
+                personalRootSeed: opened.seed, removedPersona: member.persona,
+                removedKey: member.current_key, revokeId: posted.revoke_id,
+              });
+            }).catch(function () {});
           }, function (err) {
             outcome = (err && err.message) || String(err);
             throw err;
+          }).then(function () {
+            return { approved: true, execution: { ok: true } };
           }).finally(function () { zero(opened); });
         },
         result: {
