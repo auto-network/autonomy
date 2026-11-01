@@ -2587,7 +2587,9 @@ class TestGithubProbe:
         assert result.missing_tools == ("gh",)
         assert result.missing_env == ()
 
-    def test_auth_missing_marks_degraded_with_missing_env(self, monkeypatch):
+    def test_auth_failure_names_no_session_token(self, monkeypatch):
+        # A session holds no GitHub token, so an auth failure is reported
+        # as the probe's failure, never as a missing GH_TOKEN.
         gh_probe, _recorder = self._patched_probe(
             monkeypatch,
             container_running=True,
@@ -2597,9 +2599,9 @@ class TestGithubProbe:
         result = asyncio.run(gh_probe.probe_v1("auto-live"))
 
         assert result.state == "degraded"
-        assert result.reason == "env_missing"
-        assert result.missing_env == ("GH_TOKEN",)
-        assert result.missing_tools == ()
+        assert result.reason == "probe_failed"
+        assert result.missing_env == ()
+        assert "not logged into" in result.details["stderr"]
 
     def test_other_failure_marks_degraded_probe_failed_with_details(self, monkeypatch):
         gh_probe, _recorder = self._patched_probe(

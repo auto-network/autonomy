@@ -1,8 +1,10 @@
 ## GitHub capability
 
-`gh` is on PATH and `GH_TOKEN` is already configured — no auth setup
-needed. Use it freely for PR inspection, checks, review, and any GitHub
-operation.
+`gh` is on PATH and runs through the dashboard: this session holds no
+GitHub token (no `GH_TOKEN` or `GITHUB_TOKEN`). The `gh` shim sends each
+command to the dashboard's gh broker, which runs it with the member's
+token; `git fetch` goes through `fetch-origin`, and pushes use
+`push-signed`. `gh auth status` names the account the dashboard uses.
 
 Common one-liners:
 
@@ -18,8 +20,7 @@ track your PR until the binding exists.
 
 The Dashboard composes typed `source_control@1` operations
 (`review.read`, `review.refresh`, `gates.watch_set`) from
-`agents/capabilities/github/service.py` against your live container —
-don't `gh auth logout`. Per-PR watch is repo-level for now;
+`agents/capabilities/github/service.py`. Per-PR watch is repo-level for now;
 PR-thread subscription is a follow-up.
 
 For full skill content see `agents/capabilities/github/SKILL.md`.

@@ -5,16 +5,15 @@ description: GitHub source-control capability. Inspect branches, read PRs and re
 
 # GitHub capability
 
-This workspace has the GitHub CLI (`gh`) on PATH and `GH_TOKEN` already
-provisioned. You can drive any GitHub workflow without touching credentials.
+This workspace has the GitHub CLI (`gh`) on PATH. The session holds no
+GitHub token (no `GH_TOKEN` or `GITHUB_TOKEN`): GitHub reads and writes go
+through the dashboard, which holds the member's token.
 
 ## What's available
 
-- `gh` CLI for any GitHub operation (PRs, issues, checks, review, repo admin)
-- `git` against `origin` works without re-authenticating
-- The Dashboard reaches into this container via `docker exec ... gh ...` to
-  drive the typed `source_control` capability surface — keep auth state
-  consistent (don't `gh auth logout`)
+- `gh` runs through the dashboard's gh broker (below)
+- `git fetch` of the workspace's repositories goes through `fetch-origin`
+- pushes go through `push-signed`
 
 ## Common operations
 
@@ -40,10 +39,9 @@ ghost-commits on squash-merge, and stacked-PR ambiguity. The flow is
 **declaration**: tell the dashboard which review covers which commit
 range, and it fetches state by id instead.
 
-`gh` in agent containers is a transparent shim
-(`agents/capabilities/github/bin/gh`): every command passes through to
-the real gh byte-for-byte, and after a successful `gh pr create` the
-shim runs the binding helper automatically. Watch its trailing output —
+`gh` in agent containers is a shim
+(`agents/capabilities/github/bin/gh`); after a successful `gh pr create`
+the binding is declared automatically. Watch its trailing output —
 `✓ review binding declared` means you're done; `⚠ PR created but NOT
 linked` means you must run the helper yourself (typically the stacked
 case):
@@ -52,14 +50,13 @@ case):
 declare-review-binding.sh          # on PATH in agent containers
 ```
 
-A session holding no GitHub credential for its workspace's repositories
-(the same sessions whose `git fetch` names `fetch-origin`) runs `gh`
-through its dashboard instead (`bin/gh-broker`, auto-l3j2q): reads of the
-workspace's repositories (`gh pr view`, `gh pr checks`, `gh api
-repos/...`, GraphQL queries naming `repository(owner:, name:)`) run there
-with the member's token; downloads land in the worktree; `--watch` is
-bounded (10 minutes by default). Other repositories, writes (until
-auto-kwb7h) and `gh auth token/login/setup-git` are refused with a
+The shim runs `gh` through the dashboard (`bin/gh-broker`, auto-l3j2q,
+auto-kwb7h): reads of the workspace's repositories (`gh pr view`, `gh pr
+checks`, `gh api repos/...`, GraphQL queries naming `repository(owner:,
+name:)`) and the pull-request loop (`gh pr create/edit/comment/ready/
+review`) run there with the member's token; other writes wait for the
+member's approval in Central; downloads land in the worktree. Other
+repositories and `gh auth token/login/setup-git` are refused with a
 message saying why. `gh auth status` names the account the dashboard uses.
 
 The helper resolves the current branch's PR via `gh pr view`, derives

@@ -2,11 +2,13 @@
 
 A probe answers one question: *is this capability actually usable inside
 the live workspace right now?* Static enablement (Setting rows in the
-graph) is not enough — the live container may have lost ``gh``, the
-auth env may not have flowed through, or the session may be dead.
+graph) is not enough — the live container may have lost ``gh``, or the
+session may be dead.
 
 The probe is deliberately tiny: it shells ``gh auth status`` inside the
-target session's live container and maps the outcome to a normalized
+target session's live container, where the gh shim sends it to the
+dashboard's gh broker (a session holds no GitHub token), and maps the
+outcome to a normalized
 :class:`ProbeResult` that Dashboard surfaces (and the eventual generic
 probe runner in ``auto-hjr1d``) can render uniformly. ``.to_dict()`` is
 the JSON-boundary serializer; the dataclass declaration is the
@@ -112,12 +114,6 @@ async def probe_v1(
             state=STATE_DEGRADED,
             reason=REASON_TOOL_MISSING,
             missing_tools=("gh",),
-        )
-    if failure == service.FAILURE_AUTH_MISSING:
-        return ProbeResult(
-            state=STATE_DEGRADED,
-            reason=REASON_ENV_MISSING,
-            missing_env=("GH_TOKEN",),
         )
     return ProbeResult(
         state=STATE_DEGRADED,
