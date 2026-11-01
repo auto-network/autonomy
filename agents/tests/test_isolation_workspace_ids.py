@@ -104,3 +104,20 @@ def test_bead_is_not_routed_to_foreign_workspace_sharing_a_label(two_orgs):
     assert dispatcher.image_for_bead(
         {"labels": ["org:autonomy", "area:core"]}
     ) == A_IMAGE
+
+
+def test_a_store_listed_twice_does_not_hide_its_own_workspaces(two_orgs):
+    """A slug is one store. The inventory lists ``personal`` twice when a
+    legacy ``orgs/personal.db`` sits beside the relocated local store
+    (``data/personal.db``), and every read of the slug resolves to the same
+    file, so its workspaces are one organization's, not a collision."""
+    from tools.graph import org_ops
+
+    GraphDB.create_org_db("personal", type_="personal",
+                          path=two_orgs.parent / "personal.db").close()
+    GraphDB.close_all_pooled()
+    _workspace("personal", "getting-started", "autonomy/getting-started")
+    assert [r.slug for r in org_ops.list_orgs()].count("personal") == 2   # the case
+
+    assert load_workspaces()["getting-started"].image == "autonomy/getting-started"
+    assert get_workspace("getting-started").graph_project == "personal"

@@ -1159,8 +1159,11 @@ def _load_workspaces_uncached() -> dict[str, WorkspaceV1]:
         return _compose_workspaces(members, org=None)
     out = {}
     collided = set()
-    for ref in refs:
-        for wid, workspace in _workspaces_in_org(ref.slug).items():
+    # A slug is one store: the inventory can list it twice (a legacy
+    # orgs/<name>.db beside a relocated local store, both named for it), and
+    # reading it twice would count its own workspaces as a collision.
+    for slug in dict.fromkeys(ref.slug for ref in refs):
+        for wid, workspace in _workspaces_in_org(slug).items():
             if wid in out:
                 collided.add(wid)
             out[wid] = workspace
