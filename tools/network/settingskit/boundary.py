@@ -100,6 +100,8 @@ def persona_holds_settings_sign(fold, persona: str, set_id: str) -> bool:
     scope = settings_sign_scope(set_id)
     if fold.holds(member.current_key, scope) or fold.holds(member.current_key, SETTINGS_SIGN_ANY):
         return True
+    if not member.roles:
+        return False   # the default entitlement comes with a role, not membership
     named: set[str] = set()
     for role in member.roles:
         definition = fold.role_defs.get(role)
