@@ -675,6 +675,8 @@ UNSIGNED_REASON = "settings_unsigned"
 #: (``@append_only_log(permanent=True)``: the fleet rosters). Final: the row
 #: stays, and the tombstone is never applied or retried.
 PERMANENT_ROW_REASON = "settings_permanent_row"
+#: An arriving personal identity row names a root other than the held one.
+PERSONAL_ROOT_CHANGED_REASON = "personal_root_changed"
 #: THIS code could not rebuild the envelope (EnvelopeFormatError): a
 #: receiver whose encoder is behind the writer's, not a bad signature.
 #: Drainable: a code update turns it into a landing. Live 2026-09-29
@@ -773,6 +775,28 @@ def _verify_settings_row(row: dict[str, object], genesis: str | None) -> str | N
     return None
 
 
+def _held_personal_root(conn: sqlite3.Connection) -> str | None:
+    """The personal root this store's identity row names, or None."""
+    identity = conn.execute(
+        "SELECT payload FROM settings WHERE set_id = ? AND deprecated = 0 "
+        "ORDER BY key != 'default', key LIMIT 1",
+        (PERSONAL_IDENTITY_SET_ID,),
+    ).fetchone()
+    return json.loads(identity[0]).get("root_pub") if identity else None
+
+
+def _verify_identity_row(conn: sqlite3.Connection, row: dict[str, object]) -> str | None:
+    """An arriving personal identity row may not name a different root from
+    the one this store already holds (R2): every root check here anchors at
+    that row, and a root rotation is re-provisioned on each machine, never
+    synced. None to write; otherwise the rejection reason."""
+    held = _held_personal_root(conn)
+    arriving = json.loads(str(row["payload"])).get("root_pub")
+    if held and arriving and arriving != held:
+        return PERSONAL_ROOT_CHANGED_REASON
+    return None
+
+
 def _verify_roster_row(conn: sqlite3.Connection, row: dict[str, object]) -> str | None:
     """A fleet roster entry carries its own personal-root signature in its
     payload, not the settings envelope. It is verified here, once, as it
@@ -781,12 +805,7 @@ def _verify_roster_row(conn: sqlite3.Connection, row: dict[str, object]) -> str 
     quarantine reason (pending until this store holds the personal root)."""
     from tools.network import fleet_roster
 
-    identity = conn.execute(
-        "SELECT payload FROM settings WHERE set_id = ? AND deprecated = 0 "
-        "ORDER BY key != 'default', key LIMIT 1",
-        (PERSONAL_IDENTITY_SET_ID,),
-    ).fetchone()
-    root_pub = json.loads(identity[0]).get("root_pub") if identity else None
+    root_pub = _held_personal_root(conn)
     if not root_pub:
         return "settings_signature_pending"
     try:
@@ -936,6 +955,11 @@ def materialize(
                     # writer refuses is refused here too (N2).
                     rejected.append((mutation.table, tuple(mutation.address), PERMANENT_ROW_REASON))
                     continue
+                if table == "settings" and row.get("set_id") == PERSONAL_IDENTITY_SET_ID:
+                    verdict = _verify_identity_row(conn, row)
+                    if verdict is not None:
+                        rejected.append((mutation.table, tuple(mutation.address), verdict))
+                        continue
                 if table == "settings" and row.get("set_id") == FLEET_ROSTER_SET_ID:
                     verdict = _verify_roster_row(conn, row)
                     if verdict is not None:
