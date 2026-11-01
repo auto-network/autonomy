@@ -1,4 +1,7 @@
-"""The vault credential remove seam derives the namespace like seal/vault_open."""
+"""The vault credential remove seam derives the namespace like seal/vault_open.
+
+A session's removal is shown on the audited set: removing a secured secret is
+the operator's act (E4, test_isolation_secured_secret_delete)."""
 
 from __future__ import annotations
 
@@ -50,10 +53,10 @@ def test_org_session_removes_its_own_derived_key(monkeypatch):
     client = _client(
         monkeypatch,
         _org_session(),
-        rows={(SECURED, "autonomy:pg.test"): "sid-1"},
+        rows={(AUDITED, "autonomy:pg.test"): "sid-1"},
         removed=removed,
     )
-    response = client.delete(f"/api/vault/credential/{SECURED}/pg.test")
+    response = client.delete(f"/api/vault/credential/{AUDITED}/pg.test")
     assert response.status_code == 200, response.text
     assert response.json()["key"] == "autonomy:pg.test"
     assert removed == [("sid-1", None)]
@@ -64,10 +67,10 @@ def test_prefixed_name_gets_the_derives_the_namespace_refusal(monkeypatch):
     client = _client(
         monkeypatch,
         _org_session(),
-        rows={(SECURED, "autonomy:pg.test"): "sid-1"},
+        rows={(AUDITED, "autonomy:pg.test"): "sid-1"},
         removed=removed,
     )
-    response = client.delete(f"/api/vault/credential/{SECURED}/autonomy%3Apg.test")
+    response = client.delete(f"/api/vault/credential/{AUDITED}/autonomy%3Apg.test")
     assert response.status_code == 400, response.text
     error = response.json()["error"]
     assert "unprefixed credential name" in error
@@ -91,17 +94,17 @@ def test_personal_caller_removes_a_bare_key(monkeypatch):
     client = _client(
         monkeypatch,
         _org_session(org="personal"),
-        rows={(SECURED, "pg.test"): "sid-2"},
+        rows={(AUDITED, "pg.test"): "sid-2"},
         removed=removed,
     )
-    response = client.delete(f"/api/vault/credential/{SECURED}/pg.test")
+    response = client.delete(f"/api/vault/credential/{AUDITED}/pg.test")
     assert response.status_code == 200, response.text
     assert removed == [("sid-2", "personal")]
 
 
 def test_unknown_name_is_a_404_scoped_to_the_caller_namespace(monkeypatch):
     client = _client(monkeypatch, _org_session())
-    response = client.delete(f"/api/vault/credential/{SECURED}/absent.key")
+    response = client.delete(f"/api/vault/credential/{AUDITED}/absent.key")
     assert response.status_code == 404, response.text
     assert "absent.key" in response.json()["error"]
 
@@ -118,10 +121,10 @@ def test_ambiguous_live_rows_refuse_removal_by_name(monkeypatch):
         monkeypatch,
         _org_session(),
         rows={
-            (SECURED, "autonomy:pg.test"): "sid-1",
+            (AUDITED, "autonomy:pg.test"): "sid-1",
             "shadowed": [{"id": "sid-old"}],
         },
     )
-    response = client.delete(f"/api/vault/credential/{SECURED}/pg.test")
+    response = client.delete(f"/api/vault/credential/{AUDITED}/pg.test")
     assert response.status_code == 409, response.text
     assert "more than one live row" in response.json()["error"]

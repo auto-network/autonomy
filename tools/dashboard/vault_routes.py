@@ -648,6 +648,14 @@ async def remove_vault_credential(request: Request):
     name = request.path_params["name"]
     if schema_registry.declared_vault_tier(set_id) is None:
         return _not_vaulted(set_id)
+    if schema_registry.declared_vault_tier(set_id) == "secured":
+        # A session that could delete a secured secret could re-create it
+        # unsigned (no live row left to replace) and have the next approved
+        # release deliver its value (E4): removal is the operator's act.
+        from tools.dashboard.attention_routes import operator_mutation_guard
+
+        if (refused := operator_mutation_guard(request)) is not None:
+            return refused
     # Local import: vault_open_approvals pulls in the approval machinery,
     # which this module must not load at import time.
     from tools.dashboard.vault_open_approvals import _setting_route
