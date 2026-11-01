@@ -748,6 +748,16 @@ def notification(status: ApprovalStatus) -> dict[str, Any] | None:
                     body=(f"The operator signed the {what}." if signed
                           else f"The operator did not sign the {what} ({outcome})."))
         return spec
+    staged = status.request.payload.get("staged") or {}
+    change = staged.get("access_change") if isinstance(staged, Mapping) else None
+    if isinstance(change, Mapping):
+        what = f"access change of {name} from {change.get('from')} to {change.get('to')}"
+        signed = outcome == "granted"
+        spec.update(status="signed" if signed else str(outcome or "closed"),
+                    summary=f"{'Access changed' if signed else 'Access unchanged'}: {name}",
+                    body=(f"The operator signed the {what}; the value is unchanged." if signed
+                          else f"The operator did not sign the {what} ({outcome})."))
+        return spec
     if outcome == "granted":
         tier = request.get("tier") or DEFAULT_TIER
         how = (

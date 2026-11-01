@@ -430,6 +430,31 @@ def test_notification_specs_never_carry_a_value():
     )) is None
 
 
+def test_an_access_change_notification_says_what_changed():
+    """A signed access change is reported as an access change, not as a
+    deposit (operator, 2026-11-01: 'vaulted ... releases unattended' was
+    wrong for the seven access changes)."""
+    class _Rec:
+        def __init__(self, payload, approval_id="central-y"):
+            self.payload = payload
+            self.approval_id = approval_id
+
+    def status(outcome):
+        return approval_service.ApprovalStatus(
+            state="resolved",
+            request=_Rec({"request": {"name": "github.token", "tier": "audited"},
+                          "staged": {"access_change": {"from": "all", "to": "dashboard"}},
+                          "requester_ref": {}}),
+            resolution=_Rec({"outcome": outcome, "resolved_at": 5.0}),
+        )
+
+    signed = central.notification(status("granted"))
+    assert signed["status"] == "signed"
+    assert signed["summary"] == "Access changed: github.token"
+    assert "from all to dashboard" in signed["body"] and "vaulted" not in signed["body"]
+    declined = central.notification(status("declined"))
+    assert declined["summary"] == "Access unchanged: github.token"
+
 # ── multi-line descriptions and refusal reasons (auto-gf08k) ───────────────
 
 def test_a_multi_line_description_is_accepted_as_one_line(personal_store):
