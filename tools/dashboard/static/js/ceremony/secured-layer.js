@@ -155,6 +155,14 @@ export async function ensureGeneration({ seed, org, audienceId, fetchImpl = fetc
     const newest = audience.generations[audience.generations.length - 1];
     return { gen_id: newest.gen_id, generation: audience.generations.length };
   }
+  // A generation is valid only from a member of its audience (§5.7): a
+  // group admin who is not one of its members cannot mint its first key, so
+  // nothing is written that every replica would refuse.
+  const mine = (await derivePersona(seed, current.genesis_id)).publicHex;
+  if (!audience.members.some(m => m.persona === mine)) {
+    throw new Error('You are not a member of this group, so you cannot create its secured key. '
+      + 'Ask one of its members to make the first secured deposit, or ask an admin to add you.');
+  }
   return mintFor(fetchImpl, seed, org, current, audience);
 }
 

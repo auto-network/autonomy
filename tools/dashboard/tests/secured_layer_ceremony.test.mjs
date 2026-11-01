@@ -185,3 +185,20 @@ test('a newcomer gets the key of a generation that wrapped a member who left (fu
   // My own wrap is kept unchanged.
   assert.deepEqual(rewrapped.wraps.find(w => w.factor_id === me.persona), mine);
 });
+
+test('a first deposit by a group admin who is not a member mints nothing and says why', async () => {
+  // Found on the live harness (2026-11-01): a charter of admin A, member B.
+  // A generation is valid only from a member of its audience, so A's
+  // browser refuses before writing a row every replica would reject.
+  const me = await rootOf(3);
+  const other = await member(8);
+  const group = 'b'.repeat(64);
+  const state = { genesis_id: GENESIS, heads: ['h1'], audiences: [{ audience_id: group,
+    members: [{ persona: other.persona, recipient: other.recipient }], generations: [] }] };
+  const d = dashboard(state, [me.anchor], me.persona);
+  await assert.rejects(
+    layer.ensureGeneration({ seed: me.seed, org: ORG, audienceId: group, fetchImpl: d.fetchImpl }),
+    /not a member of this group/);
+  assert.deepEqual(d.stored, []);
+  assert.deepEqual(d.bodies, []);
+});
