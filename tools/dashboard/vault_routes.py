@@ -9,6 +9,7 @@ ephemeral opener seeds when an operation needs to open a class.
 from __future__ import annotations
 
 import asyncio
+from uuid import uuid4
 
 from datetime import datetime, timezone
 import logging
@@ -1070,7 +1071,79 @@ async def deliver_vault_credential(request: Request):
     )
     return JSONResponse(receipt)
 
+
+# ── An organization audience's secured layer (auto-189ri) ───────────────
+
+
+async def secured_layer_state(request: Request):
+    """GET /api/vault/secured-layer?org=<slug>: per audience its members'
+    published recipients and its valid generation rows, for the member's
+    browser to mint, extend or cycle (graph://52d41773-fb9 §5.5, §5.6)."""
+    if (denied := _guard(request)) is not None:
+        return denied
+    org = request.query_params.get("org")
+    if not isinstance(org, str) or not org:
+        return JSONResponse({"error": "name the organization with org"}, status_code=400)
+    from tools.network.ledger import org_ledger_db_path
+    from tools.vault.org_secured_layer import audience_state
+
+    if not org_ledger_db_path(org).exists():
+        return JSONResponse({"error": "organization ledger is not founded"}, status_code=404)
+    return JSONResponse(await asyncio.to_thread(audience_state, org))
+
+
+async def secured_layer_generation(request: Request):
+    """POST /api/vault/secured-layer/{org}/generation: store one generation
+    row the member's browser minted, signed by the member's persona.
+
+    ``{"record": row}`` returns the record to sign; ``{"setting_id",
+    "signature"}`` stores it -- the existing persona-signed write
+    (prepare_persona_write / commit_persona_write). No class key or seed is
+    ever in a request."""
+    if (denied := _guard(request)) is not None:
+        return denied
+    from tools.graph.schemas.vault_class_generation import (
+        CLASS_GENERATION_REVISION,
+        CLASS_GENERATION_SET_ID,
+    )
+
+    org = request.path_params["org"]
+    try:
+        body = await request.json()
+    except Exception:
+        body = None
+    if isinstance(body, dict) and set(body) == {"record"}:
+        try:
+            pending = settings_ops.prepare_persona_write(
+                CLASS_GENERATION_SET_ID, CLASS_GENERATION_REVISION, str(uuid4()),
+                body["record"], org=org,
+            )
+        except settings_ops.SettingsSignerRefused as refused:
+            return _signer_refused_response(refused)
+        except (SchemaValidationError, KeyError, TypeError, ValueError) as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        _PERSONA_WRITES[pending.setting_id] = pending
+        return JSONResponse({"sign": pending.record, "setting_id": pending.setting_id},
+                            status_code=202)
+    if isinstance(body, dict) and set(body) == {"setting_id", "signature"}:
+        pending = _PERSONA_WRITES.get(body["setting_id"])
+        if pending is None or pending.record.get("set_id") != CLASS_GENERATION_SET_ID:
+            return JSONResponse({"error": "no generation is waiting for this signature"},
+                                status_code=409)
+        try:
+            setting_id = settings_ops.commit_persona_write(pending, body["signature"])
+        except settings_ops.SettingsSignerRefused as refused:
+            return _signer_refused_response(refused)
+        except (KeyError, TypeError, ValueError, VaultError) as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        _PERSONA_WRITES.pop(body["setting_id"], None)
+        return JSONResponse({"setting_id": setting_id}, status_code=201)
+    return JSONResponse({"error": "send record, or setting_id and signature"}, status_code=400)
+
 ROUTES = [
+    Route("/api/vault/secured-layer", secured_layer_state, methods=["GET"]),
+    Route("/api/vault/secured-layer/{org}/generation", secured_layer_generation,
+          methods=["POST"]),
     Route("/api/identity/factors", factors, methods=["GET"]),
     Route("/api/identity/vault-anchors", root_anchors, methods=["GET"]),
     Route("/api/identity/vault-anchors", enroll_root_anchor, methods=["POST"]),

@@ -137,3 +137,27 @@ def current_generations(org: str, *, fold_at=None) -> dict:
             "cycle_pending": any(w["factor_id"] not in personas for w in row["wraps"]),
         }
     return out
+
+
+def audience_state(org: str) -> dict:
+    """What a member's browser needs to mint, extend or cycle: per audience
+    its current members with their published recipients (None until a
+    version-1 credential rotates) and its valid generation rows in minting
+    order, at the ledger's current heads, which a new row cites."""
+    from tools.network.ledger import LedgerStore, org_ledger_db_path
+
+    with LedgerStore(org_ledger_db_path(org)) as store:
+        heads = list(store.heads())
+        fold = store.fold(heads=heads)
+    generations = _valid_generations(org, _ledger_fold_at(org))
+    audiences = []
+    for audience_id in [fold.genesis_id, *sorted(fold.groups)]:
+        members = _audience_members(fold, audience_id) or {}
+        audiences.append({
+            "audience_id": audience_id,
+            "members": [{"persona": m.persona, "recipient": _recipient(m)}
+                        for m in sorted(members.values(), key=lambda m: m.persona)],
+            "generations": [row for _gid, _minted, row in generations.get(audience_id, [])],
+        })
+    return {"org": org, "genesis_id": fold.genesis_id, "heads": heads,
+            "audiences": audiences}
