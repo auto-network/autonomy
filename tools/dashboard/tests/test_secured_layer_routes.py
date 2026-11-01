@@ -171,3 +171,51 @@ def test_a_signature_by_another_key_stores_nothing(client):
         "signature": KeyPair.generate().sign_hex(b"anything")})
     assert forged.status_code == 409
     assert settings_ops.read_owned_set(CLASS_GENERATION_SET_ID, org=ORG).members == []
+
+
+# ── S5 and S6 across the browser's extend and cycle ──────────────────────
+
+
+def _record(*rows):
+    return PolicyClassRecord(class_id=CLASS, policy=ORGANIZATION_POLICY,
+                             generations=tuple(Generation.from_dict(r) for r in rows),
+                             created_at="t")
+
+
+@needs_node
+def test_s5_a_newcomer_opens_a_secret_sealed_before_they_were_wrapped():
+    """Operator, t727: "existing vault data can be accessed by a new member"."""
+    from tools.vault.policy_class import open_cek, seal_cek
+
+    a, newcomer = Holder(1), Holder(3)
+    row = _python_row([a], os.urandom(32))
+    cek = os.urandom(32)
+    sealed = seal_cek(_record(row), cek, genesis_id="g" * 64, setting_name="scale.ssh",
+                      required_policy=ORGANIZATION_POLICY)
+    extended = _vector("extend", {"row": row, "me": a.me(),
+                                  "newcomers": [newcomer.public()], "frontier": ["h2"]})
+    assert open_cek(_record(extended), {newcomer.persona: newcomer.seed}, sealed,
+                    genesis_id="g" * 64, setting_name="scale.ssh",
+                    required_policy=ORGANIZATION_POLICY) == cek
+
+
+@needs_node
+def test_s6_after_a_cycle_a_resealed_secret_is_closed_to_the_removed_member():
+    """Operator, t727 and t755: newly vaulted or resealed data cannot be read
+    by a removed member."""
+    from tools.vault.policy_class import open_cek, seal_cek
+
+    survivor, removed = Holder(1), Holder(2)
+    before = _python_row([survivor, removed], os.urandom(32))
+    cycled = _vector("mint", {"classId": CLASS, "frontier": ["h3"],
+                              "recipients": [survivor.public()]})
+    record = _record(before, cycled)
+    cek = os.urandom(32)
+    resealed = seal_cek(record, cek, genesis_id="g" * 64, setting_name="scale.ssh",
+                        required_policy=ORGANIZATION_POLICY)
+    assert resealed["gen_id"] == cycled["gen_id"]
+    assert open_cek(record, {survivor.persona: survivor.seed}, resealed, genesis_id="g" * 64,
+                    setting_name="scale.ssh", required_policy=ORGANIZATION_POLICY) == cek
+    with pytest.raises(Exception):
+        open_cek(record, {removed.persona: removed.seed}, resealed, genesis_id="g" * 64,
+                 setting_name="scale.ssh", required_policy=ORGANIZATION_POLICY)

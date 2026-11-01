@@ -222,3 +222,24 @@ test('a secret-group request signs the group record and its ledger event in one 
   assert.deepEqual(posts[2],['/api/attention/items/central-vault-seal-1/approval-decision','POST',{outcome:'granted',decision:{event_id:eventId}}]);
   assert.equal(unlocks,1);
 });
+test('a group add reconciles the group\'s secured layer in the same unlock (auto-189ri)',async()=>{
+  const admin='a'.repeat(64),genesis='c'.repeat(64),group='9'.repeat(64),eventId='e'.repeat(64);
+  const frozen={op:'add',org:'acme',group_id:group,name:'Ops',subject:'b'.repeat(64)};
+  global.fetch=async(url,options)=>{
+    const body=options?.body?JSON.parse(options.body):undefined;calls.push([url,options?.method||'GET',body]);
+    if(url.startsWith('/api/vault/deposit/'))return {ok:true,status:body.event?201:202,json:async()=>body.event?{event_id:eventId,op:'add'}:{sign_group:{...frozen,genesis_id:genesis}}};
+    if(url==='/api/network/ledger/heads?org=acme')return {ok:true,status:200,json:async()=>({heads:['d'.repeat(64)]})};
+    if(url==='/api/vault/secured-layer?org=acme')return {ok:true,status:200,json:async()=>({genesis_id:genesis,heads:['d'.repeat(64)],audiences:[]})};
+    if(url==='/api/identity/vault-anchors')return {ok:true,status:200,json:async()=>({org_persona_anchors:[]})};
+    if(url.endsWith('/approval-decision'))return {ok:true,status:200,json:async()=>({resolution:{outcome:body.outcome}})};
+    if(url==='/api/attention/items/central-vault-seal-1')return {ok:true,status:200,json:async()=>({review:{application_result:{approved:true,execution:{ok:true,event_id:eventId}}}})};
+    throw new Error('unexpected '+url);
+  };
+  const ceremony={openRoot:async()=>({seed:new Uint8Array(32).fill(7)})};
+  dialog=await openVaultSealApproval({...item(),safeReview:{approval_id:'central-vault-seal-1',name:'Ops',
+    title:'Add a member to secret group Ops',detail:'',requester_label:'auto-real',sign_only:true,group:frozen}},
+    {onResolved(){resolved++},onClose(){closed++},items:[],ceremony});
+  q('#primary').click();
+  await until(()=>q('#result-title')?.textContent==='Signed');
+  assert.ok(calls.some(([url])=>url==='/api/vault/secured-layer?org=acme'));
+});

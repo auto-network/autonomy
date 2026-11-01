@@ -53,6 +53,15 @@ export async function prepareSignon(rootSeed, encrypted, signon) {
     for (const org of organizations) {
       vault.keys.organization_delegates.push(await prepareStorageDelegate(rootSeed, org.storage_delegate));
     }
+    // The next unlock of any audience member extends newcomers into the
+    // secured layer and cycles it after a removal (auto-189ri, §5.5, §5.6).
+    const { reconcileAudiences } = await import('./secured-layer.js');
+    for (const org of organizations) {
+      await reconcileAudiences({ seed: rootSeed, org: org.slug,
+        anchors: inputs.vault.inventory?.org_persona_anchors || [] })
+        .catch(error => failures.push({ step: 'secured-layer', org: org.slug,
+          error: (error && error.message) || String(error) }));
+    }
   }
   const fleetError = inputs.completion?.error || inputs.runtime.error;
   if (fleetError) failures.push({ step: 'fleet', error: fleetError });

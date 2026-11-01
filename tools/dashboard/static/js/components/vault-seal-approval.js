@@ -44,8 +44,16 @@ export async function depositWithSignature(url, body, openRoot) {
       // A secret-group event (auto-bwfsh): the persona signs the group record
       // and the ledger event carrying it, in this same unlock.
       const { signedGroupDeposit } = await import('../ceremony/group-event.js');
-      return await signedGroupDeposit(receipt.sign_group, (await unlock()).seed,
+      const group = receipt.sign_group;
+      const appended = await signedGroupDeposit(group, (await unlock()).seed,
         { post: groupBody => request(url, groupBody) });
+      if (group.op === 'add') {
+        // A group add wraps the newcomer into the group's secured layer in the
+        // same unlock (auto-189ri, §7.2 flow 9); else a member's next unlock.
+        const layer = await import('../ceremony/secured-layer.js');
+        await layer.reconcileAudiences({ seed: (await unlock()).seed, org: group.org }).catch(() => null);
+      }
+      return appended;
     }
     if (!receipt.sign) return receipt;
     const { signPersonaRecord } = await import('../ceremony/persona-write.js');

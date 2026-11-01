@@ -425,7 +425,7 @@
       + '<p>' + esc(authority) + ' Whoever opens the link can ask to join; you approve each request before they become a member.</p>'
       + '<div class="mem-form" style="margin-bottom:.6rem">'
       + '<label for="mem-label" style="margin-top:0">Name this invitation</label>'
-      + '<input id="mem-label" type="text" maxlength="80" data-mint-label value="' + esc(this.mintLabel) + '" placeholder="Dean\'s invite">'
+      + '<input id="mem-label" type="text" maxlength="80" data-mint-label value="' + esc(this.mintLabel) + '" placeholder="Rowan\'s invite">'
       + '</div>';
     if (roles.length > 1) {
       var current = this.mintRole;
@@ -1204,6 +1204,13 @@
             admitted.checkpoint = { action: 'refused', reason: (error && error.message) || String(error) };
             return admitted;
           });
+        }).then(function (admitted) {
+          // In this same unlock, wrap the newcomer into the secured layer of
+          // every audience I belong to (auto-189ri, §7.2 flow 5). If it does
+          // not complete, a member's next unlock does it (§5.5).
+          return import('./ceremony/secured-layer.js').then(function (layer) {
+            return layer.reconcileAudiences({ seed: opened.seed, org: self.slug });
+          }).then(function () { return admitted; }, function () { return admitted; });
         });
       });
     }).then(function (result) {
