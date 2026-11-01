@@ -52,7 +52,8 @@ def register_vault_for_unlock(
         for state_id, secret in dict(generation_keys).items():
             cache.add(state_id, secret)
 
-    register_key_holder(cache, organization_kem_provider=organization_kem_provider)
+    register_key_holder(cache, organization_kem_provider=organization_kem_provider,
+                        org_ledger_provider=org_ledger_provider)
     register_vault_sealer(
         cache,
         author_provider,

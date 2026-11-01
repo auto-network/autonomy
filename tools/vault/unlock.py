@@ -48,13 +48,17 @@ def current_recovery_credentials(frontier, key_control, ancestry) -> tuple:
     return tuple(result)
 
 
-def recover_organization_generations(genesis_id, kem_keys, key_control, cache) -> int:
+def recover_organization_generations(genesis_id, kem_keys, key_control, cache, ledger) -> int:
     """Merge openable, unheld states into the existing cache; no record writes.
 
     Shared by sign-in and subsequent holder/restore integration. Failed opens
     are not cached, so another key or a later synchronized grant may succeed.
     ``kem_keys`` maps credential IDs to private keys; try only addressed grants.
+    ``ledger`` is ``(fold_at, authority_ancestry)``: a grant is opened only
+    when its generation and the grant itself pass the acceptance the write
+    side runs, so a member made the key and a member granted it (N10).
     """
+    fold_at, authority_ancestry = ledger
     descriptors = {sid: state for sid, state in key_control.states.items()
                    if state.genesis_id == genesis_id}
     grants = key_control.accepted_grants()
@@ -66,11 +70,34 @@ def recover_organization_generations(genesis_id, kem_keys, key_control, cache) -
             if (sid in held or sid not in descriptors
                     or grant.recipient_kem_key_id != key_id):
                 continue
+            if not _admissible(grant, descriptors[sid], key_control, fold_at, authority_ancestry):
+                continue
             for state_id, secret in open_generation_keys(private, (grant,), descriptors).items():
                 cache.add(state_id, secret)
                 held.add(state_id)
                 recovered += 1
     return recovered
+
+
+def _admissible(grant, descriptor, key_control, fold_at, authority_ancestry) -> bool:
+    """Whether acceptance admits *descriptor* and *grant*: rows that arrive
+    by fleet sync are stored without it."""
+    from tools.network.storagekit import acceptance
+
+    credential = key_control.get_credential(grant.recipient_kem_key_id)
+    try:
+        if credential is None:
+            credential = next(
+                member.kem_credential
+                for member in fold_at(grant.authority_heads).members.values()
+                if member.kem_credential is not None
+                and member.kem_credential.kem_key_id == grant.recipient_kem_key_id
+            )
+        acceptance.accept_state(descriptor, fold_at, authority_ancestry)
+        acceptance.accept_grant(grant, fold_at, authority_ancestry, credential, descriptor)
+    except Exception:
+        return False
+    return True
 
 
 def open_generation_keys(

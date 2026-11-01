@@ -22,8 +22,12 @@ def test_provider_is_live_personal_home_isolated_and_opened_states_are_not_repea
     def provider(genesis):
         provider_calls.append(genesis)
         return keys.get(genesis, {})
+    # This test is about the holder's wiring; acceptance has its own tests.
+    monkeypatch.setattr(unlock, '_admissible', lambda *_: True)
     cache = key_holder.VaultKeyCache()
-    holder = key_holder.build_key_holder(cache, organization_kem_provider=provider)
+    holder = key_holder.build_key_holder(
+        cache, organization_kem_provider=provider,
+        org_ledger_provider=lambda _org: (None, None, None))
     holder(set_id='org-set', org='local-slug')
     assert not cache.secrets
     keys[descriptor.genesis_id] = {grant.recipient_kem_key_id: private}

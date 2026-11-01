@@ -215,8 +215,11 @@ def test_shared_recovery_skips_held_states_and_does_not_cache_failed_opens(monke
         calls.append((private, sid))
         return {sid: b"n" * 32} if private == "good" else {}
     monkeypatch.setattr(unlock, "open_generation_keys", opens)
-    assert recover_organization_generations("org", {"ours": "bad"}, store, cache) == 0
-    assert recover_organization_generations("org", {"ours": "good"}, store, cache) == 1
-    assert recover_organization_generations("org", {"ours": "good"}, store, cache) == 0
+    # Skipping and caching are under test here; acceptance has its own tests.
+    monkeypatch.setattr(unlock, "_admissible", lambda *_: True)
+    ledger = (None, None)
+    assert recover_organization_generations("org", {"ours": "bad"}, store, cache, ledger) == 0
+    assert recover_organization_generations("org", {"ours": "good"}, store, cache, ledger) == 1
+    assert recover_organization_generations("org", {"ours": "good"}, store, cache, ledger) == 0
     assert calls == [("bad", "new"), ("bad", "new"), ("good", "new")]
     assert cache.secrets == {"held": b"h" * 32, "new": b"n" * 32}

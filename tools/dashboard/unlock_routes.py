@@ -1377,9 +1377,12 @@ def _accept_organization_kem_key(item: dict) -> int:
     # Same process-lifetime custody as the personal KEM, not a vaulted Setting.
     held = _VAULT_CACHE.setdefault("organization_kem_keys", {})
     held.setdefault(context["genesis_id"], {})[credential["kem_key_id"]] = private
+    ledger = _fold_for(org)
+    if ledger is None:
+        raise ValueError("organization ledger is not founded")
     with KeyControlStore(vault_db_path_for(org)) as key_control:
         recovered = recover_organization_generations(context["genesis_id"], {credential["kem_key_id"]: private},
-                                                     key_control, _VAULT_CACHE["cache"])
+                                                     key_control, _VAULT_CACHE["cache"], ledger[1:])
     # Crib §15 repair: a holder's sign-in provisions members admission missed.
     provision_organization_members(org)
     return recovered
@@ -1866,9 +1869,12 @@ def _restore_organization_kem_keys(raw):
                 genesis = ledger.ledger.genesis_id
             if genesis not in held:
                 continue
+            ledger = _fold_for(ref.slug)
+            if ledger is None:
+                continue
             with KeyControlStore(vault_db_path_for(ref.slug)) as key_control:
                 recover_organization_generations(genesis, held[genesis], key_control,
-                                                _VAULT_CACHE["cache"])
+                                                _VAULT_CACHE["cache"], ledger[1:])
         except Exception:
             logger.warning("organization grant restore unavailable for %s", ref.slug)
 

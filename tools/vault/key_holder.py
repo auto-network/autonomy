@@ -86,7 +86,9 @@ def _scoped_db(set_id: str, org: "str | None"):
     return vault_db_path_for(None if home == "personal" else org)
 
 
-def build_key_holder(cache, *, organization_kem_provider=None) -> Callable[..., settings_ops.VaultKeyControl]:
+def build_key_holder(
+    cache, *, organization_kem_provider=None, org_ledger_provider=None,
+) -> Callable[..., settings_ops.VaultKeyControl]:
     """Return the holder callable ``settings_ops`` invokes on an audited read.
 
     No store paths. The content and key-control records are read from the SAME
@@ -103,11 +105,15 @@ def build_key_holder(cache, *, organization_kem_provider=None) -> Callable[..., 
         db = _scoped_db(set_id, org)
         with KeyControlStore(db) as key_control:
             from tools.graph import schemas
-            if org and schemas.declared_home(set_id) != "personal" and organization_kem_provider:
+            ledger = (org_ledger_provider(org) if org and organization_kem_provider
+                      and org_ledger_provider else None)
+            if ledger is not None and schemas.declared_home(set_id) != "personal":
                 from tools.vault.unlock import recover_organization_generations
+                _frontier, fold_at, authority_ancestry = ledger
                 for genesis in {state.genesis_id for state in key_control.states.values()}:
                     recover_organization_generations(genesis, organization_kem_provider(genesis),
-                                                     key_control, cache)
+                                                     key_control, cache,
+                                                     (fold_at, authority_ancestry))
             holdings = Holdings(
                 secrets=cache.secrets,
                 descriptors=key_control.states,
@@ -120,13 +126,16 @@ def build_key_holder(cache, *, organization_kem_provider=None) -> Callable[..., 
     return holder
 
 
-def register_key_holder(cache, *, organization_kem_provider=None) -> Callable[..., settings_ops.VaultKeyControl]:
+def register_key_holder(
+    cache, *, organization_kem_provider=None, org_ledger_provider=None,
+) -> Callable[..., settings_ops.VaultKeyControl]:
     """Build the holder and install it as the process's vault key holder.
 
     Call once per process. The cache may be empty at registration and filled at
     unlock — the holder reads it live, so a read before the first unlock fails
     closed with empty holdings rather than a missing-holder error.
     """
-    holder = build_key_holder(cache, organization_kem_provider=organization_kem_provider)
+    holder = build_key_holder(cache, organization_kem_provider=organization_kem_provider,
+                              org_ledger_provider=org_ledger_provider)
     settings_ops.set_vault_key_holder(holder)
     return holder
