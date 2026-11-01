@@ -335,7 +335,6 @@ class VaultNameInOtherTier(ValueError):
     --retier``, which removes the other tier's row first."""
 
     def __init__(self, set_id: str, key: str, other_set_id: str):
-        self.set_id, self.key, self.other_set_id = set_id, key, other_set_id
         super().__init__(
             f"{key!r} already exists in {other_set_id}; one name lives in one "
             f"vault tier, so it cannot also be written to {set_id}"
@@ -349,24 +348,14 @@ _OTHER_VAULT_TIER = {
 }
 
 
-def _refuse_name_in_other_tier(set_id: str, key: str, org: "str | None") -> None:
+def _refuse_name_in_other_tier(
+    set_id: str, schema_revision: int, key: str, org: "str | None",
+) -> None:
     """Raise :class:`VaultNameInOtherTier` when *key* is live in the other
     vault tier. *key* is the routed key (``<org>:name`` for an org caller), so
     the probe reads exactly the row the other tier holds for that name."""
     other = _OTHER_VAULT_TIER.get(set_id)
-    if other is None:
-        return
-    db = _open_read(org, other)
-    try:
-        row = db.conn.execute(
-            "SELECT 1 FROM settings WHERE set_id = ? AND key = ? "
-            "  AND supersedes IS NULL AND excludes IS NULL AND NOT deprecated "
-            "LIMIT 1",
-            (other, key),
-        ).fetchone()
-    finally:
-        db.close()
-    if row is not None:
+    if other is not None and _existing_base_id(other, int(schema_revision), key, org):
         raise VaultNameInOtherTier(set_id, key, other)
 
 
@@ -3095,7 +3084,7 @@ def prepare_persona_write(
     stored_payload = payload
     vault_tier = schemas.declared_vault_tier(set_id)
     if vault_tier is not None:
-        _refuse_name_in_other_tier(set_id, key, org)
+        _refuse_name_in_other_tier(set_id, schema_revision, key, org)
         stored_payload = _seal_vault_payload(
             set_id=set_id, schema_revision=schema_revision, key=key,
             setting_id=sid, payload=payload, tier=vault_tier, org=org,
@@ -3224,7 +3213,7 @@ def add_setting(
     stored_payload = payload
     vault_tier = schemas.declared_vault_tier(set_id)
     if vault_tier is not None:
-        _refuse_name_in_other_tier(set_id, key, org)
+        _refuse_name_in_other_tier(set_id, schema_revision, key, org)
         # Before the insert, and with the row id already chosen: the revision
         # identifier is derived from it, so the object and the row that names
         # it are one write or neither.
