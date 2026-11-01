@@ -36,6 +36,7 @@ def design_client(tmp_path, monkeypatch):
     from tools.dashboard import server
 
     monkeypatch.setattr(design_db, "DB_PATH", tmp_path / "experiments.db")
+    monkeypatch.setattr(design_db, "_initialized", False)  # re-init at tmp path
     monkeypatch.setattr(server.event_bus, "broadcast", AsyncMock())
     app = Starlette(
         routes=[Route("/api/design", server.api_design_create, methods=["POST"])],
