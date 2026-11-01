@@ -71,7 +71,7 @@ from tools.graph.schemas.org_capability_primer import (
     resolve_markdown as resolve_capability_primer_markdown,
     resolve_order as resolve_capability_primer_order,
 )
-from tools.graph.settings_ops import ResolvedSetting
+from tools.graph.settings_ops import ResolvedSetting, read_owned_set
 from tools.graph.capability_chain import (
     CapabilityChainIssue,
     validate_capability_chain,
@@ -780,7 +780,7 @@ def _visible_then_own(set_id: str, org: str | None) -> tuple:
     state; reading the own rows second lets the caller apply them over it."""
     return (
         ops.read_set(set_id, org=org).members,
-        ops.read_set(set_id, org=org, peers=[]).members,
+        read_owned_set(set_id, org=org).members,
     )
 
 
