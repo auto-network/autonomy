@@ -438,7 +438,7 @@ def row_matches_destination(setting_id: str, destination: Mapping[str, Any]) -> 
     proof of deposit. Nothing is decrypted.
     """
     layers = settings_ops.layers_for(
-        destination["set_id"], destination["key"], org=None,
+        destination["set_id"], destination["key"], org=destination.get("org"),
     )
     base = layers.get("base")
     candidates = []
@@ -466,7 +466,7 @@ def _validate_decision(
     if not isinstance(setting_id, str) or not _SETTING_ID_RE.fullmatch(setting_id):
         raise ValueError("vault_seal setting_id is malformed")
     destination = frozen_destination(request_payload)
-    if destination["org"] is None and not row_matches_destination(setting_id, destination):
+    if not row_matches_destination(setting_id, destination):
         raise ValueError("the named row is not a deposit at the frozen destination")
     return {
         "setting_id": setting_id,

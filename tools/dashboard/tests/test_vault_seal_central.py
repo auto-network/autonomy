@@ -940,6 +940,12 @@ def test_an_organization_scope_deposit_lands_in_the_organization_store(
     personal = settings_ops.layers_for(ORG_VAULT_AUDITED_SET_ID, ORG_DEFINITION_NAME, org=None)
     assert not personal.get("base")
 
+    # A row from another organization destination is not proof of THIS deposit.
+    other = ops.add_setting(ORG_VAULT_AUDITED_SET_ID, VAULT_CREDENTIAL_REVISION,
+                            "org.other", {"value": "irrelevant"}, org="autonomy")
+    with pytest.raises(ApprovalServiceError, match="invalid_decision"):
+        approvals.decide(approval_id, _actor(), outcome="granted",
+                         decision={"setting_id": other})
     # The grant is accepted against the organization destination it froze.
     resolution = approvals.decide(
         approval_id, _actor(), outcome="granted", decision={"setting_id": setting_id})
