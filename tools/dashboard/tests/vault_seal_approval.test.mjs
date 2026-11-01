@@ -276,7 +276,8 @@ test('an organization secured deposit ensures the audience\'s secured layer befo
     if(url==='/api/attention/items/central-vault-seal-1')return {ok:true,status:200,json:async()=>({review:{application_result:{approved:true,execution:{ok:true,setting_id:'row-1'}}}})};
     throw new Error('unexpected '+url);
   };
-  const ceremony={openRoot:async()=>{unlocks++;return {seed:new Uint8Array(32).fill(7)};}};
+  const seeds=[];
+  const ceremony={openRoot:async()=>{unlocks++;const seed=new Uint8Array(32).fill(7);seeds.push(seed);return {seed};}};
   dialog=await openVaultSealApproval({...item(),safeReview:{...item().safeReview,name:'scale.ssh',key:'scale.ssh',
     tier:'secured',org:'acme',audience_id:genesis}},{onResolved(){resolved++},onClose(){closed++},items:[],ceremony});
   q('#secret-value').value='ssh-key';q('#secret-value').dispatchEvent(new window.Event('input'));
@@ -286,4 +287,22 @@ test('an organization secured deposit ensures the audience\'s secured layer befo
   const deposit=order.findIndex(o=>o.startsWith('POST /api/vault/deposit/'));
   assert.ok(state>=0&&state<deposit,'the secured layer is ensured before the value is sent');
   assert.equal(unlocks,1);
+  assert.ok(seeds[0].every(b=>b===0),'the root seed is zeroed after the deposit');
+});
+test('a failed secured-layer step still zeroes the root seed (auto-r2lpw.10)',async()=>{
+  const seeds=[];
+  global.fetch=async(url,options)=>{
+    calls.push([url,options?.method||'GET']);
+    if(url==='/api/vault/secured-layer?org=acme')return {ok:false,status:500,json:async()=>({error:'ledger unavailable'})};
+    throw new Error('unexpected '+url);
+  };
+  const ceremony={openRoot:async()=>{const seed=new Uint8Array(32).fill(7);seeds.push(seed);return {seed};}};
+  dialog=await openVaultSealApproval({...item(),safeReview:{...item().safeReview,name:'scale.ssh',key:'scale.ssh',
+    tier:'secured',org:'acme',audience_id:'c'.repeat(64)}},{onResolved(){resolved++},onClose(){closed++},items:[],ceremony});
+  q('#secret-value').value='ssh-key';q('#secret-value').dispatchEvent(new window.Event('input'));
+  q('#primary').click();
+  await until(()=>(q('#error')?.textContent||q('#result-title')?.textContent||'').length>0);
+  assert.ok(!calls.some(([url])=>url.startsWith('/api/vault/deposit/')),'nothing was deposited');
+  assert.equal(seeds.length,1);
+  assert.ok(seeds[0].every(b=>b===0),'the root seed is zeroed after the failure');
 });

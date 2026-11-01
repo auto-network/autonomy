@@ -3065,6 +3065,8 @@ class PendingPersonaWrite:
     org: "str | None"
     setting_id: str
     record: dict
+    #: The secret group the payload was sealed for (auto-r2lpw.10), or None.
+    group_id: "str | None" = None
 
 
 def _persona_authority(db, org: "str | None", set_id: str, key: str) -> tuple:
@@ -3142,7 +3144,7 @@ def prepare_persona_write(
         payload=stored_payload, signed_at=int(_now_ms()),
         signing_key=signing_key, witness=witness,
     )
-    return PendingPersonaWrite(org=org, setting_id=sid, record=record)
+    return PendingPersonaWrite(org=org, setting_id=sid, record=record, group_id=vault_group_id)
 
 
 def commit_persona_write(pending: PendingPersonaWrite, signature: str) -> str:

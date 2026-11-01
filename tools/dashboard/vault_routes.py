@@ -593,15 +593,24 @@ def _raise_persona_signature(principal, operator_org, name: str, args: tuple,
     in Central, through the ``vault_seal`` approval, after a root unlock."""
     from tools.dashboard import vault_seal_central
 
+    from tools.vault.key_sealer import VaultSealerNotReady
+
     try:
         pending = settings_ops.prepare_persona_write(*args, **kwargs)
     except settings_ops.VaultNameInOtherTier as exc:
         return JSONResponse({"error": str(exc)}, status_code=409)
     except settings_ops.SettingsSignerRefused as refused:
         return _signer_refused_response(refused)
+    except VaultSealerNotReady as exc:
+        # An organization audience with no secured layer yet: refused with the
+        # remedy (coordinator ruling A, pending the operator's answer).
+        return JSONResponse({"error": str(exc)}, status_code=409)
     from tools.dashboard.approval_http_bridge import ApprovalHttpBridgeError
 
-    existing = (None if destination is not None
+    # A replacement is a replacement in either store: probe where the row is.
+    existing = (settings_ops._existing_base_id(args[0], args[1], pending.record["key"],
+                                               destination["org"])
+                if destination is not None
                 else vault_seal_central.existing_row_id(args[0], pending.record["key"]))
     try:
         approval_id = vault_seal_central.request_persona_signature(
@@ -658,8 +667,9 @@ def _persona_deposit(approval_id: str, destination, signature) -> JSONResponse:
     """The record awaiting this approval's persona signature, or (given the
     signature) the row stored with it."""
     pending = _PERSONA_WRITES.get(approval_id)
-    if pending is None or (pending.record["set_id"], pending.record["key"]) != (
-            destination["set_id"], destination["key"]):
+    if pending is None or (pending.org, pending.record["set_id"], pending.record["key"],
+                           pending.group_id) != (destination["org"], destination["set_id"],
+                                                 destination["key"], destination["group_id"]):
         return JSONResponse(
             {"error": "no write is waiting for a signature on this request; deposit again"},
             status_code=409,
