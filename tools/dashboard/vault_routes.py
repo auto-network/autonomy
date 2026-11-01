@@ -928,7 +928,7 @@ async def share_vault_credential(request: Request):
         # receive the secret (auto-r2lpw.12).
         setting_id = settings_ops.write_by_key(
             set_id, source.stored_revision, name, dict(payload), org=to_org,
-            vault_access=getattr(source, "vault_access", None),
+            vault_access=source.vault_access,
         )
     except settings_ops.VaultNameInOtherTier as exc:
         return JSONResponse({"error": str(exc)}, status_code=409)

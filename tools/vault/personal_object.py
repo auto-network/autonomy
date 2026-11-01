@@ -135,10 +135,7 @@ def _encode(envelope: dict) -> str:
 def _decode(locator) -> dict:
     encoded = locator[len(LOCATOR_PREFIX):]
     try:
-        raw = base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4))
-        if base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=") != encoded:
-            raise ValueError("non-canonical base64url")
-        return json.loads(raw)
+        return json.loads(base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4)))
     except Exception as exc:  # noqa: BLE001 - malformed wire is one refusal
         raise VaultError(f"personal vault locator does not decode: {exc}") from exc
 

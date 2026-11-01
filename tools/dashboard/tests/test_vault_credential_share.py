@@ -17,7 +17,7 @@ SRC = "blindhash"
 
 def _member(key, value=None, vault_error=None):
     return SimpleNamespace(key=key, payload={"value": value} if value else {}, vault_error=vault_error,
-                           stored_revision=1)
+                           stored_revision=1, vault_access=None)
 
 
 def _client(monkeypatch, principal, *, members=(), existing=None, written=None):

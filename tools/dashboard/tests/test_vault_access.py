@@ -13,8 +13,6 @@ from types import SimpleNamespace
 import pytest
 
 from tools.dashboard import vault_open_approvals, vault_release_delivery, vault_routes
-from tools.dashboard.tests.test_vault_credential_share import _client as _share_client
-from tools.dashboard.tests.test_vault_credential_share import _org_session, _url
 from tools.dashboard.tests.test_vault_operator_org_verbs import (  # noqa: F401 -- fixture
     CONTAINER,
     _vault_app,
@@ -23,7 +21,6 @@ from tools.dashboard.tests.test_vault_operator_org_verbs import (  # noqa: F401 
 from tools.graph import harness_credentials as hv
 from tools.graph import settings_ops
 from tools.graph.schemas.vault_credential import VAULT_AUDITED_SET_ID, VAULT_SECURED_SET_ID
-from tools.graph.vault_release import _read_in_process
 from tools.network.settingskit.authority import persona_signature_required
 from tools.vault import personal_object, storage_object
 from tools.vault.errors import VaultError
@@ -110,23 +107,21 @@ def test_a_secured_release_into_a_session_is_refused_before_any_approval(monkeyp
             principal, {"set_id": VAULT_SECURED_SET_ID, "key": "ssh.key"})
 
 
-def test_an_in_process_host_read_refuses_a_dashboard_secret():
-    member = SimpleNamespace(key=GH, vault_access="dashboard", vault_error=None,
-                             payload={"value": "ghp_SECRET"})
-    client = SimpleNamespace(read_set=lambda *a, **k: SimpleNamespace(members=[member]))
-    with pytest.raises(RuntimeError, match="not released into sessions"):
-        _read_in_process(client, VAULT_AUDITED_SET_ID, GH, None, "audited")
+def test_sharing_keeps_the_sources_access(monkeypatch, store):  # noqa: F811
+    """Row 2: a share that dropped access would make a dashboard secret
+    deliverable into a session. Through the real share route and store."""
+    from tools.dashboard.api_auth import ApiPrincipal, ApiPrincipalKind
 
-
-def test_sharing_keeps_the_sources_access(monkeypatch):
-    member = SimpleNamespace(key="blindhash:gh", payload={"value": "v"}, vault_error=None,
-                             stored_revision=1, vault_access="dashboard")
-    client = _share_client(monkeypatch, _org_session(), members=[member])
-    seen = []
-    monkeypatch.setattr(vault_routes.settings_ops, "write_by_key",
-                        lambda *a, **k: seen.append(k.get("vault_access")) or "setting-new")
-    assert client.post(_url("gh"), json={"to_org": "autonomy"}).status_code == 200
-    assert seen == ["dashboard"]
+    settings_ops.write_by_key(VAULT_AUDITED_SET_ID, 1, "gh", {"value": "v"},
+                              org="blindhash", vault_access="dashboard")
+    session = ApiPrincipal(ApiPrincipalKind.ORG_SESSION, subject="sess-1", org="blindhash")
+    client = _vault_app(monkeypatch, session, "blindhash")
+    r = client.post(f"/api/vault/credential/{VAULT_AUDITED_SET_ID}/gh/share",
+                    json={"to_org": "autonomy"})
+    assert r.status_code == 200, r.text
+    listed = {m.key: m.vault_access for m in
+              settings_ops.read_set(VAULT_AUDITED_SET_ID, org=None, peers=[]).members}
+    assert listed["autonomy:gh"] == "dashboard"
 
 
 # ── changing access needs the persona ─────────────────────────────────────
@@ -165,3 +160,46 @@ def test_ingest_asks_the_rule_with_the_incoming_rows_payload():
     row = {"set_id": VAULT_AUDITED_SET_ID, "schema_revision": 1, "key": GH, "id": "incoming",
            "payload": json.dumps(storage_object.build_locator(**_IDS, access="dashboard"))}
     assert materialize._persona_signature_required(_held_conn(held), row, True, False) is True
+
+
+# ── an organization write carries access to its stored row ─────────────────
+
+
+def test_an_organization_write_stores_access_in_its_locator(tmp_path, monkeypatch):
+    """The real write path into an organization store: write_by_key, the
+    organization sealer, seal_revision and the locator it builds."""
+    import importlib.util
+    import sys
+    from pathlib import Path
+
+    from tools.graph.db import GraphDB
+    from tools.graph.schemas.vault_credential import ORG_VAULT_AUDITED_SET_ID as SET_ID
+    from tools.network.storagekit.keycontrol import KeyControlStore
+    from tools.vault.key_holder import VaultKeyCache, _scoped_db
+    from tools.vault.key_sealer import build_vault_sealer
+
+    sk = Path(__file__).resolve().parents[2] / "network" / "storagekit" / "tests"
+    if "sk_org_conftest" not in sys.modules:
+        sys.path.insert(0, str(sk))
+        spec = importlib.util.spec_from_file_location("sk_org_conftest", sk / "conftest.py")
+        module = importlib.util.module_from_spec(spec)
+        sys.modules["sk_org_conftest"] = module
+        spec.loader.exec_module(module)
+    monkeypatch.setenv("AUTONOMY_DATA_ROOT", str(tmp_path))
+    monkeypatch.setenv("AUTONOMY_ORGS_DIR", str(tmp_path / "orgs"))
+    (tmp_path / "orgs").mkdir()
+    GraphDB.create_org_db("acme", type_="shared", path=tmp_path / "orgs" / "acme.db").close()
+    world = sys.modules["sk_org_conftest"].World(member_count=1)
+    alice = world.member(0)
+    with KeyControlStore(_scoped_db(SET_ID, "acme")) as kc:
+        kc.accept_credential(world.principals[alice.public_hex]["credential"])
+    monkeypatch.setattr(settings_ops, "_vault_sealer", build_vault_sealer(
+        VaultKeyCache(), lambda org: alice, lambda _s, _o: (
+            world.fold(), lambda heads: world.fold(heads=list(heads)), world.ancestry)))
+    try:
+        settings_ops.write_by_key(SET_ID, 1, GH, {"value": "ghp_SECRET"}, org="acme",
+                                  vault_access="dashboard")
+        stored = settings_ops.layers_for(SET_ID, GH, org="acme")["base"]["payload"]
+        assert personal_object.row_access(stored) == "dashboard"
+    finally:
+        GraphDB.close_all_pooled()

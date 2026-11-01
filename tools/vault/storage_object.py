@@ -110,18 +110,19 @@ _LOCATOR_FIELDS = frozenset(
 )
 
 #: Who may receive a secret (graph://52d41773-fb9 §5.9, auto-r2lpw.12): only
-#: the member's dashboard, sessions, or both. The registry's enum, extensible.
+#: the member's dashboard, sessions, or both -- the registry's one enum.
 #: A row that names none is ``all``: a code default every existing row hits.
-ACCESS_VALUES = ("dashboard", "session", "all")
 DEFAULT_ACCESS = "all"
 #: The one value a session is refused.
 DASHBOARD_ONLY = "dashboard"
 
 
 def check_access(access) -> str:
-    """``access`` if it is one of :data:`ACCESS_VALUES`, else a refusal."""
-    if access not in ACCESS_VALUES:
-        raise VaultError(f"vault access must be one of {list(ACCESS_VALUES)}, got {access!r}")
+    """``access`` if it is one of the registry's ``ACCESS`` values, else a refusal."""
+    from tools.graph.schemas.vault_definition import ACCESS
+
+    if access not in ACCESS:
+        raise VaultError(f"vault access must be one of {ACCESS}, got {access!r}")
     return access
 
 
