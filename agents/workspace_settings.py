@@ -763,23 +763,35 @@ def _read_capability_impls(*, org: str | None) -> dict[str, dict]:
     """
     if get_schema(CAPABILITY_IMPL_SET_ID, CAPABILITY_IMPL_REVISION) is None:
         return {}
-    members = ops.read_set(CAPABILITY_IMPL_SET_ID, org=org).members
     out: dict[str, dict] = {}
-    for m in members:
-        name = m.payload.get("name")
-        if isinstance(name, str):
-            out[name] = m.payload
+    # A row counts only at the key it names, and the reading org's own rows
+    # are read last so they win over any peer's, whatever its state (E5).
+    for members in _visible_then_own(CAPABILITY_IMPL_SET_ID, org):
+        for m in members:
+            name = m.payload.get("name")
+            if isinstance(name, str) and name == m.key:
+                out[name] = m.payload
     return out
+
+
+def _visible_then_own(set_id: str, org: str | None) -> tuple:
+    """Members visible to *org* (peers included), then *org*'s own members.
+    A peer row at the same key wins the cross-org read by publication
+    state; reading the own rows second lets the caller apply them over it."""
+    return (
+        ops.read_set(set_id, org=org).members,
+        ops.read_set(set_id, org=org, peers=[]).members,
+    )
 
 
 def _read_capability_contracts(*, org: str | None) -> dict[str, dict]:
     """Return visible capability contracts keyed by their stable name."""
     if get_schema(CAPABILITY_CONTRACT_SET_ID, CAPABILITY_CONTRACT_REVISION) is None:
         return {}
-    return {
-        member.key: member.payload
-        for member in ops.read_set(CAPABILITY_CONTRACT_SET_ID, org=org).members
-    }
+    out: dict[str, dict] = {}
+    for members in _visible_then_own(CAPABILITY_CONTRACT_SET_ID, org):  # own rows win (E6)
+        out.update((member.key, member.payload) for member in members)
+    return out
 
 
 def _materialize_tool_target(payload: Any) -> CapabilityToolTarget | None:
