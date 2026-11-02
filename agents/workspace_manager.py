@@ -907,6 +907,36 @@ def _repo_identity(url: str) -> tuple[str, str] | str:
         return str(Path(url).resolve())
 
 
+def _enable_worktree_config(worktree: Path) -> None:
+    """Turn on ``extensions.worktreeConfig`` for the worktree's managed clone.
+
+    With the extension on, a bare clone's shared ``core.bare true`` applies
+    to every linked worktree too, and each refuses to run ("must be run in a
+    work tree"). As git-worktree(1) directs, it moves to the main worktree's
+    ``config.worktree`` first. Idempotent.
+    """
+    common = Path(_run_git(
+        ["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        cwd=worktree, timeout=15,
+    ).strip())
+    rc, out, _ = _git_output(
+        ["config", "--file", "config", "--get", "extensions.worktreeConfig"],
+        common,
+    )
+    if rc == 0 and out.strip().lower() == "true":
+        return
+    rc, out, _ = _git_output(
+        ["config", "--file", "config", "--get", "core.bare"], common,
+    )
+    if rc == 0 and out.strip().lower() == "true":
+        _run_git(["config", "--file", "config.worktree", "core.bare", "true"],
+                 cwd=common, timeout=15)
+        _run_git(["config", "--file", "config", "--unset", "core.bare"],
+                 cwd=common, timeout=15)
+    _run_git(["config", "--file", "config", "extensions.worktreeConfig", "true"],
+             cwd=common, timeout=15)
+
+
 COMMIT_SIGN_SHIM = os.environ.get("COMMIT_SIGN_SHIM", "/usr/local/bin/commit-sign-shim")
 
 
@@ -937,8 +967,13 @@ def configure_commit_signing(
         payload = resolved.payload or {}
         # Read by the commit-msg hook: a policy may forbid the
         # Autonomy-Provenance trailer (author_policy.provenance_trailer false).
+        # Written per worktree: workspaces with different policies share one
+        # managed clone, and a plain ``git config`` here would set it for all
+        # of them (auto-61ii2). The shared value stays as the fallback for
+        # worktrees set up before this.
         author = payload.get("author_policy") or {}
-        _run_git(["config", "autonomy.provenance.trailer",
+        _enable_worktree_config(worktree)
+        _run_git(["config", "--worktree", "autonomy.provenance.trailer",
                   "false" if author.get("provenance_trailer") is False else "true"],
                  cwd=worktree)
         sig_req = str(payload.get("signature_requirement", "none"))

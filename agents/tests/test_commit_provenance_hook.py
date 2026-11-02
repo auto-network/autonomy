@@ -236,3 +236,97 @@ def test_policy_can_forbid_the_provenance_trailer(session_repo):
     body = _commit_file(session_repo, "a", "change a")
     assert "Autonomy-Provenance" not in body
     assert "Signed-off-by: Test <test@local>" in body
+
+
+# ── per-worktree policy on a shared managed clone (auto-61ii2) ─────
+
+@pytest.fixture
+def managed_clone(tmp_path):
+    """A bare managed clone with two session worktrees, as workspace setup
+    builds them."""
+    seed = tmp_path / "seed"
+    seed.mkdir()
+    _git(seed, "init", "-q", "-b", "master")
+    _git(seed, "-c", "user.name=T", "-c", "user.email=t@l",
+         "commit", "-q", "--allow-empty", "-m", "init")
+    clone = tmp_path / "clone.git"
+    _git(tmp_path, "clone", "-q", "--bare", str(seed), str(clone))
+    worktrees = {}
+    for name in ("a", "b"):
+        wt = tmp_path / name
+        _git(clone, "worktree", "add", "-q", "-b", f"session/sess-{name}",
+             str(wt), "master")
+        _git(wt, "config", "user.name", "Test")
+        _git(wt, "config", "user.email", "test@local")
+        worktrees[name] = wt
+    return clone, worktrees
+
+
+def _configure(monkeypatch, worktree, trailer):
+    from tools.graph import commit_policy
+
+    class _Resolved:
+        payload = {"author_policy": {"provenance_trailer": trailer}}
+
+    monkeypatch.setattr(
+        commit_policy, "resolve_commit_policy", lambda **_: _Resolved(),
+    )
+    wm.configure_commit_signing(worktree, repo_slug="o/r")
+
+
+@pytest.mark.parametrize("order", [("a", "b"), ("b", "a")])
+def test_workspaces_on_one_clone_keep_their_own_trailer_policy(
+    managed_clone, monkeypatch, order,
+):
+    """Two workspaces mounting one managed clone with opposite trailer
+    policies each get their own behaviour, whichever was set up last."""
+    _, worktrees = managed_clone
+    policy = {"a": False, "b": True}
+    for name in order:
+        _configure(monkeypatch, worktrees[name], policy[name])
+    wm._install_commit_msg_hook(worktrees["a"])
+    assert "Autonomy-Provenance" not in _commit_file(worktrees["a"], "x", "a")
+    assert "Autonomy-Provenance: autonomy://-/sess-b/-" in _commit_file(
+        worktrees["b"], "y", "b",
+    )
+
+
+def test_shared_trailer_value_remains_the_fallback(managed_clone, monkeypatch):
+    """A worktree with no value of its own still reads the clone's shared one."""
+    clone, worktrees = managed_clone
+    _git(clone, "config", "autonomy.provenance.trailer", "false")
+    _configure(monkeypatch, worktrees["a"], True)
+    assert _git(worktrees["a"], "config", "--get",
+                "autonomy.provenance.trailer").strip() == "true"
+    assert _git(worktrees["b"], "config", "--get",
+                "autonomy.provenance.trailer").strip() == "false"
+
+
+def test_worktree_config_leaves_the_managed_clone_usable(
+    managed_clone, monkeypatch, tmp_path,
+):
+    """Enabling per-worktree config keeps the clone bare, its worktrees
+    working, and the dashboard's fetch and bundle paths intact."""
+    clone, worktrees = managed_clone
+    _configure(monkeypatch, worktrees["a"], False)
+    _configure(monkeypatch, worktrees["a"], False)  # idempotent
+    assert _git(clone, "rev-parse", "--is-bare-repository").strip() == "true"
+    for wt in worktrees.values():
+        assert _git(wt, "rev-parse", "--is-inside-work-tree").strip() == "true"
+        _git(wt, "status", "--short")
+        _commit_file(wt, "z", "still commits")
+    other = tmp_path / "other"
+    other.mkdir()
+    _git(other, "init", "-q", "-b", "main")
+    _git(other, "-c", "user.name=T", "-c", "user.email=t@l",
+         "commit", "-q", "--allow-empty", "-m", "remote")
+    remote = tmp_path / "remote.git"
+    _git(tmp_path, "clone", "-q", "--bare", str(other), str(remote))
+    _git(clone, "fetch", "-q", str(remote), "main:refs/remotes/other/main")
+    bundle = tmp_path / "out.bundle"
+    _git(clone, "bundle", "create", str(bundle), "session/sess-a")
+    _git(clone, "bundle", "verify", str(bundle))
+    new = tmp_path / "c"
+    _git(clone, "worktree", "add", "-q", "-b", "session/sess-c", str(new),
+         "master")
+    _git(new, "status", "--short")
