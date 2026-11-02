@@ -3004,6 +3004,11 @@ def _envelope_columns(
     ``record_from_row`` rebuilds at the boundary.
     """
     unsigned = (None, None, None, None, None)
+    # A sealed-tier set (the private-group envelope pool) is never signed: a
+    # signature would name the row's author to every replica, and the
+    # authentication lives inside the envelope (graph://912cc9da-fb3 §2a).
+    if schemas.declared_signer(set_id, int(schema_revision)) == "sealed":
+        return unsigned
     # D8: a value that needs its member present is refused here, before any
     # delegate is consulted, in either store and whatever this process
     # holds. The persona-signed inbound is commit_persona_write.

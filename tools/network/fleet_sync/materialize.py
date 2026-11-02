@@ -313,6 +313,15 @@ def _declared_permanent(row: dict[str, object]) -> bool:
     return schemas.declared_permanent(str(row["set_id"]), int(row["schema_revision"]))
 
 
+def _declared_sealed(row: dict[str, object]) -> bool:
+    """Whether *row*'s set declares ``@signer("sealed")``: its rows are
+    unsigned by design, their authentication inside the envelope
+    (graph://912cc9da-fb3 §2a), so the unsigned refusal never applies."""
+    from tools.graph import schemas
+
+    return schemas.declared_signer(str(row["set_id"]), int(row["schema_revision"])) == "sealed"
+
+
 def _delete(conn: sqlite3.Connection, mutation: Mutation) -> None:
     policy = TABLE_POLICIES[mutation.table]
     if policy.kind in {PolicyKind.IMMUTABLE, PolicyKind.IMMUTABLE_PRUNABLE}:
@@ -692,7 +701,8 @@ ENVELOPE_UNREADABLE_REASON = "settings_envelope_unreadable"
 #: rows no delegate may sign); before that it was off, or a founded store
 #: would have refused the whole pre-migration population. Ledger event
 #: rows are exempt always: they are self-signed in their wire and are what
-#: the fold is built from.
+#: the fold is built from. So are rows of a ``@signer("sealed")`` set (the
+#: private-group envelope pool), authenticated inside their ciphertext.
 REQUIRE_SIGNED_ORG_ROWS = True
 
 
@@ -1039,6 +1049,7 @@ def materialize(
                 elif (
                     table == "settings" and require_signed and genesis is not None
                     and row.get("set_id") != LEDGER_EVENT_SET_ID
+                    and not _declared_sealed(row)
                 ) or tuple(mutation.address) in persona_required:
                     rejected.append((mutation.table, tuple(mutation.address), UNSIGNED_REASON))
                     continue

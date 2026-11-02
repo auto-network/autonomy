@@ -22,12 +22,17 @@ from tools.graph.schemas.fleet_org_roster import (
     FLEET_ORG_ROSTER_SET_ID,
 )
 from tools.graph.schemas.fleet_roster import FLEET_ROSTER_REVISION, FLEET_ROSTER_SET_ID
+from tools.graph.schemas.org_private_envelope import (
+    PRIVATE_ENVELOPE_REVISION,
+    PRIVATE_ENVELOPE_SET_ID,
+)
 from tools.network.fleet_sync.codec import Mutation
 from tools.network.fleet_sync.materialize import PERMANENT_ROW_REASON, materialize
 
 PERMANENT_SETS = [
     (FLEET_ROSTER_SET_ID, FLEET_ROSTER_REVISION),
     (FLEET_ORG_ROSTER_SET_ID, FLEET_ORG_ROSTER_REVISION),
+    (PRIVATE_ENVELOPE_SET_ID, PRIVATE_ENVELOPE_REVISION),   # auto-lx8bh
 ]
 
 

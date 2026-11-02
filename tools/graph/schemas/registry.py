@@ -1194,14 +1194,14 @@ def payload_schema(schema: type | None, payload: Any) -> type | None:
     return union.get(tag) if isinstance(tag, str) else None
 
 
-VALID_SIGNER_TIERS = ("persona", "delegate")
+VALID_SIGNER_TIERS = ("persona", "delegate", "sealed")
 
 
 def signer(tier: str) -> Any:
     """Schema decorator: which key signs this set's ORGANIZATION rows.
 
     Every row in an organization database is signed — that follows the
-    STORE, not the set, and this declaration cannot opt out of it (nor does
+    STORE, not the set, and only ``sealed`` below opts out of it (nor does
     it constrain where the set lives: an org-homed set may still hold the
     operator's own unsigned row in ``personal.db``). What a schema declares
     here is WHICH KEY signs where signing applies:
@@ -1210,6 +1210,12 @@ def signer(tier: str) -> Any:
       therefore requiring an unlock. A value of this set may not be chosen
       with nobody present (D8).
     - ``delegate`` — the attenuated agent delegate, unattended (D7).
+    - ``sealed`` — no key: the row is written UNSIGNED, and organization
+      stores accept it unsigned. Only for a set whose authentication lives
+      inside an opaque payload (the private-group envelope pool,
+      graph://912cc9da-fb3 §2a), where a settings signature would name the
+      row's author to every replica. Ledger event rows are exempt for the
+      same reason, by set id.
 
     ``delegate`` is the common case and the default; the declaration exists
     so choosing PERSONA is deliberate and choosing delegate is at least

@@ -97,7 +97,7 @@ def sign_org_store(org: str, *, apply: bool = True, chunk_rows: int = CHUNK_ROWS
                    pause_s: float = 0.0) -> dict[str, Any]:
     """Sign every unsigned settings row of the founded organization store
     *org* with this process's signer for it. Returns a report:
-    ``{org, founded, unsigned, signed, persona_tier, refused: {reason: n},
+    ``{org, founded, unsigned, signed, persona_tier, sealed_tier, refused: {reason: n},
     no_signer, transactions, seconds}``. With ``apply=False`` nothing is
     written and the report says what would be. *pause_s* sleeps between
     chunks so a concurrent writer gets the file between them.
@@ -111,7 +111,7 @@ def sign_org_store(org: str, *, apply: bool = True, chunk_rows: int = CHUNK_ROWS
 
     started = time.perf_counter()
     report: dict[str, Any] = {
-        "org": org, "founded": False, "unsigned": 0, "signed": 0, "persona_tier": 0,
+        "org": org, "founded": False, "unsigned": 0, "signed": 0, "persona_tier": 0, "sealed_tier": 0,
         "refused": {}, "no_signer": False, "transactions": 0, "apply": bool(apply),
     }
     from pathlib import Path
@@ -154,6 +154,10 @@ def sign_org_store(org: str, *, apply: bool = True, chunk_rows: int = CHUNK_ROWS
                 )
                 if declared_signer(set_id, revision) == "persona":
                     report["persona_tier"] += 1
+                    continue
+                if declared_signer(set_id, revision) == "sealed":
+                    # Unsigned by design: a signature would name the author.
+                    report["sealed_tier"] += 1
                     continue
                 try:
                     stored_payload = json.loads(payload) if isinstance(payload, str) else payload
