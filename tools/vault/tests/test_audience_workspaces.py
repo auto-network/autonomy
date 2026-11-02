@@ -32,6 +32,8 @@ def org(tmp_path, monkeypatch):
 
     monkeypatch.setenv("AUTONOMY_DATA_ROOT", str(tmp_path))
     monkeypatch.setenv("AUTONOMY_ORGS_DIR", str(tmp_path / "orgs"))
+    # Importing the dashboard server opens its log channels: not the checkout's data/.
+    monkeypatch.setenv("DASHBOARD_LOG_DIR", str(tmp_path / "logs"))
     monkeypatch.setattr(settings_ops, "_SIGNER_PROVIDER", None)
     monkeypatch.setattr(settings_ops, "_vault_sealer", None)
     world = LifecycleOrg(tmp_path, monkeypatch)
@@ -139,22 +141,17 @@ def test_a_row_sealed_to_another_audience_in_the_organization_store_is_refused(o
             _save("ws", _workspace(env={"L": f"credential:{ORG}:legacy-token"}), group=group)
 
 
-def test_a_workspace_id_used_by_the_organization_or_another_group_is_refused(org):
-    """R-4: one id names one workspace, refused at save as R-d refuses a
-    definition name held twice."""
-    a, _b, _c, gid = _pair(org)
-    _save("shared", _workspace())
-    with pytest.raises(WorkspaceAudienceRefused, match="organization"):
-        _save("shared", _workspace(), group=gid)
-    _save("crew-only", _workspace(), group=gid)
-    with pytest.raises(WorkspaceAudienceRefused, match="private group"):
-        _save("crew-only", _workspace())
-    other = org.charter_private(a, "wombat-crew", [a])
-    with pytest.raises(WorkspaceAudienceRefused, match="private group"):
-        _save("crew-only", _workspace(), group=other.group_id)
-    # The group's own workspace is replaced in place.
-    _save("crew-only", _workspace(env={"X": "1"}), group=gid)
-    assert _workspaces()["crew-only"].env == {"X": "1"}
+def test_a_definitions_payload_audience_does_not_decide_a_secrets_audience(org):
+    """Placement decides a secret's audience: an organization-homed definition
+    whose payload names a group, with no row stored, is not that group's
+    secret, so an organization workspace may name it (each member's own until
+    a row is stored)."""
+    _a, _b, _c, gid = _pair(org)
+    settings_ops.write_by_key(DEFINITION_SET_ID, 1, "crew-def", {
+        "title": "Crew", "description": "d", "kind": "password", "scope": "organization",
+        "tier": "audited", "audience": gid, "access": "session"}, org=ORG)
+    _save("org-ws", _workspace(env={"T": f"credential:{ORG}:crew-def"}))
+    assert _workspaces()["org-ws"].env == {"T": f"credential:{ORG}:crew-def"}
 
 
 # -- members only --------------------------------------------------------------------
@@ -233,25 +230,23 @@ def test_a_group_secret_for_the_dashboard_only_is_never_delivered(org, warm):
     assert session_launcher._resolve_credential(f"{ORG}:dash-only", group_id=gid) is None
 
 
-def test_an_organization_row_sealed_to_a_group_is_not_read_for_a_launch(org, warm, monkeypatch):
+def test_an_organization_row_sealed_to_a_group_is_not_read_for_a_launch(org, monkeypatch):
     """§2e: the organization search reads only rows whose locator domain is
     the organization's; a row of the store sealed to a group is skipped
-    before it is opened."""
+    before it is opened, though this member (in that group) could open it.
+    A's dashboard holds a real key holder, so the organization's own row
+    opens."""
+    from tools.vault.key_holder import register_key_holder
+
     a, b, _c, _gid = _pair(org)
     public = org.charter(a, "legacy-public", [a, b])
     org.act_as(a)
     org.write_audited("legacy-token", "legacy-value", group=public)
     org.write_audited("org-token", "org-value")
-    from tools.graph import ops
-
-    read = ops.read_set
-    asked = []
-    monkeypatch.setattr(ops, "read_set", lambda set_id, **kw: (
-        asked.append((set_id, kw.get("key_equals"))), read(set_id, **kw))[1])
-    session_launcher._resolve_credential(f"{ORG}:legacy-token")
-    assert (ORG_VAULT_AUDITED_SET_ID, "legacy-token") not in asked
-    session_launcher._resolve_credential(f"{ORG}:org-token")
-    assert (ORG_VAULT_AUDITED_SET_ID, "org-token") in asked
+    monkeypatch.setattr(settings_ops, "_vault_key_holder", settings_ops._vault_key_holder)
+    register_key_holder(org.cache)
+    assert session_launcher._resolve_credential(f"{ORG}:legacy-token") is None
+    assert session_launcher._resolve_credential(f"{ORG}:org-token") == "org-value"
 
 
 # -- the runner refusal -------------------------------------------------------------------

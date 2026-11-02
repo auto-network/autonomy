@@ -678,8 +678,7 @@ def read_private_set(org: "str | None", set_id: str, *, group_id: "str | None" =
 
 
 class WorkspaceAudienceRefused(ValueError):
-    """A workspace names a secret outside its audience, or an id its
-    organization or another private group already uses (R2, R-4)."""
+    """A workspace names a secret outside its audience (R2)."""
 
 
 #: Where an organization's secrets live: a row of each is sealed to one
@@ -711,24 +710,23 @@ def _workspace_credential_names(org: str, payload: dict) -> list:
 
 
 def _secret_audiences(org: str, name: str) -> set:
-    """The audiences secret *name* of *org* is sealed or defined to, as this
-    member sees them: ``"member"``, ``"organization"``, a private group id,
-    or the content domain of a row sealed to any other audience. Empty for
-    a name with no definition and no row, which resolves to each member's
-    own vault (ruling R-2)."""
-    from tools.graph.schemas.vault_definition import read_definition
+    """The audiences the stored rows of secret *name* of *org* are sealed to,
+    as this member sees them: ``"organization"``, a private group id, or the
+    content domain of a row sealed to any other audience. Placement decides
+    (graph://912cc9da-fb3 §2e): a row's locator domain, or the private group
+    it lives in -- never a definition's payload. Launch scoping
+    (session_launcher._resolve_credential) is the backstop for rows written
+    before placement.
+
+    Empty for a name with no stored row: it resolves to each member's own
+    vault, as it does today (_resolve_credential's last candidate is the
+    member's personal row), so it is within every audience. Refusing it
+    would refuse existing workspaces that name a member's own secret (R-2)."""
     from tools.network.ledger.projections import organization_content_domain_id
     from tools.network.settingskit.authority import held_payload
     from tools.vault.storage_object import VaultError, parse_locator
 
     audiences = set()
-    definition = read_definition(org, name)
-    if definition is not None:
-        if definition.get("scope") == "member":
-            audiences.add("member")
-        else:
-            audience = definition.get("audience") or "organization"
-            audiences.add(audience)
     for set_id in _ORG_SECRET_SET_IDS:
         db = _open_read(org, set_id)
         try:
@@ -757,25 +755,18 @@ def workspace_audience_refused(org: "str | None", group_id: "str | None", key: s
     audience *group_id* (None: the organization), or None (graph://912cc9da-fb3
     §2e, R2: "a workspace may only use secrets whose audience includes everyone
     who can launch it"). An organization workspace uses organization and
-    per-member secrets; a group workspace also its own group's. Its id is
-    refused when the organization or another private group this member holds
-    already uses it (R-4)."""
+    per-member secrets; a group workspace also its own group's."""
     if org in (None, "personal", "machine") or not isinstance(payload, dict):
         return None
-    for gid, row in read_private_set(org, _WORKSPACE_SET_ID):
-        if row.key == key and gid != group_id:
-            return f"workspace {key!r} already exists in private group {gid}"
-    if group_id is not None and any(_existing_base_id(_WORKSPACE_SET_ID, rev, key, org)
-                                    for rev in (1, 2)):
-        return f"workspace {key!r} already exists in the organization"
-    allowed = {"member", "organization"} | ({group_id} if group_id else set())
+    allowed = {"organization"} | ({group_id} if group_id else set())
     for where, name in _workspace_credential_names(org, payload):
         outside = _secret_audiences(org, name) - allowed
         if outside:
-            whose = "its group" if group_id else "the organization"
+            uses = ("its group's, the organization's" if group_id
+                    else "the organization's")
             return (f"{where} names {org}:{name}, a secret of another audience "
-                    f"({', '.join(sorted(outside))}); a workspace of {whose} may use only "
-                    f"secrets of {whose}, of the organization, or each member's own")
+                    f"({', '.join(sorted(outside))}); this workspace may use only "
+                    f"{uses} or each member's own secrets")
     return None
 
 

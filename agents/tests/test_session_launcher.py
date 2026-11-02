@@ -3109,7 +3109,7 @@ def test_a_reload_redelivers_a_vault_link_from_the_same_entry(monkeypatch):
 
 def test_a_carried_launch_reads_only_what_was_carried(monkeypatch):
     monkeypatch.setattr(session_launcher, "_resolve_credential",
-                        lambda key, **_: pytest.fail("a carried launch opened this machine's vault"))
+                        lambda key: pytest.fail("a carried launch opened this machine's vault"))
     carried = session_launcher.CarriedCredentials(credentials={"anchore:docker-config": "c"})
     payloads, dests, accounts = session_launcher._vault_link_payloads(
         (DOCKER_LINK,), carried)

@@ -81,24 +81,24 @@ def test_resolve_credential_never_logs_the_value(monkeypatch, caplog):
 # ── _resolve_env_source credential branch ────────────────────────────────────
 
 def test_env_source_credential_routes_and_returns_value(monkeypatch):
-    monkeypatch.setattr(sl, "_resolve_credential", lambda key, **_: "ghp_from_vault")
+    monkeypatch.setattr(sl, "_resolve_credential", lambda key: "ghp_from_vault")
     assert sl._resolve_env_source("GH_TOKEN", "credential:github.token") == "ghp_from_vault"
 
 
 def test_env_source_credential_drops_when_unavailable(monkeypatch):
-    monkeypatch.setattr(sl, "_resolve_credential", lambda key, **_: None)
+    monkeypatch.setattr(sl, "_resolve_credential", lambda key: None)
     assert sl._resolve_env_source("GH_TOKEN", "credential:github.token") is None
 
 
 def test_env_source_credential_empty_key_drops(monkeypatch):
     called = []
-    monkeypatch.setattr(sl, "_resolve_credential", lambda key, **_: called.append(key) or "x")
+    monkeypatch.setattr(sl, "_resolve_credential", lambda key: called.append(key) or "x")
     assert sl._resolve_env_source("GH_TOKEN", "credential:") is None
     assert called == []  # never even attempted a vault read for an empty key
 
 
 def test_env_source_credential_value_never_logged(monkeypatch, caplog):
-    monkeypatch.setattr(sl, "_resolve_credential", lambda key, **_: "ghp_LEAKME")
+    monkeypatch.setattr(sl, "_resolve_credential", lambda key: "ghp_LEAKME")
     with caplog.at_level(logging.DEBUG):
         sl._resolve_env_source("GH_TOKEN", "credential:github.token")
     assert "ghp_LEAKME" not in caplog.text

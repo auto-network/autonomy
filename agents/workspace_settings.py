@@ -1153,8 +1153,9 @@ def _workspaces_in_org(slug: str) -> dict[str, WorkspaceV1]:
     out = _compose_workspaces(members, org=slug, graph_project=slug)
     # A private group's workspaces live inside the group (graph://912cc9da-fb3
     # §2b): only a member's dashboard, holding the group's view, reads them.
-    # A workspace id the organization or another group already uses is
-    # refused at save (R2), so none is shadowed here.
+    # Ids are not refused across audiences, so on a member's dashboard a
+    # group's workspace shadows an organization workspace of the same id (and
+    # a later group, in group-id order, an earlier one's).
     by_group: dict[str, list[ResolvedSetting]] = {}
     for group_id, member in settings_ops.read_private_set(
             slug, WORKSPACE_SET_ID, target_revision=WORKSPACE_REVISION_2):
