@@ -24,8 +24,13 @@ from tools.graph.schemas.vault_credential import ORG_VAULT_AUDITED_SET_ID
 from tools.graph.schemas.vault_definition import SET_ID as DEFINITION_SET_ID, read_definition
 from tools.network.ledger.store import org_ledger_db_path
 from tools.network.settingskit.envelope import build_record, sign_record
+from tools.vault import private_domain
 from tools.vault.private_domain import row_plaintext, stored_form
 from tools.vault.tests.org_vault_harness import ORG, LifecycleOrg
+
+#: Production's accepted-rows destination, kept before the harness replaces
+#: it with one store per simulated dashboard.
+_PRODUCTION_ACCEPTED_CONN = private_domain._accepted_conn
 
 
 @pytest.fixture
@@ -204,23 +209,68 @@ def test_a_row_first_seen_with_its_signers_removal_is_not_adopted(org):
     assert org.reads_group(a, "unseen") is None
 
 
-def test_the_accepted_record_is_a_local_machine_table(org):
-    """R-a: the accepted rows live in this machine's store, never in the
-    organization's replicated one."""
-    a, b, _c, charter = _pair(org)
+def test_the_accepted_record_is_a_local_machine_table(org, monkeypatch, tmp_path):
+    """R-a: production resolves where the accepted rows go. After a real
+    judgement, the row is in the private_accepted table of the machine-homed
+    store (found on disk by its file name, not through the resolver) and the
+    organization's replicated store has no such table."""
+    a, _b, _c, charter = _pair(org)
     org.write_audited("k", "v1", group=charter.group_id)
-    _adopt(org, a)
+    # This test only: production's own destination, not the harness's
+    # per-dashboard stand-in.
+    monkeypatch.setattr(private_domain, "_accepted_conn", _PRODUCTION_ACCEPTED_CONN)
+    assert _adopt(org, a) == 0                          # the sign-in judgement
+    row_key = _live(org, "k").row_key
+
+    [machine] = list(tmp_path.rglob("machine.db"))
+    assert machine != org_ledger_db_path(ORG)
+    conn = sqlite3.connect(machine)
+    try:
+        assert conn.execute("SELECT 1 FROM private_accepted WHERE row_key = ?",
+                            (row_key,)).fetchone() is not None
+    finally:
+        conn.close()
     conn = sqlite3.connect(org_ledger_db_path(ORG))
     try:
         assert not conn.execute("SELECT name FROM sqlite_master WHERE name = 'private_accepted'"
                                 ).fetchall()
     finally:
         conn.close()
-    conn = sqlite3.connect(org._tmp / f"machine-{org._machine_name(a)}.db")
-    try:
-        assert conn.execute("SELECT count(*) FROM private_accepted").fetchone()[0] >= 1
-    finally:
-        conn.close()
+
+
+def test_a_private_deposit_is_validated_against_the_row_really_deposited(org):
+    """Central's proof of a deposit to a private group: the setting id the
+    deposit's write returned is accepted while that row is the group's live
+    revision, as an independent member's fresh sign-in reads it from the
+    pool; another deposit's id, a made-up id, and the id of a revision since
+    replaced are refused."""
+    from uuid import uuid4
+
+    from tools.dashboard.vault_seal_central import row_matches_destination
+
+    a, b, _c, charter = _pair(org)
+    destination = {"org": ORG, "group_id": charter.group_id,
+                   "set_id": ORG_VAULT_AUDITED_SET_ID, "key": "ghcr-token"}
+    deposited = settings_ops.write_by_key(ORG_VAULT_AUDITED_SET_ID, 1, "ghcr-token",
+                                          {"value": "ghcr-1"}, org=ORG,
+                                          vault_group_id=charter.group_id)
+    other = settings_ops.write_by_key(ORG_VAULT_AUDITED_SET_ID, 1, "other-token",
+                                      {"value": "o-1"}, org=ORG, vault_group_id=charter.group_id)
+    # The pool holds the deposit: B's own sign-in opens it.
+    assert org.reads_group(b, "ghcr-token") == "ghcr-1"
+    org.act_as(a)
+    assert row_matches_destination(deposited, destination)
+    assert not row_matches_destination(other, destination)
+    assert not row_matches_destination(str(uuid4()), destination)
+
+    org.act_as(b)
+    replaced_by = settings_ops.write_by_key(ORG_VAULT_AUDITED_SET_ID, 1, "ghcr-token",
+                                            {"value": "ghcr-2"}, org=ORG,
+                                            vault_group_id=charter.group_id)
+    assert org.reads_group(a, "ghcr-token") == "ghcr-2"
+    org.act_as(a)
+    assert not row_matches_destination(deposited, destination)
+    assert row_matches_destination(replaced_by, destination)
 
 
 def test_the_newest_valid_revision_wins_and_a_tombstone_deletes(org):
