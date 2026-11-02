@@ -69,6 +69,7 @@ def test_no_docker_socket_and_no_privilege_escalation():
     assert service["cap_drop"] == ["ALL"]
     assert "no-new-privileges:true" in service["security_opt"]
     assert not service.get("privileged")
+    assert service["read_only"] is True
 
 
 def test_healthcheck_allocates_on_the_gpu_not_just_nvidia_smi():

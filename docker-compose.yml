@@ -589,8 +589,11 @@ services:
         target: /output
         volume:
           subpath: comfyui/output
+    # Read-only root, no capabilities: all proven compatible with CUDA on Home.
+    read_only: true
     tmpfs:
       - /scratch:size=2g,mode=1777
+      - /tmp:size=1g,mode=1777
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     # A healthy process can still lose CUDA (host sleep, driver update under

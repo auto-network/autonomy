@@ -131,3 +131,24 @@ instead, and record that change and its reason in the ledger.
 After any rebuild, compare the image's `/opt/pip-freeze.txt` with
 `deploy/comfyui/evidence/image-pip-freeze.txt`; they must be identical. Any pin
 change is a ledger change in the same commit, followed by a fresh scan.
+
+## Proof on Home (2026-11-02)
+
+Run by host-1101-205519 with the proof image built from these exact pins
+(`deploy/comfyui/build-proof/`) and the committed workflows. The container had
+no network, a read-only root, all capabilities dropped, `no-new-privileges`,
+uid 1000, read-only models, and tmpfs scratch. None of this affected CUDA.
+
+| Measure | Result |
+|---|---|
+| GPU | RTX 5080 (compute capability 12.0), driver 610.57, torch 2.14.1+cu130 |
+| Weights | int8 ConvRot DiT and text encoder load and run, through comfy-kitchen kernels, with DynamicVRAM off |
+| First job (includes model load) | 64.0 s; sampling 2.9 it/s, 25 steps at 1024×1024 in about 9 s |
+| Warm job | 11.2 s |
+| GPU memory | peak 9,131 MiB against an idle floor of 2,520 MiB (the Windows desktop's share), Whisper stopped; back to the floor after `/free` |
+| Host memory | about 11.6 GB peak; swap grew about 0.6 GB |
+| LoRA | no "lora key not loaded" lines; same-seed output differs from the no-LoRA control on 57% of pixels by more than 16/255 |
+| Whisper afterwards | restarted, transcribed a reference clip on the GPU (11 s of audio in 0.73 s) |
+
+Running alongside a loaded Whisper (about 2.3 GB) should fit on paper, but
+has not been tested; the runbook stops Whisper first.
