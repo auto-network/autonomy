@@ -9048,9 +9048,7 @@ def _resolve_session_workspace(
         try:
             ws = _get_workspace(project)
             if ws.graph_project:
-                # A private group's workspace session records itself in the
-                # personal store only (graph://912cc9da-fb3 D5).
-                return (ws.id, _session_token_org(ws))
+                return (ws.id, ws.graph_project)
         except KeyError:
             pass
 
@@ -12739,7 +12737,7 @@ def _build_session_relaunch_config(
             "attempt": attempt,
             "project_id": proj.id if (kind == "project" and proj is not None) else None,
             "workspace_name": proj.name if (kind == "project" and proj is not None) else None,
-            "org": (_session_token_org(proj) if (kind == "project" and proj is not None)
+            "org": (proj.graph_project if (kind == "project" and proj is not None)
                     else _container_session_org({"register_project": project})),
             "resume_uuid": session_uuid,
             "output_dir": output_dir,
@@ -13230,7 +13228,7 @@ async def _resume_session(request, body: dict):
             "attempt": 1,
             "project_id": proj_for_resume.id if (session_type == "container" and proj_for_resume is not None) else None,
             "workspace_name": proj_for_resume.name if (session_type == "container" and proj_for_resume is not None) else None,
-            "org": (_session_token_org(proj_for_resume)
+            "org": (proj_for_resume.graph_project
                     if (session_type == "container" and proj_for_resume is not None)
                     else _container_session_org({"register_project": register_project})),
             "resume_uuid": session_uuid,

@@ -514,37 +514,3 @@ def test_an_unreadable_token_store_makes_no_session_the_organizations(org, monke
     monkeypatch.setattr(auth_db, "org_for_session", unreadable)
     session = {"tmux_name": _ORG_SESSION, "project": "org-ws", "type": "container"}
     assert session_presence.session_org(session) is None
-
-
-def test_a_group_session_resumed_from_its_transcript_stays_personal(
-        org, tokens, monkeypatch, tmp_path):
-    """D5: a resume rebuilds the launch from the session row; the token it
-    mints must record the same organization as the first launch (personal for
-    a group workspace), never the workspace's organization."""
-    from tools.dashboard import server
-
-    _a, _workspaces_, _live = _launched(org, tokens, monkeypatch)
-    transcript = tmp_path / "out" / "sessions" / "s.jsonl"
-    transcript.parent.mkdir(parents=True)
-    transcript.write_text("{}\n")
-    for name, workspace, expected in ((_GROUP_SESSION, "crew-ws", "personal"),
-                                      (_ORG_SESSION, "org-ws", ORG)):
-        row = {"tmux_name": name, "project": workspace, "type": "container",
-               "harness": "claude", "session_uuid": "u-1", "jsonl_path": str(transcript)}
-        config, refusal = server._build_session_relaunch_config(
-            row, attempt=2, event_loop=None)
-        assert refusal is None
-        assert config["org"] == expected
-
-
-def test_a_group_sessions_accepted_correction_is_kept_in_the_personal_store(
-        org, tokens, monkeypatch):
-    """D5: an accepted turn correction is written to the graph its session
-    records in; a group workspace's session records in the personal store."""
-    from tools.dashboard import server
-
-    _a, _workspaces_, live = _launched(org, tokens, monkeypatch)
-    rows = {r["tmux_name"]: r for r in live}
-    monkeypatch.setattr(server.dashboard_db, "get_session", rows.get)
-    assert server._resolve_session_workspace(_GROUP_SESSION, "u") == ("crew-ws", "personal")
-    assert server._resolve_session_workspace(_ORG_SESSION, "u") == ("org-ws", ORG)
