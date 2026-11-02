@@ -1517,14 +1517,16 @@ def test_jira_write_declined_never_touches_jira(jira_env, monkeypatch, tmp_path)
     calls = []
 
     def handler(request: httpx.Request) -> httpx.Response:
-        calls.append(request.url.path)
+        calls.append((request.method, request.url.path))
         return httpx.Response(500)
 
     _mock(monkeypatch, handler)
     create, decide = _central(tmp_path)
     assert decide(create({"op": "comment", "key": "ENT-1", "body_markdown": "x"}),
                   outcome="declined") is None
-    assert calls == []   # no Jira traffic without an approval
+    # Reads are host-side (the review names the issue by its summary); no
+    # write reaches Jira without an approval.
+    assert [c for c in calls if c[0] in ("POST", "PUT", "DELETE")] == []
 
 
 def test_jira_write_set_field_discovers_id_and_sends_adf(jira_env, monkeypatch, tmp_path):
@@ -1619,3 +1621,21 @@ def test_jira_write_failure_lands_in_result(jira_env, monkeypatch, tmp_path):
     assert result["execution"]["ok"] is False
     assert "bad field" in result["execution"]["error"]
 
+
+
+def test_a_review_reads_the_issue_summary_through_the_backend(jira_env, monkeypatch):
+    """The approval review names the issue by its summary: one GET of the
+    summary field through the Jira backend; any failure leaves the key alone."""
+    from tools.dashboard import jira_central as jc
+
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((request.method, request.url.path, request.url.params.get("fields")))
+        return httpx.Response(200, json={"fields": {"summary": "Fleet unlock fails after a reboot"}})
+
+    _mock(monkeypatch, handler)
+    assert jc.fetch_summary("autonomy", "ENT-1") == "Fleet unlock fails after a reboot"
+    assert seen == [("GET", "/rest/api/3/issue/ENT-1", "summary")]
+    _mock(monkeypatch, lambda request: httpx.Response(404, json={"errorMessages": ["gone"]}))
+    assert jc.fetch_summary("autonomy", "ENT-1") is None

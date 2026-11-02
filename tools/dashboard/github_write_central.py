@@ -166,29 +166,15 @@ def _pr_number(positionals: list[str]) -> int | None:
     return int(tail) if tail.isdigit() else None
 
 
-def _flag_value(args: list[str], *names: str) -> str | None:
-    for i, arg in enumerate(args):
-        for name in names:
-            if arg == name and i + 1 < len(args):
-                return args[i + 1]
-            if arg.startswith(name + "="):
-                return arg.split("=", 1)[1]
-    return None
-
-
-def fetch_pr_title(slug: str, number: int, *, owner: str, org: str) -> str | None:
-    """The pull request's title from GitHub, read with the owner's token;
-    ``None`` on any failure (the review then names the number only)."""
-    import urllib.request
+def fetch_pr_title(pp: gh_broker.Prepared, number: int) -> str | None:
+    """The pull request's title through the GitHub capability's own read
+    (worktree_monitor.review_title: the review-state cache, else one read in
+    the session's worktree); ``None`` on any failure (the review then names
+    the number only)."""
+    from tools.dashboard import worktree_monitor
 
     try:
-        token = _token_for(owner, org=org)
-        req = urllib.request.Request(
-            f"https://api.github.com/repos/{slug}/pulls/{int(number)}",
-            headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json",
-                     "User-Agent": "autonomy-dashboard"})
-        with urllib.request.urlopen(req, timeout=5) as response:
-            title = json.loads(response.read(1 << 20)).get("title")
+        title = worktree_monitor.review_title(pp.session, pp.repo, pp.slug, number)
     except Exception:  # noqa: BLE001 - shown by number instead
         logger.debug("github_write: pull request title unavailable", exc_info=True)
         return None
@@ -204,12 +190,12 @@ def _subject(pp: gh_broker.Prepared, fetch_title: Callable[..., str | None]) -> 
         if number is None:
             return {}
         try:
-            title = fetch_title(pp.slug, number, owner=pp.owner, org=pp.org)
+            title = fetch_title(pp, number)
         except Exception:  # noqa: BLE001 - shown by number instead
             title = None
         return {"pr": {"number": number, "title": title if isinstance(title, str) else None}}
     if pp.shown == "workflow run" and positionals:
-        return {"workflow": {"name": positionals[0], "ref": _flag_value(pp.args, "--ref", "-r")}}
+        return {"workflow": {"name": positionals[0], "ref": (pp.parsed.values("--ref", "-r") or [None])[-1]}}
     if pp.shown == "run rerun" and positionals:
         return {"workflow": {"name": "run " + positionals[0], "ref": None}}
     return {}

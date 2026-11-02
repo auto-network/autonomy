@@ -900,6 +900,15 @@ def issue_status(cfg: JiraConfig, key: str) -> str:
         return ((resp.json().get("fields") or {}).get("status") or {}).get("name") or ""
 
 
+def issue_summary(cfg: JiraConfig, key: str, *, timeout: float = 5.0) -> str:
+    """The issue's summary alone: the lightweight read an approval review
+    names the issue by."""
+    with _client(cfg) as c:
+        resp = c.get(f"/rest/api/3/issue/{key}", params={"fields": "summary"}, timeout=timeout)
+        _check(resp, f"read {key}")
+        return (resp.json().get("fields") or {}).get("summary") or ""
+
+
 def get_attachment(cfg: JiraConfig, attachment_id: str) -> tuple[bytes, str, str]:
     """Download attachment content -> (bytes, filename, mime_type).
 

@@ -130,12 +130,7 @@ def fetch_summary(org: str, key: str) -> str | None:
     """The existing issue's summary, read from Jira; ``None`` on any failure
     (the review then names the issue by its key only)."""
     try:
-        cfg = api.JiraConfig.resolve(org=org)
-        with api._client(cfg) as client:
-            response = client.get(f"/rest/api/3/issue/{key}", params={"fields": "summary"},
-                                  timeout=5.0)
-            response.raise_for_status()
-            summary = (response.json().get("fields") or {}).get("summary")
+        summary = api.issue_summary(api.JiraConfig.resolve(org=org), key)
     except Exception:  # noqa: BLE001 - shown by key instead
         logger.debug("jira_write: issue summary unavailable", exc_info=True)
         return None

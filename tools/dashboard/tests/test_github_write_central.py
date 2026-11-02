@@ -58,7 +58,7 @@ def env(tmp_path, monkeypatch):
     registry = build_production_registry(runtimes={central.KIND: central.build_approval_runtime(
         destination_resolver=lambda: machine.destination, machine_label=lambda: "Home",
         staging=staging, prepare=prepare,
-        fetch_title=lambda slug, number, **_: titles[(slug, number)])})
+        fetch_title=lambda pp, number: titles[(pp.slug, number)])})
     approvals = ApprovalService(
         registry=registry, store=InMemoryApprovalStore(),
         personal_root_resolver=lambda: ROOT.public_hex,
@@ -232,3 +232,43 @@ def test_a_failed_title_read_names_the_pull_request_by_number_only(env):
     r = env.ask("pr", "merge", "https://github.com/acme/app/pull/7")
     review = env.approvals.status(r.approval["id"]).request.payload["safe_review"]
     assert review["pr"] == {"number": 7, "title": None}
+
+
+def test_a_pull_request_title_comes_from_the_review_state_cache_without_a_read(monkeypatch):
+    """The title is read through the GitHub capability's seam: a cached
+    review-state row answers without any read."""
+    from tools.dashboard import worktree_monitor as wm
+
+    monkeypatch.setattr(wm, "_read_review_state_cache",
+                        lambda slug, org: {"acme/app:412": {"title": "Cached title"}})
+    monkeypatch.setattr(wm, "source_control_review_read_by_id_v1",
+                        lambda *a, **k: pytest.fail("no read when the cache has the title"))
+    assert wm.review_title("auto-1", "app", "acme/app", 412) == "Cached title"
+
+
+def test_a_pull_request_title_not_cached_is_read_once_through_the_capability(monkeypatch):
+    from tools.dashboard import worktree_monitor as wm
+
+    calls = []
+
+    async def read(session, repo, **kw):
+        calls.append((session, repo, kw["review_id"], kw["repo_slug"]))
+        return SimpleNamespace(ok=True, stdout='HTTP/2 200\r\netag: "e"\r\n\r\n{"title": "Read title", "state": "open"}')
+
+    monkeypatch.setattr(wm, "_read_review_state_cache", lambda slug, org: {})
+    monkeypatch.setattr(wm, "scan_all_worktrees", lambda: [])
+    monkeypatch.setattr(wm, "source_control_review_read_by_id_v1", read)
+    assert wm.review_title("auto-1", "app", "acme/app", 412) == "Read title"
+    assert calls == [("auto-1", "app", "412", "acme/app")]
+
+
+def test_a_failed_capability_read_leaves_no_title(monkeypatch):
+    from tools.dashboard import worktree_monitor as wm
+
+    async def read(*a, **k):
+        return SimpleNamespace(ok=False, stdout="")
+
+    monkeypatch.setattr(wm, "_read_review_state_cache", lambda slug, org: {})
+    monkeypatch.setattr(wm, "scan_all_worktrees", lambda: [])
+    monkeypatch.setattr(wm, "source_control_review_read_by_id_v1", read)
+    assert wm.review_title("auto-1", "app", "acme/app", 412) is None

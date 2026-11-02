@@ -84,9 +84,10 @@ test('green authorization can be cancelled by second tap or Cancel before any au
   for (const cancel of ['#primary', '#secondary']) {
     open({ retained: true, authorize: async () => { calls++; return {}; } });
     q('#primary').click();
-    assert.equal(q('#primary').textContent, 'Authorizing…');
+    assert.ok(q('#primary').classList.contains('pending'));
     q(cancel).click();
-    assert.equal(q('#primary').textContent, 'Authorize');
+    assert.equal(q('#primary').classList.contains('pending'), false);
+    assert.equal(q('#review').hidden, false);
     handle.close();
   }
   await new Promise(resolve => setTimeout(resolve, 300));

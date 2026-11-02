@@ -35,7 +35,7 @@ test('review and cancel use no authenticator or decision; the green grace can be
   assert.equal(q('#requester-name').textContent,'My iPhone');assert.equal(q('#requester-link').hasAttribute('href'),false);
   assert.doesNotMatch(q('#review').textContent,/global_operator_dropbox|\/api\/dropbox/);
   q('#primary').click();assert.ok(q('#primary').classList.contains('pending'));
-  q('#primary').click();assert.equal(q('#primary').textContent,'Authorize');
+  q('#primary').click();assert.equal(q('#primary').classList.contains('pending'),false);
   q('#close').click();await new Promise(r=>setTimeout(r,50));assert.equal(posts().length,0);
 });
 

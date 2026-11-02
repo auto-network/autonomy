@@ -17,6 +17,7 @@ import asyncio
 import json
 import logging
 import sqlite3
+import threading
 import time
 from collections import deque
 from collections.abc import Awaitable, Callable
@@ -455,6 +456,42 @@ def _read_review_state_cache(repo_slug: str | None, org: str) -> dict[str, dict]
         org=org,
     )
     return {m.key: m.payload for m in members.members}
+
+
+def review_title(session_name: str, repo_name: str, repo_slug: str, review_id: int | str,
+                 *, timeout: int = 5) -> str | None:
+    """A pull request's title for an approval review: the review-state
+    cache when it holds one, else one capability read
+    (source_control_review_read_by_id_v1, in the session's own worktree).
+    ``None`` on any failure; the caller then names the number only."""
+    cached = _read_review_state_cache(repo_slug, _store_org(session_name)).get(
+        f"{repo_slug}:{review_id}") or {}
+    if isinstance(cached.get("title"), str) and cached["title"]:
+        return cached["title"]
+
+    async def read():
+        rows = await asyncio.to_thread(scan_all_worktrees)
+        return await source_control_review_read_by_id_v1(
+            session_name, repo_name, org=org_for_session(session_name),
+            review_id=str(review_id), rows=rows, repo_slug=repo_slug, timeout=timeout)
+
+    # The planner is synchronous and may run inside the dashboard's loop:
+    # the read gets a loop of its own on a worker thread.
+    result: list = []
+
+    def run() -> None:
+        try:
+            result.append(asyncio.run(read()))
+        except Exception:  # noqa: BLE001 - shown by number instead
+            logger.debug("review_title: %s#%s unavailable", repo_slug, review_id, exc_info=True)
+
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    worker.join(timeout + 5)
+    if not result or not result[0].ok:
+        return None
+    title = parse_pull_response(result[0].stdout).get("title")
+    return title if isinstance(title, str) and title else None
 
 
 def _compose_review_payload(
