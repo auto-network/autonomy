@@ -361,26 +361,40 @@ def _membership_view(slug: str) -> dict:
     }
 
 
-def _removal_view(slug: str, persona: str) -> Optional[dict]:
-    """One member's removal view: only whether removing them would leave some
-    secret group with no member (group fold ∩ roster == {them}). No group is
-    named. ``None`` when the org is unfounded or *persona* is not a member."""
+def _removal_view(slug: str, persona: str, *, private: bool = False) -> Optional[dict]:
+    """One member's removal view: whether removing them would leave some
+    secret group with no member (group fold ∩ roster == {them}).
+
+    Every group is private (graph://912cc9da-fb3), so the replicated ledger
+    holds none. A caller who sees private groups (*private*: the member,
+    ``api_auth.sees_private_groups``) gets the member's own private view
+    (``member_fold``, as B7/B10 fold it), and each private group it opens
+    that the removal would leave empty is named. Anyone else folds the
+    replicated ledger and is told nothing of a private group. ``None`` when
+    the org is unfounded or *persona* is not a member."""
     from tools.network.ledger.store import LedgerStore, org_ledger_db_path
 
     path = org_ledger_db_path(slug)
     if not path.exists():
         return None
-    with LedgerStore(path) as store:
-        state = store.fold(now=int(time.time() * 1000))
-        member = state.members.get(persona)
-        if member is None:
-            return None
-        sole = frozenset({member.current_key})
-        return {
-            "orphans_if_removed": any(
-                state.group_members(group_id) == sole for group_id in state.groups
-            ),
-        }
+    if private:
+        from tools.dashboard.vault_seal_central import member_fold
+
+        state = member_fold(slug)
+    else:
+        with LedgerStore(path) as store:
+            state = store.fold(now=int(time.time() * 1000))
+    member = state.members.get(persona)
+    if member is None:
+        return None
+    sole = frozenset({member.current_key})
+    orphaned = [group_id for group_id in state.groups if state.group_members(group_id) == sole]
+    view: dict = {"orphans_if_removed": bool(orphaned)}
+    if private:
+        view["orphaned_groups"] = sorted(
+            ({"group_id": group_id, "name": state.groups[group_id].charter.name}
+             for group_id in orphaned), key=lambda g: (g["name"], g["group_id"]))
+    return view
 
 
 async def get_removal_view(request: Request) -> JSONResponse:
@@ -389,7 +403,8 @@ async def get_removal_view(request: Request) -> JSONResponse:
         return refusal
     slug = request.path_params.get("slug") or ""
     persona = request.path_params.get("persona") or ""
-    view = await asyncio.to_thread(_removal_view, slug, persona)
+    view = await asyncio.to_thread(_removal_view, slug, persona,
+                                   private=api_auth.sees_private_groups(request))
     if view is None:
         return JSONResponse({"error": "no such member"}, status_code=404)
     return JSONResponse({"view": view})

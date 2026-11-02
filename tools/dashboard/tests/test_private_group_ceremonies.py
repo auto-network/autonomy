@@ -621,3 +621,48 @@ def test_a_failed_approver_lookup_fails_the_group_review(org, monkeypatch):
     monkeypatch.setattr(org_ops, "persona_pub_for_org", lookup)
     with pytest.raises(RuntimeError, match="no persona"):
         _plan({"op": "add", "group": charter.group_id, "subject": b.public_hex}, monkeypatch)
+
+
+# ── the member-removal preview reads the member's private view (auto-6kgih) ──
+
+
+def _removal_preview(org, persona, *, member=True):
+    """GET the removal preview as the member (who sees private groups) or as
+    a caller who does not (an organization session, B7)."""
+    from starlette.applications import Starlette
+    from starlette.testclient import TestClient
+
+    from tools.dashboard import api_auth, org_membership_routes
+
+    mp = org._monkeypatch
+    mp.setattr(api_auth, "require_global_api_authority", lambda request: None)
+    mp.setattr(api_auth, "sees_private_groups", lambda request: member)
+    response = TestClient(Starlette(routes=org_membership_routes.ROUTES)).get(
+        f"/api/orgs/{ORG}/membership/members/{persona.public_hex}/removal")
+    assert response.status_code == 200, response.text
+    return response.json()["view"]
+
+
+def test_the_removal_preview_names_each_private_group_the_removal_would_leave_empty(org):
+    a, b, c = org.admit(), org.admit(), org.admit()
+    _as(org, c)
+    # A group only c's view opens: b is its one member, but a never sees it.
+    _charter(org, c, [b], name="c-only")
+    _as(org, a)
+    _f, emptied, _ = _charter(org, a, [b], name="release")
+    _f, kept, _ = _charter(org, a, [a, b], name="ops")
+
+    view = _removal_preview(org, b)
+    assert view["orphans_if_removed"] is True
+    assert view["orphaned_groups"] == [{"group_id": emptied.group_id, "name": "release"}]
+    # Removing a member who is not any group's only member empties nothing.
+    assert _removal_preview(org, a) == {"orphans_if_removed": False, "orphaned_groups": []}
+
+
+def test_a_caller_who_does_not_see_private_groups_learns_nothing_of_them(org):
+    a, b = org.admit(), org.admit()
+    _as(org, a)
+    _f, emptied, _ = _charter(org, a, [b], name="release")
+    view = _removal_preview(org, b, member=False)
+    assert view == {"orphans_if_removed": False}
+    assert emptied.group_id not in json.dumps(view) and "release" not in json.dumps(view)
