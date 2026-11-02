@@ -152,41 +152,6 @@ def test_an_organization_audience_row_is_not_residue(org):
     assert org.locator(ORG_VAULT_AUDITED_SET_ID, "org-token") is not None
 
 
-def test_a_retry_after_a_failed_delete_only_deletes(org, monkeypatch):
-    """Idempotent: the write landed and the delete failed, so the public row
-    stays; the retry finds the same value in the group and deletes it."""
-    a, _public, private = _migration(org)
-    real_remove = settings_ops.remove_setting
-
-    def fail_once(*args, **kwargs):
-        monkeypatch.setattr(settings_ops, "remove_setting", real_remove)
-        raise ValueError("delete interrupted")
-
-    monkeypatch.setattr(settings_ops, "remove_setting", fail_once)
-    first = _reseal(_operator(), "ghcr-token", private.group_id)
-    assert first.status_code == 400
-    assert org.reads_group(a, "ghcr-token") == "ghcr-value"
-    assert org.locator(ORG_VAULT_AUDITED_SET_ID, "ghcr-token") is not None
-    org.view.refresh()
-    revision = org.view.get(org.cache, ORG_VAULT_AUDITED_SET_ID, "ghcr-token").revision_id
-    second = _reseal(_operator(), "ghcr-token", private.group_id)
-    assert second.status_code == 201, second.text
-    assert org.locator(ORG_VAULT_AUDITED_SET_ID, "ghcr-token") is None
-    org.view.refresh()
-    assert org.view.get(org.cache, ORG_VAULT_AUDITED_SET_ID, "ghcr-token").revision_id == revision
-
-
-def test_a_different_value_already_in_the_group_is_a_conflict(org):
-    """The group already holds another value of the name: nothing is
-    overwritten and the public row stays."""
-    a, _public, private = _migration(org)
-    org.write_audited("ghcr-token", "newer-value", group=private.group_id)
-    response = _reseal(_operator(), "ghcr-token", private.group_id)
-    assert response.status_code == 409
-    assert org.reads_group(a, "ghcr-token") == "newer-value"
-    assert org.locator(ORG_VAULT_AUDITED_SET_ID, "ghcr-token") is not None
-
-
 def test_the_residue_read_names_one_key_of_an_organization_vaulted_set():
     """The selector is for one named key of an organization's vaulted set."""
     with pytest.raises(ValueError):

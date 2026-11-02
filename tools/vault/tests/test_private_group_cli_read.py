@@ -244,14 +244,24 @@ def test_the_members_secured_group_secret_raises_the_central_request(org, monkey
     assert org.delivered == []
 
 
-def test_a_caller_the_audiences_route_refuses_sees_no_group():
+def test_the_audiences_routes_refusal_is_no_group_and_any_other_failure_surfaces():
     """An organization session's /api/orgs/{slug}/audiences is refused (403):
-    the CLI treats that as no private names, never as an error."""
-    class Refusing:
-        def org_audiences(self, org):
-            raise RuntimeError("global operator authority required")
+    that refusal is the route's answer that the caller sees no group (ruling
+    Q3). Any other failure is not hidden as an empty list."""
+    from tools.graph.client import GraphHttpError
 
-    assert vault_cmd._group_secrets(Refusing(), ORG) == []
+    class Failing:
+        def __init__(self, exc):
+            self.exc = exc
+
+        def org_audiences(self, org):
+            raise self.exc
+
+    refused = GraphHttpError("global operator authority required", 403)
+    assert vault_cmd._group_secrets(Failing(refused), ORG) == []
+    for exc in (GraphHttpError("boom", 500), RuntimeError("connection reset")):
+        with pytest.raises(type(exc)):
+            vault_cmd._group_secrets(Failing(exc), ORG)
 
 
 def _kind(name):

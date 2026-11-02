@@ -1215,8 +1215,7 @@ async def legacy_reseal(request: Request):
     reads ignore the public group's row, so this route alone opens it. The
     operator only (their host terminal or dashboard naming the org); the
     value is opened and sealed again inside the dashboard, never returned.
-    A retry after a write whose delete failed finds the same value already
-    in the group and only deletes. B10 (auto-ty0e5) deletes this route."""
+    B10 (auto-ty0e5) deletes this route."""
     if (denied := api_auth.require_authenticated_api_caller(request)) is not None:
         return denied
     from tools.dashboard import vault_seal_central
@@ -1234,12 +1233,9 @@ async def legacy_reseal(request: Request):
                             status_code=403)
     try:
         body = await request.json()
-    except Exception:
-        body = None
-    if not isinstance(body, dict) or set(body) != {"name", "to"} \
-            or not all(isinstance(body[f], str) and body[f] for f in ("name", "to")):
+        name, to = body["name"], body["to"]
+    except (ValueError, KeyError, TypeError):
         return JSONResponse({"error": "body must be {name, to}"}, status_code=400)
-    name = body["name"]
     set_id = vault_seal_central.ORGANIZATION_TIER_SET["audited"]
 
     try:
@@ -1263,37 +1259,23 @@ async def legacy_reseal(request: Request):
         return JSONResponse({"error": source.vault_error.message}, status_code=503)
 
     try:
-        group_id = groups.resolve_group(vault_seal_central.member_fold(org), body["to"])
+        group_id = groups.resolve_group(vault_seal_central.member_fold(org), to)
     except StorageError as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
     if settings_ops.private_writer_for(org, group_id) is None:
         return JSONResponse(
-            {"error": f"{body['to']!r} is not a private group this dashboard holds"},
+            {"error": f"{to!r} is not a private group this dashboard holds"},
             status_code=400)
 
-    value = source.payload["value"]
-    held = settings_ops.read_private(org, set_id, name, group_id)
-    if held is not None and held.value().get("value") != value:
-        return JSONResponse(
-            {"error": f"{name!r} already holds a different value in that group"},
-            status_code=409)
     try:
-        if held is None:
-            settings_ops.write_by_key(set_id, source.stored_revision, name, {"value": value},
-                                      org=org, vault_group_id=group_id,
-                                      vault_access=source.vault_access)
-        moved = settings_ops.read_private(org, set_id, name, group_id)
-        if moved is None or moved.value().get("value") != value:
-            return JSONResponse(
-                {"error": f"{name!r} did not read back from the group; the public row is kept"},
-                status_code=500)
+        settings_ops.write_by_key(set_id, source.stored_revision, name,
+                                  {"value": source.payload["value"]}, org=org,
+                                  vault_group_id=group_id, vault_access=source.vault_access)
         settings_ops.remove_setting(source.id, org=org)
     except settings_ops.SettingsSignerRefused as refused:
         return _signer_refused_response(refused)
     except (KeyError, TypeError, ValueError, VaultError) as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
-    logger.info("vault_legacy_reseal org=%s key=%s group=%s removed=%s",
-                org, name, group_id, source.id)
     return JSONResponse({"ok": True, "key": name, "group_id": group_id,
                          "removed": source.id}, status_code=201)
 

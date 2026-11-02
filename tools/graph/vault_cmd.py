@@ -15,7 +15,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from . import schemas
-from .client import get_client
+from .client import GraphHttpError, get_client
 from .ops import CALLER_ORG
 from .schemas.vault_credential import (
     ORG_VAULT_AUDITED_SET_ID,
@@ -147,14 +147,18 @@ def _find_member(client, name, org):
 def _group_secrets(client, org) -> list:
     """``(set_id, member)`` of each secret in a private group of *org* that
     this dashboard's member is in (``/api/orgs/{slug}/audiences``; names,
-    tier and access only). Empty for any caller the route does not answer:
-    an organization session is told nothing of a private group (ruling Q3)."""
+    tier and access only). The route's 403 to a caller without global
+    authority is its answer that the caller sees no group (an organization
+    session is told nothing of a private group, ruling Q3); any other
+    failure surfaces."""
     if not isinstance(org, str) or org in ("personal", "machine") \
             or not hasattr(client, "org_audiences"):
         return []
     try:
         sections = client.org_audiences(org)
-    except Exception:  # noqa: BLE001 — a caller the route refuses sees no group
+    except GraphHttpError as exc:
+        if exc.status != 403:
+            raise
         return []
     out = []
     for section in sections:
