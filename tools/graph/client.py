@@ -1128,6 +1128,15 @@ class HttpClient:
             return result
         return result.get("id")
 
+    def legacy_reseal(self, name, *, to, org):
+        """``graph vault legacy-reseal`` (B9 auto-cyi5p; B10 deletes it): the
+        operator moves one audited secret of *org* still sealed to a retired
+        public group into private group *to*, and the public row is deleted.
+        The value never crosses this client."""
+        org = _resolve_client_org_arg(org)
+        return self._request("POST", "/api/vault/legacy-reseal",
+                             body={"name": name, "to": to}, headers=_settings_headers(org))
+
     def override_setting(self, target_id, payload, *, org, state="raw"):
         org = _resolve_client_org_arg(org)
         body = {"payload": payload, "state": state}

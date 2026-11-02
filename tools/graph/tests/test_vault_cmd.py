@@ -467,3 +467,33 @@ def test_find_member_searches_the_organization_set_first_whatever_the_set_order(
     for order in ([AUDITED, ORG_AUDITED], [ORG_AUDITED, AUDITED]):
         monkeypatch.setattr(vault_cmd, "_vaulted_sets", lambda order=order: list(order))
         assert vault_cmd._find_member(c, "jira.token", "anchore") == (ORG_AUDITED, org_row)
+
+
+def test_legacy_reseal_sends_name_and_group_scoped_to_the_named_org(monkeypatch, capsys):
+    """B9 (auto-cyi5p; B10 deletes the verb): ``graph vault legacy-reseal``
+    posts {name, to} through the real HttpClient, scoped to the named org;
+    --org and --to are both required."""
+    from tools.graph.client import HttpClient
+
+    client = HttpClient("https://dashboard.test")
+    sent = []
+
+    def transport(method, path, *, body=None, headers=None, **kw):
+        sent.append((method, path, body, dict(headers or {})))
+        return {"ok": True, "key": "ghcr-token", "group_id": "g" * 64, "removed": "r" * 36}
+
+    monkeypatch.setattr(client, "_request", transport)
+    monkeypatch.setattr(vault_cmd, "get_client", lambda: client)
+    parser = argparse.ArgumentParser()
+    vault_cmd.attach_vault_subparser(parser.add_subparsers())
+    for missing in (["--org", "autonomy"], ["--to", "g" * 64]):
+        with pytest.raises(SystemExit):
+            parser.parse_args(["vault", "legacy-reseal", "ghcr-token", *missing])
+    args = parser.parse_args(["vault", "legacy-reseal", "ghcr-token",
+                              "--org", "autonomy", "--to", "g" * 64])
+    args.func(args)
+    [(method, path, body, headers)] = sent
+    assert (method, path, body) == ("POST", "/api/vault/legacy-reseal",
+                                    {"name": "ghcr-token", "to": "g" * 64})
+    assert "autonomy" in headers.values()
+    assert "resealed into group gggggggggggg" in capsys.readouterr().out

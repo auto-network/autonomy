@@ -6536,6 +6536,7 @@ def read_set(
     key_equals: str | None = None,
     where_payload: "Mapping[str, str | Sequence[str]] | None" = None,
     key_prefix: str | None = None,
+    public_group_residue: bool = False,
 ) -> SetMembers[Any]:
     """Resolve members of *set_id* visible to org's session.
 
@@ -6605,6 +6606,14 @@ def read_set(
     recover a row SQL wrongly dropped; ``min_revision`` is a metadata floor that
     composes safely. ``where_payload=None`` reproduces today's behavior.
 
+    ``public_group_residue`` is the ONE explicit legacy read of a retired
+    public group's row (B9 auto-cyi5p, graph://912cc9da-fb3 §2g step 3;
+    coordinator ruling Q2 (a)). It inverts the organization filter below:
+    only an organization-store row whose locator domain is NOT the
+    organization's is kept, for one named key of an organization-homed
+    vaulted set. Its one caller is ``/api/vault/legacy-reseal``; B10
+    (auto-ty0e5) deletes both.
+
     ``org`` is **required** — see :func:`add_setting` for the contract.
     """
     from .cross_org import (
@@ -6615,6 +6624,11 @@ def read_set(
 
     org = _resolve_org_arg(org)
     resolved_org = org
+    if public_group_residue and (
+            key_equals is None or schemas.declared_vault_tier(set_id) is None
+            or schemas.declared_home(set_id) != "organization"):
+        raise ValueError("a public group's residue is read for one key of an "
+                         "organization's vaulted set")
 
     # Payload predicate: owned, non-vaulted, schema-authorized only.
     payload_predicate: "_PayloadPredicate | None" = None
@@ -6823,7 +6837,7 @@ def read_set(
         # machine stores seal the same set as personal rows (their own format).
         if organization_vaulted and _store_rank(src_org, None) > 1 \
                 and row["supersedes"] is None and row["excludes"] is None \
-                and not held_in_organization(json.loads(row["payload"])):
+                and held_in_organization(json.loads(row["payload"])) == public_group_residue:
             continue
         survivors.append((src_org, row))
 

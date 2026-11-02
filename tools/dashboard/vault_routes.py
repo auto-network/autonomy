@@ -9,6 +9,7 @@ ephemeral opener seeds when an operation needs to open a class.
 from __future__ import annotations
 
 import asyncio
+import json
 
 from datetime import datetime, timezone
 import logging
@@ -1204,6 +1205,109 @@ async def share_vault_credential(request: Request):
     })
 
 
+async def legacy_reseal(request: Request):
+    """POST /api/vault/legacy-reseal {name, to}: move one AUDITED organization
+    secret still sealed to a retired PUBLIC group into a private group, then
+    delete the public row (B9 auto-cyi5p, graph://912cc9da-fb3 §2g steps 3-4).
+
+    The one explicit legacy read of coordinator ruling Q2 (a): organization
+    reads ignore the public group's row, so this route alone opens it. The
+    operator only (their host terminal or dashboard naming the org); the
+    value is opened and sealed again inside the dashboard, never returned.
+    A retry after a write whose delete failed finds the same value already
+    in the group and only deletes. B10 (auto-ty0e5) deletes this route."""
+    if (denied := api_auth.require_authenticated_api_caller(request)) is not None:
+        return denied
+    from tools.dashboard import vault_seal_central
+    from tools.network.storagekit import groups
+    from tools.network.storagekit.errors import StorageError
+    from tools.vault.storage_object import parse_locator
+
+    principal = api_auth.principal_from_request(request)
+    try:
+        org = operator_org_for_request(request, principal)
+    except NamedOrgRefused as exc:
+        return JSONResponse({"error": str(exc)}, status_code=exc.status_code)
+    if org is None:
+        return JSONResponse({"error": "the operator names the organization (--org SLUG)"},
+                            status_code=403)
+    try:
+        body = await request.json()
+    except Exception:
+        body = None
+    if not isinstance(body, dict) or set(body) != {"name", "to"} \
+            or not all(isinstance(body[f], str) and body[f] for f in ("name", "to")):
+        return JSONResponse({"error": "body must be {name, to}"}, status_code=400)
+    name = body["name"]
+    set_id = vault_seal_central.ORGANIZATION_TIER_SET["audited"]
+
+    try:
+        [source] = [m for m in settings_ops.read_set(
+            set_id, org=org, peers=[], key_equals=name, public_group_residue=True).members
+            if m.key == name] or [None]
+    except VaultError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    if source is None:
+        return JSONResponse(
+            {"error": f"no audited {org} secret named {name!r} is sealed to another audience"},
+            status_code=404)
+    locator = parse_locator(_stored_payload(org, source.id))
+    public = {groups.group_content_domain_id(locator["genesis_id"], gid)
+              for gid, view in vault_seal_central.organization_fold(org).groups.items()
+              if getattr(view.charter, "visibility", "public") == "public"}
+    if locator["domain_id"] not in public:
+        return JSONResponse(
+            {"error": f"{name!r} is not sealed to a public secret group"}, status_code=400)
+    if source.vault_error is not None:
+        return JSONResponse({"error": source.vault_error.message}, status_code=503)
+
+    try:
+        group_id = groups.resolve_group(vault_seal_central.member_fold(org), body["to"])
+    except StorageError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    if settings_ops.private_writer_for(org, group_id) is None:
+        return JSONResponse(
+            {"error": f"{body['to']!r} is not a private group this dashboard holds"},
+            status_code=400)
+
+    value = source.payload["value"]
+    held = settings_ops.read_private(org, set_id, name, group_id)
+    if held is not None and held.value().get("value") != value:
+        return JSONResponse(
+            {"error": f"{name!r} already holds a different value in that group"},
+            status_code=409)
+    try:
+        if held is None:
+            settings_ops.write_by_key(set_id, source.stored_revision, name, {"value": value},
+                                      org=org, vault_group_id=group_id,
+                                      vault_access=source.vault_access)
+        moved = settings_ops.read_private(org, set_id, name, group_id)
+        if moved is None or moved.value().get("value") != value:
+            return JSONResponse(
+                {"error": f"{name!r} did not read back from the group; the public row is kept"},
+                status_code=500)
+        settings_ops.remove_setting(source.id, org=org)
+    except settings_ops.SettingsSignerRefused as refused:
+        return _signer_refused_response(refused)
+    except (KeyError, TypeError, ValueError, VaultError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    logger.info("vault_legacy_reseal org=%s key=%s group=%s removed=%s",
+                org, name, group_id, source.id)
+    return JSONResponse({"ok": True, "key": name, "group_id": group_id,
+                         "removed": source.id}, status_code=201)
+
+
+def _stored_payload(org: str, setting_id: str):
+    """The stored payload (a locator) of one organization-store row."""
+    db = settings_ops._open_read(org)
+    try:
+        row = db.conn.execute("SELECT payload FROM settings WHERE id = ?",
+                              (setting_id,)).fetchone()
+    finally:
+        db.close()
+    return json.loads(row["payload"])
+
+
 async def change_vault_access(request: Request):
     """POST /api/vault/access/{name}  {"access": "dashboard"|"session"|"all"}
 
@@ -1719,6 +1823,7 @@ ROUTES = [
     Route("/api/identity/vault-settings", seal_personal_setting, methods=["POST"]),
     Route("/api/vault/deposit/{approval_id}", deposit_vault_secret, methods=["POST"]),
     Route("/api/vault/org-seal", seal_org_setting, methods=["POST"]),
+    Route("/api/vault/legacy-reseal", legacy_reseal, methods=["POST"]),
     Route(
         "/api/vault/credential/{set_id}/{name}",
         remove_vault_credential,
