@@ -50,6 +50,7 @@ import binascii
 import hashlib
 import hmac
 import os
+import secrets
 import struct
 from dataclasses import dataclass, field, fields, replace
 
@@ -79,6 +80,11 @@ NONCE_LEN = 12
 ROSTER_KEY_LEN = 32
 #: kind (1) || body length (4, big-endian) || body || zero padding
 _FRAME_HEADER = 5
+#: Every mint appends a multiple of this many grant rows, real and decoy, so
+#: a non-member counting a burst learns nothing of a roster up to this size.
+GRANT_PAD = 100
+#: A grant's sealed length: its body is constant, so it is always this bucket.
+GRANT_ROW_BYTES = BUCKETS[0]
 
 #: The one HPKE suite a pool row is sealed under; its identifier is not on
 #: the wire (a constant byte would mark every grant).
@@ -211,12 +217,12 @@ def epoch_matches(statement: EpochStatement, required_recipients) -> bool:
 # --------------------------------------------------------------------------- #
 # Row format.
 # --------------------------------------------------------------------------- #
-def _frame(kind: int, body: bytes, overhead: int) -> bytes:
+def _frame(kind: int, body: bytes, overhead: int, min_bytes: int = 0) -> bytes:
     """Kind, length and zero padding, sized so the sealed row lands exactly
-    on the smallest bucket that holds it."""
+    on the smallest bucket that holds it (and at least *min_bytes*)."""
     if not isinstance(body, (bytes, bytearray)):
         raise EnvelopeError("envelope body must be bytes")
-    needed = overhead + _FRAME_HEADER + len(body)
+    needed = max(overhead + _FRAME_HEADER + len(body), min_bytes)
     bucket = next((b for b in BUCKETS if b >= needed), None)
     if bucket is None:
         raise EnvelopeError(
@@ -257,15 +263,17 @@ def _nonce(enc: bytes) -> bytes:
     return hashlib.sha256(_NONCE_LABEL + enc).digest()[:NONCE_LEN]
 
 
-def seal_under_epoch(kind: int, epoch_id: str, roster_key: bytes, body: bytes) -> bytes:
-    """One row of *kind* (any but a grant) sealed under the epoch's key."""
+def seal_under_epoch(kind: int, epoch_id: str, roster_key: bytes, body: bytes,
+                     *, min_bytes: int = 0) -> bytes:
+    """One row of *kind* (any but a grant) sealed under the epoch's key, in
+    the smallest bucket that holds it and at least *min_bytes*."""
     if kind not in EPOCH_KINDS:
         raise EnvelopeError(f"kind {kind!r} is not sealed under an epoch key")
     _require_hex(epoch_id, _ID_HEX_LEN, "epoch_id")
     if not isinstance(roster_key, bytes) or len(roster_key) != ROSTER_KEY_LEN:
         raise EnvelopeError("roster key must be 32 bytes")
     enc = _fresh_point()
-    plaintext = _frame(kind, body, ENC_LEN + TAG_LEN)
+    plaintext = _frame(kind, body, ENC_LEN + TAG_LEN, min_bytes)
     return enc + epoch_aead(epoch_id, roster_key).encrypt(_nonce(enc), plaintext, _AEAD_AAD)
 
 
@@ -280,6 +288,21 @@ def seal_grant(epoch_id: str, roster_key: bytes, recipient_kem_public_key: str) 
     plaintext = _frame(ROSTER_GRANT, body, ENC_LEN + TAG_LEN)
     record = hpke_seal(plaintext, recipient_kem_public_key, GRANT_PURPOSE, POOL_SEAL_SUITE)
     return record[1:]   # the pinned suite byte is not on the wire
+
+
+def decoy_grant() -> bytes:
+    """A row no key opens, shaped as a grant to a key nobody here holds: a
+    fresh, real X25519 point and uniform bytes to the grant's length. The
+    HPKE ciphertext of a real grant is uniform to anyone without its
+    recipient's key, so neither a non-member nor another recipient can tell
+    the two apart."""
+    return _fresh_point() + os.urandom(GRANT_ROW_BYTES - ENC_LEN)
+
+
+def grant_slots(recipient_count: int) -> int:
+    """How many grant rows a mint for *recipient_count* appends: GRANT_PAD
+    for a roster up to it, else the next multiple of it."""
+    return max(1, -(-recipient_count // GRANT_PAD)) * GRANT_PAD
 
 
 def _open_grant(row: bytes, kem_private_key: str) -> "tuple[str, bytes] | None":
@@ -351,8 +374,9 @@ def _open_bridge(
 class MintedEpoch:
     statement: EpochStatement
     roster_key: bytes
-    #: One grant per recipient credential, then the epoch's bridge row: the
-    #: pool rows to append.
+    #: ``grant_slots(n)`` grant rows (one per recipient credential, the rest
+    #: decoys, in random order), then the epoch's bridge row: the pool rows
+    #: to append.
     rows: tuple
 
     @property
@@ -373,7 +397,14 @@ def mint_epoch(
     minter's storage delegate) signs, a grant to each recipient, and the
     bridge row carrying the statement and, when there is a *prev*
     ``(epoch_id, R_prev)``, the key back to it. Uses only public keys, so it
-    runs unattended."""
+    runs unattended.
+
+    A non-member counting the rows and bytes of the burst learns only
+    ``grant_slots(n)``: the grants are padded with decoys to it and
+    shuffled (append order would otherwise reveal n), and the bridge, whose
+    statement lists the recipients, is padded to the bucket the same
+    statement would need with that many recipients (the largest bucket when
+    that would not fit)."""
     credentials = list(recipients)
     personas = sorted({c.persona for c in credentials})
     if len(personas) != len(credentials):
@@ -392,10 +423,16 @@ def mint_epoch(
     statement = replace(unsigned, signature=signer.sign_hex(unsigned.signing_input()))
     _check_statement(statement)
     epoch_id = statement.epoch_id
+    slots = grant_slots(len(credentials))
     rows = [seal_grant(epoch_id, roster_key, c.kem_public_key) for c in credentials]
+    rows += [decoy_grant() for _ in range(slots - len(rows))]
+    secrets.SystemRandom().shuffle(rows)
+    prev_key = None if prev is None else prev[1]
+    padded = replace(statement, recipients=tuple(f"{i:064x}" for i in range(slots)))
+    floor = min(ENC_LEN + TAG_LEN + _FRAME_HEADER + len(bridge_body(padded, prev_key)),
+                MAX_ROW_BYTES)
     rows.append(seal_under_epoch(
-        EPOCH_BRIDGE, epoch_id, roster_key,
-        bridge_body(statement, None if prev is None else prev[1]),
+        EPOCH_BRIDGE, epoch_id, roster_key, bridge_body(statement, prev_key), min_bytes=floor,
     ))
     return MintedEpoch(statement, roster_key, tuple(rows))
 

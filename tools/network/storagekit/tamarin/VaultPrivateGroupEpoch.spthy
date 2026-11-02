@@ -18,6 +18,11 @@
     one constant-size grant {epoch_id, R_e} per recipient (seal_grant,
     HPKE to the PersonaKemCredential), and ONE bridge row under the NEW
     epoch's key carrying the statement and R_{e-1} (bridge_body).
+    Not modelled: the decoy grants that pad a mint to grant_slots(n)
+    rows and the bridge's padding floor (auto-2vpoe). A decoy is a fresh
+    curve point and uniform bytes, nothing the attacker cannot already
+    produce, so it adds no knowledge and changes no lemma; the padding
+    hides roster size, a traffic property outside this model.
     Recipients are the roster at the minter's frontier
     (private_domain._roster_personas, epoch_for_write); prev is an
     authorized epoch the minter holds whose cited heads its frontier

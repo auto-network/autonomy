@@ -44,6 +44,12 @@ def _rows(sealed):
     return [(os.urandom(32).hex(), row) for row in sealed]
 
 
+def _own_grant(epoch, kem_private):
+    """The one row of *epoch* that is the grant to *kem_private*."""
+    [row] = [r for r in epoch.rows if pe._open_grant(r, kem_private) is not None]
+    return row
+
+
 def _kind_bodies(world):
     """A real wire for each payload kind."""
     creator = world.member(0)
@@ -108,7 +114,8 @@ def test_every_way_a_row_fails_to_open_is_the_same_silent_outcome(world, caplog)
     flipped = bytearray(event)
     flipped[100] ^= 1
     failures = {
-        "grant sealed to someone else": epoch.rows[0],
+        "grant sealed to someone else": _own_grant(epoch, _kem_private(world, 0)),
+        "decoy grant": pe.decoy_grant(),
         "row under an epoch key not held": event,
         "bit flip": bytes(flipped),
         "truncated": event[:-1],
@@ -159,8 +166,9 @@ def _stand_in(i):
 
     from tools.network.idkit import derive_encapsulation_keypair
 
-    _priv, pub = derive_encapsulation_keypair(i.to_bytes(32, "big"), "stand-in")
-    return SimpleNamespace(persona=KeyPair.generate().public_hex, kem_public_key=pub)
+    priv, pub = derive_encapsulation_keypair(i.to_bytes(32, "big"), "stand-in")
+    return SimpleNamespace(persona=KeyPair.generate().public_hex, kem_public_key=pub,
+                           kem_private=priv)
 
 
 def test_a_grant_is_the_same_size_whatever_the_roster():
@@ -170,9 +178,72 @@ def test_a_grant_is_the_same_size_whatever_the_roster():
                               recipients=[_stand_in(i) for i in range(roster)],
                               cited_heads=["cd" * 32])
         grants, bridge = epoch.rows[:-1], epoch.rows[-1]
-        assert len(grants) == roster
+        assert len(grants) == pe.grant_slots(roster)
         sizes[roster] = {len(g) for g in grants}
     assert set().union(*sizes.values()) == {512}
+
+
+# -- padding a key change (auto-2vpoe) -------------------------------------------
+
+def _mint(roster, heads=("cd" * 32,)):
+    recipients = [_stand_in(i) for i in range(roster)]
+    return recipients, pe.mint_epoch(KeyPair.generate(), group_id=GROUP,
+                                     recipients=recipients, cited_heads=list(heads))
+
+
+def test_a_key_change_appends_the_same_rows_and_bytes_whatever_the_roster():
+    shapes = {}
+    for roster in (1, 2, 10, 50, 100):
+        _recipients, epoch = _mint(roster)
+        assert len(epoch.rows) == 101, roster
+        shapes[roster] = (len(epoch.rows), sum(map(len, epoch.rows)),
+                          sorted(len(r) for r in epoch.rows))
+    assert len(set(map(str, shapes.values()))) == 1, shapes
+
+
+def test_a_roster_over_the_pad_rounds_up_to_the_next_hundred():
+    assert [pe.grant_slots(n) for n in (1, 100, 101, 200, 201)] == [100, 100, 200, 200, 300]
+    _recipients, epoch = _mint(101)
+    assert len(epoch.rows) == 201
+    assert len(epoch.rows[-1]) == len(_mint(200)[1].rows[-1]) == 32768
+
+
+def test_the_grant_rows_reveal_nothing_by_position():
+    # Append order would otherwise reveal n: the real grants are not a prefix.
+    def real_positions():
+        recipients, epoch = _mint(1)
+        return epoch.rows.index(_own_grant(epoch, recipients[0].kem_private))
+    assert len({real_positions() for _ in range(8)}) > 1
+
+
+def test_every_real_recipient_still_opens_its_grant_and_no_decoy(world):
+    epoch = _epoch(world, members=(0, 1, 2))
+    for index in (0, 1, 2):
+        reader = pe.PoolReader(_kem_private(world, index))
+        opened = reader.ingest(_rows(epoch.rows))
+        assert [o.kind for o in opened].count(pe.ROSTER_GRANT) == 1
+        assert reader.statements[epoch.epoch_id] == epoch.statement
+        # 97 decoys and 2 grants to the others: all simply not opened, alike.
+        assert len(reader._waiting) == len(epoch.rows) - 2
+
+
+def test_a_decoy_has_a_grant_s_outward_shape(world):
+    credential = _credential(world, 0)
+    epoch = _epoch(world)
+    grants = [pe.seal_grant(epoch.epoch_id, epoch.roster_key, credential.kem_public_key)
+              for _ in range(200)]
+    decoys = [pe.decoy_grant() for _ in range(200)]
+    for population in (grants, decoys):
+        assert {len(r) for r in population} == {pe.GRANT_ROW_BYTES}
+        for row in population:
+            X25519PublicKey.from_public_bytes(row[:pe.ENC_LEN])
+        assert {row[31] >> 7 for row in population} == {0}
+        assert len({row[0] for row in population}) > 100
+        assert len({row[-1] for row in population}) > 100
+
+
+def test_the_bridge_bucket_is_fixed_up_to_the_pad():
+    assert {len(_mint(n)[1].rows[-1]) for n in (1, 10, 100)} == {8192}
 
 
 def test_a_body_over_the_cap_is_refused(world):
