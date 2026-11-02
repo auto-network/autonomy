@@ -10396,7 +10396,7 @@ def _run_project_session_start(job: LifecycleJob, writer: SessionLifecycleStateW
             "project": proj.id,
             # Canonical org key — the launcher stamps the session token from
             # metadata["org"] alone and refuses to mint without it.
-            "org": _session_token_org(proj),
+            "org": proj.graph_project,
         }
         if proj.default_tags:
             meta["graph_tags"] = list(proj.default_tags)
@@ -10756,7 +10756,7 @@ def _run_session_resume_start(job: LifecycleJob, writer: SessionLifecycleStateWr
                 "project": proj.id,
                 # Canonical org key — the launcher stamps the session token from
                 # metadata["org"] alone and refuses to mint without it.
-                "org": _session_token_org(proj),
+                "org": proj.graph_project,
             }
             if proj.default_tags:
                 meta["graph_tags"] = list(proj.default_tags)
@@ -11874,14 +11874,6 @@ def _runner_outside_audience(proj, runner: dict) -> str | None:
         return (f"workspace {proj.id!r} belongs to a private group whose members do "
                 "not include this runner's owner")
     return None
-
-
-def _session_token_org(proj) -> str:
-    """The organization a session launched from *proj* records itself in:
-    the workspace's, or the launching member's personal store when the
-    workspace lives in a private group (graph://912cc9da-fb3 D5), so its
-    transcript and presence never enter the replicated organization graph."""
-    return "personal" if getattr(proj, "audience", None) else proj.graph_project
 
 
 def _member_launch_credentials(proj, harness: str, model: str | None,

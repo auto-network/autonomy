@@ -1,6 +1,6 @@
 """Audience workspaces: R2 at save, launch scoping, runner refusal (L2).
 
-Bead B5 (auto-nowqu), design of record graph://912cc9da-fb3 §2e, §2b, D5.
+Bead B5 (auto-nowqu), design of record graph://912cc9da-fb3 §2e, §2b.
 Operator: "We need accessibility of the workspace and the secret to be
 unified. A secret group sharing secrets used by their secret workspace";
 R2 ("Exactly that"): a workspace may only use secrets whose audience
@@ -291,30 +291,3 @@ def test_a_group_workspace_is_not_carried_to_a_non_members_runner(org, monkeypat
 
     response, carried, sent = _runner_launch(monkeypatch, workspace, runner(b))
     assert response.status_code == 202 and len(carried) == 1 and len(sent) == 1
-
-
-# -- D5 ---------------------------------------------------------------------------------
-
-
-def test_a_group_workspace_session_records_itself_in_the_personal_store_only(org, monkeypatch):
-    """D5: the session's token organization is the member's personal store,
-    and the organization's presence rows leave it out (they would name the
-    workspace to every member); an organization workspace's session is
-    unchanged."""
-    from tools.dashboard import server, session_presence
-
-    a, _b, _c, gid = _pair(org)
-    _save("crew-ws", _workspace(), group=gid)
-    _save("org-ws", _workspace())
-    workspaces = _workspaces()
-    # The harness has no organization inventory: every workspace is this org's.
-    monkeypatch.setattr(workspace_settings, "load_workspaces", lambda: workspaces)
-    assert server._session_token_org(workspaces["crew-ws"]) == "personal"
-    assert server._session_token_org(workspaces["org-ws"]) == ORG
-
-    live = [{"tmux_name": "auto-1102-000001", "project": "crew-ws", "type": "container"},
-            {"tmux_name": "auto-1102-000002", "project": "org-ws", "type": "container"}]
-    sink = session_presence.OrgSink(ORG, "cd" * 32, a.public_hex)
-    rows = session_presence.desired_rows("ef" * 32, live, sink=sink)
-    assert set(rows) == {"auto-1102-000002"}
-    assert all(r.get("project") != "crew-ws" for r in rows.values())
