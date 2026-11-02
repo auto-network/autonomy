@@ -99,8 +99,10 @@ class DbContentStore:
     def __init__(self, db_path: "str | Path"):
         self.db_path = str(db_path)
         Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
+        # A transient store is one owner's, across that owner's threads.
         self._db = sqlite3.connect(
-            self.db_path, factory=FleetSyncConnection
+            self.db_path, factory=FleetSyncConnection,
+            check_same_thread=self.db_path != ":memory:",
         )
         self._db.executescript(_SCHEMA)
         from tools.network.fleet_sync.catalog import (

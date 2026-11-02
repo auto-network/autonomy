@@ -47,11 +47,19 @@ export async function depositWithSignature(url, body, openRoot) {
       const group = receipt.sign_group;
       const appended = await signedGroupDeposit(group, (await unlock()).seed,
         { post: groupBody => request(url, groupBody) });
+      const layer = await import('../ceremony/secured-layer.js');
+      const seed = (await unlock()).seed;
       if (group.op === 'add') {
         // A group add wraps the newcomer into the group's secured layer in the
         // same unlock (auto-189ri, §7.2 flow 9); else a member's next unlock.
-        const layer = await import('../ceremony/secured-layer.js');
-        await layer.reconcileAudiences({ seed: (await unlock()).seed, org: group.org }).catch(() => null);
+        await layer.reconcileAudiences({ seed, org: group.org }).catch(() => null);
+      } else if (group.op === 'remove' && group.visibility === 'private') {
+        // A private group's remove cycles its secured layer and adopts the
+        // departed member's secured rows in the same unlock (auto-99oc2);
+        // what fails here, a remaining member's next unlock does.
+        await layer.cycleAudience({ seed, org: group.org, audienceId: group.group_id })
+          .catch(() => null);
+        await layer.adoptSecuredRows({ seed, org: group.org }).catch(() => null);
       }
       return appended;
     }

@@ -55,11 +55,16 @@ export async function prepareSignon(rootSeed, encrypted, signon) {
     }
     // The next unlock of any audience member extends newcomers into the
     // secured layer and cycles it after a removal (auto-189ri, §5.5, §5.6).
-    const { reconcileAudiences } = await import('./secured-layer.js');
+    // Then it adopts the secured rows of private groups whose signer left
+    // (auto-99oc2, graph://912cc9da-fb3 §2c), resealed under the new layer.
+    const { adoptSecuredRows, reconcileAudiences } = await import('./secured-layer.js');
     for (const org of organizations) {
-      await reconcileAudiences({ seed: rootSeed, org: org.slug,
-        anchors: inputs.vault.inventory?.org_persona_anchors || [] })
+      const anchors = inputs.vault.inventory?.org_persona_anchors || [];
+      await reconcileAudiences({ seed: rootSeed, org: org.slug, anchors })
         .catch(error => failures.push({ step: 'secured-layer', org: org.slug,
+          error: (error && error.message) || String(error) }));
+      await adoptSecuredRows({ seed: rootSeed, org: org.slug, anchors })
+        .catch(error => failures.push({ step: 'secured-adopt', org: org.slug,
           error: (error && error.message) || String(error) }));
     }
   }

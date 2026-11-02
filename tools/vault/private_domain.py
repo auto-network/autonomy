@@ -35,7 +35,9 @@ from __future__ import annotations
 
 import base64
 import binascii
+import functools
 import sqlite3
+import threading
 from contextlib import closing
 from dataclasses import dataclass
 from typing import Callable
@@ -238,6 +240,17 @@ class _ContentStores:
         return self._scoped.object_count(storage_state_id)
 
 
+def _locked(method):
+    """Run *method* under the view's lock: a view is built at sign-in and
+    used by every route's worker thread, and its in-memory stores are one
+    connection each."""
+    @functools.wraps(method)
+    def run(self, *args, **kwargs):
+        with self._lock:
+            return method(self, *args, **kwargs)
+    return run
+
+
 class PrivateView:
     """One member's private groups in one organization, in RAM.
 
@@ -249,6 +262,7 @@ class PrivateView:
     def __init__(self, org: str, kem_keys: dict, *,
                  ledger_provider: "Callable[[], object] | None" = None):
         self.org = org
+        self._lock = threading.RLock()
         self._public = ledger_provider or (lambda: public_ledger(org))
         self.readers: dict = {}
         self.add_kem_keys(kem_keys)
@@ -274,6 +288,7 @@ class PrivateView:
         with closing(sqlite3.connect(vault_db_path_for(self.org))) as conn:
             return private_pool.rows(conn)
 
+    @_locked
     def refresh(self) -> None:
         """Open every pool row that arrived since the last refresh and route it."""
         rows = self._pool_rows()
@@ -377,6 +392,23 @@ class PrivateView:
             known.update(e.event_id for e in now)
             pending = [e for e in pending if e.event_id not in known]
 
+    def group_tips(self, group_id: str) -> list:
+        """The private events of *group_id* that no other of its own events
+        cites: the group's heads, sorted."""
+        mine = {eid for eid, event in self.events.items()
+                if record_from_ledger_payload(event.payload).charter_id == group_id}
+        cited = {p for eid in mine for p in self.events[eid].parents}
+        return sorted(mine - cited)
+
+    def event_parents(self, group_id: "str | None" = None) -> list:
+        """The parents a new private event cites (§2a): the organization's
+        heads, plus *group_id*'s own heads for an add or remove. Never
+        another group's: a member of only this group could not fold it."""
+        heads = set(self._public().heads())
+        if group_id is not None:
+            heads.update(self.group_tips(group_id))
+        return sorted(heads)
+
     def ledger(self, extra=()):
         public = self._public()
         return augmented_ledger(public, self._foldable_events(public, extra))
@@ -469,6 +501,7 @@ class PrivateView:
 
     # -- writing the pool ---------------------------------------------------------
 
+    @_locked
     def emit(self, group_id: str, items, author, seams) -> str:
         """Seal each ``(kind, body)`` of *items* under the group's epoch for
         this write and append it; returns the epoch id."""
@@ -507,6 +540,7 @@ class PrivateView:
         return self.emit(class_id, [(pe.CLASS_GENERATION, class_generation_body(record, signature))],
                          author, self.seams())
 
+    @_locked
     def provision(self, grantor, cache) -> int:
         """Crib §15 for the private groups this member is in: grant every
         unprovisioned current member the group's held heads, into the pool.

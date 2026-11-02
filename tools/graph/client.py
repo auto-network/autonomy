@@ -893,6 +893,16 @@ class HttpClient:
             raise GraphHttpError("dashboard created no vault request", 500)
         return {"pending": True, "approval_id": request_id}
 
+    def list_vault_groups(self, *, org):
+        """The private secret groups this dashboard's view of *org* holds
+        (auto-99oc2): ``[{group_id, name, description, admins, members,
+        viewer_is_admin}]``, people as ``{persona, display_name, short}``."""
+        body = self._request(
+            "GET", "/api/vault/groups?" + urllib.parse.urlencode({"org": org}),
+            headers=_settings_headers(org),
+        )
+        return list((body or {}).get("groups") or [])
+
     def request_vault_seal(
         self, name, *, tier, description, org, replace=False, wait_seconds=0,
     ):

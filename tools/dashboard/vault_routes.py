@@ -578,21 +578,33 @@ async def _group_deposit(frozen: dict, body) -> JSONResponse:
 
     ``{}`` returns what the browser signs: the frozen event and the
     organization's genesis id, from which it derives the persona after a root
-    unlock. ``{"event"}`` is the ledger event it signed, carrying the signed
-    groups record: it must be exactly the frozen request, and the fold decides
-    authority when it is appended. A group add then provisions the newcomer
-    through the one provisioning call.
+    unlock, and for a private group the parents its event cites.
+    ``{"event"}`` is the ledger event it signed, carrying the signed groups
+    record: it must be exactly the frozen request, and the fold decides
+    authority before it is kept. A private group's event is sealed into the
+    envelope pool and never touches the ledger (graph://912cc9da-fb3 §2a); a
+    public group's (until B10) is appended to the ledger. A group add then
+    provisions the newcomer through the one provisioning call; a private
+    group's remove adopts the departed signer's rows (§2c).
     """
     from tools.dashboard import vault_seal_central
     from tools.dashboard.network_routes import append_client_signed_event
     from tools.network.ledger import Event, LedgerError
 
+    private = frozen.get("visibility") == "private"
     if body == {}:
         try:
             genesis_id = vault_seal_central.organization_fold(frozen["org"]).genesis_id
         except Exception as exc:  # noqa: BLE001 — the planner's own refusal text
             return JSONResponse({"error": str(exc)}, status_code=404)
-        return JSONResponse({"sign_group": {**frozen, "genesis_id": genesis_id}}, status_code=202)
+        reply = {**frozen, "genesis_id": genesis_id}
+        if private:
+            view = settings_ops.private_view(frozen["org"])
+            if view is None:
+                return JSONResponse({"error": _NO_PRIVATE_VIEW}, status_code=409)
+            reply["parents"] = await asyncio.to_thread(view.event_parents,
+                                                       frozen.get("group_id"))
+        return JSONResponse({"sign_group": reply}, status_code=202)
     if not isinstance(body, dict) or set(body) != {"event"} or not isinstance(body["event"], str):
         return JSONResponse({"error": "a group event deposit carries only event"}, status_code=400)
     try:
@@ -604,17 +616,64 @@ async def _group_deposit(frozen: dict, body) -> JSONResponse:
         return JSONResponse({"error": "the signed event is not this request's group event"},
                             status_code=400)
     try:
-        outcome = await asyncio.to_thread(
-            append_client_signed_event, frozen["org"], event, label=f"group {frozen['op']}")
+        if private:
+            outcome = await asyncio.to_thread(_seal_private_group_event, frozen, event)
+        else:
+            outcome = await asyncio.to_thread(
+                append_client_signed_event, frozen["org"], event, label=f"group {frozen['op']}")
     except (LedgerError, OSError) as exc:
         return JSONResponse({"error": f"could not append the group event: {exc}"}, status_code=400)
     if isinstance(outcome, JSONResponse):
         return outcome
-    if frozen["op"] == "add":
-        from tools.dashboard.unlock_routes import provision_organization_members
+    from tools.dashboard.unlock_routes import adopt_after_removal, provision_organization_members
 
+    if frozen["op"] == "add":
         await asyncio.to_thread(provision_organization_members, frozen["org"])
+    elif frozen["op"] == "remove" and private:
+        # The departed member's audited rows this dashboard accepted before
+        # are resealed now, not only at the next sign-in (auto-99oc2).
+        await asyncio.to_thread(adopt_after_removal, frozen["org"])
     return JSONResponse({"event_id": outcome, "op": frozen["op"]}, status_code=201)
+
+
+_NO_PRIVATE_VIEW = ("this dashboard holds no private view of the organization; "
+                    "unlock it and try again")
+
+
+def _seal_private_group_event(frozen: dict, event):
+    """Seal one browser-signed private group event into the envelope pool
+    from this member's view: gate on the parents the sign step handed out
+    (the organization's heads and the group's), TRIAL-FOLD it in the
+    augmented ledger so an unauthorized event is a refusal naming the fold's
+    reason and writes nothing, then seal it under the epoch of the roster it
+    produces, authored by this dashboard's storage delegate. Returns the
+    event id or a refusal. Blocking: call it from a worker thread."""
+    from tools.dashboard.unlock_routes import _agent_delegate
+    from tools.vault.key_sealer import VaultSealerNotReady
+
+    org = frozen["org"]
+    view = settings_ops.private_view(org)
+    if view is None:
+        return JSONResponse({"error": _NO_PRIVATE_VIEW}, status_code=409)
+    author = _agent_delegate(org)
+    if author is None:
+        return JSONResponse({"error": "this dashboard holds no storage delegate for the "
+                                      "organization; unlock it and try again"}, status_code=423)
+    if event.event_id in view.events:
+        return event.event_id                       # already sealed: idempotent
+    if sorted(event.parents) != view.event_parents(frozen.get("group_id")):
+        return JSONResponse({"error": "the organization or the group advanced; "
+                                      "refresh and retry"}, status_code=409)
+    verdict = view.seams([event])[0]
+    if not verdict.valid.get(event.event_id, False):
+        reason = verdict.reasons.get(event.event_id, "invalid")
+        return JSONResponse({"ok": False, "error": f"group {frozen['op']} refused: {reason}",
+                             "reason": reason}, status_code=403)
+    try:
+        view.emit_event(event, author)
+    except VaultSealerNotReady as exc:
+        return JSONResponse({"error": str(exc)}, status_code=409)
+    return event.event_id
 
 
 def _raise_persona_signature(principal, operator_org, name: str, args: tuple,
@@ -1458,8 +1517,168 @@ def _commit_generation(pending, signature: str) -> str:
     return view.publish_generation(class_id, record, signature, author)
 
 
+# ── Private groups: secured adoption and the roster (auto-99oc2) ─────────
+
+
+def _adoptable_secured(org: str) -> list:
+    """The live SECURED rows of *org*'s private groups this dashboard adopts
+    (graph://912cc9da-fb3 §2c): accepted here before their signer left."""
+    from tools.dashboard.unlock_routes import _VAULT_CACHE
+
+    view, cache = settings_ops.private_view(org), _VAULT_CACHE.get("cache")
+    if view is None or cache is None:
+        return []
+    _live, adoptable = view.judge(cache)
+    return [row for row in adoptable if row.tier == "secured"]
+
+
+def _adopt_bundle(org: str, row) -> dict:
+    """What the member's browser needs to open *row*'s content key: the
+    generation its key is sealed under and the sealed key, as a vault_open
+    bundle carries them. Nothing here opens anything."""
+    from tools.dashboard.vault_open_approvals import _class_snapshot
+
+    sealed, _body = row.value()
+    snapshot, _record = _class_snapshot(sealed.policy_class_id, org,
+                                        gen_id=sealed.sealed_cek.get("gen_id"))
+    return {"class_id": sealed.policy_class_id, "policy": sealed.required_policy,
+            "genesis_id": row.header.genesis_id, "setting_name": row.header.object_id,
+            "sealed_cek": sealed.sealed_cek, "generation": snapshot["generation"]}
+
+
+def _list_adoptable(org: str) -> dict:
+    from tools.dashboard.vault_seal_central import organization_fold
+
+    rows = []
+    for row in _adoptable_secured(org):
+        try:
+            rows.append({"row_key": row.row_key, "group_id": row.group_id,
+                         "bundle": _adopt_bundle(org, row)})
+        except VaultError:
+            continue        # its generation is gone: nothing this browser can open
+    return {"genesis_id": organization_fold(org).genesis_id, "rows": rows}
+
+
+def _prepare_adoption(org: str, row_key: str, content_key_hex: str):
+    """Reseal one adoptable secured row: open its body with the content key
+    the member's browser opened, and prepare the same value as a new row of
+    the group under its current secured layer, for the member's persona to
+    sign. The value is in this process's memory for this call only."""
+    from tools.vault.storage_object import open_secured_envelope
+
+    row = next((r for r in _adoptable_secured(org) if r.row_key == row_key), None)
+    if row is None:
+        raise LookupError("that row is not one this dashboard adopts")
+    content_key = bytearray.fromhex(content_key_hex)
+    try:
+        payload = open_secured_envelope(row.payload["body"], row.header, content_key)
+    finally:
+        content_key[:] = bytes(len(content_key))
+    try:
+        return settings_ops.prepare_persona_write(
+            row.set_id, row.schema_revision, row.key, payload, org=org,
+            state=row.record["publication_state"], vault_access=row.payload.get("access"),
+            vault_group_id=row.group_id,
+        )
+    finally:
+        payload = None
+
+
+async def private_adopt(request: Request):
+    """POST /api/vault/private-adopt/{org}: adopt by reseal for SECURED rows
+    of a private group, in the member's browser (graph://912cc9da-fb3 §2c;
+    audited rows are adopted by the dashboard alone).
+
+    ``{}`` lists the adoptable rows, each with the bundle its content key
+    opens from; ``{"row_key", "content_key"}`` reseals one under the group's
+    current secured layer and returns the record to sign; ``{"setting_id",
+    "signature"}`` stores it (the persona-signed private write)."""
+    if (denied := _guard(request)) is not None:
+        return denied
+    org = request.path_params["org"]
+    body = await request.json()
+    if body == {}:
+        return JSONResponse(await asyncio.to_thread(_list_adoptable, org))
+    if not isinstance(body, dict):
+        return JSONResponse({"error": "body must be a JSON object"}, status_code=400)
+    if set(body) == {"row_key", "content_key"}:
+        try:
+            pending = await asyncio.to_thread(_prepare_adoption, org, str(body["row_key"]),
+                                              str(body["content_key"]))
+        except LookupError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=404)
+        except settings_ops.SettingsSignerRefused as refused:
+            return _signer_refused_response(refused)
+        except (VaultError, ValueError, TypeError, KeyError) as exc:
+            return JSONResponse({"error": f"the row could not be opened: {exc}"},
+                                status_code=400)
+        _PERSONA_WRITES[pending.setting_id] = pending
+        return JSONResponse({"sign": pending.record, "setting_id": pending.setting_id},
+                            status_code=202)
+    if set(body) == {"setting_id", "signature"}:
+        pending = _PERSONA_WRITES.get(body["setting_id"])
+        if pending is None or pending.org != org or getattr(pending, "private", None) is None:
+            return JSONResponse({"error": "no adoption is waiting for this signature"},
+                                status_code=409)
+        del _PERSONA_WRITES[body["setting_id"]]
+        try:
+            setting_id = await asyncio.to_thread(settings_ops.commit_persona_write, pending,
+                                                 body["signature"])
+        except settings_ops.SettingsSignerRefused as refused:
+            return _signer_refused_response(refused)
+        return JSONResponse({"setting_id": setting_id}, status_code=201)
+    return JSONResponse({"error": "an adoption step carries {}, row_key and content_key, "
+                                  "or setting_id and signature"}, status_code=400)
+
+
+def group_roster(org: str) -> list:
+    """The private groups this dashboard's view of *org* holds, each with its
+    admins and members by name (a short key when the directory has none),
+    and whether this dashboard's member is one of its admins. A dashboard
+    with no view (a non-member, or before unlock) lists none."""
+    from tools.dashboard import member_directory
+    from tools.dashboard.unlock_routes import _agent_delegate
+    from tools.network.storagekit.acceptance import resolve_member_key
+    from tools.vault.private_domain import private_groups
+
+    view = settings_ops.private_view(org)
+    if view is None:
+        return []
+    frontier = view.seams()[0]
+    names = {row["persona_pub"]: row["display_name"] for row in member_directory.rows(org)}
+    author = _agent_delegate(org)
+
+    def person(persona):
+        return {"persona": persona, "display_name": names.get(persona),
+                "short": persona[:8] + "…"}
+
+    out = []
+    for group_id in private_groups(frontier):
+        charter = frontier.groups[group_id].charter
+        out.append({
+            "group_id": group_id, "name": charter.name, "description": charter.description,
+            "admins": [person(p) for p in charter.admins],
+            "members": [person(p) for p in sorted(frontier.group_members(group_id))],
+            "viewer_is_admin": author is not None and resolve_member_key(
+                frontier, author.public_hex, frozenset(charter.admins)) is not None,
+        })
+    return sorted(out, key=lambda g: (g["name"], g["group_id"]))
+
+
+async def vault_groups(request: Request):
+    """GET /api/vault/groups?org=<slug>: the private groups this member sees."""
+    if (denied := _guard(request)) is not None:
+        return denied
+    org = request.query_params.get("org")
+    if not org:
+        return JSONResponse({"error": "org is required"}, status_code=400)
+    return JSONResponse({"org": org, "groups": await asyncio.to_thread(group_roster, org)})
+
+
 ROUTES = [
     Route("/api/vault/secured-layer", secured_layer_state, methods=["GET"]),
+    Route("/api/vault/private-adopt/{org}", private_adopt, methods=["POST"]),
+    Route("/api/vault/groups", vault_groups, methods=["GET"]),
     Route("/api/vault/secured-layer/{org}/generation", secured_layer_generation,
           methods=["POST"]),
     Route("/api/identity/factors", factors, methods=["GET"]),

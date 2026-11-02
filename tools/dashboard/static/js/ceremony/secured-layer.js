@@ -13,7 +13,7 @@
 import { derivePersona } from './ledger-event.js';
 import { signPersonaRecord } from './persona-write.js';
 import { bytesToHex } from './primitives.js';
-import { classSealKeyPurpose, openWrap, wrapPurpose } from './policy-class-open.js';
+import { classSealKeyPurpose, openContentKey, openWrap, wrapPurpose } from './policy-class-open.js';
 import { openRootAnchorEnvelope, orgPersonaAnchorId } from './root-anchor.js';
 import { deriveEncapsulationKeypair, sealToEncapsulationKey } from './sealing.js';
 
@@ -142,12 +142,14 @@ async function mintFor(fetchImpl, seed, org, current, audience) {
 /**
  * A new generation of `audienceId` wrapped to its current members, after a
  * removal (§5.6) -- lane 3's remove-member ceremony calls it once per
- * affected audience. Returns {gen_id, generation}.
+ * affected audience. Returns {gen_id, generation}, or null when the audience
+ * has no secured layer to cycle.
  */
 export async function cycleAudience({ seed, org, audienceId, fetchImpl = fetch }) {
   const current = await state(fetchImpl, org);
-  return mintFor(fetchImpl, seed, org, current,
-    current.audiences.find(a => a.audience_id === audienceId));
+  const audience = current.audiences.find(a => a.audience_id === audienceId);
+  if (!audience || !audience.generations.length) return null;
+  return mintFor(fetchImpl, seed, org, current, audience);
 }
 
 /** Generation 1 of `audienceId` when it has none: the first secured
@@ -196,4 +198,35 @@ export async function reconcileAudiences({ seed, org, anchors = null, fetchImpl 
       await mintFor(fetchImpl, seed, org, current, audience);
     }
   }
+}
+
+/**
+ * Adopt by reseal, for SECURED rows of my private groups (graph://912cc9da-fb3
+ * §2c, auto-99oc2): each live row this dashboard accepted before its signer
+ * left the group is opened with my ORG persona anchor and resealed by the
+ * dashboard under the group's current secured layer, signed by my persona.
+ * Run after any cycle in the same unlock, so the reseal uses the new
+ * generation. A row whose generation never wrapped me is left for a member
+ * it did. Returns how many rows were adopted.
+ */
+export async function adoptSecuredRows({ seed, org, anchors = null, fetchImpl = fetch }) {
+  const url = '/api/vault/private-adopt/' + encodeURIComponent(org);
+  const listed = await json(fetchImpl, url, {});
+  if (!listed.rows.length) return 0;
+  const mine = await me(fetchImpl, seed, listed.genesis_id, anchors);
+  if (!mine) return 0;
+  let adopted = 0;
+  for (const row of listed.rows) {
+    let contentKey;
+    try {
+      contentKey = await openContentKey(row.bundle, { [mine.persona]: mine.anchorSeedHex });
+    } catch {
+      continue;
+    }
+    const prepared = await json(fetchImpl, url, { row_key: row.row_key, content_key: contentKey });
+    const signature = await signPersonaRecord(seed, prepared.sign);
+    await json(fetchImpl, url, { setting_id: prepared.setting_id, signature });
+    adopted += 1;
+  }
+  return adopted;
 }

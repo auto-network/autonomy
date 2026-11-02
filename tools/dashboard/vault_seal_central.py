@@ -476,6 +476,28 @@ def member_fold(org: str):
     return view.seams()[0] if view is not None else organization_fold(org)
 
 
+def _person(persona: str, names: Mapping[str, str]) -> dict[str, Any]:
+    """One person as a group dialog shows them: the name the member chose
+    for this organization, or a short key when the directory has none."""
+    return {"display_name": names.get(persona), "short": persona[:8] + "…"}
+
+
+def _group_review(org: str, op: str, name: str, description: str,
+                  roster: Mapping[str, Any]) -> dict[str, Any]:
+    """What a group dialog shows beside the frozen event (auto-13ed7): the
+    organization's name, and every person by name. No full key appears
+    here; the frozen ``group`` carries the keys that are signed."""
+    from tools.dashboard import member_directory
+    from tools.dashboard.org_identity import resolve_org_identity
+
+    names = {row["persona_pub"]: row["display_name"] for row in member_directory.rows(org)}
+    people = {field: ([_person(p, names) for p in value] if isinstance(value, list)
+                      else _person(value, names))
+              for field, value in roster.items()}
+    return {"org_name": resolve_org_identity(org).get("name") or org, "op": op,
+            "description": description, "people": people}
+
+
 def _plan_group(context: ApprovalPlanningContext, body: Mapping[str, Any]) -> ApprovalRequestPlan:
     """A charter, add or remove for the requester's organization, frozen
     for the operator to sign in the browser (flow 9)."""
@@ -499,23 +521,35 @@ def _plan_group(context: ApprovalPlanningContext, body: Mapping[str, Any]) -> Ap
         description = group.get("description", "")
         if not isinstance(description, str):
             raise ApprovalRequestRefused("vault_seal group description must be a string")
+        # Every new group is private from the start (graph://912cc9da-fb3
+        # D1): its charter is sealed into the envelope pool, never the ledger.
         frozen = {"op": op, "org": org, "name": name, "description": description,
                   "admins": _personas(group.get("admins"), label="admins", minimum=1),
-                  "members": _personas(group.get("members", []), label="members", minimum=0)}
+                  "members": _personas(group.get("members", []), label="members", minimum=0),
+                  "visibility": "private"}
         title = f"Charter secret group {name}"
+        roster = {"admins": frozen["admins"], "members": frozen["members"]}
     else:
         if set(group) != {"op", "group", "subject"} or not isinstance(group.get("group"), str):
             raise ApprovalRequestRefused("an add or remove carries group and subject")
-        state = organization_fold(org)
+        # The member's own fold: a private group resolves only in its view.
+        state = member_fold(org)
         try:
             group_id = groups.resolve_group(state, group["group"])
         except StorageError as exc:
             raise ApprovalRequestRefused(str(exc)) from exc
-        name = state.groups[group_id].charter.name
+        charter = state.groups[group_id].charter
+        name = charter.name
         subject = _personas([group.get("subject")], label="subject", minimum=1)[0]
-        frozen = {"op": op, "org": org, "group_id": group_id, "name": name, "subject": subject}
+        frozen = {"op": op, "org": org, "group_id": group_id, "name": name, "subject": subject,
+                  "visibility": charter.visibility}
         title = (f"Add a member to secret group {name}" if op == "add"
                  else f"Remove a member from secret group {name}")
+        members = set(state.group_members(group_id))
+        members = members | {subject} if op == "add" else members - {subject}
+        roster = {"admins": list(charter.admins), "subject": subject,
+                  "members_after": sorted(members)}
+        description = charter.description
     session = (None if context.requester_ref.get("kind") == "person"
                else _requesting_session(context))
     label = (operator_display_name() if session is None
@@ -524,7 +558,8 @@ def _plan_group(context: ApprovalPlanningContext, body: Mapping[str, Any]) -> Ap
         subject_ref=f"vault-group:{op}/{frozen.get('group_id') or name}",
         safe_review={"title": title, "detail": frozen.get("description", ""),
                      "requester_label": label, "approval_id": context.approval_id,
-                     "name": name, "sign_only": True, "group": dict(frozen)},
+                     "name": name, "sign_only": True, "group": dict(frozen),
+                     **_group_review(org, op, name, description, roster)},
         request={"group": dict(group)},
         staged={"v": 1, "group": frozen, "session": session},
     )
@@ -556,6 +591,7 @@ def event_matches_group(event, frozen: Mapping[str, Any]) -> bool:
         return False
     if frozen["op"] == "charter":
         return (record.name == frozen["name"] and record.description == frozen["description"]
+                and record.visibility == frozen.get("visibility", "public")
                 and list(record.admins) == frozen["admins"]
                 and list(record.initial_members) == frozen["members"])
     return (record.charter_id == frozen["group_id"] and record.op == frozen["op"]
@@ -563,8 +599,17 @@ def event_matches_group(event, frozen: Mapping[str, Any]) -> bool:
 
 
 def _group_event_in_ledger(event_id: str, frozen: Mapping[str, Any]) -> bool:
+    """Whether *event_id* is the frozen group event where its group's log
+    lives: a private group's in this member's view of the envelope pool
+    (graph://912cc9da-fb3 §2d item 4), a public one's in the ledger."""
     from tools.network.ledger import LedgerStore, org_ledger_db_path
 
+    if frozen.get("visibility") == "private":
+        view = settings_ops.private_view(frozen["org"])
+        if view is None:
+            return False
+        event = view.events.get(event_id)
+        return event is not None and event_matches_group(event, frozen)
     with LedgerStore(org_ledger_db_path(frozen["org"])) as store:
         if event_id not in store:
             return False

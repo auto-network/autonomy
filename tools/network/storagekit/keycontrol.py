@@ -423,7 +423,10 @@ class KeyControlStore:
         self.path = str(path)
         if self.path != ":memory:":
             Path(self.path).parent.mkdir(parents=True, exist_ok=True)
-        self.db = sqlite3.connect(self.path, factory=FleetSyncConnection)
+        # A transient store is one owner's, across that owner's threads: a
+        # private view is built at sign-in and read by every route's worker.
+        self.db = sqlite3.connect(self.path, factory=FleetSyncConnection,
+                                  check_same_thread=self.path != ":memory:")
         if self.path != ":memory:":
             self.db.execute("PRAGMA journal_mode = WAL")
             sqlite_defaults.apply(self.db)

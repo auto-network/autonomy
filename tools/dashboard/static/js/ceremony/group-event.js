@@ -8,6 +8,10 @@
  * it (signEvent, as the role ceremony does). Python verifies the record
  * with groups.py and the event as every ledger event. The seed and the
  * persona key never leave this module.
+ *
+ * A private group (graph://912cc9da-fb3 §2a; every new charter) is signed
+ * `visibility: 'private'` and its event cites the parents the sign step
+ * handed out: the organization's heads and the group's own.
  */
 
 import { bytesToHex, canonicalJson, domainBytes } from './primitives.js';
@@ -25,7 +29,7 @@ export function groupRecord(frozen, author, hlc) {
       version: GROUP_VERSION,
       name: frozen.name,
       description: frozen.description,
-      visibility: 'public',
+      visibility: frozen.visibility === 'private' ? 'private' : 'public',
       admission: 'admin-set',
       admins: [...frozen.admins],
       initial_members: [...frozen.members],
@@ -52,6 +56,18 @@ export async function signGroupRecord(record, op, signingKey) {
   return { ...record, signature: bytesToHex(new Uint8Array(signature)) };
 }
 
+/** The parents the event cites: those the sign step handed out (a private
+ * group's), else the organization ledger's current heads. */
+async function parentsFor(frozen, fetchImpl) {
+  if (Array.isArray(frozen.parents)) return [...frozen.parents];
+  const response = await fetchImpl(
+    '/api/network/ledger/heads?org=' + encodeURIComponent(frozen.org),
+    { headers: { Accept: 'application/json' } });
+  const heads = await response.json();
+  if (!response.ok) throw new Error(heads.error || 'The ledger heads could not be read.');
+  return heads.heads;
+}
+
 /**
  * Sign the frozen group event at the current heads and hand the ledger event
  * to `post` (the deposit route). `frozen` is the deposit's `sign_group`
@@ -63,13 +79,8 @@ export async function signedGroupDeposit(frozen, seed, { post, fetchImpl = fetch
   const signed = await signGroupRecord(groupRecord(frozen, persona.publicHex, hlc),
     frozen.op, persona.signingKey);
   const payload = { type: EVENT_TYPES[frozen.op], record: signed };
-  const response = await fetchImpl(
-    '/api/network/ledger/heads?org=' + encodeURIComponent(frozen.org),
-    { headers: { Accept: 'application/json' } });
-  const heads = await response.json();
-  if (!response.ok) throw new Error(heads.error || 'The ledger heads could not be read.');
   const event = await signEvent(buildEvent({
-    authorKey: persona.publicHex, parents: heads.heads, hlc, payload,
+    authorKey: persona.publicHex, parents: await parentsFor(frozen, fetchImpl), hlc, payload,
   }), persona.signingKey);
   return post({ event: canonicalJson(event) });
 }

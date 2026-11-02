@@ -1713,6 +1713,12 @@ async def post_ledger_revoke(request: Request) -> JSONResponse:
     if isinstance(outcome, JSONResponse):
         return outcome
     revoke_id = outcome
+    # The departed member's private-group rows this dashboard accepted before
+    # are adopted now, not only at the next sign-in (graph://912cc9da-fb3
+    # §2c, auto-99oc2). Best effort: the removal is already on the ledger.
+    from tools.dashboard.unlock_routes import adopt_after_removal
+
+    await asyncio.to_thread(adopt_after_removal, requested_org)
     from tools.dashboard import membership_checkpoint as cp
     checkpoint = await asyncio.to_thread(cp.publish_after_membership_change, requested_org)
     return JSONResponse({"ok": True, "revoke_id": revoke_id, "checkpoint": checkpoint})
@@ -1735,6 +1741,28 @@ async def post_ledger_revoke(request: Request) -> JSONResponse:
 _ROLE_EVENT_KINDS = ("role.define", "role.grant", "role.revoke")
 
 
+def _names_private_group(org: str, event) -> bool:
+    """Whether *event* is an add or remove of a group chartered private in
+    this member's view: its log lives in the envelope pool, and the ledger
+    must never carry it (graph://912cc9da-fb3 §2a). The ledger store itself
+    refuses a private charter."""
+    from tools.network.storagekit.errors import StorageError
+    from tools.network.storagekit.groups import EVENT_TYPE_FOR_OP, record_from_ledger_payload
+    from tools.graph import settings_ops
+    from tools.vault.private_domain import is_private_group
+
+    if event.type not in EVENT_TYPE_FOR_OP.values():
+        return False
+    view = settings_ops.private_view(org)
+    if view is None:
+        return False
+    try:
+        charter_id = record_from_ledger_payload(event.payload).charter_id
+    except StorageError:
+        return False
+    return is_private_group(view.seams()[0], charter_id)
+
+
 def append_client_signed_event(org: str, event, *, label: str, check=None):
     """Append one browser-signed, signature-verified ledger ``event`` to
     ``org``'s ledger: gate on the current heads, run ``check(state, event)``
@@ -1744,6 +1772,12 @@ def append_client_signed_event(org: str, event, *, label: str, check=None):
     from tools.network.ledger import Ledger, LedgerStore, org_ledger_db_path
     from tools.network.ledger.fold import fold
 
+    if _names_private_group(org, event):
+        return JSONResponse(
+            {"ok": False, "error": "a private group's events never enter the "
+                                   "organization ledger"},
+            status_code=400,
+        )
     store_path = org_ledger_db_path(org)
     if not store_path.exists():
         return JSONResponse(

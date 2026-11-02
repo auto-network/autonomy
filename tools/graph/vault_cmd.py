@@ -507,6 +507,34 @@ def cmd_vault_group(args) -> None:
     )
 
 
+def cmd_vault_group_list(args) -> None:
+    """List the private secret groups this dashboard sees in an organization
+    (auto-99oc2): only groups its member is in, or manages, are in its view."""
+    org = args.org if isinstance(args.org, str) else None
+    if not org:
+        print("Error: name the organization: --org SLUG", file=sys.stderr)
+        sys.exit(1)
+    try:
+        listed = get_client().list_vault_groups(org=org)
+    except Exception as exc:  # the server's message is the useful part
+        print(f"Error: {exc}", file=sys.stderr)
+        sys.exit(1)
+    if not listed:
+        print(f"No private secret groups visible in {org}.")
+        return
+
+    def names(people):
+        return ", ".join(p.get("display_name") or p["short"] for p in people) or "none"
+
+    for group in listed:
+        admin = "  (you are an admin)" if group.get("viewer_is_admin") else ""
+        print(f"{group['name']}  {group['group_id'][:12]}{admin}")
+        if group.get("description"):
+            print(f"  {group['description']}")
+        print(f"  Admins:  {names(group['admins'])}")
+        print(f"  Members: {names(group['members'])}")
+
+
 def attach_vault_subparser(sub) -> None:
     """Wire up ``graph vault ...`` onto an existing subparsers object."""
     p_vault = sub.add_parser(
@@ -571,12 +599,13 @@ def attach_vault_subparser(sub) -> None:
     )
     group_sub = p_group.add_subparsers(dest="group_subcmd", required=True)
     p_create = group_sub.add_parser("create", help="Charter a secret group")
-    p_create.add_argument("name", help="The group's public name")
+    p_create.add_argument("name", help="The group's name (seen by its members and admins only)")
     p_create.add_argument("--admin", action="append", required=True, metavar="PERSONA",
                           help="an admin's persona key (repeatable)")
     p_create.add_argument("--member", action="append", metavar="PERSONA",
                           help="an initial member's persona key (repeatable)")
-    p_create.add_argument("--description", metavar="TEXT", help="the group's public description")
+    p_create.add_argument("--description", metavar="TEXT",
+                          help="the group's description (seen by its members and admins only)")
     for op in ("add", "remove"):
         p_op = group_sub.add_parser(op, help=f"{op.capitalize()} a member")
         p_op.add_argument("group", help="the group's name or id")
@@ -585,6 +614,10 @@ def attach_vault_subparser(sub) -> None:
         p_g.add_argument("--org", dest="org", nargs="?", const=_ORG_SENTINEL, default=None,
                          metavar="SLUG", help="the organization (this session's, or a slug)")
         p_g.set_defaults(func=cmd_vault_group)
+    p_list = group_sub.add_parser("list", help="List the private groups this dashboard sees")
+    p_list.add_argument("--org", dest="org", nargs="?", const=_ORG_SENTINEL, default=None,
+                        metavar="SLUG", help="the organization's slug")
+    p_list.set_defaults(func=cmd_vault_group_list)
 
     p_request = vault_sub.add_parser(
         "request",

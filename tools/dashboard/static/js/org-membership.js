@@ -1352,6 +1352,16 @@
     });
   };
 
+  // The removed member's secured rows in the remover's private groups,
+  // resealed under the cycled layers in the same unlock (auto-99oc2,
+  // graph://912cc9da-fb3 §2c). One left here is adopted at the next unlock.
+  Controller.prototype.adoptSecuredRows = function (seed) {
+    var org = this.slug;
+    return this.loadSecuredLayer().then(function (layer) {
+      return layer.adoptSecuredRows({ seed: seed, org: org });
+    });
+  };
+
   // One new generation per affected audience, wrapped to the survivors, in
   // the same unlock (auto-189ri cycleAudience). Every affected audience is
   // attempted: one that fails is cycled at a remaining member's next unlock
@@ -1490,7 +1500,9 @@
             // left uncycled here is cycled at the next unlock of any of its
             // remaining members (graph://52d41773-fb9 §5.6).
             outcome = 'done';
-            return self.cycleSecuredLayers(opened.seed, affected).catch(function () {});
+            return self.cycleSecuredLayers(opened.seed, affected).catch(function () {})
+              .then(function () { return self.adoptSecuredRows(opened.seed); })
+              .catch(function () {});
           }, function (err) {
             outcome = (err && err.message) || String(err);
             throw err;
