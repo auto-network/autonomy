@@ -222,6 +222,16 @@ test('one unlock signs the revoke of the claim, then cycles with the same open r
   assert.deepEqual(plain(settings.at(-1)), ['end']);
 });
 
+test('a failed adoption after the revoke is the removal\'s error, not a silent success (auto-99oc2)', async (t) => {
+  const root = await setup(t);
+  window.AutonomyMembershipTestHooks.securedLayer.adoptSecuredRows = () => { throw new Error('adoption refused'); };
+  await review(root);
+  await dialog.authorize({});
+  await assert.rejects(dialog.execute(), /adoption refused/);
+  assert.equal(posted().length, 1, 'the revoke itself was signed and posted');
+  assert.ok(opened.seed === null || opened.seed.every(byte => byte === 0), 'the root is zeroed after');
+});
+
 test('no reason given sends a revoke without one', async (t) => {
   const root = await setup(t);
   await review(root);
@@ -283,6 +293,7 @@ test('a failed cycle of one audience does not stop the next: the next audience g
         payload: body.record, signed_at: 1, signing_key: signer, witness: null } });
     }
     if (url === '/api/vault/secured-layer/boatlore/generation') { stored.push(body.setting_id); return reply(200, { setting_id: body.setting_id }); }
+    if (url === '/api/vault/private-adopt/boatlore') return reply(200, { genesis_id: GENESIS, rows: [] });
     throw new Error('Unexpected request ' + url);
   };
   const root = await setup(t, { securedLayerState: state });
@@ -296,7 +307,8 @@ test('a failed cycle of one audience does not stop the next: the next audience g
 
 test('once the revoke is accepted the removal succeeded, even if the cycle step fails', async (t) => {
   const root = await setup(t);
-  window.AutonomyMembershipTestHooks.securedLayer = { cycleAudience: () => { events.push(['cycle']); throw new Error('cycle broke'); } };
+  window.AutonomyMembershipTestHooks.securedLayer = { cycleAudience: () => { events.push(['cycle']); throw new Error('cycle broke'); },
+    adoptSecuredRows: () => 0 };
   await review(root);
   await dialog.authorize({});
   const outcome = await dialog.execute();

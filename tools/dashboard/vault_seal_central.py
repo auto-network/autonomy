@@ -489,10 +489,7 @@ def _group_review(org: str, state, personas) -> dict[str, Any]:
     names = {row["persona_pub"]: row["display_name"] for row in member_directory.rows(org)
              if row.get("display_name")}
     identity = resolve_org_identity(org)
-    try:
-        viewer = org_ops.persona_pub_for_org(state.genesis_id)
-    except Exception:  # noqa: BLE001 — no "(you)" is the honest fallback
-        viewer = None
+    viewer = org_ops.persona_pub_for_org(state.genesis_id)
     return {"organization": {"name": identity.get("name") or org,
                              "image": identity.get("icon_data_uri") or identity.get("favicon") or ""},
             "directory": {p: {"display_name": names[p]} for p in personas if p in names},

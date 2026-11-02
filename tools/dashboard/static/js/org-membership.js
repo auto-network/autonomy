@@ -1354,7 +1354,7 @@
 
   // The removed member's secured rows in the remover's private groups,
   // resealed under the cycled layers in the same unlock (auto-99oc2,
-  // graph://912cc9da-fb3 §2c). One left here is adopted at the next unlock.
+  // graph://912cc9da-fb3 §2c).
   Controller.prototype.adoptSecuredRows = function (seed) {
     var org = this.slug;
     return this.loadSecuredLayer().then(function (layer) {
@@ -1501,8 +1501,7 @@
             // remaining members (graph://52d41773-fb9 §5.6).
             outcome = 'done';
             return self.cycleSecuredLayers(opened.seed, affected).catch(function () {})
-              .then(function () { return self.adoptSecuredRows(opened.seed); })
-              .catch(function () {});
+              .then(function () { return self.adoptSecuredRows(opened.seed); });
           }, function (err) {
             outcome = (err && err.message) || String(err);
             throw err;

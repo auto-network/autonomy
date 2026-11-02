@@ -515,3 +515,83 @@ def test_the_roster_lists_the_viewers_private_groups_by_name(org, monkeypatch, c
     assert "quokka-crew" in out and "(you are an admin)" in out
     assert "Admins:  Ada" in out
     assert sorted(out.split("Members: ")[1].strip().split(", ")) == ["Ada", "Bo"]
+
+
+# ── failures surface (the B6 review: no replay shortcut, no swallowing) ──
+
+
+def test_a_repeated_deposit_is_checked_again_not_taken_as_success(org):
+    """The same signed add deposited twice: the second is checked like any
+    other and refused, because the group moved on from the parents it cites
+    (the first add is now its tip). Nothing more is written."""
+    a, b = org.admit(), org.admit()
+    _as(org, a)
+    _frozen, charter, _ = _charter(org, a, [a])
+    frozen = _change_frozen(charter, "add", b)
+    signing = _sign_step(frozen)
+    record = groups.make_group_event(a, charter, "add", b.public_hex, (org.sim.next_ts(), 0))
+    sealed = _event(a, record, signing["parents"], org).to_json().decode()
+    status, body = _deposit(frozen, {"event": sealed})
+    assert status == 201, body
+    pool = _pool_count()
+
+    status, body = _deposit(frozen, {"event": sealed})
+    assert status == 409, body
+    assert _pool_count() == pool
+
+
+class _AdoptionFailed(Exception):
+    pass
+
+
+def _failing_adoption(monkeypatch):
+    def adopt(slug):
+        raise _AdoptionFailed(f"adopting {slug} failed")
+    monkeypatch.setattr(unlock_routes, "adopt_private_rows", adopt)
+
+
+def test_a_failed_adoption_after_a_private_group_remove_is_an_error(org, monkeypatch):
+    a, b = org.admit(), org.admit()
+    _as(org, a)
+    _frozen, charter, _ = _charter(org, a, [a, b])
+    _failing_adoption(monkeypatch)
+    with pytest.raises(_AdoptionFailed):
+        _change(org, a, charter, "remove", b)
+
+
+def test_a_failed_adoption_after_an_organization_revoke_is_an_error(org, monkeypatch):
+    a, b = org.admit(), org.admit()
+    _as(org, a)
+    _failing_adoption(monkeypatch)
+    with pytest.raises(_AdoptionFailed):
+        _revoke(org, b)
+
+
+def test_an_adoptable_row_whose_bundle_cannot_be_built_fails_the_listing(org, monkeypatch):
+    """A row the dashboard must offer for adoption is never silently left
+    out: the listing fails with the bundle's error."""
+    from tools.vault.errors import VaultError
+
+    row = SimpleNamespace(row_key="r1", group_id="9" * 64)
+    monkeypatch.setattr(vault_routes, "_adoptable_secured", lambda slug: [row])
+
+    def bundle(slug, adoptable):
+        raise VaultError("its generation is gone")
+    monkeypatch.setattr(vault_routes, "_adopt_bundle", bundle)
+    with pytest.raises(VaultError, match="generation is gone"):
+        vault_routes._list_adoptable(ORG)
+
+
+def test_a_failed_approver_lookup_fails_the_group_review(org, monkeypatch):
+    """"(you)" is required: a failure to resolve the approving member is the
+    planner's error, never a review that silently drops it."""
+    a, b = org.admit(), org.admit()
+    _as(org, a)
+    _frozen, charter, _ = _charter(org, a, [a])
+    _named(monkeypatch, {a: "Ada"})
+
+    def lookup(genesis):
+        raise RuntimeError("no persona for this organization")
+    monkeypatch.setattr(org_ops, "persona_pub_for_org", lookup)
+    with pytest.raises(RuntimeError, match="no persona"):
+        _plan({"op": "add", "group": charter.group_id, "subject": b.public_hex}, monkeypatch)

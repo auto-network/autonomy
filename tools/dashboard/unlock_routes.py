@@ -1650,19 +1650,6 @@ def adopt_private_rows(slug) -> int:
     return writer.reconcile(slug, provider(slug))
 
 
-def adopt_after_removal(slug) -> int:
-    """:func:`adopt_private_rows` run by a removal ceremony once its revoke or
-    group remove is kept (auto-99oc2), so the departed signer's rows are
-    adopted now rather than at the next sign-in. A failure is logged and left
-    to that sign-in; it never reports the removal itself as failed."""
-    try:
-        return adopt_private_rows(slug)
-    except Exception:  # noqa: BLE001 — the next sign-in adopts instead
-        logger.warning("adopting private rows in %s after a removal failed", slug,
-                       exc_info=True)
-        return 0
-
-
 def private_view(org):
     """This process's private view of *org* (its private groups, in RAM), or
     None before the member's organization KEM key is held."""

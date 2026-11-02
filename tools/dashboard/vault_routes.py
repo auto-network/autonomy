@@ -625,14 +625,14 @@ async def _group_deposit(frozen: dict, body) -> JSONResponse:
         return JSONResponse({"error": f"could not append the group event: {exc}"}, status_code=400)
     if isinstance(outcome, JSONResponse):
         return outcome
-    from tools.dashboard.unlock_routes import adopt_after_removal, provision_organization_members
+    from tools.dashboard.unlock_routes import adopt_private_rows, provision_organization_members
 
     if frozen["op"] == "add":
         await asyncio.to_thread(provision_organization_members, frozen["org"])
     elif frozen["op"] == "remove" and private:
         # The departed member's audited rows this dashboard accepted before
         # are resealed now, not only at the next sign-in (auto-99oc2).
-        await asyncio.to_thread(adopt_after_removal, frozen["org"])
+        await asyncio.to_thread(adopt_private_rows, frozen["org"])
     return JSONResponse({"event_id": outcome, "op": frozen["op"]}, status_code=201)
 
 
@@ -659,8 +659,6 @@ def _seal_private_group_event(frozen: dict, event):
     if author is None:
         return JSONResponse({"error": "this dashboard holds no storage delegate for the "
                                       "organization; unlock it and try again"}, status_code=423)
-    if event.event_id in view.events:
-        return event.event_id                       # already sealed: idempotent
     if sorted(event.parents) != view.event_parents(frozen.get("group_id")):
         return JSONResponse({"error": "the organization or the group advanced; "
                                       "refresh and retry"}, status_code=409)
@@ -1551,11 +1549,8 @@ def _list_adoptable(org: str) -> dict:
 
     rows = []
     for row in _adoptable_secured(org):
-        try:
-            rows.append({"row_key": row.row_key, "group_id": row.group_id,
-                         "bundle": _adopt_bundle(org, row)})
-        except VaultError:
-            continue        # its generation is gone: nothing this browser can open
+        rows.append({"row_key": row.row_key, "group_id": row.group_id,
+                     "bundle": _adopt_bundle(org, row)})
     return {"genesis_id": organization_fold(org).genesis_id, "rows": rows}
 
 
