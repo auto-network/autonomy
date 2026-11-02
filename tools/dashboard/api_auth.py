@@ -315,6 +315,58 @@ def require_global_api_authority(request: Request) -> JSONResponse | None:
     return JSONResponse({"error": "authentication required"}, status_code=401)
 
 
+#: The principal kinds that act for the dashboard's member themselves.
+_MEMBER_KINDS = frozenset({
+    ApiPrincipalKind.OPERATOR_COOKIE,
+    ApiPrincipalKind.LOCAL_SESSION,
+    ApiPrincipalKind.REMOTE_MACHINE,
+})
+
+
+def member_kind(kind: "ApiPrincipalKind | str | None") -> bool:
+    """Whether a principal of *kind* acts as this dashboard's member
+    (global authority), not as an organization session."""
+    try:
+        return ApiPrincipalKind(kind) in _MEMBER_KINDS
+    except ValueError:
+        return False
+
+
+def sees_private_groups(request: Request) -> bool:
+    """Whether this caller may be told anything derived from this
+    dashboard's private view of an organization: the member's private
+    groups, their workspaces, secrets and definitions
+    (graph://912cc9da-fb3; coordinator ruling Q3, 2026-11-02).
+
+    Only the member does: the operator, or the member's own host session
+    (global authority). An organization session is an ordinary session of
+    the organization, not a member of any group (attacker class D, in
+    scope by the operator 2026-11-01), so it is told nothing of a private
+    group, not even that one exists. Compatibility traffic passes only
+    while the human gate is open, as for :func:`require_global_api_authority`."""
+    principal = principal_from_request(request)
+    if principal.kind in _MEMBER_KINDS:
+        return True
+    if principal.kind is ApiPrincipalKind.COMPATIBILITY:
+        from tools.dashboard import unlock_routes
+        return not unlock_routes.gate_enforced()
+    return False
+
+
+def launching_workspace(request: Request) -> str | None:
+    """The workspace an organization session caller was launched from
+    (``tmux_sessions.project``), or None for any other caller."""
+    principal = principal_from_request(request)
+    if principal.kind is not ApiPrincipalKind.ORG_SESSION or not principal.subject:
+        return None
+    from tools.dashboard.dao import dashboard_db
+    try:
+        row = dashboard_db.get_session(principal.subject)
+    except Exception:  # noqa: BLE001 — no record: no launching workspace
+        return None
+    return (row or {}).get("project") or None
+
+
 BearerAuthenticator = Callable[[Request], tuple[tuple[str, str | None] | None, object | None]]
 CookieVerifier = Callable[[str | None], dict | None]
 #: Resolves a machine-scoped service credential to its principal, or ``None`` if

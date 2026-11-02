@@ -80,10 +80,13 @@ async def list_workspaces(request: Request) -> JSONResponse:
         })
 
     caller_org = api_auth.organization_scope_from_request(request)
+    private = api_auth.sees_private_groups(request)
     metadata = []
     for ws in workspaces.values():
         if caller_org and ws.graph_project != caller_org:
             continue
+        if ws.audience is not None and not private:
+            continue  # a private group's workspace (graph://912cc9da-fb3, Q3)
         metadata.append(_workspace_metadata(ws))
     metadata.sort(key=lambda m: m["id"])
     return JSONResponse({"workspaces": metadata})
@@ -142,7 +145,12 @@ async def render_workspace(request: Request) -> JSONResponse:
         )
 
     caller_org = api_auth.organization_scope_from_request(request)
-    if caller_org and workspace.graph_project != caller_org:
+    # A private group's workspace renders for the member, and for the one
+    # session launched from it (its own primer); to every other session it
+    # is unknown (graph://912cc9da-fb3, ruling Q3).
+    hidden = (workspace.audience is not None and not api_auth.sees_private_groups(request)
+              and api_auth.launching_workspace(request) != workspace_id)
+    if hidden or (caller_org and workspace.graph_project != caller_org):
         # Treat out-of-scope workspaces as not-found — same shape as the
         # unknown-id branch so the page can render a single error path.
         return JSONResponse(

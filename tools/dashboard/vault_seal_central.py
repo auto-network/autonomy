@@ -319,7 +319,8 @@ def build_request_planner():
         # organization's definition says, with the definition's own prompt.
         org = definition_org(context)
         try:
-            definition = read_definition(org, name) if org else None
+            definition = (read_definition(org, name, private=requester_sees_private(context))
+                          if org else None)
         except ValueError as exc:   # a name defined in two places (R-d)
             raise ApprovalRequestRefused(str(exc)) from exc
         if named is not None and definition is None:
@@ -372,7 +373,8 @@ def build_request_planner():
                 from tools.network.storagekit.errors import StorageError
 
                 try:
-                    group_id = groups.resolve_group(member_fold(org), audience)
+                    group_id = groups.resolve_group(
+                        member_fold(org, private=requester_sees_private(context)), audience)
                 except StorageError as exc:
                     raise ApprovalRequestRefused(str(exc)) from exc
         else:
@@ -468,12 +470,24 @@ def organization_fold(org: str):
         return store.fold(heads=store.heads())
 
 
-def member_fold(org: str):
+def member_fold(org: str, *, private: bool = True):
     """``org``'s fold as this member's dashboard sees it: augmented with the
     private groups its view opens (graph://912cc9da-fb3 §2a), or the public
-    fold when it holds no view. A private group resolves only here."""
-    view = settings_ops.private_view(org)
+    fold when it holds no view. A private group resolves only here.
+
+    *private* False is the fold for a caller who is not the member (an
+    organization session, ruling Q3): the public fold, in which a private
+    group resolves exactly as a group that does not exist."""
+    view = settings_ops.private_view(org) if private else None
     return view.seams()[0] if view is not None else organization_fold(org)
+
+
+def requester_sees_private(context: ApprovalPlanningContext) -> bool:
+    """Whether the requester of an approval acts as this dashboard's member
+    (the operator, their host session, or the dashboard itself), and so
+    may be told of the member's private groups (ruling Q3)."""
+    kind = context.requester_principal_kind
+    return kind is None or api_auth.member_kind(kind)
 
 
 def _group_review(org: str, state, personas) -> dict[str, Any]:
@@ -526,13 +540,13 @@ def _plan_group(context: ApprovalPlanningContext, body: Mapping[str, Any]) -> Ap
                   "members": _personas(group.get("members", []), label="members", minimum=0),
                   "visibility": "private"}
         title = f"Charter secret group {name}"
-        state = member_fold(org)
+        state = member_fold(org, private=requester_sees_private(context))
         shown = dict(frozen)
     else:
         if set(group) != {"op", "group", "subject"} or not isinstance(group.get("group"), str):
             raise ApprovalRequestRefused("an add or remove carries group and subject")
         # The member's own fold: a private group resolves only in its view.
-        state = member_fold(org)
+        state = member_fold(org, private=requester_sees_private(context))
         try:
             group_id = groups.resolve_group(state, group["group"])
         except StorageError as exc:

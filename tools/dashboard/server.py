@@ -4028,9 +4028,14 @@ async def api_projects(request):
     except workspace_settings.WorkspaceSettingsError as e:
         return JSONResponse({"projects": [], "error": str(e)}, status_code=500)
     from tools.dashboard.org_identity import resolve_org_identity
+    # A private group's workspace is the member's alone: an organization
+    # session is told nothing of it (graph://912cc9da-fb3, ruling Q3).
+    private = api_auth.sees_private_groups(request)
     entries = []
     org_cache: dict[str, dict] = {}
     for p in projects.values():
+        if p.audience is not None and not private:
+            continue
         slug = p.graph_project
         if slug not in org_cache:
             org_cache[slug] = resolve_org_identity(slug)
@@ -20812,7 +20817,9 @@ async def api_graph_setting_create(request):
             from tools.network.storagekit.errors import StorageError
 
             try:
-                group_id = resolve_group(member_fold(org), str(body["to"]))
+                group_id = resolve_group(
+                    member_fold(org, private=api_auth.sees_private_groups(request)),
+                    str(body["to"]))
             except StorageError as exc:
                 return JSONResponse({"error": str(exc)}, status_code=400)
         sid = graph_ops.write_by_key(

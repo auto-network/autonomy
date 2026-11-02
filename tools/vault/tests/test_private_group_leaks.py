@@ -25,6 +25,8 @@ def org(tmp_path, monkeypatch):
 
     monkeypatch.setenv("AUTONOMY_DATA_ROOT", str(tmp_path))
     monkeypatch.setenv("AUTONOMY_ORGS_DIR", str(tmp_path / "orgs"))
+    # Importing the dashboard server opens its log channels: not the checkout's data/.
+    monkeypatch.setenv("DASHBOARD_LOG_DIR", str(tmp_path / "logs"))
     monkeypatch.setattr(settings_ops, "_SIGNER_PROVIDER", None)
     monkeypatch.setattr(settings_ops, "_vault_sealer", None)
     world = LifecycleOrg(tmp_path, monkeypatch)
@@ -263,3 +265,113 @@ def test_the_audiences_key_is_the_secured_layers_current_generation(org):
     crew = next(s for s in _audiences(org) if s["audience"]["id"] == gid)
     assert crew["key"]["generation"] == 1 and crew["key"]["cycle_pending"] is False
     assert crew["key"]["cycled_at"]
+
+
+# -- Q3: an organization session is told nothing of a private group ------------------
+
+
+def _client(org, kind, *, subject="auto-1102-000000"):
+    """The dashboard's routes behind a stand-in for ApiIdentityMiddleware
+    that stamps one principal: *kind* (an ``ApiPrincipalKind``) of ORG."""
+    from starlette.applications import Starlette
+    from starlette.routing import Route
+    from starlette.testclient import TestClient
+
+    from tools.dashboard import api_auth, server, vault_routes
+    from tools.dashboard.plugins.primers.entrypoints import api as primers
+
+    principal = api_auth.ApiPrincipal(
+        kind, subject=subject, org=ORG if kind is api_auth.ApiPrincipalKind.ORG_SESSION else None)
+
+    class Stamp:
+        def __init__(self, app):
+            self.app = app
+
+        async def __call__(self, scope, receive, send):
+            if scope["type"] == "http":
+                scope.setdefault("state", {}).update(
+                    api_principal=principal, api_organization=ORG)
+            await self.app(scope, receive, send)
+
+    app = Starlette(routes=[Route("/api/projects", server.api_projects), *primers.routes,
+                            *vault_routes.ROUTES])
+    return TestClient(Stamp(app))
+
+
+def _session_and_member(org):
+    from tools.dashboard.api_auth import ApiPrincipalKind
+
+    return (_client(org, ApiPrincipalKind.ORG_SESSION),
+            _client(org, ApiPrincipalKind.OPERATOR_COOKIE))
+
+
+def test_a_session_lists_no_private_groups_workspace(org):
+    """E3: /api/projects and /api/primers/workspaces on B's dashboard list
+    the group workspace to B (the operator) and not to an org session."""
+    _o, _a, b, *_rest = _crew(org)
+    org.act_as(b)
+    session, member = _session_and_member(org)
+    for path, field in (("/api/projects", "projects"), ("/api/primers/workspaces", "workspaces")):
+        assert "crew-ws" in {w["id"] for w in member.get(path).json()[field]}
+        listed = {w["id"] for w in session.get(path).json()[field]}
+        assert "crew-ws" not in listed and "org-ws" in listed
+
+
+def test_a_session_renders_only_its_own_group_workspaces_primer(org, monkeypatch):
+    """E3: a group workspace's primer is unknown to an org session, exactly
+    as an id nobody holds, unless the session was launched from it."""
+    from tools.dashboard.dao import dashboard_db
+
+    _o, _a, b, *_rest = _crew(org)
+    org.act_as(b)
+    session, _member = _session_and_member(org)
+    launched = {"auto-1102-000000": "org-ws"}
+    monkeypatch.setattr(dashboard_db, "get_session",
+                        lambda name: {"project": launched[name]} if name in launched else None)
+    hidden = session.get("/api/primers/workspace/crew-ws")
+    absent = session.get("/api/primers/workspace/nobodys-ws")
+    assert hidden.status_code == absent.status_code == 404
+    assert hidden.json()["error"].replace("crew-ws", "X") == absent.json()["error"].replace(
+        "nobodys-ws", "X")
+    launched["auto-1102-000000"] = "crew-ws"
+    assert session.get("/api/primers/workspace/crew-ws").status_code != 404
+
+
+def test_a_sessions_to_names_a_private_group_as_it_names_no_group(org):
+    """E4: an org session naming a private group in ``to`` is refused with
+    the same text as a name no group carries; the member resolves it."""
+    _o, _a, b, *_rest = _crew(org)
+    org.act_as(b)
+    session, _member = _session_and_member(org)
+
+    def seal(client, to):
+        return client.post("/api/vault/org-seal", json={
+            "name": "probe", "value": "v", "tier": "audited", "to": to})
+
+    private, absent = seal(session, "quokka-crew"), seal(session, "no-such-crew")
+    assert private.status_code == absent.status_code == 400
+    assert private.json()["error"].replace("quokka-crew", "X") == absent.json()["error"].replace(
+        "no-such-crew", "X")
+
+
+def test_a_sessions_deposit_and_open_see_no_private_definition_or_row(org, monkeypatch):
+    """E4: the deposit planner reads a session's definitions from the
+    organization's registry only, and vault_open finds a private group's
+    secured row only for a session launched from that group's workspace."""
+    from tools.dashboard import vault_open_approvals
+    from tools.graph.schemas.vault_definition import read_definition
+
+    _o, _a, b, _c, _d, gid, _managed = _crew(org)
+    org.act_as(b)
+    assert read_definition(ORG, "crew-wanted")["audience"] == gid
+    assert read_definition(ORG, "crew-wanted", private=False) is None
+    calls = []
+    monkeypatch.setattr(vault_open_approvals, "_private_secured",
+                        lambda *a: calls.append(a) or "row")
+    from agents import workspace_settings
+
+    workspace_settings.invalidate_caches()
+    assert vault_open_approvals._session_private_secured(ORG, "s", "k", "org-ws") is None
+    assert calls == []
+    assert vault_open_approvals._session_private_secured(ORG, "s", "k", "crew-ws") == "row"
+    assert calls == [(ORG, "s", "k", gid)]

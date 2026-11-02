@@ -418,7 +418,8 @@ async def seal_org_setting(request: Request):
     group_id = None
     if body.get("to"):
         try:
-            group_id = groups.resolve_group(vault_seal_central.member_fold(org), body["to"])
+            group_id = groups.resolve_group(vault_seal_central.member_fold(
+                org, private=api_auth.sees_private_groups(request)), body["to"])
         except StorageError as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
     args = (set_id, VAULT_CREDENTIAL_REVISION, name, {"value": body["value"]})

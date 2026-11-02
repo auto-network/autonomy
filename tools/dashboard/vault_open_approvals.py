@@ -133,6 +133,20 @@ def _private_secured(org, set_id: str, key: str, group_id: str | None = None):
     return row, sealed, body
 
 
+def _session_private_secured(org, set_id: str, key: str, workspace: str):
+    """An organization session's private lookup: only inside the private
+    group its launching *workspace* lives in, the one audience whose secrets
+    its launch already carries (§2e R2). For any other session a private
+    group's row is absent, exactly as a name nobody holds (ruling Q3)."""
+    from agents import workspace_settings
+
+    try:
+        audience = getattr(workspace_settings.load_workspaces().get(workspace), "audience", None)
+    except Exception:  # noqa: BLE001 — no workspace: no group
+        audience = None
+    return None if audience is None else _private_secured(org, set_id, key, audience)
+
+
 def _frozen_private(request: dict, staged: dict):
     """The frozen private row, re-read: refused when its live revision or
     sealed key changed since the request froze it."""
@@ -391,7 +405,9 @@ def freeze_request(
     routed_key, read_org = _setting_route(principal, set_id, key,
                                           operator_org=operator_org)
     group_id = None
-    private = _private_secured(read_org, set_id, routed_key)
+    private = _private_secured(read_org, set_id, routed_key) \
+        if api_auth.member_kind(principal.kind) \
+        else _session_private_secured(read_org, set_id, routed_key, workspace)
     if private is not None:
         # A private group's secret: its row is in this member's view only.
         row, sealed, _body = private
