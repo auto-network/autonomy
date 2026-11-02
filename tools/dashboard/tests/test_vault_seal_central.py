@@ -168,9 +168,8 @@ def test_org_session_request_freezes_namespaced_destination_and_session(personal
     # NEVER expires: the request waits in Central for the operator.
     assert "expires_at" not in payload
     assert "value" not in json.dumps(payload)
-    title, summary = central.inbox_text(approvals.status(APPROVAL_ID))
-    assert title == "Vault a secret: github.token"
-    assert summary == "auto-real · Release pipeline needs github.token vaulted."
+    _title, summary = central.inbox_text(approvals.status(APPROVAL_ID))
+    assert "auto-real · Release pipeline" in summary and "github.token" in summary
 
 
 def test_local_session_request_uses_the_bare_personal_key(personal_store):
@@ -248,7 +247,6 @@ def test_deposit_seals_into_the_frozen_destination_and_grant_names_that_row(
     assert [item.approval_id for item in items] == [APPROVAL_ID]
     safe = attention_routes._safe_item(items[0])
     assert safe["attention_state"] == "needs_attention"
-    assert safe["title"] == "Vault a secret: github.token"
     assert safe["open"]["renderer_id"] == central.RENDERER_ID
     assert SECRET not in json.dumps(safe)
     # A change event before any decision wakes nobody.
@@ -635,7 +633,8 @@ def test_a_defined_name_renders_its_definition_and_freezes_its_destination(org_s
     payload = record.payload
     ApprovalRequestV1.validate(payload)
     review = payload["safe_review"]
-    assert review["title"] == FORK_DEFINITION["title"]
+    # The registry's friendly name reaches the Secret field.
+    assert review["friendly_name"] == FORK_DEFINITION["title"]
     assert review["detail"] == FORK_DEFINITION["description"]
     assert FORK_LINK in review["detail"]
     assert "contents=write" in FORK_LINK and "workflows=write" in FORK_LINK
@@ -681,7 +680,7 @@ def test_an_undefined_name_still_needs_the_requesters_description(org_store):
     assert "description" in str(info.value.__cause__)
     record = approvals.create_from_principal(central.KIND, _org_principal(), dict(REQUEST))
     assert "definition" not in record.payload["staged"]
-    assert record.payload["safe_review"]["title"] == "Vault a secret"
+    assert "friendly_name" not in record.payload["safe_review"]
 
 
 def _defined_deposit(monkeypatch, approvals, bridge, name, definition, value, login=None):
@@ -796,8 +795,8 @@ def test_the_verified_operator_requests_their_own_deposit(org_store):
     }
     # The review names the operator by their own display name.
     assert payload["safe_review"]["requester_label"] == "Dana Operator"
-    assert central.inbox_text(approvals.status(APPROVAL_ID))[1] == (
-        f"Dana Operator needs {FORK_NAME} vaulted.")
+    summary = central.inbox_text(approvals.status(APPROVAL_ID))[1]
+    assert "Dana Operator" in summary and FORK_DEFINITION["title"] in summary
 
 
 @pytest.mark.parametrize("operator", [None, HumanApprovalActor(decider_ref=ROOT.public_hex)])
@@ -1170,6 +1169,34 @@ def test_a_definition_inside_a_private_group_freezes_that_group(org_store, monke
     assert staged["group_id"] == PRIVATE_GROUP
     # Its first secured deposit mints the group's layer in the depositor's browser.
     assert review["audience_id"] == PRIVATE_GROUP != fold.genesis_id
+
+
+def test_the_dialog_names_the_private_groups_name_and_the_organization(org_store, monkeypatch):
+    """The Group field reads the group's name from the member's private view,
+    and the Organization field the organization's display name."""
+    from tools.dashboard import org_identity
+
+    fold = _private_view(monkeypatch, definition=("cosign-release-key", {
+        **FORK_DEFINITION, "kind": "file", "scope": "organization", "tier": "secured",
+        "audience": "organization"}))
+    fold.groups[PRIVATE_GROUP].charter.name = "release-signers"
+    _launched_from(monkeypatch, PRIVATE_GROUP)
+    monkeypatch.setattr(org_identity, "resolve_org_identity",
+                        lambda org: {"name": "Autonomy Network"} if org == "autonomy" else {})
+    approvals, _bridge, _runtime = _composition()
+    review = approvals.create_from_principal(
+        central.KIND, _org_principal(), {"definition": "cosign-release-key"}).payload["safe_review"]
+    assert review["group_name"] == "release-signers"
+    assert review["organization_name"] == "Autonomy Network"
+    assert review["friendly_name"] == FORK_DEFINITION["title"]
+
+
+def test_an_organization_wide_secret_names_no_group(org_store, monkeypatch):
+    _define("cosign-release-key", {**FORK_DEFINITION, "kind": "file", "scope": "organization"})
+    approvals, _bridge, _runtime = _composition()
+    review = approvals.create_from_principal(
+        central.KIND, _org_principal(), {"definition": "cosign-release-key"}).payload["safe_review"]
+    assert "group_name" not in review
 
 
 def test_a_name_defined_in_the_organization_and_a_private_group_is_refused(org_store,

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
-import {openServePublishCentralApproval, servePublishReviewState, servePublishFacts} from '../static/js/components/serve-publish-central-approval.js';
+import {openServePublishCentralApproval, servePublishReviewState, servePublishFields} from '../static/js/components/serve-publish-central-approval.js';
 import {setCachedConfirmDelayForTest} from '../static/js/components/approval-experiment.js';
 // The 1.5s green-Authorize cancel window is exercised in approval_dialog.test.mjs.
 setCachedConfirmDelayForTest(1);
@@ -30,30 +30,30 @@ test.beforeEach(()=>{
 test.afterEach(()=>{document.querySelector('[data-testid=approval-dialog]')?.remove();dom.window.close();});
 const posts=()=>calls.filter(c=>c.options?.method==='POST').map(c=>JSON.parse(c.options.body));
 
-test('the review shows the address, the target, the access and that it is new',async()=>{
+const field=label=>[...q('#fields').querySelectorAll('.field')].find(f=>f.querySelector('.label').textContent===label)?.querySelector('.value').textContent.trim();
+
+test('the link, its target session and port, and who can open it reach the fields',async()=>{
   await openServePublishCentralApproval(item());
-  assert.equal(q('#requester-kind').textContent,'Requested by');
   assert.equal(q('#requester-name').textContent,'auto-1016-120000 · Demo app');
   assert.equal(q('#requester-link').getAttribute('href'),'/session/acme-claude/auto-1016-120000');
-  assert.equal(q('#requester-byline').textContent,'acme-claude');
-  assert.match(q('#facts').textContent,/Addresshttps:\/\/demo\.jeremy-0123456789abcdef0123\.serve\.auto\.network/);
-  assert.match(q('#facts').textContent,/Points atauto-1016-120000 · port 8000/);
-  assert.match(q('#facts').textContent,/AccessPublic \(anyone with the address\)/);
-  assert.match(q('#facts').textContent,/CurrentlyNot published/);
-  assert.match(q('#consequence').textContent,/Anyone who knows the address/);
+  assert.equal(field('Link'),'demo.jeremy-0123456789abcdef0123.serve.auto.network');
+  assert.match(field('What it points to'),/auto-1016-120000 · port 8000/);
+  assert.ok(field('Who can open it'));
   assert.equal(q('#auth').hidden,true);
 });
 
-test('a re-point names where the link points today',async()=>{
+test('a re-point names where the link points today, and a widen what access was',async()=>{
   await openServePublishCentralApproval(item(repoint));
-  assert.match(q('#facts').textContent,/Currently points atauto-1015-090000 · port 8000 · Only you \(personal passkey\)/);
-  assert.deepEqual(servePublishFacts({...review,access_mode:'oidc',change:'widen'})[2],['Access','Organization members (OIDC)']);
-  assert.deepEqual(servePublishFacts({...review,reserved:true})[3],['Currently','Name reserved, bound to nothing']);
+  assert.match(field('What it points to'),/was: auto-1015-090000 · port 8000/);
+  const widened=servePublishFields({...repoint,change:'widen',current_target:{...repoint.current_target,session_id:'auto-1016-120000'}},'Acme');
+  assert.doesNotMatch(widened[1].value,/was:/);
+  assert.match(widened[2].value,/was:/);
+  assert.match(servePublishFields({...review,access_mode:'oidc'},'Acme')[2].value,/Acme/);
 });
 
 test('allowing grants with an empty decision',async()=>{
   await openServePublishCentralApproval(item());q('#primary').click();
-  await until(()=>q('#result-title').textContent==='Link approved');
+  await until(()=>!q('#result').hidden&&!q('.result-mark').classList.contains('working'));
   assert.deepEqual(posts(),[{outcome:'granted',decision:{}}]);
 });
 

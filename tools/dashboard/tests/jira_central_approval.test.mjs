@@ -1,6 +1,5 @@
-// jira_write in the shared approval control: design of record bc4d034a
-// revision 42774731, states "Jira · add comment" … "Jira · attachment".
-// Data mapping only; each operation's strings are pinned to its design state.
+// jira_write in the shared approval control (design 3118c0fe rev d909289c).
+// Data mapping only: each test checks the request's data reaches the fields.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
@@ -30,41 +29,29 @@ test.afterEach(() => { document.querySelector('[data-testid=approval-dialog]')?.
 const posts = () => calls.filter(c => c.options?.method === 'POST').map(c => JSON.parse(c.options.body));
 const item = (r) => ({id: 'J', actions: ['granted', 'declined'], safeReview: {requester_label: 'auto-1', ...r}});
 
+const field = label => [...q('#fields').querySelectorAll('.field')].find(f => f.querySelector('.label').textContent === label)?.querySelector('.value').textContent;
+
+// Each operation: the request's data, and where it must appear.
 const states = [
-  [{op: 'comment', target: 'PLAT-42', content: {complete: true, lines: ['The desktop approval review is ready.']}},
-   'Post this comment?', 'Review the text that will be added to this issue.', 'Subject', 'PLAT-42', '', 'Comment', 'The desktop approval review is ready.',
-   ['Posting comment…', 'Comment posted', 'The comment was posted to PLAT-42.']],
+  [{op: 'comment', target: 'PLAT-42', target_summary: 'Desktop review', content: {complete: true, lines: ['The desktop approval review is ready.']}},
+   {Issue: 'PLAT-42 Desktop review', Comment: 'The desktop approval review is ready.'}],
   [{op: 'transition', target: 'PLAT-42', transition: 'Start review', to_status: 'In review'},
-   'Change issue status?', 'Review the change before continuing.', 'Subject', 'PLAT-42', 'New statusIn review', null, null,
-   ['Updating issue…', 'Issue updated', 'PLAT-42 was moved to In review.']],
-  [{op: 'create', target: 'PLAT', project: 'PLAT', issue_type: 'Task', summary: 'Review the approval library'},
-   'Create Jira ticket?', '', '', '', 'ProjectPLATSummaryReview the approval libraryIssue typeTask', null, null,
-   ['Creating ticket…', 'Ticket created', 'The ticket was created in PLAT.']],
+   {Issue: 'PLAT-42', 'What changes': /In review/}],
+  [{op: 'create', target: 'PLAT', project: 'PLAT', project_name: 'Platform', issue_type: 'Task', summary: 'Review the approval library'},
+   {Project: 'PLAT — Platform', Summary: 'Review the approval library', 'Issue type': 'Task'}],
   [{op: 'set_field', target: 'PLAT-42', field: 'Summary', content: {complete: true, lines: ['Review approval library']}},
-   'Update this issue?', 'Review the change before continuing.', '', 'PLAT-42', 'FieldSummary', null, null,
-   ['Updating issue…', 'Issue updated', 'The summary of PLAT-42 was updated.']],
-  [{op: 'change_type', target: 'PLAT-42', issue_type: 'Task'},
-   'Change issue type?', 'Review the change before continuing.', '', 'PLAT-42', 'New typeTask', null, null,
-   ['Updating issue…', 'Issue updated', 'PLAT-42 is now a Task.']],
-  [{op: 'set_story_points', target: 'PLAT-42', value: '3'},
-   'Update the estimate?', 'Review the change before continuing.', '', 'PLAT-42', 'Story points3', null, null,
-   ['Updating estimate…', 'Estimate updated', 'PLAT-42 is estimated at 3 story points.']],
-  [{op: 'attach', target: 'PLAT-42', filename: 'approval-review.png'},
-   'Attach this file?', 'Review the change before continuing.', '', 'PLAT-42', 'Fileapproval-review.png', null, null,
-   ['Attaching file…', 'File attached', 'approval-review.png was attached to PLAT-42.']],
+   {Issue: 'PLAT-42', 'What changes': /Summary.*Review approval library/}],
+  [{op: 'change_type', target: 'PLAT-42', issue_type: 'Task'}, {Issue: 'PLAT-42', 'What changes': /Task/}],
+  [{op: 'set_story_points', target: 'PLAT-42', value: '3'}, {Issue: 'PLAT-42', 'What changes': /3/}],
+  [{op: 'attach', target: 'PLAT-42', target_summary: 'Desktop review', filename: 'approval-review.png'},
+   {Issue: 'PLAT-42 Desktop review', File: 'approval-review.png'}],
 ];
-for (const [r, title, intro, label, resource, facts, detailLabel, detail, copy] of states) {
-  test(`${r.op} is its design state`, async () => {
+for (const [r, expected] of states) {
+  test(`${r.op}: the request's data reaches its fields`, async () => {
     await openJiraCentralApproval(item(r));
-    assert.equal(q('#resource-label').textContent, label);
-    assert.equal(q('#resource').textContent, resource);
-    assert.equal(q('#facts').textContent.replace(/\s+/g, ''), facts.replace(/\s+/g, ''));
-    if (detailLabel) {
-      assert.equal(q('#request-detail .eyebrow').textContent, detailLabel);
-      assert.equal(q('#request-detail pre').textContent, detail);
+    for (const [label, value] of Object.entries(expected)) {
+      if (value instanceof RegExp) assert.match(field(label), value); else assert.equal(field(label), value);
     }
-    const {result: out} = jiraReview(r);
-    assert.deepEqual([out.working, out.success, out.copy], copy);
   });
 }
 
@@ -86,7 +73,7 @@ test('without the whole text there is nothing to approve, and Decline stays', as
 
 test('authorizing grants with an empty decision', async () => {
   await openJiraCentralApproval(item({op: 'change_type', target: 'PLAT-42', issue_type: 'Task'})); q('#primary').click();
-  await until(() => q('#result-title').textContent === 'Issue updated');
+  await until(() => !q('#result').hidden && !q('.result-mark').classList.contains('working'));
   assert.deepEqual(posts(), [{outcome: 'granted', decision: {}}]);
 });
 
@@ -98,20 +85,18 @@ test('a create review shows the whole ticket: summary, type, every field and the
       {label: 'labels', value: '["approvals", "design"]'}],
     content: {complete: true, lines: ['Line one', 'Line two']},
   });
-  assert.deepEqual(review.facts, [['Project', 'PLAT'], ['Summary', 'Review the library'], ['Issue type', 'Task'],
+  assert.deepEqual(review.fields.map(f => [f.label, f.value]), [['Project', 'PLAT'], ['Summary', 'Review the library'], ['Issue type', 'Task'],
     ['Priority', 'High'], ['Labels', 'approvals, design']]);
-  assert.equal(review.intro, '');
-  assert.equal(review.target, undefined);
   assert.equal(review.reviewLabel, 'Description');
   assert.equal(review.reviewText, 'Line one\nLine two');
   assert.equal(review.reviewFormat, 'markdown');
 });
 
-test('the description comes after the table and before the requester', async () => {
+test('the description comes after the fields and before the requester', async () => {
   await openJiraCentralApproval(item({op: 'create', target: 'PLAT', project: 'PLAT', issue_type: 'Task',
     summary: 'S', content: {complete: true, lines: ['Body']}}));
   const order = [...q('#review').children].map(el => el.id || el.className);
-  assert.ok(order.indexOf('facts') < order.indexOf('request-detail'));
+  assert.ok(order.indexOf('fields') < order.indexOf('request-detail'));
   assert.ok(order.indexOf('request-detail') < order.indexOf('requester-link'));
 });
 
@@ -137,7 +122,7 @@ test('Markdown renders, and raw HTML shows as the text Jira will post', async ()
 
 test('a link shows its address, and anything but http, https or mailto stays literal', async () => {
   await withMarkdown();
-  const lines = ['See [the fix](https://x.test/wiki/Foo_(bar)) and [x](javascript:alert(1)).'];
+  const lines = ['See [the fix](https://x.test/wiki/Foo_(bar)) and [x](javascript:alert(1)).', '', 'Thanks.'];
   await openJiraCentralApproval(item({op: 'comment', target: 'PLAT-42', content: {complete: true, lines}}));
   const body = q('#request-detail .markdown');
   const link = body.querySelector('a');
@@ -162,7 +147,7 @@ test('a field value is Markdown in the review block, not a table cell', async ()
   await withMarkdown();
   const lines = ['## Prereqs', '', '- one `cmd`', '', '```bash', 'curl -s x', '```'];
   await openJiraCentralApproval(item({op: 'set_field', target: 'PLAT-42', field: 'Confirm Plan', content: {complete: true, lines}}));
-  assert.equal(q('#facts').textContent.replace(/\s+/g, ''), 'FieldConfirmPlan');
+  assert.match(field('What changes'), /Confirm Plan/);
   assert.equal(q('#request-detail .eyebrow').textContent, 'New value');
   const body = q('#request-detail .markdown');
   assert.ok(body.querySelector('h2') && body.querySelector('li code') && body.querySelector('pre code'));

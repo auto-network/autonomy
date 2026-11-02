@@ -37,12 +37,13 @@ export function openFleetApproval(item, { onResolved, onClose }) {
   };
   return openApprovalDialog({
     review: {
-      kind: 'fleet', title: 'Add this machine?',
-      intro: 'Compare the code with the one on the new machine before adding it to your fleet.',
-      target: { type: 'New machine', name: 'New machine', byline: 'Only approve a machine you recognize.' },
+      kind: 'fleet', title: 'Add a fleet machine',
       requester: { kind: 'Joining machine', name: 'New machine', byline: 'Your personal fleet' },
-      code: item.safeReview.verification_code, machineName: '', facts: [],
-      consequence: 'The machine will become a member of your personal fleet.',
+      code: item.safeReview.verification_code, machineName: '',
+      // The machine's name is the operator's to give; the code is compared by eye.
+      fields: [{ label: 'Machine', control: 'machine' },
+        { label: 'Code to compare', value: item.safeReview.verification_code || '', mono: true }],
+      effect: 'If the same code shows on the new machine, approving adds it to your fleet.',
       unavailable: !fleet || !item.actions.includes('granted') ? 'This request is no longer available.' : '',
     },
     async authorize(options, snapshot) {
@@ -50,7 +51,7 @@ export function openFleetApproval(item, { onResolved, onClose }) {
       if (!name || Array.from(name).length > 80 || /[\x00-\x1f\x7f]/.test(name)) {
         throw new Error('Machine name must be 1–80 characters without ASCII controls.');
       }
-      const opened = await openRoot({ ...options, title: 'Add this machine?' });
+      const opened = await openRoot({ ...options, title: 'Add a fleet machine' });
       if (!opened) throw new Error('Approval cancelled.');
       try {
         if (opened.rootPub !== fleet.personal_root_pub) throw new Error('This request belongs to a different personal fleet.');

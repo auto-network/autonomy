@@ -74,8 +74,11 @@ for (const [label, result] of Object.entries(DASHBOARD_RESULTS)) {
     const grant = { v: 1, nonce: 'fixed-server-nonce', grantee: 'frozen-scope-bound-requester-hash', scope: ['dashboard'], expires_at: 1900000000 };
     await instance.openDashboardApproval({ id: 'attention-1', requester: {href:'/session/workspace/requester',byline:'Workspace'}, safeReview: { grant, requester_label: 'Release', expires_at: grant.expires_at }, actions: ['granted', 'declined'] });
     assert.equal(q('#requester-link').getAttribute('href'),'/session/workspace/requester');
+    // The requesting session's label reaches the Session field.
+    assert.match(q('#fields').textContent, /SessionRelease/);
     q('#primary').click(); await verifyPassword();
-    await until(() => q('#result-title')?.textContent === (applied ? 'Access allowed' : 'Could not complete the request'));
+    await until(() => !q('#result').hidden && !q('.result-mark').classList.contains('working'));
+    assert.equal(q('.result-mark').classList.contains('failed'), !applied);
     assert.deepEqual(decision.decision.grant, grant);
     assert.equal(decision.outcome, 'granted');
     const input = new TextEncoder().encode('autonomy.identity.dashboard-access-grant.v1\n' + JSON.stringify(grant));

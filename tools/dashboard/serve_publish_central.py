@@ -278,6 +278,14 @@ def _plan_frozen(plan: Callable[..., PublicationPlan], request: Mapping[str, Any
                 request["port"], request["access_mode"])
 
 
+#: The approval's title for each change, as the operator wrote them.
+TITLES = {"create": "Publish a link", "repoint": "Re-point a link", "widen": "Widen access to a link"}
+
+
+def title_for(change: Any) -> str:
+    return TITLES.get(change, TITLES["create"])
+
+
 def _describe(plan: PublicationPlan, label: str) -> str:
     text = (f"{label} wants to publish {plan.origin} to its port {plan.port} "
             f"({plan.access_mode}).")
@@ -324,7 +332,7 @@ def build_request_planner(
         label = context.requester_ref.get("label") or session
         frozen = resolved.frozen()
         review = {
-            "title": "Publish a link",
+            "title": title_for(resolved.change),
             "detail": _describe(resolved, label),
             "requester_label": label,
             "machine_label": machine,
@@ -360,7 +368,7 @@ def build_approval_runtime(**planner_options) -> ApprovalKindRuntime:
 def inbox_text(status: ApprovalStatus) -> tuple[str, str | None]:
     """The inbox's title and summary for one approval of this kind."""
     review = status.request.payload.get("safe_review") or {}
-    return "Publish a link", (
+    return title_for(review.get("change")), (
         f"{review.get('requester_label') or 'A session'} → {review.get('origin') or '?'} "
         f"(port {review.get('port') or '?'}, {review.get('access_mode') or '?'})")
 

@@ -41,8 +41,9 @@ test('review and cancel use no authenticator or decision; the green grace can be
 
 for(const value of ['86400','604800','2592000','31536000','315360000',''])test('duration '+(value||'Never')+' reaches the Grant and the receipt',async()=>{
   await openExternalServiceCentralApproval(item());q('#duration').value=value;q('#primary').click();
-  await until(()=>q('#result-title').textContent==='Access allowed');
+  await until(()=>!q('#result').hidden&&!q('.result-mark').classList.contains('working'));
   assert.deepEqual(posts(),[{outcome:'granted',decision:{ttl_seconds:value===''?null:Number(value)}}]);
+  // The device and app reach the receipt's fields, with the chosen expiry.
   assert.match(q('#receipt').textContent,/My iPhone/);assert.match(q('#receipt').textContent,/Autonomy Capture/);
   assert.match(q('#receipt').textContent,new RegExp({'86400':'1 day','604800':'7 days','2592000':'30 days','31536000':'1 year','315360000':'10 years','':'Never'}[value]));
 });

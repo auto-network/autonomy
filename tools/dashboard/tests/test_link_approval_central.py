@@ -166,7 +166,6 @@ def test_the_request_is_frozen_at_creation_and_carries_no_token_key(env):
     assert payload["staged"]["payload"] == STAGED["payload"]
     assert payload["staged"]["result_destination_id"] == HERE
     assert payload["safe_review"]["machine_label"] == "Home"
-    assert payload["safe_review"]["title"] == "Publish a share link"
 
 
 def test_a_refused_plan_raises_no_approval(env):
@@ -308,7 +307,6 @@ def test_a_decline_operates_nothing(env):
 def test_a_revoke_is_its_own_kind(env):
     approval_id = _create(env, "link_revoke", {"org": "acme", "token": TOKEN})
     payload = env.approvals.status(approval_id).request.payload
-    assert payload["safe_review"]["title"] == "Revoke a share link"
     _grant(env, approval_id)
     _operate(env, approval_id, {"envelope": {"ts": int(NOW)}})
     assert env.calls == [(approval_id, "revoke", None)]

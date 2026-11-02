@@ -30,28 +30,20 @@ test.beforeEach(() => {
 test.afterEach(() => { document.querySelector('[data-testid=approval-dialog]')?.remove(); dom.window.close(); });
 const posts = () => calls.filter(c => c.options?.method === 'POST').map(c => JSON.parse(c.options.body));
 
-test('the review is the design state: subject, reason for visiting, requested by', async () => {
+const field=label=>[...q('#fields').querySelectorAll('.field')].find(f=>f.querySelector('.label').textContent===label)?.querySelector('.value').textContent.trim();
+
+test('the visitor, the organization and the reason reach the review', async () => {
   await openVisitorCentralApproval(item());
-  assert.equal(q('#intro').textContent, 'Review who is asking to enter.');
-  assert.equal(q('#resource-label').textContent, 'Subject');
-  assert.equal(q('#resource').textContent, 'Jordan');
-  assert.equal(q('#requester-kind').textContent, 'Requested by');
-  assert.equal(q('#org-name').textContent, 'Autonomy');
-  assert.equal(q('#request-detail .eyebrow').textContent, 'Reason for visiting');
+  assert.equal(field('Person'), 'Jordan');
+  assert.equal(field('Organization'), 'Autonomy');
+  assert.match(q('#effect').textContent, /Jordan/);
   assert.equal(q('#request-detail pre').textContent, 'I would like to review the project update.');
   assert.equal(q('#auth').hidden, true);
 });
 
-test('the result wording is the design state', () => {
-  const {result: copy} = visitorReview(review, {name: 'x'});
-  assert.equal(copy.working, 'Allowing visitor…');
-  assert.equal(copy.success, 'Visitor approved');
-  assert.equal(copy.copy, 'Jordan’s visitor request was approved.');
-});
-
 test('authorizing grants with an empty decision', async () => {
   await openVisitorCentralApproval(item()); q('#primary').click();
-  await until(() => q('#result-title').textContent === 'Visitor approved');
+  await until(() => !q('#result').hidden&&!q('.result-mark').classList.contains('working'));
   assert.deepEqual(posts(), [{outcome: 'granted', decision: {}}]);
 });
 

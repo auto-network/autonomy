@@ -20,11 +20,17 @@ async function readJson(url, init) {
 }
 
 const TITLES = {
-  'pr merge': 'Merge this pull request',
-  'pr close': 'Close this pull request',
-  'pr review': 'Approve this pull request',
-  'run rerun': 'Re-run this workflow run',
-  'workflow run': 'Run this workflow',
+  'pr merge': 'Merge a pull request',
+  'pr close': 'Close a pull request',
+  'pr review': 'Approve a pull request',
+  'run rerun': 'Run a GitHub workflow',
+  'workflow run': 'Run a GitHub workflow',
+};
+
+const EFFECTS = {
+  'pr merge': 'The pull request is merged on GitHub.',
+  'pr close': 'The pull request is closed on GitHub without merging.',
+  'pr review': 'Your approving review is added to the pull request on GitHub.',
 };
 
 function size(bytes) {
@@ -32,23 +38,38 @@ function size(bytes) {
   return n < 1024 ? `${n} B` : `${(n / 1024).toFixed(1)} KB`;
 }
 
-/* What the operator reads: the command, then each file it reads. */
+/* What the operator reads: the repository and what the command acts on --
+ * the pull request by number and the title GitHub gave it (the number alone
+ * when the title could not be fetched), the workflow and its branch, or the
+ * command itself -- then each file the command sends. The exact command line
+ * stays under Technical details. */
 export function githubReview(r) {
   const files = Array.isArray(r.files) ? r.files : [];
-  let text = r.command_line || '';
+  let text = '';
   for (const f of files) {
     const lines = Array.isArray(f.lines) ? f.lines : [];
     const note = f.complete ? '' : lines.length ? ', first lines shown' : ', not text';
-    text += `\n\n${f.name} (${size(f.size)}${note})` + (lines.length ? '\n' + lines.join('\n') : '');
+    text += (text ? '\n\n' : '') + `${f.name} (${size(f.size)}${note})` + (lines.length ? '\n' + lines.join('\n') : '');
+  }
+  const fields = [{label: 'Repository', value: r.repository || ''}];
+  let effect = 'The command runs on GitHub against the repository.';
+  if (r.pr && Number.isInteger(r.pr.number)) {
+    fields.push({label: 'Pull request', value: `#${r.pr.number}` + (r.pr.title ? ' ' + r.pr.title : '')});
+    effect = EFFECTS[r.command] || effect;
+  } else if (r.workflow && r.workflow.name) {
+    fields.push({label: 'Workflow', value: r.workflow.name + (r.workflow.ref ? ' on ' + r.workflow.ref : '')});
+    effect = r.workflow.ref ? `GitHub starts the workflow on the ${r.workflow.ref} branch.` : 'GitHub starts the workflow.';
+  } else {
+    // No number (a branch's pull request, say): the command itself.
+    fields.push({label: 'Command', value: r.command_line || `gh ${r.command || ''}`, mono: true});
+    effect = EFFECTS[r.command] || effect;
   }
   return {
     review: {
-      title: TITLES[r.command] || 'Run this GitHub command',
-      intro: 'This command changes GitHub with your token. It runs once, exactly as shown, if you allow it.',
-      target: {type: 'Repository', name: r.repository || ''},
-      facts: [['Command', `gh ${r.command || ''}`]],
-      reviewLabel: 'Runs', reviewText: text,
-      technical: [['Session', r.session || ''], ['Runs on', r.machine_label || ''],
+      title: TITLES[r.command] || 'Run a GitHub command',
+      fields, effect,
+      ...(text ? {reviewLabel: 'Files it sends', reviewText: text} : {}),
+      technical: [['Command', r.command_line || ''],
         ...files.map(f => [`sha256 ${f.name}`, f.sha256 || ''])],
     },
     result: {working: 'Approving…', success: 'Approved',
@@ -101,7 +122,7 @@ export async function openGithubWriteCentralApproval(item, {onResolved = () => {
     execute: async () => { await decide('granted'); onResolved(); return {approved: true, execution: {ok: true}}; },
     decline: (item.actions || []).includes('declined')
       ? async () => { await decide('declined'); onResolved(); } : null,
-    result: {...result, fact: {name: r.repository || '', byline: r.command_line || ''}},
+    result: {...result, fact: {name: '', byline: '', href: session.href, linkLabel: 'View requesting session'}},
     onClose,
   });
 }

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
-import {openPasskeyGateCentralApproval, passkeyReviewState} from '../static/js/components/passkey-gate-central-approval.js';
+import {openPasskeyGateCentralApproval, passkeyReviewState, passkeyReview} from '../static/js/components/passkey-gate-central-approval.js';
 import {setCachedConfirmDelayForTest} from '../static/js/components/approval-experiment.js';
 setCachedConfirmDelayForTest(1);
 const {JSDOM}=createRequire(import.meta.url)('jsdom');
@@ -53,4 +53,10 @@ test('a passkey already trusted or gone offers no decision',async()=>{
   assert.match(q('#review-unavailable').textContent,/This passkey is trusted\./);
   assert.equal(passkeyReviewState({state:'gone'},['granted']),'This passkey is no longer waiting.');
   assert.equal(passkeyReviewState({state:'pending'},['granted']),'');
+});
+
+test('the member name from the server reaches the Account field',async()=>{
+  const {review}=passkeyReview({host:'h.example',user_agent:'iPhone',match_code:'1',account_name:'Rowan Testerson'});
+  assert.deepEqual(review.fields.find(f=>f.label==='Account'),{label:'Account',value:'Rowan Testerson'});
+  assert.equal(passkeyReview({host:'h.example'}).review.fields.some(f=>f.label==='Account'),false);
 });

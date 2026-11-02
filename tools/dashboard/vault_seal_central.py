@@ -264,9 +264,55 @@ _PERSONA_DESTINATION: ContextVar[dict | None] = ContextVar(
 _ACCESS_CHANGE: ContextVar[dict | None] = ContextVar("vault_seal_access_change", default=None)
 
 PERSONA_SIGNATURE_DESCRIPTION = (
-    "A session sealed this secret; storing it needs your signature, made by "
-    "unlocking your personal root."
+    "A session sent this secret to be stored; it is stored only once you approve."
 )
+
+#: Each approval's title, a fixed string per action (operator, 2026-11-02).
+TITLES = {
+    "deposit": "Securely vault a secret",
+    "browser_sign_in": "Vault a browser sign-in",
+    "restrict": "Restrict session access to a secret",
+    "allow": "Allow session access to a secret",
+    "charter": "Create a new private group",
+    "add": "Add a new member to a group",
+    "remove": "Remove a member from a group",
+}
+
+
+def title_for(review: Mapping[str, Any]) -> str:
+    """The fixed title for a request, from what its review describes."""
+    group = review.get("group")
+    if isinstance(group, Mapping):
+        return TITLES.get(group.get("op"), TITLES["charter"])
+    change = review.get("access_change")
+    if isinstance(change, Mapping):
+        return TITLES["restrict" if change.get("to") == "dashboard" else "allow"]
+    presentation = review.get("presentation")
+    if isinstance(presentation, Mapping) and presentation.get("kind") == "browser_sign_in":
+        return TITLES["browser_sign_in"]
+    return TITLES["deposit"]
+
+
+def organization_name(org: str | None) -> str | None:
+    """An organization's display name, else its slug; ``None`` without one."""
+    if not org:
+        return None
+    try:
+        from tools.dashboard.org_identity import resolve_org_identity
+
+        return str(resolve_org_identity(org).get("name") or org)[:200]
+    except Exception:  # noqa: BLE001 - the slug still names it
+        return org
+
+
+def _group_name(org: str, context: ApprovalPlanningContext, group_id: str) -> str | None:
+    """The group's name from the member's own (private) view, or ``None``."""
+    try:
+        group = _requester_fold(org, context).groups.get(group_id)
+        name = group.charter.name if group is not None else None
+    except Exception:  # noqa: BLE001 - the review omits what it cannot read
+        return None
+    return name if isinstance(name, str) and name else None
 
 
 def request_persona_signature(principal: api_auth.ApiPrincipal, *, name: str, tier: str,
@@ -398,7 +444,6 @@ def build_request_planner():
         label = (operator_display_name() if session is None
                  else context.requester_ref.get("label") or session)
         safe_review = {
-            "title": definition["title"] if definition else "Vault a secret",
             "detail": description,
             "requester_label": label,
             "approval_id": context.approval_id,
@@ -420,6 +465,16 @@ def build_request_planner():
             safe_review["audience_id"] = group_id or organization_fold(dest_org).genesis_id
         if _ACCESS_CHANGE.get() is not None:
             safe_review["access_change"] = dict(_ACCESS_CHANGE.get())
+        # What the dialog's fields show: the registry's friendly name for the
+        # secret, the organization and the group it is stored for.
+        if definition and isinstance(definition.get("title"), str) and definition["title"]:
+            safe_review["friendly_name"] = definition["title"]
+        if dest_org is not None:
+            if (org_name := organization_name(dest_org)):
+                safe_review["organization_name"] = org_name
+            if group_id is not None and (group := _group_name(dest_org, context, group_id)):
+                safe_review["group_name"] = group
+        safe_review = {"title": title_for(safe_review), **safe_review}
         staged = {"v": 1, "set_id": set_id, "key": key, "tier": tier, "session": session}
         if dest_org is not None:
             staged["org"] = dest_org
@@ -570,7 +625,6 @@ def _plan_group(context: ApprovalPlanningContext, body: Mapping[str, Any]) -> Ap
                   "admins": _personas(group.get("admins"), label="admins", minimum=1),
                   "members": _personas(group.get("members", []), label="members", minimum=0),
                   "visibility": "private"}
-        title = f"Charter secret group {name}"
         state = _requester_fold(org, context)
         shown = dict(frozen)
     else:
@@ -587,8 +641,6 @@ def _plan_group(context: ApprovalPlanningContext, body: Mapping[str, Any]) -> Ap
         subject = _personas([group.get("subject")], label="subject", minimum=1)[0]
         frozen = {"op": op, "org": org, "group_id": group_id, "name": name, "subject": subject,
                   "visibility": charter.visibility}
-        title = (f"Add a member to secret group {name}" if op == "add"
-                 else f"Remove a member from secret group {name}")
         # The dialog shows the roster before the change; it derives "after".
         shown = {**frozen, "admins": list(charter.admins),
                  "members": sorted(state.group_members(group_id))}
@@ -598,7 +650,7 @@ def _plan_group(context: ApprovalPlanningContext, body: Mapping[str, Any]) -> Ap
              else context.requester_ref.get("label") or session)
     return ApprovalRequestPlan(
         subject_ref=f"vault-group:{op}/{frozen.get('group_id') or name}",
-        safe_review={"title": title, "detail": frozen.get("description", ""),
+        safe_review={"title": TITLES[op], "detail": frozen.get("description", ""),
                      "requester_label": label, "approval_id": context.approval_id,
                      "name": name, "sign_only": True, "group": shown,
                      **_group_review(org, state, {*shown["admins"], *shown["members"],
@@ -757,11 +809,14 @@ def build_approval_runtime() -> ApprovalKindRuntime:
 def inbox_text(status: ApprovalStatus) -> tuple[str, str | None]:
     """The inbox's title and summary for one approval of this kind."""
     review = status.request.payload.get("safe_review") or {}
-    name = review.get("name") or "a secret"
+    name = review.get("friendly_name") or review.get("name") or "a secret"
     label = review.get("requester_label") or "A session"
-    if review.get("group"):
-        return review["title"], f"{label} asks you to sign it."
-    return f"Vault a secret: {name}", f"{label} needs {name} vaulted."
+    group = review.get("group")
+    if isinstance(group, Mapping):
+        return title_for(review), f"{label}: the {group.get('name') or review.get('name') or '?'} group."
+    if review.get("access_change"):
+        return title_for(review), f"{label}: {name}."
+    return title_for(review), f"{label} asks you to store {name}."
 
 
 def project_result(status: ApprovalStatus) -> Mapping[str, Any] | None:

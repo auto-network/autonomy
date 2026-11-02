@@ -141,12 +141,87 @@ def _decode_files(raw: Any) -> dict[str, bytes]:
         raise ValueError("a file's content is not base64") from None
 
 
+#: Each approval's title, a fixed string per command (operator, 2026-11-02).
+TITLES = {
+    "pr merge": "Merge a pull request",
+    "pr close": "Close a pull request",
+    "pr review": "Approve a pull request",
+    "workflow run": "Run a GitHub workflow",
+    "run rerun": "Run a GitHub workflow",
+}
+COMMAND_TITLE = "Run a GitHub command"
+_PR_COMMANDS = ("pr merge", "pr close", "pr review")
+
+
+def title_for(command: Any) -> str:
+    return TITLES.get(command, COMMAND_TITLE)
+
+
+def _pr_number(positionals: list[str]) -> int | None:
+    """The pull request a ``gh pr`` command names: ``412``, ``#412`` or its URL."""
+    if not positionals:
+        return None
+    first = positionals[0].strip()
+    tail = first.rstrip("/").rsplit("/pull/", 1)[-1] if "/pull/" in first else first.lstrip("#")
+    return int(tail) if tail.isdigit() else None
+
+
+def _flag_value(args: list[str], *names: str) -> str | None:
+    for i, arg in enumerate(args):
+        for name in names:
+            if arg == name and i + 1 < len(args):
+                return args[i + 1]
+            if arg.startswith(name + "="):
+                return arg.split("=", 1)[1]
+    return None
+
+
+def fetch_pr_title(slug: str, number: int, *, owner: str, org: str) -> str | None:
+    """The pull request's title from GitHub, read with the owner's token;
+    ``None`` on any failure (the review then names the number only)."""
+    import urllib.request
+
+    try:
+        token = _token_for(owner, org=org)
+        req = urllib.request.Request(
+            f"https://api.github.com/repos/{slug}/pulls/{int(number)}",
+            headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json",
+                     "User-Agent": "autonomy-dashboard"})
+        with urllib.request.urlopen(req, timeout=5) as response:
+            title = json.loads(response.read(1 << 20)).get("title")
+    except Exception:  # noqa: BLE001 - shown by number instead
+        logger.debug("github_write: pull request title unavailable", exc_info=True)
+        return None
+    return title[:300] if isinstance(title, str) and title else None
+
+
+def _subject(pp: gh_broker.Prepared, fetch_title: Callable[..., str | None]) -> dict[str, Any]:
+    """What the dialog's fields show for the command's subject: the pull
+    request (number and title) or the workflow (name and ref)."""
+    positionals = list(pp.parsed.positionals)
+    if pp.shown in _PR_COMMANDS:
+        number = _pr_number(positionals)
+        if number is None:
+            return {}
+        try:
+            title = fetch_title(pp.slug, number, owner=pp.owner, org=pp.org)
+        except Exception:  # noqa: BLE001 - shown by number instead
+            title = None
+        return {"pr": {"number": number, "title": title if isinstance(title, str) else None}}
+    if pp.shown == "workflow run" and positionals:
+        return {"workflow": {"name": positionals[0], "ref": _flag_value(pp.args, "--ref", "-r")}}
+    if pp.shown == "run rerun" and positionals:
+        return {"workflow": {"name": "run " + positionals[0], "ref": None}}
+    return {}
+
+
 def build_request_planner(
     *,
     destination_resolver: Callable[[], str] = result_destination_id,
     machine_label: Callable[[], str] = this_machine_label,
     staging: Staging | None = None,
     prepare: Callable[..., gh_broker.Prepared] = gh_broker.prepare,
+    fetch_title: Callable[..., str | None] | None = None,
 ):
     store = staging or Staging(_staging_root)
 
@@ -202,7 +277,7 @@ def build_request_planner(
             lines, complete = _preview(files[meta["name"]])
             previews.append({**meta, "lines": lines, "complete": complete})
         review = {
-            "title": "GitHub write",
+            "title": title_for(pp.shown),
             "detail": f"{label} wants to run `gh {pp.shown}` on {pp.slug}.",
             "requester_label": label,
             "machine_label": machine,
@@ -212,6 +287,7 @@ def build_request_planner(
             "command": pp.shown,
             "command_line": command_line,
             "files": previews,
+            **_subject(pp, fetch_title or fetch_pr_title),
         }
         while not _fits(review, _SAFE_REVIEW_MAX_BYTES) and any(f["lines"] for f in review["files"]):
             for f in review["files"]:
@@ -248,7 +324,7 @@ def build_approval_runtime(**planner_options) -> ApprovalKindRuntime:
 def inbox_text(status: ApprovalStatus) -> tuple[str, str | None]:
     """The inbox's title and summary for one approval of this kind."""
     review = status.request.payload.get("safe_review") or {}
-    return "GitHub write", (f"{review.get('requester_label') or 'A session'}: "
+    return title_for(review.get("command")), (f"{review.get('requester_label') or 'A session'}: "
                             f"gh {review.get('command') or '?'} ({review.get('repository') or '?'})")
 
 

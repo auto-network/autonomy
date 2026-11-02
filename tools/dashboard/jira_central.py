@@ -116,6 +116,32 @@ _TITLES = {
 }
 
 
+#: Each approval's title, a fixed string per operation (operator, 2026-11-02).
+TITLES = {"comment": "Post a Jira comment", "create": "Create a Jira issue",
+          "attach": "Add a Jira attachment"}
+UPDATE_TITLE = "Update a Jira issue"
+
+
+def title_for(op: Any) -> str:
+    return TITLES.get(op, UPDATE_TITLE)
+
+
+def fetch_summary(org: str, key: str) -> str | None:
+    """The existing issue's summary, read from Jira; ``None`` on any failure
+    (the review then names the issue by its key only)."""
+    try:
+        cfg = api.JiraConfig.resolve(org=org)
+        with api._client(cfg) as client:
+            response = client.get(f"/rest/api/3/issue/{key}", params={"fields": "summary"},
+                                  timeout=5.0)
+            response.raise_for_status()
+            summary = (response.json().get("fields") or {}).get("summary")
+    except Exception:  # noqa: BLE001 - shown by key instead
+        logger.debug("jira_write: issue summary unavailable", exc_info=True)
+        return None
+    return summary[:300] if isinstance(summary, str) and summary else None
+
+
 class JiraWriteError(RuntimeError):
     """A bounded refusal on the content route. ``code`` is the public message."""
 
@@ -278,7 +304,7 @@ def plan_write(body: Mapping[str, Any]) -> tuple[dict, dict, bytes | None, str |
     facts: list[dict] = []
     content: bytes | None = None
     text: str | None = None
-    title, action = _TITLES[op]
+    action = _TITLES[op][1]
     if op == "comment":
         only("key", "body_markdown")
         request["key"] = _key(fields["key"])
@@ -355,13 +381,13 @@ def plan_write(body: Mapping[str, Any]) -> tuple[dict, dict, bytes | None, str |
         previous = fields.get("previous_value")
         facts += [_fact("Current", "Unestimated" if previous in (None, "") else previous),
                   _fact("New", request["value"])]
-        title = action = f"Set {request['value']} story points"
+        action = f"Set {request['value']} story points"
     if text is not None:
         if content is None:
             content = text.encode("utf-8")
         if not text.strip() and op != "create":
             raise ValueError("the text is empty")
-    labels = {"title": title, "action_label": action, "facts": facts}
+    labels = {"title": title_for(op), "action_label": action, "facts": facts}
     return request, labels, content, text
 
 
@@ -370,10 +396,12 @@ def build_request_planner(
     destination_resolver: Callable[[], str] = result_destination_id,
     machine_label: Callable[[], str] = this_machine_label,
     staging: Staging | None = None,
+    summary_for: Callable[[str, str], str | None] | None = None,
 ):
-    # No Jira config check here: resolving it reads the Jira token from the
-    # vault, and planning never touches a credential. The tools' read
-    # preflights already exercise the org's Jira configuration.
+    # No Jira config check here: the tools' read preflights already exercise
+    # the org's Jira configuration. The one read planning makes is the
+    # issue's summary, for the dialog; when the vault cannot supply the token
+    # it is simply omitted and nothing is refused.
     store = staging or Staging()
 
     def plan(context: ApprovalPlanningContext, body: Mapping[str, Any]) -> ApprovalRequestPlan:
@@ -413,6 +441,15 @@ def build_request_planner(
             "org": org,
             "target": target,
         }
+        if request.get("key"):
+            # The issue's own summary names it in the dialog; a failed read
+            # leaves the key alone.
+            try:
+                summary = (summary_for or fetch_summary)(org, request["key"])
+            except Exception:  # noqa: BLE001
+                summary = None
+            if isinstance(summary, str) and summary:
+                review["target_summary"] = summary[:300]
         if content is not None:
             digest = store.put(context.approval_id, str(context.requester_ref.get("id")), content)
             meta = {"sha256": digest, "size": len(content),
@@ -463,7 +500,7 @@ def build_approval_runtime(**planner_options) -> ApprovalKindRuntime:
 def inbox_text(status: ApprovalStatus) -> tuple[str, str | None]:
     """The inbox's title and summary for one approval of this kind."""
     review = status.request.payload.get("safe_review") or {}
-    return str(review.get("title") or "Jira write"), f"{review.get('requester_label') or 'A session'}: {review.get('action_label') or '?'} ({review.get('target') or '?'})"
+    return title_for(review.get("op")), f"{review.get('requester_label') or 'A session'}: {review.get('action_label') or '?'} ({review.get('target') or '?'})"
 
 
 # ── execution ────────────────────────────────────────────────────────

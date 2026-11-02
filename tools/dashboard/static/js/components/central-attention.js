@@ -585,6 +585,11 @@
         const grant = item.safeReview.grant;
         const requester = { name: item.safeReview.requester_label,
           href: localHref(item.requester?.href), byline: item.requester?.byline || '' };
+        // When the access ends, and for how long from now.
+        const ends = new Date(item.safeReview.expires_at * 1000);
+        const hours = Math.round((item.safeReview.expires_at * 1000 - Date.now()) / 3600000);
+        const until = ends.toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' })
+          + (hours >= 1 ? ` (${hours} hour${hours === 1 ? '' : 's'})` : '');
         const readResult = async () => {
           const detail = await jsonRequest('/api/attention/items/' + encodeURIComponent(item.id));
           return detail.review?.application_result || null;
@@ -613,17 +618,21 @@
         };
         this._sharedApprovalDialog = openApprovalDialog({
           review: {
-            title: 'Allow dashboard access',
-            intro: 'This lets the session use your signed-in dashboard through a browser.',
+            title: 'Allow session dashboard access',
             requester,
-            facts: [['Expires', new Date(item.safeReview.expires_at * 1000).toLocaleString()]],
+            fields: [
+              { label: 'Session', value: requester.name || 'A session' },
+              { label: 'What it can do', value: 'Use the dashboard in a browser, as you can' },
+              { label: 'Until', value: until },
+            ],
+            effect: 'The session can use the dashboard until the time shown, then its access ends.',
             unavailable: !grant || !item.actions.includes('granted') ? 'This request is no longer available.' : '',
           },
           authorize: options => signDashboardAccessGrant(grant, options),
           execute: decision => decide('granted', decision),
           decline: item.actions.includes('declined') ? () => decide('declined', {}) : null,
-          result: { working: 'Allowing access', success: 'Access allowed',
-            copy: '', fact: { ...requester, byline: 'Dashboard access for this session.', linkLabel: 'View requesting session' } },
+          result: { working: 'Allowing access…', success: 'Dashboard access allowed',
+            copy: '', fact: { ...requester, byline: '', linkLabel: 'View requesting session' } },
           onClose: () => { this._sharedApprovalDialog = null; this._sharedApprovalItem = null; this.popNextApproval(); },
         });
         this._sharedApprovalItem = item;

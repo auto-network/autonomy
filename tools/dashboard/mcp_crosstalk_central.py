@@ -178,7 +178,7 @@ def crosstalk_review(body: Mapping[str, Any], *, machine: str, label: str) -> di
     if not handle or not target:
         raise CrosstalkRefused("handle and target_session are required")
     review = {
-        "title": "Message a session",
+        "title": "Allow MCP CrossTalk to a session",
         "detail": f"{handle} wants to send a message to {label or target}.",
         "requester_label": RELAY_LABEL,
         "handle": handle,
@@ -222,7 +222,7 @@ def build_approval_runtime(**planner_options) -> ApprovalKindRuntime:
 def inbox_text(status: ApprovalStatus) -> tuple[str, str | None]:
     """The inbox's title and summary for one approval of this kind."""
     review = status.request.payload.get("safe_review") or {}
-    return "Message a session", f"{review.get('handle') or 'A chat'} → {review.get('target_label') or review.get('target_session') or '?'}"
+    return "Allow MCP CrossTalk to a session", f"{review.get('handle') or 'A chat'} → {review.get('target_label') or review.get('target_session') or '?'}"
 
 
 def _owner() -> tuple[int, str | None]:

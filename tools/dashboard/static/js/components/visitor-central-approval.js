@@ -19,29 +19,27 @@ async function readJson(url, init) {
 /* The review and result for one visitor request, exactly as the design state
  * words them. */
 export function visitorReview(safeReview, session, unavailable = '') {
-  const name = safeReview.display_name || 'This person';
+  const name = safeReview.display_name || 'Visitor';
   const organization = session.organization || null;
+  const orgName = organization?.name || safeReview.organization_name || '';
   return {
     review: {
       kind: 'operation',
-      title: 'Let this person in',
-      intro: 'Review who is asking to enter.',
+      title: 'Let a visitor in',
       organization: organization
         ? {name: organization.name, image: organization.favicon || organization.icon_data_uri || ''}
         : undefined,
       requester: {kind: 'Requested by', name: session.name, byline: session.byline || '', href: session.href},
-      target: {type: 'Subject', name},
-      facts: [],
-      reviewLabel: 'Reason for visiting',
-      reviewText: safeReview.reason || '',
-      consequence: '',
+      fields: [{label: 'Person', value: name}, ...(orgName ? [{label: 'Organization', value: orgName}] : [])],
+      effect: `${name} can join the organization's missions as a visitor.`,
+      ...(safeReview.reason ? {reviewLabel: 'Reason for visiting', reviewText: safeReview.reason} : {}),
       unavailable,
     },
     result: {
-      working: 'Allowing visitor…',
-      success: 'Visitor approved',
-      copy: `${name}’s visitor request was approved.`,
-      fact: {name, byline: ''},
+      working: 'Letting the visitor in…',
+      success: 'Visitor let in',
+      copy: '',
+      fact: {name: '', byline: ''},
     },
   };
 }

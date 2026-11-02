@@ -28,18 +28,20 @@ export function passkeyReviewState(result, actions) {
 
 export function passkeyReview(review, unavailable = '') {
   const host = review.host || 'a Personal service';
+  const device = review.user_agent || 'Unknown browser';
   return {
     review: {
       kind: 'service', title: 'Trust a new passkey',
-      intro: 'A device registered a new passkey. Approve it only if you just did this yourself and your device shows this code.',
-      target: {type: 'Code on your device', name: review.match_code || '?', byline: host},
-      requester: {kind: 'Device', name: review.user_agent || 'Unknown browser', byline: host},
-      facts: [['Registered at', host], ['Machine', review.machine_label || '']],
-      consequence: 'This passkey will open every Personal service you publish, and the dashboard too if you publish it.',
+      requester: {kind: 'Device', name: device, byline: host},
+      // The code is what the operator compares with the device's screen.
+      fields: [{label: 'Device', value: device},
+        ...(review.account_name ? [{label: 'Account', value: review.account_name}] : []),
+        {label: 'Site', value: host},
+        {label: 'Code to compare', value: review.match_code || '?', mono: true}],
+      effect: 'If your device shows the same code, approving lets the passkey open every Personal service you publish.',
       unavailable,
     },
-    result: {working: 'Trusting passkey…', success: 'Passkey trusted',
-      copy: 'The device signs in on its own now.', fact: {name: host, byline: 'Code ' + (review.match_code || '?')}},
+    result: {working: 'Trusting passkey…', success: 'Passkey trusted', copy: '', fact: {name: '', byline: ''}},
   };
 }
 

@@ -21,12 +21,12 @@ import {openContentKey} from '../ceremony/policy-class-open.js';
 
 // The endpoint's fixed error codes, in the words the operator reads.
 const ERRORS = {
-  session_gone: 'The session ended before the credential was delivered. It must ask again.',
+  session_gone: 'The session ended before the secret reached it. It must ask again.',
   elsewhere: 'This release was already approved.',
-  binding_drift: 'The session or the saved credential changed since the request. The session must ask again.',
-  open_failed: 'The credential could not be opened with that unlock. Try again.',
+  binding_drift: 'The session or the saved secret changed since the request. The session must ask again.',
+  open_failed: 'The secret could not be opened. Try again.',
   not_actionable: 'This release is no longer waiting for a decision.',
-  delivery_failed: 'The credential could not be delivered. The session must ask again.',
+  delivery_failed: 'The secret could not reach the session. The session must ask again.',
   not_found: 'This request is no longer available.',
   invalid_request: 'This release request is incomplete.',
   unavailable: 'The Dashboard could not complete this release. Try again.',
@@ -61,9 +61,9 @@ export function vaultReviewState(result, actions) {
   if (state === 'session_gone') {
     return {state, deliver: false, unavailable: 'Approved, but the session ended before delivery. It must ask again.'};
   }
-  if (state === 'delivered') return {state, deliver: false, unavailable: 'This credential was delivered.'};
+  if (state === 'delivered') return {state, deliver: false, unavailable: 'The secret reached the session.'};
   if (state === 'delivery_failed') {
-    return {state, deliver: false, unavailable: 'The credential could not be delivered. The session must ask again.'};
+    return {state, deliver: false, unavailable: 'The secret could not reach the session. The session must ask again.'};
   }
   return {state, deliver: false,
     unavailable: (actions || []).includes('granted') ? '' : 'This request is no longer available.'};
@@ -82,16 +82,23 @@ export async function openVaultCentralApproval(item, {
   const label = review.requester_label || 'A session';
   const session = await requestingSession(label.split(' · ')[0], label);
   const organization = session.organization || null;
-  // deliver_to=browser: the browser capability holds the value for the
-  // session's sign-ins and the session never receives it.
+  // deliver_to=browser: the browser capability holds the sign-in store for
+  // the session's sign-ins and the session never receives it.
   const browser = review.deliver_to === 'browser';
-  const credential = browser ? 'Browser sign-in store' : (review.target || 'Credential');
-  // The browser capability holds it until the session ends; no TTL applies.
-  const duration = browser ? lifetime(0) : lifetime(review.ttl_seconds);
-  const machine = result?.machine_label || review.machine_label || '';
-  const facts = browser ? [['Held by', 'Browser capability, for this session']] : [];
-  facts.push(['Available', duration]);
-  if (machine) facts.push([browser ? 'Machine' : 'Delivered from', machine]);
+  const secret = review.friendly_name || review.target || 'Secret';
+  const orgName = organization?.name || review.organization_name || '';
+  const sessionName = session.name || label;
+  // Which site is released is not decided yet (operator, 2026-11-02): the
+  // request releases the whole sign-in store, so no Site field is shown.
+  const fields = [
+    ...(browser ? [] : [{label: 'Secret', value: secret}]),
+    {label: 'Session', value: sessionName},
+    ...(orgName ? [{label: 'Organization', value: orgName}] : []),
+  ];
+  const lasting = review.ttl_seconds ? 'for ' + lifetime(review.ttl_seconds) : 'while it runs';
+  const effect = (view.deliver ? 'You approved this earlier, but it did not reach the session. ' : '') + (browser
+    ? 'The shared browser can sign in to the sites stored for the session; the session never sees the passwords.'
+    : `The session receives the secret and can use it ${lasting}.`);
 
   async function decide(outcome, decision = {}) {
     const response = await read(itemUrl + '/approval-decision', {
@@ -105,17 +112,10 @@ export async function openVaultCentralApproval(item, {
     retained: true,
     review: {
       kind: 'operation',
-      title: browser ? (view.deliver ? 'Finish unlocking browser sign-in' : 'Unlock browser sign-in')
-        : (view.deliver ? 'Deliver credential' : 'Release credential'),
-      intro: view.deliver ? (browser ? 'You approved this, but the browser did not receive the key.'
-        : 'You approved this release, but the credential was not delivered.') : '',
+      title: browser ? 'Release a browser sign-in' : 'Release secret into session?',
       organization: organization ? {name: organization.name, image: organization.favicon || organization.icon_data_uri || ''} : undefined,
-      requester: {kind: 'Requesting session', name: session.name || label, byline: session.byline || '', href: session.href || localHref(item.requester?.href)},
-      target: {type: browser ? 'Sign-in' : 'Credential', name: credential},
-      facts,
-      consequence: browser
-        ? 'The session never receives this key. The browser uses it to sign in at sites you have stored, and drops it when the session ends.'
-        : 'Copies made by the session are not revoked when access ends.',
+      requester: {kind: 'Requesting session', name: sessionName, byline: session.byline || '', href: session.href || localHref(item.requester?.href)},
+      fields, effect,
       unavailable: view.unavailable,
     },
     authorize: async (options) => {
@@ -152,10 +152,10 @@ export async function openVaultCentralApproval(item, {
     decline: !view.deliver && !view.unavailable && (item.actions || []).includes('declined')
       ? async () => { await decide('declined'); onResolved(); } : null,
     result: {
-      working: browser ? 'Unlocking browser sign-in…' : 'Releasing credential…',
-      success: browser ? 'Browser sign-in unlocked' : 'Credential released',
+      working: browser ? 'Releasing sign-in…' : 'Releasing secret…',
+      success: browser ? 'Sign-in released' : 'Secret released',
       copy: '',
-      fact: {name: credential, byline: `${session.name || label} · ${duration}`, href: session.href, linkLabel: 'View requesting session'},
+      fact: {name: '', byline: '', href: session.href, linkLabel: 'View requesting session'},
     },
     onClose,
   });

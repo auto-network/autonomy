@@ -116,8 +116,11 @@ class FakeJira:
 def env(tmp_path):
     clock, machine = Clock(), Machine()
     staging = jc.Staging(root=lambda: tmp_path / "jira-staging")
+    # An issue's summary as Jira would return it; a missing key is a failed read.
+    summaries: dict = {}
     registry = build_production_registry(runtimes={jc.KIND: jc.build_approval_runtime(
-        destination_resolver=machine, machine_label=lambda: "Home", staging=staging)})
+        destination_resolver=machine, machine_label=lambda: "Home", staging=staging,
+        summary_for=lambda org, key: summaries[(org, key)])})
     approvals = ApprovalService(registry=registry, store=InMemoryApprovalStore(),
                                 personal_root_resolver=lambda: ROOT.public_hex,
                                 session_label_resolver=lambda s: f"{s} · Jira", clock=clock)
@@ -128,7 +131,7 @@ def env(tmp_path):
                             journal=journal.get, record=journal.__setitem__, clock=clock)
     return SimpleNamespace(approvals=approvals, desk=desk, jira=jira, journal=journal,
                            clock=clock, machine=machine, staging=staging,
-                           tmp=tmp_path)
+                           tmp=tmp_path, summaries=summaries)
 
 
 def _org_session(org="acme", subject="auto-1"):
@@ -166,7 +169,7 @@ def test_the_org_is_the_sessions_own_and_the_review_carries_the_whole_text(env):
     review = payload["safe_review"]
     assert review["content"]["complete"] is True
     assert review["content"]["lines"] == ["line one", "line two"]
-    assert review["title"] == "Jira comment" and review["target"] == "ENT-1"
+    assert review["target"] == "ENT-1"
     assert "body_markdown" not in json.dumps(payload["request"])
 
 
@@ -458,3 +461,17 @@ def test_a_store_that_cannot_answer_never_loses_staged_content(env, monkeypatch)
     monkeypatch.setattr(env.approvals, "status", unavailable)
     env.desk.forget_settled()
     assert env.staging.approval_ids() == [waiting]
+
+
+# ── what the dialog's fields show ────────────────────────────────────
+
+
+def test_the_issues_summary_read_from_jira_names_the_issue(env):
+    env.summaries[("acme", "ENT-1")] = "Fleet unlock fails after a reboot"
+    review = env.approvals.status(_create(env, COMMENT)).request.payload["safe_review"]
+    assert review["target_summary"] == "Fleet unlock fails after a reboot"
+
+
+def test_a_failed_summary_read_leaves_the_issue_named_by_key(env):
+    review = env.approvals.status(_create(env, COMMENT)).request.payload["safe_review"]
+    assert "target_summary" not in review and review["target"] == "ENT-1"

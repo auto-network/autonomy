@@ -135,8 +135,8 @@ def test_queue_creates_nothing_and_freezes_the_request(env):
     assert review["identity"] == identity  # the dialog hands it to createOrganization
     assert status.request.payload["subject_ref"] == f"org-create:{request['org_id']}"
     assert _result(env, approval_id) is None
-    title, summary = central.inbox_text(status)
-    assert title == "Create an organization" and "Ember (ember)" in summary
+    _title, summary = central.inbox_text(status)
+    assert "Ember (ember)" in summary
 
 
 def test_each_request_freezes_its_own_org_id(env):

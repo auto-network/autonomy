@@ -1,4 +1,9 @@
-/* Data/operation adapter only. Design Studio uses approval-experiment.js too. */
+/* Data/operation adapter only. Design Studio uses approval-experiment.js too.
+ *
+ * Each approval supplies its fixed title (rendered verbatim), its labelled
+ * `fields` ({label, value, mono} or {label, control: 'duration'|'machine'})
+ * and one plain `effect` sentence: the operator-approved layout, design
+ * 3118c0fe rev d909289c. */
 import { mountApprovalExperiment } from './approval-experiment.js';
 let activeDialog;
 export function localHref(value) {
@@ -40,7 +45,8 @@ export function openApprovalDialog({review, authorize, execute, decline, result,
     organization:{name:review.organization?.name||'Personal approval',image:review.organization?.image||''},
     requester:{kind:'Requesting session',...review.requester,href:localHref(review.requester?.href)},
     resourceLabel:review.target?.type,resource:review.target?.name,resourceDetail:review.target?.byline,
-    facts:[...(review.facts||[]),...(originalDuration?[[review.durationLabel||'Link expires','duration']]:[])],
+    facts:[...(review.facts||[]),...(originalDuration&&!review.fields?[[review.durationLabel||'Link expires','duration']]:[])],
+    fields:review.fields||null,effect:review.effect||'',
     duration:originalDuration?.value,durationOptions,
     showRetention:!!originalRetention,allowSessionApprovals:!!originalRetention?.checked,
     consequence:kind==='link'?'Anyone who has the link can open the shared content until it expires.':review.consequence||'',
@@ -62,7 +68,7 @@ export function openApprovalDialog({review, authorize, execute, decline, result,
         const chosen=durationOptions?.find(([value])=>value===snapshot.duration);
         input.receipt.byline='Anyone with the link · '+(chosen?.[1]||expiry||'No expiration');
       }
-      if(kind==='service'&&snapshot){
+      if(kind==='service'&&snapshot&&review.target){
         const chosen=durationOptions?.find(([value])=>value===snapshot.duration);
         input.receipt.byline=review.target.name+' · '+(chosen?.[1]||'');
       }

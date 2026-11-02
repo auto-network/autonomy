@@ -136,6 +136,40 @@ def this_machine_label() -> str:
     return (socket.gethostname() or "this machine")[:80]
 
 
+#: Each approval's title, a fixed string per action (operator, 2026-11-02).
+TITLE = "Release secret into session?"
+BROWSER_TITLE = "Release a browser sign-in"
+
+
+def title_for(review: Mapping[str, Any]) -> str:
+    return BROWSER_TITLE if review.get("deliver_to") == "browser" else TITLE
+
+
+def _field_names(staged: Mapping[str, Any], key: str) -> dict[str, str]:
+    """What the dialog's fields show beside the frozen target: the
+    registry's friendly name for the secret and the organization's name.
+    Either is omitted when it cannot be read."""
+    shown: dict[str, str] = {}
+    org = staged.get("org")
+    if not isinstance(org, str) or not org or org in ("personal", "local"):
+        return shown
+    from tools.dashboard.vault_seal_central import organization_name
+
+    if (name := organization_name(org)):
+        shown["organization_name"] = name
+    try:
+        from tools.graph.schemas.vault_definition import read_definition
+
+        definition = read_definition(org, key.rsplit(":", 1)[-1],
+                                     private=staged.get("group_id") or False)
+    except Exception:  # noqa: BLE001 - undefined, ambiguous or unreadable: omitted
+        definition = None
+    title = (definition or {}).get("title")
+    if isinstance(title, str) and title:
+        shown["friendly_name"] = title[:200]
+    return shown
+
+
 def _principal(context: ApprovalPlanningContext) -> api_auth.ApiPrincipal:
     session = _requesting_session(context)
     kind = api_auth.ApiPrincipalKind(context.requester_principal_kind)
@@ -164,15 +198,16 @@ def build_request_planner(
         request = {**request, "reply_pub": _new_reply_key(context.approval_id)}
         machine = machine_label()
         label = context.requester_ref.get("label") or principal.subject
+        deliver_to = request.get("deliver_to", "session")
         return ApprovalRequestPlan(
             subject_ref=f"vault-open:{context.approval_id}",
             safe_review={
-                "title": "Release a vault item",
+                "title": title_for({"deliver_to": deliver_to}),
                 "detail": (f"{label} wants {request['target']}, delivered to it on {machine}."
-                           if request.get("deliver_to", "session") == "session" else
-                           f"{label} wants {request['target']} for its browser sign-ins on "
-                           f"{machine}. The browser capability holds it for that session "
-                           "only; the session never receives it."),
+                           if deliver_to == "session" else
+                           f"{label} wants its browser sign-ins on {machine}. The shared "
+                           "browser uses them for that session only; the session never "
+                           "sees them."),
                 "requester_label": label,
                 "target": request["target"],
                 "access": request["access"],
@@ -180,7 +215,8 @@ def build_request_planner(
                 "machine_label": machine,
                 # The review words a browser sign-in differently: the session
                 # never receives the value, so no copy can outlive it.
-                "deliver_to": request.get("deliver_to", "session"),
+                "deliver_to": deliver_to,
+                **_field_names(staged, str((request.get("setting") or {}).get("key") or "")),
             },
             request=request,
             staged={**staged, "result_destination_id": destination, "machine_label": machine},
@@ -215,7 +251,8 @@ def build_approval_runtime(**planner_options) -> ApprovalKindRuntime:
 def inbox_text(status: ApprovalStatus) -> tuple[str, str | None]:
     """The inbox's title and summary for one approval of this kind."""
     review = status.request.payload.get("safe_review") or {}
-    return "Release a vault item", f"{review.get('requester_label') or 'A session'} wants {review.get('target') or '?'}"
+    return title_for(review), (f"{review.get('requester_label') or 'A session'} wants "
+                               f"{review.get('friendly_name') or review.get('target') or '?'}")
 
 
 def _session_live(session: str | None) -> bool:

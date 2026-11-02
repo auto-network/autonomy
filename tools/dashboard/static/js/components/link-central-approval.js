@@ -85,18 +85,26 @@ function linkSheet(review, signing) {
     choice.append(checkbox, document.createTextNode('Allow approvals this session without unlocking again.'));
     controls.append(choice);
   }
-  const facts = [];
-  if (review.recipient?.display_name) facts.push(['Prepared for', review.recipient.display_name]);
-  if (review.fixed_expiry && Number.isSafeInteger(review.absolute_expiry)) facts.push(['Link expires', new Date(review.absolute_expiry).toLocaleString()]);
+  // Item, who can open it and when it expires (design 3118c0fe rev d909289c).
+  const type = review.type_label || review.target_type || 'Item';
+  const fields = [{label: 'Item', value: `${type} · ${review.target_title || 'Share link'}`},
+    {label: 'Who can open it', value: 'Anyone with the link'}];
+  if (review.recipient?.display_name) fields.push({label: 'Prepared for', value: review.recipient.display_name});
+  if (review.fixed_expiry && Number.isSafeInteger(review.absolute_expiry)) fields.push({label: 'Expires', value: new Date(review.absolute_expiry).toLocaleString()});
   // A standing follow link never expires unless revoked (auto-eky23).
-  else if (op === 'publish' && review.target_type === 'org:follow') facts.push(['Link expires', 'No expiration']);
-  if (review.label) facts.push(['Label', review.label]);
+  else if (op === 'publish' && review.target_type === 'org:follow') fields.push({label: 'Expires', value: 'No expiration'});
+  else if (op === 'publish') fields.push({label: 'Expires', control: 'duration'});
+  else if (ttl != null) fields.push({label: 'Expires', value: _linkTtlText(ttl)});
+  if (review.label) fields.push({label: 'Label', value: review.label});
+  const thing = type.toLowerCase();
+  const effect = op === 'revoke' ? `The link stops working now; the ${thing} itself is unchanged.`
+    : `Anyone with the link can open the ${thing}` + (review.target_type === 'org:follow' ? '.' : ' until it expires.');
   const blocking = signing?.blocking_error
     || (signing?.binding_drift ? 'This organization changed after the request was prepared. Close it and ask again.' : '')
     || (signing && !signing.registry_request ? 'This request is missing its auto.network details. Close it and try again.' : '');
   const target = {name: review.target_title || 'Share link', type: review.type_label || review.target_type || 'Item', byline: 'On auto.network'};
   const verb = op === 'revoke' ? 'Revoke' : 'Publish';
-  return {op, approval, controls, facts, blocking, target, verb,
+  return {op, approval, controls, fields, effect, blocking, target, verb,
     organization: {name: acting.name || approval.orgSlug, image: acting.favicon || ''},
     working: op === 'revoke' ? 'Revoking link' : 'Publishing link',
     success: op === 'revoke' ? 'Link revoked' : 'Link published',
@@ -125,8 +133,7 @@ export async function openLinkCentralApproval(item, {
   const sheet = linkSheet(review, signing);
   const label = review.requester_label || 'A session';
   const session = await requestingSession(label.split(' · ')[0], label);
-  // The link kind's intro is fixed by the dialog, so the state is a fact.
-  if (view.operate) sheet.facts.push(['Status', `Approved, not yet ${sheet.op === 'revoke' ? 'revoked' : 'published'}`]);
+  if (view.operate) sheet.effect = `You approved this earlier; it is not ${sheet.op === 'revoke' ? 'revoked' : 'published'} yet. ` + sheet.effect;
 
   async function decide(outcome) {
     const response = await readJson(itemUrl + '/approval-decision', {
@@ -140,10 +147,10 @@ export async function openLinkCentralApproval(item, {
     retained: _matchingApprovalAuthority(sheet.approval),
     review: {
       kind: sheet.op === 'publish' ? 'link' : 'operation',
-      title: `${sheet.verb} this share link`, intro: '',
+      title: `${sheet.verb} a share link`,
       organization: sheet.organization,
       requester: {kind: 'Requesting session', name: session.name || label, byline: session.byline || '', href: session.href || localHref(item.requester?.href)},
-      target: sheet.target, controls: sheet.controls, facts: sheet.facts,
+      target: sheet.target, controls: sheet.controls, fields: sheet.fields, effect: sheet.effect,
       unavailable: view.unavailable || sheet.blocking,
     },
     // Grant first, then sign: the envelope must be newer than the Grant.
@@ -196,10 +203,10 @@ export async function operateLinkDirectly({op, request, requester = 'This Dashbo
       retained: _matchingApprovalAuthority(sheet.approval),
       review: {
         kind: sheet.op === 'publish' ? 'link' : 'operation',
-        title: `${sheet.verb} this share link`, intro: '',
+        title: `${sheet.verb} a share link`,
         organization: sheet.organization,
         requester: {kind: 'Requested from', name: requester, byline: '', href: ''},
-        target: sheet.target, controls: sheet.controls, facts: sheet.facts,
+        target: sheet.target, controls: sheet.controls, fields: sheet.fields, effect: sheet.effect,
         unavailable: sheet.blocking,
       },
       authorize: (options) => sign(null, sheet.approval, options),

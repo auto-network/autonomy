@@ -309,3 +309,33 @@ def test_the_review_carries_where_the_value_goes(monkeypatch, deliver_to):
     review = plan(context, {"set_id": VAULT_SECURED_SET_ID, "key": NAME,
                             "deliver_to": deliver_to}).safe_review
     assert review["deliver_to"] == deliver_to
+
+
+def test_the_review_names_the_secret_by_its_registry_title(monkeypatch):
+    """The Secret field shows the organization registry's friendly name for
+    the secret being released, and the Organization field its name."""
+    from tools.dashboard import org_identity, vault_open_central
+    from tools.dashboard.approval_kind_registry import ApprovalPlanningContext
+    from tools.graph.schemas import vault_definition
+
+    def freeze(principal, body, **kw):
+        request = {"target": "autonomy.vault.org.secured/openrouter.api-key", "access": "read",
+                   "ttl_seconds": 0, "deliver_to": "session",
+                   "setting": {"set_id": body["set_id"], "key": "openrouter.api-key", "id": "r"}}
+        return request, {"org": "acme"}
+
+    monkeypatch.setattr(vault_open_central, "_requesting_session", lambda c: HOST.subject)
+    monkeypatch.setattr(vault_definition, "read_definition",
+                        lambda org, name, private=True: {"title": "OpenRouter API key"}
+                        if (org, name) == ("acme", "openrouter.api-key") else None)
+    monkeypatch.setattr(org_identity, "resolve_org_identity", lambda org: {"name": "Acme Corp"})
+    plan = vault_open_central.build_request_planner(
+        freeze=freeze, destination_resolver=lambda: "d" * 43, machine_label=lambda: "Home")
+    context = ApprovalPlanningContext(
+        approval_id="a", planning_time=0.0,
+        requester_ref={"kind": "session", "id": HOST.subject, "label": HOST.subject},
+        application_scope="x", requester_principal_kind=HOST.kind.value,
+    )
+    review = plan(context, {"set_id": VAULT_SECURED_SET_ID, "key": NAME}).safe_review
+    assert review["friendly_name"] == "OpenRouter API key"
+    assert review["organization_name"] == "Acme Corp"

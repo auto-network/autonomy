@@ -41,49 +41,61 @@ function createFacts(r) {
       readable(fact.value)]);
 }
 
-/* Each operation exactly as the design state words it. */
+// Short single-line text reads as a field; longer Markdown reads below the
+// fields, rendered as Jira will show it.
+const SHORT = 300;
+function short(value) { return value.length <= SHORT && !value.includes('\n'); }
+
+/* Each operation: the fixed title, the issue (its key and the summary Jira
+ * gave it, the key alone when that could not be fetched), what changes, and
+ * one sentence of the effect (design 3118c0fe rev d909289c). */
 export function jiraReview(r) {
   const key = r.target || '';
+  const issue = {label: 'Issue', value: key + (r.target_summary ? ' ' + r.target_summary : '')};
+  const update = (changes, extra = {}) => ({review: {title: 'Update a Jira issue',
+    fields: [issue, {label: 'What changes', value: changes}], effect: 'The issue is changed in Jira as shown.', ...extra},
+    result: {working: 'Updating issue…', success: 'Issue updated', copy: ''}});
   switch (r.op) {
-    case 'comment':
-      return {review: {title: 'Post this comment', intro: 'Review the text that will be added to this issue.',
-        target: {type: 'Subject', name: key}, facts: [], reviewLabel: 'Comment', reviewText: text(r),
-        reviewFormat: 'markdown'},
-        result: {working: 'Posting comment…', success: 'Comment posted', copy: `The comment was posted to ${key}.`}};
-    case 'transition':
-      return {review: {title: 'Change issue status', target: {type: 'Subject', name: key},
-        facts: [['New status', r.to_status || r.transition || '']]},
-        result: {working: 'Updating issue…', success: 'Issue updated', copy: `${key} was moved to ${r.to_status || r.transition || ''}.`}};
-    case 'create': {
-      // The ticket as it will be created: one table of its fields, then its
-      // description rendered from the Markdown the agent wrote. No subtitle.
-      const description = text(r);
-      return {review: {title: 'Create Jira ticket', intro: '',
-        facts: [['Project', r.project || key], ['Summary', r.summary || ''],
-          ['Issue type', r.issue_type || ''], ...createFacts(r)],
-        ...(description ? {reviewLabel: 'Description', reviewText: description, reviewFormat: 'markdown'} : {})},
-        result: {working: 'Creating ticket…', success: 'Ticket created', copy: `The ticket was created in ${r.project || key}.`}};
+    case 'comment': {
+      const body = text(r);
+      return {review: {title: 'Post a Jira comment',
+        fields: [issue, ...(short(body) ? [{label: 'Comment', value: body}] : [])],
+        effect: 'The comment is posted on the issue in Jira under your name.',
+        ...(short(body) ? {} : {reviewLabel: 'Comment', reviewText: body, reviewFormat: 'markdown'})},
+        result: {working: 'Posting comment…', success: 'Comment posted', copy: ''}};
     }
-    case 'set_field':
-      // The value is Markdown like a comment's, and often long: it reads in
-      // the review block, not squeezed into a table cell.
-      return {review: {title: 'Update this issue', target: {name: key},
-        facts: [['Field', r.field || '']], reviewLabel: 'New value', reviewText: text(r),
-        reviewFormat: 'markdown'},
-        result: {working: 'Updating issue…', success: 'Issue updated',
-          copy: `The ${String(r.field || 'field').toLowerCase()} of ${key} was updated.`}};
+    case 'transition':
+      return update(`Status: ${r.to_status || r.transition || ''}`);
+    case 'create': {
+      // The issue as it will be created: its fields, then its description
+      // rendered from the Markdown the agent wrote.
+      const description = text(r);
+      return {review: {title: 'Create a Jira issue',
+        fields: [{label: 'Project', value: (r.project || key) + (r.project_name ? ' — ' + r.project_name : '')},
+          {label: 'Summary', value: r.summary || ''},
+          ...(r.issue_type ? [{label: 'Issue type', value: r.issue_type}] : []),
+          ...createFacts(r).map(([label, value]) => ({label, value}))],
+        effect: 'A new issue is created in the project.',
+        ...(description ? {reviewLabel: 'Description', reviewText: description, reviewFormat: 'markdown'} : {})},
+        result: {working: 'Creating issue…', success: 'Issue created', copy: ''}};
+    }
+    case 'set_field': {
+      // The value is Markdown like a comment's, and often long.
+      const value = text(r);
+      return short(value) ? update(`${r.field || 'Field'}: ${value}`)
+        : update(`${r.field || 'Field'}, as shown below`, {reviewLabel: 'New value', reviewText: value, reviewFormat: 'markdown'});
+    }
     case 'change_type':
-      return {review: {title: 'Change issue type', target: {name: key}, facts: [['New type', r.issue_type || '']]},
-        result: {working: 'Updating issue…', success: 'Issue updated', copy: `${key} is now a ${r.issue_type || ''}.`}};
+      return update(`Type: ${r.issue_type || ''}`);
     case 'set_story_points':
-      return {review: {title: 'Update the estimate', target: {name: key}, facts: [['Story points', String(r.value ?? '')]]},
-        result: {working: 'Updating estimate…', success: 'Estimate updated', copy: `${key} is estimated at ${r.value} story points.`}};
+      return update(`Story points: ${r.value ?? ''}`);
     case 'attach':
-      return {review: {title: 'Attach this file', target: {name: key}, facts: [['File', r.filename || '']]},
-        result: {working: 'Attaching file…', success: 'File attached', copy: `${r.filename} was attached to ${key}.`}};
+      return {review: {title: 'Add a Jira attachment',
+        fields: [issue, {label: 'File', value: r.filename || ''}],
+        effect: 'The file is attached to the issue in Jira.'},
+        result: {working: 'Attaching file…', success: 'Attachment added', copy: ''}};
     default:
-      return {review: {title: 'Update this issue', target: {name: key}, facts: []},
-        result: {working: 'Updating issue…', success: 'Issue updated', copy: `${key} was updated.`}};
+      return update(r.action_label || 'As requested');
   }
 }
 
@@ -122,8 +134,6 @@ export async function openJiraCentralApproval(item, {onResolved = () => {}, onCl
     }
   }
   const {review, result} = jiraReview(shown);
-  // The design's wording where a state has no intro of its own.
-  review.intro = review.intro ?? 'Review the change before continuing.';
 
   async function decide(outcome) {
     const response = await readJson(itemUrl + '/approval-decision', {
@@ -150,7 +160,7 @@ export async function openJiraCentralApproval(item, {onResolved = () => {}, onCl
     // Decline stays available even when the review cannot be completed here.
     decline: (item.actions || []).includes('declined')
       ? async () => { await decide('declined'); onResolved(); } : null,
-    result: {...result, fact: {name: r.target || '', byline: ''}},
+    result: {...result, fact: {name: '', byline: '', href: session.href, linkLabel: 'View requesting session'}},
     onClose,
   });
 }

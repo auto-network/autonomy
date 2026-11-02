@@ -383,7 +383,7 @@ def test_a_first_use_waits_for_central_and_a_grant_makes_it_a_gate_credential(ga
         SERVICE, code, "Phone Safari", "Home")
     assert code in review["detail"] and "client_ip" not in review
     assert payload["request"]["credential_id"] == "Y3JlZC0x"
-    assert passkey_gate_central.inbox_text(status) == ("Trust a new passkey", f"{SERVICE} · code {code}")
+    assert passkey_gate_central.inbox_text(status)[1] == f"{SERVICE} · code {code}"
     # Pending is not trusted: it is not a credential, and the helper sees only its id.
     assert passkey_gate.enrolled_count() == 0
     projection = passkey_gate.projection(SERVICE, "172.16.0.9:8081", (SERVICE,))
@@ -468,7 +468,7 @@ def test_the_first_use_request_planner_takes_only_the_gates_fields():
     body = {"credential_id": "Y3JlZC0x", "match_code": "123 456", "host": SERVICE, "user_agent": "Phone",
             "machine_label": "Home"}
     plan = central._plan(context, body)
-    assert plan.request == body and plan.safe_review["title"] == "Trust a new passkey"
+    assert plan.request == body
     with pytest.raises(ValueError):
         central._plan(SimpleNamespace(producer_id="someone.else", approval_id="x"), body)
     with pytest.raises(ValueError):

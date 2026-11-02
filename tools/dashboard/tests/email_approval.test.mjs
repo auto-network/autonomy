@@ -28,29 +28,26 @@ test.beforeEach(()=>{
 test.afterEach(()=>{document.querySelector('[data-testid=approval-dialog]')?.remove();dom.window.close();});
 const posts=()=>calls.filter(c=>c.options?.method==='POST').map(c=>JSON.parse(c.options.body));
 
+const fields=root=>[...(root||q('#fields')).querySelectorAll('.field')].map(f=>[f.querySelector('.label').textContent,f.querySelector('.value').textContent]);
+
 test('review shows exactly what will be sent, with no password step',async()=>{
   await openEmailApproval(item());
-  assert.deepEqual([...q('#facts').querySelectorAll('.fact span:first-child')].map(e=>e.textContent),['From','To','Cc','Subject']);
-  assert.match(q('#facts').textContent,/SubjectYour code/);
-  assert.equal(q('#intro').textContent,'');
-  assert.match(q('#facts').textContent,/Fromagent@auto\.network/);
-  assert.match(q('#facts').textContent,/Toa@example\.com/);
-  assert.match(q('#facts').textContent,/Ccb@example\.com/);
+  // The recipients and subject reach the fields, the sender the effect, the body the message block.
+  assert.deepEqual(fields().map(([,v])=>v),['a@example.com','b@example.com','Your code']);
+  assert.match(q('#effect').textContent,/agent@auto\.network/);
   assert.equal(q('#request-detail pre').textContent,'Hello,\n\nThe code is 482913.');
-  assert.equal(q('#consequence').textContent,'');
   assert.equal(q('#org-name').textContent,'Autonomy Network');
-  assert.equal(q('#primary').textContent,'Authorize');
   assert.equal(q('#auth').hidden,true);
 });
 
 test('Send grants with an empty decision once and reports the sent email',async()=>{
   await openEmailApproval(item());
   q('#primary').click();
-  assert.equal(q('#primary').textContent,'Authorizing…');
-  await until(()=>q('#result-title').textContent==='Email sent');
+  await until(()=>!q('#result').hidden&&!q('.result-mark').classList.contains('working'));
+  assert.equal(q('.result-mark').classList.contains('failed'),false);
   assert.deepEqual(posts(),[{outcome:'granted',decision:{}}]);
-  assert.match(q('#receipt').textContent,/Your code/);
-  assert.match(q('#receipt').textContent,/To a@example\.com · Cc b@example\.com/);
+  // The receipt repeats the recipients and subject.
+  assert.deepEqual(fields(q('#receipt')).map(([,v])=>v),['a@example.com','b@example.com','Your code']);
 });
 
 test('a failed send is reported as a failure and not resubmitted',async()=>{

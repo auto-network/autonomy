@@ -53,9 +53,12 @@ def env(tmp_path, monkeypatch):
     clock = SimpleNamespace(t=1000.0)
     staging = Staging(lambda: tmp_path / "staging")
     prepare = functools.partial(gb.prepare, org_for=lambda s: ORG, worktrees_dir=world.worktrees)
+    # A pull request's title as GitHub would return it; a missing one is a failed read.
+    titles: dict = {}
     registry = build_production_registry(runtimes={central.KIND: central.build_approval_runtime(
         destination_resolver=lambda: machine.destination, machine_label=lambda: "Home",
-        staging=staging, prepare=prepare)})
+        staging=staging, prepare=prepare,
+        fetch_title=lambda slug, number, **_: titles[(slug, number)])})
     approvals = ApprovalService(
         registry=registry, store=InMemoryApprovalStore(),
         personal_root_resolver=lambda: ROOT.public_hex,
@@ -77,7 +80,8 @@ def env(tmp_path, monkeypatch):
 
     return SimpleNamespace(world=world, approvals=approvals, desk=desk, journal=journal,
                            coordinator=coordinator, bridge=bridge, principal=principal,
-                           machine=machine, clock=clock, staging=staging, ask=ask)
+                           machine=machine, clock=clock, staging=staging, ask=ask,
+                           titles=titles)
 
 
 def _decide(env, approval_id, outcome="granted"):
@@ -119,8 +123,8 @@ def test_a_gated_write_freezes_exactly_what_will_run_and_runs_nothing(env):
     assert review["repository"] == "acme/app" and review["session"] == SESSION
     assert review["files"][0]["lines"] == ["Merging."] and review["files"][0]["complete"]
     assert payload.get("expires_at") is None
-    title, summary = central.inbox_text(env.approvals.status(approval_id))
-    assert title == "GitHub write" and "gh pr merge" in summary and "acme/app" in summary
+    _title, summary = central.inbox_text(env.approvals.status(approval_id))
+    assert "gh pr merge" in summary and "acme/app" in summary
     assert _poll(env, approval_id)["result"] is None
 
 
@@ -212,3 +216,19 @@ def test_a_session_of_another_org_cannot_ask_for_this_one(env):
     other = api_auth.ApiPrincipal(api_auth.ApiPrincipalKind.ORG_SESSION, subject=SESSION, org="else")
     with pytest.raises(gb.Refused, match="its own organization"):
         env.desk.open(other, {"repo": "app", "argv": ["pr", "merge", "5", "--merge"]})
+
+
+# ── what the dialog's fields show ────────────────────────────────────
+
+
+def test_a_pull_request_command_carries_the_pull_requests_fetched_title(env):
+    env.titles[("acme/app", 412)] = "Rebuild every approval dialog"
+    r = env.ask("pr", "merge", "412", "--squash")
+    review = env.approvals.status(r.approval["id"]).request.payload["safe_review"]
+    assert review["pr"] == {"number": 412, "title": "Rebuild every approval dialog"}
+
+
+def test_a_failed_title_read_names_the_pull_request_by_number_only(env):
+    r = env.ask("pr", "merge", "https://github.com/acme/app/pull/7")
+    review = env.approvals.status(r.approval["id"]).request.payload["safe_review"]
+    assert review["pr"] == {"number": 7, "title": None}

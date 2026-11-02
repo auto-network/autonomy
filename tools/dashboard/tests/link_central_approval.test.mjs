@@ -99,7 +99,6 @@ test('review names the organization, target, requesting session and recipient', 
   await openLinkCentralApproval(item({ recipient: { participant_id: 'guest:ab', display_name: 'Alex Guest' } }));
   assert.equal(q('#org-name').textContent, 'Autonomy Network');
   assert.match(shadowText(), /Release note/);
-  assert.equal(q('#requester-kind').textContent, 'Requesting session');
   assert.match(shadowText(), /Prepared for/);
   assert.match(shadowText(), /Alex Guest/);
   assert.equal(q('#primary').disabled, false);
@@ -133,7 +132,6 @@ test('an org:join publish shows its fixed expiry and signs the frozen payload wi
   bootstrap = { ...bootstrap, registry_request: { payload }, org_uuid: orgUuid };
   await openLinkCentralApproval(item({ ttl: null, fixed_expiry: true, absolute_expiry: expiry, target_type: 'org:join' }));
   assert.equal(q('select'), null, 'no duration choice for an invitation');
-  assert.ok(shadowText().includes('Link expires'));
   assert.ok(shadowText().includes(new Date(expiry).toLocaleString()));
   q('#primary').click();
   await until(() => q('#result-title')?.textContent === 'Link published');
@@ -151,7 +149,6 @@ test('an org:follow publish offers no duration, says No expiration, and signs no
   bootstrap = { ...bootstrap, registry_request: { payload }, org_uuid: orgUuid };
   await openLinkCentralApproval(item({ ttl: null, fixed_expiry: true, target_type: 'org:follow' }));
   assert.equal(q('select'), null, 'no duration choice for a follow link');
-  assert.ok(shadowText().includes('Link expires'));
   assert.ok(shadowText().includes('No expiration'));
   q('#primary').click();
   await until(() => q('#result-title')?.textContent === 'Link published');
@@ -169,8 +166,8 @@ test('decline records a decline and signs nothing', async () => {
 test('approved but not yet published: Publish signs and operates with no new decision', async () => {
   result = { state: 'awaiting_operation', machine_label: 'Home' };
   await openLinkCentralApproval(item({}, []));
-  assert.match(q('#facts').textContent, /StatusApproved, not yet published/);
-  assert.doesNotMatch(q('#facts').textContent, /Publish by/);
+  // The approved-not-yet-published state reaches the effect sentence.
+  assert.match(q('#effect').textContent, /not published yet/);
   q('#primary').click();
   await until(() => q('#result-title')?.textContent === 'Link published');
   assert.deepEqual(log.filter(e => typeof e === 'string'), ['sign', 'operation']);

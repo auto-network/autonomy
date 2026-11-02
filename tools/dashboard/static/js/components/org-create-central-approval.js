@@ -34,15 +34,6 @@ export function orgCreateReviewState(result, actions, resolution, existsHere = f
   return {state: 'pending', unavailable: (actions || []).includes('granted') ? '' : 'This request is no longer available.'};
 }
 
-export function orgCreateFacts(review) {
-  return [
-    ['Organization', review.name || review.slug || '?'],
-    ['Short name', review.slug || '?'],
-    ['Type', review.type || 'shared'],
-    ['Founding owner', 'You — your personal identity'],
-  ];
-}
-
 export async function openOrgCreateCentralApproval(item, {onResolved = () => {}, onClose = () => {},
   ceremony = null} = {}) {
   const review = item.safeReview || {};
@@ -80,13 +71,11 @@ export async function openOrgCreateCentralApproval(item, {onResolved = () => {},
   return openApprovalDialog({
     retained: true,
     review: {
-      kind: 'operation', title: 'Create this organization',
-      intro: 'Review the organization before creating it. You unlock your personal root to found it.',
+      kind: 'operation', title: 'Create a new organization',
       requester: {kind: 'Requested by', name: review.requester_label || 'A session',
         href: requester.href, byline: requester.byline || ''},
-      target: {type: 'Organization', name},
-      facts: orgCreateFacts(review),
-      consequence: 'Creates the organization and its signing key, registers it, and adds it to every machine in your fleet.',
+      fields: [{label: 'Name', value: name || '?'}],
+      effect: 'A new organization is created with you as its only member.',
       unavailable: view.unavailable,
     },
     async authorize(options) {
@@ -105,7 +94,7 @@ export async function openOrgCreateCentralApproval(item, {onResolved = () => {},
         slug: review.slug, type: review.type || 'shared', identity: review.identity,
         orgId: review.org_id, approvalId: item.id,
         openRoot: async (args) => {
-          const opened = await openRoot({...options, ...args, title: 'Create this organization'});
+          const opened = await openRoot({...options, ...args, title: 'Create a new organization'});
           if (opened) options.onAuthenticated?.();
           return opened;
         },
@@ -116,9 +105,8 @@ export async function openOrgCreateCentralApproval(item, {onResolved = () => {},
     execute: async () => ({approved: true, execution: {ok: true, org: created?.org || null}}),
     decline: (view.state === 'pending' || view.state === 'exists') && (item.actions || []).includes('declined')
       ? async () => { await decide('declined'); onResolved(); } : null,
-    result: {working: 'Creating the organization…', success: 'Organization created',
-      copy: 'It reaches every machine in your fleet by sync.',
-      fact: {name, byline: review.slug || ''}},
+    result: {working: 'Creating the organization…', success: 'Organization created', copy: '',
+      fact: {name: '', byline: '', href: requester.href, linkLabel: 'View requesting session'}},
     onClose,
   });
 }

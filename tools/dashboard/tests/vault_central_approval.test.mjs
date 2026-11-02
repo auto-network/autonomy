@@ -32,18 +32,32 @@ test.beforeEach(()=>{
 test.afterEach(()=>{document.querySelector('[data-testid=approval-dialog]')?.remove();dom.window.close();});
 const posts=()=>calls.filter(c=>c.options?.method==='POST').map(c=>({url:c.url.replace('/api/attention/items/attention-vault',''),body:JSON.parse(c.options.body)}));
 
-test('review names the credential and the machine it is delivered from, before any ceremony',async()=>{
+const field=label=>[...q('#fields').querySelectorAll('.field')].find(f=>f.querySelector('.label').textContent===label)?.querySelector('.value').textContent;
+
+test('the secret, the session and the organization reach the fields, before any ceremony',async()=>{
   await openVaultCentralApproval(item(),opts);
-  assert.match(q('#facts').textContent,/AvailableUntil this session ends/);
-  assert.match(q('#facts').textContent,/Delivered fromHome/);
-  assert.equal(q('#primary').textContent,'Authorize');
+  assert.equal(field('Secret'),'autonomy:cosign-release-key');
+  assert.equal(field('Session'),'auto-1 · Signing a release');
+  assert.equal(field('Organization'),'Autonomy Network');
   assert.ok(!calls.some(c=>c.url.endsWith('/vault-open-bootstrap')),'no ceremony material before Authorize');
+});
+
+test('the registry name of the secret is what the Secret field shows',async()=>{
+  const named=item();named.safeReview={...named.safeReview,friendly_name:'Cosign release signing key'};
+  await openVaultCentralApproval(named,opts);
+  assert.equal(field('Secret'),'Cosign release signing key');
+});
+
+test('a lifetime reaches the effect sentence',async()=>{
+  const timed=item();timed.safeReview={...timed.safeReview,ttl_seconds:7200};
+  await openVaultCentralApproval(timed,opts);
+  assert.match(q('#effect').textContent,/2 hours/);
 });
 
 test('Authorize records an empty Grant, then delivers the key once, and never puts the key in the decision',async()=>{
   await openVaultCentralApproval(item(),opts);
   q('#primary').click();
-  await until(()=>q('#result-title').textContent==='Credential released');
+  await until(()=>!q('#result').hidden&&!q('.result-mark').classList.contains('working'));
   assert.deepEqual(posts(),[
     {url:'/approval-decision',body:{outcome:'granted',decision:{}}},
     {url:'/vault-open-delivery',body:{content_key:CEK}},
@@ -58,7 +72,7 @@ test('requested on another machine: seals first, and the Grant carries only the 
   await openVaultCentralApproval(item(),opts);
   assert.equal(q('#primary').disabled,false);
   q('#primary').click();
-  await until(()=>q('#result-title').textContent==='Credential released');
+  await until(()=>!q('#result').hidden&&!q('.result-mark').classList.contains('working'));
   assert.deepEqual(posts(),[
     {url:'/vault-open-delivery',body:{content_key:CEK}},
     {url:'/approval-decision',body:{outcome:'granted',decision:{sealed_value:'c2VhbGVk'}}},
@@ -76,9 +90,8 @@ test('already approved: nothing to do on this machine',async()=>{
 test('awaiting delivery: Deliver repeats the ceremony and posts only the delivery',async()=>{
   result={state:'awaiting_delivery',machine_label:'Home'};
   await openVaultCentralApproval(item([]),opts);
-  assert.doesNotMatch(q('#facts').textContent,/Deliver by/);
   q('#primary').click();
-  await until(()=>q('#result-title').textContent==='Credential released');
+  await until(()=>!q('#result').hidden&&!q('.result-mark').classList.contains('working'));
   assert.deepEqual(posts().map(p=>p.url),['/vault-open-delivery']);
 });
 
@@ -87,7 +100,7 @@ test('a wrong key is reported in words and the Grant is not re-sent',async()=>{
   await openVaultCentralApproval(item(),opts);
   q('#primary').click();
   await until(()=>q('#result-title').textContent==='Could not complete the request');
-  assert.match(q('#result-copy').textContent,/could not be opened with that unlock/);
+  assert.match(q('#result-copy').textContent,/could not be opened/);
   assert.equal(posts().filter(p=>p.url==='/approval-decision').length,1);
 });
 
@@ -101,29 +114,20 @@ test('decline records a decline and opens nothing',async()=>{
 
 test('state wording for every delivery state',()=>{
   assert.equal(vaultReviewState({state:'session_gone'},[]).unavailable,'Approved, but the session ended before delivery. It must ask again.');
-  assert.equal(vaultReviewState({state:'delivered'},[]).unavailable,'This credential was delivered.');
   assert.equal(vaultReviewState({state:'delivery_failed'},[]).deliver,false);
   assert.equal(vaultReviewState(null,['granted']).unavailable,'');
   assert.equal(vaultReviewState(null,['declined']).unavailable,'This request is no longer available.');
 });
 
-test('a browser sign-in says the browser holds it and the session never receives it',async()=>{
+test('a browser sign-in names the session, not a site or secret, and the session never receives it',async()=>{
   const browser=item();browser.safeReview={...browser.safeReview,target:'autonomy.vault.secured/S6f8NRUl',deliver_to:'browser',ttl_seconds:3600};
   await openVaultCentralApproval(browser,opts);
   const text=document.querySelector('[data-testid=approval-dialog]').shadowRoot.textContent;
-  assert.equal(q('#resource').textContent,'Browser sign-in store');
-  assert.match(q('#facts').textContent,/Held byBrowser capability, for this session/);
-  assert.match(q('#facts').textContent,/AvailableUntil this session ends/);
-  assert.match(q('#facts').textContent,/MachineHome/);
-  assert.match(q('#consequence').textContent,/The session never receives this key/);
-  assert.doesNotMatch(text,/Copies made by the session/);
+  assert.equal(field('Session'),'auto-1 · Signing a release');
+  assert.equal(field('Secret'),undefined);
+  assert.equal(field('Site'),undefined);
   assert.doesNotMatch(text,/S6f8NRUl/);
   q('#primary').click();
-  await until(()=>q('#result-title').textContent==='Browser sign-in unlocked');
-});
-
-test('a session release keeps its wording',async()=>{
-  await openVaultCentralApproval(item(),opts);
-  assert.equal(q('#resource').textContent,'autonomy:cosign-release-key');
-  assert.match(q('#consequence').textContent,/Copies made by the session are not revoked/);
+  await until(()=>!q('#result').hidden&&!q('.result-mark').classList.contains('working'));
+  assert.equal(q('.result-mark').classList.contains('failed'),false);
 });

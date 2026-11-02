@@ -54,13 +54,14 @@ export async function openExternalServiceCentralApproval(item, {onResolved = () 
 
   return openApprovalDialog({
     retained: true,
-    // Design of record: bc4d034a revision 42774731, state "Allow service access".
     review: {
-      kind: 'service', title: 'Allow service access', intro: 'Let this device send screenshots to your dropbox.',
-      target: {type: 'Application', name: application, byline: 'Add screenshots to your dropbox'},
+      kind: 'service', title: 'Authorize a remote Autonomy connection',
       requester: {kind: 'Requesting device', name: device, byline: application},
-      facts: [], controls, durationLabel: 'Access expires',
-      consequence: 'This grants screenshot-upload access, not access to browse your dashboard.',
+      fields: [{label: 'Device', value: device}, {label: 'App', value: application},
+        {label: 'What it can do', value: 'Send screenshots to the dropbox'},
+        {label: 'Expires', control: 'duration'}],
+      controls, durationLabel: 'Expires',
+      effect: 'The app on the device can send screenshots to Autonomy until the access expires or you disconnect it.',
       unavailable: view.unavailable,
     },
     authorize: async (options) => { options.onAuthenticated(); return {}; },
@@ -72,8 +73,8 @@ export async function openExternalServiceCentralApproval(item, {onResolved = () 
     },
     decline: !view.unavailable && (item.actions || []).includes('declined')
       ? async () => { await decide('declined', {}); onResolved(); } : null,
-    result: {working: 'Allowing access…', success: 'Access allowed', copy: 'The device picks up its access when it next checks in.',
-      fact: {name: device, byline: application}},
+    result: {working: 'Authorizing connection…', success: 'Connection authorized', copy: '',
+      fact: {name: '', byline: ''}},
     onClose,
   });
 }

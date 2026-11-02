@@ -51,21 +51,19 @@ export async function openCrosstalkCentralApproval(item, {onResolved = () => {},
     if (response.resolution?.outcome !== outcome) throw new Error('This request was not completed.');
   }
 
-  // Design of record: bc4d034a revision 42774731, state "Approve a message".
-  // The permission lasts one day, as the design states it.
+  // The permission lasts one day; the Grant carries exactly that.
+  const message = Array.isArray(review.message_lines) ? review.message_lines.join('\n') : '';
   return openApprovalDialog({
     retained: true,
     review: {
-      kind: 'operation', title: 'Allow this message', intro: 'Review the message and destination before allowing it.',
+      kind: 'operation', title: 'Allow MCP CrossTalk to a session',
       organization: organization
         ? {name: organization.name, image: organization.favicon || organization.icon_data_uri || ''}
         : undefined,
       requester: {kind: 'Requested by', name: review.requester_label || 'ChatGPT relay', byline: organization?.name || ''},
-      target: {type: 'Subject', name: target},
-      facts: [['From', handle], ['Permission lasts', '1 day']],
-      // Central strings carry no newlines, so the message arrives as lines.
-      reviewLabel: 'Message', reviewText: Array.isArray(review.message_lines) ? review.message_lines.join('\n') : '',
-      consequence: '',
+      fields: [{label: 'Chat', value: handle}, {label: 'Session', value: target},
+        {label: 'Message', value: message}, {label: 'How long', value: '24 hours'}],
+      effect: 'The chat can send messages to the session for 24 hours, starting with the message shown.',
       unavailable: view.unavailable,
     },
     authorize: async (options) => { options.onAuthenticated(); return {}; },
@@ -76,8 +74,8 @@ export async function openCrosstalkCentralApproval(item, {onResolved = () => {},
     },
     decline: !view.unavailable && (item.actions || []).includes('declined')
       ? async () => { await decide('declined', {}); onResolved(); } : null,
-    result: {working: 'Sending message\u2026', success: 'Message sent', copy: 'The message was sent to the requesting session.',
-      fact: {name: target, byline: 'From ' + handle}},
+    result: {working: 'Allowing CrossTalk\u2026', success: 'CrossTalk allowed', copy: '',
+      fact: {name: '', byline: ''}},
     onClose,
   });
 }

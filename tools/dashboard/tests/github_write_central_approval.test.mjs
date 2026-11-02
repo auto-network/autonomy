@@ -32,21 +32,34 @@ const merge = {requester_label: 'auto-1 · Sandbox app', session: 'auto-1', mach
   files: [{name: 'm.md', size: 9, sha256: 'ab'.repeat(32), lines: ['Merging.'], complete: true}]};
 const item = (r, actions = ['granted', 'declined']) => ({id: 'G', actions, safeReview: r});
 
-test('the review shows the command line, the repository and the file it reads', async () => {
-  await openGithubWriteCentralApproval(item(merge));
-  assert.equal(q('#resource-label').textContent, 'Repository');
-  assert.equal(q('#resource').textContent, 'autonomy-sandbox/sandbox-app');
-  assert.equal(q('#facts').textContent.replace(/\s+/g, ''), 'Commandghprmerge');
-  assert.equal(q('#request-detail .eyebrow').textContent, 'Runs');
-  assert.equal(q('#request-detail pre').textContent,
-    'gh pr merge 7 --merge --body-file m.md\n\nm.md (9 B)\nMerging.');
+const field = label => [...q('#fields').querySelectorAll('.field')].find(f => f.querySelector('.label').textContent === label)?.querySelector('.value').textContent.trim();
+
+test('the repository and the fetched pull request title reach the fields; the file it sends is shown', async () => {
+  await openGithubWriteCentralApproval(item({...merge, pr: {number: 7, title: 'Fix the release tag'}}));
+  assert.equal(field('Repository'), 'autonomy-sandbox/sandbox-app');
+  assert.equal(field('Pull request'), '#7 Fix the release tag');
+  assert.equal(q('#request-detail pre').textContent, 'm.md (9 B)\nMerging.');
+  // The exact command line stays reviewable under the technical details.
+  assert.match(q('#technical').textContent, /gh pr merge 7 --merge --body-file m\.md/);
   assert.match(q('#technical').textContent, /sha256 m\.md/);
 });
 
-test('an unlisted command has the general title, and a partial file says so', () => {
-  const {review} = githubReview({...merge, command: 'api PUT repos/o/r/contents/x',
+test('a pull request title that could not be fetched shows the number alone', () => {
+  const {review} = githubReview({...merge, pr: {number: 7, title: null}});
+  assert.deepEqual(review.fields[1], {label: 'Pull request', value: '#7'});
+});
+
+test('a workflow run names the workflow and its branch', () => {
+  const {review} = githubReview({...merge, command: 'workflow run', command_line: 'gh workflow run release.yml --ref master',
+    files: [], workflow: {name: 'release.yml', ref: 'master'}});
+  assert.equal(review.fields[1].value, 'release.yml on master');
+  assert.match(review.effect, /master/);
+});
+
+test('any other command shows the command itself, and a partial file says so', () => {
+  const {review} = githubReview({...merge, command: 'api PUT repos/o/r/contents/x', command_line: 'gh api -X PUT repos/o/r/contents/x',
     files: [{name: 'b.json', size: 4096, sha256: 'x', lines: ['{'], complete: false}]});
-  assert.equal(review.title, 'Run this GitHub command');
+  assert.deepEqual(review.fields[1], {label: 'Command', value: 'gh api -X PUT repos/o/r/contents/x', mono: true});
   assert.match(review.reviewText, /b\.json \(4\.0 KB, first lines shown\)\n\{/);
 });
 

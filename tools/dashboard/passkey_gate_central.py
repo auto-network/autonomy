@@ -65,6 +65,18 @@ def request_body(credential_id: str, host: str, user_agent: Any) -> dict:
     }
 
 
+def _account_name() -> str | None:
+    """The member's own name, shown as the account the passkey would open;
+    absent when it cannot be read."""
+    try:
+        from tools.dashboard.vault_seal_central import operator_display_name
+
+        name = operator_display_name()
+    except Exception:  # noqa: BLE001 - the review simply omits it
+        return None
+    return name[:200] if isinstance(name, str) and name.strip() else None
+
+
 def _plan(context: ApprovalPlanningContext, body: Any) -> ApprovalRequestPlan:
     if context.producer_id != PRODUCER.producer_id:
         raise ValueError("a first-use passkey is opened only by the passkey gate")
@@ -79,6 +91,9 @@ def _plan(context: ApprovalPlanningContext, body: Any) -> ApprovalRequestPlan:
         # The credential id stays in the request: a review never names a credential.
         **{name: body[name] for name in ("match_code", "host", "user_agent", "machine_label")},
     }
+    account = _account_name()
+    if account:
+        review["account_name"] = account
     return ApprovalRequestPlan(
         subject_ref=f"passkey-gate:{context.approval_id}",
         safe_review=review,

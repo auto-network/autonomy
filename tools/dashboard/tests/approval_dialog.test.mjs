@@ -116,3 +116,46 @@ test('navigation accepts only local product paths', () => {
   assert.equal(localHref('/graph/abc'), '/graph/abc');
   for (const value of ['//external.test', '/\\external.test', 'javascript:alert(1)', '/\n/external.test']) assert.equal(localHref(value), null);
 });
+
+// The approved layout (design 3118c0fe rev d909289c): fields under the title,
+// one effect sentence, and the receipt repeating the fields with what was chosen.
+const rows = root => [...root.querySelectorAll('.field')].map(f => [f.querySelector('.label').textContent, f.querySelector('.value').textContent.trim()]);
+test('fields render in order directly under the title, then the effect, then the requester', () => {
+  open({ review: { title: 'T', requester: { name: 'Release session' }, effect: 'It happens.',
+    fields: [{ label: 'Secret', value: 'Cosign release signing key' }, { label: 'Command', value: 'gh release create v1', mono: true }] } });
+  assert.deepEqual(rows(q('#fields')), [['Secret', 'Cosign release signing key'], ['Command', 'gh release create v1']]);
+  assert.equal(q('#title').nextElementSibling, q('#fields'));
+  assert.equal(q('#effect').textContent, 'It happens.');
+  assert.equal(q('#effect').nextElementSibling, q('#requester-link'));
+  assert.equal(q('.field .value.mono').querySelectorAll('.tok').length, 4);
+  assert.equal(q('.resource').hidden, true);
+  assert.equal(q('#facts').hidden, true);
+});
+
+test('a duration field holds the select, and the receipt shows the option chosen', async () => {
+  const select = document.createElement('select');
+  for (const [v, t] of [['86400', 'In 1 day'], ['604800', 'In 7 days']]) { const o = document.createElement('option'); o.value = v; o.textContent = t; select.append(o); }
+  const controls = document.createElement('div'); controls.append(select);
+  open({ review: { title: 'T', kind: 'service', requester: { name: 'Phone' }, controls,
+    fields: [{ label: 'Device', value: 'iPhone' }, { label: 'Expires', control: 'duration' }] } });
+  assert.ok(q('#fields #duration'));
+  q('#duration').value = '604800';
+  q('#primary').click();
+  for (let i = 0; i < 100 && q('#result').hidden; i++) await tick();
+  for (let i = 0; i < 100 && q('.result-mark').classList.contains('working'); i++) await tick();
+  assert.deepEqual(rows(q('#receipt')), [['Device', 'iPhone'], ['Expires', 'In 7 days']]);
+  assert.equal(select.value, '604800');
+});
+
+test('a machine field holds the editable name, which gates approval and reaches the receipt', async () => {
+  open({ review: { title: 'T', kind: 'fleet', code: '482 917', requester: { name: 'New machine' },
+    fields: [{ label: 'Machine', control: 'machine' }, { label: 'Code to compare', value: '482 917', mono: true }] } });
+  assert.equal(q('#machine-name').closest('.field').querySelector('.label').textContent, 'Machine');
+  q('#code-matches').checked = true; q('#code-matches').dispatchEvent(new window.Event('change'));
+  assert.equal(q('#primary').disabled, true);
+  q('#machine-name').value = 'Studio'; q('#machine-name').dispatchEvent(new window.Event('input'));
+  assert.equal(q('#primary').disabled, false);
+  q('#primary').click();
+  for (let i = 0; i < 100 && (q('#result').hidden || q('.result-mark').classList.contains('working')); i++) await tick();
+  assert.equal(rows(q('#receipt'))[0][1], 'Studio');
+});

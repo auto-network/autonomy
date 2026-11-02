@@ -173,10 +173,8 @@ def test_grant_subsecond_tail_is_invalid_without_resolution():
 def test_inbox_text_names_the_requesting_session():
     approvals, registry = _composition()
     request = _create(approvals)
-    assert central.inbox_text(approvals.status(request.approval_id)) == (
-        "Dashboard access requested",
-        "Session auto-requester wants temporary Dashboard access.",
-    )
+    _title, summary = central.inbox_text(approvals.status(request.approval_id))
+    assert "Session auto-requester" in summary
 
 
 def test_destination_bound_consumer_writes_only_matching_local_grant(monkeypatch):

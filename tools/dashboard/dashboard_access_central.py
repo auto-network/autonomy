@@ -150,8 +150,8 @@ def build_request_planner(
         grant = _frozen_grant(context, ephemeral_pub, nonce)
         label = context.requester_ref.get("label") or "Authenticated session"
         safe_review = {
-            "title": "Dashboard access requested",
-            "detail": f"{label} wants temporary access to this Dashboard.",
+            "title": "Allow session dashboard access",
+            "detail": f"{label} wants to use this dashboard for a short time.",
             "requester_label": label,
             "scope_label": "Dashboard UI",
             "expires_at": grant["expires_at"],
@@ -271,7 +271,7 @@ def inbox_text(status: ApprovalStatus) -> tuple[str, str]:
         if isinstance(requester, Mapping) and isinstance(requester.get("label"), str)
         else "Authenticated session"
     )
-    return "Dashboard access requested", f"{label} wants temporary Dashboard access."
+    return "Allow session dashboard access", f"{label} wants to use this dashboard for a short time."
 
 
 class DashboardAccessResultConsumer:

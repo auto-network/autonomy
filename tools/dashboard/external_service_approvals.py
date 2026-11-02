@@ -153,7 +153,7 @@ def build_request_planner(
         return ApprovalRequestPlan(
             subject_ref=f"external-service:{context.approval_id}",
             safe_review={
-                "title": "Allow service access",
+                "title": "Authorize a remote Autonomy connection",
                 "detail": f"{label} asks to {spec['summary'].lower()}.",
                 "requester_label": label,
                 "machine_label": machine,
@@ -191,7 +191,7 @@ def build_approval_runtime(**planner_options) -> ApprovalKindRuntime:
 def inbox_text(status: ApprovalStatus) -> tuple[str, str | None]:
     """The inbox's title and summary for one approval of this kind."""
     review = status.request.payload.get("safe_review") or {}
-    return "Allow service access", f"{review.get('requester_label') or 'A device'} · {review.get('application') or 'External service'}"
+    return "Authorize a remote Autonomy connection", f"{review.get('requester_label') or 'A device'} · {review.get('application') or 'External service'}"
 
 
 class EnrollmentDesk:

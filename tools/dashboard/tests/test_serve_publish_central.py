@@ -200,8 +200,8 @@ def test_a_session_creating_a_link_opens_an_approval_and_publishes_nothing(env):
     assert review["origin"] == body["origin"] and "current_target" not in review
     assert review["requester_label"] == "session-a · Demo app"
     assert payload["request"]["org"] == "acme"
-    title, summary = central.inbox_text(env.approvals.status(approval_id))
-    assert title == "Publish a link" and summary.startswith("session-a · Demo app → https://mine.")
+    _title, summary = central.inbox_text(env.approvals.status(approval_id))
+    assert summary.startswith("session-a · Demo app → https://mine.")
     assert env.desk.operator_result(env.approvals.status(approval_id))["state"] == central.PENDING
     # The session sees it pending through the bridge.
     envelope = _poll(env, approval_id)

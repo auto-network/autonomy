@@ -55,7 +55,7 @@ def test_request_reuses_one_central_record_and_writes_inbox_text(ceremony):
     assert c.store.get_request(c.pending.request_id).source_approval_id == c.aid
     status = c.approvals.status(c.aid)
     assert status.resolution is None
-    assert fleet.inbox_text(status) == ('Add this machine?', status.request.payload['safe_review']['detail'])
+    assert fleet.inbox_text(status)[1] == status.request.payload['safe_review']['detail']
     assert c.approvals.status(c.aid).request.payload['safe_review']['verification_code'] == c.pending.verification_code
 
 

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
-import {openOrgCreateCentralApproval, orgCreateReviewState, orgCreateFacts} from '../static/js/components/org-create-central-approval.js';
+import {openOrgCreateCentralApproval, orgCreateReviewState} from '../static/js/components/org-create-central-approval.js';
 import {setCachedConfirmDelayForTest} from '../static/js/components/approval-experiment.js';
 // The 1.5s green-Authorize cancel window is exercised in approval_dialog.test.mjs.
 setCachedConfirmDelayForTest(1);
@@ -38,27 +38,24 @@ test.beforeEach(()=>{
 test.afterEach(()=>{document.querySelector('[data-testid=approval-dialog]')?.remove();dom.window.close();});
 const posts=()=>calls.filter(c=>c.options?.method==='POST').map(c=>JSON.parse(c.options.body));
 
-test('the review names the organization, its short name and the founding owner',async()=>{
+test('the requested name reaches the Name field',async()=>{
   await openOrgCreateCentralApproval(item(),{ceremony});
   assert.equal(q('#requester-name').textContent,'auto-1014-021716 · Idea board');
   assert.equal(q('#requester-link').getAttribute('href'),'/session/personal-idea-board/auto-1014-021716');
-  assert.match(q('#facts').textContent,/OrganizationEmber/);
-  assert.match(q('#facts').textContent,/Short nameember/);
-  assert.match(q('#facts').textContent,/Founding ownerYou/);
-  assert.match(q('#consequence').textContent,/every machine in your fleet/);
+  assert.equal(q('#fields .value').textContent,'Ember');
   assert.deepEqual(order,[],'opening the review decides and creates nothing');
 });
 
 test('authorize records the Grant first, then runs the one creation path with the frozen request',async()=>{
   await openOrgCreateCentralApproval(item(),{ceremony});q('#primary').click();
-  await until(()=>q('#result-title').textContent==='Organization created');
+  await until(()=>!q('#result').hidden&&!q('.result-mark').classList.contains('working'));
+  assert.equal(q('.result-mark').classList.contains('failed'),false);
   assert.deepEqual(order,['decision:granted','create','openRoot']);
   assert.deepEqual(posts(),[{outcome:'granted',decision:{}}]);
   const a=ceremony.args;
   assert.equal(a.slug,'ember');assert.equal(a.type,'shared');assert.equal(a.orgId,ORG_ID);
   assert.deepEqual(a.identity,{name:'Ember',color:'#2D7DD2'});
   assert.equal(a.approvalId,'C');
-  assert.equal(ceremony.rootArgs.title,'Create this organization');
 });
 
 test('a creation that fails after the Grant is shown to the operator',async()=>{
@@ -105,7 +102,6 @@ test('states: founded is final, granted-but-not-founded can be created again',as
   assert.equal(orgCreateReviewState({state:'awaiting'},[],{outcome:'granted'}).unavailable,'');
   assert.equal(orgCreateReviewState(null,[],{outcome:'declined'}).unavailable,'This request is no longer available.');
   assert.equal(orgCreateReviewState(null,['granted','declined'],null).unavailable,'');
-  assert.deepEqual(orgCreateFacts({slug:'ember'})[0],['Organization','ember']);
   result={state:'founded'};
   await openOrgCreateCentralApproval(item([]),{ceremony});
   assert.equal(q('#primary').disabled,true);

@@ -149,7 +149,7 @@ def build_request_planner(
         label = context.requester_ref.get("label") or "A session"
         name = (identity or {}).get("name") or slug
         review = {
-            "title": "Create an organization",
+            "title": "Create a new organization",
             "detail": f"{label} asks to create the organization {name}. You become its founding owner.",
             "requester_label": label,
             "name": name,
@@ -201,7 +201,7 @@ def build_approval_runtime(
 def inbox_text(status: ApprovalStatus) -> tuple[str, str | None]:
     """The inbox's title and summary for one approval of this kind."""
     review = status.request.payload.get("safe_review") or {}
-    return "Create an organization", (
+    return "Create a new organization", (
         f"{review.get('requester_label') or 'A session'} → {review.get('name') or '?'} "
         f"({review.get('slug') or '?'})")
 

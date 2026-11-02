@@ -25,6 +25,7 @@ test.beforeEach(()=>{
   };
 });
 test.afterEach(()=>{dialog?.dispose();dom.window.close();});
+const field=label=>[...q('#fields').querySelectorAll('.field')].find(f=>f.querySelector('.label').textContent===label)?.querySelector('.value').textContent;
 async function open(overrides={},items=[]){dialog=await openVaultSealApproval({...item(),...overrides},{onResolved(){resolved++},onClose(){closed++},items});}
 test('release labels name the tier in operator words',()=>{
   assert.equal(releaseLabel('audited'),'Unattended, to authorized sessions');
@@ -33,9 +34,8 @@ test('release labels name the tier in operator words',()=>{
 test('review shows the ask, the destination, and a masked secret field that gates approval',async()=>{
   await open();
   assert.equal(q('#intro').textContent,'Personal access token for pushing release tags from CI.');
-  assert.equal(q('#resource').textContent,'github.token');
-  assert.match(q('#resource-detail').textContent,/Stored as autonomy:github.token/);
-  assert.match(q('#facts').textContent,/Unattended, to authorized sessions/);
+  // Without a registry name, the requested name is the Secret field.
+  assert.equal(field('Secret'),'github.token');
   assert.equal(q('#requester-link').getAttribute('href'),'/session/autonomy-developer/auto-real');
   assert.equal(q('#secret-entry').hidden,false);
   assert.equal(q('#secret-label-text').textContent,'Secret value');
@@ -52,7 +52,7 @@ test('approving deposits the value first, then commits a decision that names onl
   await open();
   q('#secret-value').value='ghp_secret';q('#secret-value').dispatchEvent(new window.Event('input'));
   q('#primary').click();
-  await until(()=>q('#result-title')?.textContent==='Secret vaulted');
+  await until(()=>!q('#result').hidden&&!q('.result-mark').classList.contains('working'));
   const posts=calls.filter(([,m])=>m==='POST');
   assert.equal(posts.length,2);
   assert.deepEqual(posts[0],['/api/vault/deposit/central-vault-seal-1','POST',{value:'ghp_secret'}]);
@@ -124,20 +124,14 @@ test('a link whose text could disguise its destination stays plain text',async()
   assert.equal(el.textContent,text);
 });
 
-test('a browser sign-in secret names the site and that only the broker reads it (personal-p26)',async()=>{
+test('a browser sign-in secret names its site, and asks for the one field requested (personal-p26)',async()=>{
   const browser=item();browser.safeReview={...browser.safeReview,name:'kabc',key:'autonomy:kabc',
     presentation:{kind:'browser_sign_in',origin:'https://github.com:443',frame:'https://auth.github.com:443',
       field:'password',workspaces:['autonomy-developer-opus','anchore-dev']}};
   await open(browser);
   const text=document.querySelector('[data-testid=approval-dialog]').shadowRoot.textContent;
-  assert.equal(q('#title').textContent,'Add password for github.com');
-  assert.equal(q('#resource').textContent,'github.com');
-  assert.match(q('#facts').textContent,/Sitehttps:\/\/github.com:443 \(form on https:\/\/auth.github.com:443\)/);
-  assert.match(q('#facts').textContent,/Used byautonomy-developer-opus, anchore-dev/);
-  assert.match(q('#facts').textContent,/Used forTyped into this site's sign-in form by the browser broker only/);
-  assert.equal(q('#technical').open,false);
-  assert.match(q('#technical').textContent,/Vault keyautonomy:kabc/);
-  assert.match(q('#consequence').textContent,/No session ever receives it/);
+  assert.equal(field('Site'),'github.com');
+  assert.match(q('#effect').textContent,/password/);
   assert.equal(q('#secret-label-text').textContent,'Password');
   assert.doesNotMatch(text,/Unattended, to authorized sessions|learns only that it exists/);
 });
@@ -150,13 +144,13 @@ test('a waiting username request for the same site joins the password dialog; ea
     ?(calls.push([url,'GET']),{ok:true,status:200,json:async()=>({review:{safe_review:{approval_id:'central-user',presentation:p('username')}}})})
     :realFetch(url,options);
   await open(pw,[{id:'central-user',rendererId:'approval.vault_seal.review',attentionState:'needs_attention'}]);
-  assert.equal(q('#title').textContent,'Add username and password for github.com');
   assert.equal(q('#secret-label-2').textContent,'Username');
+  assert.match(q('#effect').textContent,/username and password/);
   q('#secret-value').value='hunter2';q('#secret-value').dispatchEvent(new window.Event('input'));
   assert.equal(q('#primary').disabled,true);
   q('#secret-value-2').value='octocat';q('#secret-value-2').dispatchEvent(new window.Event('input'));
   q('#primary').click();
-  await until(()=>q('#result-title')?.textContent==='Sign-in added');
+  await until(()=>!q('#result').hidden&&!q('.result-mark').classList.contains('working'));
   const posts=calls.filter(c=>c[1]==='POST').map(c=>[c[0],c[2]]);
   assert.deepEqual(posts.slice(0,3),[
     ['/api/vault/deposit/central-vault-seal-1',{value:'hunter2'}],
@@ -174,16 +168,15 @@ test('a waiting request for another form or other workspaces does not join the d
     ?{ok:true,status:200,json:async()=>({review:{safe_review:{approval_id:'central-user',presentation:p('username',['autonomy-developer-opus','anchore-dev'])}}})}
     :realFetch(url,options);
   await open(pw,[{id:'central-user',rendererId:'approval.vault_seal.review',attentionState:'needs_attention'}]);
-  assert.equal(q('#title').textContent,'Add password for github.com');
   assert.equal(q('#secret-2').hidden,true);
 });
 
-test('a defined name shows its definition title and a clickable fork-token link (auto-9ynrc.1)',async()=>{
+test('a defined name shows the registry name in the Secret field and a clickable fork-token link (auto-9ynrc.1)',async()=>{
   const link='https://github.com/settings/personal-access-tokens/new?name=autonomy-fork&expires_in=365&contents=write&workflows=write';
   const detail=`A fine-grained token owned by your own GitHub account; your dashboard pushes branches to your fork with it. Create it at ${link} and set Repository access to only your fork.`;
-  await open({safeReview:{...item().safeReview,title:'GitHub token for your fork',detail}});
+  await open({safeReview:{...item().safeReview,friendly_name:'GitHub token for your fork',detail}});
   await until(()=>q('#intro')?.textContent);
-  assert.equal(q('#title').textContent,'GitHub token for your fork');
+  assert.equal(field('Secret'),'GitHub token for your fork');
   const links=[...q('#intro').querySelectorAll('a')];
   assert.equal(links.length,1);
   assert.equal(links[0].href,link);
@@ -205,9 +198,9 @@ test('a secret-group request signs the group record and its ledger event in one 
   dialog=await openVaultSealApproval({...item(),safeReview:{approval_id:'central-vault-seal-1',name:'Ops',
     title:'Charter secret group Ops',detail:'the ops keys',requester_label:'auto-real',sign_only:true,group}},
     {onResolved(){resolved++},onClose(){closed++},items:[],ceremony});
-  assert.equal(q('#title').textContent,'Create the Ops group in acme');
+  assert.equal(field('Group'),'Ops');
   q('#primary').click();
-  await until(()=>q('#result-title')?.textContent==='Ops created');
+  await until(()=>!q('#result').hidden&&!q('.result-mark').classList.contains('working'));
   const posts=calls.filter(([,m])=>m==='POST');
   assert.deepEqual(posts[0],['/api/vault/deposit/central-vault-seal-1','POST',{}]);
   const event=JSON.parse(posts[1][2].event);
@@ -255,7 +248,7 @@ test('a group add wraps the newcomer into the group\'s secured layer in the same
     title:'Add a member to secret group Ops',detail:'',requester_label:'auto-real',sign_only:true,group:frozen}},
     {onResolved(){resolved++},onClose(){closed++},items:[],ceremony});
   q('#primary').click();
-  await until(()=>q('#result-title')?.textContent==='bbbbbbbb… added to Ops');
+  await until(()=>!q('#result').hidden&&!q('.result-mark').classList.contains('working'));
   const [row]=stored;
   assert.equal(row.gen_id,generation.gen_id);
   assert.deepEqual(row.wraps.map(w=>w.factor_id).sort(),[persona,newcomer.persona].sort());
@@ -278,7 +271,7 @@ test('an organization secured deposit ensures the audience\'s secured layer befo
     tier:'secured',org:'acme',audience_id:genesis}},{onResolved(){resolved++},onClose(){closed++},items:[],ceremony});
   q('#secret-value').value='ssh-key';q('#secret-value').dispatchEvent(new window.Event('input'));
   q('#primary').click();
-  await until(()=>q('#result-title')?.textContent==='Secret vaulted');
+  await until(()=>!q('#result').hidden&&!q('.result-mark').classList.contains('working'));
   const state=order.indexOf('GET /api/vault/secured-layer?org=acme');
   const deposit=order.findIndex(o=>o.startsWith('POST /api/vault/deposit/'));
   assert.ok(state>=0&&state<deposit,'the secured layer is ensured before the value is sent');
@@ -303,17 +296,27 @@ test('a failed secured-layer step still zeroes the root seed (auto-r2lpw.10)',as
   assert.ok(seeds[0].every(b=>b===0),'the root seed is zeroed after the failure');
 });
 
-test('an access change reads as one: the title states the action, the section below names the secret, no secret field (auto-7xl03)',async()=>{
-  const change=item();change.safeReview={...change.safeReview,sign_only:true,
-    access_change:{from:'all',to:'dashboard'}};
-  await open(change);
-  const text=document.querySelector('[data-testid=approval-dialog]').shadowRoot.textContent;
-  assert.equal(q('#resource').textContent,'autonomy:github.token');
-  assert.match(q('#facts').textContent,/Access nowAll: the dashboard and authorized sessions/);
-  assert.match(q('#facts').textContent,/New accessDashboard only: never delivered into a session/);
-  assert.match(q('#consequence').textContent,/The secret itself is not changed and is never shown/);
-  assert.equal(q('#secret-label-text')?.offsetParent ?? null,null);
-  assert.doesNotMatch(text,/Vault a secret|Sign this secret\?|Unattended, to authorized sessions/);
+test('an access change names the secret and its organization, and asks for no value (auto-7xl03)',async()=>{
+  for(const [to,restricts] of [['dashboard',true],['session',false]]){
+    const change=item();change.safeReview={...change.safeReview,sign_only:true,friendly_name:'GitHub token',organization_name:'Autonomy',
+      access_change:{from:'all',to}};
+    await open(change);
+    assert.equal(field('Secret'),'GitHub token');
+    assert.equal(field('Organization'),'Autonomy');
+    // Restricting and allowing say different things.
+    assert.equal(/no longer/.test(q('#effect').textContent),restricts);
+    assert.equal(q('#secret-entry').hidden,true);
+    dialog.dispose();
+  }
+});
+
+test('the destination organization and the group from the private view reach the fields and the effect',async()=>{
+  await open({safeReview:{...item().safeReview,friendly_name:'Cosign release signing key',organization_name:'Autonomy',group_name:'release'}});
+  assert.equal(field('Secret'),'Cosign release signing key');
+  assert.equal(field('Organization'),'Autonomy');
+  assert.equal(field('Group'),'release');
+  assert.match(q('#effect').textContent,/Autonomy/);
+  assert.match(q('#effect').textContent,/release/);
 });
 
 test('a session\'s secured secret ensures its audience\'s secured layer in the signature\'s unlock (auto-8xaro)',async()=>{
@@ -397,50 +400,38 @@ const CHARTER={op:'charter',org:'autonomy',name:'release',description:'Release s
 const ADD={op:'add',org:'autonomy',group_id:'9'.repeat(64),name:'release',subject:ROWAN,admins:[JEREMY],members:[JEREMY],visibility:'private'};
 const REMOVE={...ADD,op:'remove',members:[JEREMY,ROWAN]};
 async function openGroup(group){dialog=await openVaultSealApproval({...item(),safeReview:groupReview(group)},{onResolved(){resolved++},onClose(){closed++},items:[]});}
-const people=()=>[...q('#people').querySelectorAll('.person')].map(p=>
-  [p.querySelector('.person-name').textContent,...[...p.querySelectorAll('.chip')].map(c=>c.textContent)].join(' '));
 function namesNotKeys(){
-  const text=q('#review').textContent;
-  assert.doesNotMatch(text,/[0-9a-f]{64}/,'no full persona key is shown');
-  assert.equal(text.split('release').length-1,3,'the group is named in the title, the consequence and the authorize line only');
-  assert.equal(q('.resource').hidden,true,'no separate group block repeats the name');
-  assert.equal(q('#title .title-accent').textContent,'release','the group name is the accented part of the title');
-  assert.equal(q('#people').closest('.sheet'),q('.sheet'),'the people list is the shared control\'s');
-}
-test('create: the title names the group and the organization, every member once by name (auto-13ed7)',async()=>{
-  await openGroup(CHARTER);
-  assert.equal(q('#title').textContent,'Create the release group in Autonomy');
-  assert.equal(q('#intro').textContent,'Only these members can open secrets stored for release. Admins can add or remove members.');
-  assert.equal(q('#facts').textContent,'PurposeRelease signing and publishing secrets');
-  assert.equal(q('#people .eyebrow').textContent,'Members');
-  assert.deepEqual(people(),['Jeremy (you) Admin','a91f07c2…']);
-  assert.equal(q('.person-detail').textContent,'Not in Autonomy’s member directory');
-  assert.ok(q('.person-name.mono'),'an unmapped key shows in monospace');
+  assert.doesNotMatch(q('#review').textContent,/[0-9a-f]{64}/,'no full persona key is shown');
   assert.equal(q('#org-name').textContent,'Autonomy');
-  assert.equal(q('#consequence').textContent,'Authorize: your passkey signs this and it is recorded in Autonomy’s membership log. Only members can see that release exists.');
   assert.equal(q('#requester-name').textContent,'host-1020-220308 · Coordinator');
+}
+test('create: the group, its organization and every member once by directory name (auto-13ed7)',async()=>{
+  await openGroup(CHARTER);
+  assert.equal(field('Group'),'release');
+  assert.equal(field('Organization'),'Autonomy');
+  // A key the directory lacks shows short.
+  assert.equal(field('Members'),'Jeremy (you), a91f07c2…');
   namesNotKeys();
 });
-test('add: the newcomer by name, what they can open, and the members after (auto-13ed7)',async()=>{
+test('add: the newcomer by directory name, the group and its organization (auto-13ed7)',async()=>{
   await openGroup(ADD);
-  assert.equal(q('#title').textContent,'Add Rowan Testerson to the release group');
-  assert.equal(q('#intro').textContent,"Rowan will be able to open release's secrets, including ones stored before today.");
-  assert.equal(q('#facts').hidden,true);
-  assert.equal(q('#people .eyebrow').textContent,'Members after this');
-  assert.deepEqual(people(),['Jeremy (you) Admin','Rowan Testerson New']);
+  assert.equal(field('Person'),'Rowan Testerson');
+  assert.equal(field('Group'),'release');
+  assert.equal(field('Organization'),'Autonomy');
+  assert.match(q('#effect').textContent,/Rowan Testerson/);
   namesNotKeys();
 });
-test('remove: what the departing member loses and keeps, and the members after (auto-13ed7)',async()=>{
+test('remove: the departing member by directory name, the group and its organization (auto-13ed7)',async()=>{
   await openGroup(REMOVE);
-  assert.equal(q('#title').textContent,'Remove Rowan Testerson from the release group');
-  assert.equal(q('#intro').textContent,'Rowan will not be able to open anything stored in release after today. What Rowan could already open stays readable to them.');
-  assert.deepEqual(people(),['Jeremy (you) Admin']);
+  assert.equal(field('Person'),'Rowan Testerson');
+  assert.equal(field('Group'),'release');
+  assert.match(q('#effect').textContent,/Rowan Testerson/);
   namesNotKeys();
 });
-test('the accent is the group\'s name even when a person\'s name contains it (auto-13ed7)',async()=>{
+test('a person whose name contains the group\'s name keeps each in its own field (auto-13ed7)',async()=>{
   dialog=await openVaultSealApproval({...item(),safeReview:{...groupReview(ADD),directory:{[ROWAN]:{display_name:'releasebot'}}}},{onResolved(){},onClose(){},items:[]});
-  assert.equal(q('#title').textContent,'Add releasebot to the release group');
-  assert.equal(q('#title .title-accent').previousSibling.textContent,'Add releasebot to the ');
+  assert.equal(field('Person'),'releasebot');
+  assert.equal(field('Group'),'release');
 });
 test('declined: the shared control declines and nothing is signed (auto-13ed7)',async()=>{
   await openGroup(ADD);

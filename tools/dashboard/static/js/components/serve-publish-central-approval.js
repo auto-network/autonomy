@@ -19,9 +19,12 @@ async function readJson(url, init) {
   return data;
 }
 
-const ACCESS = {public: 'Public (anyone with the address)', oidc: 'Organization members (OIDC)', personal: 'Only you (personal passkey)'};
+const ACCESS = {public: 'Anyone with the link', oidc: 'Organization members', personal: 'Only you'};
 
-export function accessLabel(mode) { return ACCESS[mode] || mode || 'unknown'; }
+export function accessLabel(mode, org = '') {
+  if (mode === 'oidc' && org) return `${org} members`;
+  return ACCESS[mode] || mode || 'unknown';
+}
 
 /* What the review says for each state; '' means the decision is open. */
 export function servePublishReviewState(result, actions, review = {}) {
@@ -36,23 +39,32 @@ export function servePublishReviewState(result, actions, review = {}) {
   return {state, unavailable: (actions || []).includes('granted') ? '' : 'This request is no longer available.'};
 }
 
-export function servePublishFacts(review) {
-  const facts = [
-    ['Address', review.origin || (review.hostname ? 'https://' + review.hostname : '?')],
-    ['Points at', `${review.session || 'the session'} · port ${review.port ?? '?'}`],
-    ['Access', accessLabel(review.access_mode)],
+/* The link, what it points to and who can open it; for an existing link,
+ * what changes is shown beside what it was. */
+export function servePublishFields(review, org = '') {
+  const link = review.hostname || String(review.origin || '?').replace(/^https:\/\//, '');
+  const target = `${review.session || 'the session'} · port ${review.port ?? '?'}`;
+  const who = accessLabel(review.access_mode, org);
+  const current = review.current_target && typeof review.current_target === 'object' ? review.current_target : null;
+  const was = current ? {target: `${current.session_id || current.kind || 'another target'} · port ${current.port ?? '?'}`,
+    who: accessLabel(current.access_mode, org)} : null;
+  return [
+    {label: 'Link', value: link},
+    {label: 'What it points to', value: target + (was && was.target !== target ? ` (was: ${was.target})` : '')},
+    {label: 'Who can open it', value: who + (was && was.who !== who ? ` (was: ${was.who})` : '')},
   ];
-  const current = review.current_target;
-  if (current && typeof current === 'object') {
-    const where = current.session_id || current.kind || 'another target';
-    facts.push(['Currently points at', `${where} · port ${current.port ?? '?'} · ${accessLabel(current.access_mode)}`]);
-  } else {
-    facts.push(['Currently', review.reserved ? 'Name reserved, bound to nothing' : 'Not published']);
-  }
-  return facts;
 }
 
-const TITLES = {create: 'Publish this link', repoint: 'Re-point this link', widen: 'Widen access to this link'};
+export function servePublishEffect(review, org = '') {
+  const who = accessLabel(review.access_mode, org);
+  if (review.change === 'repoint') return 'The link now opens the session’s port, including for people already given it.';
+  if (review.change === 'widen') return review.access_mode === 'public'
+    ? `People outside ${org || 'the organization'} can open the link.` : `${who} can open the link.`;
+  return review.access_mode === 'public' ? 'The link goes live and opens the session’s port for anyone who has it.'
+    : `The link goes live and opens the session’s port for ${who === 'Only you' ? 'you only' : who}.`;
+}
+
+const TITLES = {create: 'Publish a link', repoint: 'Re-point a link', widen: 'Widen access to a link'};
 
 export async function openServePublishCentralApproval(item, {onResolved = () => {}, onClose = () => {}} = {}) {
   const review = item.safeReview || {};
@@ -61,7 +73,6 @@ export async function openServePublishCentralApproval(item, {onResolved = () => 
   const view = servePublishReviewState(detail.review?.application_result || null, item.actions, review);
   const requester = await requestingSession(review.session, review.requester_label || review.session);
   const organization = requester.organization || null;
-  const origin = review.origin || (review.hostname ? 'https://' + review.hostname : 'the link');
 
   async function decide(outcome) {
     const response = await readJson(itemUrl + '/approval-decision', {
@@ -74,18 +85,14 @@ export async function openServePublishCentralApproval(item, {onResolved = () => 
   return openApprovalDialog({
     retained: true,
     review: {
-      kind: 'operation', title: TITLES[review.change] || 'Publish this link',
-      intro: 'Review the address, the target and who can reach it before allowing it.',
+      kind: 'operation', title: TITLES[review.change] || TITLES.create,
       organization: organization
         ? {name: organization.name, image: organization.favicon || organization.icon_data_uri || ''}
         : undefined,
       requester: {kind: 'Requested by', name: review.requester_label || review.session || 'A session',
         href: requester.href, byline: requester.byline || organization?.name || ''},
-      target: {type: 'Link', name: origin},
-      facts: servePublishFacts(review),
-      consequence: review.access_mode === 'public'
-        ? 'Anyone who knows the address can reach the session’s port until the link is paused or released.'
-        : '',
+      fields: servePublishFields(review, organization?.name || ''),
+      effect: servePublishEffect(review, organization?.name || ''),
       unavailable: view.unavailable,
     },
     authorize: async (options) => { options.onAuthenticated(); return {}; },
@@ -96,8 +103,8 @@ export async function openServePublishCentralApproval(item, {onResolved = () => 
     },
     decline: !view.unavailable && (item.actions || []).includes('declined')
       ? async () => { await decide('declined'); onResolved(); } : null,
-    result: {working: 'Publishing…', success: 'Link approved', copy: 'The session’s machine publishes the link.',
-      fact: {name: origin, byline: `${review.session || 'the session'} · port ${review.port ?? '?'}`}},
+    result: {working: 'Approving…', success: 'Link approved', copy: '',
+      fact: {name: '', byline: '', href: requester.href, linkLabel: 'View requesting session'}},
     onClose,
   });
 }

@@ -64,7 +64,7 @@ def build_approval_runtime():
         return ApprovalRequestPlan(
             subject_ref="fleet-enrollment:" + pending.request_id,
             request={"source_request_id": pending.request_id}, staged=staged,
-            safe_review={"title": "Add this machine?", "detail": "Compare the code with the one on the new machine.",
+            safe_review={"title": "Add a fleet machine", "detail": "Compare the code with the one on the new machine.",
                          "verification_code": pending.verification_code, "fleet": staged},
             trusted_source_expires_at=normalize_unix_milliseconds_deadline(invite.expires_at),
         )
@@ -105,7 +105,7 @@ def build_approval_runtime():
 
 def inbox_text(status):
     """The inbox's title and summary for one machine admission."""
-    return "Add this machine?", status.request.payload["safe_review"]["detail"]
+    return "Add a fleet machine", status.request.payload["safe_review"]["detail"]
 
 
 def ensure_approval(pending, *, store):

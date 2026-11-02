@@ -28,24 +28,24 @@ test.beforeEach(()=>{
 test.afterEach(()=>{document.querySelector('[data-testid=approval-dialog]')?.remove();dom.window.close();});
 const posts=()=>calls.filter(c=>c.options?.method==='POST').map(c=>JSON.parse(c.options.body));
 
-// Design of record: bc4d034a revision 42774731, state "Approve a message".
-test('the review is the design state: destination, sender, one day, the whole message',async()=>{
+const field=label=>[...q('#fields').querySelectorAll('.field')].find(f=>f.querySelector('.label').textContent===label)?.querySelector('.value').textContent;
+const settled=()=>!q('#result').hidden&&!q('.result-mark').classList.contains('working');
+
+test('the request reaches the fields: the chat, the destination session, the whole message, one day',async()=>{
   await openCrosstalkCentralApproval(item());
-  assert.equal(q('#intro').textContent,'Review the message and destination before allowing it.');
-  assert.equal(q('#requester-kind').textContent,'Requested by');
+  assert.equal(field('Chat'),'chatgpt:ops');
+  assert.equal(field('Session'),'Release checklist');
+  assert.equal(field('Message'),MESSAGE);
+  assert.ok(field('How long'));
   assert.equal(q('#requester-name').textContent,'chatgpt:ops');
-  assert.match(q('#facts').textContent,/FromChatgpt:ops|Fromchatgpt:ops/);
-  assert.match(q('#facts').textContent,/Permission lasts1 day/);
-  assert.doesNotMatch(q('#facts').textContent,/Intent/);
-  assert.equal(q('#request-detail pre').textContent,MESSAGE);
-  assert.equal(q('#request-detail .eyebrow').textContent,'Message');
   assert.equal(q('#duration'),null);
   assert.equal(q('#auth').hidden,true);
 });
 
 test('allowing grants the channel for one day',async()=>{
   await openCrosstalkCentralApproval(item());q('#primary').click();
-  await until(()=>q('#result-title').textContent==='Message sent');
+  await until(settled);
+  assert.equal(q('.result-mark').classList.contains('failed'),false);
   assert.deepEqual(posts(),[{outcome:'granted',decision:{ttl_seconds:86400}}]);
 });
 

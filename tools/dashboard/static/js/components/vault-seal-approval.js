@@ -74,80 +74,58 @@ export function releaseLabel(tier) {
   return tier === 'audited' ? 'Unattended, to authorized sessions' : 'Only with your approval, each time';
 }
 
-export function accessLabel(access) {
-  return {
-    dashboard: 'Dashboard only: never delivered into a session',
-    session: 'Sessions: delivered into authorized sessions',
-    all: 'All: the dashboard and authorized sessions',
-  }[access];
-}
-
-/* What the review says. A browser sign-in secret, filed by the browser
- * capability on the server (never by a request body), names the site and how
- * the value is used: only the browser broker reads it, at sign-in, so nothing
- * here may suggest a session receives it (personal-p26). The username is
- * itself vaulted, so the field being requested is shown, never a value. */
+/* What the review says: the fixed title, the labelled fields and one plain
+ * sentence of the effect (design 3118c0fe rev d909289c). The Secret field is
+ * the registry's name for it when the organization defines one (friendly_name),
+ * else the name the session asked for. A browser sign-in secret, filed by the
+ * browser capability on the server (never by a request body), names its site;
+ * only the shared browser reads it, so nothing here may suggest a session
+ * receives it (personal-p26). The username is itself vaulted, so it is typed,
+ * never shown. */
 export function vaultSealReview(review) {
   if (review.group) return groupReview(review);
   const name = review.name || 'secret';
+  const secret = review.friendly_name || name;
+  const org = review.organization_name || '';
   const p = review.presentation;
   if (p && p.kind === 'browser_sign_in') {
     const host = new URL(p.origin).host;
     const field = p.field === 'username' ? 'username' : 'password';
     const Field = field === 'username' ? 'Username' : 'Password';
     return {
-      title: `Add ${field} for ${host}`, intro: '',
-      target: { type: 'Site', name: host },
-      facts: [
-        ['Site', p.frame ? `${p.origin} (form on ${p.frame})` : p.origin],
-        ['Used by', (p.workspaces || []).join(', ')],
-        ['Used for', "Typed into this site's sign-in form by the browser broker only"],
-      ],
-      technical: [['Vault key', review.key || name], ['Tier', review.tier || '']],
-      consequence: 'Sealed into your vault on this dashboard. No session ever receives it: only the browser broker reads it, at sign-in, on the site above.',
+      title: 'Vault a browser sign-in',
+      fields: [{label: 'Site', value: host}],
+      effect: `The ${field} is stored in the vault so the shared browser can sign in to the site without anyone seeing the password.`,
       secretEntry: { label: Field, placeholder: `Type the ${field} for ${host}` },
-      success: `${Field} added`, receipt: `${host} · browser sign-in`,
+      working: 'Vaulting sign-in…', success: 'Sign-in vaulted', host,
     };
   }
+  const fields = [{label: 'Secret', value: secret}, ...(org ? [{label: 'Organization', value: org}] : [])];
   if (review.access_change) {
     // `graph vault access` (auto-7xl03): the stored secret is unchanged; only
-    // who it is released to changes. The title says what is happening and the
-    // section below names the secret (operator, 2026-11-01).
-    const { from, to } = review.access_change;
+    // whether sessions may ask for it changes.
+    const restrict = review.access_change.to === 'dashboard';
     return {
-      title: 'Change who can read this secret', intro: '',
-      target: { type: 'Secret', name: review.key },
-      facts: [['Access now', accessLabel(from)], ['New access', accessLabel(to)]],
-      consequence: 'You unlock your personal root to sign this change. The secret itself is not changed and is never shown.',
-      secretEntry: null,
-      success: 'Access changed', receipt: accessLabel(to),
+      title: restrict ? 'Restrict session access to a secret' : 'Allow session access to a secret',
+      fields,
+      effect: restrict ? 'Sessions can no longer ask for the secret; it can be used only from the dashboard.'
+        : `Sessions${org ? ' in ' + org : ''} can use the secret. Secured secrets still ask you each time; audited ones do not.`,
+      secretEntry: null, working: 'Changing access…',
+      success: restrict ? 'Session access removed' : 'Session access allowed',
     };
   }
-  if (review.sign_only) {
-    // A session sent the value; storing it needs the member's signature.
-    return {
-      title: 'Sign this secret', intro: review.detail || '',
-      target: { type: 'Secret', name, byline: review.key && review.key !== name ? 'Stored as ' + review.key : '' },
-      facts: [['Release', releaseLabel(review.tier)],
-        ...(review.replace ? [['Replaces', 'the existing value under this name']] : [])],
-      consequence: 'You unlock your personal root to sign the sealed value. Nothing is stored until you do.',
-      secretEntry: null,
-      success: 'Secret stored', receipt: releaseLabel(review.tier),
-    };
-  }
-  const facts = [['Release', releaseLabel(review.tier)]];
-  if (review.replace) facts.push(['Replaces', 'the existing value under this name']);
+  if (review.group_name) fields.push({label: 'Group', value: review.group_name});
+  const where = org ? `${org}'s vault` : 'your vault';
+  const effect = `The secret is stored in ${where}` + (review.group_name ? `, and only members of the ${review.group_name} group can open it.` : '.')
+    + (review.replace ? ' It replaces the value stored under this name.' : '');
   return {
-    // A defined name carries its registry definition's title and description
-    // (auto-9ynrc.1); otherwise the requester's own words. Either way the
-    // https links open in a new tab (auto-1z8lf).
-    title: review.title || 'Vault a secret', intro: review.detail || '',
-    linkifyIntro: true,
-    target: { type: 'Secret', name, byline: review.key && review.key !== name ? 'Stored as ' + review.key : '' },
-    facts,
-    consequence: 'The value is sealed into your vault on this dashboard. The requesting session learns only that it exists until the vault releases it.',
-    secretEntry: { label: 'Secret value', placeholder: 'Paste or type the secret' },
-    success: 'Secret vaulted', receipt: releaseLabel(review.tier),
+    title: 'Securely vault a secret',
+    // The requester's own words, https links clickable (auto-1z8lf).
+    intro: review.sign_only ? '' : review.detail || '', linkifyIntro: true,
+    fields, effect,
+    // A session sent the value (sign_only): there is nothing to type.
+    secretEntry: review.sign_only ? null : { label: 'Secret value', placeholder: 'Paste or type the secret' },
+    working: 'Vaulting secret…', success: 'Secret vaulted',
   };
 }
 
@@ -197,23 +175,22 @@ export async function openVaultSealApproval(item, { onResolved, onClose, items, 
   const shown = vaultSealReview(review);
   const sibling = await signInSibling(item, items);
   if (sibling) {
-    const host = shown.target.name, Other = sibling.field === 'username' ? 'Username' : 'Password';
-    shown.title = `Add username and password for ${host}`;
+    const host = shown.host, Other = sibling.field === 'username' ? 'Username' : 'Password';
     shown.secretEntry2 = { label: Other, placeholder: `Type the ${sibling.field} for ${host}` };
-    shown.success = 'Sign-in added';
+    shown.effect = 'The username and password are stored in the vault so the shared browser can sign in to the site without anyone seeing the password.';
   }
   return openApprovalDialog({
     review: {
-      kind: 'vault-seal', ...shown, requester,
+      kind: 'vault-seal',
+      organization: review.organization_name ? { name: review.organization_name, image: '' } : undefined,
+      ...shown, requester,
       unavailable: !approvalId || !item.actions.includes('granted') ? 'This request is no longer available.' : '',
     },
     async authorize(options, snapshot) {
       const url = '/api/vault/deposit/' + encodeURIComponent(approvalId);
       const openRoot = async () => {
         const { openRoot: open } = ceremony || await import('../ceremony/open-root.js');
-        const opened = await open({ ...options,
-          title: review.access_change || review.group ? 'Sign this change' : 'Sign this secret',
-          detail: 'Unlock your personal root to sign it.' });
+        const opened = await open({ ...options, title: shown.title, detail: '' });
         if (opened && options.onAuthenticated) options.onAuthenticated();
         return opened;
       };
@@ -284,69 +261,48 @@ export async function openVaultSealApproval(item, { onResolved, onClose, items, 
     },
     decline: item.actions.includes('declined') ? () => decide('declined', {}) : null,
     result: {
-      working: shown.working || 'Sealing secret…', success: shown.success, copy: '',
-      fact: { name: shown.target ? shown.target.name : shown.receiptName, byline: shown.receipt, href: requester.href, linkLabel: 'View requesting session' },
+      working: shown.working, success: shown.success, copy: '',
+      fact: { name: '', byline: '', href: requester.href, linkLabel: 'View requesting session' },
     },
     onClose,
   });
 }
 
 /* ── The secret-group approval (auto-13ed7) ──────────────────────────────
- * The content of the operator-approved design 016c03bc-296a-448a-bd0c-
- * 701959e8460c, revision c5fd4476-c8c9-46f8-a687-b1f970cfb7ca, presented by
- * the shared approval control. Every person appears once, by the name they
- * chose for this organization; a key the directory lacks shows short. */
-const GROUP_COLORS = ['#0f766e', '#7c3aed', '#b45309', '#be185d', '#1d4ed8'];
+ * Every person appears by the name they chose for this organization (the
+ * member directory); a key the directory lacks shows short. */
 
-/* What the dialog says, from the review alone: the design's model. */
+/* What the dialog says, from the review alone. */
 export function groupDialogModel(review) {
   const g = review.group, directory = review.directory || {};
   const organization = { name: (review.organization && review.organization.name) || g.org,
     image: (review.organization && review.organization.image) || '' };
   const who = k => {
-    const d = directory[k], you = k === review.viewer_persona;
-    return d ? { key: k, name: d.display_name + (you ? ' (you)' : ''), first: d.display_name.split(' ')[0], mapped: true,
-                 initial: d.display_name[0], color: GROUP_COLORS[[...k].reduce((a, c) => a + c.charCodeAt(0), 0) % GROUP_COLORS.length] }
-             : { key: k, name: k.slice(0, 8) + '…', first: k.slice(0, 8) + '…', mapped: false, initial: '?' };
+    const d = directory[k];
+    return d ? d.display_name + (k === review.viewer_persona ? ' (you)' : '') : k.slice(0, 8) + '…';
   };
-  const subject = g.subject ? who(g.subject) : null;
-  // Each persona once: admin is a chip, not a second list.
-  const all = [...new Set([...(g.admins || []), ...(g.members || []), ...(g.op === 'add' ? [g.subject] : [])])];
-  const people = all.filter(k => !(g.op === 'remove' && k === g.subject))
-    .map(k => ({ ...who(k), admin: (g.admins || []).includes(k), joining: g.op === 'add' && k === g.subject }));
-  const s = subject && subject.first;
+  const subject = g.subject ? who(g.subject) : '';
+  // Each persona once, admins first.
+  const members = [...new Set([...(g.admins || []), ...(g.members || [])])].map(who);
   return {
-    organization, people, name: g.name, op: g.op,
-    peopleLabel: g.op === 'charter' ? 'Members' : 'Members after this',
-    // The title, with the group's name set apart: [before, name, after].
-    title: g.op === 'charter' ? ['Create the ', g.name, ` group in ${organization.name}`]
-      : g.op === 'add' ? [`Add ${subject.name} to the `, g.name, ' group']
-      : [`Remove ${subject.name} from the `, g.name, ' group'],
-    consequence: g.op === 'charter' ? `Only these members can open secrets stored for ${g.name}. Admins can add or remove members.`
-      : g.op === 'add' ? `${s} will be able to open ${g.name}'s secrets, including ones stored before today.`
-      : `${s} will not be able to open anything stored in ${g.name} after today. What ${s} could already open stays readable to them.`,
-    purpose: g.op === 'charter' && g.description ? g.description : '',
-    done: g.op === 'charter' ? `${g.name} created`
-      : g.op === 'add' ? `${subject.name} added to ${g.name}` : `${subject.name} removed from ${g.name}`,
+    organization, name: g.name, op: g.op, subject, members,
+    title: g.op === 'charter' ? 'Create a new private group'
+      : g.op === 'add' ? 'Add a new member to a group' : 'Remove a member from a group',
+    effect: g.op === 'charter' ? 'Only the members can see the group and open the secrets stored in it.'
+      : g.op === 'add' ? `${subject} can open the group's secrets, including ones stored before today.`
+      : `${subject} cannot open secrets added to the group from now on; secrets already open to them stay readable.`,
+    done: g.op === 'charter' ? 'Group created' : g.op === 'add' ? 'Member added' : 'Member removed',
   };
 }
 
-/* The model as the shared control's review: the title with the group's name
- * accented, the consequence, the people, and the one Authorize line. */
+/* The model as the shared control's review. */
 export function groupReview(review) {
   const m = groupDialogModel(review), org = m.organization.name;
+  const fields = m.op === 'charter'
+    ? [{label: 'Group', value: m.name}, {label: 'Organization', value: org}, {label: 'Members', value: m.members.join(', ')}]
+    : [{label: 'Person', value: m.subject}, {label: 'Group', value: m.name}, {label: 'Organization', value: org}];
   return {
-    organization: m.organization,
-    title: m.title.join(''), titleAccent: m.name, titleAccentAt: m.title[0].length,
-    intro: m.consequence,
-    facts: m.purpose ? [['Purpose', m.purpose]] : [],
-    people: { label: m.peopleLabel, rows: m.people.map(p => ({
-      name: p.name, mono: !p.mapped, initial: p.initial, color: p.mapped ? p.color : '',
-      detail: p.mapped ? '' : `Not in ${org}’s member directory`,
-      chips: [...(p.joining ? [{ label: 'New', tone: 'new' }] : []), ...(p.admin ? [{ label: 'Admin' }] : [])],
-    })) },
-    consequence: `Authorize: your passkey signs this and it is recorded in ${org}’s membership log. Only members can see that ${m.name} exists.`,
-    secretEntry: null, working: 'Recording the change…',
-    success: m.done, receiptName: m.name, receipt: `Recorded in ${org}’s membership log.`,
+    organization: m.organization, title: m.title, fields, effect: m.effect,
+    secretEntry: null, working: 'Saving the change…', success: m.done,
   };
 }

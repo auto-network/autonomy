@@ -28,10 +28,9 @@ export async function openEmailApproval(item, {onResolved = () => {}, onClose = 
   const cc = review.cc || '';
   const subject = review.subject || '(no subject)';
   const lines = Array.isArray(review.body_lines) ? review.body_lines : [];
-  // In the order every mail client shows a message header.
-  const facts = [['From', review.from_addr || 'Unknown sender'], ['To', to]];
-  if (cc) facts.push(['Cc', cc]);
-  facts.push(['Subject', subject]);
+  // The recipients and subject as fields; the message itself below them.
+  const fields = [{label: 'To', value: to}, ...(cc ? [{label: 'Cc', value: cc}] : []), {label: 'Subject', value: subject}];
+  const effect = review.from_addr ? `The email is sent from ${review.from_addr}.` : 'The email is sent from your account.';
   const itemUrl = '/api/attention/items/' + encodeURIComponent(item.id);
 
   async function decide(outcome) {
@@ -68,11 +67,10 @@ export async function openEmailApproval(item, {onResolved = () => {}, onClose = 
     retained: true,
     review: {
       kind: 'operation',
-      title: 'Send email',
-      intro: '',
+      title: 'Send an email',
       organization: organization ? {name: organization.name, image: organization.favicon || organization.icon_data_uri || ''} : undefined,
       requester: {kind: 'Requesting session', name: session.name || label, byline: session.byline || '', href: session.href || localHref(item.requester?.href)},
-      facts,
+      fields, effect,
       reviewLabel: 'Message',
       reviewText: lines.join('\n'),
       unavailable: !item.actions.includes('granted') ? 'This request is no longer available.' : '',
@@ -89,7 +87,7 @@ export async function openEmailApproval(item, {onResolved = () => {}, onClose = 
       working: sender ? 'Approving…' : 'Sending email…',
       success: sender ? 'Email approved' : 'Email sent',
       copy: sender ? sender + ' sends it to ' + to + '.' : 'The mail server accepted the message for ' + to + '.',
-      fact: {name: subject, byline: 'To ' + to + (cc ? ' · Cc ' + cc : ''), href: session.href, linkLabel: 'View requesting session'},
+      fact: {name: '', byline: '', href: session.href, linkLabel: 'View requesting session'},
     },
     onClose,
   });

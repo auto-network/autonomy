@@ -153,7 +153,7 @@ def build_request_planner(
         return ApprovalRequestPlan(
             subject_ref=f"visitor:{context.approval_id}",
             safe_review={
-                "title": "Let this person in?",
+                "title": "Let a visitor in",
                 "detail": f"{label} wants a link for {name} that opens your missions.",
                 "requester_label": label,
                 "display_name": name,
@@ -189,7 +189,7 @@ def build_approval_runtime(**planner_options) -> ApprovalKindRuntime:
 def inbox_text(status: ApprovalStatus) -> tuple[str, str | None]:
     """The inbox's title and summary for one approval of this kind."""
     review = status.request.payload.get("safe_review") or {}
-    return "Let this person in?", f"{review.get('requester_label') or 'A session'} wants a link for {review.get('display_name') or '?'}"
+    return "Let a visitor in", f"{review.get('requester_label') or 'A session'} asks to let {review.get('display_name') or '?'} in as a visitor."
 
 
 def _mint(name: str, *, avatar_attachment_id: str | None, approval_id: str) -> dict | None:
