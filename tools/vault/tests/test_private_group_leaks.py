@@ -1,0 +1,265 @@
+"""What a dashboard outside a group is told of it (bead B7, auto-zatod).
+
+Design of record graph://912cc9da-fb3 §2d items 3 and 5, §2f; coordinator
+rulings 2026-11-02 (Q1: a manager who is not a member is outside; Q2: org
+reads ignore every row whose locator domain is not the organization's).
+Each test drives the dashboard's real routes as each member's own
+dashboard (``LifecycleOrg.act_as``).
+"""
+
+from __future__ import annotations
+
+import json
+import urllib.request
+
+import pytest
+
+from tools.graph import settings_ops
+from tools.network.storagekit import groups as _groups
+from tools.vault.tests.org_vault_harness import _HLC0, ORG, LifecycleOrg
+
+
+@pytest.fixture
+def org(tmp_path, monkeypatch):
+    from tools.graph.db import GraphDB
+
+    monkeypatch.setenv("AUTONOMY_DATA_ROOT", str(tmp_path))
+    monkeypatch.setenv("AUTONOMY_ORGS_DIR", str(tmp_path / "orgs"))
+    monkeypatch.setattr(settings_ops, "_SIGNER_PROVIDER", None)
+    monkeypatch.setattr(settings_ops, "_vault_sealer", None)
+    world = LifecycleOrg(tmp_path, monkeypatch)
+    try:
+        yield world
+    finally:
+        world.close()
+        GraphDB.close_all_pooled()
+
+
+def _secured_layer(org) -> dict:
+    """GET /api/vault/secured-layer as the acting dashboard's browser."""
+    with urllib.request.urlopen(f"{org.base}/api/vault/secured-layer?org={ORG}") as response:
+        return json.loads(response.read())
+
+
+def _audience_ids(org, persona) -> set:
+    org.act_as(persona)
+    return {a["audience_id"] for a in _secured_layer(org)["audiences"]}
+
+
+def test_a_private_groups_manager_who_is_no_member_is_offered_no_such_audience(org):
+    """§2d item 3, Q1: A charters private {B} as its only admin. A's view
+    opens the group (its roster key is sealed to managers and members), but
+    A's browser is offered only the audiences A is in; B's is offered it."""
+    a, b = org.admit(), org.admit()
+    org.act_as(a)
+    charter = _groups.create_charter(a, "managed", [a.public_hex], [b.public_hex], _HLC0)
+    org._emit_private(a, charter)
+    org.act_as(a)
+    assert charter.group_id in org.view.seams()[0].groups, "the manager's view opens it"
+    genesis = org.fold().genesis_id
+    assert _audience_ids(org, a) == {genesis}
+    assert _audience_ids(org, b) == {genesis, charter.group_id}
+
+
+def test_a_public_group_is_offered_only_to_its_members(org):
+    """§2d item 3: the organization audience and the viewer's own groups;
+    a non-member's browser is not handed a group's roster and recipients."""
+    a, b, c = org.admit(), org.admit(), org.admit()
+    group = org.charter(a, "pair", [a, b])
+    genesis = org.fold().genesis_id
+    assert _audience_ids(org, c) == {genesis}
+    assert _audience_ids(org, b) == {genesis, group}
+    org.act_as(c)
+    assert group not in json.dumps(_secured_layer(org))
+
+
+# -- §2d item 5: an organization read is the organization's audience only ----------
+
+
+def test_an_organization_read_ignores_a_row_sealed_to_another_audience(org):
+    """Q2 (a): a row of the organization's vaulted set whose locator names a
+    group's domain (the residue of a retired public group) is no row of the
+    organization: a listing, a named read and a launch skip it, and the
+    drop is accounted. The organization's own row is read as before."""
+    from tools.graph.schemas.vault_credential import ORG_VAULT_AUDITED_SET_ID
+    from tools.vault.key_holder import register_key_holder
+
+    from agents import session_launcher
+
+    a, b = org.admit(), org.admit()
+    public = org.charter(a, "legacy-public", [a, b])
+    org.act_as(a)
+    org.write_audited("legacy-token", "legacy-value", group=public)
+    org.write_audited("org-token", "org-value")
+    listed = settings_ops.read_set(ORG_VAULT_AUDITED_SET_ID, org=ORG, peers=[])
+    assert [m.key for m in listed.members] == ["org-token"]
+    assert listed.dropped.outside_organization == 1
+    named = settings_ops.read_set(ORG_VAULT_AUDITED_SET_ID, org=ORG, peers=[],
+                                  key_equals="legacy-token")
+    assert named.members == []
+    register_key_holder(org.cache)
+    assert session_launcher._resolve_credential(f"{ORG}:legacy-token") is None
+    assert session_launcher._resolve_credential(f"{ORG}:org-token") == "org-value"
+
+
+def _with_domain(locator: str, domain_id: str) -> str:
+    """*locator* re-encoded naming *domain_id*."""
+    import base64
+
+    from tools.vault.storage_object import LOCATOR_PREFIX, parse_locator
+
+    data = {**parse_locator(locator), "domain_id": domain_id}
+    encoded = base64.urlsafe_b64encode(json.dumps(data).encode()).decode().rstrip("=")
+    forged = LOCATOR_PREFIX + encoded
+    assert parse_locator(forged)["domain_id"] == domain_id
+    return forged
+
+
+def test_an_organization_row_naming_a_private_groups_domain_is_refused(org):
+    """Regression for §2d item 5 at the write API and at ingest: both judge
+    an organization secret against the replicated (public) fold, in which a
+    private group's domain is no audience, so a row whose locator names it
+    is refused before it can reach any store."""
+    from tools.graph.schemas.vault_credential import ORG_VAULT_AUDITED_SET_ID
+    from tools.network.settingskit.authority import (
+        REFUSED_NOT_AUDIENCE, organization_write_refused,
+    )
+
+    a, b = org.admit(), org.admit()
+    org.act_as(a)
+    charter = org.charter_private(a, "pair", [a, b])
+    org.write_audited("org-token", "org-value")
+    forged = _with_domain(org.locator(ORG_VAULT_AUDITED_SET_ID, "org-token"),
+                          _groups.group_content_domain_id(org.gen, charter.group_id))
+    fold = org.fold()
+    reason = organization_write_refused(
+        fold, set_id=ORG_VAULT_AUDITED_SET_ID, schema_revision=1, key="pair.token",
+        signer_persona=a.public_hex, incoming=forged, held=None, fold_at=lambda heads: fold)
+    assert reason == REFUSED_NOT_AUDIENCE
+
+
+# -- §2f: GET /api/orgs/{slug}/audiences -----------------------------------------------
+
+
+def _audiences(org) -> list:
+    """GET /api/orgs/{slug}/audiences as the acting dashboard's browser,
+    whose key cache is the acting member's."""
+    from tools.dashboard import unlock_routes
+
+    org._monkeypatch.setitem(unlock_routes._VAULT_CACHE, "cache", org.cache)
+    with urllib.request.urlopen(f"{org.base}/api/orgs/{ORG}/audiences") as response:
+        body = json.loads(response.read())
+    assert body["org"] == ORG
+    return body["audiences"]
+
+
+def _crew(org):
+    """O founds; A, B, C, D join. The organization holds ``org-token`` (used
+    by the organization workspace ``org-ws``) and defines ``org-wanted``. A
+    charters private "quokka-crew" {A, B} admin A, holding ``crew-token``
+    (used by its workspace ``crew-ws``, which also uses ``org-token``) and
+    defining ``crew-token`` and ``crew-wanted``. D charters private
+    "managed" {B} as its admin only; it holds ``managed-token``."""
+    from tools.graph.schemas.vault_definition import SET_ID as DEFINITION_SET_ID
+    from tools.graph.schemas.workspace import WORKSPACE_SET_ID
+
+    from agents import workspace_settings
+
+    o = org.founder
+    a, b, c, d = org.admit(), org.admit(), org.admit(), org.admit()
+    org.act_as(a)
+    org.write_audited("org-token", "org-value")
+    settings_ops.write_by_key(DEFINITION_SET_ID, 1, "org-wanted", {
+        "title": "Wanted", "description": "d", "kind": "password", "scope": "organization",
+        "tier": "audited"}, org=ORG)
+    settings_ops.write_by_key(WORKSPACE_SET_ID, 2, "org-ws", {
+        "name": "Org workspace", "image": "autonomy-session-platform",
+        "env": {"T": f"credential:{ORG}:org-token"}}, org=ORG)
+    charter = org.charter_private(a, "quokka-crew", [a, b])
+    gid = charter.group_id
+    org.write_audited("crew-token", "crew-value", group=gid)
+    for name in ("crew-token", "crew-wanted"):
+        settings_ops.write_by_key(DEFINITION_SET_ID, 1, name, {
+            "title": name.title(), "description": "d", "kind": "password",
+            "scope": "organization", "tier": "audited"}, org=ORG, vault_group_id=gid)
+    settings_ops.write_by_key(WORKSPACE_SET_ID, 2, "crew-ws", {
+        "name": "Crew workspace", "image": "autonomy-session-platform",
+        "env": {"T": f"credential:{ORG}:crew-token", "O": f"credential:{ORG}:org-token"}},
+        org=ORG, vault_group_id=gid)
+    org.act_as(d)
+    managed = _groups.create_charter(d, "managed", [d.public_hex], [b.public_hex], _HLC0)
+    org._emit_private(d, managed)
+    org.act_as(b)
+    org.write_audited("managed-token", "m-value", group=managed.group_id)
+    workspace_settings.invalidate_caches()
+    return o, a, b, c, d, gid, managed.group_id
+
+
+def test_the_audiences_a_member_is_in_with_their_workspaces_and_secrets(org):
+    """§2f for a member of the organization and of quokka-crew."""
+    _o, a, _b, _c, _d, gid, _managed = _crew(org)
+    org.act_as(a)
+    organization, crew = _audiences(org)
+    genesis = org.fold().genesis_id
+    assert organization["audience"] == {"kind": "organization", "id": genesis,
+                                        "name": ORG, "description": ""}
+    assert organization["workspaces"] == [{"id": "org-ws", "title": "Org workspace"}]
+    assert organization["secrets"] == [{"name": "org-token", "tier": "audited", "access": "all",
+                                        "defined": False, "used_by": ["crew-ws", "org-ws"]}]
+    assert organization["definitions_unfilled"] == [
+        {"name": "org-wanted", "title": "Wanted", "tier": "audited"}]
+    assert crew["audience"] == {"kind": "group", "id": gid, "name": "quokka-crew",
+                                "description": ""}
+    assert crew["workspaces"] == [{"id": "crew-ws", "title": "Crew workspace"}]
+    assert crew["secrets"] == [{"name": "crew-token", "tier": "audited", "access": "all",
+                                "defined": True, "used_by": ["crew-ws"]}]
+    assert crew["definitions_unfilled"] == [
+        {"name": "crew-wanted", "title": "Crew-Wanted", "tier": "audited"}]
+    assert crew["key"] is None and organization["key"] is None   # no secured layer yet
+
+
+def test_the_audiences_name_no_person(org):
+    """§2f, §7.2 7a: no persona, member or recipient is in the reply."""
+    o, a, b, c, d, _gid, _managed = _crew(org)
+    org.act_as(b)
+    text = json.dumps(_audiences(org))
+    for persona in (o, a, b, c, d):
+        assert persona.public_hex not in text
+
+
+def test_a_group_is_no_audience_of_its_manager_or_of_a_non_member(org):
+    """Q1 and §2d: D manages "managed" without being in it, C is in neither
+    group: each is offered the organization only. B, a member of both,
+    is offered both."""
+    _o, _a, b, c, d, gid, managed = _crew(org)
+    for persona in (c, d):
+        org.act_as(persona)
+        assert [s["audience"]["kind"] for s in _audiences(org)] == ["organization"]
+        assert gid not in json.dumps(_audiences(org)) and managed not in json.dumps(_audiences(org))
+    org.act_as(b)
+    assert [s["audience"]["name"] for s in _audiences(org)] == [ORG, "managed", "quokka-crew"]
+
+
+def test_an_audience_without_an_openable_generation_is_not_listed(org):
+    """§2f, R6: a member whose dashboard holds no key of the group's content
+    generation (its key cache is empty) is offered no section to fill."""
+    from tools.vault.key_holder import VaultKeyCache
+
+    _o, a, *_rest = _crew(org)
+    org.act_as(a)
+    org.cache = VaultKeyCache()
+    assert _audiences(org) == []
+
+
+def test_the_audiences_key_is_the_secured_layers_current_generation(org):
+    """§2f key: the generation, when it was cycled, and whether a cycle is pending."""
+    import shutil
+
+    if shutil.which("node") is None:
+        pytest.skip("node is not installed")
+    _o, a, _b, _c, _d, gid, _managed = _crew(org)
+    org.act_as(a)
+    org.ensure_generation(gid)
+    crew = next(s for s in _audiences(org) if s["audience"]["id"] == gid)
+    assert crew["key"]["generation"] == 1 and crew["key"]["cycle_pending"] is False
+    assert crew["key"]["cycled_at"]

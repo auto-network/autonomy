@@ -600,10 +600,8 @@ def _sealed_to_organization(set_id: str, org: str, key: str) -> bool:
     locator's content domain is the organization's), or there is none. A row
     sealed to a group is not delivered by this search."""
     from tools.graph.db import GraphDBMissing
-    from tools.graph.settings_ops import _open_read
-    from tools.network.ledger.projections import organization_content_domain_id
+    from tools.graph.settings_ops import _open_read, held_in_organization
     from tools.network.settingskit.authority import held_payload
-    from tools.vault.storage_object import VaultError, parse_locator
 
     try:
         db = _open_read(org, set_id)
@@ -613,13 +611,7 @@ def _sealed_to_organization(set_id: str, org: str, key: str) -> bool:
         held = held_payload(db.conn, set_id=set_id, key=key)
     finally:
         db.close()
-    if held is None:
-        return True
-    try:
-        locator = parse_locator(held)
-    except VaultError:
-        return True  # not a locator: the read below fails closed on it
-    return locator["domain_id"] == organization_content_domain_id(locator["genesis_id"])
+    return held_in_organization(held)
 
 
 def _capability_env(capabilities) -> dict[str, str]:

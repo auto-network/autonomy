@@ -1418,11 +1418,14 @@ async def secured_layer_state(request: Request):
     browser to mint, extend or cycle (graph://52d41773-fb9 §5.5, §5.6)."""
     if (denied := _guard(request)) is not None:
         return denied
-    from tools.dashboard.unlock_routes import private_view
+    from tools.dashboard.unlock_routes import _agent_delegate, private_view
     from tools.vault.org_secured_layer import audience_state
 
     org = request.query_params["org"]
-    return JSONResponse(await asyncio.to_thread(audience_state, org, private_view(org)))
+    delegate = _agent_delegate(org)
+    return JSONResponse(await asyncio.to_thread(
+        audience_state, org, private_view(org),
+        viewer=None if delegate is None else delegate.public_hex))
 
 
 async def secured_layer_generation(request: Request):
@@ -1670,7 +1673,25 @@ async def vault_groups(request: Request):
     return JSONResponse({"org": org, "groups": await asyncio.to_thread(group_roster, org)})
 
 
+async def org_audiences(request: Request):
+    """GET /api/orgs/{slug}/audiences: the audiences this member is in and
+    can open, each with its key, workspaces, secrets and unfilled
+    definitions; no person (graph://912cc9da-fb3 §2f, ``vault_audiences``)."""
+    if (denied := _guard(request)) is not None:
+        return denied
+    from tools.dashboard import vault_audiences
+    from tools.dashboard.unlock_routes import _VAULT_CACHE, _agent_delegate, private_view
+
+    slug = request.path_params["slug"]
+    delegate = _agent_delegate(slug)
+    sections = await asyncio.to_thread(
+        vault_audiences.audiences, slug, view=private_view(slug), cache=_VAULT_CACHE.get("cache"),
+        viewer=None if delegate is None else delegate.public_hex)
+    return JSONResponse({"org": slug, "audiences": sections})
+
+
 ROUTES = [
+    Route("/api/orgs/{slug}/audiences", org_audiences, methods=["GET"]),
     Route("/api/vault/secured-layer", secured_layer_state, methods=["GET"]),
     Route("/api/vault/private-adopt/{org}", private_adopt, methods=["POST"]),
     Route("/api/vault/groups", vault_groups, methods=["GET"]),

@@ -159,8 +159,11 @@ def current_generations(org: str, *, fold_at=None, view=None) -> dict:
     recorded; ``cycle_pending`` whether it still wraps someone who is no
     longer in the audience (§7.2 flow 7a: derived, and no person is named).
     ``fold_at(None)`` is the ledger at its current heads."""
+    # The view's fold_at folds at given heads only; its current frontier is
+    # the augmented fold itself.
+    current = view.seams()[0] if fold_at is None and view is not None else None
     fold_at = _fold_at_for(org, fold_at, view)
-    current = fold_at(None)
+    current = current if current is not None else fold_at(None)
     out = {}
     for audience_id, gens in _valid_generations(org, fold_at, view).items():
         gen_id, minted_at, row = gens[-1]
@@ -175,29 +178,45 @@ def current_generations(org: str, *, fold_at=None, view=None) -> dict:
     return out
 
 
-def audience_state(org: str, view=None) -> dict:
+def viewer_is_member(fold, viewer: str | None, group_id: str) -> bool:
+    """Whether the key *viewer* (a member's own key or a delegate of it, such
+    as the dashboard's storage delegate) is a CURRENT member of group
+    *group_id* in *fold*. A manager who is not a member is not
+    (graph://912cc9da-fb3 §2d item 3, §2f; coordinator ruling Q1)."""
+    from tools.network.storagekit.acceptance import resolve_member_key
+
+    if viewer is None or group_id not in fold.groups:
+        return False
+    return resolve_member_key(fold, viewer, fold.group_members(group_id)) is not None
+
+
+def audience_state(org: str, view=None, *, viewer: str | None = None) -> dict:
     """What a member's browser needs to mint, extend or cycle: per audience
     its current members with their published recipients (None until a
     version-1 credential rotates) and its valid generation rows in minting
     order, at the ledger's current heads, which a new row cites.
 
-    With *view*, the private groups in the member's augmented fold follow
-    (only groups whose roster key the member holds are there), each with
-    its own ``heads``: the augmented heads, which a non-member could never
-    fold, so only a private group's rows cite them."""
+    Only audiences the viewer is in are listed (§2d item 3): the
+    organization, then each group of which the key *viewer* (the
+    dashboard's storage delegate) is a current member. No viewer, no group.
+    With *view*, the member's private groups follow, each with its own
+    ``heads``: the augmented heads, which a non-member could never fold, so
+    only a private group's rows cite them."""
     from tools.network.ledger import LedgerStore, org_ledger_db_path
 
     with LedgerStore(org_ledger_db_path(org)) as store:
         heads = list(store.heads())
         fold = store.fold(heads=heads)
-    entries = [(fold, audience_id, None) for audience_id in [fold.genesis_id, *fold.groups]]
+    entries = [(fold, fold.genesis_id, None)]
+    entries += [(fold, gid, None) for gid in fold.groups if viewer_is_member(fold, viewer, gid)]
     fold_at = _ledger_fold_at(org)
     if view is not None:
         from tools.vault.private_domain import private_groups
 
         view.refresh()
         frontier, fold_at, _ancestry = view.seams()
-        entries += [(frontier, gid, list(frontier.heads)) for gid in private_groups(frontier)]
+        entries += [(frontier, gid, list(frontier.heads)) for gid in private_groups(frontier)
+                    if viewer_is_member(frontier, viewer, gid)]
     generations = _valid_generations(org, fold_at, view)
     audiences = []
     for at, audience_id, own_heads in entries:
