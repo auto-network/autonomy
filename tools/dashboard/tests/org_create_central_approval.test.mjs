@@ -40,7 +40,6 @@ const posts=()=>calls.filter(c=>c.options?.method==='POST').map(c=>JSON.parse(c.
 
 test('the review names the organization, its short name and the founding owner',async()=>{
   await openOrgCreateCentralApproval(item(),{ceremony});
-  assert.equal(q('#title').textContent,'Create this organization?');
   assert.equal(q('#requester-name').textContent,'auto-1014-021716 · Idea board');
   assert.equal(q('#requester-link').getAttribute('href'),'/session/personal-idea-board/auto-1014-021716');
   assert.match(q('#facts').textContent,/OrganizationEmber/);

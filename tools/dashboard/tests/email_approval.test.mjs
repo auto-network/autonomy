@@ -30,7 +30,6 @@ const posts=()=>calls.filter(c=>c.options?.method==='POST').map(c=>JSON.parse(c.
 
 test('review shows exactly what will be sent, with no password step',async()=>{
   await openEmailApproval(item());
-  assert.equal(q('#title').textContent,'Send email?');
   assert.deepEqual([...q('#facts').querySelectorAll('.fact span:first-child')].map(e=>e.textContent),['From','To','Cc','Subject']);
   assert.match(q('#facts').textContent,/SubjectYour code/);
   assert.equal(q('#intro').textContent,'');

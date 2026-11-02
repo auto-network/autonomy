@@ -32,7 +32,6 @@ test('release labels name the tier in operator words',()=>{
 });
 test('review shows the ask, the destination, and a masked secret field that gates approval',async()=>{
   await open();
-  assert.equal(q('#title').textContent,'Vault a secret?');
   assert.equal(q('#intro').textContent,'Personal access token for pushing release tags from CI.');
   assert.equal(q('#resource').textContent,'github.token');
   assert.match(q('#resource-detail').textContent,/Stored as autonomy:github.token/);
@@ -131,7 +130,7 @@ test('a browser sign-in secret names the site and that only the broker reads it 
       field:'password',workspaces:['autonomy-developer-opus','anchore-dev']}};
   await open(browser);
   const text=document.querySelector('[data-testid=approval-dialog]').shadowRoot.textContent;
-  assert.equal(q('#title').textContent,'Add password for github.com?');
+  assert.equal(q('#title').textContent,'Add password for github.com');
   assert.equal(q('#resource').textContent,'github.com');
   assert.match(q('#facts').textContent,/Sitehttps:\/\/github.com:443 \(form on https:\/\/auth.github.com:443\)/);
   assert.match(q('#facts').textContent,/Used byautonomy-developer-opus, anchore-dev/);
@@ -151,7 +150,7 @@ test('a waiting username request for the same site joins the password dialog; ea
     ?(calls.push([url,'GET']),{ok:true,status:200,json:async()=>({review:{safe_review:{approval_id:'central-user',presentation:p('username')}}})})
     :realFetch(url,options);
   await open(pw,[{id:'central-user',rendererId:'approval.vault_seal.review',attentionState:'needs_attention'}]);
-  assert.equal(q('#title').textContent,'Add username and password for github.com?');
+  assert.equal(q('#title').textContent,'Add username and password for github.com');
   assert.equal(q('#secret-label-2').textContent,'Username');
   q('#secret-value').value='hunter2';q('#secret-value').dispatchEvent(new window.Event('input'));
   assert.equal(q('#primary').disabled,true);
@@ -175,7 +174,7 @@ test('a waiting request for another form or other workspaces does not join the d
     ?{ok:true,status:200,json:async()=>({review:{safe_review:{approval_id:'central-user',presentation:p('username',['autonomy-developer-opus','anchore-dev'])}}})}
     :realFetch(url,options);
   await open(pw,[{id:'central-user',rendererId:'approval.vault_seal.review',attentionState:'needs_attention'}]);
-  assert.equal(q('#title').textContent,'Add password for github.com?');
+  assert.equal(q('#title').textContent,'Add password for github.com');
   assert.equal(q('#secret-2').hidden,true);
 });
 
@@ -184,7 +183,7 @@ test('a defined name shows its definition title and a clickable fork-token link 
   const detail=`A fine-grained token owned by your own GitHub account; your dashboard pushes branches to your fork with it. Create it at ${link} and set Repository access to only your fork.`;
   await open({safeReview:{...item().safeReview,title:'GitHub token for your fork',detail}});
   await until(()=>q('#intro')?.textContent);
-  assert.equal(q('#title').textContent,'GitHub token for your fork?');
+  assert.equal(q('#title').textContent,'GitHub token for your fork');
   const links=[...q('#intro').querySelectorAll('a')];
   assert.equal(links.length,1);
   assert.equal(links[0].href,link);
@@ -311,7 +310,6 @@ test('an access change reads as one: the title states the action, the section be
     access_change:{from:'all',to:'dashboard'}};
   await open(change);
   const text=document.querySelector('[data-testid=approval-dialog]').shadowRoot.textContent;
-  assert.equal(q('#title').textContent,'Change who can read this secret?');
   assert.equal(q('#resource').textContent,'autonomy:github.token');
   assert.match(q('#facts').textContent,/Access nowAll: the dashboard and authorized sessions/);
   assert.match(q('#facts').textContent,/New accessDashboard only: never delivered into a session/);

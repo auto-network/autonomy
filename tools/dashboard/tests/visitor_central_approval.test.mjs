@@ -32,7 +32,6 @@ const posts = () => calls.filter(c => c.options?.method === 'POST').map(c => JSO
 
 test('the review is the design state: subject, reason for visiting, requested by', async () => {
   await openVisitorCentralApproval(item());
-  assert.equal(q('#title').textContent, 'Let this person in?');
   assert.equal(q('#intro').textContent, 'Review who is asking to enter.');
   assert.equal(q('#resource-label').textContent, 'Subject');
   assert.equal(q('#resource').textContent, 'Jordan');

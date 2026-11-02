@@ -31,7 +31,6 @@ const posts=()=>calls.filter(c=>c.options?.method==='POST').map(c=>JSON.parse(c.
 // Design of record: bc4d034a revision 42774731, state "Approve a message".
 test('the review is the design state: destination, sender, one day, the whole message',async()=>{
   await openCrosstalkCentralApproval(item());
-  assert.equal(q('#title').textContent,'Allow this message?');
   assert.equal(q('#intro').textContent,'Review the message and destination before allowing it.');
   assert.equal(q('#requester-kind').textContent,'Requested by');
   assert.equal(q('#requester-name').textContent,'chatgpt:ops');

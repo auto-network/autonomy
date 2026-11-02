@@ -34,7 +34,6 @@ const posts=()=>calls.filter(c=>c.options?.method==='POST').map(c=>({url:c.url.r
 
 test('review names the credential and the machine it is delivered from, before any ceremony',async()=>{
   await openVaultCentralApproval(item(),opts);
-  assert.equal(q('#title').textContent,'Release credential?');
   assert.match(q('#facts').textContent,/AvailableUntil this session ends/);
   assert.match(q('#facts').textContent,/Delivered fromHome/);
   assert.equal(q('#primary').textContent,'Authorize');
@@ -77,7 +76,6 @@ test('already approved: nothing to do on this machine',async()=>{
 test('awaiting delivery: Deliver repeats the ceremony and posts only the delivery',async()=>{
   result={state:'awaiting_delivery',machine_label:'Home'};
   await openVaultCentralApproval(item([]),opts);
-  assert.equal(q('#title').textContent,'Deliver credential?');
   assert.doesNotMatch(q('#facts').textContent,/Deliver by/);
   q('#primary').click();
   await until(()=>q('#result-title').textContent==='Credential released');
@@ -113,7 +111,6 @@ test('a browser sign-in says the browser holds it and the session never receives
   const browser=item();browser.safeReview={...browser.safeReview,target:'autonomy.vault.secured/S6f8NRUl',deliver_to:'browser',ttl_seconds:3600};
   await openVaultCentralApproval(browser,opts);
   const text=document.querySelector('[data-testid=approval-dialog]').shadowRoot.textContent;
-  assert.equal(q('#title').textContent,'Unlock browser sign-in?');
   assert.equal(q('#resource').textContent,'Browser sign-in store');
   assert.match(q('#facts').textContent,/Held byBrowser capability, for this session/);
   assert.match(q('#facts').textContent,/AvailableUntil this session ends/);

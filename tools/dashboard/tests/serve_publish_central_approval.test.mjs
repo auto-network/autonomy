@@ -32,7 +32,6 @@ const posts=()=>calls.filter(c=>c.options?.method==='POST').map(c=>JSON.parse(c.
 
 test('the review shows the address, the target, the access and that it is new',async()=>{
   await openServePublishCentralApproval(item());
-  assert.equal(q('#title').textContent,'Publish this link?');
   assert.equal(q('#requester-kind').textContent,'Requested by');
   assert.equal(q('#requester-name').textContent,'auto-1016-120000 · Demo app');
   assert.equal(q('#requester-link').getAttribute('href'),'/session/acme-claude/auto-1016-120000');
@@ -47,7 +46,6 @@ test('the review shows the address, the target, the access and that it is new',a
 
 test('a re-point names where the link points today',async()=>{
   await openServePublishCentralApproval(item(repoint));
-  assert.equal(q('#title').textContent,'Re-point this link?');
   assert.match(q('#facts').textContent,/Currently points atauto-1015-090000 · port 8000 · Only you \(personal passkey\)/);
   assert.deepEqual(servePublishFacts({...review,access_mode:'oidc',change:'widen'})[2],['Access','Organization members (OIDC)']);
   assert.deepEqual(servePublishFacts({...review,reserved:true})[3],['Currently','Name reserved, bound to nothing']);

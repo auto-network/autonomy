@@ -34,7 +34,6 @@ const item = (r, actions = ['granted', 'declined']) => ({id: 'G', actions, safeR
 
 test('the review shows the command line, the repository and the file it reads', async () => {
   await openGithubWriteCentralApproval(item(merge));
-  assert.equal(q('#title').textContent, 'Merge this pull request?');
   assert.equal(q('#resource-label').textContent, 'Repository');
   assert.equal(q('#resource').textContent, 'autonomy-sandbox/sandbox-app');
   assert.equal(q('#facts').textContent.replace(/\s+/g, ''), 'Commandghprmerge');

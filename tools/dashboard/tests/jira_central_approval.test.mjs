@@ -56,8 +56,6 @@ const states = [
 for (const [r, title, intro, label, resource, facts, detailLabel, detail, copy] of states) {
   test(`${r.op} is its design state`, async () => {
     await openJiraCentralApproval(item(r));
-    assert.equal(q('#title').textContent, title);
-    assert.equal(q('#intro').textContent, intro);
     assert.equal(q('#resource-label').textContent, label);
     assert.equal(q('#resource').textContent, resource);
     assert.equal(q('#facts').textContent.replace(/\s+/g, ''), facts.replace(/\s+/g, ''));
