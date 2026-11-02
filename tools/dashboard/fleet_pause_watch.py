@@ -130,8 +130,10 @@ async def _ask(pub: str) -> dict:
     if not reply.get("ok"):
         return {"at": at, "ok": False,
                 "error": f"{reply.get('refusal')}: {reply.get('detail')}"}
-    # None: the peer holds no reachability cache, so it reports no refusal.
-    discovery = reply["result"]["discovery"]
+    # None: the peer holds no reachability cache, or runs code from before
+    # the field (machines are deployed one at a time), so it reports no
+    # refusal and the reason stays unknown.
+    discovery = reply["result"].get("discovery")
     return {"at": at, "ok": True, "refusal": discovery and discovery.get("refusal")}
 
 

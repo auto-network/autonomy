@@ -488,3 +488,19 @@ def test_fleet_status_answers_only_global_operator_authority(monkeypatch):
         assert host.status_code == 200 and host.json()["top_line"] == "SYNCED-OK"
         browser = client.get("/api/fleet/status", cookies={"sess": "ok"})
         assert browser.status_code == 200
+
+
+def test_a_peer_on_code_from_before_the_discovery_field_is_reason_unknown(monkeypatch):
+    """Machines are deployed one at a time: a reachable peer whose status
+    reply has no ``discovery`` field reports no refusal (reason unknown)
+    instead of ending the watcher with a KeyError."""
+    import asyncio
+
+    from tools.dashboard import fleet_machines
+
+    async def older_peer(pub, timeout):
+        return {"ok": True, "result": {"machine": "SJC-2"}}
+
+    monkeypatch.setattr(fleet_machines, "remote_status", older_peer)
+    answer = asyncio.run(fleet_pause_watch._ask("571d62ab69c5" + "0" * 52))
+    assert answer["ok"] is True and answer["refusal"] is None
