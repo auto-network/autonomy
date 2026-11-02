@@ -207,10 +207,9 @@ test('a secret-group request signs the group record and its ledger event in one 
   dialog=await openVaultSealApproval({...item(),safeReview:{approval_id:'central-vault-seal-1',name:'Ops',
     title:'Charter secret group Ops',detail:'the ops keys',requester_label:'auto-real',sign_only:true,group}},
     {onResolved(){resolved++},onClose(){closed++},items:[],ceremony});
-  assert.equal(q('#resource').textContent,'Ops');
-  assert.equal(q('#secret-entry').hidden,true);
-  q('#primary').click();
-  await until(()=>q('#result-title')?.textContent==='Signed');
+  assert.equal(q('#sg-title').textContent,'Create the Ops group in acme');
+  q('.primary').click();
+  await until(()=>q('.result h2')?.textContent==='Ops created');
   const posts=calls.filter(([,m])=>m==='POST');
   assert.deepEqual(posts[0],['/api/vault/deposit/central-vault-seal-1','POST',{}]);
   const event=JSON.parse(posts[1][2].event);
@@ -258,8 +257,8 @@ test('a group add wraps the newcomer into the group\'s secured layer in the same
   dialog=await openVaultSealApproval({...item(),safeReview:{approval_id:'central-vault-seal-1',name:'Ops',
     title:'Add a member to secret group Ops',detail:'',requester_label:'auto-real',sign_only:true,group:frozen}},
     {onResolved(){resolved++},onClose(){closed++},items:[],ceremony});
-  q('#primary').click();
-  await until(()=>q('#result-title')?.textContent==='Signed');
+  q('.primary').click();
+  await until(()=>q('.result h2')?.textContent==='bbbbbbbb… added to Ops');
   const [row]=stored;
   assert.equal(row.gen_id,generation.gen_id);
   assert.deepEqual(row.wraps.map(w=>w.factor_id).sort(),[persona,newcomer.persona].sort());
@@ -388,4 +387,62 @@ test('a private group remove cycles the group\'s secured layer, then adopts, in 
 test('a public group remove neither cycles nor adopts (public path kept until B10)',async()=>{
   const {after}=await groupDeposit({...PRIVATE_REMOVE,visibility:'public'},{parents:[undefined]});
   assert.ok(!after.some(c=>c.includes('secured-layer')||c.includes('private-adopt')),after.join());
+});
+// ── the secret-group dialog (auto-13ed7): design c5fd4476, one test per state ──
+const JEREMY='a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1',ROWAN='9f2c41ab7d0e5c36b18a4f29e07d3c51a6b8e2f4d9c07a1b35e6f8d2c4a9b0e1',
+  STRANGER='a91f07c2e45b8d3a6c1f9e07b2d4a85c3e6f1b09d7a2c48e5b3f6a1d0c9e7b24';
+const groupReview=group=>({approval_id:'central-vault-seal-1',name:group.name,title:'(unused)',detail:'',requester_label:'host-1020-220308 · Coordinator',
+  sign_only:true,organization:{name:'Autonomy',image:''},viewer_persona:JEREMY,
+  directory:{[JEREMY]:{display_name:'Jeremy'},[ROWAN]:{display_name:'Rowan Testerson'}},group});
+const CHARTER={op:'charter',org:'autonomy',name:'release',description:'Release signing and publishing secrets',admins:[JEREMY],members:[JEREMY,STRANGER],visibility:'private'};
+const ADD={op:'add',org:'autonomy',group_id:'9'.repeat(64),name:'release',subject:ROWAN,admins:[JEREMY],members:[JEREMY],visibility:'private'};
+const REMOVE={...ADD,op:'remove',members:[JEREMY,ROWAN]};
+async function openGroup(group){dialog=await openVaultSealApproval({...item(),safeReview:groupReview(group)},{onResolved(){resolved++},onClose(){closed++},items:[]});}
+const people=()=>[...document.querySelector('[data-testid=approval-dialog]').shadowRoot.querySelectorAll('.person')].map(p=>
+  [p.querySelector('.p-name').textContent,...[...p.querySelectorAll('.chip')].map(c=>c.textContent)].join(' '));
+const shownText=()=>document.querySelector('[data-testid=approval-dialog]').shadowRoot.querySelector('.sheet').textContent;
+function namesNotKeys(){
+  const text=shownText();
+  assert.doesNotMatch(text,/[0-9a-f]{64}/,'no full persona key is shown');
+  assert.equal(text.split('release').length-1,3,'the group is named in the title, the consequence and the authorize line only');
+  assert.equal(q('.resource'),null,'no separate group block repeats the name');
+}
+test('create: the title names the group and the organization, every member once by name (auto-13ed7)',async()=>{
+  await openGroup(CHARTER);
+  assert.equal(q('#sg-title').textContent,'Create the release group in Autonomy');
+  assert.equal(q('#sg-title em').textContent,'release');
+  assert.equal(q('.intro').textContent,'Only these members can open secrets stored for release. Admins can add or remove members.');
+  assert.equal(q('.purpose').textContent,'Purpose: Release signing and publishing secrets');
+  assert.equal(q('.people .eyebrow').textContent,'Members');
+  assert.deepEqual(people(),['Jeremy (you) Admin','a91f07c2…']);
+  assert.equal(q('.p-sub').textContent,'Not in Autonomy’s member directory');
+  assert.equal(q('.brand-fallback').textContent,'A');
+  assert.equal(q('.brand > span:not(.brand-fallback)').textContent,'Autonomy');
+  assert.match(q('.signs').textContent,/recorded in Autonomy’s membership log\. Only members can see that release exists\./);
+  namesNotKeys();
+});
+test('add: the newcomer by name, what they can open, and the members after (auto-13ed7)',async()=>{
+  await openGroup(ADD);
+  assert.equal(q('#sg-title').textContent,'Add Rowan Testerson to the release group');
+  assert.equal(q('.intro').textContent,"Rowan will be able to open release's secrets, including ones stored before today.");
+  assert.equal(q('.purpose'),null);
+  assert.equal(q('.people .eyebrow').textContent,'Members after this');
+  assert.deepEqual(people(),['Jeremy (you) Admin','Rowan Testerson New']);
+  namesNotKeys();
+});
+test('remove: what the departing member loses and keeps, and the members after (auto-13ed7)',async()=>{
+  await openGroup(REMOVE);
+  assert.equal(q('#sg-title').textContent,'Remove Rowan Testerson from the release group');
+  assert.equal(q('.intro').textContent,'Rowan will not be able to open anything stored in release after today. What Rowan could already open stays readable to them.');
+  assert.deepEqual(people(),['Jeremy (you) Admin']);
+  namesNotKeys();
+});
+test('declined: nothing is signed, and the dialog says so (auto-13ed7)',async()=>{
+  await openGroup(ADD);
+  q('.secondary').click();
+  await until(()=>q('.result h2')?.textContent==='Declined');
+  assert.equal(q('.result p').textContent,'Nothing was signed. The requesting session is told you declined.');
+  assert.deepEqual(calls.filter(([,m])=>m==='POST'),[['/api/attention/items/central-vault-seal-1/approval-decision','POST',{outcome:'declined',decision:{}}]]);
+  q('.result .secondary').click();
+  assert.equal(closed,1);
 });

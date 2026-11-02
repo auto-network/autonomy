@@ -20,7 +20,6 @@ import argparse
 import asyncio
 import json
 import os
-import re
 import shutil
 import sqlite3
 import subprocess
@@ -33,7 +32,7 @@ import pytest
 from tools.dashboard import member_directory, network_routes, org_identity, unlock_routes
 from tools.dashboard import vault_routes
 from tools.dashboard import vault_seal_central as central
-from tools.graph import settings_ops, vault_cmd
+from tools.graph import org_ops, settings_ops, vault_cmd
 from tools.graph.schemas.vault_credential import ORG_VAULT_AUDITED_SET_ID, ORG_VAULT_SECURED_SET_ID
 from tools.network.ledger import HLC, Event, LedgerStore, org_ledger_db_path
 from tools.network.ledger.events import make_event
@@ -295,35 +294,32 @@ def _named(monkeypatch, names):
                         lambda slug: {"name": "Acme Corp", "slug": slug})
 
 
-_FULL_KEY = re.compile(r"[0-9a-f]{64}")
-
-
 def test_an_add_resolves_a_private_group_by_name_and_names_its_people(org, monkeypatch):
     """T3: the planner resolves the group in the member's view (the public
-    fold has no such group); the review names the organization and every
-    person, a short key for one the directory lacks, and no full key appears
-    outside the signed ``group``."""
+    fold has no such group); the review carries what the dialog shows: the
+    organization by name, the roster before the change, the directory's
+    names for the people in it (a person it lacks is absent: shown short),
+    and the approving member."""
     a, b, c = org.admit(), org.admit(), org.admit()
     _as(org, a)
     _frozen, charter, _ = _charter(org, a, [a, b])
     _named(monkeypatch, {a: "Ada", b: "Bo"})
+    monkeypatch.setattr(org_ops, "persona_pub_for_org", lambda genesis: a.public_hex)
 
     plan = _plan({"op": "add", "group": "quokka-crew", "subject": c.public_hex}, monkeypatch)
     assert plan.staged["group"] == {**_change_frozen(charter, "add", c)}
     review = plan.safe_review
-    assert review["org_name"] == "Acme Corp" and review["op"] == "add"
-    assert review["description"] == "the crew's keys"
-    people = review["people"]
-    assert [p["display_name"] for p in people["admins"]] == ["Ada"]
-    assert people["subject"] == {"display_name": None, "short": c.public_hex[:8] + "…"}
-    after = sorted(p["display_name"] or p["short"] for p in people["members_after"])
-    assert after == sorted(["Ada", "Bo", c.public_hex[:8] + "…"])
-    outside = {k: v for k, v in review.items() if k != "group"}
-    assert not _FULL_KEY.search(json.dumps(outside, ensure_ascii=False))
+    assert review["organization"] == {"name": "Acme Corp", "image": ""}
+    assert review["viewer_persona"] == a.public_hex
+    assert review["group"] == {**plan.staged["group"], "admins": [a.public_hex],
+                               "members": sorted([a.public_hex, b.public_hex])}
+    assert review["directory"] == {a.public_hex: {"display_name": "Ada"},
+                                   b.public_hex: {"display_name": "Bo"}}
 
     removal = _plan({"op": "remove", "group": charter.group_id, "subject": b.public_hex},
                     monkeypatch).safe_review
-    assert [p["display_name"] for p in removal["people"]["members_after"]] == ["Ada"]
+    assert removal["group"]["members"] == sorted([a.public_hex, b.public_hex])
+    assert removal["group"]["subject"] == b.public_hex
 
 
 def test_every_new_charter_is_frozen_private(org, monkeypatch):
@@ -333,8 +329,8 @@ def test_every_new_charter_is_frozen_private(org, monkeypatch):
     plan = _plan({"op": "charter", "name": "n", "description": "d", "admins": [a.public_hex],
                   "members": []}, monkeypatch)
     assert plan.staged["group"]["visibility"] == "private"
-    assert plan.safe_review["people"] == {
-        "admins": [{"display_name": "Ada", "short": a.public_hex[:8] + "…"}], "members": []}
+    assert plan.safe_review["group"] == plan.staged["group"]
+    assert plan.safe_review["directory"] == {a.public_hex: {"display_name": "Ada"}}
 
 
 # ── the browser signs what Python verifies ───────────────────────────────

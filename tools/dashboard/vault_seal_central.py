@@ -476,26 +476,27 @@ def member_fold(org: str):
     return view.seams()[0] if view is not None else organization_fold(org)
 
 
-def _person(persona: str, names: Mapping[str, str]) -> dict[str, Any]:
-    """One person as a group dialog shows them: the name the member chose
-    for this organization, or a short key when the directory has none."""
-    return {"display_name": names.get(persona), "short": persona[:8] + "…"}
-
-
-def _group_review(org: str, op: str, name: str, description: str,
-                  roster: Mapping[str, Any]) -> dict[str, Any]:
-    """What a group dialog shows beside the frozen event (auto-13ed7): the
-    organization's name, and every person by name. No full key appears
-    here; the frozen ``group`` carries the keys that are signed."""
+def _group_review(org: str, state, personas) -> dict[str, Any]:
+    """What a group dialog shows beside the frozen event (auto-13ed7, design
+    016c03bc revision c5fd4476): the organization's name and image, the name
+    each person chose for this organization (a person the directory lacks is
+    absent, and the dialog shows their key short), and which of them is the
+    member approving. Keys index the directory; the dialog renders names."""
     from tools.dashboard import member_directory
     from tools.dashboard.org_identity import resolve_org_identity
+    from tools.graph import org_ops
 
-    names = {row["persona_pub"]: row["display_name"] for row in member_directory.rows(org)}
-    people = {field: ([_person(p, names) for p in value] if isinstance(value, list)
-                      else _person(value, names))
-              for field, value in roster.items()}
-    return {"org_name": resolve_org_identity(org).get("name") or org, "op": op,
-            "description": description, "people": people}
+    names = {row["persona_pub"]: row["display_name"] for row in member_directory.rows(org)
+             if row.get("display_name")}
+    identity = resolve_org_identity(org)
+    try:
+        viewer = org_ops.persona_pub_for_org(state.genesis_id)
+    except Exception:  # noqa: BLE001 — no "(you)" is the honest fallback
+        viewer = None
+    return {"organization": {"name": identity.get("name") or org,
+                             "image": identity.get("icon_data_uri") or identity.get("favicon") or ""},
+            "directory": {p: {"display_name": names[p]} for p in personas if p in names},
+            "viewer_persona": viewer}
 
 
 def _plan_group(context: ApprovalPlanningContext, body: Mapping[str, Any]) -> ApprovalRequestPlan:
@@ -528,7 +529,8 @@ def _plan_group(context: ApprovalPlanningContext, body: Mapping[str, Any]) -> Ap
                   "members": _personas(group.get("members", []), label="members", minimum=0),
                   "visibility": "private"}
         title = f"Charter secret group {name}"
-        roster = {"admins": frozen["admins"], "members": frozen["members"]}
+        state = member_fold(org)
+        shown = dict(frozen)
     else:
         if set(group) != {"op", "group", "subject"} or not isinstance(group.get("group"), str):
             raise ApprovalRequestRefused("an add or remove carries group and subject")
@@ -545,11 +547,9 @@ def _plan_group(context: ApprovalPlanningContext, body: Mapping[str, Any]) -> Ap
                   "visibility": charter.visibility}
         title = (f"Add a member to secret group {name}" if op == "add"
                  else f"Remove a member from secret group {name}")
-        members = set(state.group_members(group_id))
-        members = members | {subject} if op == "add" else members - {subject}
-        roster = {"admins": list(charter.admins), "subject": subject,
-                  "members_after": sorted(members)}
-        description = charter.description
+        # The dialog shows the roster before the change; it derives "after".
+        shown = {**frozen, "admins": list(charter.admins),
+                 "members": sorted(state.group_members(group_id))}
     session = (None if context.requester_ref.get("kind") == "person"
                else _requesting_session(context))
     label = (operator_display_name() if session is None
@@ -558,8 +558,9 @@ def _plan_group(context: ApprovalPlanningContext, body: Mapping[str, Any]) -> Ap
         subject_ref=f"vault-group:{op}/{frozen.get('group_id') or name}",
         safe_review={"title": title, "detail": frozen.get("description", ""),
                      "requester_label": label, "approval_id": context.approval_id,
-                     "name": name, "sign_only": True, "group": dict(frozen),
-                     **_group_review(org, op, name, description, roster)},
+                     "name": name, "sign_only": True, "group": shown,
+                     **_group_review(org, state, {*shown["admins"], *shown["members"],
+                                                  *filter(None, [shown.get("subject")])})},
         request={"group": dict(group)},
         staged={"v": 1, "group": frozen, "session": session},
     )
