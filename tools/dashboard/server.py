@@ -16185,7 +16185,12 @@ async def api_machine_status(request):
     except Exception:
         limits = {}
     resources = await asyncio.to_thread(machine_resources.sample)
+    from tools.network import fleet_verdict
+
     return JSONResponse({
+        # This machine's registry discovery, so a peer that cannot discover
+        # it can still learn why over the relay (auto-2a69z).
+        "discovery": fleet_verdict.discovery_summary(),
         "machine_pub": machine.machine_pub if machine else None,
         "machine_id": machine.machine_id if machine else None,
         "label": names.get(machine.machine_id) if machine else None,
@@ -24752,6 +24757,7 @@ async def _design_lifecycle_sweeper() -> None:
 
 
 _design_lifecycle_task: asyncio.Task | None = None
+_fleet_pause_watch_task: asyncio.Task | None = None
 
 
 async def _on_startup():
@@ -25459,7 +25465,7 @@ async def _on_shutdown():
     global _codex_credentials_refresh_task
     global _settings_mediator_started, _serving_bootstrap_task
     global _event_proxy_task
-    global _vault_release_sweeper_task
+    global _vault_release_sweeper_task, _fleet_pause_watch_task
     # Uvicorn closes SSE sockets before it calls this lifespan hook. Under the
     # hand-off supervisor the replacement is already serving by now, so this
     # stamp marks the start of the only gap clients can see: from here until
@@ -25599,6 +25605,7 @@ async def _on_shutdown():
             _codex_credentials_refresh_task,
             _event_loop_watchdog_task,
             _vault_release_sweeper_task,
+            _fleet_pause_watch_task,
         )
         if t and not t.done()
     ]
@@ -25615,6 +25622,7 @@ async def _on_shutdown():
     _tokens_rollup_poller_task = None
     _codex_credentials_refresh_task = None
     _vault_release_sweeper_task = None
+    _fleet_pause_watch_task = None
     global _plugin_background_supervisor
     if _plugin_background_supervisor is not None:
         try:
@@ -25828,6 +25836,15 @@ async def _activate_worker(reason: str) -> None:
     if not os.environ.get("DASHBOARD_MOCK"):
         _org_warmup_task = asyncio.create_task(
             _warm_org_stores(), name="org-store-warmup")
+
+    # A rostered peer this machine cannot discover: ask it why over the relay
+    # and notify the operator (auto-2a69z). Activation-only: one per machine.
+    global _fleet_pause_watch_task
+    if not os.environ.get("DASHBOARD_MOCK") and (
+            _fleet_pause_watch_task is None or _fleet_pause_watch_task.done()):
+        from tools.dashboard import fleet_pause_watch
+        _fleet_pause_watch_task = asyncio.create_task(
+            fleet_pause_watch.run(), name="fleet-pause-watch")
 
     logger.info(
         "worker activation complete (%s) in %.1fms",

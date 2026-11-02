@@ -4072,6 +4072,10 @@ class FleetSyncScheduler:
         self._discovery_unavailable[machine_pub] = {
             "reason": "discovery_unavailable",
             "misses": misses,
+            # Wall clock of the FIRST miss in this envelope, so a status
+            # surface can say "not discoverable since <time>"; the other
+            # times here are the scheduler's monotonic clock.
+            "since": (state or {}).get("since") or time.time(),
             "last_attempt": now,
             "next_attempt": next_attempt,
             # Only what this code actually observed.

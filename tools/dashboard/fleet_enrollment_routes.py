@@ -22,6 +22,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from tools.dashboard import (
+    api_auth,
     fleet_enrollment_service,
     identity_routes,
     link_serving,
@@ -1217,8 +1218,12 @@ async def fleet_status(request: Request) -> JSONResponse:
     """One decisive verdict for "is fleet-sync working, and if not, why" --
     the HTTP face of fleet_doctor's top line (tools/network/fleet_verdict.py).
     Same probes either way: an operator SSH'd into a box and a browser
-    hitting this endpoint see the same answer, no log-grepping required."""
-    denied = _operator_required(request)
+    hitting this endpoint see the same answer, no log-grepping required.
+
+    Operator-only like the other global APIs: the dashboard cookie OR a host
+    bearer, so fleet_doctor run inside the container can read the worker's
+    own discovery state instead of guessing it from a cold process."""
+    denied = api_auth.require_global_api_authority(request)
     if denied is not None:
         return denied
     from tools.network.fleet_verdict import compute_verdict

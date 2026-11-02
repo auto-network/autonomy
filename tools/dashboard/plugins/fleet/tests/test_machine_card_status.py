@@ -221,3 +221,28 @@ def test_launch_failing_with_the_key_present_names_the_connector():
     [row] = _render([{"machine": m, "state": _serving_state(m)}])
     assert row["status"] == "Connector not starting"
     assert "dynbench" in row["note"] and "serve log" in row["note"]
+
+
+def _paused_peer(**over):
+    machine = {
+        "entryId": "entry-sjc2", "isLocalMachine": False,
+        "isTunnelServer": False, "rowKind": "roster_machine",
+        "standing": "authorized", "lastOutcome": "success",
+        "lastSuccessfulSyncAt": 1, "syncPaused": None,
+    }
+    machine.update(over)
+    return machine
+
+
+def test_a_peer_this_dashboard_cannot_discover_reads_paused_with_the_servers_text():
+    """auto-2a69z: the row says what the operator's push says."""
+    signed_out = _paused_peer(syncPaused={
+        "reason": "registry-refused", "since": 1,
+        "text": "SJC-2 synchronization paused — sign in on SJC-2"})
+    unknown = _paused_peer(syncPaused={
+        "reason": "unknown", "since": 1, "text": "SJC-2 not discoverable since 14:56Z"})
+    rows = _render([{"machine": signed_out}, {"machine": unknown}])
+    assert rows[0]["status"] == "Paused" and rows[0]["statusTone"] == "failed"
+    assert rows[0]["note"] == "SJC-2 synchronization paused — sign in on SJC-2"
+    assert rows[1]["status"] == "Paused" and rows[1]["statusTone"] == "warn"
+    assert rows[1]["note"] == "SJC-2 not discoverable since 14:56Z"

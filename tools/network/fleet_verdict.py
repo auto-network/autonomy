@@ -11,7 +11,16 @@ guessing sooner are first for a reason -- STALE-CODE and the last
 pull's distinct failure reason.
 
 Deliberately partial: TOP_LINE is one of
-SYNCED-OK | STALE-CODE | LOCKED | BLOCKED:<reason> | UNKNOWN. The
+SYNCED-OK | STALE-CODE | LOCKED | BLOCKED:<reason> | UNKNOWN.
+
+BLOCKED:registry-refused (this machine's registry announce/lookup was
+refused, or it holds no reachability credential: "sign in on <this
+machine>") and BLOCKED:peer-undiscoverable ("<peer> not discoverable since
+<time>") outrank STALE-CODE (auto-2a69z): on SJC-2, 2026-11-02, a stale
+ComfyUI-only file took the top line while a 403 stopped sync for 50 minutes.
+Both read the RUNNING dashboard's in-memory discovery state, so they fire
+only where this is computed in that process (/api/fleet/status);
+fleet_doctor asks that route rather than computing them itself. The
 reachability (relay/registry round trip) and frontier (watermark
 behind-count) probes described alongside this in the design
 conversation are not implemented yet -- extend ``compute_verdict``
@@ -238,6 +247,96 @@ def _paths_check() -> dict:
         return {"detail": f"could not read telemetry: {exc!r}"}
 
 
+def _local_discovery_state() -> dict | None:
+    """This process's reachability-cache discovery state, or None when this
+    process holds no cache (any process but the running dashboard)."""
+    try:
+        from tools.dashboard import fleet_enrollment_routes as fer
+
+        cache = fer._reachability_cache
+    except Exception:
+        return None
+    return None if cache is None else cache.discovery_state()
+
+
+def discovery_summary() -> dict | None:
+    """The part of this machine's discovery state a PEER may read over the
+    relay (``/api/machine/status``): whether the registry refused it, and the
+    time/outcome of the last announce and lookup. No addresses, no bodies
+    beyond the refusal's own text."""
+    from tools.network.fleet_reachability import registry_refusal
+
+    state = _local_discovery_state()
+    if state is None:
+        return None
+
+    def brief(result):
+        if not result:
+            return None
+        return {k: result.get(k) for k in ("at", "ok", "http_status", "resolved", "of")
+                if result.get(k) is not None}
+
+    return {
+        "refusal": registry_refusal(state),
+        "credential": (state.get("cred") or {}).get("state"),
+        "announce": brief(state.get("announce")),
+        "lookup": brief(state.get("lookup")),
+    }
+
+
+def _discovery_check() -> dict:
+    """This machine's registry discovery and the peers it cannot find, as
+    the running dashboard holds them. ``available`` False = not this process."""
+    from tools.network.fleet_reachability import registry_refusal
+
+    state = _local_discovery_state()
+    out: dict = {"available": state is not None, "state": state,
+                 "refusal": registry_refusal(state), "paused_peers": {},
+                 "undiscoverable": {}}
+    if state is None:
+        return out
+    try:
+        from tools.dashboard import fleet_pause_watch
+
+        out["undiscoverable"] = fleet_pause_watch.undiscoverable()
+    except Exception as exc:
+        out["undiscoverable_error"] = repr(exc)
+        return out
+    try:
+        label_of = fleet_pause_watch.label_resolver()
+        out["paused_peers"] = fleet_pause_watch.paused_peers(
+            out["undiscoverable"], fleet_pause_watch.remote_reasons(),
+            label_of, time.time(),
+        )
+        try:
+            from tools.dashboard import session_presence
+
+            local = session_presence.local_machine()
+            out["self_label"] = label_of(local.machine_pub) if local else None
+        except Exception:
+            out["self_label"] = None
+    except Exception as exc:
+        out["paused_error"] = repr(exc)
+    return out
+
+
+def discovery_top_line(discovery: dict) -> tuple[str, str] | None:
+    """``(top_line, action)`` for a discovery fact that stops sync, or None.
+    A registry refusal here outranks a peer this machine cannot find: the
+    first is this machine's own to fix."""
+    refusal = discovery.get("refusal")
+    if refusal:
+        here = discovery.get("self_label") or "this machine"
+        return ("BLOCKED:registry-refused",
+                f"synchronization paused — sign in on {here} "
+                f"(registry {refusal.get('step')}: {refusal.get('detail')})")
+    paused = discovery.get("paused_peers") or {}
+    if paused:
+        return ("BLOCKED:peer-undiscoverable",
+                "; ".join(entry["text"] for _, entry in sorted(paused.items())))
+    return None
+
+
 def compute_verdict(org: str | None = None) -> dict:
     """Everything fleet_doctor's top line and /api/fleet/status need,
     in one call. org=None is the personal sync scope, whose serving
@@ -249,10 +348,15 @@ def compute_verdict(org: str | None = None) -> dict:
     data = _data_check(org)
     direct = _direct_check()
     direct["connector_listener"] = _connector_direct_listener(scope)
+    discovery = _discovery_check()
+    blocked = discovery_top_line(discovery)
 
     stale = connector_version.get("status") == "stale" \
         or dashboard_version.get("status") == "stale"
-    if stale:
+    action = None
+    if blocked:
+        top_line, action = blocked
+    elif stale:
         top_line = "STALE-CODE"
     elif cred.get("configured") is False:
         top_line = "LOCKED"
@@ -265,6 +369,8 @@ def compute_verdict(org: str | None = None) -> dict:
 
     return {
         "top_line": top_line,
+        "action": action,
+        "discovery": discovery,
         "checked_at": time.time(),
         "connector_version": connector_version,
         "dashboard_version": dashboard_version,

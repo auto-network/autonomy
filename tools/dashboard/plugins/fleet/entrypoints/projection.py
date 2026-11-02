@@ -83,6 +83,10 @@ class ProjectionInputs:
     #: connector is a re-arm failure, not a locked vault; absent means either
     #: no activation ever happened here or the vault is cold.
     dashboard_credential_present: bool | None = None
+    #: machine_pub -> this dashboard's "synchronization paused" fact for a
+    #: peer it cannot discover (fleet_pause_watch.paused_peers): the text the
+    #: operator's push carries, so the row and the notification agree.
+    sync_paused: Mapping[str, Mapping] = field(default_factory=dict)
 
 
 def _peer_rows(epoch: str | None) -> dict[str, dict]:
@@ -293,7 +297,21 @@ def _load_inputs(*, now_ms: int) -> ProjectionInputs:
         tunnel_scopes_down=tunnel_scopes_down,
         scope_states=scope_states,
         dashboard_credential_present=dashboard_credential_present,
+        sync_paused=_sync_paused(),
     )
+
+
+def _sync_paused() -> dict:
+    try:
+        from tools.dashboard import fleet_pause_watch
+
+        return fleet_pause_watch.current_paused()
+    except Exception:
+        return {}
+
+
+def _milliseconds_s(seconds) -> int | None:
+    return int(float(seconds) * 1000) if isinstance(seconds, (int, float)) else None
 
 
 def _dashboard_certificate() -> dict | None:
@@ -710,6 +728,7 @@ def _machine_row(
     display_name: str | None,
     scopes: list | None = None,
     baseline: Mapping | None = None,
+    sync_paused: Mapping | None = None,
 ) -> dict:
     local = entry.machine_id == local_machine_id
     return {
@@ -736,6 +755,14 @@ def _machine_row(
             telemetry if standing == "authorized" else None,
             scopes if standing == "authorized" else None,
             baseline if standing == "authorized" else None,
+        ),
+        "syncPaused": (
+            {
+                "reason": sync_paused.get("reason"),
+                "text": sync_paused.get("text"),
+                "since": _milliseconds_s(sync_paused.get("since")),
+            }
+            if sync_paused and standing == "authorized" and not local else None
         ),
         # The browser-root removal command is deliberately not invented by
         # this read-only slice.
@@ -864,6 +891,7 @@ def project(inputs: ProjectionInputs) -> dict:
             display_name=inputs.machine_names.get(entry.machine_id),
             baseline=inputs.counter_baselines.get(
                 (machine_pub, fleet_counter_baseline.MACHINE_SCOPE)),
+            sync_paused=inputs.sync_paused.get(machine_pub),
             scopes=(
                 _local_scope_rows(
                     inputs.peer_scope_rows, inputs.local_frontiers,

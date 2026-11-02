@@ -41,6 +41,60 @@ def _send(client, registry_url, method, path, key, payload, cert, ts, timeout):
         return c.request(method, url, json=envelope)
 
 
+#: Registry statuses that mean "this machine's signature was refused": the
+#: reachability cert is missing, expired or not accepted -- in practice the
+#: operator is signed out on this machine. Sync stops until they sign in.
+REFUSED_STATUSES = (401, 403)
+
+
+def http_failure(exc: BaseException) -> dict:
+    """What a failed registry call actually said: status, error and the FULL
+    response body. ``repr(HTTPStatusError)`` drops the body, which is where
+    the registry states its reason (SJC-2, 2026-11-02: a 403 whose cause was
+    never recorded)."""
+    out: dict = {"error": f"{type(exc).__name__}: {exc}"}
+    response = getattr(exc, "response", None)
+    status = getattr(response, "status_code", None)
+    if isinstance(status, int):
+        out["http_status"] = status
+        try:
+            out["body"] = response.text
+        except Exception:  # noqa: BLE001 -- a body that cannot be read is said so
+            out["body"] = None
+    return out
+
+
+def failure_text(failure: Mapping) -> str:
+    """One log/report line for :func:`http_failure`, body included in full."""
+    if failure.get("http_status") is not None:
+        return f"HTTP {failure['http_status']}: {failure.get('body')!s}"
+    return str(failure.get("error"))
+
+
+def registry_refusal(state: Optional[Mapping]) -> Optional[dict]:
+    """The sign-in-stops-sync condition in a :meth:`ReachabilityCache.
+    discovery_state`, or None.
+
+    Refused = the last announce or lookup was answered 401/403 (overall or
+    for any peer), or the credential carries no reachability key/cert. Each
+    is a fact the cache recorded; nothing here guesses a cause.
+    Returns ``{step, http_status?, detail}`` for the first refusal found.
+    """
+    if not isinstance(state, Mapping):
+        return None
+    cred = state.get("cred") or {}
+    if cred.get("state") == "inactive:no-credential" and "reachability" in str(cred.get("detail")):
+        return {"step": "credential", "detail": str(cred.get("detail"))}
+    for step in ("announce", "lookup"):
+        result = state.get(step) or {}
+        failures = [result] + list((result.get("errors") or {}).values())
+        for failure in failures:
+            if failure.get("http_status") in REFUSED_STATUSES:
+                return {"step": step, "http_status": failure["http_status"],
+                        "detail": failure_text(failure)}
+    return None
+
+
 def drop_self_reachable(candidates, own_addrs) -> list:
     """Remove peer candidates that would reach THIS machine.
 
@@ -187,6 +241,7 @@ def lookup_hints(
     ts: Optional[int] = None,
     timeout: float = 10.0,
     client=None,
+    errors: Optional[dict] = None,
 ) -> dict:
     """node:lookup each pub -> ``{machine_pub: {"addrs": [...], "relay_url": ...}}``.
 
@@ -194,6 +249,8 @@ def lookup_hints(
     standing relay route (None when it announced none). Best-effort per
     peer: a peer that is unreachable, unannounced, or errors is simply
     omitted, so one bad peer never blocks discovery of the others.
+    ``errors``, when given, receives ``{machine_pub: http_failure(...)}`` for
+    each lookup that failed, so a refusal is not mistaken for "unannounced".
     """
     out: dict = {}
     path = f"/v1/orgs/{org_uuid}/reachability/query"
@@ -203,7 +260,9 @@ def lookup_hints(
                          {"node": pub}, cert, ts, timeout)
             resp.raise_for_status()
             hints = resp.json().get("hints", [])
-        except Exception:
+        except Exception as exc:
+            if errors is not None:
+                errors[pub] = http_failure(exc)
             continue
         cands = []
         relay_url = None
@@ -381,6 +440,10 @@ class ReachabilityCache:
         self._stale: set = set()
         self._lock = threading.Lock()
         self._worker: Optional[threading.Thread] = None
+        #: The last result of each discovery step, for status surfaces (the
+        #: running dashboard's /api/fleet/status, fleet_doctor): what the
+        #: change-only log lines say, kept as data. Wall-clock times.
+        self._discovery: dict = {"cred": None, "announce": None, "lookup": None}
 
 
     def _descriptor_for(self, key, advertise, wanted, locator=None):
@@ -474,6 +537,22 @@ class ReachabilityCache:
     def snapshot(self) -> dict:
         """The last resolved peer map WITHOUT triggering a refresh (status)."""
         return dict(self._peers)
+
+    def discovery_state(self) -> dict:
+        """The last credential, announce and lookup results (a copy).
+
+        ``cred``: ``{state, detail}``. ``announce``/``lookup``: ``{at, ok, ...}``
+        with :func:`http_failure` fields on failure; ``lookup`` also carries
+        ``resolved``/``of`` and per-peer ``errors``. ``None`` = not attempted.
+        """
+        import copy
+
+        with self._lock:
+            return copy.deepcopy(self._discovery)
+
+    def _record(self, step: str, value: dict) -> None:
+        with self._lock:
+            self._discovery[step] = value
 
     def relay_routes(self) -> dict:
         """``{machine_pub: relay_url}`` for peers that announced a standing
@@ -606,6 +685,11 @@ class ReachabilityCache:
         key = self._machine_key_getter()
         cert = self._cert_getter()
         if not binding or key is None or cert is None:
+            self._record("cred", {
+                "state": "inactive:no-credential", "at": _time.time(),
+                "detail": "no registry binding" if not binding
+                else "credential carries no reachability key/cert",
+            })
             self._state(
                 "cred", "inactive:no-credential",
                 "fleet reachability inactive: %s -- direct-tier discovery "
@@ -618,11 +702,17 @@ class ReachabilityCache:
         registry_url = binding.get("registry_url")
         org_uuid = binding.get("org_uuid")
         if not registry_url or not org_uuid:
+            self._record("cred", {
+                "state": "inactive:no-org", "at": _time.time(),
+                "detail": "binding has no registry_url/org_uuid",
+            })
             self._state(
                 "cred", "inactive:no-org",
                 "fleet reachability inactive: binding has no registry_url/org_uuid",
             )
             return
+        self._record("cred", {"state": "active", "at": _time.time(),
+                              "detail": f"registry={registry_url}"})
         self._state("cred", "active", "fleet reachability active: registry=%s org=%s",
                     registry_url, org_uuid[:8])
 
@@ -646,6 +736,8 @@ class ReachabilityCache:
                          timeout=self._timeout, client=self._client)
                 self.last_announce = (now, list(advertise))
                 self._announced = wanted
+                self._record("announce", {"at": _time.time(), "ok": True,
+                                          "addrs": list(advertise)})
                 self._error(None)
                 self._state(
                     "announce",
@@ -657,7 +749,9 @@ class ReachabilityCache:
                 )
             except Exception as exc:
                 # keep serving the last map; retry next interval
-                self._error(f"announce failed: {exc!r}")
+                failure = http_failure(exc)
+                self._record("announce", {"at": _time.time(), "ok": False, **failure})
+                self._error(f"announce failed: {failure_text(failure)}")
         elif not (advertise or relay_url or locator):
             self._state("announce", "nothing",
                         "fleet reachability: nothing to announce (no advertised "
@@ -680,15 +774,26 @@ class ReachabilityCache:
         ]
         if not targets:
             return
+        errors: dict = {}
         try:
             hints = lookup_hints(registry_url, org_uuid, key, cert, targets,
                                  ts=self._ts, timeout=self._timeout,
-                                 client=self._client)
+                                 client=self._client, errors=errors)
         except Exception as exc:
             with self._lock:
                 self._stale |= stale
-            self._error(f"lookup failed: {exc!r}")
+            failure = http_failure(exc)
+            self._record("lookup", {"at": _time.time(), "ok": False,
+                                    "resolved": 0, "of": len(pubs), **failure})
+            self._error(f"lookup failed: {failure_text(failure)}")
             return
+        if errors:
+            # Not "unannounced": the registry refused or failed the query.
+            first = next(iter(sorted(errors.items())))
+            self._error(
+                f"lookup failed for {len(errors)} of {len(targets)} peer(s); "
+                f"{first[0][:12]}: {failure_text(first[1])}"
+            )
         self._last_lookup = now
         if full:
             merged_hints = dict(hints)
@@ -715,6 +820,11 @@ class ReachabilityCache:
             f"{pub[:12]} addrs={h['addrs']} relay_route={bool(h.get('relay_url'))}"
             for pub, h in sorted(hints.items())
         ) or "none"
+        self._record("lookup", {
+            "at": _time.time(), "ok": not errors,
+            "resolved": len(hints), "of": len(pubs),
+            "errors": {pub: dict(f) for pub, f in errors.items()},
+        })
         if summary != self._logged_peers:
             self._logged_peers = summary
             logger.info(

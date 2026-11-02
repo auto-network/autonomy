@@ -642,3 +642,21 @@ def test_only_the_newest_fleet_join_publish_counts():
     assert chosen["id"] == "op-new"
     assert _invitation_publication([("op-note", note_link), ("op-revoke", revoke)]) is None
     assert _invitation_publication([]) is None
+
+
+def test_a_paused_peer_carries_the_pause_watch_text_and_the_local_row_never_does():
+    """auto-2a69z: /fleet shows the same sentence the operator's push does."""
+    import dataclasses
+
+    paused = {"reason": "registry-refused", "since": 1_793_631_360.0,
+              "text": "SJC-2 synchronization paused — sign in on SJC-2"}
+    inputs = dataclasses.replace(
+        _inputs(entries=(LOCAL_ENTRY, REMOTE_ENTRY)),
+        sync_paused={REMOTE.public_hex: paused, LOCAL.public_hex: paused},
+    )
+    local, remote = project(inputs)["machines"]
+    assert remote["syncPaused"] == {
+        "reason": "registry-refused", "since": 1_793_631_360_000,
+        "text": "SJC-2 synchronization paused — sign in on SJC-2"}
+    assert local["syncPaused"] is None
+    assert project(_inputs(entries=(LOCAL_ENTRY, REMOTE_ENTRY)))["machines"][1]["syncPaused"] is None

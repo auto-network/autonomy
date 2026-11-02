@@ -85,6 +85,7 @@ CREATE TABLE IF NOT EXISTS web_push_attention_events (
     canceled_at     REAL,
     cancel_reason   TEXT,
     budget_reserved_at REAL,
+    detail          TEXT,
     PRIMARY KEY(event_id, event_version, owner_id)
 );
 
@@ -149,10 +150,27 @@ def _conn(db_path: Path | str | None = None) -> sqlite3.Connection:
                 connection = _open(path)
                 try:
                     connection.executescript(SCHEMA)
+                    _migrate(connection)
                 finally:
                     connection.close()
                 _schema_ready.add(key)
     return _open(path)
+
+
+def _migrate(connection: sqlite3.Connection) -> None:
+    """Columns added after a store was first created (CREATE IF NOT EXISTS
+    leaves an existing table as it was)."""
+    columns = {
+        row["name"] for row in
+        connection.execute("PRAGMA table_info(web_push_attention_events)")
+    }
+    if "detail" not in columns:
+        # The one line a system_health event says (auto-2a69z); NULL for
+        # every other class, whose payload text is fixed.
+        connection.execute(
+            "ALTER TABLE web_push_attention_events ADD COLUMN detail TEXT"
+        )
+        connection.commit()
 
 
 def init_db(db_path: Path | str | None = None) -> None:
@@ -286,6 +304,7 @@ def _register_attention(
     attention_class: str, route: str, coalesce_key: str,
     delivery_class: str, budget_class: str, grace_seconds: float,
     created_at: float | None = None,
+    detail: str | None = None,
     db_path: Path | str | None = None,
 ) -> int:
     if not _EVENT_ID.fullmatch(event_id):
@@ -309,11 +328,11 @@ def _register_attention(
         connection.execute(
             "INSERT OR IGNORE INTO web_push_attention_events(event_id,event_version,"
             "owner_id,application,attention_class,route,coalesce_key,delivery_class,"
-            "budget_class,created_at,expires_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            "budget_class,created_at,expires_at,detail) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
             (
                 event_id, event_version, owner_id, application, attention_class,
                 route, coalesce_key, delivery_class, budget_class,
-                event_created_at, expires_at,
+                event_created_at, expires_at, detail,
             ),
         )
         for subscription in subscriptions:
@@ -374,6 +393,68 @@ async def register_approval_pending(approval_id: str, kind: str) -> int:
     return await asyncio.to_thread(
         register_approval_pending_sync, approval_id, kind,
     )
+
+
+#: The fleet producer (auto-2a69z): a rostered peer's synchronization has
+#: paused. Its own budget pool, so it never spends approval pushes.
+FLEET_SYNC_PAUSED = "fleet_sync_paused"
+#: The longest detail a push carries; the whole payload must fit 2048 bytes.
+_MAX_DETAIL_CHARS = 300
+
+
+def register_fleet_sync_paused_sync(event_id: str, detail: str) -> int:
+    """Notify the operator that a peer's synchronization paused.
+
+    ``detail`` is the one line the device shows, naming the machine -- "SJC-2
+    synchronization paused — sign in on SJC-2", or "SJC-2 not discoverable
+    since 14:56Z" when its reason is unknown. ``event_id`` is stable for one
+    pause and one reason, so calling this every poll queues it once.
+    """
+    try:
+        count = _register_attention(
+            event_id=event_id, event_version=1, application="fleet",
+            attention_class=FLEET_SYNC_PAUSED, route="/fleet",
+            coalesce_key=event_id, delivery_class="normal",
+            budget_class="system_health", grace_seconds=0,
+            detail=detail[:_MAX_DETAIL_CHARS],
+        )
+    except RuntimeError as exc:
+        if str(exc) == "no personal identity is stored":
+            return 0
+        logger.exception("web_push_attention_registration_failed class=%s", FLEET_SYNC_PAUSED)
+        return 0
+    except Exception:
+        logger.exception("web_push_attention_registration_failed class=%s", FLEET_SYNC_PAUSED)
+        return 0
+    if count:
+        wake_worker()
+    return count
+
+
+def cancel_fleet_sync_paused_except(keep: set[str], *, db_path: Path | str | None = None) -> int:
+    """Cancel every open fleet-paused event not in *keep* (the pause ended,
+    or its reason changed). Read from the store, so it also clears events a
+    previous process registered."""
+    connection = _conn(db_path)
+    try:
+        open_ids = [
+            row["event_id"] for row in connection.execute(
+                "SELECT event_id FROM web_push_attention_events "
+                "WHERE attention_class=? AND acknowledged_at IS NULL "
+                "AND canceled_at IS NULL", (FLEET_SYNC_PAUSED,),
+            )
+        ]
+    finally:
+        connection.close()
+    canceled = 0
+    for event_id in open_ids:
+        if event_id not in keep and _cancel_attention(
+            event_id, 1, "fleet_sync_resumed", db_path=db_path,
+        ):
+            canceled += 1
+    if canceled:
+        wake_worker()
+    return canceled
 
 
 def _reconcile_approval_attention_sync(eligible_kind) -> None:
@@ -561,7 +642,7 @@ def _claim_due(*, db_path: Path | str | None = None) -> dict | None:
         claimed = connection.execute(
             "SELECT o.*,s.vapid_subject AS origin,s.endpoint,s.p256dh,s.auth_secret,"
             "s.vapid_key_id,"
-            "e.application,e.attention_class,e.route,e.created_at "
+            "e.application,e.attention_class,e.route,e.created_at,e.detail "
             "FROM web_push_outbox o JOIN web_push_subscriptions s "
             "ON s.device_id=o.installation_id "
             "JOIN web_push_attention_events e ON e.event_id=o.event_id "
@@ -627,6 +708,9 @@ def _payload_for(row: dict) -> str:
     if row["attention_class"] == "device_alert_test":
         title = "Autonomy device alerts are ready"
         body = "This installed app can receive background notifications."
+    elif row["attention_class"] == FLEET_SYNC_PAUSED and row.get("detail"):
+        title = "Fleet synchronization paused"
+        body = str(row["detail"])[:_MAX_DETAIL_CHARS]
     else:
         title = "Autonomy needs your attention"
         body = "Open the dashboard to review."

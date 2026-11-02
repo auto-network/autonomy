@@ -158,14 +158,19 @@ def test_the_readiness_verdict_never_rests_on_a_probe_that_failed():
 
 def test_refuses_to_run_inside_a_session_container(monkeypatch, capsys):
     """A session container holds no fleet data; a report from it reads as a
-    healthy-looking empty node (2026-09-17). Only the host terminal runs it."""
+    healthy-looking empty node (2026-09-17). Only the dashboard container,
+    as the app user, runs it (auto-2a69z)."""
     monkeypatch.setenv("AUTONOMY_SESSION", "auto-0917-094700")
     monkeypatch.setattr("sys.argv", ["fleet_doctor"])
+    monkeypatch.setattr(fleet_doctor, "_dashboard_container", lambda: "autonomy-dashboard-1")
     assert fleet_doctor.main() == 2
-    assert "host terminal" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "holds no fleet data" in err
+    assert "docker exec -u autonomy" in err
 
 
-def test_host_terminal_session_is_not_refused(monkeypatch):
+def test_ssh_launch_is_not_refused(monkeypatch):
+    """--ssh only launches the doctor on the remote node, where it checks."""
     monkeypatch.setenv("AUTONOMY_SESSION", "host-0916-103518")
     monkeypatch.setattr("sys.argv", ["fleet_doctor", "--ssh", "x"])
     monkeypatch.setattr(fleet_doctor, "_run_remote", lambda *a, **k: 0)

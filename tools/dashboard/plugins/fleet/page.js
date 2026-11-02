@@ -586,6 +586,12 @@ function fleetPage() {
         else if (machine.runningBuild !== machine.installedBuild) { id = 'restart'; tone = 'warn'; }
         else if (serving) { id = 'serving'; tone = 'good'; }
         else { id = 'idle'; tone = 'good'; }
+      } else if (machine.syncPaused) {
+        // This dashboard cannot discover the peer (auto-2a69z). The text is
+        // the server's own -- "sign in on <machine>" only when the peer said
+        // its registry refused it; "not discoverable since" otherwise.
+        id = 'sync_paused';
+        tone = machine.syncPaused.reason === 'registry-refused' ? 'failed' : 'warn';
       } else if (!machine.lastSuccessfulSyncAt) {
         // A machine we have never synced with is bootstrapping or absent;
         // failed attempts toward it are expected, not a connection LOST.
@@ -609,6 +615,9 @@ function fleetPage() {
         id = 'away'; tone = 'warn';
       } else {
         id = 'synced'; tone = 'good';
+      }
+      if (id === 'sync_paused') {
+        return { id, tone, word: this.STRINGS.word.paused, note: machine.syncPaused.text || '' };
       }
       return {
         id, tone,

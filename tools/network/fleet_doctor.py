@@ -7,13 +7,16 @@ were already computed somewhere in the real code. This script collects those
 same facts through the SAME functions the dashboard itself uses (never a
 re-guess of the logic), so its answer matches what the live system believes.
 
-Run it:
-    .venv/bin/python3 -m tools.network.fleet_doctor
-    .venv/bin/python3 -m tools.network.fleet_doctor --json
+Run it INSIDE the dashboard container, as the app user (anywhere else it
+refuses up front and names this command -- auto-2a69z):
+    docker exec -u autonomy -e CROSSTALK_TOKEN autonomy-dashboard-1 \
+        python3 -m tools.network.fleet_doctor [--json]
 
-Works on the host and inside a node container identically — every path goes
-through tools.data_paths / tools.graph.db's resolvers, the same ones the
-dashboard process itself uses, so this never hardcodes a host-only path.
+Only there are the stores, the dependencies and the running dashboard all in
+reach: from the host terminal a section crashed on a missing module, and a
+session container holds no fleet data at all. ``-e CROSSTALK_TOKEN`` passes
+the host terminal's bearer, which the running dashboard's /api/fleet/status
+accepts as the local operator; without it the live sections read UNKNOWN.
 
 KNOWN LIMITATION, stated up front rather than faked: some state (whether
 ConnectorFleetRuntime.scheduler is actually configured inside a *running*
@@ -54,6 +57,12 @@ _QUIET = False  # set True in main() for --json: report data still collected, no
 #: connector is still up (its pid was just listed), it simply has not logged
 #: lately, so an alarming tail is not evidence of a live fault.
 _CONNECTOR_LOG_FRESH_S = 30 * 60.0
+#: A peer with no successful pull for this long is WARN, whatever its last
+#: result said: the fleet page's 'away' threshold (plugins/fleet/page.js),
+#: shared rather than re-chosen. An undiscoverable peer is never attempted,
+#: so its last result stays "success" while its age grows (SJC-2,
+#: 2026-11-02: "[ok] ... started 43m ago").
+PULL_STALE_S = 5 * 60
 #: A persona write floor this far behind the newest write this store holds
 #: is a fault (fleet_sync_scheduler.PERSONA_FLOOR_BEHIND_S): a difference
 #: of positions, as compare_frontiers measures between machines, never an
@@ -113,25 +122,47 @@ def _detail(text: str) -> None:
 
 # ── decisive verdict (read this first) ──────────────────────────────────
 
-def check_verdict(report: dict, *, org: str | None = None) -> None:
+def check_verdict(report: dict, api_base: str | None = None,
+                  api_token: str | None = None, *, org: str | None = None) -> None:
     """The one line to read before any of the sections below. Same probes,
     same answer, as GET /api/fleet/status -- see fleet_verdict.py. Built
     2026-08-23 specifically so "is it working, and if not why" stops
-    requiring an SSH-in-and-grep cycle; run this first, always."""
+    requiring an SSH-in-and-grep cycle; run this first, always.
+
+    ASKED of the running dashboard (auto-2a69z). Computed here, in a fresh
+    process, the registry/discovery facts do not exist -- they live in the
+    dashboard's memory -- so SJC-2's 403 could never reach the top line and
+    a stale ComfyUI-only file took it instead. Only when the dashboard cannot
+    be asked is it computed locally, and then it says so."""
     from tools.network.fleet_verdict import compute_verdict
 
-    verdict = compute_verdict(org)
+    verdict, err = None, "no --api"
+    if api_base:
+        path = "/api/fleet/status" + (f"?org={org}" if org else "")
+        verdict, err = _api_get(api_base, path, api_token)
+    if not isinstance(verdict, dict) or "top_line" not in verdict:
+        err = err or "malformed reply"
+        verdict = compute_verdict(org)
+        verdict["asked_dashboard"] = {"error": err}
+    else:
+        verdict["asked_dashboard"] = {"api": api_base}
     report["verdict"] = verdict
     if _QUIET:
         return
     top = verdict["top_line"]
-    print(f"\nVERDICT: {top}")
-    cv, dv = verdict["connector_version"], verdict["dashboard_version"]
+    if verdict["asked_dashboard"].get("error"):
+        print(f"\nVERDICT: {top}  (computed in THIS process -- could not ask the "
+              f"running dashboard: {err}; its discovery/registry state is UNKNOWN)")
+    else:
+        print(f"\nVERDICT: {top}")
+    if verdict.get("action"):
+        print(f"  {verdict['action']}")
+    cv, dv = verdict.get("connector_version") or {}, verdict.get("dashboard_version") or {}
     if cv.get("status") == "stale":
         print(f"  connector is running {cv.get('process_commit')}, disk has {cv.get('disk_commit')} -- reload it")
     if dv.get("status") == "stale":
         print(f"  this dashboard process is running {dv.get('process_commit')}, disk has {dv.get('disk_commit')} -- reload it")
-    counts = verdict["data"].get("counts")
+    counts = (verdict.get("data") or {}).get("counts")
     if counts:
         print(f"  local data: {counts}")
     listener = (verdict.get("direct") or {}).get("listener_verdict") or {}
@@ -140,6 +171,75 @@ def check_verdict(report: dict, *, org: str | None = None) -> None:
         "direct listener", listener.get("detail", "not evaluated"),
         fail=status == "fail", warn=status not in ("ok", "fail"),
     )
+
+
+# ── discovery, as the running dashboard holds it ─────────────────────────
+
+def _clock(at) -> str:
+    if not isinstance(at, (int, float)):
+        return "never"
+    return time.strftime("%H:%M:%SZ", time.gmtime(at)) + f" ({_fmt_age(at)})"
+
+
+def _failure(result: dict) -> str:
+    if result.get("http_status") is not None:
+        return f"HTTP {result['http_status']}: {result.get('body')}"
+    return str(result.get("error"))
+
+
+def check_discovery(report: dict) -> None:
+    """Registry discovery, as the RUNNING dashboard holds it (auto-2a69z):
+    this machine's last announce and lookup -- time, peers resolved, the
+    full error with the registry's response body -- and every rostered peer
+    it cannot find, with since when. Read from the verdict the dashboard
+    answered; this process has no discovery state of its own."""
+    _section("Discovery (asked of the running dashboard)")
+    verdict = report.get("verdict") or {}
+    discovery = verdict.get("discovery") or {}
+    asked = verdict.get("asked_dashboard") or {}
+    if asked.get("error") or not discovery.get("available"):
+        why = asked.get("error") or "the dashboard holds no reachability cache (not armed)"
+        report["discovery"] = {"error": why}
+        _line("discovery", f"UNKNOWN -- {why}", warn=True)
+        return
+    report["discovery"] = discovery
+    state = discovery.get("state") or {}
+    refusal = discovery.get("refusal")
+    cred = state.get("cred") or {}
+    _line("credential", f"{cred.get('state', 'not evaluated')}: {cred.get('detail', '')}",
+          fail=bool(refusal and refusal.get("step") == "credential"))
+    announce = state.get("announce")
+    if announce is None:
+        _line("last announce", "not attempted", warn=True)
+    elif announce.get("ok"):
+        _line("last announce", f"ok at {_clock(announce.get('at'))} addrs={announce.get('addrs')}")
+    else:
+        _line("last announce",
+              f"FAILED at {_clock(announce.get('at'))}: {_failure(announce)}", fail=True)
+    lookup = state.get("lookup")
+    if lookup is None:
+        _line("last lookup", "not attempted", warn=True)
+    else:
+        resolved = f"resolved {lookup.get('resolved')} of {lookup.get('of')} roster peer(s)"
+        errors = lookup.get("errors") or {}
+        if lookup.get("ok"):
+            _line("last lookup", f"ok at {_clock(lookup.get('at'))}, {resolved}",
+                  warn=lookup.get("resolved") != lookup.get("of"))
+        else:
+            _line("last lookup", f"FAILED at {_clock(lookup.get('at'))}, {resolved}"
+                  + ("" if errors else f": {_failure(lookup)}"), fail=True)
+        for pub, failure in sorted(errors.items()):
+            _detail(f"        {pub[:12]}: {_failure(failure)}")
+    undiscoverable = discovery.get("undiscoverable") or {}
+    paused = discovery.get("paused_peers") or {}
+    if not undiscoverable:
+        _line("rostered peers not discoverable", "none")
+    for pub, entry in sorted(undiscoverable.items()):
+        said = paused.get(pub)
+        text = said["text"] if said else (
+            f"{pub[:12]} not discoverable since {_clock(entry.get('since'))}")
+        _line("peer", f"{text} ({entry.get('misses')} miss(es))",
+              fail=bool(said), warn=not said)
 
 
 # ── identity + designation ──────────────────────────────────────────────
@@ -983,6 +1083,18 @@ def check_sync_traffic(report: dict) -> None:
         for row in rows:
             by_peer.setdefault(row["peer"], []).append(row)
         for peer, peer_rows in sorted(by_peer.items()):
+            newest_ns = max(
+                (int(r["payload"].get("last_success_at_ns") or 0) for r in peer_rows),
+                default=0,
+            )
+            stale = (now_ns - newest_ns) / 1e9 >= PULL_STALE_S
+            _line(
+                f"{peer[:12]} newest successful pull",
+                _age(newest_ns, now_ns)
+                + (f" -- no successful pull in {PULL_STALE_S // 60}m or more, "
+                   "whatever the last result says" if stale else ""),
+                warn=stale,
+            )
             freshest = max(
                 (r for r in peer_rows
                  if r["payload"].get("last_outcome") == "success"),
@@ -2347,7 +2459,7 @@ def _run_remote(ssh_target: str, remote_cmd: str, forwarded_args: list[str]) -> 
 
     ssh_target is a full destination string, whatever `ssh <that string>`
     would accept verbatim (host, user@host, or -p/-i flags folded in --
-    e.g. "-i ~/.ssh/sjc -p 1226 jeremy@50.117.122.254"). remote_cmd is the
+    e.g. "-i ~/.ssh/sjc -p 1226 operator@203.0.113.10"). remote_cmd is the
     command prefix that runs Python in the right place on that node --
     a bare venv host uses ".venv/bin/python3 -m tools.network.fleet_doctor";
     a containerized node (SJC's actual shape tonight) needs
@@ -2362,17 +2474,62 @@ def _run_remote(ssh_target: str, remote_cmd: str, forwarded_args: list[str]) -> 
     return result.returncode
 
 
+#: The one supported environment's app user (deploy/Dockerfile, compose).
+_APP_USER = "autonomy"
+_DEFAULT_CONTAINER = "autonomy-dashboard-1"
+
+
+def _environment_problem() -> str | None:
+    """Why this process is not the dashboard container's app user, or None.
+
+    Every marker is a fact about where this runs, never a guess about the
+    fleet: a session container (AUTONOMY_SESSION) holds no fleet data; only
+    the dashboard service is given AUTONOMY_HOST_DATA_ROOT (compose); the
+    stores are the app user's; and the host terminal's venv lacks modules
+    the sections import (2026-11-02: ModuleNotFoundError websockets).
+    """
+    session = os.environ.get("AUTONOMY_SESSION")
+    if session:
+        return f"this is session {session}'s container, which holds no fleet data"
+    if "AUTONOMY_HOST_DATA_ROOT" not in os.environ:
+        return "this is not the dashboard container"
+    try:
+        import pwd
+
+        user = pwd.getpwuid(os.geteuid()).pw_name
+    except Exception:
+        user = None
+    if user != _APP_USER:
+        return f"running as {user or 'an unknown user'}, not the app user {_APP_USER}"
+    for module in ("websockets", "httpx"):
+        try:
+            __import__(module)
+        except ImportError:
+            return f"module {module} is not installed here"
+    return None
+
+
+def _dashboard_container() -> str:
+    """The compose dashboard container's name when docker can say, else the
+    standard name -- only ever used to print the command to run."""
+    try:
+        out = subprocess.run(
+            ["docker", "ps", "--filter", "label=com.docker.compose.service=dashboard",
+             "--format", "{{.Names}}"],
+            capture_output=True, text=True, timeout=5,
+        ).stdout.split()
+    except Exception:
+        out = []
+    return out[0] if len(out) == 1 else _DEFAULT_CONTAINER
+
+
+def _supported_command() -> str:
+    return (f"docker exec -u {_APP_USER} -e CROSSTALK_TOKEN {_dashboard_container()} "
+            "python3 -m tools.network.fleet_doctor")
+
+
 def main() -> int:
     global _QUIET
-    session = os.environ.get("AUTONOMY_SESSION", "")
-    if session and not session.startswith("host-"):
-        print(
-            f"fleet_doctor runs on the host terminal, not inside session {session}: "
-            "this container holds no fleet data, so any report from here is wrong. "
-            "Ask the host terminal to run it.",
-            file=sys.stderr,
-        )
-        return 2
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--json", action="store_true", help="emit the collected report as JSON instead of text")
     parser.add_argument(
@@ -2401,13 +2558,13 @@ def main() -> int:
         "--ssh", metavar="DESTINATION",
         help="run this same diagnostic on a remote node instead of locally -- "
              "everything else you pass still applies, just executed there. "
-             "e.g. --ssh '-i ~/.ssh/sjc -p 1226 jeremy@50.117.122.254'",
+             "e.g. --ssh '-i ~/.ssh/sjc -p 1226 operator@203.0.113.10'",
     )
     parser.add_argument(
-        "--remote-cmd", default=".venv/bin/python3 -m tools.network.fleet_doctor",
-        help="command prefix to run on the remote node with --ssh (default assumes "
-             "a bare venv host checkout; a containerized node needs something like "
-             "'docker exec <container> python3 -m tools.network.fleet_doctor')",
+        "--remote-cmd",
+        default=f"docker exec -u {_APP_USER} {_DEFAULT_CONTAINER} python3 -m tools.network.fleet_doctor",
+        help="command prefix to run on the remote node with --ssh (default: the "
+             "standard dashboard container as the app user)",
     )
     parser.add_argument(
         "--verify-catalog", action="store_true",
@@ -2424,6 +2581,14 @@ def main() -> int:
     )
     args = parser.parse_args()
     _QUIET = args.json
+
+    # --ssh only launches the doctor elsewhere; everything else must run in
+    # the one environment whose answer is true. Refuse before any section.
+    problem = None if args.ssh else _environment_problem()
+    if problem:
+        print(f"fleet_doctor refuses: {problem}. Run instead: {_supported_command()}",
+              file=sys.stderr)
+        return 2
 
     if args.ssh:
         forwarded = []
@@ -2463,7 +2628,8 @@ def main() -> int:
         print("Fleet diagnostic report")
         print("=" * 60)
 
-    check_verdict(report)
+    check_verdict(report, args.api, args.api_token)
+    check_discovery(report)
     check_identity(report)
     check_local_store_migration(report)
     check_roster(report)

@@ -98,10 +98,56 @@ def test_status_is_the_far_machines_own_route_through_the_remote_api(monkeypatch
     loop.install(monkeypatch, server.app, calls=calls)
     reply = asyncio.run(fleet_machines.remote_status(SJC))
     assert reply == {"v": 1, "ok": True, "result": {
+        "discovery": None,  # this test process holds no reachability cache
         "machine_pub": HOME.machine_pub, "machine_id": HOME.machine_id, "label": "home",
         "active": 3, "live_sessions": 3, "resources": {"ram_free_gb": 1.5},
         "dispatch_limits": {"bead_max_concurrent": 2}}}
     assert calls == [("fleet", SJC, "GET", "/api/machine/status")]
+
+
+def test_a_signed_out_machine_tells_its_peer_why_over_the_remote_api(monkeypatch):
+    """auto-2a69z: SJC-2's registry refused it, so Home cannot discover it.
+    Its own status, read through the remote API (the relay, not the
+    registry), carries the refusal, and Home's pause watch reads it as the
+    reason -- the only way "sign in on SJC-2" is ever said on Home."""
+    from tools.dashboard import api_auth, fleet_pause_watch
+    from tools.dashboard.tests import remote_loopback as loop
+    from tools.network import fleet_verdict
+
+    body = '{"error":"cert_expired"}'
+    monkeypatch.setattr(session_presence, "local_machine", lambda: HOME)
+    monkeypatch.setattr(session_presence, "_machine_names", lambda: NAMES)
+    monkeypatch.setattr(dashboard_db, "get_live_sessions", lambda: [])
+    monkeypatch.setattr(machine_resources, "sample", lambda: {})
+    monkeypatch.setattr(api_auth, "require_global_api_authority", lambda request: None)
+    monkeypatch.setattr(server, "_resolved_dispatch_limits", lambda: {})
+    monkeypatch.setattr(fleet_verdict, "_local_discovery_state", lambda: {
+        "cred": {"state": "active"},
+        "announce": {"at": 1.0, "ok": False, "http_status": 403, "body": body,
+                     "error": "HTTPStatusError", "addrs": ["ws://private:9410"]},
+        "lookup": {"at": 1.0, "ok": False, "resolved": 0, "of": 1,
+                   "errors": {"b" * 64: {"http_status": 403, "body": body}}},
+    })
+    loop.install(monkeypatch, server.app, calls=[])
+    said = asyncio.run(fleet_pause_watch._ask(SJC))
+    assert said["ok"] is True
+    assert said["refusal"] == {"step": "announce", "http_status": 403,
+                               "detail": f"HTTP 403: {body}"}
+    reply = asyncio.run(fleet_machines.remote_status(SJC))
+    summary = reply["result"]["discovery"]
+    assert summary["announce"] == {"at": 1.0, "ok": False, "http_status": 403}
+    assert "ws://private" not in str(summary)  # no addresses leave the machine
+
+
+def test_a_peer_whose_status_call_fails_has_no_reason(monkeypatch):
+    from tools.dashboard import fleet_pause_watch
+
+    async def refused(pub, timeout=None):
+        return {"v": 1, "ok": False, "refusal": "slot-lookup-failed", "detail": "no slot"}
+
+    monkeypatch.setattr(fleet_machines, "remote_status", refused)
+    said = asyncio.run(fleet_pause_watch._ask(SJC))
+    assert said["ok"] is False and "slot-lookup-failed" in said["error"]
 
 
 # ── Home: launch targets and remote rows ────────────────────────────────────
