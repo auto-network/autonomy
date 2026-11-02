@@ -1128,6 +1128,14 @@ class HttpClient:
             return result
         return result.get("id")
 
+    def org_audiences(self, org):
+        """``GET /api/orgs/{slug}/audiences``: the audiences this dashboard's
+        member is in and can open, each with its secrets' names, tier and
+        access (never a value). The operator's terminal or dashboard only."""
+        return self._request(
+            "GET", f"/api/orgs/{urllib.parse.quote(org, safe='')}/audiences",
+        ).get("audiences") or []
+
     def legacy_reseal(self, name, *, to, org):
         """``graph vault legacy-reseal`` (B9 auto-cyi5p; B10 deletes it): the
         operator moves one audited secret of *org* still sealed to a retired

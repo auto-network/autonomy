@@ -12,11 +12,16 @@ from __future__ import annotations
 import os
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 from . import schemas
 from .client import get_client
 from .ops import CALLER_ORG
-from .schemas.vault_credential import VAULT_CREDENTIAL_REVISION
+from .schemas.vault_credential import (
+    ORG_VAULT_AUDITED_SET_ID,
+    ORG_VAULT_SECURED_SET_ID,
+    VAULT_CREDENTIAL_REVISION,
+)
 from .schemas.vault_definition import ACCESS
 from .set_cmd import _read_secret_bytes
 from .vault_release import print_release, release
@@ -137,6 +142,49 @@ def _find_member(client, name, org):
     if fallback is not None:
         return fallback
     return None, None
+
+
+def _group_secrets(client, org) -> list:
+    """``(set_id, member)`` of each secret in a private group of *org* that
+    this dashboard's member is in (``/api/orgs/{slug}/audiences``; names,
+    tier and access only). Empty for any caller the route does not answer:
+    an organization session is told nothing of a private group (ruling Q3)."""
+    if not isinstance(org, str) or org in ("personal", "machine") \
+            or not hasattr(client, "org_audiences"):
+        return []
+    try:
+        sections = client.org_audiences(org)
+    except Exception:  # noqa: BLE001 — a caller the route refuses sees no group
+        return []
+    out = []
+    for section in sections:
+        audience = section.get("audience") or {}
+        if audience.get("kind") != "group":
+            continue
+        for secret in section.get("secrets") or ():
+            set_id = _organization_set(secret["tier"])
+            out.append((set_id, SimpleNamespace(
+                key=secret["name"], vault_access=secret.get("access"), vault_error=None,
+                group=audience.get("name") or audience.get("id"))))
+    return out
+
+
+def _organization_set(tier: str) -> str:
+    """The organization's own vault set of *tier* (where a group secret's
+    rows are addressed, as ``vault_seal_central.ORGANIZATION_TIER_SET``)."""
+    return {"audited": ORG_VAULT_AUDITED_SET_ID, "secured": ORG_VAULT_SECURED_SET_ID}[tier]
+
+
+def _read_member(client, name, org):
+    """:func:`_find_member`, then the member's private groups of *org* (B9:
+    a secret moved into a group is read by name as before). A name held by
+    the organization and a group, or by two groups, is ambiguous."""
+    set_id, member = _find_member(client, name, org)
+    grouped = [(s, m) for s, m in _group_secrets(client, org) if m.key == name]
+    if grouped and (member is not None or len(grouped) > 1):
+        print(f"Error: {name!r} is held by more than one audience of {org}", file=sys.stderr)
+        sys.exit(1)
+    return grouped[0] if grouped else (set_id, member)
 
 
 def _read_secret_text(args) -> str:
@@ -311,7 +359,7 @@ def cmd_vault_read(args) -> None:
         scopes = [_vault_org(args)]
         where = "in the --org vault" if args.org is not None else "in your personal vault"
     for org in scopes:
-        set_id, member = _find_member(client, args.name, org)
+        set_id, member = _read_member(client, args.name, org)
         if member is not None:
             break
     else:
@@ -356,6 +404,9 @@ def cmd_vault_list(args) -> None:
             continue
         for m in members.members:
             rows.append((m.key, schemas.declared_vault_tier(set_id), m.vault_access))
+    for set_id, m in _group_secrets(client, org):
+        rows.append((m.key, schemas.declared_vault_tier(set_id),
+                     f"{m.vault_access}  (group {m.group})"))
     if not rows:
         print("(no vault secrets in this scope)")
         return

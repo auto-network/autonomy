@@ -13,6 +13,7 @@ import json
 
 from datetime import datetime, timezone
 import logging
+from types import SimpleNamespace
 
 from starlette.requests import Request
 from starlette.responses import JSONResponse
@@ -1476,6 +1477,23 @@ async def deliver_vault_credential(request: Request):
         (m for m in (getattr(members, "members", None) or []) if getattr(m, "key", None) == routed_key),
         None,
     )
+    # The operator's own read (their terminal or dashboard) also finds a
+    # secret inside a private group this dashboard is a member of, as
+    # vault_open does for a secured one (B4 R-e); an organization session
+    # is told nothing of a private group here (ruling Q3).
+    try:
+        private = settings_ops.read_private(scope, set_id, routed_key) \
+            if principal.global_authority else None
+    except ValueError as exc:            # the name is live in two private groups
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    if private is not None and source is not None:
+        return JSONResponse(
+            {"error": f"{routed_key!r} is held by the organization and a private group"},
+            status_code=400,
+        )
+    if private is not None:
+        source = SimpleNamespace(vault_access=private.payload.get("access"), vault_error=None,
+                                 payload=private.value())
     if source is None:
         return JSONResponse(
             {"error": f"no sealed credential named {name!r} in your vault namespace"},
