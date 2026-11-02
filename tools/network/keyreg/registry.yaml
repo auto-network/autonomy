@@ -2090,6 +2090,13 @@ purposes:
   autonomy.attachment.cursor.v1:
     description: Derives attachment download cursor authentication.
     used_by: [tools/network/relaykit/attachment_download.py]
+  autonomy/private-envelope/v1:
+    description: >-
+      Private-group envelope pool rows: the AEAD associated data of every
+      row, suffixed for the roster grant's HPKE purpose (/roster-grant), the
+      roster-key commitment (/key-commitment), the epoch AEAD key derivation
+      (/epoch-aead) and the row nonce (/nonce).
+    used_by: [tools/network/storagekit/private_envelope.py]
   autonomy/vault-policy-class/v1:
     description: Domain label for a vault policy class record.
     used_by: [tools/vault/policy_class.py]

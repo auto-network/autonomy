@@ -4208,6 +4208,12 @@
         "tools/vault/personal_object.py"
       ]
     },
+    "autonomy/private-envelope/v1": {
+      "description": "Private-group envelope pool rows: the AEAD associated data of every row, suffixed for the roster grant's HPKE purpose (/roster-grant), the roster-key commitment (/key-commitment), the epoch AEAD key derivation (/epoch-aead) and the row nonce (/nonce).",
+      "used_by": [
+        "tools/network/storagekit/private_envelope.py"
+      ]
+    },
     "autonomy/receipt-pok/v1": {
       "description": "Derives a CapabilityReceipt's proof-of-knowledge value from the state secret.",
       "used_by": [
