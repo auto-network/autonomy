@@ -141,14 +141,14 @@ uid 1000, read-only models, and tmpfs scratch. None of this affected CUDA.
 
 | Measure | Result |
 |---|---|
-| GPU | RTX 5080 (compute capability 12.0), driver 610.57, torch 2.14.1+cu130 |
-| Weights | int8 ConvRot DiT and text encoder load and run, through comfy-kitchen kernels, with DynamicVRAM off |
-| First job (includes model load) | 64.0 s; sampling 2.9 it/s, 25 steps at 1024×1024 in about 9 s |
-| Warm job | 11.2 s |
-| GPU memory | peak 9,131 MiB against an idle floor of 2,520 MiB (the Windows desktop's share), Whisper stopped; back to the floor after `/free` |
-| Host memory | about 11.6 GB peak; swap grew about 0.6 GB |
-| LoRA | no "lora key not loaded" lines; same-seed output differs from the no-LoRA control on 57% of pixels by more than 16/255 |
-| Whisper afterwards | restarted, transcribed a reference clip on the GPU (11 s of audio in 0.73 s) |
+| GPU | RTX 5080 (compute capability 12.0), driver 610.57, torch 2.14.1+cu130, ComfyUI v0.42.1 |
+| Weights | int8 ConvRot DiT and text encoder load and run, through comfy-kitchen 0.2.39 kernels, with DynamicVRAM off |
+| First job (includes model load) | 53.7 s; 25 steps at 1024×1024 |
+| Warm job | 9.9 s |
+| GPU memory | peak 10,507 MiB against an idle floor of 2,520 MiB (the Windows desktop's share), Whisper stopped; back to the floor after `/free` |
+| Host memory | about 7.4 GB above baseline at peak; swap grew about 0.1 GB |
+| LoRA | no "lora key not loaded" lines; same-seed output differs from the no-LoRA control on 57.3% of pixels by more than 16/255 |
+| Whisper afterwards | restarted, transcribed a reference clip on the GPU (11 s of audio in 0.67 s) |
 
 Running alongside a loaded Whisper (about 2.3 GB) should fit on paper, but
 has not been tested; the runbook stops Whisper first.

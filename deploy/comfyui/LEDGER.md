@@ -12,16 +12,27 @@ or `deploy/comfyui/SHA256SUMS` in the same commit.
 | Component | Canonical source | Pin | Released (age) | License | Role | Maturity |
 |---|---|---|---|---|---|---|
 | Base image | `pytorch/pytorch` (Docker Hub, PyTorch Foundation) | `2.14.1-cuda13.0-cudnn9-runtime@sha256:3c0b174a1339193a5bcc4b37d737c9f5ca3c4782a2293d3888e4271367eddf44` | 2026-09-30 (33 d) | BSD-3-Clause (torch); NVIDIA CUDA EULA (runtime libs) | Python, torch 2.14.1, CUDA 13.0 + cuDNN 9 runtime | Established. Patch release of a stable line; 2.15.0 (5 d) deliberately not used. Needs host driver ≥ 580. |
-| ComfyUI | github.com/Comfy-Org/ComfyUI | tag `v0.43.0` = commit `426f5eea52a7ece1dd599fff4cb6cd1f352ddd24`; codeload tarball sha256 `96c0680fa97ae0f6a0cb23ae8f24347e076eb535b9b3292efcb4a98d72d67ce1` | 2026-10-27 (6 d) | GPL-3.0 | Server, node graph executor, native MOSS model code | Established project, but weekly releases. Fallback: `v0.42.1` = `63be2f9b82ad0dac88a7ceaa28a9cf3154125a18` (14 d). |
-| ComfyUI MOSS implementation | same repo: `comfy/ldm/moss_image/`, `comfy/text_encoders/moss_image.py`, `comfy_extras/nodes_moss_image.py` | PR 17095, merge `e087d8f6cb7c6cdb11b59dc7c9bf17c79f8d877d` | 2026-10-16 (17 d) | GPL-3.0 | MOSS DiT, Qwen3.5 text encoder, nodes | **Recent.** In-tree; tokenizer bundled (`comfy/text_encoders/qwen35_tokenizer`). |
-| comfy-aimdo | PyPI / github.com/Comfy-Org/comfy-aimdo | `0.6.0` (hash in lock) | 2026-10-21 (12 d); project created 2025-12-26 | GPL-3.0 (author reserves relicensing) | Native CUDA demand-offloading allocator ("DynamicVRAM") | **Young, native.** Imported unconditionally by `main.py`; allocator hooks initialise only with DynamicVRAM, which this service disables by default. |
-| comfy-kitchen | PyPI / github.com/Comfy-Org/comfy-kitchen | `0.2.40` (hash in lock) | 2026-10-22 (11 d); project created 2025-12-18 | Apache-2.0 | Native kernels for quantized/fp8 layouts | **Young, native.** Used by `comfy/quant_ops.py`. |
-| comfyui-frontend-package | PyPI | `1.57.4` (pinned by ComfyUI) | see lock | see lock | Browser UI served by ComfyUI | JS that runs in a browser if anyone opens the UI; the service is API-only and Compose-private. |
-| comfyui-workflow-templates, comfyui-embedded-docs | PyPI | `0.11.97`, `0.5.15` (pinned by ComfyUI) | see lock | MIT, GPL-3.0 | UI templates/docs | Data packages. |
-| Remaining Python packages (58 in total, including the rows above) | PyPI | exact versions and sha256 in `requirements.lock` | all uploaded on or before 2026-10-19 (14-day cooldown), except ComfyUI's own exact pins | per package | transformers, safetensors, aiohttp, SQLAlchemy, av, … | Established. Wheels only (`--only-binary :all:`), so no build or install scripts run. All 62 hashes (both locks) checked against PyPI release files on 2026-11-02: 0 mismatches. |
-| Security overlay | PyPI | `security-overlay.lock`: pillow 13.0.0, certifi 2026.10.18, filelock 4.2.1, dnspython 2.9.0 | 2026-10-16, 10-18, 10-17, 10-09 | per package | Fixed releases of base-image packages a scan flagged Critical or High | **Cooldown exception, recorded:** each is a security fix. Pillow 13 is a major version; ComfyUI requires only `Pillow>=10.1.0`, and the start smoke test and GPU proof exercise it. |
+| ComfyUI | github.com/Comfy-Org/ComfyUI | tag `v0.42.1` = commit `63be2f9b82ad0dac88a7ceaa28a9cf3154125a18`; codeload tarball sha256 `0c0100cb1cb1b3dd07122bf882bd89bee08aa5d3ed3de1e8bfda243e98ad23dd` | 2026-10-19 (14 d) | GPL-3.0 | Server, node graph executor, native MOSS model code | Established project with weekly releases. **Deliberately not the newest:** v0.43.0 (6 d) was proven first, but nothing it adds is needed here (rope scaling, color-depth control, edit LoRAs, a lower MOSS memory peak, comfy-aimdo 0.6.0), and its exact pins fell inside the cooldown. Operator rule, 2026-11-02: nothing brand new or just released. |
+| ComfyUI MOSS implementation | same repo: `comfy/ldm/moss_image/`, `comfy/text_encoders/moss_image.py`, `comfy_extras/nodes_moss_image.py` | PR 17095, merge `e087d8f6cb7c6cdb11b59dc7c9bf17c79f8d877d` | 2026-10-16 (17 d) | GPL-3.0 | MOSS DiT, Qwen3.5 text encoder, nodes, int8 ConvRot loading (`comfy/ops.py`) | **Recent.** In-tree; tokenizer bundled (`comfy/text_encoders/qwen35_tokenizer`). |
+| comfy-aimdo | PyPI / github.com/Comfy-Org/comfy-aimdo | `0.5.6` (hash in lock) | 2026-10-07 (26 d); project created 2025-12-26 | GPL-3.0 (author reserves relicensing) | Native CUDA demand-offloading allocator ("DynamicVRAM") | **Young, native.** Imported unconditionally by `main.py`; allocator hooks initialise only with DynamicVRAM, which this service disables by default. |
+| comfy-kitchen | PyPI / github.com/Comfy-Org/comfy-kitchen | `0.2.39` (hash in lock) | 2026-10-18 (15 d); project created 2025-12-18 | Apache-2.0 | Native kernels for quantized/fp8 layouts | **Young, native.** Used by `comfy/quant_ops.py`. |
+| comfyui-frontend-package | PyPI | `1.55.18` (pinned by ComfyUI) | 2026-10-17 | see lock | Browser UI served by ComfyUI | JS that runs in a browser if anyone opens the UI; the service is API-only and Compose-private. |
+| comfyui-workflow-templates, comfyui-embedded-docs | PyPI | `0.11.89`, `0.5.14` (pinned by ComfyUI) | 2026-10-17, 2026-10-12 | MIT, GPL-3.0 | UI templates/docs | Data packages. The templates package pins its own sub-packages exactly (core 0.3.380, json 0.1.115, media-assets-02 0.1.17, …), all uploaded by 2026-10-17. |
+| Remaining Python packages (all, including the rows above) | PyPI | exact versions and sha256 in `requirements.lock` | uploaded on or before 2026-10-19 (14-day cooldown), no exceptions | per package | transformers, safetensors, aiohttp, SQLAlchemy, av, … | Established. Wheels only (`--only-binary :all:`), so no build or install scripts run. All 62 hashes (both locks) checked against PyPI release files on 2026-11-02: 0 mismatches. |
+| Security overlay | PyPI | `security-overlay.lock`: pillow 13.0.0, certifi 2026.10.18, filelock 4.2.1, dnspython 2.9.0 | 2026-10-16, 10-18, 10-17, 10-09 | per package | Fixed releases of base-image packages a scan flagged Critical or High | Inside the cooldown cutoff as well. Pillow 13 is a major version; ComfyUI requires only `Pillow>=10.1.0`, and the start smoke test and GPU proof exercise it. |
 | Removed from the base image | — | `uv` 0.12.21 uninstalled (and `/usr/local/bin/uv`, `uvx`) | — | — | Unused by ComfyUI | Carried a Critical finding (compromised CA in its bundled store). |
 | Omitted | — | `PyOpenGL`, `comfy-angle` | — | — | Used only by the GLSL shader node | `nodes_glsl.py` fails to import, by design; every other built-in node loads. |
+
+### Cooldown
+
+Every package in both locks, ComfyUI's exact pins and their exact transitive
+pins included, was uploaded on or before the 2026-10-19 cutoff (14 days). The
+lock was resolved from PyPI alone with that cutoff; no wheel was served from
+anywhere else. There are no exceptions.
+
+(An earlier lock for ComfyUI v0.43.0 had eight packages inside the cooldown,
+three of them transitive template pins that bypassed the cutoff through a
+locally served wheel directory. That lock was withdrawn with the re-pin.)
 
 ## Model artifacts (data only)
 
@@ -41,6 +52,12 @@ loaded by ComfyUI's `TensorWiseINT8Layout`. Upstream is `OpenMOSS-Team/MOSS-Imag
 @ `f972bd4b4b9e3852133cc5da954d87bc32cd8fb9` (Apache-2.0). That repository's
 `pipeline_moss_image.py` is remote code for Diffusers and is **not used and
 not fetched**.
+
+The LoRA repository at `5f24e258` also contains code and a second model that
+are **not used and not fetched**: `merged-model/` (a full Diffusers merged
+model with two copies of `pipeline_moss_image.py`), `scripts/convert_moss_lora_for_comfyui.py`,
+`scripts/merge_moss_lora.py`, and `original-checkpoint-2000/`. Only the one
+`.safetensors` file in the table is downloaded, by exact filename.
 
 Fallback if int8 does not run on the card (not downloaded unless needed):
 
@@ -63,15 +80,27 @@ The LoRA repository also carries `pytorch_lora_weights.safetensors`
   as `deploy/comfyui/workflows/` and reviewed like any other change.
 - **Weights load as data.** ComfyUI loads `.safetensors` with the safetensors
   library; its `torch.load` path uses `weights_only=True`.
-- **Network.** Listens on the Compose network only; no host port, no Tailnet
+- **Network ingress.** Listens on the Compose network only; no host port, no Tailnet
   publication. ComfyUI has no authentication of its own.
+- **Network egress is open and unused.** The service shares the pinned default
+  Compose network, so it can reach the internet and the other services on it
+  (dashboard, Dolt, tmux sidecar). It needs none of them: the GPU proof ran
+  with `--network none`, and `--offline` keeps the frontend from calling out.
+  An `internal: true` network is not used because this repository adds no
+  Docker bridge beyond the pinned default (`AUTONOMY_SUBNET`; voice decision
+  graph://656129e7-a6f), and the last internal-network attempt was reverted
+  (0f0d9e739). The exposure is a compromised ComfyUI process, for example via a
+  malicious workflow, reaching those services; workflows are reviewed as code
+  for that reason.
 
 ## Scans
 
 syft v1.54.1 and grype v0.120.1, both run as containers pinned by digest,
 vulnerability database built 2026-11-01, against the proof image built from
-these exact pins (`autonomy-moss-comfyui:proof2`, image id
-`sha256:a75884282f8a58aef4e79608e568e49cd2fcafd5d8dc6f67315011abcd0e7942`).
+these exact pins (`autonomy-moss-comfyui:v0421-proof`, image id
+`sha256:d2f55b81fc10eebabf5fdb86f58f7720ac43900ddc21ef9e6a2b7713abe19a90`).
+The "before overlay" column is from the same base image scanned before the
+overlay was added; the base is unchanged by the re-pin.
 Raw output: `deploy/comfyui/evidence/` (grype table, syft package list, the
 image's pip freeze). The build recipe as run: `deploy/comfyui/build-proof/`.
 

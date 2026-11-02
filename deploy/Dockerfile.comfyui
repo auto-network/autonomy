@@ -27,10 +27,11 @@
 ARG BASE_IMAGE=pytorch/pytorch:2.14.1-cuda13.0-cudnn9-runtime@sha256:3c0b174a1339193a5bcc4b37d737c9f5ca3c4782a2293d3888e4271367eddf44
 FROM ${BASE_IMAGE}
 
-# ComfyUI v0.43.0 (2026-10-27). The first release line with native MOSS-Image
-# support is v0.42.0 (PR 17095, merge e087d8f6).
-ARG COMFYUI_COMMIT=426f5eea52a7ece1dd599fff4cb6cd1f352ddd24
-ADD --checksum=sha256:96c0680fa97ae0f6a0cb23ae8f24347e076eb535b9b3292efcb4a98d72d67ce1 \
+# ComfyUI v0.42.1 (2026-10-19), deliberately not the newest release: it is
+# the oldest line with native MOSS-Image support (PR 17095, merge e087d8f6) and
+# its own exact pins are all past the 14-day cooldown. See the ledger.
+ARG COMFYUI_COMMIT=63be2f9b82ad0dac88a7ceaa28a9cf3154125a18
+ADD --checksum=sha256:0c0100cb1cb1b3dd07122bf882bd89bee08aa5d3ed3de1e8bfda243e98ad23dd \
     https://codeload.github.com/Comfy-Org/ComfyUI/tar.gz/${COMFYUI_COMMIT} /tmp/comfyui.tar.gz
 
 RUN mkdir -p /opt/ComfyUI \

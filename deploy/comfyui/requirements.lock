@@ -1,7 +1,8 @@
-# ComfyUI v0.43.0 (commit 426f5eea52a7ece1dd599fff4cb6cd1f352ddd24) runtime dependencies.
+# ComfyUI v0.42.1 (commit 63be2f9b82ad0dac88a7ceaa28a9cf3154125a18) runtime dependencies.
 # Resolved 2026-11-02 against pytorch/pytorch@sha256:3c0b174a1339193a5bcc4b37d737c9f5ca3c4782a2293d3888e4271367eddf44
 # with every base-image package frozen as a constraint, binary wheels only, and --uploaded-prior-to 2026-10-19T00:00:00Z
-# (14-day cooldown) for everything except the packages ComfyUI pins exactly. PyOpenGL and comfy-angle omitted (GLSL node only).
+# (14-day cooldown) applied to every package, ComfyUI's exact pins included. torch/torchvision/torchaudio come from the base;
+# PyOpenGL and comfy-angle omitted (GLSL node only).
 # Install: pip install --no-deps --only-binary :all: --require-hashes -r requirements.lock
 aiohappyeyeballs==2.7.1 \
     --hash=sha256:9243213661e29250eb41368e5daa826fc017156c3b8a11440826b2e3ed376472
@@ -23,32 +24,32 @@ av==19.0.1 \
     --hash=sha256:1bea5b6134209305199bce7627ac3d33964de2cf2b09c77d08e7f67cf8bd4170
 blake3==1.0.11 \
     --hash=sha256:33424c686b291c7682b5816fe9320466dbc0a457ef7e15c273c804a2d70fea70
-comfy-aimdo==0.6.0 \
-    --hash=sha256:336a96a0aabe690c5955813a7a3013db670a586910ade798cdac4b0864eb22ac
-comfy-kitchen==0.2.40 \
-    --hash=sha256:eb726664c772189e6ece742876487f1349965808b854742790e9001dbb7c0f9d
-comfyui-embedded-docs==0.5.15 \
-    --hash=sha256:7167e13b0f328a80184e69cd705ea1ff28b8032065517e4ef8293b08d5e528ee
-comfyui-workflow-templates-core==0.3.388 \
-    --hash=sha256:dbe40be62475b2c0bfe04ef34a8863bab7f6555b8dd9b73b4bf175e230a0d3f9
-comfyui-workflow-templates-json==0.1.123 \
-    --hash=sha256:fc321960cfc4f52dddc3ee111f33489b167eb7958028eb5b6a7f3fa8865a385e
+comfy-aimdo==0.5.6 \
+    --hash=sha256:0332bc33b64597aff1b4f79f6bb74df3d5118418f08c66210665834b4ab6246e
+comfy-kitchen==0.2.39 \
+    --hash=sha256:36a97072e27d30df04563548dc7344abc364777f2262aab44a250c1fd1594d58
+comfyui-embedded-docs==0.5.14 \
+    --hash=sha256:eae6c27521b6243250add8fa39f3263df3b5121739a2fe66ff278f2517f499e9
+comfyui-workflow-templates-core==0.3.380 \
+    --hash=sha256:3e9a502980ea5a3b867c815e8b8d9c15dc899adc0cc4bf538322327aad95cecc
+comfyui-workflow-templates-json==0.1.115 \
+    --hash=sha256:4e6e607a1a060b32d3a28da5185808796470633609e27dbecc64122391ac23c5
 comfyui-workflow-templates-media-api==0.3.84 \
     --hash=sha256:c2d6a5999ac39e4f37f47ae231c92557defe5addb2cc6ab5c11410b4d5a2910a
 comfyui-workflow-templates-media-assets-01==0.1.48 \
     --hash=sha256:7733ed12867e95e6b8b39be20bcc73579c28e97e5a44086ffb977cc2c1c78c43
-comfyui-workflow-templates-media-assets-02==0.1.24 \
-    --hash=sha256:ddc94f46da4987ec6e9a4ced6007eaaca126899beea6242ece786e49cd14b065
+comfyui-workflow-templates-media-assets-02==0.1.17 \
+    --hash=sha256:5051468c92a463016d56a90ecc03e67e52299facb46e7246908c45018cdd5fed
 comfyui-workflow-templates-media-image==0.3.160 \
     --hash=sha256:d4a5c5541c7088f6adb1c7da41f5d7c1c14a037eda6a61cd8b4b76c251faaa93
 comfyui-workflow-templates-media-other==0.3.229 \
     --hash=sha256:ce3d98fa9d84b914c335fe5c9bc903cfefbe1932b1bc3cb6baef7f371b4bd435
 comfyui-workflow-templates-media-video==0.3.101 \
     --hash=sha256:6270fd61c8c3931b6f0031abac7d4c90ced624de6c7918bff85b89e6c3d7493c
-comfyui_frontend_package==1.57.4 \
-    --hash=sha256:2c4472d5943ac18f9098af3565e319c6ffcc1eca5d873da5d62adc410f8f43bd
-comfyui_workflow_templates==0.11.97 \
-    --hash=sha256:f3529a492548621b80ef36d1e2a7d9817a5066cbdba28c0d2bfc3786f636bee5
+comfyui_frontend_package==1.55.18 \
+    --hash=sha256:34c388cdf5236b8bae57fd4d8bde54991e65f13f8247213325a6d7852b252053
+comfyui_workflow_templates==0.11.89 \
+    --hash=sha256:d58d2abd658aa2a599736ab0d366f2d9bb932ec8c7766b680689093b4a79b2e2
 einops==0.8.2 \
     --hash=sha256:54058201ac7087911181bfec4af6091bb59380360f069276601256a76af08193
 frozenlist==1.8.0 \
