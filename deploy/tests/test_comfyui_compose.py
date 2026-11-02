@@ -181,3 +181,15 @@ def test_workflows_use_only_pinned_models_and_built_in_loaders():
             for key, value in node.get("inputs", {}).items():
                 if key in model_inputs:
                     assert value in pinned, (workflow.name, value)
+
+
+def test_runtime_user_is_the_asserted_uid_1000_account():
+    dockerfile = DOCKERFILE.read_text()
+
+    # The base image already owns uid 1000; a second useradd collides, and an
+    # `|| true` on it once hid that the container ran as the base's account.
+    assert "useradd" not in dockerfile
+    assert "|| true" not in dockerfile
+    assert 'getent passwd 1000 | cut -d: -f1,3,4,6)" = "ubuntu:1000:1000:/home/ubuntu"' in dockerfile
+    assert "usermod -l autonomy -d /home/autonomy -m ubuntu" in dockerfile
+    assert re.search(r"^USER 1000:1000$", dockerfile, re.M)

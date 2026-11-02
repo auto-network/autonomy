@@ -61,8 +61,16 @@ RUN pip install --break-system-packages --no-cache-dir --no-deps --only-binary :
 
 # Same uid as the node and the sessions (deploy/Dockerfile's single-uid model),
 # so files written to the data volume's comfyui/output have consistent ownership.
-RUN useradd -u 1000 -m -s /bin/bash autonomy
-USER autonomy
+# The pinned base already owns uid/gid 1000 as `ubuntu`; rename that account
+# rather than adding a second one. The assertions fail the build if a base
+# bump ever changes who holds uid 1000, instead of silently running as them.
+RUN test "$(getent passwd 1000 | cut -d: -f1,3,4,6)" = "ubuntu:1000:1000:/home/ubuntu" \
+    && test "$(getent group 1000 | cut -d: -f1)" = "ubuntu" \
+    && groupmod -n autonomy ubuntu \
+    && usermod -l autonomy -d /home/autonomy -m ubuntu \
+    && test "$(getent passwd autonomy | cut -d: -f3,4,6)" = "1000:1000:/home/autonomy" \
+    && test "$(stat -c %u:%g /home/autonomy)" = "1000:1000"
+USER 1000:1000
 WORKDIR /opt/ComfyUI
 
 # Bind 0.0.0.0 INSIDE the container only: no port is published, so only the
