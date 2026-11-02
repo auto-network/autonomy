@@ -394,10 +394,7 @@ class PrivateView:
     def provision(self, grantor, cache) -> int:
         """Crib §15 for the private groups this member is in: grant every
         unprovisioned current member the group's held heads, into the pool.
-        A newcomer also receives every authorized tip epoch the provisioner
-        holds besides the one the grants are sealed under, so a concurrent
-        branch of the group's epoch chain stays readable to them (ruling
-        R2). Returns how many storage grants were written."""
+        Returns how many storage grants were written."""
         from tools.vault.key_sealer import member_credentials
 
         self.refresh()
@@ -422,16 +419,7 @@ class PrivateView:
                 continue
             for grant in grants:
                 self.key_control.accept_grant(grant)
-            epoch_id = self.emit(group_id, [(pe.KEY_CONTROL, g.to_json()) for g in grants],
-                                 grantor, seams)
-            newcomers = {c.kem_key_id: c for c in credentials
-                         if c.kem_key_id in {g.recipient_kem_key_id for g in grants}}
-            for tip in self._tips(self._authorized_epochs(group_id, fold_at)):
-                if tip == epoch_id:
-                    continue
-                for credential in newcomers.values():
-                    private_pool.append(self.org, pe.seal_grant(
-                        tip, self._epoch_key(tip), credential.kem_public_key))
+            self.emit(group_id, [(pe.KEY_CONTROL, g.to_json()) for g in grants], grantor, seams)
             persisted += len(grants)
         self.refresh()
         return persisted

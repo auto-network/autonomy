@@ -263,22 +263,6 @@ def test_a_newcomer_reads_the_whole_history_through_the_pool(env):
     assert org.reads(loc2, "carol") == "token-v2"
 
 
-def test_a_newcomer_receives_every_tip_of_a_forked_epoch_chain(env):
-    org = _Org(env, members=("alice", "bob", "dave"))
-    org.seal("alice", "g-1", "token-v1")
-    org.world.remove(org.p["dave"])        # an org removal: both dashboards re-epoch
-    alice, bob = org.views["alice"], org.views["bob"]
-    bob.refresh()
-    ours, _ = alice.epoch_for_write(org.group, alice.seams(), org.p["alice"])
-    theirs, _ = bob.epoch_for_write(org.group, bob.seams(), org.p["bob"])   # not yet seen ours
-    assert ours != theirs
-    org.change("alice", "add", "carol", (HLC0[0] + 1, 0))
-    assert org.provision("alice") >= 1
-
-    held = next(iter(org.fresh_view("carol").readers.values())).epoch_keys
-    assert {ours, theirs} <= set(held)
-
-
 def test_a_manager_who_is_not_a_member_holds_the_roster_but_no_storage(env):
     org = _Org(env, admins=("alice", "dave"), members=("alice", "bob"))
     loc = org.seal("alice", "g-1", "token-v1")
