@@ -104,3 +104,18 @@ def test_the_command_exits_one_on_a_hit(tmp_path, capsys):
     lines = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
     assert [(h["table"], h["kind"]) for h in lines[:-1]] == [("settings", "secret")]
     assert lines[-1]["excluded_tables"] == ["sources"]
+
+
+def test_a_short_token_inside_random_base64_is_no_hit_but_its_stored_name_is():
+    """The 2026-11-02 flake: the 4-character group 'pair' occurred by chance
+    in a ciphertext's base64. A token shorter than 8 characters is not
+    matched inside a base64 run; stored as a value, a key segment or inside
+    a decoded run, it is still found; a long token still matches anywhere."""
+    scanner = review.Scanner({"group": ["pair"], "workspace": ["crew-workspace"]})
+    ciphertext = "AbCdEfGh0123pairXyZw9876QrStUvWx"         # one 32-character base64 run
+    assert scanner.find(ciphertext) == []
+    assert scanner.find(json.dumps({"name": "pair"})) == [("group", "pair")]
+    assert scanner.find("pair:gen-1") == [("group", "pair")]
+    encoded = base64.b64encode(json.dumps({"name": "pair"}).encode()).decode()
+    assert scanner.find(encoded) == [("group", "pair")]
+    assert scanner.find("AbCdEfGh0123crew-workspaceXyZw98") == [("workspace", "crew-workspace")]

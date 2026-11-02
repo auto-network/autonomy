@@ -90,6 +90,14 @@ LEDGER_TABLE_PREFIX = "ledger_"
 AUTHORSHIP_COLUMNS = frozenset({"signing_key", "terminal_persona", "witness", "signature"})
 
 _B64_RUN = re.compile(rb"[A-Za-z0-9+/_-]{16,}={0,2}")
+_B64_CHARS = frozenset(b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/_-=")
+#: A token shorter than this is not matched inside a base64 run. A length-L
+#: string occurs by chance about S * 64**-L times in S bytes of random base64:
+#: for L=4 over the ~1 MB a review scans that is ~0.06 a scan (the 'pair'
+#: false positive of 2026-11-02); for L=8 it is ~3e-9 per MB. A stored name
+#: is a whole value or key segment between quotes or separators, never the
+#: middle of a ciphertext, and base64 runs are decoded and searched anyway.
+_SHORT_TOKEN = 8
 _HEX = re.compile(r"[0-9a-fA-F]+")
 _DEPTH = 3
 
@@ -151,7 +159,27 @@ class Scanner:
         data = value if isinstance(value, (bytes, bytearray, memoryview)) else str(value).encode()
         views = list(_decodings(bytes(data)))
         return [(kind, token) for kind, token, forms in self.tokens
-                if any(form in view for view in views for form in forms)]
+                if any(_occurs(form, view, short=len(token) < _SHORT_TOKEN)
+                       for view in views for form in forms)]
+
+
+def _occurs(form: bytes, view: bytes, *, short: bool) -> bool:
+    """Whether *form* is in *view*; for a short token, only an occurrence
+    that is not part of a base64 run (``_B64_RUN``'s 16 or more characters
+    of the alphabet around it)."""
+    if not short:
+        return form in view
+    start = view.find(form)
+    while start != -1:
+        left, right = start, start + len(form)
+        while left > 0 and view[left - 1] in _B64_CHARS:
+            left -= 1
+        while right < len(view) and view[right] in _B64_CHARS:
+            right += 1
+        if right - left < 16:
+            return True
+        start = view.find(form, start + 1)
+    return False
 
 
 def _row_text(row: dict) -> str:
