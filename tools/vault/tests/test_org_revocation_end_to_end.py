@@ -229,7 +229,7 @@ def test_m8_a_readmitted_member_reads_generations_minted_while_removed(tmp_path,
 #   M2  here: C reads the audited secret written before C joined
 #   M3  here: org.later, written after C's admission; also test_m3_... above
 #   M4  here: resealed revisions after B's removal; test_a_kicked_out_... above
-#   M5  here: new secrets after B's removal (pair.new)
+#   M5  here: new secrets after B's removal (org.by-a, org.by-c)
 #   M6  here: B's storage keys still open the audited revision sealed before
 #       the removal, and the generations B held still wrap B (removal is
 #       future-only, §5.6: they are not rewritten)
@@ -237,12 +237,16 @@ def test_m8_a_readmitted_member_reads_generations_minted_while_removed(tmp_path,
 #   M8  here: re-admitted B opens everything, including what was sealed while away
 #   M9  moved to auto-biqme (credential rotation; coordinator ruling, 2026-11-01)
 #   M10 here: A's second machine writes with its own delegate; every member reads
-#   M11 here: removing A and B orphans the group
+#   M11 a secret group lives inside the group (graph://912cc9da-fb3 §2b);
+#       removal from the organization cascades out of it:
+#       tools/network/storagekit/tests/test_private_groups.py::test_org_removal_cascades_into_the_private_group_and_an_offline_member_heals
 #   M12 here: two dashboards, unlocked at the same point, write after B's
 #       removal; every current member reads both values, B neither
 #   M13 here: C's dashboard, cold, releases nothing through the production read
 #       path and fails closed; after the unlock fills the same cache it releases
-#   M14 tools/vault/tests/test_group_audience_end_to_end.py::test_m14_s9_a_group_removal_remints_on_the_next_write
+#   M14 tools/vault/tests/test_private_storage_domain.py::test_m14_and_s9_for_a_private_group_at_l2
+#       (org_vault_harness.run_private_group; L3 in
+#       tools/dashboard/tests/membership_sim/test_org_vault_private_group.py)
 #   S1  here: each audience's first generation, minted by the browser's
 #       ensureGeneration, wraps exactly its members, O the founder included
 #       (founded with a version-2 credential, auto-j7zm6), and O opens the
@@ -257,23 +261,25 @@ def test_m8_a_readmitted_member_reads_generations_minted_while_removed(tmp_path,
 #   S7  here: A's root under one password, then two, then the first revoked;
 #       each opens A's anchor and the secured secret; the revoked one opens nothing
 #   S8  tools/dashboard/tests/test_secured_body_open_crossimpl.py::test_organization_header_body_opens
-#   S9  here: B opens the group's secrets, C neither opens nor writes them, the
-#       removal and reseal; group add and non-admin events:
-#       tools/vault/tests/test_group_audience_end_to_end.py::test_s9_a_group_add_opens_the_full_history,
-#       tools/network/storagekit/tests/test_groups.py::test_a_non_admins_event_is_invalid_and_changes_nothing
+#   S9  tools/vault/tests/test_private_storage_domain.py::test_m14_and_s9_for_a_private_group_at_l2:
+#       B opens the group's secrets, C neither opens nor writes them, the
+#       non-admin event, the add with full history, the removal and reseal
 #   S10 here, dashboard side: no request the vault routes received during the
 #       browser ceremonies carried a root seed, anchor seed, recipient or KEM
 #       private key, or class key, and generation rows carry only their schema's
 #       fields; browser side: tools/dashboard/tests/secured_layer_ceremony.test.mjs
-#   S11 here: orphan deletion by the owner only; generations:
-#       tools/graph/tests/test_organization_secret_authority.py; admins who left:
+#   S11 generations: tools/graph/tests/test_organization_secret_authority.py;
+#       a forged or outsider row in a group:
+#       tools/vault/tests/test_private_group_content.py::test_a_forged_or_outsider_row_is_ignored;
+#       admins who left:
 #       tools/network/storagekit/tests/test_groups.py::test_an_admin_who_left_the_organization_cannot_change_the_group;
 #       the last-member warning: tools/dashboard/tests/org_membership_remove.test.mjs,
 #       "the fixed orphan warning shows exactly when orphans_if_removed is true"
 #       (auto-r2lpw.18, master ccbd4359b)
 #   A1  tools/dashboard/tests/test_vault_org_seal.py::test_an_audited_org_seal_stores_for_the_organization
 #   A2  tools/dashboard/tests/test_vault_seal_central.py::test_an_organization_scope_deposit_lands_in_the_organization_store
-#   A3  here: C's writes to the group refused; the rest:
+#   A3  tools/vault/tests/test_private_group_content.py::test_a_member_writes_on_the_augmented_fold_and_a_non_member_cannot;
+#       the rest:
 #       tools/graph/tests/test_organization_secret_authority.py,
 #       tools/network/fleet_sync/tests/test_organization_secret_ingest.py
 #   A4  the row lands on the other machine:

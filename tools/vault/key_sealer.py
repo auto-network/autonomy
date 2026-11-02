@@ -172,8 +172,8 @@ def build_vault_sealer(
 
     ``private_view_provider(org)`` returns this member's
     :class:`~tools.vault.private_domain.PrivateView` of the organization, or
-    None before an unlock has built one. A write naming a PRIVATE group is
-    refused here: its row is written whole by :class:`PrivateWriter`
+    None before an unlock has built one. A write naming a group is refused
+    here: its row is written whole by :class:`PrivateWriter`
     (graph://912cc9da-fb3 §2b). Every other write keeps the provider's
     public seams.
     """
@@ -207,38 +207,28 @@ def build_vault_sealer(
                 f"genesis, so an unfounded organization cannot hold one."
             )
         frontier, fold_at, authority_ancestry = ledger
-        # A private group's row is its whole signed record inside its
-        # content object, written by :class:`PrivateWriter` through
-        # ``write_by_key``; a value sealed here would need a replicated row
-        # naming its domain (graph://912cc9da-fb3 §2b).
-        view = private_view_provider(org) if group_id is not None else None
-        if view is not None:
-            from tools.vault.private_domain import is_private_group
+        # A group's row is its whole signed record inside its content object,
+        # written by :class:`PrivateWriter` through ``write_by_key``; a value
+        # sealed here would need a replicated row naming its domain
+        # (graph://912cc9da-fb3 §2b). Public placement is retired (D1), so
+        # this store seals for the organization audience only.
+        if group_id is not None:
+            view = private_view_provider(org)
+            if view is not None:
+                from tools.vault.private_domain import is_private_group
 
-            view.refresh()
-            if is_private_group(view.seams()[0], group_id):
-                raise VaultSealerNotReady(
-                    f"{set_id} names private group {group_id[:12]}, whose rows are "
-                    "written through its private view, not sealed into this store"
-                )
-        if group_id is not None and group_id in frontier.groups \
-                and frontier.groups[group_id].charter.visibility == "private":
+                view.refresh()
+                if is_private_group(view.seams()[0], group_id):
+                    raise VaultSealerNotReady(
+                        f"{set_id} names private group {group_id[:12]}, whose rows are "
+                        "written through its private view, not sealed into this store"
+                    )
             raise VaultSealerNotReady(
-                f"{set_id} names private group {group_id!r}, whose key control "
+                f"{set_id} names secret group {group_id!r}, whose key control "
                 "lives only in a member's private view, which this process has "
                 "not built: unlock this node first"
             )
-        # The audience: the organization unless the write names a secret
-        # group, which must be chartered in this fold (§5.2).
-        if group_id is None:
-            audience = organization_audience(frontier)
-        elif group_id in frontier.groups:
-            audience = group_audience(frontier, group_id)
-        else:
-            raise VaultSealerNotReady(
-                f"{set_id} names secret group {group_id!r}, which organization "
-                f"{org!r} has not chartered at this frontier"
-            )
+        audience = organization_audience(frontier)
         from tools.vault.key_holder import _scoped_db
 
         policy_class = None
@@ -248,7 +238,7 @@ def build_vault_sealer(
             # organization store (graph://52d41773-fb9 §7.2 flow 2).
             from tools.vault.org_secured_layer import current_class
 
-            audience_id = group_id or frontier.genesis_id
+            audience_id = frontier.genesis_id
             policy_class = current_class(org, audience_id, fold_at=fold_at)
             if policy_class is None:
                 raise NoSecuredLayer(

@@ -535,22 +535,6 @@ def cmd_vault_share(args) -> None:
     )
 
 
-def cmd_vault_legacy_reseal(args) -> None:
-    """Move one audited organization secret still sealed to a retired public
-    group into a private group, deleting the public row (B9 auto-cyi5p,
-    graph://912cc9da-fb3 §2g). The operator's terminal only. B10 deletes it."""
-    if not isinstance(args.org, str):
-        print("Error: name the organization: --org SLUG", file=sys.stderr)
-        sys.exit(1)
-    try:
-        result = get_client().legacy_reseal(args.name, to=args.to, org=args.org)
-    except Exception as exc:  # the server's message is the useful part
-        print(f"Error: {exc}", file=sys.stderr)
-        sys.exit(1)
-    print(f"  ✓ {args.org}:{args.name} resealed into group {result['group_id'][:12]}; "
-          f"public row {result['removed'][:11]} deleted")
-
-
 def cmd_vault_group(args) -> None:
     """Charter a secret group, or add or remove a member (auto-bwfsh). The
     event is signed by the operator's persona in Central after a root unlock;
@@ -689,18 +673,6 @@ def attach_vault_subparser(sub) -> None:
     p_list.add_argument("--org", dest="org", nargs="?", const=_ORG_SENTINEL, default=None,
                         metavar="SLUG", help="the organization's slug")
     p_list.set_defaults(func=cmd_vault_group_list)
-
-    p_legacy = vault_sub.add_parser(
-        "legacy-reseal",
-        help="Operator, once (B9): move an audited org secret from a retired public "
-             "group into a private group and delete the public row",
-    )
-    p_legacy.add_argument("name", help="Stable credential name (no org prefix)")
-    p_legacy.add_argument("--org", required=True, metavar="SLUG", help="the organization")
-    p_legacy.add_argument("--to", required=True, metavar="GROUP",
-                          help="the private group's id (a name shared with the public "
-                               "group is ambiguous)")
-    p_legacy.set_defaults(func=cmd_vault_legacy_reseal)
 
     p_request = vault_sub.add_parser(
         "request",

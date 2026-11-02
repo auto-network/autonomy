@@ -129,13 +129,12 @@ def test_a_group_workspace_uses_its_group_the_organization_and_each_members_own(
 
 
 def test_a_row_sealed_to_another_audience_in_the_organization_store_is_refused(org):
-    """A secret of the organization store sealed to a (public) group's domain
-    is not an organization secret: no workspace of the private group or the
-    organization may name it."""
+    """A secret of the organization store sealed to a group's domain (the
+    residue of a retired public group) is not an organization secret: no
+    workspace of the private group or the organization may name it."""
     a, b, _c, gid = _pair(org)
-    public = org.charter(a, "legacy-public", [a, b])
     org.act_as(a)
-    org.write_audited("legacy-token", "legacy-value", group=public)
+    org.write_residue(a, "legacy-token", "legacy-value", [a, b])
     for group in (None, gid):
         with pytest.raises(WorkspaceAudienceRefused, match="legacy-token"):
             _save("ws", _workspace(env={"L": f"credential:{ORG}:legacy-token"}), group=group)
@@ -239,9 +238,8 @@ def test_an_organization_row_sealed_to_a_group_is_not_read_for_a_launch(org, mon
     from tools.vault.key_holder import register_key_holder
 
     a, b, _c, _gid = _pair(org)
-    public = org.charter(a, "legacy-public", [a, b])
     org.act_as(a)
-    org.write_audited("legacy-token", "legacy-value", group=public)
+    org.write_residue(a, "legacy-token", "legacy-value", [a, b])
     org.write_audited("org-token", "org-value")
     monkeypatch.setattr(settings_ops, "_vault_key_holder", settings_ops._vault_key_holder)
     register_key_holder(org.cache)

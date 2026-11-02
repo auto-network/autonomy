@@ -29,6 +29,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from tools.dashboard.approval_service import ApprovalRequestRefused
 from tools.dashboard import member_directory, network_routes, org_identity, unlock_routes
 from tools.dashboard import vault_routes
 from tools.dashboard import vault_seal_central as central
@@ -240,6 +241,24 @@ def test_an_unauthorized_change_is_refused_with_the_folds_reason(org):
     assert _pool_count() == pool
 
 
+def test_an_event_that_is_not_the_frozen_request_is_refused(org):
+    """The deposit keeps only exactly the frozen request: an add of another
+    subject, signed at the handed-out parents, is a 400 and the pool gains
+    no row."""
+    a, b, c = org.admit(), org.admit(), org.admit()
+    _as(org, a)
+    _frozen, charter, _ = _charter(org, a, [a])
+    frozen = _change_frozen(charter, "add", b)
+    signing = _sign_step(frozen)
+    record = groups.make_group_event(a, charter, "add", c.public_hex, (org.sim.next_ts(), 0))
+    pool = _pool_count()
+    status, _body = _deposit(frozen, {"event": _event(a, record, signing["parents"], org)
+                                      .to_json().decode()})
+    assert status == 400
+    assert _pool_count() == pool
+    assert c.public_hex not in org.view.seams()[0].group_members(charter.group_id)
+
+
 def test_the_grant_is_refused_for_an_event_outside_the_view(org):
     """T4: a private request validates only against the member's view: not a
     different event of the group, not an unknown id, not a ledger event."""
@@ -322,6 +341,18 @@ def test_an_add_resolves_a_private_group_by_name_and_names_its_people(org, monke
     assert removal["group"]["subject"] == b.public_hex
 
 
+def test_an_ambiguous_name_is_refused_naming_the_groups_ids(org, monkeypatch):
+    a, b = org.admit(), org.admit()
+    _as(org, a)
+    _frozen, first, _ = _charter(org, a, [a])
+    _frozen, second, _ = _charter(org, a, [a, b])
+    with pytest.raises(ApprovalRequestRefused) as info:
+        _plan({"op": "add", "group": "quokka-crew", "subject": b.public_hex}, monkeypatch)
+    assert first.group_id in str(info.value) and second.group_id in str(info.value)
+    plan = _plan({"op": "add", "group": second.group_id, "subject": b.public_hex}, monkeypatch)
+    assert plan.staged["group"]["group_id"] == second.group_id
+
+
 def test_every_new_charter_is_frozen_private(org, monkeypatch):
     a = org.admit()
     _as(org, a)
@@ -339,8 +370,7 @@ def test_every_new_charter_is_frozen_private(org, monkeypatch):
 @needs_node
 def test_the_browser_signs_a_private_event_at_the_handed_out_parents(org):
     """T7: group-event.js signs ``visibility: 'private'`` with exactly the
-    parents the sign step handed out; the route seals it. Signed public, the
-    same request is not this request's event."""
+    parents the sign step handed out; the route seals it."""
     a = org.admit()
     _as(org, a)
     frozen = _charter_frozen(a, [a])
@@ -350,8 +380,7 @@ def test_the_browser_signs_a_private_event_at_the_handed_out_parents(org):
         proc = subprocess.run(
             ["node", str(VECTOR)], cwd=_REPO, capture_output=True, text=True, timeout=60,
             env={**os.environ, "AUTONOMY_PERSONAL_SEED_HEX": org.principals[a.public_hex]
-                 ["seed"].hex(), "AUTONOMY_GROUP_FROZEN": json.dumps(answer),
-                 "AUTONOMY_LEDGER_HEADS": json.dumps(["f" * 64])})
+                 ["seed"].hex(), "AUTONOMY_GROUP_FROZEN": json.dumps(answer)})
         assert proc.returncode == 0, proc.stderr
         return Event.from_json(json.loads(proc.stdout.strip().splitlines()[-1])["event"])
 
@@ -362,9 +391,6 @@ def test_the_browser_signs_a_private_event_at_the_handed_out_parents(org):
     status, body = _deposit(frozen, {"event": event.to_json().decode()})
     assert status == 201, body
     assert body["event_id"] in org.view.events
-
-    public = browser({**signing, "visibility": "public"})
-    assert not central.event_matches_group(public, frozen)
 
 
 # ── removal adopts ───────────────────────────────────────────────────────

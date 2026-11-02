@@ -16,7 +16,7 @@ import pytest
 
 from tools.graph import settings_ops
 from tools.network.storagekit import groups as _groups
-from tools.vault.tests.org_vault_harness import _HLC0, ORG, LifecycleOrg
+from tools.vault.tests.org_vault_harness import _HLC0, ORG, LifecycleOrg, with_domain
 
 
 @pytest.fixture
@@ -63,16 +63,21 @@ def test_a_private_groups_manager_who_is_no_member_is_offered_no_such_audience(o
     assert _audience_ids(org, b) == {genesis, charter.group_id}
 
 
-def test_a_public_group_is_offered_only_to_its_members(org):
-    """§2d item 3: the organization audience and the viewer's own groups;
-    a non-member's browser is not handed a group's roster and recipients."""
-    a, b, c = org.admit(), org.admit(), org.admit()
-    group = org.charter(a, "pair", [a, b])
-    genesis = org.fold().genesis_id
-    assert _audience_ids(org, c) == {genesis}
-    assert _audience_ids(org, b) == {genesis, group}
-    org.act_as(c)
-    assert group not in json.dumps(_secured_layer(org))
+def test_a_session_is_told_of_its_launching_workspaces_group_only(org):
+    """Ruling Q3 and D1: the fold an organization session resolves groups in
+    holds no group but the one its launching workspace lives in -- not the
+    member's other private groups, and not a retired public charter on the
+    ledger. The member's own fold holds its private groups only."""
+    from tools.dashboard.vault_seal_central import member_fold
+
+    a, b = org.admit(), org.admit()
+    org.act_as(a)
+    pair = org.charter_private(a, "pair", [a, b]).group_id
+    solo = org.charter_private(a, "solo", [a]).group_id
+    org.charter_retired(a, [a, b])
+    assert set(member_fold(ORG, private=False).groups) == set()
+    assert set(member_fold(ORG, private=False, own_group=pair).groups) == {pair}
+    assert set(member_fold(ORG).groups) == {pair, solo}
 
 
 # -- §2d item 5: an organization read is the organization's audience only ----------
@@ -81,17 +86,16 @@ def test_a_public_group_is_offered_only_to_its_members(org):
 def test_an_organization_read_ignores_a_row_sealed_to_another_audience(org):
     """Q2 (a): a row of the organization's vaulted set whose locator names a
     group's domain (the residue of a retired public group) is no row of the
-    organization: a listing, a named read and a launch skip it, and the
-    drop is accounted. The organization's own row is read as before."""
+    organization: a listing, a named read and a launch skip it. The
+    organization's own row is read as before."""
     from tools.graph.schemas.vault_credential import ORG_VAULT_AUDITED_SET_ID
     from tools.vault.key_holder import register_key_holder
 
     from agents import session_launcher
 
     a, b = org.admit(), org.admit()
-    public = org.charter(a, "legacy-public", [a, b])
     org.act_as(a)
-    org.write_audited("legacy-token", "legacy-value", group=public)
+    org.write_residue(a, "legacy-token", "legacy-value", [a, b])
     org.write_audited("org-token", "org-value")
     listed = settings_ops.read_set(ORG_VAULT_AUDITED_SET_ID, org=ORG, peers=[])
     assert [m.key for m in listed.members] == ["org-token"]
@@ -136,19 +140,6 @@ def test_an_organization_row_that_is_no_locator_fails_the_read(org):
     assert session_launcher._resolve_credential(f"{ORG}:org-token") is None
 
 
-def _with_domain(locator: str, domain_id: str) -> str:
-    """*locator* re-encoded naming *domain_id*."""
-    import base64
-
-    from tools.vault.storage_object import LOCATOR_PREFIX, parse_locator
-
-    data = {**parse_locator(locator), "domain_id": domain_id}
-    encoded = base64.urlsafe_b64encode(json.dumps(data).encode()).decode().rstrip("=")
-    forged = LOCATOR_PREFIX + encoded
-    assert parse_locator(forged)["domain_id"] == domain_id
-    return forged
-
-
 def test_an_organization_row_naming_a_private_groups_domain_is_refused(org):
     """Regression for §2d item 5 at the write API and at ingest: both judge
     an organization secret against the replicated (public) fold, in which a
@@ -163,7 +154,7 @@ def test_an_organization_row_naming_a_private_groups_domain_is_refused(org):
     org.act_as(a)
     charter = org.charter_private(a, "pair", [a, b])
     org.write_audited("org-token", "org-value")
-    forged = _with_domain(org.locator(ORG_VAULT_AUDITED_SET_ID, "org-token"),
+    forged = with_domain(org.locator(ORG_VAULT_AUDITED_SET_ID, "org-token"),
                           _groups.group_content_domain_id(org.gen, charter.group_id))
     fold = org.fold()
     reason = organization_write_refused(

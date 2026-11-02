@@ -39,9 +39,10 @@ Version-one boundaries, each deliberate:
   group's events never enter the replicated organization ledger: a member
   folds them over an augmented ledger (``private_log.augmented_ledger``),
   so ⊆, cascade, concurrent-revoke-outranks and the loss heads below are
-  this same fold run by each member. Public charters still verify until the
-  public placement is retired (B10); public ledger ingest refuses a private
-  charter (:func:`private_charter_payload`).
+  this same fold run by each member. Public ledger ingest refuses a private
+  charter (:func:`private_charter_payload`). Public placement is retired
+  (D1, B10): the public charters chartered before it stay on the
+  append-only ledger as residue, and the fold treats them as inert.
 - Any current organization member may charter. The delegated
   group-creation capability (charter auditable against an org-root
   cert) is the tightening tracked by auto-tjd1c.
@@ -70,8 +71,9 @@ EVENT_DOMAIN = b"autonomy.group.event.v1\n"
 _ID_HEX_LEN = 64
 _KEY_HEX_LEN = 64
 _OPS = ("add", "remove")
-#: ``public`` survives only until the public placement is retired (B10).
-_VISIBILITIES = ("private", "public")
+#: Public placement is retired (graph://912cc9da-fb3 D1): a public charter
+#: is residue the fold treats as inert, never a group.
+_VISIBILITIES = ("private",)
 # Safety-biased tie: at an identical HLC, a remove replays after an add
 # for the same subject and therefore wins — mirroring the parent fold's
 # concurrent-revoke-outranks-grant rule.
@@ -512,7 +514,7 @@ def audience_for_domain(fold, domain_id: str) -> "Audience | None":
 
 
 def resolve_group(fold, to: str) -> str:
-    """The group id *to* names: a group id, or a public group name that
+    """The group id *to* names: a group id, or a group name that
     exactly one chartered group carries (graph://52d41773-fb9 §12 item 5,
     decision 8: names need not be unique). An unknown or ambiguous name is
     refused; an ambiguous one names the candidates' ids, so a member can
@@ -528,9 +530,3 @@ def resolve_group(fold, to: str) -> str:
             + ", ".join(matches)
         )
     return matches[0]
-
-
-def group_orphaned(fold, group_id: str) -> bool:
-    """Whether a chartered group is ORPHANED: its fold ∩ roster is empty
-    (graph://52d41773-fb9 §5.7), the same answer on every replica."""
-    return not fold.group_members(group_id)

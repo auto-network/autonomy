@@ -22,7 +22,7 @@ from tools.network.ledger.events import HLC, make_event
 from tools.network.ledger.found import found_org_ledger
 from tools.network.ledger import store as ledger_store_module
 from tools.network.ledger.store import LedgerStore
-from tools.dashboard.tests._member_removal_kit import admit, charter_group
+from tools.dashboard.tests._member_removal_kit import admit, retired_public_charter
 
 
 NOW_MS = 1_777_000_000_000
@@ -340,41 +340,24 @@ def _removal(persona):
     return _client().get(f"/api/orgs/testorg/membership/members/{persona}/removal")
 
 
-def test_orphans_if_removed_exactly_when_the_member_is_a_groups_sole_member(founded):
-    store, record, founder = founded
-    riley = derive_persona(JOINER_SEED, record.genesis_id)
-    sam = derive_persona(SAM_SEED, record.genesis_id)
-    admit(store, founder, riley, NOW_MS + 2_000)
-    admit(store, founder, sam, NOW_MS + 3_000)
-    # Shared by the founder and Riley: removing either leaves the other.
-    charter_group(store, founder, [founder.public_hex, riley.public_hex], NOW_MS + 4_000)
-    assert _removal(riley.public_hex).json() == {"view": {"orphans_if_removed": False}}
-    assert _removal(sam.public_hex).json() == {"view": {"orphans_if_removed": False}}
-    # A group whose only member is Sam (its admin, the founder, is not in it).
-    charter_group(store, founder, [sam.public_hex], NOW_MS + 5_000, name="sam-only")
-    assert _removal(sam.public_hex).json() == {"view": {"orphans_if_removed": True}}
-    assert _removal(riley.public_hex).json() == {"view": {"orphans_if_removed": False}}
-    assert _removal(founder.public_hex).json() == {"view": {"orphans_if_removed": False}}
-
-
-def test_an_already_empty_group_is_not_an_orphan_of_this_removal(founded):
-    store, record, founder = founded
-    sam = derive_persona(SAM_SEED, record.genesis_id)
-    admit(store, founder, sam, NOW_MS + 2_000)
-    # Chartered with no current member: nobody's removal orphans it.
-    charter_group(store, founder, [], NOW_MS + 3_000)
-    assert _removal(sam.public_hex).json() == {"view": {"orphans_if_removed": False}}
-
-
 def test_unknown_member_has_no_removal_view(founded):
     assert _removal("ab" * 32).status_code == 404
 
 
 def test_no_group_is_named_in_the_membership_or_removal_view(founded):
+    """A public charter stays on the ledger as residue of the retired public
+    placement (graph://912cc9da-fb3 §2g); neither view names it."""
+    from tools.network.ledger.events import HLC, make_event
+    from tools.network.storagekit.groups import ledger_payload
+
     store, record, founder = founded
     sam = derive_persona(SAM_SEED, record.genesis_id)
     admit(store, founder, sam, NOW_MS + 2_000)
-    group_id = charter_group(store, founder, [sam.public_hex], NOW_MS + 3_000, name=GROUP_NAME)
+    charter = retired_public_charter(founder, GROUP_NAME, [founder.public_hex],
+                                     [sam.public_hex], (NOW_MS + 3_000, 0))
+    store.append(make_event(founder, ledger_payload(charter), list(store.heads()),
+                            HLC(NOW_MS + 3_000, 0)))
+    group_id = charter.group_id
     for text in (
         _client().get("/api/orgs/testorg/membership").text,
         _removal(sam.public_hex).text,

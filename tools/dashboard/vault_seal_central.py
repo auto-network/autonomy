@@ -473,19 +473,17 @@ def organization_fold(org: str):
 def member_fold(org: str, *, private: bool = True, own_group: "str | None" = None):
     """``org``'s fold as this member's dashboard sees it: augmented with the
     private groups its view opens (graph://912cc9da-fb3 §2a), or the public
-    fold when it holds no view. A private group resolves only here.
+    fold when it holds no view. A group resolves only here.
 
     *private* False is the fold for a caller who is not the member (an
-    organization session, ruling Q3): no private group is in it, so one
-    resolves exactly as a group that does not exist -- except *own_group*,
-    the group the session's launching workspace lives in."""
+    organization session, ruling Q3): no group is in it, so one resolves
+    exactly as a group that does not exist -- except *own_group*, the group
+    the session's launching workspace lives in."""
     view = settings_ops.private_view(org) if private or own_group else None
     fold = view.seams()[0] if view is not None else organization_fold(org)
     if private:
         return fold
-    return _ScopedFold(fold, {gid: v for gid, v in fold.groups.items()
-                              if getattr(v.charter, "visibility", "public") != "private"
-                              or gid == own_group})
+    return _ScopedFold(fold, {gid: v for gid, v in fold.groups.items() if gid == own_group})
 
 
 class _ScopedFold:
@@ -636,7 +634,7 @@ def event_matches_group(event, frozen: Mapping[str, Any]) -> bool:
         return False
     if frozen["op"] == "charter":
         return (record.name == frozen["name"] and record.description == frozen["description"]
-                and record.visibility == frozen.get("visibility", "public")
+                and record.visibility == "private"
                 and list(record.admins) == frozen["admins"]
                 and list(record.initial_members) == frozen["members"])
     return (record.charter_id == frozen["group_id"] and record.op == frozen["op"]
@@ -644,22 +642,14 @@ def event_matches_group(event, frozen: Mapping[str, Any]) -> bool:
 
 
 def _group_event_in_ledger(event_id: str, frozen: Mapping[str, Any]) -> bool:
-    """Whether *event_id* is the frozen group event where its group's log
-    lives: a private group's in this member's view of the envelope pool
-    (graph://912cc9da-fb3 §2d item 4), a public one's in the ledger."""
-    from tools.network.ledger import LedgerStore, org_ledger_db_path
-
-    if frozen.get("visibility") == "private":
-        view = settings_ops.private_view(frozen["org"])
-        if view is None:
-            return False
-        event = view.events.get(event_id)
-        return event is not None and event_matches_group(event, frozen)
-    with LedgerStore(org_ledger_db_path(frozen["org"])) as store:
-        if event_id not in store:
-            return False
-        event = store.get(event_id)
-    return event_matches_group(event, frozen)
+    """Whether *event_id* is the frozen group event in this member's view of
+    the envelope pool, where every group's log lives (graph://912cc9da-fb3
+    §2d item 4)."""
+    view = settings_ops.private_view(frozen["org"])
+    if view is None:
+        return False
+    event = view.events.get(event_id)
+    return event is not None and event_matches_group(event, frozen)
 
 
 def frozen_destination(payload: Mapping[str, Any]) -> dict[str, Any]:

@@ -54,13 +54,12 @@ def test_the_organization_lifecycle_at_l3(registry, tmp_path, monkeypatch):
 
     org = LifecycleOrg(tmp_path, monkeypatch, org_uuid=ORG_UUID, on_membership=on_membership)
     try:
-        cast = run_lifecycle(org)
+        run_lifecycle(org)
     finally:
         org.close()
         settings_ops.set_personal_delegate_audited_key(None)
         GraphDB.close_all_pooled()
     # Every membership change was checked: O founds, A, B and C admitted, B
-    # removed, B re-admitted, then A and B removed.
+    # removed, then B re-admitted.
     assert [admitted for admitted, _seen in verdicts] == \
-        [True, True, True, True, False, True, False, False]
-    assert cast["group"]
+        [True, True, True, True, False, True]

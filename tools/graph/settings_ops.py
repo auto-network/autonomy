@@ -621,6 +621,28 @@ def private_writer_for(org: "str | None", group_id: "str | None"):
     return _private_writer if _private_writer.view(org, group_id) is not None else None
 
 
+def _group_writer(org: "str | None", group_id: str, set_id: str):
+    """The private writer for *group_id*: a row names a secret group only
+    when it is a private group this dashboard's private view holds (public
+    placement is retired, graph://912cc9da-fb3 D1). Otherwise a vaulted set
+    is refused as its sealer refuses an audience it cannot seal to
+    (``VaultSealerNotReady``), and any other set with ValueError."""
+    writer = private_writer_for(org, group_id)
+    if writer is not None:
+        return writer
+    if schemas.declared_vault_tier(set_id) is not None:
+        from tools.vault.key_sealer import VaultSealerNotReady
+
+        raise VaultSealerNotReady(
+            f"{set_id} names secret group {group_id!r}, which is not a private group "
+            "this dashboard's private view holds"
+        )
+    raise ValueError(
+        f"{set_id} rows live in a secret group only when it is a private group "
+        "this dashboard's private view holds"
+    )
+
+
 def private_view(org: "str | None"):
     """This process's private view of *org*, refreshed, or None."""
     if _private_writer is None or org in (None, "personal", "machine"):
@@ -3414,7 +3436,7 @@ def prepare_persona_write(
     if state not in VALID_STATES:
         raise ValueError(f"invalid state {state!r}; valid: {VALID_STATES}")
     _assert_publication_band(set_id, schema_revision, state)
-    writer = private_writer_for(org, vault_group_id)
+    writer = None if vault_group_id is None else _group_writer(org, vault_group_id, set_id)
     if payload is not None or writer is None:   # a private tombstone carries None
         schemas.validate_payload(set_id, schema_revision, payload)
     schemas.validate_key(set_id, schema_revision, key)
@@ -3441,7 +3463,6 @@ def prepare_persona_write(
             set_id=set_id, schema_revision=schema_revision, key=key,
             setting_id=sid, payload=payload, tier=vault_tier, org=org,
             policy_class_id=vault_policy_class_id, access=vault_access,
-            group_id=vault_group_id,
         )
     db = _open_read(org, set_id)
     try:
@@ -3454,7 +3475,7 @@ def prepare_persona_write(
         payload=stored_payload, signed_at=int(_now_ms()),
         signing_key=signing_key, witness=witness,
     )
-    return PendingPersonaWrite(org=org, setting_id=sid, record=record, group_id=vault_group_id)
+    return PendingPersonaWrite(org=org, setting_id=sid, record=record)
 
 
 def commit_persona_write(pending: PendingPersonaWrite, signature: str) -> str:
@@ -4366,17 +4387,11 @@ def write_by_key(
     vaulted = schemas.declared_vault_tier(set_id) is not None
 
     if vault_group_id is not None:
-        # A private group's row lives inside the group (graph://912cc9da-fb3
-        # §2b); only a vaulted set has a public-group row of this store.
-        writer = private_writer_for(org, vault_group_id)
-        if writer is not None:
-            return _write_private(writer, set_id, schema_revision, key, payload, org=org,
-                                  state=state, access=vault_access, group_id=vault_group_id)
-        if not vaulted:
-            raise ValueError(
-                f"{set_id} rows live in a secret group only when it is a private group "
-                "this dashboard's private view holds"
-            )
+        # A group's row lives inside the group (graph://912cc9da-fb3 §2b),
+        # never in this store: public placement is retired (D1).
+        writer = _group_writer(org, vault_group_id, set_id)
+        return _write_private(writer, set_id, schema_revision, key, payload, org=org,
+                              state=state, access=vault_access, group_id=vault_group_id)
 
     if not append_only and not vaulted:
         return upsert_by_key(
@@ -4386,7 +4401,6 @@ def write_by_key(
         return add_setting(
             set_id, schema_revision, key, payload, org=org, state=state,
             vault_policy_class_id=vault_policy_class_id, vault_access=vault_access,
-            vault_group_id=vault_group_id,
         )
 
     existing = _existing_base_id(set_id, int(schema_revision), key, org)
@@ -4394,13 +4408,12 @@ def write_by_key(
         return add_setting(
             set_id, schema_revision, key, payload, org=org, state=state,
             vault_policy_class_id=vault_policy_class_id, vault_access=vault_access,
-            vault_group_id=vault_group_id,
         )
     # A vaulted set with an existing row: the new value replaces it whole.
     return add_setting(
         set_id, schema_revision, key, payload, org=org, state=state,
         vault_policy_class_id=vault_policy_class_id, replaces=existing,
-        vault_access=vault_access, vault_group_id=vault_group_id,
+        vault_access=vault_access,
     )
 
 
@@ -4924,8 +4937,7 @@ def undeprecate_setting(
 def _refuse_organization_delete(db, org, row) -> None:
     """Deletion of an organization secret (auto-r2lpw.11; write API only,
     decision 6): the deleting member, this process's signer for *org*, must
-    be a current member of the secret's audience, or a holder of the role
-    ``owner`` when that audience is an orphaned group
+    be a current member of the secret's audience
     (:func:`tools.network.settingskit.authority.organization_delete_refused`).
     *row* carries ``set_id``, ``schema_revision``, ``key`` and ``payload``."""
     from tools.network.settingskit.authority import (
@@ -6536,7 +6548,6 @@ def read_set(
     key_equals: str | None = None,
     where_payload: "Mapping[str, str | Sequence[str]] | None" = None,
     key_prefix: str | None = None,
-    public_group_residue: bool = False,
 ) -> SetMembers[Any]:
     """Resolve members of *set_id* visible to org's session.
 
@@ -6606,14 +6617,6 @@ def read_set(
     recover a row SQL wrongly dropped; ``min_revision`` is a metadata floor that
     composes safely. ``where_payload=None`` reproduces today's behavior.
 
-    ``public_group_residue`` is the ONE explicit legacy read of a retired
-    public group's row (B9 auto-cyi5p, graph://912cc9da-fb3 §2g step 3;
-    coordinator ruling Q2 (a)). It inverts the organization filter below:
-    only an organization-store row whose locator domain is NOT the
-    organization's is kept, for one named key of an organization-homed
-    vaulted set. Its one caller is ``/api/vault/legacy-reseal``; B10
-    (auto-ty0e5) deletes both.
-
     ``org`` is **required** — see :func:`add_setting` for the contract.
     """
     from .cross_org import (
@@ -6624,11 +6627,6 @@ def read_set(
 
     org = _resolve_org_arg(org)
     resolved_org = org
-    if public_group_residue and (
-            key_equals is None or schemas.declared_vault_tier(set_id) is None
-            or schemas.declared_home(set_id) != "organization"):
-        raise ValueError("a public group's residue is read for one key of an "
-                         "organization's vaulted set")
 
     # Payload predicate: owned, non-vaulted, schema-authorized only.
     payload_predicate: "_PayloadPredicate | None" = None
@@ -6837,7 +6835,7 @@ def read_set(
         # machine stores seal the same set as personal rows (their own format).
         if organization_vaulted and _store_rank(src_org, None) > 1 \
                 and row["supersedes"] is None and row["excludes"] is None \
-                and held_in_organization(json.loads(row["payload"])) == public_group_residue:
+                and not held_in_organization(json.loads(row["payload"])):
             continue
         survivors.append((src_org, row))
 

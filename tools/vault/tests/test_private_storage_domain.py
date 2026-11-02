@@ -339,3 +339,28 @@ def test_m14_and_s9_for_a_private_group_at_l2(tmp_path, monkeypatch):
     finally:
         org.close()
         GraphDB.close_all_pooled()
+
+
+def test_rotation_reprovisions_every_audience_of_the_member(env):
+    """Flow 7: a superseding credential is unprovisioned in every audience the
+    member belongs to -- the organization and their private group -- and the
+    one provisioning call grants it storage in each. (Reading the group with
+    the rotated key alone also needs a roster epoch sealed to it: credential
+    rotation, auto-biqme.)"""
+    from tools.network.storagekit import credentials
+    from tools.vault.tests.org_vault_harness import _member_reads
+
+    org = _Org(env)
+    bob = org.p["bob"]
+    org_loc = org.seal("alice", "o-1", "everyone", group=False, key="org.key")
+    org.seal("alice", "g-1", "harness-v1")
+    org.provision("alice")
+
+    org.world.sim.emit(bob, {"type": "key.epoch", "persona": bob.public_hex})
+    rotated, rotated_kem = credentials.build(
+        bob, org.world.gen, bytes(range(200, 232)), sorted(org.world.sim.ledger.heads()), HLC0)
+    with KeyControlStore(_scoped_db(TEST_SET, ORG)) as kc:
+        kc.accept_credential(rotated)
+    org.views["alice"].key_control.accept_credential(rotated)
+    assert org.provision("alice") == 2, "one grant per audience Bob belongs to"
+    assert _member_reads(org_loc, rotated_kem) == {"value": "everyone"}

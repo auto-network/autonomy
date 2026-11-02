@@ -227,7 +227,6 @@ def persona_signed(fold, signing_key: str) -> bool:
 REFUSED_NOT_AUDIENCE = "signer_not_audience_member"
 REFUSED_INVALID_GENERATION = "signer_generation_invalid"
 REFUSED_UNSIGNED = "signer_unsigned_organization_secret"
-REFUSED_ORPHAN_NOT_OWNER = "signer_orphan_needs_owner"
 
 
 #: The key strategy a secured-layer generation schema declares: each row
@@ -301,8 +300,10 @@ def organization_write_refused(fold, *, set_id: str, schema_revision: int, key: 
     store, or None. *incoming* is its stored payload, *held* the key's live
     row's (None for a new secret).
 
-    - A new secret: the signer is a member of the audience its locator names
-      (any member for the organization; for a group, its members, decision 7).
+    - A new secret: the signer is a member of the audience its locator names:
+      the organization. A group's rows live inside the group
+      (graph://912cc9da-fb3 §2b), so a locator naming any other domain names
+      no audience of this store and is refused.
     - A replacement: the signer is a current member of the EXISTING row's
       audience, so nobody outside it takes the secret over (operator, rows 1
       and 4).
@@ -358,19 +359,11 @@ def private_row_refused(fold, *, group_id: str, set_id: str, schema_revision: in
 def organization_delete_refused(fold, *, set_id: str, schema_revision: int, persona: str,
                                 held) -> Optional[str]:
     """Why deleting an organization secret is refused, or None (write API
-    only, decision 6): the deleter is a current member of its audience; an
-    ORPHANED group's secret may be deleted only by a holder of the ledger
-    role ``owner``, who need not be in the group (operator: "Orphan only by
-    owner")."""
+    only, decision 6): the deleter is a current member of its audience. A
+    group's secret lives inside the group, never in this store
+    (graph://912cc9da-fb3 §2b), so the audience is the organization's."""
     if organization_secret_kind(set_id, schema_revision) != SECRET:
         return None
-    from tools.network.storagekit.groups import group_orphaned
-    from tools.vault.storage_object import parse_locator
-
-    domain_id = parse_locator(held)["domain_id"]
-    for group_id, view in fold.groups.items():
-        if view.domain_id == domain_id and group_orphaned(fold, group_id):
-            return None if "owner" in fold.roles(persona) else REFUSED_ORPHAN_NOT_OWNER
     member = fold.members.get(persona)
     keys = _audience_keys(fold, held)
     return None if member is not None and keys is not None and member.current_key in keys \

@@ -981,21 +981,23 @@ def test_an_organization_scope_deposit_lands_in_the_organization_store(
 
 
 GROUP = "9" * 64
+PRIVATE_GROUP = "7" * 64
 
 
-def _fold_with_release(monkeypatch):
-    from types import SimpleNamespace
-
-    fold = SimpleNamespace(genesis_id="c" * 64, groups={
-        GROUP: SimpleNamespace(charter=SimpleNamespace(name="release"))})
-    monkeypatch.setattr(central, "organization_fold", lambda org: fold)
+def _in_release(monkeypatch):
+    """The requesting session was launched from a workspace of the private
+    group named "release" (graph://912cc9da-fb3, ruling Q3: the one group an
+    organization session is told of). Returns the member's augmented fold."""
+    fold = _private_view(monkeypatch)
+    _launched_from(monkeypatch, PRIVATE_GROUP)
     return fold
 
 
-@pytest.mark.parametrize("audience,group", [("organization", None), ("release", GROUP)])
+@pytest.mark.parametrize("audience,group", [("organization", None),
+                                            ("release", PRIVATE_GROUP)])
 def test_an_organization_secured_definition_freezes_its_audience(org_store, monkeypatch,
                                                                  audience, group):
-    fold = _fold_with_release(monkeypatch)
+    fold = _in_release(monkeypatch)
     _define("cosign-release-key", {**FORK_DEFINITION, "kind": "file", "scope": "organization",
                                    "tier": "secured", "audience": audience})
     approvals, _bridge, _runtime = _composition()
@@ -1025,9 +1027,25 @@ def test_a_sealed_write_awaiting_the_persona_freezes_its_organization_destinatio
             destination["group_id"]) == ("autonomy", ORG_VAULT_SECURED_SET_ID, "scale.ssh", GROUP)
 
 
+def test_a_session_outside_the_group_cannot_deposit_to_a_definitions_group(org_store,
+                                                                          monkeypatch):
+    """Ruling Q3 and D1: a session launched from an organization workspace is
+    told of no group, so an organization definition whose audience names
+    the private group "release" is refused as naming no group at all."""
+    _private_view(monkeypatch)
+    _launched_from(monkeypatch, None)
+    _define("cosign-release-key", {**FORK_DEFINITION, "kind": "file", "scope": "organization",
+                                   "tier": "secured", "audience": "release"})
+    approvals, _bridge, _runtime = _composition()
+    with pytest.raises(ApprovalServiceError, match="invalid_request") as info:
+        approvals.create_from_principal(central.KIND, _org_principal(),
+                                        {"definition": "cosign-release-key"})
+    assert "no secret group" in str(info.value.__cause__)
+
+
 def test_an_organization_secured_deposit_seals_to_its_group(central_runtime, monkeypatch):
     approvals, bridge, _world = central_runtime
-    _fold_with_release(monkeypatch)
+    _in_release(monkeypatch)
     written = []
     monkeypatch.setattr(vault_routes.settings_ops, "write_by_key",
                         lambda *a, **k: written.append((a[0], a[2], k)) or "setting-new")
@@ -1039,7 +1057,7 @@ def test_an_organization_secured_deposit_seals_to_its_group(central_runtime, mon
     assert response.status_code == 201, response.text
     [(set_id, key, kwargs)] = written
     assert (set_id, key) == (ORG_VAULT_SECURED_SET_ID, "cosign-release-key")
-    assert kwargs["org"] == "autonomy" and kwargs["vault_group_id"] == GROUP
+    assert kwargs["org"] == "autonomy" and kwargs["vault_group_id"] == PRIVATE_GROUP
     assert kwargs["vault_policy_class_id"] is None     # the audience's class, not personal-root
 
 
@@ -1056,7 +1074,7 @@ def test_a_deposit_to_an_audience_with_no_secured_layer_is_a_409_with_the_remedy
     from tools.vault.key_sealer import VaultSealerNotReady
 
     approvals, bridge, _world = central_runtime
-    _fold_with_release(monkeypatch)
+    _in_release(monkeypatch)
 
     def no_layer(*a, **k):
         raise VaultSealerNotReady(_NO_LAYER)
@@ -1107,9 +1125,6 @@ def test_a_central_deposit_stores_the_definitions_access_on_the_secret(
 # in tools/vault/tests/test_private_group_content.py.
 
 
-PRIVATE_GROUP = "7" * 64
-
-
 def _private_view(monkeypatch, *, definition=None, row=None):
     from types import SimpleNamespace
 
@@ -1118,6 +1133,7 @@ def _private_view(monkeypatch, *, definition=None, row=None):
                                                                visibility="private"))})
     view = SimpleNamespace(seams=lambda: (fold, None, None))
     monkeypatch.setattr(settings_ops, "private_view", lambda org: view)
+    monkeypatch.setattr(central, "organization_fold", lambda org: fold)
 
     def read_private(org, set_id, key, group_id=None):
         if set_id == DEFINITION_SET_ID and definition is not None and key == definition[0]:

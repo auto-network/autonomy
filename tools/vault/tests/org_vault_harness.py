@@ -381,16 +381,33 @@ class LifecycleOrg(World):
         finally:
             conn.close()
 
-    def charter(self, author, name, members) -> str:
-        # Public placement, retired by B10: this harness syncs into the
-        # organization's LedgerStore, which refuses a private charter.
-        from tools.dashboard.tests._member_removal_kit import public_charter
-
-        charter = public_charter(author, name, [author.public_hex],
-                                 [m.public_hex for m in members], _HLC0)
+    def charter_retired(self, author, members) -> str:
+        """A PUBLIC charter by *author* on the organization ledger: residue of
+        the retired public placement (graph://912cc9da-fb3 §2g). Returns its
+        group id."""
+        charter = retired_public_charter(author, "legacy-public", members)
         self.sim.emit(author, _groups.ledger_payload(charter))
         self.sync()
         return charter.group_id
+
+    def write_residue(self, author, key, value, members) -> str:
+        """The residue of the retired public placement, as it lies on every
+        replica: a public charter (:meth:`charter_retired`) and an
+        organization-store row *key* (written by the acting member) whose
+        locator names that group's content domain. Returns the public
+        group's id."""
+        group_id = self.charter_retired(author, members)
+        self.write_audited(key, value)
+        locator = self.locator(ORG_VAULT_AUDITED_SET_ID, key)
+        foreign = with_domain(locator, _groups.group_content_domain_id(self.gen, group_id))
+        conn = _sqlite3.connect(org_ledger_db_path(ORG))
+        try:
+            conn.execute("UPDATE settings SET payload=? WHERE set_id=? AND key=?",
+                         (_json.dumps(foreign), ORG_VAULT_AUDITED_SET_ID, key))
+            conn.commit()
+        finally:
+            conn.close()
+        return group_id
 
     def sync(self):
         """Append every ledger event the organization's store does not hold."""
@@ -712,6 +729,28 @@ class LifecycleOrg(World):
             return None
 
 
+def retired_public_charter(author, name, members):
+    """A PUBLIC charter by *author* (admin) of *members*: the form chartered
+    before public placement was retired (graph://912cc9da-fb3 §2g), which
+    stays on the organization ledger as residue."""
+    from tools.dashboard.tests._member_removal_kit import retired_public_charter as charter
+
+    return charter(author, name, [author.public_hex], [m.public_hex for m in members], _HLC0)
+
+
+def with_domain(locator: str, domain_id: str) -> str:
+    """*locator* re-encoded naming *domain_id*."""
+    import base64
+
+    from tools.vault.storage_object import LOCATOR_PREFIX
+
+    data = {**parse_locator(locator), "domain_id": domain_id}
+    encoded = base64.urlsafe_b64encode(_json.dumps(data).encode()).decode().rstrip("=")
+    forged = LOCATOR_PREFIX + encoded
+    assert parse_locator(forged)["domain_id"] == domain_id
+    return forged
+
+
 def _refused(call, *args, **kwargs):
     """The refusal's reason: the write API's signer reason, or ``"storage"``
     when the storage layer refuses to seal into a domain the author is not a
@@ -765,46 +804,35 @@ def _root_factor_churn(org, persona, locator, value):
 
 def run_lifecycle(org: LifecycleOrg) -> dict:
     """The one scenario (graph://52d41773-fb9 §8; bead auto-r2lpw.13): O
-    founds the organization and is its owner, never in the group; members A,
-    B, C. Each assertion names its Appendix A row. Returns the cast, for a
-    layer's own checks."""
+    founds the organization and is its owner; members A, B, C. Each
+    assertion names its Appendix A row. A secret group's rows live inside the
+    group (graph://912cc9da-fb3 §2b), so its rows of the table are
+    :func:`run_private_group`'s. Returns the cast, for a layer's own checks."""
     o = org.founder
     a, b = org.admit(), org.admit()
     org.act_as(a)
-    group = org.charter(a, "pair", [a, b])
 
-    # S1, S2: A's first secured deposits mint each audience's first
+    # S1, S2: A's first secured deposit mints the organization's first
     # generation in A's browser, wrapped exactly to its members: O, the
     # founder, publishes a recipient like every current member (auto-j7zm6).
     org.ensure_generation(org.gen)
-    org.ensure_generation(group)
     assert org.wraps(org.gen) == {o.public_hex, a.public_hex, b.public_hex}
-    assert org.wraps(group) == {a.public_hex, b.public_hex}
 
     # A writes every kind of secret (rows 3, 8): audited and secured for the
-    # organization, audited and secured for the group, and a personal one.
+    # organization, and a personal one.
     org.write_audited("org.audited", "o-1")
     org.write_secured("org.secured", "s-1")
-    org.write_audited("pair.audited", "ga-1", group)
-    org.write_secured("pair.secured", "gs-1", group)
     org.write_personal(a, "a.personal", "p-1")
     loc = {k: org.locator(s, k) for s, k in (
-        (ORG_VAULT_AUDITED_SET_ID, "org.audited"), (ORG_VAULT_SECURED_SET_ID, "org.secured"),
-        (ORG_VAULT_AUDITED_SET_ID, "pair.audited"), (ORG_VAULT_SECURED_SET_ID, "pair.secured"))}
+        (ORG_VAULT_AUDITED_SET_ID, "org.audited"), (ORG_VAULT_SECURED_SET_ID, "org.secured"))}
 
     def personal_unaffected():                                 # row 9, at every step
         assert org.reads_personal(a, "a.personal") == "p-1"
 
     # M1, S4: each member opens what its audiences hold, with its own factor.
-    for m in (a, b):
+    for m in (o, a, b):
         assert org.opens_audited(m, loc["org.audited"]) == "o-1"
         assert org.opens_secured(m, loc["org.secured"]) == "s-1"
-        assert org.opens_audited(m, loc["pair.audited"]) == "ga-1"
-        assert org.opens_secured(m, loc["pair.secured"]) == "gs-1"
-    assert org.opens_audited(o, loc["org.audited"]) == "o-1"
-    assert org.opens_secured(o, loc["org.secured"]) == "s-1"
-    assert org.opens_audited(o, loc["pair.audited"]) is None          # O is not in the group
-    assert org.opens_secured(o, loc["pair.secured"]) is None
     personal_unaffected()
 
     # S7: A's root factors change; A still opens, and the revoked one opens nothing.
@@ -816,22 +844,9 @@ def run_lifecycle(org: LifecycleOrg) -> dict:
     org.act_as(a)
     assert org.provision() >= 1
     org.reconcile()
-    assert c.public_hex in org.wraps(org.gen) and c.public_hex not in org.wraps(group)
+    assert c.public_hex in org.wraps(org.gen)
     assert org.opens_audited(c, loc["org.audited"]) == "o-1"
     assert org.opens_secured(c, loc["org.secured"]) == "s-1"
-    # S9: C, a current member outside the group, opens nothing of the group's
-    # and cannot write to it (row 11, A3). Re-addressed to the organization,
-    # the seal succeeds and the write API refuses by the held row's audience;
-    # sealed into the group's own domain, storage refuses C first.
-    assert org.opens_audited(c, loc["pair.audited"]) is None
-    assert org.opens_secured(c, loc["pair.secured"]) is None
-    org.act_as(c)
-    not_member = _authority.REFUSED_NOT_AUDIENCE
-    assert _refused(org.write_audited, "pair.audited", "c-1") == not_member
-    assert _refused(org.write_secured, "pair.secured", "c-1") == not_member
-    assert _refused(org.write_secured, "pair.secured", "c-1", group) == "storage"
-    assert _refused(org.write_audited, "pair.new", "c-1", group) == "storage"
-    assert org.opens_audited(b, org.locator(ORG_VAULT_AUDITED_SET_ID, "pair.audited")) == "ga-1"
     personal_unaffected()
 
     # M3: A seals more; the newcomer reads it.
@@ -859,13 +874,13 @@ def run_lifecycle(org: LifecycleOrg) -> dict:
 
     # Remove B (rows 12, 13). C's dashboard is unlocked now, before anything
     # is written after the removal (M12 below).
-    before = {aud: org.newest_generation(aud) for aud in (org.gen, group)}
-    kept = {aud: _layer.current_class(ORG, aud) for aud in (org.gen, group)}   # what B could keep
+    before = {org.gen: org.newest_generation(org.gen)}
+    kept = {org.gen: _layer.current_class(ORG, org.gen)}   # what B could keep
     org.remove(b)
     org.unlock(c)
     org.act_as(a)
     org.reconcile()
-    assert b.public_hex not in org.wraps(org.gen) | org.wraps(group)
+    assert b.public_hex not in org.wraps(org.gen)
     # Removal is future-only (§5.6): the generations B held are not rewritten,
     # so they still wrap B; only the new ones exclude B.
     for aud, gen_id in before.items():
@@ -875,9 +890,6 @@ def run_lifecycle(org: LifecycleOrg) -> dict:
     assert all(org.newest_generation(aud) != gen_id for aud, gen_id in before.items())
     org.write_audited("org.audited", "o-1b")
     org.write_secured("org.secured", "s-1b")
-    org.write_audited("pair.audited", "ga-1b", group)
-    org.write_secured("pair.secured", "gs-1b", group)
-    org.write_secured("pair.new", "gn-1", group)
     # M12: C, on its own dashboard unlocked before A's writes, writes at the
     # same time. Each dashboard mints the organization's next storage
     # generation without seeing the other's; every current member reads both
@@ -891,10 +903,8 @@ def run_lifecycle(org: LifecycleOrg) -> dict:
         assert all(org.opens_audited(m, at) == value for m in (o, a, c)), value
         assert org.opens_audited(b, at) is None, value
     after = {k: org.locator(s, k) for s, k in (
-        (ORG_VAULT_AUDITED_SET_ID, "org.audited"), (ORG_VAULT_SECURED_SET_ID, "org.secured"),
-        (ORG_VAULT_AUDITED_SET_ID, "pair.audited"), (ORG_VAULT_SECURED_SET_ID, "pair.secured"),
-        (ORG_VAULT_SECURED_SET_ID, "pair.new"))}
-    secured = {"org.secured", "pair.secured", "pair.new"}
+        (ORG_VAULT_AUDITED_SET_ID, "org.audited"), (ORG_VAULT_SECURED_SET_ID, "org.secured"))}
+    secured = {"org.secured"}
     # M4, M5, S6, S9: B opens no resealed or new revision; A opens all.
     for name, at in after.items():
         opens = org.opens_secured if name in secured else org.opens_audited
@@ -909,25 +919,19 @@ def run_lifecycle(org: LifecycleOrg) -> dict:
         assert org.opens_secured(b, after[name], storage_of=a) is None, name
     # S6: the class B held before its removal, with every wrap it had, opens no
     # secured revision sealed after it: those are sealed to the new generation.
-    for name, aud in (("org.secured", org.gen), ("pair.secured", group), ("pair.new", group)):
-        assert org.opens_secured(b, after[name], storage_of=a, record=kept[aud]) is None, name
+    assert org.opens_secured(b, after["org.secured"], storage_of=a, record=kept[org.gen]) is None
     # M6, row 14: B's storage keys for what was sealed before the removal are
     # not revoked, so the earlier audited revision still opens for B.
     assert org.opens_audited(b, loc["org.audited"]) == "o-1"
-    # S9, A3: removed B, on its own dashboard with the group keys it kept,
-    # cannot write into the group: storage refuses an author who is not a member.
-    org.act_as(b)
-    assert _refused(org.write_audited, "pair.by-b", "b-1", group) == "storage"
     personal_unaffected()
 
-    # Re-admit B (row 15, M8): B is back in the group (its events still name
-    # B), and after provisioning and the browser's extension, opens
-    # everything, including what was sealed while B was away.
+    # Re-admit B (row 15, M8): after provisioning and the browser's
+    # extension, B opens everything, including what was sealed while B was away.
     org.readmit(b)
     org.act_as(a)
     assert org.provision() >= 1
     org.reconcile()
-    assert b.public_hex in org.wraps(group)
+    assert b.public_hex in org.wraps(org.gen)
     for name, at in after.items():
         opens = org.opens_secured if name in secured else org.opens_audited
         assert opens(b, at) is not None, name
@@ -936,30 +940,12 @@ def run_lifecycle(org: LifecycleOrg) -> dict:
     # Row 16 / M9 (B rotates its member credential and re-wraps) waits for
     # auto-biqme, by the coordinator's ruling of 2026-11-01.
 
-    # Remove A and B: the group is orphaned (row 17, M11, S11). A non-owner
-    # cannot delete its secrets; O, the founder and owner outside the group, can.
-    org.remove(a)
-    org.remove(b)
-    assert _groups.group_orphaned(org.fold(), group)
-    rows = {k: _ops._existing_base_id(s, 1, k, ORG) for s, k in (
-        (ORG_VAULT_AUDITED_SET_ID, "pair.audited"), (ORG_VAULT_SECURED_SET_ID, "pair.secured"),
-        (ORG_VAULT_SECURED_SET_ID, "pair.new"))}
-    org.act_as(c)
-    assert _refused(_ops.remove_setting, rows["pair.audited"], org=ORG) \
-        == _authority.REFUSED_ORPHAN_NOT_OWNER
-    org.act_as(o)
-    for row_id in rows.values():
-        _ops.remove_setting(row_id, org=ORG)
-    assert all(org.locator(s, k) is None for s, k in (
-        (ORG_VAULT_AUDITED_SET_ID, "pair.audited"), (ORG_VAULT_SECURED_SET_ID, "pair.secured")))
-    personal_unaffected()
-
     # S10, dashboard side: across every browser ceremony above, no request
     # the dashboard received carried a root seed, an anchor seed, a recipient
     # private key, a KEM private key or a class key.
     assert any(path.endswith("/generation") for path, _body in org.bodies)
     assert org.custody_violations() == []
-    return {"o": o, "a": a, "b": b, "c": c, "group": group}
+    return {"o": o, "a": a, "b": b, "c": c}
 
 
 def run_private_group(org: LifecycleOrg) -> dict:

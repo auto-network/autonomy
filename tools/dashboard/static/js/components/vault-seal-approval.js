@@ -53,9 +53,9 @@ export async function depositWithSignature(url, body, openRoot) {
         // A group add wraps the newcomer into the group's secured layer in the
         // same unlock (auto-189ri, §7.2 flow 9); else a member's next unlock.
         await layer.reconcileAudiences({ seed, org: group.org }).catch(() => null);
-      } else if (group.op === 'remove' && group.visibility === 'private') {
-        // A private group's remove cycles its secured layer and adopts the
-        // departed member's secured rows in the same unlock (auto-99oc2).
+      } else if (group.op === 'remove') {
+        // A remove cycles the group's secured layer and adopts the departed
+        // member's secured rows in the same unlock (auto-99oc2).
         await layer.cycleAudience({ seed, org: group.org, audienceId: group.group_id });
         await layer.adoptSecuredRows({ seed, org: group.org });
       }

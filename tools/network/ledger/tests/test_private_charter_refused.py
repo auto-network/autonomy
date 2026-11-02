@@ -2,7 +2,10 @@
 
 Design of record graph://912cc9da-fb3 §2a: a private group's log never
 enters the replicated ledger, so a misrouted write cannot leak the group to
-the organization. Refused before the row is written, so nothing replicates."""
+the organization. Refused before the row is written, so nothing replicates.
+A public charter -- residue of the retired public placement (§2g) --
+still appends, so every replica keeps its hash-linked history, and the fold
+treats it as inert."""
 
 from __future__ import annotations
 
@@ -13,6 +16,7 @@ import pytest
 from tools.network.idkit import KeyPair
 from tools.network.ledger import HLC, LedgerStore, make_event
 from tools.network.ledger.errors import SchemaError
+from tools.network.ledger.fold import R_GROUP_PUBLIC_RETIRED
 from tools.network.ledger.testkit import OrgSim
 from tools.network.storagekit import groups
 
@@ -30,7 +34,7 @@ def _charter_event(sim, store, author, charter):
                       HLC(sim.next_ts()))
 
 
-def test_a_private_charter_is_refused_and_a_public_one_appends(tmp_path):
+def test_a_private_charter_is_refused_and_a_public_one_appends_inert(tmp_path):
     sim = OrgSim("acme")
     store = LedgerStore(tmp_path / "acme.db")
     store.append(sim.genesis)
@@ -48,5 +52,10 @@ def test_a_private_charter_is_refused_and_a_public_one_appends(tmp_path):
     unsigned = dataclasses.replace(private, visibility="public", signature="")
     public = dataclasses.replace(
         unsigned, signature=author.sign(unsigned.signing_input()).hex())
-    assert store.append(_charter_event(sim, store, author, public)) in store
+    public_id = store.append(_charter_event(sim, store, author, public))
+    assert public_id in store
     assert _event_rows(store) == rows + 1
+    fold = store.fold()
+    assert fold.valid[public_id] is False
+    assert fold.reasons[public_id] == R_GROUP_PUBLIC_RETIRED
+    assert public.group_id not in fold.groups

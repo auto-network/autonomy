@@ -52,7 +52,7 @@ def test_a_private_charter_row_is_refused_and_the_rest_lands(tmp_path):
 
         held = _keys(b_db)
         assert misrouted not in held
-        assert public_id in held, "a public charter still replicates until B10"
+        assert public_id in held, "a public charter is residue every replica keeps"
         assert held == {e.event_id for e in sim.ledger.events()} - {misrouted}
         assert PRIVATE_GROUP_CHARTER_REASON in {reason for reason, _ in _quarantine(b_db)}
     finally:

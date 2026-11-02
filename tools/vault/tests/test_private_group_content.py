@@ -308,6 +308,35 @@ def test_a_definition_lives_inside_the_group_and_names_it_as_its_audience(org):
     assert read_definition(ORG, "cosign-release-key") is None
 
 
+def test_a_definition_naming_a_retired_public_group_is_moved_into_its_private_group(org):
+    """An organization definition whose audience names a retired public group
+    (Blindhash's, chartered before D1) is read as before and names no group,
+    so a deposit for it resolves nothing. Once a private group of that name
+    is chartered the name resolves to it, and the definition moves into it
+    with a plain remove and add."""
+    from tools.dashboard.vault_seal_central import member_fold
+    from tools.network.storagekit.errors import StorageError
+    from tools.network.storagekit.groups import resolve_group
+
+    a, b = org.admit(), org.admit()
+    org.act_as(a)
+    org.charter_retired(a, [a, b])
+    settings_ops.write_by_key(DEFINITION_SET_ID, 1, "fleet-ssh-key",
+                              {**_DEFINITION, "audience": "legacy-public"}, org=ORG)
+    assert read_definition(ORG, "fleet-ssh-key")["audience"] == "legacy-public"
+    with pytest.raises(StorageError, match="no secret group"):
+        resolve_group(member_fold(ORG), "legacy-public")
+
+    charter = org.charter_private(a, "legacy-public", [a, b])
+    assert resolve_group(member_fold(ORG), "legacy-public") == charter.group_id
+    [held] = settings_ops.read_set(DEFINITION_SET_ID, org=ORG, peers=[],
+                                   key_equals="fleet-ssh-key").members
+    settings_ops.remove_setting(held.id, org=ORG)
+    settings_ops.write_by_key(DEFINITION_SET_ID, 1, "fleet-ssh-key", _DEFINITION, org=ORG,
+                              vault_group_id=charter.group_id)
+    assert read_definition(ORG, "fleet-ssh-key")["audience"] == charter.group_id
+
+
 def test_a_name_defined_in_the_organization_and_a_group_is_ambiguous(org):
     """R-d: the same definition name in the organization and a private group
     is refused, as --to refuses an ambiguous group name."""

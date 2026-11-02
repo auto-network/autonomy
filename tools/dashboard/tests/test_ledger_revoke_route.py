@@ -21,7 +21,7 @@ from tools.network.ledger import store as ledger_store_module
 from tools.network.ledger.store import LedgerStore
 from tools.dashboard.tests._member_removal_kit import (
     admit,
-    charter_group,
+    private_charter_event,
     group_event_count,
 )
 
@@ -133,14 +133,19 @@ def test_non_invite_non_member_targets_are_refused(founded):
 
 def test_owner_removes_member_and_every_group_fold_drops_them(founded):
     """The revoke of a member's claim removes them from the roster, and so
-    from every secret group's fold ∩ roster, with no group event written."""
+    from every secret group's fold ∩ roster -- folded over the private
+    group's events, as a member's view holds them -- with no group event
+    written."""
+    from tools.network.ledger import fold as fold_ledger
+    from tools.network.storagekit.private_log import augmented_ledger
+
     store, record, founder, _invite_id = founded
     bob = derive_persona(OTHER_SEED, record.genesis_id)
     bob_claim = admit(store, founder, bob, NOW_MS + 2_000)
-    group_id = charter_group(
+    charter, group_id = private_charter_event(
         store, founder, [founder.public_hex, bob.public_hex], NOW_MS + 3_000,
     )
-    assert store.fold().group_members(group_id) == {
+    assert fold_ledger(augmented_ledger(store.ledger, [charter])).group_members(group_id) == {
         founder.public_hex, bob.public_hex,
     }
     groups_before = group_event_count(store)
@@ -153,7 +158,8 @@ def test_owner_removes_member_and_every_group_fold_drops_them(founded):
     with LedgerStore(store.path) as fresh:
         fold = fresh.fold()
         assert bob.public_hex not in fold.members
-        assert fold.group_members(group_id) == {founder.public_hex}
+        augmented = fold_ledger(augmented_ledger(fresh.ledger, [charter]))
+        assert augmented.group_members(group_id) == {founder.public_hex}
         assert group_event_count(fresh) == groups_before, "no group event"
         revoke = fresh.get(response.json()["revoke_id"])
         assert revoke.payload == {

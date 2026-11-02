@@ -586,32 +586,27 @@ async def _group_deposit(frozen: dict, body) -> JSONResponse:
 
     ``{}`` returns what the browser signs: the frozen event and the
     organization's genesis id, from which it derives the persona after a root
-    unlock, and for a private group the parents its event cites.
+    unlock, and the parents its event cites.
     ``{"event"}`` is the ledger event it signed, carrying the signed groups
     record: it must be exactly the frozen request, and the fold decides
-    authority before it is kept. A private group's event is sealed into the
-    envelope pool and never touches the ledger (graph://912cc9da-fb3 §2a); a
-    public group's (until B10) is appended to the ledger. A group add then
-    provisions the newcomer through the one provisioning call; a private
-    group's remove adopts the departed signer's rows (§2c).
+    authority before it is kept. Every group is private: its event is sealed
+    into the envelope pool and never touches the ledger (graph://912cc9da-fb3
+    §2a). A group add then provisions the newcomer through the one
+    provisioning call; a remove adopts the departed signer's rows (§2c).
     """
     from tools.dashboard import vault_seal_central
-    from tools.dashboard.network_routes import append_client_signed_event
     from tools.network.ledger import Event, LedgerError
 
-    private = frozen.get("visibility") == "private"
     if body == {}:
         try:
             genesis_id = vault_seal_central.organization_fold(frozen["org"]).genesis_id
         except Exception as exc:  # noqa: BLE001 — the planner's own refusal text
             return JSONResponse({"error": str(exc)}, status_code=404)
-        reply = {**frozen, "genesis_id": genesis_id}
-        if private:
-            view = settings_ops.private_view(frozen["org"])
-            if view is None:
-                return JSONResponse({"error": _NO_PRIVATE_VIEW}, status_code=409)
-            reply["parents"] = await asyncio.to_thread(view.event_parents,
-                                                       frozen.get("group_id"))
+        view = settings_ops.private_view(frozen["org"])
+        if view is None:
+            return JSONResponse({"error": _NO_PRIVATE_VIEW}, status_code=409)
+        reply = {**frozen, "genesis_id": genesis_id,
+                 "parents": await asyncio.to_thread(view.event_parents, frozen.get("group_id"))}
         return JSONResponse({"sign_group": reply}, status_code=202)
     if not isinstance(body, dict) or set(body) != {"event"} or not isinstance(body["event"], str):
         return JSONResponse({"error": "a group event deposit carries only event"}, status_code=400)
@@ -624,11 +619,7 @@ async def _group_deposit(frozen: dict, body) -> JSONResponse:
         return JSONResponse({"error": "the signed event is not this request's group event"},
                             status_code=400)
     try:
-        if private:
-            outcome = await asyncio.to_thread(_seal_private_group_event, frozen, event)
-        else:
-            outcome = await asyncio.to_thread(
-                append_client_signed_event, frozen["org"], event, label=f"group {frozen['op']}")
+        outcome = await asyncio.to_thread(_seal_private_group_event, frozen, event)
     except (LedgerError, OSError) as exc:
         return JSONResponse({"error": f"could not append the group event: {exc}"}, status_code=400)
     if isinstance(outcome, JSONResponse):
@@ -637,7 +628,7 @@ async def _group_deposit(frozen: dict, body) -> JSONResponse:
 
     if frozen["op"] == "add":
         await asyncio.to_thread(provision_organization_members, frozen["org"])
-    elif frozen["op"] == "remove" and private:
+    elif frozen["op"] == "remove":
         # The departed member's audited rows this dashboard accepted before
         # are resealed now, not only at the next sign-in (auto-99oc2).
         await asyncio.to_thread(adopt_private_rows, frozen["org"])
@@ -1206,91 +1197,6 @@ async def share_vault_credential(request: Request):
     })
 
 
-async def legacy_reseal(request: Request):
-    """POST /api/vault/legacy-reseal {name, to}: move one AUDITED organization
-    secret still sealed to a retired PUBLIC group into a private group, then
-    delete the public row (B9 auto-cyi5p, graph://912cc9da-fb3 §2g steps 3-4).
-
-    The one explicit legacy read of coordinator ruling Q2 (a): organization
-    reads ignore the public group's row, so this route alone opens it. The
-    operator only (their host terminal or dashboard naming the org); the
-    value is opened and sealed again inside the dashboard, never returned.
-    B10 (auto-ty0e5) deletes this route."""
-    if (denied := api_auth.require_authenticated_api_caller(request)) is not None:
-        return denied
-    from tools.dashboard import vault_seal_central
-    from tools.network.storagekit import groups
-    from tools.network.storagekit.errors import StorageError
-    from tools.vault.storage_object import parse_locator
-
-    principal = api_auth.principal_from_request(request)
-    try:
-        org = operator_org_for_request(request, principal)
-    except NamedOrgRefused as exc:
-        return JSONResponse({"error": str(exc)}, status_code=exc.status_code)
-    if org is None:
-        return JSONResponse({"error": "the operator names the organization (--org SLUG)"},
-                            status_code=403)
-    try:
-        body = await request.json()
-        name, to = body["name"], body["to"]
-    except (ValueError, KeyError, TypeError):
-        return JSONResponse({"error": "body must be {name, to}"}, status_code=400)
-    set_id = vault_seal_central.ORGANIZATION_TIER_SET["audited"]
-
-    try:
-        [source] = [m for m in settings_ops.read_set(
-            set_id, org=org, peers=[], key_equals=name, public_group_residue=True).members
-            if m.key == name] or [None]
-    except VaultError as exc:
-        return JSONResponse({"error": str(exc)}, status_code=400)
-    if source is None:
-        return JSONResponse(
-            {"error": f"no audited {org} secret named {name!r} is sealed to another audience"},
-            status_code=404)
-    locator = parse_locator(_stored_payload(org, source.id))
-    public = {groups.group_content_domain_id(locator["genesis_id"], gid)
-              for gid, view in vault_seal_central.organization_fold(org).groups.items()
-              if getattr(view.charter, "visibility", "public") == "public"}
-    if locator["domain_id"] not in public:
-        return JSONResponse(
-            {"error": f"{name!r} is not sealed to a public secret group"}, status_code=400)
-    if source.vault_error is not None:
-        return JSONResponse({"error": source.vault_error.message}, status_code=503)
-
-    try:
-        group_id = groups.resolve_group(vault_seal_central.member_fold(org), to)
-    except StorageError as exc:
-        return JSONResponse({"error": str(exc)}, status_code=400)
-    if settings_ops.private_writer_for(org, group_id) is None:
-        return JSONResponse(
-            {"error": f"{to!r} is not a private group this dashboard holds"},
-            status_code=400)
-
-    try:
-        settings_ops.write_by_key(set_id, source.stored_revision, name,
-                                  {"value": source.payload["value"]}, org=org,
-                                  vault_group_id=group_id, vault_access=source.vault_access)
-        settings_ops.remove_setting(source.id, org=org)
-    except settings_ops.SettingsSignerRefused as refused:
-        return _signer_refused_response(refused)
-    except (KeyError, TypeError, ValueError, VaultError) as exc:
-        return JSONResponse({"error": str(exc)}, status_code=400)
-    return JSONResponse({"ok": True, "key": name, "group_id": group_id,
-                         "removed": source.id}, status_code=201)
-
-
-def _stored_payload(org: str, setting_id: str):
-    """The stored payload (a locator) of one organization-store row."""
-    db = settings_ops._open_read(org)
-    try:
-        row = db.conn.execute("SELECT payload FROM settings WHERE id = ?",
-                              (setting_id,)).fetchone()
-    finally:
-        db.close()
-    return json.loads(row["payload"])
-
-
 async def change_vault_access(request: Request):
     """POST /api/vault/access/{name}  {"access": "dashboard"|"session"|"all"}
 
@@ -1823,7 +1729,6 @@ ROUTES = [
     Route("/api/identity/vault-settings", seal_personal_setting, methods=["POST"]),
     Route("/api/vault/deposit/{approval_id}", deposit_vault_secret, methods=["POST"]),
     Route("/api/vault/org-seal", seal_org_setting, methods=["POST"]),
-    Route("/api/vault/legacy-reseal", legacy_reseal, methods=["POST"]),
     Route(
         "/api/vault/credential/{set_id}/{name}",
         remove_vault_credential,

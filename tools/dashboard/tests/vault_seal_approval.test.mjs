@@ -196,8 +196,7 @@ test('a secret-group request signs the group record and its ledger event in one 
   let unlocks=0;
   global.fetch=async(url,options)=>{
     const body=options?.body?JSON.parse(options.body):undefined;calls.push([url,options?.method||'GET',body]);
-    if(url.startsWith('/api/vault/deposit/'))return {ok:true,status:body.event?201:202,json:async()=>body.event?{event_id:eventId,op:'charter'}:{sign_group:{...group,genesis_id:genesis}}};
-    if(url==='/api/network/ledger/heads?org=acme')return {ok:true,status:200,json:async()=>({heads:['d'.repeat(64)]})};
+    if(url.startsWith('/api/vault/deposit/'))return {ok:true,status:body.event?201:202,json:async()=>body.event?{event_id:eventId,op:'charter'}:{sign_group:{...group,genesis_id:genesis,parents:['d'.repeat(64)]}}};
     if(url.endsWith('/approval-decision'))return {ok:true,status:200,json:async()=>({resolution:{outcome:body.outcome}})};
     if(url==='/api/attention/items/central-vault-seal-1')return {ok:true,status:200,json:async()=>({review:{application_result:{approved:true,execution:{ok:true,event_id:eventId}}}})};
     throw new Error('unexpected '+url);
@@ -238,8 +237,7 @@ test('a group add wraps the newcomer into the group\'s secured layer in the same
   const stored=[];
   global.fetch=async(url,options)=>{
     const body=options?.body?JSON.parse(options.body):undefined;calls.push([url,options?.method||'GET',body]);
-    if(url.startsWith('/api/vault/deposit/'))return {ok:true,status:body.event?201:202,json:async()=>body.event?{event_id:eventId,op:'add'}:{sign_group:{...frozen,genesis_id:genesis}}};
-    if(url==='/api/network/ledger/heads?org=acme')return {ok:true,status:200,json:async()=>({heads:['d'.repeat(64)]})};
+    if(url.startsWith('/api/vault/deposit/'))return {ok:true,status:body.event?201:202,json:async()=>body.event?{event_id:eventId,op:'add'}:{sign_group:{...frozen,genesis_id:genesis,parents:['d'.repeat(64)]}}};
     if(url==='/api/vault/secured-layer?org=acme')return {ok:true,status:200,json:async()=>({genesis_id:genesis,heads:['h1'],audiences:[{audience_id:group,
       members:[{persona,recipient:mine},newcomer],generations:[generation]}]})};
     if(url==='/api/identity/vault-anchors')return {ok:true,status:200,json:async()=>({org_persona_anchors:[anchor]})};
@@ -354,7 +352,6 @@ async function groupDeposit(frozen,{parents=[['1'.repeat(64)]],stale=0,layerFail
       if(stale-->0)return {ok:false,status:409,json:async()=>({error:'the organization or the group advanced; refresh and retry'})};
       return {ok:true,status:201,json:async()=>({event_id:'e'.repeat(64),op:frozen.op})};
     }
-    if(url==='/api/network/ledger/heads?org=acme')return {ok:true,status:200,json:async()=>({heads:['d'.repeat(64)]})};
     if(url==='/api/vault/secured-layer?org=acme')return layerFails?{ok:false,status:500,json:async()=>({error:'secured layer unavailable'})}
       :{ok:true,status:200,json:async()=>({genesis_id:genesis,heads:[],audiences:[]})};
     if(url==='/api/vault/private-adopt/acme')return adoptFails?{ok:false,status:500,json:async()=>({error:'adoption refused'})}
@@ -367,12 +364,11 @@ async function groupDeposit(frozen,{parents=[['1'.repeat(64)]],stale=0,layerFail
   return {result,events,unlocks,seed,after:calls.filter(([u])=>!u.startsWith('/api/vault/deposit/')).map(([u,m])=>m+' '+u)};
 }
 const PRIVATE_REMOVE={op:'remove',org:'acme',group_id:'9'.repeat(64),name:'Ops',subject:'b'.repeat(64),visibility:'private'};
-test('a private group event is signed private at the parents the sign step handed out, never the ledger heads (auto-99oc2)',async()=>{
-  const {events,after}=await groupDeposit({op:'charter',org:'acme',name:'Ops',description:'',admins:['a'.repeat(64)],members:[],visibility:'private'});
+test('a group event is signed private at the parents the sign step handed out (auto-99oc2)',async()=>{
+  const {events}=await groupDeposit({op:'charter',org:'acme',name:'Ops',description:'',admins:['a'.repeat(64)],members:[],visibility:'private'});
   assert.equal(events.length,1);
   assert.equal(events[0].payload.record.visibility,'private');
   assert.deepEqual(events[0].parents,['1'.repeat(64)]);
-  assert.ok(!after.some(c=>c.includes('/api/network/ledger/heads')),'no ledger heads read for a private group');
 });
 test('stale parents (409) are the error: one signature, nothing cycled or adopted (auto-99oc2)',async()=>{
   await assert.rejects(groupDeposit(PRIVATE_REMOVE,{stale:1}),/advanced/);
@@ -390,10 +386,6 @@ test('a private group remove whose secured-layer cycle fails is an error, not a 
 });
 test('a private group remove whose adoption fails is an error, not a success (auto-99oc2)',async()=>{
   await assert.rejects(groupDeposit(PRIVATE_REMOVE,{adoptFails:true}),/adoption refused/);
-});
-test('a public group remove neither cycles nor adopts (public path kept until B10)',async()=>{
-  const {after}=await groupDeposit({...PRIVATE_REMOVE,visibility:'public'},{parents:[undefined]});
-  assert.ok(!after.some(c=>c.includes('secured-layer')||c.includes('private-adopt')),after.join());
 });
 // ── the secret-group dialog (auto-13ed7): design c5fd4476, one test per state ──
 const JEREMY='a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1',ROWAN='9f2c41ab7d0e5c36b18a4f29e07d3c51a6b8e2f4d9c07a1b35e6f8d2c4a9b0e1',

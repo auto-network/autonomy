@@ -120,6 +120,9 @@ R_GROUP_AUTHOR_NOT_MEMBER = "group-author-not-member"
 R_GROUP_ADMIN_NOT_MEMBER = "group-admin-not-member"
 R_GROUP_UNKNOWN_CHARTER = "group-unknown-charter"
 R_GROUP_UNAUTHORIZED = "group-unauthorized"
+#: A public charter: residue of the retired public placement
+#: (graph://912cc9da-fb3 §2g), kept on the ledger and inert in the fold.
+R_GROUP_PUBLIC_RETIRED = "group-public-placement-retired"
 
 INVITE_LIVE = "live"
 INVITE_CLAIMED = "claimed"
@@ -1258,6 +1261,8 @@ class _Folder:
 
         groups = _groups()
         charter = groups.record_from_ledger_payload(event.payload)
+        if charter.visibility == "public":
+            return R_GROUP_PUBLIC_RETIRED
         try:
             groups.verify_charter(charter)
         except StorageError:

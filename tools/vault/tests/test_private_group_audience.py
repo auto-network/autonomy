@@ -4,8 +4,8 @@ Design of record graph://912cc9da-fb3 §2a/§2b, bead B1 (auto-cci5y): the
 REAL ``build_vault_sealer`` is handed a member's augmented ledger (public
 organization events plus the decrypted private group events,
 ``private_log.augmented_ledger``) and seals into the private group's storage
-domain exactly as it seals into a public group's — the generation, grant and
-lazy re-mint machinery is unchanged. A non-member's dashboard holds only the
+domain exactly as it seals into the organization's — the generation, grant
+and lazy re-mint machinery is unchanged. A non-member's dashboard holds only the
 public ledger and does not see the group at all.
 
 Two re-mints are exercised here: an organization removal cascades into the
@@ -162,3 +162,29 @@ def test_a_private_group_removal_remints_on_the_next_write(org):
     assert org.reads(loc1, org.bob) == {"value": "token-v1"}, "future-only"
     assert org.reads(loc2, org.bob) is None
     assert org.reads(loc2, org.alice) == {"value": "token-v2"}
+
+
+def test_a_recharter_by_a_non_member_is_another_group(org):
+    """The hijack reproduction (operator 2026-10-28: a class must not be
+    hijacked by a non-member). Carol, an organization member outside the
+    group {Alice, Bob}, charters a copy of it naming herself. The copy is
+    another group, in Carol's view only; the original keeps its members and
+    its secret, and Carol opens nothing of it."""
+    loc = org.seal("g-1", "token-v1")
+    carol = org.view_of(org.carol)
+    copy = create_charter(org.carol, org.charter.name, [org.carol.public_hex],
+                          [org.carol.public_hex], HLC0)
+    carol.emit_event(make_event(
+        org.carol, ledger_payload(copy), set(org.world.sim.ledger.heads()),
+        HLC(org.world.sim.next_ts())), org.carol)
+
+    assert copy.group_id != org.charter.group_id
+    carol.refresh()
+    assert carol.seams()[0].group_members(copy.group_id) == {org.carol.public_hex}
+    assert org.charter.group_id not in carol.seams()[0].groups
+    alice = org.view_of(org.alice).seams()[0]
+    assert copy.group_id not in alice.groups
+    assert alice.group_members(org.charter.group_id) == {org.alice.public_hex,
+                                                         org.bob.public_hex}
+    assert org.reads(loc, org.carol) is None
+    assert org.reads(loc, org.bob) == {"value": "token-v1"}

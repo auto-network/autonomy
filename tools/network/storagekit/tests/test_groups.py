@@ -42,7 +42,10 @@ from tools.network.storagekit.groups import (
     ledger_payload,
     make_group_event,
     replay_group,
+    verify_charter,
 )
+from tools.network.ledger.fold import R_GROUP_PUBLIC_RETIRED
+from tools.network.storagekit.errors import MalformedRecordError
 from tools.network.storagekit.tests.conftest import World
 
 HLC0 = (1_800_000_000_000, 0)
@@ -216,6 +219,42 @@ def test_an_event_naming_no_chartered_group_is_invalid():
     fold = world.fold()
     assert fold.reasons[event_id] == "group-unknown-charter"
     assert unpublished.group_id not in fold.groups
+
+
+def _signed_public(author: KeyPair, charter):
+    """*charter* as the retired public placement signed it (graph://912cc9da-fb3 §2g)."""
+    unsigned = dataclasses.replace(charter, visibility="public", signature="")
+    return dataclasses.replace(unsigned, signature=author.sign(unsigned.signing_input()).hex())
+
+
+def test_a_public_charter_is_inert_and_its_events_name_no_group():
+    """Public placement is retired (D1): a member's correctly signed public
+    charter on the ledger is residue the fold marks invalid with its named
+    reason, so it is no group and an add naming it names no chartered group.
+    A private charter beside it in the same ledger is a group."""
+    world = World(member_count=2)
+    alice, bob = _pub(world, 0), _pub(world, 1)
+    author = world.member(0)
+    public = _signed_public(author, create_charter(author, "release", [alice], [alice], HLC0))
+    public_id = world.sim.emit(author, ledger_payload(public))
+    add_id = _change(world, author, public, "add", bob)
+    private, _ = _charter(world, author, [alice], [alice, bob], name="release")
+
+    fold = world.fold()
+    assert fold.reasons[public_id] == R_GROUP_PUBLIC_RETIRED
+    assert fold.reasons[add_id] == "group-unknown-charter"
+    assert set(fold.groups) == {private.group_id}
+    assert fold.group_members(private.group_id) == {alice, bob}
+
+
+def test_verify_charter_refuses_a_signed_public_charter():
+    author = KeyPair.generate()
+    public = _signed_public(author, create_charter(
+        author, "release", [author.public_hex], [author.public_hex], HLC0))
+    with pytest.raises(MalformedRecordError):
+        verify_charter(public)
+    verify_charter(create_charter(author, "release", [author.public_hex],
+                                  [author.public_hex], HLC0))
 
 
 def test_an_outsiders_charter_is_invalid():
