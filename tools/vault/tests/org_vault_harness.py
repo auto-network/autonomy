@@ -1000,7 +1000,8 @@ def run_private_group(org: LifecycleOrg) -> dict:
     # no such audience, and C cannot write to it (decision 7).
     org.act_as(c)
     assert group not in org.view.seams()[0].groups
-    assert group not in {x["audience_id"] for x in _layer.audience_state(ORG, org.view)["audiences"]}
+    assert group not in {x["audience_id"] for x in _layer.audience_state(
+        ORG, org.view, viewer=org._author.public_hex)["audiences"]}
     try:
         org.write_audited("pair.by-c", "c-1", group=group)
         raise AssertionError("a non-member wrote into the group")
@@ -1051,3 +1052,211 @@ def run_private_group(org: LifecycleOrg) -> dict:
     assert any(path.endswith("/generation") for path, _body in org.bodies)
     assert org.custody_violations() == []
     return {"o": o, "a": a, "b": b, "c": c, "group": group}
+
+
+# -- B7: what a machine outside the group holds (auto-zatod) ------------------------
+
+
+def review_tokens(org: LifecycleOrg, member, group: str, *, workspaces=(), secrets=(),
+                  personas=()) -> dict:
+    """Every string that would name private *group*, read from *member*'s own
+    view (only a member can): its name, description, id, storage domain,
+    epochs, private events, storage states and content objects; the ids of
+    its *workspaces*; its *secrets* and definitions; and its members'
+    *personas* with their organization KEM key ids and class recipients
+    (``private_group_review`` token kinds)."""
+    from tools.network.storagekit.groups import group_content_domain_id
+    from tools.vault.private_domain import record_from_ledger_payload
+
+    org.act_as(member)
+    view = org.view
+    view.refresh()
+    frontier = view.seams()[0]
+    charter = frontier.groups[group].charter
+    domain = group_content_domain_id(org.gen, group)
+    own = [eid for eid, e in view.events.items()
+           if record_from_ledger_payload(e.payload).charter_id == group]
+    states = [sid for sid, d in view.key_control.states.items() if d.domain_id == domain]
+    objects = {x for pair in view._content_rows.values() for x in pair}
+    epochs = {eid for reader in view.readers.values() for eid in reader.statements}
+    tokens = {
+        "group": sorted({charter.name, group, domain, *own, *states, *objects, *epochs}
+                        | ({charter.description} if charter.description else set())),
+        "workspace": sorted(workspaces),
+        "secret": sorted(secrets),
+        "persona": [],
+    }
+    for persona in personas:
+        p = org.principals[persona.public_hex]
+        credential = p["credential"]
+        kem_key_id = credential["kem_key_id"] if isinstance(credential, dict) \
+            else credential.kem_key_id
+        tokens["persona"] += [persona.public_hex, kem_key_id,
+                              org_persona_class_recipient(p["anchor_seed"])[1]]
+    return tokens
+
+
+def non_member_replica(org: LifecycleOrg, out_dir) -> dict:
+    """What a machine outside the group receives and keeps: the sync payload
+    the organization's store serves a joining peer (``encode_snapshot``,
+    captured to a file), that payload materialized by the REAL fleet ingest
+    into a fresh organization store (the non-member's database), and a
+    ``sqlite .backup`` of that store, as ``backup-all.sh`` takes one."""
+    from tools.graph.db import GraphDB
+    from tools.network.fleet_sync.codec import decode_stream
+    from tools.network.fleet_sync.materialize import materialize
+    from tools.network.fleet_sync.snapshot import encode_snapshot
+
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    conn = _sqlite3.connect(org_ledger_db_path(ORG))
+    try:
+        payload = encode_snapshot(conn)
+    finally:
+        conn.close()
+    (out / "sync-payload.bin").write_bytes(payload)
+    root = out / "non-member"
+    root.mkdir(exist_ok=True)
+    replica = root / f"{ORG}.db"
+    GraphDB.create_org_db(ORG, path=replica, org_id=LIFECYCLE_ORG_UUID).close()
+    conn = _sqlite3.connect(replica)
+    try:
+        report = materialize(conn, decode_stream(payload))
+        conn.commit()
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        backup = _sqlite3.connect(out / "backup.db")
+        try:
+            conn.backup(backup)
+            backup.execute("PRAGMA journal_mode=DELETE")
+        finally:
+            backup.close()
+    finally:
+        conn.close()
+    return {"payload": out / "sync-payload.bin", "db": replica, "backup": out / "backup.db",
+            "report": report}
+
+
+def api_captures(org: LifecycleOrg, persona, out_dir) -> dict:
+    """Every route that enumerates organization, vault or group data, called
+    as *persona*'s own dashboard (the operator): ``{name: JSON}``, each also
+    written to *out_dir*."""
+    from starlette.applications import Starlette
+    from starlette.routing import Route
+    from starlette.testclient import TestClient
+
+    from tools.dashboard import api_auth, server, unlock_routes, vault_routes, vaulted_reads
+    from tools.dashboard.plugins.primers.entrypoints import api as primers
+    from tools.graph.schemas.vault_class_generation import CLASS_GENERATION_SET_ID
+    from tools.graph.schemas.vault_definition import SET_ID as DEFINITION_SET_ID
+    from tools.graph.schemas.workspace import WORKSPACE_SET_ID
+    from tools.network.storagekit.private_pool import PRIVATE_ENVELOPE_SET_ID as POOL_SET_ID
+
+    from agents import workspace_settings
+    from agents.workspace_settings import MOUNT_SET_ID
+
+    org.act_as(persona)
+    org._monkeypatch.setitem(unlock_routes._VAULT_CACHE, "cache", org.cache)
+    workspace_settings.invalidate_caches()
+    principal = api_auth.ApiPrincipal(api_auth.ApiPrincipalKind.OPERATOR_COOKIE, subject="operator")
+
+    class Stamp:
+        def __init__(self, app):
+            self.app = app
+
+        async def __call__(self, scope, receive, send):
+            if scope["type"] == "http":
+                scope.setdefault("state", {}).update(api_principal=principal,
+                                                     api_organization=ORG)
+            await self.app(scope, receive, send)
+
+    app = Starlette(routes=[
+        Route("/api/projects", server.api_projects), *primers.routes, *vault_routes.ROUTES,
+        Route("/api/graph/settings/{set_id}", vaulted_reads.guard_read(server.api_graph_settings_list)),
+        Route("/api/diag/settings/sets", server.api_diag_settings_sets),
+        Route("/api/vault/organizations", server.api_vault_organizations),
+    ])
+    client = TestClient(Stamp(app))
+    paths = {
+        "secured-layer": f"/api/vault/secured-layer?org={ORG}",
+        "audiences": f"/api/orgs/{ORG}/audiences",
+        "groups": f"/api/vault/groups?org={ORG}",
+        "projects": "/api/projects",
+        "primers-workspaces": "/api/primers/workspaces",
+        "diag-settings-sets": "/api/diag/settings/sets",
+        "vault-organizations": "/api/vault/organizations",
+    }
+    for set_id in (ORG_VAULT_AUDITED_SET_ID, ORG_VAULT_SECURED_SET_ID, DEFINITION_SET_ID,
+                   WORKSPACE_SET_ID, CLASS_GENERATION_SET_ID, POOL_SET_ID,
+                   "autonomy.org.ledger-event", MOUNT_SET_ID):
+        paths[f"settings-{set_id}"] = f"/api/graph/settings/{set_id}?org={ORG}"
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    captures = {}
+    for name, path in paths.items():
+        response = client.get(path, headers={"X-Graph-Org": ORG})
+        assert response.status_code == 200, (name, response.status_code, response.text[:300])
+        captures[name] = response.json()
+        (out / f"{name}.json").write_text(_json.dumps(captures[name], indent=1, sort_keys=True))
+    return captures
+
+
+def run_private_group_review(org: LifecycleOrg, out_dir) -> dict:
+    """B7 acceptance (graph://912cc9da-fb3 §4 B7): the private-group scenario
+    (charter, add, deposits, a group removal), then a group workspace with
+    its mount and a definition inside the group, then an ORGANIZATION
+    removal of a group member and the remaining member's next write. A
+    machine outside the group -- O, a member of the organization only --
+    receives the organization's sync payload; the review finds no token of
+    the group in that payload, in the store the real ingest builds from it,
+    or in a backup of that store, and O's dashboard routes show nothing of
+    the group. Returns the tokens, hits and captures."""
+    from tools.graph.schemas.vault_definition import SET_ID as DEFINITION_SET_ID
+    from tools.graph.schemas.workspace import WORKSPACE_SET_ID
+    from tools.vault import private_group_review as review
+
+    from agents.workspace_settings import MOUNT_SET_ID
+
+    cast = run_private_group(org)
+    o, a, b, c, group = cast["o"], cast["a"], cast["b"], cast["c"], cast["group"]
+    # The organization's own secret and workspace, beside the group's, so
+    # the non-member's routes have an organization section to show.
+    org.act_as(a)
+    org.write_audited("org.shared", "org-value")
+    _ops.write_by_key(WORKSPACE_SET_ID, 2, "org-workspace", {
+        "name": "Org workspace", "image": "autonomy-session-platform",
+        "env": {"T": f"credential:{ORG}:org.shared"}}, org=ORG)
+    _ops.write_by_key(WORKSPACE_SET_ID, 2, "pair-workspace", {
+        "name": "Pair workspace", "image": "autonomy-session-platform",
+        "env": {"T": f"credential:{ORG}:pair.audited"}}, org=ORG, vault_group_id=group)
+    _ops.write_by_key(MOUNT_SET_ID, 3, "pair-workspace:data", {
+        "container_path": "/data", "kind": "dir"}, org=ORG, vault_group_id=group)
+    _ops.write_by_key(DEFINITION_SET_ID, 1, "pair.wanted", {
+        "title": "Pair wanted", "description": "d", "kind": "password",
+        "scope": "organization", "tier": "audited"}, org=ORG, vault_group_id=group)
+
+    # The organization removes C, a member of the group. A's next write
+    # re-epochs the group and mints a storage generation closed to C.
+    org.remove(c)
+    org.act_as(a)
+    org.write_group("audited", "pair.audited", "ga-2", group)
+    org.reconcile()
+
+    tokens = review_tokens(
+        org, a, group, workspaces=["pair-workspace", "pair-workspace:data"],
+        secrets=["pair.audited", "pair.secured", "pair.new", "pair.wanted"],
+        personas=[a, b, c])
+    out = Path(out_dir)
+    (out / "tokens.json").parent.mkdir(parents=True, exist_ok=True)
+    (out / "tokens.json").write_text(_json.dumps(tokens, indent=1, sort_keys=True))
+    replica = non_member_replica(org, out)
+    hits = review.review(tokens, db=replica["db"], backup=replica["backup"],
+                         payload=replica["payload"])
+    captures = api_captures(org, o, out / "captures")
+    scanner = review.Scanner({k: v for k, v in tokens.items() if k != "persona"})
+    api_hits = {name: scanner.find(_json.dumps(body)) for name, body in captures.items()}
+    # The control: the same routes on A's dashboard (a member) show the group.
+    member = api_captures(org, a, out / "member-captures")
+    member_hits = {name: scanner.find(_json.dumps(body)) for name, body in member.items()}
+    return {**cast, "tokens": tokens, "replica": replica, "hits": hits,
+            "api_hits": {k: v for k, v in api_hits.items() if v}, "captures": captures,
+            "member_api_hits": {k: v for k, v in member_hits.items() if v}}
