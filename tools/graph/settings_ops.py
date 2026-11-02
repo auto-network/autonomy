@@ -6819,7 +6819,10 @@ def read_set(
         if min_revision is not None and int(row["schema_revision"]) < min_revision:
             dropped.below_min_revision += 1
             continue
-        if organization_vaulted and row["supersedes"] is None and row["excludes"] is None \
+        # Only an organization's own store holds locators; the personal and
+        # machine stores seal the same set as personal rows (their own format).
+        if organization_vaulted and _store_rank(src_org, None) > 1 \
+                and row["supersedes"] is None and row["excludes"] is None \
                 and not held_in_organization(json.loads(row["payload"])):
             continue
         survivors.append((src_org, row))
