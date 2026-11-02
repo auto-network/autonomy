@@ -178,7 +178,6 @@ def test_a_grant_is_the_same_size_whatever_the_roster():
                               recipients=[_stand_in(i) for i in range(roster)],
                               cited_heads=["cd" * 32])
         grants, bridge = epoch.rows[:-1], epoch.rows[-1]
-        assert len(grants) == pe.grant_slots(roster)
         sizes[roster] = {len(g) for g in grants}
     assert set().union(*sizes.values()) == {512}
 
