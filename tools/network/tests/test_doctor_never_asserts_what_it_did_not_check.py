@@ -213,18 +213,19 @@ def test_per_channel_lines_carry_their_ages_and_errors(monkeypatch, capsys):
 
 
 def test_the_verdict_prints_the_listener_line(monkeypatch, capsys):
+    # The running dashboard's /api/fleet/status reply (auto-2a69z).
     monkeypatch.setattr(
-        "tools.network.fleet_verdict.compute_verdict",
-        lambda org=None: {
+        fleet_doctor, "_api_get",
+        lambda base, path, token: ({
             "top_line": "UNKNOWN",
             "connector_version": {}, "dashboard_version": {}, "data": {},
             "direct": {"listener_verdict": {
                 "status": "fail",
                 "detail": "advertised port 9410 (serve_in=connector) but NO connector has bound the inbound listener",
             }},
-        },
+        }, None),
     )
-    fleet_doctor.check_verdict({})
+    fleet_doctor.check_verdict({}, "https://localhost:8080")
     out = capsys.readouterr().out
     assert "[FAIL] direct listener" in out and "9410" in out
 

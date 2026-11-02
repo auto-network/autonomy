@@ -27,11 +27,8 @@ and the /fleet row; the event is cancelled when the peer is discovered again.
 from __future__ import annotations
 
 import asyncio
-import logging
 import time
 from datetime import datetime, timezone
-
-logger = logging.getLogger(__name__)
 
 #: How long a peer must be undiscoverable before it reads as paused: the fleet
 #: page's existing 'away' threshold (plugins/fleet/page.js), not a new number.
@@ -133,11 +130,9 @@ async def _ask(pub: str) -> dict:
     if not reply.get("ok"):
         return {"at": at, "ok": False,
                 "error": f"{reply.get('refusal')}: {reply.get('detail')}"}
-    discovery = (reply.get("result") or {}).get("discovery")
-    if not isinstance(discovery, dict):
-        # A peer running code from before this field: reachable, reason unknown.
-        return {"at": at, "ok": False, "error": "peer does not report discovery state"}
-    return {"at": at, "ok": True, "refusal": discovery.get("refusal")}
+    # None: the peer holds no reachability cache, so it reports no refusal.
+    discovery = reply["result"]["discovery"]
+    return {"at": at, "ok": True, "refusal": discovery and discovery.get("refusal")}
 
 
 async def tick() -> dict:
@@ -167,12 +162,7 @@ async def tick() -> dict:
 async def run() -> None:
     """The dashboard worker's loop (started at activation)."""
     while True:
-        try:
-            await tick()
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            logger.exception("fleet pause watch: poll failed; retrying next interval")
+        await tick()
         await asyncio.sleep(POLL_S)
 
 

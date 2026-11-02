@@ -57,10 +57,7 @@ def http_failure(exc: BaseException) -> dict:
     status = getattr(response, "status_code", None)
     if isinstance(status, int):
         out["http_status"] = status
-        try:
-            out["body"] = response.text
-        except Exception:  # noqa: BLE001 -- a body that cannot be read is said so
-            out["body"] = None
+        out["body"] = response.text
     return out
 
 

@@ -132,18 +132,16 @@ def check_verdict(report: dict, api_base: str | None = None,
     ASKED of the running dashboard (auto-2a69z). Computed here, in a fresh
     process, the registry/discovery facts do not exist -- they live in the
     dashboard's memory -- so SJC-2's 403 could never reach the top line and
-    a stale ComfyUI-only file took it instead. Only when the dashboard cannot
-    be asked is it computed locally, and then it says so."""
-    from tools.network.fleet_verdict import compute_verdict
-
+    a stale ComfyUI-only file took it instead. When the dashboard cannot be
+    asked the verdict is UNKNOWN, with the reason -- never a partial answer
+    computed here."""
     verdict, err = None, "no --api"
     if api_base:
         path = "/api/fleet/status" + (f"?org={org}" if org else "")
         verdict, err = _api_get(api_base, path, api_token)
     if not isinstance(verdict, dict) or "top_line" not in verdict:
         err = err or "malformed reply"
-        verdict = compute_verdict(org)
-        verdict["asked_dashboard"] = {"error": err}
+        verdict = {"top_line": "UNKNOWN", "asked_dashboard": {"error": err}}
     else:
         verdict["asked_dashboard"] = {"api": api_base}
     report["verdict"] = verdict
@@ -151,8 +149,7 @@ def check_verdict(report: dict, api_base: str | None = None,
         return
     top = verdict["top_line"]
     if verdict["asked_dashboard"].get("error"):
-        print(f"\nVERDICT: {top}  (computed in THIS process -- could not ask the "
-              f"running dashboard: {err}; its discovery/registry state is UNKNOWN)")
+        print(f"\nVERDICT: {top} -- could not ask the running dashboard: {err}")
     else:
         print(f"\nVERDICT: {top}")
     if verdict.get("action"):
@@ -2501,11 +2498,10 @@ def _environment_problem() -> str | None:
         user = None
     if user != _APP_USER:
         return f"running as {user or 'an unknown user'}, not the app user {_APP_USER}"
-    for module in ("websockets", "httpx"):
-        try:
-            __import__(module)
-        except ImportError:
-            return f"module {module} is not installed here"
+    try:
+        import websockets  # noqa: F401
+    except ImportError:
+        return "module websockets is not installed here"
     return None
 
 

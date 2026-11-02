@@ -398,8 +398,6 @@ async def register_approval_pending(approval_id: str, kind: str) -> int:
 #: The fleet producer (auto-2a69z): a rostered peer's synchronization has
 #: paused. Its own budget pool, so it never spends approval pushes.
 FLEET_SYNC_PAUSED = "fleet_sync_paused"
-#: The longest detail a push carries; the whole payload must fit 2048 bytes.
-_MAX_DETAIL_CHARS = 300
 
 
 def register_fleet_sync_paused_sync(event_id: str, detail: str) -> int:
@@ -410,22 +408,13 @@ def register_fleet_sync_paused_sync(event_id: str, detail: str) -> int:
     since 14:56Z" when its reason is unknown. ``event_id`` is stable for one
     pause and one reason, so calling this every poll queues it once.
     """
-    try:
-        count = _register_attention(
-            event_id=event_id, event_version=1, application="fleet",
-            attention_class=FLEET_SYNC_PAUSED, route="/fleet",
-            coalesce_key=event_id, delivery_class="normal",
-            budget_class="system_health", grace_seconds=0,
-            detail=detail[:_MAX_DETAIL_CHARS],
-        )
-    except RuntimeError as exc:
-        if str(exc) == "no personal identity is stored":
-            return 0
-        logger.exception("web_push_attention_registration_failed class=%s", FLEET_SYNC_PAUSED)
-        return 0
-    except Exception:
-        logger.exception("web_push_attention_registration_failed class=%s", FLEET_SYNC_PAUSED)
-        return 0
+    count = _register_attention(
+        event_id=event_id, event_version=1, application="fleet",
+        attention_class=FLEET_SYNC_PAUSED, route="/fleet",
+        coalesce_key=event_id, delivery_class="normal",
+        budget_class="system_health", grace_seconds=0,
+        detail=detail,
+    )
     if count:
         wake_worker()
     return count
@@ -710,7 +699,7 @@ def _payload_for(row: dict) -> str:
         body = "This installed app can receive background notifications."
     elif row["attention_class"] == FLEET_SYNC_PAUSED and row.get("detail"):
         title = "Fleet synchronization paused"
-        body = str(row["detail"])[:_MAX_DETAIL_CHARS]
+        body = str(row["detail"])
     else:
         title = "Autonomy needs your attention"
         body = "Open the dashboard to review."

@@ -331,66 +331,160 @@ def test_replay_home_doctor_names_the_undiscoverable_peer(monkeypatch, capsys):
 def test_doctor_says_unknown_when_the_dashboard_cannot_be_asked(monkeypatch, capsys):
     monkeypatch.setattr(fleet_doctor, "_api_get",
                         lambda base, path, token: (None, "HTTP 401 from https://x"))
+    computed = []
     monkeypatch.setattr(fleet_verdict, "compute_verdict",
-                        lambda org=None: {"top_line": "STALE-CODE", "connector_version": {},
-                                          "dashboard_version": {}, "data": {}, "direct": {}})
+                        lambda org=None: computed.append(org) or {"top_line": "STALE-CODE"})
     report: dict = {}
     fleet_doctor.check_verdict(report, "https://x", None)
     fleet_doctor.check_discovery(report)
     out = capsys.readouterr().out
-    assert "could not ask the running dashboard: HTTP 401" in out
+    assert "VERDICT: UNKNOWN -- could not ask the running dashboard: HTTP 401" in out
+    assert "STALE-CODE" not in out and computed == []  # no partial local verdict
     assert "[WARN] discovery: UNKNOWN -- HTTP 401" in out
 
 
-def test_tick_asks_only_undiscoverable_peers_notifies_then_cancels(monkeypatch):
+# ── Home's watcher, end to end on this side of the relay ────────────────────
+
+
+def _real_scheduler(tmp_path):
+    from tools.graph.db import GraphDB
+    from tools.network.fleet_sync_scheduler import FleetSyncRuntimeConfig, FleetSyncScheduler
+
+    key = KeyPair.generate()
+    path = tmp_path / "home.db"
+    db = GraphDB(path)
+    try:
+        db.activate_fleet_sync_writers(key.public_hex)
+    finally:
+        db.close()
+    return FleetSyncScheduler(FleetSyncRuntimeConfig(
+        machine_key=key, personal_root_pub=KeyPair.generate().public_hex,
+        roster_entries=lambda: (), peer_addresses=lambda: {},
+        personal_db_path=path, poll_interval=0.03,
+        min_backoff=0.01, max_backoff=0.05, connect_timeout=1.0,
+    ))
+
+
+def test_tick_asks_only_undiscoverable_peers_notifies_once_then_cancels(
+    registry, tmp_path, monkeypatch,
+):
+    """The real watcher, scheduler record and Web Push store; only the relay
+    round trip is replaced, and it answers what SJC-2's own dashboard says
+    with a registry 403 (its real discovery_summary over a real refusal)."""
     import asyncio
+    import sqlite3
 
-    from tools.dashboard import web_push
+    from tools.dashboard import remote_api, web_push
+    from tools.dashboard.tests.test_web_push import _enroll
+    from tools.network import fleet_sync_scheduler as fss
 
-    asked, registered, kept = [], [], []
+    # SJC-2's side: its expired cert is refused by the real registry, and its
+    # /api/machine/status carries the summary of that refusal.
+    client, root = registry
+    key, cert = _machine(root, expired=True)
+    sjc2_cache = _cache(client, key, cert, [key.public_hex, HOME])
+    sjc2_cache.peers()
+    monkeypatch.setattr(fleet_verdict, "_local_discovery_state", sjc2_cache.discovery_state)
+    sjc2_status = {"discovery": fleet_verdict.discovery_summary(), "machine_pub": SJC2}
+    assert sjc2_status["discovery"]["refusal"]["http_status"] == 403
 
-    async def ask(pub):
-        asked.append(pub)
-        return {"at": 0.0, "ok": True, "refusal": {"step": "announce", "http_status": 403}}
+    asked = []
 
+    async def relay(target, method, path, body=None, *, query="", timeout=0):
+        asked.append((target[1], path))
+        return 200, sjc2_status, {"ok": True}
+
+    monkeypatch.setattr(remote_api, "call_json", relay)
+
+    # Home's side: the real scheduler records SJC-2 undiscoverable 49 minutes
+    # ago; a second peer has an address and must not be asked.
+    other = "6" * 64
+    scheduler = _real_scheduler(tmp_path)
+    first_miss = time.time() - 49 * 60
+    with monkeypatch.context() as m:
+        m.setattr(fss.time, "time", lambda: first_miss)
+        scheduler._resolve_peers({SJC2: None, other: None}, {other: ["ws://x:1"]}, 0.0)
+    monkeypatch.setattr(fss.dashboard_fleet_sync_service, "_scheduler", scheduler)
     monkeypatch.setattr(fleet_pause_watch, "_remote", {})
-    monkeypatch.setattr(fleet_pause_watch, "_ask", ask)
-    monkeypatch.setattr(fleet_pause_watch, "label_resolver", lambda: (lambda pub: "SJC-2"))
-    monkeypatch.setattr(web_push, "register_fleet_sync_paused_sync",
-                        lambda event_id, text: registered.append((event_id, text)) or 1)
-    monkeypatch.setattr(web_push, "cancel_fleet_sync_paused_except",
-                        lambda keep: kept.append(set(keep)) or 0)
-    since = time.time() - 49 * 60
-    monkeypatch.setattr(fleet_pause_watch, "undiscoverable",
-                        lambda: _home_undiscoverable(since=since))
-    paused = asyncio.run(fleet_pause_watch.tick())
-    assert asked == [SJC2]
-    assert registered == [(paused[SJC2]["event_id"],
-                           "SJC-2 synchronization paused — sign in on SJC-2")]
-    assert kept == [{paused[SJC2]["event_id"]}]
 
-    # Discovered again: nobody is asked, every open event is cancelled.
-    monkeypatch.setattr(fleet_pause_watch, "undiscoverable", lambda: {})
+    db_path = tmp_path / "web-push.db"
+    monkeypatch.setattr(web_push, "DB_PATH", db_path)
+    monkeypatch.setattr(web_push, "VAPID_DIR", tmp_path / "web-push-keys")
+    web_push._vapid.clear()
+    monkeypatch.setattr(web_push, "_stable_owner_id", lambda: "a" * 64)
+    web_push.init_db()
+    _enroll()
+
+    def events():
+        connection = sqlite3.connect(db_path)
+        connection.row_factory = sqlite3.Row
+        try:
+            return [dict(row) for row in connection.execute(
+                "SELECT e.event_id, e.detail, e.canceled_at, "
+                "(SELECT COUNT(*) FROM web_push_outbox o WHERE o.event_id=e.event_id) AS queued "
+                "FROM web_push_attention_events e WHERE e.attention_class=?",
+                (web_push.FLEET_SYNC_PAUSED,))]
+        finally:
+            connection.close()
+
+    paused = asyncio.run(fleet_pause_watch.tick())
+    asyncio.run(fleet_pause_watch.tick())  # the next poll: same pause, same reason
+    assert asked == [(SJC2, "/api/machine/status")] * 2
+    label = paused[SJC2]["label"]
+    [event] = events()
+    assert event["event_id"] == paused[SJC2]["event_id"]
+    assert event["detail"] == f"{label} synchronization paused — sign in on {label}"
+    assert event["queued"] == 1 and event["canceled_at"] is None
+
+    # SJC-2 discovered again: nobody is asked and the open event is cancelled.
+    scheduler._resolve_peers({SJC2: None, other: None},
+                             {SJC2: ["ws://y:1"], other: ["ws://x:1"]}, 1.0)
     asked.clear()
     assert asyncio.run(fleet_pause_watch.tick()) == {}
-    assert asked == [] and kept[-1] == set()
+    assert asked == []
+    [event] = events()
+    assert event["canceled_at"] is not None
     assert fleet_pause_watch.remote_reasons() == {}
 
 
-def test_fleet_status_is_readable_with_global_operator_authority(monkeypatch):
+def test_fleet_status_answers_only_global_operator_authority(monkeypatch):
     """The in-container doctor carries the host bearer, not a browser cookie;
-    /api/fleet/status answers it like the other operator-only APIs (R1)."""
-    import asyncio
-    import json as _json
+    /api/fleet/status answers it like the other operator-only APIs, and
+    refuses everyone else before computing anything (R1). The decision is
+    the real require_global_api_authority over the real identity middleware."""
+    from starlette.applications import Starlette
+    from starlette.middleware import Middleware
+    from starlette.responses import JSONResponse
+    from starlette.routing import Route
 
-    from starlette.requests import Request
+    from tools.dashboard import api_auth, fleet_enrollment_routes as fer, unlock_routes
 
-    from tools.dashboard import api_auth, fleet_enrollment_routes as fer
+    def bearer(request):
+        identity = {"Bearer host": ("host-local", None),
+                    "Bearer org-a": ("agent-a", "org-a")}.get(
+            request.headers.get("authorization", ""))
+        if identity is not None:
+            return identity, None
+        return None, JSONResponse({"error": "invalid bearer"}, status_code=401)
 
-    monkeypatch.setattr(api_auth, "require_global_api_authority", lambda request: None)
-    monkeypatch.setattr(fleet_verdict, "compute_verdict", lambda org=None: {"top_line": "X"})
-    request = Request({"type": "http", "method": "GET", "path": "/api/fleet/status",
-                       "query_string": b"", "headers": []})
-    response = asyncio.run(fer.fleet_status(request))
-    assert response.status_code == 200
-    assert _json.loads(response.body) == {"top_line": "X"}
+    computed = []
+    monkeypatch.setattr(fleet_verdict, "compute_verdict",
+                        lambda org=None: computed.append(org) or {"top_line": "SYNCED-OK"})
+    monkeypatch.setattr(unlock_routes, "gate_enforced", lambda: True)
+    app = Starlette(
+        routes=[Route("/api/fleet/status", fer.fleet_status)],
+        middleware=[Middleware(
+            api_auth.ApiIdentityMiddleware, authenticate_bearer=bearer,
+            verify_cookie=lambda value: {"sid": "b"} if value == "ok" else None,
+            cookie_name="sess",
+        )],
+    )
+    with TestClient(app) as client:
+        assert client.get("/api/fleet/status").status_code == 401
+        assert client.get("/api/fleet/status",
+                          headers={"Authorization": "Bearer org-a"}).status_code == 403
+        assert computed == []
+        host = client.get("/api/fleet/status", headers={"Authorization": "Bearer host"})
+        assert host.status_code == 200 and host.json()["top_line"] == "SYNCED-OK"
+        browser = client.get("/api/fleet/status", cookies={"sess": "ok"})
+        assert browser.status_code == 200

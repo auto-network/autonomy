@@ -302,12 +302,9 @@ def _load_inputs(*, now_ms: int) -> ProjectionInputs:
 
 
 def _sync_paused() -> dict:
-    try:
-        from tools.dashboard import fleet_pause_watch
+    from tools.dashboard import fleet_pause_watch
 
-        return fleet_pause_watch.current_paused()
-    except Exception:
-        return {}
+    return fleet_pause_watch.current_paused()
 
 
 def _milliseconds_s(seconds) -> int | None:
