@@ -95,13 +95,45 @@ def test_an_organization_read_ignores_a_row_sealed_to_another_audience(org):
     org.write_audited("org-token", "org-value")
     listed = settings_ops.read_set(ORG_VAULT_AUDITED_SET_ID, org=ORG, peers=[])
     assert [m.key for m in listed.members] == ["org-token"]
-    assert listed.dropped.outside_organization == 1
+    assert "outside_organization" not in listed.dropped.to_dict()   # no drop counter of its own
     named = settings_ops.read_set(ORG_VAULT_AUDITED_SET_ID, org=ORG, peers=[],
                                   key_equals="legacy-token")
     assert named.members == []
     register_key_holder(org.cache)
     assert session_launcher._resolve_credential(f"{ORG}:legacy-token") is None
     assert session_launcher._resolve_credential(f"{ORG}:org-token") == "org-value"
+
+
+def test_an_organization_row_that_is_no_locator_fails_the_read(org):
+    """Q2 (a), the plain domain comparison: a row of the organization's
+    vaulted set that is not a locator names no domain, so the read refuses
+    it rather than retaining it as the organization's; a launch resolving
+    that name gets nothing."""
+    import sqlite3
+
+    from tools.graph.schemas.vault_credential import ORG_VAULT_AUDITED_SET_ID
+    from tools.network.ledger.store import org_ledger_db_path
+    from tools.vault.key_holder import register_key_holder
+    from tools.vault.storage_object import VaultError
+
+    from agents import session_launcher
+
+    a = org.admit()
+    org.act_as(a)
+    org.write_audited("org-token", "org-value")
+    conn = sqlite3.connect(org_ledger_db_path(ORG))
+    try:
+        conn.execute("UPDATE settings SET payload=? WHERE set_id=? AND key=?",
+                     (json.dumps("not-a-locator"), ORG_VAULT_AUDITED_SET_ID, "org-token"))
+        conn.commit()
+    finally:
+        conn.close()
+    with pytest.raises(VaultError):
+        settings_ops.held_in_organization("not-a-locator")
+    with pytest.raises(VaultError):
+        settings_ops.read_set(ORG_VAULT_AUDITED_SET_ID, org=ORG, peers=[])
+    register_key_holder(org.cache)
+    assert session_launcher._resolve_credential(f"{ORG}:org-token") is None
 
 
 def _with_domain(locator: str, domain_id: str) -> str:
@@ -389,3 +421,19 @@ def test_a_sessions_deposit_and_open_see_no_private_definition_or_row(org, monke
     assert calls == []
     assert vault_open_approvals._session_private_secured(ORG, "s", "k", "crew-ws") == "row"
     assert calls == [(ORG, "s", "k", gid)]
+
+
+def test_a_compatibility_caller_is_told_nothing_of_a_private_group_while_the_gate_is_open(
+        org, monkeypatch):
+    """Q3: only global authority sees a private group. Compatibility traffic
+    is not the member, open human gate or not."""
+    from tools.dashboard import unlock_routes
+    from tools.dashboard.api_auth import ApiPrincipalKind
+
+    _o, _a, b, *_rest = _crew(org)
+    org.act_as(b)
+    monkeypatch.setattr(unlock_routes, "gate_enforced", lambda: False)
+    compat = _client(org, ApiPrincipalKind.COMPATIBILITY)
+    for path, field in (("/api/projects", "projects"), ("/api/primers/workspaces", "workspaces")):
+        listed = {w["id"] for w in compat.get(path).json()[field]}
+        assert "crew-ws" not in listed and "org-ws" in listed

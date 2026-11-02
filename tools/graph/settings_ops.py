@@ -693,17 +693,13 @@ def held_in_organization(payload) -> bool:
     other audience -- the residue of a retired public group, or a row that
     reached the store by a path the write and ingest rules never saw -- is
     no row of the organization, so an organization read ignores it. A
-    payload that is not a locator is left to the read, which fails closed
-    on it (a tombstone's payload is null)."""
+    tombstone (payload null) is a deletion, sealed to no audience."""
     from tools.network.ledger.projections import organization_content_domain_id
-    from tools.vault.storage_object import VaultError, parse_locator
+    from tools.vault.storage_object import parse_locator
 
     if payload is None:
         return True
-    try:
-        locator = parse_locator(payload)
-    except VaultError:
-        return True
+    locator = parse_locator(payload)
     return locator["domain_id"] == organization_content_domain_id(locator["genesis_id"])
 _WORKSPACE_SET_ID = "autonomy.workspace"
 
@@ -1584,9 +1580,6 @@ class DropAccounting:
     #: Signed slots whose ``signed_at`` is beyond the reader's plausibility
     #: window — stored and ignored until the clock reaches them.
     beyond_window: int = 0
-    #: Rows of an organization's vaulted set whose locator is sealed to an
-    #: audience other than the organization (graph://912cc9da-fb3 §2d item 5).
-    outside_organization: int = 0
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -6828,7 +6821,6 @@ def read_set(
             continue
         if organization_vaulted and row["supersedes"] is None and row["excludes"] is None \
                 and not held_in_organization(json.loads(row["payload"])):
-            dropped.outside_organization += 1
             continue
         survivors.append((src_org, row))
 

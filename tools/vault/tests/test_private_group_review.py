@@ -7,16 +7,12 @@ payload a non-member receives, in the store the real fleet ingest builds
 from it, and in a backup of that store; and the non-member's dashboard
 routes show nothing of the group. A positive control proves the scanner
 sees each kind of token where the group's data would be.
-
-Set ``B7_REVIEW_OUT`` to keep the payload, replica, backup, tokens and API
-captures (else they live in the test's tmp_path).
 """
 
 from __future__ import annotations
 
 import base64
 import json
-import os
 import shutil
 import sqlite3
 
@@ -44,14 +40,9 @@ def org(tmp_path, monkeypatch):
         GraphDB.close_all_pooled()
 
 
-def _out(tmp_path, level):
-    root = os.environ.get("B7_REVIEW_OUT")
-    return os.path.join(root, level) if root else tmp_path / "review"
-
-
 @pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
 def test_a_non_members_copy_names_nothing_of_the_group(org, tmp_path):
-    result = run_private_group_review(org, _out(tmp_path, "L2"))
+    result = run_private_group_review(org, tmp_path / "review")
     tokens, replica = result["tokens"], result["replica"]
     assert all(tokens[k] for k in review.KINDS)
     assert result["hits"] == [], [h.__dict__ for h in result["hits"][:10]]

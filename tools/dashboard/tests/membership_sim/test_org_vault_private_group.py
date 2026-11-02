@@ -64,8 +64,6 @@ def test_a_non_members_copy_names_nothing_of_the_group_at_l3(registry, tmp_path,
     """B7 acceptance at L3 (auto-zatod): the review scenario
     (``run_private_group_review``) with membership carried by the registry
     subprocess, including the organization removal of a group member."""
-    import os
-
     from tools.graph import settings_ops
     from tools.graph.db import GraphDB
 
@@ -86,10 +84,8 @@ def test_a_non_members_copy_names_nothing_of_the_group_at_l3(registry, tmp_path,
         assert seen is admitted, ("admitted" if admitted else "removed") + " member, registry disagrees"
 
     org = LifecycleOrg(tmp_path, monkeypatch, org_uuid=ORG_UUID, on_membership=on_membership)
-    out = os.path.join(os.environ["B7_REVIEW_OUT"], "L3") if os.environ.get("B7_REVIEW_OUT") \
-        else tmp_path / "review"
     try:
-        result = run_private_group_review(org, out)
+        result = run_private_group_review(org, tmp_path / "review")
     finally:
         org.close()
         GraphDB.close_all_pooled()

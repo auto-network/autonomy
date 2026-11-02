@@ -505,7 +505,8 @@ def requester_scope(context: ApprovalPlanningContext) -> tuple:
     organization session, told of no private group but its launching
     workspace's own (ruling Q3)."""
     kind = context.requester_principal_kind
-    if kind in (None, "person") or api_auth.member_kind(kind) or context.operator_org:
+    if kind in (None, "person") or context.operator_org \
+            or api_auth.ApiPrincipal(api_auth.ApiPrincipalKind(kind)).global_authority:
         return True, None
     try:
         session = _requesting_session(context)

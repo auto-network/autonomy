@@ -401,7 +401,7 @@ def freeze_request(
                                           operator_org=operator_org)
     group_id = None
     private = _private_secured(read_org, set_id, routed_key) \
-        if api_auth.member_kind(principal.kind) \
+        if principal.global_authority \
         else _session_private_secured(read_org, set_id, routed_key, workspace)
     if private is not None:
         # A private group's secret: its row is in this member's view only.

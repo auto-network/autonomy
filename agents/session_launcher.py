@@ -529,9 +529,9 @@ def _resolve_credential(key: str, *, group_id: str | None = None) -> str | None:
             if found:
                 return value
     for set_id, org, stored_key in candidates:
-        if org is not None and not _sealed_to_organization(set_id, org, stored_key):
-            continue  # a row of a group's audience; never an organization workspace's
         try:
+            if org is not None and not _sealed_to_organization(set_id, org, stored_key):
+                continue  # a row of a group's audience; never an organization workspace's
             members = _ops.read_set(set_id, org=org, peers=[], key_equals=stored_key)
         except GraphDBMissing:
             continue  # this machine holds no copy of that organization
