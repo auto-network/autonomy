@@ -35,6 +35,8 @@ def test_comfyui_is_an_optional_profile_service_with_its_own_image():
     }
     assert service["image"] == "${AUTONOMY_COMFYUI_IMAGE:-autonomy-comfyui:local}"
     assert service["restart"] == "unless-stopped"
+    # Without an init, python is PID 1, ignores SIGTERM and is SIGKILLed on stop.
+    assert service["init"] is True
     assert service["logging"]["options"] == {"max-size": "20m", "max-file": "5"}
 
 

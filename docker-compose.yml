@@ -589,6 +589,10 @@ services:
         target: /output
         volume:
           subpath: comfyui/output
+    # ComfyUI installs no SIGTERM handler, and as PID 1 the default action does
+    # not apply: `stop` ended in a SIGKILL (exit 137) after the grace period.
+    # tini as PID 1 forwards SIGTERM to a Python that is no longer PID 1.
+    init: true
     # Read-only root, no capabilities: all proven compatible with CUDA on Home.
     read_only: true
     tmpfs:
