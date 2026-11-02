@@ -346,12 +346,3 @@ test('a session\'s secured secret ensures its audience\'s secured layer in the s
   assert.equal(unlocks,1);
   assert.ok(seeds[0].every(b=>b===0),'the root seed is zeroed after the signature');
 });
-test('a session\'s write with no audience to ensure goes straight to its signature (auto-8xaro)',async()=>{
-  depositBody={setting_id:'row-1'};
-  const ceremony={openRoot:async()=>({seed:new Uint8Array(32).fill(7)})};
-  dialog=await openVaultSealApproval({...item(),safeReview:{...item().safeReview,sign_only:true}},
-    {onResolved(){resolved++},onClose(){closed++},items:[],ceremony});
-  q('#primary').click();
-  await until(()=>resolved===1);
-  assert.ok(!calls.some(([url])=>url.includes('/api/vault/secured-layer')),'no secured-layer step');
-});

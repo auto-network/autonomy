@@ -647,10 +647,6 @@ def _raise_persona_signature(principal, operator_org, name: str, args: tuple,
     key = args[2] if isinstance(pending, DeferredPersonaWrite) else pending.record["key"]
     if getattr(pending, "private", None) is not None:
         existing = settings_ops.read_private(pending.org, args[0], key, pending.group_id)
-    elif destination is not None and destination.get("group_id") is not None \
-            and settings_ops.private_writer_for(destination["org"], destination["group_id"]):
-        existing = settings_ops.read_private(destination["org"], args[0], key,
-                                             destination["group_id"])
     elif destination is not None:
         existing = settings_ops._existing_base_id(args[0], args[1], key, destination["org"])
     else:
