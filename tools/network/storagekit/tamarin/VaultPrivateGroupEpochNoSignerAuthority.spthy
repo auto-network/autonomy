@@ -1,0 +1,265 @@
+/*
+  VaultPrivateGroupEpochNoSignerAuthority — CALIBRATION of model 15 (VaultPrivateGroupEpoch.spthy;
+  bead auto-pguoq). Identical except:
+
+  DELETED: the signer-authority check (a) in Write — the code's
+  resolve_member_key(fold, statement.signer, roster) at the statement's
+  cited heads (private_domain._authorized_epochs :418). A statement signed
+  by anyone with a published key and naming the right roster is usable:
+  the roster-matching forgery of auto-sngit. Expected:
+  forged_epoch_never_written_under falsified; non_member_no_content is
+  not run (it reuses the falsified lemma).
+*/
+
+theory VaultPrivateGroupEpochNoSignerAuthority
+begin
+
+builtins: asymmetric-encryption, symmetric-encryption, signing, hashing
+
+/* The interactive-style ranking finds every proof and trace here; the
+   default (s) loops on executable and non_member_no_content. */
+heuristic: i
+
+/* commit(R): HMAC(R, label) — one-way, computable by whoever holds R.
+   ek(eid, R): the epoch AEAD key, HKDF of R bound to the epoch id. */
+functions: commit/1, ek/2
+
+/* A persona: an org PersonaKemCredential (public half published) and a
+   signing key standing for its storage delegate (delegate-chain
+   resolution is model 10's result). */
+rule Persona:
+  [ Fr(~kem), Fr(~sk) ]
+  --[ PersonaMade($X), OncePersona($X) ]->
+  [ !Persona($X, ~kem, ~sk)
+  , !Kem($X, pk(~kem))
+  , !Spk($X, pk(~sk))
+  , Out(pk(~kem)), Out(pk(~sk))
+  ]
+
+restriction once_persona:
+  "All x #i #j. OncePersona(x)@i & OncePersona(x)@j ==> #i = #j"
+
+/* The fold, given: the group's roster at head h1 is {A, B, C}. Heads are
+   public constants (an over-approximation: private event ids are sealed
+   in the pool). Le(x, y): y's fold contains x. */
+rule Charter:
+  [ ]
+  --[ OnceCharter()
+    , RosterMember('h1', 'A'), RosterMember('h1', 'B'), RosterMember('h1', 'C') ]->
+  [ !Roster('h1', <'A', 'B', 'C'>)
+  , !InRoster('h1', 'A'), !InRoster('h1', 'B'), !InRoster('h1', 'C')
+  , !Le('h1', 'h1')
+  ]
+
+restriction once_charter:
+  "All #i #j. OnceCharter()@i & OnceCharter()@j ==> #i = #j"
+
+/* group.remove of C: head h2 descends from h1; roster {A, B}. */
+rule Remove_C:
+  [ !Roster('h1', r) ]
+  --[ RemovedC(), OnceRemove()
+    , RosterMember('h2', 'A'), RosterMember('h2', 'B') ]->
+  [ !Roster('h2', <'A', 'B'>)
+  , !InRoster('h2', 'A'), !InRoster('h2', 'B')
+  , !Le('h1', 'h2'), !Le('h2', 'h2')
+  ]
+
+restriction once_remove:
+  "All #i #j. OnceRemove()@i & OnceRemove()@j ==> #i = #j"
+
+/* ── Minting (private_envelope.mint_epoch, private_domain.epoch_for_write) ── */
+
+/* A group's first epoch: no prev, recipients = roster at the minter's
+   frontier h1 (three members). */
+rule Mint_First:
+  let st  = <'g', 'none', <x1, x2, x3>, 'h1', commit(~R), pk(~sk)>
+      sig = sign(st, ~sk)
+      eid = h(<st, sig>)
+  in
+  [ !Persona(W, ~kem, ~sk), !InRoster('h1', W)
+  , !Roster('h1', <x1, x2, x3>)
+  , !Kem(x1, k1), !Kem(x2, k2), !Kem(x3, k3)
+  , Fr(~R) ]
+  --[ Minted(eid, ~R, 'h1'), MintedBy(eid, W), OnceFirst() ]->
+  [ Out(aenc(<'grant', eid, ~R>, k1))
+  , Out(aenc(<'grant', eid, ~R>, k2))
+  , Out(aenc(<'grant', eid, ~R>, k3))
+  , Out(senc(<'bridge', st, sig, 'none'>, ek(eid, ~R)))
+  ]
+
+restriction once_first:
+  "All #i #j. OnceFirst()@i & OnceFirst()@j ==> #i = #j"
+
+/* A later epoch at a two-member roster (h2): chained to an authorized
+   epoch the minter holds whose cited heads its frontier contains; the
+   bridge, under the NEW key, carries the previous key. */
+rule Mint_Next:
+  let pst = <'g', pprev, prec, pcited, commit(pR), pspk>
+      st  = <'g', peid, <x1, x2>, h, commit(~R), pk(~sk)>
+      sig = sign(st, ~sk)
+      eid = h(<st, sig>)
+  in
+  [ !Persona(W, ~kem, ~sk), !InRoster(h, W)
+  , !Roster(h, <x1, x2>)
+  , !Kem(x1, k1), !Kem(x2, k2)
+  , !Holds(W, peid, pR, pst)
+  , !Roster(pcited, prec), !InRoster(pcited, PS), !Spk(PS, pspk), !Le(pcited, h)
+  , Fr(~R) ]
+  --[ Minted(eid, ~R, h), MintedBy(eid, W), OnceNext() ]->
+  [ Out(aenc(<'grant', eid, ~R>, k1))
+  , Out(aenc(<'grant', eid, ~R>, k2))
+  , Out(senc(<'bridge', st, sig, pR>, ek(eid, ~R)))
+  ]
+
+restriction once_next:
+  "All #i #j. OnceNext()@i & OnceNext()@j ==> #i = #j"
+
+/* ── Reading (PoolReader) ── */
+
+/* Open a grant with X's KEM key, then the bridge under ek(eid, R): the
+   epoch counts only if the statement hashes to eid, its signature
+   verifies, and it commits to the R that opened it. */
+rule Open_Epoch:
+  let st  = <'g', prev, rec, cited, commit(R), pk(ssk)>
+      sig = sign(st, ssk)
+      eid = h(<st, sig>)
+  in
+  [ !Persona(X, ~kem, ~sk)
+  , In(aenc(<'grant', eid, R>, pk(~kem)))
+  , In(senc(<'bridge', st, sig, rprev>, ek(eid, R)))
+  ]
+  --[ Opened(X, eid), OpenSrc(eid, R) ]->
+  [ !Holds(X, eid, R, st)
+  , !HoldsKey(X, eid, R)
+  , !Prev(X, prev, rprev)
+  ]
+
+/* A verified bridge teaches R_{e-1}. */
+rule Walk_Back:
+  [ !Prev(X, prev, rprev) ]
+  --[ WalkedBack(X, prev) ]->
+  [ !HoldsKey(X, prev, rprev) ]
+
+/* A member reads a content row of an epoch it holds. */
+rule Member_Read:
+  [ !HoldsKey(X, eid, R), In(senc(<'content', m>, ek(eid, R))) ]
+  --[ MemberRead(X, m) ]->
+  [ ]
+
+/* ── Writing (epoch_for_write + emit) ── */
+
+/* Member W at frontier h seals a fresh content row under epoch eid. The
+   epoch is usable only if (a) its signer is in the roster at its cited
+   heads, (b) its recipients are that roster, (c) they equal the roster
+   at W's frontier h, and its cited heads are within h. */
+rule Write:
+  let st = <'g', prev, rec, cited, cm, spk> in
+  [ !Persona(W, ~kem, ~sk), !InRoster(h, W)
+  , !Holds(W, eid, R, st)
+  , !Spk(S, spk)      /* (a) DELETED: !InRoster(cited, S) */
+  , !Roster(cited, rec)                      /* (b) */
+  , !Roster(h, rec)                          /* (c) */
+  , !Le(cited, h)
+  , Fr(~m) ]
+  --[ Wrote(h, eid, ~m), WroteBy(W, h) ]->
+  [ Out(senc(<'content', ~m>, ek(eid, R))) ]
+
+/* ── Compromise ── */
+
+/* B-class: a fleet machine of X holds X's persona KEM key (D-006). */
+rule Reveal_Kem:
+  [ !Persona(X, ~kem, ~sk) ]
+  --[ KemRevealed(X) ]->
+  [ Out(~kem) ]
+
+/* C-class adds the member's own signing (delegate) key. */
+rule Reveal_Sig:
+  [ !Persona(X, ~kem, ~sk) ]
+  --[ SigRevealed(X) ]->
+  [ Out(~sk) ]
+
+/* ═══ Lemmas ═══ */
+
+/* Sources (proof-search typing, not a security claim): a key an honest
+   reader accepts — the epoch's R and the bridge's R_{e-1} — is either
+   the one an honest mint made for that epoch, or something the adversary
+   already knew (with the epoch id). Needed because a later mint's bridge
+   hands back a key the minter took from the pool. */
+lemma open_sources [sources]:
+  "All eid R #i. OpenSrc(eid, R)@i ==>
+      (Ex h #j. Minted(eid, R, h)@j & #j < #i)
+    | ((Ex #j. KU(R)@j & #j < #i) & (Ex #j. KU(eid)@j & #j < #i))"
+
+/* The whole scenario runs with no compromise: the first epoch is minted
+   and written under, every member (C too) reads it; C is removed; the
+   next epoch is minted at h2 and written under; B reads it and walks its
+   bridge back to the first epoch. */
+lemma executable:
+  exists-trace
+  "Ex e1 e2 R1 R2 m1 m2 #i1 #w1 #c1 #rm #i2 #w2 #b2 #wb.
+      Minted(e1, R1, 'h1')@i1 & Wrote('h1', e1, m1)@w1 & MemberRead('C', m1)@c1
+    & RemovedC()@rm
+    & Minted(e2, R2, 'h2')@i2 & Wrote('h2', e2, m2)@w2 & MemberRead('B', m2)@b2
+    & WalkedBack('B', e1)@wb
+    & #rm < #i2
+    & not(Ex x #r. KemRevealed(x)@r) & not(Ex x #r. SigRevealed(x)@r)"
+
+/* Lemma 1 (MAIN): an epoch minted at a frontier whose roster excludes C
+   (h2) never reaches C — with C's and E's KEM and signing keys and the
+   whole pool — unless the KEM key of one of its recipients (A, B) fell. */
+lemma removed_member_no_post_removal_epoch_key:
+  "All eid R #i #k.
+      Minted(eid, R, 'h2')@i & K(R)@k
+  ==> (Ex #r. KemRevealed('A')@r) | (Ex #r. KemRevealed('B')@r)"
+
+/* Lemma 2a: any epoch's key reaches only its roster: K(R) implies the KEM
+   key of a roster member at the minting frontier fell. E (never a
+   member) and C after removal gain nothing from their own keys. */
+lemma non_member_no_epoch_key [reuse]:
+  "All eid R h #i #k.
+      Minted(eid, R, h)@i & K(R)@k
+  ==> Ex x #s #r. RosterMember(h, x)@s & KemRevealed(x)@r"
+
+/* Lemma 3: no forged epoch is written under. Every write at frontier h
+   is sealed under an epoch an honest member minted at h — unless a
+   member of h's roster had its signing key fall. A removed C (not in
+   h2's roster) or a forger who knows the group id but no member key
+   never gets a write sealed under a statement of theirs. */
+lemma forged_epoch_never_written_under [reuse]:
+  "All h eid m #w.
+      Wrote(h, eid, m)@w
+  ==> (Ex R #i. Minted(eid, R, h)@i)
+    | (Ex x #s #r. RosterMember(h, x)@s & SigRevealed(x)@r)"
+
+/* Lemma 2b: content written at frontier h reaches only h's roster: its
+   plaintext is known only if a member of that roster had its KEM key or
+   its signing key (a member may legitimately mint an epoch) fall. */
+lemma non_member_no_content:
+  "All h eid m #w #k.
+      Wrote(h, eid, m)@w & K(m)@k
+  ==> Ex x #s. RosterMember(h, x)@s
+        & ((Ex #r. KemRevealed(x)@r) | (Ex #r. SigRevealed(x)@r))"
+
+/* Non-claim (design §3), and the vacuity guard for lemma 1: C keeps
+   everything sealed under the epochs it was granted. */
+lemma removed_member_keeps_old:
+  exists-trace
+  "Ex e m #w #r #k.
+      Wrote('h1', e, m)@w & KemRevealed('C')@r & K(m)@k
+    & not(Ex x #q. KemRevealed(x)@q & not(x = 'C'))
+    & not(Ex x #q. SigRevealed(x)@q)"
+
+/* Non-claim (coordinator ruling R3): the guarantee is relative to the
+   WRITER'S FRONTIER, not to the moment of removal. A member whose
+   frontier has not yet received C's removal writes after it under an
+   epoch that still includes C, and C reads it. The concurrent-revoke
+   residue. */
+lemma stale_frontier_writer_reaches_removed:
+  exists-trace
+  "Ex e m #rm #w #r #k.
+      RemovedC()@rm & Wrote('h1', e, m)@w & #rm < #w
+    & KemRevealed('C')@r & K(m)@k
+    & not(Ex x #q. KemRevealed(x)@q & not(x = 'C'))
+    & not(Ex x #q. SigRevealed(x)@q)"
+
+end

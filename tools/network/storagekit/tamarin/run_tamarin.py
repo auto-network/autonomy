@@ -300,6 +300,66 @@ EXPECTATIONS = {
         "exclusion_through_chain": "falsified",
         "later_removal_reads_earlier_grant": "verified",
     },
+    "VaultPrivateGroupEpoch.spthy": {
+        "open_sources": "verified",
+        "executable": "verified",
+        "removed_member_no_post_removal_epoch_key": "verified",
+        "non_member_no_epoch_key": "verified",
+        "forged_epoch_never_written_under": "verified",
+        "non_member_no_content": "verified",
+        "removed_member_keeps_old": "verified",
+        "stale_frontier_writer_reaches_removed": "verified",
+    },
+    # Model 15 calibrations prove only the lemmas listed (PROVE_LISTED_ONLY).
+    # A [reuse] lemma is assumed by every later lemma whether or not it holds,
+    # so once a calibration falsifies non_member_no_epoch_key or
+    # forged_epoch_never_written_under, a later "verified" leans on a false
+    # assumption and proves nothing; those lemmas are deliberately absent.
+    # A falsification is a concrete trace and stands either way.
+    "VaultPrivateGroupEpochNoFrontierMatch.spthy": {
+        "open_sources": "verified",
+        "executable": "verified",
+        "removed_member_no_post_removal_epoch_key": "verified",
+        "non_member_no_epoch_key": "verified",
+        "forged_epoch_never_written_under": "falsified",
+        "removed_member_keeps_old": "verified",
+        "stale_frontier_writer_reaches_removed": "verified",
+    },
+    "VaultPrivateGroupEpochNoSignerAuthority.spthy": {
+        "open_sources": "verified",
+        "executable": "verified",
+        "removed_member_no_post_removal_epoch_key": "verified",
+        "non_member_no_epoch_key": "verified",
+        "forged_epoch_never_written_under": "falsified",
+        "removed_member_keeps_old": "verified",
+        "stale_frontier_writer_reaches_removed": "verified",
+    },
+    "VaultPrivateGroupEpochBridgeForward.spthy": {
+        "open_sources": "verified",
+        "executable": "verified",
+        "removed_member_no_post_removal_epoch_key": "falsified",
+        "non_member_no_epoch_key": "falsified",
+        "removed_member_keeps_old": "verified",
+        "stale_frontier_writer_reaches_removed": "verified",
+    },
+    "VaultPrivateGroupEpochGrantToOrg.spthy": {
+        "open_sources": "verified",
+        "executable": "verified",
+        "removed_member_no_post_removal_epoch_key": "falsified",
+        "non_member_no_epoch_key": "falsified",
+        "non_member_no_content": "falsified",
+        "removed_member_keeps_old": "verified",
+        "stale_frontier_writer_reaches_removed": "verified",
+    },
+}
+
+# Theories run with one --prove=<lemma> per expected lemma instead of a bare
+# --prove (see the model 15 calibration comment above).
+PROVE_LISTED_ONLY = {
+    "VaultPrivateGroupEpochNoFrontierMatch.spthy",
+    "VaultPrivateGroupEpochNoSignerAuthority.spthy",
+    "VaultPrivateGroupEpochBridgeForward.spthy",
+    "VaultPrivateGroupEpochGrantToOrg.spthy",
 }
 
 SUMMARY_RE = re.compile(
@@ -322,7 +382,8 @@ DIFF_SUMMARY_RE = re.compile(
 
 
 def run_theory(
-    path: Path, extra: list[str] | None = None, summary_re: re.Pattern = None
+    path: Path, extra: list[str] | None = None, summary_re: re.Pattern = None,
+    prove: list[str] | None = None,
 ) -> tuple[dict, str]:
     bin_ = os.environ.get("TAMARIN_BIN", "tamarin-prover")
     env = dict(os.environ)
@@ -330,7 +391,7 @@ def run_theory(
     env.setdefault("LC_ALL", "C.UTF-8")
     env.setdefault("LANG", "C.UTF-8")
     proc = subprocess.run(
-        [bin_, "--prove", *(extra or []), str(path)],
+        [bin_, *(prove or ["--prove"]), *(extra or []), str(path)],
         capture_output=True,
         text=True,
         env=env,
@@ -354,7 +415,9 @@ def main() -> int:
     ]
     for table, extra, pattern in tables:
       for fname, expected in table.items():
-        results, out = run_theory(HERE / fname, extra, pattern)
+        prove = ([f"--prove={lemma}" for lemma in expected]
+                 if fname in PROVE_LISTED_ONLY else None)
+        results, out = run_theory(HERE / fname, extra, pattern, prove)
         for lemma, want in expected.items():
             got = results.get(lemma, "MISSING")
             ok = got == want

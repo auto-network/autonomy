@@ -36,6 +36,11 @@ against.
 | `VaultOrgPolicyClassNoReseal.spthy` | model 14 calibration B: **exclusion reuses the old class_key** | `excluded_member_forward` falsified, rest verified |
 | `VaultOrgPolicyClassNoHistory.spthy` | model 14 calibration C: **FULL admission wraps only the current class_key** | `late_joiner_history_full` falsified, rest verified |
 | `VaultOrgPolicyClassNoSubset.spthy` | model 14 calibration D: **class wrapped to every organization member** | `subset_non_member_excluded` falsified, rest verified |
+| `VaultPrivateGroupEpoch.spthy` | model 15 green: private-group roster epochs (bead auto-pguoq) | all lemmas verified |
+| `VaultPrivateGroupEpochNoFrontierMatch.spthy` | model 15 calibration A: **writer's frontier check deleted** | `forged_epoch_never_written_under` falsified |
+| `VaultPrivateGroupEpochNoSignerAuthority.spthy` | model 15 calibration B: **signer authority at the cited heads deleted** | `forged_epoch_never_written_under` falsified |
+| `VaultPrivateGroupEpochBridgeForward.spthy` | model 15 calibration C: **new key also sealed under the previous epoch** | `removed_member_no_post_removal_epoch_key` falsified |
+| `VaultPrivateGroupEpochGrantToOrg.spthy` | model 15 calibration D: **grants to an org member outside the roster** | `non_member_no_content` falsified |
 | `VaultRootRotation.spthy` | model 9 green: personal-root rotation dual authority (bead auto-lythl) | all lemmas verified |
 | `VaultRootRotationNoCosign.spthy` | model 9 calibration A: **recovery co-signature check deleted** | `thief_cannot_rotate` falsified, rest verified |
 | `VaultRootRotationNoDeclaredPk.spthy` | model 9 calibration B: **recovery pk read from In() not the pinned declaration** | `thief_cannot_rotate` falsified, rest verified |
@@ -1133,3 +1138,148 @@ Abstraction register:
    one admission, four members (`Once*` restrictions; writes and reads
    repeat). Re-admission (M8), credential rotation and orphan deletion
    are out of scope.
+
+## Model 15 — private-group roster epochs (`VaultPrivateGroupEpoch.spthy`)
+
+Bead auto-pguoq (B8 of epic auto-9wy3r); design of record
+graph://912cc9da-fb3 §2a "Roster epochs", §4 B8. Model 14 proves the
+secured layer's class keys; this model proves the roster-key layer every
+private-group row is sealed under. The rule under test (§2a): "any write
+for group g must be sealed under an epoch whose recipients equal managers
+∪ members at the writer's frontier. If they differ, the writer first mints
+a new epoch, its grants and its bridge."
+
+Scenario: four personas — A and B, members throughout; C, a member removed
+at head h2; E, an organization member never in the group. The fold is
+given: roster {A, B, C} at h1, {A, B} at h2 (h2 descends from h1). One
+first epoch at h1, one chained epoch (`Once*`); opens, writes, reads and
+compromise repeat.
+
+Attackers (operator's model, coordinator ruling 2026-11-02):
+- **B-class**, a compromised fleet machine of any persona: every machine of
+  a persona derives the same persona KEM keypair (crib §14 / D-006), so it
+  holds that persona's KEM private key (`Reveal_Kem`) and reads whatever
+  that member reads — the declared D-006 limit. The pool is the network:
+  every row is `Out`, every honest read is `In`, so rows are injected,
+  dropped, reordered and replayed at will.
+- **C-class**, another organization member, including a removed one: its
+  own KEM and signing keys (`Reveal_Kem` + `Reveal_Sig`) and, the pool
+  being public, everything it was ever granted.
+- A's own dashboard (A-class) is out of scope; its keys may still be
+  revealed and every lemma names the reveals it tolerates.
+
+How the model maps to the code:
+
+| Code fact | Model |
+|---|---|
+| `private_envelope.mint_epoch` :363 — fresh R_e; statement signed by the minter's storage delegate; one grant per recipient | `Mint_First`, `Mint_Next`: `Fr(~R)`, `st = <'g', prev, recipients, cited, commit(~R), pk(sk)>`, `eid = h(<st, sign(st, sk)>)`, one `aenc(<'grant', eid, ~R>, kem_pk)` per roster member |
+| `EpochStatement.epoch_id` :149 (SHA-256 of the signing input) | `eid = h(<st, sig>)` |
+| `key_commitment` :185, HMAC(R_e, label) | `commit/1`, one-way, computable by any holder of R |
+| `epoch_aead` :246, HKDF of R_e bound to epoch_id | `ek(eid, R)`; every non-grant row is `senc(…, ek(eid, R))` |
+| `seal_grant` :272, constant-size `{epoch_id, R_e}` by anonymous HPKE | `aenc(<'grant', eid, R>, pk(kem))` |
+| `bridge_body` :313, sealed under the NEW epoch, carrying R_{e-1} | `senc(<'bridge', st, sig, R_prev>, ek(eid, R))` |
+| `_open_bridge` :325 + `verify_statement` :189 — epoch_id matches, signature verifies, commitment is to the R that opened it | `Open_Epoch` pattern-matches the grant's `eid` against `h(<st, sign(st, ssk)>)`, the statement's own signer key `pk(ssk)`, and `commit(R)` with the R from the grant |
+| `PoolReader._try_epochs` :493 — a verified bridge teaches R_{e-1} | `Walk_Back` |
+| `_roster_personas` :84 / `member_credentials` — recipients = managers ∪ members at the minter's frontier | `!Roster(h, <…>)`, one mint rule per roster size |
+| `epoch_for_write` :435 prev = an authorized tip the minter holds | `Mint_Next` requires `!Holds` of an epoch passing (a), (b) and `Le(cited, h)` |
+| `_authorized_epochs` :418 — `resolve_member_key(fold, signer, roster)` at the cited heads | `Write` (a): `!InRoster(cited, S), !Spk(S, spk)` |
+| `_authorized_epochs` :420 — recipients = roster at the cited heads | `Write` (b): `!Roster(cited, rec)` |
+| `epoch_matches(s, required)` :449 — recipients = roster at the WRITER's frontier | `Write` (c): `!Roster(h, rec)` |
+| `fold_at(cited_heads)` succeeds only for heads the writer holds | `Write`: `!Le(cited, h)` |
+| `emit` / `seal_under_epoch` — the content row | `Write`: `Out(senc(<'content', ~m>, ek(eid, R)))` |
+| the fold (B1) | `Charter`, `Remove_C`: rosters per head, given |
+
+Proved (green, 8/8; about 4.5 min in the toolchain container):
+- **`open_sources`** (`[sources]`, proof-search typing): a key a reader
+  accepts is an honest mint's for that epoch, or already known to the
+  adversary together with the epoch id.
+- **`executable`** (exists-trace): first epoch minted and written under,
+  C reads; C removed; next epoch at h2 minted and written under, B reads
+  it and walks its bridge back to the first epoch. No compromise.
+- **`removed_member_no_post_removal_epoch_key`** (MAIN): an epoch minted
+  at a frontier whose roster excludes C never reaches C — with C's and
+  E's KEM and signing keys and the whole pool — unless A's or B's KEM key
+  fell.
+- **`non_member_no_epoch_key`**: any epoch's key is known only if the KEM
+  key of a roster member at its minting frontier fell.
+- **`forged_epoch_never_written_under`**: every write at frontier h is
+  sealed under an epoch an honest member minted at h, unless a member of
+  h's roster had its signing key fall. A removed C, or a forger who knows
+  the group id but no member key, never gets a write sealed under a
+  statement of theirs.
+- **`non_member_no_content`**: content written at frontier h is known only
+  if a member of h's roster had its KEM or signing key fall.
+- **`removed_member_keeps_old`** (exists-trace, deliberately): C's own
+  KEM key alone opens what was written under the h1 epoch — the §3
+  non-claim, and the vacuity guard for the MAIN premise.
+- **`stale_frontier_writer_reaches_removed`** (exists-trace,
+  deliberately; coordinator ruling R3): a member whose frontier has not
+  yet received C's removal writes AFTER it under an epoch that still
+  includes C, and C reads it. The guarantee is relative to the writer's
+  frontier, not to the moment of removal — the concurrent-revoke residue.
+
+Four calibrations, each deleting one code check. `run_tamarin.py` proves
+only the lemmas whose result is sound in each (`PROVE_LISTED_ONLY`): a
+`[reuse]` lemma is assumed by every later lemma whether it holds or not,
+so after a calibration falsifies one, a later "verified" proves nothing
+and is not run. A falsification is a concrete trace and stands either way.
+
+| Calibration | Deleted (code) | Falsified (trace length) |
+|---|---|---|
+| `VaultPrivateGroupEpochNoFrontierMatch.spthy` | Write (c), `epoch_matches` against the writer's frontier (private_domain.py:449) | `forged_epoch_never_written_under` (11 steps): after C's removal A writes under an h1-authorized epoch C holds |
+| `VaultPrivateGroupEpochNoSignerAuthority.spthy` | Write (a), `resolve_member_key` at the cited heads (:418) | `forged_epoch_never_written_under` (21 steps): a non-member signs a statement naming the right roster and grants its own key — the roster-matching forgery of auto-sngit |
+| `VaultPrivateGroupEpochBridgeForward.spthy` | adds the new key sealed under the PREVIOUS epoch (the bridge direction of `mint_epoch` reversed) | `removed_member_no_post_removal_epoch_key` (9 steps), and `non_member_no_epoch_key` |
+| `VaultPrivateGroupEpochGrantToOrg.spthy` | grants to an org member outside the roster (`_roster_personas` / `member_credentials`) | `non_member_no_epoch_key` (5), `non_member_no_content` (10), and `removed_member_no_post_removal_epoch_key` (7; it tolerates only A's and B's reveals) |
+
+Every calibration still verifies `open_sources`, `executable`,
+`removed_member_keeps_old` and `stale_frontier_writer_reaches_removed`.
+
+Key commitment, stated plainly. Deleting the commitment check (the
+reader no longer requires `commit(R)` in the statement to match the R
+that opened it; ad-hoc probe, not in the harness) leaves `open_sources`,
+`executable`, `removed_member_no_post_removal_epoch_key`,
+`non_member_no_epoch_key` and `forged_epoch_never_written_under`
+verified; `non_member_no_content` did not terminate in 300 s there, so
+for content the probe is inconclusive, not a proof. Against B- and C-class
+attackers the commitment is not what excludes anyone: the S_e signature,
+the epoch_id hash over the statement, and the three Write checks do.
+What it adds beyond the signature is binding the signed statement to ONE
+roster key: without it, a party that knows an epoch's statement (its
+recipients, or a fleet machine of one) can grant another recipient a key
+of its own choosing for that epoch, and that recipient seals under a key
+the rest of the roster does not hold — a split, an availability and
+attribution property, not confidentiality. Whether to keep it is the
+coordinator's decision.
+
+Abstraction register:
+
+1. **The fold is given.** Rosters per head are facts (`Charter`,
+   `Remove_C`); the fold's own correctness (cascade, concurrent revoke,
+   admin rules) is B1's and the TLA+ side-track's. Heads are public
+   constants — an over-approximation: real heads include private event
+   ids, sealed in the pool.
+2. **Delegate chains → the member's own signing key.** `resolve_member_key`
+   walking delegation edges is model 10's result.
+3. **Perfect primitives.** HPKE → `aenc`, ChaCha20-Poly1305 → `senc`,
+   SHA-256 → `h`, HMAC → `commit`, HKDF → `ek`. Bucket padding, the fresh
+   curve point every row begins with and kind indistinguishability (D4)
+   are a privacy property, outside these trace lemmas.
+4. **Storage layer public.** A content row's plaintext stands for what
+   the epoch protects; the storage-generation layer inside (B3) is not
+   modeled — the same over-approximation as model 14 item 2.
+5. **Bounded scenario.** One group, rosters of three and two, one
+   removal, one chained epoch, no newcomer (a newcomer is granted the
+   current epoch and walks back through history by design, so "only the
+   roster at the minting frontier learns R" holds here because h2's
+   roster ⊆ h1's). Re-admission and credential rotation are out.
+6. **One key per epoch per reader.** `PoolReader._learn` keeps the first
+   key it sees for an epoch id, and `PrivateView._epoch_key` :424 returns
+   the key of the first reader (KEM credential) that holds the id, which
+   need not be the reader whose bridge verified. The model seals under
+   the key that verified the statement. Under B- and C-class attackers
+   the difference cannot leak (planting a key needs the epoch id, known
+   only to the epoch's recipients); recorded, not modeled.
+7. **Heuristic.** `heuristic: i`: the default ranking loops on
+   `executable` and `non_member_no_content`. Tamarin's derivation-check
+   lint times out at its default 5 s on these theories; it is a
+   wellformedness lint, not a proof result.
