@@ -1669,7 +1669,12 @@ def _open_private_view(org, kem_keys: dict) -> int:
     else:
         view.add_kem_keys(kem_keys)
     view.refresh()
-    return view.recover(_VAULT_CACHE["cache"])
+    recovered = view.recover(_VAULT_CACHE["cache"])
+    # The member's group workspaces become readable with the view (B5).
+    from agents import workspace_settings
+
+    workspace_settings.invalidate_caches()
+    return recovered
 
 
 # ── Surviving a GRACEFUL hot reload (auto-a1pub) ─────────────────────────────

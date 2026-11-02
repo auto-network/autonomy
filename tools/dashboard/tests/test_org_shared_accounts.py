@@ -134,7 +134,7 @@ def test_a_member_cannot_name_another_organizations_or_the_owners_account(
 
 def test_home_carries_no_sign_in_for_a_shared_account_and_refuses_another_orgs(
         server, monkeypatch):
-    monkeypatch.setattr(sl, "_resolve_credential", lambda key: "ghp_HOME")
+    monkeypatch.setattr(sl, "_resolve_credential", lambda key, **_: "ghp_HOME")
     monkeypatch.setattr(sl, "_resolve_credentials_via_substrate",
                         lambda **_k: (_ for _ in ()).throw(AssertionError("own account")))
     carried = server._member_launch_credentials(_proj(), "claude", None, "O1", "alpha")

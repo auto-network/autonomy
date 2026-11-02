@@ -646,6 +646,147 @@ def list_private(org: "str | None", set_id: str, group_id: "str | None" = None) 
     return [] if view is None else view.list(_private_writer._cache, set_id, group_id)
 
 
+def read_private_set(org: "str | None", set_id: str, *, group_id: "str | None" = None,
+                     target_revision: int | None = None,
+                     model: type[Any] | None = None) -> list:
+    """``(group_id, ResolvedSetting)`` for each live private row of a plain
+    (unvaulted) *set_id* this member opens in *org*, shaped as :func:`read_set`
+    shapes a member (*target_revision*, *model*), so a consumer composes a
+    group's rows exactly as it composes the organization's. A row that cannot
+    be shaped is skipped, as read_set drops it."""
+    out = []
+    for row in list_private(org, set_id, group_id):
+        record = row.record
+        at = str(record["signed_at"])
+        resolved = ResolvedSetting(
+            id=row.row_key, set_id=set_id, stored_revision=row.schema_revision,
+            key=row.key, payload=row.payload,
+            state=record.get("publication_state") or "raw", supersedes=None, excludes=None,
+            deprecated=bool(record.get("deprecated")), successor_id=record.get("successor_id"),
+            created_at=at, updated_at=at, org=org, signing_key=row.signing_key,
+        )
+        if target_revision is not None:
+            resolved, _reason = _shape_to_target(resolved, int(target_revision))
+            if resolved is None:
+                continue
+        if model is not None:
+            resolved = _apply_model(resolved, model, DropAccounting())
+            if resolved is None:
+                continue
+        out.append((row.group_id, resolved))
+    return out
+
+
+class WorkspaceAudienceRefused(ValueError):
+    """A workspace names a secret outside its audience, or an id its
+    organization or another private group already uses (R2, R-4)."""
+
+
+#: Where an organization's secrets live: a row of each is sealed to one
+#: audience, named by its locator's content domain.
+_ORG_SECRET_SET_IDS = ("autonomy.org.vault.audited", "autonomy.org.vault.secured")
+_WORKSPACE_SET_ID = "autonomy.workspace"
+
+
+def _workspace_credential_names(org: str, payload: dict) -> list:
+    """``(where, name)`` for each secret of *org* the workspace payload
+    names: a ``credential:<org>:<name>`` env value, or a vault link. A key
+    of another organization is not this organization's to judge."""
+    from agents.env_sources import parse_workspace_env_source
+    from tools.graph.schemas.workspace import vault_link_key
+
+    prefix = f"{org}:"
+    out = []
+    for env_name, value in sorted((payload.get("env") or {}).items()):
+        parsed = parse_workspace_env_source(value) if isinstance(value, str) else None
+        if parsed is not None and parsed.kind == "credential" and parsed.valid \
+                and parsed.locator.startswith(prefix):
+            out.append((f"env {env_name}", parsed.locator[len(prefix):]))
+    for i, link in enumerate(payload.get("vault_links") or ()):
+        if isinstance(link, dict) and isinstance(link.get("vault"), str):
+            key = vault_link_key(org, link["vault"])
+            if key.startswith(prefix):
+                out.append((f"vault_links[{i}]", key[len(prefix):]))
+    return out
+
+
+def _secret_audiences(org: str, name: str) -> set:
+    """The audiences secret *name* of *org* is sealed or defined to, as this
+    member sees them: ``"member"``, ``"organization"``, a private group id,
+    or the content domain of a row sealed to any other audience. Empty for
+    a name with no definition and no row, which resolves to each member's
+    own vault (ruling R-2)."""
+    from tools.graph.schemas.vault_definition import read_definition
+    from tools.network.ledger.projections import organization_content_domain_id
+    from tools.network.settingskit.authority import held_payload
+    from tools.vault.storage_object import VaultError, parse_locator
+
+    audiences = set()
+    definition = read_definition(org, name)
+    if definition is not None:
+        if definition.get("scope") == "member":
+            audiences.add("member")
+        else:
+            audience = definition.get("audience") or "organization"
+            audiences.add(audience)
+    for set_id in _ORG_SECRET_SET_IDS:
+        db = _open_read(org, set_id)
+        try:
+            held = held_payload(db.conn, set_id=set_id, key=name)
+        finally:
+            db.close()
+        if held is None:
+            continue
+        try:
+            locator = parse_locator(held)
+        except VaultError:
+            continue
+        domain = locator["domain_id"]
+        audiences.add("organization" if domain == organization_content_domain_id(
+            locator["genesis_id"]) else domain)
+    for set_id in _ORG_SECRET_SET_IDS:
+        for row in list_private(org, set_id):
+            if row.key == name:
+                audiences.add(row.group_id)
+    return audiences
+
+
+def workspace_audience_refused(org: "str | None", group_id: "str | None", key: str,
+                               payload: dict) -> "str | None":
+    """Why workspace *key* of *org* may not be saved with *payload* in
+    audience *group_id* (None: the organization), or None (graph://912cc9da-fb3
+    §2e, R2: "a workspace may only use secrets whose audience includes everyone
+    who can launch it"). An organization workspace uses organization and
+    per-member secrets; a group workspace also its own group's. Its id is
+    refused when the organization or another private group this member holds
+    already uses it (R-4)."""
+    if org in (None, "personal", "machine") or not isinstance(payload, dict):
+        return None
+    for gid, row in read_private_set(org, _WORKSPACE_SET_ID):
+        if row.key == key and gid != group_id:
+            return f"workspace {key!r} already exists in private group {gid}"
+    if group_id is not None and any(_existing_base_id(_WORKSPACE_SET_ID, rev, key, org)
+                                    for rev in (1, 2)):
+        return f"workspace {key!r} already exists in the organization"
+    allowed = {"member", "organization"} | ({group_id} if group_id else set())
+    for where, name in _workspace_credential_names(org, payload):
+        outside = _secret_audiences(org, name) - allowed
+        if outside:
+            whose = "its group" if group_id else "the organization"
+            return (f"{where} names {org}:{name}, a secret of another audience "
+                    f"({', '.join(sorted(outside))}); a workspace of {whose} may use only "
+                    f"secrets of {whose}, of the organization, or each member's own")
+    return None
+
+
+def _refuse_workspace_audience(set_id: str, org, group_id, key: str, payload) -> None:
+    if set_id != _WORKSPACE_SET_ID:
+        return
+    reason = workspace_audience_refused(org, group_id, key, payload)
+    if reason is not None:
+        raise WorkspaceAudienceRefused(reason)
+
+
 def _write_private(writer, set_id: str, schema_revision: int, key: str, payload, *,
                    org: str, state: str, access: "str | None", group_id: str) -> str:
     """One row of private group *group_id*, signed by this process's storage
@@ -660,6 +801,7 @@ def _write_private(writer, set_id: str, schema_revision: int, key: str, payload,
     _assert_publication_band(set_id, schema_revision, state)
     if payload is not None:
         schemas.validate_payload(set_id, schema_revision, payload)
+        _refuse_workspace_audience(set_id, org, group_id, key, payload)
     schemas.validate_key(set_id, schema_revision, key)
     tier = schemas.declared_vault_tier(set_id)
     if _private_persona_required(writer, org, set_id, schema_revision, key, tier, access):
@@ -3420,6 +3562,7 @@ def add_setting(
         raise ValueError(f"invalid state {state!r}; valid: {VALID_STATES}")
     _assert_publication_band(set_id, schema_revision, state)
     schemas.validate_payload(set_id, schema_revision, payload)
+    _refuse_workspace_audience(set_id, org, None, key, payload)
     schemas.validate_key(set_id, schema_revision, key)
     sid = str(uuid4())
     stored_payload = payload
@@ -3707,6 +3850,7 @@ def upsert_by_key(
             f"write_by_key(), which replaces the row with a new revision."
         )
     schemas.validate_payload(set_id, schema_revision, payload)
+    _refuse_workspace_audience(set_id, org, None, key, payload)
     schemas.validate_key(set_id, schema_revision, key)
     now = _now_iso()
     created_at = _source_created_at or now
@@ -4326,6 +4470,9 @@ def override_setting(
     _assert_publication_band(
         target["set_id"], target["schema_revision"], state)
 
+    _refuse_workspace_audience(
+        target["set_id"], org, None, target["key"],
+        json_merge_patch(json.loads(target["payload"]), payload_overrides))
     collapsed = _collapse_amendment(target, payload_overrides, org)
     if collapsed is not None:
         return collapsed

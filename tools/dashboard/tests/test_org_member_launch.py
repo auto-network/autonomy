@@ -131,7 +131,7 @@ def test_a_workspace_reading_the_runner_is_refused(server, monkeypatch):
 
 
 def test_home_fills_credentials_from_its_own_vault(server, monkeypatch):
-    monkeypatch.setattr(sl, "_resolve_credential", lambda key: {"github.token": "ghp_HOME"}[key])
+    monkeypatch.setattr(sl, "_resolve_credential", lambda key, **_: {"github.token": "ghp_HOME"}[key])
     monkeypatch.setattr(sl, "_resolve_credentials_via_substrate",
                         lambda **_k: {"type": "vault", "harness_token": "acct-1"})
     monkeypatch.setattr(sl, "_signin_payloads", lambda account, **_k:
@@ -145,7 +145,7 @@ def test_home_fills_credentials_from_its_own_vault(server, monkeypatch):
 
 
 def test_home_carries_a_setup_token_as_an_env_value(server, monkeypatch):
-    monkeypatch.setattr(sl, "_resolve_credential", lambda key: "ghp_HOME")
+    monkeypatch.setattr(sl, "_resolve_credential", lambda key, **_: "ghp_HOME")
     monkeypatch.setattr(sl, "_resolve_credentials_via_substrate",
                         lambda **_k: {"type": "token", "token": "tok", "harness_token": "a"})
     carried = server._member_launch_credentials(_proj(), "claude", None)
@@ -153,7 +153,7 @@ def test_home_carries_a_setup_token_as_an_env_value(server, monkeypatch):
 
 
 def test_home_refuses_when_its_vault_lacks_a_named_credential(server, monkeypatch):
-    monkeypatch.setattr(sl, "_resolve_credential", lambda key: None)
+    monkeypatch.setattr(sl, "_resolve_credential", lambda key, **_: None)
     assert "github.token" in server._member_launch_credentials(_proj(), "claude", None)
 
 
@@ -337,7 +337,7 @@ def _link(vault="docker-config"):
 
 def test_home_carries_each_vault_link_from_its_own_vault(server, monkeypatch):
     values = {"github.token": "ghp_HOME", "alpha:docker-config": "cfg"}
-    monkeypatch.setattr(sl, "_resolve_credential", lambda key: values.get(key))
+    monkeypatch.setattr(sl, "_resolve_credential", lambda key, **_: values.get(key))
     monkeypatch.setattr(sl, "_resolve_credentials_via_substrate",
                         lambda **_k: {"type": "token", "token": "tok", "harness_token": "a"})
     # An entry this vault lacks is not carried; the launch goes on without

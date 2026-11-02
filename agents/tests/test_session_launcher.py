@@ -374,7 +374,7 @@ def test_workspace_env_credential_resolves_to_env_arg(
     """A workspace env value of credential:<key> resolves through the vault into
     the container's -e; literals — including scheme-looking ones — pass through
     unchanged (workspace env is not blanket source-resolved)."""
-    monkeypatch.setattr(session_launcher, "_resolve_credential", lambda key: "ghp_REAL")
+    monkeypatch.setattr(session_launcher, "_resolve_credential", lambda key, **_: "ghp_REAL")
     _run(output_dir=str(tmp_path / "run"), extra_env={
         "GH_TOKEN": "credential:github.token",
         "PLAIN": "literal-value",
@@ -391,7 +391,7 @@ def test_workspace_env_credential_dropped_when_unavailable(
     tmp_path, fake_creds, fake_crosstalk, captured_run, monkeypatch,
 ):
     """A credential: that can't resolve drops the binding — never 'KEY=None'."""
-    monkeypatch.setattr(session_launcher, "_resolve_credential", lambda key: None)
+    monkeypatch.setattr(session_launcher, "_resolve_credential", lambda key, **_: None)
     _run(output_dir=str(tmp_path / "run"),
          extra_env={"GH_TOKEN": "credential:github.token"})
     joined = " ".join(captured_run[0])
@@ -559,7 +559,7 @@ def test_grok_first_party_key_defaults_from_the_vault(
     monkeypatch.setattr(session_launcher, "_resolve_credentials", lambda: None)
     monkeypatch.setattr(session_launcher, "_grok_vault_key_available", lambda: True)
     resolved = {}
-    def _resolve(key):
+    def _resolve(key, **_):
         resolved["key"] = key
         return "xai-secret"
     monkeypatch.setattr(session_launcher, "_resolve_credential", _resolve)
@@ -575,7 +575,7 @@ def test_grok_workspace_key_wins_over_the_vault_default(
 ):
     monkeypatch.setattr(session_launcher, "_resolve_credentials", lambda: None)
     monkeypatch.setattr(session_launcher, "_grok_vault_key_available", lambda: True)
-    monkeypatch.setattr(session_launcher, "_resolve_credential", lambda key: f"resolved:{key}")
+    monkeypatch.setattr(session_launcher, "_resolve_credential", lambda key, **_: f"resolved:{key}")
     _run(output_dir=str(tmp_path / "run"), harness="grok",
          extra_env={"XAI_API_KEY": "credential:xai.team-key"})
     joined = " ".join(captured_run[0])
@@ -587,7 +587,7 @@ def test_grok_gateway_mode_writes_catalog_and_signs_in_first(
     tmp_path, fake_crosstalk, captured_run, monkeypatch,
 ):
     monkeypatch.setattr(session_launcher, "_resolve_credentials", lambda: None)
-    monkeypatch.setattr(session_launcher, "_resolve_credential", lambda key: "sk-or-gateway")
+    monkeypatch.setattr(session_launcher, "_resolve_credential", lambda key, **_: "sk-or-gateway")
     _run(
         output_dir=str(tmp_path / "run"),
         harness="grok",
@@ -2197,7 +2197,7 @@ def test_a_github_token_in_the_env_does_not_restore_direct_github_access(
     """The launcher has no direct-token path (auto-7xl03): a workspace with
     GitHub repositories gets the git redirect and the gh broker whatever its
     env holds."""
-    monkeypatch.setattr(session_launcher, "_resolve_credential", lambda key: "ghp_REAL")
+    monkeypatch.setattr(session_launcher, "_resolve_credential", lambda key, **_: "ghp_REAL")
     run_dir = tmp_path / "run"
     _run(output_dir=str(run_dir), capabilities=(),
          extra_env={name: "credential:github.token"}, github_repos=("acme/app",))
@@ -3021,7 +3021,7 @@ IMAGE_ENTRYPOINT = ["/usr/local/bin/autonomy-entrypoint.sh"]
 @pytest.fixture
 def vault(monkeypatch):
     values = {"anchore:docker-config": '{"auths": {}}'}
-    monkeypatch.setattr(session_launcher, "_resolve_credential", lambda key: values.get(key))
+    monkeypatch.setattr(session_launcher, "_resolve_credential", lambda key, **_: values.get(key))
     monkeypatch.setattr(session_launcher, "_image_entrypoint", lambda image: IMAGE_ENTRYPOINT)
     return values
 
@@ -3101,7 +3101,7 @@ def test_the_link_step_places_a_vault_file_and_says_when_one_is_missing(tmp_path
 
 def test_a_reload_redelivers_a_vault_link_from_the_same_entry(monkeypatch):
     monkeypatch.setattr(session_launcher, "_resolve_credential",
-                        lambda key: "v" if key == "anchore:docker-config" else None)
+                        lambda key, **_: "v" if key == "anchore:docker-config" else None)
     assert session_launcher._open_signin(
         "vault.docker-config", "vault:anchore:docker-config") == b"v"
     assert session_launcher._open_signin("vault.docker-config", "codex-account") is None
@@ -3109,7 +3109,7 @@ def test_a_reload_redelivers_a_vault_link_from_the_same_entry(monkeypatch):
 
 def test_a_carried_launch_reads_only_what_was_carried(monkeypatch):
     monkeypatch.setattr(session_launcher, "_resolve_credential",
-                        lambda key: pytest.fail("a carried launch opened this machine's vault"))
+                        lambda key, **_: pytest.fail("a carried launch opened this machine's vault"))
     carried = session_launcher.CarriedCredentials(credentials={"anchore:docker-config": "c"})
     payloads, dests, accounts = session_launcher._vault_link_payloads(
         (DOCKER_LINK,), carried)

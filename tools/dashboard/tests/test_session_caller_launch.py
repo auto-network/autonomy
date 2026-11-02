@@ -337,7 +337,7 @@ def test_an_unrecorded_parent_account_is_refused_not_picked(env, monkeypatch, se
 
 def test_a_vault_parents_runner_child_carries_exactly_its_account(env, monkeypatch):
     picked = []
-    monkeypatch.setattr(sl, "_resolve_credential", lambda key: {"github.token": "ghp_H"}[key])
+    monkeypatch.setattr(sl, "_resolve_credential", lambda key, **_: {"github.token": "ghp_H"}[key])
 
     def substrate(prefer_alias=None, account_id=None):
         picked.append(account_id)

@@ -481,10 +481,15 @@ def _resolve_env_source(env_name: str, source: str) -> str | None:
     return parsed.literal
 
 
-def _resolve_credential(key: str) -> str | None:
+def _resolve_credential(key: str, *, group_id: str | None = None) -> str | None:
     """Open a vault-sealed credential by *key* at launch and return its plaintext
     value, or None if the vault is locked, the key is absent, or the release is
     refused — the fail-closed cases the caller drops the binding on.
+
+    Scoped by the launching workspace's audience (graph://912cc9da-fb3 §2e):
+    an ``<org>:<name>`` key is first private group *group_id*'s row, when the
+    workspace lives in one, then the organization's row only when it is sealed
+    to the organization itself, then the member's personal row.
 
     NEVER logs, formats, or re-raises the value. The plaintext exists only as
     this return value, which the launcher places directly into the container's
@@ -519,7 +524,13 @@ def _resolve_credential(key: str) -> str | None:
     org, sep, name = key.partition(":")
     if sep and org and name:
         candidates.insert(0, (ORG_VAULT_AUDITED_SET_ID, org, name))
+        if group_id is not None:
+            found, value = _resolve_group_credential(key, org, name, group_id)
+            if found:
+                return value
     for set_id, org, stored_key in candidates:
+        if org is not None and not _sealed_to_organization(set_id, org, stored_key):
+            continue  # a row of a group's audience; never an organization workspace's
         try:
             members = _ops.read_set(set_id, org=org, peers=[], key_equals=stored_key)
         except GraphDBMissing:
@@ -553,6 +564,62 @@ def _resolve_credential(key: str) -> str | None:
                     return val
             return None  # row present but malformed -> fail closed
     return None  # key genuinely absent -> "not configured", caller drops binding
+
+
+def _resolve_group_credential(key: str, org: str, name: str,
+                              group_id: str) -> tuple[bool, str | None]:
+    """``(found, value)`` for *name* inside private group *group_id* of *org*:
+    found False when the group holds no live row of it (the search goes on),
+    else its value, or None when it may not be delivered (fail closed)."""
+    from tools.graph import settings_ops as _settings_ops
+    from tools.graph.schemas.vault_credential import ORG_VAULT_AUDITED_SET_ID
+    from tools.vault.storage_object import DASHBOARD_ONLY
+
+    try:
+        row = _settings_ops.read_private(org, ORG_VAULT_AUDITED_SET_ID, name, group_id)
+    except Exception:
+        logger.exception("credential %r: private group read failed", key)
+        return True, None
+    if row is None:
+        return False, None
+    if row.payload.get("access") == DASHBOARD_ONLY:
+        logger.error("credential %r: access is dashboard; not delivered "
+                     "into a session", key)
+        return True, None
+    try:
+        value = row.value()
+    except Exception:
+        logger.exception("credential %r: private group row did not open", key)
+        return True, None
+    value = value.get("value") if isinstance(value, dict) else None
+    return True, (value if isinstance(value, str) and value else None)
+
+
+def _sealed_to_organization(set_id: str, org: str, key: str) -> bool:
+    """Whether the live row of *key* is sealed to *org*'s own audience (its
+    locator's content domain is the organization's), or there is none. A row
+    sealed to a group is not delivered by this search."""
+    from tools.graph.db import GraphDBMissing
+    from tools.graph.settings_ops import _open_read
+    from tools.network.ledger.projections import organization_content_domain_id
+    from tools.network.settingskit.authority import held_payload
+    from tools.vault.storage_object import VaultError, parse_locator
+
+    try:
+        db = _open_read(org, set_id)
+    except GraphDBMissing:
+        return True  # nothing here; the read below says so
+    try:
+        held = held_payload(db.conn, set_id=set_id, key=key)
+    finally:
+        db.close()
+    if held is None:
+        return True
+    try:
+        locator = parse_locator(held)
+    except VaultError:
+        return True  # not a locator: the read below fails closed on it
+    return locator["domain_id"] == organization_content_domain_id(locator["genesis_id"])
 
 
 def _capability_env(capabilities) -> dict[str, str]:
@@ -1233,8 +1300,9 @@ VAULT_LINK_DIR = "/etc/autonomy/artifacts"
 VAULT_LINK_ACCOUNT_PREFIX = "vault:"
 
 
-def _vault_link_payloads(vault_links, carried=None):
-    """``(payloads, dests, accounts)`` for a launch's vault links.
+def _vault_link_payloads(vault_links, carried=None, group_id=None):
+    """``(payloads, dests, accounts)`` for a launch's vault links, opened in
+    the workspace's audience (*group_id*: its private group, if any).
 
     payloads: ``{vault.<entry>: bytes}``; dests: ``{vault.<entry>: path}``;
     accounts: the pending-record account per file. A link that cannot be
@@ -1248,7 +1316,7 @@ def _vault_link_payloads(vault_links, carried=None):
         if carried is not None:
             value = carried.credentials.get(link.key)
         else:
-            value = _resolve_credential(link.key)
+            value = _resolve_credential(link.key, group_id=group_id)
         if not value:
             logger.warning("vault link %s (%s) could not be opened; launching "
                            "without it", link.key, link.path)
@@ -1256,7 +1324,8 @@ def _vault_link_payloads(vault_links, carried=None):
         filename = f"{VAULT_LINK_FILE_PREFIX}{link.vault}"
         payloads[filename] = value.encode("utf-8")
         dests[filename] = link.path
-        accounts[filename] = f"{VAULT_LINK_ACCOUNT_PREFIX}{link.key}"
+        accounts[filename] = (f"{VAULT_LINK_ACCOUNT_PREFIX}{link.key}" if group_id is None
+                              else f"{VAULT_LINK_ACCOUNT_PREFIX}{group_id}/{link.key}")
     return payloads, dests, accounts
 
 
@@ -1528,7 +1597,9 @@ def _open_signin(filename: str, account_id: str) -> bytes | None:
     if filename.startswith(VAULT_LINK_FILE_PREFIX):
         if not account_id.startswith(VAULT_LINK_ACCOUNT_PREFIX):
             return None
-        value = _resolve_credential(account_id[len(VAULT_LINK_ACCOUNT_PREFIX):])
+        # ``vault:<key>``, or ``vault:<group>/<key>`` for a group workspace's link.
+        group_id, _sep, key = account_id[len(VAULT_LINK_ACCOUNT_PREFIX):].rpartition("/")
+        value = _resolve_credential(key, group_id=group_id or None)
         return value.encode("utf-8") if value else None
     if filename == CLAUDE_BUNDLE_FILENAME:
         return _claude_bundle_doc(account_id)
@@ -2430,6 +2501,7 @@ def launch_session(
     claude_alias: str | None = None,
     carried: CarriedCredentials | None = None,
     vault_links: tuple = (),
+    credential_group: str | None = None,
     selection_out: dict | None = None,
     account_id: str | None = None,
     account_org: str | None = None,
@@ -2534,6 +2606,9 @@ def launch_session(
                     ``credential:`` the workspace names that was not carried,
                     or a capability that reads this machine's environment or
                     files, refuses the launch.
+        credential_group: The workspace's audience when it lives in a private
+                    group (``WorkspaceV1.audience``): its ``credential:`` env
+                    values and vault links are first that group's secrets.
 
     Returns:
         detach=True:  container_id string on success, None on failure.
@@ -2893,7 +2968,7 @@ def launch_session(
         return None
     # The workspace's vault links (auto-2eqpb), on the same carrier.
     vault_payloads, vault_dests, vault_accounts = (
-        _vault_link_payloads(vault_links, carried))
+        _vault_link_payloads(vault_links, carried, credential_group))
     if vault_payloads:
         vault_entrypoint = _image_entrypoint(image)
         if vault_entrypoint is None:
@@ -3077,7 +3152,8 @@ def launch_session(
                 carried_env[k] = carried.credentials[parsed.locator]
             elif parsed is not None and parsed.kind == "credential":
                 key = parsed.locator
-                resolved = _resolve_credential(key) if parsed.valid else None
+                resolved = (_resolve_credential(key, group_id=credential_group)
+                            if parsed.valid else None)
                 if resolved is None:
                     logger.info(
                         "workspace env %s: credential %r unavailable; binding dropped",

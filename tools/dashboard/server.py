@@ -10396,7 +10396,7 @@ def _run_project_session_start(job: LifecycleJob, writer: SessionLifecycleStateW
             "project": proj.id,
             # Canonical org key — the launcher stamps the session token from
             # metadata["org"] alone and refuses to mint without it.
-            "org": proj.graph_project,
+            "org": _session_token_org(proj),
         }
         if proj.default_tags:
             meta["graph_tags"] = list(proj.default_tags)
@@ -10454,6 +10454,7 @@ def _run_project_session_start(job: LifecycleJob, writer: SessionLifecycleStateW
             network_host=proj.network_host,
             capabilities=proj.capabilities,
             vault_links=getattr(proj, "vault_links", ()),
+            credential_group=getattr(proj, "audience", None),
             carried=carried,
             selection_out=selection,
             github_repos=fetch_origin_repos(getattr(proj, "repos", ()),
@@ -10755,7 +10756,7 @@ def _run_session_resume_start(job: LifecycleJob, writer: SessionLifecycleStateWr
                 "project": proj.id,
                 # Canonical org key — the launcher stamps the session token from
                 # metadata["org"] alone and refuses to mint without it.
-                "org": proj.graph_project,
+                "org": _session_token_org(proj),
             }
             if proj.default_tags:
                 meta["graph_tags"] = list(proj.default_tags)
@@ -10793,6 +10794,7 @@ def _run_session_resume_start(job: LifecycleJob, writer: SessionLifecycleStateWr
                 network_host=proj.network_host,
                 capabilities=proj.capabilities,
                 vault_links=getattr(proj, "vault_links", ()),
+                credential_group=getattr(proj, "audience", None),
             )
         else:
             cmd_str = launch_session(
@@ -11853,6 +11855,35 @@ async def _create_fleet_caller_session(body: dict, caller) -> JSONResponse:
     return JSONResponse({"tmux_name": data["tmux_name"], **here}, status_code=202)
 
 
+def _runner_outside_audience(proj, runner: dict) -> str | None:
+    """Why a launch of *proj* may not carry anything to *runner*, or None: a
+    private group's workspace runs only on a runner whose owner is a current
+    member of the group, judged at this member's augmented fold
+    (graph://912cc9da-fb3 §2e). Decided before any credential is opened."""
+    group_id = getattr(proj, "audience", None)
+    if group_id is None:
+        return None
+    view = settings_ops.private_view(runner["org"])
+    if view is None:
+        return f"private group {group_id} is not open on this dashboard"
+    fold = view.seams()[0]
+    persona = fold.persona_for_key(runner["persona_pub"])
+    member = fold.members.get(persona) if persona is not None else None
+    if group_id not in fold.groups or member is None \
+            or member.current_key not in fold.group_members(group_id):
+        return (f"workspace {proj.id!r} belongs to a private group whose members do "
+                "not include this runner's owner")
+    return None
+
+
+def _session_token_org(proj) -> str:
+    """The organization a session launched from *proj* records itself in:
+    the workspace's, or the launching member's personal store when the
+    workspace lives in a private group (graph://912cc9da-fb3 D5), so its
+    transcript and presence never enter the replicated organization graph."""
+    return "personal" if getattr(proj, "audience", None) else proj.graph_project
+
+
 def _member_launch_credentials(proj, harness: str, model: str | None,
                                account: str | None = None,
                                account_org: str | None = None) -> dict | str:
@@ -11876,8 +11907,9 @@ def _member_launch_credentials(proj, harness: str, model: str | None,
         if profile.mode == "xai" and not (proj.env or {}).get(sl.GROK_API_KEY_ENV) \
                 and sl._grok_vault_key_available():
             keys = keys | {sl.GROK_VAULT_KEY}
+    group_id = getattr(proj, "audience", None)
     for key in sorted(keys):
-        value = sl._resolve_credential(key)
+        value = sl._resolve_credential(key, group_id=group_id)
         if value is None:
             return f"credential {key} could not be opened from this machine's vault"
         credentials[key] = value
@@ -11885,7 +11917,7 @@ def _member_launch_credentials(proj, harness: str, model: str | None,
     # from this member's vault by the key the org's row derives, carried,
     # and never read from the runner's vault.
     for link in getattr(proj, "vault_links", ()) or ():
-        value = sl._resolve_credential(link.key)
+        value = sl._resolve_credential(link.key, group_id=group_id)
         if value is not None:
             credentials[link.key] = value
     for name in host_names:
@@ -11974,6 +12006,10 @@ async def _launch_on_org_runner(body: dict, runner: dict, *, primer_text: str | 
         return JSONResponse(
             {"error": f"organization {runner['org']} has no workspace {body['project']!r}",
              "refusal": "workspace-unavailable"}, status_code=404)
+    refused = await asyncio.to_thread(_runner_outside_audience, proj, runner)
+    if refused is not None:
+        return JSONResponse({"error": refused, "refusal": "audience-refused", "at": "local"},
+                            status_code=409)
     harness = body.get("harness") or proj.harness or "claude"
     carried = await asyncio.to_thread(
         _member_launch_credentials, proj, harness, body.get("model") or proj.model,

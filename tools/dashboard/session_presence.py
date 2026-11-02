@@ -108,7 +108,26 @@ def session_org(session: dict) -> str | None:
         return None
     if not slug or slug in ("personal", "machine") or slug == UNKNOWN_SLUG:
         return None
+    if _private_group_workspace(session, str(slug)):
+        # A session of a private group's workspace records itself in the
+        # launching member's personal store only (graph://912cc9da-fb3 D5):
+        # an organization row would name the workspace to every member.
+        return None
     return str(slug)
+
+
+def _private_group_workspace(session: dict, org: str) -> bool:
+    """Whether the session was launched from a private group's workspace of *org*."""
+    from agents import workspace_settings
+    from tools.graph.db import GraphDBMissing
+
+    project = session.get("project")
+    if not isinstance(project, str) or not project:
+        return False
+    try:
+        return workspace_settings.get_workspace(project, org=org).audience is not None
+    except (KeyError, GraphDBMissing, workspace_settings.WorkspaceSettingsError):
+        return False  # no such workspace of that organization on this machine
 
 
 def local_machine() -> LocalMachine | None:

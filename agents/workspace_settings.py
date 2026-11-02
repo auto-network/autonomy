@@ -31,7 +31,7 @@ import logging
 import os
 import threading
 import re as _re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -44,6 +44,7 @@ from tools.graph.schemas.workspace import (
     WORKSPACE_REVISION_2,
 )
 from tools.graph.schemas.org import ORG_SET_ID, ORG_REVISION
+from tools.graph.schemas.org_private_envelope import PRIVATE_ENVELOPE_SET_ID
 from tools.graph.schemas.mount import (
     SET_ID as MOUNT_SET_ID,
     MOUNT_SCHEMA_REVISION_3 as MOUNT_REVISION_3,
@@ -71,6 +72,7 @@ from tools.graph.schemas.org_capability_primer import (
     resolve_markdown as resolve_capability_primer_markdown,
     resolve_order as resolve_capability_primer_order,
 )
+from tools.graph import settings_ops
 from tools.graph.settings_ops import ResolvedSetting, read_owned_set
 from tools.graph.capability_chain import (
     CapabilityChainIssue,
@@ -129,6 +131,8 @@ _WORKSPACE_COMPOSITION_SET_IDS = frozenset({
     CAPABILITY_CONTRACT_SET_ID,
     CAPABILITY_IMPL_SET_ID,
     ORG_CAPABILITY_PRIMER_SET_ID,
+    # A private group's workspace, mounts and enables are rows of the pool.
+    PRIVATE_ENVELOPE_SET_ID,
 })
 
 
@@ -468,6 +472,10 @@ class WorkspaceV1:
     #: default for every workspace). Set only via the explicit
     #: ``host_root_mount.reason`` Setting field — never inferred.
     host_root_mount_reason: str | None = None
+    #: Who may launch it and so whose secrets it may use (graph://912cc9da-fb3
+    #: §2e, R2): None for the organization, else the id of the private group
+    #: the row lives in. Placement decides it, never a payload field.
+    audience: str | None = None
 
     def __post_init__(self) -> None:
         if self.session_runtime is None:
@@ -719,18 +727,24 @@ def load_mounts(
 
 
 def _mounts_by_workspace(
-    workspace_ids: set[str], *, org: str | None,
+    workspace_ids: set[str], *, org: str | None, group_id: str | None = None,
 ) -> dict[str, dict[str, ResolvedSetting]]:
-    """Resolve mounts for many workspaces with one Set read."""
+    """Resolve mounts for many workspaces with one Set read: the
+    organization's rows, or a private group's own rows for its workspaces."""
     grouped: dict[str, dict[str, ResolvedSetting]] = {
         wid: {} for wid in workspace_ids
     }
     if get_schema(MOUNT_SET_ID, MOUNT_REVISION_3) is None:
         return grouped
-    members = ops.read_set(
-        MOUNT_SET_ID, org=org, peers=[],
-        target_revision=MOUNT_REVISION_3, model=WorkspaceMountV3,
-    ).members
+    if group_id is not None:
+        members = [m for _gid, m in settings_ops.read_private_set(
+            org, MOUNT_SET_ID, group_id=group_id,
+            target_revision=MOUNT_REVISION_3, model=WorkspaceMountV3)]
+    else:
+        members = ops.read_set(
+            MOUNT_SET_ID, org=org, peers=[],
+            target_revision=MOUNT_REVISION_3, model=WorkspaceMountV3,
+        ).members
     for member in members:
         workspace_id, separator, _ = member.key.partition(":")
         if separator and workspace_id in grouped:
@@ -1016,21 +1030,27 @@ def _resolve_capabilities_from_members(
 
 
 def _capabilities_by_workspace(
-    workspace_ids: set[str], *, org: str | None,
+    workspace_ids: set[str], *, org: str | None, group_id: str | None = None,
 ) -> tuple[
     dict[str, tuple[MaterializedCapability, ...]],
     dict[str, tuple[CapabilityChainIssue, ...]],
 ]:
-    """Resolve capability chains for many workspaces once per org."""
+    """Resolve capability chains for many workspaces once per org. A
+    private group's workspaces read the group's own enable rows; installs,
+    implementations, contracts and primers are the organization's."""
     empty = {workspace_id: () for workspace_id in workspace_ids}
     if get_schema(
         WORKSPACE_CAPABILITY_ENABLE_SET_ID,
         WORKSPACE_CAPABILITY_ENABLE_REVISION,
     ) is None:
         return empty, dict(empty)
-    enable_members = ops.read_set(
-        WORKSPACE_CAPABILITY_ENABLE_SET_ID, org=org, peers=[],
-    ).members
+    if group_id is not None:
+        enable_members = [m for _gid, m in settings_ops.read_private_set(
+            org, WORKSPACE_CAPABILITY_ENABLE_SET_ID, group_id=group_id)]
+    else:
+        enable_members = ops.read_set(
+            WORKSPACE_CAPABILITY_ENABLE_SET_ID, org=org, peers=[],
+        ).members
     grouped: dict[str, list[ResolvedSetting]] = {
         workspace_id: [] for workspace_id in workspace_ids
     }
@@ -1074,14 +1094,16 @@ def _compose_workspaces(
     *,
     org: str | None,
     graph_project: str | None = None,
+    group_id: str | None = None,
 ) -> dict[str, WorkspaceV1]:
-    """Compose a workspace Set using one read per dependent Set."""
+    """Compose a workspace Set using one read per dependent Set; with
+    *group_id*, a private group's workspaces from the group's own rows."""
     if not members:
         return {}
     workspace_ids = {member.key for member in members}
-    mounts = _mounts_by_workspace(workspace_ids, org=org)
+    mounts = _mounts_by_workspace(workspace_ids, org=org, group_id=group_id)
     capabilities, capability_issues = _capabilities_by_workspace(
-        workspace_ids, org=org,
+        workspace_ids, org=org, group_id=group_id,
     )
     out: dict[str, WorkspaceV1] = {}
     for member in members:
@@ -1097,6 +1119,8 @@ def _compose_workspaces(
                 capabilities=capabilities[member.key],
                 capability_issues=capability_issues[member.key],
             )
+            if group_id is not None:
+                out[member.key] = replace(out[member.key], audience=group_id)
         except WorkspaceSettingsError as exc:
             # One malformed row darkens ITS workspace, never the fleet: a
             # straggler carrying a deleted machine-path field must fail its
@@ -1126,7 +1150,19 @@ def _workspaces_in_org(slug: str) -> dict[str, WorkspaceV1]:
         WORKSPACE_SET_ID, org=slug, peers=["personal"],
         target_revision=WORKSPACE_REVISION_2,
     ).members
-    return _compose_workspaces(members, org=slug, graph_project=slug)
+    out = _compose_workspaces(members, org=slug, graph_project=slug)
+    # A private group's workspaces live inside the group (graph://912cc9da-fb3
+    # §2b): only a member's dashboard, holding the group's view, reads them.
+    # A workspace id the organization or another group already uses is
+    # refused at save (R2), so none is shadowed here.
+    by_group: dict[str, list[ResolvedSetting]] = {}
+    for group_id, member in settings_ops.read_private_set(
+            slug, WORKSPACE_SET_ID, target_revision=WORKSPACE_REVISION_2):
+        by_group.setdefault(group_id, []).append(member)
+    for group_id, group_members in sorted(by_group.items()):
+        out.update(_compose_workspaces(group_members, org=slug, graph_project=slug,
+                                       group_id=group_id))
+    return out
 
 
 def load_workspaces() -> dict[str, WorkspaceV1]:

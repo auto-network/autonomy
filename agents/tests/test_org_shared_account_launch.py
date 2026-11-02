@@ -35,7 +35,7 @@ def test_a_carried_launch_opens_only_the_organizations_account_here(
     _store(monkeypatch)
     monkeypatch.setattr(sl, "_claude_usage_rows", lambda: [])
     monkeypatch.setattr(sl, "_resolve_credential",
-                        lambda *_a: (_ for _ in ()).throw(AssertionError("runner vault")))
+                        lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("runner vault")))
     delivered = {}
     monkeypatch.setattr(sl, "deliver_signins",
                         lambda name, payloads, **_k: delivered.update(payloads) or [])
