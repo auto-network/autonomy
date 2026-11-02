@@ -176,9 +176,10 @@ def test_a_signature_by_another_key_stores_nothing(client):
 
 @needs_node
 def test_a_newcomer_opens_a_secret_sealed_under_a_generation_that_wrapped_a_departed_member():
-    """§5.5 full history after a removal: the browser rewraps the older
-    generation to exactly the current members (the departed wrap dropped),
-    which is a valid row (§5.7), and the newcomer opens what it sealed."""
+    """§5.5 full history after a removal: the browser extends the older
+    generation to the newcomer and keeps the departed member's wrap (§5.6:
+    removal is future-only), which is a valid row, and the newcomer opens
+    what it sealed."""
     from types import SimpleNamespace
 
     from tools.vault import org_secured_layer
@@ -192,7 +193,10 @@ def test_a_newcomer_opens_a_secret_sealed_under_a_generation_that_wrapped_a_depa
     rewrapped = _vector("extend", {"row": old, "me": stayer.me(),
                                    "recipients": [stayer.public(), newcomer.public()],
                                    "frontier": ["h9"]})
-    assert {w["factor_id"] for w in rewrapped["wraps"]} == {stayer.persona, newcomer.persona}
+    assert {w["factor_id"] for w in rewrapped["wraps"]} == {
+        stayer.persona, departed.persona, newcomer.persona}
+    assert [w for w in rewrapped["wraps"] if w["factor_id"] == departed.persona] == [
+        w for w in old["wraps"] if w["factor_id"] == departed.persona]       # kept as it was
     assert open_cek(_record(rewrapped), {newcomer.persona: newcomer.seed}, sealed,
                     genesis_id="g" * 64, setting_name="scale.ssh",
                     required_policy=ORGANIZATION_POLICY) == cek
@@ -201,7 +205,8 @@ def test_a_newcomer_opens_a_secret_sealed_under_a_generation_that_wrapped_a_depa
         return SimpleNamespace(persona=holder.persona, current_key=holder.persona, roles=("m",),
                                kem_credential={"org_persona_class_recipient": holder.recipient})
     now = SimpleNamespace(genesis_id=CLASS, loss_heads=(), groups={},
-                          members={h.persona: view(h) for h in (stayer, newcomer)})
+                          members={h.persona: view(h) for h in (stayer, newcomer)},
+                          claimed_personas=frozenset(h.persona for h in (stayer, departed, newcomer)))
     assert org_secured_layer.generation_valid(rewrapped, stayer.persona, lambda heads: now)
 
 

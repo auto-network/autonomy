@@ -7,7 +7,8 @@ members' ORG persona class recipients (graph://52d41773-fb9 §5.2, §7.1).
 The class has no membership and no authority of its own: a row is valid
 only against the audience at the ledger frontier it cites (§5.7), and the
 current generation is the newest valid one. A later row naming the same
-``gen_id`` is that generation extended to a newcomer.
+``gen_id`` is that generation extended to a newcomer; it keeps every wrap
+it had, so a member who left still holds what they held (§5.6).
 
 Minting, extending and cycling happen in the member's browser; this module
 only verifies the rows and resolves the class a secured write seals to.
@@ -57,11 +58,32 @@ def _recipient(member) -> str | None:
     return credential.get("org_persona_class_recipient") or None
 
 
+def ever_members(fold, audience_id: str):
+    """The personas that were ever members of the audience *audience_id* at
+    or before *fold*'s heads, or None when the fold has no such audience:
+    for the organization every validly claimed persona, removed ones
+    included; for a group its charter's initial members and the subject of
+    every valid add (a later remove does not undo that they were members)."""
+    from tools.network.storagekit.groups import event_valid
+
+    if audience_id == fold.genesis_id:
+        return frozenset(fold.claimed_personas)
+    view = fold.groups.get(audience_id)
+    if view is None:
+        return None
+    keys = [*view.charter.initial_members,
+            *(e.subject for e in view.events if e.op == "add" and event_valid(view.charter, e))]
+    return frozenset(p for p in map(fold.persona_for_key, keys) if p)
+
+
 def generation_valid(row: dict, author: str | None, fold_at) -> bool:
-    """§5.7: the author is a current member of the audience at the cited
-    frontier, and the wraps are exactly that audience's members with a
-    published recipient, each wrap's public key that member's recipient.
-    ``fold_at(heads)`` folds the organization ledger at *heads*."""
+    """§5.6, §5.7: the author is a current member of the audience at the
+    cited frontier; every current member with a published recipient has a
+    wrap at that recipient; every wrap is of someone who was a member at or
+    before that frontier (the current members are among them). Removal
+    is future-only: a generation keeps the wraps of members who left, and
+    only a new generation excludes them. ``fold_at(heads)`` folds the
+    organization ledger at *heads*."""
     try:
         fold = fold_at(list(row["frontier"]))
     except Exception:  # noqa: BLE001 — a frontier this ledger cannot fold is not valid
@@ -72,7 +94,8 @@ def generation_valid(row: dict, author: str | None, fold_at) -> bool:
     expected = {(m.persona, _recipient(m)) for m in members.values() if _recipient(m)}
     wraps = row["wraps"]
     actual = {(w.get("factor_id"), w.get("public_key")) for w in wraps}
-    return len(actual) == len(wraps) and actual == expected
+    return (len(actual) == len(wraps) and expected <= actual
+            and {factor for factor, _key in actual} <= ever_members(fold, row["class_id"]))
 
 
 def _valid_generations(org: str, fold_at) -> dict:

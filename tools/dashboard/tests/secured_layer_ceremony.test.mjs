@@ -129,10 +129,11 @@ test('an unlock cycles a generation that still wraps a member who left', async (
     members: [{ persona: me.persona, recipient: me.recipient }], generations: [old] }] };
   const d = dashboard(state, [me.anchor], me.persona);
   await layer.reconcileAudiences({ seed: me.seed, org: ORG, fetchImpl: d.fetchImpl });
-  const [rewrapped, cycled] = d.stored;
-  assert.equal(rewrapped.gen_id, old.gen_id);                         // the old generation, without them
-  assert.deepEqual(rewrapped.wraps.map(w => w.factor_id), [me.persona]);
-  assert.notEqual(cycled.gen_id, old.gen_id);                         // and a fresh key for new writes
+  // Removal is future-only (§5.6): the old generation is not rewritten, and
+  // only a fresh key, for new writes, excludes them.
+  assert.equal(d.stored.length, 1);
+  const [cycled] = d.stored;
+  assert.notEqual(cycled.gen_id, old.gen_id);
   assert.deepEqual(cycled.wraps.map(w => w.factor_id), [me.persona]);
 });
 
@@ -174,8 +175,11 @@ test('a newcomer gets the key of a generation that wrapped a member who left (fu
   const d = dashboard(state, [me.anchor], me.persona);
   await layer.reconcileAudiences({ seed: me.seed, org: ORG, fetchImpl: d.fetchImpl });
   const rewrapped = d.stored.find(r => r.gen_id === old.gen_id);
-  // Exactly the current members: the newcomer added, the departed member dropped.
-  assert.deepEqual(rewrapped.wraps.map(w => w.factor_id).sort(), [me.persona, newcomer.persona].sort());
+  // The newcomer added; the departed member's wrap kept as it was (§5.6).
+  assert.deepEqual(rewrapped.wraps.map(w => w.factor_id).sort(),
+    [me.persona, departed.persona, newcomer.persona].sort());
+  assert.deepEqual(rewrapped.wraps.find(w => w.factor_id === departed.persona),
+    old.wraps.find(w => w.factor_id === departed.persona));
   assert.deepEqual(rewrapped.frontier, ['h6']);
   const theirs = rewrapped.wraps.find(w => w.factor_id === newcomer.persona);
   const mine = old.wraps.find(w => w.factor_id === me.persona);

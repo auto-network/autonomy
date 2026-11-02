@@ -307,7 +307,8 @@ def organization_write_refused(fold, *, set_id: str, schema_revision: int, key: 
       audience, so nobody outside it takes the secret over (operator, rows 1
       and 4).
     - A secured-layer generation: valid at the frontier it cites (author a
-      member, wraps exactly the audience's published recipients)."""
+      member; every current member's published recipient wrapped, and any
+      other wrap a member's at or before that frontier)."""
     kind = organization_secret_kind(set_id, schema_revision)
     if kind is None:
         return None

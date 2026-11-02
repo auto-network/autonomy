@@ -437,10 +437,12 @@ class LifecycleOrg(World):
         """The gen_id of the audience's newest valid generation."""
         return _layer._valid_generations(ORG, _layer._ledger_fold_at(ORG))[audience][-1][0]
 
-    def wraps(self, audience):
-        """The factor ids the audience's newest valid generation wraps."""
+    def wraps(self, audience, gen_id=None):
+        """The factor ids the audience's newest valid generation wraps, or
+        generation *gen_id*'s."""
         valid = _layer._valid_generations(ORG, _layer._ledger_fold_at(ORG))[audience]
-        return {w["factor_id"] for w in valid[-1][2]["wraps"]}
+        row = valid[-1][2] if gen_id is None else next(r for g, _m, r in valid if g == gen_id)
+        return {w["factor_id"] for w in row["wraps"]}
 
     # -- writes --------------------------------------------------------------
 
@@ -681,6 +683,10 @@ def run_lifecycle(org: LifecycleOrg) -> dict:
     org.act_as(a)
     org.reconcile()
     assert b.public_hex not in org.wraps(org.gen) | org.wraps(group)
+    # Removal is future-only (§5.6): the generations B held are not rewritten,
+    # so they still wrap B; only the new ones exclude B.
+    for aud, gen_id in before.items():
+        assert b.public_hex in org.wraps(aud, gen_id), aud
     # S6: a NEW generation (a new class key) for each audience B was in, so a
     # class key B may have kept seals nothing written from now on.
     assert all(org.newest_generation(aud) != gen_id for aud, gen_id in before.items())
@@ -712,13 +718,9 @@ def run_lifecycle(org: LifecycleOrg) -> dict:
         assert opens(b, at) is None, name
         assert opens(a, at) is not None, name
     # S6, the class layer alone: even with storage access (A's grants), B's
-    # own factor opens no secured revision. The browser re-wrapped every
-    # earlier generation to the current members, dropping B's wrap
-    # (secured-layer.js reconcileAudiences, §5.5), so this includes the ones
-    # sealed before the removal.
+    # own factor opens no secured revision sealed after the removal.
     for name in secured:
         assert org.opens_secured(b, after[name], storage_of=a) is None, name
-    assert org.opens_secured(b, loc["pair.secured"], storage_of=a) is None
     # S6: the class B held before its removal, with every wrap it had, opens no
     # secured revision sealed after it: those are sealed to the new generation.
     for name, aud in (("org.secured", org.gen), ("pair.secured", group), ("pair.new", group)):

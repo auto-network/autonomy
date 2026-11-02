@@ -2,9 +2,10 @@
 
 Generations are wrapped only to the audience's members' ORG persona class
 recipients (graph://52d41773-fb9 §5.2); a generation row is valid only if
-its author is a current audience member and its wraps are exactly the
-audience's members with a published recipient at the cited frontier
-(§5.7); the current generation is the newest valid one (§7.1)."""
+its author is a current audience member, every current member with a
+published recipient is wrapped at it, and any other wrap is of someone who
+was a member at or before the cited frontier (§5.6, §5.7: removal is
+future-only); the current generation is the newest valid one (§7.1)."""
 
 from __future__ import annotations
 
@@ -44,14 +45,24 @@ class Member:
         return PublishedRecipient(self.persona, ORGANIZATION_PERSONA_RECIPIENT, self.recipient)
 
 
-def _fold(members, groups=None):
+def _fold(members, groups=None, past=()):
+    """*members* now; *past* were members once and have left. A group lists
+    every member its charter or an add ever named; its current members are
+    those still in the organization."""
     groups = groups or {}
+    now = {m.persona: m for m in members}
     return SimpleNamespace(
         genesis_id=GENESIS,
-        members={m.persona: m for m in members},
+        members=now,
+        claimed_personas=frozenset(m.persona for m in (*members, *past)),
+        persona_for_key=lambda key: key,
         loss_heads=(),
-        groups={gid: SimpleNamespace(domain_id="d-" + gid, loss_heads=()) for gid in groups},
-        group_members=lambda gid: frozenset(m.current_key for m in groups[gid]),
+        groups={gid: SimpleNamespace(
+            domain_id="d-" + gid, loss_heads=(), events=(),
+            charter=SimpleNamespace(initial_members=tuple(m.current_key for m in ms)))
+            for gid, ms in groups.items()},
+        group_members=lambda gid: frozenset(m.current_key for m in groups[gid]
+                                            if m.persona in now),
     )
 
 
@@ -80,12 +91,13 @@ def test_an_organization_class_wraps_only_org_persona_recipients():
             a.persona, "personal-root-anchor", a.recipient)], GENESIS, "g1", os.urandom(32))
 
 
-def test_a_generation_is_valid_only_for_exactly_the_audiences_published_members():
+def test_a_generation_wraps_every_current_published_member_and_no_outsider():
     a, b, legacy = Member(1), Member(2), Member(3, published=False)
     fold = _fold([a, b, legacy])
     fold_at = lambda heads: fold  # noqa: E731
     assert layer.generation_valid(_row(GENESIS, "g1", [a, b]), a.persona, fold_at)
-    # S1: a generation that omits or adds a recipient is never valid.
+    # S1: a generation that omits a current member, or wraps someone who was
+    # never a member, is never valid.
     assert not layer.generation_valid(_row(GENESIS, "g1", [a]), a.persona, fold_at)
     outsider = Member(4)
     assert not layer.generation_valid(_row(GENESIS, "g1", [a, b, outsider]), a.persona, fold_at)
@@ -99,6 +111,59 @@ def test_a_generation_is_valid_only_for_exactly_the_audiences_published_members(
     def unfoldable(heads):
         raise KeyError(heads)
     assert not layer.generation_valid(_row(GENESIS, "g1", [a, b]), a.persona, unfoldable)
+
+
+def test_a_generation_keeps_the_wraps_of_members_who_left():
+    """§5.6: removal is future-only. An extension of an older generation
+    keeps a departed member's wrap, and it stays valid; only someone who was
+    never in the audience is refused."""
+    a, b, departed, outsider = Member(1), Member(2), Member(3), Member(4)
+    fold_at = lambda heads: _fold([a, b, outsider], past=[departed])  # noqa: E731
+    assert layer.generation_valid(_row(GENESIS, "g1", [a, b, outsider, departed]),
+                                  a.persona, fold_at)
+    assert not layer.generation_valid(_row(GENESIS, "g1", [a, b, departed]), a.persona, fold_at)
+    assert not layer.generation_valid(_row(GENESIS, "g1", [a, b, outsider, Member(5)]),
+                                      a.persona, fold_at)
+
+
+def test_a_group_generation_keeps_only_its_own_past_members():
+    """A group's past members are its own, not the organization's: C, an
+    organization member never in the group, is refused; D, who was in the
+    group and left, is kept."""
+    a, b, c, d = Member(1), Member(2), Member(3), Member(4)
+    fold_at = lambda heads: _fold([a, b, c], groups={GROUP: [a, b, d]}, past=[d])  # noqa: E731
+    assert layer.generation_valid(_row(GROUP, "g1", [a, b, d]), a.persona, fold_at)
+    assert not layer.generation_valid(_row(GROUP, "g1", [a, b, c]), a.persona, fold_at)
+
+
+def test_ever_members_on_the_real_ledger(tmp_path, monkeypatch):
+    """The fold's own answer: a revoked organization member and a member
+    removed from a group were members; a persona admitted after the frontier
+    and an organization member never in the group were not."""
+    from tools.network.storagekit.groups import create_charter, ledger_payload, make_group_event
+    from tools.vault.tests.org_vault_harness import World
+
+    hlc = (1_800_000_000_000, 0)
+    world = World(member_count=4)
+    a, b, c, d = (world.member(i) for i in range(4))
+    charter = create_charter(a, "pair", [a.public_hex], [a.public_hex, b.public_hex], hlc)
+    world.sim.emit(a, ledger_payload(charter))
+    for op, subject, n in (("add", c, 1), ("remove", c, 2)):
+        world.sim.emit(a, ledger_payload(
+            make_group_event(a, charter, op, subject.public_hex, (hlc[0] + n, 0))))
+    world.remove(b)
+    frontier = list(world.sim.ledger.heads())
+    late = world.admit()
+    fold = world.fold(frontier)
+    group = charter.group_id
+    assert b.public_hex not in fold.members                       # B was removed
+    assert {a.public_hex, b.public_hex, c.public_hex, d.public_hex} <= layer.ever_members(
+        fold, fold.genesis_id)
+    assert {a.public_hex, b.public_hex, c.public_hex} <= layer.ever_members(fold, group)
+    assert d.public_hex not in layer.ever_members(fold, group)
+    assert late.public_hex not in layer.ever_members(fold, fold.genesis_id)
+    assert late.public_hex in layer.ever_members(world.fold(), fold.genesis_id)
+    assert layer.ever_members(fold, "f" * 64) is None
 
 
 def test_the_current_generation_is_the_newest_valid_one(monkeypatch):

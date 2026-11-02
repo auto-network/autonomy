@@ -53,32 +53,33 @@ export async function mintGeneration({ classId, frontier, recipients }) {
 }
 
 /**
- * Generation `row` rewrapped to exactly `recipients` ([{persona, recipient}],
- * the audience's current members), citing `frontier`: the same class key,
+ * Generation `row` extended to `recipients` ([{persona, recipient}], the
+ * audience's current members), citing `frontier`: the same class key,
  * opened with my wrap (`me` is {persona, anchorSeedHex}, my ORG persona
- * anchor seed). A member still present keeps their wrap, a newcomer gets
- * one, so they read everything this generation sealed (§5.5), and a member
- * who left is dropped: they already hold this generation's key, so dropping
- * the wrap only makes the row valid for exactly the current members (§5.7).
+ * anchor seed). A newcomer gets a wrap, so they read everything this
+ * generation sealed (§5.5), and every existing wrap is kept, including a
+ * departed member's: removal is future-only (§5.6), and only a new
+ * generation excludes them.
  */
 export async function extendGeneration(row, me, recipients, frontier) {
   const mine = row.wraps.find(w => w.factor_id === me.persona);
   if (!mine) throw new Error('this generation is not wrapped to you');
   const classKey = await openWrap(mine, me.anchorSeedHex, row.class_id, row.gen_id, POLICY);
   try {
-    const kept = new Map(row.wraps.map(w => [w.factor_id, w]));
+    const current = new Map(recipients.map(r => [r.persona, r]));
     const wraps = [];
-    for (const r of recipients) {
-      const existing = kept.get(r.persona);
-      wraps.push(existing && existing.public_key === r.recipient
-        ? existing : await wrapTo(classKey, row.class_id, row.gen_id, r));
+    for (const w of row.wraps) {
+      const r = current.get(w.factor_id);
+      current.delete(w.factor_id);
+      wraps.push(!r || w.public_key === r.recipient
+        ? w : await wrapTo(classKey, row.class_id, row.gen_id, r));
     }
+    for (const r of current.values()) wraps.push(await wrapTo(classKey, row.class_id, row.gen_id, r));
     return { ...row, frontier: [...frontier], wraps };
   } finally {
     classKey.fill(0);
   }
 }
-
 
 // ── the ceremonies (rows 12-19): each runs inside a root unlock ──────────
 
@@ -168,10 +169,10 @@ export async function ensureGeneration({ seed, org, audienceId, fetchImpl = fetc
 
 /**
  * At an unlock (admission, group add, sign-in; rows 14-18): for every
- * audience I belong to, rewrap each generation I can open whose wraps are
- * not exactly the current members with a published recipient (§5.5: a
- * newcomer gets full history; a departed member's wrap is dropped); then, if
- * the newest generation wrapped someone who has left, mint a new one (§5.6).
+ * audience I belong to, extend each generation I can open that lacks a
+ * current member with a published recipient (§5.5: a newcomer gets full
+ * history; nothing is dropped); then, if the newest generation wrapped
+ * someone who has left, mint a new one (§5.6).
  */
 export async function reconcileAudiences({ seed, org, anchors = null, fetchImpl = fetch }) {
   const current = await state(fetchImpl, org);
@@ -181,10 +182,9 @@ export async function reconcileAudiences({ seed, org, anchors = null, fetchImpl 
     const members = new Set(audience.members.map(m => m.persona));
     if (!members.has(mine.persona) || !audience.generations.length) continue;
     const recipients = withRecipients(audience);
-    const wanted = recipients.map(r => r.persona).sort().join();
     for (const generation of audience.generations) {
-      const wrapped = generation.wraps.map(w => w.factor_id);
-      if (!wrapped.includes(mine.persona) || [...wrapped].sort().join() === wanted) continue;
+      const wrapped = new Set(generation.wraps.map(w => w.factor_id));
+      if (!wrapped.has(mine.persona) || recipients.every(r => wrapped.has(r.persona))) continue;
       await store(fetchImpl, seed, org,
         await extendGeneration(generation, mine, recipients, current.heads));
     }

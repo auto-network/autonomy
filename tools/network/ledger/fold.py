@@ -386,10 +386,15 @@ class FoldState:
         # consult ref_ts, so this maps caches safely with the heads-keyed
         # view; delegation authority does and must not.
         key_personas: Dict[str, str] = {}
+        claimed = set()
         for cid in sorted(folder.claims):
             claim = folder.claims[cid]
             if cid in ctx and folder.valid[cid]:
                 key_personas.setdefault(claim.persona_pub, claim.persona_pub)
+                claimed.add(claim.persona_pub)
+        #: Every persona with a valid claim at these heads, removed members
+        #: included: everyone who was ever a member of the organization.
+        self.claimed_personas: frozenset = frozenset(claimed)
         for rid in sorted(folder.rekeys):
             rekey = folder.rekeys[rid]
             if (

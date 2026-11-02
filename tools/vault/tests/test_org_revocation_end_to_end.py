@@ -230,7 +230,9 @@ def test_m8_a_readmitted_member_reads_generations_minted_while_removed(tmp_path,
 #   M3  here: org.later, written after C's admission; also test_m3_... above
 #   M4  here: resealed revisions after B's removal; test_a_kicked_out_... above
 #   M5  here: new secrets after B's removal (pair.new)
-#   M6  here: B still opens the revisions sealed before the removal
+#   M6  here: B's storage keys still open the audited revision sealed before
+#       the removal, and the generations B held still wrap B (removal is
+#       future-only, §5.6: they are not rewritten)
 #   M7  test_a_remint_grants_two_surviving_members_in_one_mint (above)
 #   M8  here: re-admitted B opens everything, including what was sealed while away
 #   M9  waits for auto-biqme (coordinator ruling, 2026-11-01). Partly:
@@ -252,8 +254,7 @@ def test_m8_a_readmitted_member_reads_generations_minted_while_removed(tmp_path,
 #   S4  here: each member opens with its own anchor
 #   S5  here: C opens the secured organization secret written before C joined
 #   S6  here: a new generation per audience after B's removal, and B's factor
-#       opens no secured revision, even with storage access (the browser also
-#       re-wraps earlier generations without B)
+#       opens no secured revision sealed after it, even with storage access
 #   S7  here: A's root under one password, then two, then the first revoked;
 #       each opens A's anchor and the secured secret; the revoked one opens nothing
 #   S8  tools/dashboard/tests/test_secured_body_open_crossimpl.py::test_organization_header_body_opens
