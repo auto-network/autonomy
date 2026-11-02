@@ -320,3 +320,38 @@ test('an access change reads as one: the title states the action, the section be
   assert.equal(q('#secret-label-text')?.offsetParent ?? null,null);
   assert.doesNotMatch(text,/Vault a secret|Sign this secret\?|Unattended, to authorized sessions/);
 });
+
+test('a session\'s secured secret ensures its audience\'s secured layer in the signature\'s unlock (auto-8xaro)',async()=>{
+  const genesis='c'.repeat(64);
+  const order=[];let unlocks=0;
+  global.fetch=async(url,options)=>{
+    const body=options?.body?JSON.parse(options.body):undefined;calls.push([url,options?.method||'GET',body]);order.push((options?.method||'GET')+' '+url);
+    if(url==='/api/vault/secured-layer?org=acme')return {ok:true,status:200,json:async()=>({genesis_id:genesis,heads:['h'],
+      audiences:[{audience_id:genesis,members:[],generations:[{gen_id:'g1',wraps:[],class_id:genesis}]}]})};
+    if(url.startsWith('/api/vault/deposit/'))return {ok:true,status:201,json:async()=>({setting_id:'row-1'})};
+    if(url.endsWith('/approval-decision'))return {ok:true,status:200,json:async()=>({resolution:{outcome:body.outcome}})};
+    if(url==='/api/attention/items/central-vault-seal-1')return {ok:true,status:200,json:async()=>({review:{application_result:{approved:true,execution:{ok:true,setting_id:'row-1'}}}})};
+    throw new Error('unexpected '+url);
+  };
+  const seeds=[];
+  const ceremony={openRoot:async()=>{unlocks++;const seed=new Uint8Array(32).fill(7);seeds.push(seed);return {seed};}};
+  dialog=await openVaultSealApproval({...item(),safeReview:{...item().safeReview,name:'cosign-release-key',key:'cosign-release-key',
+    tier:'secured',org:'acme',audience_id:genesis,sign_only:true}},{onResolved(){resolved++},onClose(){closed++},items:[],ceremony});
+  q('#primary').click();
+  await until(()=>resolved===1);
+  const state=order.indexOf('GET /api/vault/secured-layer?org=acme');
+  const deposit=order.findIndex(o=>o.startsWith('POST /api/vault/deposit/'));
+  assert.ok(state>=0&&state<deposit,'the secured layer is ensured before the record is requested');
+  assert.deepEqual(calls.find(([url])=>url.startsWith('/api/vault/deposit/'))[2],{},'the browser sends no value');
+  assert.equal(unlocks,1);
+  assert.ok(seeds[0].every(b=>b===0),'the root seed is zeroed after the signature');
+});
+test('a session\'s write with no audience to ensure goes straight to its signature (auto-8xaro)',async()=>{
+  depositBody={setting_id:'row-1'};
+  const ceremony={openRoot:async()=>({seed:new Uint8Array(32).fill(7)})};
+  dialog=await openVaultSealApproval({...item(),safeReview:{...item().safeReview,sign_only:true}},
+    {onResolved(){resolved++},onClose(){closed++},items:[],ceremony});
+  q('#primary').click();
+  await until(()=>resolved===1);
+  assert.ok(!calls.some(([url])=>url.includes('/api/vault/secured-layer')),'no secured-layer step');
+});

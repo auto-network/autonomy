@@ -227,7 +227,23 @@ export async function openVaultSealApproval(item, { onResolved, onClose, items, 
       };
       if (review.sign_only) {
         if (snapshot) delete snapshot.secret;
-        const signed = await depositWithSignature(url, {}, openRoot);
+        let signed;
+        let rootOpened = null;
+        const openRootOnce = async () => (rootOpened = rootOpened || await openRoot());
+        try {
+          if (review.tier === 'secured' && review.org && review.audience_id) {
+            // A session's secured secret: if its audience has no secured layer
+            // yet, this browser mints the first generation in this same unlock
+            // before the value is sealed and signed (auto-8xaro).
+            const layer = await import('../ceremony/secured-layer.js');
+            const root = await openRootOnce();
+            if (!root) throw new Error('Approval cancelled.');
+            await layer.ensureGeneration({ seed: root.seed, org: review.org, audienceId: review.audience_id });
+          }
+          signed = await depositWithSignature(url, {}, openRootOnce);
+        } finally {
+          if (rootOpened && rootOpened.seed) rootOpened.seed.fill(0);
+        }
         if (review.group) {
           if (!signed.event_id) throw new Error('The ledger did not confirm the event.');
           return { event_id: signed.event_id };

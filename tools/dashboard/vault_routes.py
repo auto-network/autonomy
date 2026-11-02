@@ -401,7 +401,7 @@ async def seal_org_setting(request: Request):
     from tools.dashboard import vault_seal_central
     from tools.network.storagekit import groups
     from tools.network.storagekit.errors import StorageError
-    from tools.vault.key_sealer import VaultSealerNotReady
+    from tools.vault.key_sealer import NoSecuredLayer, VaultSealerNotReady
 
     body = await request.json()
     principal = api_auth.principal_from_request(request)
@@ -423,13 +423,20 @@ async def seal_org_setting(request: Request):
             return JSONResponse({"error": str(exc)}, status_code=400)
     args = (set_id, VAULT_CREDENTIAL_REVISION, name, {"value": body["value"]})
     kwargs = dict(org=org, state="raw", vault_group_id=group_id)
+    destination = {"org": org, "set_id": set_id, "key": name, "group_id": group_id}
     try:
         setting_id = settings_ops.write_by_key(*args, **kwargs)
     except settings_ops.SettingsSignerRefused as refused:
         if refused.reason != "signer_tier_persona_required":
             return _signer_refused_response(refused)
-        return _raise_persona_signature(principal, operator_org, name, args, kwargs, destination={
-            "org": org, "set_id": set_id, "key": name, "group_id": group_id})
+        return _raise_persona_signature(principal, operator_org, name, args, kwargs,
+                                        destination=destination)
+    except NoSecuredLayer:
+        # The audience's first secured secret (auto-8xaro): the member's
+        # signature of the storage prompt mints its layer in their browser
+        # first, then this value is sealed and signed.
+        return _raise_persona_signature(principal, operator_org, name, args, kwargs,
+                                        destination=destination)
     except VaultSealerNotReady as exc:
         return JSONResponse({"error": str(exc)}, status_code=409)
     return JSONResponse({"id": setting_id, "set_id": set_id, "key": name}, status_code=201)
@@ -617,10 +624,15 @@ def _raise_persona_signature(principal, operator_org, name: str, args: tuple,
     in Central, through the ``vault_seal`` approval, after a root unlock."""
     from tools.dashboard import vault_seal_central
 
-    from tools.vault.key_sealer import VaultSealerNotReady
+    from tools.vault.key_sealer import NoSecuredLayer, VaultSealerNotReady
 
     try:
         pending = settings_ops.prepare_persona_write(*args, **kwargs)
+    except NoSecuredLayer:
+        # No class key to seal to until the member's browser mints the
+        # audience's first generation in the signature's unlock (auto-8xaro):
+        # the value waits in this process's memory only.
+        pending = DeferredPersonaWrite.hold(args, kwargs)
     except settings_ops.VaultNameInOtherTier as exc:
         return JSONResponse({"error": str(exc)}, status_code=409)
     except settings_ops.SettingsSignerRefused as refused:
@@ -632,14 +644,17 @@ def _raise_persona_signature(principal, operator_org, name: str, args: tuple,
     from tools.dashboard.approval_http_bridge import ApprovalHttpBridgeError
 
     # A replacement is a replacement in either store: probe where the row is.
+    key = args[2] if isinstance(pending, DeferredPersonaWrite) else pending.record["key"]
     if getattr(pending, "private", None) is not None:
-        existing = settings_ops.read_private(pending.org, args[0], pending.record["key"],
-                                             pending.group_id)
+        existing = settings_ops.read_private(pending.org, args[0], key, pending.group_id)
+    elif destination is not None and destination.get("group_id") is not None \
+            and settings_ops.private_writer_for(destination["org"], destination["group_id"]):
+        existing = settings_ops.read_private(destination["org"], args[0], key,
+                                             destination["group_id"])
     elif destination is not None:
-        existing = settings_ops._existing_base_id(args[0], args[1], pending.record["key"],
-                                                  destination["org"])
+        existing = settings_ops._existing_base_id(args[0], args[1], key, destination["org"])
     else:
-        existing = vault_seal_central.existing_row_id(args[0], pending.record["key"])
+        existing = vault_seal_central.existing_row_id(args[0], key)
     try:
         approval_id = vault_seal_central.request_persona_signature(
             principal, name=name, tier=schema_registry.declared_vault_tier(args[0]),
@@ -647,16 +662,20 @@ def _raise_persona_signature(principal, operator_org, name: str, args: tuple,
             operator_org=operator_org, destination=destination,
         )
     except ApprovalHttpBridgeError as exc:
+        if isinstance(pending, DeferredPersonaWrite):
+            pending.zero()
         return JSONResponse({"error": f"the signature request was refused: {exc}"},
                             status_code=409)
     _PERSONA_WRITES[approval_id] = pending
+    if isinstance(pending, DeferredPersonaWrite):
+        pending.expire_at(approval_id)
     logger.info(
         "personal_vault_seal_awaits_signature caller=%s key=%s approval=%s",
-        principal.subject, pending.record["key"], approval_id,
+        principal.subject, key, approval_id,
     )
     return JSONResponse({
         "pending": True, "approval_id": approval_id,
-        "set_id": args[0], "key": pending.record["key"],
+        "set_id": args[0], "key": key,
     }, status_code=202)
 
 
@@ -664,6 +683,72 @@ def _raise_persona_signature(principal, operator_org, name: str, args: tuple,
 #: approval that raised them. In this process only: a restart drops them and
 #: the deposit is made again.
 _PERSONA_WRITES: dict = {}
+
+
+class DeferredPersonaWrite:
+    """A session's secured write to an audience with no secured layer yet
+    (auto-8xaro), waiting for the member's signature. Nothing can be sealed
+    until the member's browser mints the audience's first generation, so the
+    value is held in this process's memory only, as bytes zeroed when it is
+    dropped: at the signature step (once sealed), on the request's decision,
+    at its expiry, or by a restart. Never on disk, in a log, or in any
+    request, decision or resolution."""
+
+    def __init__(self, args: tuple, kwargs: dict, value: bytearray):
+        self.args, self.kwargs, self.value = args, kwargs, value
+        self.timer = None
+
+    @classmethod
+    def hold(cls, args: tuple, kwargs: dict) -> "DeferredPersonaWrite":
+        set_id, revision, key, payload = args
+        return cls((set_id, revision, key), dict(kwargs),
+                   bytearray(payload["value"].encode("utf-8")))
+
+    @property
+    def org(self):
+        return self.kwargs.get("org")
+
+    @property
+    def group_id(self):
+        return self.kwargs.get("vault_group_id")
+
+    def expire_at(self, approval_id: str) -> None:
+        """Drop the value at the request's deadline: an expired request is
+        derived, never written, so no decision event will come."""
+        import threading
+        import time
+
+        from tools.dashboard.attention_routes import approval_runtime
+
+        deadline = approval_runtime().approvals.status(approval_id).request.payload.get(
+            "expires_at")
+        if deadline is None:
+            return
+        self.timer = threading.Timer(max(0.0, float(deadline) - time.time()),
+                                     drop_persona_write, args=(approval_id,))
+        self.timer.daemon = True
+        self.timer.start()
+
+    def prepare(self):
+        """Seal and prepare the write now that the audience may have a layer;
+        raises ``NoSecuredLayer`` while it still has none."""
+        payload = {"value": self.value.decode("utf-8")}
+        try:
+            return settings_ops.prepare_persona_write(*self.args, payload, **self.kwargs)
+        finally:
+            payload.clear()
+
+    def zero(self) -> None:
+        self.value[:] = b"\x00" * len(self.value)
+        if self.timer is not None:
+            self.timer.cancel()
+
+
+def drop_persona_write(approval_id: str) -> None:
+    """Forget the write waiting on *approval_id*, zeroing a held value."""
+    pending = _PERSONA_WRITES.pop(approval_id, None)
+    if isinstance(pending, DeferredPersonaWrite):
+        pending.zero()
 
 
 def _signer_refused_response(refused) -> JSONResponse:
@@ -699,6 +784,22 @@ def _persona_deposit(approval_id: str, destination, signature) -> JSONResponse:
         if (refused := _prepare_access_change(approval_id, destination)) is not None:
             return refused
     pending = _PERSONA_WRITES.get(approval_id)
+    if isinstance(pending, DeferredPersonaWrite) and signature is None:
+        # The member's browser has minted the audience's first generation in
+        # this unlock (auto-8xaro): seal now, and hand back the record to sign.
+        from tools.vault.key_sealer import VaultSealerNotReady
+
+        try:
+            prepared = pending.prepare()
+        except VaultSealerNotReady as exc:
+            return JSONResponse({"error": str(exc)}, status_code=409)
+        except settings_ops.SettingsSignerRefused as refused:
+            return _signer_refused_response(refused)
+        drop_persona_write(approval_id)
+        _PERSONA_WRITES[approval_id] = pending = prepared
+    if isinstance(pending, DeferredPersonaWrite):
+        return JSONResponse({"error": "sign the sealed record first; deposit again"},
+                            status_code=409)
     if pending is None or (pending.org, pending.record["set_id"], pending.record["key"],
                            pending.group_id) != (destination["org"], destination["set_id"],
                                                  destination["key"], destination["group_id"]):

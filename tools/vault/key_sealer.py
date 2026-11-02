@@ -106,6 +106,14 @@ class VaultSealerNotReady(RuntimeError):
     """
 
 
+class NoSecuredLayer(VaultSealerNotReady):
+    """A secured write names an audience that has no secured layer yet: no
+    class public key exists to seal to. Only a member's browser can mint the
+    first generation (auto-8xaro), so the write waits for that member's
+    signature rather than being refused outright."""
+
+
+
 
 def build_vault_sealer(
     cache,
@@ -243,7 +251,7 @@ def build_vault_sealer(
             audience_id = group_id or frontier.genesis_id
             policy_class = current_class(org, audience_id, fold_at=fold_at)
             if policy_class is None:
-                raise VaultSealerNotReady(
+                raise NoSecuredLayer(
                     f"{set_id}: audience {audience_id!r} of organization {org!r} "
                     "has no secured layer yet: deposit this secret once through "
                     "Central, which mints it in your browser, or ask a member to"
@@ -502,7 +510,7 @@ class PrivateWriter:
 
             policy_class = current_class(org, group_id, fold_at=fold_at, view=view)
             if policy_class is None:
-                raise VaultSealerNotReady(
+                raise NoSecuredLayer(
                     f"{set_id}: private group {group_id[:12]} has no secured layer yet: "
                     "deposit this secret once through Central, which mints it in your browser"
                 )

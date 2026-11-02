@@ -843,6 +843,12 @@ class VaultSealCoordinator(DashboardAccessCoordinator):
         payload = status.request.payload
         if payload.get("kind") != KIND:
             return None
+        if status.resolution is not None:
+            # A decided request's waiting write is forgotten, and a value held
+            # for an audience's first secured secret is zeroed (auto-8xaro).
+            from tools.dashboard.vault_routes import drop_persona_write
+
+            drop_persona_write(status.request.approval_id)
         spec = notification(status)
         if spec is not None:
             try:
