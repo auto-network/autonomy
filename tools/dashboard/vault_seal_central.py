@@ -319,7 +319,8 @@ def build_request_planner():
         # organization's definition says, with the definition's own prompt.
         org = definition_org(context)
         try:
-            definition = (read_definition(org, name, private=requester_sees_private(context))
+            private, own_group = requester_scope(context)
+            definition = (read_definition(org, name, private=True if private else own_group)
                           if org else None)
         except ValueError as exc:   # a name defined in two places (R-d)
             raise ApprovalRequestRefused(str(exc)) from exc
@@ -373,8 +374,7 @@ def build_request_planner():
                 from tools.network.storagekit.errors import StorageError
 
                 try:
-                    group_id = groups.resolve_group(
-                        member_fold(org, private=requester_sees_private(context)), audience)
+                    group_id = groups.resolve_group(_requester_fold(org, context), audience)
                 except StorageError as exc:
                     raise ApprovalRequestRefused(str(exc)) from exc
         else:
@@ -470,24 +470,56 @@ def organization_fold(org: str):
         return store.fold(heads=store.heads())
 
 
-def member_fold(org: str, *, private: bool = True):
+def member_fold(org: str, *, private: bool = True, own_group: "str | None" = None):
     """``org``'s fold as this member's dashboard sees it: augmented with the
     private groups its view opens (graph://912cc9da-fb3 §2a), or the public
     fold when it holds no view. A private group resolves only here.
 
     *private* False is the fold for a caller who is not the member (an
-    organization session, ruling Q3): the public fold, in which a private
-    group resolves exactly as a group that does not exist."""
-    view = settings_ops.private_view(org) if private else None
-    return view.seams()[0] if view is not None else organization_fold(org)
+    organization session, ruling Q3): no private group is in it, so one
+    resolves exactly as a group that does not exist -- except *own_group*,
+    the group the session's launching workspace lives in."""
+    view = settings_ops.private_view(org) if private or own_group else None
+    fold = view.seams()[0] if view is not None else organization_fold(org)
+    if private:
+        return fold
+    return _ScopedFold(fold, {gid: v for gid, v in fold.groups.items()
+                              if getattr(v.charter, "visibility", "public") != "private"
+                              or gid == own_group})
 
 
-def requester_sees_private(context: ApprovalPlanningContext) -> bool:
-    """Whether the requester of an approval acts as this dashboard's member
-    (the operator, their host session, or the dashboard itself), and so
-    may be told of the member's private groups (ruling Q3)."""
+class _ScopedFold:
+    """A fold whose ``groups`` a non-member caller may name."""
+
+    def __init__(self, fold, groups):
+        self._fold, self.groups = fold, groups
+
+    def __getattr__(self, name):
+        return getattr(self._fold, name)
+
+
+def requester_scope(context: ApprovalPlanningContext) -> tuple:
+    """``(private, own_group)`` for an approval's requester: *private* when
+    it acts as this dashboard's member (the operator in Central, their
+    terminal, their host session, or the dashboard itself); otherwise an
+    organization session, told of no private group but its launching
+    workspace's own (ruling Q3)."""
     kind = context.requester_principal_kind
-    return kind is None or api_auth.member_kind(kind)
+    if kind in (None, "person") or api_auth.member_kind(kind) or context.operator_org:
+        return True, None
+    try:
+        session = _requesting_session(context)
+    except ValueError:
+        return False, None
+    from tools.dashboard.dao import dashboard_db
+
+    row = dashboard_db.get_session(session) or {}
+    return False, api_auth.workspace_group(row.get("project"))
+
+
+def _requester_fold(org: str, context: ApprovalPlanningContext):
+    private, own_group = requester_scope(context)
+    return member_fold(org, private=private, own_group=own_group)
 
 
 def _group_review(org: str, state, personas) -> dict[str, Any]:
@@ -540,13 +572,13 @@ def _plan_group(context: ApprovalPlanningContext, body: Mapping[str, Any]) -> Ap
                   "members": _personas(group.get("members", []), label="members", minimum=0),
                   "visibility": "private"}
         title = f"Charter secret group {name}"
-        state = member_fold(org, private=requester_sees_private(context))
+        state = _requester_fold(org, context)
         shown = dict(frozen)
     else:
         if set(group) != {"op", "group", "subject"} or not isinstance(group.get("group"), str):
             raise ApprovalRequestRefused("an add or remove carries group and subject")
         # The member's own fold: a private group resolves only in its view.
-        state = member_fold(org, private=requester_sees_private(context))
+        state = _requester_fold(org, context)
         try:
             group_id = groups.resolve_group(state, group["group"])
         except StorageError as exc:

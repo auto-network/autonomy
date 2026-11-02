@@ -1114,7 +1114,8 @@ def _private_view(monkeypatch, *, definition=None, row=None):
     from types import SimpleNamespace
 
     fold = SimpleNamespace(genesis_id="c" * 64, groups={
-        PRIVATE_GROUP: SimpleNamespace(charter=SimpleNamespace(name="release"))})
+        PRIVATE_GROUP: SimpleNamespace(charter=SimpleNamespace(name="release",
+                                                               visibility="private"))})
     view = SimpleNamespace(seams=lambda: (fold, None, None))
     monkeypatch.setattr(settings_ops, "private_view", lambda org: view)
 
@@ -1127,10 +1128,24 @@ def _private_view(monkeypatch, *, definition=None, row=None):
     return fold
 
 
+def _launched_from(monkeypatch, group):
+    """The requesting session ``auto-real`` was launched from a workspace
+    living in private *group* (None: an organization workspace). An
+    organization session is told of no private group but that one
+    (graph://912cc9da-fb3, ruling Q3)."""
+    from tools.dashboard.dao import dashboard_db
+
+    monkeypatch.setattr(dashboard_db, "get_session",
+                        lambda name: {"project": "release-ws"} if name == "auto-real" else None)
+    monkeypatch.setattr(api_auth, "workspace_group",
+                        lambda workspace: group if workspace == "release-ws" else None)
+
+
 def test_a_definition_inside_a_private_group_freezes_that_group(org_store, monkeypatch):
     fold = _private_view(monkeypatch, definition=("cosign-release-key", {
         **FORK_DEFINITION, "kind": "file", "scope": "organization", "tier": "secured",
         "audience": "organization"}))
+    _launched_from(monkeypatch, PRIVATE_GROUP)
     approvals, _bridge, _runtime = _composition()
     record = approvals.create_from_principal(central.KIND, _org_principal(),
                                              {"definition": "cosign-release-key"})
@@ -1146,8 +1161,25 @@ def test_a_name_defined_in_the_organization_and_a_private_group_is_refused(org_s
     _define("cosign-release-key", {**FORK_DEFINITION, "kind": "file", "scope": "organization"})
     _private_view(monkeypatch, definition=("cosign-release-key", {
         **FORK_DEFINITION, "kind": "file", "scope": "organization"}))
+    _launched_from(monkeypatch, PRIVATE_GROUP)
     approvals, _bridge, _runtime = _composition()
     with pytest.raises(ApprovalServiceError, match="invalid_request") as info:
         approvals.create_from_principal(central.KIND, _org_principal(),
                                         {"definition": "cosign-release-key"})
     assert "defined in the organization and in a private group" in str(info.value.__cause__)
+
+
+def test_a_session_outside_the_group_is_told_nothing_of_its_definition(org_store, monkeypatch):
+    """Ruling Q3: a session launched from an organization workspace asking
+    for a private group's defined name is refused exactly as for a name
+    nobody defined; nothing is frozen to the group."""
+    _private_view(monkeypatch, definition=("cosign-release-key", {
+        **FORK_DEFINITION, "kind": "file", "scope": "organization", "tier": "secured"}))
+    _launched_from(monkeypatch, None)
+    approvals, _bridge, _runtime = _composition()
+    causes = []
+    for name in ("cosign-release-key", "nobody-defined-this"):
+        with pytest.raises(ApprovalServiceError, match="invalid_request") as info:
+            approvals.create_from_principal(central.KIND, _org_principal(), {"definition": name})
+        causes.append(str(info.value.__cause__).replace(name, "X"))
+    assert causes[0] == causes[1]

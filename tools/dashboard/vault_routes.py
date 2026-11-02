@@ -418,8 +418,13 @@ async def seal_org_setting(request: Request):
     group_id = None
     if body.get("to"):
         try:
+            # The operator's terminal (it named the org) or dashboard sees the
+            # member's private groups; a session only its launching
+            # workspace's own (ruling Q3).
+            member = operator_org is not None or api_auth.sees_private_groups(request)
             group_id = groups.resolve_group(vault_seal_central.member_fold(
-                org, private=api_auth.sees_private_groups(request)), body["to"])
+                org, private=member,
+                own_group=None if member else api_auth.launching_group(request)), body["to"])
         except StorageError as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
     args = (set_id, VAULT_CREDENTIAL_REVISION, name, {"value": body["value"]})

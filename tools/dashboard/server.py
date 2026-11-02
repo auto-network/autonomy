@@ -20818,7 +20818,8 @@ async def api_graph_setting_create(request):
 
             try:
                 group_id = resolve_group(
-                    member_fold(org, private=api_auth.sees_private_groups(request)),
+                    member_fold(org, private=api_auth.sees_private_groups(request),
+                                own_group=api_auth.launching_group(request)),
                     str(body["to"]))
             except StorageError as exc:
                 return JSONResponse({"error": str(exc)}, status_code=400)

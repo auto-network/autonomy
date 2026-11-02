@@ -337,12 +337,18 @@ def test_a_session_renders_only_its_own_group_workspaces_primer(org, monkeypatch
     assert session.get("/api/primers/workspace/crew-ws").status_code != 404
 
 
-def test_a_sessions_to_names_a_private_group_as_it_names_no_group(org):
+def test_a_sessions_to_names_a_private_group_as_it_names_no_group(org, monkeypatch):
     """E4: an org session naming a private group in ``to`` is refused with
-    the same text as a name no group carries; the member resolves it."""
+    the same text as a name no group carries, unless its launching
+    workspace lives in that group (its own primer already names it)."""
+    from tools.dashboard.dao import dashboard_db
+
     _o, _a, b, *_rest = _crew(org)
     org.act_as(b)
     session, _member = _session_and_member(org)
+    launched = {"auto-1102-000000": "org-ws"}
+    monkeypatch.setattr(dashboard_db, "get_session",
+                        lambda name: {"project": launched[name]} if name in launched else None)
 
     def seal(client, to):
         return client.post("/api/vault/org-seal", json={
@@ -352,6 +358,14 @@ def test_a_sessions_to_names_a_private_group_as_it_names_no_group(org):
     assert private.status_code == absent.status_code == 400
     assert private.json()["error"].replace("quokka-crew", "X") == absent.json()["error"].replace(
         "no-such-crew", "X")
+    assert "managed" in seal(session, "managed").json()["error"]   # B's other group: no
+    launched["auto-1102-000000"] = "crew-ws"
+    from agents import workspace_settings
+
+    workspace_settings.invalidate_caches()
+    own = seal(session, "quokka-crew")
+    assert own.status_code == 201, own.text
+    assert "no secret group" in seal(session, "managed").json()["error"]
 
 
 def test_a_sessions_deposit_and_open_see_no_private_definition_or_row(org, monkeypatch):

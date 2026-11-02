@@ -119,7 +119,24 @@ def _refused(reason, call, *args, **kwargs):
 
 
 def _live(set_id, key):
-    return [m for m in settings_ops.read_owned_set(set_id, org=ORG).members if m.key == key]
+    """The key's stored live base rows. Read from the store, not through an
+    organization read: a row sealed to a (public) group's domain is no row
+    of the organization's audience, so ``read_set`` ignores it
+    (graph://912cc9da-fb3 §2d item 5), while the write rules here judge
+    exactly the stored row."""
+    import json
+    from types import SimpleNamespace
+
+    db = settings_ops._open_read(ORG, set_id)
+    try:
+        rows = db.conn.execute(
+            "SELECT id, key, payload FROM settings WHERE set_id = ? AND key = ? "
+            "AND supersedes IS NULL AND excludes IS NULL AND id NOT IN "
+            "(SELECT excludes FROM settings WHERE excludes IS NOT NULL) "
+            "ORDER BY created_at", (set_id, key)).fetchall()
+    finally:
+        db.close()
+    return [SimpleNamespace(id=r[0], key=r[1], payload=json.loads(r[2])) for r in rows]
 
 
 # ── A3: new secrets ───────────────────────────────────────────────────────

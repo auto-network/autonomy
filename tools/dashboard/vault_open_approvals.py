@@ -138,12 +138,7 @@ def _session_private_secured(org, set_id: str, key: str, workspace: str):
     group its launching *workspace* lives in, the one audience whose secrets
     its launch already carries (§2e R2). For any other session a private
     group's row is absent, exactly as a name nobody holds (ruling Q3)."""
-    from agents import workspace_settings
-
-    try:
-        audience = getattr(workspace_settings.load_workspaces().get(workspace), "audience", None)
-    except Exception:  # noqa: BLE001 — no workspace: no group
-        audience = None
+    audience = api_auth.workspace_group(workspace)
     return None if audience is None else _private_secured(org, set_id, key, audience)
 
 

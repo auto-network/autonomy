@@ -367,6 +367,26 @@ def launching_workspace(request: Request) -> str | None:
     return (row or {}).get("project") or None
 
 
+def workspace_group(workspace_id: str | None) -> str | None:
+    """The private group workspace *workspace_id* lives in, as this
+    dashboard composes it, or None (an organization workspace, or none)."""
+    if not workspace_id:
+        return None
+    from agents import workspace_settings
+    try:
+        workspace = workspace_settings.load_workspaces().get(workspace_id)
+    except Exception:  # noqa: BLE001 — no workspace: no group
+        return None
+    return getattr(workspace, "audience", None)
+
+
+def launching_group(request: Request) -> str | None:
+    """The private group an organization session caller's launching
+    workspace lives in: the one group whose secrets its launch carries and
+    whose primer it reads, so the one it may name (ruling Q3)."""
+    return workspace_group(launching_workspace(request))
+
+
 BearerAuthenticator = Callable[[Request], tuple[tuple[str, str | None] | None, object | None]]
 CookieVerifier = Callable[[str | None], dict | None]
 #: Resolves a machine-scoped service credential to its principal, or ``None`` if

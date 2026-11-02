@@ -129,11 +129,13 @@ class VaultDefinitionV1(SettingSchema):
     )
 
 
-def read_definition(org: str, name: str, *, private: bool = True) -> dict | None:
+def read_definition(org: str, name: str, *, private: "bool | str | None" = True) -> dict | None:
     """``org``'s registry definition of ``name`` (``autonomy.vault.definition``),
-    or ``None`` when the name is not defined there. *private* False reads
-    the organization's own registry only, for a requester who is not the
-    member (an organization session is told nothing of a private group)."""
+    or ``None`` when the name is not defined there. *private* True also reads
+    the member's private groups; a group id reads that one group only; False
+    or None reads the organization's own registry only (for a requester who
+    is not the member: an organization session is told nothing of a private
+    group but its launching workspace's own)."""
     from tools.graph import settings_ops
 
     row = settings_ops.read_set_key(SET_ID, name, org=org, peers=[])
@@ -144,7 +146,8 @@ def read_definition(org: str, name: str, *, private: bool = True) -> dict | None
     # the organization and a group, or in two groups, is ambiguous (ValueError).
     if not private:
         return held
-    private = settings_ops.read_private(org, SET_ID, name)
+    private = settings_ops.read_private(org, SET_ID, name,
+                                        None if private is True else private)
     if private is None:
         return held
     if held is not None:
