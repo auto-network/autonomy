@@ -313,6 +313,12 @@ def _declared_permanent(row: dict[str, object]) -> bool:
     return schemas.declared_permanent(str(row["set_id"]), int(row["schema_revision"]))
 
 
+def _declared_strict(row: dict[str, object]) -> bool:
+    from tools.graph import schemas
+
+    return schemas.declared_strict_append_only(str(row["set_id"]), int(row["schema_revision"]))
+
+
 def _declared_sealed(row: dict[str, object]) -> bool:
     """Whether *row*'s set declares ``@signer("sealed")``: its rows are
     unsigned by design, their authentication inside the envelope
@@ -684,6 +690,11 @@ UNSIGNED_REASON = "settings_unsigned"
 #: (``@append_only_log(permanent=True)``: the fleet rosters). Final: the row
 #: stays, and the tombstone is never applied or retried.
 PERMANENT_ROW_REASON = "settings_permanent_row"
+#: An arriving override or exclusion of a row whose set declares a strict
+#: append-only log: it would replace or hide a log row. The writer refuses
+#: these locally; an unsigned sealed pool row has no signature to judge, so
+#: ingest refuses them too (graph://912cc9da-fb3 §2a). Final.
+STRICT_LAYER_REASON = "settings_strict_append_only_layer"
 #: An arriving personal identity row names a root other than the held one.
 PERSONAL_ROOT_CHANGED_REASON = "personal_root_changed"
 #: THIS code could not rebuild the envelope (EnvelopeFormatError): a
@@ -1009,6 +1020,10 @@ def materialize(
                     # A permanent row is never retired: the deprecate the
                     # writer refuses is refused here too (N2).
                     rejected.append((mutation.table, tuple(mutation.address), PERMANENT_ROW_REASON))
+                    continue
+                if table == "settings" and (row.get("supersedes") or row.get("excludes")) \
+                        and _declared_strict(row):
+                    rejected.append((mutation.table, tuple(mutation.address), STRICT_LAYER_REASON))
                     continue
                 if table == "settings" and row.get("set_id") == PERSONAL_IDENTITY_SET_ID:
                     verdict = _verify_identity_row(conn, row)

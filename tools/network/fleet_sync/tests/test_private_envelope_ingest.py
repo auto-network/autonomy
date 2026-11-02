@@ -50,3 +50,44 @@ def test_an_unsigned_pool_row_lands_where_unsigned_rows_are_refused(pair, monkey
     assert [(r[0], json.loads(r[1]), r[2], r[3]) for r in landed] == [(pool_key, {"ct": ct}, None, None)]
     assert b_db.conn.execute("SELECT COUNT(*) FROM settings WHERE set_id=?", (SET_ID,)).fetchone()[0] == 0
     assert _quarantine(b_db) == [("settings_unsigned", 0)]
+
+
+def _pool_row(conn, *, key, ct, supersedes=None, excludes=None):
+    row_id = str(uuid.uuid4())
+    conn.execute(
+        "INSERT INTO settings (id,set_id,schema_revision,key,payload,publication_state,supersedes,excludes)"
+        " VALUES (?,?,1,?,?,'raw',?,?)",
+        (row_id, POOL, key, json.dumps({"ct": ct}), supersedes, excludes),
+    )
+    return row_id
+
+
+import pytest  # noqa: E402
+
+
+@pytest.mark.parametrize("layer", ["supersedes", "excludes"])
+def test_an_arriving_override_or_exclusion_of_a_pool_row_is_refused(pair, monkeypatch, layer):
+    """A pool row is unsigned, so nothing else stops a machine that holds no
+    group key from replacing or hiding a member's row by sync."""
+    a_db, a, b_db, b = pair
+    sim = Sim()
+    _member(sim, "member")
+    _write_ledger(a_db, a, 10, sim)
+    _write_ledger(b_db, b, 11, sim)
+    monkeypatch.setattr(materialize_module, "REQUIRE_SIGNED_ORG_ROWS", True)
+    pool_key = uuid.uuid4().hex + uuid.uuid4().hex
+    original = base64.b64encode(bytes(512)).decode()
+    forged = base64.b64encode(b"\x01" * 512).decode()
+    with a.transaction(100, "pool-100"):
+        base_id = _pool_row(a_db.conn, key=pool_key, ct=original)
+    _exchange(a, "a" * 64, b)
+    with a.transaction(101, "pool-101"):
+        _pool_row(a_db.conn, key=pool_key, ct=forged, **{layer: base_id})
+
+    _exchange(a, "a" * 64, b)
+
+    landed = b_db.conn.execute(
+        "SELECT payload, supersedes, excludes FROM settings WHERE set_id=?", (POOL,),
+    ).fetchall()
+    assert [(json.loads(r[0]), r[1], r[2]) for r in landed] == [({"ct": original}, None, None)]
+    assert ("settings_strict_append_only_layer", 0) in _quarantine(b_db)
