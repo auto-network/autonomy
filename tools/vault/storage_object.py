@@ -660,6 +660,134 @@ def _create_with_inline_advance(
     return header, body, advance
 
 
+# ── a private group's rows (graph://912cc9da-fb3 §2b) ──────────────────────
+#
+# A private group's content object is its whole signed Settings row, sealed by
+# the storage generation, so the name opens only to the group's members. A
+# secured row is made in two phases around its member's persona signature: the
+# inner body is sealed under the class at the storage state the outer seal will
+# use, the member signs the row carrying it, and the outer seal is then made
+# under exactly that state.
+
+
+def secured_inner_body(
+    *,
+    author,
+    frontier,
+    audience,
+    holdings: Holdings,
+    ancestry,
+    object_id: str,
+    revision_id: str,
+    payload,
+    policy_class,
+    recipient_credentials=(),
+) -> tuple:
+    """Phase one of a secured private row: ``(envelope, storage_state_id,
+    advance)``. *envelope* is the ``_SecuredBody`` of *payload* bound to the
+    storage state the writer selects (minting one in line when none is safe,
+    as :func:`seal_revision` does; *holdings* is mutated then)."""
+    genesis_id = frontier.genesis_id
+    domain_id = audience.domain_id
+
+    def select():
+        state = lifecycle.select_safe_state(
+            domain_id, audience.loss_heads, holdings.usable_states().values(), ancestry
+        )
+        return state.state_id
+
+    advance = None
+    try:
+        state_id = select()
+    except StateAdvanceRequired:
+        advance = _advance_in_line(
+            author, audience, genesis_id, frontier, holdings, recipient_credentials
+        )
+        holdings.secrets[advance.descriptor.state_id] = advance.secret
+        holdings.descriptors[advance.descriptor.state_id] = advance.descriptor
+        holdings.bridges.extend(advance.bridges)
+        state_id = select()
+    envelope = _SecuredBody(policy_class, object_id, genesis_id).wrap(
+        canonical_json(payload),
+        genesis_id=genesis_id,
+        domain_id=domain_id,
+        object_id=object_id,
+        revision_id=revision_id,
+        storage_state_id=state_id,
+    )
+    return json.loads(envelope), state_id, advance
+
+
+def seal_private_row(
+    *,
+    author,
+    frontier,
+    audience,
+    holdings: Holdings,
+    ancestry,
+    object_id: str,
+    revision_id: str,
+    plaintext: bytes,
+    state_id: "str | None" = None,
+    recipient_credentials=(),
+    body_suite_id: str = suites.BODY_SUITE_DEFAULT,
+) -> tuple:
+    """``(header, body, advance)``: one private row's content object.
+
+    With *state_id* (phase two of a secured row) only that state is offered,
+    the one the inner body binds, so a write it no longer covers fails closed
+    with :class:`StateAdvanceRequired` in ``create_object``'s own selection.
+    Without, a generation is minted in line as :func:`seal_revision` does."""
+    if state_id is None:
+        return _create_with_inline_advance(
+            author=author, audience=audience, genesis_id=frontier.genesis_id,
+            frontier=frontier, holdings=holdings, ancestry=ancestry,
+            object_id=object_id, revision_id=revision_id, body_suite_id=body_suite_id,
+            plaintext=plaintext, inner=None, recipient_credentials=recipient_credentials,
+        )
+    descriptor = holdings.descriptors.get(state_id)
+    header, body = objects.create_object(
+        author, audience.domain_id, plaintext, frontier, holdings.secrets,
+        {} if descriptor is None else {state_id: descriptor},
+        ancestry=ancestry, bridges=list(holdings.bridges),
+        descriptors=dict(holdings.descriptors), object_id=object_id,
+        revision_id=revision_id, body_suite_id=body_suite_id,
+    )
+    return header, body, None
+
+
+def open_object(header, body, holdings: Holdings) -> bytes:
+    """The plaintext of one content object under *holdings*."""
+    return objects.read_object(
+        header, body, holdings.secrets, list(holdings.bridges), dict(holdings.descriptors)
+    )
+
+
+def secured_envelope_parts(envelope: dict, header, *, policy_class_id: str,
+                           required_policy: str) -> tuple:
+    """``(SealedContentKey, secured body)`` of a secured private row's inner
+    envelope, in the shapes :func:`open_revision_for_member` and
+    :func:`secured_body_for_member` return for a locator."""
+    if not isinstance(envelope, dict) or envelope.get("v") != _SECURED_ENVELOPE_VERSION:
+        raise VaultError("unsupported secured envelope")
+    suites.require_suite(envelope["body_suite_id"], (SECURED_BODY_SUITE,))
+    return (
+        SealedContentKey(policy_class_id=policy_class_id, required_policy=required_policy,
+                         sealed_cek=envelope["sealed_cek"]),
+        {
+            "body_suite_id": envelope["body_suite_id"],
+            "nonce": envelope["nonce"],
+            "ciphertext": envelope["ciphertext"],
+            "version": header.version,
+            "genesis_id": header.genesis_id,
+            "domain_id": header.domain_id,
+            "object_id": header.object_id,
+            "revision_id": header.revision_id,
+            "storage_state_id": header.storage_state_id,
+        },
+    )
+
+
 # ── the read path (contract §9) ────────────────────────────────────────────
 
 
@@ -816,8 +944,14 @@ def open_revision(
             "this secret is secured: the storage state opened the object and "
             "yielded the wrapped content key, which opens only in the browser"
         )
-    envelope = json.loads(opened)
-    if envelope.get("v") != _SECURED_ENVELOPE_VERSION:
+    return open_secured_envelope(json.loads(opened), header, content_key)
+
+
+def open_secured_envelope(envelope: dict, header, content_key) -> dict:
+    """A secured inner *envelope*'s payload under its browser-unwrapped
+    *content_key* (zeroed here), bound to the object *header* it was sealed
+    in. Shared by an organization locator and a private row (§2b)."""
+    if not isinstance(envelope, dict) or envelope.get("v") != _SECURED_ENVELOPE_VERSION:
         raise VaultError(f"unsupported secured envelope version {envelope.get('v')!r}")
     content_key = bytearray(content_key)
     try:

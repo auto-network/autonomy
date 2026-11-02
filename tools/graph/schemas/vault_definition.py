@@ -136,4 +136,13 @@ def read_definition(org: str, name: str) -> dict | None:
 
     row = settings_ops.read_set_key(SET_ID, name, org=org, peers=[])
     payload = (row or {}).get("payload")
-    return dict(payload) if isinstance(payload, Mapping) else None
+    held = dict(payload) if isinstance(payload, Mapping) else None
+    # A definition inside a private group this member opens (graph://912cc9da-fb3
+    # §2b): its audience is the group it lives in. The same name defined in
+    # the organization and a group, or in two groups, is ambiguous (ValueError).
+    private = settings_ops.read_private(org, SET_ID, name)
+    if private is None:
+        return held
+    if held is not None:
+        raise ValueError(f"{name!r} is defined in the organization and in a private group")
+    return {**private.payload, "audience": private.group_id}

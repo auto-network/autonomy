@@ -324,6 +324,37 @@ def organization_write_refused(fold, *, set_id: str, schema_revision: int, key: 
     return None if keys is not None and member_key in keys else REFUSED_NOT_AUDIENCE
 
 
+def private_row_refused(fold, *, group_id: str, set_id: str, schema_revision: int, key: str,
+                        signing_key: str) -> Optional[str]:
+    """Why a row signed by *signing_key* does not count in private group
+    *group_id*, or None. *fold* is the member's AUGMENTED fold (the public
+    ledger plus the private events it opened): a non-member cannot judge a
+    row it cannot read, so the write API and each member on read judge it
+    (graph://912cc9da-fb3 §2c, D3). One rule for a new row, a replacement
+    and a tombstone, because every row of the group lives in the group
+    (§5.7 decision 7): the signer passes the boundary's signer checks, signs
+    with its own key where the set declares ``@signer("persona")``, and is a
+    current member of the group."""
+    from tools.graph.schemas.registry import declared_signer
+    from tools.network.settingskit.boundary import check_signer
+
+    verdict = check_signer(
+        fold, signing_key=signing_key, set_id=set_id,
+        key_strategy=signing_key_strategy(set_id, int(schema_revision)), row_key=key,
+    )
+    if not verdict.ok:
+        return verdict.reason
+    if declared_signer(set_id, int(schema_revision)) == "persona" \
+            and not persona_signed(fold, signing_key):
+        return "signer_tier_persona_required"
+    if group_id not in fold.groups:
+        return REFUSED_NOT_AUDIENCE
+    member = fold.members.get(verdict.persona)
+    if member is None or member.current_key not in fold.group_members(group_id):
+        return REFUSED_NOT_AUDIENCE
+    return None
+
+
 def organization_delete_refused(fold, *, set_id: str, schema_revision: int, persona: str,
                                 held) -> Optional[str]:
     """Why deleting an organization secret is refused, or None (write API

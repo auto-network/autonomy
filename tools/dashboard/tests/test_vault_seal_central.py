@@ -1097,3 +1097,73 @@ def test_a_central_deposit_stores_the_definitions_access_on_the_secret(
     payload = base["payload"]
     assert row_access(json.loads(payload) if isinstance(payload, str) and payload.startswith('"')
                       else payload) == access
+
+
+# ── auto-no904 (B4): definitions and deposits inside a private group ──────
+#
+# A private group exists only in the member's private view, so these stub
+# that view (its augmented fold and its live rows); the rows themselves are
+# exercised for real in tools/vault/tests/test_private_group_content.py.
+
+
+PRIVATE_GROUP = "7" * 64
+
+
+def _private_view(monkeypatch, *, definition=None, row=None):
+    from types import SimpleNamespace
+
+    fold = SimpleNamespace(genesis_id="c" * 64, groups={
+        PRIVATE_GROUP: SimpleNamespace(charter=SimpleNamespace(name="release"))})
+    view = SimpleNamespace(seams=lambda: (fold, None, None))
+    monkeypatch.setattr(settings_ops, "private_view", lambda org: view)
+
+    def read_private(org, set_id, key, group_id=None):
+        if set_id == DEFINITION_SET_ID and definition is not None and key == definition[0]:
+            return SimpleNamespace(payload=dict(definition[1]), group_id=PRIVATE_GROUP)
+        return row if set_id != DEFINITION_SET_ID else None
+
+    monkeypatch.setattr(settings_ops, "read_private", read_private)
+    return fold
+
+
+def test_a_definition_inside_a_private_group_freezes_that_group(org_store, monkeypatch):
+    fold = _private_view(monkeypatch, definition=("cosign-release-key", {
+        **FORK_DEFINITION, "kind": "file", "scope": "organization", "tier": "secured",
+        "audience": "organization"}))
+    approvals, _bridge, _runtime = _composition()
+    record = approvals.create_from_principal(central.KIND, _org_principal(),
+                                             {"definition": "cosign-release-key"})
+    staged, review = record.payload["staged"], record.payload["safe_review"]
+    assert staged["set_id"] == ORG_VAULT_SECURED_SET_ID and staged["org"] == "autonomy"
+    assert staged["group_id"] == PRIVATE_GROUP
+    # Its first secured deposit mints the group's layer in the depositor's browser.
+    assert review["audience_id"] == PRIVATE_GROUP != fold.genesis_id
+
+
+def test_a_name_defined_in_the_organization_and_a_private_group_is_refused(org_store,
+                                                                          monkeypatch):
+    _define("cosign-release-key", {**FORK_DEFINITION, "kind": "file", "scope": "organization"})
+    _private_view(monkeypatch, definition=("cosign-release-key", {
+        **FORK_DEFINITION, "kind": "file", "scope": "organization"}))
+    approvals, _bridge, _runtime = _composition()
+    with pytest.raises(ApprovalServiceError, match="invalid_request") as info:
+        approvals.create_from_principal(central.KIND, _org_principal(),
+                                        {"definition": "cosign-release-key"})
+    assert "defined in the organization and in a private group" in str(info.value.__cause__)
+
+
+def test_a_private_deposit_is_proven_by_the_groups_live_revision(org_store, monkeypatch):
+    from types import SimpleNamespace
+
+    from tools.vault.storage_object import revision_id_for
+
+    genesis = "c" * 64
+    row = SimpleNamespace(revision_id=revision_id_for(genesis, "setting-private"),
+                          header=SimpleNamespace(genesis_id=genesis))
+    _private_view(monkeypatch, row=row)
+    monkeypatch.setattr(settings_ops, "private_writer_for",
+                        lambda org, group_id: object() if group_id == PRIVATE_GROUP else None)
+    destination = {"org": "autonomy", "group_id": PRIVATE_GROUP,
+                   "set_id": ORG_VAULT_AUDITED_SET_ID, "key": "ghcr-token"}
+    assert central.row_matches_destination("setting-private", destination)
+    assert not central.row_matches_destination("setting-other", destination)

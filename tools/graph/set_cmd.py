@@ -866,10 +866,14 @@ def cmd_set_add(args) -> None:
     payload = _resolve_payload_input(args)
     client = get_client()
     try:
+        # --to rides only the dashboard's route: a private group's view is
+        # held by the dashboard process, never by this CLI.
+        extra = {"to": args.to} if getattr(args, "to", None) else {}
         sid = client.add_setting(
             set_id, rev, args.key, payload, state=args.state,
             org=_org(args),
             vault_policy_class_id=getattr(args, "policy_class", None),
+            **extra,
         )
     except SchemaValidationError as e:
         # Surface the validator's message verbatim — schemas already name
@@ -878,6 +882,9 @@ def cmd_set_add(args) -> None:
         print(f"Error: {e}", file=sys.stderr)
         sys.exit(1)
     print(f"  ✓ Setting: {sid[:11]}  {set_id}#{rev}  key={args.key}  [{args.state}]")
+    if getattr(args, "to", None):
+        print(f"    inside private group {args.to}")
+        return
     _report_effective_value(set_id, args.key, _org(args), payload)
     _report_shadowed_write(set_id, args.key, client)
     _report_unresolved_references(set_id, rev, payload, _org(args))
@@ -1739,6 +1746,9 @@ def attach_set_subparser(sub) -> None:
                        help="Inline JSON object (mutually exclusive with --from)")
     p_add.add_argument("--state", default="raw",
                        choices=("raw", "curated", "published", "canonical"))
+    p_add.add_argument("--to", dest="to", default=None, metavar="GROUP",
+                       help="Write the row inside this private secret group (name or id) "
+                            "of the organization, where only its members read it")
     _add_org_arg(p_add)
     p_add.set_defaults(func=cmd_set_add)
 

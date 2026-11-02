@@ -1386,6 +1386,7 @@ def _accept_organization_kem_key(item: dict) -> int:
     recovered += _open_private_view(org, {credential["kem_key_id"]: private})
     # Crib §15 repair: a holder's sign-in provisions members admission missed.
     provision_organization_members(org)
+    adopt_private_rows(org)
     return recovered
 
 
@@ -1632,6 +1633,21 @@ def provision_organization_members(slug) -> int:
     if view is not None:
         persisted += view.provision(grantor, cache)
     return persisted
+
+
+def adopt_private_rows(slug) -> int:
+    """Adopt by reseal in *slug*'s private groups (graph://912cc9da-fb3 §2c):
+    each live revision this machine accepted before its signer left the
+    group is resealed under this dashboard's storage delegate. Run at
+    sign-in; returns how many rows were resealed (0 without a writer, a
+    view or a signing context)."""
+    from tools.graph import settings_ops
+
+    writer = settings_ops._private_writer
+    provider = settings_ops._SIGNER_PROVIDER
+    if writer is None or provider is None:
+        return 0
+    return writer.reconcile(slug, provider(slug))
 
 
 def private_view(org):

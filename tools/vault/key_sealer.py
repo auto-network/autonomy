@@ -54,7 +54,7 @@ retired.
 
 from __future__ import annotations
 
-from contextlib import nullcontext
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
@@ -164,11 +164,10 @@ def build_vault_sealer(
 
     ``private_view_provider(org)`` returns this member's
     :class:`~tools.vault.private_domain.PrivateView` of the organization, or
-    None before an unlock has built one. A write to a PRIVATE group seals
-    against the view's augmented fold, into its in-memory key control and
-    content store, and puts what it made into the envelope pool; nothing of
-    that domain reaches the replicated tables (graph://912cc9da-fb3 §2b).
-    Every other write keeps the provider's public seams.
+    None before an unlock has built one. A write naming a PRIVATE group is
+    refused here: its row is written whole by :class:`PrivateWriter`
+    (graph://912cc9da-fb3 §2b). Every other write keeps the provider's
+    public seams.
     """
     def sealer(
         *,
@@ -200,17 +199,21 @@ def build_vault_sealer(
                 f"genesis, so an unfounded organization cannot hold one."
             )
         frontier, fold_at, authority_ancestry = ledger
+        # A private group's row is its whole signed record inside its
+        # content object, written by :class:`PrivateWriter` through
+        # ``write_by_key``; a value sealed here would need a replicated row
+        # naming its domain (graph://912cc9da-fb3 §2b).
         view = private_view_provider(org) if group_id is not None else None
         if view is not None:
             from tools.vault.private_domain import is_private_group
 
             view.refresh()
-            seams = view.seams()
-            if is_private_group(seams[0], group_id):
-                frontier, fold_at, authority_ancestry = seams
-            else:
-                view = None
-        if view is None and group_id is not None and group_id in frontier.groups \
+            if is_private_group(view.seams()[0], group_id):
+                raise VaultSealerNotReady(
+                    f"{set_id} names private group {group_id[:12]}, whose rows are "
+                    "written through its private view, not sealed into this store"
+                )
+        if group_id is not None and group_id in frontier.groups \
                 and frontier.groups[group_id].charter.visibility == "private":
             raise VaultSealerNotReady(
                 f"{set_id} names private group {group_id!r}, whose key control "
@@ -238,7 +241,7 @@ def build_vault_sealer(
             from tools.vault.org_secured_layer import current_class
 
             audience_id = group_id or frontier.genesis_id
-            policy_class = current_class(org, audience_id, fold_at=fold_at, view=view)
+            policy_class = current_class(org, audience_id, fold_at=fold_at)
             if policy_class is None:
                 raise VaultSealerNotReady(
                     f"{set_id}: audience {audience_id!r} of organization {org!r} "
@@ -263,11 +266,7 @@ def build_vault_sealer(
         from tools.vault.db_content_store import DbContentStore
 
         scoped = _scoped_db(set_id, org)
-        if view is not None:
-            stores = (nullcontext(view.key_control), nullcontext(view.content))
-        else:
-            stores = (KeyControlStore(scoped), DbContentStore(scoped))
-        with stores[0] as key_control, stores[1] as content_store:
+        with KeyControlStore(scoped) as key_control, DbContentStore(scoped) as content_store:
             holdings = Holdings(
                 secrets=cache.secrets,
                 descriptors=key_control.states,
@@ -308,9 +307,6 @@ def build_vault_sealer(
                     sealed.advance, cache, key_control, fold_at,
                     authority_ancestry,
                 )
-            if view is not None:
-                view.publish_seal(group_id, sealed, author,
-                                  (frontier, fold_at, authority_ancestry))
             return sealed.locator
 
     return sealer
@@ -357,6 +353,233 @@ def _land_advance(advance, cache, key_control, fold_at, authority_ancestry) -> N
         key_control.accept_grant(grant)
 
 
+@dataclass(frozen=True)
+class PreparedPrivateRow:
+    """A private row prepared for its member's persona signature: the record
+    to sign and what its outer seal must reuse (the object and revision its
+    inner body binds, and the storage state, for a secured row)."""
+
+    org: str
+    group_id: str
+    setting_id: str
+    object_id: str
+    revision_id: str
+    state_id: "str | None"
+    record: dict
+
+
+class PrivateWriter:
+    """Writes a private group's rows from this member's dashboard (B4,
+    graph://912cc9da-fb3 §2b, §2c).
+
+    A row is its whole signed Settings record sealed by the group's storage
+    generation into a content object, which goes into the envelope pool with
+    any generation the write minted. Authority is judged at the member's
+    augmented fold (``private_row_refused``). Nothing is written to the
+    organization's replicated Settings, key-control or content tables.
+    """
+
+    def __init__(self, cache, author_provider: Callable[[str], object],
+                 private_view_provider: Callable[[str], object]):
+        self._cache = cache
+        self._author = author_provider
+        self._views = private_view_provider
+
+    def view(self, org: str, group_id: "str | None" = None):
+        """This member's view of *org*, refreshed, when it holds private
+        group *group_id* (or any view, without one); else None."""
+        from tools.vault.private_domain import is_private_group
+
+        view = self._views(org) if org else None
+        if view is None:
+            return None
+        view.refresh()
+        if group_id is not None and not is_private_group(view.seams()[0], group_id):
+            return None
+        return view
+
+    def _require_view(self, org: str, group_id: str):
+        view = self.view(org, group_id)
+        if view is None:
+            raise VaultSealerNotReady(
+                f"private group {group_id[:12]} is not in this dashboard's private view"
+            )
+        return view
+
+    def _refuse(self, frontier, org, group_id, set_id, schema_revision, key, signing_key):
+        from tools.network.settingskit.authority import private_row_refused
+        from tools.network.settingskit.boundary import resolve_signer_persona
+
+        reason = private_row_refused(frontier, group_id=group_id, set_id=set_id,
+                                     schema_revision=schema_revision, key=key,
+                                     signing_key=signing_key)
+        if reason is not None:
+            raise settings_ops.SettingsSignerRefused(
+                org, set_id, key, reason, resolve_signer_persona(frontier, signing_key))
+
+    def _seal(self, org, view, group_id, *, object_id, revision_id, plaintext, state_id=None):
+        from tools.vault.storage_object import seal_private_row
+
+        author = self._author(org)
+        if author is None:
+            raise VaultSealerNotReady(
+                "this process holds no agent delegate to author the seal; unlock this node"
+            )
+        seams = view.seams()
+        frontier, fold_at, ancestry = seams
+        audience = group_audience(frontier, group_id)
+        key_control = view.key_control
+        holdings = Holdings(secrets=self._cache.secrets, descriptors=key_control.states,
+                            bridges=list(key_control.accepted_bridges()))
+        header, body, advance = seal_private_row(
+            author=author, frontier=frontier, audience=audience, holdings=holdings,
+            ancestry=ancestry, object_id=object_id, revision_id=revision_id,
+            plaintext=plaintext, state_id=state_id,
+            recipient_credentials=member_credentials(frontier, audience.members, key_control,
+                                                     ancestry),
+        )
+        if advance is not None:
+            _land_advance(advance, self._cache, key_control, fold_at, ancestry)
+        view.content.put_object(header, body)
+        view.publish_row(group_id, advance, header, body, author, seams)
+
+    @staticmethod
+    def _ids(genesis_id: str) -> tuple:
+        """``(setting_id, object_id, revision_id)`` of a new row. The object id
+        is random: one derived from the name would let anyone holding only
+        the header (a manager who is not a member) test a guessed name."""
+        import secrets
+        from uuid import uuid4
+
+        from tools.vault.storage_object import revision_id_for
+
+        setting_id = str(uuid4())
+        return setting_id, secrets.token_hex(32), revision_id_for(genesis_id, setting_id)
+
+    def write(self, org: str, group_id: str, *, set_id: str, schema_revision: int, key: str,
+              payload, state: str, signer) -> str:
+        """Write one row signed by *signer* (a ``SigningContext``: the member's
+        storage delegate). *payload* is the record's payload as stored (a
+        vaulted row's :func:`~tools.vault.private_domain.stored_form`, or None
+        for a tombstone). Returns the row's setting id."""
+        from tools.network.clock import now_ms
+        from tools.network.settingskit.envelope import build_record, sign_record
+        from tools.vault.private_domain import row_plaintext
+
+        view = self._require_view(org, group_id)
+        frontier = view.seams()[0]
+        self._refuse(frontier, org, group_id, set_id, schema_revision, key, signer.key.public_hex)
+        setting_id, object_id, revision_id = self._ids(frontier.genesis_id)
+        record = build_record(
+            org=frontier.genesis_id, set_id=set_id, key=key, schema_revision=int(schema_revision),
+            publication_state=state, deprecated=False, successor_id=None, payload=payload,
+            signed_at=int(now_ms()), signing_key=signer.key.public_hex, witness=signer.witness,
+        )
+        self._seal(org, view, group_id, object_id=object_id, revision_id=revision_id,
+                   plaintext=row_plaintext(record, sign_record(signer.key, record)))
+        return setting_id
+
+    def prepare(self, org: str, group_id: str, *, set_id: str, schema_revision: int, key: str,
+                payload, state: str, tier: "str | None", access, signing_key: str,
+                witness) -> PreparedPrivateRow:
+        """A row the member's persona signs in their browser. A secured value
+        is sealed now under the group's secured layer, bound to the storage
+        state its outer seal will use; a generation minted for it goes into
+        the pool now, so no later write is sealed under one the pool lacks."""
+        from tools.network.clock import now_ms
+        from tools.network.settingskit.envelope import build_record
+        from tools.vault.private_domain import stored_form
+        from tools.vault.storage_object import secured_inner_body
+
+        view = self._require_view(org, group_id)
+        seams = view.seams()
+        frontier, fold_at, ancestry = seams
+        self._refuse(frontier, org, group_id, set_id, schema_revision, key, signing_key)
+        setting_id, object_id, revision_id = self._ids(frontier.genesis_id)
+        state_id, stored = None, payload
+        if tier == "secured" and payload is not None:
+            from tools.vault.org_secured_layer import current_class
+
+            policy_class = current_class(org, group_id, fold_at=fold_at, view=view)
+            if policy_class is None:
+                raise VaultSealerNotReady(
+                    f"{set_id}: private group {group_id[:12]} has no secured layer yet: "
+                    "deposit this secret once through Central, which mints it in your browser"
+                )
+            author = self._author(org)
+            if author is None:
+                raise VaultSealerNotReady(
+                    "this process holds no agent delegate to author the seal; unlock this node"
+                )
+            audience = group_audience(frontier, group_id)
+            key_control = view.key_control
+            holdings = Holdings(secrets=self._cache.secrets, descriptors=key_control.states,
+                                bridges=list(key_control.accepted_bridges()))
+            envelope, state_id, advance = secured_inner_body(
+                author=author, frontier=frontier, audience=audience, holdings=holdings,
+                ancestry=ancestry, object_id=object_id, revision_id=revision_id,
+                payload=payload, policy_class=policy_class,
+                recipient_credentials=member_credentials(frontier, audience.members,
+                                                         key_control, ancestry),
+            )
+            if advance is not None:
+                _land_advance(advance, self._cache, key_control, fold_at, ancestry)
+                view.publish_advance(group_id, advance, author, seams)
+            stored = stored_form("secured", envelope, access=access, policy_class=policy_class)
+        elif tier is not None:
+            stored = stored_form(tier, payload, access=access)
+        record = build_record(
+            org=frontier.genesis_id, set_id=set_id, key=key, schema_revision=int(schema_revision),
+            publication_state=state, deprecated=False, successor_id=None, payload=stored,
+            signed_at=int(now_ms()), signing_key=signing_key, witness=witness,
+        )
+        return PreparedPrivateRow(org=org, group_id=group_id, setting_id=setting_id,
+                                  object_id=object_id, revision_id=revision_id,
+                                  state_id=state_id, record=record)
+
+    def commit(self, prepared: PreparedPrivateRow, signature: str) -> str:
+        """Seal *prepared*'s row with its persona *signature* and put it into
+        the pool, judged again at the member's current augmented fold. A
+        secured row's outer seal is offered only the state its inner body
+        binds; a state no longer safe fails closed in the selection."""
+        from tools.network.idkit.errors import SignatureError
+        from tools.network.settingskit.envelope import EnvelopeFormatError, verify_record
+        from tools.vault.private_domain import row_plaintext
+
+        record, org = prepared.record, prepared.org
+        try:
+            verify_record(record, signature)
+        except (SignatureError, EnvelopeFormatError, ValueError, TypeError):
+            raise settings_ops.SettingsSignerRefused(
+                org, record["set_id"], record["key"], "signature_invalid") from None
+        view = self._require_view(org, prepared.group_id)
+        self._refuse(view.seams()[0], org, prepared.group_id, record["set_id"],
+                     int(record["schema_revision"]), record["key"], record["signing_key"])
+        self._seal(org, view, prepared.group_id, object_id=prepared.object_id,
+                   revision_id=prepared.revision_id, plaintext=row_plaintext(record, signature),
+                   state_id=prepared.state_id)
+        return prepared.setting_id
+
+    def reconcile(self, org: str, signer) -> int:
+        """Adopt by reseal (§2c, D3): reseal under *signer* each live revision
+        this machine accepted before its signer left the group. Audited and
+        plain rows only; a secured row is resealed in the member's browser at
+        their next root unlock (B6). Returns how many were resealed."""
+        view = self.view(org)
+        if view is None or signer is None:
+            return 0
+        _live, adoptable = view.judge(self._cache)
+        adopted = 0
+        for row in adoptable:
+            if row.tier == "secured":
+                continue
+            self.write(org, row.group_id, set_id=row.set_id, schema_revision=row.schema_revision,
+                       key=row.key, payload=row.payload,
+                       state=row.record["publication_state"], signer=signer)
+            adopted += 1
+        return adopted
+
+
 def register_vault_sealer(
     cache,
     author_provider: Callable[[str], object],
@@ -374,4 +597,5 @@ def register_vault_sealer(
     """
     sealer = build_vault_sealer(cache, author_provider, ledger_provider, private_view_provider)
     settings_ops.set_vault_sealer(sealer)
+    settings_ops.set_private_writer(PrivateWriter(cache, author_provider, private_view_provider))
     return sealer

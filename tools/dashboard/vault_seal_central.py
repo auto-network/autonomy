@@ -318,7 +318,10 @@ def build_request_planner():
         # A defined name (graph://52d41773-fb9 §9) is stored where its
         # organization's definition says, with the definition's own prompt.
         org = definition_org(context)
-        definition = read_definition(org, name) if org else None
+        try:
+            definition = read_definition(org, name) if org else None
+        except ValueError as exc:   # a name defined in two places (R-d)
+            raise ApprovalRequestRefused(str(exc)) from exc
         if named is not None and definition is None:
             raise ApprovalRequestRefused(
                 f"{name!r} has no definition in this organization's registry"
@@ -369,7 +372,7 @@ def build_request_planner():
                 from tools.network.storagekit.errors import StorageError
 
                 try:
-                    group_id = groups.resolve_group(organization_fold(org), audience)
+                    group_id = groups.resolve_group(member_fold(org), audience)
                 except StorageError as exc:
                     raise ApprovalRequestRefused(str(exc)) from exc
         else:
@@ -463,6 +466,14 @@ def organization_fold(org: str):
         raise ApprovalRequestRefused("this organization's ledger is not founded here")
     with LedgerStore(path) as store:
         return store.fold(heads=store.heads())
+
+
+def member_fold(org: str):
+    """``org``'s fold as this member's dashboard sees it: augmented with the
+    private groups its view opens (graph://912cc9da-fb3 §2a), or the public
+    fold when it holds no view. A private group resolves only here."""
+    view = settings_ops.private_view(org)
+    return view.seams()[0] if view is not None else organization_fold(org)
 
 
 def _plan_group(context: ApprovalPlanningContext, body: Mapping[str, Any]) -> ApprovalRequestPlan:
@@ -595,8 +606,17 @@ def row_matches_destination(setting_id: str, destination: Mapping[str, Any]) -> 
 
     Reads the store's rows for the frozen key, never the row named by the
     decision: a setting id from another set or key cannot be smuggled in as
-    proof of deposit. Nothing is decrypted.
+    proof of deposit. Nothing is decrypted. A private group's deposit is
+    proven the same way in this member's view: the live revision of the
+    frozen key in the frozen group is the one the setting id derives.
     """
+    org, group_id = destination.get("org"), destination.get("group_id")
+    if settings_ops.private_writer_for(org, group_id) is not None:
+        from tools.vault.storage_object import revision_id_for
+
+        row = settings_ops.read_private(org, destination["set_id"], destination["key"], group_id)
+        return row is not None and row.revision_id == revision_id_for(
+            row.header.genesis_id, setting_id)
     layers = settings_ops.layers_for(
         destination["set_id"], destination["key"], org=destination.get("org"),
     )

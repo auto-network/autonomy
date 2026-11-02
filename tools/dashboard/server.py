@@ -20765,6 +20765,23 @@ async def api_graph_setting_create(request):
         # replacement row for a vault set, upsert for everything else. Library callers
         # that legitimately append (surface pings, keyed by uuid4) call
         # settings_ops directly and are unaffected.
+        # ``to`` names a private secret group of the organization: the row is
+        # written inside it, in this member's private view, never as a row of
+        # the store (graph://912cc9da-fb3 §2b; `graph set add --to`).
+        group_id = None
+        if body.get("to") is not None:
+            from tools.dashboard.vault_seal_central import member_fold
+            from tools.network.storagekit.groups import resolve_group
+
+            if not isinstance(org, str) or org in ("personal", "machine"):
+                return JSONResponse({"error": "--to names a group of an organization"},
+                                    status_code=400)
+            from tools.network.storagekit.errors import StorageError
+
+            try:
+                group_id = resolve_group(member_fold(org), str(body["to"]))
+            except StorageError as exc:
+                return JSONResponse({"error": str(exc)}, status_code=400)
         sid = graph_ops.write_by_key(
             body["set_id"],
             int(body["schema_revision"]),
@@ -20773,6 +20790,7 @@ async def api_graph_setting_create(request):
             state=body.get("state", "raw"),
             org=write_org,
             vault_policy_class_id=body.get("vault_policy_class_id"),
+            vault_group_id=group_id,
         )
     except SchemaValidationError as e:
         return JSONResponse(

@@ -600,6 +600,98 @@ def set_vault_sealer(sealer: Callable[..., str] | None) -> None:
     _vault_sealer = sealer
 
 
+#: The private-group writer (``tools.vault.key_sealer.PrivateWriter``),
+#: registered with the sealer at unlock: a private group's rows are its whole
+#: signed records inside the group's content objects in the envelope pool,
+#: never rows of this store (graph://912cc9da-fb3 §2b). None until then.
+_private_writer: Any = None
+
+
+def set_private_writer(writer) -> None:
+    """Register (or clear with ``None``) the private-group writer."""
+    global _private_writer
+    _private_writer = writer
+
+
+def private_writer_for(org: "str | None", group_id: "str | None"):
+    """The registered writer when *group_id* is a private group in this
+    process's view of *org*, else None."""
+    if group_id is None or _private_writer is None or org in (None, "personal", "machine"):
+        return None
+    return _private_writer if _private_writer.view(org, group_id) is not None else None
+
+
+def private_view(org: "str | None"):
+    """This process's private view of *org*, refreshed, or None."""
+    if _private_writer is None or org in (None, "personal", "machine"):
+        return None
+    return _private_writer.view(org)
+
+
+def read_private(org: "str | None", set_id: str, key: str, group_id: "str | None" = None):
+    """The live private row of ``(set_id, key)`` in this member's private
+    groups of *org* (``PrivateRow``), or None. A key live in two groups
+    raises ``AmbiguousPrivateName``."""
+    if _private_writer is None or org in (None, "personal", "machine"):
+        return None
+    view = _private_writer.view(org)
+    return None if view is None else view.get(_private_writer._cache, set_id, key, group_id)
+
+
+def list_private(org: "str | None", set_id: str, group_id: "str | None" = None) -> list:
+    """The live private rows of *set_id* this member opens in *org*."""
+    if _private_writer is None or org in (None, "personal", "machine"):
+        return []
+    view = _private_writer.view(org)
+    return [] if view is None else view.list(_private_writer._cache, set_id, group_id)
+
+
+def _write_private(writer, set_id: str, schema_revision: int, key: str, payload, *,
+                   org: str, state: str, access: "str | None", group_id: str) -> str:
+    """One row of private group *group_id*, signed by this process's storage
+    delegate; *payload* None is a tombstone (a signed revision, the same
+    authority as a write). A write that needs its member present raises
+    ``signer_tier_persona_required`` for the persona path."""
+    _guard_protected_set(set_id)
+    if state not in VALID_STATES:
+        raise ValueError(f"invalid state {state!r}; valid: {VALID_STATES}")
+    if schemas.declared_home(set_id) != "organization":
+        raise ValueError(f"{set_id} is not an organization set; a private group holds none")
+    _assert_publication_band(set_id, schema_revision, state)
+    if payload is not None:
+        schemas.validate_payload(set_id, schema_revision, payload)
+    schemas.validate_key(set_id, schema_revision, key)
+    tier = schemas.declared_vault_tier(set_id)
+    if _private_persona_required(writer, org, set_id, schema_revision, key, tier, access):
+        raise SettingsSignerRefused(org, set_id, key, "signer_tier_persona_required")
+    context = _SIGNER_PROVIDER(org) if _SIGNER_PROVIDER is not None else None
+    if context is None:
+        raise SettingsSignerRefused(org, set_id, key, "signer_unknown")
+    from tools.vault.private_domain import stored_form
+
+    stored = stored_form(tier, payload, access=access) if tier is not None else payload
+    return writer.write(org, group_id, set_id=set_id, schema_revision=int(schema_revision),
+                        key=key, payload=stored, state=state, signer=context)
+
+
+def _private_persona_required(writer, org, set_id, schema_revision, key, tier, access) -> bool:
+    """The organization store's rule (``persona_signature_required``) for a
+    private row: a set declaring ``@signer("persona")``, or a vaulted secret
+    replaced with a different ``access`` than its live revision's."""
+    if schemas.declared_signer(set_id, int(schema_revision)) == "persona":
+        return True
+    if tier is None:
+        return False
+    held = writer.view(org).get(writer._cache, set_id, key)
+    if held is None:
+        return False
+    if tier == "secured":
+        return True
+    from tools.vault.storage_object import DEFAULT_ACCESS
+
+    return (held.payload.get("access") or DEFAULT_ACCESS) != (access or DEFAULT_ACCESS)
+
+
 def _seal_vault_payload(
     *,
     set_id: str,
@@ -3116,6 +3208,9 @@ class PendingPersonaWrite:
     record: dict
     #: The secret group the payload was sealed for (auto-r2lpw.10), or None.
     group_id: "str | None" = None
+    #: A private group's row awaiting its signature
+    #: (``key_sealer.PreparedPrivateRow``), or None for a row of this store.
+    private: Any = None
 
 
 def _persona_authority(db, org: "str | None", set_id: str, key: str) -> tuple:
@@ -3169,8 +3264,24 @@ def prepare_persona_write(
     if state not in VALID_STATES:
         raise ValueError(f"invalid state {state!r}; valid: {VALID_STATES}")
     _assert_publication_band(set_id, schema_revision, state)
-    schemas.validate_payload(set_id, schema_revision, payload)
+    writer = private_writer_for(org, vault_group_id)
+    if payload is not None or writer is None:   # a private tombstone carries None
+        schemas.validate_payload(set_id, schema_revision, payload)
     schemas.validate_key(set_id, schema_revision, key)
+    if writer is not None:
+        db = _open_read(org, set_id)
+        try:
+            _genesis, signing_key, witness = _persona_authority(db, org, set_id, key)
+        finally:
+            db.close()
+        prepared = writer.prepare(
+            org, vault_group_id, set_id=set_id, schema_revision=int(schema_revision), key=key,
+            payload=payload, state=state, tier=schemas.declared_vault_tier(set_id),
+            access=vault_access, signing_key=signing_key, witness=witness,
+        )
+        return PendingPersonaWrite(org=org, setting_id=prepared.setting_id,
+                                   record=prepared.record, group_id=vault_group_id,
+                                   private=prepared)
     sid = str(uuid4())
     stored_payload = payload
     vault_tier = schemas.declared_vault_tier(set_id)
@@ -3210,6 +3321,11 @@ def commit_persona_write(pending: PendingPersonaWrite, signature: str) -> str:
     from tools.network.settingskit.boundary import check_signer
     from tools.network.settingskit.envelope import EnvelopeFormatError, verify_record
 
+    if pending.private is not None:
+        if _private_writer is None:
+            raise SettingsSignerRefused(pending.org, pending.record["set_id"],
+                                        pending.record["key"], "signer_unknown")
+        return _private_writer.commit(pending.private, signature)
     record, org = pending.record, pending.org
     set_id, key = record["set_id"], record["key"]
     revision, state = int(record["schema_revision"]), record["publication_state"]
@@ -4096,6 +4212,19 @@ def write_by_key(
     key, org = _apply_org_writeback(set_id, key, org)
     append_only = _access_pattern_for(set_id, schema_revision) == "append_only_log"
     vaulted = schemas.declared_vault_tier(set_id) is not None
+
+    if vault_group_id is not None:
+        # A private group's row lives inside the group (graph://912cc9da-fb3
+        # §2b); only a vaulted set has a public-group row of this store.
+        writer = private_writer_for(org, vault_group_id)
+        if writer is not None:
+            return _write_private(writer, set_id, schema_revision, key, payload, org=org,
+                                  state=state, access=vault_access, group_id=vault_group_id)
+        if not vaulted:
+            raise ValueError(
+                f"{set_id} rows live in a secret group only when it is a private group "
+                "this dashboard's private view holds"
+            )
 
     if not append_only and not vaulted:
         return upsert_by_key(

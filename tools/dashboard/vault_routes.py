@@ -418,7 +418,7 @@ async def seal_org_setting(request: Request):
     group_id = None
     if body.get("to"):
         try:
-            group_id = groups.resolve_group(vault_seal_central.organization_fold(org), body["to"])
+            group_id = groups.resolve_group(vault_seal_central.member_fold(org), body["to"])
         except StorageError as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
     args = (set_id, VAULT_CREDENTIAL_REVISION, name, {"value": body["value"]})
@@ -632,10 +632,14 @@ def _raise_persona_signature(principal, operator_org, name: str, args: tuple,
     from tools.dashboard.approval_http_bridge import ApprovalHttpBridgeError
 
     # A replacement is a replacement in either store: probe where the row is.
-    existing = (settings_ops._existing_base_id(args[0], args[1], pending.record["key"],
-                                               destination["org"])
-                if destination is not None
-                else vault_seal_central.existing_row_id(args[0], pending.record["key"]))
+    if getattr(pending, "private", None) is not None:
+        existing = settings_ops.read_private(pending.org, args[0], pending.record["key"],
+                                             pending.group_id)
+    elif destination is not None:
+        existing = settings_ops._existing_base_id(args[0], args[1], pending.record["key"],
+                                                  destination["org"])
+    else:
+        existing = vault_seal_central.existing_row_id(args[0], pending.record["key"])
     try:
         approval_id = vault_seal_central.request_persona_signature(
             principal, name=name, tier=schema_registry.declared_vault_tier(args[0]),

@@ -29,10 +29,10 @@ from tools.network.storagekit.groups import (
     make_group_event,
 )
 from tools.network.storagekit.keycontrol import KeyControlStore
-from tools.vault.key_holder import VaultKeyCache, _scoped_db, build_key_holder
-from tools.vault.key_sealer import VaultSealerNotReady, build_vault_sealer
-from tools.vault.private_domain import PrivateView
-from tools.vault.storage_object import open_revision, parse_locator
+from tools.vault.key_holder import VaultKeyCache, _scoped_db
+from tools.vault.key_sealer import PrivateWriter, VaultSealerNotReady, build_vault_sealer
+from tools.vault.private_domain import PrivateView, stored_form
+from tools.vault.storage_object import parse_locator, revision_id_for
 from tools.vault.tests.org_vault_harness import (
     ORG,
     TEST_SET,
@@ -101,24 +101,42 @@ class _Org:
         return build_vault_sealer(self.caches[name], lambda _org: self.p[name],
                                   _ledger_provider(self.world), lambda _org: self.views[name])
 
-    def seal(self, name, setting_id, value, *, group=True, key="ghcr-token"):
-        return self.sealer(name)(
-            set_id=TEST_SET, schema_revision=1, key=key, setting_id=setting_id,
-            payload={"value": value}, tier="audited", org=ORG,
-            group_id=self.group if group else None,
-        )
+    def writer(self, name) -> PrivateWriter:
+        return PrivateWriter(self.caches[name], lambda _org: self.p[name],
+                             lambda _org: self.views[name])
 
-    def reads(self, locator, name):
-        """What *name* reads at *locator* after a fresh sign-in, or None."""
+    def signer(self, name):
+        from tools.graph.settings_ops import SigningContext
+
+        return SigningContext(key=self.p[name], terminal_persona=self.p[name].public_hex,
+                              genesis_id=self.world.gen)
+
+    def seal(self, name, setting_id, value, *, group=True, key="ghcr-token"):
+        """*name*'s dashboard writes *value*: a row of the private group
+        (returns its ``(revision_id, storage_state_id)``), or with *group*
+        False an organization secret (returns its locator)."""
+        if not group:
+            return self.sealer(name)(
+                set_id=TEST_SET, schema_revision=1, key=key, setting_id=setting_id,
+                payload={"value": value}, tier="audited", org=ORG, group_id=None,
+            )
+        written = self.writer(name).write(
+            ORG, self.group, set_id=TEST_SET, schema_revision=1, key=key,
+            payload=stored_form("audited", {"value": value}), state="raw",
+            signer=self.signer(name))
+        revision = revision_id_for(self.world.gen, written)
+        row = next(r for r in self.views[name].rows(self.caches[name])
+                   if r.revision_id == revision)
+        return revision, row.header.storage_state_id
+
+    def reads(self, written, name):
+        """What *name* reads of revision *written* after a fresh sign-in, or None."""
         view, cache = self.fresh_view(name), VaultKeyCache()
         view.recover(cache)
-        control = build_key_holder(cache, private_view_provider=lambda _org: view)(
-            set_id=TEST_SET, org=ORG)
-        try:
-            return open_revision(locator, holdings=control.holdings,
-                                 content_store=control.content_store)["value"]
-        except Exception:  # noqa: BLE001 — no grant, no read
-            return None
+        for row in view.rows(cache):
+            if row.revision_id == written[0]:
+                return row.value()["value"]
+        return None
 
     def provision(self, name) -> int:
         """The production provisioning call on *name*'s dashboard."""
@@ -162,8 +180,10 @@ def env(tmp_path, monkeypatch):
     return monkeypatch
 
 
-def _state(locator):
-    return parse_locator(locator)["storage_state_id"]
+def _state(written):
+    if isinstance(written, tuple):
+        return written[1]
+    return parse_locator(written)["storage_state_id"]
 
 
 def test_a_private_group_writes_nothing_to_the_replicated_tables(env):

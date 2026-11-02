@@ -1049,7 +1049,7 @@ class HttpClient:
 
     def add_setting(
         self, set_id, schema_revision, key, payload, *, org, state="raw",
-        vault_policy_class_id=None,
+        vault_policy_class_id=None, to=None,
     ):
         org = _resolve_client_org_arg(org)
         body = {
@@ -1061,6 +1061,8 @@ class HttpClient:
         }
         if vault_policy_class_id is not None:
             body["vault_policy_class_id"] = vault_policy_class_id
+        if to is not None:
+            body["to"] = to
         result = self._request(
             "POST", "/api/graph/setting", body=body,
             headers=_settings_headers(org),

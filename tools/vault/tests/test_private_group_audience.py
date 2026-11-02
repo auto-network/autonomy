@@ -14,8 +14,9 @@ group removal is a loss head of the group's domain (M14 for a private group).
 
 Since B3 (auto-sngit) the group's key control and content travel in the
 envelope pool: each member's dashboard is its own private view, built from
-the pool with its KEM key, and the sealer is handed that view
-(test_private_storage_domain.py covers the pool itself).
+the pool with its KEM key (test_private_storage_domain.py covers the pool
+itself). Since B4 (auto-no904) a row of the group is its whole signed record,
+written by the PrivateWriter; the sealer refuses a private group.
 """
 
 from __future__ import annotations
@@ -25,10 +26,10 @@ import pytest
 from tools.network.ledger.events import make_event
 from tools.network.ledger.hlc import HLC
 from tools.network.storagekit.groups import create_charter, ledger_payload, make_group_event
-from tools.vault.key_holder import VaultKeyCache, build_key_holder
-from tools.vault.key_sealer import VaultSealerNotReady, build_vault_sealer
-from tools.vault.private_domain import PrivateView
-from tools.vault.storage_object import open_revision, parse_locator
+from tools.vault.key_holder import VaultKeyCache
+from tools.vault.key_sealer import PrivateWriter, VaultSealerNotReady, build_vault_sealer
+from tools.vault.private_domain import PrivateView, stored_form
+from tools.vault.storage_object import revision_id_for
 from tools.vault.tests.org_vault_harness import (
     ORG,
     TEST_SET,
@@ -80,24 +81,27 @@ class _Org:
         ))
 
     def seal(self, setting_id, value, *, key="ghcr-token"):
-        sealer = build_vault_sealer(self.cache, lambda _org: self.alice,
-                                    _ledger_provider(self.world), lambda _org: self.view)
-        return sealer(
-            set_id=TEST_SET, schema_revision=1, key=key, setting_id=setting_id,
-            payload={"value": value}, tier="audited", org=ORG,
-            group_id=self.charter.group_id,
-        )
+        """Alice's dashboard writes a row of the group; returns its
+        ``(revision_id, storage_state_id)``."""
+        from tools.graph.settings_ops import SigningContext
 
-    def reads(self, locator, persona):
+        writer = PrivateWriter(self.cache, lambda _org: self.alice, lambda _org: self.view)
+        written = writer.write(
+            ORG, self.charter.group_id, set_id=TEST_SET, schema_revision=1, key=key,
+            payload=stored_form("audited", {"value": value}), state="raw",
+            signer=SigningContext(key=self.alice, terminal_persona=self.alice.public_hex,
+                                  genesis_id=self.world.gen))
+        revision = revision_id_for(self.world.gen, written)
+        row = next(r for r in self.view.rows(self.cache) if r.revision_id == revision)
+        return revision, row.header.storage_state_id
+
+    def reads(self, written, persona):
         view, cache = self.view_of(persona), VaultKeyCache()
         view.recover(cache)
-        control = build_key_holder(cache, private_view_provider=lambda _org: view)(
-            set_id=TEST_SET, org=ORG)
-        try:
-            return open_revision(locator, holdings=control.holdings,
-                                 content_store=control.content_store)
-        except Exception:  # noqa: BLE001 — no grant, no read
-            return None
+        for row in view.rows(cache):
+            if row.revision_id == written[0]:
+                return row.value()
+        return None
 
 
 @pytest.fixture
@@ -118,7 +122,7 @@ def test_a_private_group_secret_reaches_its_members_only(org):
     assert org.reads(loc, org.bob) == {"value": "token-v1"}
     assert org.reads(loc, org.carol) is None
     again = org.seal("g-1b", "token-v1b")
-    assert parse_locator(again)["storage_state_id"] == parse_locator(loc)["storage_state_id"], (
+    assert again[1] == loc[1], (
         "with no contraction the next write stays on the same generation"
     )
 
@@ -142,7 +146,7 @@ def test_an_org_removal_cascades_into_the_private_group_at_the_next_write(org):
     org.world.remove(org.bob)  # a public organization event; no group event
     loc2 = org.seal("g-2", "token-v2")
 
-    assert parse_locator(loc2)["storage_state_id"] != parse_locator(loc1)["storage_state_id"]
+    assert loc2[1] != loc1[1]
     assert org.reads(loc1, org.bob) == {"value": "token-v1"}, "future-only"
     assert org.reads(loc2, org.bob) is None
     assert org.reads(loc2, org.alice) == {"value": "token-v2"}
@@ -154,7 +158,7 @@ def test_a_private_group_removal_remints_on_the_next_write(org):
     assert org.bob.public_hex in {m.persona for m in org.world.fold().members.values()}
     loc2 = org.seal("g-2", "token-v2")
 
-    assert parse_locator(loc2)["storage_state_id"] != parse_locator(loc1)["storage_state_id"]
+    assert loc2[1] != loc1[1]
     assert org.reads(loc1, org.bob) == {"value": "token-v1"}, "future-only"
     assert org.reads(loc2, org.bob) is None
     assert org.reads(loc2, org.alice) == {"value": "token-v2"}

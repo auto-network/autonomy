@@ -20,6 +20,7 @@ import hashlib
 import hmac
 import json
 import time
+from types import SimpleNamespace
 
 from tools.dashboard import api_auth
 from tools.dashboard import vault_release_delivery
@@ -106,6 +107,44 @@ def _setting_route(
     # operator's) or the bearer's own.
     return key, operator_org or principal.org
 
+def _private_view_for(org: str, class_id: str):
+    """This member's private view of *org* when *class_id* is one of its
+    private groups (whose secured layer lives only in the pool), else None."""
+    from tools.vault.private_domain import is_private_group
+
+    view = settings_ops.private_view(org)
+    return view if view is not None and is_private_group(view.seams()[0], class_id) else None
+
+
+def _private_secured(org, set_id: str, key: str, group_id: str | None = None):
+    """``(row, sealed, body)`` of the live SECURED private row of
+    ``(set_id, key)`` this member opens in *org* (graph://912cc9da-fb3 §2b),
+    or None: ``sealed`` in the shape a resolved member's
+    ``sealed_content_key`` has, ``body`` the inner ciphertext and context."""
+    if org in (None, "", "personal", "machine"):
+        return None
+    row = settings_ops.read_private(org, set_id, key, group_id)
+    if row is None or row.tier != "secured":
+        return None
+    sealed_key, body = row.value()
+    sealed = {"policy_class_id": sealed_key.policy_class_id,
+              "required_policy": sealed_key.required_policy,
+              "sealed_cek": sealed_key.sealed_cek}
+    return row, sealed, body
+
+
+def _frozen_private(request: dict, staged: dict):
+    """The frozen private row, re-read: refused when its live revision or
+    sealed key changed since the request froze it."""
+    setting = request.get("setting") or {}
+    found = _private_secured(staged.get("org"), setting.get("set_id"), setting.get("key"),
+                             staged["group_id"])
+    if found is None or found[0].revision_id != staged.get("setting_id") \
+            or not hmac.compare_digest(_digest(found[1]), str(staged.get("sealed_digest") or "")):
+        raise VaultError("the secret changed before approval")
+    return found
+
+
 def _digest(value: object) -> str:
     return hashlib.sha256(canonical_json(value)).hexdigest()
 
@@ -123,7 +162,9 @@ def _class_snapshot(
         from tools.dashboard.vault_seal_central import organization_fold
         from tools.vault.org_secured_layer import current_class
 
-        record = current_class(org, class_id)
+        view = _private_view_for(org, class_id)
+        record = (current_class(org, class_id) if view is None
+                  else current_class(org, class_id, view=view))
         if record is None:
             raise VaultError(f"audience {class_id!r} has no secured layer")
         generation = record.generation(gen_id) if gen_id else record.current()
@@ -349,12 +390,26 @@ def freeze_request(
 
     routed_key, read_org = _setting_route(principal, set_id, key,
                                           operator_org=operator_org)
+    group_id = None
+    private = _private_secured(read_org, set_id, routed_key)
+    if private is not None:
+        # A private group's secret: its row is in this member's view only.
+        row, sealed, _body = private
+        group_id = row.group_id
+        member = SimpleNamespace(
+            id=row.revision_id, org=read_org, vault_access=row.payload.get("access"),
+            vault_error=None, sealed_content_key=sealed,
+        )
     members = settings_ops.read_set(
         set_id, org=read_org, peers=[], key_equals=routed_key,
     ).members
-    member = next(
-        (candidate for candidate in members if candidate.key == routed_key), None,
-    )
+    held = next((candidate for candidate in members if candidate.key == routed_key), None)
+    if private is not None and held is not None:
+        # The same name in the organization and a private group is ambiguous
+        # (coordinator ruling R-d, as for a definition and --to).
+        raise ValueError(f"{routed_key!r} is held by the organization and a private group")
+    if private is None:
+        member = held
     if member is None:
         raise ValueError(f"no secured Setting matches {set_id}/{routed_key}")
     from tools.vault.storage_object import DASHBOARD_ONLY
@@ -418,6 +473,8 @@ def freeze_request(
         "class_digest": _digest(class_snapshot),
         "factor_digest": _digest(ceremony_bootstrap),
     }
+    if group_id is not None:
+        staged["group_id"] = group_id
     return safe_request, staged
 
 
@@ -477,13 +534,21 @@ def ceremony_for(request: dict, staged: dict) -> dict:
     ):
         raise VaultError("the vault factors changed before approval")
     setting = request.get("setting") or {}
-    bundle = settings_ops.secured_open_bundle(
-        setting.get("set_id"),
-        setting.get("key"),
-        setting_id=staged.get("setting_id"),
-        sealed_content_key_digest=staged.get("sealed_digest"),
-        org=staged.get("org"),
-    )
+    if staged.get("group_id"):
+        row, sealed, body = _frozen_private(request, staged)
+        bundle = {
+            "class_id": sealed["policy_class_id"], "policy": sealed["required_policy"],
+            "genesis_id": row.header.genesis_id, "setting_name": row.header.object_id,
+            "sealed_cek": sealed["sealed_cek"], "body": body,
+        }
+    else:
+        bundle = settings_ops.secured_open_bundle(
+            setting.get("set_id"),
+            setting.get("key"),
+            setting_id=staged.get("setting_id"),
+            sealed_content_key_digest=staged.get("sealed_digest"),
+            org=staged.get("org"),
+        )
     if bundle["class_id"] != snapshot.get("class_id"):
         raise VaultError("the vault policy changed before approval")
     bundle["generation"] = snapshot.get("generation")
@@ -515,6 +580,11 @@ def assert_frozen(request: dict, staged: dict) -> None:
 
 
 def _open_frozen(request: dict, staged: dict, content_key: bytearray) -> dict:
+    if staged.get("group_id"):
+        from tools.vault.storage_object import open_secured_envelope
+
+        row, _sealed, _body = _frozen_private(request, staged)
+        return open_secured_envelope(row.payload["body"], row.header, content_key)
     return settings_ops.open_secured_setting(
         request["setting"]["set_id"],
         request["setting"]["key"],

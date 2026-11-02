@@ -37,6 +37,7 @@ import base64
 import binascii
 import sqlite3
 from contextlib import closing
+from dataclasses import dataclass
 from typing import Callable
 
 from tools.network.idkit import canonical_json
@@ -92,6 +93,16 @@ def content_object_body(header, body: bytes) -> bytes:
                            "body": base64.b64encode(body).decode("ascii")})
 
 
+def _advance_items(advance):
+    if advance is None:
+        return
+    yield pe.KEY_CONTROL, advance.descriptor.to_json()
+    for bridge in advance.bridges:
+        yield pe.KEY_CONTROL, bridge.to_json()
+    for grant in advance.grants:
+        yield pe.KEY_CONTROL, grant.to_json()
+
+
 def class_generation_body(record: dict, signature: str) -> bytes:
     """A CLASS_GENERATION row's body: the persona-signed generation record."""
     return canonical_json({"record": record, "signature": signature})
@@ -107,6 +118,107 @@ def _key_control_record(wire: bytes):
         except (StorageError, ValueError, TypeError):
             continue
     return None
+
+
+#: A private row's plaintext under the storage generation: its addressed
+#: Settings record and the signature over it (graph://912cc9da-fb3 §2b).
+ROW_FIELDS = ("record", "signature")
+
+
+class AmbiguousPrivateName(ValueError):
+    """A name live in more than one place a reader searches."""
+
+
+def row_plaintext(record: dict, signature: str) -> bytes:
+    return canonical_json({"record": record, "signature": signature})
+
+
+def stored_form(tier: str, body, *, access=None, policy_class=None):
+    """What a VAULTED private row's record carries where an organization row
+    carries its locator: the tier, the ``access`` stored on the secret, the
+    class a secured body is sealed under, and the body (the value, or the
+    secured layer's envelope). A tombstone carries None."""
+    if body is None:
+        return None
+    return {
+        "tier": tier,
+        "access": access,
+        "policy_class_id": policy_class.class_id if policy_class is not None else None,
+        "required_policy": policy_class.policy if policy_class is not None else None,
+        "body": body,
+    }
+
+
+@dataclass(frozen=True)
+class PrivateRow:
+    """One opened, signature-verified row of a private group."""
+
+    row_key: str
+    group_id: str
+    record: dict
+    signature: str
+    header: object
+
+    set_id = property(lambda self: self.record["set_id"])
+    key = property(lambda self: self.record["key"])
+    schema_revision = property(lambda self: int(self.record["schema_revision"]))
+    payload = property(lambda self: self.record["payload"])
+    signing_key = property(lambda self: self.record["signing_key"])
+    revision_id = property(lambda self: self.header.revision_id)
+
+    @property
+    def tier(self):
+        payload = self.payload
+        return payload.get("tier") if isinstance(payload, dict) and "body" in payload else None
+
+    def value(self):
+        """An audited (or plain) row's payload; a secured row yields its
+        ``(SealedContentKey, secured body)`` as an organization locator does."""
+        from tools.vault.storage_object import secured_envelope_parts
+
+        payload = self.payload
+        if self.tier is None:
+            return payload
+        if self.tier == "audited":
+            return payload["body"]
+        return secured_envelope_parts(payload["body"], self.header,
+                                     policy_class_id=payload["policy_class_id"],
+                                     required_policy=payload["required_policy"])
+
+
+def _newest(rows) -> dict:
+    out = {}
+    for row in rows:
+        slot = (row.group_id, row.set_id, row.key)
+        held = out.get(slot)
+        if held is None or (row.record["signed_at"], row.row_key) > \
+                (held.record["signed_at"], held.row_key):
+            out[slot] = row
+    return out
+
+
+def _accepted_conn():
+    """This machine's record of the private rows it has accepted: a local
+    table in the machine-homed store, which never replicates (§2c)."""
+    from tools.graph.db import resolve_caller_db_path
+
+    conn = sqlite3.connect(resolve_caller_db_path("machine"))
+    conn.execute("CREATE TABLE IF NOT EXISTS private_accepted (row_key TEXT PRIMARY KEY)")
+    return conn
+
+
+def accepted_rows() -> set:
+    with closing(_accepted_conn()) as conn:
+        return {key for (key,) in conn.execute("SELECT row_key FROM private_accepted")}
+
+
+def record_accepted(row_keys) -> None:
+    row_keys = sorted(row_keys)
+    if not row_keys:
+        return
+    with closing(_accepted_conn()) as conn, conn:
+        conn.executemany("INSERT OR IGNORE INTO private_accepted (row_key) VALUES (?)",
+                         [(key,) for key in row_keys])
 
 
 class _ContentStores:
@@ -146,6 +258,7 @@ class PrivateView:
         self._class_rows: dict = {}     # row key -> (row, signing_key, signed_at)
         self._arrival: dict = {}        # row key -> position in the pool
         self._key_control_waiting: dict = {}   # row key -> body not yet accepted
+        self._content_rows: dict = {}   # pool row key -> (object_id, revision_id)
 
     def add_kem_keys(self, kem_keys: dict) -> None:
         for kem_key_id, private in kem_keys.items():
@@ -175,7 +288,7 @@ class PrivateView:
             elif item.kind == pe.KEY_CONTROL:
                 self._key_control_waiting[item.row_key] = item.body
             elif item.kind == pe.CONTENT_OBJECT:
-                self._open_content(item.body)
+                self._open_content(item.row_key, item.body)
             elif item.kind == pe.CLASS_GENERATION:
                 self._open_generation(item.row_key, item.body)
         seams = self.seams()
@@ -190,13 +303,14 @@ class PrivateView:
         if event.type in PRIVATE_EVENT_TYPES:
             self.events[event.event_id] = event
 
-    def _open_content(self, body: bytes) -> None:
+    def _open_content(self, row_key: str, body: bytes) -> None:
         try:
             data = parse_canonical(("header", "body"), body)
             header = ObjectKeyHeader.from_json(str(data["header"]).encode("utf-8"))
             self.content.put_object(header, base64.b64decode(str(data["body"]), validate=True))
         except (StorageError, binascii.Error, ValueError, TypeError):
             return
+        self._content_rows[row_key] = (header.object_id, header.revision_id)
 
     def _open_generation(self, row_key: str, body: bytes) -> None:
         from tools.network.settingskit.envelope import verify_record
@@ -371,19 +485,21 @@ class PrivateView:
         self.emit(group_id, [(pe.LOG_EVENT, event.to_json())], author, self.seams([event]))
         self.refresh()
 
-    def publish_seal(self, group_id: str, sealed, author, seams) -> None:
-        """Put what one seal made into the pool: the generation it minted
-        (descriptor, bridges, grants) and the content object."""
-        items = []
-        if sealed.advance is not None:
-            items.append((pe.KEY_CONTROL, sealed.advance.descriptor.to_json()))
-            items += [(pe.KEY_CONTROL, b.to_json()) for b in sealed.advance.bridges]
-            items += [(pe.KEY_CONTROL, g.to_json()) for g in sealed.advance.grants]
-        reference = parse_locator(sealed.locator)
-        header, body = self.content.get_object(reference["object_id"], reference["revision_id"])
+    def publish_row(self, group_id: str, advance, header, body: bytes, author, seams) -> None:
+        """Put what one private row's seal made into the pool: the generation
+        it minted, if any (descriptor, bridges, grants), and its content
+        object."""
+        items = list(_advance_items(advance))
         items.append((pe.CONTENT_OBJECT, content_object_body(header, body)))
         self.emit(group_id, items, author, seams)
         self.refresh()
+
+    def publish_advance(self, group_id: str, advance, author, seams) -> None:
+        """Put a generation minted ahead of its row into the pool now, so no
+        later write is sealed under a generation the pool does not carry."""
+        if advance is not None:
+            self.emit(group_id, list(_advance_items(advance)), author, seams)
+            self.refresh()
 
     def publish_generation(self, class_id: str, record: dict, signature: str, author) -> str:
         """Put one persona-signed secured-layer generation of a private group
@@ -423,6 +539,87 @@ class PrivateView:
             persisted += len(grants)
         self.refresh()
         return persisted
+
+    # -- the group's rows (B4) ----------------------------------------------------
+
+    def _private_domains(self, frontier) -> dict:
+        return {view.domain_id: gid for gid, view in frontier.groups.items()
+                if view.charter.visibility == "private"}
+
+    def rows(self, cache, frontier=None) -> list:
+        """Every row this member opens, signature verified, NOT yet judged:
+        each content object of a private group whose storage generation the
+        member holds (a manager who is not a member opens none)."""
+        from tools.network.settingskit.envelope import verify_record
+        from tools.vault.storage_object import open_object
+
+        frontier = frontier if frontier is not None else self.seams()[0]
+        domains = self._private_domains(frontier)
+        holdings = Holdings(secrets=cache.secrets, descriptors=self.key_control.states,
+                            bridges=list(self.key_control.accepted_bridges()))
+        out = []
+        for row_key, (object_id, revision_id) in self._content_rows.items():
+            try:
+                header, body = self.content.get_object(object_id, revision_id)
+                group_id = domains.get(header.domain_id)
+                if group_id is None:
+                    continue
+                data = parse_canonical(ROW_FIELDS, open_object(header, body, holdings))
+                record = verify_record(data["record"], data["signature"])
+            except Exception:  # noqa: BLE001 — a row that does not open or verify is no row
+                continue
+            if record["org"] == frontier.genesis_id:
+                out.append(PrivateRow(row_key, group_id, record, data["signature"], header))
+        return out
+
+    def judge(self, cache) -> tuple:
+        """``(live, adoptable)`` at the member's current augmented fold.
+
+        *live* maps ``(group_id, set_id, key)`` to its newest VALID revision
+        (by ``signed_at``, ties by pool row key; a tombstone included): a row
+        counts only if its signer is a current member of the group
+        (``private_row_refused``, §2c). *adoptable* are the live revisions,
+        among the valid ones and those this machine accepted before, whose
+        signer has since left the group: a member's dashboard reseals them.
+        Every valid row is recorded as accepted on this machine, so a row first
+        seen together with its signer's removal (or written after it) is never
+        adopted."""
+        from tools.network.settingskit.authority import private_row_refused
+
+        frontier = self.seams()[0]
+        valid, refused = [], []
+        for row in self.rows(cache, frontier):
+            reason = private_row_refused(
+                frontier, group_id=row.group_id, set_id=row.set_id,
+                schema_revision=row.schema_revision, key=row.key, signing_key=row.signing_key,
+            )
+            (valid if reason is None else refused).append(row)
+        accepted = accepted_rows()
+        candidates = _newest([*valid, *(r for r in refused if r.row_key in accepted)])
+        valid_keys = {r.row_key for r in valid}
+        record_accepted(valid_keys - accepted)
+        return _newest(valid), [r for r in candidates.values() if r.row_key not in valid_keys]
+
+    def get(self, cache, set_id: str, key: str, group_id: "str | None" = None):
+        """The live revision of ``(set_id, key)`` in this member's private
+        groups (in *group_id* only, when given), or None; a tombstone is None.
+        A key live in two groups is ambiguous and refused."""
+        live, _ = self.judge(cache)
+        found = [row for (gid, sid, k), row in live.items()
+                 if sid == set_id and k == key and group_id in (None, gid)
+                 and row.payload is not None]
+        if len(found) > 1:
+            raise AmbiguousPrivateName(
+                f"{key!r} is defined in {len(found)} private groups: "
+                + ", ".join(sorted(r.group_id for r in found)))
+        return found[0] if found else None
+
+    def list(self, cache, set_id: str, group_id: "str | None" = None) -> list:
+        """The live revisions of *set_id*, tombstones dropped, by key."""
+        live, _ = self.judge(cache)
+        return sorted((row for (gid, sid, _k), row in live.items()
+                       if sid == set_id and group_id in (None, gid) and row.payload is not None),
+                      key=lambda r: (r.key, r.group_id))
 
     # -- the holder's view ----------------------------------------------------------
 
