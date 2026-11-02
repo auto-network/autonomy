@@ -207,7 +207,7 @@ test('a secret-group request signs the group record and its ledger event in one 
   dialog=await openVaultSealApproval({...item(),safeReview:{approval_id:'central-vault-seal-1',name:'Ops',
     title:'Charter secret group Ops',detail:'the ops keys',requester_label:'auto-real',sign_only:true,group}},
     {onResolved(){resolved++},onClose(){closed++},items:[],ceremony});
-  assert.equal(q('#title').textContent,'Create the Ops group in acme?');
+  assert.equal(q('#title').textContent,'Create the Ops group in acme');
   q('#primary').click();
   await until(()=>q('#result-title')?.textContent==='Ops created');
   const posts=calls.filter(([,m])=>m==='POST');
@@ -419,7 +419,7 @@ function namesNotKeys(){
 }
 test('create: the title names the group and the organization, every member once by name (auto-13ed7)',async()=>{
   await openGroup(CHARTER);
-  assert.equal(q('#title').textContent,'Create the release group in Autonomy?');
+  assert.equal(q('#title').textContent,'Create the release group in Autonomy');
   assert.equal(q('#intro').textContent,'Only these members can open secrets stored for release. Admins can add or remove members.');
   assert.equal(q('#facts').textContent,'PurposeRelease signing and publishing secrets');
   assert.equal(q('#people .eyebrow').textContent,'Members');
@@ -433,7 +433,7 @@ test('create: the title names the group and the organization, every member once 
 });
 test('add: the newcomer by name, what they can open, and the members after (auto-13ed7)',async()=>{
   await openGroup(ADD);
-  assert.equal(q('#title').textContent,'Add Rowan Testerson to the release group?');
+  assert.equal(q('#title').textContent,'Add Rowan Testerson to the release group');
   assert.equal(q('#intro').textContent,"Rowan will be able to open release's secrets, including ones stored before today.");
   assert.equal(q('#facts').hidden,true);
   assert.equal(q('#people .eyebrow').textContent,'Members after this');
@@ -442,14 +442,14 @@ test('add: the newcomer by name, what they can open, and the members after (auto
 });
 test('remove: what the departing member loses and keeps, and the members after (auto-13ed7)',async()=>{
   await openGroup(REMOVE);
-  assert.equal(q('#title').textContent,'Remove Rowan Testerson from the release group?');
+  assert.equal(q('#title').textContent,'Remove Rowan Testerson from the release group');
   assert.equal(q('#intro').textContent,'Rowan will not be able to open anything stored in release after today. What Rowan could already open stays readable to them.');
   assert.deepEqual(people(),['Jeremy (you) Admin']);
   namesNotKeys();
 });
 test('the accent is the group\'s name even when a person\'s name contains it (auto-13ed7)',async()=>{
   dialog=await openVaultSealApproval({...item(),safeReview:{...groupReview(ADD),directory:{[ROWAN]:{display_name:'releasebot'}}}},{onResolved(){},onClose(){},items:[]});
-  assert.equal(q('#title').textContent,'Add releasebot to the release group?');
+  assert.equal(q('#title').textContent,'Add releasebot to the release group');
   assert.equal(q('#title .title-accent').previousSibling.textContent,'Add releasebot to the ');
 });
 test('declined: the shared control declines and nothing is signed (auto-13ed7)',async()=>{

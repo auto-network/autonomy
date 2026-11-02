@@ -337,7 +337,7 @@ export function groupReview(review) {
   const m = groupDialogModel(review), org = m.organization.name;
   return {
     organization: m.organization,
-    title: m.title.join(''), titleAccent: m.name, titleAccentAt: m.title[0].length,
+    title: m.title.join(''), titleIsStatement: true, titleAccent: m.name, titleAccentAt: m.title[0].length,
     intro: m.consequence,
     facts: m.purpose ? [['Purpose', m.purpose]] : [],
     people: { label: m.peopleLabel, rows: m.people.map(p => ({
