@@ -299,14 +299,40 @@ def test_a_group_workspace_is_not_carried_to_a_non_members_runner(org, monkeypat
 
 
 # -- D5 ---------------------------------------------------------------------------------
+#
+# A session records whom it acts for when it is launched: the launcher stamps
+# metadata["org"] (server._session_token_org) on its session token. Every
+# reader decides from that record, not from a fresh lookup of the workspace,
+# which a locked view or a failed read cannot answer.
+
+_GROUP_SESSION = "auto-1102-000001"
+_ORG_SESSION = "auto-1102-000002"
 
 
-def test_a_group_workspace_session_records_itself_in_the_personal_store_only(org, monkeypatch):
-    """D5: the session's token organization is the member's personal store,
-    and the organization's presence rows leave it out (they would name the
-    workspace to every member); an organization workspace's session is
-    unchanged."""
-    from tools.dashboard import server, session_presence
+@pytest.fixture
+def tokens(tmp_path, monkeypatch):
+    """A real auth store; ``record(name, org)`` mints as the launcher does."""
+    import hashlib
+    import secrets
+
+    from tools.dashboard.dao import auth_db
+
+    for name in ("_conn", "_conn_owner", "_opened"):
+        monkeypatch.setattr(auth_db, name, getattr(auth_db, name))
+    auth_db.init_db(tmp_path / "auth.db")
+
+    def record(tmux_name, token_org):
+        token_hash = hashlib.sha256(secrets.token_urlsafe(32).encode()).hexdigest()
+        auth_db.insert_token(token_hash, tmux_name, token_org)
+
+    yield record
+    auth_db._conn.close()
+
+
+def _launched(org, tokens, monkeypatch):
+    """crew-ws in A's group and org-ws in the organization, each with a live
+    session whose token the launch stamped; returns (a, workspaces, live)."""
+    from tools.dashboard import server
 
     a, _b, _c, gid = _pair(org)
     _save("crew-ws", _workspace(), group=gid)
@@ -314,12 +340,182 @@ def test_a_group_workspace_session_records_itself_in_the_personal_store_only(org
     workspaces = _workspaces()
     # The harness has no organization inventory: every workspace is this org's.
     monkeypatch.setattr(workspace_settings, "load_workspaces", lambda: workspaces)
+    tokens(_GROUP_SESSION, server._session_token_org(workspaces["crew-ws"]))
+    tokens(_ORG_SESSION, server._session_token_org(workspaces["org-ws"]))
+    live = [{"tmux_name": _GROUP_SESSION, "project": "crew-ws", "type": "container"},
+            {"tmux_name": _ORG_SESSION, "project": "org-ws", "type": "container"}]
+    return a, workspaces, live
+
+
+def _org_rows(a, live):
+    from tools.dashboard import session_presence
+
+    sink = session_presence.OrgSink(ORG, "cd" * 32, a.public_hex)
+    return session_presence.desired_rows("ef" * 32, live, sink=sink)
+
+
+def test_a_group_workspace_session_records_itself_in_the_personal_store_only(
+        org, tokens, monkeypatch):
+    """D5: the session's token organization is the member's personal store,
+    and the organization's presence rows leave it out (they would name the
+    workspace to every member); an organization workspace's session is
+    unchanged."""
+    from tools.dashboard import server, session_presence
+
+    a, workspaces, live = _launched(org, tokens, monkeypatch)
     assert server._session_token_org(workspaces["crew-ws"]) == "personal"
     assert server._session_token_org(workspaces["org-ws"]) == ORG
 
-    live = [{"tmux_name": "auto-1102-000001", "project": "crew-ws", "type": "container"},
-            {"tmux_name": "auto-1102-000002", "project": "org-ws", "type": "container"}]
-    sink = session_presence.OrgSink(ORG, "cd" * 32, a.public_hex)
-    rows = session_presence.desired_rows("ef" * 32, live, sink=sink)
-    assert set(rows) == {"auto-1102-000002"}
+    rows = _org_rows(a, live)
+    assert set(rows) == {_ORG_SESSION}
     assert all(r.get("project") != "crew-ws" for r in rows.values())
+    personal = session_presence.desired_rows("ef" * 32, live)
+    assert "org" not in personal[_GROUP_SESSION]
+    assert personal[_ORG_SESSION]["org"] == ORG
+
+
+def test_a_group_session_is_not_the_organizations_while_the_view_is_locked(
+        org, tokens, monkeypatch):
+    """D5-a: with the private view locked the group's workspace cannot be read,
+    and an organization workspace of the same id (saved by C, who is not in
+    the group) is what the id names. The session still records only itself."""
+    from tools.dashboard import session_presence
+
+    a, _b, c, gid = _pair(org)
+    _save("crew-ws", _workspace(), group=gid)
+    org.act_as(c)
+    _save("crew-ws", _workspace())          # C sees no group workspace of that id
+    org.act_as(a)
+    from tools.dashboard import server
+
+    tokens(_GROUP_SESSION, server._session_token_org(_workspaces()["crew-ws"]))
+    monkeypatch.setattr(settings_ops, "_private_writer", None)   # locked
+    locked = _workspaces()
+    assert locked["crew-ws"].audience is None
+    monkeypatch.setattr(workspace_settings, "load_workspaces", lambda: locked)
+
+    session = {"tmux_name": _GROUP_SESSION, "project": "crew-ws", "type": "container"}
+    assert session_presence.session_org(session) is None
+    assert _org_rows(a, [session]) == {}
+    assert "org" not in session_presence.desired_rows("ef" * 32, [session])[_GROUP_SESSION]
+
+
+def test_a_group_sessions_worktree_rows_stay_in_the_personal_store(org, tokens, monkeypatch):
+    """D5-b: with the view open the workspace maps to the organization, but the
+    session's identity is what it recorded: personal. Its Worktrees watch,
+    PR-binding and review rows (keyed by session) are written there, not in
+    the replicated organization store; an organization session's still are."""
+    from tools.dashboard import worktree_monitor
+    from tools.dashboard.org_identity import session_org_slug
+
+    _a, _workspaces_, live = _launched(org, tokens, monkeypatch)
+    rows = {row["tmux_name"]: row for row in live}
+    monkeypatch.setattr(worktree_monitor.dashboard_db, "get_session", rows.get)
+    assert session_org_slug(rows[_GROUP_SESSION]) == "personal"
+    assert worktree_monitor._store_org(_GROUP_SESSION) == "personal"
+    assert worktree_monitor._store_org(_ORG_SESSION) == ORG
+
+
+@pytest.mark.parametrize("failure", ["GraphDBMissing", "WorkspaceSettingsError"])
+def test_a_failed_workspace_lookup_never_makes_a_group_session_the_organizations(
+        org, tokens, monkeypatch, failure):
+    """D5-c: a lookup of the organization's workspaces that fails says nothing
+    about the session; what its launch recorded does."""
+    from tools.dashboard import session_presence
+    from tools.graph.db import GraphDBMissing
+
+    a, _workspaces_, live = _launched(org, tokens, monkeypatch)
+    error = (GraphDBMissing(ORG) if failure == "GraphDBMissing"
+             else workspace_settings.WorkspaceSettingsError("unreadable"))
+
+    def fail(slug):
+        raise error
+
+    monkeypatch.setattr(workspace_settings, "_workspaces_in_org", fail)
+    assert session_presence.session_org(live[0]) is None
+    assert set(_org_rows(a, live)) == {_ORG_SESSION}
+
+
+def test_a_group_sessions_transcript_is_never_filed_under_its_workspace(
+        org, tokens, monkeypatch, tmp_path):
+    """D5-d: a transcript with no run dir or meta of its own files where the
+    session's token says (personal), never under the row's workspace id;
+    eager source and graph appender alike."""
+    from tools.dashboard import feature_flags, session_monitor
+    from tools.graph import ingest
+
+    _a, _workspaces_, live = _launched(org, tokens, monkeypatch)
+    rows = {row["tmux_name"]: dict(row, graph_source_id=None) for row in live}
+    monkeypatch.setattr(session_monitor, "get_session", rows.get)
+    monkeypatch.setattr(feature_flags, "is_enabled", lambda *a, **k: True)
+    monkeypatch.setattr(ingest, "_host_home_mount", lambda: None)
+    filed = []
+
+    def insert(*, org, **_kw):
+        filed.append(org)
+        raise RuntimeError("stop here")    # the org is what this test judges
+
+    monkeypatch.setattr(session_monitor.graph_ops, "insert_eager_session_source", insert)
+    jsonl = tmp_path / "elsewhere" / "t.jsonl"
+    jsonl.parent.mkdir()
+    jsonl.write_text("")
+    monitor = session_monitor.SessionMonitor.__new__(session_monitor.SessionMonitor)
+    for name in (_GROUP_SESSION, _ORG_SESSION):
+        assert monitor._eager_create_source(name, jsonl) is False
+    assert filed == ["personal", ORG]
+    filed.clear()
+    assert monitor._build_graph_appender(_GROUP_SESSION, jsonl) is None
+    assert filed == ["personal"]
+
+
+def test_a_group_session_is_its_own_launchs_parent(org, tokens, monkeypatch):
+    """D5-e: a session's own requests are judged against what it recorded. Its
+    bearer says personal, so the child-launch parent check must read its row
+    as personal too, not refuse it as no live session of its organization."""
+    import json
+    from types import SimpleNamespace
+
+    from tools.dashboard import server
+
+    _a, _workspaces_, live = _launched(org, tokens, monkeypatch)
+    parent = dict(live[0], state="ACTIVE")
+    monkeypatch.setattr(server.dashboard_db, "get_session",
+                        lambda name: parent if name == _GROUP_SESSION else None)
+    principal = SimpleNamespace(subject=_GROUP_SESSION, org="personal")
+    response = asyncio.run(server._session_caller_create(
+        None, {"project": "crew-ws", "type": "container"}, principal))
+    assert json.loads(response.body)["refusal"] != "parent-unknown"
+
+
+def test_a_token_minted_before_the_org_column_keeps_its_organization_presence(
+        org, tokens, monkeypatch):
+    """A row with no org on its token (minted before the column existed) says
+    nothing; the workspace mapping decides as before, so an ordinary
+    organization session keeps its organization presence."""
+    from tools.dashboard import session_presence
+
+    a, _b, _c, _gid = _pair(org)
+    _save("org-ws", _workspace())
+    workspaces = _workspaces()
+    monkeypatch.setattr(workspace_settings, "load_workspaces", lambda: workspaces)
+    tokens(_ORG_SESSION, None)
+    session = {"tmux_name": _ORG_SESSION, "project": "org-ws", "type": "container"}
+    assert session_presence.session_org(session) == ORG
+    assert set(_org_rows(a, [session])) == {_ORG_SESSION}
+
+
+def test_an_unreadable_token_store_makes_no_session_the_organizations(org, monkeypatch):
+    """If the record cannot be read the session is not the organization's."""
+    from tools.dashboard import session_presence
+    from tools.dashboard.dao import auth_db
+
+    _save("org-ws", _workspace())
+    workspaces = _workspaces()
+    monkeypatch.setattr(workspace_settings, "load_workspaces", lambda: workspaces)
+
+    def unreadable(name):
+        raise OSError("auth store unavailable")
+
+    monkeypatch.setattr(auth_db, "org_for_session", unreadable)
+    session = {"tmux_name": _ORG_SESSION, "project": "org-ws", "type": "container"}
+    assert session_presence.session_org(session) is None

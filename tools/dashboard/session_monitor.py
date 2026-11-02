@@ -1216,6 +1216,20 @@ def _read_harness_token_from_meta(
     return None
 
 
+def _row_default_org(row: dict | None) -> str | None:
+    """The org a session row files its transcript in when the transcript has
+    no run dir or meta of its own: what its launch recorded on its token,
+    else the row's ``project`` mapped to its organization -- never the raw
+    workspace id. A private group's workspace records "personal"
+    (graph://912cc9da-fb3 D5); an unknown session files nowhere."""
+    if not row:
+        return None
+    from tools.dashboard.org_identity import UNKNOWN_SLUG, session_org_slug
+
+    org = session_org_slug(row)
+    return None if not org or org in (UNKNOWN_SLUG, "machine") else org
+
+
 class SessionMonitor:
     """DB-backed session registry with background tailing and liveness checking."""
 
@@ -3815,8 +3829,7 @@ class SessionMonitor:
         try:
             from tools.graph.ingest import session_target_org, _normalize_session_path
             row = get_session(tmux_name)
-            default_org = row.get("project") if row else None
-            org = session_target_org(jsonl_path, default=default_org)
+            org = session_target_org(jsonl_path, default=_row_default_org(row))
             if not org:
                 logger.info(
                     "session_monitor: eager-source skipped for %s — no resolvable org",
@@ -3887,7 +3900,7 @@ class SessionMonitor:
         row = get_session(tmux_name)
         if row is None:
             return None
-        org = session_target_org(jsonl_path, default=row.get("project"))
+        org = session_target_org(jsonl_path, default=_row_default_org(row))
         if not org:
             return None
 
