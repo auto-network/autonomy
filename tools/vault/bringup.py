@@ -20,6 +20,7 @@ def register_vault_for_unlock(
     org_ledger_provider: Callable[["str | None"], object],
     cache: "VaultKeyCache | None" = None,
     organization_kem_provider=None,
+    private_view_provider=None,
 ) -> VaultKeyCache:
     """Make the vault usable in this process. Call once per unlock.
 
@@ -53,10 +54,12 @@ def register_vault_for_unlock(
             cache.add(state_id, secret)
 
     register_key_holder(cache, organization_kem_provider=organization_kem_provider,
-                        org_ledger_provider=org_ledger_provider)
+                        org_ledger_provider=org_ledger_provider,
+                        private_view_provider=private_view_provider)
     register_vault_sealer(
         cache,
         author_provider,
         lambda set_id, org: org_ledger_provider(org),
+        private_view_provider or (lambda org: None),
     )
     return cache

@@ -277,7 +277,7 @@ def test_an_organization_secured_write_seals_to_its_audiences_current_class(tmp_
         generations=(layer.Generation.from_dict(gen),), created_at="t")
     asked = []
     monkeypatch.setattr(layer, "current_class",
-                        lambda org, audience, fold_at=None: asked.append(audience) or record)
+                        lambda org, audience, fold_at=None, view=None: asked.append(audience) or record)
     seal = key_sealer.build_vault_sealer(VaultKeyCache(), lambda org: alice, lambda _s, _o: (
         world.fold(), lambda heads: world.fold(heads=list(heads)), world.ancestry))
     # A secured write to an organization-homed set; the org audited set stands
@@ -289,7 +289,7 @@ def test_an_organization_secured_write_seals_to_its_audiences_current_class(tmp_
     assert asked == [world.fold().genesis_id]
     assert (parsed["policy_class_id"], parsed["required_policy"]) == (
         world.fold().genesis_id, ORGANIZATION_POLICY)
-    monkeypatch.setattr(layer, "current_class", lambda org, audience, fold_at=None: None)
+    monkeypatch.setattr(layer, "current_class", lambda org, audience, fold_at=None, view=None: None)
     with pytest.raises(key_sealer.VaultSealerNotReady, match="no secured layer yet"):
         seal(set_id=ORG_VAULT_AUDITED_SET_ID, schema_revision=1, key="scale.ssh",
              setting_id="s-2", payload={"value": "v"}, tier="secured", org="acme")

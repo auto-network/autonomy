@@ -1383,6 +1383,7 @@ def _accept_organization_kem_key(item: dict) -> int:
     with KeyControlStore(vault_db_path_for(org)) as key_control:
         recovered = recover_organization_generations(context["genesis_id"], {credential["kem_key_id"]: private},
                                                      key_control, _VAULT_CACHE["cache"], ledger[1:])
+    recovered += _open_private_view(org, {credential["kem_key_id"]: private})
     # Crib §15 repair: a holder's sign-in provisions members admission missed.
     provision_organization_members(org)
     return recovered
@@ -1554,6 +1555,7 @@ def _bring_vault_up(generation_keys: dict) -> int:
         org_ledger_provider=_org_fold,
         cache=_VAULT_CACHE.get("cache"),
         organization_kem_provider=lambda genesis: _VAULT_CACHE.get("organization_kem_keys", {}).get(genesis, {}),
+        private_view_provider=private_view,
     )
     _VAULT_CACHE["cache"] = cache
     return len(cache.secrets)
@@ -1626,7 +1628,32 @@ def provision_organization_members(slug) -> int:
             for grant in grants:
                 key_control.accept_grant(grant)
             persisted += len(grants)
+    view = private_view(slug)
+    if view is not None:
+        persisted += view.provision(grantor, cache)
     return persisted
+
+
+def private_view(org):
+    """This process's private view of *org* (its private groups, in RAM), or
+    None before the member's organization KEM key is held."""
+    return _VAULT_CACHE.get("private_views", {}).get(org)
+
+
+def _open_private_view(org, kem_keys: dict) -> int:
+    """Build or extend *org*'s private view from the pool with *kem_keys*
+    and load the generations its grants open; returns how many. Lives
+    beside the KEM keys it reads with, for the life of the process."""
+    from tools.vault.private_domain import PrivateView
+
+    views = _VAULT_CACHE.setdefault("private_views", {})
+    view = views.get(org)
+    if view is None:
+        view = views[org] = PrivateView(org, kem_keys)
+    else:
+        view.add_kem_keys(kem_keys)
+    view.refresh()
+    return view.recover(_VAULT_CACHE["cache"])
 
 
 # ── Surviving a GRACEFUL hot reload (auto-a1pub) ─────────────────────────────
@@ -1870,6 +1897,7 @@ def _restore_organization_kem_keys(raw):
             with KeyControlStore(vault_db_path_for(ref.slug)) as key_control:
                 recover_organization_generations(genesis, held[genesis], key_control,
                                                 _VAULT_CACHE["cache"], ledger[1:])
+            _open_private_view(ref.slug, held[genesis])
         except Exception:
             logger.warning("organization grant restore unavailable for %s", ref.slug)
 

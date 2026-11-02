@@ -54,6 +54,7 @@ retired.
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Callable
 
@@ -110,6 +111,7 @@ def build_vault_sealer(
     cache,
     author_provider: Callable[[str], object],
     ledger_provider: Callable[[str, "str | None"], object],
+    private_view_provider: Callable[[str], object] = lambda org: None,
 ) -> Callable[..., str]:
     """Return the sealer callable ``settings_ops`` invokes on a vaulted write.
 
@@ -159,6 +161,14 @@ def build_vault_sealer(
     A provider rather than captured values for the same reason the author is:
     the fold advances, and sealing against a stale frontier mints into a
     generation the org has moved past.
+
+    ``private_view_provider(org)`` returns this member's
+    :class:`~tools.vault.private_domain.PrivateView` of the organization, or
+    None before an unlock has built one. A write to a PRIVATE group seals
+    against the view's augmented fold, into its in-memory key control and
+    content store, and puts what it made into the envelope pool; nothing of
+    that domain reaches the replicated tables (graph://912cc9da-fb3 §2b).
+    Every other write keeps the provider's public seams.
     """
     def sealer(
         *,
@@ -190,6 +200,23 @@ def build_vault_sealer(
                 f"genesis, so an unfounded organization cannot hold one."
             )
         frontier, fold_at, authority_ancestry = ledger
+        view = private_view_provider(org) if group_id is not None else None
+        if view is not None:
+            from tools.vault.private_domain import is_private_group
+
+            view.refresh()
+            seams = view.seams()
+            if is_private_group(seams[0], group_id):
+                frontier, fold_at, authority_ancestry = seams
+            else:
+                view = None
+        if view is None and group_id is not None and group_id in frontier.groups \
+                and frontier.groups[group_id].charter.visibility == "private":
+            raise VaultSealerNotReady(
+                f"{set_id} names private group {group_id!r}, whose key control "
+                "lives only in a member's private view, which this process has "
+                "not built: unlock this node first"
+            )
         # The audience: the organization unless the write names a secret
         # group, which must be chartered in this fold (§5.2).
         if group_id is None:
@@ -211,7 +238,7 @@ def build_vault_sealer(
             from tools.vault.org_secured_layer import current_class
 
             audience_id = group_id or frontier.genesis_id
-            policy_class = current_class(org, audience_id, fold_at=fold_at)
+            policy_class = current_class(org, audience_id, fold_at=fold_at, view=view)
             if policy_class is None:
                 raise VaultSealerNotReady(
                     f"{set_id}: audience {audience_id!r} of organization {org!r} "
@@ -236,8 +263,11 @@ def build_vault_sealer(
         from tools.vault.db_content_store import DbContentStore
 
         scoped = _scoped_db(set_id, org)
-        with KeyControlStore(scoped) as key_control, \
-                DbContentStore(scoped) as content_store:
+        if view is not None:
+            stores = (nullcontext(view.key_control), nullcontext(view.content))
+        else:
+            stores = (KeyControlStore(scoped), DbContentStore(scoped))
+        with stores[0] as key_control, stores[1] as content_store:
             holdings = Holdings(
                 secrets=cache.secrets,
                 descriptors=key_control.states,
@@ -278,6 +308,9 @@ def build_vault_sealer(
                     sealed.advance, cache, key_control, fold_at,
                     authority_ancestry,
                 )
+            if view is not None:
+                view.publish_seal(group_id, sealed, author,
+                                  (frontier, fold_at, authority_ancestry))
             return sealed.locator
 
     return sealer
@@ -328,6 +361,7 @@ def register_vault_sealer(
     cache,
     author_provider: Callable[[str], object],
     ledger_provider: Callable[[str, "str | None"], object],
+    private_view_provider: Callable[[str], object] = lambda org: None,
 ) -> Callable[..., str]:
     """Build the sealer and install it as the process's vault sealer.
 
@@ -338,6 +372,6 @@ def register_vault_sealer(
     — which says what to do — rather than with "no sealer registered", which
     reads like a missing installation.
     """
-    sealer = build_vault_sealer(cache, author_provider, ledger_provider)
+    sealer = build_vault_sealer(cache, author_provider, ledger_provider, private_view_provider)
     settings_ops.set_vault_sealer(sealer)
     return sealer

@@ -1260,9 +1260,11 @@ async def secured_layer_state(request: Request):
     browser to mint, extend or cycle (graph://52d41773-fb9 §5.5, §5.6)."""
     if (denied := _guard(request)) is not None:
         return denied
+    from tools.dashboard.unlock_routes import private_view
     from tools.vault.org_secured_layer import audience_state
 
-    return JSONResponse(await asyncio.to_thread(audience_state, request.query_params["org"]))
+    org = request.query_params["org"]
+    return JSONResponse(await asyncio.to_thread(audience_state, org, private_view(org)))
 
 
 async def secured_layer_generation(request: Request):
@@ -1303,10 +1305,56 @@ async def secured_layer_generation(request: Request):
                             status_code=409)
     del _PERSONA_WRITES[body["setting_id"]]
     try:
-        setting_id = settings_ops.commit_persona_write(pending, body["signature"])
+        setting_id = _commit_generation(pending, body["signature"])
     except settings_ops.SettingsSignerRefused as refused:
         return _signer_refused_response(refused)
     return JSONResponse({"setting_id": setting_id}, status_code=201)
+
+
+def _commit_generation(pending, signature: str) -> str:
+    """Store a signed generation row: an org row, or, for a private group in
+    this member's view, a pool row (graph://912cc9da-fb3 §2d item 1). The
+    private row is judged as the org row is, at the member's augmented fold:
+    the signature, the signer the member's own key, and the generation valid
+    at the frontier it cites. Its epoch statement is signed by the member's
+    storage delegate. Returns the stored row's key."""
+    from tools.dashboard.unlock_routes import _agent_delegate, private_view
+    from tools.vault.private_domain import is_private_group
+
+    record, org = pending.record, pending.org
+    class_id, gen_id = record["key"].split(":", 1)
+    view = private_view(org)
+    if view is not None:
+        view.refresh()
+    if view is None or not is_private_group(view.seams()[0], class_id):
+        return settings_ops.commit_persona_write(pending, signature)
+
+    from tools.network.idkit.errors import SignatureError
+    from tools.network.settingskit.authority import (
+        REFUSED_INVALID_GENERATION, persona_signed,
+    )
+    from tools.network.settingskit.envelope import EnvelopeFormatError, verify_record
+    from tools.vault.org_secured_layer import generation_valid
+
+    def refused(reason):
+        return settings_ops.SettingsSignerRefused(org, record["set_id"], record["key"], reason)
+
+    try:
+        verify_record(record, signature)
+    except (SignatureError, EnvelopeFormatError, ValueError, TypeError):
+        raise refused("signature_invalid") from None
+    frontier, fold_at, _ancestry = view.seams()
+    if record["org"] != frontier.genesis_id:
+        raise refused("signer_unknown")
+    if not persona_signed(frontier, record["signing_key"]):
+        raise refused("signer_tier_persona_required")
+    row = {**record["payload"], "class_id": class_id, "gen_id": gen_id}
+    if not generation_valid(row, record["signing_key"], fold_at):
+        raise refused(REFUSED_INVALID_GENERATION)
+    author = _agent_delegate(org)
+    if author is None:
+        raise refused("storage_delegate_unavailable")
+    return view.publish_generation(class_id, record, signature, author)
 
 
 ROUTES = [

@@ -12,8 +12,10 @@ Two re-mints are exercised here: an organization removal cascades into the
 private group (graph://fe4499fa-0e9 "Open / to verify", at L2) and a private
 group removal is a loss head of the group's domain (M14 for a private group).
 
-Key control still lands in the scoped organization store in this test;
-redirecting a private domain's key control into the envelope pool is B3's.
+Since B3 (auto-sngit) the group's key control and content travel in the
+envelope pool: each member's dashboard is its own private view, built from
+the pool with its KEM key, and the sealer is handed that view
+(test_private_storage_domain.py covers the pool itself).
 """
 
 from __future__ import annotations
@@ -23,16 +25,15 @@ import pytest
 from tools.network.ledger.events import make_event
 from tools.network.ledger.hlc import HLC
 from tools.network.storagekit.groups import create_charter, ledger_payload, make_group_event
-from tools.network.storagekit.private_log import augmented_ledger, ledger_seams
-from tools.vault.key_holder import VaultKeyCache
+from tools.vault.key_holder import VaultKeyCache, build_key_holder
 from tools.vault.key_sealer import VaultSealerNotReady, build_vault_sealer
-from tools.vault.storage_object import parse_locator
+from tools.vault.private_domain import PrivateView
+from tools.vault.storage_object import open_revision, parse_locator
 from tools.vault.tests.org_vault_harness import (
     ORG,
     TEST_SET,
     World,
     _ledger_provider,
-    _member_reads,
     _publish,
 )
 
@@ -48,36 +49,39 @@ class _Org:
         self.alice, self.bob, self.carol = (self.world.member(i) for i in range(3))
         for persona in (self.alice, self.bob, self.carol):
             _publish(self.world, persona)
-        self.private: list = []
         self.cache = VaultKeyCache()  # Alice's dashboard: one cache across writes
+        self.view = self.view_of(self.alice)    # and her private view
         self.charter = create_charter(
             self.alice, "release", [self.alice.public_hex],
             [self.alice.public_hex, self.bob.public_hex], HLC0,
         )
         self._emit(self.alice, self.charter)
 
+    def view_of(self, persona) -> PrivateView:
+        """*persona*'s sign-in: a view built from the pool with their KEM key."""
+        principal = self.world.principals[persona.public_hex]
+        view = PrivateView(ORG, {principal["credential"].kem_key_id: principal["kem_private"]},
+                           ledger_provider=lambda: self.world.sim.ledger)
+        view.refresh()
+        return view
+
     def _emit(self, author, record) -> None:
-        cited = {p for e in self.private for p in e.parents}
-        group_heads = {e.event_id for e in self.private if e.event_id not in cited}
+        events = self.view.events.values()
+        cited = {p for e in events for p in e.parents}
+        group_heads = {e.event_id for e in events if e.event_id not in cited}
         parents = set(self.world.sim.ledger.heads()) | group_heads
-        self.private.append(make_event(
+        self.view.emit_event(make_event(
             author, ledger_payload(record), parents, HLC(self.world.sim.next_ts()),
-        ))
+        ), author)
 
     def change(self, op, subject, hlc) -> None:
         self._emit(self.alice, make_group_event(
             self.alice, self.charter, op, subject.public_hex, hlc,
         ))
 
-    def member_provider(self):
-        """A member's dashboard: folds the augmented ledger, rebuilt per write."""
-        def provider(_set_id, _org):
-            return ledger_seams(augmented_ledger(self.world.sim.ledger, self.private))
-        return provider
-
     def seal(self, setting_id, value, *, key="ghcr-token"):
         sealer = build_vault_sealer(self.cache, lambda _org: self.alice,
-                                    self.member_provider())
+                                    _ledger_provider(self.world), lambda _org: self.view)
         return sealer(
             set_id=TEST_SET, schema_revision=1, key=key, setting_id=setting_id,
             payload={"value": value}, tier="audited", org=ORG,
@@ -85,14 +89,26 @@ class _Org:
         )
 
     def reads(self, locator, persona):
-        return _member_reads(locator, self.world.principals[persona.public_hex]["kem_private"])
+        view, cache = self.view_of(persona), VaultKeyCache()
+        view.recover(cache)
+        control = build_key_holder(cache, private_view_provider=lambda _org: view)(
+            set_id=TEST_SET, org=ORG)
+        try:
+            return open_revision(locator, holdings=control.holdings,
+                                 content_store=control.content_store)
+        except Exception:  # noqa: BLE001 — no grant, no read
+            return None
 
 
 @pytest.fixture
 def org(tmp_path, monkeypatch):
+    from tools.graph.db import GraphDB
+
     monkeypatch.setenv("AUTONOMY_DATA_ROOT", str(tmp_path))
     monkeypatch.setenv("AUTONOMY_ORGS_DIR", str(tmp_path / "orgs"))
     (tmp_path / "orgs").mkdir(parents=True, exist_ok=True)
+    GraphDB.close_all_pooled()
+    GraphDB.create_org_db(ORG, root=tmp_path / "orgs").close()
     return _Org()
 
 
@@ -106,9 +122,12 @@ def test_a_private_group_secret_reaches_its_members_only(org):
         "with no contraction the next write stays on the same generation"
     )
 
-    # Carol's dashboard holds only the public ledger: the group does not exist.
+    # Carol's dashboard holds only the public ledger and her view of the
+    # pool, which opens nothing of the group: the group does not exist.
+    carol_view = org.view_of(org.carol)
     carol_sealer = build_vault_sealer(
-        VaultKeyCache(), lambda _org: org.carol, _ledger_provider(org.world)
+        VaultKeyCache(), lambda _org: org.carol, _ledger_provider(org.world),
+        lambda _org: carol_view,
     )
     with pytest.raises(VaultSealerNotReady):
         carol_sealer(

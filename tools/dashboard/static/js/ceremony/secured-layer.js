@@ -128,9 +128,12 @@ function withRecipients(audience) {
   return audience.members.filter(m => m.recipient);
 }
 
+// A private group's generations cite the group's own heads, which carry its
+// private events; every other audience's cite the organization's.
 async function mintFor(fetchImpl, seed, org, current, audience) {
   const row = await mintGeneration({
-    classId: audience.audience_id, frontier: current.heads, recipients: withRecipients(audience),
+    classId: audience.audience_id, frontier: audience.heads || current.heads,
+    recipients: withRecipients(audience),
   });
   await store(fetchImpl, seed, org, row);
   return { gen_id: row.gen_id, generation: audience.generations.length + 1 };
@@ -186,7 +189,7 @@ export async function reconcileAudiences({ seed, org, anchors = null, fetchImpl 
       const wrapped = new Set(generation.wraps.map(w => w.factor_id));
       if (!wrapped.has(mine.persona) || recipients.every(r => wrapped.has(r.persona))) continue;
       await store(fetchImpl, seed, org,
-        await extendGeneration(generation, mine, recipients, current.heads));
+        await extendGeneration(generation, mine, recipients, audience.heads || current.heads));
     }
     const newest = audience.generations[audience.generations.length - 1];
     if (newest.wraps.some(w => !members.has(w.factor_id))) {

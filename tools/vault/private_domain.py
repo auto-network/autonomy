@@ -1,0 +1,450 @@
+"""A member's private view of the organization: its private groups, held in RAM.
+
+A private group's whole record travels as rows of the org's envelope pool
+(``autonomy.org.private-envelope``, B2), and nothing for its storage domain
+is written to the replicated ``keycontrol_*`` or ``vault_content_*`` tables
+(design of record graph://912cc9da-fb3 §2b). This module is the member-side
+end of that: one :class:`PrivateView` per organization per sign-in, built
+from the member's org KEM keys and kept beside them for the life of the
+process, so no plaintext catalog of the groups is ever written to disk.
+
+A view trial-decrypts the pool (one ``PoolReader`` per held KEM key) and
+routes what opens:
+
+- log events join the public ledger in an augmented one
+  (``private_log.augmented_ledger``), whose fold carries the private groups;
+- key-control records (descriptors, bridges, grants) go into an in-memory
+  :class:`KeyControlStore`, descriptors through the real acceptance at the
+  augmented seams;
+- content objects go into an in-memory content store;
+- secured-layer generation rows are kept, signature verified, for
+  ``org_secured_layer``.
+
+Every row whose epoch statement verifies is offered; the inner records are
+signed and judged by the fold and acceptance (coordinator ruling R3). Epoch
+AUTHORITY is applied where it matters: choosing the epoch a write is sealed
+under (:meth:`PrivateView.epoch_for_write`).
+
+The sealer, holder, recovery and provisioning paths use a view for private
+groups only. The organization's own domain stays on the public seams: an
+augmented fold's heads include private event ids, which a non-member could
+never fold.
+"""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import sqlite3
+from contextlib import closing
+from typing import Callable
+
+from tools.network.idkit import canonical_json
+from tools.network.ledger import LedgerStore, org_ledger_db_path
+from tools.network.ledger.events import Event
+from tools.network.storagekit import private_envelope as pe
+from tools.network.storagekit import private_pool
+from tools.network.storagekit.acceptance import resolve_member_key
+from tools.network.storagekit.bridge import ParentBridge
+from tools.network.storagekit.capability import CapabilityGrant
+from tools.network.storagekit.distribution import provision_missing
+from tools.network.storagekit.errors import StorageError
+from tools.network.storagekit.groups import group_audience, record_from_ledger_payload
+from tools.network.storagekit.keycontrol import KeyControlStore
+from tools.network.storagekit.object_header import ObjectKeyHeader
+from tools.network.storagekit.private_log import (
+    PRIVATE_EVENT_TYPES,
+    augmented_ledger,
+    ledger_seams,
+)
+from tools.network.storagekit.records import parse_canonical, record_id
+from tools.network.storagekit.state import StorageStateDescriptor
+from tools.vault.db_content_store import DbContentStore, vault_db_path_for
+from tools.vault.storage_object import Holdings, parse_locator
+
+
+def public_ledger(org: str):
+    """The organization's replicated ledger, as this machine holds it."""
+    with LedgerStore(org_ledger_db_path(org)) as store:
+        return store.ledger
+
+
+def private_groups(fold) -> list:
+    """The ids of *fold*'s groups chartered private, sorted."""
+    return sorted(gid for gid, view in fold.groups.items()
+                  if view.charter.visibility == "private")
+
+
+def is_private_group(fold, group_id) -> bool:
+    view = fold.groups.get(group_id)
+    return view is not None and view.charter.visibility == "private"
+
+
+def _roster_personas(fold, group_id: str) -> frozenset:
+    """Managers ∪ members of *group_id* in *fold*, as personas: the set every
+    epoch of the group must be sealed to (§2a)."""
+    return frozenset(filter(None, map(fold.persona_for_key, fold.group_roster(group_id))))
+
+
+def content_object_body(header, body: bytes) -> bytes:
+    """A CONTENT_OBJECT row's body: the object header and its ciphertext."""
+    return canonical_json({"header": header.to_json().decode("utf-8"),
+                           "body": base64.b64encode(body).decode("ascii")})
+
+
+def class_generation_body(record: dict, signature: str) -> bytes:
+    """A CLASS_GENERATION row's body: the persona-signed generation record."""
+    return canonical_json({"record": record, "signature": signature})
+
+
+def _key_control_record(wire: bytes):
+    """The descriptor, grant or bridge a KEY_CONTROL body carries. The three
+    strict parsers accept disjoint field sets, so at most one succeeds."""
+    for parse in (StorageStateDescriptor.from_json, CapabilityGrant.from_json,
+                  ParentBridge.from_json):
+        try:
+            return parse(wire)
+        except (StorageError, ValueError, TypeError):
+            continue
+    return None
+
+
+class _ContentStores:
+    """The holder's content store when a view exists: a private revision is
+    found in the view, every other in the scoped database."""
+
+    def __init__(self, private, scoped):
+        self._private, self._scoped = private, scoped
+
+    def get_object(self, object_id: str, revision_id: str) -> tuple:
+        try:
+            return self._private.get_object(object_id, revision_id)
+        except StorageError:
+            return self._scoped.get_object(object_id, revision_id)
+
+    def object_count(self, storage_state_id: str) -> int:
+        return self._scoped.object_count(storage_state_id)
+
+
+class PrivateView:
+    """One member's private groups in one organization, in RAM.
+
+    *kem_keys* maps the member's org credential ids to their KEM private
+    keys (``_VAULT_CACHE["organization_kem_keys"][genesis]``);
+    *ledger_provider* returns the organization's public :class:`Ledger`.
+    """
+
+    def __init__(self, org: str, kem_keys: dict, *,
+                 ledger_provider: "Callable[[], object] | None" = None):
+        self.org = org
+        self._public = ledger_provider or (lambda: public_ledger(org))
+        self.readers: dict = {}
+        self.add_kem_keys(kem_keys)
+        self.key_control = KeyControlStore(":memory:")
+        self.content = DbContentStore(":memory:")
+        self.events: dict = {}          # event_id -> Event, every private event opened
+        self._class_rows: dict = {}     # row key -> (row, signing_key, signed_at)
+        self._arrival: dict = {}        # row key -> position in the pool
+        self._key_control_waiting: dict = {}   # row key -> body not yet accepted
+
+    def add_kem_keys(self, kem_keys: dict) -> None:
+        for kem_key_id, private in kem_keys.items():
+            self.readers.setdefault(kem_key_id, pe.PoolReader(private))
+
+    @property
+    def kem_keys(self) -> dict:
+        return {kid: reader.kem_private_key for kid, reader in self.readers.items()}
+
+    # -- reading the pool ------------------------------------------------------
+
+    def _pool_rows(self) -> list:
+        with closing(sqlite3.connect(vault_db_path_for(self.org))) as conn:
+            return private_pool.rows(conn)
+
+    def refresh(self) -> None:
+        """Open every pool row that arrived since the last refresh and route it."""
+        rows = self._pool_rows()
+        self._arrival.update((key, at) for at, (key, _sealed) in enumerate(rows))
+        opened = {}
+        for reader in self.readers.values():
+            for item in reader.ingest(rows):
+                opened.setdefault(item.row_key, item)
+        for item in opened.values():
+            if item.kind == pe.LOG_EVENT:
+                self._open_event(item.body)
+            elif item.kind == pe.KEY_CONTROL:
+                self._key_control_waiting[item.row_key] = item.body
+            elif item.kind == pe.CONTENT_OBJECT:
+                self._open_content(item.body)
+            elif item.kind == pe.CLASS_GENERATION:
+                self._open_generation(item.row_key, item.body)
+        seams = self.seams()
+        self._seed_credentials(seams[0])
+        self._accept_key_control(seams)
+
+    def _open_event(self, body: bytes) -> None:
+        try:
+            event = Event.from_json(body)
+        except Exception:  # noqa: BLE001 — a body that is not an event is not one
+            return
+        if event.type in PRIVATE_EVENT_TYPES:
+            self.events[event.event_id] = event
+
+    def _open_content(self, body: bytes) -> None:
+        try:
+            data = parse_canonical(("header", "body"), body)
+            header = ObjectKeyHeader.from_json(str(data["header"]).encode("utf-8"))
+            self.content.put_object(header, base64.b64decode(str(data["body"]), validate=True))
+        except (StorageError, binascii.Error, ValueError, TypeError):
+            return
+
+    def _open_generation(self, row_key: str, body: bytes) -> None:
+        from tools.network.settingskit.envelope import verify_record
+
+        try:
+            data = parse_canonical(("record", "signature"), body)
+            record = verify_record(data["record"], data["signature"])
+            class_id, gen_id = record["key"].split(":", 1)
+        except Exception:  # noqa: BLE001 — an unverified row is no row
+            return
+        self._class_rows[row_key] = ({**record["payload"], "class_id": class_id, "gen_id": gen_id},
+                                    record["signing_key"], record["signed_at"])
+
+    @property
+    def class_rows(self) -> dict:
+        """The opened generation rows in POOL order. A later row naming the
+        same generation is that generation extended, so it must follow the
+        row it extends; the order rows OPEN in does not give that, because a
+        newcomer opens the newest epoch first and walks back."""
+        return dict(sorted(self._class_rows.items(), key=lambda kv: self._arrival[kv[0]]))
+
+    def _seed_credentials(self, frontier) -> None:
+        """The published KEM credentials of everyone who ever claimed
+        membership, from the organization's key control (public records), so
+        recipients and recovery resolve here exactly as in the organization's
+        store: a member who has since left still opens what they were granted."""
+        with KeyControlStore(vault_db_path_for(self.org)) as org_kc:
+            for persona in frontier.claimed_personas:
+                for credential in org_kc.credentials_for_persona(persona):
+                    self.key_control.accept_credential(credential)
+
+    def _accept_key_control(self, seams) -> None:
+        """Accept each waiting key-control record into the in-memory store. A
+        descriptor whose cited private heads have not been opened yet cannot
+        be judged, so it waits for a later refresh: pool rows arrive in any
+        order."""
+        _frontier, fold_at, ancestry = seams
+        for row_key, wire in list(self._key_control_waiting.items()):
+            record = _key_control_record(wire)
+            try:
+                if isinstance(record, StorageStateDescriptor):
+                    self.key_control.accept_state(record, fold_at, ancestry)
+                elif isinstance(record, CapabilityGrant):
+                    self.key_control.accept_grant(record)
+                elif isinstance(record, ParentBridge):
+                    self.key_control.accept_bridge(record_id(wire), wire)
+            except Exception:  # noqa: BLE001 — judged again at the next refresh
+                continue
+            del self._key_control_waiting[row_key]
+
+    # -- the augmented fold ------------------------------------------------------
+
+    def _foldable_events(self, public, extra=()) -> list:
+        """The private events whose parents are all present, transitively: an
+        event citing a head this replica has not received waits."""
+        known = set(public.all_ids())
+        pending = [*self.events.values(), *extra]
+        ready = []
+        while True:
+            now = [e for e in pending if all(p in known for p in e.parents)]
+            if not now:
+                return ready
+            ready.extend(now)
+            known.update(e.event_id for e in now)
+            pending = [e for e in pending if e.event_id not in known]
+
+    def ledger(self, extra=()):
+        public = self._public()
+        return augmented_ledger(public, self._foldable_events(public, extra))
+
+    def seams(self, extra=()) -> tuple:
+        """``(frontier, fold_at, ancestry)`` over the augmented ledger."""
+        return ledger_seams(self.ledger(extra))
+
+    def recover(self, cache) -> int:
+        """Load the generation keys this member's grants in the pool open into
+        *cache*: the sign-in recovery, run over the view's store."""
+        from tools.vault.unlock import recover_organization_generations
+
+        frontier, fold_at, ancestry = self.seams()
+        return recover_organization_generations(
+            frontier.genesis_id, self.kem_keys, self.key_control, cache, (fold_at, ancestry),
+        )
+
+    # -- epochs -------------------------------------------------------------------
+
+    def _authorized_epochs(self, group_id: str, fold_at) -> dict:
+        """``{epoch_id: statement}`` of the group's verified epochs whose
+        signer resolves to a manager or member, and whose recipients are
+        exactly the managers ∪ members, at the heads the statement cites."""
+        statements = {}
+        for reader in self.readers.values():
+            statements.update(reader.statements)
+        out = {}
+        for epoch_id, statement in statements.items():
+            if statement.group_id != group_id:
+                continue
+            try:
+                fold = fold_at(list(statement.cited_heads))
+            except Exception:  # noqa: BLE001 — heads this ledger cannot fold
+                continue
+            if group_id not in fold.groups:
+                continue
+            roster = fold.group_roster(group_id)
+            if resolve_member_key(fold, statement.signer, roster) is None:
+                continue
+            if set(statement.recipients) == _roster_personas(fold, group_id):
+                out[epoch_id] = statement
+        return out
+
+    def _epoch_key(self, epoch_id: str) -> bytes:
+        for reader in self.readers.values():
+            if epoch_id in reader.epoch_keys:
+                return reader.epoch_keys[epoch_id]
+        raise KeyError(epoch_id)
+
+    @staticmethod
+    def _tips(epochs: dict) -> list:
+        cited = {s.prev_epoch_id for s in epochs.values()}
+        return sorted(eid for eid in epochs if eid not in cited)
+
+    def epoch_for_write(self, group_id: str, seams, author) -> tuple:
+        """``(epoch_id, R_e)`` a write for *group_id* is sealed under.
+
+        The epoch rule (§2a): its recipients equal managers ∪ members at the
+        writer's frontier, and it is authorized at the heads it cites. A
+        removed member cannot meet both: they would be among the recipients
+        at the cited heads. With none such, the writer mints one, signed by
+        *author* (its storage delegate), chained to an authorized tip.
+        """
+        from tools.vault.key_sealer import VaultSealerNotReady, member_credentials
+
+        frontier, fold_at, ancestry = seams
+        required = _roster_personas(frontier, group_id)
+        epochs = self._authorized_epochs(group_id, fold_at)
+        usable = sorted(eid for eid, s in epochs.items() if pe.epoch_matches(s, required))
+        if usable:
+            return usable[0], self._epoch_key(usable[0])
+        credentials = member_credentials(
+            frontier, frontier.group_roster(group_id), self.key_control, ancestry)
+        if {c.persona for c in credentials} != required:
+            raise VaultSealerNotReady(
+                f"private group {group_id[:12]} has a manager or member with no "
+                "published organization credential; its roster key cannot reach them"
+            )
+        tips = self._tips(epochs)
+        minted = pe.mint_epoch(
+            author, group_id=group_id, recipients=credentials,
+            cited_heads=frontier.heads,
+            prev=(tips[0], self._epoch_key(tips[0])) if tips else None,
+        )
+        for row in minted.rows:
+            private_pool.append(self.org, row)
+        self.refresh()
+        return minted.epoch_id, minted.roster_key
+
+    # -- writing the pool ---------------------------------------------------------
+
+    def emit(self, group_id: str, items, author, seams) -> str:
+        """Seal each ``(kind, body)`` of *items* under the group's epoch for
+        this write and append it; returns the epoch id."""
+        epoch_id, roster_key = self.epoch_for_write(group_id, seams, author)
+        for kind, body in items:
+            private_pool.append(self.org, pe.seal_under_epoch(kind, epoch_id, roster_key, body))
+        return epoch_id
+
+    def emit_event(self, event: Event, author) -> None:
+        """Seal one signed private group event (charter, add, remove) into the
+        pool, under the epoch of the roster the event itself produces: a
+        charter's first epoch is minted for its own roster."""
+        group_id = record_from_ledger_payload(event.payload).charter_id  # a group's id
+        self.emit(group_id, [(pe.LOG_EVENT, event.to_json())], author, self.seams([event]))
+        self.refresh()
+
+    def publish_seal(self, group_id: str, sealed, author, seams) -> None:
+        """Put what one seal made into the pool: the generation it minted
+        (descriptor, bridges, grants) and the content object."""
+        items = []
+        if sealed.advance is not None:
+            items.append((pe.KEY_CONTROL, sealed.advance.descriptor.to_json()))
+            items += [(pe.KEY_CONTROL, b.to_json()) for b in sealed.advance.bridges]
+            items += [(pe.KEY_CONTROL, g.to_json()) for g in sealed.advance.grants]
+        reference = parse_locator(sealed.locator)
+        header, body = self.content.get_object(reference["object_id"], reference["revision_id"])
+        items.append((pe.CONTENT_OBJECT, content_object_body(header, body)))
+        self.emit(group_id, items, author, seams)
+        self.refresh()
+
+    def publish_generation(self, class_id: str, record: dict, signature: str, author) -> str:
+        """Put one persona-signed secured-layer generation of a private group
+        into the pool."""
+        return self.emit(class_id, [(pe.CLASS_GENERATION, class_generation_body(record, signature))],
+                         author, self.seams())
+
+    def provision(self, grantor, cache) -> int:
+        """Crib §15 for the private groups this member is in: grant every
+        unprovisioned current member the group's held heads, into the pool.
+        A newcomer also receives every authorized tip epoch the provisioner
+        holds besides the one the grants are sealed under, so a concurrent
+        branch of the group's epoch chain stays readable to them (ruling
+        R2). Returns how many storage grants were written."""
+        from tools.vault.key_sealer import member_credentials
+
+        self.refresh()
+        seams = self.seams()
+        frontier, fold_at, ancestry = seams
+        persisted = 0
+        for group_id in private_groups(frontier):
+            audience = group_audience(frontier, group_id)
+            if resolve_member_key(frontier, grantor.public_hex, audience.members) is None:
+                continue
+            credentials = member_credentials(frontier, audience.members, self.key_control,
+                                             ancestry)
+            holdings = Holdings(secrets=cache.secrets, descriptors=self.key_control.states,
+                                bridges=list(self.key_control.accepted_bridges()))
+            grants = provision_missing(
+                grantor, audience.domain_id, audience.members,
+                {c.persona: c for c in credentials},
+                holdings.usable_heads(audience.domain_id), cache.secrets,
+                self.key_control.accepted_grants(), sorted(frontier.heads),
+            )
+            if not grants:
+                continue
+            for grant in grants:
+                self.key_control.accept_grant(grant)
+            epoch_id = self.emit(group_id, [(pe.KEY_CONTROL, g.to_json()) for g in grants],
+                                 grantor, seams)
+            newcomers = {c.kem_key_id: c for c in credentials
+                         if c.kem_key_id in {g.recipient_kem_key_id for g in grants}}
+            for tip in self._tips(self._authorized_epochs(group_id, fold_at)):
+                if tip == epoch_id:
+                    continue
+                for credential in newcomers.values():
+                    private_pool.append(self.org, pe.seal_grant(
+                        tip, self._epoch_key(tip), credential.kem_public_key))
+            persisted += len(grants)
+        self.refresh()
+        return persisted
+
+    # -- the holder's view ----------------------------------------------------------
+
+    def holdings_with(self, scoped_kc, cache) -> Holdings:
+        """Holdings over the scoped store's records and this view's."""
+        return Holdings(
+            secrets=cache.secrets,
+            descriptors={**scoped_kc.states, **self.key_control.states},
+            bridges=[*scoped_kc.accepted_bridges(), *self.key_control.accepted_bridges()],
+        )
+
+    def content_with(self, scoped_content):
+        return _ContentStores(self.content, scoped_content)

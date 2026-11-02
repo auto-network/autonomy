@@ -13,6 +13,13 @@ it had, so a member who left still holds what they held (§5.6).
 Minting, extending and cycling happen in the member's browser; this module
 only verifies the rows and resolves the class a secured write seals to.
 Refusing an invalid row at the write API and at ingest is auto-r2lpw.11.
+
+A PRIVATE group's generation rows are not org rows: they travel in the
+envelope pool, and a member reads them from their private view
+(``tools.vault.private_domain``, graph://912cc9da-fb3 §2d item 1). Every
+function here takes that *view*; with one, its rows join the org set's and
+all rows are judged at the view's augmented fold, which folds a public
+frontier exactly as the public ledger does.
 """
 
 from __future__ import annotations
@@ -98,12 +105,14 @@ def generation_valid(row: dict, author: str | None, fold_at) -> bool:
             and {factor for factor, _key in actual} <= ever_members(fold, row["class_id"]))
 
 
-def _valid_generations(org: str, fold_at) -> dict:
+def _valid_generations(org: str, fold_at, view=None) -> dict:
     """``{audience_id: [(gen_id, minted_at, row), ...]}``: each audience's
     valid generations in minting order, the newest last (§7.1: the current
     generation is the newest valid one)."""
     out: dict = {}
-    for row, author, _created_at in _rows(org):
+    # A private group's rows follow, in the order the view opened them.
+    private = list(view.class_rows.values()) if view is not None else []
+    for row, author, _created_at in [*_rows(org), *private]:
         if generation_valid(row, author, fold_at):
             out.setdefault(row["class_id"], {})[row["gen_id"]] = row
     return {aid: sorted(((gid, row["minted_at"], row) for gid, row in gens.items()),
@@ -121,10 +130,14 @@ def _ledger_fold_at(org: str):
     return fold_at
 
 
-def current_class(org: str, audience_id: str, *, fold_at=None) -> PolicyClassRecord | None:
+def _fold_at_for(org: str, fold_at, view):
+    return fold_at or (view.seams()[1] if view is not None else _ledger_fold_at(org))
+
+
+def current_class(org: str, audience_id: str, *, fold_at=None, view=None) -> PolicyClassRecord | None:
     """The audience's secured layer as a class whose current generation is
     the newest valid one, or None when it has no valid generation yet."""
-    gens = _valid_generations(org, fold_at or _ledger_fold_at(org)).get(audience_id)
+    gens = _valid_generations(org, _fold_at_for(org, fold_at, view), view).get(audience_id)
     if not gens:
         return None
     return PolicyClassRecord(
@@ -138,7 +151,7 @@ def current_class(org: str, audience_id: str, *, fold_at=None) -> PolicyClassRec
     )
 
 
-def current_generations(org: str, *, fold_at=None) -> dict:
+def current_generations(org: str, *, fold_at=None, view=None) -> dict:
     """Per audience with a valid generation, its newest one:
     ``{audience_id: {"gen_id", "generation", "minted_at", "cycle_pending"}}``.
     ``generation`` is its 1-based position among the audience's valid
@@ -146,10 +159,10 @@ def current_generations(org: str, *, fold_at=None) -> dict:
     recorded; ``cycle_pending`` whether it still wraps someone who is no
     longer in the audience (§7.2 flow 7a: derived, and no person is named).
     ``fold_at(None)`` is the ledger at its current heads."""
-    fold_at = fold_at or _ledger_fold_at(org)
+    fold_at = _fold_at_for(org, fold_at, view)
     current = fold_at(None)
     out = {}
-    for audience_id, gens in _valid_generations(org, fold_at).items():
+    for audience_id, gens in _valid_generations(org, fold_at, view).items():
         gen_id, minted_at, row = gens[-1]
         members = _audience_members(current, audience_id) or {}
         personas = {m.persona for m in members.values()}
@@ -162,25 +175,39 @@ def current_generations(org: str, *, fold_at=None) -> dict:
     return out
 
 
-def audience_state(org: str) -> dict:
+def audience_state(org: str, view=None) -> dict:
     """What a member's browser needs to mint, extend or cycle: per audience
     its current members with their published recipients (None until a
     version-1 credential rotates) and its valid generation rows in minting
-    order, at the ledger's current heads, which a new row cites."""
+    order, at the ledger's current heads, which a new row cites.
+
+    With *view*, the private groups in the member's augmented fold follow
+    (only groups whose roster key the member holds are there), each with
+    its own ``heads``: the augmented heads, which a non-member could never
+    fold, so only a private group's rows cite them."""
     from tools.network.ledger import LedgerStore, org_ledger_db_path
 
     with LedgerStore(org_ledger_db_path(org)) as store:
         heads = list(store.heads())
         fold = store.fold(heads=heads)
-    generations = _valid_generations(org, _ledger_fold_at(org))
+    entries = [(fold, audience_id, None) for audience_id in [fold.genesis_id, *fold.groups]]
+    fold_at = _ledger_fold_at(org)
+    if view is not None:
+        from tools.vault.private_domain import private_groups
+
+        view.refresh()
+        frontier, fold_at, _ancestry = view.seams()
+        entries += [(frontier, gid, list(frontier.heads)) for gid in private_groups(frontier)]
+    generations = _valid_generations(org, fold_at, view)
     audiences = []
-    for audience_id in [fold.genesis_id, *fold.groups]:
-        members = _audience_members(fold, audience_id) or {}
+    for at, audience_id, own_heads in entries:
+        members = _audience_members(at, audience_id) or {}
         audiences.append({
             "audience_id": audience_id,
             "members": [{"persona": m.persona, "recipient": _recipient(m)}
                         for m in members.values()],
             "generations": [row for _gid, _minted, row in generations.get(audience_id, [])],
+            **({"heads": own_heads} if own_heads is not None else {}),
         })
     return {"org": org, "genesis_id": fold.genesis_id, "heads": heads,
             "audiences": audiences}

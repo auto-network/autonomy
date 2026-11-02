@@ -88,6 +88,7 @@ def _scoped_db(set_id: str, org: "str | None"):
 
 def build_key_holder(
     cache, *, organization_kem_provider=None, org_ledger_provider=None,
+    private_view_provider=None,
 ) -> Callable[..., settings_ops.VaultKeyControl]:
     """Return the holder callable ``settings_ops`` invokes on an audited read.
 
@@ -99,6 +100,11 @@ def build_key_holder(
     The optional provider reads memory-held KEM keys by genesis on each call.
     Organization reads open newly available grants before constructing Holdings;
     declared personal-home Settings never consume organization keys.
+
+    ``private_view_provider(org)`` returns this member's private view of an
+    organization, or None: its private groups' generations, recovered from
+    the pool, and their records join the holdings, and a revision is looked
+    up in the view before the scoped database.
     """
 
     def holder(*, set_id: str, org: "str | None") -> settings_ops.VaultKeyControl:
@@ -114,20 +120,29 @@ def build_key_holder(
                     recover_organization_generations(genesis, organization_kem_provider(genesis),
                                                      key_control, cache,
                                                      (fold_at, authority_ancestry))
-            holdings = Holdings(
-                secrets=cache.secrets,
-                descriptors=key_control.states,
-                bridges=list(key_control.accepted_bridges()),
-            )
-        return settings_ops.VaultKeyControl(
-            holdings=holdings, content_store=DbContentStore(db)
-        )
+            view = (private_view_provider(org) if org and private_view_provider
+                    and schemas.declared_home(set_id) != "personal" else None)
+            if view is not None:
+                view.refresh()
+                view.recover(cache)
+                holdings = view.holdings_with(key_control, cache)
+            else:
+                holdings = Holdings(
+                    secrets=cache.secrets,
+                    descriptors=key_control.states,
+                    bridges=list(key_control.accepted_bridges()),
+                )
+        content_store = DbContentStore(db)
+        if view is not None:
+            content_store = view.content_with(content_store)
+        return settings_ops.VaultKeyControl(holdings=holdings, content_store=content_store)
 
     return holder
 
 
 def register_key_holder(
     cache, *, organization_kem_provider=None, org_ledger_provider=None,
+    private_view_provider=None,
 ) -> Callable[..., settings_ops.VaultKeyControl]:
     """Build the holder and install it as the process's vault key holder.
 
@@ -136,6 +151,7 @@ def register_key_holder(
     closed with empty holdings rather than a missing-holder error.
     """
     holder = build_key_holder(cache, organization_kem_provider=organization_kem_provider,
-                              org_ledger_provider=org_ledger_provider)
+                              org_ledger_provider=org_ledger_provider,
+                              private_view_provider=private_view_provider)
     settings_ops.set_vault_key_holder(holder)
     return holder

@@ -208,6 +208,7 @@ class LifecycleOrg(World):
         self.principals, self.claims, self.snapshots, self.feed = {}, {}, {}, []
         self.on_membership = on_membership or (lambda org, persona, admitted: None)
         self.dashboards: dict = {}           # persona -> its own dashboard's key cache
+        self.views: dict = {}                # persona -> its own dashboard's private view
         self.random_seen: list = []          # every 32-byte value the browser drew
         self.bodies: list = []               # every request body the routes received
         self._monkeypatch = monkeypatch
@@ -319,6 +320,56 @@ class LifecycleOrg(World):
         self.sync()
         return delegate
 
+    def charter_private(self, author, name, members):
+        """*author* (acting) charters a PRIVATE group: the signed charter is
+        sealed into the envelope pool from the author's dashboard, as the
+        Central ceremony will (B6). Returns the charter."""
+        charter = _groups.create_charter(author, name, [author.public_hex],
+                                         [m.public_hex for m in members], _HLC0)
+        self._emit_private(author, charter)
+        return charter
+
+    def group_change(self, author, charter, op, subject):
+        """*author* (acting) signs a private group add or remove into the pool."""
+        self._emit_private(author, _groups.make_group_event(
+            author, charter, op, subject.public_hex, (self.sim.next_ts(), 0)))
+
+    def _emit_private(self, author, record):
+        from tools.network.ledger.events import make_event
+        from tools.network.ledger.hlc import HLC
+
+        self.view.refresh()
+        events = self.view.events.values()
+        cited = {p for e in events for p in e.parents}
+        group_heads = {e.event_id for e in events if e.event_id not in cited}
+        event = make_event(author, _groups.ledger_payload(record),
+                           set(self.sim.ledger.heads()) | group_heads, HLC(self.sim.next_ts()))
+        self.view.emit_event(event, self._author)
+
+    def seal_group(self, tier, key, value, group):
+        """The acting dashboard's production sealer, sealing *value* into the
+        private *group* (a Settings row for it is B4's)."""
+        from uuid import uuid4
+
+        set_id = ORG_VAULT_AUDITED_SET_ID if tier == "audited" else ORG_VAULT_SECURED_SET_ID
+        return _ops._vault_sealer(set_id=set_id, schema_revision=1, key=key,
+                                  setting_id=str(uuid4()), payload={"value": value},
+                                  tier=tier, org=ORG, group_id=group)
+
+    def replicated_counts(self) -> dict:
+        """Rows of the replicated key-control and content tables."""
+        from tools.vault.db_content_store import DbContentStore
+
+        with KeyControlStore(org_ledger_db_path(ORG)), DbContentStore(org_ledger_db_path(ORG)):
+            pass  # both create their tables on open
+        conn = _sqlite3.connect(org_ledger_db_path(ORG))
+        try:
+            return {t: conn.execute(f"SELECT count(*) FROM {t}").fetchone()[0] for t in (
+                "keycontrol_state", "keycontrol_grant", "keycontrol_bridge",
+                "vault_content_objects", "vault_content_bodies")}
+        finally:
+            conn.close()
+
     def charter(self, author, name, members) -> str:
         # Public placement, retired by B10: this harness syncs into the
         # organization's LedgerStore, which refuses a private charter.
@@ -363,11 +414,37 @@ class LifecycleOrg(World):
         cache = self.unlock(persona, delegate) if unlock or (persona.public_hex, delegate) \
             not in self.dashboards else self.dashboards[(persona.public_hex, delegate)]
         self.cache = cache
+        # Its private view of the organization, rebuilt from the pool at an
+        # unlock: the routes and provisioning read it from the process, and
+        # sign epochs with this dashboard's storage delegate (B3).
+        if unlock or (persona.public_hex, delegate) not in self.views:
+            self.views[(persona.public_hex, delegate)] = self.private_view_of(persona)
+            self.views[(persona.public_hex, delegate)].recover(cache)
+        self.view = view = self.views[(persona.public_hex, delegate)]
+        from tools.dashboard import unlock_routes
+
+        self._monkeypatch.setitem(unlock_routes._VAULT_CACHE, "private_views", {ORG: view})
+        self._monkeypatch.setattr(unlock_routes, "_agent_delegate", lambda org: self._author)
         _ops.install_signer_provider(lambda org: _ops.SigningContext(
             key=key, terminal_persona=persona.public_hex, genesis_id=self.gen) if org == ORG else None)
-        _ops.set_vault_sealer(build_vault_sealer(cache, lambda org: key, _ledger_provider(self)))
+        _ops.set_vault_sealer(build_vault_sealer(cache, lambda org: key, _ledger_provider(self),
+                                                 lambda org: view))
         self._author = key
         _authority.forget()
+
+    def private_view_of(self, persona):
+        """*persona*'s sign-in view of the organization's private groups:
+        built from the envelope pool with their own organization KEM key."""
+        from tools.vault.private_domain import PrivateView
+
+        p = self.principals[persona.public_hex]
+        credential = p["credential"]
+        kem_key_id = credential["kem_key_id"] if isinstance(credential, dict) \
+            else credential.kem_key_id
+        view = PrivateView(ORG, {kem_key_id: p["kem_private"]},
+                           ledger_provider=lambda: self.sim.ledger)
+        view.refresh()
+        return view
 
     def provision(self) -> int:
         """The production provisioning call, run as the acting dashboard (the
@@ -449,14 +526,20 @@ class LifecycleOrg(World):
                 found.append((path, "field"))
         return found
 
+    def _generations(self):
+        """Every audience's valid generations, as the acting dashboard sees
+        them: the organization's rows and its private view's."""
+        self.view.refresh()
+        return _layer._valid_generations(ORG, self.view.seams()[1], self.view)
+
     def newest_generation(self, audience):
         """The gen_id of the audience's newest valid generation."""
-        return _layer._valid_generations(ORG, _layer._ledger_fold_at(ORG))[audience][-1][0]
+        return self._generations()[audience][-1][0]
 
     def wraps(self, audience, gen_id=None):
         """The factor ids the audience's newest valid generation wraps, or
         generation *gen_id*'s."""
-        valid = _layer._valid_generations(ORG, _layer._ledger_fold_at(ORG))[audience]
+        valid = self._generations()[audience]
         row = valid[-1][2] if gen_id is None else next(r for g, _m, r in valid if g == gen_id)
         return {w["factor_id"] for w in row["wraps"]}
 
@@ -524,17 +607,23 @@ class LifecycleOrg(World):
     # -- opening as a member --------------------------------------------------
 
     def _control(self, persona, set_id):
+        """*persona*'s holder after a fresh sign-in: the organization's grants
+        and its private view's, opened with its own KEM key. Returns
+        ``(control, view)``."""
         with KeyControlStore(_scoped_db(set_id, ORG)) as kc:
             gens = open_generation_keys(self.principals[persona.public_hex]["kem_private"],
                                         kc.accepted_grants(), kc.states)
         cache = VaultKeyCache()
         for state_id, generation_key in gens.items():
             cache.add(state_id, generation_key)
-        return build_key_holder(cache)(set_id=set_id, org=ORG)
+        view = self.private_view_of(persona)
+        view.recover(cache)
+        return build_key_holder(cache, private_view_provider=lambda org: view)(
+            set_id=set_id, org=ORG), view
 
     def opens_audited(self, persona, locator):
         """What *persona* reads at an audited *locator* with their own grants, or None."""
-        control = self._control(persona, ORG_VAULT_AUDITED_SET_ID)
+        control, _view = self._control(persona, ORG_VAULT_AUDITED_SET_ID)
         try:
             return open_revision(locator, holdings=control.holdings,
                                  content_store=control.content_store)["value"]
@@ -549,13 +638,13 @@ class LifecycleOrg(World):
         layer is judged alone; *anchor_seed* is the seed a given root unlock
         opened (S7); *record* is a class record the member kept from earlier,
         instead of the audience's current one (S6)."""
-        control = self._control(storage_of or persona, ORG_VAULT_SECURED_SET_ID)
+        control, view = self._control(storage_of or persona, ORG_VAULT_SECURED_SET_ID)
         seed = anchor_seed or self.principals[persona.public_hex]["anchor_seed"]
         try:
             sealed = open_revision_for_member(locator, holdings=control.holdings,
                                               content_store=control.content_store)
             ref = parse_locator(locator)
-            record = record or _layer.current_class(ORG, sealed.policy_class_id)
+            record = record or _layer.current_class(ORG, sealed.policy_class_id, view=view)
             cek = open_cek(record, {persona.public_hex: seed}, sealed.sealed_cek,
                            genesis_id=ref["genesis_id"], setting_name=ref["object_id"],
                            required_policy=ORGANIZATION_POLICY)
@@ -810,6 +899,98 @@ def run_lifecycle(org: LifecycleOrg) -> dict:
     # S10, dashboard side: across every browser ceremony above, no request
     # the dashboard received carried a root seed, an anchor seed, a recipient
     # private key, a KEM private key or a class key.
+    assert any(path.endswith("/generation") for path, _body in org.bodies)
+    assert org.custody_violations() == []
+    return {"o": o, "a": a, "b": b, "c": c, "group": group}
+
+
+def run_private_group(org: LifecycleOrg) -> dict:
+    """M14 and S9 for a PRIVATE group (graph://52d41773-fb9 Appendix A; bead
+    B3 auto-sngit, graph://912cc9da-fb3 §2b/§2d): O founds the organization;
+    A charters private {A, B}; C is a member of the organization only. The
+    group's charter, events, storage generations, grants, content and
+    secured-layer generations travel only in the envelope pool; each member
+    opens through a fresh sign-in view of it. The write-API clauses of S9
+    (a replacement or deletion by C) are B4's. Returns the cast."""
+    from tools.vault.key_sealer import VaultSealerNotReady
+
+    o = org.founder
+    a, b, c = org.admit(), org.admit(), org.admit()
+    before = org.replicated_counts()
+    org.act_as(a)
+    charter = org.charter_private(a, "pair", [a, b])
+    group = charter.group_id
+    assert group not in org.fold().groups, "the replicated ledger never holds it"
+
+    # S1 for the group: A's browser mints its first secured-layer generation,
+    # wrapped exactly to its members, and the route seals it into the pool.
+    org.ensure_generation(group)
+    assert org.wraps(group) == {a.public_hex, b.public_hex}
+
+    # S9: A seals an audited and a secured secret to the group; B opens both
+    # (the secured one with B's own factor); C and O open neither.
+    loc = {"audited": org.seal_group("audited", "pair.audited", "ga-1", group),
+           "secured": org.seal_group("secured", "pair.secured", "gs-1", group)}
+    for persona in (a, b):
+        assert org.opens_audited(persona, loc["audited"]) == "ga-1"
+        assert org.opens_secured(persona, loc["secured"]) == "gs-1"
+    for persona in (c, o):
+        assert org.opens_audited(persona, loc["audited"]) is None
+        assert org.opens_secured(persona, loc["secured"]) is None
+
+    # C's dashboard: the group is nowhere in its view, its browser is offered
+    # no such audience, and its sealer cannot write to it (decision 7).
+    org.act_as(c)
+    assert group not in org.view.seams()[0].groups
+    assert group not in {x["audience_id"] for x in _layer.audience_state(ORG, org.view)["audiences"]}
+    try:
+        org.seal_group("audited", "pair.by-c", "c-1", group)
+        raise AssertionError("a non-member sealed into the group")
+    except VaultSealerNotReady:
+        pass
+
+    # A group event signed by a non-admin has no effect: B adds C.
+    org.act_as(b)
+    org.group_change(b, charter, "add", c)
+    org.act_as(a)
+    assert c.public_hex not in org.view.seams()[0].group_members(group)
+
+    # S9, full history: A (the admin) adds C. A's dashboard provisions and
+    # A's browser extends at the unlock; C opens everything sealed before.
+    org.group_change(a, charter, "add", c)
+    assert org.provision() >= 1
+    org.reconcile()
+    assert c.public_hex in org.wraps(group)
+    assert org.opens_audited(c, loc["audited"]) == "ga-1"
+    assert org.opens_secured(c, loc["secured"]) == "gs-1"
+
+    # M14: A removes B from the group (B stays in the organization). A's
+    # browser cycles the secured layer at the unlock; A's next writes mint a
+    # new storage generation not granted to B, with no hand re-mint.
+    org.group_change(a, charter, "remove", b)
+    assert b.public_hex in {m.persona for m in org.fold().members.values()}
+    org.reconcile()
+    assert b.public_hex not in org.wraps(group)
+    later = {"audited": org.seal_group("audited", "pair.audited", "ga-1b", group),
+             "secured": org.seal_group("secured", "pair.secured", "gs-1b", group),
+             "new": org.seal_group("secured", "pair.new", "gn-1", group)}
+    assert parse_locator(later["audited"])["storage_state_id"] \
+        != parse_locator(loc["audited"])["storage_state_id"]
+    # Removal is future-only: B still opens what was sealed before; a reseal
+    # and a new secret are closed to B and open to A and C.
+    assert org.opens_audited(b, loc["audited"]) == "ga-1"
+    assert org.opens_secured(b, loc["secured"]) == "gs-1"
+    assert org.opens_audited(b, later["audited"]) is None
+    assert org.opens_secured(b, later["secured"]) is None
+    assert org.opens_secured(b, later["new"]) is None
+    for persona in (a, c):
+        assert org.opens_audited(persona, later["audited"]) == "ga-1b"
+        assert org.opens_secured(persona, later["secured"]) == "gs-1b"
+        assert org.opens_secured(persona, later["new"]) == "gn-1"
+
+    # Nothing of the group reached the replicated tables, and no request the
+    # dashboard received carried key material (S10).
+    assert org.replicated_counts() == before
     assert any(path.endswith("/generation") for path, _body in org.bodies)
     assert org.custody_violations() == []
     return {"o": o, "a": a, "b": b, "c": c, "group": group}
