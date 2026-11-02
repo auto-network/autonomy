@@ -328,18 +328,6 @@ def session_org_slug(session: dict) -> str:
     via ``project_config``. Unknown values pass through as the slug
     itself so the generated fallback still gives a stable colour.
     """
-    # The org the launcher stamped on the session's token is the record of
-    # whom it acts for (E12), so every reader agrees with it. A private
-    # group's workspace records "personal" (graph://912cc9da-fb3 D5), which
-    # its workspace id must never be mapped back out of. A row minted before
-    # the org column says nothing, and the mapping below decides; a token
-    # store that cannot be read leaves the session unknown, never an org's.
-    try:
-        recorded = recorded_session_org(session)
-    except Exception:
-        return UNKNOWN_SLUG
-    if recorded:
-        return recorded
     # Dispatch and librarian runs register the org they were launched in
     # (agents.dispatcher._run_org); one with no project belongs to personal,
     # never a literal org (auto-2v6ay.2, D5). This must come before the
@@ -376,19 +364,6 @@ def session_org_slug(session: dict) -> str:
         return workspace.graph_project
     except KeyError:
         return raw
-
-
-def recorded_session_org(session: dict) -> str | None:
-    """The org a launched session's token was minted for, or None when the
-    session names no tmux session, has no token, or its token predates the
-    org column. Raises when the token store cannot be read."""
-    tmux_name = session.get("tmux_name")
-    if not isinstance(tmux_name, str) or not tmux_name:
-        return None
-    from tools.dashboard.dao import auth_db
-
-    org = auth_db.org_for_session(tmux_name)
-    return org if isinstance(org, str) and org.strip() else None
 
 
 def resolve_session_org(session: dict) -> dict[str, Any]:
