@@ -473,6 +473,11 @@ class FoldState:
         view = self.groups[group_id]
         return _groups().group_member_keys(self, view.charter, view.events)
 
+    def group_roster(self, group_id: str) -> frozenset:
+        """A group's managers ∪ members, ∩ the roster (``group_roster_keys``)."""
+        view = self.groups[group_id]
+        return _groups().group_roster_keys(self, view.charter, view.events)
+
     def roles(self, persona: str) -> tuple:
         member = self.members.get(persona)
         if member is not None:

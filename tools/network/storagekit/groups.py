@@ -34,9 +34,14 @@ admins, are current organization members in the event's causal ancestry
 
 Version-one boundaries, each deliberate:
 
-- ``public`` visibility only: the log lives on the organization ledger
-  and the parent roster check runs centrally at replay. The ``private``
-  placement (log sealed to members) changes storage, not this fold.
+- New charters are ``private`` (operator 2026-11-02: "Groups should be
+  private from the start"; design graph://912cc9da-fb3 §2a). A private
+  group's events never enter the replicated organization ledger: a member
+  folds them over an augmented ledger (``private_log.augmented_ledger``),
+  so ⊆, cascade, concurrent-revoke-outranks and the loss heads below are
+  this same fold run by each member. Public charters still verify until the
+  public placement is retired (B10); public ledger ingest refuses a private
+  charter (:func:`private_charter_payload`).
 - Any current organization member may charter. The delegated
   group-creation capability (charter auditable against an org-root
   cert) is the tightening tracked by auto-tjd1c.
@@ -65,6 +70,8 @@ EVENT_DOMAIN = b"autonomy.group.event.v1\n"
 _ID_HEX_LEN = 64
 _KEY_HEX_LEN = 64
 _OPS = ("add", "remove")
+#: ``public`` survives only until the public placement is retired (B10).
+_VISIBILITIES = ("private", "public")
 # Safety-biased tie: at an identical HLC, a remove replays after an add
 # for the same subject and therefore wins — mirroring the parent fold's
 # concurrent-revoke-outranks-grant rule.
@@ -197,7 +204,7 @@ def create_charter(
         version=GROUP_VERSION,
         name=name,
         description=description,
-        visibility="public",
+        visibility="private",
         admission="admin-set",
         admins=admins,
         initial_members=initial_members,
@@ -240,8 +247,8 @@ def verify_charter(charter: GroupCharter) -> None:
     """Structural and signature validity; authority is checked separately."""
     if charter.version != GROUP_VERSION:
         raise MalformedRecordError("unsupported charter version")
-    if charter.visibility != "public":
-        raise MalformedRecordError("version one accepts only public visibility")
+    if charter.visibility not in _VISIBILITIES:
+        raise MalformedRecordError(f"visibility must be one of {_VISIBILITIES}")
     if charter.admission != "admin-set":
         raise MalformedRecordError("version one accepts only the admin-set predicate")
     if not charter.admins:
@@ -305,6 +312,14 @@ def group_member_keys(fold, charter: GroupCharter, events) -> frozenset:
     return replay_group(charter, events) & domain_member_keys(fold)
 
 
+def group_roster_keys(fold, charter: GroupCharter, events) -> frozenset:
+    """Managers ∪ members, each a current organization member: the set a
+    private group's roster key is sealed to (fe4499fa ratification
+    52e5d3c2 item 2). Managers are the charter's admins and need not be
+    members; they cascade like members (ratification a9ba1aa9)."""
+    return (set(charter.admins) | replay_group(charter, events)) & domain_member_keys(fold)
+
+
 def group_content_domain_id(genesis_id: str, group_id: str) -> str:
     """The version-one group-content storage-domain identifier.
 
@@ -354,6 +369,17 @@ def ledger_payload(record) -> dict:
     else:
         raise MalformedRecordError("not a group record")
     return {"type": kind, "record": record._payload(signed=True)}
+
+
+def private_charter_payload(payload: object) -> bool:
+    """Whether a ledger-event *payload* is a private group charter, which the
+    replicated organization ledger refuses (design graph://912cc9da-fb3
+    §2a): a misrouted write must not leak the group. Shape errors are the
+    parser's; anything that is not a well-formed charter is not one."""
+    if not isinstance(payload, dict) or payload.get("type") != CHARTER_EVENT:
+        return False
+    record = payload.get("record")
+    return isinstance(record, dict) and record.get("visibility") == "private"
 
 
 def _require_fields(value: object, expected: frozenset, what: str) -> dict:

@@ -3,6 +3,8 @@ member on a key-bound invitation and charter a secret group, both appended
 to a founded org ledger exactly as the production events are shaped."""
 from __future__ import annotations
 
+import dataclasses
+
 from tools.network.idkit import KeyPair
 from tools.network.ledger.events import HLC, make_event
 from tools.network.storagekit.groups import create_charter, ledger_payload
@@ -36,9 +38,20 @@ def admit(store, sponsor: KeyPair, persona: KeyPair, ts: int, role: str = "owner
     ))
 
 
+def public_charter(author: KeyPair, name: str, admins, members, created_hlc,
+                   description: str = ""):
+    """A PUBLIC charter, the form group-event.js still signs for Central until
+    the public placement is retired (B6, B10). ``create_charter`` emits only
+    private charters, which the organization ledger refuses."""
+    private = create_charter(author, name, admins, members, created_hlc,
+                             description=description)
+    unsigned = dataclasses.replace(private, visibility="public", signature="")
+    return dataclasses.replace(unsigned, signature=author.sign(unsigned.signing_input()).hex())
+
+
 def charter_group(store, author: KeyPair, members, ts: int, name: str = "infra") -> str:
-    """Charter a secret group with *author* as admin; return its group id."""
-    charter = create_charter(author, name, [author.public_hex], list(members), (ts, 0))
+    """Charter a public secret group with *author* as admin; return its group id."""
+    charter = public_charter(author, name, [author.public_hex], list(members), (ts, 0))
     store.append(make_event(
         author, ledger_payload(charter), list(store.heads()), HLC(ts, 0),
     ))

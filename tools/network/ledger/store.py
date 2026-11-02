@@ -275,6 +275,14 @@ class LedgerStore:
                 "store refuses non-authority event "
                 f"type {getattr(event, 'payload', {}).get('type')!r} (L8)"
             )
+        # A private group's log never enters the replicated ledger
+        # (graph://912cc9da-fb3 §2a): refusing its charter here keeps a
+        # misrouted write from leaking the group to the whole organization.
+        # Imported here: storagekit imports the ledger, never the reverse at load.
+        from tools.network.storagekit.groups import private_charter_payload
+
+        if private_charter_payload(event.payload):
+            raise SchemaError("the organization ledger refuses a private group charter")
         known = event.event_id in self.ledger
         self.ledger.add(event)  # full structural verification; idempotent
         if known:

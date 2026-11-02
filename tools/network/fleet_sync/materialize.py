@@ -674,6 +674,20 @@ def _payload_is_genesis(payload: object) -> bool:
         return False
 
 
+def _wire_is_private_charter(payload: object) -> bool:
+    """Whether a ledger-event row's payload carries a private group charter."""
+    from tools.network.storagekit.groups import private_charter_payload
+
+    try:
+        if isinstance(payload, str):
+            payload = json.loads(payload)
+        wire = payload.get("wire") if isinstance(payload, dict) else None
+        event = json.loads(wire) if isinstance(wire, str) else None
+    except (ValueError, TypeError):
+        return False
+    return isinstance(event, dict) and private_charter_payload(event.get("payload"))
+
+
 #: Quarantine reasons the boundary files a signed settings row under.
 #: ``settings_signature_invalid`` and ``settings_signer_stale`` are
 #: judgements on signed bytes and the slot they target: never written,
@@ -697,6 +711,10 @@ PERMANENT_ROW_REASON = "settings_permanent_row"
 STRICT_LAYER_REASON = "settings_strict_append_only_layer"
 #: An arriving personal identity row names a root other than the held one.
 PERSONAL_ROOT_CHANGED_REASON = "personal_root_changed"
+#: An arriving ledger-event row whose wire is a private group charter: a
+#: private group's log never enters the replicated ledger (design
+#: graph://912cc9da-fb3 §2a). Final: never stored, so never forwarded.
+PRIVATE_GROUP_CHARTER_REASON = "ledger_private_group_charter"
 #: THIS code could not rebuild the envelope (EnvelopeFormatError): a
 #: receiver whose encoder is behind the writer's, not a bad signature.
 #: Drainable: a code update turns it into a landing. Live 2026-09-29
@@ -1030,6 +1048,12 @@ def materialize(
                     if verdict is not None:
                         rejected.append((mutation.table, tuple(mutation.address), verdict))
                         continue
+                if table == "settings" and row.get("set_id") == LEDGER_EVENT_SET_ID \
+                        and _wire_is_private_charter(row.get("payload")):
+                    rejected.append((
+                        mutation.table, tuple(mutation.address), PRIVATE_GROUP_CHARTER_REASON,
+                    ))
+                    continue
                 if table == "settings" and row.get("set_id") == FLEET_ROSTER_SET_ID:
                     verdict = _verify_roster_row(conn, row)
                     if verdict is not None:

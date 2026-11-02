@@ -22,6 +22,7 @@ import pytest
 from tools.dashboard import unlock_routes, vault_routes
 from tools.dashboard import vault_seal_central as central
 from tools.dashboard.approval_service import ApprovalRequestRefused
+from tools.dashboard.tests._member_removal_kit import public_charter
 from tools.graph import vault_cmd
 from tools.network.idkit import KeyPair
 from tools.network.idkit.persona import derive_persona
@@ -80,8 +81,8 @@ def _wire(author, record, tick=1):
 
 
 def _charter_wire(author, frozen, tick=1):
-    record = groups.create_charter(author, frozen["name"], frozen["admins"], frozen["members"],
-                                   (T0 + tick, 0), description=frozen["description"])
+    record = public_charter(author, frozen["name"], frozen["admins"], frozen["members"],
+                            (T0 + tick, 0), description=frozen["description"])
     return record, _wire(author, record, tick)
 
 
