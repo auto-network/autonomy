@@ -320,8 +320,12 @@ class LifecycleOrg(World):
         return delegate
 
     def charter(self, author, name, members) -> str:
-        charter = _groups.create_charter(author, name, [author.public_hex],
-                                         [m.public_hex for m in members], _HLC0)
+        # Public placement, retired by B10: this harness syncs into the
+        # organization's LedgerStore, which refuses a private charter.
+        from tools.dashboard.tests._member_removal_kit import public_charter
+
+        charter = public_charter(author, name, [author.public_hex],
+                                 [m.public_hex for m in members], _HLC0)
         self.sim.emit(author, _groups.ledger_payload(charter))
         self.sync()
         return charter.group_id

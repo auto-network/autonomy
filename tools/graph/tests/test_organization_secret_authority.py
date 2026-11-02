@@ -28,6 +28,7 @@ from tools.graph.tests.settings_signing_harness import (  # noqa: F401 -- fixtur
 from tools.network.ledger.projections import organization_content_domain_id
 from tools.network.settingskit import authority
 from tools.network.settingskit.envelope import sign_record
+from tools.dashboard.tests._member_removal_kit import public_charter
 from tools.network.storagekit import groups
 from tools.vault import storage_object
 
@@ -54,8 +55,9 @@ class World:
         self.sim = sim
 
     def _charter(self, author, name, members):
-        charter = groups.create_charter(author, name, [author.public_hex],
-                                        [m.public_hex for m in members], HLC0)
+        # Public placement: this suite judges writes against the public store's fold.
+        charter = public_charter(author, name, [author.public_hex],
+                                 [m.public_hex for m in members], HLC0)
         self.f.sim.emit(author, groups.ledger_payload(charter))
         self.charters[charter.group_id] = (author, charter)
         return charter.group_id

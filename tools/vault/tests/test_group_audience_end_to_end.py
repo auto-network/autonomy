@@ -6,7 +6,8 @@ the organization. The REAL ``build_vault_sealer`` seals into the group's
 storage domain, the REAL ``provision_organization_members`` grants its
 members, and members open through the login-recovery path. Group events are
 ledger events signed with the World's member keys (the browser signing path
-is auto-bwfsh). The secured half and replacement/deletion authority belong to
+is auto-bwfsh). Charters here are PUBLIC (``public_charter``), the placement
+retired by B10; private groups are test_private_group_audience.py. The secured half and replacement/deletion authority belong to
 auto-189ri and auto-r2lpw.11.
 """
 
@@ -20,11 +21,11 @@ from tools.network.ledger.hlc import HLC
 from tools.network.storagekit import credentials
 from tools.network.storagekit.errors import StorageError
 from tools.network.storagekit.groups import (
-    create_charter,
     group_content_domain_id,
     ledger_payload,
     make_group_event,
 )
+from tools.dashboard.tests._member_removal_kit import public_charter
 from tools.network.storagekit.keycontrol import KeyControlStore
 from tools.vault.key_holder import VaultKeyCache, _scoped_db
 from tools.vault.key_sealer import build_vault_sealer
@@ -51,7 +52,7 @@ def org(tmp_path, monkeypatch):
     alice, bob, carol = (world.member(i) for i in range(3))
     for persona in (alice, bob, carol):
         _publish(world, persona)
-    charter = create_charter(
+    charter = public_charter(
         alice, "ScaleHarness", [alice.public_hex],
         [alice.public_hex, bob.public_hex], HLC0, description="the scale team",
     )
@@ -229,7 +230,7 @@ def test_s11_a_recharter_by_a_non_member_is_another_empty_group(org):
     a different group; the original keeps its members, its key and its
     secret."""
     world, alice, bob, carol, _, seal, provision = org
-    original = create_charter(
+    original = public_charter(
         alice, "Finance", [alice.public_hex],
         [alice.public_hex, carol.public_hex], HLC0, description="approvers",
     )
@@ -238,7 +239,7 @@ def test_s11_a_recharter_by_a_non_member_is_another_empty_group(org):
     provision()
 
     for attempt in range(64):
-        copy = create_charter(
+        copy = public_charter(
             bob, "Finance", [bob.public_hex], [bob.public_hex],
             (HLC0[0], attempt), description="approvers",
         )
