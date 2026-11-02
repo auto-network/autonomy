@@ -1,0 +1,10 @@
+# Security overlay on the pinned PyTorch base: fixed releases of base-image packages flagged Critical/High by grype v0.120.1 (DB 2026-11-01).
+# Exempt from the 14-day cooldown because each is a security fix; installed --no-deps --require-hashes after requirements.lock.
+pillow==13.0.0 \
+    --hash=sha256:42d63be3af4f9b951b199b0a9d23365d37ab14687e6d77b74940432c8515c4ca
+certifi==2026.10.18 \
+    --hash=sha256:73191c47aaa79da394e8fee2dbc2ec827432cab56311122c9e47abf79e390f62
+filelock==4.2.1 \
+    --hash=sha256:7be2662e9e826b9bba28afc0f843a123280d799a2ea44bb5d35ccec67905ae44
+dnspython==2.9.0 \
+    --hash=sha256:9a4aedb833c3c1b49214d04d44d3032ab7a9135f7c1d29a549b4ff78fd82fda9
