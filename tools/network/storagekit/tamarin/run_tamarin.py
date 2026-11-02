@@ -314,42 +314,23 @@ EXPECTATIONS = {
     # A [reuse] lemma is assumed by every later lemma whether or not it holds,
     # so once a calibration falsifies non_member_no_epoch_key or
     # forged_epoch_never_written_under, a later "verified" leans on a false
-    # assumption and proves nothing; those lemmas are deliberately absent.
-    # A falsification is a concrete trace and stands either way.
+    # assumption and proves nothing. Each calibration therefore lists only the
+    # lemmas its mutation must falsify: a falsification is a concrete trace,
+    # and a "verified" here would stay green with the mutation reverted.
     "VaultPrivateGroupEpochNoFrontierMatch.spthy": {
-        "open_sources": "verified",
-        "executable": "verified",
-        "removed_member_no_post_removal_epoch_key": "verified",
-        "non_member_no_epoch_key": "verified",
         "forged_epoch_never_written_under": "falsified",
-        "removed_member_keeps_old": "verified",
-        "stale_frontier_writer_reaches_removed": "verified",
     },
     "VaultPrivateGroupEpochNoSignerAuthority.spthy": {
-        "open_sources": "verified",
-        "executable": "verified",
-        "removed_member_no_post_removal_epoch_key": "verified",
-        "non_member_no_epoch_key": "verified",
         "forged_epoch_never_written_under": "falsified",
-        "removed_member_keeps_old": "verified",
-        "stale_frontier_writer_reaches_removed": "verified",
     },
     "VaultPrivateGroupEpochBridgeForward.spthy": {
-        "open_sources": "verified",
-        "executable": "verified",
         "removed_member_no_post_removal_epoch_key": "falsified",
         "non_member_no_epoch_key": "falsified",
-        "removed_member_keeps_old": "verified",
-        "stale_frontier_writer_reaches_removed": "verified",
     },
     "VaultPrivateGroupEpochGrantToOrg.spthy": {
-        "open_sources": "verified",
-        "executable": "verified",
         "removed_member_no_post_removal_epoch_key": "falsified",
         "non_member_no_epoch_key": "falsified",
         "non_member_no_content": "falsified",
-        "removed_member_keeps_old": "verified",
-        "stale_frontier_writer_reaches_removed": "verified",
     },
 }
 
