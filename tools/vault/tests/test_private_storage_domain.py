@@ -207,27 +207,47 @@ def test_m14_a_group_removal_remints_the_storage_and_the_roster_key(env):
 
 
 def test_an_epoch_the_roster_did_not_mint_is_never_written_under(env):
+    """Both forgeries name exactly the current roster {Alice} as recipients,
+    so only epoch authority keeps them out: Carol is no member, and Bob cites
+    heads at which the roster still included himself."""
     org = _Org(env)
     org.seal("alice", "g-1", "token-v1")
     alice = org.views["alice"]
-    seams = alice.seams()
-    credentials = [org.principal(n)["credential"] for n in ("alice", "bob")]
-    # Carol, no member, mints an epoch to exactly the roster, citing its heads.
-    forged = pe.mint_epoch(org.p["carol"], group_id=org.group, recipients=credentials,
-                           cited_heads=seams[0].heads)
-    # Bob, a member now, mints one at the current heads, then is removed.
-    bobs = pe.mint_epoch(org.p["bob"], group_id=org.group, recipients=credentials,
-                         cited_heads=seams[0].heads)
+    before_removal = alice.seams()[0].heads
+    org.change("alice", "remove", "bob", (HLC0[0] + 1, 0))
+    after_removal = alice.seams()[0].heads
+    roster = [org.principal("alice")["credential"]]
+    forged = pe.mint_epoch(org.p["carol"], group_id=org.group, recipients=roster,
+                           cited_heads=after_removal)
+    bobs = pe.mint_epoch(org.p["bob"], group_id=org.group, recipients=roster,
+                         cited_heads=before_removal)
     for row in (*forged.rows, *bobs.rows):
         private_pool.append(ORG, row)
     alice.refresh()
     assert {forged.epoch_id, bobs.epoch_id} <= set(next(iter(alice.readers.values())).statements)
-    org.change("alice", "remove", "bob", (HLC0[0] + 1, 0))
 
-    chosen, _key = alice.epoch_for_write(org.group, alice.seams(), org.p["alice"])
+    seams = alice.seams()
+    assert not {forged.epoch_id, bobs.epoch_id} & set(alice._authorized_epochs(org.group, seams[1]))
+    chosen, _key = alice.epoch_for_write(org.group, seams, org.p["alice"])
     assert chosen not in {forged.epoch_id, bobs.epoch_id}
     statement = next(iter(alice.readers.values())).statements[chosen]
     assert set(statement.recipients) == {org.p["alice"].public_hex}
+
+
+def test_a_private_group_is_never_sealed_into_the_replicated_store(env):
+    """Handed a fold that holds the private group but no private view, the
+    sealer refuses rather than writing the group's key control and content
+    into the organization's replicated tables."""
+    from tools.network.storagekit.private_log import ledger_seams
+
+    org = _Org(env)
+    view = org.views["alice"]
+    sealer = build_vault_sealer(VaultKeyCache(), lambda _org: org.p["alice"],
+                                lambda _s, _o: ledger_seams(view.ledger()))
+    with pytest.raises(VaultSealerNotReady):
+        sealer(set_id=TEST_SET, schema_revision=1, key="ghcr-token", setting_id="g-x",
+               payload={"value": "x"}, tier="audited", org=ORG, group_id=org.group)
+    assert org.replicated() == org.replicated_before
 
 
 def test_a_newcomer_reads_the_whole_history_through_the_pool(env):
