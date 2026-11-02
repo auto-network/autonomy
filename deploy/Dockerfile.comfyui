@@ -1,0 +1,85 @@
+# The optional `comfyui` service: private image generation (MOSS-Image first)
+# on the node's GPU. Built only when the `comfyui` profile is used:
+#
+#   docker compose --profile comfyui up -d comfyui
+#
+# SEPARATE from deploy/Dockerfile for the same reason as Dockerfile.whisper:
+# PyTorch and the CUDA runtime are many gigabytes and a GPU claim, and must not
+# ride along in every install.
+#
+# SUPPLY CHAIN. Every input is pinned and recorded in deploy/comfyui/LEDGER.md:
+#   - the base image by digest, never a floating tag;
+#   - ComfyUI by release commit, fetched as a tarball checked against its sha256;
+#   - every Python package by version AND hash, installed from binary wheels
+#     only (--only-binary :all: runs no package build or install scripts).
+# Torch comes from the base image and is not reinstalled.
+#
+# MODELS ARE NOT BAKED IN. ComfyUI reads them from /models, a read-only mount
+# of the data volume's models/comfyui subdirectory (deploy/COMFYUI.md). They are
+# operator data, pinned by revision and sha256 in the ledger.
+#
+# NO REMOTE CODE. MOSS support is native to ComfyUI (no Hugging Face remote
+# code, no Diffusers custom pipeline). Custom nodes, the Manager and the paid partner
+# nodes are all disabled at launch (CMD below).
+
+# Official PyTorch image: torch 2.14.1, CUDA 13.0, cuDNN 9 (needs host driver
+# >= 580). Digest from Docker Hub, 2026-09-30; see the ledger.
+ARG BASE_IMAGE=pytorch/pytorch:2.14.1-cuda13.0-cudnn9-runtime@sha256:3c0b174a1339193a5bcc4b37d737c9f5ca3c4782a2293d3888e4271367eddf44
+FROM ${BASE_IMAGE}
+
+# ComfyUI v0.43.0 (2026-10-27). The first release line with native MOSS-Image
+# support is v0.42.0 (PR 17095, merge e087d8f6).
+ARG COMFYUI_COMMIT=426f5eea52a7ece1dd599fff4cb6cd1f352ddd24
+ADD --checksum=sha256:96c0680fa97ae0f6a0cb23ae8f24347e076eb535b9b3292efcb4a98d72d67ce1 \
+    https://codeload.github.com/Comfy-Org/ComfyUI/tar.gz/${COMFYUI_COMMIT} /tmp/comfyui.tar.gz
+
+RUN mkdir -p /opt/ComfyUI \
+    && tar -xzf /tmp/comfyui.tar.gz -C /opt/ComfyUI --strip-components=1 \
+    && rm /tmp/comfyui.tar.gz
+
+# The hash lock is ComfyUI's own requirements.txt at the pinned commit, resolved
+# against the base image with a 14-day cooldown (deploy/comfyui/build-proof/
+# README.md); torch is the base image's. --no-deps: anything not in the lock is
+# an error, never a silent extra download.
+COPY deploy/comfyui/requirements.lock /tmp/requirements.lock
+RUN pip install --break-system-packages --no-cache-dir --no-deps --only-binary :all: --require-hashes \
+        -r /tmp/requirements.lock \
+    && rm /tmp/requirements.lock \
+    && pip check
+
+# Security overlay: fixed releases of base-image packages a scan flagged
+# Critical or High, exempt from the cooldown as security fixes. uv ships in the
+# base image, is unused, and carried a Critical finding, so it is removed.
+COPY deploy/comfyui/security-overlay.lock /tmp/security-overlay.lock
+RUN pip install --break-system-packages --no-cache-dir --no-deps --only-binary :all: --require-hashes \
+        -r /tmp/security-overlay.lock \
+    && pip uninstall --break-system-packages -y uv \
+    && rm /tmp/security-overlay.lock \
+    && test ! -e /usr/local/bin/uv && test ! -e /usr/local/bin/uvx \
+    && pip check \
+    && pip list --format=freeze > /opt/pip-freeze.txt
+
+# Same uid as the node and the sessions (deploy/Dockerfile's single-uid model),
+# so files written to the data volume's comfyui/output have consistent ownership.
+RUN useradd -u 1000 -m -s /bin/bash autonomy
+USER autonomy
+WORKDIR /opt/ComfyUI
+
+# Bind 0.0.0.0 INSIDE the container only: no port is published, so only the
+# Compose project network can reach it. ComfyUI has no authentication.
+#
+# Scratch state (input, temp, user settings) lives on the /scratch tmpfs and
+# the asset database is in memory: nothing but outputs outlives the container.
+#
+# COMFYUI_VRAM_ARGS defaults to estimate-based loading, which leaves the
+# comfy-aimdo allocator hooks uninitialised (see the ledger's residual risk).
+ENV COMFYUI_PORT=8188 \
+    COMFYUI_VRAM_ARGS="--disable-dynamic-vram --lowvram"
+
+CMD ["sh", "-c", "mkdir -p /scratch/input /scratch/temp /scratch/user && exec python3 main.py \
+    --listen 0.0.0.0 --port \"$COMFYUI_PORT\" \
+    --offline --disable-all-custom-nodes \
+    --models-directory /models --output-directory /output \
+    --input-directory /scratch/input --temp-directory /scratch/temp \
+    --user-directory /scratch/user --database-url sqlite:///:memory: \
+    $COMFYUI_VRAM_ARGS"]

@@ -560,6 +560,64 @@ services:
       driver: json-file
       options: { max-size: "20m", max-file: "5" }
 
+  # Optional: private image generation (ComfyUI, MOSS-Image first) on the GPU.
+  # Same shape as `whisper`: its own image, off unless the `comfyui` profile is
+  # enabled, models read-only from the data volume, nothing published to the
+  # host. A heavy job wants the whole card: stop `whisper` before a run and
+  # start it again afterwards (deploy/COMFYUI.md). Every pin is in
+  # deploy/comfyui/LEDGER.md.
+  comfyui:
+    profiles: ["comfyui"]
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.comfyui
+    image: ${AUTONOMY_COMFYUI_IMAGE:-autonomy-comfyui:local}
+    restart: unless-stopped
+    environment:
+      COMFYUI_VRAM_ARGS: ${COMFYUI_VRAM_ARGS:---disable-dynamic-vram --lowvram}
+    volumes:
+      # Weights: operator data, read-only, and only their own subdirectory.
+      - type: volume
+        source: autonomy-data
+        target: /models
+        read_only: true
+        volume:
+          subpath: models/comfyui
+      # Generated images: the one thing this service writes that persists.
+      - type: volume
+        source: autonomy-data
+        target: /output
+        volume:
+          subpath: comfyui/output
+    tmpfs:
+      - /scratch:size=2g,mode=1777
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    # A healthy process can still lose CUDA (host sleep, driver update under
+    # WSL2) and fall back silently; allocate a real tensor, not just nvidia-smi.
+    # Compose does not restart an unhealthy container: recreate it
+    # (deploy/COMFYUI.md).
+    healthcheck:
+      test:
+        - CMD
+        - python3
+        - -c
+        - "import torch, urllib.request; torch.zeros(1, device='cuda'); urllib.request.urlopen('http://127.0.0.1:8188/system_stats', timeout=5)"
+      interval: 60s
+      timeout: 30s
+      start_period: 120s
+      retries: 3
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    logging:
+      driver: json-file
+      options: { max-size: "20m", max-file: "5" }
+
   # Optional: MCP relay — exposes this node's graph to an external AI peer
   # (e.g. ChatGPT via OpenAI's Secure MCP Tunnel). Same pattern as `voice`
   # and `beads`: the SERVICE ships here behind a profile, off by default,
