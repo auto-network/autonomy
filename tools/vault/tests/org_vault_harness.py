@@ -30,7 +30,9 @@ from tools.graph.schemas.registry import (  # noqa: E402
     SettingSchema, field, home, keyed_per_entity, publication_band, vaulted,
 )
 from tools.network.storagekit.keycontrol import KeyControlStore  # noqa: E402
-from tools.vault.key_holder import VaultKeyCache, build_key_holder, _scoped_db  # noqa: E402
+from tools.vault.key_holder import (  # noqa: E402
+    VaultKeyCache, _scoped_db, build_key_holder, register_key_holder,
+)
 from tools.vault.storage_object import open_revision  # noqa: E402
 from tools.vault.unlock import open_generation_keys  # noqa: E402
 
@@ -158,7 +160,6 @@ from tools.vault.root_anchor import (  # noqa: E402
     org_persona_class_recipient,
 )
 from tools.vault.storage_object import open_revision_for_member, parse_locator  # noqa: E402
-from tools.network.ledger.tests.conftest import NO_RECIPIENT
 
 LIFECYCLE_ORG_UUID = "11111111-1111-4111-8111-111111111111"
 _T0 = 1_700_000_000_000
@@ -218,23 +219,34 @@ class LifecycleOrg(World):
 
     # -- founding and membership -------------------------------------------------
 
-    def _identity(self, seed):
-        """A member's root-derived identity in this organization: the persona,
-        the ORG persona class anchor (sealed to the root) and the KEM seed."""
+    @staticmethod
+    def _identity(seed, genesis_id):
+        """A member's root-derived identity in the organization *genesis_id*:
+        the persona, the ORG persona class anchor (sealed to the root) and
+        the anchor's seed."""
         root = KeyPair.from_private_hex(seed.hex())
         anchor, anchor_seed = create_org_persona_anchor(
-            root, genesis_id=self.gen, created_at="2026-11-01T00:00:00Z")
+            root, genesis_id=genesis_id, created_at="2026-11-01T00:00:00Z")
         assert open_root_anchor(anchor, seed) == anchor_seed
-        return derive_persona(seed, self.gen), anchor, anchor_seed
+        return derive_persona(seed, genesis_id), anchor, anchor_seed
 
     def _found(self, org_uuid):
         """Production founding, with the founder's root seed, then the Sim
-        continued from that ledger."""
+        continued from that ledger. The founder's claim carries a version-2
+        credential naming its ORG persona class recipient, from the anchor
+        minted for the new genesis (auto-j7zm6), as every member's does."""
         seed, org_root = _os.urandom(32), KeyPair.generate()
+        minted = {}
+
+        def recipient(genesis_id):
+            minted["identity"] = self._identity(seed, genesis_id)
+            return org_persona_class_recipient(minted["identity"][2])[1]
+
         with LedgerStore(org_ledger_db_path(ORG)) as store:
             founded = found_org_ledger(store, org_id=org_uuid, org_root=org_root,
                                        personal_root_seed=seed, now=_T0,
-                                       org_persona_recipient=NO_RECIPIENT, kem_seed=_credentials.derive_kem_seed(seed))
+                                       org_persona_recipient=recipient,
+                                       kem_seed=_credentials.derive_kem_seed(seed))
             events = store.events()
         self.sim = sim = Sim.__new__(Sim)
         sim.root, sim.ledger, sim._ts, sim.recovery_key = org_root, Ledger(), _T0 + 10_000, None
@@ -242,7 +254,7 @@ class LifecycleOrg(World):
         sim.genesis_id = self.gen = founded.genesis_id
         self.dom = organization_content_domain_id(self.gen)
         self.scopes = storage_delegate_scopes(self.dom)
-        founder, anchor, anchor_seed = self._identity(seed)
+        founder, anchor, anchor_seed = minted["identity"]
         assert founder.public_hex == founded.founder_persona_pub
         self.principals[founder.public_hex] = {
             "keypair": founder, "credential": founded.kem_credential,
@@ -265,7 +277,7 @@ class LifecycleOrg(World):
         """Invite and claim; the claim carries the member's version-2
         credential, which publishes its ORG persona class recipient."""
         seed = _os.urandom(32)
-        persona, anchor, anchor_seed = self._identity(seed)
+        persona, anchor, anchor_seed = self._identity(seed, self.gen)
         credential, kem_private = _credentials.build(
             persona, self.gen, _credentials.derive_kem_seed(seed), [self.gen], _HLC0,
             org_persona_class_recipient=org_persona_class_recipient(anchor_seed)[1])
@@ -492,6 +504,19 @@ class LifecycleOrg(World):
         finally:
             _ops.set_personal_delegate_audited_key(None)
 
+    def releases(self, cache, set_id, key):
+        """What a dashboard whose key cache is *cache* releases for *key*
+        through the production read path: ``settings_ops.read_set`` over the
+        key holder registered on that cache, which reads it live. Returns
+        ``(value, failure_reason)``."""
+        self._monkeypatch.setattr(_ops, "_vault_key_holder", _ops._vault_key_holder)
+        register_key_holder(cache)
+        [member] = [m for m in _ops.read_set(set_id, org=ORG, key_equals=key).members
+                    if m.key == key]
+        if member.vault_error is not None:
+            return None, member.vault_error.reason
+        return member.payload["value"], None
+
     # -- opening as a member --------------------------------------------------
 
     def _control(self, persona, set_id):
@@ -598,13 +623,11 @@ def run_lifecycle(org: LifecycleOrg) -> dict:
     group = org.charter(a, "pair", [a, b])
 
     # S1, S2: A's first secured deposits mint each audience's first
-    # generation in A's browser, wrapped exactly to the members that publish
-    # a recipient. O was founded with a version-1 credential, which carries
-    # none, so O holds no secured key until a credential rotation
-    # (auto-biqme; filed by the coordinator as a gap in founding).
+    # generation in A's browser, wrapped exactly to its members: O, the
+    # founder, publishes a recipient like every current member (auto-j7zm6).
     org.ensure_generation(org.gen)
     org.ensure_generation(group)
-    assert org.wraps(org.gen) == {a.public_hex, b.public_hex}
+    assert org.wraps(org.gen) == {o.public_hex, a.public_hex, b.public_hex}
     assert org.wraps(group) == {a.public_hex, b.public_hex}
 
     # A writes every kind of secret (rows 3, 8): audited and secured for the
@@ -628,7 +651,7 @@ def run_lifecycle(org: LifecycleOrg) -> dict:
         assert org.opens_audited(m, loc["pair.audited"]) == "ga-1"
         assert org.opens_secured(m, loc["pair.secured"]) == "gs-1"
     assert org.opens_audited(o, loc["org.audited"]) == "o-1"
-    assert org.opens_secured(o, loc["org.secured"]) is None           # the founding gap above
+    assert org.opens_secured(o, loc["org.secured"]) == "s-1"
     assert org.opens_audited(o, loc["pair.audited"]) is None          # O is not in the group
     assert org.opens_secured(o, loc["pair.secured"]) is None
     personal_unaffected()
@@ -674,6 +697,15 @@ def run_lifecycle(org: LifecycleOrg) -> dict:
     assert all(org.opens_audited(m, at) == "m-1" for m in (o, a, b, c))
     personal_unaffected()
 
+    # M13: C's dashboard, its vault cold, releases nothing and fails closed;
+    # after the unlock loads C's generation keys into the same cache, the
+    # same read releases the secret.
+    cold = VaultKeyCache()
+    value, failure = org.releases(cold, ORG_VAULT_AUDITED_SET_ID, "org.audited")
+    assert value is None and failure is not None
+    cold.load(org.unlock(c).secrets)
+    assert org.releases(cold, ORG_VAULT_AUDITED_SET_ID, "org.audited") == ("o-1", None)
+
     # Remove B (rows 12, 13). C's dashboard is unlocked now, before anything
     # is written after the removal (M12 below).
     before = {aud: org.newest_generation(aud) for aud in (org.gen, group)}
@@ -717,6 +749,9 @@ def run_lifecycle(org: LifecycleOrg) -> dict:
         opens = org.opens_secured if name in secured else org.opens_audited
         assert opens(b, at) is None, name
         assert opens(a, at) is not None, name
+    # O, the founder, opens the organization's resealed secrets like any member.
+    assert org.opens_audited(o, after["org.audited"]) == "o-1b"
+    assert org.opens_secured(o, after["org.secured"]) == "s-1b"
     # S6, the class layer alone: even with storage access (A's grants), B's
     # own factor opens no secured revision sealed after the removal.
     for name in secured:

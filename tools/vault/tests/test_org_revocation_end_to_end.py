@@ -235,19 +235,18 @@ def test_m8_a_readmitted_member_reads_generations_minted_while_removed(tmp_path,
 #       future-only, §5.6: they are not rewritten)
 #   M7  test_a_remint_grants_two_surviving_members_in_one_mint (above)
 #   M8  here: re-admitted B opens everything, including what was sealed while away
-#   M9  waits for auto-biqme (coordinator ruling, 2026-11-01). Partly:
-#       tools/vault/tests/test_group_audience_end_to_end.py::test_rotation_reprovisions_every_audience_of_the_member
+#   M9  moved to auto-biqme (credential rotation; coordinator ruling, 2026-11-01)
 #   M10 here: A's second machine writes with its own delegate; every member reads
 #   M11 here: removing A and B orphans the group
 #   M12 here: two dashboards, unlocked at the same point, write after B's
 #       removal; every current member reads both values, B neither
-#   M13 partly: tools/dashboard/tests/test_vault_credential_share.py::test_cold_vault_is_a_503_not_a_wrong_value,
-#       tools/dashboard/tests/test_unlock_vault_keys.py::test_an_unlock_without_the_audited_recipient_still_fails_closed
+#   M13 here: C's dashboard, cold, releases nothing through the production read
+#       path and fails closed; after the unlock fills the same cache it releases
 #   M14 tools/vault/tests/test_group_audience_end_to_end.py::test_m14_s9_a_group_removal_remints_on_the_next_write
 #   S1  here: each audience's first generation, minted by the browser's
-#       ensureGeneration, wraps exactly its members with a recipient (O, founded
-#       with a version-1 credential, has none: the founding gap the coordinator
-#       filed; O gets a secured key after auto-biqme)
+#       ensureGeneration, wraps exactly its members, O the founder included
+#       (founded with a version-2 credential, auto-j7zm6), and O opens the
+#       organization's secured secret before and after B's removal
 #   S2  here (persona-signed deposits); root locked:
 #       tools/graph/tests/test_persona_signed_writes.py::test_root_locked_write_is_refused_with_a_delegate_held
 #   S3  tools/dashboard/tests/test_vault_open_org_secured.py::test_each_member_opens_with_their_own_anchor_and_membership_alone_does_not
@@ -277,7 +276,10 @@ def test_m8_a_readmitted_member_reads_generations_minted_while_removed(tmp_path,
 #   A3  here: C's writes to the group refused; the rest:
 #       tools/graph/tests/test_organization_secret_authority.py,
 #       tools/network/fleet_sync/tests/test_organization_secret_ingest.py
-#   A4  partly: tools/network/fleet_sync/tests/test_organization_secret_ingest.py (the row lands; it is not opened)
+#   A4  the row lands on the other machine:
+#       tools/network/fleet_sync/tests/test_organization_secret_ingest.py; opened
+#       there: no test yet, the two-machine live run auto-r2lpw.14 (§8: "one L5
+#       run of ... A4 on two machines")
 #   A5  agents/tests/test_session_launcher.py::test_a_vault_link_rides_the_signin_carrier_and_runs_before_the_images_entrypoint
 #   A6  tools/dashboard/tests/test_vaulted_reads.py::test_no_caller_reads_a_vaulted_payload_on_any_settings_route
 #   A7  tools/graph/tests/test_vault_cmd.py::test_unscoped_read_prefers_the_org_vault
