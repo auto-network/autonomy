@@ -589,20 +589,26 @@ def test_read_ticket_discovers_classic_story_points_field(jira_env, monkeypatch)
 def test_read_ticket_returns_the_org_configured_fields(monkeypatch):
     """broker_config read_fields names extra fields; rich text reads as markdown."""
     cfg = api.JiraConfig(base_url="https://jira.test", email="op@example.com", token="t",
-                         read_fields="confirm_plan=customfield_1, developers=customfield_2")
+                         read_fields="confirm_plan=customfield_1, developers=customfield_2, "
+                                     "target_fix_versions=customfield_3, severity=customfield_4")
 
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/rest/api/3/field/search":
             return httpx.Response(200, json=_STORY_POINTS_FIELDS)
         return httpx.Response(200, json={"key": "ENT-1", "fields": {
             "customfield_1": adf.markdown_to_adf("**plan**"),
-            "customfield_2": [{"displayName": "Dev"}],
+            "customfield_2": [{"displayName": "Dev", "accountId": "a1",
+                               "avatarUrls": {"48x48": "https://x"}}],
+            "customfield_3": [{"id": "9", "name": "Widgets 6.4.0", "self": "https://x"}],
+            "customfield_4": {"id": "3", "value": "High", "self": "https://x"},
         }})
 
     _mock(monkeypatch, handler)
     out = api.read_ticket(cfg, "ENT-1")
     assert out["confirm_plan"] == "**plan**"
-    assert out["developers"] == [{"displayName": "Dev"}]
+    assert out["developers"] == ["Dev"]
+    assert out["target_fix_versions"] == ["Widgets 6.4.0"]
+    assert out["severity"] == "High"
 
 
 def test_set_story_points_uses_off_screen_board_estimation_api(jira_env, monkeypatch):

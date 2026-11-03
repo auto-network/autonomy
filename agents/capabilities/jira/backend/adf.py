@@ -435,6 +435,22 @@ def _process_inline_content(content: list[dict[str, Any]]) -> str:
     return "".join(parts)
 
 
+def _readable(value: Any) -> Any:
+    """A custom field value as a reader wants it: rich text as markdown, an
+    option as its value, a user as their name, a version or component as its
+    name; lists element-wise."""
+    if isinstance(value, list):
+        return [_readable(v) for v in value]
+    if not isinstance(value, dict):
+        return value
+    if value.get("type") == "doc":
+        return adf_to_markdown(value)
+    for key in ("value", "displayName", "name"):
+        if key in value:
+            return value[key]
+    return value
+
+
 def process_ticket(raw_data: dict[str, Any],
                    story_points_field_id: str = "customfield_10016",
                    read_fields: dict[str, str] | None = None,
@@ -485,10 +501,7 @@ def process_ticket(raw_data: dict[str, Any],
 
     # The org's own fields (broker_config read_fields: name -> field id).
     for name, field_id in (read_fields or {}).items():
-        value = fields.get(field_id)
-        if isinstance(value, dict) and value.get("type") == "doc":
-            value = adf_to_markdown(value)
-        ticket[name] = value
+        ticket[name] = _readable(fields.get(field_id))
 
     ticket["components"] = [c.get("name") for c in fields.get("components", [])]
     ticket["fix_versions"] = [v.get("name") for v in fields.get("fixVersions", [])]
