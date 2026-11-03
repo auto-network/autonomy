@@ -2,9 +2,7 @@
 """gh-broker <gh arguments...>
 
 The session half of the dashboard's gh broker (auto-l3j2q, auto-kwb7h). The
-`gh` shim runs this instead of gh when the session holds no GitHub credential
-for its workspace's repositories (AUTONOMY_FETCH_ORIGIN_REPOS, the same rule
-as fetch-origin). It sends the command line to the dashboard, which runs reads
+`gh` shim runs this for every gh command. It sends the command line to the dashboard, which runs reads
 and routine pull-request writes with the member's own token for this
 session's repositories, asks the member to approve a consequential write
 (merge, close, approve, rerun, anything unclassified) and runs it once when
