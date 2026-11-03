@@ -1624,7 +1624,12 @@ mutations:
       from stays valid with nothing rewritten. The causally newest counted
       revision of a name wins, and the current secured-layer generation of a
       private group is the causal maximum of its counted generations; no
-      timestamp decides either.
+      timestamp decides either. Designed (graph://cf0d6b23-7ee): a superseded
+      row is deleted at once by its superseding writer and its entry stays as
+      a deletion marker, so the winner is chosen over entries (markers
+      included), by causal height then lowest event id, and a row is deleted
+      only by a machine that stores a row of an entry superseding it
+      (TLA+ PrivateSlotSync).
 
   vault.mint_secured_layer:
     status: designed
@@ -1721,11 +1726,16 @@ mutations:
       - {framework: tamarin, theory: VaultPrivateRowDeletion, lemma: removed_member_cannot_delete_forward}
       - {framework: tamarin, theory: VaultPrivateRowDeletion, lemma: removal_record_survives_removed}
       - {framework: tamarin, theory: VaultPrivateRowDeletion, lemma: executable}
+      - {framework: tla, theory: PrivateSlotSync, lemma: NoResurrection}
+      - {framework: tla, theory: PrivateSlotSync, lemma: HonestDeletesOnlySuperseded}
+      - {framework: tla, theory: PrivateSlotSync, lemma: EveryMachineHoldsLive}
+      - {framework: tla, theory: PrivateSlotSync, lemma: Convergence}
     notes: >-
-      Operator's mechanism (2026-11-03), design only. A row and its
-      group.content entry are deleted together (graph://bcb3e06d-a57). Open
-      questions left to the implementation: a tombstone that arrives before
-      its row (held or dropped), and a row that arrives after its tombstone.
+      Operator's mechanism (2026-11-03), design only. A superseded row is
+      deleted by its superseding writer at once; its group.content entry stays
+      as a deletion marker (graph://cf0d6b23-7ee). A tombstone that arrives
+      before its row is held and verified when the row arrives; a row whose
+      tombstone a machine verified is refused (TLA+ PrivateSlotSync).
 
   group.rewrite:
     status: designed

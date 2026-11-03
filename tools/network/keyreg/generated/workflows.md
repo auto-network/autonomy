@@ -1064,7 +1064,7 @@ Creates a secret group: an audience whose membership is replay_group(group event
 
 **Crib:** §7, §16
 
-A row of a private group counts only through its entry (auto-9wy3r.1). An entry stops counting when a removal of its member from the group (a group.remove) or from the organization (a revoke) is concurrent with it, so a removed member's later write is refused whether it cites the removal or branches beside it, and every entry the removal descends from stays valid with nothing rewritten. The causally newest counted revision of a name wins, and the current secured-layer generation of a private group is the causal maximum of its counted generations; no timestamp decides either.
+A row of a private group counts only through its entry (auto-9wy3r.1). An entry stops counting when a removal of its member from the group (a group.remove) or from the organization (a revoke) is concurrent with it, so a removed member's later write is refused whether it cites the removal or branches beside it, and every entry the removal descends from stays valid with nothing rewritten. The causally newest counted revision of a name wins, and the current secured-layer generation of a private group is the causal maximum of its counted generations; no timestamp decides either. Designed (graph://cf0d6b23-7ee): a superseded row is deleted at once by its superseding writer and its entry stays as a deletion marker, so the winner is chosen over entries (markers included), by causal height then lowest event id, and a row is deleted only by a machine that stores a row of an entry superseding it (TLA+ PrivateSlotSync).
 
 <a id="workflow-group-delete"></a>
 ## group.delete
@@ -1112,7 +1112,7 @@ Step 5 of the mechanism: deleting a private group is deleting every row of it. A
 
 **Crib:** §3, §7
 
-Operator's mechanism (2026-11-03), design only. A row and its group.content entry are deleted together (graph://bcb3e06d-a57). Open questions left to the implementation: a tombstone that arrives before its row (held or dropped), and a row that arrives after its tombstone.
+Operator's mechanism (2026-11-03), design only. A superseded row is deleted by its superseding writer at once; its group.content entry stays as a deletion marker (graph://cf0d6b23-7ee). A tombstone that arrives before its row is held and verified when the row arrives; a row whose tombstone a machine verified is refused (TLA+ PrivateSlotSync).
 
 <a id="workflow-group-remove"></a>
 ## group.remove

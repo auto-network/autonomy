@@ -89,7 +89,7 @@ counts, not a percentage of system security proved. See [MODEL.md](../../storage
 | group.charter | mutation | **GAP** |
 | group.content | mutation | **GAP** |
 | group.delete | mutation | VaultPrivateRowDeletion: executable_group_delete |
-| group.delete_row | mutation | VaultPrivateRowDeletion: deletion_authentic<br>VaultPrivateRowDeletion: removed_member_cannot_delete_forward<br>VaultPrivateRowDeletion: removal_record_survives_removed<br>VaultPrivateRowDeletion: executable |
+| group.delete_row | mutation | VaultPrivateRowDeletion: deletion_authentic<br>VaultPrivateRowDeletion: removed_member_cannot_delete_forward<br>VaultPrivateRowDeletion: removal_record_survives_removed<br>VaultPrivateRowDeletion: executable<br>PrivateSlotSync: NoResurrection<br>PrivateSlotSync: HonestDeletesOnlySuperseded<br>PrivateSlotSync: EveryMachineHoldsLive<br>PrivateSlotSync: Convergence |
 | group.remove | mutation | **GAP** |
 | group.rewrite | mutation | VaultPrivateGroupRewrite: rewritten_rows_beyond_removed<br>VaultPrivateGroupRewrite: executable_rewrite<br>VaultPrivateGroupRewriteNoRewrite: rewritten_rows_beyond_removed<br>VaultPrivateGroupRewriteOldLock: rewritten_rows_beyond_removed |
 | link.mint_channel_key | mutation | **GAP** |

@@ -70,3 +70,17 @@ founder as the only checkpointer, and an untrusted registry. See MODEL.md.
   `ApprovalWithoutAdmitOnApproval.cfg`, `NoSignerCheck.cfg` — each deletes
   one element and must fail its named property;
   `ProposedApprovalReachesSync.cfg` must reach full sync (executability).
+
+## Private slot sync (`PrivateSlotSync.tla`, graph://cf0d6b23-7ee)
+
+Concurrent updates of one private-group secret with superseded rows deleted at
+once, sync in any order with duplication, the removal rewrite and the removed
+member's tombstones. See MODEL.md.
+
+- `PrivateSlotSyncConcurrent.cfg`, `PrivateSlotSyncRewrite.cfg` — clean.
+- `calibration/SlotDeleteBeforeStore.cfg`, `SlotTimestampWinner.cfg`,
+  `SlotNoLock.cfg` — each deletes one rule and must fail its named property.
+- `calibration/SlotLedgerTieBreak.cfg`, `SlotRewriteFromPool.cfg` — the two
+  findings; `SlotLedgerNoTieDelete.cfg` the alternative tie rule;
+  `SlotRewriteReachable.cfg`, `SlotHeldTombstoneReachable.cfg` probes.
+

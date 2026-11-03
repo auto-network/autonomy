@@ -84,6 +84,11 @@ GREEN = [
     ("OrgAdmissionLeavesEAnyRekey.cfg", "OrgAdmissionLeaves"),
     ("OrgAdmissionLeavesEAnyAdmission.cfg", "OrgAdmissionLeaves"),
     ("OrgAdmissionLeavesNewest.cfg", "OrgAdmissionLeaves"),
+    # Private slot sync (graph://cf0d6b23-7ee): concurrent updates with
+    # superseded rows deleted at once, sync in any order with duplication;
+    # then C's removal, the rewrite, a stale writer and C's tombstones.
+    ("PrivateSlotSyncConcurrent.cfg", "PrivateSlotSync"),
+    ("PrivateSlotSyncRewrite.cfg", "PrivateSlotSync"),
 ]
 
 CALIBRATION = [
@@ -159,6 +164,16 @@ CALIBRATION = [
     ("calibration/EventNoFloor.cfg", "OrgAdmissionEvent", "AdmissionRespectsRemoval"),
     ("calibration/EventNoRedeemedNoFloor.cfg", "OrgAdmissionEvent", "NoDoubleAdmission"),
     ("calibration/EventApprovalAdmits.cfg", "OrgAdmissionEvent", "NoApprovalAdmits"),
+    # Private slot sync: the three required calibrations, two findings that
+    # fix design rules, one option, and two reachability probes.
+    ("calibration/SlotDeleteBeforeStore.cfg", "PrivateSlotSync", "HonestDeletesOnlySuperseded"),
+    ("calibration/SlotTimestampWinner.cfg", "PrivateSlotSync", "LiveIsCausalMax"),
+    ("calibration/SlotNoLock.cfg", "PrivateSlotSync", "RemovedMemberDeletesNoCurrentRow"),
+    ("calibration/SlotLedgerTieBreak.cfg", "PrivateSlotSync", "EveryMachineHoldsLive"),
+    ("calibration/SlotRewriteFromPool.cfg", "PrivateSlotSync", "EveryMachineHoldsLive"),
+    ("calibration/SlotLedgerNoTieDelete.cfg", "PrivateSlotSync", "LoserEventuallyDeleted"),
+    ("calibration/SlotRewriteReachable.cfg", "PrivateSlotSync", "NoConcurrentUpdateWithRewrite"),
+    ("calibration/SlotHeldTombstoneReachable.cfg", "PrivateSlotSync", "NoHeldTombstoneApplied"),
 ]
 
 VIOLATION_MARKERS = (

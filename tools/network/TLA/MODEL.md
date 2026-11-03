@@ -458,3 +458,92 @@ parented at the current position only.
 `EveryAdmittedMemberPulls`, `ApprovedIsAdmitted` and every safety invariant
 are clean with an approval role (538 states) and with a self-admitting role
 (521 states), two joiners, with removals.
+
+## Private slot sync (`PrivateSlotSync.tla`)
+
+One secret of a private group, updated concurrently by members on different
+machines, with the operator's rulings of 2026-11-03: a member storing a new
+value deletes the row it superseded straight away, the chain entry stays as a
+deletion marker, and a removal from the group rewrites the group (decision
+graph://cf0d6b23-7ee; deletion lock graph://912cc9da-fb3 §2(h)). Design
+only. TLA+ rather than Tamarin because the claims are about every delivery
+order (convergence, no loss, eventual deletion), which TLC checks
+exhaustively; who can sign a valid tombstone is Tamarin models 16 and 17.
+
+The model. An entry (the signed `group.content` event) cites the slot's heads
+its writer knows; its row is `<<entry, epoch>>`, so the rewrite's copy under
+the new epoch is a second row of the same entry. Sync delivers any message
+ever sent (entry, row, tombstone, the removal) to any machine at any time,
+again and in any order; a machine that takes no step is offline. A receiver
+refuses a row it holds a verified tombstone for, holds a tombstone for a row
+it has not received and verifies it when the row arrives, and accepts a
+tombstone only if it is signed with the lock of the row's epoch. The live
+value is chosen over the entries a machine can fold (markers included), never
+over the rows it happens to hold. The removed member C, still in the
+organization, injects from the removal on a tombstone for any row key the
+pool shows, signed with the old epoch's root. Before the removal C is a
+member, whose deletions are the declared non-claim (R8).
+
+Rules under test (green):
+- **Winner:** the entry of greatest causal height, then lowest id, a total
+  order that extends causality, so the winner only moves forward as a
+  machine learns entries.
+- **Delete after store:** the writer stores and sends its entry and row
+  first; an honest machine deletes a row only if an entry it knows
+  supersedes the row's entry and it stores a row of that entry.
+- **Rewrite:** a member that knows the removal re-seals each live value under
+  the new epoch from its own view (an entry whose body it has held and that
+  nothing it knows supersedes), then deletes the old row once the copy is
+  stored.
+
+| Config | Scenario | Result | States | Wall |
+|---|---|---|---|---|
+| `PrivateSlotSyncConcurrent.cfg` | 3 machines, 3 entries, no removal | clean | 12,244,892 | 17 min 47 s |
+| `PrivateSlotSyncRewrite.cfg` | 2 machines, 2 entries, removal, rewrite, stale writer, C's tombstones | clean | 4,065,902 | 6 min 0 s |
+
+Checked in both: `NoResurrection` (a deleted row is never stored again on
+that machine), `LiveIsCausalMax`, `HonestDeletesOnlySuperseded` (an honest
+machine never deletes the last row it holds of its live value),
+`RemovedMemberDeletesNoCurrentRow`; and under fair delivery `Convergence`
+(every machine ends with the same rows and the same live value, the global
+one), `EveryMachineHoldsLive` (no loss), `LoserEventuallyDeleted` (every
+concurrent loser and superseded row is deleted everywhere), and in the
+rewrite config `OldRowsEventuallyGone`. Every delivery order is a behaviour,
+so convergence holds whatever order each machine received messages in.
+
+| Calibration | Changed | Fails (wall) |
+|---|---|---|
+| `SlotDeleteBeforeStore` | the writer deletes the row it supersedes before storing its new one | `HonestDeletesOnlySuperseded` (0.6 s) |
+| `SlotTimestampWinner` | winner by the writer's clock | `LiveIsCausalMax` (0.6 s): a later write with an earlier clock loses to its ancestor |
+| `SlotNoLock` | tombstone accepted without its lock | `RemovedMemberDeletesNoCurrentRow` (0.7 s) |
+| `SlotLedgerTieBreak` (finding) | the ledger's rule, lowest id among causal maxima, with tie losers deleted | `EveryMachineHoldsLive` (2.8 s) |
+| `SlotRewriteFromPool` (finding) | the rewrite copies only rows still stored | `EveryMachineHoldsLive` (278 s) |
+| `SlotLedgerNoTieDelete` (option) | the ledger's rule, deleting only causally dominated rows | `LoserEventuallyDeleted` (2.5 s); its safety invariants hold |
+| `SlotRewriteReachable` (probe) | — | `NoConcurrentUpdateWithRewrite` (0.7 s): two concurrent writes, the removal and a rewrite copy occur together |
+| `SlotHeldTombstoneReachable` (probe) | — | `NoHeldTombstoneApplied` (0.7 s): a tombstone arriving before its row is applied when the row arrives |
+
+The two findings, as traces:
+- **Lowest id among maxima is not monotone.** b writes 2, a writes 1
+  concurrently; b learns 1, which wins on id, and deletes 2's row; a, knowing
+  only 1, writes 3 citing 1. The maxima are now {2, 3}: the ledger's winner is
+  2, whose row b deleted everywhere. Deleting a tie loser is safe only under
+  a tie-break that extends causal order (height, then id), or not at all
+  (`SlotLedgerNoTieDelete`: the loser then stays until a later write descends
+  from it).
+- **The rewrite must re-seal from the view.** a writes 1 under the old epoch;
+  a removes C; C's tombstone for the old row reaches a before a copies it, and
+  reaches b too: the value is gone. A member keeps each live value's body
+  until something supersedes it, and the rewrite re-seals from that.
+
+Abstraction register:
+1. **One slot.** Different secrets do not interact in these rules.
+2. **Entries are undeletable messages.** They are deletion markers, and the
+   rewrite re-seals them from the member's ledger like rows; an attacker
+   deleting an old entry row is therefore the row case.
+3. **The lock is the epoch.** Tamarin models 16 and 17 prove that only a
+   holder of an epoch's key signs a valid tombstone for its rows.
+4. **Entry validity is given.** Every entry here is by a current member;
+   refusing a removed member's entries is the chain rule (graph://bcb3e06d-a57
+   T1–T3).
+5. **Bounds.** 3 machines and 3 entries without the removal; 2 machines and
+   2 entries with it. Larger bounds were not run.
