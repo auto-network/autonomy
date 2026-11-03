@@ -1559,8 +1559,13 @@ async def private_chain_migrate(request: Request):
     author = _agent_delegate(org)
     if author is None and body.get("apply"):
         return JSONResponse({"error": "storage_delegate_unavailable"}, status_code=409)
-    plan = await asyncio.to_thread(view.chain_migration, cache, author,
-                                   apply=bool(body.get("apply")))
+    from tools.vault.private_domain import ChainMigrationIncomplete
+
+    try:
+        plan = await asyncio.to_thread(view.chain_migration, cache, author,
+                                       apply=bool(body.get("apply")))
+    except ChainMigrationIncomplete as exc:
+        return JSONResponse({"error": str(exc)}, status_code=409)
     return JSONResponse(plan)
 
 

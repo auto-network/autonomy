@@ -138,6 +138,11 @@ def _key_control_record(wire: bytes):
 ROW_FIELDS = ("record", "signature")
 
 
+class ChainMigrationIncomplete(RuntimeError):
+    """The migration into the chain cannot be applied: some private content
+    row cannot be opened on this dashboard, so its dry run is incomplete."""
+
+
 class AmbiguousPrivateName(ValueError):
     """A name live in more than one place a reader searches."""
 
@@ -603,6 +608,14 @@ class PrivateView:
         """Every row this member opens, signature verified, NOT yet judged:
         each content object of a private group whose storage generation the
         member holds (a manager who is not a member opens none)."""
+        return self._open_rows(cache, frontier)[0]
+
+    def _open_rows(self, cache, frontier=None) -> tuple:
+        """``(rows, unopened)``: the rows :meth:`rows` returns, and
+        ``(group_id, row_key)`` of each private group's content row whose
+        body this dashboard could not open (its storage generation is not in
+        *cache*). A row that opens but does not verify is in neither: it is
+        no row of the group at all."""
         from tools.network.settingskit.envelope import verify_record
         from tools.vault.storage_object import open_object
 
@@ -610,20 +623,28 @@ class PrivateView:
         domains = self._private_domains(frontier)
         holdings = Holdings(secrets=cache.secrets, descriptors=self.key_control.states,
                             bridges=list(self.key_control.accepted_bridges()))
-        out = []
+        out, unopened = [], []
         for row_key, (object_id, revision_id) in self._content_rows.items():
             try:
                 header, body = self.content.get_object(object_id, revision_id)
-                group_id = domains.get(header.domain_id)
-                if group_id is None:
-                    continue
-                data = parse_canonical(ROW_FIELDS, open_object(header, body, holdings))
+            except Exception:  # noqa: BLE001 — no object, no row
+                continue
+            group_id = domains.get(header.domain_id)
+            if group_id is None:
+                continue
+            try:
+                plaintext = open_object(header, body, holdings)
+            except Exception:  # noqa: BLE001 — not opened here: its key is not held
+                unopened.append((group_id, row_key))
+                continue
+            try:
+                data = parse_canonical(ROW_FIELDS, plaintext)
                 record = verify_record(data["record"], data["signature"])
-            except Exception:  # noqa: BLE001 — a row that does not open or verify is no row
+            except Exception:  # noqa: BLE001 — a row that does not verify is no row
                 continue
             if record["org"] == frontier.genesis_id:
                 out.append(PrivateRow(row_key, group_id, record, data["signature"], header))
-        return out
+        return out, unopened
 
     def _entries(self, frontier) -> dict:
         """``{(group_id, digest, signer): [entry ids]}`` of the content entries
@@ -700,7 +721,11 @@ class PrivateView:
         Returns ``{"member", "apply", "rows": [...]}``, one item per row
         without an entry: its group, kind, name, signer persona and
         ``action``: ``write`` (written when applying), ``other_member``,
-        ``signer_not_member`` or ``superseded``."""
+        ``signer_not_member`` or ``superseded``; and one ``unopened`` item
+        (its group and pool row key) per content row this dashboard cannot
+        open, whose entry it therefore cannot judge. While any row is
+        unopened the plan is incomplete, and *apply* raises
+        :class:`ChainMigrationIncomplete` before writing anything."""
         from tools.network.settingskit.authority import private_row_refused
         from tools.network.storagekit.acceptance import resolve_member_key
         from tools.vault.org_secured_layer import generation_valid
@@ -755,12 +780,22 @@ class PrivateView:
                 action = "write"
                 writes.append((group_id, digest, signer))
             plan.append(item(group_id, "generation", gen_id, signer, action))
+        content_rows, unopened = self._open_rows(cache, frontier)
+        for group_id, row_key in unopened:
+            plan.append({"group_id": group_id, "kind": "content", "name": None,
+                         "row_key": row_key, "signer": None, "signer_persona": None,
+                         "action": "unopened"})
+        if apply and unopened:
+            raise ChainMigrationIncomplete(
+                f"{len(unopened)} private content row(s) cannot be opened on this dashboard "
+                "(their storage generations are not held): unlock it fully and run the dry "
+                "run again; nothing was written")
         # Content: each slot's live revision under the rule before entries; a
         # slot that already has a counted row keeps it, and its rows with no
         # entry are superseded.
         counted = set(self.judge(cache))
         candidates: dict = {}
-        for row in self.rows(cache, frontier):
+        for row in content_rows:
             digest = row_digest(row.record, row.signature)
             if (row.group_id, digest, row.signing_key) in entries:
                 continue

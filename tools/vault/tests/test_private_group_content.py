@@ -461,3 +461,29 @@ def _pool_rows(org):
 
     with closing(_sql.connect(vault_db_path_for(ORG))) as conn:
         return len(private_pool.rows(conn))
+
+
+def test_a_row_this_dashboard_cannot_open_is_named_and_blocks_the_migration(org, monkeypatch):
+    """A dashboard whose storage generations are not back in its key cache
+    (a hot reload before recovery) cannot open a legacy row: the dry run
+    names it unopened, apply writes nothing, and once the generations are
+    recovered the row is migrated as usual."""
+    a, _b, _c, charter = _pair(org)
+    with monkeypatch.context() as before:
+        _legacy(before)
+        org.act_as(a)
+        org.write_audited("ka", "v1", group=charter.group_id)
+    view, cache = org.private_view_of(a), org.unlock(a)    # nothing recovered yet
+    delegate = org.principals[a.public_hex]["delegate"]
+
+    plan = view.chain_migration(cache, delegate)
+    assert [(r["kind"], r["action"]) for r in plan["rows"]] == [("content", "unopened")]
+    pool = _pool_rows(org)
+    with pytest.raises(private_domain.ChainMigrationIncomplete):
+        view.chain_migration(cache, delegate, apply=True)
+    assert _pool_rows(org) == pool, "nothing was written"
+
+    view.recover(cache)
+    assert [r["action"] for r in view.chain_migration(cache, delegate)["rows"]] == ["write"]
+    view.chain_migration(cache, delegate, apply=True)
+    assert view.get(cache, ORG_VAULT_AUDITED_SET_ID, "ka").value() == {"value": "v1"}
