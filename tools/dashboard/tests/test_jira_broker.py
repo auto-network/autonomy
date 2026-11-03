@@ -586,6 +586,25 @@ def test_read_ticket_discovers_classic_story_points_field(jira_env, monkeypatch)
     assert out["story_points"] == 8
 
 
+def test_read_ticket_returns_the_org_configured_fields(monkeypatch):
+    """broker_config read_fields names extra fields; rich text reads as markdown."""
+    cfg = api.JiraConfig(base_url="https://jira.test", email="op@example.com", token="t",
+                         read_fields="confirm_plan=customfield_1, developers=customfield_2")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/rest/api/3/field/search":
+            return httpx.Response(200, json=_STORY_POINTS_FIELDS)
+        return httpx.Response(200, json={"key": "ENT-1", "fields": {
+            "customfield_1": adf.markdown_to_adf("**plan**"),
+            "customfield_2": [{"displayName": "Dev"}],
+        }})
+
+    _mock(monkeypatch, handler)
+    out = api.read_ticket(cfg, "ENT-1")
+    assert out["confirm_plan"] == "**plan**"
+    assert out["developers"] == [{"displayName": "Dev"}]
+
+
 def test_set_story_points_uses_off_screen_board_estimation_api(jira_env, monkeypatch):
     """Story Points need not be present in editmeta or on the edit screen."""
     seen = []

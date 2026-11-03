@@ -437,6 +437,7 @@ def _process_inline_content(content: list[dict[str, Any]]) -> str:
 
 def process_ticket(raw_data: dict[str, Any],
                    story_points_field_id: str = "customfield_10016",
+                   read_fields: dict[str, str] | None = None,
                    ) -> dict[str, Any]:
     """Reduce a raw issue GET to the fields an agent needs, ADF -> markdown."""
     fields = raw_data.get("fields", {})
@@ -481,6 +482,13 @@ def process_ticket(raw_data: dict[str, Any],
     ticket["acceptance_criteria"] = (
         adf_to_markdown(acceptance_criteria_adf) if acceptance_criteria_adf else None
     )
+
+    # The org's own fields (broker_config read_fields: name -> field id).
+    for name, field_id in (read_fields or {}).items():
+        value = fields.get(field_id)
+        if isinstance(value, dict) and value.get("type") == "doc":
+            value = adf_to_markdown(value)
+        ticket[name] = value
 
     ticket["components"] = [c.get("name") for c in fields.get("components", [])]
     ticket["fix_versions"] = [v.get("name") for v in fields.get("fixVersions", [])]

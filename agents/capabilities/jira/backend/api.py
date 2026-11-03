@@ -40,6 +40,7 @@ class JiraConfig:
     base_url: str
     email: str
     token: str
+    read_fields: str = ""
 
     @classmethod
     def resolve(cls, org: str | None = None) -> "JiraConfig":
@@ -125,7 +126,8 @@ class JiraConfig:
             raise JiraError(
                 f"jira broker is not configured: missing "
                 f"{', '.join(missing)} ({where})")
-        return cls(base_url=base_url, email=email, token=token)
+        return cls(base_url=base_url, email=email, token=token,
+                   read_fields=installed.get("read_fields", ""))
 
 
 def _client(cfg: JiraConfig) -> httpx.Client:
@@ -213,7 +215,11 @@ def read_ticket(cfg: JiraConfig, key: str) -> dict[str, Any]:
     with _client(cfg) as c:
         resp = c.get(f"/rest/api/3/issue/{key}")
         _check(resp, f"read {key}")
-        return adf.process_ticket(resp.json(), story_points_field_id=points_field_id)
+        # "Name=customfield_N, ..." from the org install's broker_config.
+        read_fields = dict(pair.strip().split("=", 1)
+                           for pair in cfg.read_fields.split(",") if "=" in pair)
+        return adf.process_ticket(resp.json(), story_points_field_id=points_field_id,
+                                  read_fields={k.strip(): v.strip() for k, v in read_fields.items()})
 
 
 # Terse row fields for search results. Sprint remains an instance-local field
