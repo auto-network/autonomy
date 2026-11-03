@@ -54,6 +54,7 @@ retired.
 
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -415,7 +416,8 @@ class PrivateWriter:
             raise settings_ops.SettingsSignerRefused(
                 org, set_id, key, reason, resolve_signer_persona(frontier, signing_key))
 
-    def _seal(self, org, view, group_id, *, object_id, revision_id, plaintext, state_id=None):
+    def _seal(self, org, view, group_id, *, object_id, revision_id, plaintext, signer,
+              state_id=None):
         from tools.vault.storage_object import seal_private_row
 
         author = self._author(org)
@@ -439,7 +441,10 @@ class PrivateWriter:
         if advance is not None:
             _land_advance(advance, self._cache, key_control, fold_at, ancestry)
         view.content.put_object(header, body)
-        view.publish_row(group_id, advance, header, body, author, seams)
+        # The row's entry in the group's chain names it by the digest of this
+        # very plaintext and its signer (auto-9wy3r.1).
+        view.publish_row(group_id, advance, header, body, author, seams,
+                         digest=hashlib.sha256(plaintext).hexdigest(), signer=signer)
 
     @staticmethod
     def _ids(genesis_id: str) -> tuple:
@@ -474,7 +479,8 @@ class PrivateWriter:
             signed_at=int(now_ms()), signing_key=signer.key.public_hex, witness=signer.witness,
         )
         self._seal(org, view, group_id, object_id=object_id, revision_id=revision_id,
-                   plaintext=row_plaintext(record, sign_record(signer.key, record)))
+                   plaintext=row_plaintext(record, sign_record(signer.key, record)),
+                   signer=record["signing_key"])
         return setting_id
 
     def prepare(self, org: str, group_id: str, *, set_id: str, schema_revision: int, key: str,
@@ -555,27 +561,8 @@ class PrivateWriter:
                      int(record["schema_revision"]), record["key"], record["signing_key"])
         self._seal(org, view, prepared.group_id, object_id=prepared.object_id,
                    revision_id=prepared.revision_id, plaintext=row_plaintext(record, signature),
-                   state_id=prepared.state_id)
+                   signer=record["signing_key"], state_id=prepared.state_id)
         return prepared.setting_id
-
-    def reconcile(self, org: str, signer) -> int:
-        """Adopt by reseal (§2c, D3): reseal under *signer* each live revision
-        this machine accepted before its signer left the group. Audited and
-        plain rows only; a secured row is resealed in the member's browser at
-        their next root unlock (B6). Returns how many were resealed."""
-        view = self.view(org)
-        if view is None or signer is None:
-            return 0
-        _live, adoptable = view.judge(self._cache)
-        adopted = 0
-        for row in adoptable:
-            if row.tier == "secured":
-                continue
-            self.write(org, row.group_id, set_id=row.set_id, schema_revision=row.schema_revision,
-                       key=row.key, payload=row.payload,
-                       state=row.record["publication_state"], signer=signer)
-            adopted += 1
-        return adopted
 
 
 def register_vault_sealer(

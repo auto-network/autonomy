@@ -4,12 +4,12 @@ Bead B4 (auto-no904), design of record graph://912cc9da-fb3 §2b, §2c, D3.
 A private group's row is its whole signed Settings record sealed by the
 group's storage generation into a content object in the envelope pool: no
 row of the organization's store names it. The write API judges a write at
-the member's augmented fold; each member judges every row on read (its
-signer a current member of the group), keeps the newest valid revision per
-name, and adopts by reseal the live revisions it accepted before their
-signer left. Each test drives the real write API (``write_by_key`` /
-the persona prepare and commit), the real views and the real sign-in
-adoption call, as each member's own dashboard.
+the member's augmented fold. Every row also gets an entry in its group's
+chain (auto-9wy3r.1), and each member counts a row only through its entry:
+valid at the entry's own ancestry and not beside a removal of its signer.
+The causally newest counted revision per name wins. Each test drives the
+real write API (``write_by_key`` / the persona prepare and commit) and the
+real views, as each member's own dashboard.
 """
 
 from __future__ import annotations
@@ -27,11 +27,6 @@ from tools.network.settingskit.envelope import build_record, sign_record
 from tools.vault import private_domain
 from tools.vault.private_domain import row_plaintext, stored_form
 from tools.vault.tests.org_vault_harness import ORG, LifecycleOrg
-
-#: Production's accepted-rows destination, kept before the harness replaces
-#: it with one store per simulated dashboard.
-_PRODUCTION_ACCEPTED_CONN = private_domain._accepted_conn
-
 
 @pytest.fixture
 def org(tmp_path, monkeypatch):
@@ -55,14 +50,6 @@ def _pair(org):
     org.act_as(a)
     charter = org.charter_private(a, "quokka-crew", [a, b])
     return a, b, c, charter
-
-
-def _adopt(org, persona) -> int:
-    """*persona*'s dashboard at sign-in: the production adoption call."""
-    from tools.dashboard import unlock_routes
-
-    org.act_as(persona)
-    return unlock_routes.adopt_private_rows(ORG)
 
 
 def _live(org, key, set_id=ORG_VAULT_AUDITED_SET_ID):
@@ -127,7 +114,7 @@ def test_a_forged_or_outsider_row_is_ignored(org):
             record = {**record, "payload": stored_form("audited", {"value": "tampered"})}
         _sid, object_id, revision_id = writer._ids(genesis)
         writer._seal(ORG, view, charter.group_id, object_id=object_id, revision_id=revision_id,
-                     plaintext=row_plaintext(record, signature))
+                     plaintext=row_plaintext(record, signature), signer=record["signing_key"])
 
     smuggle("t", "from-c", org.principals[c.public_hex]["delegate"])     # an outsider
     smuggle("t", "from-a", org.principals[a.public_hex]["delegate"], tamper=True)
@@ -135,107 +122,90 @@ def test_a_forged_or_outsider_row_is_ignored(org):
     for persona in (a, b):
         assert org.reads_group(persona, "t") == "real"
         assert org.reads_group(persona, "only-c") is None
-    assert _adopt(org, a) == 0, "an outsider's row is never adopted"
 
 
-def test_a_departed_signers_revision_survives_through_adopt_by_reseal(org):
-    """§2c: B writes; A's dashboard accepts it; A removes B from the group.
-    The revision no longer counts (its signer left) until A's dashboard
-    reseals it under its own delegate, closed to B and open to a newcomer."""
+def _removal(org, charter, remover, subject):
+    """*remover*'s dashboard removes *subject* from the group; returns the
+    removal event."""
+    org.act_as(remover)
+    org.group_change(remover, charter, "remove", subject)
+    org.view.refresh()
+    return next(e for e in org.view.events.values()
+                if e.type == "group.remove" and e.payload["record"]["subject"] == subject.public_hex)
+
+
+def test_a_departed_signers_earlier_row_stays_valid_on_a_fresh_reader(org):
+    """B writes while a member; A removes B and nothing is rewritten. A reader
+    with no local state at all (a member added after the removal, and A on a
+    fresh machine) counts B's row through its entry in the chain."""
     a, b, c, charter = _pair(org)
     org.act_as(b)
     org.write_audited("k", "v1", group=charter.group_id)
     b_revision = _live(org, "k").revision_id
-    assert _adopt(org, a) == 0                          # A's sign-in: accepted, nothing to adopt
-    assert _live(org, "k").revision_id == b_revision
-
-    org.group_change(a, charter, "remove", b)
-    org.act_as(a)
-    assert _live(org, "k") is None, "a departed signer's row no longer counts"
-    assert _adopt(org, a) == 1
-    adopted = _live(org, "k")
-    assert adopted.value() == {"value": "v1"}
-    assert adopted.revision_id != b_revision
-    assert adopted.signing_key == org.principals[a.public_hex]["delegate"].public_hex
-    # The reseal is a write after the removal: a new generation B never holds.
-    b_view, b_cache = org.private_view_of(b), org.unlock(b)
-    b_view.recover(b_cache)
-    assert adopted.revision_id not in {r.revision_id for r in b_view.rows(b_cache)}
-    assert _adopt(org, a) == 0, "adopted once"
+    _removal(org, charter, a, b)
 
     org.group_change(a, charter, "add", c)
     org.provision()
-    assert org.reads_group(c, "k") == "v1"
+    assert org.reads_group(c, "k") == "v1", "a newcomer after the removal counts it"
+    fresh = org.private_view_of(a)                      # A's fresh machine: a new view
+    fresh_cache = org.unlock(a)
+    fresh.recover(fresh_cache)
+    assert fresh.get(fresh_cache, ORG_VAULT_AUDITED_SET_ID, "k").revision_id == b_revision
 
 
-def test_a_backdated_row_after_removal_is_refused(org, monkeypatch):
-    """§2c: B, removed but still holding the old epoch and generation, writes
-    a revision dated before its removal. No member counts it or adopts it."""
-    from tools.network import clock
-
-    a, b, _c, charter = _pair(org)
+def test_a_removed_members_write_beside_its_removal_is_refused(org):
+    """B, removed from the group but still in the organization, writes through
+    its own dashboard, whose view never opens its removal: its entries cite
+    the heads before the removal, beside it. No reader counts them."""
+    a, b, c, charter = _pair(org)
     org.act_as(b)
     org.write_audited("k", "v1", group=charter.group_id)
-    signed_v1 = _live(org, "k").record["signed_at"]
-    assert _adopt(org, a) == 0
-    org.group_change(a, charter, "remove", b)
-    assert _adopt(org, a) == 1                          # v1 adopted
+    _removal(org, charter, a, b)
 
-    org.act_as(b)                                       # B's view never opens its removal
-    with monkeypatch.context() as backdate:
-        backdate.setattr(clock, "now_ms", lambda: signed_v1 + 1)
-        org.write_audited("k", "evil", group=charter.group_id)
-        org.write_audited("fresh", "evil", group=charter.group_id)
+    org.act_as(b)
+    org.write_audited("k", "evil", group=charter.group_id)
+    org.write_audited("fresh", "evil", group=charter.group_id)
 
-    assert _adopt(org, a) == 0
     assert org.reads_group(a, "k") == "v1"
     assert org.reads_group(a, "fresh") is None
+    org.act_as(a)
+    org.group_change(a, charter, "add", c)
+    org.provision()
+    assert org.reads_group(c, "k") == "v1"
+    assert org.reads_group(c, "fresh") is None
 
 
-def test_a_row_first_seen_with_its_signers_removal_is_not_adopted(org):
-    """Adoption is only for revisions accepted BEFORE the removal was seen:
-    one A's dashboard never judged before it removed B is not adopted. What
-    A accepted survives A's restart (the machine-store record)."""
+def test_a_removed_members_write_citing_its_removal_is_refused(org):
+    """B's software learns its removal (from a colluder) and cites it: B is no
+    member at the entry's own ancestry, so no reader counts the row."""
     a, b, _c, charter = _pair(org)
     org.act_as(b)
-    org.write_audited("seen", "s1", group=charter.group_id)
-    assert _adopt(org, a) == 0                          # A accepts "seen"
-    org.act_as(b)
-    org.write_audited("unseen", "u1", group=charter.group_id)
-    org.act_as(a)                                       # a restart: a fresh view
-    org.group_change(a, charter, "remove", b)
-    assert _adopt(org, a) == 1
-    assert org.reads_group(a, "seen") == "s1"
-    assert org.reads_group(a, "unseen") is None
-
-
-def test_the_accepted_record_is_a_local_machine_table(org, monkeypatch, tmp_path):
-    """R-a: production resolves where the accepted rows go. After a real
-    judgement, the row is in the private_accepted table of the machine-homed
-    store (found on disk by its file name, not through the resolver) and the
-    organization's replicated store has no such table."""
-    a, _b, _c, charter = _pair(org)
     org.write_audited("k", "v1", group=charter.group_id)
-    # This test only: production's own destination, not the harness's
-    # per-dashboard stand-in.
-    monkeypatch.setattr(private_domain, "_accepted_conn", _PRODUCTION_ACCEPTED_CONN)
-    assert _adopt(org, a) == 0                          # the sign-in judgement
-    row_key = _live(org, "k").row_key
+    removal = _removal(org, charter, a, b)
 
-    [machine] = list(tmp_path.rglob("machine.db"))
-    assert machine != org_ledger_db_path(ORG)
-    conn = sqlite3.connect(machine)
+    org.act_as(b)
+    b_view = org.view
+
+    def citing_removal(group_id, digest, signer, author):
+        # B's own software: the entry cites the removal (and B's heads),
+        # past every parent's HLC; nothing else about the write changes.
+        from tools.network.ledger import HLC
+        from tools.network.ledger.events import make_event
+        from tools.network.storagekit import private_envelope as pe
+        from tools.network.storagekit.private_log import content_entry_payload
+
+        parents = sorted({*b_view.event_parents(group_id), removal.event_id})
+        event = make_event(author, content_entry_payload(group_id, digest, signer), parents,
+                           HLC(removal.hlc.ts + 10**9))
+        return pe.LOG_EVENT, event.to_json()
+
+    b_view.content_entry = citing_removal
     try:
-        assert conn.execute("SELECT 1 FROM private_accepted WHERE row_key = ?",
-                            (row_key,)).fetchone() is not None
+        org.write_audited("cites", "evil", group=charter.group_id)
     finally:
-        conn.close()
-    conn = sqlite3.connect(org_ledger_db_path(ORG))
-    try:
-        assert not conn.execute("SELECT name FROM sqlite_master WHERE name = 'private_accepted'"
-                                ).fetchall()
-    finally:
-        conn.close()
+        del b_view.content_entry
+    assert org.reads_group(a, "cites") is None
+    assert org.reads_group(a, "k") == "v1"
 
 
 def test_a_private_deposit_is_validated_against_the_row_really_deposited(org):
@@ -418,3 +388,76 @@ def test_a_secured_commit_after_a_removal_fails_closed(org):
     with pytest.raises(StateAdvanceRequired):
         settings_ops.commit_persona_write(pending, sign_record(a, pending.record))
     assert org.reads_group(a, "okapi-key", secured=True) == "v1"
+
+
+# ── the one-time migration into the chain (auto-9wy3r.1) ─────────────────
+
+
+def _legacy(monkeypatch):
+    """Rows written as before content entries existed: the content object
+    goes into the pool with no entry in the group's chain."""
+    def publish_row(self, group_id, advance, header, body, author, seams, *, digest, signer):
+        items = list(private_domain._advance_items(advance))
+        items.append((private_domain.pe.CONTENT_OBJECT,
+                      private_domain.content_object_body(header, body)))
+        self.emit(group_id, items, author, seams)
+        self.refresh()
+    monkeypatch.setattr(private_domain.PrivateView, "publish_row", publish_row)
+
+
+def _migrate(org, persona, *, apply):
+    org.act_as(persona)
+    author = org.principals[persona.public_hex]["delegate"]
+    return org.view.chain_migration(org.cache, author, apply=apply)
+
+
+def test_legacy_rows_count_only_once_their_signers_dashboard_migrates_them(org, monkeypatch):
+    """Rows with no entry do not count. The dry run writes nothing and names,
+    per row, what it would do; applying writes an entry for each live row
+    this member signed, and another member's rows wait for their dashboard."""
+    a, b, _c, charter = _pair(org)
+    with monkeypatch.context() as before:
+        _legacy(before)
+        org.act_as(a)
+        org.write_audited("ka", "v1", group=charter.group_id)
+        org.write_audited("ka", "v2", group=charter.group_id)
+        org.act_as(b)
+        org.write_audited("kb", "b1", group=charter.group_id)
+    assert org.reads_group(a, "ka") is None, "a row with no entry does not count"
+
+    pool = _pool_rows(org)
+    dry = _migrate(org, a, apply=False)
+    assert _pool_rows(org) == pool, "the dry run writes nothing"
+    actions = sorted((r["name"].split("/")[-1], r["action"]) for r in dry["rows"])
+    assert actions == [("ka", "superseded"), ("ka", "write"), ("kb", "other_member")]
+
+    _migrate(org, a, apply=True)
+    assert org.reads_group(a, "ka") == "v2"
+    assert org.reads_group(a, "kb") is None
+    _migrate(org, b, apply=True)
+    assert org.reads_group(a, "kb") == "b1"
+    assert _migrate(org, a, apply=False)["rows"] == [r for r in dry["rows"] if r["action"] == "superseded"]
+
+
+def test_a_legacy_row_whose_signer_left_is_named_and_gets_no_entry(org, monkeypatch):
+    a, b, _c, charter = _pair(org)
+    with monkeypatch.context() as before:
+        _legacy(before)
+        org.act_as(b)
+        org.write_audited("kb", "b1", group=charter.group_id)
+    _removal(org, charter, a, b)
+    dry = _migrate(org, a, apply=True)
+    assert [(r["name"].split("/")[-1], r["action"], r["signer_persona"]) for r in dry["rows"]] == \
+        [("kb", "signer_not_member", b.public_hex)]
+    assert org.reads_group(a, "kb") is None
+
+
+def _pool_rows(org):
+    import sqlite3 as _sql
+    from contextlib import closing
+
+    from tools.network.storagekit import private_pool
+    from tools.vault.db_content_store import vault_db_path_for
+
+    with closing(_sql.connect(vault_db_path_for(ORG))) as conn:
+        return len(private_pool.rows(conn))

@@ -59,3 +59,21 @@ def test_a_private_charter_is_refused_and_a_public_one_appends_inert(tmp_path):
     assert fold.valid[public_id] is False
     assert fold.reasons[public_id] == R_GROUP_PUBLIC_RETIRED
     assert public.group_id not in fold.groups
+
+
+def test_a_private_groups_content_entry_is_refused(tmp_path):
+    """A content entry (auto-9wy3r.1) belongs to the group's private chain:
+    the organization ledger refuses it before anything is written."""
+    from tools.network.storagekit.private_log import content_entry_payload
+
+    sim = OrgSim("acme")
+    store = LedgerStore(tmp_path / "acme.db")
+    store.append(sim.genesis)
+    author = KeyPair.generate()
+    rows = _event_rows(store)
+    event = make_event(author, content_entry_payload("ab" * 32, "cd" * 32, author.public_hex),
+                       list(store.heads()), HLC(sim.next_ts()))
+    with pytest.raises(SchemaError):
+        store.append(event)
+    assert event.event_id not in store
+    assert _event_rows(store) == rows

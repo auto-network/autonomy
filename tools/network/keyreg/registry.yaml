@@ -1431,6 +1431,27 @@ mutations:
       every revision sealed before. Leaving the organization (the ledger
       revoke) removes a person from every group with no group event.
 
+  group.content:
+    source: {kind: fold, file: tools/network/ledger/fold.py, symbol: _h_group_content}
+    authority: [agent_delegate_signing_key]
+    preconditions:
+      - The group is chartered in the entry's causal ancestry.
+      - The row's signer (payload.signer) and the entry's author both resolve, through the delegation edges at the entry's ancestry, to the same current member of the group there.
+    effects:
+      writes: [private group log event group.content naming one row (content or secured-layer generation) by its digest and signer, sealed into the envelope pool; never the organization ledger]
+    refusals: [group-unknown-charter, group-content-not-member]
+    crib: ["§7", "§16"]
+    notes: >-
+      A row of a private group counts only through its entry (auto-9wy3r.1).
+      An entry stops counting when a removal of its member from the group (a
+      group.remove) or from the organization (a revoke) is concurrent with
+      it, so a removed member's later write is refused whether it cites the
+      removal or branches beside it, and every entry the removal descends
+      from stays valid with nothing rewritten. The causally newest counted
+      revision of a name wins, and the current secured-layer generation of a
+      private group is the causal maximum of its counted generations; no
+      timestamp decides either.
+
   vault.mint_secured_layer:
     status: designed
     source: {kind: module-op, file: tools/vault/policy_class.py, symbol: _mint_generation}

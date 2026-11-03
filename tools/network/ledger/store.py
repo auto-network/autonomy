@@ -283,6 +283,8 @@ class LedgerStore:
 
         if private_charter_payload(event.payload):
             raise SchemaError("the organization ledger refuses a private group charter")
+        if event.payload.get("type") == "group.content":
+            raise SchemaError("the organization ledger refuses a private group's content entry")
         known = event.event_id in self.ledger
         self.ledger.add(event)  # full structural verification; idempotent
         if known:

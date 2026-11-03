@@ -52,12 +52,14 @@ from tools.network.storagekit.bridge import ParentBridge
 from tools.network.storagekit.capability import CapabilityGrant
 from tools.network.storagekit.distribution import provision_missing
 from tools.network.storagekit.errors import StorageError
-from tools.network.storagekit.groups import group_audience, record_from_ledger_payload
+from tools.network.storagekit.groups import group_audience
 from tools.network.storagekit.keycontrol import KeyControlStore
 from tools.network.storagekit.object_header import ObjectKeyHeader
 from tools.network.storagekit.private_log import (
     PRIVATE_EVENT_TYPES,
     augmented_ledger,
+    content_entry_payload,
+    event_group_id,
     ledger_seams,
 )
 from tools.network.storagekit.records import parse_canonical, record_id
@@ -108,6 +110,15 @@ def _advance_items(advance):
 def class_generation_body(record: dict, signature: str) -> bytes:
     """A CLASS_GENERATION row's body: the persona-signed generation record."""
     return canonical_json({"record": record, "signature": signature})
+
+
+def row_digest(record: dict, signature: str) -> str:
+    """What a content entry names a row by: the SHA-256 of its signed
+    plaintext ``{record, signature}`` (a content row's and a generation
+    row's alike)."""
+    import hashlib
+
+    return hashlib.sha256(row_plaintext(record, signature)).hexdigest()
 
 
 def _key_control_record(wire: bytes):
@@ -188,39 +199,13 @@ class PrivateRow:
                                      required_policy=payload["required_policy"])
 
 
-def _newest(rows) -> dict:
-    out = {}
-    for row in rows:
-        slot = (row.group_id, row.set_id, row.key)
-        held = out.get(slot)
-        if held is None or (row.record["signed_at"], row.row_key) > \
-                (held.record["signed_at"], held.row_key):
-            out[slot] = row
-    return out
-
-
-def _accepted_conn():
-    """This machine's record of the private rows it has accepted: a local
-    table in the machine-homed store, which never replicates (§2c)."""
-    from tools.graph.db import resolve_caller_db_path
-
-    conn = sqlite3.connect(resolve_caller_db_path("machine"))
-    conn.execute("CREATE TABLE IF NOT EXISTS private_accepted (row_key TEXT PRIMARY KEY)")
-    return conn
-
-
-def accepted_rows() -> set:
-    with closing(_accepted_conn()) as conn:
-        return {key for (key,) in conn.execute("SELECT row_key FROM private_accepted")}
-
-
-def record_accepted(row_keys) -> None:
-    row_keys = sorted(row_keys)
-    if not row_keys:
-        return
-    with closing(_accepted_conn()) as conn, conn:
-        conn.executemany("INSERT OR IGNORE INTO private_accepted (row_key) VALUES (?)",
-                         [(key,) for key in row_keys])
+def _causal_newest(fold, candidates) -> "object | None":
+    """Of ``(entry_id, item)`` pairs, the item whose entry no other entry
+    descends from; among several such concurrent maxima, the lowest entry id
+    (the fold's own tie-break). No timestamp decides anything."""
+    ids = [eid for eid, _item in candidates]
+    maxima = sorted(eid for eid in ids if not any(fold.precedes(eid, other) for other in ids))
+    return dict(candidates)[maxima[0]] if maxima else None
 
 
 class _ContentStores:
@@ -269,7 +254,7 @@ class PrivateView:
         self.key_control = KeyControlStore(":memory:")
         self.content = DbContentStore(":memory:")
         self.events: dict = {}          # event_id -> Event, every private event opened
-        self._class_rows: dict = {}     # row key -> (row, signing_key, signed_at)
+        self._class_rows: dict = {}     # row key -> (row, signing_key, digest)
         self._arrival: dict = {}        # row key -> position in the pool
         self._key_control_waiting: dict = {}   # row key -> body not yet accepted
         self._content_rows: dict = {}   # pool row key -> (object_id, revision_id)
@@ -337,7 +322,7 @@ class PrivateView:
         except Exception:  # noqa: BLE001 — an unverified row is no row
             return
         self._class_rows[row_key] = ({**record["payload"], "class_id": class_id, "gen_id": gen_id},
-                                    record["signing_key"], record["signed_at"])
+                                    record["signing_key"], row_digest(record, data["signature"]))
 
     @property
     def class_rows(self) -> dict:
@@ -395,8 +380,7 @@ class PrivateView:
     def group_tips(self, group_id: str) -> list:
         """The private events of *group_id* that no other of its own events
         cites: the group's heads, sorted."""
-        mine = {eid for eid, event in self.events.items()
-                if record_from_ledger_payload(event.payload).charter_id == group_id}
+        mine = {eid for eid, event in self.events.items() if event_group_id(event) == group_id}
         cited = {p for eid in mine for p in self.events[eid].parents}
         return sorted(mine - cited)
 
@@ -408,6 +392,15 @@ class PrivateView:
         if group_id is not None:
             heads.update(self.group_tips(group_id))
         return sorted(heads)
+
+    def newest_hlc(self, parents):
+        """The newest HLC among *parents* (private or public events): a new
+        event citing them must exceed it."""
+        from tools.network.ledger import HLC
+
+        public = self._public()
+        return max(((self.events[p] if p in self.events else public.get(p)).hlc for p in parents),
+                   key=lambda h: (h.ts, h.count), default=HLC(0, 0))
 
     def ledger(self, extra=()):
         public = self._public()
@@ -514,16 +507,37 @@ class PrivateView:
         """Seal one signed private group event (charter, add, remove) into the
         pool, under the epoch of the roster the event itself produces: a
         charter's first epoch is minted for its own roster."""
-        group_id = record_from_ledger_payload(event.payload).charter_id  # a group's id
+        group_id = event_group_id(event)
         self.emit(group_id, [(pe.LOG_EVENT, event.to_json())], author, self.seams([event]))
         self.refresh()
 
-    def publish_row(self, group_id: str, advance, header, body: bytes, author, seams) -> None:
+    def content_entry(self, group_id: str, digest: str, signer: str, author) -> tuple:
+        """The ``(kind, body)`` of the entry that anchors one row in the
+        group's chain (auto-9wy3r.1): a ``group.content`` event naming the
+        row by its digest and signer, signed by *author* (this dashboard's
+        storage delegate, acting for the same member as the signer), citing
+        the organization heads plus the group's own. A row counts only
+        through such an entry."""
+        from tools.network.clock import now_ms
+        from tools.network.ledger import HLC
+        from tools.network.ledger.events import make_event
+
+        parents = self.event_parents(group_id)
+        # A ledger event's HLC must advance past every parent's: the newest
+        # parent's, ticked by this machine's clock (an ordering hint only;
+        # nothing about an entry's validity reads it).
+        event = make_event(author, content_entry_payload(group_id, digest, signer), parents,
+                           self.newest_hlc(parents).tick(int(now_ms())))
+        return pe.LOG_EVENT, event.to_json()
+
+    def publish_row(self, group_id: str, advance, header, body: bytes, author, seams, *,
+                    digest: str, signer: str) -> None:
         """Put what one private row's seal made into the pool: the generation
-        it minted, if any (descriptor, bridges, grants), and its content
-        object."""
+        it minted, if any (descriptor, bridges, grants), its content object,
+        and its entry in the group's chain."""
         items = list(_advance_items(advance))
         items.append((pe.CONTENT_OBJECT, content_object_body(header, body)))
+        items.append(self.content_entry(group_id, digest, signer, author))
         self.emit(group_id, items, author, seams)
         self.refresh()
 
@@ -537,8 +551,13 @@ class PrivateView:
     def publish_generation(self, class_id: str, record: dict, signature: str, author) -> str:
         """Put one persona-signed secured-layer generation of a private group
         into the pool."""
-        return self.emit(class_id, [(pe.CLASS_GENERATION, class_generation_body(record, signature))],
-                         author, self.seams())
+        epoch_id = self.emit(class_id, [
+            (pe.CLASS_GENERATION, class_generation_body(record, signature)),
+            self.content_entry(class_id, row_digest(record, signature), record["signing_key"],
+                               author),
+        ], author, self.seams())
+        self.refresh()
+        return epoch_id
 
     @_locked
     def provision(self, grantor, cache) -> int:
@@ -606,39 +625,178 @@ class PrivateView:
                 out.append(PrivateRow(row_key, group_id, record, data["signature"], header))
         return out
 
-    def judge(self, cache) -> tuple:
-        """``(live, adoptable)`` at the member's current augmented fold.
+    def _entries(self, frontier) -> dict:
+        """``{(group_id, digest, signer): [entry ids]}`` of the content entries
+        in effect at *frontier* (the fold's ``group_contents``)."""
+        out: dict = {}
+        for eid, (group_id, digest, signer, _member) in frontier.group_contents.items():
+            out.setdefault((group_id, digest, signer), []).append(eid)
+        return out
 
-        *live* maps ``(group_id, set_id, key)`` to its newest VALID revision
-        (by ``signed_at``, ties by pool row key; a tombstone included): a row
-        counts only if its signer is a current member of the group
-        (``private_row_refused``, §2c). *adoptable* are the live revisions,
-        among the valid ones and those this machine accepted before, whose
-        signer has since left the group: a member's dashboard reseals them.
-        Every valid row is recorded as accepted on this machine, so a row first
-        seen together with its signer's removal (or written after it) is never
-        adopted."""
+    def judge(self, cache) -> dict:
+        """The live revision of every ``(group_id, set_id, key)``, a tombstone
+        included, at the member's current augmented fold (auto-9wy3r.1).
+
+        A row counts only through an entry in its group's chain naming it
+        (its digest and signer) that is in effect: valid at its own ancestry
+        and not beside a removal of its member. The row's signer rules
+        (``private_row_refused``) are judged at the entry's ancestry, so a
+        row written while its signer was a member stays valid after they
+        leave, and one written after the removal is refused whether its entry
+        cites the removal or branches beside it. Of a slot's counted rows the
+        causally newest wins. A row with no entry does not count."""
         from tools.network.settingskit.authority import private_row_refused
 
-        frontier = self.seams()[0]
-        valid, refused = [], []
+        frontier, fold_at, _ancestry = self.seams()
+        entries = self._entries(frontier)
+        folds: dict = {}
+        slots: dict = {}
         for row in self.rows(cache, frontier):
-            reason = private_row_refused(
-                frontier, group_id=row.group_id, set_id=row.set_id,
-                schema_revision=row.schema_revision, key=row.key, signing_key=row.signing_key,
-            )
-            (valid if reason is None else refused).append(row)
-        accepted = accepted_rows()
-        candidates = _newest([*valid, *(r for r in refused if r.row_key in accepted)])
-        valid_keys = {r.row_key for r in valid}
-        record_accepted(valid_keys - accepted)
-        return _newest(valid), [r for r in candidates.values() if r.row_key not in valid_keys]
+            for eid in sorted(entries.get((row.group_id, row_digest(row.record, row.signature),
+                                           row.signing_key), ())):
+                at = tuple(sorted(self.events[eid].parents))
+                if at not in folds:
+                    folds[at] = fold_at(list(at))
+                if private_row_refused(
+                    folds[at], group_id=row.group_id, set_id=row.set_id,
+                    schema_revision=row.schema_revision, key=row.key, signing_key=row.signing_key,
+                ) is None:
+                    slots.setdefault((row.group_id, row.set_id, row.key), []).append((eid, row))
+                    break
+        return {slot: _causal_newest(frontier, candidates) for slot, candidates in slots.items()}
+
+    def generation_rows(self, frontier) -> list:
+        """``(row, author, entry_id)`` for every secured-layer generation row
+        an entry in effect at *frontier* names (its digest and signer), in
+        pool order: a generation row counts only through its entry, like any
+        row of the group."""
+        entries = self._entries(frontier)
+        out = []
+        for row, author, digest in self.class_rows.values():
+            for eid in sorted(entries.get((row["class_id"], digest, author), ())):
+                out.append((row, author, eid))
+                break
+        return out
+
+    # -- the one-time migration into the chain (auto-9wy3r.1) ---------------------
+
+    @_locked
+    def chain_migration(self, cache, author, *, apply: bool = False) -> dict:
+        """Give every live private row written before content entries existed
+        its entry in its group's chain, once; with *apply* False, only say
+        what would be written.
+
+        A row that already has an entry is left alone. Of the rows without
+        one, a content slot's live revision is the one the rule before entries
+        chose (its signer a current member, newest ``signed_at``), and a
+        generation is its latest row. An entry is written only for a row this
+        dashboard's member signed (*author* is its storage delegate, and an
+        entry's author must resolve to the row signer's member); a row another
+        current member signed is left for that member's dashboard, and a row
+        whose signer is no longer a member gets no entry (it could get no
+        valid one). Generations go first, oldest first, so the current one is
+        the causal maximum as it was the newest before.
+
+        Returns ``{"member", "apply", "rows": [...]}``, one item per row
+        without an entry: its group, kind, name, signer persona and
+        ``action``: ``write`` (written when applying), ``other_member``,
+        ``signer_not_member`` or ``superseded``."""
+        from tools.network.settingskit.authority import private_row_refused
+        from tools.network.storagekit.acceptance import resolve_member_key
+        from tools.vault.org_secured_layer import generation_valid
+
+        self.refresh()
+        frontier, fold_at, _ancestry = self.seams()
+        entries = self._entries(frontier)
+        mine = resolve_member_key(frontier, author.public_hex) if author is not None else None
+
+        def signer_member(key):
+            return resolve_member_key(frontier, key)
+
+        def persona_of(key):
+            # A member key names its persona; a delegate's is reached up its
+            # delegation edges (which a removal from a group leaves in place).
+            seen, todo = {key}, [key]
+            while todo:
+                current = todo.pop(0)
+                persona = frontier.persona_for_key(current)
+                if persona is not None:
+                    return persona
+                for parent in frontier.delegation_parents.get(current, ()):
+                    if parent not in seen:
+                        seen.add(parent)
+                        todo.append(parent)
+            return None
+
+        def item(group_id, kind, name, signer, action):
+            return {"group_id": group_id, "kind": kind, "name": name, "signer": signer,
+                    "signer_persona": persona_of(signer), "action": action}
+
+        plan, writes = [], []
+        # Generations: the latest row of each generation with no entry.
+        latest: dict = {}
+        for row, signer, digest in self.class_rows.values():
+            if (row["class_id"], digest, signer) not in entries:
+                latest[(row["class_id"], row["gen_id"])] = (row, signer, digest)
+        for (group_id, gen_id), (row, signer, digest) in sorted(
+                latest.items(), key=lambda kv: kv[1][0].get("minted_at") or ""):
+            member = signer_member(signer)
+            if member is None or not generation_valid(row, signer, fold_at):
+                action = "signer_not_member"
+            elif member != mine:
+                action = "other_member"
+            else:
+                action = "write"
+                writes.append((group_id, digest, signer))
+            plan.append(item(group_id, "generation", gen_id, signer, action))
+        # Content: each slot's live revision under the rule before entries; a
+        # slot that already has a counted row keeps it, and its rows with no
+        # entry are superseded.
+        counted = set(self.judge(cache))
+        candidates: dict = {}
+        for row in self.rows(cache, frontier):
+            digest = row_digest(row.record, row.signature)
+            if (row.group_id, digest, row.signing_key) in entries:
+                continue
+            slot = (row.group_id, row.set_id, row.key)
+            if slot in counted:
+                plan.append(item(row.group_id, "content", f"{row.set_id}/{row.key}",
+                                 row.signing_key, "superseded"))
+                continue
+            if private_row_refused(frontier, group_id=row.group_id, set_id=row.set_id,
+                                   schema_revision=row.schema_revision, key=row.key,
+                                   signing_key=row.signing_key) is not None:
+                plan.append(item(row.group_id, "content", f"{row.set_id}/{row.key}",
+                                 row.signing_key, "signer_not_member"))
+                continue
+            candidates.setdefault(slot, []).append((row, digest))
+        for slot, rows in sorted(candidates.items()):
+            rows.sort(key=lambda rd: (rd[0].record["signed_at"], rd[0].row_key))
+            *older, (live, digest) = rows
+            for row, _digest in older:
+                plan.append(item(row.group_id, "content", f"{row.set_id}/{row.key}",
+                                 row.signing_key, "superseded"))
+            if signer_member(live.signing_key) != mine:
+                plan.append(item(live.group_id, "content", f"{live.set_id}/{live.key}",
+                                 live.signing_key, "other_member"))
+                continue
+            plan.append(item(live.group_id, "content", f"{live.set_id}/{live.key}",
+                             live.signing_key, "write"))
+            writes.append((live.group_id, digest, live.signing_key))
+        if apply:
+            for group_id, digest, signer in writes:
+                # One at a time, each citing the group's heads after the last.
+                self.emit(group_id, [self.content_entry(group_id, digest, signer, author)],
+                          author, self.seams())
+                self.refresh()
+        return {"member": frontier.persona_for_key(mine) if mine else None,
+                "apply": apply, "rows": plan}
 
     def get(self, cache, set_id: str, key: str, group_id: "str | None" = None):
         """The live revision of ``(set_id, key)`` in this member's private
         groups (in *group_id* only, when given), or None; a tombstone is None.
         A key live in two groups is ambiguous and refused."""
-        live, _ = self.judge(cache)
+        live = self.judge(cache)
         found = [row for (gid, sid, k), row in live.items()
                  if sid == set_id and k == key and group_id in (None, gid)
                  and row.payload is not None]
@@ -650,7 +808,7 @@ class PrivateView:
 
     def list(self, cache, set_id: str, group_id: "str | None" = None) -> list:
         """The live revisions of *set_id*, tombstones dropped, by key."""
-        live, _ = self.judge(cache)
+        live = self.judge(cache)
         return sorted((row for (gid, sid, _k), row in live.items()
                        if sid == set_id and group_id in (None, gid) and row.payload is not None),
                       key=lambda r: (r.key, r.group_id))

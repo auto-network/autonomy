@@ -107,17 +107,49 @@ def generation_valid(row: dict, author: str | None, fold_at) -> bool:
 
 def _valid_generations(org: str, fold_at, view=None) -> dict:
     """``{audience_id: [(gen_id, minted_at, row), ...]}``: each audience's
-    valid generations in minting order, the newest last (§7.1: the current
-    generation is the newest valid one)."""
+    valid generations, the current one last (§7.1: the current generation is
+    the newest valid one).
+
+    An organization audience's rows are ordered by ``minted_at``. A PRIVATE
+    group's rows count only through an entry in the group's chain
+    (auto-9wy3r.1), so a generation minted by someone the group removed is
+    no generation at all, and their order is causal, never a timestamp: a
+    generation's place is its first entry, its wraps are those of its latest
+    entry (an extension to a newcomer), and the current one is the causal
+    maximum, the lowest entry id among concurrent maxima."""
     out: dict = {}
-    # A private group's rows follow, in the order the view opened them.
-    private = list(view.class_rows.values()) if view is not None else []
-    for row, author, _created_at in [*_rows(org), *private]:
+    for row, author, _created_at in _rows(org):
         if generation_valid(row, author, fold_at):
             out.setdefault(row["class_id"], {})[row["gen_id"]] = row
-    return {aid: sorted(((gid, row["minted_at"], row) for gid, row in gens.items()),
-                        key=lambda g: g[1])
-            for aid, gens in out.items()}
+    result = {aid: sorted(((gid, row["minted_at"], row) for gid, row in gens.items()),
+                          key=lambda g: g[1])
+              for aid, gens in out.items()}
+    if view is not None:
+        result.update(_private_generations(view, fold_at))
+    return result
+
+
+def _private_generations(view, fold_at) -> dict:
+    frontier = view.seams()[0]
+    by_gen: dict = {}
+    for row, author, eid in view.generation_rows(frontier):
+        if generation_valid(row, author, fold_at):
+            by_gen.setdefault(row["class_id"], {}).setdefault(row["gen_id"], []).append((eid, row))
+    out: dict = {}
+    for audience_id, gens in by_gen.items():
+        placed = []
+        for gen_id, entries in gens.items():
+            ids = [eid for eid, _row in entries]
+            first = sorted(e for e in ids if not any(frontier.precedes(o, e) for o in ids))[0]
+            latest = sorted(e for e in ids if not any(frontier.precedes(e, o) for o in ids))[0]
+            placed.append((first, gen_id, dict(entries)[latest]))
+        firsts = [first for first, _gid, _row in placed]
+        current = sorted(e for e in firsts if not any(frontier.precedes(e, o) for o in firsts))[0]
+        earlier = sorted((p for p in placed if p[0] != current),
+                         key=lambda p: (sum(frontier.precedes(o, p[0]) for o in firsts), p[0]))
+        ordered = [*earlier, next(p for p in placed if p[0] == current)]
+        out[audience_id] = [(gen_id, row["minted_at"], row) for _first, gen_id, row in ordered]
+    return out
 
 
 def _ledger_fold_at(org: str):

@@ -15,8 +15,9 @@ two is B3's.
 
 A private event's parents are the organization heads plus its group's heads,
 so organization events never cite a private one. A private event is only ever
-a group record: any other kind of event carried privately would give the
-members who hold it a different organization fold from everyone else.
+a group record or a group's content entry: any other kind of event carried
+privately would give the members who hold it a different organization fold
+from everyone else. A content entry changes no organization state.
 """
 
 from __future__ import annotations
@@ -24,9 +25,25 @@ from __future__ import annotations
 from tools.network.ledger import Ledger, fold
 
 from .errors import MalformedRecordError
-from .groups import CHARTER_EVENT, EVENT_TYPE_FOR_OP
+from .groups import CHARTER_EVENT, EVENT_TYPE_FOR_OP, record_from_ledger_payload
 
-PRIVATE_EVENT_TYPES = frozenset({CHARTER_EVENT, *EVENT_TYPE_FOR_OP.values()})
+#: A private group's content entry: every row of the group (content or
+#: secured-layer generation) counts only through one (auto-9wy3r.1).
+CONTENT_EVENT = "group.content"
+PRIVATE_EVENT_TYPES = frozenset({CHARTER_EVENT, *EVENT_TYPE_FOR_OP.values(), CONTENT_EVENT})
+
+
+def event_group_id(event) -> str:
+    """The group a private event belongs to: a content entry names it, a
+    charter, add or remove carries it as its record's charter id."""
+    if event.type == CONTENT_EVENT:
+        return event.payload["group_id"]
+    return record_from_ledger_payload(event.payload).charter_id
+
+
+def content_entry_payload(group_id: str, digest: str, signer: str) -> dict:
+    """The payload of the entry that anchors one row in the group's chain."""
+    return {"type": CONTENT_EVENT, "group_id": group_id, "digest": digest, "signer": signer}
 
 
 def augmented_ledger(public: Ledger, private_events) -> Ledger:

@@ -345,7 +345,7 @@ test('a session\'s secured secret ensures its audience\'s secured layer in the s
   assert.ok(seeds[0].every(b=>b===0),'the root seed is zeroed after the signature');
 });
 // ── private groups (auto-99oc2): the deposit's ceremony, without the dialog ──
-async function groupDeposit(frozen,{parents=[['1'.repeat(64)]],stale=0,layerFails=false,adoptFails=false}={}){
+async function groupDeposit(frozen,{parents=[['1'.repeat(64)]],stale=0,layerFails=false}={}){
   const {depositWithSignature}=await import('../static/js/components/vault-seal-approval.js');
   const genesis='c'.repeat(64);let asked=0,unlocks=0;
   global.fetch=async(url,options)=>{
@@ -357,8 +357,6 @@ async function groupDeposit(frozen,{parents=[['1'.repeat(64)]],stale=0,layerFail
     }
     if(url==='/api/vault/secured-layer?org=acme')return layerFails?{ok:false,status:500,json:async()=>({error:'secured layer unavailable'})}
       :{ok:true,status:200,json:async()=>({genesis_id:genesis,heads:[],audiences:[]})};
-    if(url==='/api/vault/private-adopt/acme')return adoptFails?{ok:false,status:500,json:async()=>({error:'adoption refused'})}
-      :{ok:true,status:200,json:async()=>({genesis_id:genesis,rows:[]})};
     throw new Error('unexpected '+url);
   };
   const seed=new Uint8Array(32).fill(7);
@@ -373,22 +371,24 @@ test('a group event is signed private at the parents the sign step handed out (a
   assert.equal(events[0].payload.record.visibility,'private');
   assert.deepEqual(events[0].parents,['1'.repeat(64)]);
 });
-test('stale parents (409) are the error: one signature, nothing cycled or adopted (auto-99oc2)',async()=>{
+test('a group event is signed past the newest parent HLC the sign step hands out, even ahead of this clock (auto-9wy3r.1)',async()=>{
+  const floor=[Date.now()+3_600_000,4];
+  const {events}=await groupDeposit({...PRIVATE_REMOVE,hlc_floor:floor});
+  const [ts,count]=events[0].hlc;
+  assert.ok(ts>floor[0]||(ts===floor[0]&&count>floor[1]));
+});
+test('stale parents (409) are the error: one signature, nothing cycled (auto-99oc2)',async()=>{
   await assert.rejects(groupDeposit(PRIVATE_REMOVE,{stale:1}),/advanced/);
   assert.equal(calls.filter(([u,,b])=>u==='/api/vault/deposit/g1'&&b?.event).length,1);
-  assert.ok(!calls.some(([u])=>u.includes('secured-layer')||u.includes('private-adopt')));
+  assert.ok(!calls.some(([u])=>u.includes('secured-layer')));
 });
-test('a private group remove cycles the group\'s secured layer, then adopts, in the same unlock (R2, auto-99oc2)',async()=>{
+test('a private group remove cycles the group\'s secured layer in the same unlock (R2, auto-9wy3r.1)',async()=>{
   const {after,unlocks}=await groupDeposit(PRIVATE_REMOVE);
-  assert.deepEqual(after,['GET /api/vault/secured-layer?org=acme','POST /api/vault/private-adopt/acme']);
+  assert.deepEqual(after,['GET /api/vault/secured-layer?org=acme']);
   assert.equal(unlocks,1);
 });
 test('a private group remove whose secured-layer cycle fails is an error, not a success (auto-99oc2)',async()=>{
   await assert.rejects(groupDeposit(PRIVATE_REMOVE,{layerFails:true}),/secured layer unavailable/);
-  assert.ok(!calls.some(([u])=>u.includes('private-adopt')),'nothing is adopted after a failed cycle');
-});
-test('a private group remove whose adoption fails is an error, not a success (auto-99oc2)',async()=>{
-  await assert.rejects(groupDeposit(PRIVATE_REMOVE,{adoptFails:true}),/adoption refused/);
 });
 // ── the secret-group dialog (auto-13ed7): design c5fd4476, one test per state ──
 const JEREMY='a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1',ROWAN='9f2c41ab7d0e5c36b18a4f29e07d3c51a6b8e2f4d9c07a1b35e6f8d2c4a9b0e1',

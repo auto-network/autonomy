@@ -3098,6 +3098,35 @@
         "symbol": "_h_group_charter"
       }
     },
+    "group.content": {
+      "authority": [
+        "agent_delegate_signing_key"
+      ],
+      "crib": [
+        "\u00a77",
+        "\u00a716"
+      ],
+      "effects": {
+        "writes": [
+          "private group log event group.content naming one row (content or secured-layer generation) by its digest and signer",
+          "sealed into the envelope pool; never the organization ledger"
+        ]
+      },
+      "notes": "A row of a private group counts only through its entry (auto-9wy3r.1). An entry stops counting when a removal of its member from the group (a group.remove) or from the organization (a revoke) is concurrent with it, so a removed member's later write is refused whether it cites the removal or branches beside it, and every entry the removal descends from stays valid with nothing rewritten. The causally newest counted revision of a name wins, and the current secured-layer generation of a private group is the causal maximum of its counted generations; no timestamp decides either.",
+      "preconditions": [
+        "The group is chartered in the entry's causal ancestry.",
+        "The row's signer (payload.signer) and the entry's author both resolve, through the delegation edges at the entry's ancestry, to the same current member of the group there."
+      ],
+      "refusals": [
+        "group-unknown-charter",
+        "group-content-not-member"
+      ],
+      "source": {
+        "file": "tools/network/ledger/fold.py",
+        "kind": "fold",
+        "symbol": "_h_group_content"
+      }
+    },
     "group.remove": {
       "authority": [
         "persona_signing_key"

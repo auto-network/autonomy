@@ -62,6 +62,13 @@ function parentsFor(frozen) {
   return [...frozen.parents];
 }
 
+/** An HLC past `floor` (the newest parent's, from the sign step) and no
+ * earlier than this clock: a ledger event must exceed every parent's HLC. */
+export function hlcAfter(floor, now = Date.now()) {
+  if (!Array.isArray(floor) || now > floor[0]) return [now, 0];
+  return [floor[0], floor[1] + 1];
+}
+
 /**
  * Sign the frozen group event at the current heads and hand the ledger event
  * to `post` (the deposit route). `frozen` is the deposit's `sign_group`
@@ -69,7 +76,7 @@ function parentsFor(frozen) {
  */
 export async function signedGroupDeposit(frozen, seed, { post }) {
   const persona = await derivePersona(seed, frozen.genesis_id);
-  const hlc = [Date.now(), 0];
+  const hlc = hlcAfter(frozen.hlc_floor);
   const signed = await signGroupRecord(groupRecord(frozen, persona.publicHex, hlc),
     frozen.op, persona.signingKey);
   const payload = { type: EVENT_TYPES[frozen.op], record: signed };

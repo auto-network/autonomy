@@ -605,8 +605,11 @@ async def _group_deposit(frozen: dict, body) -> JSONResponse:
         view = settings_ops.private_view(frozen["org"])
         if view is None:
             return JSONResponse({"error": _NO_PRIVATE_VIEW}, status_code=409)
-        reply = {**frozen, "genesis_id": genesis_id,
-                 "parents": await asyncio.to_thread(view.event_parents, frozen.get("group_id"))}
+        parents = await asyncio.to_thread(view.event_parents, frozen.get("group_id"))
+        # The browser signs at an HLC past the newest parent's: a content
+        # entry from a machine whose clock runs ahead may be among them.
+        reply = {**frozen, "genesis_id": genesis_id, "parents": parents,
+                 "hlc_floor": (await asyncio.to_thread(view.newest_hlc, parents)).to_list()}
         return JSONResponse({"sign_group": reply}, status_code=202)
     if not isinstance(body, dict) or set(body) != {"event"} or not isinstance(body["event"], str):
         return JSONResponse({"error": "a group event deposit carries only event"}, status_code=400)
@@ -624,14 +627,10 @@ async def _group_deposit(frozen: dict, body) -> JSONResponse:
         return JSONResponse({"error": f"could not append the group event: {exc}"}, status_code=400)
     if isinstance(outcome, JSONResponse):
         return outcome
-    from tools.dashboard.unlock_routes import adopt_private_rows, provision_organization_members
+    from tools.dashboard.unlock_routes import provision_organization_members
 
     if frozen["op"] == "add":
         await asyncio.to_thread(provision_organization_members, frozen["org"])
-    elif frozen["op"] == "remove":
-        # The departed member's audited rows this dashboard accepted before
-        # are resealed now, not only at the next sign-in (auto-99oc2).
-        await asyncio.to_thread(adopt_private_rows, frozen["org"])
     return JSONResponse({"event_id": outcome, "op": frozen["op"]}, status_code=201)
 
 
@@ -1534,115 +1533,38 @@ def _commit_generation(pending, signature: str) -> str:
     return view.publish_generation(class_id, record, signature, author)
 
 
-# ── Private groups: secured adoption and the roster (auto-99oc2) ─────────
+# ── Private groups: the one-time migration into the chain (auto-9wy3r.1) ──
 
 
-def _adoptable_secured(org: str) -> list:
-    """The live SECURED rows of *org*'s private groups this dashboard adopts
-    (graph://912cc9da-fb3 §2c): accepted here before their signer left."""
-    from tools.dashboard.unlock_routes import _VAULT_CACHE
-
-    view, cache = settings_ops.private_view(org), _VAULT_CACHE.get("cache")
-    if view is None or cache is None:
-        return []
-    _live, adoptable = view.judge(cache)
-    return [row for row in adoptable if row.tier == "secured"]
-
-
-def _adopt_bundle(org: str, row) -> dict:
-    """What the member's browser needs to open *row*'s content key: the
-    generation its key is sealed under and the sealed key, as a vault_open
-    bundle carries them. Nothing here opens anything."""
-    from tools.dashboard.vault_open_approvals import _class_snapshot
-
-    sealed, _body = row.value()
-    snapshot, _record = _class_snapshot(sealed.policy_class_id, org,
-                                        gen_id=sealed.sealed_cek.get("gen_id"))
-    return {"class_id": sealed.policy_class_id, "policy": sealed.required_policy,
-            "genesis_id": row.header.genesis_id, "setting_name": row.header.object_id,
-            "sealed_cek": sealed.sealed_cek, "generation": snapshot["generation"]}
-
-
-def _list_adoptable(org: str) -> dict:
-    from tools.dashboard.vault_seal_central import organization_fold
-
-    rows = []
-    for row in _adoptable_secured(org):
-        rows.append({"row_key": row.row_key, "group_id": row.group_id,
-                     "bundle": _adopt_bundle(org, row)})
-    return {"genesis_id": organization_fold(org).genesis_id, "rows": rows}
-
-
-def _prepare_adoption(org: str, row_key: str, content_key_hex: str):
-    """Reseal one adoptable secured row: open its body with the content key
-    the member's browser opened, and prepare the same value as a new row of
-    the group under its current secured layer, for the member's persona to
-    sign. The value is in this process's memory for this call only."""
-    from tools.vault.storage_object import open_secured_envelope
-
-    row = next((r for r in _adoptable_secured(org) if r.row_key == row_key), None)
-    if row is None:
-        raise LookupError("that row is not one this dashboard adopts")
-    content_key = bytearray.fromhex(content_key_hex)
-    try:
-        payload = open_secured_envelope(row.payload["body"], row.header, content_key)
-    finally:
-        content_key[:] = bytes(len(content_key))
-    try:
-        return settings_ops.prepare_persona_write(
-            row.set_id, row.schema_revision, row.key, payload, org=org,
-            state=row.record["publication_state"], vault_access=row.payload.get("access"),
-            vault_group_id=row.group_id,
-        )
-    finally:
-        payload = None
-
-
-async def private_adopt(request: Request):
-    """POST /api/vault/private-adopt/{org}: adopt by reseal for SECURED rows
-    of a private group, in the member's browser (graph://912cc9da-fb3 §2c;
-    audited rows are adopted by the dashboard alone).
-
-    ``{}`` lists the adoptable rows, each with the bundle its content key
-    opens from; ``{"row_key", "content_key"}`` reseals one under the group's
-    current secured layer and returns the record to sign; ``{"setting_id",
-    "signature"}`` stores it (the persona-signed private write)."""
+async def private_chain_migrate(request: Request):
+    """POST /api/vault/private-chain-migrate/{org} ``{"apply": bool}``: give
+    each live private row written before content entries existed its entry
+    in its group's chain, from this dashboard (whose member signed it).
+    ``apply`` false (the default) is the dry run: what would be written, and
+    every row this dashboard cannot migrate and why. Operator only."""
     if (denied := _guard(request)) is not None:
         return denied
+    from tools.dashboard.unlock_routes import _VAULT_CACHE, _agent_delegate
+
     org = request.path_params["org"]
-    body = await request.json()
-    if body == {}:
-        return JSONResponse(await asyncio.to_thread(_list_adoptable, org))
-    if not isinstance(body, dict):
-        return JSONResponse({"error": "body must be a JSON object"}, status_code=400)
-    if set(body) == {"row_key", "content_key"}:
-        try:
-            pending = await asyncio.to_thread(_prepare_adoption, org, str(body["row_key"]),
-                                              str(body["content_key"]))
-        except LookupError as exc:
-            return JSONResponse({"error": str(exc)}, status_code=404)
-        except settings_ops.SettingsSignerRefused as refused:
-            return _signer_refused_response(refused)
-        except (VaultError, ValueError, TypeError, KeyError) as exc:
-            return JSONResponse({"error": f"the row could not be opened: {exc}"},
-                                status_code=400)
-        _PERSONA_WRITES[pending.setting_id] = pending
-        return JSONResponse({"sign": pending.record, "setting_id": pending.setting_id},
-                            status_code=202)
-    if set(body) == {"setting_id", "signature"}:
-        pending = _PERSONA_WRITES.get(body["setting_id"])
-        if pending is None or pending.org != org or getattr(pending, "private", None) is None:
-            return JSONResponse({"error": "no adoption is waiting for this signature"},
-                                status_code=409)
-        del _PERSONA_WRITES[body["setting_id"]]
-        try:
-            setting_id = await asyncio.to_thread(settings_ops.commit_persona_write, pending,
-                                                 body["signature"])
-        except settings_ops.SettingsSignerRefused as refused:
-            return _signer_refused_response(refused)
-        return JSONResponse({"setting_id": setting_id}, status_code=201)
-    return JSONResponse({"error": "an adoption step carries {}, row_key and content_key, "
-                                  "or setting_id and signature"}, status_code=400)
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001 — an empty body is the dry run
+        body = {}
+    if not isinstance(body, dict) or set(body) - {"apply"} or not isinstance(body.get("apply", False), bool):
+        return JSONResponse({"error": "the body is {} or {\"apply\": true|false}"}, status_code=400)
+    view, cache = settings_ops.private_view(org), _VAULT_CACHE.get("cache")
+    if view is None or cache is None:
+        return JSONResponse({"error": _NO_PRIVATE_VIEW}, status_code=409)
+    author = _agent_delegate(org)
+    if author is None and body.get("apply"):
+        return JSONResponse({"error": "storage_delegate_unavailable"}, status_code=409)
+    plan = await asyncio.to_thread(view.chain_migration, cache, author,
+                                   apply=bool(body.get("apply")))
+    return JSONResponse(plan)
+
+
+# ── Private groups: the roster (auto-99oc2) ─────────────────────────────
 
 
 def group_roster(org: str) -> list:
@@ -1709,7 +1631,7 @@ async def org_audiences(request: Request):
 ROUTES = [
     Route("/api/orgs/{slug}/audiences", org_audiences, methods=["GET"]),
     Route("/api/vault/secured-layer", secured_layer_state, methods=["GET"]),
-    Route("/api/vault/private-adopt/{org}", private_adopt, methods=["POST"]),
+    Route("/api/vault/private-chain-migrate/{org}", private_chain_migrate, methods=["POST"]),
     Route("/api/vault/groups", vault_groups, methods=["GET"]),
     Route("/api/vault/secured-layer/{org}/generation", secured_layer_generation,
           methods=["POST"]),

@@ -83,6 +83,7 @@ counts, not a percentage of system security proved. See [MODEL.md](../../storage
 | fold.role_revoke | mutation | **GAP** |
 | group.add | mutation | **GAP** |
 | group.charter | mutation | **GAP** |
+| group.content | mutation | **GAP** |
 | group.remove | mutation | **GAP** |
 | link.mint_channel_key | mutation | **GAP** |
 | module.org_reachability_publish | mutation | **GAP** |
@@ -114,4 +115,4 @@ counts, not a percentage of system security proved. See [MODEL.md](../../storage
 | vault.mint_secured_layer | mutation | VaultOrgPolicyClass: member_root_reaches_every_generation<br>VaultOrgPolicyClass: subset_non_member_excluded |
 | vault.revoke_class_factor | mutation | VaultPolicyClass: revoked_factor_excluded_forward<br>VaultPolicyClass: revoked_factor_keeps_old |
 
-37 of 103 entries carry at least one model reference; 66 gaps.
+37 of 104 entries carry at least one model reference; 67 gaps.

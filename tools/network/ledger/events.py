@@ -609,6 +609,19 @@ def _v_group_record(p: dict) -> None:
         raise SchemaError(f"{p.get('type')}: {exc}") from None
 
 
+def _v_group_content(p: dict) -> None:
+    """A private group's content entry (auto-9wy3r.1): one row of the group,
+    named by the digest of its signed plaintext, and the key that signed it.
+    It lives only in a member's augmented ledger, never the organization's
+    (the store refuses it), and its authority is the fold's to judge: the
+    signer and the entry's author resolve to one group member at the entry's
+    own ancestry, and no removal of that member is concurrent with it."""
+    _require_fields(p, "group.content", frozenset({"group_id", "digest", "signer"}))
+    _require_hash(p["group_id"], "group.content.group_id")
+    _require_hash(p["digest"], "group.content.digest")
+    _require_key(p["signer"], "group.content.signer")
+
+
 #: The closed authority vocabulary (L8). Nothing else enters the ledger.
 EVENT_TYPES = {
     "genesis": _v_genesis,
@@ -627,6 +640,7 @@ EVENT_TYPES = {
     "group.charter": _v_group_record,
     "group.add": _v_group_record,
     "group.remove": _v_group_record,
+    "group.content": _v_group_content,
 }
 
 

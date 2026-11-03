@@ -5,9 +5,9 @@ item 4. A charter, add or remove of a PRIVATE group is planned on the
 member's augmented fold, signed in the member's browser with the parents
 the sign step hands out (the organization's heads and the group's), sealed
 into the envelope pool by the deposit route and validated against the
-member's view; the organization ledger never carries it. A removal adopts
-the departed signer's rows: audited ones by the dashboard, secured ones in
-the remover's browser through the private-adopt route.
+member's view; the organization ledger never carries it. A removal writes
+nothing but its event and the one new secured key; a departed member's
+earlier rows stay valid through their entries in the group's chain.
 
 Each member acts through their own dashboard (``LifecycleOrg``): the real
 deposit route, planner, decision validator, revoke route and the browser's
@@ -89,8 +89,12 @@ def _sign_step(frozen):
     return body["sign_group"]
 
 
-def _event(author, record, parents, org):
-    return make_event(author, groups.ledger_payload(record), parents, HLC(org.sim.next_ts(), 0))
+def _event(author, record, parents, org, floor=None):
+    """The signed event, past the sign step's HLC floor as the browser signs it."""
+    hlc = HLC(org.sim.next_ts(), 0)
+    if floor is not None and (floor[0], floor[1]) >= (hlc.ts, hlc.count):
+        hlc = HLC(floor[0], floor[1] + 1)
+    return make_event(author, groups.ledger_payload(record), parents, hlc)
 
 
 def _charter_frozen(admin, members, name="quokka-crew", description="the crew's keys"):
@@ -105,7 +109,7 @@ def _charter(org, admin, members, **named):
     signing = _sign_step(frozen)
     record = groups.create_charter(admin, frozen["name"], frozen["admins"], frozen["members"],
                                    (org.sim.next_ts(), 0), description=frozen["description"])
-    event = _event(admin, record, signing["parents"], org)
+    event = _event(admin, record, signing["parents"], org, signing.get("hlc_floor"))
     status, body = _deposit(frozen, {"event": event.to_json().decode()})
     assert status == 201, body
     return frozen, record, body["event_id"]
@@ -118,10 +122,11 @@ def _change_frozen(charter, op, subject):
 
 def _change(org, author, charter, op, subject, *, parents=None):
     frozen = _change_frozen(charter, op, subject)
-    parents = _sign_step(frozen)["parents"] if parents is None else parents
+    signing = _sign_step(frozen)
+    parents = signing["parents"] if parents is None else parents
     record = groups.make_group_event(author, charter, op, subject.public_hex,
                                      (org.sim.next_ts(), 0))
-    event = _event(author, record, parents, org)
+    event = _event(author, record, parents, org, signing.get("hlc_floor"))
     status, body = _deposit(frozen, {"event": event.to_json().decode()})
     return frozen, status, body
 
@@ -183,8 +188,9 @@ def test_the_sign_step_hands_out_the_org_and_group_heads(org):
 
 def test_an_add_then_a_remove_of_a_private_group(org):
     """T2: an add is sealed into the pool and provisions the newcomer (they
-    open the group's rows); a remove adopts the audited rows its subject
-    signed that this dashboard accepted before. The ledger never changes."""
+    open the group's rows); a remove writes nothing else, and the row its
+    subject wrote while a member stays valid as written. The ledger never
+    changes."""
     a, b = org.admit(), org.admit()
     _as(org, a)
     _frozen, charter, _ = _charter(org, a, [a])
@@ -207,9 +213,8 @@ def test_an_add_then_a_remove_of_a_private_group(org):
     assert _grant(frozen, body["event_id"])["op"] == "remove"
     live = org.view.get(org.cache, ORG_VAULT_AUDITED_SET_ID, "by-b")
     assert live is not None and live.value()["value"] == "b-1"
-    assert live.signing_key == org.principals[a.public_hex]["delegate"].public_hex
+    assert live.signing_key == org.principals[b.public_hex]["delegate"].public_hex
     assert org.reads_group(a, "by-b") == "b-1"
-    assert org.reads_group(b, "by-b") is None
     assert _ledger_ids() == ledger
 
 
@@ -252,7 +257,7 @@ def test_an_event_that_is_not_the_frozen_request_is_refused(org):
     signing = _sign_step(frozen)
     record = groups.make_group_event(a, charter, "add", c.public_hex, (org.sim.next_ts(), 0))
     pool = _pool_count()
-    status, _body = _deposit(frozen, {"event": _event(a, record, signing["parents"], org)
+    status, _body = _deposit(frozen, {"event": _event(a, record, signing["parents"], org, signing.get("hlc_floor"))
                                       .to_json().decode()})
     assert status == 400
     assert _pool_count() == pool
@@ -393,58 +398,12 @@ def test_the_browser_signs_a_private_event_at_the_handed_out_parents(org):
     assert body["event_id"] in org.view.events
 
 
-# ── removal adopts ───────────────────────────────────────────────────────
+# ── a removed member's forged generation (auto-9wy3r.1) ──────────────────
 
 
-def _revoke(org, persona):
-    """The organization removes *persona* through the real revoke route."""
-    from starlette.applications import Starlette
-    from starlette.testclient import TestClient
-
-    from tools.dashboard import membership_checkpoint
-
-    mp = org._monkeypatch
-    mp.setattr(network_routes, "_mock_mode", lambda: False)
-    mp.setattr(network_routes, "resolve_scoped_org", lambda o, request=None: (o, None))
-    mp.setattr(membership_checkpoint, "publish_after_membership_change", lambda slug: None)
-    with LedgerStore(org_ledger_db_path(ORG)) as store:
-        event = make_event(org.sim.root, {"type": "revoke",
-                                          "target_event": org.claims[persona.public_hex]},
-                           list(store.heads()), HLC(org.sim.next_ts(), 0))
-    # The harness's views fold the simulated ledger: it holds the revoke as
-    # the store will, so the route's adoption sees the removal.
-    org.sim.ledger.add(event)
-    response = TestClient(Starlette(routes=network_routes.ROUTES)).post(
-        "/api/network/ledger/revoke", json={"org": ORG, "event": event.to_json().decode()})
-    assert response.status_code == 200, response.text
-
-
-def test_an_organization_removal_adopts_what_the_remover_accepted_before(org):
-    """T8: after the revoke route, the removed member's audited row this
-    dashboard had accepted is resealed by its delegate; one it first sees
-    together with the removal is not."""
-    a, b = org.admit(), org.admit()
-    _as(org, a)
-    _frozen, charter, _ = _charter(org, a, [a, b])
-    _as(org, b)
-    org.write_audited("seen", "s-1", group=charter.group_id)
-    _as(org, a)
-    assert org.view.get(org.cache, ORG_VAULT_AUDITED_SET_ID, "seen") is not None
-    _as(org, b)
-    org.write_audited("unseen", "u-1", group=charter.group_id)
-    _as(org, a)
-
-    _revoke(org, b)
-
-    adopted = org.view.get(org.cache, ORG_VAULT_AUDITED_SET_ID, "seen")
-    assert adopted is not None and adopted.value()["value"] == "s-1"
-    assert adopted.signing_key == org.principals[a.public_hex]["delegate"].public_hex
-    assert org.view.get(org.cache, ORG_VAULT_AUDITED_SET_ID, "unseen") is None
-
-
-def _adopt_route(org, body):
+def _generation_route(org, body):
     request = urllib.request.Request(
-        f"{org.base}/api/vault/private-adopt/{ORG}", data=json.dumps(body).encode(),
+        f"{org.base}/api/vault/secured-layer/{ORG}/generation", data=json.dumps(body).encode(),
         headers={"Content-Type": "application/json"}, method="POST")
     try:
         with urllib.request.urlopen(request, timeout=30) as response:
@@ -454,53 +413,75 @@ def _adopt_route(org, body):
 
 
 @needs_node
-def test_a_departed_members_secured_row_is_adopted_in_the_browser(org):
-    """T9: after a private group remove, the remover's browser cycles the
-    group's secured layer and reseals the departed member's secured row it
-    accepted before: live again, signed by the adopter's persona, under the
-    new generation. A row never accepted here is not offered and is refused
-    by key; a wrong content key writes nothing."""
+def test_a_removed_members_far_future_generation_is_never_current(org):
+    """B, removed from the group but still in the organization, has its
+    browser mint a generation of the group's secured layer with its own
+    sealing key, dated far in the future, citing the history before its
+    removal, and stores it through its own dashboard (whose view never opens
+    the removal). It is not the current generation at any member, and the
+    next secured secret is not sealed to it."""
+    from tools.network.settingskit.envelope import sign_record
+    from tools.network.storagekit import private_envelope as pe
+    from tools.vault import org_secured_layer as layer
+
     a, b = org.admit(), org.admit()
     _as(org, a)
     _frozen, charter, _ = _charter(org, a, [a, b])
-    group = charter.group_id
-    org.ensure_generation(group)
-    _as(org, b)
-    org.write_secured("okapi-key", "okapi-value", group=group)
-    _as(org, a)
-    assert org.view.get(org.cache, ORG_VAULT_SECURED_SET_ID, "okapi-key") is not None
-    _as(org, b)
-    org.write_secured("never-seen", "n-1", group=group)
-    _as(org, a)
-    unseen_key = next(r.row_key for r in org.view.rows(org.cache)
-                      if r.key == "never-seen")
-
+    gid = charter.group_id
+    org.ensure_generation(gid)                          # A's browser mints generation 1 {A, B}
+    first = org._generations()[gid][-1][2]
     _frozen, status, body = _change(org, a, charter, "remove", b)
     assert status == 201, body
-    assert org._browser("cycle", audienceId=group) is not None
-    newest = org.newest_generation(group)
-    assert b.public_hex not in org.wraps(group)
+    org._browser("cycle", audienceId=gid)               # the removal's one new key, {A}
 
-    status, listed = _adopt_route(org, {})
-    assert status == 200, listed
-    [row] = listed["rows"]
-    assert row["group_id"] == group and row["row_key"] != unseen_key
-    pool = _pool_count()
-    status, body = _adopt_route(org, {"row_key": row["row_key"], "content_key": "00" * 32})
-    assert status == 400, body
-    status, body = _adopt_route(org, {"row_key": unseen_key, "content_key": "00" * 32})
-    assert status == 404, body
-    assert _pool_count() == pool
+    _as(org, b)
+    attacker_key = pe.X25519PrivateKey.generate().public_key().public_bytes_raw().hex()
+    forged = {**{k: v for k, v in first.items() if k not in ("class_id", "gen_id")},
+              "class_id": gid, "gen_id": "f0" * 16, "sealing_public_key": attacker_key,
+              "minted_at": "2999-01-01T00:00:00Z"}
+    status, prepared = _generation_route(org, {"record": forged})
+    assert status == 202, prepared
+    status, stored = _generation_route(org, {"setting_id": prepared["setting_id"],
+                                             "signature": sign_record(b, prepared["sign"])})
+    assert status == 201, stored
 
-    assert org._browser("adopt") == 1
-    live = org.view.get(org.cache, ORG_VAULT_SECURED_SET_ID, "okapi-key")
-    assert live.signing_key == a.public_hex
-    sealed, _body = live.value()
-    assert sealed.sealed_cek["gen_id"] == newest
-    assert org.reads_group(a, "okapi-key", secured=True) == "okapi-value"
-    assert org.view.get(org.cache, ORG_VAULT_SECURED_SET_ID, "never-seen") is None
-    assert _adopt_route(org, {})[1]["rows"] == []
-    assert org.custody_violations() == []
+    _as(org, a)
+    current = layer.current_class(ORG, gid, view=org.view).generations[-1]
+    assert current.sealing_public_key != attacker_key
+    org.write_secured("after", "s3cret", group=gid)
+    sealed = org.view.get(org.cache, ORG_VAULT_SECURED_SET_ID, "after")
+    assert sealed is not None
+    assert attacker_key not in json.dumps(sealed.payload) and "f0" * 16 not in json.dumps(sealed.payload)
+
+
+@needs_node
+def test_a_legacy_generation_is_current_again_once_migrated(org, monkeypatch):
+    """A generation stored before content entries existed is no generation
+    until its signer's dashboard migrates it; the dry run names it."""
+    from tools.vault import org_secured_layer as layer
+    from tools.vault import private_domain
+
+    a, b = org.admit(), org.admit()
+    _as(org, a)
+    _frozen, charter, _ = _charter(org, a, [a, b])
+    gid = charter.group_id
+
+    def legacy_generation(self, class_id, record, signature, author):
+        return self.emit(class_id, [(private_domain.pe.CLASS_GENERATION,
+                                     private_domain.class_generation_body(record, signature))],
+                         author, self.seams())
+    with monkeypatch.context() as before:
+        before.setattr(private_domain.PrivateView, "publish_generation", legacy_generation)
+        org.ensure_generation(gid)
+    org.view.refresh()
+    assert layer.current_class(ORG, gid, view=org.view) is None
+
+    delegate = org.principals[a.public_hex]["delegate"]
+    dry = org.view.chain_migration(org.cache, delegate)
+    assert [(r["kind"], r["action"]) for r in dry["rows"]] == [("generation", "write")]
+    assert layer.current_class(ORG, gid, view=org.view) is None, "the dry run writes nothing"
+    org.view.chain_migration(org.cache, delegate, apply=True)
+    assert layer.current_class(ORG, gid, view=org.view) is not None
 
 
 # ── the manager's roster ─────────────────────────────────────────────────
@@ -556,7 +537,7 @@ def test_a_repeated_deposit_is_checked_again_not_taken_as_success(org):
     frozen = _change_frozen(charter, "add", b)
     signing = _sign_step(frozen)
     record = groups.make_group_event(a, charter, "add", b.public_hex, (org.sim.next_ts(), 0))
-    sealed = _event(a, record, signing["parents"], org).to_json().decode()
+    sealed = _event(a, record, signing["parents"], org, signing.get("hlc_floor")).to_json().decode()
     status, body = _deposit(frozen, {"event": sealed})
     assert status == 201, body
     pool = _pool_count()
@@ -564,48 +545,6 @@ def test_a_repeated_deposit_is_checked_again_not_taken_as_success(org):
     status, body = _deposit(frozen, {"event": sealed})
     assert status == 409, body
     assert _pool_count() == pool
-
-
-class _AdoptionFailed(Exception):
-    pass
-
-
-def _failing_adoption(monkeypatch):
-    def adopt(slug):
-        raise _AdoptionFailed(f"adopting {slug} failed")
-    monkeypatch.setattr(unlock_routes, "adopt_private_rows", adopt)
-
-
-def test_a_failed_adoption_after_a_private_group_remove_is_an_error(org, monkeypatch):
-    a, b = org.admit(), org.admit()
-    _as(org, a)
-    _frozen, charter, _ = _charter(org, a, [a, b])
-    _failing_adoption(monkeypatch)
-    with pytest.raises(_AdoptionFailed):
-        _change(org, a, charter, "remove", b)
-
-
-def test_a_failed_adoption_after_an_organization_revoke_is_an_error(org, monkeypatch):
-    a, b = org.admit(), org.admit()
-    _as(org, a)
-    _failing_adoption(monkeypatch)
-    with pytest.raises(_AdoptionFailed):
-        _revoke(org, b)
-
-
-def test_an_adoptable_row_whose_bundle_cannot_be_built_fails_the_listing(org, monkeypatch):
-    """A row the dashboard must offer for adoption is never silently left
-    out: the listing fails with the bundle's error."""
-    from tools.vault.errors import VaultError
-
-    row = SimpleNamespace(row_key="r1", group_id="9" * 64)
-    monkeypatch.setattr(vault_routes, "_adoptable_secured", lambda slug: [row])
-
-    def bundle(slug, adoptable):
-        raise VaultError("its generation is gone")
-    monkeypatch.setattr(vault_routes, "_adopt_bundle", bundle)
-    with pytest.raises(VaultError, match="generation is gone"):
-        vault_routes._list_adoptable(ORG)
 
 
 def test_a_failed_approver_lookup_fails_the_group_review(org, monkeypatch):

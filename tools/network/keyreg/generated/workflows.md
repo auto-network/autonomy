@@ -49,6 +49,7 @@ See the [reading guide](../GUIDE.md) and [key register](key-register.md).
 - [fold.role_revoke](#workflow-fold-role_revoke)
 - [group.add](#workflow-group-add)
 - [group.charter](#workflow-group-charter)
+- [group.content](#workflow-group-content)
 - [group.remove](#workflow-group-remove)
 - [link.mint_channel_key](#workflow-link-mint_channel_key)
 - [module.org_reachability_publish](#workflow-module-org_reachability_publish)
@@ -1033,6 +1034,34 @@ Provisions the newcomer's CapabilityGrants to the group's current storage genera
 **Crib:** §7, §18
 
 Creates a secret group: an audience whose membership is replay_group(group events) ∩ roster (FoldState.group_members) and whose content lives in its own storage domain (group_content_domain_id), which key control accepts (storagekit.groups.audience_for_domain). The group id is the signed charter's record id, so an edited copy is another, empty group; a group is live if any event carrying its charter is. A charter or group event whose author's membership is revoked concurrently has no effect. Signing in the admin's browser is auto-bwfsh (graph://52d41773-fb9 §5.2, §7.1, §7.2 flow 9). Helpers: storagekit.groups.record_from_ledger_payload, verify_charter.
+
+<a id="workflow-group-content"></a>
+## group.content
+
+**Status:** built
+
+**Authority:** agent_delegate_signing_key
+
+**Preconditions**
+
+- The group is chartered in the entry's causal ancestry.
+- The row's signer (payload.signer) and the entry's author both resolve, through the delegation edges at the entry's ancestry, to the same current member of the group there.
+
+**Writes**
+
+- private group log event group.content naming one row (content or secured-layer generation) by its digest and signer
+- sealed into the envelope pool; never the organization ledger
+
+**Refusals**
+
+- group-unknown-charter
+- group-content-not-member
+
+**Source:** `tools/network/ledger/fold.py:_h_group_content` (fold)
+
+**Crib:** §7, §16
+
+A row of a private group counts only through its entry (auto-9wy3r.1). An entry stops counting when a removal of its member from the group (a group.remove) or from the organization (a revoke) is concurrent with it, so a removed member's later write is refused whether it cites the removal or branches beside it, and every entry the removal descends from stays valid with nothing rewritten. The causally newest counted revision of a name wins, and the current secured-layer generation of a private group is the causal maximum of its counted generations; no timestamp decides either.
 
 <a id="workflow-group-remove"></a>
 ## group.remove

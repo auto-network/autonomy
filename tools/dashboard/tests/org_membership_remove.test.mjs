@@ -77,7 +77,6 @@ async function setup(t, { view = VIEW(), removal = { orphans_if_removed: false }
     ledgerModules: [ledgerEvent, primitives],
     securedLayer: {
       cycleAudience: args => { events.push(['cycle', args.audienceId, args.org, args.seed[0]]); return { gen_id: 'g', generation: 2 }; },
-      adoptSecuredRows: args => { events.push(['adopt', args.org, args.seed[0]]); return 1; },
     },
   };
   window.fetch = async (url, options = {}) => {
@@ -210,26 +209,12 @@ test('one unlock signs the revoke of the claim, then cycles with the same open r
   const cycles = events.filter(e => e[0] === 'cycle').map(plain);
   assert.deepEqual(cycles, [['cycle', GENESIS, 'boatlore', 7], ['cycle', '11'.repeat(32), 'boatlore', 7]],
     'exactly the audiences with a generation that held both the remover and Sam, in the same unlock');
-  // Then Sam's secured rows in the remover's private groups are adopted under
-  // the cycled layers, with the same open root (auto-99oc2).
-  assert.deepEqual(events.filter(e => e[0] === 'adopt').map(plain), [['adopt', 'boatlore', 7]]);
-  assert.ok(events.findIndex(e => e[0] === 'adopt') > events.findLastIndex(e => e[0] === 'cycle'));
   assert.ok(opened.seed === null || opened.seed.every(byte => byte === 0), 'the root is zeroed after');
 
   dialog.onClose();
   await until(() => root.querySelector('[data-testid="member-removed"]'));
   assert.equal(root.querySelector('[data-testid="member-removed"] p').textContent, 'Sam was removed from Boatlore.');
   assert.deepEqual(plain(settings.at(-1)), ['end']);
-});
-
-test('a failed adoption after the revoke is the removal\'s error, not a silent success (auto-99oc2)', async (t) => {
-  const root = await setup(t);
-  window.AutonomyMembershipTestHooks.securedLayer.adoptSecuredRows = () => { throw new Error('adoption refused'); };
-  await review(root);
-  await dialog.authorize({});
-  await assert.rejects(dialog.execute(), /adoption refused/);
-  assert.equal(posted().length, 1, 'the revoke itself was signed and posted');
-  assert.ok(opened.seed === null || opened.seed.every(byte => byte === 0), 'the root is zeroed after');
 });
 
 test('no reason given sends a revoke without one', async (t) => {
@@ -293,7 +278,6 @@ test('a failed cycle of one audience does not stop the next: the next audience g
         payload: body.record, signed_at: 1, signing_key: signer, witness: null } });
     }
     if (url === '/api/vault/secured-layer/boatlore/generation') { stored.push(body.setting_id); return reply(200, { setting_id: body.setting_id }); }
-    if (url === '/api/vault/private-adopt/boatlore') return reply(200, { genesis_id: GENESIS, rows: [] });
     throw new Error('Unexpected request ' + url);
   };
   const root = await setup(t, { securedLayerState: state });
@@ -307,8 +291,7 @@ test('a failed cycle of one audience does not stop the next: the next audience g
 
 test('once the revoke is accepted the removal succeeded, even if the cycle step fails', async (t) => {
   const root = await setup(t);
-  window.AutonomyMembershipTestHooks.securedLayer = { cycleAudience: () => { events.push(['cycle']); throw new Error('cycle broke'); },
-    adoptSecuredRows: () => 0 };
+  window.AutonomyMembershipTestHooks.securedLayer = { cycleAudience: () => { events.push(['cycle']); throw new Error('cycle broke'); } };
   await review(root);
   await dialog.authorize({});
   const outcome = await dialog.execute();

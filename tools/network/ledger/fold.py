@@ -120,6 +120,9 @@ R_GROUP_AUTHOR_NOT_MEMBER = "group-author-not-member"
 R_GROUP_ADMIN_NOT_MEMBER = "group-admin-not-member"
 R_GROUP_UNKNOWN_CHARTER = "group-unknown-charter"
 R_GROUP_UNAUTHORIZED = "group-unauthorized"
+#: A content entry whose signer or author is not one group member at the
+#: entry's own ancestry (auto-9wy3r.1).
+R_GROUP_CONTENT_NOT_MEMBER = "group-content-not-member"
 #: A public charter: residue of the retired public placement
 #: (graph://912cc9da-fb3 §2g), kept on the ledger and inert in the fold.
 R_GROUP_PUBLIC_RETIRED = "group-public-placement-retired"
@@ -374,6 +377,9 @@ class FoldState:
         #: Chartered secret groups by group id (graph://52d41773-fb9 §7.1).
         self.groups: Dict[str, GroupView] = folder.groups_at(ctx, self.loss_heads)
         self.delegation_parents: Dict[str, tuple] = folder.delegation_parents_at(ctx)
+        #: Private-group content entries in effect here (auto-9wy3r.1):
+        #: event id -> (group id, digest, signer, member key).
+        self.group_contents: Dict[str, tuple] = folder.group_contents_at(ctx)
 
         # Backward key resolution (auto-7c7po): every key a persona has ever
         # validly held, from the rekey continuity chain the folder already
@@ -470,6 +476,10 @@ class FoldState:
     def may_revoke_member(self, author: str, claim_id: str) -> bool:
         """The fold's own revoke rule for a member's claim, at this state."""
         return self._folder.may_revoke_member(author, claim_id, self._folder.ctx)
+
+    def precedes(self, earlier: str, later: str) -> bool:
+        """Whether event *earlier* is a causal ancestor of event *later*."""
+        return earlier in self._folder.anc.get(later, frozenset())
 
     def group_members(self, group_id: str) -> frozenset:
         """A group's effective membership: ``replay_group`` ∩ the roster."""
@@ -574,6 +584,9 @@ class _Folder:
         self.checkpoint_ids: List[str] = []
         self.group_charters: Dict[str, object] = {}
         self.group_events: Dict[str, object] = {}
+        #: Valid private-group content entries: event id -> (group id,
+        #: digest, signer, the member key both signer and author resolve to).
+        self.group_contents: Dict[str, tuple] = {}
 
         self._ttl_present = False
         # Single-use grant nonces (auto-le0kg v2): one ADMITTED delegate
@@ -1301,6 +1314,49 @@ class _Folder:
         self.group_events[event.event_id] = record
         return None
 
+    def _h_group_content(self, event, ctx) -> Optional[str]:
+        """A private group's content entry (auto-9wy3r.1). Valid when its
+        group is chartered in *ctx* and the row's signer and the entry's
+        author both resolve, through the delegation edges at *ctx*, to the
+        same current member of the group there. Whether it is still in
+        effect at a later frontier is :meth:`_content_alive`'s."""
+        p = event.payload
+        groups = _groups()
+        view = self.groups_at(ctx, ()).get(p["group_id"])
+        if view is None:
+            return R_GROUP_UNKNOWN_CHARTER
+        members = groups.replay_group(view.charter, view.events) & self._member_keys_at(ctx)
+        parents = self.delegation_parents_at(ctx)
+        member = _resolve_member(p["signer"], members, parents)
+        if member is None or _resolve_member(event.author_key, members, parents) != member:
+            return R_GROUP_CONTENT_NOT_MEMBER
+        self.group_contents[event.event_id] = (p["group_id"], p["digest"], p["signer"], member)
+        return None
+
+    def _content_alive(self, eid: str, view: frozenset) -> bool:
+        """A content entry loses to a removal of its member concurrent with
+        it: an organization revocation ending the membership (the existing
+        revoke-beats-concurrent rule), or a valid ``group.remove`` of that
+        member from the entry's group. An entry citing the removal was
+        already refused (not a member at its ancestry); an entry beside it is
+        refused here. An entry the removal cites stays in effect."""
+        group_id, _digest, _signer, member = self.group_contents[eid]
+        if not self._group_record_alive(eid, member, view):
+            return False
+        for rid in view:
+            record = self.group_events.get(rid)
+            if (record is None or record.op != "remove" or record.subject != member
+                    or record.charter_id != group_id or not self.valid.get(rid)):
+                continue
+            if rid not in self.anc[eid] and eid not in self.anc[rid]:
+                return False
+        return True
+
+    def group_contents_at(self, ctx: frozenset) -> Dict[str, tuple]:
+        """The content entries in effect at *ctx*."""
+        return {eid: entry for eid, entry in sorted(self.group_contents.items())
+                if eid in ctx and self._content_alive(eid, ctx)}
+
     def _group_record_alive(self, eid: str, author: str, view: frozenset) -> bool:
         """A group event loses a race with a revocation concurrent with it that
         ends its author's membership (revoke beats concurrent grant, L3): an
@@ -1843,6 +1899,24 @@ class _Folder:
                 if not any(c in self.anc[o] for o in candidates if o != c)
             )
         )
+
+
+def _resolve_member(key: str, members, parents: Dict[str, tuple]) -> Optional[str]:
+    """*key* itself when it is a member key, else the first member key its
+    delegation edges reach (breadth-first, cycle-guarded), else None: the
+    same walk storage acceptance does (``acceptance.resolve_member_key``)."""
+    if key in members:
+        return key
+    seen, frontier = {key}, [key]
+    while frontier:
+        current = frontier.pop(0)
+        for parent in parents.get(current, ()):
+            if parent in members:
+                return parent
+            if parent not in seen:
+                seen.add(parent)
+                frontier.append(parent)
+    return None
 
 
 def _groups():

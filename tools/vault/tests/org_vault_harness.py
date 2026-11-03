@@ -212,18 +212,8 @@ class LifecycleOrg(World):
         self.random_seen: list = []          # every 32-byte value the browser drew
         self.bodies: list = []               # every request body the routes received
         self._monkeypatch = monkeypatch
-        # Each member's dashboard runs on its own machine: its record of the
-        # private rows it accepted (adopt-by-reseal, §2c) is its own.
         self._tmp = tmp_path
         self._machine = "founder"
-        from tools.vault import private_domain as _private
-
-        def accepted_conn():
-            conn = _sqlite3.connect(tmp_path / f"machine-{self._machine}.db")
-            conn.execute("CREATE TABLE IF NOT EXISTS private_accepted (row_key TEXT PRIMARY KEY)")
-            return conn
-
-        monkeypatch.setattr(_private, "_accepted_conn", accepted_conn)
         self.founder = self._found(org_uuid)
         self.sim.role_define(self.sim.root, "member", scope_set=[*self.scopes, "link:publish"],
                              requires="self")
@@ -354,8 +344,14 @@ class LifecycleOrg(World):
         events = self.view.events.values()
         cited = {p for e in events for p in e.parents}
         group_heads = {e.event_id for e in events if e.event_id not in cited}
-        event = make_event(author, _groups.ledger_payload(record),
-                           set(self.sim.ledger.heads()) | group_heads, HLC(self.sim.next_ts()))
+        parents = set(self.sim.ledger.heads()) | group_heads
+        # Past every parent's HLC, as a ledger event must be (content entries
+        # carry their writer's clock).
+        newest = max((self.view.events[p].hlc if p in self.view.events
+                      else self.sim.ledger.get(p).hlc for p in parents),
+                     key=lambda h: (h.ts, h.count), default=HLC(0))
+        event = make_event(author, _groups.ledger_payload(record), parents,
+                           newest.tick(self.sim.next_ts()))
         self.view.emit_event(event, self._author)
 
     def write_group(self, tier, key, value, group):
@@ -1052,7 +1048,7 @@ def review_tokens(org: LifecycleOrg, member, group: str, *, workspaces=(), secre
     *personas* with their organization KEM key ids and class recipients
     (``private_group_review`` token kinds)."""
     from tools.network.storagekit.groups import group_content_domain_id
-    from tools.vault.private_domain import record_from_ledger_payload
+    from tools.network.storagekit.private_log import event_group_id
 
     org.act_as(member)
     view = org.view
@@ -1061,7 +1057,7 @@ def review_tokens(org: LifecycleOrg, member, group: str, *, workspaces=(), secre
     charter = frontier.groups[group].charter
     domain = group_content_domain_id(org.gen, group)
     own = [eid for eid, e in view.events.items()
-           if record_from_ledger_payload(e.payload).charter_id == group]
+           if event_group_id(e) == group]
     states = [sid for sid, d in view.key_control.states.items() if d.domain_id == domain]
     objects = {x for pair in view._content_rows.values() for x in pair}
     epochs = {eid for reader in view.readers.values() for eid in reader.statements}

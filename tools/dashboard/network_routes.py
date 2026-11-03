@@ -1713,12 +1713,6 @@ async def post_ledger_revoke(request: Request) -> JSONResponse:
     if isinstance(outcome, JSONResponse):
         return outcome
     revoke_id = outcome
-    # The departed member's private-group rows this dashboard accepted before
-    # are adopted now, not only at the next sign-in (graph://912cc9da-fb3
-    # §2c, auto-99oc2).
-    from tools.dashboard.unlock_routes import adopt_private_rows
-
-    await asyncio.to_thread(adopt_private_rows, requested_org)
     from tools.dashboard import membership_checkpoint as cp
     checkpoint = await asyncio.to_thread(cp.publish_after_membership_change, requested_org)
     return JSONResponse({"ok": True, "revoke_id": revoke_id, "checkpoint": checkpoint})
