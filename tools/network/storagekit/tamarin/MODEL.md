@@ -47,6 +47,9 @@ against.
 | `VaultPrivateRowDeletionNoSalt.spthy` | model 16 calibration C: **sk_s derived without the row salt** | `deletion_authentic` (and both forward lemmas) falsified |
 | `VaultPrivateRowDeletionUnlink.spthy` | model 16 privacy pair (diff mode): deletion locks of two rows do not reveal a shared epoch | equivalence verified |
 | `VaultPrivateRowDeletionUnlinkNoSalt.spthy` | model 16 privacy calibration: **no salt** | equivalence falsified |
+| `VaultPrivateGroupRewrite.spthy` | model 17 green: removal from a private group rewrites the group (operator ruling 2026-11-03; design only) | all lemmas verified |
+| `VaultPrivateGroupRewriteNoRewrite.spthy` | model 17 calibration A: **removal writes only the new epoch; old rows stay live** | `rewritten_rows_beyond_removed` falsified |
+| `VaultPrivateGroupRewriteOldLock.spthy` | model 17 calibration B: **rows re-sealed under the new key, locks from the old deletion root** | `rewritten_rows_beyond_removed` falsified |
 | `VaultRootRotation.spthy` | model 9 green: personal-root rotation dual authority (bead auto-lythl) | all lemmas verified |
 | `VaultRootRotationNoCosign.spthy` | model 9 calibration A: **recovery co-signature check deleted** | `thief_cannot_rotate` falsified, rest verified |
 | `VaultRootRotationNoDeclaredPk.spthy` | model 9 calibration B: **recovery pk read from In() not the pinned declaration** | `thief_cannot_rotate` falsified, rest verified |
@@ -1384,4 +1387,63 @@ Abstraction register:
    only a row it stores.
 5. **Bounded scenario**: one group, two epochs, one removal; rows, signs,
    receivers and reveals repeat.
+
+## Model 17 — removal rewrites a private group (`VaultPrivateGroupRewrite.spthy`)
+
+Operator ruling 2026-11-03, relayed by the vault coordinator
+(host-1020-220308): a member removed from a private group who stays in the
+organization must lose the authority to delete the group's rows, not the
+ciphertext they already hold. The removal therefore rewrites the group:
+a new epoch key and deletion root sealed only to the remaining members;
+every live row re-sealed under the new epoch with a fresh row key and a
+new lock; every old row deleted with its old lock once its copy exists.
+Design of record graph://912cc9da-fb3 §2(i), decision graph://cf0d6b23-7ee; design only.
+
+The model is model 16 with two rules added and content recorded on rows:
+
+| Rule | Mechanism |
+|---|---|
+| `Rewrite_Row` | after the removal, a holder of R_e1 and R_e2 re-seals one live e1 row under e2: fresh row key s2, the same plaintext (so the same signed record, entry and digest), lock pk(rowseed(droot(R_e2), s2)) |
+| `Rewrite_Delete_Old` | the old row's tombstone, signed with its old lock, only after its copy exists |
+| `Member_Read` | a member reads a content row of an epoch it holds |
+
+Both rules repeat without bound: the rewrite is a reconciliation any holder
+of both keys may run again, which is how a ceremony that stops halfway, or
+an offline member's late row under the old epoch, is finished.
+
+Proved (green, 7/7, about 64 s):
+- **`executable_rewrite`** (exists-trace): A writes m under e1; C removed;
+  the row is copied under e2 and the old row deleted at a receiver; B reads
+  m from the copy. No compromise.
+- **`rewritten_rows_beyond_removed`** (MAIN): every row the removal leaves
+  holding live content is deleted on any replica only by A's or B's
+  signature, their machines falling, or e2's deletion material (or that
+  row's key) handed out — never by C, with every key C ever held, the
+  outsider E and the whole pool.
+- **`delete_after_copy`**, **`copy_is_same_content`**: contract checks of
+  the two rules (stated, not derived).
+- **`roster_key_one_way`** (`[reuse]`): model 16's, here e2's key reaches
+  only A or B.
+- **`removed_member_keeps_old_content`** (exists-trace, deliberately): C
+  still knows what it was granted — the ruling's "not expected to revoke
+  the old cipher text".
+- **`removed_member_deletes_stale_copy_only`** (exists-trace,
+  deliberately): until the rewriter's tombstone arrives, C can delete the
+  OLD row at a replica after its copy exists; the copy survives.
+
+| Calibration | Changed | Falsified (trace length) |
+|---|---|---|
+| `…NoRewrite` | removal writes only the new epoch and its record; each e1 row stays the live row (`Keep_Row`) | `rewritten_rows_beyond_removed` (10: C's own e1 key deletes A's row). The exists-trace lemmas about a copy have no trace — no copy exists |
+| `…OldLock` | copies sealed under R_e2 but locked from D_e1 | `rewritten_rows_beyond_removed` (14: C deletes the copy) |
+
+What it does not state, plainly. Completeness — that every live row is
+eventually rewritten — is a liveness property trace lemmas cannot state;
+the MAIN lemma covers every row the rewrite leaves live, and the
+reconciliation rule (any member re-seals any live row it finds under a
+stale epoch) is what makes the set complete, to be tested at L2. Rows of
+kinds other than content (events, key control, class generations) share
+the content row's mechanism and are not modelled separately; grants and
+bridges carry no lock in models 16 and 17. Content validity after the
+rewrite (a copy keeps its chain entry because its digest is unchanged) is
+graph://bcb3e06d-a57's rule, not modelled here.
 

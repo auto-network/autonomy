@@ -53,6 +53,7 @@ See the [reading guide](../GUIDE.md) and [key register](key-register.md).
 - [group.delete](#workflow-group-delete)
 - [group.delete_row](#workflow-group-delete_row)
 - [group.remove](#workflow-group-remove)
+- [group.rewrite](#workflow-group-rewrite)
 - [link.mint_channel_key](#workflow-link-mint_channel_key)
 - [module.org_reachability_publish](#workflow-module-org_reachability_publish)
 - [passkey.enroll](#workflow-passkey-enroll)
@@ -1139,7 +1140,30 @@ Operator's mechanism (2026-11-03), design only. A row and its group.content entr
 
 **Crib:** §7, §16, §18
 
-A contraction of the group's storage domain: the group's loss heads are the organization's plus its valid removals, maximal under ancestry (projections.build_loss_heads with the group's domain), so the next write to the group mints a new storage generation granted only to the remaining members. The secured layer shows cycle pending until vault.cycle_secured_layer runs. Future-only: the removed member keeps every revision sealed before. Leaving the organization (the ledger revoke) removes a person from every group with no group event.
+A contraction of the group's storage domain: the group's loss heads are the organization's plus its valid removals, maximal under ancestry (projections.build_loss_heads with the group's domain), so the next write to the group mints a new storage generation granted only to the remaining members. The secured layer shows cycle pending until vault.cycle_secured_layer runs. Future-only: the removed member keeps every revision sealed before. For a private group whose removed member stays in the organization, the removal also triggers group.rewrite (designed): every live row re-sealed under the new epoch and the old rows deleted, so the removed member can delete no stored row. Leaving the organization (the ledger revoke) removes a person from every group with no group event and no rewrite.
+
+<a id="workflow-group-rewrite"></a>
+## group.rewrite
+
+**Status:** designed
+
+**Authority:** private_group_roster_key, pool_row_deletion_signing_key
+
+**Preconditions**
+
+- A row of the group lies under a stale epoch - one whose recipients include someone removed from the group who is still an organization member.
+- The rewriter is a current manager or member of the group, holding the current epoch's key and, through the bridges, every earlier one.
+
+**Writes**
+
+- every log event, key-control row, class generation (in pool order) and live content revision of the group re-sealed byte for byte under the current epoch, each with a fresh row key and a lock from that epoch's deletion root
+- then one group.delete_row tombstone per row under every earlier epoch, each with its own lock, once its copy is in the rewriter's store
+
+**Source:** `tools/network/storagekit/tamarin/VaultPrivateGroupRewrite.spthy:Rewrite_Row` (module-op)
+
+**Crib:** §3, §7
+
+Operator ruling 2026-11-03: a removal from a private group (member stays in the organization) revokes the authority to delete, not the old ciphertext. Run unattended by the remover's dashboard after the removal event (no root: it needs only the epoch keys the dashboard holds), and again by any manager's or member's dashboard at refresh while a stale row remains, so an interrupted rewrite or a late old-epoch row is finished. Nothing is re-signed; the chain is unchanged. Secured values are not re-encrypted; the removal's unlock mints the survivors' class generation (vault.cycle_secured_layer). Decision graph://cf0d6b23-7ee.
 
 <a id="workflow-link-mint_channel_key"></a>
 ## link.mint_channel_key

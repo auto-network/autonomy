@@ -1680,7 +1680,7 @@
         "bound": "One epoch of one private group.",
         "live": "No \u2014 any receiver verifies a tombstone against the row's stored lock with no online party.",
         "reaches": "Every row's deletion seed of its epoch (one HKDF per row key), hence the deletion of every row written under that epoch. Not R_e (HKDF is one-way) and nothing R_e decrypts.",
-        "revoke": "None for rows already written: a removed member of the epoch keeps the power to delete that epoch's rows (VaultPrivateRowDeletion removed_member_deletes_old). The next epoch's rotation bounds it forward.",
+        "revoke": "A removal from the group (member stays in the organization) rewrites the group (designed, group.rewrite): every live row re-sealed under the next epoch with a lock from its root, every row of this epoch deleted, so this root locks no stored row (VaultPrivateGroupRewrite rewritten_rows_beyond_removed). Until then, and for a member removed from the organization, a removed member of the epoch can delete its rows.",
         "snapshot": "Forged-at-will tombstones for every row of one epoch; no plaintext."
       },
       "group": "private-groups",
@@ -1726,7 +1726,7 @@
         "bound": "One private group, its epoch and every earlier one.",
         "live": "No.",
         "reaches": "Every pool row sealed under its epoch, the previous epoch's roster key through the epoch's bridge, and (designed) the epoch's deletion root, hence the deletion of every row written under the epoch.",
-        "revoke": "None \u2014 a removed member keeps it. The next write after a roster change mints a new epoch whose key is granted only to managers \u222a members at the writer's frontier.",
+        "revoke": "None \u2014 a removed member keeps it. The next write after a roster change mints a new epoch whose key is granted only to managers \u222a members at the writer's frontier; a removal from the group (member stays in the organization) also rewrites the group into that epoch (designed, group.rewrite), so the old key then opens and locks no stored row.",
         "snapshot": "The group's record up to that epoch, offline, given the pool; and (designed) the power to delete every row of that epoch and, through the bridges, of every earlier one."
       },
       "group": "private-groups",
@@ -3415,7 +3415,7 @@
           "organization ledger event group.remove carrying a GroupEvent (op remove)"
         ]
       },
-      "notes": "A contraction of the group's storage domain: the group's loss heads are the organization's plus its valid removals, maximal under ancestry (projections.build_loss_heads with the group's domain), so the next write to the group mints a new storage generation granted only to the remaining members. The secured layer shows cycle pending until vault.cycle_secured_layer runs. Future-only: the removed member keeps every revision sealed before. Leaving the organization (the ledger revoke) removes a person from every group with no group event.",
+      "notes": "A contraction of the group's storage domain: the group's loss heads are the organization's plus its valid removals, maximal under ancestry (projections.build_loss_heads with the group's domain), so the next write to the group mints a new storage generation granted only to the remaining members. The secured layer shows cycle pending until vault.cycle_secured_layer runs. Future-only: the removed member keeps every revision sealed before. For a private group whose removed member stays in the organization, the removal also triggers group.rewrite (designed): every live row re-sealed under the new epoch and the old rows deleted, so the removed member can delete no stored row. Leaving the organization (the ledger revoke) removes a person from every group with no group event and no rewrite.",
       "preconditions": [
         "The charter is a valid group.charter in the event's causal ancestry.",
         "Valid only under the charter's admission predicate - admin-set, so the author is a charter admin - and the author is a current organization member."
@@ -3430,6 +3430,55 @@
         "kind": "fold",
         "symbol": "_h_group_remove"
       }
+    },
+    "group.rewrite": {
+      "authority": [
+        "private_group_roster_key",
+        "pool_row_deletion_signing_key"
+      ],
+      "crib": [
+        "\u00a73",
+        "\u00a77"
+      ],
+      "effects": {
+        "writes": [
+          "every log event, key-control row, class generation (in pool order) and live content revision of the group re-sealed byte for byte under the current epoch, each with a fresh row key and a lock from that epoch's deletion root",
+          "then one group.delete_row tombstone per row under every earlier epoch, each with its own lock, once its copy is in the rewriter's store"
+        ]
+      },
+      "notes": "Operator ruling 2026-11-03: a removal from a private group (member stays in the organization) revokes the authority to delete, not the old ciphertext. Run unattended by the remover's dashboard after the removal event (no root: it needs only the epoch keys the dashboard holds), and again by any manager's or member's dashboard at refresh while a stale row remains, so an interrupted rewrite or a late old-epoch row is finished. Nothing is re-signed; the chain is unchanged. Secured values are not re-encrypted; the removal's unlock mints the survivors' class generation (vault.cycle_secured_layer). Decision graph://cf0d6b23-7ee.",
+      "preconditions": [
+        "A row of the group lies under a stale epoch - one whose recipients include someone removed from the group who is still an organization member.",
+        "The rewriter is a current manager or member of the group, holding the current epoch's key and, through the bridges, every earlier one."
+      ],
+      "proofs": [
+        {
+          "framework": "tamarin",
+          "lemma": "rewritten_rows_beyond_removed",
+          "theory": "VaultPrivateGroupRewrite"
+        },
+        {
+          "framework": "tamarin",
+          "lemma": "executable_rewrite",
+          "theory": "VaultPrivateGroupRewrite"
+        },
+        {
+          "framework": "tamarin",
+          "lemma": "rewritten_rows_beyond_removed",
+          "theory": "VaultPrivateGroupRewriteNoRewrite"
+        },
+        {
+          "framework": "tamarin",
+          "lemma": "rewritten_rows_beyond_removed",
+          "theory": "VaultPrivateGroupRewriteOldLock"
+        }
+      ],
+      "source": {
+        "file": "tools/network/storagekit/tamarin/VaultPrivateGroupRewrite.spthy",
+        "kind": "module-op",
+        "symbol": "Rewrite_Row"
+      },
+      "status": "designed"
     },
     "link.mint_channel_key": {
       "authority": [

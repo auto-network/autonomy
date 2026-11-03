@@ -378,6 +378,37 @@ EXPECTATIONS = {
         "removal_record_survives_removed": "falsified",
         "removed_member_deletes_old": "verified",
     },
+    # Model 17 (removal rewrites the group). roster_key_one_way, the only
+    # [reuse] lemma, verifies in both calibrations, so each runs in full.
+    "VaultPrivateGroupRewrite.spthy": {
+        "roster_key_one_way": "verified",
+        "executable_rewrite": "verified",
+        "rewritten_rows_beyond_removed": "verified",
+        "delete_after_copy": "verified",
+        "copy_is_same_content": "verified",
+        "removed_member_keeps_old_content": "verified",
+        "removed_member_deletes_stale_copy_only": "verified",
+    },
+    # No rewrite: no copy exists, so the exists-trace lemmas about a copy
+    # have no trace ("falsified - no trace found"), not an attack.
+    "VaultPrivateGroupRewriteNoRewrite.spthy": {
+        "roster_key_one_way": "verified",
+        "executable_rewrite": "falsified",
+        "rewritten_rows_beyond_removed": "falsified",
+        "delete_after_copy": "verified",
+        "copy_is_same_content": "verified",
+        "removed_member_keeps_old_content": "falsified",
+        "removed_member_deletes_stale_copy_only": "falsified",
+    },
+    "VaultPrivateGroupRewriteOldLock.spthy": {
+        "roster_key_one_way": "verified",
+        "executable_rewrite": "verified",
+        "rewritten_rows_beyond_removed": "falsified",
+        "delete_after_copy": "verified",
+        "copy_is_same_content": "verified",
+        "removed_member_keeps_old_content": "verified",
+        "removed_member_deletes_stale_copy_only": "verified",
+    },
 }
 
 # Theories run with one --prove=<lemma> per expected lemma instead of a bare

@@ -91,6 +91,7 @@ counts, not a percentage of system security proved. See [MODEL.md](../../storage
 | group.delete | mutation | VaultPrivateRowDeletion: executable_group_delete |
 | group.delete_row | mutation | VaultPrivateRowDeletion: deletion_authentic<br>VaultPrivateRowDeletion: removed_member_cannot_delete_forward<br>VaultPrivateRowDeletion: removal_record_survives_removed<br>VaultPrivateRowDeletion: executable |
 | group.remove | mutation | **GAP** |
+| group.rewrite | mutation | VaultPrivateGroupRewrite: rewritten_rows_beyond_removed<br>VaultPrivateGroupRewrite: executable_rewrite<br>VaultPrivateGroupRewriteNoRewrite: rewritten_rows_beyond_removed<br>VaultPrivateGroupRewriteOldLock: rewritten_rows_beyond_removed |
 | link.mint_channel_key | mutation | **GAP** |
 | module.org_reachability_publish | mutation | **GAP** |
 | passkey.enroll | mutation | VaultOpenStore: no_key_to_forged_pk |
@@ -121,4 +122,4 @@ counts, not a percentage of system security proved. See [MODEL.md](../../storage
 | vault.mint_secured_layer | mutation | VaultOrgPolicyClass: member_root_reaches_every_generation<br>VaultOrgPolicyClass: subset_non_member_excluded |
 | vault.revoke_class_factor | mutation | VaultPolicyClass: revoked_factor_excluded_forward<br>VaultPolicyClass: revoked_factor_keeps_old |
 
-43 of 110 entries carry at least one model reference; 67 gaps.
+44 of 111 entries carry at least one model reference; 67 gaps.

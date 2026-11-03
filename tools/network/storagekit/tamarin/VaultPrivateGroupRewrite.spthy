@@ -1,0 +1,267 @@
+/*
+  VaultPrivateGroupRewrite — model 17: removal from a private group
+  REWRITES the group (operator ruling 2026-11-03, relayed by the vault
+  coordinator host-1020-220308; design of record graph://912cc9da-fb3
+  §2(i), decision graph://cf0d6b23-7ee). Extends model 16 (VaultPrivateRowDeletion.spthy), whose rules
+  are copied unchanged except that a content row also records its content.
+  Design only: no production code implements it yet.
+
+  The ruling. A member removed from a group who stays in the organization
+  must lose the AUTHORITY TO DELETE the group's rows, not the ciphertext
+  they already hold. So after the removal: a new epoch key R_{e+1} and
+  deletion root, sealed only to the remaining members (model 16's
+  Mint_E2_With_Removal_Record); every live row re-sealed under the new
+  epoch with a fresh row key and a new deletion lock (Rewrite_Row: the
+  same plaintext, so the same signed records, entries and digests); and
+  every old row deleted with its old lock, only once its copy exists
+  (Rewrite_Delete_Old). The rewrite is a reconciliation any holder of both
+  keys may run, any number of times, so a ceremony that stops halfway or
+  an offline member's late row is finished by the next one.
+
+  Attackers: model 16's, all at once. C, removed from the group but still
+  in the organization, keeps every key it ever held (Reveal_Kem('C')),
+  every R_e of its epochs, and reaches every replica through In.
+
+  Calibrations:
+  - VaultPrivateGroupRewriteNoRewrite.spthy: removal writes only the new
+    epoch and the removal record; the old rows stay as the live rows ->
+    rewritten_rows_beyond_removed falsified.
+  - VaultPrivateGroupRewriteOldLock.spthy: rows re-sealed under R_{e+1}
+    but their locks still derived from the OLD deletion root (the
+    encryption key re-keyed, the deletion key not) ->
+    rewritten_rows_beyond_removed falsified.
+*/
+
+theory VaultPrivateGroupRewrite
+begin
+
+builtins: symmetric-encryption, asymmetric-encryption, signing
+
+/* droot(R): D_e = HKDF(R_e, info="autonomy/private-delete/v1").
+   rowseed(D, s): seed_s = HKDF(D_e, salt=s, info="row").
+   ek(eid, R): the epoch AEAD key (model 15). */
+functions: droot/1, rowseed/2, ek/2
+
+restriction eq:
+  "All x y #i. Eq(x, y)@i ==> x = y"
+
+/* A persona: its org PersonaKemCredential, public half published. */
+rule Persona:
+  [ Fr(~kem) ]
+  --[ OncePersona($X) ]->
+  [ !Persona($X, ~kem), Out(pk(~kem)) ]
+
+restriction once_persona:
+  "All x #i #j. OncePersona(x)@i & OncePersona(x)@j ==> #i = #j"
+
+/* ── Epochs (private_envelope.mint_epoch; model 15) ── */
+
+/* Epoch e1: roster {A, B, C}; one grant {eid, R} per member. */
+rule Mint_E1:
+  [ !Persona('A', ka), !Persona('B', kb), !Persona('C', kc), Fr(~R) ]
+  --[ Minted('e1', ~R), OnceE1()
+    , RosterMember('e1', 'A'), RosterMember('e1', 'B'), RosterMember('e1', 'C') ]->
+  [ !Epoch('e1', ~R)
+  , !InRoster('e1', 'A'), !InRoster('e1', 'B'), !InRoster('e1', 'C')
+  , Out(aenc(<'grant', 'e1', ~R>, pk(ka)))
+  , Out(aenc(<'grant', 'e1', ~R>, pk(kb)))
+  , Out(aenc(<'grant', 'e1', ~R>, pk(kc)))
+  ]
+
+restriction once_e1:
+  "All #i #j. OnceE1()@i & OnceE1()@j ==> #i = #j"
+
+/* C's removal (group.remove), given. */
+rule Remove_C:
+  [ !Epoch('e1', R1) ]
+  --[ RemovedC(), OnceRemove() ]->
+  [ RemovedC(), !RemovedMark() ]
+
+restriction once_remove:
+  "All #i #j. OnceRemove()@i & OnceRemove()@j ==> #i = #j"
+
+/* Epoch e2 after the removal: roster {A, B}; the bridge, under the NEW
+   key, carries R_e1. The removal record itself is the first row of e2
+   (private_domain.emit_event seals an event under the epoch of the roster
+   it produces), so it carries e2's deletion lock. */
+rule Mint_E2_With_Removal_Record:
+  let seed = rowseed(droot(~R), ~s)
+      row  = <~s, senc(<'event', 'remove-C'>, ek('e2', ~R)), pk(seed)>
+  in
+  [ RemovedC(), !Epoch('e1', R1)
+  , !Persona('A', ka), !Persona('B', kb), Fr(~R), Fr(~s) ]
+  --[ Minted('e2', ~R), OnceE2()
+    , RosterMember('e2', 'A'), RosterMember('e2', 'B')
+    , RowWritten('e2', ~R, ~s, pk(seed)), RemovalRecord(~s, pk(seed)) ]->
+  [ !Epoch('e2', ~R)
+  , !InRoster('e2', 'A'), !InRoster('e2', 'B')
+  , !Row('e2', ~R, ~s)
+  , Out(aenc(<'grant', 'e2', ~R>, pk(ka)))
+  , Out(aenc(<'grant', 'e2', ~R>, pk(kb)))
+  , Out(senc(<'bridge', R1>, ek('e2', ~R)))
+  , Out(row)
+  ]
+
+restriction once_e2:
+  "All #i #j. OnceE2()@i & OnceE2()@j ==> #i = #j"
+
+/* ── Members ── */
+
+/* A persona opens any grant the pool delivers to it — a forged one too. */
+rule Open_Grant:
+  [ !Persona(X, ~kem), In(aenc(<'grant', eid, R>, pk(~kem))) ]
+  --[ Opened(X, eid, R) ]->
+  [ !HoldsKey(X, eid, R) ]
+
+/* Step 2: a member writes a row under an authorized epoch of its roster
+   (model 15's write check). The lock pk_s is in clear; sk_s is not
+   stored. */
+rule Write:
+  let seed = rowseed(droot(R), ~s)
+      row  = <~s, senc(<'content', ~m>, ek(eid, R)), pk(seed)>
+  in
+  [ !HoldsKey(W, eid, R), !Epoch(eid, R), !InRoster(eid, W), Fr(~s), Fr(~m) ]
+  --[ RowWritten(eid, R, ~s, pk(seed)), WroteBy(W, eid, ~s), RowContent(~s, ~m) ]->
+  [ !Row(eid, R, ~s), !Content(eid, R, ~s, ~m), Out(row) ]
+
+/* Step 3: a holder of a key for eid derives sk_s and signs a tombstone
+   for any row key the pool names. */
+rule Sign_Delete:
+  [ !HoldsKey(X, eid, R), In(s) ]
+  --[ DeleteSigned(X, eid, R, s) ]->
+  [ Out(<'tomb', s, sign(<'del', 'G', s>, rowseed(droot(R), s))>) ]
+
+/* ── Receivers (any machine, member or not) ── */
+
+/* A receiver stores the first row the pool delivers under a key. */
+rule Store_Row:
+  [ In(<s, ct, del>) ]
+  --[ RowStored($Y, s, del), OnceStore($Y, s) ]->
+  [ !Stored($Y, s, del) ]
+
+restriction once_store:
+  "All y s #i #j. OnceStore(y, s)@i & OnceStore(y, s)@j ==> #i = #j"
+
+/* Step 4: accept iff the signature verifies under the stored row's lock;
+   delete, record, forward. */
+rule Accept_Tombstone:
+  [ !Stored(Y, s, del), In(<'tomb', s, sig>) ]
+  --[ Eq(verify(sig, <'del', 'G', s>, del), true), Deleted(Y, s, del) ]->
+  [ Out(<'tomb', s, sig>) ]
+
+/* ── Compromise ── */
+
+/* A member's machine (or a removed member, or an outsider) yields its
+   persona KEM key: with the pool, every R_e it was ever granted. */
+rule Reveal_Kem:
+  [ !Persona(X, ~kem) ]
+  --[ KemRevealed(X) ]->
+  [ Out(~kem) ]
+
+/* An epoch's deletion root handed out or spilled. */
+rule Reveal_DeleteRoot:
+  [ !Epoch(eid, R) ]
+  --[ DeleteRootLeaked(eid) ]->
+  [ Out(droot(R)) ]
+
+/* One row's deletion key handed out or spilled. */
+rule Reveal_RowKey:
+  [ !Row(eid, R, s) ]
+  --[ RowKeyLeaked(s) ]->
+  [ Out(rowseed(droot(R), s)) ]
+
+/* ── The rewrite (operator ruling 2026-11-03) ── */
+
+/* A holder of both keys, after the removal, re-seals one live e1 row
+   under e2: a fresh row key, the same content, a lock from e2's root. */
+rule Rewrite_Row:
+  let seed2 = rowseed(droot(R2), ~s2)
+      row2  = <~s2, senc(<'content', m>, ek('e2', R2)), pk(seed2)>
+  in
+  [ !RemovedMark(), !Content('e1', R1, s, m)
+  , !HoldsKey(X, 'e1', R1), !HoldsKey(X, 'e2', R2), !Epoch('e2', R2), Fr(~s2) ]
+  --[ Rewritten(s, ~s2), RowWritten('e2', R2, ~s2, pk(seed2)), RowContent(~s2, m)
+    , LiveAfterRemoval(m, ~s2, pk(seed2)) ]->
+  [ !Row('e2', R2, ~s2), !Content('e2', R2, ~s2, m), !Copied(s, ~s2), Out(row2) ]
+
+/* The old row is deleted with its old lock only once its copy exists. */
+rule Rewrite_Delete_Old:
+  [ !Copied(s, s2), !Content('e1', R1, s, m), !HoldsKey(X, 'e1', R1) ]
+  --[ DeleteSigned(X, 'e1', R1, s), RewriterDeletes(s) ]->
+  [ Out(<'tomb', s, sign(<'del', 'G', s>, rowseed(droot(R1), s))>) ]
+
+/* A member reads a content row of an epoch it holds a key for. */
+rule Member_Read:
+  [ !HoldsKey(X, eid, R), In(<s, senc(<'content', m>, ek(eid, R)), del>) ]
+  --[ MemberRead(X, eid, m) ]->
+  [ ]
+
+/* ═══ Lemmas ═══ */
+
+/* One-wayness and epoch secrecy, model 16's lemma: e2's key reaches only
+   A or B. */
+lemma roster_key_one_way [reuse]:
+  "All eid R #i #k.
+      Minted(eid, R)@i & K(R)@k
+  ==> Ex x #s #r. RosterMember(eid, x)@s & KemRevealed(x)@r"
+
+/* Executability: A writes m under e1; C is removed; the rewrite copies
+   the row under e2 and deletes the old one at a receiver; B reads m from
+   the copy. No compromise. */
+lemma executable_rewrite:
+  exists-trace
+  "Ex m s s2 del Y R1 #w #rm #c #d #r.
+      RowWritten('e1', R1, s, del)@w & RowContent(s, m)@w
+    & RemovedC()@rm & Rewritten(s, s2)@c & Deleted(Y, s, del)@d
+    & MemberRead('B', 'e2', m)@r
+    & #rm < #c & #c < #d & #d < #r
+    & not(Ex x #q. KemRevealed(x)@q)
+    & not(Ex e #q. DeleteRootLeaked(e)@q)
+    & not(Ex t #q. RowKeyLeaked(t)@q)"
+
+/* MAIN: every row the removal leaves holding live content is beyond the
+   removed member's deletion authority: it is deleted on any replica only
+   by A's or B's signature, by their machines falling, or by e2's deletion
+   material (or that row's own key) handed out — never by C, with every
+   key C ever held and the whole pool. */
+lemma rewritten_rows_beyond_removed:
+  "All m s del Y #l #d.
+      LiveAfterRemoval(m, s, del)@l & Deleted(Y, s, del)@d
+  ==> (Ex X e R #j. DeleteSigned(X, e, R, s)@j & (X = 'A' | X = 'B'))
+    | (Ex #r. KemRevealed('A')@r) | (Ex #r. KemRevealed('B')@r)
+    | (Ex #q. DeleteRootLeaked('e2')@q)
+    | (Ex #q. RowKeyLeaked(s)@q)"
+
+/* Delete-after-copy (contract consistency, not a derived property): the
+   rewriter deletes an old row only after writing its copy. */
+lemma delete_after_copy:
+  "All s #j. RewriterDeletes(s)@j ==> Ex s2 #c. Rewritten(s, s2)@c & #c < #j"
+
+/* A copy carries exactly the old row's content, under e2's key. */
+lemma copy_is_same_content:
+  "All s s2 m #c #w.
+      Rewritten(s, s2)@c & RowContent(s, m)@w
+  ==> Ex #x. RowContent(s2, m)@x"
+
+/* Non-claim (the ruling: "not expected to revoke the old cipher text"):
+   after the rewrite C still knows the content it was granted. */
+lemma removed_member_keeps_old_content:
+  exists-trace
+  "Ex m s s2 #w #c #r #k.
+      RowContent(s, m)@w & WroteBy('A', 'e1', s)@w & Rewritten(s, s2)@c
+    & KemRevealed('C')@r & K(m)@k & #c < #k
+    & not(Ex x #q. KemRevealed(x)@q & not(x = 'C'))"
+
+/* Non-claim, the window: until the rewriter's tombstone arrives, C can
+   still delete the OLD row at a replica — its copy survives, which the
+   MAIN lemma covers. */
+lemma removed_member_deletes_stale_copy_only:
+  exists-trace
+  "Ex m s s2 del Y R1 #w #c #d #r.
+      RowWritten('e1', R1, s, del)@w & RowContent(s, m)@w & WroteBy('A', 'e1', s)@w
+    & Rewritten(s, s2)@c & Deleted(Y, s, del)@d & #c < #d
+    & KemRevealed('C')@r
+    & not(Ex x #q. KemRevealed(x)@q & not(x = 'C'))
+    & not(Ex X e R t #j. DeleteSigned(X, e, R, t)@j)"
+
+end
