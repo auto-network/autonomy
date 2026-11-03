@@ -262,6 +262,7 @@ class PrivateView:
         self._class_rows: dict = {}     # row key -> (row, signing_key, digest)
         self._arrival: dict = {}        # row key -> position in the pool
         self._key_control_waiting: dict = {}   # row key -> body not yet accepted
+        self._key_control_refusals: dict = {}  # row key -> why it was last not accepted
         self._content_rows: dict = {}   # pool row key -> (object_id, revision_id)
 
     def add_kem_keys(self, kem_keys: dict) -> None:
@@ -362,9 +363,11 @@ class PrivateView:
                     self.key_control.accept_grant(record)
                 elif isinstance(record, ParentBridge):
                     self.key_control.accept_bridge(record_id(wire), wire)
-            except Exception:  # noqa: BLE001 — judged again at the next refresh
+            except Exception as exc:  # noqa: BLE001 — judged again at the next refresh
+                self._key_control_refusals[row_key] = f"{type(exc).__name__}: {str(exc)[:200]}"
                 continue
             del self._key_control_waiting[row_key]
+            self._key_control_refusals.pop(row_key, None)
 
     # -- the augmented fold ------------------------------------------------------
 
@@ -610,9 +613,60 @@ class PrivateView:
         member holds (a manager who is not a member opens none)."""
         return self._open_rows(cache, frontier)[0]
 
+    def _diagnose_state(self, cache, header, seams) -> dict:
+        """Why this dashboard cannot open a content row sealed under
+        *header*'s storage state, read only and secret-free: the state's
+        descriptor here (accepted, waiting with its last refusal, or absent),
+        whether its secret is in *cache*, each grant of it (its recipient key
+        id, whether this dashboard holds that key, accepted or waiting, and
+        for an accepted grant to a held key the acceptance recovery runs),
+        and each bridge reaching it from a child state."""
+        from tools.vault.unlock import admission_refusal
+
+        _frontier, fold_at, ancestry = seams
+        sid = header.storage_state_id
+        ours = set(self.kem_keys)
+        refusals = self._key_control_refusals
+        waiting = [(key, _key_control_record(wire)) for key, wire in self._key_control_waiting.items()]
+        descriptor = self.key_control.states.get(sid)
+        if descriptor is not None:
+            descriptor_status = "accepted"
+        else:
+            pending = [key for key, rec in waiting
+                       if isinstance(rec, StorageStateDescriptor) and rec.state_id == sid]
+            descriptor_status = ("waiting: " + refusals.get(pending[0], "not judged yet")
+                                 if pending else "absent")
+        grants = []
+        for grant in self.key_control.accepted_grants():
+            if grant.storage_state_id != sid:
+                continue
+            item = {"recipient_kem_key_id": grant.recipient_kem_key_id,
+                    "recipient_held": grant.recipient_kem_key_id in ours, "status": "accepted"}
+            if item["recipient_held"] and descriptor is not None:
+                refusal = admission_refusal(grant, descriptor, self.key_control, fold_at, ancestry)
+                item["admission"] = "admitted" if refusal is None else "refused: " + refusal
+            grants.append(item)
+        for key, rec in waiting:
+            if isinstance(rec, CapabilityGrant) and rec.storage_state_id == sid:
+                grants.append({"recipient_kem_key_id": rec.recipient_kem_key_id,
+                               "recipient_held": rec.recipient_kem_key_id in ours,
+                               "status": "waiting: " + refusals.get(key, "not judged yet")})
+        bridges = [{"child_state_id": bridge.child_state_id, "status": "accepted",
+                    "child_secret_held": bridge.child_state_id in cache.secrets}
+                   for bridge in self.key_control.accepted_bridges()
+                   if bridge.parent_state_id == sid]
+        bridges += [{"child_state_id": rec.child_state_id,
+                     "status": "waiting: " + refusals.get(key, "not judged yet"),
+                     "child_secret_held": rec.child_state_id in cache.secrets}
+                    for key, rec in waiting
+                    if isinstance(rec, ParentBridge) and rec.parent_state_id == sid]
+        return {"storage_state_id": sid, "domain_id": header.domain_id,
+                "descriptor": descriptor_status, "secret_held": sid in cache.secrets,
+                "held_kem_key_ids": sorted(ours), "grants": grants, "bridges_to": bridges}
+
     def _open_rows(self, cache, frontier=None) -> tuple:
         """``(rows, unopened)``: the rows :meth:`rows` returns, and
-        ``(group_id, row_key)`` of each private group's content row whose
+        ``(group_id, row_key, header)`` of each private group's content row whose
         body this dashboard could not open (its storage generation is not in
         *cache*). A row that opens but does not verify is in neither: it is
         no row of the group at all."""
@@ -635,7 +689,7 @@ class PrivateView:
             try:
                 plaintext = open_object(header, body, holdings)
             except Exception:  # noqa: BLE001 — not opened here: its key is not held
-                unopened.append((group_id, row_key))
+                unopened.append((group_id, row_key, header))
                 continue
             try:
                 data = parse_canonical(ROW_FIELDS, plaintext)
@@ -781,10 +835,12 @@ class PrivateView:
                 writes.append((group_id, digest, signer))
             plan.append(item(group_id, "generation", gen_id, signer, action))
         content_rows, unopened = self._open_rows(cache, frontier)
-        for group_id, row_key in unopened:
+        seams = self.seams()
+        for group_id, row_key, header in unopened:
             plan.append({"group_id": group_id, "kind": "content", "name": None,
                          "row_key": row_key, "signer": None, "signer_persona": None,
-                         "action": "unopened"})
+                         "action": "unopened",
+                         "diagnosis": self._diagnose_state(cache, header, seams)})
         if apply and unopened:
             raise ChainMigrationIncomplete(
                 f"{len(unopened)} private content row(s) cannot be opened on this dashboard "

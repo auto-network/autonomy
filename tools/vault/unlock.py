@@ -82,6 +82,12 @@ def recover_organization_generations(genesis_id, kem_keys, key_control, cache, l
 def _admissible(grant, descriptor, key_control, fold_at, authority_ancestry) -> bool:
     """Whether acceptance admits *descriptor* and *grant*: rows that arrive
     by fleet sync are stored without it."""
+    return admission_refusal(grant, descriptor, key_control, fold_at, authority_ancestry) is None
+
+
+def admission_refusal(grant, descriptor, key_control, fold_at, authority_ancestry) -> "str | None":
+    """Why acceptance refuses *descriptor* or *grant* (the exception's class
+    and message), or None when it admits both."""
     from tools.network.storagekit import acceptance
 
     credential = key_control.get_credential(grant.recipient_kem_key_id)
@@ -95,9 +101,11 @@ def _admissible(grant, descriptor, key_control, fold_at, authority_ancestry) -> 
             )
         acceptance.accept_state(descriptor, fold_at, authority_ancestry)
         acceptance.accept_grant(grant, fold_at, authority_ancestry, credential, descriptor)
-    except Exception:
-        return False
-    return True
+    except StopIteration:
+        return "no published credential for the grant's recipient key"
+    except Exception as exc:  # noqa: BLE001 -- the reason is the answer
+        return f"{type(exc).__name__}: {str(exc)[:200]}"
+    return None
 
 
 def open_generation_keys(

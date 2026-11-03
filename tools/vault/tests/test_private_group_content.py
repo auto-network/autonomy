@@ -483,7 +483,21 @@ def test_a_row_this_dashboard_cannot_open_is_named_and_blocks_the_migration(org,
         view.chain_migration(cache, delegate, apply=True)
     assert _pool_rows(org) == pool, "nothing was written"
 
+    diagnosis = plan["rows"][0]["diagnosis"]
     view.recover(cache)
+    state_id = view.rows(cache)[0].header.storage_state_id
+    # The diagnosis names the row's real storage state and why it did not
+    # open here: the descriptor is accepted and a grant to a key this
+    # dashboard holds is admitted, but the secret was not in the cache.
+    assert diagnosis["storage_state_id"] == state_id
+    assert diagnosis["domain_id"] == view.rows(cache)[0].header.domain_id
+    assert diagnosis["descriptor"] == "accepted"
+    assert diagnosis["secret_held"] is False
+    held = [g for g in diagnosis["grants"] if g["recipient_held"]]
+    assert held and all(g["status"] == "accepted" and g["admission"] == "admitted" for g in held)
+    assert set(diagnosis["held_kem_key_ids"]) == set(view.kem_keys)
+    import json as _json
+    assert cache.secrets[state_id].hex() not in _json.dumps(plan), "nothing secret in the output"
     assert [r["action"] for r in view.chain_migration(cache, delegate)["rows"]] == ["write"]
     view.chain_migration(cache, delegate, apply=True)
     assert view.get(cache, ORG_VAULT_AUDITED_SET_ID, "ka").value() == {"value": "v1"}
