@@ -112,7 +112,7 @@ export async function openVaultCentralApproval(item, {
     retained: true,
     review: {
       kind: 'operation',
-      title: browser ? 'Release a browser sign-in' : 'Release secret into session?',
+      title: browser ? 'Allow agent browser to access browser logins' : 'Release secret into session?',
       organization: organization ? {name: organization.name, image: organization.favicon || organization.icon_data_uri || ''} : undefined,
       requester: {kind: 'Requesting session', name: sessionName, byline: session.byline || '', href: session.href || localHref(item.requester?.href)},
       fields, effect,

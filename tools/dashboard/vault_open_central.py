@@ -138,7 +138,7 @@ def this_machine_label() -> str:
 
 #: Each approval's title, a fixed string per action (operator, 2026-11-02).
 TITLE = "Release secret into session?"
-BROWSER_TITLE = "Release a browser sign-in"
+BROWSER_TITLE = "Allow agent browser to access browser logins"
 
 
 def title_for(review: Mapping[str, Any]) -> str:
