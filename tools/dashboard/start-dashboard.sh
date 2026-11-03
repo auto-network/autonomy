@@ -173,9 +173,11 @@ setsid bash -c "
     --reload-dir tools/dashboard \
     --reload-dir tools/graph \
     --reload-dir tools/network \
+    --reload-dir tools/vault \
     --reload-dir agents \
     --reload-exclude 'tools/dashboard/tests/*' \
     --reload-exclude 'tools/graph/tests/*' \
+    --reload-exclude 'tools/vault/tests/*' \
     --reload-exclude 'agents/tests/*' \
     --reload-exclude '**/__pycache__/*' \
     --timeout-graceful-shutdown 5 \
