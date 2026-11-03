@@ -3823,18 +3823,14 @@ class TestWorktreeSerializerOffLoop:
         assert observations == [(1, [row], False)]
 
 
-@pytest.mark.asyncio
-async def test_worktree_snapshot_publisher_broadcasts_changed_rows_once(
-    monkeypatch,
-):
+def _published_worktree_events(monkeypatch, snapshots):
+    """Publish each (sequence, rows) through a real EventBus; return the
+    ``worktrees`` payloads a subscriber received (the bus's dedup applies)."""
     from tools.dashboard import server
+    from tools.dashboard.event_bus import EventBus
 
-    broadcasts = []
-
-    async def broadcast(topic, payload, dedup=True):
-        broadcasts.append((topic, payload, dedup))
-
-    monkeypatch.setattr(server.event_bus, "broadcast", broadcast)
+    bus = EventBus()
+    monkeypatch.setattr(server, "event_bus", bus)
     monkeypatch.setattr(
         server, "_worktree_state_json",
         lambda row: {
@@ -3842,23 +3838,67 @@ async def test_worktree_snapshot_publisher_broadcasts_changed_rows_once(
             "repo_name": row.repo_name,
             "commits_ahead": row.commits_ahead,
             "is_dirty": row.is_dirty,
+            "dirty_count": len(row.dirty_files or []),
             "dirty_files": row.dirty_files,
+            "commits": [{"sha": "a" * 40, "body": "x" * 500}],
+            "worktree_path": "/somewhere/" + row.session_name,
         },
     )
-    monkeypatch.setattr(server, "_published_worktree_rows_signature", None)
     monkeypatch.setattr(server, "_published_worktree_snapshot_sequence", 0)
+
+    async def go():
+        queue = bus.subscribe()
+        for sequence, rows in snapshots:
+            await server._publish_worktree_snapshot(sequence, rows)
+        out = []
+        while not queue.empty():
+            topic, data, _seq = queue.get_nowait()
+            if topic == "worktrees":
+                out.append(data)
+        return out
+
+    return asyncio.run(go())
+
+
+def test_worktree_snapshot_publisher_broadcasts_changed_rows_once(monkeypatch):
     clean = _row(session="auto-live", live=True)
     dirty = replace(clean, is_dirty=True)
 
-    await server._publish_worktree_snapshot(1, [clean])
-    await server._publish_worktree_snapshot(2, [clean])
-    await server._publish_worktree_snapshot(3, [dirty])
-    await server._publish_worktree_snapshot(2, [clean])
+    events = _published_worktree_events(monkeypatch, [
+        (1, [clean]), (2, [clean]), (3, [dirty]), (2, [clean]),
+    ])
 
-    assert [topic for topic, _payload, _dedup in broadcasts] == [
-        "worktrees", "worktrees",
-    ]
-    assert broadcasts[-1][1][0]["is_dirty"] is True
+    assert len(events) == 2
+    assert events[-1][0]["is_dirty"] is True
+
+
+def test_a_refresh_that_only_reorders_rows_is_not_broadcast(monkeypatch):
+    """SJC-2, 2026-11-02: refreshing one row moved it to the end of the
+    monitor's cache, and each reorder re-broadcast the full list (up to 20
+    times in 2.5 s). Sorted summaries make a reorder the same payload."""
+    a = _row(session="auto-a", live=True)
+    b = _row(session="auto-b", live=True)
+
+    events = _published_worktree_events(monkeypatch, [(1, [a, b]), (2, [b, a])])
+
+    assert len(events) == 1
+
+
+def test_worktree_bus_rows_are_summaries_without_commits_or_paths(monkeypatch):
+    """Every bus consumer reads a few per-row fields; commit lists, file
+    lists and paths stay on GET /api/worktrees."""
+    from tools.dashboard import worktree_summary
+
+    row = replace(_row(session="auto-live", live=True), is_dirty=True,
+                  dirty_files=["a.py", "b.py"])
+
+    (event,) = _published_worktree_events(monkeypatch, [(1, [row])])
+
+    (published,) = event
+    assert set(published) <= set(worktree_summary.SUMMARY_FIELDS)
+    assert "commits" not in published and "dirty_files" not in published
+    assert "worktree_path" not in published
+    assert published["dirty_count"] == 2 and published["is_dirty"] is True
 
 
 # ── Watch / nag mode persistence (P4) ─────────────────────────────────

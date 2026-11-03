@@ -134,6 +134,7 @@ _log_channels.configure()
 from tools.dashboard.event_bus import event_bus, current_server_epoch
 from tools.dashboard import session_harness
 from tools.dashboard import plain_listener, worker_handoff
+from tools.dashboard import worktree_summary
 from tools.dashboard.session_harness import (
     CLAUDE_HARNESS,
     dedup_claude_entries,
@@ -17777,22 +17778,6 @@ def _count_worktrees() -> dict[str, int]:
     }
 
 
-def _worktree_rows_signature(rows: list[dict]) -> str:
-    """Change signature for worktree rows — drives on-change ``worktrees`` emit."""
-    return json.dumps(
-        [
-            [
-                r.get("session_name"), r.get("repo_name"),
-                r.get("commits_ahead"), r.get("is_dirty"),
-                len(r.get("dirty_files") or []),
-            ]
-            for r in rows
-        ],
-        sort_keys=True,
-    )
-
-
-_published_worktree_rows_signature: str | None = None
 _published_worktree_snapshot_sequence = 0
 _worktree_snapshot_publish_lock = asyncio.Lock()
 
@@ -17800,7 +17785,12 @@ _worktree_snapshot_publish_lock = asyncio.Lock()
 async def _publish_worktree_snapshot(
     sequence: int, rows: list[WorktreeState],
 ) -> None:
-    """Publish a changed monitor snapshot immediately after its refresh."""
+    """Publish a changed monitor snapshot immediately after its refresh.
+
+    The bus carries sorted summary rows (worktree_summary); the full rows stay
+    on GET /api/worktrees. The bus's per-topic dedup drops a refresh that
+    changed nothing, including one that only reordered the monitor's cache.
+    """
     async with _worktree_snapshot_publish_lock:
         global _published_worktree_snapshot_sequence
         if sequence <= _published_worktree_snapshot_sequence:
@@ -17808,13 +17798,10 @@ async def _publish_worktree_snapshot(
         # Serialization resolves session/org metadata and must stay off the
         # event loop just like the monitor's pre-rendered HTTP payload.
         payload = await asyncio.to_thread(
-            lambda: [_worktree_state_json(row) for row in rows],
+            lambda: worktree_summary.summarize_rows(
+                _worktree_state_json(row) for row in rows),
         )
-        signature = _worktree_rows_signature(payload)
-        global _published_worktree_rows_signature
-        if signature != _published_worktree_rows_signature:
-            await event_bus.broadcast("worktrees", payload)
-            _published_worktree_rows_signature = signature
+        await event_bus.broadcast("worktrees", payload)
         _published_worktree_snapshot_sequence = sequence
 
 

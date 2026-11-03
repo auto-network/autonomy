@@ -31,6 +31,8 @@ import json
 import logging
 import time
 
+from tools.dashboard import worktree_summary
+
 logger = logging.getLogger(__name__)
 
 #: The topics a viewer or card shows, and so the ones that cross.
@@ -173,9 +175,12 @@ def addressed(topic: str, data, pub: str, machine: dict):
     if topic == "worktrees":
         if not isinstance(data, list):
             return None
+        # The summary every bus consumer reads, whatever a peer on older
+        # code sends (worktree_summary): no commit lists or paths cross on.
         return REMOTE_WORKTREES_TOPIC, {"machine_pub": pub, "rows": [
             {**row, "session_name": _address(row["session_name"], pub)}
-            for row in data if isinstance(row, dict) and row.get("session_name")]}
+            for row in worktree_summary.summarize_rows(data)
+            if row.get("session_name")]}
     if not isinstance(data, dict):
         return None
     if topic == "resources":
@@ -425,6 +430,8 @@ class RemoteEvents:
                     self._rows[pub] = out[1]["rows"]
                     out = (REMOTE_ROWS_TOPIC, {"rows": self.all_rows()})
                 elif out[0] == REMOTE_WORKTREES_TOPIC:
+                    if self._worktrees.get(pub) == out[1]["rows"]:
+                        continue                # this machine's rows did not change
                     self._worktrees[pub] = out[1]["rows"]
                     out = (REMOTE_WORKTREES_TOPIC, {"machines": dict(self._worktrees)})
                 await self._bus.broadcast(out[0], out[1], dedup=False)

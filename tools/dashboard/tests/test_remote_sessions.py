@@ -431,3 +431,48 @@ def test_the_presence_route_carries_the_rows_other_machines_forwarded(test_app, 
         monkeypatch.setattr(server, "_remote_subscriptions", Remote())
         got = client.get("/api/sessions/presence").json()
     assert got["rows"] == [{"session_id": f"auto-1@{SJC}", "entry_count": 3, "org": "autonomy"}]
+
+
+def test_relayed_worktree_rows_are_summaries_and_an_unchanged_list_is_not_republished():
+    """A peer on older code sends full rows (commit lists, paths). Home
+    relays only the summary, and a re-sent list that changed nothing (e.g.
+    only reordered) is not republished to every open page."""
+    from tools.dashboard.event_bus import EventBus
+
+    full = {"session_name": "auto-1", "repo_name": "autonomy", "commits_ahead": 2,
+            "is_dirty": False, "commits": [{"sha": "a" * 40, "body": "x" * 500}],
+            "worktree_path": "/app/data/worktrees/auto-1"}
+    other = {"session_name": "auto-2", "repo_name": "autonomy", "commits_ahead": 0}
+
+    class Pieces:
+        def __init__(self, *lists):
+            self._chunks = [(f"event: worktrees\ndata: {json.dumps(rows)}\n\n".encode(), False)
+                            for rows in lists]
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            if not self._chunks:
+                raise StopAsyncIteration
+            return self._chunks.pop(0)
+
+    async def go():
+        bus = EventBus()
+        events = remote_sessions.RemoteEvents(bus)
+        events._names = {SJC: "sjc-2"}
+        queue = bus.subscribe()
+        await events._stream(SJC, Pieces([full, other], [other, full]))
+        out = []
+        while not queue.empty():
+            topic, data, _seq = queue.get_nowait()
+            if topic == remote_sessions.REMOTE_WORKTREES_TOPIC:
+                out.append(data)
+        return out
+
+    events = asyncio.run(go())
+    assert len(events) == 1, "the reordered re-send was not republished"
+    rows = events[0]["machines"][SJC]
+    assert [r["session_name"] for r in rows] == [f"auto-1@{SJC}", f"auto-2@{SJC}"]
+    assert "commits" not in rows[0] and "worktree_path" not in rows[0]
+    assert rows[0]["commits_ahead"] == 2
