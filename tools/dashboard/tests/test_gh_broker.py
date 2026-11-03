@@ -284,9 +284,29 @@ def test_a_read_runs_host_side_with_the_owners_token_outside_the_worktree(w):
 
 def test_the_exit_code_and_an_explicit_argument_pass_through(w):
     Path(f"{w.log}.rc").write_text("8")
-    r = w.run("pr", "checks", "12")
+    r = w.run("pr", "view", "12")
     assert r.exit_code == 8
-    assert w.calls()[0]["argv"] == ["pr", "checks", "12"]
+    assert w.calls()[0]["argv"] == ["pr", "view", "12"]
+
+
+def test_pr_checks_is_answered_from_the_ci_sources(w, monkeypatch):
+    """The member's fine-grained token cannot read check runs (auto-f8tm8):
+    gh pr checks never reaches gh as itself."""
+    from tools.dashboard import ci_checks
+
+    seen = {}
+
+    def serve(parsed, *, slug, org, gh_view, gh_api, watch_timeout):
+        seen.update(slug=slug, org=org, positionals=parsed.positionals,
+                    watch=parsed.has("--watch"), timeout=watch_timeout)
+        return 8, b"build\tpending\t0\t\t\n", ""
+
+    monkeypatch.setattr(ci_checks, "serve", serve)
+    r = w.run("pr", "checks", "--watch", "-R", "acme/lib")
+    assert (r.exit_code, r.stdout, r.tier) == (8, b"build\tpending\t0\t\t\n", "read")
+    assert seen == {"slug": "Acme/lib", "org": "acme-org", "positionals": ["feature"],
+                    "watch": True, "timeout": gb.DEFAULT_WATCH_TIMEOUT_S}
+    assert w.calls() == []
 
 
 def test_another_worktree_of_the_session_is_in_scope_with_its_owners_case(w):
@@ -375,7 +395,7 @@ def test_a_download_outside_the_worktree_is_refused_before_running(w, dest):
 
 def test_a_watch_is_bounded(w, monkeypatch):
     monkeypatch.setenv(gb.WATCH_TIMEOUT_ENV, "1")
-    r = w.run("pr", "checks", "3", "--watch")
+    r = w.run("run", "watch", "3")
     assert r.exit_code == 124 and "stopped after 1 s" in r.stderr and "watch" in r.stderr
     assert r.stdout.decode().startswith("first poll")
 

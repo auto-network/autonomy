@@ -21,15 +21,43 @@ through the dashboard, which holds the member's token.
 # Find the PR for the current branch
 gh pr view --json number,url,title,state,headRefName,baseRefName
 
-# Check status of the PR's merge-gates
+# CI results for the PR (exit 0 all passed, 1 a failure, 8 still pending)
 gh pr checks
+gh pr checks --watch                 # blocks until every check has finished
+gh pr checks --json name,bucket,link,workflow
 
 # List recent PRs
 gh pr list --limit 10
 
 # Read a specific PR
-gh pr view <NUMBER> --json number,title,body,state,mergeStateStatus,statusCheckRollup
+gh pr view <NUMBER> --json number,title,body,state,mergeStateStatus
 ```
+
+## CI checks
+
+The member's GitHub token is fine-grained, and GitHub gives fine-grained
+tokens no access to check runs: `gh api repos/.../commits/<sha>/check-runs`,
+`.../check-suites` and the `statusCheckRollup` field of `gh pr view` return
+403. Read CI with `gh pr checks`, which the dashboard answers itself (auto-f8tm8,
+`tools/dashboard/ci_checks.py`) from the sources the organization's
+`autonomy.github.ci-source` row names for the repository, merged by the pull
+request's head commit:
+
+- `statuses`: GitHub commit statuses;
+- `actions`: GitHub Actions runs and their jobs;
+- `circleci`: CircleCI's API, with the read-only CircleCI token in the
+  organization's vault entry `<org>:circleci.token`, which never reaches
+  this session (a row names sources only, never a credential);
+- `check_runs`: GitHub check runs, for a credential that can read them.
+
+A repository with no row reads `statuses` and `actions`. `--watch` re-reads
+every 10 seconds (`-i` changes it, to no less than 5) and is bounded to 10
+minutes; run it again to keep watching. `--json` takes `bucket, completedAt,
+description, event, link, name, startedAt, state, workflow`. `--template` is
+not served, nor is `--required`: the member's token cannot read which checks
+branch protection requires. A
+failing job's log: `gh run view <run-id> --log-failed` for Actions, the
+job's CircleCI link otherwise.
 
 ## After creating a PR — the binding is declared for you
 

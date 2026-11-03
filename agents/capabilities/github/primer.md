@@ -9,8 +9,16 @@ token; `git fetch` goes through `fetch-origin`, and pushes use
 Common one-liners:
 
 - `gh pr view --json number,url,title,state` — PR for current branch
-- `gh pr checks` — merge-gate status
+- `gh pr checks` — CI results for the PR (`--watch` blocks until every
+  check has finished; exit 0 all passed, 1 a failure, 8 still pending)
 - `gh pr list --limit 10` — recent PRs
+
+Read CI only with `gh pr checks`: the member's token cannot read GitHub
+check runs, so `gh api .../check-runs`, `.../check-suites` and the
+`statusCheckRollup` field return 403. The dashboard answers `gh pr checks`
+from the CI sources the organization configured for the repository
+(`autonomy.github.ci-source`: commit statuses, GitHub Actions, CircleCI with
+the organization's `circleci.token` vault entry).
 
 **PR linking is automatic:** `gh pr create` auto-declares the dashboard
 review binding for your worktree (a shim runs the helper after create).

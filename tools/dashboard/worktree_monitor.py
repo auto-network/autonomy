@@ -33,9 +33,7 @@ from agents.capabilities.github.service import (
     derive_repo_slug,
     normalize_review_stack,
     normalize_review_payload,
-    parse_check_runs_response,
     parse_pull_response,
-    source_control_check_runs_read_for_sha_v1,
     source_control_repo_reviews_v1,
     source_control_review_read_by_id_v1,
     source_control_review_read_v1,
@@ -852,6 +850,23 @@ async def _fetch_source_control(
 # ── Operator-explicit force-fetch over bindings ──────────────────────
 
 
+async def read_tracking_checks(
+    session_name: str, repo_slug: str, *, head_sha: str, branch: str, number: str,
+) -> list[dict] | None:
+    """The tracked pull request's checks from its repository's CI sources
+    (tools/dashboard/ci_checks.py; the member's fine-grained token cannot read
+    GitHub check runs, auto-f8tm8), or None when no source could be read."""
+    from tools.dashboard import ci_checks
+
+    if not repo_slug:
+        return None
+    return await asyncio.to_thread(
+        ci_checks.read_for_tracking, repo_slug, head_sha, branch, number,
+        org=org_for_session(session_name),
+    )
+
+
+
 async def _refresh_bindings_via_rest(
     row: WorktreeState,
     all_rows: list[WorktreeState],
@@ -870,7 +885,7 @@ async def _refresh_bindings_via_rest(
 
     for binding in bindings:
         try:
-            _, _, _, review_id = parse_binding_key(binding.key)
+            _, _, binding_branch, review_id = parse_binding_key(binding.key)
         except ValueError:
             logger.warning(
                 "worktree_monitor: malformed binding key %r — skipping",
@@ -922,17 +937,12 @@ async def _refresh_bindings_via_rest(
             prev_checks = list(cached.get("checks") or [])
             checks = prev_checks
             if head_sha:
-                checks_rest = await source_control_check_runs_read_for_sha_v1(
-                    row.session_name,
-                    row.repo_name,
-                    org=org_for_session(row.session_name),
-                    head_sha=head_sha,
-                    rows=all_rows,
-                    repo_slug=repo_slug or None,
-                    timeout=int(_GITHUB_REVIEW_TIMEOUT),
+                fresh = await read_tracking_checks(
+                    row.session_name, repo_slug, head_sha=head_sha,
+                    branch=binding_branch, number=review_id,
                 )
-                if checks_rest.ok:
-                    checks = parse_check_runs_response(checks_rest.stdout)
+                if fresh is not None:
+                    checks = fresh
             payload["checks"] = checks
             # Debounce: only trust a "nothing pending" read once the
             # same head_sha has reported the same check count on two
@@ -971,21 +981,13 @@ async def _refresh_bindings_via_rest(
         head_sha = parsed.get("head_sha") or ""
         checks: list[dict] = []
         if head_sha:
-            checks_rest = await source_control_check_runs_read_for_sha_v1(
-                row.session_name,
-                row.repo_name,
-                org=org_for_session(row.session_name),
-                head_sha=head_sha,
-                rows=all_rows,
-                repo_slug=repo_slug or None,
-                timeout=int(_GITHUB_REVIEW_TIMEOUT),
+            fresh = await read_tracking_checks(
+                row.session_name, repo_slug, head_sha=head_sha,
+                branch=binding_branch, number=review_id,
             )
-            if checks_rest.ok:
-                checks = parse_check_runs_response(checks_rest.stdout)
-            else:
-                # Carry old checks forward when the check-runs sub-fetch
-                # fails — partial freshness beats no checks at all.
-                checks = list((cached or {}).get("checks") or [])
+            # Carry old checks forward when no CI source could be read —
+            # partial freshness beats no checks at all.
+            checks = fresh if fresh is not None else list((cached or {}).get("checks") or [])
 
         # See the debounce note in the FAILURE_NOT_MODIFIED branch above
         # — a head_sha change is itself a fresh commit, so it can never

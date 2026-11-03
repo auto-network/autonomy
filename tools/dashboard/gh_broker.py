@@ -848,6 +848,11 @@ def run(session: str, repo: str, argv: list[str], *, files: dict[str, bytes] | N
     watch = any(pp.parsed.command == c and (f is None or pp.parsed.has(f)) for c, f in _WATCH)
     timeout = (int(os.environ.get(WATCH_TIMEOUT_ENV) or DEFAULT_WATCH_TIMEOUT_S) if watch
                else WRITE_TIMEOUT_S if pp.tier == "routine_write" else READ_TIMEOUT_S)
+    if pp.parsed.command == "pr checks":
+        code, out_b, err = pr_checks(pp, token, timeout)
+        logger.info("gh broker: %s %s/%s %s -> rc=%s (org %s, CI sources)", session, repo,
+                    pp.slug, pp.shown, code, pp.org)
+        return Result(code, out_b, err, tier=pp.tier)
     download = ((pp.dest, pp.worktree, pp.parsed.has("--clobber"), pp.parsed.has("--skip-existing"))
                 if pp.dest is not None else None)
     code, out_b, err, timed_out = execute(pp.args, files=files, slug=pp.slug, token=token,
@@ -866,6 +871,30 @@ def run(session: str, repo: str, argv: list[str], *, files: dict[str, bytes] | N
         logger.info("gh broker: %s %s/%s %s -> rc=%s (org %s)", session, repo, pp.slug,
                     pp.shown, code, pp.org)
     return Result(code, out_b, err, tier=pp.tier)
+
+
+def pr_checks(pp: Prepared, token: str, watch_timeout: int) -> tuple[int, bytes, str]:
+    """``gh pr checks``, answered from the repository's CI sources
+    (tools/dashboard/ci_checks.py): the member's fine-grained token cannot read
+    GitHub check runs (auto-f8tm8)."""
+    from tools.dashboard import ci_checks
+
+    given = pp.parsed.values("-R", "--repo")
+    slug = next((a for a in pp.allowed if a.lower() == _slug(given[-1])), pp.slug) \
+        if given else pp.slug
+
+    def gh_view(ref: str) -> dict:
+        code, out, err, _ = execute(["pr", "view", *([ref] if ref else []), "--json",
+                                     "number,headRefOid,headRefName"],
+                                    files={}, slug=slug, token=token)
+        if code:
+            raise ci_checks.CiError(err.strip() or "the pull request could not be read")
+        return json.loads(out or b"{}")
+
+    # The effective arguments: with no pull request named, the worktree's branch.
+    return ci_checks.serve(parse(pp.args, pp.files), slug=slug, org=pp.org, gh_view=gh_view,
+                           gh_api=ci_checks.gh_api_with(token, slug),
+                           watch_timeout=watch_timeout)
 
 
 def _drop_flags(args: list[str], names) -> list[str]:

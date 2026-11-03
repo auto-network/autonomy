@@ -4776,15 +4776,10 @@ class TestRefreshOneOverBindings:
             )
 
         async def fake_checks(*args, **kwargs):
-            return wg.WorktreeGithubExecResult(
-                operation=wg.OP_CHECK_RUNS_READ_FOR_SHA,
-                session_name="auto-x", repo_name="autonomy",
-                ok=True,
-                stdout='{"check_runs":[{"id":1,"name":"build","status":"completed","conclusion":"success"}]}',
-            )
+            return [{"id": "actions::build", "label": "build", "status": "pass"}]
 
         monkeypatch.setattr(wm, "source_control_review_read_by_id_v1", fake_review)
-        monkeypatch.setattr(wm, "source_control_check_runs_read_for_sha_v1", fake_checks)
+        monkeypatch.setattr(wm, "read_tracking_checks", fake_checks)
         monkeypatch.setattr(wm, "derive_repo_slug", lambda _p: "owner/repo")
 
         # Use a fresh monitor so global state doesn't leak across tests.
@@ -4845,15 +4840,10 @@ class TestRefreshOneOverBindings:
 
         async def fake_checks(*args, **kwargs):
             seen["checks_head_sha"] = kwargs.get("head_sha")
-            return wg.WorktreeGithubExecResult(
-                operation=wg.OP_CHECK_RUNS_READ_FOR_SHA,
-                session_name="auto-x", repo_name="autonomy",
-                ok=True,
-                stdout='{"check_runs":[{"id":1,"name":"build","status":"completed","conclusion":"success"}]}',
-            )
+            return [{"id": "actions::build", "label": "build", "status": "pass"}]
 
         monkeypatch.setattr(wm, "source_control_review_read_by_id_v1", fake_review)
-        monkeypatch.setattr(wm, "source_control_check_runs_read_for_sha_v1", fake_checks)
+        monkeypatch.setattr(wm, "read_tracking_checks", fake_checks)
         monkeypatch.setattr(wm, "derive_repo_slug", lambda _p: "owner/repo")
 
         monitor = wm.WorktreeMonitor()
@@ -4900,7 +4890,7 @@ class TestRefreshOneOverBindings:
             raise AssertionError("terminal cached review should not fetch check-runs")
 
         monkeypatch.setattr(wm, "source_control_review_read_by_id_v1", boom_review)
-        monkeypatch.setattr(wm, "source_control_check_runs_read_for_sha_v1", boom_checks)
+        monkeypatch.setattr(wm, "read_tracking_checks", boom_checks)
         monkeypatch.setattr(wm, "derive_repo_slug", lambda _p: "owner/repo")
 
         monitor = wm.WorktreeMonitor()
@@ -4966,19 +4956,10 @@ class TestRefreshOneOverBindings:
 
         async def fake_checks(*args, **kwargs):
             assert kwargs.get("head_sha") == "freshSHA"
-            return wg.WorktreeGithubExecResult(
-                operation=wg.OP_CHECK_RUNS_READ_FOR_SHA,
-                session_name="auto-x", repo_name="autonomy",
-                ok=True,
-                stdout=(
-                    '{"check_runs":['
-                    '{"id":1,"name":"build","status":"in_progress"}'
-                    ']}'
-                ),
-            )
+            return [{"id": "actions::build", "label": "build", "status": "running"}]
 
         monkeypatch.setattr(wm, "source_control_review_read_by_id_v1", fake_review)
-        monkeypatch.setattr(wm, "source_control_check_runs_read_for_sha_v1", fake_checks)
+        monkeypatch.setattr(wm, "read_tracking_checks", fake_checks)
         monkeypatch.setattr(wm, "derive_repo_slug", lambda _p: "owner/repo")
 
         monitor = wm.WorktreeMonitor()
@@ -5746,20 +5727,11 @@ class TestRefreshOneFiresOnArm:
             )
 
         async def fake_checks(*args, **kwargs):
-            return wg.WorktreeGithubExecResult(
-                operation=wg.OP_CHECK_RUNS_READ_FOR_SHA,
-                session_name="auto-x", repo_name="autonomy",
-                ok=True,
-                stdout=(
-                    '{"check_runs":['
-                    '{"id":1,"name":"build","status":"completed","conclusion":"success"},'
-                    '{"id":2,"name":"test","status":"completed","conclusion":"success"}'
-                    ']}'
-                ),
-            )
+            return [{"id": "actions::build", "label": "build", "status": "pass"},
+                    {"id": "actions::test", "label": "test", "status": "pass"}]
 
         monkeypatch.setattr(wm, "source_control_review_read_by_id_v1", fake_review)
-        monkeypatch.setattr(wm, "source_control_check_runs_read_for_sha_v1", fake_checks)
+        monkeypatch.setattr(wm, "read_tracking_checks", fake_checks)
         monkeypatch.setattr(wm, "derive_repo_slug", lambda _p: "owner/repo")
 
         sent = []
