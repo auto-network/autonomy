@@ -1,15 +1,10 @@
-"""Tests for the gh shim and gh-broker (auto-l3j2q, auto-kwb7h).
-
-The shim sends every gh command to the dashboard through gh-broker. Tests
-copy the shim into a tmp dir with a stub ``gh`` on PATH, then drive it like
-a session would.
-"""
+"""Tests for gh-broker, the session half of the dashboard's gh broker
+(auto-l3j2q, auto-kwb7h)."""
 
 from __future__ import annotations
 
 import functools
 import os
-import shutil
 import sys
 import stat
 import subprocess
@@ -17,7 +12,6 @@ from pathlib import Path
 
 import pytest
 
-SHIM_SRC = Path(__file__).resolve().parents[1] / "capabilities" / "github" / "bin" / "gh"
 
 
 def _write_exec(path: Path, body: str) -> None:
@@ -25,61 +19,7 @@ def _write_exec(path: Path, body: str) -> None:
     path.chmod(path.stat().st_mode | stat.S_IEXEC | stat.S_IXGRP | stat.S_IXOTH)
 
 
-@pytest.fixture()
-def shim_env(tmp_path):
-    """Shim in one dir; stub gh in a separate PATH dir."""
-    tool_dir = tmp_path / "github-tools"
-    tool_dir.mkdir()
-    shim = tool_dir / "gh"
-    shutil.copy(SHIM_SRC, shim)
-    shim.chmod(0o755)
-
-    calls = tmp_path / "calls.log"
-
-    path_dir = tmp_path / "bin"
-    path_dir.mkdir()
-    _write_exec(path_dir / "gh", (
-        "#!/bin/sh\n"
-        f'printf "%s\\n" "$@" >> {calls}\n'
-        'echo "real-gh-stdout $*"\n'
-        "exit ${GH_RC:-0}\n"
-    ))
-
-    env = {
-        **os.environ,
-        "PATH": f"{path_dir}:{os.environ['PATH']}",
-        # Point the cap-bin exclusion somewhere inert.
-        "AUTONOMY_CAPABILITY_BIN": str(tmp_path / "cap-bin"),
-    }
-    return shim, env, calls
-
-
-def _run(shim, env, *args):
-    return subprocess.run(
-        [str(shim), *args],
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=30,
-    )
-
-
-BROKER_SRC = SHIM_SRC.parent / "gh-broker"
-
-
-def test_broker_mode_forwards_every_command_to_gh_broker(shim_env, tmp_path):
-    """The shim runs gh-broker beside it, never the real gh, and keeps its
-    exit code."""
-    shim, env, calls = shim_env
-    _write_exec(shim.parent / "gh-broker", (
-        "import os, sys\n"
-        "print('broker', *sys.argv[1:], 'real=' + os.environ['AUTONOMY_REAL_GH'])\n"
-        "sys.exit(5)\n"
-    ))
-    r = _run(shim, env, "pr", "create", "--title", "x")
-    assert r.returncode == 5
-    assert r.stdout.startswith("broker pr create --title x real=") and r.stdout.strip().endswith("/bin/gh")
-    assert not calls.exists()
+BROKER_SRC = Path(__file__).resolve().parents[1] / "capabilities" / "github" / "bin" / "gh-broker"
 
 
 class _Dashboard:
