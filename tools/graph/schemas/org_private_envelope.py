@@ -1,6 +1,6 @@
 """``autonomy.org.private-envelope#1`` — the private-group envelope pool.
 
-One org-homed, permanent, append-only set that carries every private
+One org-homed, append-only set that carries every private
 group's record — roster grants, epoch bridges, log events, key control,
 class generations and content — as opaque rows (design of record
 graph://912cc9da-fb3 §2a). Every replica of the organization stores and
@@ -20,8 +20,22 @@ Every row looks the same from outside, which is the whole point:
   ``autonomy.org.ledger-event``.
 
 A non-member learns the pool's row count, sizes and timestamps (decision
-D4). Rows are never deleted, deprecated, overridden or excluded: the log
-they form is permanent.
+D4). Rows are never deprecated, overridden or excluded.
+
+Deletion (designed, operator's mechanism 2026-11-03; not implemented — the
+``permanent=True`` flag below stays until the code lands). A row carries a
+deletion lock beside its ciphertext: ``del`` = pk_s, the Ed25519 public key
+of seed_s = HKDF(D_e, salt=row key, info="row"), where D_e =
+HKDF(R_e, info="autonomy/private-delete/v1") is the deletion root of the
+row's roster epoch. A holder of R_e signs a tombstone {key, sig} over
+"autonomy/private-delete/v1" || genesis id || key; every replica, member or
+not, deletes the row only if the signature verifies under its stored lock,
+then records and forwards the tombstone. A row and its group.content entry
+are deleted together; deleting a private group is deleting every row of
+it. The lock links no two rows (D4 holds); the tombstones' timing does.
+Registry: ``private_delete_root`` and ``pool_row_deletion_signing_key`` in
+tools/network/keyreg/registry.yaml; proof: Tamarin model 16
+(tools/network/storagekit/tamarin/VaultPrivateRowDeletion.spthy).
 """
 
 from __future__ import annotations

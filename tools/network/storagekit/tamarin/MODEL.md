@@ -41,6 +41,12 @@ against.
 | `VaultPrivateGroupEpochNoSignerAuthority.spthy` | model 15 calibration B: **signer authority at the cited heads deleted** | `forged_epoch_never_written_under` falsified |
 | `VaultPrivateGroupEpochBridgeForward.spthy` | model 15 calibration C: **new key also sealed under the previous epoch** | `removed_member_no_post_removal_epoch_key` falsified |
 | `VaultPrivateGroupEpochGrantToOrg.spthy` | model 15 calibration D: **grants to an org member outside the roster** | `non_member_no_content` falsified |
+| `VaultPrivateRowDeletion.spthy` | model 16 green: authenticated pool-row deletion (operator's mechanism, 2026-11-03; design only) | all lemmas verified |
+| `VaultPrivateRowDeletionNoVerify.spthy` | model 16 calibration A: **receiver's signature check deleted** | `deletion_authentic`, both forward lemmas falsified |
+| `VaultPrivateRowDeletionGroupSecret.spthy` | model 16 calibration B: **deletion root from a non-rotating group secret** | `removed_member_cannot_delete_forward` (and `deletion_authentic`, `removal_record_survives_removed`) falsified |
+| `VaultPrivateRowDeletionNoSalt.spthy` | model 16 calibration C: **sk_s derived without the row salt** | `deletion_authentic` (and both forward lemmas) falsified |
+| `VaultPrivateRowDeletionUnlink.spthy` | model 16 privacy pair (diff mode): deletion locks of two rows do not reveal a shared epoch | equivalence verified |
+| `VaultPrivateRowDeletionUnlinkNoSalt.spthy` | model 16 privacy calibration: **no salt** | equivalence falsified |
 | `VaultRootRotation.spthy` | model 9 green: personal-root rotation dual authority (bead auto-lythl) | all lemmas verified |
 | `VaultRootRotationNoCosign.spthy` | model 9 calibration A: **recovery co-signature check deleted** | `thief_cannot_rotate` falsified, rest verified |
 | `VaultRootRotationNoDeclaredPk.spthy` | model 9 calibration B: **recovery pk read from In() not the pinned declaration** | `thief_cannot_rotate` falsified, rest verified |
@@ -1283,3 +1289,99 @@ Abstraction register:
    `executable` and `non_member_no_content`. Tamarin's derivation-check
    lint times out at its default 5 s on these theories; it is a
    wellformedness lint, not a proof result.
+
+## Model 16 — private-group pool-row deletion (`VaultPrivateRowDeletion.spthy`)
+
+Mechanism specified by the operator and relayed by the vault coordinator
+(host-1020-220308, 2026-11-03); design only, no production code. Design of
+record graph://912cc9da-fb3 (the deletion lock); registry entries
+`private_group_roster_key`, `private_delete_root`,
+`pool_row_deletion_seed`, `pool_row_deletion_signing_key`, mutations
+`group.delete_row`, `group.delete`.
+
+The mechanism (R_e roster key of epoch e, s the pool row key, G the
+genesis id):
+
+| Step | Mechanism | Model |
+|---|---|---|
+| 1 | D_e = HKDF(R_e, salt="", info="autonomy/private-delete/v1") | `droot(R)`, free (one-way) function |
+| 2 | seed_s = HKDF(D_e, salt=s, info="row"); (sk_s, pk_s) = Ed25519.KeyGen(seed_s); row = {s, Seal(R_e, body), del: pk_s} | `Write`: `<~s, senc(…, ek(eid, R)), pk(rowseed(droot(R), ~s))>` |
+| 3 | a holder of R_e signs "autonomy/private-delete/v1" \|\| G \|\| s | `Sign_Delete`: any persona holding a key for the epoch signs for any row key the pool names |
+| 4 | any receiver accepts iff Verify(stored_row.del, m, sig); deletes, records, forwards | `Store_Row` (first row per key per receiver) + `Accept_Tombstone` (`Eq(verify(…), true)`, then `Out`) |
+| 5 | deleting a group = step 3 for every row | `executable_group_delete` |
+
+Scenario: A, B members throughout; C a member of e1 = {A, B, C} removed
+before e2 = {A, B}; E an organization member never in the group. The
+removal record is the first row of e2 (`private_domain.emit_event` seals
+an event under the epoch of the roster it produces). Attackers, all at
+once: the pool is the network (every row and tombstone `Out`, every
+replicated input `In` — injection, replay, forwarding by a compromised
+machine); E with its own keys; C with every key it ever held (hence every
+R_e of its epochs); any member machine (`Reveal_Kem`); any D_e and any
+sk_s handed out (`Reveal_DeleteRoot`, `Reveal_RowKey`).
+
+Proved (green, 8/8, about 9 s):
+- **`executable`**, **`executable_group_delete`** (exists-trace): an
+  honest write then delete at a non-member receiver; a remaining member
+  deletes an e1 row and e2's removal record. No compromise.
+- **`roster_key_one_way`** (`[reuse]`): an epoch's R_e is known only if
+  the KEM key of a member of its roster fell — with every D_e and sk_s
+  published. Guard **`leaks_fire_without_roster_key`**: the attacker does
+  learn D_e and a row key with no KEM key revealed.
+- **`deletion_authentic`** (MAIN): a row written under e is deleted by any
+  receiver only if a holder of that very R_e signed its tombstone, or a
+  roster member of e had its KEM key fall (a removed member of e
+  included), or e's D_e or that row's own sk_s was handed out. Another
+  row's leaked key is not enough.
+- **`removed_member_cannot_delete_forward`**: no row of e2 is deleted
+  except by A's or B's signature, their machines falling, or e2's deletion
+  material handed out — against C's and E's keys and the whole pool.
+- **`removal_record_survives_removed`**: the same for the row announcing
+  C's removal.
+- **`removed_member_deletes_old`** (exists-trace, deliberately): C, after
+  removal, deletes A's e1 row with only its own key. Deletion power over an
+  epoch is not revoked by removal, as reading is not (§3) — the non-claim,
+  and the vacuity guard for the forward lemmas.
+
+Calibrations (each runs in full: the only `[reuse]` lemma,
+`roster_key_one_way`, verifies in all three):
+
+| Calibration | Changed | Falsified (trace length) |
+|---|---|---|
+| `…NoVerify` | `Accept_Tombstone` without the `Eq(verify)` check | `deletion_authentic` (10), forward (10), removal record (9) |
+| `…GroupSecret` | D from a charter-time group secret sealed to A, B, C, never rotated | forward (14: honest C signs for e2's removal record), `deletion_authentic` (14), removal record (13); `leaks_fire_without_roster_key` has no trace (D is no longer droot(R_e)) |
+| `…NoSalt` | seed = HKDF(D_e, info="row"), one key per epoch | `deletion_authentic` (13: the leaked key of the removal record's sibling row deletes it), forward (13), removal record (12) |
+
+Unlinkability (`VaultPrivateRowDeletionUnlink.spthy`, diff mode, 1229
+steps, about 4 s): a non-member holding two rows' keys, both locks, both
+tombstones and one row's sk_s cannot tell whether the rows share an epoch
+(LEFT: one D_e; RIGHT: two). The no-salt twin is falsified in 8 steps (one
+lock for both). Stated plainly what it cannot state: it compares two rows,
+not a pool, and bytes, not traffic. Which tombstones arrive together, and
+when, is outside the symbolic model — a group deletion's burst of
+tombstones names its rows as one group's whatever the locks hide. Row
+ciphertexts are left out (their indistinguishability is the envelope's
+padding and fresh point, D4, not this mechanism's).
+
+Abstraction register:
+
+1. **Epoch authorization consumed from model 15.** A persona opens any
+   grant the pool delivers to it, a forged key included, but an honest
+   write is sealed only under an epoch an honest mint made for the
+   writer's roster (`forged_epoch_never_written_under`). Statements,
+   signatures and frontiers are not re-modelled.
+2. **HKDF → free functions, Ed25519 → builtin signing.** One-wayness of
+   `droot`/`rowseed` is the symbolic absence of a destructor; the
+   computational PRF gap is the suite's standard §5 consumption.
+3. **First row wins per receiver and key** (`once_store`). A second row
+   under a stored key is not stored over the first. An attacker that
+   delivers its own row under an honest key FIRST can later delete its own
+   row at that receiver — an availability race on a random 32-byte key the
+   attacker learns only once the honest row is public; the honest row is
+   then never stored there. Recorded, not a deletion of the honest row.
+4. **Tombstone before row, row after tombstone** (hold or drop; resurrect
+   or refuse) are left to the implementation; the model's receiver deletes
+   only a row it stores.
+5. **Bounded scenario**: one group, two epochs, one removal; rows, signs,
+   receivers and reveals repeat.
+

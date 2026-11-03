@@ -37,6 +37,10 @@ Custody describes intended storage; read each snapshot's stated conditions separ
 | [persona_personal_signing_key](#key-persona_personal_signing_key) | org-authority | signing | cold | designed |
 | [persona_signing_key](#key-persona_signing_key) | org-authority | signing | cold | built |
 | [personal_root_seed](#key-personal_root_seed) | identity-armor | seed | cold | built |
+| [pool_row_deletion_seed](#key-pool_row_deletion_seed) | private-groups | derived-secret | memory | designed |
+| [pool_row_deletion_signing_key](#key-pool_row_deletion_signing_key) | private-groups | signing | memory | designed |
+| [private_delete_root](#key-private_delete_root) | private-groups | derived-secret | memory | designed |
+| [private_group_roster_key](#key-private_group_roster_key) | private-groups | symmetric | memory | built |
 | [recovery_code](#key-recovery_code) | recovery | seed | cold | built |
 | [recovery_signing_key](#key-recovery_signing_key) | recovery | signing | cold | built |
 | [recovery_slot_recipient](#key-recovery_slot_recipient) | recovery | kem | cold | built |
@@ -409,6 +413,59 @@ Custody describes intended storage; read each snapshot's stated conditions separ
 - **code** `tools/network/storagekit/credentials.py:derive_kem_seed` · `tools/dashboard/static/js/ceremony/founding.js:deriveKemSeed` · `tools/dashboard/static/js/join/ceremony.js` · `tools/vault/unlock.py:open_generation_keys` · `tools/dashboard/static/js/ceremony/vault-unlock.js:prepareVault` · `tools/dashboard/unlock_routes.py:_accept_organization_kem_key` · `tools/dashboard/unlock_routes.py:_restore_organization_kem_keys` · `tools/vault/key_holder.py:build_key_holder`
 - **crib** §9, §13, §14
 - **notes** Initial founding and admission derive counter zero, then bind the pair with kem_purpose(genesis_id). PersonaKemCredential has no counter field. Version 2 (designed) adds the member's org_persona_class_recipient public key inside the signed binding. Every new credential has a new kem_key_id because the binding includes created_hlc, so publishing one must trigger provision_missing for that member (designed, auto-r2lpw.6). Organization sign-in handoffs open existing grants and keep KEM keys in process memory. Organization reads open late grants, and graceful reload uses the existing RAM-backed carrier to retain organization KEM keys, not generation secrets (graph://35308bf7-584, auto-a1pub). Personal values do not use grants (personal_object); the personal self-grant recovery at sign-in and its reload KEM carrier were removed 2026-10-02, so no personal KEM key is derived or handed off. This key is not stored in audited Settings; cold restart needs sign-in. * The four proofs below model persona-addressed grants without distinguishing the personal domain from an organization's, so they also covered the personal grant recovery removed 2026-10-02; they have not been re-checked against today's organization-only use.
+
+<a id="key-pool_row_deletion_seed"></a>
+### pool_row_deletion_seed — derived-secret, memory (Derived on demand from D_e and the row's key at deletion and dropped after; never stored — the row stores only the public lock.) · DESIGNED
+
+- **derived** from `private_delete_root` via HKDF(pool row key s (salt))
+- **derivation purpose** `row (HKDF info)`
+- **reaches** The row's Ed25519 deletion keypair, so the deletion of that one row.
+- **snapshot** The deletion of that one row; no other row, no plaintext.
+- **live?** No.
+- **revoke** None; the row's deletion ends its use.
+- **bound** One pool row.
+- **crib** §3, §7
+- **notes** seed_s = HKDF(D_e, salt=s, info="row"), s the 32 random bytes of the pool row key. The salt is what scopes it to one row: the calibration that drops it (one key per epoch) lets a leaked key of one row delete every other row of the epoch, and makes two rows of an epoch carry the same lock (VaultPrivateRowDeletionUnlinkNoSalt).
+
+<a id="key-pool_row_deletion_signing_key"></a>
+### pool_row_deletion_signing_key — signing, memory (sk_s exists only while a holder of R_e signs one tombstone; pk_s is public, stored in clear on the row as its deletion lock.) · DESIGNED
+
+- **derived** from `pool_row_deletion_seed` via Ed25519.KeyGen
+- **reaches** sk_s: a tombstone {key: s, sig} over "autonomy/private-delete/v1" || G || s that every receiving machine, member or not, accepts against the stored row's lock pk_s, then deletes the row, records the tombstone and forwards it. pk_s: nothing.
+- **snapshot** The deletion of that one row.
+- **live?** No.
+- **revoke** None; the tombstone is final.
+- **bound** One pool row of one organization (G in the signed message).
+- **signs** pool row tombstone
+- **crib** §3, §7
+- **notes** (sk_s, pk_s) = Ed25519.KeyGen(seed_s). Row: {key: s, ct: Seal(R_e, body), del: pk_s}. Holder of sk_s: whoever derives it from R_e — the managers and members of the row's epoch, and a member removed after it; the removed member's power over its own epochs' rows is a declared non-claim, as reading them is. Lifetime: the row's. Locks of two rows reveal no shared epoch (VaultPrivateRowDeletionUnlink, verified); which rows' tombstones arrive together is traffic, outside that proof — a group deletion's burst names its rows as one group's.
+
+<a id="key-private_delete_root"></a>
+### private_delete_root — derived-secret, memory (Derived on demand from R_e by a holder at the moment it deletes and dropped after; never stored or sent. Re-derivable from R_e, so holding it adds nothing to a holder of R_e.) · DESIGNED
+
+- **derived** from `private_group_roster_key` via HKDF(salt "" (empty))
+- **derivation purpose** `autonomy/private-delete/v1`
+- **reaches** Every row's deletion seed of its epoch (one HKDF per row key), hence the deletion of every row written under that epoch. Not R_e (HKDF is one-way) and nothing R_e decrypts.
+- **snapshot** Forged-at-will tombstones for every row of one epoch; no plaintext.
+- **live?** No — any receiver verifies a tombstone against the row's stored lock with no online party.
+- **revoke** None for rows already written: a removed member of the epoch keeps the power to delete that epoch's rows (VaultPrivateRowDeletion removed_member_deletes_old). The next epoch's rotation bounds it forward.
+- **bound** One epoch of one private group.
+- **crib** §3, §7
+- **notes** D_e = HKDF(R_e, salt="", info="autonomy/private-delete/v1"), one per epoch (operator's mechanism, 2026-11-03). Holder: every holder of R_e — the managers and members of epoch e, and a member removed after e. Stored nowhere. Lifetime: the epoch's rows'. Authorizes nothing by itself; it is the parent of each row's deletion seed. The calibration that derives it from a non-rotating group secret instead of R_e lets a removed member delete rows written after its removal. The purpose label joins the purposes map when code uses it (lint 2 matches code literals).
+
+<a id="key-private_group_roster_key"></a>
+### private_group_roster_key — symmetric, memory (Opens its epoch's rows and, through the bridges, every earlier epoch's, offline; held in the reader's process (PoolReader.epoch_keys) and re-obtained from the pool's roster grants with the persona KEM key.)
+
+- **minted** at random
+- **reaches** Every pool row sealed under its epoch, the previous epoch's roster key through the epoch's bridge, and (designed) the epoch's deletion root, hence the deletion of every row written under the epoch.
+- **snapshot** The group's record up to that epoch, offline, given the pool; and (designed) the power to delete every row of that epoch and, through the bridges, of every earlier one.
+- **live?** No.
+- **revoke** None — a removed member keeps it. The next write after a roster change mints a new epoch whose key is granted only to managers ∪ members at the writer's frontier.
+- **bound** One private group, its epoch and every earlier one.
+- **sealed to** persona_kem_private — roster grant {epoch_id, R_e} (purpose suffix /roster-grant); purpose `autonomy/private-envelope/v1`
+- **code** `tools/network/storagekit/private_envelope.py:mint_epoch` · `tools/network/storagekit/private_envelope.py:seal_grant` · `tools/network/storagekit/private_envelope.py:epoch_aead` · `tools/network/storagekit/private_envelope.py:key_commitment`
+- **crib** §3, §5, §7
+- **notes** R_e: 32 random bytes per roster epoch of a private group, minted by the writer whose frontier's managers ∪ members differ from every authorized epoch's recipients (private_domain.epoch_for_write). Its derivations, all under autonomy/private-envelope/v1: the roster-key commitment HMAC(R_e, /key-commitment), the epoch AEAD key HKDF-Expand(R_e, /epoch-aead || epoch_id), and the row nonce (/nonce, from the row's fresh point, not from R_e). The designed deletion root is a separate label (autonomy/private-delete/v1, private_delete_root). Design of record graph://912cc9da-fb3 §2a; the crib sheet predates private groups.
 
 <a id="key-serving_delegate_key"></a>
 ### serving_delegate_key — signing, memory (Vault-held since 2026-09-20 (graph://67d0aa5f-885 D4): a row of the machine-homed audited set autonomy.machine.vault.audited, sealed cold to the operator's audited delegate recipient, opened unattended once the vault is warm and released into ramfs for the connector at launch; never a disk file, never replicated. No content decryption; the serving child has bounded certificate scopes enforced by its relying parties.)

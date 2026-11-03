@@ -1565,6 +1565,198 @@
         }
       ]
     },
+    "pool_row_deletion_seed": {
+      "code": [],
+      "crib": [
+        "\u00a73",
+        "\u00a77"
+      ],
+      "custody": {
+        "class": "memory",
+        "forced_by": "Derived on demand from D_e and the row's key at deletion and dropped after; never stored \u2014 the row stores only the public lock."
+      },
+      "derivation": {
+        "fn": "HKDF",
+        "inputs": [
+          "pool row key s (salt)"
+        ],
+        "parent": "private_delete_root",
+        "purpose": "row (HKDF info)"
+      },
+      "descriptor": {
+        "bound": "One pool row.",
+        "live": "No.",
+        "reaches": "The row's Ed25519 deletion keypair, so the deletion of that one row.",
+        "revoke": "None; the row's deletion ends its use.",
+        "snapshot": "The deletion of that one row; no other row, no plaintext."
+      },
+      "group": "private-groups",
+      "kind": "derived-secret",
+      "notes": "seed_s = HKDF(D_e, salt=s, info=\"row\"), s the 32 random bytes of the pool row key. The salt is what scopes it to one row: the calibration that drops it (one key per epoch) lets a leaked key of one row delete every other row of the epoch, and makes two rows of an epoch carry the same lock (VaultPrivateRowDeletionUnlinkNoSalt).",
+      "proofs": [
+        {
+          "framework": "tamarin",
+          "lemma": "deletion_authentic",
+          "theory": "VaultPrivateRowDeletion"
+        },
+        {
+          "framework": "tamarin",
+          "lemma": "deletion_authentic",
+          "theory": "VaultPrivateRowDeletionNoSalt"
+        }
+      ],
+      "status": "designed"
+    },
+    "pool_row_deletion_signing_key": {
+      "code": [],
+      "crib": [
+        "\u00a73",
+        "\u00a77"
+      ],
+      "custody": {
+        "class": "memory",
+        "forced_by": "sk_s exists only while a holder of R_e signs one tombstone; pk_s is public, stored in clear on the row as its deletion lock."
+      },
+      "derivation": {
+        "fn": "Ed25519.KeyGen",
+        "parent": "pool_row_deletion_seed"
+      },
+      "descriptor": {
+        "bound": "One pool row of one organization (G in the signed message).",
+        "live": "No.",
+        "reaches": "sk_s: a tombstone {key: s, sig} over \"autonomy/private-delete/v1\" || G || s that every receiving machine, member or not, accepts against the stored row's lock pk_s, then deletes the row, records the tombstone and forwards it. pk_s: nothing.",
+        "revoke": "None; the tombstone is final.",
+        "snapshot": "The deletion of that one row."
+      },
+      "group": "private-groups",
+      "kind": "signing",
+      "notes": "(sk_s, pk_s) = Ed25519.KeyGen(seed_s). Row: {key: s, ct: Seal(R_e, body), del: pk_s}. Holder of sk_s: whoever derives it from R_e \u2014 the managers and members of the row's epoch, and a member removed after it; the removed member's power over its own epochs' rows is a declared non-claim, as reading them is. Lifetime: the row's. Locks of two rows reveal no shared epoch (VaultPrivateRowDeletionUnlink, verified); which rows' tombstones arrive together is traffic, outside that proof \u2014 a group deletion's burst names its rows as one group's.",
+      "proofs": [
+        {
+          "framework": "tamarin",
+          "lemma": "deletion_authentic",
+          "theory": "VaultPrivateRowDeletion"
+        },
+        {
+          "framework": "tamarin",
+          "lemma": "removal_record_survives_removed",
+          "theory": "VaultPrivateRowDeletion"
+        },
+        {
+          "framework": "tamarin",
+          "lemma": "deletion_authentic",
+          "theory": "VaultPrivateRowDeletionNoVerify"
+        },
+        {
+          "framework": "tamarin",
+          "lemma": "Observational_equivalence",
+          "theory": "VaultPrivateRowDeletionUnlink"
+        }
+      ],
+      "signs": [
+        "pool row tombstone"
+      ],
+      "status": "designed"
+    },
+    "private_delete_root": {
+      "code": [],
+      "crib": [
+        "\u00a73",
+        "\u00a77"
+      ],
+      "custody": {
+        "class": "memory",
+        "forced_by": "Derived on demand from R_e by a holder at the moment it deletes and dropped after; never stored or sent. Re-derivable from R_e, so holding it adds nothing to a holder of R_e."
+      },
+      "derivation": {
+        "fn": "HKDF",
+        "inputs": [
+          "salt \"\" (empty)"
+        ],
+        "parent": "private_group_roster_key",
+        "purpose": "autonomy/private-delete/v1"
+      },
+      "descriptor": {
+        "bound": "One epoch of one private group.",
+        "live": "No \u2014 any receiver verifies a tombstone against the row's stored lock with no online party.",
+        "reaches": "Every row's deletion seed of its epoch (one HKDF per row key), hence the deletion of every row written under that epoch. Not R_e (HKDF is one-way) and nothing R_e decrypts.",
+        "revoke": "None for rows already written: a removed member of the epoch keeps the power to delete that epoch's rows (VaultPrivateRowDeletion removed_member_deletes_old). The next epoch's rotation bounds it forward.",
+        "snapshot": "Forged-at-will tombstones for every row of one epoch; no plaintext."
+      },
+      "group": "private-groups",
+      "kind": "derived-secret",
+      "notes": "D_e = HKDF(R_e, salt=\"\", info=\"autonomy/private-delete/v1\"), one per epoch (operator's mechanism, 2026-11-03). Holder: every holder of R_e \u2014 the managers and members of epoch e, and a member removed after e. Stored nowhere. Lifetime: the epoch's rows'. Authorizes nothing by itself; it is the parent of each row's deletion seed. The calibration that derives it from a non-rotating group secret instead of R_e lets a removed member delete rows written after its removal. The purpose label joins the purposes map when code uses it (lint 2 matches code literals).",
+      "proofs": [
+        {
+          "framework": "tamarin",
+          "lemma": "roster_key_one_way",
+          "theory": "VaultPrivateRowDeletion"
+        },
+        {
+          "framework": "tamarin",
+          "lemma": "removed_member_cannot_delete_forward",
+          "theory": "VaultPrivateRowDeletion"
+        },
+        {
+          "framework": "tamarin",
+          "lemma": "removed_member_cannot_delete_forward",
+          "theory": "VaultPrivateRowDeletionGroupSecret"
+        }
+      ],
+      "status": "designed"
+    },
+    "private_group_roster_key": {
+      "code": [
+        "tools/network/storagekit/private_envelope.py:mint_epoch",
+        "tools/network/storagekit/private_envelope.py:seal_grant",
+        "tools/network/storagekit/private_envelope.py:epoch_aead",
+        "tools/network/storagekit/private_envelope.py:key_commitment"
+      ],
+      "crib": [
+        "\u00a73",
+        "\u00a75",
+        "\u00a77"
+      ],
+      "custody": {
+        "class": "memory",
+        "forced_by": "Opens its epoch's rows and, through the bridges, every earlier epoch's, offline; held in the reader's process (PoolReader.epoch_keys) and re-obtained from the pool's roster grants with the persona KEM key."
+      },
+      "derivation": null,
+      "descriptor": {
+        "bound": "One private group, its epoch and every earlier one.",
+        "live": "No.",
+        "reaches": "Every pool row sealed under its epoch, the previous epoch's roster key through the epoch's bridge, and (designed) the epoch's deletion root, hence the deletion of every row written under the epoch.",
+        "revoke": "None \u2014 a removed member keeps it. The next write after a roster change mints a new epoch whose key is granted only to managers \u222a members at the writer's frontier.",
+        "snapshot": "The group's record up to that epoch, offline, given the pool; and (designed) the power to delete every row of that epoch and, through the bridges, of every earlier one."
+      },
+      "group": "private-groups",
+      "kind": "symmetric",
+      "notes": "R_e: 32 random bytes per roster epoch of a private group, minted by the writer whose frontier's managers \u222a members differ from every authorized epoch's recipients (private_domain.epoch_for_write). Its derivations, all under autonomy/private-envelope/v1: the roster-key commitment HMAC(R_e, /key-commitment), the epoch AEAD key HKDF-Expand(R_e, /epoch-aead || epoch_id), and the row nonce (/nonce, from the row's fresh point, not from R_e). The designed deletion root is a separate label (autonomy/private-delete/v1, private_delete_root). Design of record graph://912cc9da-fb3 \u00a72a; the crib sheet predates private groups.",
+      "proofs": [
+        {
+          "framework": "tamarin",
+          "lemma": "removed_member_no_post_removal_epoch_key",
+          "theory": "VaultPrivateGroupEpoch"
+        },
+        {
+          "framework": "tamarin",
+          "lemma": "non_member_no_epoch_key",
+          "theory": "VaultPrivateGroupEpoch"
+        },
+        {
+          "framework": "tamarin",
+          "lemma": "roster_key_one_way",
+          "theory": "VaultPrivateRowDeletion"
+        }
+      ],
+      "seals_to": [
+        {
+          "purpose": "autonomy/private-envelope/v1",
+          "recipient": "persona_kem_private",
+          "record": "roster grant {epoch_id, R_e} (purpose suffix /roster-grant)"
+        }
+      ]
+    },
     "recovery_code": {
       "code": [
         "tools/network/idkit/recovery.py",
@@ -3126,6 +3318,88 @@
         "kind": "fold",
         "symbol": "_h_group_content"
       }
+    },
+    "group.delete": {
+      "authority": [
+        "pool_row_deletion_signing_key"
+      ],
+      "crib": [
+        "\u00a73",
+        "\u00a77"
+      ],
+      "effects": {
+        "writes": [
+          "one group.delete_row tombstone for every row of the group",
+          "under every epoch"
+        ]
+      },
+      "notes": "Step 5 of the mechanism: deleting a private group is deleting every row of it. A removed member keeps the power to delete the rows of its own epochs (removed_member_deletes_old). The tombstone burst links the deleted rows as one group's to any pool observer.",
+      "preconditions": [
+        "The deleter holds the roster key of every epoch of the group (a current member walks the bridges back)."
+      ],
+      "proofs": [
+        {
+          "framework": "tamarin",
+          "lemma": "executable_group_delete",
+          "theory": "VaultPrivateRowDeletion"
+        }
+      ],
+      "source": {
+        "file": "tools/network/storagekit/tamarin/VaultPrivateRowDeletion.spthy",
+        "kind": "module-op",
+        "symbol": "Sign_Delete"
+      },
+      "status": "designed"
+    },
+    "group.delete_row": {
+      "authority": [
+        "pool_row_deletion_signing_key"
+      ],
+      "crib": [
+        "\u00a73",
+        "\u00a77"
+      ],
+      "effects": {
+        "writes": [
+          "tombstone {key, sig} recorded and forwarded; the pool row it names deleted"
+        ]
+      },
+      "notes": "Operator's mechanism (2026-11-03), design only. A row and its group.content entry are deleted together (graph://bcb3e06d-a57). Open questions left to the implementation: a tombstone that arrives before its row (held or dropped), and a row that arrives after its tombstone.",
+      "preconditions": [
+        "The signer holds the roster key R_e of the epoch the row was written under (a manager or member of that epoch, or a member removed after it).",
+        "Every receiving machine, member or not, accepts the tombstone only if its signature verifies under the lock (del) of the row it stores under that key."
+      ],
+      "proofs": [
+        {
+          "framework": "tamarin",
+          "lemma": "deletion_authentic",
+          "theory": "VaultPrivateRowDeletion"
+        },
+        {
+          "framework": "tamarin",
+          "lemma": "removed_member_cannot_delete_forward",
+          "theory": "VaultPrivateRowDeletion"
+        },
+        {
+          "framework": "tamarin",
+          "lemma": "removal_record_survives_removed",
+          "theory": "VaultPrivateRowDeletion"
+        },
+        {
+          "framework": "tamarin",
+          "lemma": "executable",
+          "theory": "VaultPrivateRowDeletion"
+        }
+      ],
+      "refusals": [
+        "tombstone-signature-invalid"
+      ],
+      "source": {
+        "file": "tools/network/storagekit/tamarin/VaultPrivateRowDeletion.spthy",
+        "kind": "module-op",
+        "symbol": "Accept_Tombstone"
+      },
+      "status": "designed"
     },
     "group.remove": {
       "authority": [

@@ -1,0 +1,30 @@
+/*
+  VaultPrivateRowDeletionUnlinkNoSalt — model 16 privacy-pair calibration:
+  sk_s derived WITHOUT the row salt (one deletion key per epoch).
+  Identical to VaultPrivateRowDeletionUnlink.spthy except where marked
+  CALIBRATION. Expected: equivalence falsified — two rows of one epoch
+  carry the same lock, which IS the link.
+*/
+
+theory VaultPrivateRowDeletionUnlinkNoSalt
+begin
+
+builtins: signing
+
+functions: droot/1, rowseed/2
+
+rule Publish_Two_Rows:
+  let d1   = droot(~R1)
+      d2   = droot(diff(~R1, ~R2))
+      sk1  = rowseed(d1, 'row')    /* CALIBRATION: no salt */
+      sk2  = rowseed(d2, 'row')    /* CALIBRATION: no salt */
+  in
+  [ Fr(~R1), Fr(~R2), Fr(~s1), Fr(~s2) ]
+  -->
+  [ Out(<~s1, pk(sk1)>), Out(<~s2, pk(sk2)>)
+  , Out(<'tomb', ~s1, sign(<'del', 'G', ~s1>, sk1)>)
+  , Out(<'tomb', ~s2, sign(<'del', 'G', ~s2>, sk2)>)
+  , Out(sk1)
+  ]
+
+end

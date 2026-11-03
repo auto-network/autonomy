@@ -50,6 +50,8 @@ See the [reading guide](../GUIDE.md) and [key register](key-register.md).
 - [group.add](#workflow-group-add)
 - [group.charter](#workflow-group-charter)
 - [group.content](#workflow-group-content)
+- [group.delete](#workflow-group-delete)
+- [group.delete_row](#workflow-group-delete_row)
 - [group.remove](#workflow-group-remove)
 - [link.mint_channel_key](#workflow-link-mint_channel_key)
 - [module.org_reachability_publish](#workflow-module-org_reachability_publish)
@@ -1062,6 +1064,54 @@ Creates a secret group: an audience whose membership is replay_group(group event
 **Crib:** §7, §16
 
 A row of a private group counts only through its entry (auto-9wy3r.1). An entry stops counting when a removal of its member from the group (a group.remove) or from the organization (a revoke) is concurrent with it, so a removed member's later write is refused whether it cites the removal or branches beside it, and every entry the removal descends from stays valid with nothing rewritten. The causally newest counted revision of a name wins, and the current secured-layer generation of a private group is the causal maximum of its counted generations; no timestamp decides either.
+
+<a id="workflow-group-delete"></a>
+## group.delete
+
+**Status:** designed
+
+**Authority:** pool_row_deletion_signing_key
+
+**Preconditions**
+
+- The deleter holds the roster key of every epoch of the group (a current member walks the bridges back).
+
+**Writes**
+
+- one group.delete_row tombstone for every row of the group
+- under every epoch
+
+**Source:** `tools/network/storagekit/tamarin/VaultPrivateRowDeletion.spthy:Sign_Delete` (module-op)
+
+**Crib:** §3, §7
+
+Step 5 of the mechanism: deleting a private group is deleting every row of it. A removed member keeps the power to delete the rows of its own epochs (removed_member_deletes_old). The tombstone burst links the deleted rows as one group's to any pool observer.
+
+<a id="workflow-group-delete_row"></a>
+## group.delete_row
+
+**Status:** designed
+
+**Authority:** pool_row_deletion_signing_key
+
+**Preconditions**
+
+- The signer holds the roster key R_e of the epoch the row was written under (a manager or member of that epoch, or a member removed after it).
+- Every receiving machine, member or not, accepts the tombstone only if its signature verifies under the lock (del) of the row it stores under that key.
+
+**Writes**
+
+- tombstone {key, sig} recorded and forwarded; the pool row it names deleted
+
+**Refusals**
+
+- tombstone-signature-invalid
+
+**Source:** `tools/network/storagekit/tamarin/VaultPrivateRowDeletion.spthy:Accept_Tombstone` (module-op)
+
+**Crib:** §3, §7
+
+Operator's mechanism (2026-11-03), design only. A row and its group.content entry are deleted together (graph://bcb3e06d-a57). Open questions left to the implementation: a tombstone that arrives before its row (held or dropped), and a row that arrives after its tombstone.
 
 <a id="workflow-group-remove"></a>
 ## group.remove

@@ -55,6 +55,7 @@ GROUP_TITLES = {
     "recovery": "Recovery",
     "org-authority": "Org authority",
     "domain-storage": "Domain storage",
+    "private-groups": "Private groups",
     "vault-classes": "Vault policy classes",
     "sealed-stores": "Sealed stores",
     "fleet": "Fleet",

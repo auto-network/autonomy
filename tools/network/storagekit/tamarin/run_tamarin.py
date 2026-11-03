@@ -22,6 +22,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -332,6 +333,51 @@ EXPECTATIONS = {
         "non_member_no_epoch_key": "falsified",
         "non_member_no_content": "falsified",
     },
+    # Model 16 (pool-row deletion). roster_key_one_way, the only [reuse]
+    # lemma, verifies in every calibration, so each runs in full.
+    "VaultPrivateRowDeletion.spthy": {
+        "executable": "verified",
+        "executable_group_delete": "verified",
+        "roster_key_one_way": "verified",
+        "leaks_fire_without_roster_key": "verified",
+        "deletion_authentic": "verified",
+        "removed_member_cannot_delete_forward": "verified",
+        "removal_record_survives_removed": "verified",
+        "removed_member_deletes_old": "verified",
+    },
+    "VaultPrivateRowDeletionNoVerify.spthy": {
+        "executable": "verified",
+        "executable_group_delete": "verified",
+        "roster_key_one_way": "verified",
+        "leaks_fire_without_roster_key": "verified",
+        "deletion_authentic": "falsified",
+        "removed_member_cannot_delete_forward": "falsified",
+        "removal_record_survives_removed": "falsified",
+        "removed_member_deletes_old": "verified",
+    },
+    # The deletion root is no longer droot(R_e), so the guard's
+    # K(droot(R_e)) has no trace: "falsified" there is the absent leak,
+    # not an attack.
+    "VaultPrivateRowDeletionGroupSecret.spthy": {
+        "executable": "verified",
+        "executable_group_delete": "verified",
+        "roster_key_one_way": "verified",
+        "leaks_fire_without_roster_key": "falsified",
+        "deletion_authentic": "falsified",
+        "removed_member_cannot_delete_forward": "falsified",
+        "removal_record_survives_removed": "falsified",
+        "removed_member_deletes_old": "verified",
+    },
+    "VaultPrivateRowDeletionNoSalt.spthy": {
+        "executable": "verified",
+        "executable_group_delete": "verified",
+        "roster_key_one_way": "verified",
+        "leaks_fire_without_roster_key": "verified",
+        "deletion_authentic": "falsified",
+        "removed_member_cannot_delete_forward": "falsified",
+        "removal_record_survives_removed": "falsified",
+        "removed_member_deletes_old": "verified",
+    },
 }
 
 # Theories run with one --prove=<lemma> per expected lemma instead of a bare
@@ -355,6 +401,8 @@ DIFF_EXPECTATIONS = {
     "RecoveryUnlinkNoContext.spthy": {"Observational_equivalence": "falsified"},
     "VaultDeniability.spthy": {"Observational_equivalence": "verified"},
     "VaultDeniabilityPlainAddr.spthy": {"Observational_equivalence": "falsified"},
+    "VaultPrivateRowDeletionUnlink.spthy": {"Observational_equivalence": "verified"},
+    "VaultPrivateRowDeletionUnlinkNoSalt.spthy": {"Observational_equivalence": "falsified"},
 }
 
 DIFF_SUMMARY_RE = re.compile(
@@ -398,7 +446,9 @@ def main() -> int:
       for fname, expected in table.items():
         prove = ([f"--prove={lemma}" for lemma in expected]
                  if fname in PROVE_LISTED_ONLY else None)
+        started = time.monotonic()
         results, out = run_theory(HERE / fname, extra, pattern, prove)
+        print(f"  {fname} ({time.monotonic() - started:.1f} s wall)")
         for lemma, want in expected.items():
             got = results.get(lemma, "MISSING")
             ok = got == want

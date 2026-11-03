@@ -35,6 +35,10 @@ counts, not a percentage of system security proved. See [MODEL.md](../../storage
 | persona_personal_signing_key | key | **GAP** |
 | persona_signing_key | key | **GAP** |
 | personal_root_seed | key | VaultOpenStore: root_secret_open_store<br>VaultRekeyMarker: root_secret<br>VaultFactorPolicy: password_and_passkey1_release_root<br>VaultRootRotation: owner_rotates_away_from_stolen_root |
+| pool_row_deletion_seed | key | VaultPrivateRowDeletion: deletion_authentic<br>VaultPrivateRowDeletionNoSalt: deletion_authentic |
+| pool_row_deletion_signing_key | key | VaultPrivateRowDeletion: deletion_authentic<br>VaultPrivateRowDeletion: removal_record_survives_removed<br>VaultPrivateRowDeletionNoVerify: deletion_authentic<br>VaultPrivateRowDeletionUnlink: Observational_equivalence |
+| private_delete_root | key | VaultPrivateRowDeletion: roster_key_one_way<br>VaultPrivateRowDeletion: removed_member_cannot_delete_forward<br>VaultPrivateRowDeletionGroupSecret: removed_member_cannot_delete_forward |
+| private_group_roster_key | key | VaultPrivateGroupEpoch: removed_member_no_post_removal_epoch_key<br>VaultPrivateGroupEpoch: non_member_no_epoch_key<br>VaultPrivateRowDeletion: roster_key_one_way |
 | recovery_code | key | **GAP** |
 | recovery_signing_key | key | VaultRootRotation: thief_cannot_rotate<br>VaultRootRotation: code_finder_cannot_rotate |
 | recovery_slot_recipient | key | **GAP** |
@@ -84,6 +88,8 @@ counts, not a percentage of system security proved. See [MODEL.md](../../storage
 | group.add | mutation | **GAP** |
 | group.charter | mutation | **GAP** |
 | group.content | mutation | **GAP** |
+| group.delete | mutation | VaultPrivateRowDeletion: executable_group_delete |
+| group.delete_row | mutation | VaultPrivateRowDeletion: deletion_authentic<br>VaultPrivateRowDeletion: removed_member_cannot_delete_forward<br>VaultPrivateRowDeletion: removal_record_survives_removed<br>VaultPrivateRowDeletion: executable |
 | group.remove | mutation | **GAP** |
 | link.mint_channel_key | mutation | **GAP** |
 | module.org_reachability_publish | mutation | **GAP** |
@@ -115,4 +121,4 @@ counts, not a percentage of system security proved. See [MODEL.md](../../storage
 | vault.mint_secured_layer | mutation | VaultOrgPolicyClass: member_root_reaches_every_generation<br>VaultOrgPolicyClass: subset_non_member_excluded |
 | vault.revoke_class_factor | mutation | VaultPolicyClass: revoked_factor_excluded_forward<br>VaultPolicyClass: revoked_factor_keeps_old |
 
-37 of 104 entries carry at least one model reference; 67 gaps.
+43 of 110 entries carry at least one model reference; 67 gaps.

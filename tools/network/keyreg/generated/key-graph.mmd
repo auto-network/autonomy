@@ -43,6 +43,13 @@ graph LR
         object_wrap_key["object wrap key"]:::memory
         persona_kem_private["persona kem private"]:::memory
     end
+    subgraph private_groups["Private groups"]
+        direction TB
+        pool_row_deletion_seed["pool row deletion seed ⋄"]:::memory
+        pool_row_deletion_signing_key["pool row deletion signing key ⋄"]:::memory
+        private_delete_root["private delete root ⋄"]:::memory
+        private_group_roster_key["private group roster key"]:::memory
+    end
     subgraph vault_classes["Vault policy classes"]
         direction TB
         class_key["class key"]:::cold
@@ -83,6 +90,9 @@ graph LR
     personal_root_seed -->|derive_kem_seed| persona_kem_private
     personal_root_seed -->|derive_persona| persona_personal_signing_key
     personal_root_seed -->|derive_persona| persona_signing_key
+    private_delete_root -->|HKDF| pool_row_deletion_seed
+    pool_row_deletion_seed -->|Ed25519.KeyGen| pool_row_deletion_signing_key
+    private_group_roster_key -->|HKDF| private_delete_root
     recovery_code -->|HKDF| recovery_signing_key
     recovery_code -->|HKDF| recovery_slot_recipient
     personal_root_seed -->|derive_serving_machine_key| serving_machine_signing_key
@@ -96,3 +106,4 @@ graph LR
     persona_kem_private -.-> per_machine_key
     personal_root_seed -.-> factor_recipient
     personal_root_seed -.-> recovery_slot_recipient
+    private_group_roster_key -.-> persona_kem_private

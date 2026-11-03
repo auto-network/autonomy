@@ -1,0 +1,55 @@
+/*
+  VaultPrivateRowDeletionUnlink — model 16 privacy pair: deletion locks
+  do not link rows (design of record graph://912cc9da-fb3 decision D4: a
+  non-member learns the pool's row count, sizes and timestamps and nothing
+  else). Sibling of the privacy pairs RecoveryUnlink / VaultDeniability.
+
+  This is an OBSERVATIONAL-EQUIVALENCE theory: run with
+  `tamarin-prover --diff --prove`. The observer is a non-member that holds
+  the whole pool: two rows' keys s1, s2, their locks pk_s1, pk_s2, both
+  rows' tombstones, AND one row's deletion key sk_s1 handed out.
+  LEFT of every diff: both rows were written under the SAME epoch (one
+  D_e). RIGHT: under two independent epochs (D_e, D_e'). Equivalence =
+  the locks, tombstones and a leaked row key do not reveal that two rows
+  share a deletion root, i.e. an epoch, i.e. a group.
+
+  What this cannot state, said plainly: it compares two rows, not a pool,
+  and it is about the lock and the tombstone's bytes only. Which rows'
+  tombstones arrive together, and when, is traffic, outside the symbolic
+  model: deleting a whole group (step 5) publishes a burst of tombstones
+  that names those rows as one group's, whatever the keys hide.
+  The row ciphertexts are left out: model 15 keeps them under R_e and
+  their indistinguishability (D4) is the envelope's bucket padding and
+  fresh curve point, not this mechanism's.
+
+  Calibration: VaultPrivateRowDeletionUnlinkNoSalt.spthy — sk_s derived
+  without the salt. Equivalence MUST be falsified there (two rows of one
+  epoch carry the same lock).
+
+  Abstraction: droot/1, rowseed/2 are free functions standing for the
+  HKDF derivations (suite convention, crib §5); Ed25519 is builtin
+  signing.
+*/
+
+theory VaultPrivateRowDeletionUnlink
+begin
+
+builtins: signing
+
+functions: droot/1, rowseed/2
+
+rule Publish_Two_Rows:
+  let d1   = droot(~R1)
+      d2   = droot(diff(~R1, ~R2))
+      sk1  = rowseed(d1, ~s1)
+      sk2  = rowseed(d2, ~s2)
+  in
+  [ Fr(~R1), Fr(~R2), Fr(~s1), Fr(~s2) ]
+  -->
+  [ Out(<~s1, pk(sk1)>), Out(<~s2, pk(sk2)>)
+  , Out(<'tomb', ~s1, sign(<'del', 'G', ~s1>, sk1)>)
+  , Out(<'tomb', ~s2, sign(<'del', 'G', ~s2>, sk2)>)
+  , Out(sk1)
+  ]
+
+end

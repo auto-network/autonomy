@@ -1,0 +1,248 @@
+/*
+  VaultPrivateRowDeletionNoVerify — model 16 calibration: the receiver accepts a tombstone
+  WITHOUT verifying its signature against the stored row's lock.
+  Expected: deletion_authentic, removed_member_cannot_delete_forward and
+  removal_record_survives_removed falsified — anyone deletes anything.
+
+  Identical to VaultPrivateRowDeletion.spthy except where marked
+  CALIBRATION. A calibration that verifies its target lemma is a broken
+  harness, never good news.
+*/
+
+theory VaultPrivateRowDeletionNoVerify
+begin
+
+builtins: symmetric-encryption, asymmetric-encryption, signing
+
+/* droot(R): D_e = HKDF(R_e, info="autonomy/private-delete/v1").
+   rowseed(D, s): seed_s = HKDF(D_e, salt=s, info="row").
+   ek(eid, R): the epoch AEAD key (model 15). */
+functions: droot/1, rowseed/2, ek/2
+
+restriction eq:
+  "All x y #i. Eq(x, y)@i ==> x = y"
+
+/* A persona: its org PersonaKemCredential, public half published. */
+rule Persona:
+  [ Fr(~kem) ]
+  --[ OncePersona($X) ]->
+  [ !Persona($X, ~kem), Out(pk(~kem)) ]
+
+restriction once_persona:
+  "All x #i #j. OncePersona(x)@i & OncePersona(x)@j ==> #i = #j"
+
+/* ── Epochs (private_envelope.mint_epoch; model 15) ── */
+
+/* Epoch e1: roster {A, B, C}; one grant {eid, R} per member. */
+rule Mint_E1:
+  [ !Persona('A', ka), !Persona('B', kb), !Persona('C', kc), Fr(~R) ]
+  --[ Minted('e1', ~R), OnceE1()
+    , RosterMember('e1', 'A'), RosterMember('e1', 'B'), RosterMember('e1', 'C') ]->
+  [ !Epoch('e1', ~R)
+  , !InRoster('e1', 'A'), !InRoster('e1', 'B'), !InRoster('e1', 'C')
+  , Out(aenc(<'grant', 'e1', ~R>, pk(ka)))
+  , Out(aenc(<'grant', 'e1', ~R>, pk(kb)))
+  , Out(aenc(<'grant', 'e1', ~R>, pk(kc)))
+  ]
+
+restriction once_e1:
+  "All #i #j. OnceE1()@i & OnceE1()@j ==> #i = #j"
+
+/* C's removal (group.remove), given. */
+rule Remove_C:
+  [ !Epoch('e1', R1) ]
+  --[ RemovedC(), OnceRemove() ]->
+  [ RemovedC() ]
+
+restriction once_remove:
+  "All #i #j. OnceRemove()@i & OnceRemove()@j ==> #i = #j"
+
+/* Epoch e2 after the removal: roster {A, B}; the bridge, under the NEW
+   key, carries R_e1. The removal record itself is the first row of e2
+   (private_domain.emit_event seals an event under the epoch of the roster
+   it produces), so it carries e2's deletion lock. */
+rule Mint_E2_With_Removal_Record:
+  let seed = rowseed(droot(~R), ~s)
+      row  = <~s, senc(<'event', 'remove-C'>, ek('e2', ~R)), pk(seed)>
+  in
+  [ RemovedC(), !Epoch('e1', R1)
+  , !Persona('A', ka), !Persona('B', kb), Fr(~R), Fr(~s) ]
+  --[ Minted('e2', ~R), OnceE2()
+    , RosterMember('e2', 'A'), RosterMember('e2', 'B')
+    , RowWritten('e2', ~R, ~s, pk(seed)), RemovalRecord(~s, pk(seed)) ]->
+  [ !Epoch('e2', ~R)
+  , !InRoster('e2', 'A'), !InRoster('e2', 'B')
+  , !Row('e2', ~R, ~s)
+  , Out(aenc(<'grant', 'e2', ~R>, pk(ka)))
+  , Out(aenc(<'grant', 'e2', ~R>, pk(kb)))
+  , Out(senc(<'bridge', R1>, ek('e2', ~R)))
+  , Out(row)
+  ]
+
+restriction once_e2:
+  "All #i #j. OnceE2()@i & OnceE2()@j ==> #i = #j"
+
+/* ── Members ── */
+
+/* A persona opens any grant the pool delivers to it — a forged one too. */
+rule Open_Grant:
+  [ !Persona(X, ~kem), In(aenc(<'grant', eid, R>, pk(~kem))) ]
+  --[ Opened(X, eid, R) ]->
+  [ !HoldsKey(X, eid, R) ]
+
+/* Step 2: a member writes a row under an authorized epoch of its roster
+   (model 15's write check). The lock pk_s is in clear; sk_s is not
+   stored. */
+rule Write:
+  let seed = rowseed(droot(R), ~s)
+      row  = <~s, senc(<'content', ~m>, ek(eid, R)), pk(seed)>
+  in
+  [ !HoldsKey(W, eid, R), !Epoch(eid, R), !InRoster(eid, W), Fr(~s), Fr(~m) ]
+  --[ RowWritten(eid, R, ~s, pk(seed)), WroteBy(W, eid, ~s) ]->
+  [ !Row(eid, R, ~s), Out(row) ]
+
+/* Step 3: a holder of a key for eid derives sk_s and signs a tombstone
+   for any row key the pool names. */
+rule Sign_Delete:
+  [ !HoldsKey(X, eid, R), In(s) ]
+  --[ DeleteSigned(X, eid, R, s) ]->
+  [ Out(<'tomb', s, sign(<'del', 'G', s>, rowseed(droot(R), s))>) ]
+
+/* ── Receivers (any machine, member or not) ── */
+
+/* A receiver stores the first row the pool delivers under a key. */
+rule Store_Row:
+  [ In(<s, ct, del>) ]
+  --[ RowStored($Y, s, del), OnceStore($Y, s) ]->
+  [ !Stored($Y, s, del) ]
+
+restriction once_store:
+  "All y s #i #j. OnceStore(y, s)@i & OnceStore(y, s)@j ==> #i = #j"
+
+/* Step 4: accept iff the signature verifies under the stored row's lock;
+   delete, record, forward. */
+rule Accept_Tombstone:
+  [ !Stored(Y, s, del), In(<'tomb', s, sig>) ]
+  /* CALIBRATION: the signature check against the stored lock deleted. */
+  --[ Deleted(Y, s, del) ]->
+  [ Out(<'tomb', s, sig>) ]
+
+/* ── Compromise ── */
+
+/* A member's machine (or a removed member, or an outsider) yields its
+   persona KEM key: with the pool, every R_e it was ever granted. */
+rule Reveal_Kem:
+  [ !Persona(X, ~kem) ]
+  --[ KemRevealed(X) ]->
+  [ Out(~kem) ]
+
+/* An epoch's deletion root handed out or spilled. */
+rule Reveal_DeleteRoot:
+  [ !Epoch(eid, R) ]
+  --[ DeleteRootLeaked(eid) ]->
+  [ Out(droot(R)) ]
+
+/* One row's deletion key handed out or spilled. */
+rule Reveal_RowKey:
+  [ !Row(eid, R, s) ]
+  --[ RowKeyLeaked(s) ]->
+  [ Out(rowseed(droot(R), s)) ]
+
+/* ═══ Lemmas ═══ */
+
+/* Executability: an honest write then delete at a non-member receiver,
+   with no compromise of any kind. */
+lemma executable:
+  exists-trace
+  "Ex Y s del R #w #sg #d.
+      RowWritten('e1', R, s, del)@w & DeleteSigned('A', 'e1', R, s)@sg
+    & Deleted(Y, s, del)@d & #w < #sg & #sg < #d
+    & not(Ex x #r. KemRevealed(x)@r)
+    & not(Ex e #r. DeleteRootLeaked(e)@r)
+    & not(Ex t #r. RowKeyLeaked(t)@r)"
+
+/* Executability of step 5 across epochs: a remaining member deletes a row
+   of e1 and e2's removal record, so a group's whole history is deletable
+   by its current members. No compromise. */
+lemma executable_group_delete:
+  exists-trace
+  "Ex Y1 Y2 s1 d1 s2 d2 R1 R2 #w1 #w2 #x1 #x2.
+      RowWritten('e1', R1, s1, d1)@w1 & RemovalRecord(s2, d2)@w2
+    & RowWritten('e2', R2, s2, d2)@w2
+    & Deleted(Y1, s1, d1)@x1 & Deleted(Y2, s2, d2)@x2
+    & not(Ex x #r. KemRevealed(x)@r)
+    & not(Ex e #r. DeleteRootLeaked(e)@r)
+    & not(Ex t #r. RowKeyLeaked(t)@r)"
+
+/* One-wayness: an epoch's roster key is known only if the KEM key of a
+   member of that epoch's roster fell — even though every D_e and every
+   sk_s may be published (Reveal_DeleteRoot, Reveal_RowKey run freely). */
+lemma roster_key_one_way [reuse]:
+  "All eid R #i #k.
+      Minted(eid, R)@i & K(R)@k
+  ==> Ex x #s #r. RosterMember(eid, x)@s & KemRevealed(x)@r"
+
+/* Vacuity guard for one-wayness: the leaks really fire — the attacker
+   learns e1's D_e and is handed a row's sk_s with no KEM key
+   revealed. */
+lemma leaks_fire_without_roster_key:
+  exists-trace
+  "Ex R s del #i #w #l1 #l2 #k1.
+      Minted('e1', R)@i & RowWritten('e1', R, s, del)@w
+    & DeleteRootLeaked('e1')@l1 & RowKeyLeaked(s)@l2 & K(droot(R))@k1
+    & not(Ex x #r. KemRevealed(x)@r)"
+
+/* Deletion authenticity (MAIN): a row written under epoch e is deleted by
+   any receiver only if a holder of that very R_e signed its tombstone —
+   an honest persona holding R_e (under whatever epoch label a grant gave
+   it), or the attacker, who learns R_e only through the KEM key of a
+   member of e's roster (a removed member of e, a fallen member machine;
+   roster_key_one_way) — or that epoch's D_e or that row's own sk_s was
+   handed out. A leaked key of ANOTHER row is not in the list. */
+lemma deletion_authentic:
+  "All Y s del eid R #w #d.
+      RowWritten(eid, R, s, del)@w & Deleted(Y, s, del)@d
+  ==> (Ex X e2 #j. DeleteSigned(X, e2, R, s)@j & #j < #d)
+    | (Ex x #m #r. RosterMember(eid, x)@m & KemRevealed(x)@r & #r < #d)
+    | (Ex #l. DeleteRootLeaked(eid)@l & #l < #d)
+    | (Ex #l. RowKeyLeaked(s)@l & #l < #d)"
+
+/* Forward: C, removed before e2 and holding every key it ever held, plus
+   the outsider E and the whole pool, cannot delete any row written under
+   e2 — only A or B can (or their machines falling, or e2's deletion
+   material handed out). */
+lemma removed_member_cannot_delete_forward:
+  "All Y s del R #w #d.
+      RowWritten('e2', R, s, del)@w & Deleted(Y, s, del)@d
+  ==> (Ex X e #j. DeleteSigned(X, e, R, s)@j & (X = 'A' | X = 'B'))
+    | (Ex #r. KemRevealed('A')@r) | (Ex #r. KemRevealed('B')@r)
+    | (Ex #l. DeleteRootLeaked('e2')@l)
+    | (Ex #l. RowKeyLeaked(s)@l)"
+
+/* Forward, the removal record: the row announcing C's removal cannot be
+   deleted by C (nor by E). */
+lemma removal_record_survives_removed:
+  "All Y s del #w #d.
+      RemovalRecord(s, del)@w & Deleted(Y, s, del)@d
+  ==> (Ex X e R #j. DeleteSigned(X, e, R, s)@j & (X = 'A' | X = 'B'))
+    | (Ex #r. KemRevealed('A')@r) | (Ex #r. KemRevealed('B')@r)
+    | (Ex #l. DeleteRootLeaked('e2')@l)
+    | (Ex #l. RowKeyLeaked(s)@l)"
+
+/* Non-claim (stated as a theorem so it stays renounced): a removed member
+   keeps the power to delete every row of the epochs it was in, rows
+   written by others included — deletion is not revoked by removal, just
+   as reading is not (design §3). The vacuity guard for the forward
+   lemmas: C's own key alone deletes A's e1 row after the removal. */
+lemma removed_member_deletes_old:
+  exists-trace
+  "Ex Y s del R #w #rm #c #d.
+      RowWritten('e1', R, s, del)@w & WroteBy('A', 'e1', s)@w
+    & RemovedC()@rm & Deleted(Y, s, del)@d & #rm < #d
+    & KemRevealed('C')@c
+    & not(Ex x #r. KemRevealed(x)@r & not(x = 'C'))
+    & not(Ex X e2 R2 t #j. DeleteSigned(X, e2, R2, t)@j)
+    & not(Ex e #r. DeleteRootLeaked(e)@r)
+    & not(Ex t #r. RowKeyLeaked(t)@r)"
+
+end

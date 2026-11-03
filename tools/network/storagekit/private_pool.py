@@ -5,6 +5,11 @@ The only I/O over ``autonomy.org.private-envelope`` (graph://912cc9da-fb3
 the ordinary Settings write path, which leaves the row unsigned for this
 sealed-tier set; :func:`rows` reads every row back as ``(key, sealed
 bytes)`` for :class:`~tools.network.storagekit.private_envelope.PoolReader`.
+
+Rows are appended, never rewritten. Deleting one is designed, not built: a
+tombstone signed with the row's per-row deletion key, accepted by any
+replica against the lock the row stores (``del``), described in
+``tools.graph.schemas.org_private_envelope`` and proved in Tamarin model 16.
 """
 
 from __future__ import annotations
