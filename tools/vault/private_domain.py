@@ -708,10 +708,16 @@ class PrivateView:
         self.refresh()
         frontier, fold_at, _ancestry = self.seams()
         entries = self._entries(frontier)
-        mine = resolve_member_key(frontier, author.public_hex) if author is not None else None
 
-        def signer_member(key):
-            return resolve_member_key(frontier, key)
+        def member_in(group_id, key):
+            # A current member of THIS group, not only of the organization: a
+            # member removed from the group (still in the organization) gets
+            # no entry, and their dashboard writes none.
+            if key is None or group_id not in frontier.groups:
+                return None
+            return resolve_member_key(frontier, key, frontier.group_members(group_id))
+
+        mine_key = author.public_hex if author is not None else None
 
         def persona_of(key):
             # A member key names its persona; a delegate's is reached up its
@@ -740,10 +746,10 @@ class PrivateView:
                 latest[(row["class_id"], row["gen_id"])] = (row, signer, digest)
         for (group_id, gen_id), (row, signer, digest) in sorted(
                 latest.items(), key=lambda kv: kv[1][0].get("minted_at") or ""):
-            member = signer_member(signer)
+            member = member_in(group_id, signer)
             if member is None or not generation_valid(row, signer, fold_at):
                 action = "signer_not_member"
-            elif member != mine:
+            elif member != member_in(group_id, mine_key):
                 action = "other_member"
             else:
                 action = "write"
@@ -776,7 +782,7 @@ class PrivateView:
             for row, _digest in older:
                 plan.append(item(row.group_id, "content", f"{row.set_id}/{row.key}",
                                  row.signing_key, "superseded"))
-            if signer_member(live.signing_key) != mine:
+            if member_in(live.group_id, live.signing_key) != member_in(live.group_id, mine_key):
                 plan.append(item(live.group_id, "content", f"{live.set_id}/{live.key}",
                                  live.signing_key, "other_member"))
                 continue
@@ -789,7 +795,7 @@ class PrivateView:
                 self.emit(group_id, [self.content_entry(group_id, digest, signer, author)],
                           author, self.seams())
                 self.refresh()
-        return {"member": frontier.persona_for_key(mine) if mine else None,
+        return {"member": persona_of(mine_key) if mine_key else None,
                 "apply": apply, "rows": plan}
 
     def get(self, cache, set_id: str, key: str, group_id: "str | None" = None):

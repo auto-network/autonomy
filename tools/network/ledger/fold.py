@@ -43,6 +43,7 @@ import hashlib
 import heapq
 import sys
 from dataclasses import dataclass
+from types import SimpleNamespace
 from typing import Dict, FrozenSet, List, Optional, Tuple
 
 from tools.network.idkit import canonical_json, verify_signature
@@ -1325,10 +1326,12 @@ class _Folder:
         view = self.groups_at(ctx, ()).get(p["group_id"])
         if view is None:
             return R_GROUP_UNKNOWN_CHARTER
+        from tools.network.storagekit.acceptance import resolve_member_key
+
         members = groups.replay_group(view.charter, view.events) & self._member_keys_at(ctx)
-        parents = self.delegation_parents_at(ctx)
-        member = _resolve_member(p["signer"], members, parents)
-        if member is None or _resolve_member(event.author_key, members, parents) != member:
+        at = SimpleNamespace(delegation_parents=self.delegation_parents_at(ctx))
+        member = resolve_member_key(at, p["signer"], members)
+        if member is None or resolve_member_key(at, event.author_key, members) != member:
             return R_GROUP_CONTENT_NOT_MEMBER
         self.group_contents[event.event_id] = (p["group_id"], p["digest"], p["signer"], member)
         return None
@@ -1899,24 +1902,6 @@ class _Folder:
                 if not any(c in self.anc[o] for o in candidates if o != c)
             )
         )
-
-
-def _resolve_member(key: str, members, parents: Dict[str, tuple]) -> Optional[str]:
-    """*key* itself when it is a member key, else the first member key its
-    delegation edges reach (breadth-first, cycle-guarded), else None: the
-    same walk storage acceptance does (``acceptance.resolve_member_key``)."""
-    if key in members:
-        return key
-    seen, frontier = {key}, [key]
-    while frontier:
-        current = frontier.pop(0)
-        for parent in parents.get(current, ()):
-            if parent in members:
-                return parent
-            if parent not in seen:
-                seen.add(parent)
-                frontier.append(parent)
-    return None
 
 
 def _groups():
