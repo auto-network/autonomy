@@ -1,0 +1,627 @@
+"""The per-machine folder service (graph://0fba493b-78d v6, "Synchronization
+and the folder service", "Delta objects and indexes").
+
+It keeps every shared folder this machine keeps (:mod:`.keep`) at its head,
+and serves other machines. It does not chunk, compare, encode, verify or
+discover peers: folderkit does the first four, the transfer layer
+(:mod:`.interfaces`) the rest.
+
+One pass over one folder:
+
+1. Read the head row. If its manifest differs from this machine's, follow
+   it -- by manifest hash, never by the higher generation number: when two
+   machines committed apart, the sync loop settles on the newest row and
+   everyone follows that one (v6 "Concurrent commits").
+2. If this machine already holds the delta from its manifest to the head
+   (the commit's host), apply that. Otherwise ask holders for the head given
+   this machine's manifest: a holder whose commit delta starts there answers
+   with it, by the name the head row gives (``delta_sha256``); others build a
+   catch-up delta. If no holder has this machine's manifest, offer it
+   (folderkit bundle) and ask again.
+3. Fetch the delta object from every holder that answered with it.
+4. ``folderkit.apply`` with ``work_dir=staging/`` (same filesystem as
+   ``current/``): unpack, extract against this machine's own files, rename
+   each changed file into ``current/``, unlink removed ones.
+5. Keep the object only if it is the commit delta, and serve it until the
+   next commit replaces it; drop every delta that does not lead to the new
+   head; trim old manifests to 16× the current one.
+
+desync refusing a seed (folderkit ``LocalDamage``) restarts the pass as a
+pull of the whole folder.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import shutil
+import time
+from collections import Counter
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Iterable
+
+from tools.graph.schemas.shared_folder import SHARED_FOLDER_HEAD_SET_ID
+
+from . import arrival as arrival_mod
+from . import keep as keep_mod
+from . import state as st
+from .interfaces import DeltaReply, DeltaRequest, Progress, TransferUnavailable
+from .paths import folder_root
+
+logger = logging.getLogger(__name__)
+
+#: A safety sweep over every kept folder, for hints lost across a restart.
+SWEEP_S = 600
+#: Folders applied at once on one machine.
+APPLY_CONCURRENCY = 2
+#: Retry after a failure: 30 s doubling to 10 minutes.
+BACKOFF_MIN_S, BACKOFF_MAX_S = 30.0, 600.0
+#: Live transfer progress is published at most this often per folder.
+PROGRESS_INTERVAL_S = 1.0
+
+#: The closed list of reasons a folder's status can carry.
+REASONS = (
+    "no_holders", "holder_refused", "transfer_failed", "transfer_unavailable",
+    "apply_failed", "disk_full", "snapshot_tool_failed", "head_unreadable",
+)
+
+STATUS_TOPIC = "shared-folder.changed"
+
+
+@dataclass
+class _Transfer:
+    to_generation: int
+    started: float
+    received_bytes: int = 0
+    total_bytes: int = 0
+    peers: int = 0
+    published_at: float = 0.0
+
+    def as_local(self, now: float) -> dict:
+        elapsed = max(now - self.started, 1e-6)
+        rate = self.received_bytes / elapsed
+        left = max(self.total_bytes - self.received_bytes, 0)
+        return {
+            "to_generation": self.to_generation,
+            "received_bytes": self.received_bytes,
+            "total_bytes": self.total_bytes,
+            "rate_bytes_per_s": int(rate),
+            "seconds_left": int(left / rate) if rate > 0 else None,
+            "peers": self.peers,
+        }
+
+
+@dataclass
+class _Folder:
+    org: str
+    folder_id: str
+    dir: st.FolderDir
+    kept: bool = True
+    state: str = "behind"
+    head_generation: int | None = None
+    reason: str | None = None
+    detail: str | None = None
+    transfer: _Transfer | None = None
+    since: float = 0.0
+    failures: int = 0
+    retry_at: float = 0.0
+    dirty: bool = False
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+
+class FolderService:
+    """One per machine. ``read_head(org, folder_id) -> dict | None`` reads
+    the head row's payload; ``publish(topic, data)`` reaches open pages;
+    ``kept()`` returns :func:`.keep.kept_folders`'s mapping."""
+
+    def __init__(
+        self,
+        *,
+        transfer: Any,
+        read_head: Callable[[str, str], dict | None] | None = None,
+        kept: Callable[[], dict] | None = None,
+        root: Path | None = None,
+        publish: Callable[[str, dict], object] | None = None,
+        machine: str = "",
+        clock: Callable[[], float] = time.time,
+    ):
+        self.transfer = transfer
+        self.read_head = read_head or _read_head_row
+        self.kept = kept or keep_mod.kept_folders
+        self.root = root
+        self.publish = publish
+        self.machine = machine
+        self.clock = clock
+        self._folders: dict[tuple[str, str], _Folder] = {}
+        self._queue: set[tuple[str, str]] = set()
+        self._kept_dirty = True
+        self._wake: asyncio.Event | None = None
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._task: asyncio.Task | None = None
+        self._unobserve: Callable[[], None] | None = None
+        self._apply_slots = asyncio.Semaphore(APPLY_CONCURRENCY)
+        self._builds: dict[tuple[str, str, str | None, str], asyncio.Future] = {}
+        self._seeded: dict[Path, str] = {}
+
+    # ── lifecycle ───────────────────────────────────────────────────────
+
+    def start(self) -> None:
+        self._loop = asyncio.get_running_loop()
+        self._wake = asyncio.Event()
+        self._unobserve = arrival_mod.observe(self.on_arrival)
+        self._task = asyncio.create_task(self._run(), name="shared-folder-service")
+
+    async def stop(self) -> None:
+        if self._unobserve:
+            self._unobserve()
+        if self._task:
+            self._task.cancel()
+            try:
+                await self._task
+            except asyncio.CancelledError:
+                pass
+
+    def on_arrival(self, arrival: "arrival_mod.Arrival") -> None:
+        """Thread-safe: the sync worker calls this from its own thread."""
+        loop = self._loop
+        if loop is None:
+            return
+        loop.call_soon_threadsafe(self._enqueue, arrival)
+
+    def _enqueue(self, arrival) -> None:
+        if arrival.kept_changed or arrival.gap:
+            self._kept_dirty = True
+        for address, folder in self._folders.items():
+            if arrival.gap or address[1] in arrival.folder_ids:
+                self._queue.add(address)
+                folder.retry_at = 0.0          # new information: retry now
+        if self._wake is not None:
+            self._wake.set()
+
+    async def _run(self) -> None:
+        last_sweep = 0.0
+        while True:
+            now = self.clock()
+            if now - last_sweep >= SWEEP_S:
+                self._kept_dirty = True
+                self._queue.update(self._folders)
+                last_sweep = now
+            try:
+                await self.run_once()
+            except Exception:
+                logger.warning("shared-folder pass failed", exc_info=True)
+            self._wake.clear()
+            try:
+                await asyncio.wait_for(self._wake.wait(), timeout=self._next_wait())
+            except asyncio.TimeoutError:
+                pass
+
+    def _next_wait(self) -> float:
+        now = self.clock()
+        pending = [f.retry_at - now for f in self._folders.values()
+                   if f.kept and f.state == "failed" and f.retry_at > now]
+        return max(1.0, min([SWEEP_S, *pending]))
+
+    async def run_once(self) -> None:
+        """Refresh the kept set if it may have changed, then sync every
+        queued or retry-due folder (at most two applying at once)."""
+        if self._kept_dirty:
+            self._kept_dirty = False
+            self._refresh_kept()
+        now = self.clock()
+        due = {a for a, f in self._folders.items()
+               if f.kept and f.state == "failed" and f.retry_at and f.retry_at <= now}
+        batch, self._queue = (self._queue | due), set()
+        await asyncio.gather(*(self.sync(*address) for address in sorted(batch)))
+
+    def _refresh_kept(self) -> None:
+        try:
+            kept = self.kept()
+        except Exception:
+            logger.warning("shared folders: kept set unreadable", exc_info=True)
+            return
+        for address, folder in self._folders.items():
+            if address not in kept and folder.kept:
+                folder.kept = False
+                self._set(folder, "not_kept")
+        for address in kept:
+            folder = self._folder(*address)
+            folder.kept = True
+            self._queue.add(address)
+
+    def _folder(self, org: str, folder_id: str) -> _Folder:
+        address = (org, folder_id)
+        folder = self._folders.get(address)
+        if folder is None:
+            folder = _Folder(org, folder_id, st.FolderDir(folder_root(org, folder_id, root=self.root)))
+            self._folders[address] = folder
+        return folder
+
+    # ── one folder ──────────────────────────────────────────────────────
+
+    async def sync(self, org: str, folder_id: str) -> None:
+        folder = self._folder(org, folder_id)
+        if not folder.kept:
+            return
+        if folder.lock.locked():
+            folder.dirty = True                # run again after this pass
+            return
+        async with folder.lock:
+            while True:
+                folder.dirty = False
+                await self._sync_locked(folder)
+                if not folder.dirty:
+                    return
+
+    async def _sync_locked(self, folder: _Folder) -> None:
+        try:
+            head = self.read_head(folder.org, folder.folder_id)
+        except Exception as exc:
+            return self._fail(folder, "head_unreadable", str(exc))
+        local = folder.dir.read_state()
+        if head is None:
+            folder.head_generation = None
+            return self._set(folder, "current")
+        folder.head_generation = int(head["generation"])
+        if local is not None and local.manifest_sha256 == head["manifest_sha256"]:
+            if local.generation != folder.head_generation:
+                # Same contents under another number (a lost concurrent
+                # commit re-committed identically): show the head's number.
+                folder.dir.write_state(st.LocalState(
+                    folder.head_generation, local.manifest_sha256, local.applied_at))
+            return self._set(folder, "current")
+        self._set(folder, "behind")
+        async with self._apply_slots:
+            await self._update(folder, head, local)
+
+    async def _update(self, folder: _Folder, head: dict, local: st.LocalState | None,
+                      *, join: bool = False) -> None:
+        from tools.network import folderkit
+
+        to_sha = head["manifest_sha256"]
+        from_sha = None if (join or local is None) else local.manifest_sha256
+        folder.transfer = _Transfer(int(head["generation"]), self.clock())
+        self._set(folder, "syncing")
+        staging = folder.dir.fresh_staging()
+        held = folder.dir.delta(from_sha, to_sha)
+        try:
+            if held.exists():
+                obj = held                     # this machine ran the commit
+            else:
+                obj = await self._pull(folder, head, from_sha, staging)
+                if obj is None:
+                    return
+            current = folder.dir.current
+            current.mkdir(parents=True, exist_ok=True)
+            work = staging / "apply"
+            work.mkdir()
+            await asyncio.to_thread(
+                folderkit.apply, obj, current, from_sha, folder.dir.indexes(), work_dir=work)
+            if join:
+                await asyncio.to_thread(st.remove_unindexed, folder.dir, to_sha)
+            if obj != held and await asyncio.to_thread(st.sha256_file, obj) == head["delta_sha256"]:
+                # The commit delta itself: serve it until the next commit.
+                held.parent.mkdir(parents=True, exist_ok=True)
+                os.replace(obj, held)
+        except folderkit.LocalDamage as exc:
+            if join:
+                return self._fail(folder, "apply_failed", str(exc))
+            logger.warning("shared folder %s/%s: local damage (%s); pulling the whole folder",
+                           folder.org, folder.folder_id, exc)
+            folder.dir.clear_state()
+            return await self._update(folder, head, None, join=True)
+        except TransferUnavailable as exc:
+            return self._fail(folder, "transfer_unavailable", str(exc))
+        except OSError as exc:
+            reason = "disk_full" if getattr(exc, "errno", None) == 28 else "apply_failed"
+            return self._fail(folder, reason, str(exc))
+        except folderkit.DesyncError as exc:
+            return self._fail(folder, "snapshot_tool_failed", str(exc)[-400:])
+        except folderkit.FolderError as exc:
+            return self._fail(folder, "apply_failed", str(exc))
+        finally:
+            shutil.rmtree(folder.dir.staging, ignore_errors=True)
+        folder.dir.write_state(st.LocalState(int(head["generation"]), to_sha, int(self.clock())))
+        await asyncio.to_thread(self._retain, folder, to_sha)
+        folder.transfer = None
+        folder.failures = 0
+        self._set(folder, "current")
+
+    async def _pull(self, folder: _Folder, head: dict, from_sha: str | None,
+                    staging: Path) -> Path | None:
+        """Ask holders for the head given this machine's manifest and fetch
+        the answer; None after reporting why not."""
+        request = DeltaRequest(folder.org, folder.folder_id, head["manifest_sha256"], from_sha)
+        replies = await self.transfer.ask_holders(request)
+        if from_sha is not None and not _objects(replies) and any(
+                r.kind == "need_manifest" for r in replies):
+            # No holder has this machine's index: provide it.
+            bundle = folder.dir.indexes().bundle(from_sha, staging / "manifest.bundle")
+            offered = await self.transfer.offer(Path(bundle.path))
+            request = DeltaRequest(folder.org, folder.folder_id, head["manifest_sha256"],
+                                   from_sha, offered)
+            replies = await self.transfer.ask_holders(request)
+        objects = _objects(replies)
+        if not objects:
+            reason = "holder_refused" if any(r.kind != "not_holder" for r in replies) \
+                else "no_holders"
+            self._fail(folder, reason, f"{len(replies)} machine(s) answered")
+            return None
+        object_id, holders = objects
+        folder.transfer.total_bytes = max(r.size for r in replies if r.object_id == object_id)
+        folder.transfer.peers = len(holders)
+        out = staging / "delta.obj"
+        try:
+            await self.transfer.fetch(object_id, holders, out,
+                                      lambda p: self._progress(folder, p))
+        except TransferUnavailable:
+            raise
+        except Exception as exc:
+            self._fail(folder, "transfer_failed", str(exc))
+            return None
+        return out
+
+    def _retain(self, folder: _Folder, current_sha: str) -> None:
+        """After reaching *current_sha*: drop every delta that does not lead
+        here (the previous commit delta, and catch-ups for an old head this
+        machine can no longer serve), and trim old manifests."""
+        try:
+            for path in st.deltas_not_to(folder.dir, current_sha):
+                self._drop(path)
+            st.retain_manifests(folder.dir, current_sha)
+        except Exception:
+            logger.warning("shared folder %s/%s: retention failed",
+                           folder.org, folder.folder_id, exc_info=True)
+
+    def _drop(self, path: Path) -> None:
+        object_id = self._seeded.pop(path, None)
+        if object_id is not None:
+            try:
+                self.transfer.unseed(object_id)
+            except Exception:
+                logger.debug("unseed %s failed", object_id, exc_info=True)
+        path.unlink(missing_ok=True)
+
+    # ── serving other machines ──────────────────────────────────────────
+
+    async def handle_delta_request(self, request: DeltaRequest, asker: str) -> DeltaReply:
+        """Answer another org machine's "head, given my manifest". The
+        transfer layer authenticates *asker* as a machine of
+        ``request.org`` before calling this."""
+        from tools.network import folderkit
+
+        me = self.machine
+        folder = self._folders.get((request.org, request.folder_id))
+        fdir = folder.dir if folder else st.FolderDir(
+            folder_root(request.org, request.folder_id, root=self.root))
+        local = fdir.read_state()
+        busy = folder is not None and folder.state == "syncing"
+        if local is None or busy or local.manifest_sha256 != request.to_manifest:
+            return DeltaReply(me, "not_holder")
+        path = fdir.delta(request.from_manifest, request.to_manifest)
+        if not path.exists():
+            indexes = fdir.indexes()
+            if request.from_manifest and not indexes.has_index(request.from_manifest):
+                if not request.from_bundle_object:
+                    return DeltaReply(me, "need_manifest")
+                if not await self._import_offered(fdir, request, asker):
+                    return DeltaReply(me, "need_manifest")
+            if request.from_manifest:
+                st.touch_manifest(fdir, request.from_manifest)
+            try:
+                path = await self._built_catch_up(fdir, request)
+            except folderkit.LocalDamage:
+                # This machine's copy is damaged: not a holder; it re-pulls.
+                fdir.clear_state()
+                self._queue.add((request.org, request.folder_id))
+                if self._wake:
+                    self._wake.set()
+                return DeltaReply(me, "not_holder")
+        return DeltaReply(me, "object", self._seed(path), path.stat().st_size)
+
+    def _seed(self, path: Path) -> str:
+        """Serve *path*. A catch-up delta is deleted once no one pulls it;
+        the commit delta stays until the next commit (:meth:`_retain`)."""
+        object_id = self._seeded.get(path)
+        if object_id is None:
+            object_id = self.transfer.seed(path, on_idle=lambda: self._catch_up_idle(path))
+            self._seeded[path] = object_id
+        return object_id
+
+    def _catch_up_idle(self, path: Path) -> None:
+        if path.name.startswith(CATCH_UP_PREFIX):
+            self._drop(path)
+
+    async def _import_offered(self, fdir: st.FolderDir, request: DeltaRequest,
+                              asker: str) -> bool:
+        bundle = fdir.root / "incoming" / f"{request.from_manifest}.bundle"
+        bundle.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            await self.transfer.fetch(request.from_bundle_object, [asker], bundle,
+                                      lambda _p: None)
+            imported = await asyncio.to_thread(fdir.indexes().import_bundle, bundle)
+        finally:
+            bundle.unlink(missing_ok=True)
+        return imported == request.from_manifest
+
+    async def _built_catch_up(self, fdir: st.FolderDir, request: DeltaRequest) -> Path:
+        """A catch-up delta for (from, to) -- or the whole folder when from
+        is None -- built once however many ask: two machines behind at the
+        same generation get the same bytes and join one transfer."""
+        from tools.network import folderkit
+
+        path = fdir.deltas / (CATCH_UP_PREFIX + fdir.delta(
+            request.from_manifest, request.to_manifest).name)
+        if path.exists():
+            return path
+        key = (request.org, request.folder_id, request.from_manifest, request.to_manifest)
+        pending = self._builds.get(key)
+        if pending is not None:
+            return await asyncio.shield(pending)
+        future = asyncio.get_running_loop().create_future()
+        self._builds[key] = future
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_name(path.name + ".building")
+            await asyncio.to_thread(
+                folderkit.build_delta, fdir.current, request.to_manifest,
+                request.from_manifest, fdir.indexes(), tmp)
+            os.replace(tmp, path)
+            future.set_result(path)
+            return path
+        except BaseException as exc:
+            future.set_exception(exc)
+            future.exception()                 # retrieved: no "never retrieved" noise
+            raise
+        finally:
+            self._builds.pop(key, None)
+
+    def adopt_commit_delta(self, org: str, folder_id: str, parent_sha: str | None,
+                           head_sha: str, obj: Path) -> Path:
+        """The host that ran a commit hands over its delta (v6 "Commit"):
+        this machine applies it with no network and serves it, by the name
+        the head row gives, until the next commit."""
+        fdir = self._folder(org, folder_id).dir
+        target = fdir.delta(parent_sha, head_sha)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp = target.with_name(target.name + ".adopting")
+        shutil.copyfile(obj, tmp)
+        os.replace(tmp, target)
+        return target
+
+    # ── status (the Shared mounts screen's ``local``) ───────────────────
+
+    def local_status(self, org: str) -> dict[str, dict]:
+        """``{folder_id: local}`` for the kept or present folders of *org*
+        on this machine, in the screen's shape:
+        ``{state, generation, head_generation?, reason?, detail?, transfer?}``.
+        A folder absent here is ``not_kept`` by omission."""
+        now = self.clock()
+        return {folder_id: self._local(folder, now)
+                for (folder_org, folder_id), folder in sorted(self._folders.items())
+                if folder_org == org}
+
+    def _local(self, folder: _Folder, now: float) -> dict:
+        local = folder.dir.read_state()
+        body: dict = {"state": folder.state if folder.kept else "not_kept",
+                      "generation": local.generation if local else 0}
+        if folder.head_generation is not None:
+            body["head_generation"] = folder.head_generation
+        if folder.state == "failed":
+            body["reason"] = folder.reason
+            if folder.detail:
+                body["detail"] = folder.detail
+        if folder.state == "syncing" and folder.transfer is not None:
+            body["transfer"] = folder.transfer.as_local(now)
+        return body
+
+    def _set(self, folder: _Folder, state: str) -> None:
+        changed = folder.state != state
+        folder.state = state
+        if state != "failed":
+            folder.reason = folder.detail = None
+        if state != "syncing":
+            folder.transfer = None
+        if changed:
+            folder.since = self.clock()
+            self._emit(folder)
+
+    def _fail(self, folder: _Folder, reason: str, detail: str = "") -> None:
+        assert reason in REASONS, reason
+        folder.failures += 1
+        folder.retry_at = self.clock() + min(
+            BACKOFF_MAX_S, BACKOFF_MIN_S * 2 ** (folder.failures - 1))
+        folder.reason, folder.detail = reason, (detail or None)
+        changed = folder.state != "failed"
+        folder.state = "failed"
+        folder.transfer = None
+        logger.info("shared folder %s/%s failed: %s %s", folder.org, folder.folder_id,
+                    reason, detail)
+        if changed:
+            folder.since = self.clock()
+        self._emit(folder)
+
+    def _progress(self, folder: _Folder, progress: Progress) -> None:
+        transfer = folder.transfer
+        if transfer is None:
+            return
+        # Numbers only move forward within one transfer.
+        transfer.received_bytes = max(transfer.received_bytes, int(progress.received_bytes))
+        transfer.total_bytes = max(transfer.total_bytes, int(progress.total_bytes))
+        if progress.sources:
+            transfer.peers = len(progress.sources)
+        now = self.clock()
+        if now - transfer.published_at >= PROGRESS_INTERVAL_S:
+            transfer.published_at = now
+            self._emit(folder)
+
+    def _emit(self, folder: _Folder) -> None:
+        if self.publish is None:
+            return
+        try:
+            self.publish(STATUS_TOPIC, {
+                "org": folder.org,
+                "folder": {"id": folder.folder_id, "local": self._local(folder, self.clock())},
+            })
+        except Exception:
+            logger.warning("shared-folder status publish failed", exc_info=True)
+
+
+#: Catch-up deltas (and whole-folder objects) live under this prefix in
+#: ``deltas/``: kept only while being pulled. The commit delta has none.
+CATCH_UP_PREFIX = "catchup-"
+
+
+# ── this machine's instance ──────────────────────────────────────────────
+#
+# One FolderService per dashboard process. The dashboard installs it when it
+# starts the service (not yet: that waits for the transfer layer); readers in
+# the same process -- the Shared mounts screen's API -- reach it here.
+
+_dashboard_service: FolderService | None = None
+
+
+def install_dashboard_service(service: FolderService | None) -> None:
+    """Set (or, with None, clear) this process's folder service."""
+    global _dashboard_service
+    _dashboard_service = service
+
+
+def dashboard_service() -> FolderService | None:
+    """This machine's folder service, or None when it is not running here."""
+    return _dashboard_service
+
+
+def machine_local_status(org: str) -> dict[str, dict] | None:
+    """``{folder_id: local}`` for *org* on this machine (see
+    :meth:`FolderService.local_status`), or None when no folder service runs
+    in this process -- the caller says so rather than showing every folder
+    as not kept."""
+    service = _dashboard_service
+    return None if service is None else service.local_status(org)
+
+
+def _objects(replies: Iterable[DeltaReply]) -> tuple[str, list[str]] | None:
+    """The object id most holders answered with, and those holders.
+    Deterministic packing means every holder answers with the same id; a
+    minority id (a holder on a different desync build) is left out."""
+    replies = [r for r in replies if r.kind == "object" and r.object_id]
+    if not replies:
+        return None
+    object_id, _count = Counter(r.object_id for r in replies).most_common(1)[0]
+    return object_id, sorted({r.machine for r in replies if r.object_id == object_id})
+
+
+def _read_head_row(org: str, folder_id: str) -> dict | None:
+    from tools.graph import ops
+    row = ops.read_set_key(SHARED_FOLDER_HEAD_SET_ID, folder_id, org=org, peers=[])
+    payload = (row or {}).get("payload")
+    return payload if isinstance(payload, dict) else None
+
+
+__all__ = [
+    "CATCH_UP_PREFIX", "FolderService", "REASONS", "STATUS_TOPIC",
+    "dashboard_service", "install_dashboard_service", "machine_local_status",
+]
