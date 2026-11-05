@@ -244,6 +244,46 @@ class TestStore:
         assert used <= source_symbols(m) + 5
 
 
+class TestMultiBlock:
+    """Objects past one RFC 6330 source block (K > 56403; ~440 MiB at
+    8 KiB symbols, 4 MiB at 64-byte symbols here) must decode from
+    fewer seeders than stripes. The pool once sliced the concatenated
+    stream, which is not prefix-stable across blocks: every repair
+    symbol went to block 0 and block 1 never completed."""
+
+    SYMBOL = 64
+
+    def _drain(self, data, stripes):
+        stores = [FountainStore(stripe=s) for s in stripes]
+        aid = [s.add_object(data, self.SYMBOL) for s in stores][0]
+        dec = Decoder.with_defaults(len(data), self.SYMBOL)
+        seen, blocks = set(), set()
+        while True:
+            batch = [p for s in stores for p in s.serve(aid, 64, [])]
+            assert batch, "seeders exhausted before decode"
+            for p in batch:
+                if packet_id(p) in seen:
+                    continue
+                seen.add(packet_id(p))
+                blocks.add(p[0])
+                result = dec.decode(p)
+                if result is not None:
+                    return bytes(result), len(seen), blocks
+
+    def test_single_seeder_decodes_two_block_object(self):
+        data = os.urandom(4 << 20)
+        out, used, blocks = self._drain(data, [0])
+        assert out == data
+        assert blocks == {0, 1}
+        assert used <= len(data) // self.SYMBOL + 64
+
+    def test_two_seeders_decode_two_block_object_disjointly(self):
+        data = os.urandom(4 << 20)
+        out, used, _ = self._drain(data, [0, 1])
+        assert out == data
+        assert used <= len(data) // self.SYMBOL + 128
+
+
 class TestStoreLimits:
     def test_stripe_bounds(self):
         with pytest.raises(FountainError):

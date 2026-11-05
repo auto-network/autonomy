@@ -51,8 +51,10 @@ commitments are the v2 hardening).
 from __future__ import annotations
 
 import bisect
+from collections import Counter
 import hashlib
 import threading
+from itertools import zip_longest
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 from .store import BlockError, manifest_id
@@ -235,7 +237,8 @@ class _StripePool:
 
     The bindings generate the stream only as a prefix, so the pool runs
     a doubling frontier: each extension re-materialises the prefix,
-    keeps positions ``≡ stripe (mod n_stripes)`` past the old frontier,
+    keeps each block's ESIs ``≡ stripe (mod n_stripes)`` past the old
+    frontier (blocks interleaved),
     and drops the rest. ``take`` pops monotonically — a served (or
     skipped-as-held) packet is never offered again, which is the whole
     egress bound.
@@ -245,27 +248,51 @@ class _StripePool:
                  n_stripes: int):
         self._encoder = Encoder.with_defaults(data, symbol_size)
         self._source = (len(data) + symbol_size - 1) // symbol_size
+        # RFC 6330 partitions into Z blocks of K_b in {ceil, floor}(K/Z).
+        # The bindings expose no partition, so read it from the payload
+        # ids of the source stream, which is also the first extension.
+        self._first = self._encoder.get_encoded_packets(0)
+        sizes = Counter(p[0] for p in self._first)
+        self._blocks = len(sizes)
+        self._min_block_source = min(sizes.values())
         self._stripe = stripe % n_stripes
         self._n = n_stripes
-        self._frontier = 0            # stream positions consumed so far
+        self._frontier = 0            # per-block ESIs consumed so far
         self._pending: List[bytes] = []
         self.served = 0               # distinct packets handed out
 
     def _extend(self) -> bool:
-        target = max(self._source, self._frontier * 2, 256)
-        if self._frontier >= MAX_STREAM:
+        # Positions are per source block: ``get_encoded_packets(r)``
+        # returns each block's ESIs [0, K_b + r) back to back, so a slice
+        # of the concatenated stream is not prefix-stable once the object
+        # spans several blocks (above ~440 MiB at 8 KiB symbols) — every
+        # repair symbol would land in block 0 and later blocks would never
+        # decode from fewer than n_stripes seeders. The frontier is an ESI
+        # bound applied to every block; with one block this is exactly the
+        # old stream position.
+        limit = MAX_STREAM // self._blocks
+        if self._frontier >= limit:
             return False
-        target = min(target, MAX_STREAM)
-        stream = self._encoder.get_encoded_packets(max(0, target - self._source))
-        chunk = stream[self._frontier:target]
-        if not chunk:
-            return False
+        target = min(max(self._min_block_source, self._frontier * 2, 256), limit)
+        repair = max(0, target - self._min_block_source)
+        if repair == 0 and self._first is not None:
+            stream = self._first
+        else:
+            stream = self._encoder.get_encoded_packets(repair)
+        self._first = None
         first = self._frontier
-        self._pending.extend(
-            pkt for offset, pkt in enumerate(chunk)
-            if (first + offset) % self._n == self._stripe
-        )
-        self._frontier = first + len(chunk)
+        lanes: Dict[int, List[bytes]] = {}
+        for pkt in stream:
+            esi = int.from_bytes(pkt[1:PACKET_HEADER], "big")
+            if first <= esi < target and esi % self._n == self._stripe:
+                lanes.setdefault(pkt[0], []).append(pkt)
+        del stream
+        if not lanes:
+            self._frontier = target
+            return target < limit
+        for row in zip_longest(*(lanes[b] for b in sorted(lanes))):
+            self._pending.extend(pkt for pkt in row if pkt is not None)
+        self._frontier = target
         return True
 
     def take(self, count: int,
