@@ -2221,15 +2221,18 @@ async function route() {
 
   // Clear any auto-refresh intervals from previous page (managed by Alpine lifecycle)
 
-  // Update active nav
-  document.querySelectorAll('.nav-link').forEach(el => {
+  // Update active nav. Only the most specific match lights up: /sessions/board
+  // also starts with /sessions/, and Sessions must not light up beside Board.
+  const navLinks = Array.from(document.querySelectorAll('.nav-link'));
+  const navMatch = navLinks.map(el => {
     const raw = el.dataset.activeMatch || el.dataset.page || '';
     const prefixes = raw.split(',').map(s => s.trim()).filter(Boolean);
-    const isActive = prefixes.some(prefix => (
+    return Math.max(0, ...prefixes.filter(prefix => (
       path === '/' + prefix || path.startsWith('/' + prefix + '/')
-    ));
-    el.classList.toggle('active', isActive);
+    )).map(prefix => prefix.length));
   });
+  const navBest = Math.max(0, ...navMatch);
+  navLinks.forEach((el, i) => el.classList.toggle('active', navBest > 0 && navMatch[i] === navBest));
 
   // Update global search placeholder based on page
   globalSearch.placeholder = (path === '/' || path === '/beads') ? 'Search beads...'
