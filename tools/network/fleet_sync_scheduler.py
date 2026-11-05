@@ -27,7 +27,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import (
-    TYPE_CHECKING, Awaitable, Callable, Iterable, Mapping, Sequence,
+    TYPE_CHECKING, Any, Awaitable, Callable, Iterable, Mapping, Sequence,
 )
 
 from tools.network import fleet_sync_telemetry
@@ -231,6 +231,86 @@ class FleetSyncPeerUnreachable(FleetSyncProtocolError):
     failed dial once per scope. Every other failure belongs to its scope
     alone and must not decide the fate of the others.
     """
+
+
+@dataclass
+class OpenedPeerChannel:
+    """What :func:`open_peer_channel` reached: the channel (None when every
+    direct candidate failed or there was none), the address that carried it
+    (``relay:<slot>`` for the relay), the last direct error, and every
+    direct candidate's failure."""
+
+    channel: Any
+    address: str | None
+    last_error: Exception | None
+    failures: list[tuple[str, str]]
+
+
+async def open_peer_channel(
+    machine_pub: str,
+    addresses: Sequence[str],
+    *,
+    authenticator,
+    timeout: float,
+    org_channel: "OrgFleetAuthenticator | None" = None,
+    relay_slot: "tuple[str, str] | None" = None,
+    relay_connector=None,
+    relay_operation_id: "str | None" = None,
+) -> OpenedPeerChannel:
+    """Open one fleet channel to *machine_pub*: through the relay slot when
+    one is given, else the first of *addresses* that connects.
+
+    The ONE place a fleet peer channel is opened for a pull, so a scope pull
+    and a shared-folder object fetch reach a peer the same way. A relay
+    connect failure raises; direct failures are collected and returned with
+    no channel, for the caller to decide (the scope pull falls back to the
+    relay; see ``FleetSyncScheduler._relay_fallback``).
+    """
+    channel = None
+    connected_address: str | None = None
+    last_error: Exception | None = None
+    candidate_failures: list[tuple[str, str]] = []
+    if relay_slot is not None:
+        # The carrier's channel is the same ViewerChannel shape
+        # fleet_direct_connect returns, so nothing below this changes.
+        from tools.network.fleet_relay_carrier import fleet_relay_connect
+
+        persona_pub, slot_machine = relay_slot
+        channel = await fleet_relay_connect(
+            relay_connector, persona_pub, slot_machine,
+            authenticator=authenticator,
+            expected_machine_pub=machine_pub,
+            claimed_machine_pub=authenticator.machine_pub,
+            # The controller's id, so the relay's one-pair-per-
+            # operation arbitration guards the operation the
+            # controller actually opened.
+            operation_id=relay_operation_id,
+            timeout=timeout,
+        )
+        connected_address = f"relay:{slot_machine[:12]}"
+    for address in addresses if relay_slot is None else ():
+        try:
+            channel = await fleet_direct_connect(
+                address,
+                authenticator=authenticator,
+                expected_machine_pub=machine_pub,
+                session=new_session_id(),
+                timeout=timeout,
+            )
+            connected_address = address
+            break
+        except Exception as exc:
+            last_error = exc
+            candidate_failures.append(
+                (address, f"{type(exc).__name__}: {exc}"[:160])
+            )
+            if org_channel is not None:
+                # The org hello did not complete: rotate this node's
+                # own candidate root for the next attempt and report
+                # it (OrgAdmissionBundleBound.tla Rotate).
+                org_channel.note_refusal(machine_pub, exc)
+    return OpenedPeerChannel(channel, connected_address, last_error,
+                             candidate_failures)
 
 
 class FleetSyncSchemaMismatch(FleetSyncProtocolError):
@@ -4159,8 +4239,15 @@ class FleetSyncScheduler:
         )
 
     async def _relay_fallback(self, machine_pub: str, scope: str, direct_error,
-                              org_channel: "OrgFleetAuthenticator | None" = None):
+                              org_channel: "OrgFleetAuthenticator | None" = None,
+                              *, job: "Mapping | None" = None,
+                              on_progress=None):
         """Delegate one scope pull to the relay after direct is exhausted.
+
+        *job* names a different body for the same operation (a shared-folder
+        object: ask a holder and/or fetch it, tools/network/fleet_transfer);
+        *on_progress* receives the job's progress while it runs. Hold, peer
+        controller and operation id are the scope pull's, unchanged.
 
         Returns the connector's outcome mapping, or None when the relay is not
         available or declined — in which case the caller raises the direct
@@ -4225,6 +4312,10 @@ class FleetSyncScheduler:
             slot = self._org_relay_locators.get(scope, {}).get(machine_pub)
             if slot is not None:
                 delegate_kwargs["slot"] = slot
+        if job is not None:
+            delegate_kwargs["job"] = dict(job)
+            if on_progress is not None:
+                delegate_kwargs["on_progress"] = on_progress
         try:
             outcome = await delegate(
                 peer_machine_pub=machine_pub,
@@ -5213,47 +5304,17 @@ class FleetSyncScheduler:
                     **values,
                 )
         try:
-            last_error: Exception | None = None
-            candidate_failures: list[tuple[str, str]] = []
-            if relay_slot is not None:
-                # The carrier's channel is the same ViewerChannel shape
-                # fleet_direct_connect returns, so nothing below this changes.
-                from tools.network.fleet_relay_carrier import fleet_relay_connect
-
-                persona_pub, slot_machine = relay_slot
-                channel = await fleet_relay_connect(
-                    relay_connector, persona_pub, slot_machine,
-                    authenticator=authenticator,
-                    expected_machine_pub=machine_pub,
-                    claimed_machine_pub=authenticator.machine_pub,
-                    # The controller's id, so the relay's one-pair-per-
-                    # operation arbitration guards the operation the
-                    # controller actually opened.
-                    operation_id=relay_operation_id,
-                    timeout=self.config.connect_timeout,
-                )
-                connected_address = f"relay:{slot_machine[:12]}"
-            for address in addresses if relay_slot is None else ():
-                try:
-                    channel = await fleet_direct_connect(
-                        address,
-                        authenticator=authenticator,
-                        expected_machine_pub=machine_pub,
-                        session=new_session_id(),
-                        timeout=self.config.connect_timeout,
-                    )
-                    connected_address = address
-                    break
-                except Exception as exc:
-                    last_error = exc
-                    candidate_failures.append(
-                        (address, f"{type(exc).__name__}: {exc}"[:160])
-                    )
-                    if org_channel is not None:
-                        # The org hello did not complete: rotate this node's
-                        # own candidate root for the next attempt and report
-                        # it (OrgAdmissionBundleBound.tla Rotate).
-                        org_channel.note_refusal(machine_pub, exc)
+            opened = await open_peer_channel(
+                machine_pub, addresses,
+                authenticator=authenticator,
+                timeout=self.config.connect_timeout,
+                org_channel=org_channel,
+                relay_slot=relay_slot,
+                relay_connector=relay_connector,
+                relay_operation_id=relay_operation_id,
+            )
+            channel, connected_address = opened.channel, opened.address
+            last_error, candidate_failures = opened.last_error, opened.failures
             if channel is None:
                 if last_error is None:
                     # NO DIRECT ADDRESS AT ALL (auto-e38g4). Until a peer could

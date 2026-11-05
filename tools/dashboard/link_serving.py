@@ -2253,6 +2253,33 @@ async def _serve_control_listener(connector, ctl_path: str,
                     except KeyError as exc:
                         reply = {"ok": False, "error_kind": "invalid-args",
                                  "error": f"missing {exc}"}
+                elif request.get("op") == "fleet-relay-fetch":
+                    # A shared-folder object on the relay (fleet_transfer):
+                    # the same delegated job as fleet-relay-pull, with the
+                    # object body -- ask the holder and/or fetch the object
+                    # over this operation's one channel. Polled with
+                    # fleet-relay-pull-status.
+                    from tools.network.fleet_relay_carrier import start_relay_pull
+                    from tools.network.fleet_relay_sync import connector_runtime
+
+                    args = request.get("args") or {}
+                    try:
+                        reply = await start_relay_pull(
+                            connector, connector_runtime,
+                            peer_machine_pub=str(args["peer_machine_pub"]),
+                            scope=str(args["scope"]),
+                            operation_id=str(args["operation_id"]),
+                            persona_pub=args.get("persona_pub"),
+                            machine=args.get("machine"),
+                            locator=args.get("locator"),
+                            org_scope=args.get("org_scope"),
+                            timeout=float(args.get("timeout") or 10.0),
+                            body="fetch-object",
+                            job_args=args.get("job") or {},
+                        )
+                    except KeyError as exc:
+                        reply = {"ok": False, "error_kind": "invalid-args",
+                                 "error": f"missing {exc}"}
                 elif request.get("op") == "fleet-org-slots":
                     # The org's live serving slots at its relay: the
                     # dashboard's discovery source for co-members it can

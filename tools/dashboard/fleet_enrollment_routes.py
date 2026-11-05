@@ -408,7 +408,14 @@ def _relay_pull_delegate(poll_interval: float = 2.0, deadline: float = 900.0):
 
     async def delegate(*, peer_machine_pub: str, scope: str,
                        operation_id: str, org: str = "personal",
-                       slot: "tuple[str, str] | None" = None):
+                       slot: "tuple[str, str] | None" = None,
+                       job: "dict | None" = None, on_progress=None):
+        # *job*: a shared-folder object body for the same operation
+        # (fleet_transfer: ask a holder and/or fetch the object) instead of
+        # a scope pull. Same job table, same status poll; its progress goes
+        # to *on_progress*, and while bytes keep arriving the deadline is a
+        # silence bound rather than a total (a large object over one relay
+        # channel takes longer than any scope pull).
         # A personal peer is reached through the personal connector; an org
         # co-member through THAT org's connector, whose tunnel is on the
         # org's relay. Same op, same job, same engine on the far side.
@@ -431,8 +438,11 @@ def _relay_pull_delegate(poll_interval: float = 2.0, deadline: float = 900.0):
                 locator = _reachability_cache.relay_locators().get(peer_machine_pub)
                 if locator:
                     args["locator"] = locator
+        if job is not None:
+            args["job"] = job
         started = await asyncio.to_thread(
-            _control, "fleet-relay-pull", args,
+            _control, "fleet-relay-fetch" if job is not None else "fleet-relay-pull",
+            args,
         )
         if not (isinstance(started, dict) and started.get("ok") is True):
             detail = (started or {}).get("error") if isinstance(started, dict) else started
@@ -440,18 +450,31 @@ def _relay_pull_delegate(poll_interval: float = 2.0, deadline: float = 900.0):
 
         loop = asyncio.get_running_loop()
         stop_at = loop.time() + deadline
+        seen_done = None
         while True:
-            await asyncio.sleep(poll_interval)
+            await asyncio.sleep(poll_interval if job is None
+                                else min(poll_interval, 0.5))
             status = await asyncio.to_thread(
                 _control, "fleet-relay-pull-status",
                 {"operation_id": operation_id},
             )
             if not isinstance(status, dict):
                 raise RelayPullFailed(f"relay pull status unreadable: {status!r}")
+            progress = status.get("progress")
+            if job is not None and isinstance(progress, dict):
+                if progress.get("done") != seen_done:
+                    seen_done = progress.get("done")
+                    stop_at = loop.time() + deadline
+                if on_progress is not None:
+                    with contextlib.suppress(Exception):
+                        on_progress(progress)
             state = status.get("state")
             if state == "done":
-                return {"outcome": "ok", "channel": "relay",
+                done = {"outcome": "ok", "channel": "relay",
                         "slot_source": status.get("slot_source")}
+                if job is not None:
+                    done["result"] = status.get("result")
+                return done
             if state == "failed":
                 raise RelayPullFailed(
                     status.get("error") or "relay pull failed",

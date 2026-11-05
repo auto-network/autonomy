@@ -26,14 +26,22 @@ dashboard's folder service) answers it; a process without one (the
 connector) forwards it to the dashboard over the local stream, capability
 ``fountain-ask``.
 
-**Dialing.** :func:`holder_links` dials this organization's holders the
-way fleet sync does: personal-roster machines with the personal
-authenticator, co-member machines with the org's, over their direct
-addresses (LAN, tailnet, public). The link's ``path`` is ``lan`` for a
-private address and ``direct`` otherwise. Relay is not dialed here: the
-relay carrier lives in the connector process and fleet sync reaches it
-only by delegating a whole scope pull (``relay_pull``); objects from a
-machine with no direct path are a known gap.
+**Dialing.** :func:`holder_links` opens this organization's machines with
+``fleet_sync_scheduler.open_peer_channel``, the function fleet sync's own
+pulls use: personal-roster machines with the personal authenticator,
+co-member machines with the org's, over their direct addresses (LAN,
+tailnet, public). A link's ``path`` is ``lan`` for a private address and
+``direct`` otherwise.
+
+**Relay fallback** (design v14). Direct first; only when no direct holder
+answers, :func:`ask_holders` and :func:`fetch` take the same decision:
+machines one at a time through ``FleetSyncScheduler._relay_fallback``
+(its hold, peer controller and operation id) with a ``job`` body. The
+dashboard's delegate sends the connector ``fleet-relay-fetch``, which runs
+the existing delegated relay job with body ``fetch-object``
+(:func:`relay_object_job`): ask the holder and/or fetch the object over
+that operation's one relay channel (window 1). The first machine that
+answers with an object wins. Direct and relay never mix in one transfer.
 
 Records name machine-local files and are never replicated.
 """
@@ -45,7 +53,7 @@ import contextlib
 import json
 import logging
 import os
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Awaitable, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from tools.network.idkit import canonical_json
 from tools.network.swarmkit.fetch import ChannelLink
@@ -55,6 +63,7 @@ from tools.network.swarmkit.fountain_file import (
     FileProgress,
     FileRegistry,
     FileReport,
+    NoHolderError,
     Unavailable,
     ask as _ask,
     fetch_object,
@@ -310,13 +319,22 @@ def org_genesis(org: str, scheduler=None) -> str:
 
 
 def holder_candidates(org: str, scheduler=None) -> List[Tuple[str, Any, Tuple[str, ...]]]:
-    """``[(machine_pub, authenticator, addresses)]`` for *org*'s machines:
-    the personal roster's (the operator's own) and the org's co-members."""
+    """``[(machine_pub, authenticator, addresses)]`` for *org*'s machines
+    with a direct address: the personal roster's (the operator's own) and
+    the org's co-members."""
+    return [(m, auth, found) for m, auth, found, _ in _machines(org, scheduler)
+            if found]
+
+
+def _machines(org: str, scheduler=None) -> List[Tuple[str, Any, Tuple[str, ...], Any]]:
+    """Every machine of *org* this one knows, direct address or not:
+    ``(machine_pub, authenticator, addresses, org_channel)`` — org_channel
+    None for the operator's own machines (personal path)."""
     from tools.network.fleet_roster import resolve
 
     scheduler = _scheduler(scheduler)
     me = scheduler.authenticator.machine_pub
-    out: Dict[str, Tuple[str, Any, Tuple[str, ...]]] = {}
+    out: Dict[str, Tuple[str, Any, Tuple[str, ...], Any]] = {}
     try:
         active = resolve(scheduler._roster_snapshot,
                          anchor_root_pub=scheduler.config.personal_root_pub)
@@ -324,63 +342,165 @@ def holder_candidates(org: str, scheduler=None) -> List[Tuple[str, Any, Tuple[st
     except Exception:
         logger.warning("fleet transfer: personal peers unreadable", exc_info=True)
         active, addresses = {}, {}
-    for machine in active:
-        found = tuple(addresses.get(machine) or ())
-        if machine != me and found:
-            out[machine] = (machine, scheduler.authenticator, found)
-    channels = scheduler._org_channels()
-    channel = channels.get(org)
+    for machine in sorted(active):
+        if machine != me:
+            out[machine] = (machine, scheduler.authenticator,
+                            tuple(addresses.get(machine) or ()), None)
+    channel = scheduler._org_channels().get(org)
     if channel is not None:
         try:
             peers = scheduler._org_peer_candidates({org: channel}).get(org, {})
         except Exception:
             logger.warning("fleet transfer: org peers unreadable", exc_info=True)
             peers = {}
-        for machine, found in peers.items():
-            if machine != me and machine not in out and found:
-                out[machine] = (machine, channel, tuple(found))
+        slots = getattr(scheduler, "_org_relay_locators", {}).get(org, {})
+        for machine in sorted(set(peers) | set(slots)):
+            if machine != me and machine not in out:
+                out[machine] = (machine, channel, tuple(peers.get(machine) or ()),
+                                channel)
     return list(out.values())
 
 
 _last_good: Dict[str, str] = {}
 
 
-async def _dial_one(machine: str, authenticator, addresses: Sequence[str],
-                    timeout: float):
-    from tools.network.fleet_sync_channel import fleet_direct_connect
-    from tools.network.relaykit.direct import new_session_id
-
-    ordered = list(addresses)
-    good = _last_good.get(machine)
-    if good in ordered:
-        ordered.remove(good)
-        ordered.insert(0, good)
-    for address in ordered:
-        try:
-            channel = await fleet_direct_connect(
-                address, authenticator=authenticator,
-                expected_machine_pub=machine, session=new_session_id(),
-                timeout=timeout,
-            )
-        except Exception:
-            continue
-        _last_good[machine] = address
-        return machine, ChannelLink(channel, path_kind(address))
-    return None
-
-
 async def holder_links(org: str, *, scheduler=None,
-                       timeout: float = DIAL_TIMEOUT_S) -> List[tuple]:
-    """``[(machine_pub, link)]`` to every reachable machine of *org*.
+                       timeout: float = DIAL_TIMEOUT_S,
+                       machines: Optional[Sequence[str]] = None) -> List[tuple]:
+    """``[(machine_pub, link)]`` to every machine of *org* reachable directly.
 
-    Every candidate is dialed; whether it holds an object is the object
-    request's question, not this one's.
+    Each is opened with ``fleet_sync_scheduler.open_peer_channel``, the
+    one function fleet sync's own pulls open a peer with. Every candidate
+    (or only those in *machines*) is dialed; whether it holds an object is
+    the object request's question, not this one's.
     """
+    wanted = set(machines) if machines is not None else None
+    from tools.network.fleet_sync_scheduler import open_peer_channel
+
+    async def one(machine, auth, addresses):
+        ordered = list(addresses)
+        good = _last_good.get(machine)
+        if good in ordered:
+            ordered.remove(good)
+            ordered.insert(0, good)
+        org_channel = auth if auth is not _scheduler(scheduler).authenticator else None
+        opened = await open_peer_channel(
+            machine, ordered, authenticator=auth, timeout=timeout,
+            org_channel=org_channel,
+        )
+        if opened.channel is None:
+            return None
+        _last_good[machine] = opened.address
+        return machine, ChannelLink(opened.channel, path_kind(opened.address))
+
     dialed = await asyncio.gather(*(
-        _dial_one(machine, auth, addresses, timeout)
+        one(machine, auth, addresses)
         for machine, auth, addresses in holder_candidates(org, scheduler)
-    ))
-    return [pair for pair in dialed if pair is not None]
+        if wanted is None or machine in wanted
+    ), return_exceptions=True)
+    return [pair for pair in dialed if isinstance(pair, tuple)]
+
+
+# ── relay: one holder, one operation, one channel ───────────────────────
+
+
+def _incoming_dir() -> str:
+    root = transfer.registry.root or _default_root()
+    path = os.path.join(os.path.dirname(root.rstrip(os.sep)), "incoming")
+    os.makedirs(path, exist_ok=True)
+    return path
+
+
+async def relay_object_job(scheduler, connector, peer_machine_pub: str, *,
+                           org_channel, relay_slot, operation_id: str,
+                           args: dict, job: dict) -> None:
+    """The connector's "fetch object" body of a delegated relay job.
+
+    Opens this operation's one relay channel with ``open_peer_channel``,
+    asks the holder (``args["query"]``, the folder service's "head, given
+    my manifest") when there is a query, and fetches the object it names
+    (or ``args["object"]``) over the SAME channel into ``args["dest"]``
+    (default: this machine's incoming directory). One channel per
+    operation is the relay's arbitration, so the fetch window is 1. The
+    result is seeded in this machine's shared records; the dashboard
+    reads ``job["progress"]`` and ``job["result"]`` through
+    ``relay_pull_status``.
+    """
+    from tools.network.fleet_sync_scheduler import open_peer_channel
+
+    opened = await open_peer_channel(
+        peer_machine_pub, (),
+        authenticator=org_channel if org_channel is not None else scheduler.authenticator,
+        timeout=scheduler.config.connect_timeout,
+        org_channel=org_channel, relay_slot=relay_slot,
+        relay_connector=connector, relay_operation_id=operation_id,
+    )
+    link = ChannelLink(opened.channel, "relay")
+    try:
+        name = args.get("object")
+        if args.get("query") is not None:
+            reply = (await _ask([(peer_machine_pub, link)], dict(args["query"])))[
+                peer_machine_pub]
+            if "object" not in reply:
+                job["result"] = {"error": reply.get("error", "unavailable")}
+                return
+            name = reply["object"]
+        if not _valid_artifact(name):
+            job["result"] = {"error": "no-object"}
+            return
+        registry = transfer.registry
+        if registry.holds(name):
+            job["result"] = {"object": name, "size": registry.manifest(name)["size"],
+                             "path": registry.path(name)}
+            return
+        dest = args.get("dest") or os.path.join(_incoming_dir(), name)
+        used = []
+
+        async def dial():
+            if used:
+                return []
+            used.append(True)
+            return [(peer_machine_pub, link)]
+
+        def note(p: FileProgress) -> None:
+            job["progress"] = {"object": name, "done": p.done, "total": p.total,
+                               "segments_done": p.segments_done,
+                               "segments": p.segments}
+
+        report = await fetch_object(
+            name, dest, dial, registry=registry,
+            attrs={"org": args.get("org"), "pulled_from": [peer_machine_pub]},
+            window=1, progress=note,
+        )
+        job["result"] = {"object": name, "size": report.size, "path": dest}
+    finally:
+        with contextlib.suppress(Exception):
+            await link.close()
+
+
+async def _via_relay(org: str, scheduler, job: dict, on_progress=None,
+                     machines: Optional[Sequence[str]] = None):
+    """Try *org*'s machines one at a time through fleet sync's relay
+    fallback (hold, peer controller, operation id); stop at the first whose
+    job result names an object. Returns ``(winner, tried)``: the winning
+    ``(machine, result)`` or None, and every machine's result in order."""
+    scheduler = _scheduler(scheduler)
+    tried: List[Tuple[str, dict]] = []
+    wanted = set(machines) if machines is not None else None
+    for machine, _auth, _addresses, org_channel in _machines(org, scheduler):
+        if wanted is not None and machine not in wanted:
+            continue
+        outcome = await scheduler._relay_fallback(
+            machine, org, None, org_channel=org_channel,
+            job=job, on_progress=on_progress,
+        )
+        result = outcome.get("result") if isinstance(outcome, Mapping) else None
+        if not isinstance(result, Mapping):
+            continue                      # no relay path to this machine now
+        tried.append((machine, dict(result)))
+        if _valid_artifact(result.get("object")):
+            return (machine, dict(result)), tried
+    return None, tried
 
 
 # ── the calls the folder service makes ──────────────────────────────────
@@ -419,19 +539,64 @@ def set_answer(answer: Optional[Answer]) -> None:
     transfer.set_answer(answer)
 
 
-async def ask_holders(query: dict, *, org: str, scheduler=None) -> Dict[str, dict]:
-    """Send *query* to every reachable machine of *org*.
+async def ask_holders(query: dict, *, org: str, scheduler=None,
+                      progress: Optional[Callable[[FileProgress], None]] = None,
+                      machines: Optional[Sequence[str]] = None,
+                      ) -> Dict[str, dict]:
+    """Send *query* to every machine of *org* reachable directly — or only
+    to *machines* (e.g. the ones a fetch pulled from, ``FileReport.pulled_from``).
 
     ``{machine_pub: {"object", "size"} | {"error": reason}}``.
+
+    Direct first; when no direct holder answers with an object, the relay
+    (design v14 "Relay fallback": ask_holders and fetch, identical
+    decision): machines are asked one at a time over the relay and the
+    first that answers wins. A relay answer is fetched on that same
+    operation's channel at once — the relay grants one channel per
+    operation — so its reply carries ``"path": "relay"`` and the object
+    is already held here; :func:`fetch` then only moves it into place.
+    *progress* sees that relay fetch.
     """
-    links = await holder_links(org, scheduler=scheduler)
-    query = dict(query, org=org_genesis(org, scheduler))
+    genesis = org_genesis(org, scheduler)
+    query = dict(query, org=genesis)
+    links = await holder_links(org, scheduler=scheduler, machines=machines)
     try:
-        return await _ask(links, query)
+        replies = await _ask(links, query)
     finally:
         for _, link in links:
             with contextlib.suppress(Exception):
                 await link.close()
+    if any("object" in reply for reply in replies.values()):
+        return replies
+    _, tried = await _via_relay(org, scheduler, {"org": genesis, "query": query},
+                                _relay_progress(progress), machines=machines)
+    for machine, result in tried:
+        if _valid_artifact(result.get("object")):
+            replies[machine] = {"object": result["object"], "size": result["size"],
+                                "path": "relay"}
+        else:
+            replies[machine] = {"error": result.get("error") or "unavailable",
+                                "path": "relay"}
+    return replies
+
+
+def _relay_progress(progress):
+    if progress is None:
+        return None
+    state: Dict[str, FileProgress] = {}
+
+    def on_status(p: dict) -> None:
+        name = p.get("object") or ""
+        current = state.get(name)
+        if current is None:
+            current = state[name] = FileProgress(name, int(p.get("total") or 0))
+        current.done = max(current.done, int(p.get("done") or 0))
+        current.segments = int(p.get("segments") or 0)
+        current.segments_done = int(p.get("segments_done") or 0)
+        current.sources = {"relay": {"bytes": current.done, "path": "relay"}}
+        progress(current)
+
+    return on_status
 
 
 async def fetch(name: str, dest: str, *, org: str, scheduler=None,
@@ -440,13 +605,48 @@ async def fetch(name: str, dest: str, *, org: str, scheduler=None,
     """Pull object *name* from every machine of *org* holding it into *dest*.
 
     This machine serves what it has while pulling and holds the result.
+    Direct first, from every direct holder at once; only when no direct
+    holder has it, the relay, one holder at a time (never both in one
+    transfer). An object a relay ask already fetched is moved into place.
     """
+    import time as _time
+
     genesis = org_genesis(org, scheduler)
-    return await fetch_object(
-        name, dest, lambda: holder_links(org, scheduler=scheduler),
-        registry=transfer.registry, attrs={"org": genesis},
-        window=window, progress=progress,
-    )
+    registry = transfer.registry
+    started = _time.monotonic()
+    held = registry.path(name) if registry.holds(name) else None
+    if held is not None and os.path.dirname(held) == _incoming_dir():
+        import shutil
+
+        manifest = registry.manifest(name)
+        sources = list((registry.attrs(name) or {}).get("pulled_from") or ())
+        registry.unseed(name)
+        shutil.move(held, dest)          # a rename unless dest is another device
+        registry.seed(dest, manifest=manifest, attrs={"org": genesis})
+        report = FileReport(name, dest, manifest["size"], 0.0,
+                            len(manifest["segments"]))
+        for machine in sources:
+            report.symbols_from[machine] = len(manifest["segments"])
+        return report
+    try:
+        return await fetch_object(
+            name, dest, lambda: holder_links(org, scheduler=scheduler),
+            registry=registry, attrs={"org": genesis},
+            window=window, progress=progress,
+        )
+    except NoHolderError as direct_error:
+        winner, _ = await _via_relay(
+            org, scheduler, {"org": genesis, "object": name, "dest": dest},
+            _relay_progress(progress))
+        if winner is None:
+            raise direct_error
+        registry.refresh(force=True)
+        manifest = registry.manifest(name) or {}
+        report = FileReport(name, dest, winner[1]["size"],
+                            _time.monotonic() - started,
+                            len(manifest.get("segments") or ()))
+        report.symbols_from[winner[0]] = len(manifest.get("segments") or ()) or 1
+        return report
 
 
 __all__ = [
@@ -460,6 +660,7 @@ __all__ = [
     "holder_links",
     "offer",
     "path_kind",
+    "relay_object_job",
     "seed",
     "serve",
     "set_answer",

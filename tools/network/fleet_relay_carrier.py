@@ -344,8 +344,16 @@ async def start_relay_pull(connector, runtime, *, peer_machine_pub: str,
                            machine: str | None = None,
                            locator: Optional[Mapping] = None,
                            org_scope: str | None = None,
-                           timeout: float = 10.0) -> dict:
+                           timeout: float = 10.0,
+                           body: str = "pull-scope",
+                           job_args: Optional[Mapping] = None) -> dict:
     """Begin one delegated scope pull over the relay; return immediately.
+
+    *body* ``"fetch-object"`` runs a shared-folder object job on the same
+    operation instead (``fleet_transfer.relay_object_job``: ask the holder
+    and/or fetch the object over this operation's one channel), with
+    *job_args* from the dashboard; its progress and result are read back
+    through :func:`relay_pull_status` like a pull's state.
 
     A pull runs for minutes and the control protocol is one request/reply, so
     holding the loopback connection open for the duration would tie the
@@ -391,20 +399,34 @@ async def start_relay_pull(connector, runtime, *, peer_machine_pub: str,
             return {"ok": False, "error_kind": "no-slot",
                     "error": f"{type(exc).__name__}: {exc}"}
 
+    if body not in ("pull-scope", "fetch-object"):
+        return {"ok": False, "error_kind": "invalid-args",
+                "error": f"unknown relay job body {body!r}"}
     job: dict = {"state": "running", "started_at": now, "done_at": None,
                  "scope": scope, "peer": peer_machine_pub,
-                 "slot_source": slot_source}
+                 "slot_source": slot_source, "body": body}
     _RELAY_PULLS[operation_id] = job
 
     async def _run() -> None:
         try:
-            await scheduler._pull_scope(
-                peer_machine_pub, (), scope,
-                org_channel=org_channel,
-                relay_slot=(persona_pub, machine),
-                relay_connector=connector,
-                relay_operation_id=operation_id,
-            )
+            if body == "fetch-object":
+                from tools.network.fleet_transfer import relay_object_job
+
+                await relay_object_job(
+                    scheduler, connector, peer_machine_pub,
+                    org_channel=org_channel,
+                    relay_slot=(persona_pub, machine),
+                    operation_id=operation_id,
+                    args=dict(job_args or {}), job=job,
+                )
+            else:
+                await scheduler._pull_scope(
+                    peer_machine_pub, (), scope,
+                    org_channel=org_channel,
+                    relay_slot=(persona_pub, machine),
+                    relay_connector=connector,
+                    relay_operation_id=operation_id,
+                )
         except Exception as exc:
             job["state"] = "failed"
             job["error"] = f"{type(exc).__name__}: {exc}"[:400]
@@ -436,7 +458,7 @@ def relay_pull_status(operation_id: str) -> dict:
                 "error": "no such relay pull on this connector"}
     reply = {"ok": True, "operation_id": operation_id, "state": job["state"],
              "scope": job["scope"], "slot_source": job.get("slot_source")}
-    for field in ("error", "reason", "pair_id", "code"):
+    for field in ("error", "reason", "pair_id", "code", "progress", "result"):
         if field in job:
             reply[field] = job[field]
     return reply

@@ -84,6 +84,11 @@ class FileFetchError(Exception):
     """An object could not be delivered and verified."""
 
 
+class NoHolderError(FileFetchError):
+    """No holder could be reached, or none of those reached has the object:
+    the one failure a caller may answer by trying another path."""
+
+
 class Unavailable(Exception):
     """Raised by an ``answer`` callback: this holder cannot provide it.
 
@@ -535,6 +540,11 @@ class FileReport:
     polluters: List[str] = field(default_factory=list)
     peer_errors: Dict[str, str] = field(default_factory=dict)
 
+    @property
+    def pulled_from(self) -> List[str]:
+        """The peers that contributed symbols to this object, sorted."""
+        return sorted(p for p, n in self.symbols_from.items() if n > 0)
+
 
 class _Kept:
     """A link ``fountain_fetch`` may close per segment; really closed once."""
@@ -588,7 +598,7 @@ async def _manifest_for(name: str, links) -> dict:
             return manifest
         except Exception as exc:
             errors[peer] = repr(exc)
-    raise FileFetchError(f"no holder has {name}: {errors}")
+    raise NoHolderError(f"no holder has {name}: {errors}")
 
 
 async def fetch_object(
@@ -623,7 +633,7 @@ async def fetch_object(
         raise FileFetchError(f"{name} is already held at {registry.path(name)}")
     first = await dial()
     if not first:
-        raise FileFetchError("no holder reachable")
+        raise NoHolderError("no holder reachable")
     try:
         manifest = await _manifest_for(name, first)
     except BaseException:
@@ -744,6 +754,7 @@ __all__ = [
     "DEFAULT_WINDOW",
     "FileFetchError",
     "FileProgress",
+    "NoHolderError",
     "FileRegistry",
     "FileReport",
     "Unavailable",
