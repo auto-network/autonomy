@@ -49,6 +49,7 @@ vm.runInContext(
     '_esc',
     'formatRateWindowLabel',
     'formatHarnessUsageCountdown',
+    'harnessWindowUsed',
     'harnessWindowTone',
     'harnessWindowStale',
     'renderHarnessStripWindow',
@@ -107,5 +108,23 @@ describe('harnessWindowStale — an absent window is not stale', () => {
       sandbox.harnessWindowStale({ resets_at: Math.floor(Date.now() / 1000) - 60 }),
       true,
     );
+  });
+});
+
+describe('renderHarnessStripWindow — a null used_percent is no reading', () => {
+  const win = { used_percent: null, window_minutes: 300,
+                resets_at: Math.floor(Date.now() / 1000) + 3600 };
+  const row = sandbox.renderHarnessStripWindow(win, '5h');
+
+  it('is marked unavailable, not drawn as 0% used', () => {
+    assert.match(row, /class="[^"]*is-unavailable/);
+  });
+
+  it('takes no tone; Number(null) would have made it cool', () => {
+    assert.equal(sandbox.harnessWindowTone(win), '');
+  });
+
+  it('still reads a real 0% as 0%', () => {
+    assert.equal(sandbox.harnessWindowTone({ used_percent: 0 }), 'is-cool');
   });
 });

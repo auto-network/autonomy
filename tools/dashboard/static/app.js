@@ -483,8 +483,14 @@ function formatUpdatedAt(timestamp) {
   });
 }
 
+// A null used_percent is no reading; Number(null) would make it 0% used.
+function harnessWindowUsed(windowData) {
+  const used = windowData ? windowData.used_percent : null;
+  return used === null || used === undefined ? NaN : Number(used);
+}
+
 function harnessWindowTone(windowData) {
-  const used = Number(windowData && windowData.used_percent);
+  const used = harnessWindowUsed(windowData);
   if (!Number.isFinite(used)) return '';
   if (used >= 90) return 'is-hot';
   if (used >= 75) return 'is-warn';
@@ -515,11 +521,11 @@ function renderHarnessStripWindow(windowData, fallbackLabel) {
   const label = windowData && windowData.window_minutes
     ? formatRateWindowLabel(windowData.window_minutes)
     : fallbackLabel;
-  const used = Number(windowData && windowData.used_percent);
+  const used = harnessWindowUsed(windowData);
   const pct = Number.isFinite(used) ? Math.max(0, Math.min(100, used)) : 0;
   const duration = formatHarnessUsageCountdown(windowData && windowData.resets_at);
   const rowClass = ['harness-strip-row'];
-  if (!windowData) rowClass.push('is-unavailable');
+  if (!Number.isFinite(used)) rowClass.push('is-unavailable');
   const tone = harnessWindowTone(windowData);
   if (tone) rowClass.push(tone);
   return `<div class="${rowClass.join(' ')}">
@@ -754,7 +760,7 @@ function renderHarnessUsage(data) {
               <div class="harness-strip-head">
                 <span class="harness-strip-label">${_esc(item.harness || 'unknown')}</span>
                 ${renderHarnessUsageDots(items.length, _harnessUsagePage)}
-                ${harnessWindowStale(windows.short) ? '<span class="harness-strip-stale">stale</span>' : ''}
+                ${harnessWindowStale(windows.short) || harnessWindowStale(windows.long) ? '<span class="harness-strip-stale">stale</span>' : ''}
               </div>
               <div class="harness-strip-bars">
                 ${renderHarnessStripWindow(windows.short, '5h')}

@@ -141,3 +141,35 @@ def test_an_old_but_open_reading_still_drives_the_choice(monkeypatch):
               for _ in range(10)}
 
     assert picked == {"tok-fresh"}
+
+
+def test_weekly_only_readings_choose_by_weekly_headroom(monkeypatch):
+    """Readings that carry only the weekly window still rank by it.
+
+    SJC-2, 2026-11-05: gmail at 96% and auto-network at 6%, neither reading
+    with a short window, and every restart chose gmail because both scored
+    (0, 0) and the larger account id won the tie. The ids here sort the
+    nearly-spent account last, as there.
+    """
+    monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN", raising=False)
+    _accounts(monkeypatch, "fresh", "spent")
+    monkeypatch.setattr(
+        session_launcher, "_claude_usage_rows",
+        lambda: [dict(_reading(96, resets_in=74 * 3600), account_id="spent"),
+                 dict(_reading(6, resets_in=132 * 3600), account_id="fresh")])
+
+    assert session_launcher._resolve_credentials_via_substrate(prefer_alias=None)[
+        "token"] == "tok-fresh"
+
+
+def test_a_null_used_percent_is_unknown_not_full():
+    """A window with a reset time but no utilization says nothing about
+    headroom; it must not drag the score to zero."""
+    reading = {"windows": {
+        "short": {"used_percent": None, "window_minutes": 300, "resets_at": NOW + 3600},
+        "long": {"used_percent": 10.0, "window_minutes": 10080, "resets_at": NOW + 3600}}}
+    weekly_only = {"windows": {"long": reading["windows"]["long"]}}
+
+    assert session_launcher._token_headroom_score(reading, now_epoch=NOW) == \
+        session_launcher._token_headroom_score(weekly_only, now_epoch=NOW)
+    assert session_launcher._token_headroom_score(weekly_only, now_epoch=NOW)[1] == 90.0

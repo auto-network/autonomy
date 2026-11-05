@@ -736,17 +736,19 @@ _PACE_SPAN_S = 5 * 3600
 _LONG_WINDOW_S = 7 * 24 * 3600
 
 
-def _window_headroom(window: Any, *, now_epoch: int) -> float:
+def _window_headroom(window: Any, *, now_epoch: int) -> float | None:
     """Percent left in *window*; a window whose ``resets_at`` has passed is
-    empty again, whatever its last reading said."""
+    empty again, whatever its last reading said. ``None`` when the reading
+    does not say: an absent window (Claude and Codex no longer report a
+    5-hour one) or a null ``used_percent`` is unknown, not full."""
     if not isinstance(window, dict):
-        return 0.0
+        return None
     resets_at = window.get("resets_at")
     if isinstance(resets_at, (int, float)) and resets_at <= now_epoch:
         return 100.0
     used = window.get("used_percent")
     if not isinstance(used, (int, float)):
-        return 0.0
+        return None
     return max(0.0, 100.0 - float(used))
 
 
@@ -764,21 +766,29 @@ def _token_headroom_score(payload: dict, *, now_epoch: int | None = None) -> tup
     *bottleneck* is the smaller of the two headrooms (the earlier max-min
     rule). It decides between accounts with the same pace, such as two
     fresh accounts whose weeks end together.
+
+    A window the reading does not report constrains nothing. Counting it
+    as empty scored every weekly-only account (0, 0) and left the account
+    id to decide (SJC-2, 2026-11-05). The picker ranks only readings that
+    report at least one window (``_is_usage_usable``).
     """
     import time as _time
 
     now = int(_time.time()) if now_epoch is None else now_epoch
     windows = payload.get("windows") if isinstance(payload, dict) else None
     if not isinstance(windows, dict):
-        return 0.0, 0.0
+        windows = {}
     short = _window_headroom(windows.get("short"), now_epoch=now)
     long_window = windows.get("long")
     long_ = _window_headroom(long_window, now_epoch=now)
-    resets_at = long_window.get("resets_at") if isinstance(long_window, dict) else None
-    to_reset = (resets_at - now if isinstance(resets_at, (int, float)) and resets_at > now
-                else _LONG_WINDOW_S)
-    pace = long_ * _PACE_SPAN_S / max(to_reset, _PACE_SPAN_S)
-    return min(short, pace), min(short, long_)
+    pace = None
+    if long_ is not None:
+        resets_at = long_window.get("resets_at")
+        to_reset = (resets_at - now if isinstance(resets_at, (int, float)) and resets_at > now
+                    else _LONG_WINDOW_S)
+        pace = long_ * _PACE_SPAN_S / max(to_reset, _PACE_SPAN_S)
+    return (min((h for h in (short, pace) if h is not None), default=0.0),
+            min((h for h in (short, long_) if h is not None), default=0.0))
 
 
 def _is_usage_stale(payload: dict, *, now: datetime) -> bool:
@@ -981,7 +991,7 @@ def _decide(harness: str, accounts: list, *, prefer_alias: str | None,
             accounts = [a for a in accounts if a.id not in exhausted]
         if len(accounts) == 1:
             chosen, method = accounts[0], "only"
-        elif all(a.id in usage_by_org for a in accounts):
+        elif all(_is_usage_usable(usage_by_org.get(a.id)) for a in accounts):
             chosen, method = max(
                 accounts,
                 key=lambda a: (_token_headroom_score(usage_by_org.get(a.id, {}),
