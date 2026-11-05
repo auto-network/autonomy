@@ -497,13 +497,13 @@ def changed_files(old: Optional[str], new: str, indexes: IndexStore) -> Tuple[Li
 
 
 def _same_file(entry: dict, old: Optional[dict], path: Path) -> bool:
-    if not old or old["type"] != "file" or old["index"] != entry["index"] or old["sha256"] != entry["sha256"]:
+    if old != entry:  # content, size or exec bit differ
         return False
     try:
         st = path.lstat()
     except FileNotFoundError:
         return False
-    return stat.S_ISREG(st.st_mode) and st.st_size == entry["size"]
+    return stat.S_ISREG(st.st_mode) and st.st_size == entry["size"] and bool(st.st_mode & 0o100) == entry["exec"]
 
 
 def extract(
@@ -523,6 +523,8 @@ def extract(
     nothing instead. *staging* must be on the same filesystem as
     *folder*; nothing in *folder* is changed.
     """
+    # The folder is changed only by new file + rename and by unlink, never
+    # in place: hard-linked overlay lowers share its inodes (lease spec).
     folder, staging = Path(folder), Path(staging)
     staging.mkdir(parents=True, exist_ok=True)
     head_manifest = indexes.manifest(head)

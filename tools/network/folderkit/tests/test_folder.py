@@ -274,3 +274,45 @@ def test_remove_manifest_keeps_shared_blob_indexes(world):
     assert widx.has_index(g2.index)  # the unchanged notes' blob indexes survived
     with pytest.raises(FolderError):
         widx.remove_manifest(g2.index, keep=[g2.index])
+
+
+def test_apply_never_changes_an_existing_file_in_place(world):
+    """Only new-file-then-rename and unlink touch the machine copy.
+
+    Every file of the reader is hard-linked into a "lower" first, as an
+    overlay lower would be; after applying, every lower file still has
+    its old bytes and mode, and an unchanged file keeps its inode.
+    """
+    tmp, writer, widx = world
+    g1 = snapshot(writer, None, widx, tmp / "g1.obj", chunk_kib=CHUNK)
+    reader, ridx = tmp / "reader", IndexStore(tmp / "r-idx")
+    apply(g1.delta.object.path, reader, None, ridx)
+
+    _mutate_db(writer / "graph.db", seed=11)
+    (writer / "notes" / "n03.md").write_text("rewritten\n")
+    os.chmod(writer / "run.sh", 0o644)  # exec bit only
+    os.unlink(writer / "notes" / "n04.md")
+    os.rename(writer / "notes" / "n05.md", writer / "n05-moved.md")
+    g2 = snapshot(writer, g1.index, widx, tmp / "g2.obj")
+
+    lower = tmp / "lower"
+    before = {}
+    for path in sorted(p for p in reader.rglob("*") if p.is_file() and not p.is_symlink()):
+        rel = path.relative_to(reader).as_posix()
+        link = lower / rel
+        link.parent.mkdir(parents=True, exist_ok=True)
+        os.link(path, link)
+        st = path.stat()
+        before[rel] = (link.read_bytes(), st.st_mode, st.st_ino, st.st_mtime_ns)
+
+    result = apply(g2.delta.object.path, reader, g1.index, ridx)
+    assert {"graph.db", "notes/n03.md", "run.sh", "n05-moved.md"} <= set(result.rebuilt)
+    assert verify(reader, g2.index, ridx) == []
+    assert not os.stat(reader / "run.sh").st_mode & 0o111
+
+    for rel, (data, mode, ino, mtime) in before.items():
+        st = (lower / rel).stat()
+        assert (lower / rel).read_bytes() == data, rel
+        assert (st.st_mode, st.st_mtime_ns) == (mode, mtime), rel
+    assert os.stat(reader / "notes" / "n00.md").st_ino == before["notes/n00.md"][2]  # kept, not rewritten
+    assert os.stat(reader / "graph.db").st_ino != before["graph.db"][2]  # replaced by rename
