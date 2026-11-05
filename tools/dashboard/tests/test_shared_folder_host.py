@@ -218,6 +218,23 @@ def test_a_copy_is_a_generation_applied_here_or_the_empty_folder_before_any_comm
 
 
 @pytest.mark.asyncio
+async def test_a_session_holds_at_most_one_lease(env):
+    other = "other-folder"
+    env.host.declared_mount = lambda org, f, ws: MOUNT
+    await _held(env)
+    with pytest.raises(FolderLeaseError) as refused:
+        await env.host.acquire(ORG, other, SESSION, wait_s=0)
+    assert refused.value.code == "holds_another_lease"
+    assert refused.value.detail == {"held_folder": FID, "held_org": ORG}
+    assert other not in env.rows.rows                      # nothing written
+    # Asking again for the folder it holds is not a second lease.
+    assert (await env.host.acquire(ORG, FID, SESSION, wait_s=0))["state"] == "held"
+    # Once released, it may take another.
+    await env.host.release(ORG, FID, SESSION)
+    assert (await env.host.acquire(ORG, other, SESSION, wait_s=1))["state"] == "held"
+
+
+@pytest.mark.asyncio
 async def test_a_second_session_is_refused_while_the_first_holds(env):
     await _held(env)
     with pytest.raises(FolderLeaseError) as refused:

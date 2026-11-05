@@ -386,6 +386,13 @@ class LeaseHost:
     def _check_may_hold(self, org: str, folder_id: str, session: str) -> dict:
         if not self.alive(session):
             raise FolderLeaseError("session_not_live", f"{session} is not running here", 409)
+        other = self._other_lease(org, folder_id, session)
+        if other is not None:
+            # v16: a session holds at most one active lease at a time.
+            raise FolderLeaseError(
+                "holds_another_lease",
+                f"{session} already holds the lease on {other.folder_id}; release it first",
+                409, held_folder=other.folder_id, held_org=other.org)
         mount = self.declared_mount(org, folder_id, self.workspace_of(session))
         if mount is None:
             raise FolderLeaseError("folder_not_declared",
@@ -398,6 +405,15 @@ class LeaseHost:
                 f"this machine has no copy of {folder_id}, so no lease can be requested here",
                 409)
         return mount
+
+    def _other_lease(self, org: str, folder_id: str, session: str) -> Holding | None:
+        """An active holding of *session* on any other folder. Only this
+        host writes its sessions' leases, so its holdings are all of them."""
+        for holding in self._holdings.values():
+            if holding.session == session and (holding.org, holding.folder_id) != (org, folder_id) \
+                    and holding.state in ("claiming", "syncing", "held"):
+                return holding
+        return None
 
     def granted_body(self, holding: Holding) -> dict:
         body = self.status(holding.org, holding.folder_id, holding.session)
