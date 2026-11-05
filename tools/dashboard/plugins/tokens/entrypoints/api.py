@@ -1,0 +1,251 @@
+"""Tokens plugin routes: the operator's spend, fleet-wide.
+
+A session's calls are recorded only on the machine it ran on, so the summary
+asks every active machine of the operator's fleet for its own ledger
+(``/api/tokens/local``, a fleet remote route) and merges the answers. A
+machine that does not answer is listed unreachable, never silently left out.
+
+Spend is the operator's own data across every organization, so every route
+serves only a caller with global authority (the operator's browser, a host
+session, another of the operator's machines); an organization-bound caller is
+refused rather than shown a part of it.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from typing import Any
+
+from starlette.requests import Request
+from starlette.responses import JSONResponse
+from starlette.routing import Route
+
+from tools.dashboard import remote_api
+from tools.dashboard.api_auth import principal_from_request
+from tools.dashboard.dao.dashboard_db import USAGE_COMPONENTS
+from tools.dashboard.plugins.tokens import ledger_read
+
+logger = logging.getLogger(__name__)
+
+#: The windows the screen offers: (seconds back from now, bucket seconds).
+#: "today" starts at 00:00 UTC; every window is in UTC.
+RANGES = {
+    "today": (None, 3600),
+    "48h": (2 * 86400, 3600),
+    "7d": (7 * 86400, 86400),
+    "30d": (30 * 86400, 86400),
+    "90d": (90 * 86400, 86400),
+}
+DEFAULT_RANGE = "30d"
+
+#: How long the summary waits for one machine before listing it unreachable.
+PEER_TIMEOUT_S = 8.0
+
+_COUNTS = (*USAGE_COMPONENTS, "calls")
+
+
+def _refuse_unless_operator(request: Request) -> JSONResponse | None:
+    if principal_from_request(request).global_authority:
+        return None
+    return JSONResponse({"error": "token spend is visible to the operator only"},
+                        status_code=403)
+
+
+def _window(request: Request) -> tuple[float, float, int, str] | JSONResponse:
+    name = request.query_params.get("range") or DEFAULT_RANGE
+    if name not in RANGES:
+        return JSONResponse({"error": f"range must be one of {', '.join(RANGES)}"},
+                            status_code=400)
+    back, bucket = RANGES[name]
+    until = time.time()
+    if back is None:
+        since = (int(until) // 86400) * 86400
+    else:
+        # Start on a bucket boundary so the first bar is whole.
+        since = (int(until - back) // bucket) * bucket
+    override = request.query_params.get("bucket")
+    if override is not None:
+        if override not in ("3600", "86400"):
+            return JSONResponse({"error": "bucket must be 3600 or 86400"}, status_code=400)
+        bucket = int(override)
+    return float(since), until, bucket, name
+
+
+def _filters(request: Request) -> tuple[str | None, str | None]:
+    return (request.query_params.get("account") or None,
+            request.query_params.get("session") or None)
+
+
+@remote_api.remote(remote_api.FLEET)
+async def get_local(request: Request) -> JSONResponse:
+    """GET /api/tokens/local?since=&until=&bucket=&account=&session= --
+    this machine's ledger for the window."""
+    refused = _refuse_unless_operator(request)
+    if refused is not None:
+        return refused
+    try:
+        since = float(request.query_params["since"])
+        until = float(request.query_params["until"])
+        bucket = int(request.query_params["bucket"])
+    except (KeyError, ValueError):
+        return JSONResponse({"error": "since, until and bucket are required numbers"},
+                            status_code=400)
+    if bucket < 60 or until <= since:
+        return JSONResponse({"error": "bucket must be at least 60 s and until after since"},
+                            status_code=400)
+    account, session = _filters(request)
+    from tools.dashboard.dao import dashboard_db
+
+    def read():
+        return ledger_read.summarize(dashboard_db.get_conn(), since=since, until=until,
+                                     bucket=bucket, account=account, session=session)
+    return JSONResponse(await asyncio.to_thread(read))
+
+
+def _add(into: dict[str, int], part: dict[str, Any]) -> None:
+    for name in _COUNTS:
+        into[name] = into.get(name, 0) + int(part.get(name) or 0)
+
+
+def _merge_keyed(lists: list[list[dict]], key_fields: tuple[str, ...]) -> list[dict]:
+    merged: dict[tuple, dict] = {}
+    for rows in lists:
+        for row in rows:
+            key = tuple(row.get(f) for f in key_fields)
+            into = merged.setdefault(key, {f: row.get(f) for f in key_fields})
+            for extra in ("harness",):
+                if row.get(extra) and not into.get(extra):
+                    into[extra] = row[extra]
+            _add(into, row)
+    return list(merged.values())
+
+
+def merge(machines: list[dict[str, Any]]) -> dict[str, Any]:
+    """One fleet view from each reachable machine's ``summarize`` answer.
+    Each machine's sessions and refusals carry its label."""
+    answers = [m for m in machines if m.get("data")]
+    totals: dict[str, int] = {}
+    for m in answers:
+        _add(totals, m["data"]["totals"])
+    totals["sessions"] = sum(int(m["data"]["totals"].get("sessions") or 0) for m in answers)
+    sessions = sorted(
+        ({**s, "machine": m["label"], "machine_pub": m["machine_pub"]}
+         for m in answers for s in m["data"]["sessions"]),
+        key=lambda s: s.get("output_tokens") or 0, reverse=True,
+    )[:ledger_read.TOP_SESSIONS]
+    limits = sorted(
+        ({**l, "machine": m["label"]} for m in answers for l in m["data"]["limits"]),
+        key=lambda l: l["at"],
+    )
+    buckets = sorted(_merge_keyed([m["data"]["buckets"] for m in answers], ("t", "account")),
+                     key=lambda b: (b["t"], b["account"] or ""))
+
+    def by(field: str) -> list[dict]:
+        rows = _merge_keyed([m["data"][field] for m in answers], ("key",))
+        # A session runs on one machine, so per-machine counts add up.
+        for row in rows:
+            row["sessions"] = sum(int(r.get("sessions") or 0) for m in answers
+                                  for r in m["data"][field] if r.get("key") == row["key"])
+        return sorted(rows, key=lambda r: r.get("output_tokens") or 0, reverse=True)
+
+    return {
+        "totals": totals, "buckets": buckets, "by_account": by("by_account"),
+        "by_org": by("by_org"), "by_model": by("by_model"), "sessions": sessions,
+        "limits": limits,
+        "account_history": sorted(
+            (h for m in answers for h in m["data"].get("account_history") or ()),
+            key=lambda h: h["since"]),
+        "machines": [{"label": m["label"], "machine_pub": m["machine_pub"],
+                      "local": m["local"], "reachable": m.get("data") is not None,
+                      "error": m.get("error"),
+                      "health": (m.get("data") or {}).get("health")} for m in machines],
+    }
+
+
+async def _machines() -> list[dict[str, Any]]:
+    """This machine, then every other active roster machine."""
+    from tools.dashboard import fleet_machines
+    local, roster, names, _last = await asyncio.to_thread(fleet_machines._context)
+    out = [{"machine_pub": local.machine_pub, "local": True,
+            "label": fleet_machines._label(local.machine_pub, roster, names)}]
+    out += [{"machine_pub": pub, "local": False,
+             "label": fleet_machines._label(pub, roster, names)}
+            for pub in sorted(roster) if pub != local.machine_pub]
+    return out
+
+
+async def _ask(machine: dict, params: dict[str, Any]) -> dict:
+    if machine["local"]:
+        from tools.dashboard.dao import dashboard_db
+
+        def read():
+            return ledger_read.summarize(dashboard_db.get_conn(), **params)
+        return {**machine, "data": await asyncio.to_thread(read)}
+    from urllib.parse import urlencode
+    query = urlencode({k: v for k, v in params.items() if v is not None})
+    try:
+        status, data, record = await asyncio.wait_for(remote_api.call_json(
+            (remote_api.FLEET, machine["machine_pub"]), "GET", "/api/tokens/local",
+            query=query, timeout=PEER_TIMEOUT_S), PEER_TIMEOUT_S + 1)
+    except asyncio.TimeoutError:
+        return {**machine, "data": None, "error": "timed out"}
+    if status != 200 or not isinstance(data, dict):
+        error = (record or {}).get("refusal") if status is None else (
+            (data or {}).get("error") if isinstance(data, dict) else f"HTTP {status}")
+        return {**machine, "data": None, "error": str(error)}
+    return {**machine, "data": data}
+
+
+def _accounts() -> dict[str, dict[str, Any]]:
+    """Each account's alias and harness, and its provider's own usage
+    reading: weekly used_percent and when it resets."""
+    from agents import session_launcher
+    from tools.graph import harness_credentials as hv
+    out: dict[str, dict[str, Any]] = {}
+    for harness in ("claude", "codex"):
+        try:
+            accounts = hv.list_public(harness)
+        except Exception:
+            logger.exception("tokens: listing %s accounts failed", harness)
+            accounts = []
+        for acct in accounts:
+            out[acct.id] = {"account": acct.id, "alias": acct.get("alias"), "harness": harness}
+        for reading in session_launcher._usage_rows(harness):
+            acct_id = reading.get("account_id")
+            if acct_id not in out:
+                continue
+            windows = reading.get("windows") or {}
+            weekly = windows.get("long") if isinstance(windows.get("long"), dict) else None
+            out[acct_id]["reading"] = {
+                "updated_at": reading.get("updated_at"),
+                "weekly_used_percent": (weekly or {}).get("used_percent"),
+                "weekly_resets_at": (weekly or {}).get("resets_at"),
+            }
+    return out
+
+
+async def get_summary(request: Request) -> JSONResponse:
+    """GET /api/tokens/summary?range=&account=&session= -- the fleet's spend."""
+    refused = _refuse_unless_operator(request)
+    if refused is not None:
+        return refused
+    window = _window(request)
+    if isinstance(window, JSONResponse):
+        return window
+    since, until, bucket, name = window
+    account, session = _filters(request)
+    params = {"since": since, "until": until, "bucket": bucket,
+              "account": account, "session": session}
+    machines = await asyncio.gather(*(_ask(m, params) for m in await _machines()))
+    body = merge(list(machines))
+    body.update({"range": name, "since": since, "until": until, "bucket": bucket,
+                 "account": account, "session": session,
+                 "accounts": await asyncio.to_thread(_accounts)})
+    return JSONResponse(body)
+
+
+routes: list = [
+    Route("/api/tokens/summary", get_summary, methods=["GET"]),
+    Route("/api/tokens/local", get_local, methods=["GET"]),
+]

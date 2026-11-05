@@ -1,0 +1,26 @@
+id: tokens
+api_version: 1
+org: personal
+
+# Dormant until the operator has seen the screen; the operator flips the
+# dashboard.plugin row.
+default_enabled: false
+
+paths:
+  - /tokens
+
+assets:
+  template: page.html
+  script: page.js
+
+nav:
+  label: Tokens
+
+frontend:
+  alpine_root: tokensPage
+
+skill: SKILL.md
+
+entrypoints:
+  api: tools.dashboard.plugins.tokens.entrypoints.api:routes
+  cli: tools.dashboard.plugins.tokens.entrypoints.cli:register

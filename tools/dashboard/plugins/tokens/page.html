@@ -1,0 +1,461 @@
+<div x-data="tokensPage()"
+     data-testid="tokens-fragment-root"
+     class="tk-page max-w-5xl mx-auto px-3 md:px-6 pt-3 pb-12">
+
+<style>
+  .tk-page { color: rgb(226 232 240); --surface: #0f172a;
+    --s-gmail: #3987e5; --crit: #d03b3b; --warn: #fab219; --good: #0ca30c; }
+  .tk-page .tk-card {
+    background: rgb(15 23 42 / 0.6);
+    border: 1px solid rgb(51 65 85);
+    border-radius: 14px;
+    padding: 14px 16px;
+  }
+  .tk-page .tk-muted { color: rgb(148 163 184); }
+  .tk-page .tk-dim { color: rgb(100 116 139); }
+  .tk-page .tk-mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .tk-page .tk-num { font-variant-numeric: tabular-nums; }
+  .tk-page h2 {
+    font-size: 12px; letter-spacing: 0.08em; text-transform: uppercase;
+    color: rgb(148 163 184); margin: 22px 0 2px; font-weight: 600;
+  }
+  .tk-page .tk-sub { font-size: 12px; color: rgb(100 116 139); margin: 0 0 8px; }
+  .tk-page table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  .tk-page td, .tk-page th { padding: 7px 8px; text-align: left; border-bottom: 1px solid rgb(30 41 59); }
+  .tk-page th { color: rgb(148 163 184); font-weight: 500; font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; }
+  .tk-page tr:last-child td { border-bottom: none; }
+  .tk-page .tk-r { text-align: right; font-variant-numeric: tabular-nums; }
+  .tk-page .tk-seg { display: inline-flex; border: 1px solid rgb(51 65 85); border-radius: 9px; padding: 2px; background: rgb(2 6 23 / 0.5); }
+  .tk-page .tk-seg button { font-size: 12px; padding: 4px 9px; border-radius: 7px; color: rgb(148 163 184); white-space: nowrap; }
+  .tk-page .tk-seg button:hover { color: rgb(226 232 240); background: rgb(30 41 59 / 0.6); }
+  .tk-page .tk-seg button.is-on { background: rgb(51 65 85); color: rgb(241 245 249); font-weight: 600; }
+  .tk-page .tk-tile { background: rgb(15 23 42 / 0.6); border: 1px solid rgb(51 65 85); border-radius: 12px; padding: 10px 12px; text-align: left; min-width: 0; }
+  .tk-page .tk-tile.is-on { border-color: rgb(148 163 184); background: rgb(30 41 59 / 0.7); }
+  .tk-page .tk-tile .tk-tl { font-size: 11px; color: rgb(148 163 184); }
+  .tk-page .tk-tile .tk-tv { font-size: 20px; font-weight: 600; color: rgb(241 245 249); line-height: 1.25; }
+  .tk-page .tk-plot { position: relative; }
+  .tk-page .tk-grid { position: absolute; left: 0; right: 0; height: 1px; background: #1e293b; }
+  .tk-page .tk-base { position: absolute; left: 0; right: 0; bottom: 0; height: 1px; background: #334155; }
+  .tk-page .tk-bars { position: absolute; inset: 0; display: flex; align-items: flex-end; }
+  .tk-page .tk-slot { flex: 1 1 0; min-width: 0; height: 100%; display: flex; align-items: flex-end; justify-content: center; cursor: pointer; outline: none; }
+  .tk-page .tk-col { width: 100%; max-width: 24px; display: flex; flex-direction: column-reverse; gap: 2px; border-radius: 4px 4px 0 0; overflow: hidden; }
+  .tk-page .tk-slot:hover .tk-col, .tk-page .tk-slot.is-hover .tk-col, .tk-page .tk-slot:focus-visible .tk-col { filter: brightness(1.25); }
+  .tk-page .tk-mark { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--crit); pointer-events: none; }
+  .tk-page .tk-mark-flag { position: absolute; top: -18px; transform: translateX(-50%); font-size: 10px; font-weight: 700; color: #fecaca;
+    background: #7f1d1d; border: 1px solid var(--crit); border-radius: 5px; padding: 0 4px; line-height: 15px; white-space: nowrap; pointer-events: none; }
+  .tk-page .tk-tip { position: absolute; z-index: 5; top: 4px; min-width: 170px; max-width: 240px; background: #020617; border: 1px solid #334155;
+    border-radius: 9px; padding: 8px 10px; font-size: 12px; box-shadow: 0 8px 24px rgb(0 0 0 / 0.5); pointer-events: none; }
+  .tk-page .tk-key { display: inline-block; width: 12px; height: 2px; border-radius: 1px; vertical-align: middle; }
+  .tk-page .tk-sw { display: inline-block; width: 10px; height: 10px; border-radius: 3px; vertical-align: -1px; }
+  .tk-page .tk-share { height: 4px; border-radius: 999px; background: rgb(71 85 105 / 0.32); overflow: hidden; }
+  .tk-page .tk-share > span { display: block; height: 100%; border-radius: inherit; }
+  .tk-page .tk-meter { height: 8px; border-radius: 999px; overflow: hidden; }
+  .tk-page .tk-meter > span { display: block; height: 100%; border-radius: inherit; }
+  .tk-page .tk-link { color: rgb(165 180 252); }
+  .tk-page .tk-link:hover { text-decoration: underline; }
+  .tk-page .tk-row-btn { cursor: pointer; }
+  .tk-page .tk-row-btn:hover { background: rgb(30 41 59 / 0.5); }
+  .tk-page .tk-pill { font-size: 10px; padding: 1px 6px; border-radius: 999px; border: 1px solid rgb(71 85 105); color: rgb(148 163 184); white-space: nowrap; }
+</style>
+
+<template x-if="!ready()">
+  <div class="tk-muted text-sm py-8" x-text="error || 'Loading token usage…'"></div>
+</template>
+<template x-if="ready()">
+<div>
+  <!-- ── Header ──────────────────────────────────────────────────────── -->
+  <div class="flex items-center gap-2 min-w-0 mb-2">
+    <template x-if="route.view !== 'overview'">
+      <button class="tk-link text-sm shrink-0" data-testid="tokens-back" @click="back()">← <span x-text="backLabel()"></span></button>
+    </template>
+    <template x-if="route.view === 'overview'">
+      <div class="text-lg font-semibold text-slate-100">Tokens</div>
+    </template>
+  </div>
+
+  <!-- ── Collection health (overview) ─────────────────────────────────── -->
+  <template x-if="route.view === 'overview'">
+    <div class="flex flex-col md:flex-row md:flex-wrap gap-x-5 gap-y-1 text-xs" data-testid="tokens-health">
+      <template x-for="m in api.health.machines" :key="m.machine">
+        <div class="flex flex-wrap items-baseline gap-x-1.5 min-w-0" :data-testid="'tokens-health-' + m.machine">
+          <span class="text-[10px]" :style="'color:' + healthOf(m).color" x-text="healthOf(m).icon"></span>
+          <span class="font-semibold text-slate-200 whitespace-nowrap" x-text="m.machine"></span>
+          <span class="whitespace-nowrap" :style="'color:' + healthOf(m).text" x-text="healthOf(m).label"></span>
+          <span class="tk-dim whitespace-nowrap" x-text="healthOf(m).write"></span>
+          <span class="tk-dim whitespace-nowrap" x-text="healthOf(m).count"></span>
+        </div>
+      </template>
+    </div>
+  </template>
+
+  <!-- ── Empty: no ledger rows on any machine ─────────────────────────── -->
+  <template x-if="route.view === 'overview' && noLedger()">
+    <div class="tk-card mt-4" data-testid="tokens-empty">
+      <div class="text-base font-semibold text-slate-100">No token usage recorded yet</div>
+      <p class="text-sm tk-muted mt-1">This machine's ledger has no rows. Usage appears here once a session on this machine
+        receives its first assistant message.</p>
+    </div>
+  </template>
+
+  <!-- ── Account header ──────────────────────────────────────────────── -->
+  <template x-if="route.view === 'account' && acct()">
+    <div data-testid="tokens-account">
+      <div class="flex items-baseline gap-2 flex-wrap">
+        <span class="tk-sw" :style="'background:' + colorOf(acct().account.account_id)"></span>
+        <span class="text-xl font-semibold text-slate-100" x-text="acct().account.alias"></span>
+        <span class="tk-pill" x-text="acct().account.harness"></span>
+      </div>
+      <div class="tk-mono text-[11px] tk-dim truncate mt-0.5" x-text="acct().account.account_id"></div>
+
+      <div class="grid gap-3 md:grid-cols-2 mt-3">
+        <div class="tk-card" data-testid="tokens-weekly">
+          <div class="flex items-baseline justify-between gap-2">
+            <div class="text-sm tk-muted">Weekly limit</div>
+            <div class="text-xs flex items-center gap-1" :style="'color:' + weekly().statusText">
+              <span x-text="weekly().icon"></span><span x-text="weekly().status"></span>
+            </div>
+          </div>
+          <div class="flex items-baseline gap-1 mt-1">
+            <span class="text-3xl font-semibold text-slate-100" x-text="acct().usage.weekly.used_percent + '%'"></span>
+            <span class="text-sm tk-muted">used</span>
+          </div>
+          <div class="tk-meter mt-2" :style="'background:' + weekly().track"
+               role="meter" aria-valuemin="0" aria-valuemax="100" :aria-valuenow="acct().usage.weekly.used_percent">
+            <span :style="'width:' + acct().usage.weekly.used_percent + '%;background:' + weekly().fill"></span>
+          </div>
+          <div class="text-xs tk-muted mt-2">
+            Resets <span class="text-slate-200" x-text="fmtWhen(acct().usage.weekly.resets_at)"></span>
+            · in <span x-text="until(acct().usage.weekly.resets_at)"></span>
+          </div>
+        </div>
+
+        <div class="tk-card" data-testid="tokens-limit-events">
+          <div class="text-sm tk-muted">Refused for usage limit · last 48 hours</div>
+          <template x-if="!acct().limit_events.length">
+            <div class="text-sm tk-dim mt-2">No session on this account was refused in this window.</div>
+          </template>
+          <div class="mt-1.5 space-y-2">
+            <template x-for="e in acct().limit_events" :key="e.at">
+              <div class="text-sm min-w-0">
+                <div class="flex items-center gap-1.5">
+                  <span class="text-xs font-bold" style="color:#f87171">!</span>
+                  <span class="text-slate-100 font-semibold tk-num" x-text="fmtWhen(e.at)"></span>
+                  <span class="tk-pill" x-text="'HTTP ' + e.status"></span>
+                </div>
+                <div class="ml-4 text-xs">
+                  <button class="tk-link tk-mono" @click="open('session', e.tmux_name)" x-text="e.tmux_name"></button>
+                  <span class="tk-dim" x-text="' · ' + e.model"></span>
+                </div>
+                <div class="ml-4 text-xs tk-muted" x-text="'“' + e.message + '”'"></div>
+              </div>
+            </template>
+          </div>
+        </div>
+      </div>
+    </div>
+  </template>
+
+  <!-- ── Session header ──────────────────────────────────────────────── -->
+  <template x-if="route.view === 'session' && sess()">
+    <div data-testid="tokens-session">
+      <div class="tk-mono text-base font-semibold text-slate-100 break-all" x-text="sess().session.tmux_name"></div>
+      <div class="text-sm text-slate-300" x-text="sess().session.label"></div>
+      <div class="text-xs tk-muted mt-1 flex flex-wrap gap-x-2 gap-y-0.5">
+        <span x-text="sess().session.machine"></span><span class="tk-dim">·</span>
+        <span x-text="sess().session.org"></span><span class="tk-dim">·</span>
+        <span class="tk-mono" x-text="sess().session.model"></span>
+      </div>
+      <div class="text-xs tk-muted mt-0.5">
+        <span x-text="fmtWhen(sess().session.first_at)"></span> → <span x-text="fmtWhen(sess().session.last_at)"></span>
+        <span class="tk-dim" x-text="' · ' + duration(sess().session.first_at, sess().session.last_at)"></span>
+      </div>
+
+      <div class="tk-card mt-3" data-testid="tokens-account-spans">
+        <div class="text-sm tk-muted mb-1.5">Accounts used</div>
+        <div class="space-y-1.5">
+          <template x-for="(sp, i) in sess().account_spans" :key="i">
+            <div class="flex items-center gap-2 text-sm min-w-0">
+              <span class="tk-sw shrink-0" :style="'background:' + colorOf(sp.account_id)"></span>
+              <template x-if="sp.account_id">
+                <button class="tk-link font-semibold shrink-0" @click="open('account', sp.account_id)" x-text="sp.alias"></button>
+              </template>
+              <template x-if="!sp.account_id"><span class="font-semibold shrink-0 tk-muted" x-text="sp.alias"></span></template>
+              <span class="tk-muted tk-num text-xs truncate" x-text="fmtTime(sp.from) + ' → ' + fmtTime(sp.to) + ' UTC'"></span>
+            </div>
+          </template>
+          <template x-for="e in sess().limit_events" :key="e.at">
+            <div class="flex items-center gap-2 text-xs">
+              <span class="font-bold w-[10px] text-center" style="color:#f87171">!</span>
+              <span class="tk-muted" x-text="'Refused at ' + fmtTime(e.at) + ' UTC · “' + e.message + '” (HTTP ' + e.status + ')'"></span>
+            </div>
+          </template>
+        </div>
+      </div>
+    </div>
+  </template>
+
+  <template x-if="hasData()">
+    <div>
+      <!-- ── Filter row: scopes everything below ─────────────────────── -->
+      <div class="flex flex-wrap items-center gap-2 mt-4" data-testid="tokens-filters">
+        <template x-if="route.view === 'overview'">
+          <div class="tk-seg" role="group" aria-label="Range">
+            <template x-for="r in ranges" :key="r.id">
+              <button :class="range === r.id && 'is-on'" @click="setRange(r.id)" x-text="r.label"></button>
+            </template>
+          </div>
+        </template>
+        <div class="tk-seg" role="group" aria-label="Token component">
+          <template x-for="c in components" :key="c.id">
+            <button :class="component === c.id && 'is-on'" @click="component = c.id; hover = null" x-text="c.label"></button>
+          </template>
+        </div>
+        <template x-if="route.view !== 'overview'">
+          <span class="text-xs tk-dim" x-text="route.view === 'account' ? 'Last 48 hours' : 'Whole session'"></span>
+        </template>
+      </div>
+
+      <!-- ── Totals strip ────────────────────────────────────────────── -->
+      <div class="grid grid-cols-2 md:grid-cols-6 gap-2 mt-3" data-testid="tokens-totals">
+        <template x-for="t in tiles()" :key="t.id">
+          <button class="tk-tile" :class="t.id === component && 'is-on'" :disabled="!t.component"
+                  @click="t.component && (component = t.id, hover = null)">
+            <div class="tk-tl" x-text="t.label"></div>
+            <div class="tk-tv" x-text="fmt(t.value)"></div>
+          </button>
+        </template>
+      </div>
+
+      <!-- ── History chart ───────────────────────────────────────────── -->
+      <div class="tk-card mt-3" data-testid="tokens-chart">
+        <div class="flex items-start justify-between gap-2">
+          <div class="min-w-0">
+            <div class="text-sm font-semibold text-slate-100" x-text="chartTitle()"></div>
+            <div class="text-xs tk-dim" x-text="chartSub()"></div>
+          </div>
+          <div class="tk-seg shrink-0" role="group" aria-label="View">
+            <button :class="!tableView && 'is-on'" @click="tableView = false">Chart</button>
+            <button :class="tableView && 'is-on'" @click="tableView = true">Table</button>
+          </div>
+        </div>
+
+        <template x-if="chart().series.length > 1">
+          <div class="flex flex-wrap gap-x-4 gap-y-1 mt-2 text-xs text-slate-300" data-testid="tokens-legend">
+            <template x-for="s in chart().series" :key="s.key">
+              <span class="inline-flex items-center gap-1.5"><span class="tk-sw" :style="'background:' + s.color"></span><span x-text="s.label"></span></span>
+            </template>
+            <template x-if="chart().markers.length">
+              <span class="inline-flex items-center gap-1.5"><span class="inline-block w-[2px] h-3" style="background:var(--crit)"></span><span>refused for usage limit</span></span>
+            </template>
+          </div>
+        </template>
+        <template x-if="chart().series.length <= 1 && chart().markers.length">
+          <div class="flex gap-4 mt-2 text-xs text-slate-300">
+            <span class="inline-flex items-center gap-1.5"><span class="inline-block w-[2px] h-3" style="background:var(--crit)"></span><span>refused for usage limit</span></span>
+          </div>
+        </template>
+
+        <template x-if="chart().empty">
+          <div class="text-sm tk-dim py-10 text-center">No usage recorded in this range.</div>
+        </template>
+
+        <template x-if="!chart().empty && !tableView">
+          <div class="flex gap-2" :style="'margin-top:' + chart().padTop + 'px'">
+            <!-- y axis -->
+            <div class="relative w-9 shrink-0 h-40 md:h-56 text-[10px] tk-dim tk-num">
+              <template x-for="tk in chart().ticks" :key="tk.v">
+                <div class="absolute right-0 -translate-y-1/2" :style="'bottom:' + tk.pct + '%'" x-text="fmt(tk.v)"></div>
+              </template>
+            </div>
+            <div class="flex-1 min-w-0">
+              <div class="tk-plot h-40 md:h-56" @mouseleave="hover = null">
+                <template x-for="tk in chart().ticks" :key="tk.v">
+                  <div class="tk-grid" :style="'bottom:' + tk.pct + '%'"></div>
+                </template>
+                <div class="tk-base"></div>
+                <div class="tk-bars" :style="'gap:' + chart().gap + 'px'">
+                  <template x-for="(b, i) in chart().bars" :key="b.t">
+                    <div class="tk-slot" tabindex="0" :class="hover === i && 'is-hover'"
+                         :aria-label="b.label + ': ' + fmt(b.total)"
+                         @mouseenter="hover = i" @focus="hover = i" @click="hover = (hover === i ? null : i)">
+                      <div class="tk-col" :style="'height:' + b.pct + '%'">
+                        <template x-for="sg in b.segs" :key="sg.key">
+                          <div :style="'flex:' + sg.v + ' 1 0;min-height:1px;background:' + sg.color"></div>
+                        </template>
+                      </div>
+                    </div>
+                  </template>
+                </div>
+                <template x-for="mk in chart().markers" :key="mk.at">
+                  <div>
+                    <div class="tk-mark" :style="'left:' + mk.pct + '%'"></div>
+                    <div class="tk-mark-flag" :style="'left:' + mk.pct + '%;top:' + mk.flagTop + 'px'" x-text="mk.short"></div>
+                  </div>
+                </template>
+                <template x-if="hover !== null && chart().bars[hover]">
+                  <div class="tk-tip" :style="tipStyle()">
+                    <div class="text-[11px] tk-muted" x-text="chart().bars[hover].label"></div>
+                    <div class="text-base font-semibold text-slate-100 tk-num" x-text="fmtLong(chart().bars[hover].total)"></div>
+                    <template x-if="chart().series.length > 1">
+                      <div class="mt-1 space-y-0.5">
+                        <template x-for="s in chart().series" :key="s.key">
+                          <div class="flex items-center gap-2">
+                            <span class="tk-key" :style="'background:' + s.color"></span>
+                            <span class="text-slate-100 font-semibold tk-num" x-text="fmt(chart().bars[hover].vals[s.key] || 0)"></span>
+                            <span class="tk-muted truncate" x-text="s.label"></span>
+                          </div>
+                        </template>
+                      </div>
+                    </template>
+                    <template x-for="mk in chart().bars[hover].events" :key="mk.at">
+                      <div class="mt-1 text-[11px]" style="color:#fca5a5" x-text="'! ' + fmtTime(mk.at) + ' refused · ' + mk.tmux_name"></div>
+                    </template>
+                  </div>
+                </template>
+              </div>
+              <div class="relative h-5 mt-1 text-[10px] tk-dim tk-num">
+                <template x-for="xl in chart().xlabels" :key="xl.i">
+                  <div class="absolute -translate-x-1/2 whitespace-nowrap" :style="'left:' + xl.pct + '%'" x-text="xl.text"></div>
+                </template>
+              </div>
+            </div>
+          </div>
+        </template>
+
+        <template x-if="!chart().empty && tableView">
+          <div class="mt-3 max-h-80 overflow-y-auto" data-testid="tokens-chart-table">
+            <table class="text-xs">
+              <thead><tr>
+                <th x-text="chart().bucket === 'hour' ? 'Hour (UTC)' : 'Day (UTC)'"></th>
+                <template x-for="s in chart().series" :key="s.key"><th class="tk-r" x-text="s.label"></th></template>
+                <template x-if="chart().series.length > 1"><th class="tk-r">Total</th></template>
+              </tr></thead>
+              <tbody>
+                <template x-for="b in chart().bars.slice().reverse()" :key="b.t">
+                  <tr>
+                    <td class="tk-num whitespace-nowrap" x-text="b.short"></td>
+                    <template x-for="s in chart().series" :key="s.key"><td class="tk-r" x-text="fmt(b.vals[s.key] || 0)"></td></template>
+                    <template x-if="chart().series.length > 1"><td class="tk-r text-slate-100" x-text="fmt(b.total)"></td></template>
+                  </tr>
+                </template>
+              </tbody>
+            </table>
+          </div>
+        </template>
+      </div>
+
+      <!-- ── Breakdowns (overview) ───────────────────────────────────── -->
+      <template x-if="route.view === 'overview'">
+        <div class="grid gap-3 md:grid-cols-1">
+          <template x-for="bd in breakdowns()" :key="bd.id">
+            <div :data-testid="'tokens-by-' + bd.id">
+              <h2 x-text="bd.title"></h2>
+              <p class="tk-sub" x-text="bd.sub"></p>
+              <!-- desktop table -->
+              <div class="tk-card hidden md:block !py-1.5">
+                <table>
+                  <thead><tr>
+                    <th x-text="bd.col"></th>
+                    <th class="w-40" x-text="'Share of ' + compLabel().toLowerCase()"></th>
+                    <template x-for="c in components" :key="c.id"><th class="tk-r" :class="c.id === component && 'text-slate-200'" x-text="c.label"></th></template>
+                    <th class="tk-r">Messages</th><th class="tk-r">Sessions</th>
+                  </tr></thead>
+                  <tbody>
+                    <template x-for="row in bd.rows" :key="row.key">
+                      <tr :class="row.go && 'tk-row-btn'" @click="row.go && open('account', row.key)">
+                        <td class="min-w-0">
+                          <div class="flex items-center gap-2">
+                            <template x-if="row.color"><span class="tk-sw shrink-0" :style="'background:' + row.color"></span></template>
+                            <span :class="row.go ? 'tk-link font-medium' : 'text-slate-200'" :style="row.mono ? 'font-family:ui-monospace,monospace;font-size:12px' : ''" x-text="row.name"></span>
+                            <template x-if="row.tag"><span class="tk-pill" x-text="row.tag"></span></template>
+                          </div>
+                        </td>
+                        <td>
+                          <div class="flex items-center gap-2">
+                            <div class="tk-share flex-1"><span :style="'width:' + row.share + '%;background:' + (row.color || '#3987e5')"></span></div>
+                            <span class="tk-num text-xs tk-muted w-9 text-right" x-text="pct(row.share)"></span>
+                          </div>
+                        </td>
+                        <template x-for="c in components" :key="c.id"><td class="tk-r" :class="c.id === component ? 'text-slate-100 font-semibold' : 'tk-muted'" x-text="fmt(row.t[c.id])"></td></template>
+                        <td class="tk-r tk-muted" x-text="fmt(row.t.messages)"></td>
+                        <td class="tk-r tk-muted" x-text="row.t.sessions"></td>
+                      </tr>
+                    </template>
+                  </tbody>
+                </table>
+              </div>
+              <!-- phone cards -->
+              <div class="md:hidden space-y-2">
+                <template x-for="row in bd.rows" :key="row.key">
+                  <div class="tk-card !py-2.5" :class="row.go && 'tk-row-btn'" @click="row.go && open('account', row.key)">
+                    <div class="flex items-center gap-2 min-w-0">
+                      <template x-if="row.color"><span class="tk-sw shrink-0" :style="'background:' + row.color"></span></template>
+                      <span class="truncate" :class="row.go ? 'tk-link font-medium' : 'text-slate-200'" :style="row.mono ? 'font-family:ui-monospace,monospace;font-size:12px' : ''" x-text="row.name"></span>
+                      <template x-if="row.tag"><span class="tk-pill" x-text="row.tag"></span></template>
+                      <span class="ml-auto text-sm font-semibold text-slate-100 tk-num shrink-0" x-text="fmt(row.t[component])"></span>
+                    </div>
+                    <div class="flex items-center gap-2 mt-1.5">
+                      <div class="tk-share flex-1"><span :style="'width:' + row.share + '%;background:' + (row.color || '#3987e5')"></span></div>
+                      <span class="tk-num text-[11px] tk-muted" x-text="pct(row.share) + ' of ' + compLabel().toLowerCase()"></span>
+                    </div>
+                    <div class="text-[11px] tk-dim mt-1 tk-num" x-text="otherComponents(row.t)"></div>
+                  </div>
+                </template>
+              </div>
+            </div>
+          </template>
+        </div>
+      </template>
+
+      <!-- ── Sessions (overview: top in range; account: everything on it) -->
+      <template x-if="route.view !== 'session'">
+        <div data-testid="tokens-sessions">
+          <h2 x-text="route.view === 'overview' ? 'Top sessions' : 'Sessions on this account'"></h2>
+          <p class="tk-sub" x-text="route.view === 'overview'
+              ? 'Ranked by ' + compLabel().toLowerCase() + ' tokens spent in this range.'
+              : 'Every session that spent on ' + acct().account.alias + ' in the last 48 hours, most recent first.'"></p>
+          <div class="tk-card hidden md:block !py-1.5">
+            <table>
+              <thead><tr>
+                <th>Session</th><th>Machine</th><th>Org</th><th>Account</th><th>Model</th>
+                <th class="tk-r" x-text="compLabel()"></th><th class="tk-r">Messages</th><th class="tk-r">Last active</th>
+              </tr></thead>
+              <tbody>
+                <template x-for="s in sessionRows()" :key="s.tmux_name">
+                  <tr class="tk-row-btn" @click="open('session', s.tmux_name)">
+                    <td class="min-w-0 max-w-[16rem]">
+                      <div class="tk-link tk-mono text-xs" x-text="s.tmux_name"></div>
+                      <div class="text-xs tk-muted truncate" x-text="s.label"></div>
+                    </td>
+                    <td class="tk-muted" x-text="s.machine"></td>
+                    <td class="tk-muted" x-text="s.org"></td>
+                    <td class="tk-muted" x-text="s.account_alias"></td>
+                    <td class="tk-muted tk-mono text-xs" x-text="s.model"></td>
+                    <td class="tk-r text-slate-100 font-semibold" x-text="fmt(s[component])"></td>
+                    <td class="tk-r tk-muted" x-text="fmt(s.messages)"></td>
+                    <td class="tk-r tk-muted whitespace-nowrap" x-text="ago(s.last_at)"></td>
+                  </tr>
+                </template>
+              </tbody>
+            </table>
+          </div>
+          <div class="md:hidden space-y-2">
+            <template x-for="s in sessionRows()" :key="s.tmux_name">
+              <div class="tk-card !py-2.5 tk-row-btn" @click="open('session', s.tmux_name)">
+                <div class="flex items-baseline gap-2 min-w-0">
+                  <span class="tk-link tk-mono text-xs truncate" x-text="s.tmux_name"></span>
+                  <span class="ml-auto text-sm font-semibold text-slate-100 tk-num shrink-0" x-text="fmt(s[component])"></span>
+                </div>
+                <div class="text-xs text-slate-300 truncate" x-text="s.label"></div>
+                <div class="text-[11px] tk-dim truncate" x-text="[s.machine, s.org, s.account_alias, s.model].join(' · ')"></div>
+                <div class="text-[11px] tk-dim tk-num" x-text="fmt(s.messages) + ' messages · last active ' + ago(s.last_at)"></div>
+              </div>
+            </template>
+          </div>
+        </div>
+      </template>
+    </div>
+  </template>
+</div>
+</template>
+</div>
