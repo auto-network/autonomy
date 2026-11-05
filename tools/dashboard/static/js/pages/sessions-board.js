@@ -590,7 +590,7 @@
         if (!digest.sessions.length) { this.organize = { state: 'idle', status: 'no live sessions', runId: '' }; return; }
         this.organize = { state: 'running', status: 'librarian reading ' + digest.sessions.length + ' session' + (digest.sessions.length === 1 ? '' : 's') + '…', runId: '' };
         fetch('/api/agent-actions/dispatch', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ member_key: 'session.auto-organize', target_org: 'autonomy', custom_input: JSON.stringify(digest) }) })
+          body: JSON.stringify({ member_key: 'session.auto-organize', target_org: 'personal', custom_input: JSON.stringify(digest) }) })
           .then(function (r) { return r.json().then(function (d) { if (!r.ok) throw new Error(d.error || ('HTTP ' + r.status)); return d; }); })
           .then(function (d) {
             self.organize = { state: 'running', status: 'run ' + (d.run_id || '?') + ' — groups land as the librarian writes them', runId: d.run_id || '' };
