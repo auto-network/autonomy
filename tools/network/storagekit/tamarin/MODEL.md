@@ -50,6 +50,8 @@ against.
 | `VaultPrivateGroupRewrite.spthy` | model 17 green: removal from a private group rewrites the group (operator ruling 2026-11-03; design only) | all lemmas verified |
 | `VaultPrivateGroupRewriteNoRewrite.spthy` | model 17 calibration A: **removal writes only the new epoch; old rows stay live** | `rewritten_rows_beyond_removed` falsified |
 | `VaultPrivateGroupRewriteOldLock.spthy` | model 17 calibration B: **rows re-sealed under the new key, locks from the old deletion root** | `rewritten_rows_beyond_removed` falsified |
+| `VaultPrivateGroupRewriteOrgRevoke.spthy` | model 17, organization revoke as the trigger (OQ3 = (b), 2026-11-05) | all lemmas verified |
+| `VaultPrivateGroupRewriteOrgRevokeNoRewrite.spthy` | its calibration: **an organization revoke rewrites nothing** | `rewritten_rows_beyond_removed` falsified |
 | `VaultRootRotation.spthy` | model 9 green: personal-root rotation dual authority (bead auto-lythl) | all lemmas verified |
 | `VaultRootRotationNoCosign.spthy` | model 9 calibration A: **recovery co-signature check deleted** | `thief_cannot_rotate` falsified, rest verified |
 | `VaultRootRotationNoDeclaredPk.spthy` | model 9 calibration B: **recovery pk read from In() not the pinned declaration** | `thief_cannot_rotate` falsified, rest verified |
@@ -1435,6 +1437,19 @@ Proved (green, 7/7, about 64 s):
 |---|---|---|
 | `…NoRewrite` | removal writes only the new epoch and its record; each e1 row stays the live row (`Keep_Row`) | `rewritten_rows_beyond_removed` (10: C's own e1 key deletes A's row). The exists-trace lemmas about a copy have no trace — no copy exists |
 | `…OldLock` | copies sealed under R_e2 but locked from D_e1 | `rewritten_rows_beyond_removed` (14: C deletes the copy) |
+
+**The organization revoke as the trigger** (operator ruling 2026-11-05,
+OQ3 = (b)): removing C from the organization rewrites every private group C
+was in, exactly as a removal from the group. The registry stops C's own
+sync, but a tombstone signed with C's old lock is valid from any source, so
+a remaining member or any replica can relay it; the model's In is that
+relay. `VaultPrivateGroupRewriteOrgRevoke.spthy` is model 17 with the
+trigger changed — the revoke writes no record into the group, and e2 is
+minted by a remaining member's first reconciliation
+(`Mint_E2_After_Revoke`) — and verifies all 7 lemmas (about 58 s). Its
+calibration `…OrgRevokeNoRewrite` (the rule before the ruling: an
+organization revoke rewrites nothing) falsifies
+`rewritten_rows_beyond_removed` in 10 steps (about 5 s).
 
 What it does not state, plainly. Completeness — that every live row is
 eventually rewritten — is a liveness property trace lemmas cannot state;

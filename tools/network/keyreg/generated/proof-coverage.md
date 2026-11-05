@@ -81,7 +81,7 @@ counts, not a percentage of system security proved. See [MODEL.md](../../storage
 | fold.member_admission | mutation | **GAP** |
 | fold.member_claim | mutation | **GAP** |
 | fold.member_rekey | mutation | VaultRecoveryRace: recovery_beats_thief<br>VaultRecoveryRace: recovery_key_secret |
-| fold.revoke | mutation | VaultDelegateChain: write_requires_live_delegate |
+| fold.revoke | mutation | VaultDelegateChain: write_requires_live_delegate<br>VaultPrivateGroupRewriteOrgRevoke: rewritten_rows_beyond_removed |
 | fold.role_define | mutation | **GAP** |
 | fold.role_grant | mutation | **GAP** |
 | fold.role_revoke | mutation | **GAP** |
@@ -91,7 +91,7 @@ counts, not a percentage of system security proved. See [MODEL.md](../../storage
 | group.delete | mutation | VaultPrivateRowDeletion: executable_group_delete |
 | group.delete_row | mutation | VaultPrivateRowDeletion: deletion_authentic<br>VaultPrivateRowDeletion: removed_member_cannot_delete_forward<br>VaultPrivateRowDeletion: removal_record_survives_removed<br>VaultPrivateRowDeletion: executable<br>PrivateSlotSync: NoResurrection<br>PrivateSlotSync: HonestDeletesOnlySuperseded<br>PrivateSlotSync: EveryMachineHoldsLive<br>PrivateSlotSync: Convergence |
 | group.remove | mutation | **GAP** |
-| group.rewrite | mutation | VaultPrivateGroupRewrite: rewritten_rows_beyond_removed<br>VaultPrivateGroupRewrite: executable_rewrite<br>VaultPrivateGroupRewriteNoRewrite: rewritten_rows_beyond_removed<br>VaultPrivateGroupRewriteOldLock: rewritten_rows_beyond_removed |
+| group.rewrite | mutation | VaultPrivateGroupRewrite: rewritten_rows_beyond_removed<br>VaultPrivateGroupRewrite: executable_rewrite<br>VaultPrivateGroupRewriteNoRewrite: rewritten_rows_beyond_removed<br>VaultPrivateGroupRewriteOldLock: rewritten_rows_beyond_removed<br>VaultPrivateGroupRewriteOrgRevoke: rewritten_rows_beyond_removed<br>VaultPrivateGroupRewriteOrgRevokeNoRewrite: rewritten_rows_beyond_removed<br>PrivateSlotSync: OldRowsEventuallyGone |
 | link.mint_channel_key | mutation | **GAP** |
 | module.org_reachability_publish | mutation | **GAP** |
 | passkey.enroll | mutation | VaultOpenStore: no_key_to_forged_pk |

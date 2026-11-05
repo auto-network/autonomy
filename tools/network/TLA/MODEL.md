@@ -542,8 +542,13 @@ Abstraction register:
    deleting an old entry row is therefore the row case.
 3. **The lock is the epoch.** Tamarin models 16 and 17 prove that only a
    holder of an epoch's key signs a valid tombstone for its rows.
-4. **Entry validity is given.** Every entry here is by a current member;
+4. **The removal stands for either trigger.** A removal from the group and
+   a removal from the organization (operator ruling 2026-11-05, OQ3 = (b))
+   rewrite the same way; `Remove` is the event, and a machine learns it
+   (`knowsRm`) from a message delivered in any order, as it would learn an
+   organization ledger revoke.
+5. **Entry validity is given.** Every entry here is by a current member;
    refusing a removed member's entries is the chain rule (graph://bcb3e06d-a57
    T1–T3).
-5. **Bounds.** 3 machines and 3 entries without the removal; 2 machines and
+6. **Bounds.** 3 machines and 3 entries without the removal; 2 machines and
    2 entries with it. Larger bounds were not run.

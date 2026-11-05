@@ -190,7 +190,8 @@ DelSup(m, x) ==
     /\ sent' = sent \cup {TombMsg(x, x[2], "honest")}
     /\ UNCHANGED <<written, par, hgt, ts, ents, pend, seen, knowsRm, removed, pendingWrite, attDel>>
 
-(* The removal: the remover writes it (and so holds the new epoch). *)
+(* The removal of C from the group, or from the organization (OQ3 = (b)): *)
+(* the remover writes it (and so holds the new epoch).                     *)
 Remove ==
     /\ AllowRemoval
     /\ ~removed

@@ -917,6 +917,8 @@ OrgAdmission.tla admission event (auto-qrmlg.12; operator ruling 2026-09-25): th
 
 **Crib:** §8
 
+Removing a member removes them from every group with no group event (the group fold intersects the roster). For each private group they were in, the revoke triggers group.rewrite (designed; operator ruling 2026-11-05, OQ3 = (b)).
+
 <a id="workflow-fold-role_define"></a>
 ## fold.role_define
 
@@ -1140,7 +1142,7 @@ Operator's mechanism (2026-11-03), design only. A superseded row is deleted by i
 
 **Crib:** §7, §16, §18
 
-A contraction of the group's storage domain: the group's loss heads are the organization's plus its valid removals, maximal under ancestry (projections.build_loss_heads with the group's domain), so the next write to the group mints a new storage generation granted only to the remaining members. The secured layer shows cycle pending until vault.cycle_secured_layer runs. Future-only: the removed member keeps every revision sealed before. For a private group whose removed member stays in the organization, the removal also triggers group.rewrite (designed): every live row re-sealed under the new epoch and the old rows deleted, so the removed member can delete no stored row. Leaving the organization (the ledger revoke) removes a person from every group with no group event and no rewrite.
+A contraction of the group's storage domain: the group's loss heads are the organization's plus its valid removals, maximal under ancestry (projections.build_loss_heads with the group's domain), so the next write to the group mints a new storage generation granted only to the remaining members. The secured layer shows cycle pending until vault.cycle_secured_layer runs. Future-only: the removed member keeps every revision sealed before. For a private group the removal also triggers group.rewrite (designed): every live row re-sealed under the new epoch and the old rows deleted, so the removed member can delete no stored row. Leaving the organization (the ledger revoke) removes a person from every group with no group event, and rewrites every private group they were in the same way (operator ruling 2026-11-05, OQ3 = (b)).
 
 <a id="workflow-group-rewrite"></a>
 ## group.rewrite
@@ -1151,7 +1153,7 @@ A contraction of the group's storage domain: the group's loss heads are the orga
 
 **Preconditions**
 
-- A row of the group lies under a stale epoch - one whose recipients include someone removed from the group who is still an organization member.
+- A row of the group lies under a stale epoch - one whose recipients include someone who is no longer a manager or member of the group, whether removed from the group or from the organization.
 - The rewriter is a current manager or member of the group, holding the current epoch's key and, through the bridges, every earlier one.
 
 **Writes**
@@ -1163,7 +1165,7 @@ A contraction of the group's storage domain: the group's loss heads are the orga
 
 **Crib:** §3, §7
 
-Operator ruling 2026-11-03: a removal from a private group (member stays in the organization) revokes the authority to delete, not the old ciphertext. Run unattended by the remover's dashboard after the removal event (no root: it needs only the epoch keys the dashboard holds), and again by any manager's or member's dashboard at refresh while a stale row remains, so an interrupted rewrite or a late old-epoch row is finished. Nothing is re-signed; the chain is unchanged. Secured values are not re-encrypted; the removal's unlock mints the survivors' class generation (vault.cycle_secured_layer). Decision graph://cf0d6b23-7ee.
+Operator rulings 2026-11-03 and 2026-11-05 (OQ3 = (b)): a removal from a private group, or from the organization, revokes the authority to delete, not the old ciphertext; for the organization case because a tombstone signed with the old lock is valid from any source, so a remaining member could relay it. Run unattended by the remover's dashboard after the group.remove event, or after the ledger revoke for each private group the revoker is a manager or member of (no root: it needs only the epoch keys the dashboard holds), and again by any manager's or member's dashboard at refresh while a stale row remains, which covers a group the revoker is not in, an interrupted rewrite and a late old-epoch row. Nothing is re-signed; the chain is unchanged. Secured values are not re-encrypted; the removal's unlock mints the survivors' class generation (vault.cycle_secured_layer). Decision graph://cf0d6b23-7ee.
 
 <a id="workflow-link-mint_channel_key"></a>
 ## link.mint_channel_key

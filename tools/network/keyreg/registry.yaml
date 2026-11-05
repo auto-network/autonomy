@@ -994,8 +994,8 @@ keys:
       revoke: >-
         None — a removed member keeps it. The next write after a roster change
         mints a new epoch whose key is granted only to managers ∪ members at
-        the writer's frontier; a removal from the group (member stays in the
-        organization) also rewrites the group into that epoch (designed,
+        the writer's frontier; a removal from the group or from the
+        organization also rewrites the group into that epoch (designed,
         group.rewrite), so the old key then opens and locks no stored row.
       bound: One private group, its epoch and every earlier one.
     seals_to:
@@ -1046,12 +1046,13 @@ keys:
       snapshot: Forged-at-will tombstones for every row of one epoch; no plaintext.
       live: "No — any receiver verifies a tombstone against the row's stored lock with no online party."
       revoke: >-
-        A removal from the group (member stays in the organization) rewrites
-        the group (designed, group.rewrite): every live row re-sealed under the
-        next epoch with a lock from its root, every row of this epoch deleted,
-        so this root locks no stored row (VaultPrivateGroupRewrite
-        rewritten_rows_beyond_removed). Until then, and for a member removed
-        from the organization, a removed member of the epoch can delete its rows.
+        A removal from the group, or from the organization (OQ3 = (b),
+        2026-11-05), rewrites the group (designed, group.rewrite): every live
+        row re-sealed under the next epoch with a lock from its root, every row
+        of this epoch deleted, so this root locks no stored row
+        (VaultPrivateGroupRewrite, VaultPrivateGroupRewriteOrgRevoke
+        rewritten_rows_beyond_removed). Until the rewrite reaches a replica, a
+        removed member of the epoch can delete its rows there.
       bound: One epoch of one private group.
     code: []
     crib: ["§3", "§7"]
@@ -1179,6 +1180,12 @@ mutations:
     crib: ["§8"]
     proofs:
       - {framework: tamarin, theory: VaultDelegateChain, lemma: write_requires_live_delegate}
+      - {framework: tamarin, theory: VaultPrivateGroupRewriteOrgRevoke, lemma: rewritten_rows_beyond_removed}
+    notes: >-
+      Removing a member removes them from every group with no group event
+      (the group fold intersects the roster). For each private group they
+      were in, the revoke triggers group.rewrite (designed; operator ruling
+      2026-11-05, OQ3 = (b)).
 
   fold.role_define:
     source: {kind: fold, file: tools/network/ledger/fold.py, symbol: _h_role_define}
@@ -1598,12 +1605,12 @@ mutations:
       write to the group mints a new storage generation granted only to the
       remaining members. The secured layer shows cycle pending until
       vault.cycle_secured_layer runs. Future-only: the removed member keeps
-      every revision sealed before. For a private group whose removed member
-      stays in the organization, the removal also triggers group.rewrite
-      (designed): every live row re-sealed under the new epoch and the old
-      rows deleted, so the removed member can delete no stored row. Leaving
-      the organization (the ledger revoke) removes a person from every group
-      with no group event and no rewrite.
+      every revision sealed before. For a private group the removal also
+      triggers group.rewrite (designed): every live row re-sealed under the
+      new epoch and the old rows deleted, so the removed member can delete no
+      stored row. Leaving the organization (the ledger revoke) removes a
+      person from every group with no group event, and rewrites every private
+      group they were in the same way (operator ruling 2026-11-05, OQ3 = (b)).
 
   group.content:
     source: {kind: fold, file: tools/network/ledger/fold.py, symbol: _h_group_content}
@@ -1742,7 +1749,7 @@ mutations:
     source: {kind: module-op, file: tools/network/storagekit/tamarin/VaultPrivateGroupRewrite.spthy, symbol: Rewrite_Row}
     authority: [private_group_roster_key, pool_row_deletion_signing_key]
     preconditions:
-      - A row of the group lies under a stale epoch - one whose recipients include someone removed from the group who is still an organization member.
+      - A row of the group lies under a stale epoch - one whose recipients include someone who is no longer a manager or member of the group, whether removed from the group or from the organization.
       - The rewriter is a current manager or member of the group, holding the current epoch's key and, through the bridges, every earlier one.
     effects:
       writes:
@@ -1754,13 +1761,21 @@ mutations:
       - {framework: tamarin, theory: VaultPrivateGroupRewrite, lemma: executable_rewrite}
       - {framework: tamarin, theory: VaultPrivateGroupRewriteNoRewrite, lemma: rewritten_rows_beyond_removed}
       - {framework: tamarin, theory: VaultPrivateGroupRewriteOldLock, lemma: rewritten_rows_beyond_removed}
+      - {framework: tamarin, theory: VaultPrivateGroupRewriteOrgRevoke, lemma: rewritten_rows_beyond_removed}
+      - {framework: tamarin, theory: VaultPrivateGroupRewriteOrgRevokeNoRewrite, lemma: rewritten_rows_beyond_removed}
+      - {framework: tla, theory: PrivateSlotSync, lemma: OldRowsEventuallyGone}
     notes: >-
-      Operator ruling 2026-11-03: a removal from a private group (member stays
-      in the organization) revokes the authority to delete, not the old
-      ciphertext. Run unattended by the remover's dashboard after the removal
-      event (no root: it needs only the epoch keys the dashboard holds), and
-      again by any manager's or member's dashboard at refresh while a stale row
-      remains, so an interrupted rewrite or a late old-epoch row is finished.
+      Operator rulings 2026-11-03 and 2026-11-05 (OQ3 = (b)): a removal from a
+      private group, or from the organization, revokes the authority to
+      delete, not the old ciphertext; for the organization case because a
+      tombstone signed with the old lock is valid from any source, so a
+      remaining member could relay it. Run unattended by the remover's
+      dashboard after the group.remove event, or after the ledger revoke for
+      each private group the revoker is a manager or member of (no root: it
+      needs only the epoch keys the dashboard holds), and again by any
+      manager's or member's dashboard at refresh while a stale row remains,
+      which covers a group the revoker is not in, an interrupted rewrite and
+      a late old-epoch row.
       Nothing is re-signed; the chain is unchanged. Secured values are not
       re-encrypted; the removal's unlock mints the survivors' class generation
       (vault.cycle_secured_layer). Decision graph://cf0d6b23-7ee.
