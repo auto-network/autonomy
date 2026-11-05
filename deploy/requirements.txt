@@ -28,6 +28,10 @@ pymysql==1.1.2
 sse-starlette==3.3.4
 inotify_simple==2.0.1
 websockets==16.1
+# RaptorQ (RFC 6330) codec for swarmkit's fountain transfer of shared-folder
+# objects over fleet sync (tools/network/fleet_transfer.py). PyO3 bindings of
+# the Apache-2.0 cberner/raptorq crate; same pin as agents/Dockerfile.platform.
+raptorq==2.0.0
 pyyaml==6.0.3
 pydantic==2.13.4
 cryptography==49.0.0

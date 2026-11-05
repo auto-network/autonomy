@@ -3265,7 +3265,21 @@ class FleetSyncScheduler:
             authorize = lambda _pub: None  # noqa: E731 — link auth, not peer
         if authorize is None:
             authorize = self.authenticator.authorize
-        if peek_request_op(message) == "blob":
+        op = peek_request_op(message)
+        if op is not None and op.startswith("fountain."):
+            # Shared-folder objects (RaptorQ, tools/network/fleet_transfer):
+            # the same admitted channel, confined by the same admission.
+            # A follow admission carries no shared folders, and a host
+            # admission is served the ledger and nothing else (auto-yhsbs.4).
+            if follow_admission or host_admission:
+                return canonical_json({"v": 1, "ok": False, "error": "unavailable"})
+            authorize(peer_pub)
+            from tools.network.fleet_transfer import serve as transfer_serve
+
+            return await transfer_serve(
+                message, peer_pub=peer_pub, admitted_org=admitted_org,
+            )
+        if op == "blob":
             if follow_admission or host_admission:
                 # A follow admission serves attachment METADATA only; blob
                 # BODIES are deferred to a later version (design of record

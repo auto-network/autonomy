@@ -1,0 +1,466 @@
+"""Shared-folder objects over the fleet-sync channel (RaptorQ, swarmkit).
+
+Design of record graph://0fba493b-78d v5 §5: a delta object is a file on
+disk named by the sha256 of its bytes; every machine that holds it serves
+it, a puller fetches from all of them at once, and a puller that finishes
+becomes a holder. This module puts ``swarmkit.fountain_file`` on the
+channel fleet sync already authenticates — no new listener, no new
+handshake, no new discovery.
+
+**Serving.** ``FleetSyncScheduler._handle`` hands every ``fountain.*`` op
+to :func:`serve`. One machine-wide :class:`FileRegistry` backs it, its
+records under ``<data root>/transfer/objects`` so the process that owns
+the inbound listener (the connector, by default) serves what the
+dashboard's folder service seeded. Access follows the admission:
+
+- a machine of the operator's own fleet (personal roster) may fetch any
+  object this machine holds — the operator's machines sync every org they
+  belong to over the personal path (``_org_peer_candidates`` excludes them
+  from org rounds);
+- a co-member's machine (org hello) may fetch only objects seeded for
+  that organization.
+
+**Asking.** ``fountain.ask`` carries the folder service's "head, given my
+manifest". The process with an answer callback (:func:`set_answer`, the
+dashboard's folder service) answers it; a process without one (the
+connector) forwards it to the dashboard over the local stream, capability
+``fountain-ask``.
+
+**Dialing.** :func:`holder_links` dials this organization's holders the
+way fleet sync does: personal-roster machines with the personal
+authenticator, co-member machines with the org's, over their direct
+addresses (LAN, tailnet, public). The link's ``path`` is ``lan`` for a
+private address and ``direct`` otherwise. Relay is not dialed here: the
+relay carrier lives in the connector process and fleet sync reaches it
+only by delegating a whole scope pull (``relay_pull``); objects from a
+machine with no direct path are a known gap.
+
+Records name machine-local files and are never replicated.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import logging
+import os
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Tuple
+
+from tools.network.idkit import canonical_json
+from tools.network.swarmkit.fetch import ChannelLink
+from tools.network.swarmkit.fountain import FountainStore
+from tools.network.swarmkit.fountain_file import (
+    DEFAULT_WINDOW,
+    FileProgress,
+    FileRegistry,
+    FileReport,
+    Unavailable,
+    ask as _ask,
+    fetch_object,
+    transfer_handler,
+)
+from tools.network.swarmkit.fountain_protocol import FOUNTAIN_PROTOCOL_VERSION
+from tools.network.swarmkit.protocol import _err, _valid_artifact
+
+logger = logging.getLogger(__name__)
+
+ASK_CAPABILITY = "fountain-ask"
+ASK_TIMEOUT_S = 600.0        # an answer may build a delta from a large folder
+DIAL_TIMEOUT_S = 3.0
+IDLE_AFTER_S = 600.0         # on_idle: no request for this long
+IDLE_CHECK_S = 5.0
+
+#: async answer(org_genesis, query, peer_machine_pub) -> path; raise Unavailable
+Answer = Callable[[str, dict, str], Awaitable[str]]
+
+
+class TransferUnavailable(RuntimeError):
+    """Fleet sync is not armed in this process, or the org is unknown."""
+
+
+def _default_root() -> str:
+    from tools.data_paths import DATA_ROOT
+    return str(DATA_ROOT / "transfer" / "objects")
+
+
+class FleetTransfer:
+    """This process's transfer state: one registry, one store, one handler."""
+
+    def __init__(self, root: Optional[str] = None):
+        self._root = root
+        self._registry: Optional[FileRegistry] = None
+        self._handler = None
+        self._answer: Optional[Answer] = None
+        self._idle: Dict[str, asyncio.Task] = {}
+
+    @property
+    def registry(self) -> FileRegistry:
+        if self._registry is None:
+            self._registry = FileRegistry(FountainStore(),
+                                          root=self._root or _default_root())
+            self._handler = transfer_handler(self._registry)
+        return self._registry
+
+    @property
+    def handler(self):
+        self.registry
+        return self._handler
+
+    # ── serving ──────────────────────────────────────────────────────
+
+    def _allowed(self, name: Optional[str], admitted_org: Optional[str]) -> bool:
+        if name is None:
+            return False
+        if admitted_org is None:          # the operator's own fleet
+            return True
+        attrs = self.registry.attrs(name) or {}
+        return attrs.get("org") == admitted_org
+
+    async def serve(self, message: bytes, *, peer_pub: str,
+                    admitted_org: Optional[str]) -> bytes:
+        """Answer one ``fountain.*`` request from *peer_pub*."""
+        try:
+            request = json.loads(message)
+        except (ValueError, UnicodeDecodeError):
+            return _err("bad-request")
+        if not isinstance(request, dict):
+            return _err("bad-request")
+        op = request.get("op")
+        registry = self.registry
+        if op in ("fountain.manifest", "fountain.symbols"):
+            artifact = request.get("artifact")
+            if not _valid_artifact(artifact):
+                return _err("bad-artifact")
+            owner = registry.segment_owner(artifact)
+            if not self._allowed(owner, admitted_org):
+                return _err("unknown-artifact")
+            registry.note_served(owner)
+            return await self.handler("fleet", message)
+        if op == "fountain.file":
+            name = request.get("object")
+            if not _valid_artifact(name) or not self._allowed(
+                    name if registry.manifest(name) else None, admitted_org):
+                return _err("unknown-object")
+            registry.note_served(name)
+            return await self.handler("fleet", message)
+        if op == "fountain.ask":
+            if request.get("v") != FOUNTAIN_PROTOCOL_VERSION:
+                return _err("bad-version")
+            query = request.get("query")
+            if not isinstance(query, dict):
+                return _err("bad-query")
+            return canonical_json(await self._ask_here(
+                query, peer_pub=peer_pub, admitted_org=admitted_org))
+        return _err("bad-request")
+
+    async def _ask_here(self, query: dict, *, peer_pub: str,
+                        admitted_org: Optional[str]) -> dict:
+        org = admitted_org or query.get("org")
+        if not isinstance(org, str) or not org:
+            return {"v": 1, "ok": False, "error": "no-org"}
+        if self._answer is not None:
+            return await answer_locally(self, org, query, peer_pub)
+        reply = await _forward_to_dashboard(org, query, peer_pub)
+        if reply.get("ok") is True:
+            self.registry.refresh(force=True)
+        return reply
+
+    # ── folder-service side ──────────────────────────────────────────
+
+    def set_answer(self, answer: Optional[Answer], *, link: bool = True) -> None:
+        """Install the folder service's answer callback in this process.
+
+        With *link*, also answer the connector's forwarded asks (the
+        dashboard's end of the local stream).
+        """
+        self._answer = answer
+        if answer is not None and link:
+            from tools.dashboard import connector_link
+
+            async def forwarded(request: dict) -> dict:
+                return await answer_locally(
+                    self, str(request.get("org") or ""),
+                    request.get("query") or {},
+                    str(request.get("peer_machine_pub") or ""))
+
+            connector_link.register(ASK_CAPABILITY, forwarded)
+
+    async def seed(self, path: str, *, org: str, manifest: Optional[dict] = None,
+                   on_idle: Optional[Callable[[str], Any]] = None,
+                   idle_after: float = IDLE_AFTER_S) -> str:
+        """Hold *path* for organization *org* (genesis id); returns its name.
+
+        Hashes the file once, off the event loop. *on_idle(name)* runs
+        once no machine has requested the object for *idle_after*
+        seconds (counted from the seed when nobody ever asks), whichever
+        process served it; the object stays held — unseed it there.
+        """
+        name = await asyncio.to_thread(
+            self.registry.seed, path, manifest=manifest, attrs={"org": org})
+        if on_idle is not None:
+            self._watch_idle(name, on_idle, idle_after)
+        return name
+
+    def _watch_idle(self, name: str, on_idle, idle_after: float) -> None:
+        import time as _time
+
+        old = self._idle.pop(name, None)
+        if old is not None:
+            old.cancel()
+        seeded = _time.time()
+
+        async def watch() -> None:
+            registry = self.registry
+            while registry.holds(name):
+                last = max(seeded, registry.last_served(name) or 0.0)
+                wait = last + idle_after - _time.time()
+                if wait <= 0:
+                    self._idle.pop(name, None)
+                    result = on_idle(name)
+                    if asyncio.iscoroutine(result):
+                        await result
+                    return
+                await asyncio.sleep(min(wait, IDLE_CHECK_S) + 0.01)
+            self._idle.pop(name, None)
+
+        self._idle[name] = asyncio.get_running_loop().create_task(watch())
+
+    def unseed(self, name: str) -> None:
+        task = self._idle.pop(name, None)
+        if task is not None and task is not asyncio.current_task():
+            task.cancel()
+        self.registry.unseed(name)
+
+
+async def answer_locally(transfer: FleetTransfer, org: str, query: dict,
+                         peer_pub: str) -> dict:
+    """Run the answer callback and seed what it names."""
+    if transfer._answer is None:
+        return {"v": 1, "ok": False, "error": "unavailable"}
+    try:
+        path = await transfer._answer(org, query, peer_pub)
+    except Unavailable as exc:
+        return {"v": 1, "ok": False, "error": str(exc)[:200] or "unavailable"}
+    except Exception:
+        logger.warning("fountain.ask answer failed", exc_info=True)
+        return {"v": 1, "ok": False, "error": "answer-failed"}
+    registry = transfer.registry
+    name = await asyncio.to_thread(registry.seed, path, attrs={"org": org})
+    return {"v": 1, "ok": True, "object": name,
+            "size": registry.manifest(name)["size"]}
+
+
+async def _forward_to_dashboard(org: str, query: dict, peer_pub: str) -> dict:
+    """The connector's end: hand the ask to the dashboard's folder service."""
+    try:
+        from tools.network.session_control import dashboard
+    except Exception:
+        return {"v": 1, "ok": False, "error": "unavailable"}
+    reply = await dashboard.call(ASK_CAPABILITY, {
+        "org": org, "query": query, "peer_machine_pub": peer_pub,
+    }, ASK_TIMEOUT_S)
+    if not isinstance(reply, dict) or reply.get("ok") is not True:
+        return {"v": 1, "ok": False, "error": "unavailable"}
+    if not _valid_artifact(reply.get("object")) or not isinstance(reply.get("size"), int):
+        return {"v": 1, "ok": False, "error": "unavailable"}
+    return {"v": 1, "ok": True, "object": reply["object"], "size": reply["size"]}
+
+
+#: This process's transfer.
+transfer = FleetTransfer()
+
+
+async def serve(message: bytes, *, peer_pub: str,
+                admitted_org: Optional[str]) -> bytes:
+    """The scheduler's entry point for ``fountain.*`` ops."""
+    return await transfer.serve(message, peer_pub=peer_pub,
+                                admitted_org=admitted_org)
+
+
+# ── dialing ─────────────────────────────────────────────────────────────
+
+
+def path_kind(address: str) -> str:
+    """``lan`` for a private address, ``direct`` for tailnet/public/named."""
+    from tools.network.fleet_direct_config import path_class
+
+    return "lan" if path_class(address) in ("private", "loopback") else "direct"
+
+
+def _scheduler(scheduler=None):
+    if scheduler is not None:
+        return scheduler
+    from tools.network.fleet_sync_scheduler import dashboard_fleet_sync_service
+
+    current = dashboard_fleet_sync_service.scheduler
+    if current is None:
+        raise TransferUnavailable("fleet sync is not armed in this process")
+    return current
+
+
+def org_genesis(org: str, scheduler=None) -> str:
+    """An org scope slug's genesis id (what admissions and records carry)."""
+    channel = _scheduler(scheduler)._org_channels().get(org)
+    if channel is None:
+        raise TransferUnavailable(f"this machine does not sync organization {org!r}")
+    return channel.org
+
+
+def holder_candidates(org: str, scheduler=None) -> List[Tuple[str, Any, Tuple[str, ...]]]:
+    """``[(machine_pub, authenticator, addresses)]`` for *org*'s machines:
+    the personal roster's (the operator's own) and the org's co-members."""
+    from tools.network.fleet_roster import resolve
+
+    scheduler = _scheduler(scheduler)
+    me = scheduler.authenticator.machine_pub
+    out: Dict[str, Tuple[str, Any, Tuple[str, ...]]] = {}
+    try:
+        active = resolve(scheduler._roster_snapshot,
+                         anchor_root_pub=scheduler.config.personal_root_pub)
+        addresses = scheduler.config.peer_addresses()
+    except Exception:
+        logger.warning("fleet transfer: personal peers unreadable", exc_info=True)
+        active, addresses = {}, {}
+    for machine in active:
+        found = tuple(addresses.get(machine) or ())
+        if machine != me and found:
+            out[machine] = (machine, scheduler.authenticator, found)
+    channels = scheduler._org_channels()
+    channel = channels.get(org)
+    if channel is not None:
+        try:
+            peers = scheduler._org_peer_candidates({org: channel}).get(org, {})
+        except Exception:
+            logger.warning("fleet transfer: org peers unreadable", exc_info=True)
+            peers = {}
+        for machine, found in peers.items():
+            if machine != me and machine not in out and found:
+                out[machine] = (machine, channel, tuple(found))
+    return list(out.values())
+
+
+_last_good: Dict[str, str] = {}
+
+
+async def _dial_one(machine: str, authenticator, addresses: Sequence[str],
+                    timeout: float):
+    from tools.network.fleet_sync_channel import fleet_direct_connect
+    from tools.network.relaykit.direct import new_session_id
+
+    ordered = list(addresses)
+    good = _last_good.get(machine)
+    if good in ordered:
+        ordered.remove(good)
+        ordered.insert(0, good)
+    for address in ordered:
+        try:
+            channel = await fleet_direct_connect(
+                address, authenticator=authenticator,
+                expected_machine_pub=machine, session=new_session_id(),
+                timeout=timeout,
+            )
+        except Exception:
+            continue
+        _last_good[machine] = address
+        return machine, ChannelLink(channel, path_kind(address))
+    return None
+
+
+async def holder_links(org: str, *, scheduler=None,
+                       timeout: float = DIAL_TIMEOUT_S) -> List[tuple]:
+    """``[(machine_pub, link)]`` to every reachable machine of *org*.
+
+    Every candidate is dialed; whether it holds an object is the object
+    request's question, not this one's.
+    """
+    dialed = await asyncio.gather(*(
+        _dial_one(machine, auth, addresses, timeout)
+        for machine, auth, addresses in holder_candidates(org, scheduler)
+    ))
+    return [pair for pair in dialed if pair is not None]
+
+
+# ── the calls the folder service makes ──────────────────────────────────
+
+
+async def seed(path: str, *, org: str, scheduler=None,
+               manifest: Optional[dict] = None,
+               on_idle: Optional[Callable[[str], Any]] = None,
+               idle_after: float = IDLE_AFTER_S) -> str:
+    """Hold the file at *path* for org scope *org*; returns its name (the
+    sha256 of its bytes). *on_idle(name)* runs once no machine has pulled
+    it for *idle_after* seconds."""
+    return await transfer.seed(path, org=org_genesis(org, scheduler),
+                               manifest=manifest, on_idle=on_idle,
+                               idle_after=idle_after)
+
+
+async def offer(path: str, *, org: str, scheduler=None,
+                on_idle: Optional[Callable[[str], Any]] = None,
+                idle_after: float = IDLE_AFTER_S) -> str:
+    """Make a file of this machine's available for holders to pull — the
+    lagging machine providing its own index when no holder has it
+    (design v5, "Delta objects and indexes"). The same as :func:`seed`:
+    holders fetch it by the returned name with :func:`fetch`, which
+    dials every machine of the org, this one included."""
+    return await seed(path, org=org, scheduler=scheduler,
+                      on_idle=on_idle, idle_after=idle_after)
+
+
+def unseed(name: str) -> None:
+    transfer.unseed(name)
+
+
+def set_answer(answer: Optional[Answer]) -> None:
+    """The folder service's "head, given my manifest" handler."""
+    transfer.set_answer(answer)
+
+
+async def ask_holders(query: dict, *, org: str, scheduler=None) -> Dict[str, dict]:
+    """Send *query* to every reachable machine of *org*.
+
+    ``{machine_pub: {"object", "size"} | {"error": reason}}``.
+    """
+    links = await holder_links(org, scheduler=scheduler)
+    query = dict(query, org=org_genesis(org, scheduler))
+    try:
+        return await _ask(links, query)
+    finally:
+        for _, link in links:
+            with contextlib.suppress(Exception):
+                await link.close()
+
+
+async def fetch(name: str, dest: str, *, org: str, scheduler=None,
+                progress: Optional[Callable[[FileProgress], None]] = None,
+                window: int = DEFAULT_WINDOW) -> FileReport:
+    """Pull object *name* from every machine of *org* holding it into *dest*.
+
+    This machine serves what it has while pulling and holds the result.
+    """
+    genesis = org_genesis(org, scheduler)
+    return await fetch_object(
+        name, dest, lambda: holder_links(org, scheduler=scheduler),
+        registry=transfer.registry, attrs={"org": genesis},
+        window=window, progress=progress,
+    )
+
+
+__all__ = [
+    "ASK_CAPABILITY",
+    "FleetTransfer",
+    "TransferUnavailable",
+    "Unavailable",
+    "ask_holders",
+    "fetch",
+    "holder_candidates",
+    "holder_links",
+    "offer",
+    "path_kind",
+    "seed",
+    "serve",
+    "set_answer",
+    "transfer",
+    "unseed",
+]
