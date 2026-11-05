@@ -47,7 +47,9 @@ from . import caibx, desync, pack
 
 MANIFEST_FORMAT = "autonomy.folder.index/1"
 DELTA_FORMAT = "autonomy.folder.delta/1"
-DEFAULT_CHUNK_KIB = (16, 64, 256)
+# min:avg:max KiB, a constant (operator decision from the measurements in
+# measure.py): deltas only match between generations chunked the same way.
+CHUNK_KIB = (4, 16, 64)
 
 _SHA = re.compile(r"^[0-9a-f]{64}$")
 _OBJECT_NAME = re.compile(
@@ -153,6 +155,10 @@ class IndexStore:
         names = {e["index"] for e in _files(manifest)}
         return self.manifest_path(sha).stat().st_size + sum(self.file_index_path(n).stat().st_size for n in names)
 
+    def folder_bytes(self, sha: str) -> int:
+        """Total size of the files of one generation (the head row's folder bytes)."""
+        return sum(e["size"] for e in _files(self.manifest(sha)))
+
     def remove_manifest(self, sha: str, keep: Iterable[str]) -> int:
         """Delete one old index; blob indexes still named by *keep* stay.
 
@@ -251,8 +257,13 @@ def _make_index(path: Path, chunk_kib: Sequence[int], scratch: Path) -> Tuple[by
     return data, file_sha
 
 
-def index_folder(folder: Path, indexes: IndexStore, chunk_kib: Sequence[int] = DEFAULT_CHUNK_KIB) -> str:
+def index_folder(folder: Path, indexes: IndexStore) -> str:
     """Index every file of *folder* with desync; store and return the manifest hash."""
+    return _index_folder(folder, indexes, CHUNK_KIB)
+
+
+def _index_folder(folder: Path, indexes: IndexStore, chunk_kib: Sequence[int]) -> str:
+    """index_folder at another chunk size: for measure.py only."""
     folder = Path(folder)
     entries = []
     jobs = []
@@ -386,7 +397,7 @@ def build_delta(folder: Path, head: str, base: Optional[str], indexes: IndexStor
 
 @dataclass(frozen=True)
 class Snapshot:
-    """A prepared commit: everything publishing needs, nothing re-read later.
+    """A commit's snapshot: everything the commit needs, nothing re-read later.
 
     ``delta_bytes`` is the whole cost of the commit: the object carries
     the new manifest and the changed files' blob indexes with the chunks.
@@ -406,33 +417,25 @@ class Snapshot:
         return self.index == self.parent
 
 
-def snapshot(
-    folder: Path,
-    parent: Optional[str],
-    indexes: IndexStore,
-    out_path: Path,
-    *,
-    chunk_kib: Optional[Sequence[int]] = None,
-) -> Snapshot:
+def snapshot(folder: Path, parent: Optional[str], indexes: IndexStore, out_path: Path) -> Snapshot:
     """Index *folder* as a new generation and build its delta from *parent*.
 
-    This is commit's prepare step. *folder* may be a sealed, read-only
-    snapshot of the working copy: each file is read once (desync make,
-    then desync chop of only the files with new chunks) and nothing is
+    This is commit's first step, run by the host over the writer's copy,
+    which may be read-only: each file is read once (desync make, then
+    desync chop of only the files with new chunks) and nothing is
     written inside it. The new manifest and blob indexes land in
-    *indexes*; the delta object at *out_path* is what publishing keeps as
-    this machine's cached delta. A dropped prepare leaves only
-    content-addressed indexes behind, which retention removes.
-
-    The chunk size is fixed when a folder is created: it comes from the
-    parent's index, and *chunk_kib* is only for the first generation.
+    *indexes*; ``delta_bytes`` is the size shown before commit and gated
+    at 100 MB. A commit that is not made leaves only content-addressed
+    indexes behind, which retention removes.
     """
-    if parent:
-        fixed = indexes.manifest(parent)["chunk_kib"]
-        if chunk_kib is not None and list(chunk_kib) != fixed:
-            raise FolderError(f"chunk size is fixed at {fixed} for this folder")
-        chunk_kib = fixed
-    head = index_folder(folder, indexes, chunk_kib or DEFAULT_CHUNK_KIB)
+    return _snapshot(folder, parent, indexes, out_path, CHUNK_KIB)
+
+
+def _snapshot(folder: Path, parent: Optional[str], indexes: IndexStore, out_path: Path, chunk_kib: Sequence[int]) -> Snapshot:
+    """snapshot at another chunk size: for measure.py only."""
+    if parent and indexes.manifest(parent)["chunk_kib"] != list(chunk_kib):
+        raise FolderError(f"parent {parent} was chunked at {indexes.manifest(parent)['chunk_kib']}, not {list(chunk_kib)}")
+    head = _index_folder(folder, indexes, chunk_kib)
     return Snapshot(parent, head, build_delta(folder, head, parent, indexes, out_path))
 
 
@@ -524,7 +527,7 @@ def extract(
     *folder*; nothing in *folder* is changed.
     """
     # The folder is changed only by new file + rename and by unlink, never
-    # in place: hard-linked overlay lowers share its inodes (lease spec).
+    # in place: the writer's overlay lower is hard-linked to its files.
     folder, staging = Path(folder), Path(staging)
     staging.mkdir(parents=True, exist_ok=True)
     head_manifest = indexes.manifest(head)
@@ -635,13 +638,14 @@ def apply(
     """Bring *folder* from generation *current* to the object's head.
 
     unpack_delta, extract and swap_in in one call. Temporary files go to
-    *work_dir* (default: a hidden directory inside *folder*, which
-    guarantees one filesystem for the renames) and are deleted after.
+    a staging directory in *work_dir*, by default beside the folder (in
+    its parent directory); it must be on the folder's filesystem so the
+    renames are atomic. It is deleted afterwards.
     """
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
-    work = Path(work_dir) if work_dir else folder
-    scratch = work / f"{_TMP_PREFIX}{secrets.token_hex(6)}"
+    work = Path(work_dir) if work_dir else folder.parent
+    scratch = work / f"{_TMP_PREFIX}{folder.name}-{secrets.token_hex(6)}"
     scratch.mkdir(parents=True)
     try:
         delta = unpack_delta(obj_path, scratch / "object", indexes)

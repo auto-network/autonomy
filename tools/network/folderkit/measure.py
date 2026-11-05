@@ -42,7 +42,7 @@ from pathlib import Path
 from typing import Dict, List, Sequence
 
 from . import desync
-from .folder import IndexStore, apply, build_delta, snapshot, verify
+from .folder import IndexStore, _snapshot, apply, build_delta, verify
 
 CHUNK_SIZES = {"16:64:256": (16, 64, 256), "4:16:64": (4, 16, 64)}
 SCHEMA = Path(__file__).resolve().parents[2] / "graph" / "schema.sql"
@@ -250,7 +250,7 @@ def measure(db: Path, work: Path, out: Path, sizes: Sequence[str], catch_up_step
         kib = CHUNK_SIZES[label]
         stores[label] = IndexStore(work / f"idx-{label.replace(':', '-')}")
         t = time.monotonic()
-        snap = snapshot(gen1, None, stores[label], work / f"g1-{label}.obj", chunk_kib=kib)
+        snap = _snapshot(gen1, None, stores[label], work / f"g1-{label}.obj", kib)
         g1_index[label] = snap.index
         db_entry = next(e for e in stores[label].manifest(snap.index)["entries"] if e["path"] == DB_NAME)
         report["chunk_sizes"][label] = {
@@ -274,7 +274,7 @@ def measure(db: Path, work: Path, out: Path, sizes: Sequence[str], catch_up_step
         for label in sizes:
             idx = stores[label]
             t = time.monotonic()
-            snap = snapshot(folder, g1_index[label], idx, work / f"d-{name}-{label}.obj")
+            snap = _snapshot(folder, g1_index[label], idx, work / f"d-{name}-{label}.obj", CHUNK_SIZES[label])
             snap_s = time.monotonic() - t
             d = snap.delta
             reader = work / "reader"
@@ -330,7 +330,7 @@ def measure(db: Path, work: Path, out: Path, sizes: Sequence[str], catch_up_step
         head, steps = g1_index[label], []
         for g in range(2, 2 + catch_up_steps):
             change_combined(writer, random.Random(1000 + g))
-            snap = snapshot(writer, head, idx, work / f"step-{g}.obj")
+            snap = _snapshot(writer, head, idx, work / f"step-{g}.obj", CHUNK_SIZES[label])
             steps.append(snap.delta_bytes)
             (work / f"step-{g}.obj").unlink()
             head = snap.index

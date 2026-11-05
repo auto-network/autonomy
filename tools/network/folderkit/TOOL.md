@@ -1,6 +1,6 @@
 # folderkit — snapshot and delta for org-shared folders
 
-Design of record: `graph://0fba493b-78d` (version 4). This package is the
+Design of record: `graph://0fba493b-78d` (version 5). This package is the
 local layer only: desync used as it is, plus deterministic pack and
 unpack. It does no networking and knows nothing of leases or Settings.
 
@@ -16,6 +16,9 @@ desync, because chunk bytes are its zstd output.
 
 ## Model
 
+- **Chunk size 4:16:64 KiB** (`CHUNK_KIB`), a constant: deltas only
+  match between generations chunked the same way. Chosen from
+  `measure.py` (deltas 2.2–2.3× smaller than desync's default 16:64:256).
 - **Index of a generation** = a manifest (canonical JSON, its sha256 is
   the head row's index hash) listing every path: directories, symlinks,
   and files with size, sha256, exec bit and their own desync blob index
@@ -44,15 +47,16 @@ from tools.network.folderkit import (
 
 idx = IndexStore(root)                       # manifests/<sha>.json, files/<sha>.caibx
 
-# writer: commit
-snap = snapshot(folder, parent_index, idx, out_path, chunk_kib=(16, 64, 256))
-snap.index, snap.delta.object.path, snap.delta.object.sha256, snap.delta_bytes
+# commit, on the host, over the writer's copy (may be read-only)
+snap = snapshot(folder, parent_index, idx, out_path)
+snap.index, snap.delta.object.path, snap.delta.object.sha256, snap.delta_bytes, snap.unchanged
+idx.folder_bytes(snap.index)                 # the head row's folder bytes
 
 # holder: "head minus an older index" (base None = whole folder)
 d = build_delta(folder, head_index, older_index, idx, out_path)
 
 # receiver, in one call ...
-apply(obj_path, folder, current_index, idx)
+apply(obj_path, folder, current_index, idx)   # staging beside the folder
 # ... or in the folder service's steps
 u = unpack_delta(obj_path, staging / "store", idx)       # u.base, u.head, u.store
 s = extract(u.head, current_index, folder, u.store, staging / "files", idx)

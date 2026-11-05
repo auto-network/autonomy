@@ -17,7 +17,7 @@ The interface other components call::
 
 from .desync import VERSION as DESYNC_VERSION, DesyncError, desync_path, fetch_pinned
 from .folder import (
-    DEFAULT_CHUNK_KIB,
+    CHUNK_KIB,
     ApplyResult,
     Delta,
     FolderChanged,
@@ -41,7 +41,7 @@ from .pack import PackError, PackedObject, pack_dir, pack_store, unpack, unpack_
 
 __all__ = [
     "DESYNC_VERSION",
-    "DEFAULT_CHUNK_KIB",
+    "CHUNK_KIB",
     "ApplyResult",
     "Delta",
     "DesyncError",
