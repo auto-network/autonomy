@@ -398,6 +398,19 @@ class FountainStore:
         self._order.pop(artifact_id, None)
         self._rotor.pop(artifact_id, None)
 
+    def discard(self, artifact_id: str) -> None:
+        """Forget an artifact entirely: object, packets, serving cursor.
+
+        Stores otherwise only grow. A discarded artifact a peer asks for
+        again is unknown until re-added; a re-added seeder starts a fresh
+        cursor, and requesters' exclude ranges keep that from re-sending
+        what they hold.
+        """
+        with self._serve_lock:
+            for table in (self._manifests, self._objects, self._packets,
+                          self._order, self._rotor, self._pools):
+                table.pop(artifact_id, None)
+
     # ── reads ───────────────────────────────────────────────────────
 
     def manifest(self, artifact_id: str) -> Optional[dict]:

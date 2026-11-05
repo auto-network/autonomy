@@ -45,6 +45,9 @@ def run(scenario: dict, hosts: dict, secret: str) -> dict:
                     "--bind", h.get("bind", "127.0.0.1"),
                     "--port", str(h.get("port", 0)),
                     "--max-seconds", str(scenario.get("max_seconds", 1800))]
+            if scenario.get("file_dir"):
+                argv += ["--file-dir", h.get("file_dir", scenario["file_dir"]),
+                         "--segment-size", scenario.get("segment_size", "8M")]
             if h.get("park"):
                 argv += ["--park", h["park"]]
             if h.get("advertise"):
@@ -78,6 +81,11 @@ def run(scenario: dict, hosts: dict, secret: str) -> dict:
                 argv += ["--peer", peer]
             if quit_servers:
                 argv.append("--quit-servers")
+            if scenario.get("file_dir"):
+                argv += ["--file-dest", pl.get("dest", "/tmp/bench-fetch.obj"),
+                         "--window", str(scenario.get("window", 4))]
+            if scenario.get("batch"):
+                argv += ["--batch", str(scenario["batch"])]
             out = subprocess.run(_cmd(hosts.get(pl["host"], pl["host"]), argv),
                                  stdout=subprocess.PIPE, text=True)
             lines = [l for l in out.stdout.splitlines() if l.startswith("{")]

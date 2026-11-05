@@ -71,9 +71,10 @@ class HandlerLink:
 class ChannelLink:
     """One in-flight request at a time over an established E2E channel."""
 
-    def __init__(self, channel):
+    def __init__(self, channel, path: Optional[str] = None):
         self._channel = channel
         self._lock = asyncio.Lock()
+        self.path = path  # the dial rung: direct / peer-relay / floor
 
     async def request(self, payload: bytes) -> bytes:
         async with self._lock:
@@ -110,7 +111,7 @@ async def dial_links(peers: Sequence[dict], *, org: str, root_pub: str,
                 floor=peer.get("floor"),
                 attempt_timeout=attempt_timeout, now=now,
             )
-            links.append((peer["node"], ChannelLink(result.channel)))
+            links.append((peer["node"], ChannelLink(result.channel, result.path)))
         except Exception as exc:
             errors[peer["node"]] = repr(exc)
 

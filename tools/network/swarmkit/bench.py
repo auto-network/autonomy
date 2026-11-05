@@ -39,6 +39,12 @@ from typing import Optional
 from tools.network.idkit import KeyPair, Subject, canonical_json, issue_cert
 from tools.network.relaykit.direct import DirectChannelServer
 from tools.network.relaykit.peer import PeerParkConnector, PeerRelay
+from tools.network.swarmkit.fountain_file import (
+    DEFAULT_SEGMENT_SIZE,
+    FileRegistry,
+    fetch_file,
+    file_handler,
+)
 from tools.network.swarmkit import (
     DEFAULT_SYMBOL_SIZE,
     FountainStore,
@@ -65,6 +71,16 @@ def parse_size(text: str) -> int:
 def synthetic_object(seed: str, size: int) -> bytes:
     """Deterministic incompressible bytes (a stand-in for a compressed delta)."""
     return hashlib.shake_256(f"swarmkit-bench:{seed}".encode()).digest(size)
+
+
+def synthetic_file(path: str, seed: str, size: int,
+                   chunk: int = 8 << 20) -> None:
+    """The same bytes, streamed to disk chunk by chunk (never all in memory)."""
+    with open(path, "wb") as fh:
+        for index, offset in enumerate(range(0, size, chunk)):
+            fh.write(hashlib.shake_256(
+                f"swarmkit-bench:{seed}:{index}".encode()
+            ).digest(min(chunk, size - offset)))
 
 
 def bench_root(secret: str) -> KeyPair:
@@ -157,14 +173,29 @@ async def serve(args) -> None:
 
     baseline = rss_kib()
     started = time.perf_counter()
-    data = synthetic_object(args.seed, size) if size else None
-    generated = time.perf_counter()
     store = FountainStore(stripe=args.stripe, n_stripes=args.n_stripes)
-    artifact = store.add_object(data, args.symbol_size) if data else None
-    del data
+    if args.file_dir:
+        path = os.path.join(args.file_dir, f"bench-{args.seed}-{size}.obj")
+        if not (os.path.exists(path) and os.path.getsize(path) == size):
+            tmp = f"{path}.{args.name}.{os.getpid()}.tmp"
+            synthetic_file(tmp, args.seed, size)
+            os.replace(tmp, path)
+        generated = time.perf_counter()
+        registry = FileRegistry(store, max_live=args.max_live)
+        artifact = registry.register_file(
+            path, segment_size=parse_size(args.segment_size),
+            symbol_size=args.symbol_size)
+        fountain = file_handler(registry)
+        manifest = None
+    else:
+        data = synthetic_object(args.seed, size) if size else None
+        generated = time.perf_counter()
+        artifact = store.add_object(data, args.symbol_size) if data else None
+        del data
+        fountain = fountain_handler(store)
+        manifest = store.manifest(artifact) if artifact else None
     prep_seconds = time.perf_counter() - started
 
-    fountain = fountain_handler(store)
     stats = {"requests": 0, "request_bytes": 0, "response_bytes": 0,
              "first_request": None, "last_response": None}
     sampler = RssSampler().start()
@@ -200,6 +231,7 @@ async def serve(args) -> None:
             "served_bytes": sum(m.served_bytes.values()),
             "served_packets": sum(m.served_packets.values()),
             "distinct_ids": sum(len(v) for v in m.served_ids.values()),
+            "segment_loads": registry.loads if args.file_dir else None,
             "peak_rss_serving_kib": max(sampler.peak, rss_kib()),
             "peak_rss_life_kib": peak_rss_kib(),
             "rss_now_kib": rss_kib(),
@@ -217,12 +249,12 @@ async def serve(args) -> None:
                                    min_backoff=0.2, max_backoff=2.0)
         park_task = asyncio.create_task(parker.run())
         await asyncio.wait_for(parker.connected.wait(), timeout=30)
-    manifest = store.manifest(artifact) if artifact else None
     emit({
         "event": "ready", "name": args.name, "node": key.public_hex,
         "addr": f"ws://{args.advertise or args.bind}:{port}",
         "artifact": artifact, "object_bytes": size,
         "source_symbols": source_symbols(manifest) if manifest else 0,
+        "file_mode": bool(args.file_dir),
         "generate_s": round(generated - started, 3),
         "prep_s": round(prep_seconds, 3),
         "rss_baseline_kib": baseline, "rss_ready_kib": rss_kib(),
@@ -268,6 +300,20 @@ class CountingLink:
         await self.inner.close()
 
 
+def _per_peer(counted, report) -> dict:
+    out: dict = {}
+    for name, link in counted:
+        row = out.setdefault(name, {"rx": 0, "tx": 0, "requests": 0,
+                                    "links": 0, "path": getattr(
+                                        link.inner, "path", None)})
+        row["rx"] += link.rx
+        row["tx"] += link.tx
+        row["requests"] += link.requests
+        row["links"] += 1
+        row["symbols"] = report.symbols_from.get(name, 0) if report else None
+    return out
+
+
 async def _control(peer_rows, root_pub: str, op: str) -> list:
     links, errors = await dial_links(peer_rows, org=BENCH_ORG,
                                      root_pub=root_pub, attempt_timeout=10.0)
@@ -298,27 +344,62 @@ async def fetch(args) -> None:
     counted = [(node[:12], CountingLink(link)) for node, link in links]
     report_error: Optional[str] = None
     report = None
-    try:
-        report = await fountain_fetch(
-            store, args.artifact, counted, symbol_batch=args.batch,
-            timeout=args.timeout,
-        )
-    except Exception as exc:  # report, don't hide
-        report_error = repr(exc)[:2000]
-    done = time.perf_counter()
-    obj = store.object(args.artifact)
-    verified = None
-    object_bytes = len(obj) if obj is not None else 0
-    if obj is not None:
-        manifest = store.manifest(args.artifact)
-        verified = hashlib.sha256(obj).hexdigest() == manifest["object"]
-    del obj
+    file_report = None
+    progress_seen = []
+    if args.file_dest:
+        all_links = list(counted)
+
+        async def dial():
+            if not hasattr(dial, "used"):
+                dial.used = True
+                return counted
+            more, _ = await dial_links(rows, org=BENCH_ORG,
+                                       root_pub=root.public_hex,
+                                       attempt_timeout=10.0)
+            wrapped = [(n[:12], CountingLink(l)) for n, l in more]
+            all_links.extend(wrapped)
+            return wrapped
+
+        try:
+            file_report = await fetch_file(
+                args.artifact, args.file_dest, dial, window=args.window,
+                symbol_batch=args.batch,
+                progress=lambda p: progress_seen.append(
+                    (round(time.perf_counter() - dialed, 2), p.done,
+                     {k: dict(v) for k, v in p.sources.items()})),
+            )
+        except Exception as exc:
+            report_error = repr(exc)[:2000]
+        done = time.perf_counter()
+        counted = all_links
+        verified = file_report is not None   # fetch_file verifies the hash
+        object_bytes = file_report.size if file_report else 0
+        if file_report:
+            os.unlink(args.file_dest)
+    else:
+        try:
+            report = await fountain_fetch(
+                store, args.artifact, counted, symbol_batch=args.batch,
+                timeout=args.timeout,
+            )
+        except Exception as exc:  # report, don't hide
+            report_error = repr(exc)[:2000]
+        done = time.perf_counter()
+        obj = store.object(args.artifact)
+        verified = None
+        object_bytes = len(obj) if obj is not None else 0
+        if obj is not None:
+            manifest = store.manifest(args.artifact)
+            verified = hashlib.sha256(obj).hexdigest() == manifest["object"]
+        del obj
     peak = sampler.stop()
     servers = await _control(rows, root.public_hex, "bench.stats")
     if args.quit_servers:
         await _control(rows, root.public_hex, "bench.quit")
     manifest = store.manifest(args.artifact)
     k = source_symbols(manifest) if manifest else 0
+    if file_report is not None:
+        report = file_report
     emit({
         "event": "fetched",
         "artifact": args.artifact,
@@ -335,11 +416,12 @@ async def fetch(args) -> None:
         "tx_bytes": sum(link.tx for _, link in counted),
         "requests": sum(link.requests for _, link in counted),
         "max_request_bytes": max((l.max_request for _, l in counted), default=0),
-        "per_link": {name: {"rx": l.rx, "tx": l.tx, "requests": l.requests,
-                            "symbols": (report.symbols_from.get(name, 0)
-                                        if report else None)}
-                     for name, l in counted},
-        "duplicates": sum(report.duplicates.values()) if report else None,
+        "links": len(counted),
+        "per_link": _per_peer(counted, report),
+        "duplicates": (report.duplicates if isinstance(report.duplicates, int)
+                       else sum(report.duplicates.values())) if report else None,
+        "progress": progress_seen[:: max(1, len(progress_seen) // 20)]
+        + progress_seen[-1:],
         "rss_baseline_kib": baseline,
         "peak_rss_fetch_kib": peak,
         "peak_rss_life_kib": peak_rss_kib(),
@@ -377,6 +459,10 @@ def main(argv=None) -> int:
     s.add_argument("--advertise", default=None, help="host in the ready line")
     s.add_argument("--port", type=int, default=0)
     s.add_argument("--max-seconds", type=float, default=3600.0)
+    s.add_argument("--file-dir", default=None,
+                   help="file mode: write the object here and serve segments")
+    s.add_argument("--segment-size", default=str(DEFAULT_SEGMENT_SIZE))
+    s.add_argument("--max-live", type=int, default=8)
     s.add_argument("--park", default=None,
                    help="also park the serve tunnel at this peer relay URL")
 
@@ -388,6 +474,9 @@ def main(argv=None) -> int:
     f.add_argument("--batch", type=int, default=32)
     f.add_argument("--timeout", type=float, default=3600.0)
     f.add_argument("--quit-servers", action="store_true")
+    f.add_argument("--file-dest", default=None,
+                   help="file mode: fetch the file id into this path")
+    f.add_argument("--window", type=int, default=4)
 
     r = sub.add_parser("relay", help="run a bench peer relay")
     r.add_argument("--secret", required=True)
