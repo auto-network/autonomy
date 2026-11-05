@@ -137,8 +137,12 @@ def test_a_co_member_joins_follows_a_commit_and_catches_up_over_the_fleet_channe
         try:
             commit(1, _gen1)
             await sync(holder)
+            assert adir.read_state().synced_elsewhere is False   # only A has it
             await sync(puller)                     # join from nothing
             joined = bdir.read_state().generation
+            # B's 'applied' crossed the fleet channel: A knows B has it.
+            assert adir.read_state().synced_elsewhere is True
+            assert bdir.read_state().synced_elsewhere is True
             commit(2, _page(1 << 20))
             await sync(holder)
             await sync(puller)                     # one behind: the commit delta by name

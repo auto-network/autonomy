@@ -39,14 +39,18 @@ class DeltaRequest:
     #: Set when the asker has offered its own manifest bundle because a
     #: holder lacked it: the holder fetches it by this name.
     from_bundle_object: str | None = None
+    #: Not a request but the puller's report, after applying, that it has
+    #: generation ``to_manifest`` now (v15): a holder at that generation
+    #: records that another machine has it. Nothing is built or sent back.
+    applied: bool = False
 
 
 @dataclass(frozen=True)
 class DeltaReply:
     """One machine's answer, as the asker sees it. ``kind`` is ``object``
     (with the object's name, the sha256 of its bytes, and size),
-    ``need_manifest`` or ``not_holder``. ``reason`` is the transfer
-    layer's, e.g. ``unreachable``."""
+    ``need_manifest``, ``not_holder``, or ``ack`` (to an ``applied``
+    report). ``reason`` is the transfer layer's, e.g. ``unreachable``."""
 
     machine: str
     kind: str
@@ -61,7 +65,7 @@ class HolderAnswer:
     whether it is a catch-up delta (kept only while it is pulled: *on_idle*
     is called with its name 60 s after the last request for it)."""
 
-    kind: str                      # object | need_manifest | not_holder
+    kind: str                      # object | need_manifest | not_holder | ack
     path: Path | None = None
     catch_up: bool = False
     on_idle: Callable[[str], Any] | None = None
@@ -105,6 +109,9 @@ CATCH_UP_IDLE_S = 60.0
 #: A holder's reason that means "send me your index" (fleet_transfer note).
 NO_BASE = "no-base"
 NOT_HOLDER = "not-holder"
+#: The holder's reply to an ``applied`` report (it rides the reason: an
+#: answer is a path to serve or a refusal, and a report needs neither).
+ACK = "ack"
 
 
 class FleetTransferAdapter:
@@ -130,10 +137,13 @@ class FleetTransferAdapter:
             try:
                 request = DeltaRequest(
                     slug, str(query["folder"]), str(query["head"]),
-                    query.get("base") or None, query.get("base_bundle") or None)
+                    query.get("base") or None, query.get("base_bundle") or None,
+                    query.get("applied") is True)
             except (KeyError, TypeError):
                 raise ft.Unavailable("bad-query") from None
             result = await answer(request, peer_machine_pub)
+            if result.kind == "ack":
+                raise ft.Unavailable(ACK)
             if result.kind != "object" or result.path is None:
                 raise ft.Unavailable(NO_BASE if result.kind == "need_manifest" else NOT_HOLDER)
             if result.catch_up:
@@ -162,6 +172,8 @@ class FleetTransferAdapter:
                  "base": request.from_manifest}
         if request.from_bundle_object:
             query["base_bundle"] = request.from_bundle_object
+        if request.applied:
+            query["applied"] = True
         try:
             replies = await self.ft.ask_holders(query, org=request.org)
         except self.ft.TransferUnavailable as exc:
@@ -173,7 +185,8 @@ class FleetTransferAdapter:
                                       int(reply.get("size") or 0)))
                 continue
             reason = str((reply or {}).get("error") or "") if isinstance(reply, dict) else ""
-            kind = "need_manifest" if reason == NO_BASE else "not_holder"
+            kind = ("need_manifest" if reason == NO_BASE
+                    else "ack" if reason == ACK else "not_holder")
             out.append(DeltaReply(machine, kind, reason=reason or None))
         return out
 

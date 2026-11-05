@@ -7,7 +7,7 @@
       deltas/<from>-<to>  the commit delta (kept until the next commit) and
                           catch-up deltas (kept only while being pulled)
       staging/            folderkit's scratch (same filesystem as current/)
-      state.json          {generation, manifest_sha256, applied_at}
+      state.json          {generation, manifest_sha256, applied_at, synced_elsewhere}
       work/<session>/     per-session working directories (the launcher's)
 
 ``state.json`` is a file, not a Settings row, because it is a fact about the
@@ -33,6 +33,11 @@ class LocalState:
     generation: int
     manifest_sha256: str
     applied_at: int
+    #: Another machine has this generation (v15): true when this machine
+    #: received it from another machine, or a puller reported applying it;
+    #: false when this machine committed it and nobody has confirmed yet.
+    #: The disable confirmation warns when it is false.
+    synced_elsewhere: bool = False
 
 
 class FolderDir:
@@ -58,7 +63,8 @@ class FolderDir:
         try:
             raw = json.loads(self.state_file.read_text())
             return LocalState(int(raw["generation"]), str(raw["manifest_sha256"]),
-                              int(raw.get("applied_at", 0)))
+                              int(raw.get("applied_at", 0)),
+                              bool(raw.get("synced_elsewhere", False)))
         except (OSError, ValueError, KeyError, TypeError):
             return None
 
@@ -68,7 +74,8 @@ class FolderDir:
         with open(tmp, "w") as fh:
             json.dump({"generation": state.generation,
                        "manifest_sha256": state.manifest_sha256,
-                       "applied_at": state.applied_at}, fh)
+                       "applied_at": state.applied_at,
+                       "synced_elsewhere": state.synced_elsewhere}, fh)
             fh.flush()
             os.fsync(fh.fileno())
         tmp.replace(self.state_file)

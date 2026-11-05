@@ -391,6 +391,7 @@ def test_status_is_published_in_the_screens_shape(world):
     assert states[-2:] == ["syncing", "current"]
     assert all(data["org"] == ORG and data["folder"]["id"] == FID for _, data in b.published)
     assert b.service.local_status(ORG)[FID] == {"state": "current", "generation": 1,
+                                                 "synced_elsewhere": True,
                                                  "head_generation": 1}
 
 
@@ -416,7 +417,8 @@ def test_disabling_stops_syncing_and_serving_and_deletes_the_copy(world):
     held = [n for n, holders in net.holders.items() if "B" in holders]
     assert held                                 # B holds the generation-1 commit delta
     reply = run(b.service.disable(ORG, FID))
-    assert reply == {"local": {"state": "disabled", "generation": 0}, "changed": True}
+    assert reply == {"local": {"state": "disabled", "generation": 0,
+                               "synced_elsewhere": False}, "changed": True}
     assert not b.dir.current.exists()         # no copy directory: acquire must not see one
     assert not b.dir.index_root.exists() and not b.dir.deltas.exists()
     assert b.dir.read_state() is None
@@ -673,3 +675,57 @@ def test_the_dashboard_wires_the_service_at_activation_and_shutdown():
     assert "_shared_folders.stop_dashboard_service()" in source
     assert source.index("_shared_folders.stop_dashboard_service()") < \
         source.index("await dashboard_fleet_sync_service.stop()")
+
+
+# ── "another machine has this generation" (v15) ─────────────────────────────
+
+def _elsewhere(machine):
+    return machine.service.local_status(ORG)[FID]["synced_elsewhere"]
+
+
+def test_a_commit_is_only_here_until_a_puller_reports_applying_it(world):
+    net, head, a, b, tmp = world
+    a.commit(1, _gen1)
+    run(a.sync())
+    assert _elsewhere(a) is False               # this machine committed it
+    run(b.sync())
+    assert _elsewhere(b) is True                # received from another machine
+    assert _elsewhere(a) is True                # B reported applying it
+    a.commit(2, _page(10_000))
+    run(a.sync())
+    assert _elsewhere(a) is False               # a new generation, here only again
+    run(b.sync())
+    assert _elsewhere(a) is True
+
+
+def test_a_disabled_or_absent_puller_does_not_count(world):
+    net, head, a, b, _ = world
+    a.commit(1, _gen1)
+    run(a.sync())
+    run(b.sync())
+    run(b.service.disable(ORG, FID))
+    a.commit(2, _page(10_000))
+    run(a.sync())
+    run(b.sync())                               # disabled: pulls nothing, reports nothing
+    assert _elsewhere(a) is False
+
+
+def test_the_flag_is_kept_across_a_restart(world):
+    net, head, a, b, _ = world
+    a.commit(1, _gen1)
+    run(a.sync())
+    run(b.sync())
+    restarted = FolderService(transfer=FakeTransfer(net, "A2"), root=a.root / "A",
+                              machine="A2", read_head=lambda o, f: head.get("head"),
+                              kept=lambda: {(ORG, FID)}, disabled=a.disabled)
+    run(restarted.run_once())
+    assert restarted.local_status(ORG)[FID]["synced_elsewhere"] is True
+
+
+def test_every_folders_local_carries_the_flag(world):
+    net, head, a, b, _ = world
+    assert all("synced_elsewhere" in local for local in b.service.local_status(ORG).values())
+    a.commit(1, _gen1)
+    run(a.sync())
+    run(b.service.disable(ORG, FID))
+    assert b.service.local_status(ORG)[FID]["synced_elsewhere"] is False

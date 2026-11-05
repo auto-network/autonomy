@@ -393,7 +393,8 @@ class FolderService:
                 # Same contents under another number (a lost concurrent
                 # commit re-committed identically): show the head's number.
                 folder.dir.write_state(st.LocalState(
-                    folder.head_generation, local.manifest_sha256, local.applied_at))
+                    folder.head_generation, local.manifest_sha256, local.applied_at,
+                    local.synced_elsewhere))
             return self._set(folder, "current")
         self._set(folder, "behind")
         async with self._apply_slots:
@@ -410,9 +411,11 @@ class FolderService:
         staging = folder.dir.fresh_staging()
         held = folder.dir.delta(from_sha, to_sha)
         catch_up_name = None
+        received = True                        # from another machine, unless ours
         try:
             if held.exists():
                 obj = held                     # held already: this machine's commit
+                received = False
             else:
                 pulled = await self._pull(folder, head, from_sha, staging, held)
                 if pulled is None:
@@ -448,11 +451,28 @@ class FolderService:
             if catch_up_name is not None:
                 self._unseed(catch_up_name)    # a catch-up is not kept after use
             shutil.rmtree(folder.dir.staging, ignore_errors=True)
-        folder.dir.write_state(st.LocalState(int(head["generation"]), to_sha, int(self.clock())))
+        # Another machine has this generation if it came from one; this
+        # machine's own commit waits for a puller's report (v15).
+        folder.dir.write_state(st.LocalState(int(head["generation"]), to_sha,
+                                             int(self.clock()), synced_elsewhere=received))
         await asyncio.to_thread(self._retain, folder, to_sha)
         folder.transfer = None
         folder.failures = 0
         self._set(folder, "current")
+        if received:
+            await self._report_applied(folder, to_sha)
+
+    async def _report_applied(self, folder: _Folder, manifest: str) -> None:
+        """Tell the holders this machine now has *manifest*: one small
+        message over the fleet channel, so a holder whose only copy it was
+        knows it no longer is (v15). Best effort: an unreported generation
+        only makes a disable warning say "may be the only copy"."""
+        try:
+            await self.transfer.ask_holders(DeltaRequest(
+                folder.org, folder.folder_id, manifest, None, applied=True))
+        except Exception:
+            logger.info("shared folder %s/%s: 'applied' not reported",
+                        folder.org, folder.folder_id, exc_info=True)
 
     async def _pull(self, folder: _Folder, head: dict, from_sha: str | None,
                     staging: Path, held: Path) -> tuple[Path, str] | None:
@@ -540,6 +560,15 @@ class FolderService:
             folder_root(request.org, request.folder_id, root=self.root))
         local = fdir.read_state()
         disabled = folder is not None and folder.state == "disabled"
+        if request.applied:
+            # A puller has this generation now: so does another machine.
+            if local is not None and not disabled and not local.synced_elsewhere \
+                    and local.manifest_sha256 == request.to_manifest:
+                fdir.write_state(st.LocalState(local.generation, local.manifest_sha256,
+                                               local.applied_at, synced_elsewhere=True))
+                if folder is not None:
+                    self._emit(folder)
+            return HolderAnswer("ack")
         busy = folder is not None and folder.state == "syncing"
         if local is None or busy or disabled or local.manifest_sha256 != request.to_manifest:
             return HolderAnswer("not_holder")
@@ -636,8 +665,8 @@ class FolderService:
 
     def local_status(self, org: str) -> dict[str, dict]:
         """``{folder_id: local}`` for every folder of *org* this machine
-        knows, in the screen's shape: ``{state, generation, head_generation?,
-        reason?, detail?, failures?, transfer?}``. ``state`` is one of
+        knows, in the screen's shape: ``{state, generation, synced_elsewhere,
+        head_generation?, reason?, detail?, failures?, transfer?}``. ``state`` is one of
         current, behind, syncing, failed, suspended, disabled."""
         now = self.clock()
         return {folder_id: self._local(folder, now)
@@ -647,7 +676,9 @@ class FolderService:
     def _local(self, folder: _Folder, now: float) -> dict:
         local = folder.dir.read_state()
         body: dict = {"state": folder.state,
-                      "generation": local.generation if local else 0}
+                      "generation": local.generation if local else 0,
+                      # The disable confirmation warns when false (v15).
+                      "synced_elsewhere": bool(local and local.synced_elsewhere)}
         if folder.head_generation is not None:
             body["head_generation"] = folder.head_generation
         if folder.state in ("failed", "suspended"):

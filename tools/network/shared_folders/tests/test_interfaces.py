@@ -70,12 +70,22 @@ def run(coro):
     return asyncio.run(coro)
 
 
+def test_an_applied_report_is_sent_as_its_own_query():
+    ft = FakeFT(replies={"m1": {"error": "ack"}})
+    replies = run(FleetTransferAdapter(ft).ask_holders(
+        DeltaRequest("autonomy", "lib", "h" * 64, None, applied=True)))
+    assert ft.asked == [({"folder": "lib", "head": "h" * 64, "base": None, "applied": True},
+                         "autonomy")]
+    assert [r.kind for r in replies] == ["ack"]
+
+
 def test_asking_sends_head_given_my_manifest_and_reads_every_answer():
     ft = FakeFT(replies={
         "m1": {"object": "o" * 64, "size": 123},
         "m2": {"error": "no-base"},
         "m3": {"error": "unreachable"},
         "m4": {"error": "not-holder"},
+        "m5": {"error": "ack"},
     })
     replies = run(FleetTransferAdapter(ft).ask_holders(
         DeltaRequest("autonomy", "lib", "h" * 64, "b" * 64, "bundle")))
@@ -86,6 +96,7 @@ def test_asking_sends_head_given_my_manifest_and_reads_every_answer():
         ("m2", "need_manifest", None, 0),
         ("m3", "not_holder", None, 0),
         ("m4", "not_holder", None, 0),
+        ("m5", "ack", None, 0),
     ]
     assert replies[2].reason == "unreachable"
 
@@ -111,6 +122,8 @@ def test_answers_map_genesis_to_the_org_and_seed_catch_ups_for_cleanup(tmp_path)
             return HolderAnswer("object", catch_up, catch_up=True, on_idle=print)
         if request.to_manifest == "lacks-base":
             return HolderAnswer("need_manifest")
+        if request.applied:
+            return HolderAnswer("ack")
         return HolderAnswer("not_holder")
 
     FleetTransferAdapter(ft).install(answer)
@@ -127,6 +140,9 @@ def test_answers_map_genesis_to_the_org_and_seed_catch_ups_for_cleanup(tmp_path)
         run(ft.answer(GENESIS, {"folder": "lib", "head": "other"}, "peer"))
     with pytest.raises(FakeFT.Unavailable, match="not-holder"):
         run(ft.answer("x" * 64, {"folder": "lib", "head": "commit"}, "peer"))   # an org not synced here
+    with pytest.raises(FakeFT.Unavailable, match="ack"):
+        run(ft.answer(GENESIS, {"folder": "lib", "head": "x", "applied": True}, "peer"))
+    assert seen[-1][0].applied is True
     with pytest.raises(FakeFT.Unavailable, match="bad-query"):
         run(ft.answer(GENESIS, {"head": "commit"}, "peer"))
 
