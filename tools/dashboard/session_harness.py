@@ -215,18 +215,23 @@ class SessionHarness(Protocol):
     def extract_context_tokens(self, raw_entry: dict, current_tokens: int) -> int:
         """Update the current context-token estimate from a raw transcript event."""
 
-    def extract_usage_delta(self, raw_entry: dict) -> dict[str, int] | None:
-        """Tokens this one entry billed, or None if it billed none.
+    def extract_usage_event(self, raw_entry: dict) -> dict[str, Any] | None:
+        """The billed model call this entry records, or None.
 
         Distinct from :meth:`extract_context_tokens`, which reports how large
         the context is *right now* and falls back to a smaller number after a
-        compaction. This returns what a single turn consumed, so summing it
-        across a transcript is the session's true spend and a compaction
-        cannot corrupt the total: the next turn simply bills less input.
+        compaction. This is what one call consumed, so summing calls is the
+        session's true spend and a compaction cannot corrupt the total.
 
-        Keys are :data:`dashboard_db.USAGE_LEDGER_COLUMNS` minus
-        ``usage_turns``, which the caller counts. Implementations must be
-        cheap and tolerant of missing fields.
+        Returns the :data:`dashboard_db.USAGE_COMPONENTS` counts plus
+        ``kind`` (``usage``, or ``limit`` for a call the provider refused for
+        usage, with ``detail``), ``at`` (epoch seconds, or None) and
+        ``model`` (or None), and the call's identity: ``key`` when it is
+        unique on its own, else ``local_key``, unique within the transcript.
+        With neither, the caller keys the event by its line offset. The same
+        call read twice must yield the same identity -- that is the whole of
+        the ledger's idempotency. Implementations must be cheap and tolerant
+        of missing fields.
         """
 
     def extract_model(self, raw_entry: dict, current_model: str | None) -> str | None:
@@ -396,32 +401,47 @@ class ClaudeSessionHarness:
         )
         return ctx if ctx > 0 else current_tokens
 
-    def extract_usage_delta(self, raw_entry: dict) -> dict[str, int] | None:
-        """Per-turn billed tokens from an assistant entry's ``usage`` block.
+    def extract_usage_event(self, raw_entry: dict) -> dict[str, Any] | None:
+        """The call an assistant entry's ``message.usage`` block bills.
 
-        Verified against a live transcript (2026-09-07): every assistant
-        entry carries ``message.usage`` with ``input_tokens``,
-        ``cache_creation_input_tokens``, ``cache_read_input_tokens`` and
-        ``output_tokens``. The block also holds ``iterations``, a per-message
-        breakdown whose entries sum to these same totals -- read the totals,
-        never both, or every turn counts twice.
+        Claude Code writes one line per content block of a message, and every
+        line repeats the message's usage, so the identity is the message id:
+        on SJC-2 (2026-11-05) 12,192 lines carried 6,049 messages. The block
+        also holds ``iterations``, a breakdown summing to the same totals --
+        read the totals, never both.
+
+        A synthetic entry with ``error: rate_limit`` is the provider refusing
+        a call for usage ("You're out of usage credits"); it is recorded as a
+        ``limit`` event so the refusal is on the account's record.
         """
         if raw_entry.get("type") != "assistant":
             return None
-        usage = (raw_entry.get("message") or {}).get("usage")
+        message = raw_entry.get("message") or {}
+        at = _iso_epoch(raw_entry.get("timestamp"))
+        if raw_entry.get("error") == "rate_limit":
+            text = " ".join(
+                c.get("text", "") for c in message.get("content") or ()
+                if isinstance(c, dict)
+            ).strip()
+            return {"kind": "limit", "key": raw_entry.get("uuid"), "at": at,
+                    "model": None, "detail": text[:500] or "rate_limit",
+                    "input_tokens": 0, "cache_creation_tokens": 0,
+                    "cache_read_tokens": 0, "output_tokens": 0}
+        usage = message.get("usage")
         if not isinstance(usage, dict):
             return None
-        delta = {
-            "usage_input_tokens": _usage_int(usage.get("input_tokens")),
-            "usage_cache_creation_tokens": _usage_int(
-                usage.get("cache_creation_input_tokens"),
-            ),
-            "usage_cache_read_tokens": _usage_int(
-                usage.get("cache_read_input_tokens"),
-            ),
-            "usage_output_tokens": _usage_int(usage.get("output_tokens")),
+        event = {
+            "input_tokens": _usage_int(usage.get("input_tokens")),
+            "cache_creation_tokens": _usage_int(usage.get("cache_creation_input_tokens")),
+            "cache_read_tokens": _usage_int(usage.get("cache_read_input_tokens")),
+            "output_tokens": _usage_int(usage.get("output_tokens")),
         }
-        return delta if any(delta.values()) else None
+        if not any(event.values()):
+            return None
+        model = message.get("model")
+        return {"kind": "usage", "key": message.get("id") or raw_entry.get("uuid"),
+                "at": at, "model": model if model and model != "<synthetic>" else None,
+                **event}
 
     def extract_model(self, raw_entry: dict, current_model: str | None) -> str | None:
         if raw_entry.get("type") != "assistant":
@@ -573,20 +593,40 @@ class CodexSessionHarness:
     def extract_context_tokens(self, raw_entry: dict, current_tokens: int) -> int:
         return extract_codex_context_tokens(raw_entry, current_tokens)
 
-    def extract_usage_delta(self, raw_entry: dict) -> dict[str, int] | None:
-        """Not yet: Codex needs its own accounting rule, tracked separately.
+    def extract_usage_event(self, raw_entry: dict) -> dict[str, Any] | None:
+        """The call a ``token_count`` event's ``info.last_token_usage`` bills.
 
-        Codex ``token_count`` events carry BOTH ``info.last_token_usage``
-        (one turn) and ``info.total_token_usage`` (cumulative). Summing the
-        per-turn field is only correct if exactly one such event is emitted
-        per turn; if Codex also emits them mid-stream, summing double-counts,
-        and the safe form is to difference the cumulative field instead.
-        Deciding that requires reading real rollouts, and returning a
-        plausible guess here would silently corrupt a spend figure. Until
-        then a Codex session accrues no ledger, which reads as zero rather
-        than as a wrong number.
+        Codex sometimes repeats a ``token_count`` event without a new call;
+        the repeat carries the same cumulative ``total_token_usage``, so the
+        cumulative total is the call's identity within the transcript.
+        Proven on Home (2026-11-05) on a rollout of 2,571 events: summing
+        ``last_token_usage`` over distinct totals gives exactly the final
+        cumulative total (396,715,664), and summing every event overshoots
+        by the 14 repeats (bead auto-wt1hc). ``input_tokens`` includes the
+        cached input; ``output_tokens`` includes reasoning.
         """
-        return None
+        if raw_entry.get("type") != "event_msg":
+            return None
+        payload = raw_entry.get("payload") or {}
+        if payload.get("type") != "token_count":
+            return None
+        info = payload.get("info") or {}
+        last = info.get("last_token_usage")
+        total = (info.get("total_token_usage") or {}).get("total_tokens")
+        if not isinstance(last, dict) or total is None:
+            return None
+        full_input = _usage_int(last.get("input_tokens"))
+        cache_read = _usage_int(last.get("cached_input_tokens"))
+        event = {
+            "input_tokens": max(0, full_input - cache_read),
+            "cache_creation_tokens": _usage_int(last.get("cache_write_input_tokens")),
+            "cache_read_tokens": cache_read,
+            "output_tokens": _usage_int(last.get("output_tokens")),
+        }
+        if not any(event.values()):
+            return None
+        return {"kind": "usage", "local_key": f"codex-total:{_usage_int(total)}",
+                "at": _iso_epoch(raw_entry.get("timestamp")), "model": None, **event}
 
     def extract_model(self, raw_entry: dict, current_model: str | None) -> str | None:
         return extract_codex_model(raw_entry, current_model)
@@ -3042,6 +3082,16 @@ def extract_codex_context_tokens(raw_entry: dict, current_tokens: int) -> int:
     return current_tokens
 
 
+def _iso_epoch(value: Any) -> float | None:
+    """A transcript's ISO-8601 timestamp as epoch seconds, or None."""
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
 def _usage_int(value: Any) -> int:
     """A usage count as a non-negative int; anything unparseable is zero.
 
@@ -3774,7 +3824,7 @@ def extract_grok_context_tokens(raw_entry: dict, current_tokens: int) -> int:
     return current_tokens
 
 
-def extract_grok_usage_delta(raw_entry: dict) -> dict[str, int] | None:
+def extract_grok_usage_event(raw_entry: dict) -> dict[str, Any] | None:
     """Per-turn billed tokens from ``turn_completed.usage``.
 
     Verified against v1.0.40: ``inputTokens`` is the FULL prompt sum (cache
@@ -3785,7 +3835,7 @@ def extract_grok_usage_delta(raw_entry: dict) -> dict[str, int] | None:
     unwrapped = _grok_unwrap(raw_entry)
     if unwrapped is None:
         return None
-    update, _meta, _params = unwrapped
+    update, meta, _params = unwrapped
     if update.get("sessionUpdate") != "turn_completed":
         return None
     usage = update.get("usage")
@@ -3794,13 +3844,20 @@ def extract_grok_usage_delta(raw_entry: dict) -> dict[str, int] | None:
     full_input = _usage_int(usage.get("inputTokens"))
     cache_read = _usage_int(usage.get("cachedReadTokens"))
     cache_creation = _usage_int(usage.get("cacheCreationTokens"))
-    delta = {
-        "usage_input_tokens": max(0, full_input - cache_read - cache_creation),
-        "usage_cache_creation_tokens": cache_creation,
-        "usage_cache_read_tokens": cache_read,
-        "usage_output_tokens": _usage_int(usage.get("outputTokens")),
+    event = {
+        "input_tokens": max(0, full_input - cache_read - cache_creation),
+        "cache_creation_tokens": cache_creation,
+        "cache_read_tokens": cache_read,
+        "output_tokens": _usage_int(usage.get("outputTokens")),
     }
-    return delta if any(delta.values()) else None
+    if not any(event.values()):
+        return None
+    # Every Grok session's transcript is named updates.jsonl, so only the
+    # event's own id is unique across sessions.
+    stamp = meta.get("agentTimestampMs")
+    return {"kind": "usage", "key": meta.get("eventId"),
+            "at": stamp / 1000 if isinstance(stamp, (int, float)) else None,
+            "model": None, **event}
 
 
 def extract_grok_model(raw_entry: dict, current_model: str | None) -> str | None:
@@ -3995,8 +4052,8 @@ class GrokSessionHarness:
     def extract_context_tokens(self, raw_entry: dict, current_tokens: int) -> int:
         return extract_grok_context_tokens(raw_entry, current_tokens)
 
-    def extract_usage_delta(self, raw_entry: dict) -> dict[str, int] | None:
-        return extract_grok_usage_delta(raw_entry)
+    def extract_usage_event(self, raw_entry: dict) -> dict[str, Any] | None:
+        return extract_grok_usage_event(raw_entry)
 
     def extract_model(self, raw_entry: dict, current_model: str | None) -> str | None:
         return extract_grok_model(raw_entry, current_model)

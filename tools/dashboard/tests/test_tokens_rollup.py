@@ -1,19 +1,21 @@
 """Settling a day of token spend into Settings (design graph://d6744fce-929).
 
-The live counters are local, unreplicated and cumulative per session. This is
-what turns them into a durable per-day record the whole fleet can read, and
-the properties that matter are all about NOT lying: a day is settled once, a
-session spanning days is split across them, a failed write loses nothing, and
-two machines never overwrite each other.
+The ledger (``token_usage``) is local and unreplicated; this turns it into a
+durable per-day record the whole fleet can read. Each write is the whole day
+recomputed from the calls, so the properties that matter are: a closed day is
+written, an unchanged day is not written again, a day that gains calls late is
+rewritten complete (the counter-and-watermark settler replaced 65 of 99 days
+with only their late sessions, 2026-11-05), and two machines never overwrite
+each other.
 """
 from __future__ import annotations
 
 from datetime import datetime, timezone
-import json
 
 import pytest
 
 from tools.dashboard import tokens_rollup as tr
+from tools.dashboard.dao import dashboard_db
 from tools.graph.schemas import registry as schema_registry
 
 
@@ -22,40 +24,34 @@ MACHINE = "9ca8797e76b025ce6af2d2f9b730bd9b2dd2290f25f83a0f90bd1e6c5c5147fa"
 OTHER_MACHINE = "1111111111111111111111111111111111111111111111111111111111111111"
 
 
-def _session(name, *, inp=0, cw=0, cr=0, out=0, turns=0, flushed=None,
-             account="acct-A", model="claude-fable-5-1", project="autonomy"):
-    return {
-        "tmux_name": name, "harness": "claude", "harness_token": account,
-        "model": model, "project": project, "type": "terminal",
-        "usage_input_tokens": inp, "usage_cache_creation_tokens": cw,
-        "usage_cache_read_tokens": cr, "usage_output_tokens": out,
-        "usage_turns": turns,
-        "usage_flushed": json.dumps(flushed) if flushed else None,
-    }
+@pytest.fixture
+def db(tmp_path):
+    dashboard_db.init_db(tmp_path / "dashboard.db")
+    yield dashboard_db.get_conn()
+    dashboard_db.reset_conn()
 
 
-def _recorder():
-    writes, marks = [], {}
+def _call(db, key, *, day="2026-09-07", hour=12, session="s1", account="acct-A",
+          model="claude-fable-5-1", org="autonomy", out=5, cr=99, inp=2, cw=0, kind="usage"):
+    at = datetime.fromisoformat(f"{day}T{hour:02d}:00:00+00:00").timestamp()
+    dashboard_db.record_usage_events([{
+        "event_key": key, "tmux_name": session, "at": at, "kind": kind,
+        "harness": "claude", "account": account, "org": org, "model": model,
+        "input_tokens": inp, "cache_creation_tokens": cw,
+        "cache_read_tokens": cr, "output_tokens": out,
+    }])
+
+
+def _settle(db, *, now=NOW, machine=MACHINE, fail=False):
+    writes = []
     def upsert(set_id, rev, key, payload, *, org, state="raw"):
+        if fail:
+            raise RuntimeError("settings store unavailable")
         writes.append({"set_id": set_id, "key": key, "payload": payload,
                        "org": org, "state": state})
-        return "sid"
-    def mark(name, watermark):
-        marks[name] = json.loads(watermark)
-    return writes, marks, upsert, mark
-
-
-def _settle(rows, *, day="2026-09-07", machine=MACHINE, now=NOW):
-    writes, marks, upsert, mark = _recorder()
-    payload = tr.settle_day(
-        day, rows=rows, machine_id=machine, now=now,
-        org_of=lambda r: r.get("project") or "unknown",
-        upsert_by_key=upsert, set_watermark=mark,
-    )
-    return payload, writes, marks
-
-
-# ── the schema ────────────────────────────────────────────────
+    days = tr.promote_closed_days(now=now, conn=db, upsert_by_key=upsert,
+                                  machine_id=machine)
+    return days, writes
 
 
 def test_the_schema_is_registered_and_personal_homed():
@@ -71,10 +67,11 @@ def test_the_key_leads_with_the_day_so_a_month_is_a_prefix():
     assert key.endswith(MACHINE)
 
 
-def test_neither_key_segment_is_repeated_in_the_payload():
+def test_neither_key_segment_is_repeated_in_the_payload(db):
     """Readers recover the day and the machine from the member key; storing
     them again would be a second source of truth for the same fact."""
-    payload, _, _ = _settle([_session("s1", out=5, turns=1)])
+    _call(db, "m1")
+    payload = _settle(db)[1][0]["payload"]
     assert "day" not in payload
     assert "machine_id" not in payload
 
@@ -117,44 +114,37 @@ def test_entries_must_be_a_list_of_objects():
             )
 
 
-def test_a_well_formed_day_validates():
-    payload, _, _ = _settle([_session("s1", inp=2, cr=99, out=5, turns=1)])
-    tr.DashboardTokensRollupV1.validate(payload)
+def test_a_well_formed_day_validates(db):
+    _call(db, "m1")
+    tr.DashboardTokensRollupV1.validate(_settle(db)[1][0]["payload"])
 
 
 # ── what a settled day contains ───────────────────────────────
 
+def test_spend_is_grouped_by_organization_account_and_model(db):
+    _call(db, "m1", session="s1")
+    _call(db, "m2", session="s2")
+    _call(db, "m3", session="s3", model="claude-opus-5-5")
+    _call(db, "m4", session="s4", org="anchore")
 
-def test_spend_is_grouped_by_organization_account_and_model():
-    payload, _, _ = _settle([
-        _session("a", out=10, turns=1, account="acct-A", model="m1"),
-        _session("b", out=20, turns=2, account="acct-A", model="m1"),
-        _session("c", out=5, turns=1, account="acct-B", model="m1"),
-        _session("d", out=7, turns=1, account="acct-A", model="m2"),
-    ])
-    by = {(e["account"], e["model"]): e for e in payload["entries"]}
-    assert by[("acct-A", "m1")]["output_tokens"] == 30
-    assert by[("acct-A", "m1")]["turns"] == 3
-    assert by[("acct-A", "m1")]["sessions"] == 2
-    assert by[("acct-B", "m1")]["output_tokens"] == 5
-    assert by[("acct-A", "m2")]["output_tokens"] == 7
+    _, writes = _settle(db)
 
-
-def test_a_session_with_no_credential_is_its_own_bucket_not_a_guess():
-    payload, _, _ = _settle([_session("s1", out=9, turns=1, account=None)])
-    assert payload["entries"][0]["account"] == tr.UNATTRIBUTED_ACCOUNT
+    entries = writes[0]["payload"]["entries"]
+    assert [(e["org"], e["model"], e["turns"], e["sessions"]) for e in entries] == [
+        ("anchore", "claude-fable-5-1", 1, 1),
+        ("autonomy", "claude-fable-5-1", 2, 2),
+        ("autonomy", "claude-opus-5-5", 1, 1),
+    ]
 
 
-def test_the_unattributed_bucket_is_kept_separate_from_real_accounts():
-    """Observed in the first live row: it appears beside real accounts. A
-    reader must not coalesce it into one of them, and must not drop it -- the
-    spend is genuine, only its owner is unknown."""
-    payload, _, _ = _settle([
-        _session("a", out=10, turns=1, account="acct-A"),
-        _session("b", out=90, turns=1, account=None),
-    ])
-    by = {e["account"]: e["output_tokens"] for e in payload["entries"]}
-    assert by == {"acct-A": 10, tr.UNATTRIBUTED_ACCOUNT: 90}
+def test_a_call_with_no_account_is_its_own_bucket_not_a_guess(db):
+    _call(db, "m1", account=None)
+    _call(db, "m2", account="acct-A")
+
+    _, writes = _settle(db)
+
+    assert sorted(e["account"] for e in writes[0]["payload"]["entries"]) == [
+        "acct-A", tr.UNATTRIBUTED_ACCOUNT]
 
 
 def test_the_schema_warns_readers_that_unattributed_is_not_a_null():
@@ -162,121 +152,84 @@ def test_the_schema_warns_readers_that_unattributed_is_not_a_null():
     assert tr.UNATTRIBUTED_ACCOUNT in described
 
 
-def test_only_what_was_billed_since_the_last_settlement_is_counted():
-    """The property that makes a multi-day session honest: yesterday's row
-    must not re-bill what the day before already settled."""
-    row = _session("s1", inp=100, out=50, turns=10,
-                   flushed={"day": "2026-09-06", "input_tokens": 60,
-                            "output_tokens": 20, "turns": 4,
-                            "cache_creation_tokens": 0, "cache_read_tokens": 0})
-    payload, _, _ = _settle([row])
-    entry = payload["entries"][0]
-    assert entry["input_tokens"] == 40
-    assert entry["output_tokens"] == 30
-    assert entry["turns"] == 6
+def test_refusals_are_not_spend(db):
+    _call(db, "m1")
+    _call(db, "limit-1", kind="limit", out=0, cr=0, inp=0)
+
+    _, writes = _settle(db)
+
+    assert writes[0]["payload"]["entries"][0]["turns"] == 1
 
 
-def test_a_counter_that_went_backwards_never_bills_a_negative():
-    row = _session("s1", out=5, turns=1,
-                   flushed={"day": "2026-09-06", "output_tokens": 500,
-                            "turns": 90, "input_tokens": 0,
-                            "cache_creation_tokens": 0, "cache_read_tokens": 0})
-    payload, writes, _ = _settle([row])
-    assert payload is None and writes == []
+def test_each_call_lands_on_the_day_it_was_made(db):
+    _call(db, "m1", day="2026-09-06", hour=23)
+    _call(db, "m2", day="2026-09-07", hour=0)
+
+    days, _ = _settle(db)
+
+    assert days == ["2026-09-06", "2026-09-07"]
 
 
-def test_a_day_that_billed_nothing_writes_no_row():
-    """An absent row and a row of zeroes say the same thing, and only one of
-    them costs a replicated write."""
-    payload, writes, _ = _settle([_session("s1")])
-    assert payload is None
-    assert writes == []
+def test_today_is_not_settled(db):
+    _call(db, "m1", day="2026-09-08", hour=1)
+
+    assert _settle(db) == ([], [])
 
 
-# ── settlement bookkeeping ────────────────────────────────────
+def test_the_row_lands_personal_and_raw_under_the_day_and_machine(db):
+    _call(db, "m1")
 
+    _, writes = _settle(db)
 
-def test_the_row_lands_personal_and_raw_under_the_day_and_machine():
-    _, writes, _ = _settle([_session("s1", out=5, turns=1)])
-    assert len(writes) == 1
-    assert writes[0]["set_id"] == tr.TOKENS_ROLLUP_SET_ID
     assert writes[0]["key"] == f"2026-09-07:{MACHINE}"
-    assert writes[0]["org"] == "personal"
-    assert writes[0]["state"] == "raw"
+    assert (writes[0]["org"], writes[0]["state"]) == ("personal", "raw")
+    tr.DashboardTokensRollupV1.validate(writes[0]["payload"])
 
 
-def test_watermarks_advance_to_the_settled_totals():
-    _, _, marks = _settle([_session("s1", inp=7, out=5, turns=1)])
-    assert marks["s1"]["day"] == "2026-09-07"
-    assert marks["s1"]["input_tokens"] == 7
-    assert marks["s1"]["output_tokens"] == 5
+# ── when a day is written ─────────────────────────────────────
+
+def test_an_unchanged_day_is_not_written_again(db):
+    _call(db, "m1")
+    _settle(db)
+
+    assert _settle(db) == ([], [])
 
 
-def test_a_failed_write_settles_nothing_and_loses_nothing():
-    """Watermarks advance only after the row is accepted, so the next attempt
-    re-sends the same day instead of dropping it."""
-    def boom(*a, **k):
-        raise RuntimeError("substrate unavailable")
-    marks = {}
+def test_a_day_that_gains_calls_late_is_rewritten_complete(db):
+    """The regression: the old settler rewrote such a day with only the
+    late session, erasing everything settled before it."""
+    _call(db, "m1", session="early", out=100)
+    _settle(db)
+    _call(db, "m2", session="late", out=1)
+
+    _, writes = _settle(db)
+
+    entry = writes[0]["payload"]["entries"][0]
+    assert (entry["output_tokens"], entry["sessions"]) == (101, 2)
+
+
+def test_a_failed_write_is_sent_again_next_time(db):
+    _call(db, "m1")
     with pytest.raises(RuntimeError):
-        tr.settle_day(
-            "2026-09-07", rows=[_session("s1", out=5, turns=1)],
-            machine_id=MACHINE, now=NOW,
-            org_of=lambda r: "autonomy", upsert_by_key=boom,
-            set_watermark=lambda n, w: marks.__setitem__(n, w),
-        )
-    assert marks == {}
+        _settle(db, fail=True)
+
+    days, _ = _settle(db)
+
+    assert days == ["2026-09-07"]
 
 
-def test_two_machines_write_disjoint_rows():
-    """personal.db replicates, so a shared key would mean each machine's
-    settlement erased the other's."""
-    rows = [_session("s1", out=5, turns=1)]
-    _, writes_a, _ = _settle(rows, machine=MACHINE)
-    _, writes_b, _ = _settle(rows, machine=OTHER_MACHINE)
-    assert writes_a[0]["key"] != writes_b[0]["key"]
-    assert writes_a[0]["key"].split(":")[0] == writes_b[0]["key"].split(":")[0]
+def test_two_machines_write_disjoint_rows(db):
+    _call(db, "m1")
+
+    _, home = _settle(db, machine=MACHINE)
+    db.execute("DELETE FROM token_usage_settled")
+    _, other = _settle(db, machine=OTHER_MACHINE)
+
+    assert home[0]["key"] != other[0]["key"]
 
 
-# ── the promoter ──────────────────────────────────────────────
+def test_nothing_is_settled_without_a_machine_identity(db, monkeypatch):
+    _call(db, "m1")
+    monkeypatch.setattr(tr, "machine_identity", lambda: None)
 
-
-def _promote(rows, *, now=NOW, machine=MACHINE):
-    writes, marks, upsert, mark = _recorder()
-    day = tr.promote_closed_days(
-        now=now, read_rows=lambda: rows, org_of=lambda r: r.get("project"),
-        upsert_by_key=upsert, set_watermark=mark, machine_id=machine,
-    )
-    return day, writes, marks
-
-
-def test_it_settles_yesterday_not_today():
-    """Today is still accruing; a settled row must never need revising."""
-    day, writes, _ = _promote([_session("s1", out=5, turns=1)])
-    assert day == "2026-09-07"
-    assert writes[0]["key"].startswith("2026-09-07:")
-
-
-def test_running_twice_in_a_day_settles_once():
-    rows = [_session("s1", out=5, turns=1)]
-    _, writes, marks = _promote(rows)
-    assert len(writes) == 1
-    rows[0]["usage_flushed"] = json.dumps(marks["s1"])
-    _, writes_again, _ = _promote(rows)
-    assert writes_again == []
-
-
-def test_a_session_already_settled_for_that_day_is_left_alone():
-    row = _session("s1", out=5, turns=1,
-                   flushed={"day": "2026-09-07", "output_tokens": 5, "turns": 1,
-                            "input_tokens": 0, "cache_creation_tokens": 0,
-                            "cache_read_tokens": 0})
-    day, writes, _ = _promote([row])
-    assert day is None and writes == []
-
-
-def test_nothing_is_settled_without_a_machine_identity():
-    """The machine is half the key. Guessing one would let two machines
-    collide on the same row."""
-    day, writes, _ = _promote([_session("s1", out=5, turns=1)], machine=None)
-    assert day is None and writes == []
+    assert tr.promote_closed_days(now=NOW, conn=db, upsert_by_key=None) == []

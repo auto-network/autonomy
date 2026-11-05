@@ -2804,10 +2804,42 @@ def launch_session(
     sessions_dir = run_dir / "sessions"
     sessions_dir.mkdir(parents=True, exist_ok=True)
 
-    # ── Write .session_meta.json (skip for resumed sessions) ──
+    # ── Write .session_meta.json (a resume updates only its account) ──
     # org (canonical, auto-nuupw; the per-org DB routing slug ingest.py
     # reads) and graph_tags come in via `metadata`.
-    if not resume_uuid:
+    if creds is not None and creds.get("harness_token"):
+        # Operator-facing credential pointer for triage: the account id
+        # of the vault record this session launched with (record v16
+        # §10.9). The dashboard joins it to the account's alias.
+        launch_account = creds["harness_token"]
+    elif harness in picked:
+        launch_account = picked[harness].id
+    elif from_dashboard is not None and from_dashboard.get("account_id"):
+        launch_account = from_dashboard["account_id"]
+    else:
+        launch_account = None
+    meta_path = sessions_dir / ".session_meta.json"
+    if resume_uuid:
+        # A resume chooses its account afresh, and the token ledger charges
+        # each call to the account of the launch before it, so the meta file
+        # must name this launch's account (a restart onto auto-network left
+        # it naming gmail, SJC-2 2026-11-05). Everything else stays the
+        # original launch's.
+        try:
+            meta_doc = json.loads(meta_path.read_text())
+        except (OSError, ValueError):
+            meta_doc = None
+        if isinstance(meta_doc, dict) and launch_account:
+            meta_doc["harness_token"] = launch_account
+            # The ledger reads this launch's time from the selection; one
+            # without its own (a carried or environment credential) must not
+            # fall back to the first launch's and overwrite that launch.
+            meta_doc["account_selection"] = {
+                "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                **(_own_selection(selection) if selection is not None else {}),
+            }
+            meta_path.write_text(json.dumps(meta_doc, indent=2))
+    else:
         meta_doc: dict = {
             "type": session_type,
             "container_name": name,
@@ -2826,22 +2858,15 @@ def launch_session(
             # recording the uuid lets a reader find it without a directory walk.
             meta_doc["grok_session_id"] = grok_session_id
             meta_doc["grok_mode"] = grok_profile.mode
-        if creds is not None and creds.get("harness_token"):
-            # Operator-facing credential pointer for triage: the account id
-            # of the vault record this session launched with (record v16
-            # §10.9). The dashboard joins it to the account's alias.
-            meta_doc["harness_token"] = creds["harness_token"]
-        elif harness in picked:
-            meta_doc["harness_token"] = picked[harness].id
-        elif from_dashboard is not None and from_dashboard.get("account_id"):
-            meta_doc["harness_token"] = from_dashboard["account_id"]
+        if launch_account:
+            meta_doc["harness_token"] = launch_account
         if selection is not None:
             # The meta file is mounted into the session: it names only this
             # session's account and reading, never the other accounts.
             meta_doc["account_selection"] = _own_selection(selection)
         if metadata:
             meta_doc.update(metadata)
-        (sessions_dir / ".session_meta.json").write_text(json.dumps(meta_doc, indent=2))
+        meta_path.write_text(json.dumps(meta_doc, indent=2))
 
     if grok_profile is not None:
         # Config carries no secret (env var NAMES only), so writing it before

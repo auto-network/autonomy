@@ -35,15 +35,15 @@ _conn_owner: int | None = None
 _active_path: Path | None = None
 _thread_local = threading.local()
 
-#: The per-session token ledger (auto-pbrhs). Components, not a total: an
-#: input token, a cache write and a cache read are priced an order of
-#: magnitude apart, so a single number could not be turned back into money.
-USAGE_LEDGER_COLUMNS = (
-    "usage_input_tokens",
-    "usage_cache_creation_tokens",
-    "usage_cache_read_tokens",
-    "usage_output_tokens",
-    "usage_turns",
+#: The token ledger's counters (auto-pbrhs), one value per billed model call
+#: in ``token_usage``. Components, not a total: an input token, a cache write
+#: and a cache read are priced an order of magnitude apart, so a single number
+#: could not be turned back into money.
+USAGE_COMPONENTS = (
+    "input_tokens",
+    "cache_creation_tokens",
+    "cache_read_tokens",
+    "output_tokens",
 )
 
 _SCHEMA = """\
@@ -93,24 +93,6 @@ CREATE TABLE IF NOT EXISTS tmux_sessions (
     last_message        TEXT DEFAULT '',
     entry_count         INTEGER DEFAULT 0,
     context_tokens      INTEGER DEFAULT 0,
-    -- Cumulative billed tokens for the session (auto-pbrhs). context_tokens
-    -- above is a GAUGE (how big the context is right now, and it falls on a
-    -- compaction); these are COUNTERS that only rise, summed from each
-    -- assistant turn's own usage block, which is why a compaction cannot
-    -- corrupt them. Kept as components, not one total, because their prices
-    -- differ by an order of magnitude.
-    usage_input_tokens          INTEGER DEFAULT 0,
-    usage_cache_creation_tokens INTEGER DEFAULT 0,
-    usage_cache_read_tokens     INTEGER DEFAULT 0,
-    usage_output_tokens         INTEGER DEFAULT 0,
-    usage_turns                 INTEGER DEFAULT 0,
-    -- How much of the counters above has already been settled into a
-    -- dashboard.tokens.rollup row, and for which day. The difference is what
-    -- the next settled day owes, which is what lets a session spanning several
-    -- days be attributed to each of them rather than to whichever day it ends
-    -- on. JSON because it is one opaque bookkeeping snapshot written whole,
-    -- never queried by component.
-    usage_flushed       TEXT,
     label               TEXT DEFAULT '',
     topics              TEXT DEFAULT '[]',
     role                TEXT DEFAULT '',
@@ -166,6 +148,56 @@ CREATE TABLE IF NOT EXISTS turn_corrections (
 -- disagrees with what's stored here. 'sealed' rows (dead + unchanged)
 -- are skipped by routine sweeps entirely; --force or the weekly deep
 -- integrity pass are the only things that re-touch them.
+-- The token ledger (auto-pbrhs): one row per billed model call, keyed by
+-- the call's own identity (Claude's message id; for Codex the transcript and
+-- its running total), so reading a transcript twice -- a restart replays it
+-- from byte zero, and Claude Code writes one line per content block, each
+-- repeating the message's usage -- records the call once. Session counters
+-- summed per line counted one session nine times over (SJC-2, 2026-11-05).
+-- account and org are what the session ran under when the call was read.
+-- kind 'limit' rows carry no tokens: the provider refused the call for
+-- usage (HTTP 429), and detail holds its message.
+CREATE TABLE IF NOT EXISTS token_usage (
+    event_key             TEXT PRIMARY KEY,
+    tmux_name             TEXT NOT NULL,
+    at                    REAL NOT NULL,
+    kind                  TEXT NOT NULL DEFAULT 'usage',
+    harness               TEXT,
+    account               TEXT,
+    org                   TEXT,
+    model                 TEXT,
+    input_tokens          INTEGER NOT NULL DEFAULT 0,
+    cache_creation_tokens INTEGER NOT NULL DEFAULT 0,
+    cache_read_tokens     INTEGER NOT NULL DEFAULT 0,
+    output_tokens         INTEGER NOT NULL DEFAULT 0,
+    detail                TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_token_usage_at ON token_usage(at);
+CREATE INDEX IF NOT EXISTS idx_token_usage_session ON token_usage(tmux_name, at);
+
+-- Every launch's account, from the moment it was chosen: a restart chooses
+-- again, so one session can spend on several accounts over its life.
+CREATE TABLE IF NOT EXISTS session_accounts (
+    tmux_name TEXT NOT NULL,
+    since     REAL NOT NULL,
+    account   TEXT NOT NULL,
+    PRIMARY KEY (tmux_name, since)
+);
+
+-- Read position of each transcript file the token ledger sweeps.
+CREATE TABLE IF NOT EXISTS token_usage_files (
+    path      TEXT PRIMARY KEY,
+    tmux_name TEXT NOT NULL,
+    offset    INTEGER NOT NULL DEFAULT 0
+);
+
+-- What tokens_rollup last wrote for each closed day: the digest of its entries.
+-- A day is rewritten into the replicated Settings row only when it changes.
+CREATE TABLE IF NOT EXISTS token_usage_settled (
+    day    TEXT PRIMARY KEY,
+    digest TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS ingest_manifest (
     file_path      TEXT PRIMARY KEY,
     size           INTEGER NOT NULL DEFAULT 0,
@@ -510,27 +542,12 @@ def init_db(db_path: Path | None = None) -> None:
             "ALTER TABLE tmux_sessions ADD COLUMN link_seq INTEGER NOT NULL DEFAULT 0"
         )
         _conn.commit()
-    # Migrate: per-session token ledger (auto-pbrhs). Additive counters
-    # written by the drain pass under the same path/generation/offset CAS
-    # that guards entry_count, so a re-read of already-drained bytes cannot
-    # double-count them.
-    try:
-        _conn.execute("SELECT usage_input_tokens FROM tmux_sessions LIMIT 0")
-    except sqlite3.OperationalError:
-        for column in (
-            "usage_input_tokens", "usage_cache_creation_tokens",
-            "usage_cache_read_tokens", "usage_output_tokens", "usage_turns",
-        ):
-            _conn.execute(
-                f"ALTER TABLE tmux_sessions ADD COLUMN {column} INTEGER DEFAULT 0"
-            )
-        _conn.commit()
-    # Migrate: token-ledger settlement watermark (auto-pbrhs / rollup).
-    try:
-        _conn.execute("SELECT usage_flushed FROM tmux_sessions LIMIT 0")
-    except sqlite3.OperationalError:
-        _conn.execute("ALTER TABLE tmux_sessions ADD COLUMN usage_flushed TEXT")
-        _conn.commit()
+    # The per-session token counters (usage_input_tokens .. usage_turns) and
+    # their settlement watermark (usage_flushed) are replaced by the
+    # token_usage table and nothing reads or writes them. They stay in
+    # existing databases until every machine runs this code: during a hot
+    # reload the previous worker still serves, and its drain acks write those
+    # columns, so dropping them here would fail its writes for the overlap.
     # Migrate: the tmux server socket a session's pane lives on
     # (tools.dashboard.tmux_route). NULL = not yet known; resolved by probing.
     try:
@@ -1307,7 +1324,6 @@ def persist_tail_state(
     last_activity: float | None = None,
     last_message: str | None = None,
     entry_count_add: int = 0,
-    usage_add: dict[str, int] | None = None,
     context_tokens: int | None = None,
     model: str | None = None,
     harness_state_patch: str | None = None,
@@ -1337,26 +1353,12 @@ def persist_tail_state(
     reason. Lifecycle columns are deliberately absent from this statement —
     ``state``/``startup_state`` belong exclusively to STATE_AUTHORITY.
 
-    ``usage_add`` (auto-pbrhs) carries the same shape of increment for the
-    token ledger: the tokens this window's own lines billed, keyed by
-    :data:`USAGE_LEDGER_COLUMNS`. It rides in this statement deliberately —
-    the offset CAS above is exactly what makes the ledger idempotent, since
-    an ack for bytes that were already drained is dropped whole rather than
-    adding them twice. Unknown keys are refused rather than silently
-    dropped, so a typo cannot quietly stop counting.
 
     Returns True iff the row accepted the write.
     """
     conn = get_conn()
     parts = ["file_offset=?", "entry_count=COALESCE(entry_count,0)+?"]
     vals: list[Any] = [file_offset, entry_count_add]
-    for column, amount in sorted((usage_add or {}).items()):
-        if column not in USAGE_LEDGER_COLUMNS:
-            raise ValueError(f"persist_tail_state: unknown usage column {column!r}")
-        if not amount:
-            continue
-        parts.append(f"{column}=COALESCE({column},0)+?")
-        vals.append(int(amount))
     if last_activity is not None:
         # Monotonic (auto-7263s): callers pass a transcript file's mtime, and
         # resuming an idle session replays its OLD transcript — whose mtime
@@ -1396,29 +1398,52 @@ def persist_tail_state(
     return cur.rowcount > 0
 
 
-def get_sessions_for_settlement() -> list[dict[str, Any]]:
-    """Every session row carrying token counters, live or ended.
+_USAGE_EVENT_COLUMNS = (
+    "event_key", "tmux_name", "at", "kind", "harness", "account", "org",
+    "model", *USAGE_COMPONENTS, "detail",
+)
 
-    Ended sessions keep their row, and an ended session's final tokens still
-    have to be settled, so this deliberately does not filter on ``is_live``.
+
+def _insert_usage_events(conn: sqlite3.Connection, events: list[dict[str, Any]]) -> None:
+    """Record billed calls once each. A key already present keeps the larger
+    of each component: Claude Code repeats a message's usage on every content
+    block's line, and a block written mid-stream can carry a partial count."""
+    cols = ", ".join(_USAGE_EVENT_COLUMNS)
+    marks = ", ".join("?" for _ in _USAGE_EVENT_COLUMNS)
+    keep_max = ", ".join(f"{c}=MAX({c}, excluded.{c})" for c in USAGE_COMPONENTS)
+    conn.executemany(
+        f"INSERT INTO token_usage ({cols}) VALUES ({marks}) "
+        f"ON CONFLICT(event_key) DO UPDATE SET {keep_max}",
+        [tuple(int(e.get(c) or 0) if c in USAGE_COMPONENTS else e.get(c)
+               for c in _USAGE_EVENT_COLUMNS)
+         for e in [{"kind": "usage", **e} for e in events]],
+    )
+
+
+def note_session_account(tmux_name: str, account: str, *, since: float) -> None:
+    """Record the account a session (re)launched with, from *since* on.
+
+    The row's ``harness_token`` is the current account; ``session_accounts``
+    keeps every launch's, because a restart can change it and the token
+    ledger charges each call to the account of the launch before it.
     """
     conn = get_conn()
-    cols = ", ".join(USAGE_LEDGER_COLUMNS)
-    rows = conn.execute(
-        f"SELECT tmux_name, harness, harness_token, model, project, type, "
-        f"usage_flushed, {cols} FROM tmux_sessions "
-        f"WHERE COALESCE(usage_turns,0) > 0"
-    ).fetchall()
-    return [dict(r) for r in rows]
-
-
-def set_usage_watermark(tmux_name: str, watermark: str) -> None:
-    """Record how much of a session's ledger has been settled."""
-    conn = get_conn()
     conn.execute(
-        "UPDATE tmux_sessions SET usage_flushed=? WHERE tmux_name=?",
-        (watermark, tmux_name),
+        "INSERT INTO session_accounts (tmux_name, since, account) VALUES (?, ?, ?) "
+        "ON CONFLICT(tmux_name, since) DO UPDATE SET account = excluded.account",
+        (tmux_name, since, account),
     )
+    conn.execute("UPDATE tmux_sessions SET harness_token=? WHERE tmux_name=?",
+                 (account, tmux_name))
+    conn.commit()
+
+
+def record_usage_events(events: list[dict[str, Any]]) -> None:
+    """Record billed calls outside a drain ack (handover segments, backfill)."""
+    if not events:
+        return
+    conn = get_conn()
+    _insert_usage_events(conn, events)
     conn.commit()
 
 
@@ -1692,7 +1717,7 @@ _OVERLAY_COLUMNS = (
     "label", "role", "entry_count", "context_tokens", "bead_id",
     "harness", "model", "harness_token", "disk_bytes", "disk_detail",
     "last_activity", "ended_at", "created_at", "type", "project",
-) + USAGE_LEDGER_COLUMNS
+)
 
 
 def get_sessions_overlay() -> list[dict]:

@@ -17,7 +17,7 @@ from unittest.mock import AsyncMock
 from tools.dashboard.session_harness import (
     GROK_HARNESS,
     classify_grok_transcript,
-    extract_grok_usage_delta,
+    extract_grok_usage_event,
     get_session_harness,
     is_grok_sidecar,
     is_grok_transcript,
@@ -240,16 +240,18 @@ def test_non_update_lines_are_ignored():
 # ── extractors ─────────────────────────────────────────────────────────
 
 
-def test_usage_delta_subtracts_cache_from_full_input():
+def test_usage_event_subtracts_cache_from_full_input():
     turn = json.loads(_fixture_lines()[-1])
-    delta = extract_grok_usage_delta(turn)
-    assert delta == {
-        "usage_input_tokens": 27557 - 13824,
-        "usage_cache_creation_tokens": 0,
-        "usage_cache_read_tokens": 13824,
-        "usage_output_tokens": 209,
+    event = extract_grok_usage_event(turn)
+    assert event == {
+        "kind": "usage", "key": "01a0c7a2-98ab-70d1-9905-1dcb9489fc45-58",
+        "at": 1790055722.041, "model": None,
+        "input_tokens": 27557 - 13824,
+        "cache_creation_tokens": 0,
+        "cache_read_tokens": 13824,
+        "output_tokens": 209,
     }
-    assert GROK_HARNESS.extract_usage_delta(json.loads(_fixture_lines()[0])) is None
+    assert GROK_HARNESS.extract_usage_event(json.loads(_fixture_lines()[0])) is None
 
 
 def test_model_context_and_preview_extraction():

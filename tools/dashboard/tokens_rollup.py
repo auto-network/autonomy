@@ -1,10 +1,8 @@
 """The durable half of the token ledger: one settled row per day per machine.
 
-``tmux_sessions.usage_*`` (auto-pbrhs) counts what each session billed, but it
-is a node-local operational store that nothing replicates, and its counters are
-cumulative per SESSION with no date dimension -- a session running across three
-days holds one number. This module is what turns that into a durable, fleet-
-visible record of spend per day.
+``token_usage`` (auto-pbrhs) records each billed call on this machine, but it is
+a node-local operational store that nothing replicates. This module turns it
+into a durable, fleet-visible record of spend per day.
 
 The split is deliberate and was settled with the operator (design
 graph://d6744fce-929, correction comment 535785ea-d7a):
@@ -12,15 +10,19 @@ graph://d6744fce-929, correction comment 535785ea-d7a):
 * The live counter stays local and unsynchronised. It is written on every drain
   acknowledgement, several times a minute per session, and Settings is not a
   write-hot store.
-* A day is promoted into Settings exactly ONCE, when it closes and can no
-  longer change. Fleet-wide that is one small write per machine per day.
+* A day is promoted into Settings when it closes, and again only if its
+  totals change afterwards -- a backfill, or a session whose transcript was
+  read late. Each write is the whole day recomputed from the calls, so a
+  rewrite corrects the row and can never replace it with a part of the day.
+  (The counter-and-watermark settler this replaces rewrote a day with only the
+  sessions that turned up after its first write: 65 of 99 rows, 2026-11-05.)
 
-Promoting on close rather than on a timer is the whole point. ``personal.db``
+Promoting on close rather than on a timer is the point. ``personal.db``
 replicates across the operator's fleet, and
 ``tools/graph/schemas/fleet_sync_telemetry.py`` rejects the alternative in as
 many words: a high-frequency row in the personal store "would turn observation
 into more replicated work and create a feedback loop". A settled row is written
-once and never touched again, which is also the discipline
+when its day closes and touched again only to correct it, the discipline
 ``tools/network/accounting/rollups.py`` enforces for its own tiers.
 
 Each machine writes only its own rows, so there is no merge and no lost update:
@@ -28,7 +30,8 @@ the machine is part of the key, and a reader sums across machines.
 """
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timezone
+import hashlib
 import json
 import logging
 from typing import Any, Callable
@@ -54,8 +57,8 @@ TOKENS_ROLLUP_SCHEMA_REVISION = 1
 #: back a fleet-wide view at all.
 TOKENS_ROLLUP_ORG = "personal"
 
-#: The counters carried per entry, matching ``dashboard_db.USAGE_LEDGER_COLUMNS``
-#: minus the column prefix. Components rather than one total: an input token, a
+#: The counters carried per entry: ``dashboard_db.USAGE_COMPONENTS`` plus
+#: ``turns``, the number of billed calls. Components rather than one total: an input token, a
 #: cache write and a cache read are priced an order of magnitude apart, so a
 #: single number could not be turned back into money.
 ENTRY_COUNTERS = (
@@ -66,9 +69,9 @@ ENTRY_COUNTERS = (
     "turns",
 )
 
-#: Sessions whose launch recorded no credential. They are counted honestly
+#: Calls from sessions whose launch recorded no credential. They are counted
 #: under their own bucket rather than attributed to an account that may not
-#: have served them (bead auto-7fm71 is the missing attribution itself).
+#: have served them.
 UNATTRIBUTED_ACCOUNT = "unattributed"
 
 
@@ -174,74 +177,35 @@ def day_of(moment: datetime) -> str:
     return moment.astimezone(timezone.utc).strftime("%Y-%m-%d")
 
 
-def previous_day(day: str) -> str:
-    return (date.fromisoformat(day) - timedelta(days=1)).isoformat()
-
-
-def _counter_delta(row: dict[str, Any], watermark: dict[str, Any]) -> dict[str, int]:
-    """Tokens this session billed since it was last settled.
-
-    Cumulative minus watermark. A negative difference means the row was reset
-    beneath us (a rebuilt database, a re-registered session); clamp to zero
-    rather than subtracting spend that was really incurred.
-    """
-    delta: dict[str, int] = {}
-    for name in ENTRY_COUNTERS:
-        current = int(row.get(f"usage_{name}") or 0)
-        already = int(watermark.get(name) or 0)
-        delta[name] = max(0, current - already)
-    return delta
-
-
-def read_watermark(row: dict[str, Any]) -> dict[str, Any]:
-    raw = row.get("usage_flushed")
-    if not raw:
-        return {}
-    try:
-        parsed = json.loads(raw)
-    except (TypeError, ValueError):
-        return {}
-    return parsed if isinstance(parsed, dict) else {}
-
-
-def watermark_for(row: dict[str, Any], day: str) -> str:
-    """The watermark to store after settling ``day`` for this session."""
-    return json.dumps(
-        {"day": day, **{name: int(row.get(f"usage_{name}") or 0)
-                        for name in ENTRY_COUNTERS}},
-        sort_keys=True,
-    )
-
-
-def build_entries(
-    rows: list[dict[str, Any]],
-    *,
-    org_of: Callable[[dict[str, Any]], str],
-) -> list[dict[str, Any]]:
-    """Aggregate per-session deltas into one record per org/account/model.
-
-    A session contributes only what it billed since it was last settled, so a
-    session that spans several days is attributed to each of them in turn
-    rather than landing entirely on the day it happens to end.
-    """
-    buckets: dict[tuple[str, str, str], dict[str, Any]] = {}
-    for row in rows:
-        delta = _counter_delta(row, read_watermark(row))
-        if not any(delta.values()):
-            continue
-        bucket_key = (
-            org_of(row) or "unknown",
-            str(row.get("harness_token") or UNATTRIBUTED_ACCOUNT),
-            str(row.get("model") or "unknown"),
-        )
-        entry = buckets.setdefault(bucket_key, {
-            "org": bucket_key[0], "account": bucket_key[1], "model": bucket_key[2],
-            **dict.fromkeys(ENTRY_COUNTERS, 0), "sessions": 0,
+def closed_day_entries(today: str, *, conn: Any) -> dict[str, list[dict[str, Any]]]:
+    """Every closed UTC day's entries from ``token_usage``: one record per
+    (organization, account, model), in a stable order."""
+    rows = conn.execute(
+        "SELECT date(at, 'unixepoch') AS day,"
+        "       COALESCE(org, 'unknown') AS org,"
+        "       COALESCE(NULLIF(account, ''), ?) AS account,"
+        "       COALESCE(NULLIF(model, ''), 'unknown') AS model,"
+        "       SUM(input_tokens), SUM(cache_creation_tokens),"
+        "       SUM(cache_read_tokens), SUM(output_tokens),"
+        "       COUNT(*), COUNT(DISTINCT tmux_name)"
+        "  FROM token_usage"
+        " WHERE kind = 'usage' AND at < strftime('%s', ?)"
+        " GROUP BY 1, 2, 3, 4 ORDER BY 1, 2, 3, 4",
+        (UNATTRIBUTED_ACCOUNT, today),
+    ).fetchall()
+    days: dict[str, list[dict[str, Any]]] = {}
+    for day, org, account, model, inp, cw, cr, out, turns, sessions in rows:
+        days.setdefault(day, []).append({
+            "org": org, "account": account, "model": model,
+            "input_tokens": int(inp), "cache_creation_tokens": int(cw),
+            "cache_read_tokens": int(cr), "output_tokens": int(out),
+            "turns": int(turns), "sessions": int(sessions),
         })
-        for name in ENTRY_COUNTERS:
-            entry[name] += delta[name]
-        entry["sessions"] += 1
-    return [buckets[k] for k in sorted(buckets)]
+    return days
+
+
+def _digest(entries: list[dict[str, Any]]) -> str:
+    return hashlib.sha256(json.dumps(entries, sort_keys=True).encode()).hexdigest()
 
 
 def machine_identity() -> str | None:
@@ -260,71 +224,19 @@ def machine_identity() -> str | None:
         return None
 
 
-def settle_day(
-    day: str,
-    *,
-    rows: list[dict[str, Any]],
-    machine_id: str,
-    now: datetime,
-    org_of: Callable[[dict[str, Any]], str],
-    upsert_by_key: Callable[..., Any],
-    set_watermark: Callable[[str, str], None],
-) -> dict[str, Any] | None:
-    """Write one settled day for this machine and advance the watermarks.
-
-    Returns the payload written, or None when the day billed nothing at all,
-    in which case no row is created: an absent row and a row of zeroes say the
-    same thing, and only one of them costs a replicated write.
-
-    The watermarks advance only after the row is accepted. A failed write
-    therefore settles nothing, and the next attempt re-sends the same day
-    rather than losing it.
-    """
-    entries = build_entries(rows, org_of=org_of)
-    if not entries:
-        return None
-    payload = {
-        "flushed_at": now.astimezone(timezone.utc).replace(
-            microsecond=0,
-        ).isoformat().replace("+00:00", "Z"),
-        "entries": entries,
-    }
-    upsert_by_key(
-        TOKENS_ROLLUP_SET_ID,
-        TOKENS_ROLLUP_SCHEMA_REVISION,
-        make_rollup_key(day, machine_id),
-        payload,
-        org=TOKENS_ROLLUP_ORG,
-        state="raw",
-    )
-    for row in rows:
-        set_watermark(str(row.get("tmux_name") or ""), watermark_for(row, day))
-    logger.info(
-        # Ellipsis on purpose: the KEY carries the full 64-hex id, and a bare
-        # 12-char prefix here reads like a different value to anyone comparing
-        # the log against the row by eye.
-        "tokens rollup: settled %s for machine %s… (%d entries, %d sessions)",
-        day, machine_id[:12], len(entries),
-        sum(int(e.get("sessions") or 0) for e in entries),
-    )
-    return payload
-
-
 def promote_closed_days(
     *,
     now: datetime | None = None,
-    read_rows: Callable[[], list[dict[str, Any]]] | None = None,
-    org_of: Callable[[dict[str, Any]], str] | None = None,
+    conn: Any = None,
     upsert_by_key: Callable[..., Any] | None = None,
-    set_watermark: Callable[[str, str], None] | None = None,
     machine_id: str | None = None,
-) -> str | None:
-    """Settle yesterday, once, if it has not been settled already.
+) -> list[str]:
+    """Write each closed day whose totals differ from what was last written.
 
-    Only a CLOSED day is written, so a row never has to be revised: today is
-    still accruing and is served from the local counters instead. Every
-    session carries the day it was last settled for, so a second run on the
-    same day is a no-op rather than a double count.
+    The digest of what was written is kept locally (``token_usage_settled``),
+    so an unchanged day costs a comparison, not a replicated write. A digest
+    is stored only after its row is accepted: a failed write is re-sent next
+    tick. Returns the days written.
 
     Deliberately not gated on operator idleness -- a day must settle whether
     or not anyone is watching -- and deliberately not gated on the Fleet
@@ -335,47 +247,45 @@ def promote_closed_days(
     machine_id = machine_id or machine_identity()
     if not machine_id:
         logger.debug("tokens rollup: no machine identity yet; nothing settled")
-        return None
-    read_rows = read_rows or _default_read_rows
+        return []
+    if conn is None:
+        from tools.dashboard.dao import dashboard_db
+        conn = dashboard_db.get_conn()
     upsert_by_key = upsert_by_key or _default_upsert
-    set_watermark = set_watermark or _default_set_watermark
-    if org_of is None:
-        from tools.dashboard.org_identity import session_org_slug
-        org_of = session_org_slug
-
-    day = previous_day(day_of(now))
-    # A row is pending when its last settled day is earlier than the day we
-    # are closing. An empty watermark sorts before every date, so a session
-    # that has never been settled is included.
-    pending = [
-        row for row in read_rows()
-        if str(read_watermark(row).get("day") or "") < day
-    ]
-    if not pending:
-        return None
-    written = settle_day(
-        day, rows=pending, machine_id=machine_id, now=now,
-        org_of=org_of, upsert_by_key=upsert_by_key, set_watermark=set_watermark,
-    )
-    if written is None:
-        # Nothing billed, but the watermarks still advance so the same rows
-        # are not re-examined every tick for the rest of the machine's life.
-        for row in pending:
-            set_watermark(str(row.get("tmux_name") or ""), watermark_for(row, day))
-    return day
-
-
-def _default_read_rows() -> list[dict[str, Any]]:
-    from tools.dashboard.dao import dashboard_db
-    return dashboard_db.get_sessions_for_settlement()
-
-
-def _default_set_watermark(tmux_name: str, watermark: str) -> None:
-    from tools.dashboard.dao import dashboard_db
-    dashboard_db.set_usage_watermark(tmux_name, watermark)
+    settled = dict(conn.execute("SELECT day, digest FROM token_usage_settled"))
+    flushed_at = now.astimezone(timezone.utc).replace(
+        microsecond=0).isoformat().replace("+00:00", "Z")
+    written: list[str] = []
+    for day, entries in closed_day_entries(day_of(now), conn=conn).items():
+        digest = _digest(entries)
+        if settled.get(day) == digest:
+            continue
+        upsert_by_key(
+            TOKENS_ROLLUP_SET_ID,
+            TOKENS_ROLLUP_SCHEMA_REVISION,
+            make_rollup_key(day, machine_id),
+            {"flushed_at": flushed_at, "entries": entries},
+            org=TOKENS_ROLLUP_ORG,
+            state="raw",
+        )
+        conn.execute(
+            "INSERT INTO token_usage_settled (day, digest) VALUES (?, ?) "
+            "ON CONFLICT(day) DO UPDATE SET digest = excluded.digest",
+            (day, digest),
+        )
+        conn.commit()
+        written.append(day)
+        logger.info(
+            # Ellipsis on purpose: the KEY carries the full 64-hex id, and a bare
+            # 12-char prefix here reads like a different value to anyone comparing
+            # the log against the row by eye.
+            "tokens rollup: settled %s for machine %s… (%d entries, %d calls)",
+            day, machine_id[:12], len(entries),
+            sum(int(e.get("turns") or 0) for e in entries),
+        )
+    return written
 
 
 def _default_upsert(*args: Any, **kwargs: Any) -> Any:
     from tools.graph import ops as graph_ops
     return graph_ops.upsert_by_key(*args, **kwargs)
-

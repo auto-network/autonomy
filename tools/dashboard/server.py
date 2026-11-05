@@ -18457,31 +18457,38 @@ def _fetch_claude_usage_probe(setup_token: str) -> tuple[int, dict[str, str]]:
     return status_code, headers
 
 
-#: How often the settler looks for a closed day. It writes at most one row
-#: per machine per day, so this only decides how soon after midnight
-#: yesterday appears -- not how much work is done.
+#: How often the token ledger reads new transcript bytes (tools.dashboard.
+#: token_ledger). It reads only what was appended since the last pass.
+_TOKEN_LEDGER_SWEEP_INTERVAL = 60.0
+
+#: How often the settler compares closed days with what it last wrote. It
+#: writes only a day whose totals changed, so this decides how soon after
+#: midnight yesterday appears -- not how much work is done.
 _TOKENS_ROLLUP_POLL_INTERVAL = 1800.0
 
 
 async def _tokens_rollup_poller() -> None:
-    """Settle each closed day of token spend into Settings, once.
+    """Keep the token ledger current and settle closed days into Settings.
 
-    Not gated on operator idleness: a day has to settle whether or not anyone
-    is watching, and it costs one small write. Not gated on the Fleet
-    singular-ownership check either, which is the opposite of the Claude probe
-    right above -- every machine settles its OWN rows, keyed by its own
-    machine id, so a gate here would silently discard every other machine's
-    spend rather than deduplicate anything.
+    Not gated on operator idleness: spend has to be recorded whether or not
+    anyone is watching. Not gated on the Fleet singular-ownership check
+    either, which is the opposite of the Claude probe right above -- every
+    machine records and settles its OWN sessions, keyed by its own machine
+    id, so a gate here would silently discard every other machine's spend.
     """
-    from tools.dashboard import tokens_rollup
+    from tools.dashboard import token_ledger, tokens_rollup
+    last_settle = 0.0
     while True:
         try:
-            await asyncio.to_thread(tokens_rollup.promote_closed_days)
+            await asyncio.to_thread(token_ledger.sweep)
+            if time.monotonic() - last_settle >= _TOKENS_ROLLUP_POLL_INTERVAL:
+                await asyncio.to_thread(tokens_rollup.promote_closed_days)
+                last_settle = time.monotonic()
         except asyncio.CancelledError:
             raise
         except Exception:
             logger.exception("tokens rollup poller tick failed")
-        await asyncio.sleep(_TOKENS_ROLLUP_POLL_INTERVAL)
+        await asyncio.sleep(_TOKEN_LEDGER_SWEEP_INTERVAL)
 
 
 async def _harness_usage_poller() -> None:
