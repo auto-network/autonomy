@@ -1332,7 +1332,14 @@ def prepare_session_mounts(
                     "prepare_session_mounts: progress_callback raised — swallowing",
                     exc_info=True,
                 )
-    _apply_workspace_mount_settings(workspace, mounts)
+    # The machine keeps current the shared folders of every workspace that
+    # has run here (graph://0fba493b-78d rule 8); record that this one has.
+    from tools.network.shared_folders.keep import record_workspace_run
+    record_workspace_run(
+        getattr(workspace, "graph_project", None) or "",
+        getattr(workspace, "workspace_id", None) or getattr(workspace, "id", None) or "",
+    )
+    _apply_workspace_mount_settings(workspace, mounts, session_name=session_name)
     # Explicit live-host-root opt-in (auto-j3oj3): a workspace that stated a
     # reason gets the LIVE platform checkout — data/ included — read-only at
     # the platform path, overriding the launcher's snapshot default. A repo
@@ -1617,6 +1624,53 @@ class VolumeMountReadinessIssue:
     help: str = ""
 
 
+#: The host-setup step that makes shared-folder working paths propagate.
+SHARED_FOLDER_PROPAGATION_FIX = (
+    "mount --bind {root} {root} && mount --make-rshared {root}"
+)
+
+
+def _check_shared_folder_propagation(*, key: str, typed):
+    """An advisory when the shared-folders store's mount, in the Docker
+    daemon's frame, is neither shared nor slave: sessions still launch and
+    read the folder, but a working copy mounted at lease time would not
+    appear in a running one. Silent when the probe cannot run (nothing is
+    known) or the mount propagates."""
+    from tools.network.shared_folders import paths as folder_paths
+
+    try:
+        root = folder_paths.store_root()
+        root.mkdir(parents=True, exist_ok=True)
+        daemon_root = _daemon_frame_source(root)
+        if not daemon_root:
+            return ()
+        from agents.session_launcher import daemon_propagating_cached
+        found = daemon_propagating_cached([daemon_root])
+    except Exception:
+        logger.debug("shared-folder propagation check failed", exc_info=True)
+        return ()
+    if found is None or daemon_root in found:
+        return ()
+    fix = SHARED_FOLDER_PROPAGATION_FIX.format(root=daemon_root)
+    return (VolumeMountReadinessIssue(
+        "shared_folder_not_propagating",
+        f"shared folder {typed.shared_folder}: {daemon_root} is not a shared "
+        f"mount on the Docker host, so a lease's working copy cannot appear "
+        f"in a running session (reading is unaffected). Fix on the host, once "
+        f"per boot: {fix}",
+        "shared_folder",
+        key,
+        f"mount propagation of {daemon_root} in the Docker daemon's frame",
+        "advisory",
+        frame="platform-host",
+        remediation_id="",
+        remediation_params={},
+        name=typed.name or "",
+        description=typed.description or "",
+        help=typed.help or "",
+    ),)
+
+
 def _check_machine_located_mount_readiness(*, key: str, typed, org: str):
     """Findings for a machine-located mount, on THIS machine's terms.
 
@@ -1719,6 +1773,13 @@ def check_org_mount_readiness(*, key: str, payload: dict, org: str):
             description=typed.description or "",
             help=typed.help or "",
         ),)
+    if typed.shared_folder is not None:
+        # The machine's copy is created at launch and filled by the folder
+        # service; launch never waits for it, so there is nothing to provision
+        # and nothing blocking. Its sync status is the folder service's. The
+        # one thing to check is the host: a lease's working copy reaches a
+        # running session only through mount propagation.
+        return _check_shared_folder_propagation(key=key, typed=typed)
     if typed.subpath is None:
         return _check_machine_located_mount_readiness(key=key, typed=typed, org=org)
     subject = f"orgs/{org}/{typed.subpath}"
@@ -1795,7 +1856,7 @@ def check_org_mount_readiness(*, key: str, payload: dict, org: str):
 
 
 def _apply_workspace_mount_settings(
-    workspace: WorkspaceV1, mounts: dict[str, str],
+    workspace: WorkspaceV1, mounts: dict[str, str], *, session_name: str | None = None,
 ) -> None:
     """Extend *mounts* with ``autonomy.workspace.mount#3`` mounts, dispatched
     by which source form the payload carries:
@@ -1826,6 +1887,15 @@ def _apply_workspace_mount_settings(
                 "without it on this machine", org, key, _machine_label(pinned),
                 pinned[:12],
             )
+            continue
+        if getattr(payload, "shared_folder", None) is not None:
+            if not org:
+                raise WorkspaceMountInvalidError(
+                    mount_key=key,
+                    reason="workspace has no org (graph_project) to own a "
+                           "shared folder",
+                )
+            _apply_shared_folder_mount(key, payload, org, session_name, mounts)
             continue
         if payload.subpath is not None:
             # Guarded path. Org identity and node topology are needed only here.
@@ -1916,6 +1986,69 @@ def _apply_workspace_mount_settings(
             mounts[source] = mount_plan.BindRefuseMissing(
                 f"{payload.container_path}:{payload.mode}"
             )
+
+
+def _apply_shared_folder_mount(key: str, payload, org: str,
+                               session_name: str | None, mounts: dict) -> None:
+    """Mount an organization-shared folder (graph://0fba493b-78d v6,
+    "Into sessions" and component 4, Docker).
+
+    The READ path is the machine's one copy, bound read-only. Launch never
+    waits for it: a folder not yet joined here is an empty directory until
+    the folder service fills it, and it fills in place (files are renamed
+    into this directory, which keeps its inode) so the bind sees it.
+
+    The WORKING path is an empty per-session directory bound with receive-
+    only propagation beside the read path. Docker cannot add a mount to a
+    running container, so it exists from launch; when this session takes
+    the folder's lease the host mounts the working copy on that directory
+    and it appears inside without a restart. It stays empty otherwise.
+
+    Both sources are platform paths in the node's frame (the
+    ``shared_folders`` volume store), so they are created here and mapped
+    to the daemon's frame by the mount plan like every other NODE mount.
+    The working directory is emitted as a strict bind from its daemon-frame
+    path so its ``rslave`` propagation survives (mount_plan keeps it only
+    where the daemon finds the source's mount shared or slave).
+    """
+    from tools.network.shared_folders import paths as folder_paths
+
+    folder = payload.shared_folder
+    read_src = folder_paths.read_path(org, folder)
+    read_src.mkdir(parents=True, exist_ok=True)
+    mounts[str(read_src)] = f"{payload.container_path}:ro"
+    if not session_name:
+        return
+    work_src = folder_paths.session_work_path(org, folder, session_name)
+    work_src.mkdir(parents=True, exist_ok=True)
+    daemon_src = _daemon_frame_source(work_src)
+    if daemon_src is None:
+        logger.warning(
+            "workspace: shared folder %s: no daemon-frame path for %s; the "
+            "session launches without a working path", key, work_src)
+        return
+    mounts[daemon_src] = mount_plan.SharedFolderWorkBind(
+        f"{folder_paths.working_container_path(payload.container_path)}:rw"
+    )
+
+
+def _daemon_frame_source(node_path: Path) -> str | None:
+    """*node_path* as the docker daemon sees it: itself on a host-process
+    node, else through the node mount (bind or volume) that contains it."""
+    topo = mount_plan.discover_topology()
+    if topo.is_host_process:
+        return str(node_path)
+    resolved = mount_plan.resolve(
+        mount_plan.mount_spec(str(node_path), "/probe"), topo)
+    if resolved is None:
+        return None
+    if resolved.host_source:
+        return resolved.host_source
+    if resolved.volume:
+        host = mount_plan._volume_host_source(topo, resolved.volume)
+        if host:
+            return os.path.join(host, resolved.subpath or "")
+    return None
 
 
 # ── Session teardown ──────────────────────────────────────────────

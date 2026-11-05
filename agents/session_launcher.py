@@ -2497,9 +2497,54 @@ def _daemon_propagating(plan, topo) -> set:
     propagation mode does not change between launches, so a probe answer is
     kept in :data:`PROPAGATION_CACHE_FILE` until the host reboots."""
     from agents.mount_plan import propagation_sources
-    from agents import secret_ramfs
 
     sources = propagation_sources(plan, topo)
+    if not sources:
+        return set()
+    found = daemon_propagating_cached(sources)
+    if found is None:
+        # Visible, so a lost NFS live-remount pickup has a findable cause.
+        logger.warning(
+            "propagation probe unavailable; binding %d workspace source(s) "
+            "without rslave: %s", len(sources), ", ".join(sources),
+        )
+        return set()
+    return found
+
+
+def _warn_shared_folder_work_private(plan, topo, propagating) -> None:
+    """Say so when a shared folder's working directory will bind private:
+    the session launches, but a lease taken later cannot appear inside it."""
+    from agents.mount_plan import SharedFolderWorkBind, resolve
+
+    for spec in plan.specs():
+        if not isinstance(spec.container_spec, SharedFolderWorkBind):
+            continue
+        resolved = resolve(spec, topo)
+        source = resolved.host_source if resolved is not None else None
+        if source and source not in propagating:
+            from agents.workspace_manager import SHARED_FOLDER_PROPAGATION_FIX
+            message = (
+                f"shared folder working path {spec.dest} binds private: its "
+                f"source {source} is not on a shared or slave mount on the "
+                f"Docker host, so a lease taken in this session cannot appear "
+                f"in it. Fix (host setup, once per boot): "
+                + SHARED_FOLDER_PROPAGATION_FIX.format(
+                    # <store>/<org>/<folder>/work/<session>: the store root.
+                    root=str(Path(source).parents[3]))
+            )
+            logger.warning(message)
+            print(f"  WARNING: {message}", file=sys.stderr)
+
+
+def daemon_propagating_cached(sources) -> "set | None":
+    """The *sources* (daemon-frame paths) whose mount is shared or slave,
+    through the per-boot answer cache; ``None`` when the probe cannot run.
+    Shared by the launch and by readiness checks that must name a source
+    whose live remounts would not reach a session."""
+    from agents import secret_ramfs
+
+    sources = [s for s in dict.fromkeys(sources) if s]
     if not sources:
         return set()
     key = "\n".join(sorted(set(sources)))
@@ -2509,12 +2554,7 @@ def _daemon_propagating(plan, topo) -> set:
         return set(answers[key])
     found = secret_ramfs.daemon_propagating(sources)
     if found is None:
-        # Visible, so a lost NFS live-remount pickup has a findable cause.
-        logger.warning(
-            "propagation probe unavailable; binding %d workspace source(s) "
-            "without rslave: %s", len(sources), ", ".join(sources),
-        )
-        return set()
+        return None
     answers[key] = sorted(found)
     _write_propagation_cache(boot_id, answers)
     return found
@@ -3360,7 +3400,9 @@ def launch_session(
         # having written nothing and minted nothing (auto-vm8qh criterion 6).
         topo = discover_topology()
         try:
-            _resolved["argv"] = mount_args(plan, topo, _daemon_propagating(plan, topo))
+            _propagating = _daemon_propagating(plan, topo)
+            _warn_shared_folder_work_private(plan, topo, _propagating)
+            _resolved["argv"] = mount_args(plan, topo, _propagating)
         except SocketMountRefused:
             print(f"  ERROR: refusing host Docker socket mount for session '{name}'",
                   file=sys.stderr)

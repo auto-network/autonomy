@@ -585,6 +585,7 @@ live one.
 | `session-traces`/ | `DASHBOARD_TRACE_DIR` | session traces |
 | `dropbox`/ | `AUTONOMY_DROPBOX_DIR` | machine-global operator dropbox objects and receipt metadata |
 | `browser-profiles`/ | `BROWSER_PROFILES_DIR` | persistent browser profiles by organization and workspace (`<org>/<workspace>/<name>`) — site sign-in state; not backed up |
+| `shared-folders`/ | `AUTONOMY_SHARED_FOLDERS_DIR` | organization-shared folders: this machine's one copy of each kept folder (`<org>/<folder-id>/current`, the read path), its retained manifests, cached deltas and per-session working directories |
 
 **Secret files kept on disk on purpose** (`pre_sign_in` in the manifest;
 operator ruling 2026-10-01, auto-es7ja): only those needed *before* the

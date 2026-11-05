@@ -111,6 +111,9 @@ _DIR_ACTIONS = {
     # Plaintext site sign-in cookies (credential-equivalent), torn while a
     # lease runs; a lost profile costs one re-sign-in. Never copied to any tier.
     "browser_profiles": "exclude",
+    # Every member machine that uses a folder holds a copy, rebuilt from the
+    # others by the folder service; large, so offsite only.
+    "shared_folders": "verify",
 }
 
 # beads: a machine running no Dolt (SJC-2) has no tracker directory.

@@ -295,6 +295,12 @@ class PrivateBind(BindRefuseMissing):
     bind_propagation = None
 
 
+class SharedFolderWorkBind(BindRefuseMissing):
+    """A shared folder's working directory (graph://0fba493b-78d): a strict
+    ``rslave`` bind, marked so the launcher can name it when its source's
+    mount does not propagate and the bind would silently go private."""
+
+
 @dataclass(frozen=True)
 class ResolvedMount:
     container_spec: str

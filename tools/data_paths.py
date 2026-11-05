@@ -153,6 +153,8 @@ STORE_MANIFEST: tuple = (
     Store("browser_profiles", "browser-profiles", "BROWSER_PROFILES_DIR", "dir",
           "persistent browser profiles by organization and workspace "
           "(`<org>/<workspace>/<name>`) — site sign-in state; not backed up"),
+    Store("shared_folders", "shared-folders", "AUTONOMY_SHARED_FOLDERS_DIR", "dir",
+          "organization-shared folders: this machine's one copy of each kept folder (`<org>/<folder-id>/current`, the read path), its retained manifests, cached deltas and per-session working directories"),
 )
 
 STORES_BY_KEY = {store.key: store for store in STORE_MANIFEST}
