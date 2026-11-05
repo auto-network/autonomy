@@ -29,8 +29,10 @@ path. Both compose behind one handler chain:
 
 The codec is the vetted `raptorq` PyPI package — PyO3 bindings of the
 Apache-2.0 [cberner/raptorq](https://github.com/cberner/raptorq) crate
-(pinned in `deploy/requirements.txt`; attribution note there). The
-codec is **never** reimplemented here.
+(pinned `raptorq==2.0.0` in `agents/Dockerfile.platform`; it is **not**
+in `deploy/requirements.txt`, so the node image cannot import this path
+yet — checked on SJC-3/4, 2026-11-05). The codec is **never**
+reimplemented here.
 
 An object is committed by a tiny manifest `{size, symbol_size,
 object-sha256}`; the artifact id is the SHA-256 of the canonical-JSON
@@ -112,6 +114,35 @@ round, so zero-latency links schedule fairly (this is what makes the
 loopback egress test honest). Links are ephemeral: closed on every
 path — success, timeout, pollution, error.
 
+## Files (`fountain_file`) — large objects
+
+`add_object` holds bytes and serving materialises the encoded stream:
+measured peak RSS ~20x the object on a holder, ~5x on a puller, and the
+puller's exclude ranges grow with K^2 (request upload 0.70x the object
+at 200 MiB). Objects past one RFC 6330 source block (~440 MiB at 8 KiB
+symbols) also need per-block stripe positions (fixed 2026-11-05; before,
+they never decoded from fewer seeders than stripes).
+
+Files therefore move as fixed 8 MiB segments, each an ordinary
+fountain artifact, under a deterministic file manifest (file id =
+SHA-256 of it): `FileRegistry.register_file(path)` seeds from disk with
+bounded live segments; `fetch_file(file_id, dest, dial, window=,
+progress=)` fetches a window of segments, pwrites them, verifies the
+whole-file hash and renames. `resolve_object(links, sha256)` and
+`request_file(links, query)` (op `fountain.provide`, an opaque
+"build me this" request) find the file id. Interface for callers:
+`/workspace/output` note of session auto-1105-142824.
+
+## Bench
+
+    python3 -m tools.network.swarmkit.bench serve|fetch|relay|control ...
+    python3 -m tools.network.swarmkit.bench_run scenarios.json --hosts '{...}'
+
+Two processes per transfer over real relaykit channels (direct or a
+bench peer relay), reporting time, wire bytes each way and peak RSS per
+role; `--file-dir` / `--file-dest` select the file path. Bench
+identities derive from `--secret`; no organization keys are involved.
+
 ## Discovery — the roster is the tracker (no DHT)
 
 Unchanged from the block design: the ledger's member/live-keys
@@ -145,8 +176,8 @@ Block-path tests (36 unit + 3 network) remain and pass.
 ## v1 boundaries, deliberate
 
 - Stores are in-memory; pool extension transiently materialises the
-  stream prefix (fine at tens of MB; disk-backed store + windowed
-  generation slot behind the same surface later).
+  stream prefix (~20x the object at peak on a holder). Use
+  `fountain_file` segments for anything past tens of MB.
 - Symbols are not individually signed — pollution through an honest
   relay attributes to the relay (which vouches by serving); signed
   symbol commitments are the hardening path.
