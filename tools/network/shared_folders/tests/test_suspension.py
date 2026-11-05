@@ -29,7 +29,7 @@ class NoHolders:
     def install(self, answer):
         pass
 
-    async def ask_holders(self, request):
+    async def ask_holders(self, request, **_kw):
         self.asked += 1
         return [DeltaReply("A", "not_holder")]
 

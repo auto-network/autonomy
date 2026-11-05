@@ -38,8 +38,9 @@ def _shim(transfer, dial=None):
     module does with the scheduler, done with this machine's own transfer
     and a dialer to the other."""
 
-    async def ask_holders(query, *, org):
-        links = await dial()
+    async def ask_holders(query, *, org, progress=None, machines=None):
+        links = [(name, link) for name, link in await dial()
+                 if machines is None or name in machines]
         try:
             return await ask(links, dict(query, org=ORG))
         finally:

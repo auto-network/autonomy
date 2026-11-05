@@ -43,6 +43,7 @@ class Network:
         self.holders: dict[str, dict[str, Path]] = {}
         self.idle: dict[str, list] = {}
         self.fetches: list[tuple[str, tuple[str, ...], int, str]] = []
+        self.reports: list[tuple[str, tuple[str, ...] | None]] = []
         self.asked = 0
 
     def hold(self, name: str, machine: str, path: Path) -> None:
@@ -67,11 +68,13 @@ class FakeTransfer:
         else:
             self.net.answers[self.machine] = answer
 
-    async def ask_holders(self, request):
+    async def ask_holders(self, request, *, progress=None, machines=None):
         self.net.asked += 1
+        if request.applied:
+            self.net.reports.append((self.machine, None if machines is None else tuple(machines)))
         replies = []
         for name, answer in sorted(self.net.answers.items()):
-            if name == self.machine:
+            if name == self.machine or (machines is not None and name not in machines):
                 continue
             result = await answer(request, self.machine)
             if result.kind != "object":
@@ -99,6 +102,7 @@ class FakeTransfer:
         shutil.copyfile(src, dest)
         self.net.hold(name, self.machine, dest)
         on_progress(Progress(size, size, len(holders)))
+        return list(holders)
 
     def unseed(self, name):
         self.net.holders.get(name, {}).pop(self.machine, None)
@@ -483,7 +487,7 @@ def test_without_the_transfer_layer_the_status_says_so(tmp_path):
         def install(self, answer):
             pass
 
-        async def ask_holders(self, request):
+        async def ask_holders(self, request, **_kw):
             raise TransferUnavailable("fleet sync is not armed in this process")
 
     head = {"generation": 1, "manifest_sha256": "a" * 64, "committed_at": 1,
@@ -729,3 +733,19 @@ def test_every_folders_local_carries_the_flag(world):
     run(a.sync())
     run(b.service.disable(ORG, FID))
     assert b.service.local_status(ORG)[FID]["synced_elsewhere"] is False
+
+
+def test_applied_goes_only_to_the_machines_it_was_pulled_from(world):
+    net, head, a, b, tmp = world
+    c = Machine(net, tmp, "C", head)
+    d = Machine(net, tmp, "D", head)
+    d.disabled.disable(ORG, FID, now=0)        # D is in the org but holds nothing
+    a.commit(1, _gen1)
+    run(a.sync())
+    assert net.reports == []                   # none after this machine's own commit
+    run(b.sync())
+    assert net.reports == [("B", ("A",))]
+    run(c.sync())                              # C pulls from A and B
+    assert net.reports[-1] == ("C", ("A", "B"))
+    assert all("D" not in (machines or ()) for _, machines in net.reports)
+    assert _elsewhere(a) is True

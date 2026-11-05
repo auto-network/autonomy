@@ -40,9 +40,12 @@ class FakeFT:
             raise self.TransferUnavailable("not armed")
         return SimpleNamespace(_org_channels=lambda: {"autonomy": SimpleNamespace(org=GENESIS)})
 
-    async def ask_holders(self, query, *, org):
+    async def ask_holders(self, query, *, org, progress=None, machines=None):
         self._scheduler()
         self.asked.append((query, org))
+        self.ask_kwargs = {"progress": progress, "machines": machines}
+        if progress is not None:
+            progress(SimpleNamespace(done=5, total=9, peers=1, rate=2.0, eta=2.0))
         return self.replies
 
     def set_answer(self, answer):
@@ -61,6 +64,7 @@ class FakeFT:
         self.fetched.append((name, dest, org))
         p = SimpleNamespace(done=10, total=40, peers=3, rate=5.0, eta=6.0)
         progress(p)
+        return SimpleNamespace(pulled_from=["m1", "m2"])
 
     def unseed(self, name):
         self.unseeded.append(name)
@@ -70,10 +74,11 @@ def run(coro):
     return asyncio.run(coro)
 
 
-def test_an_applied_report_is_sent_as_its_own_query():
+def test_an_applied_report_is_sent_as_its_own_query_to_named_machines():
     ft = FakeFT(replies={"m1": {"error": "ack"}})
     replies = run(FleetTransferAdapter(ft).ask_holders(
-        DeltaRequest("autonomy", "lib", "h" * 64, None, applied=True)))
+        DeltaRequest("autonomy", "lib", "h" * 64, None, applied=True), machines=["m1"]))
+    assert ft.ask_kwargs == {"progress": None, "machines": ["m1"]}
     assert ft.asked == [({"folder": "lib", "head": "h" * 64, "base": None, "applied": True},
                          "autonomy")]
     assert [r.kind for r in replies] == ["ack"]
@@ -99,6 +104,16 @@ def test_asking_sends_head_given_my_manifest_and_reads_every_answer():
         ("m5", "ack", None, 0),
     ]
     assert replies[2].reason == "unreachable"
+
+
+def test_a_relay_catch_up_fetched_inside_the_ask_reports_progress():
+    ft = FakeFT(replies={"m1": {"object": "o" * 64, "size": 9, "path": "relay"}})
+    seen = []
+    replies = run(FleetTransferAdapter(ft).ask_holders(
+        DeltaRequest("autonomy", "lib", "h" * 64, "b" * 64), progress=seen.append))
+    assert [(p.received_bytes, p.total_bytes) for p in seen] == [(5, 9)]
+    assert ft.ask_kwargs["machines"] is None    # a request goes to every machine
+    assert replies[0].object_id == "o" * 64
 
 
 def test_a_machine_that_does_not_sync_says_so():
@@ -150,8 +165,9 @@ def test_answers_map_genesis_to_the_org_and_seed_catch_ups_for_cleanup(tmp_path)
 def test_fetch_progress_carries_the_transfer_layers_numbers():
     ft = FakeFT()
     seen = []
-    run(FleetTransferAdapter(ft).fetch("n" * 64, Path("/tmp/dest"), org="autonomy",
-                                       on_progress=seen.append))
+    pulled_from = run(FleetTransferAdapter(ft).fetch("n" * 64, Path("/tmp/dest"),
+                                                     org="autonomy", on_progress=seen.append))
+    assert pulled_from == ["m1", "m2"]
     assert ft.fetched == [("n" * 64, "/tmp/dest", "autonomy")]
     (p,) = seen
     assert (p.received_bytes, p.total_bytes, p.peers, p.rate, p.eta) == (10, 40, 3, 5.0, 6.0)
@@ -168,3 +184,6 @@ def test_the_adapter_matches_the_real_module():
     import inspect
     assert {"on_idle", "idle_after"} <= set(inspect.signature(real.transfer.seed).parameters)
     assert "progress" in inspect.signature(real.fetch).parameters
+    assert {"progress", "machines"} <= set(inspect.signature(real.ask_holders).parameters)
+    from tools.network.swarmkit.fountain_file import FileReport
+    assert isinstance(FileReport.pulled_from, property)

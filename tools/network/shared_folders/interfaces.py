@@ -87,16 +87,20 @@ class Transfer(Protocol):
     def install(self, answer: Answer | None) -> None:
         """Answer other machines' requests with *answer* (None: stop)."""
 
-    async def ask_holders(self, request: DeltaRequest) -> list[DeltaReply]:
-        ...
+    async def ask_holders(self, request: DeltaRequest, *,
+                          progress: Callable[["Progress"], None] | None = None,
+                          machines: list[str] | None = None) -> list[DeltaReply]:
+        """Ask every reachable machine of the org, or only *machines*. Over
+        the relay a catch-up is fetched inside the ask: *progress* sees it."""
 
     async def offer(self, path: Path, *, org: str) -> str:
         """Make a file of this machine's pullable; its name."""
 
     async def fetch(self, name: str, dest: Path, *, org: str,
-                    on_progress: Callable[[Progress], None]) -> None:
+                    on_progress: Callable[[Progress], None]) -> list[str]:
         """Pull *name* from every machine of *org* holding it into *dest*,
-        verified; this machine then holds it until :meth:`unseed`."""
+        verified; this machine then holds it until :meth:`unseed`. Returns
+        the machines it was pulled from."""
 
     def unseed(self, name: str) -> None:
         ...
@@ -167,15 +171,22 @@ class FleetTransferAdapter:
 
     # ── requester side ──────────────────────────────────────────────────
 
-    async def ask_holders(self, request: DeltaRequest) -> list[DeltaReply]:
+    async def ask_holders(self, request: DeltaRequest, *,
+                          progress: Callable[[Progress], None] | None = None,
+                          machines: list[str] | None = None) -> list[DeltaReply]:
         query = {"folder": request.folder_id, "head": request.to_manifest,
                  "base": request.from_manifest}
         if request.from_bundle_object:
             query["base_bundle"] = request.from_bundle_object
         if request.applied:
             query["applied"] = True
+        kwargs: dict = {}
+        if progress is not None:
+            kwargs["progress"] = self._progress(progress)
+        if machines is not None:
+            kwargs["machines"] = list(machines)
         try:
-            replies = await self.ft.ask_holders(query, org=request.org)
+            replies = await self.ft.ask_holders(query, org=request.org, **kwargs)
         except self.ft.TransferUnavailable as exc:
             raise TransferUnavailable(str(exc)) from exc
         out = []
@@ -196,16 +207,21 @@ class FleetTransferAdapter:
         except self.ft.TransferUnavailable as exc:
             raise TransferUnavailable(str(exc)) from exc
 
-    async def fetch(self, name: str, dest: Path, *, org: str,
-                    on_progress: Callable[[Progress], None]) -> None:
+    @staticmethod
+    def _progress(on_progress: Callable[[Progress], None]):
         def progress(p) -> None:
             on_progress(Progress(int(p.done), int(p.total), int(p.peers),
                                  float(p.rate), p.eta))
+        return progress
 
+    async def fetch(self, name: str, dest: Path, *, org: str,
+                    on_progress: Callable[[Progress], None]) -> list[str]:
         try:
-            await self.ft.fetch(name, str(dest), org=org, progress=progress)
+            report = await self.ft.fetch(name, str(dest), org=org,
+                                         progress=self._progress(on_progress))
         except self.ft.TransferUnavailable as exc:
             raise TransferUnavailable(str(exc)) from exc
+        return list(getattr(report, "pulled_from", None) or [])
 
     def unseed(self, name: str) -> None:
         self.ft.unseed(name)

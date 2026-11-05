@@ -411,16 +411,17 @@ class FolderService:
         staging = folder.dir.fresh_staging()
         held = folder.dir.delta(from_sha, to_sha)
         catch_up_name = None
-        received = True                        # from another machine, unless ours
+        pulled_from: list[str] = []
+        own_commit = False
         try:
             if held.exists():
                 obj = held                     # held already: this machine's commit
-                received = False
+                own_commit = True
             else:
                 pulled = await self._pull(folder, head, from_sha, staging, held)
                 if pulled is None:
                     return
-                obj, name = pulled
+                obj, name, pulled_from = pulled
                 if obj != held:
                     catch_up_name = name
             current = folder.dir.current
@@ -454,22 +455,25 @@ class FolderService:
         # Another machine has this generation if it came from one; this
         # machine's own commit waits for a puller's report (v15).
         folder.dir.write_state(st.LocalState(int(head["generation"]), to_sha,
-                                             int(self.clock()), synced_elsewhere=received))
+                                             int(self.clock()), synced_elsewhere=not own_commit))
         await asyncio.to_thread(self._retain, folder, to_sha)
         folder.transfer = None
         folder.failures = 0
         self._set(folder, "current")
-        if received:
-            await self._report_applied(folder, to_sha)
+        if pulled_from:
+            await self._report_applied(folder, to_sha, pulled_from)
 
-    async def _report_applied(self, folder: _Folder, manifest: str) -> None:
-        """Tell the holders this machine now has *manifest*: one small
-        message over the fleet channel, so a holder whose only copy it was
-        knows it no longer is (v15). Best effort: an unreported generation
-        only makes a disable warning say "may be the only copy"."""
+    async def _report_applied(self, folder: _Folder, manifest: str,
+                              machines: list[str]) -> None:
+        """Tell the machines this generation was pulled from that this one
+        has it now: one small message to each of them and no one else, so a
+        holder whose only copy it was knows it no longer is (v15). Nothing
+        after this machine's own commit. Best effort: an unreported
+        generation only makes a disable warning say "may be the only copy"."""
         try:
             await self.transfer.ask_holders(DeltaRequest(
-                folder.org, folder.folder_id, manifest, None, applied=True))
+                folder.org, folder.folder_id, manifest, None, applied=True),
+                machines=sorted(set(machines)))
         except Exception:
             logger.info("shared folder %s/%s: 'applied' not reported",
                         folder.org, folder.folder_id, exc_info=True)
@@ -477,9 +481,12 @@ class FolderService:
     async def _pull(self, folder: _Folder, head: dict, from_sha: str | None,
                     staging: Path, held: Path) -> tuple[Path, str] | None:
         """Ask holders for the head given this machine's manifest and fetch
-        the answer: ``(file, name)``, or None after reporting why not."""
+        the answer: ``(file, name, pulled_from)``, or None after reporting
+        why not. Over the relay a catch-up is fetched inside the ask, so the
+        ask reports progress too."""
         request = DeltaRequest(folder.org, folder.folder_id, head["manifest_sha256"], from_sha)
-        replies = await self.transfer.ask_holders(request)
+        progress = lambda p: self._progress(folder, p)  # noqa: E731
+        replies = await self.transfer.ask_holders(request, progress=progress)
         if from_sha is not None and not _objects(replies) and any(
                 r.kind == "need_manifest" for r in replies):
             # No holder has this machine's index: provide it.
@@ -488,7 +495,7 @@ class FolderService:
             request = DeltaRequest(folder.org, folder.folder_id, head["manifest_sha256"],
                                    from_sha, offered)
             try:
-                replies = await self.transfer.ask_holders(request)
+                replies = await self.transfer.ask_holders(request, progress=progress)
             finally:
                 self._unseed(offered)
         objects = _objects(replies)
@@ -506,8 +513,8 @@ class FolderService:
         out = held if commit else staging / "delta.obj"
         out.parent.mkdir(parents=True, exist_ok=True)
         try:
-            await self.transfer.fetch(name, out, org=folder.org,
-                                      on_progress=lambda p: self._progress(folder, p))
+            pulled_from = await self.transfer.fetch(name, out, org=folder.org,
+                                                    on_progress=progress)
         except TransferUnavailable:
             raise
         except Exception as exc:
@@ -515,7 +522,7 @@ class FolderService:
             return None
         if commit:
             self._names[out] = name
-        return out, name
+        return out, name, list(pulled_from or holders)
 
     def _retain(self, folder: _Folder, current_sha: str) -> None:
         """After reaching *current_sha*: drop every delta that does not lead
