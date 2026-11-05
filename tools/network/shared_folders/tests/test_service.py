@@ -23,9 +23,9 @@ except folderkit.DesyncError as exc:  # not in the images yet
 from tools.network.shared_folders import state as st
 from tools.network.shared_folders.arrival import Arrival
 from tools.network.shared_folders.interfaces import (
+    DeltaReply,
     Progress,
-    SourceProgress,
-    UnavailableTransfer,
+    TransferUnavailable,
 )
 from tools.network.shared_folders.service import CATCH_UP_PREFIX, FolderService
 
@@ -33,21 +33,27 @@ ORG, FID = "autonomy", "librarian-db"
 
 
 class Network:
-    """Machines, seeded objects, and who fetched what from whom."""
+    """Machines, held objects, and who fetched what from whom: the fleet
+    transfer's behaviour (objects named by the sha256 of their bytes, every
+    holder serves, a puller that finishes holds) in one process."""
 
     def __init__(self):
         self.services: dict[str, FolderService] = {}
-        self.objects: dict[str, Path] = {}
+        self.answers: dict[str, object] = {}
+        self.holders: dict[str, dict[str, Path]] = {}
         self.idle: dict[str, list] = {}
         self.fetches: list[tuple[str, tuple[str, ...], int, str]] = []
         self.asked = 0
 
+    def hold(self, name: str, machine: str, path: Path) -> None:
+        self.holders.setdefault(name, {})[machine] = Path(path)
+
     def pulls_finished(self):
-        """Every puller is done: the transfer layer reports idle objects."""
-        for callbacks in list(self.idle.values()):
+        """No one pulls any more: the transfer layer calls on_idle."""
+        for name, callbacks in list(self.idle.items()):
             for callback in callbacks:
                 if callback:
-                    callback()
+                    callback(name)
         self.idle.clear()
 
 
@@ -55,33 +61,47 @@ class FakeTransfer:
     def __init__(self, net: Network, machine: str):
         self.net, self.machine = net, machine
 
+    def install(self, answer):
+        if answer is None:
+            self.net.answers.pop(self.machine, None)
+        else:
+            self.net.answers[self.machine] = answer
+
     async def ask_holders(self, request):
         self.net.asked += 1
         replies = []
-        for name, service in sorted(self.net.services.items()):
-            if name != self.machine:
-                replies.append(await service.handle_delta_request(request, self.machine))
+        for name, answer in sorted(self.net.answers.items()):
+            if name == self.machine:
+                continue
+            result = await answer(request, self.machine)
+            if result.kind != "object":
+                replies.append(DeltaReply(name, result.kind))
+                continue
+            object_id = st.sha256_file(result.path)
+            self.net.hold(object_id, name, result.path)
+            if result.catch_up:
+                self.net.idle.setdefault(object_id, []).append(result.on_idle)
+            replies.append(DeltaReply(name, "object", object_id, result.path.stat().st_size))
         return replies
 
-    async def offer(self, path):
-        return self.seed(path)
-
-    def seed(self, path, *, on_idle=None):
+    async def offer(self, path, *, org):
         object_id = st.sha256_file(Path(path))
-        self.net.objects[object_id] = Path(path)
-        self.net.idle.setdefault(object_id, []).append(on_idle)
+        self.net.hold(object_id, self.machine, path)
         return object_id
 
-    def unseed(self, object_id):
-        self.net.objects.pop(object_id, None)
-
-    async def fetch(self, object_id, holders, out, on_progress):
-        src = self.net.objects[object_id]
+    async def fetch(self, name, dest, *, org, on_progress):
+        holding = {m: p for m, p in self.net.holders.get(name, {}).items()
+                   if m != self.machine and p.exists()}
+        holders = tuple(sorted(holding))
+        src = holding[holders[0]]
         size = src.stat().st_size
-        self.net.fetches.append((self.machine, tuple(holders), size, object_id))
-        shutil.copyfile(src, out)
-        on_progress(Progress(size, size, [SourceProgress(h, "direct", size // len(holders))
-                                          for h in holders]))
+        self.net.fetches.append((self.machine, holders, size, name))
+        shutil.copyfile(src, dest)
+        self.net.hold(name, self.machine, dest)
+        on_progress(Progress(size, size, len(holders)))
+
+    def unseed(self, name):
+        self.net.holders.get(name, {}).pop(self.machine, None)
 
 
 def _db_file(path: Path, rows: int, seed: int) -> None:
@@ -103,6 +123,7 @@ class Machine:
         )
         self.dir = st.FolderDir(root / name / ORG / FID)
         net.services[name] = self.service
+        self.service.transfer.install(self.service.answer)
 
     def commit(self, generation: int, mutate, *, at: int | None = None) -> dict:
         """Play the commit on this machine's host (v6 "Commit"): the writer's
@@ -356,18 +377,17 @@ def test_status_is_published_in_the_screens_shape(world):
                                                  "head_generation": 1}
 
 
-def test_progress_only_moves_forward_and_counts_peers(world):
+def test_progress_only_moves_forward_and_carries_the_transfer_layers_numbers(world):
     net, head, a, b, _ = world
     service = b.service
     folder = service._folder(ORG, FID)
     from tools.network.shared_folders.service import _Transfer
     folder.state, folder.transfer = "syncing", _Transfer(1, 0.0)
-    service._progress(folder, Progress(50, 100, [SourceProgress("A", "lan", 30),
-                                                 SourceProgress("C", "relay", 20)]))
-    service._progress(folder, Progress(40, 90, []))
+    service._progress(folder, Progress(50, 100, peers=2, rate=25.0, eta=2.0))
+    service._progress(folder, Progress(40, 90))
     transfer = service.local_status(ORG)[FID]["transfer"]
-    assert (transfer["received_bytes"], transfer["total_bytes"], transfer["peers"]) == (50, 100, 2)
-    assert "sources" not in transfer           # v6: a count of peers, no list
+    assert transfer == {"to_generation": 1, "received_bytes": 50, "total_bytes": 100,
+                        "rate_bytes_per_s": 25, "seconds_left": 2, "peers": 2}
 
 
 def test_a_folder_no_workspace_here_uses_is_not_kept(world):
@@ -382,13 +402,36 @@ def test_a_folder_no_workspace_here_uses_is_not_kept(world):
 
 
 def test_without_the_transfer_layer_the_status_says_so(tmp_path):
+    class NotArmed:
+        def install(self, answer):
+            pass
+
+        async def ask_holders(self, request):
+            raise TransferUnavailable("fleet sync is not armed in this process")
+
     head = {"generation": 1, "manifest_sha256": "a" * 64, "committed_at": 1,
             "delta_sha256": "b" * 64, "delta_bytes": 1, "folder_bytes": 1}
-    service = FolderService(transfer=UnavailableTransfer(), root=tmp_path, machine="B",
+    service = FolderService(transfer=NotArmed(), root=tmp_path, machine="B",
                             read_head=lambda o, f: head, kept=lambda: {(ORG, FID): None})
     run(service.run_once())
     status = service.local_status(ORG)[FID]
     assert status["state"] == "failed" and status["reason"] == "transfer_unavailable"
+
+
+def test_catch_ups_left_by_an_earlier_process_are_released(world):
+    net, head, a, b, _ = world
+    a.commit(1, _gen1)
+    run(a.sync())
+    stale = a.dir.deltas / (CATCH_UP_PREFIX + "x-y")
+    stale.write_bytes(b"left over")
+    name = st.sha256_file(stale)
+    net.hold(name, "A", stale)
+    restarted = FolderService(transfer=FakeTransfer(net, "A"), root=a.root / "A",
+                              machine="A", read_head=lambda o, f: head.get("head"),
+                              kept=lambda: {(ORG, FID): None})
+    run(restarted.run_once())
+    assert not stale.exists()
+    assert "A" not in net.holders[name]      # unseeded, not only deleted
 
 
 def test_the_screen_reaches_this_machines_service_in_process(world):
@@ -511,3 +554,47 @@ def test_the_fingerprint_catches_an_in_place_write(world):
     assert _fingerprint(lower) != before
     os.chmod(b.dir.current / "notes" / "1.txt", 0o600)
     assert _fingerprint(lower) != before
+
+
+def test_the_dashboard_starts_and_stops_this_machines_service(monkeypatch, tmp_path):
+    """start_dashboard_service installs the holder answer on the fleet
+    transfer and the instance the screen reads; stop removes both."""
+    from tools.network.shared_folders import interfaces, keep
+    from tools.network.shared_folders import service as service_mod
+
+    installed = []
+
+    class Adapter:
+        def install(self, answer):
+            installed.append(answer)
+
+    monkeypatch.setattr(interfaces, "FleetTransferAdapter", Adapter)
+    monkeypatch.setattr(keep, "kept_folders", lambda: {})
+    monkeypatch.setenv("AUTONOMY_SHARED_FOLDERS_DIR", str(tmp_path))
+
+    async def scenario():
+        published = []
+        started = await service_mod.start_dashboard_service(
+            publish=lambda topic, data: published.append(topic))
+        assert service_mod.dashboard_service() is started
+        assert await service_mod.start_dashboard_service() is started   # once per process
+        assert installed == [started.answer]
+        await asyncio.sleep(0)                  # the loop runs a first pass
+        await service_mod.stop_dashboard_service()
+        assert service_mod.dashboard_service() is None
+        assert installed == [started.answer, None]
+
+    run(scenario())
+
+
+def test_the_dashboard_wires_the_service_at_activation_and_shutdown():
+    """server.py starts it beside the fleet-sync scheduler (not in the mock)
+    and stops it before the scheduler."""
+    source = (Path(__file__).resolve().parents[4] / "tools/dashboard/server.py").read_text()
+    activate = source[source.index("async def _activate_worker("):]
+    activate = activate[:activate.index("\nasync def ")]
+    assert activate.index("dashboard_fleet_sync_service.start()") < \
+        activate.index("_shared_folders.start_dashboard_service(")
+    assert "_shared_folders.stop_dashboard_service()" in source
+    assert source.index("_shared_folders.stop_dashboard_service()") < \
+        source.index("await dashboard_fleet_sync_service.stop()")

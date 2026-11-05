@@ -1,0 +1,152 @@
+"""The adapter between the folder service and tools.network.fleet_transfer
+(session auto-1105-142824's interface note), against a fake of that module."""
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from tools.network.shared_folders.interfaces import (
+    DeltaRequest,
+    FleetTransferAdapter,
+    HolderAnswer,
+    TransferUnavailable,
+)
+
+GENESIS = "g" * 64
+
+
+class FakeFT:
+    class TransferUnavailable(RuntimeError):
+        pass
+
+    class Unavailable(Exception):
+        pass
+
+    def __init__(self, replies=None, armed=True):
+        self.replies = replies or {}
+        self.armed = armed
+        self.asked = []
+        self.answer = None
+        self.seeded = []
+        self.unseeded = []
+        self.fetched = []
+        self.transfer = SimpleNamespace(seed=self._seed_genesis)
+
+    def _scheduler(self):
+        if not self.armed:
+            raise self.TransferUnavailable("not armed")
+        return SimpleNamespace(_org_channels=lambda: {"autonomy": SimpleNamespace(org=GENESIS)})
+
+    async def ask_holders(self, query, *, org):
+        self._scheduler()
+        self.asked.append((query, org))
+        return self.replies
+
+    def set_answer(self, answer):
+        self.answer = answer
+
+    async def _seed_genesis(self, path, *, org, on_idle=None):
+        self.seeded.append((path, org, on_idle))
+        return "name"
+
+    async def offer(self, path, *, org):
+        self._scheduler()
+        return "offered"
+
+    async def fetch(self, name, dest, *, org, progress=None):
+        self._scheduler()
+        self.fetched.append((name, dest, org))
+        p = SimpleNamespace(done=10, total=40, peers=3, rate=5.0, eta=6.0)
+        progress(p)
+
+    def unseed(self, name):
+        self.unseeded.append(name)
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+def test_asking_sends_head_given_my_manifest_and_reads_every_answer():
+    ft = FakeFT(replies={
+        "m1": {"object": "o" * 64, "size": 123},
+        "m2": {"error": "no-base"},
+        "m3": {"error": "unreachable"},
+        "m4": {"error": "not-holder"},
+    })
+    replies = run(FleetTransferAdapter(ft).ask_holders(
+        DeltaRequest("autonomy", "lib", "h" * 64, "b" * 64, "bundle")))
+    assert ft.asked == [({"folder": "lib", "head": "h" * 64, "base": "b" * 64,
+                          "base_bundle": "bundle"}, "autonomy")]
+    assert [(r.machine, r.kind, r.object_id, r.size) for r in replies] == [
+        ("m1", "object", "o" * 64, 123),
+        ("m2", "need_manifest", None, 0),
+        ("m3", "not_holder", None, 0),
+        ("m4", "not_holder", None, 0),
+    ]
+
+
+def test_a_machine_that_does_not_sync_says_so():
+    adapter = FleetTransferAdapter(FakeFT(armed=False))
+    with pytest.raises(TransferUnavailable):
+        run(adapter.ask_holders(DeltaRequest("autonomy", "lib", "h" * 64, None)))
+    with pytest.raises(TransferUnavailable):
+        run(adapter.fetch("n", Path("/tmp/x"), org="autonomy", on_progress=lambda p: None))
+
+
+def test_answers_map_genesis_to_the_org_and_seed_catch_ups_for_cleanup(tmp_path):
+    ft = FakeFT()
+    seen = []
+    commit, catch_up = tmp_path / "commit", tmp_path / "catchup"
+
+    async def answer(request, asker):
+        seen.append((request, asker))
+        if request.to_manifest == "commit":
+            return HolderAnswer("object", commit)
+        if request.to_manifest == "catch-up":
+            return HolderAnswer("object", catch_up, catch_up=True, on_idle=print)
+        if request.to_manifest == "lacks-base":
+            return HolderAnswer("need_manifest")
+        return HolderAnswer("not_holder")
+
+    FleetTransferAdapter(ft).install(answer)
+    assert run(ft.answer(GENESIS, {"folder": "lib", "head": "commit", "base": None}, "peer")) \
+        == str(commit)
+    assert ft.seeded == []                      # the transfer layer seeds a returned path
+    assert seen[0] == (DeltaRequest("autonomy", "lib", "commit", None, None), "peer")
+    assert run(ft.answer(GENESIS, {"folder": "lib", "head": "catch-up"}, "peer")) == str(catch_up)
+    assert ft.seeded == [(str(catch_up), GENESIS, print)]
+    with pytest.raises(FakeFT.Unavailable, match="no-base"):
+        run(ft.answer(GENESIS, {"folder": "lib", "head": "lacks-base"}, "peer"))
+    with pytest.raises(FakeFT.Unavailable, match="not-holder"):
+        run(ft.answer(GENESIS, {"folder": "lib", "head": "other"}, "peer"))
+    with pytest.raises(FakeFT.Unavailable, match="not-holder"):
+        run(ft.answer("x" * 64, {"folder": "lib", "head": "commit"}, "peer"))   # an org not synced here
+    with pytest.raises(FakeFT.Unavailable, match="bad-query"):
+        run(ft.answer(GENESIS, {"head": "commit"}, "peer"))
+
+
+def test_fetch_progress_carries_the_transfer_layers_numbers():
+    ft = FakeFT()
+    seen = []
+    run(FleetTransferAdapter(ft).fetch("n" * 64, Path("/tmp/dest"), org="autonomy",
+                                       on_progress=seen.append))
+    assert ft.fetched == [("n" * 64, "/tmp/dest", "autonomy")]
+    (p,) = seen
+    assert (p.received_bytes, p.total_bytes, p.peers, p.rate, p.eta) == (10, 40, 3, 5.0, 6.0)
+
+
+def test_the_adapter_matches_the_real_module():
+    """Every call the adapter makes exists in tools.network.fleet_transfer."""
+    from tools.network import fleet_transfer as real
+
+    for name in ("ask_holders", "offer", "fetch", "unseed", "set_answer",
+                 "TransferUnavailable", "Unavailable", "_scheduler"):
+        assert hasattr(real, name), name
+    assert hasattr(real.transfer, "seed")
+    import inspect
+    assert "on_idle" in inspect.signature(real.transfer.seed).parameters
+    assert "progress" in inspect.signature(real.fetch).parameters

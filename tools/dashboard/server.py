@@ -26140,6 +26140,11 @@ async def _on_shutdown():
     except Exception:
         logger.exception("settings_ops.set_emit_hook(None) failed; continuing")
     try:
+        from tools.network.shared_folders import service as _shared_folders
+        await _shared_folders.stop_dashboard_service()
+    except Exception:
+        logger.exception("error stopping the shared-folder service")
+    try:
         from tools.network.fleet_sync_scheduler import dashboard_fleet_sync_service
         await dashboard_fleet_sync_service.stop()
     except Exception:
@@ -26336,6 +26341,18 @@ async def _activate_worker(reason: str) -> None:
         await dashboard_fleet_sync_service.start()
     except Exception:
         logger.exception("fleet sync scheduler failed to start")
+
+    # Shared folders (graph://0fba493b-78d v6): this machine's folder service
+    # keeps the folders its workspaces use current and serves other machines,
+    # over the fleet transfer that rides the scheduler above. Activation-only:
+    # one per machine.
+    if not os.environ.get("DASHBOARD_MOCK"):
+        try:
+            from tools.network.shared_folders import service as _shared_folders
+            await _shared_folders.start_dashboard_service(
+                publish=lambda topic, data: event_bus.broadcast_sync(topic, data, False))
+        except Exception:
+            logger.exception("shared-folder service failed to start")
 
     # Session presence (graph://7eb29bc8-31a §9.5): this machine's live
     # sessions, written to the personal set on roster change so every fleet

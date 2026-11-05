@@ -1,107 +1,192 @@
-"""What the folder service calls in the transfer layer, which it does not
-own (graph://0fba493b-78d v6, component 5).
+"""The folder service's seam to the transfer layer (graph://0fba493b-78d v6,
+component 5), and its adapter over ``tools.network.fleet_transfer``.
 
 Snapshot and delta are ``tools.network.folderkit``, called directly.
-**Transfer** -- RaptorQ objects between org machines, and the small
-request/reply that asks holders for "head minus my manifest" -- belongs to
-the RaptorQ transfer session. This Protocol is the calls the service makes;
-the real implementation replaces :class:`UnavailableTransfer` when it lands,
-and the names may change to theirs.
+Transfer -- RaptorQ objects between an organization's machines on the
+fleet-sync channel, and the small request/reply that asks holders for "the
+head, given my manifest" -- is ``tools.network.fleet_transfer`` (session
+auto-1105-142824). :class:`FleetTransferAdapter` speaks it; the service
+talks only to the :class:`Transfer` shape below, so tests can run several
+machines in one process.
+
+Requester side: ``ask_holders`` -> ``fetch`` (and ``offer`` when no holder
+has this machine's index). Holder side: the service's ``answer`` returns a
+:class:`HolderAnswer` naming a file; the adapter seeds it (a catch-up delta
+with ``on_idle``, so it is deleted once no one pulls it) and hands the path
+back to the transfer layer.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Awaitable, Callable, Protocol
+from typing import Any, Awaitable, Callable, Protocol
+
+
+class TransferUnavailable(RuntimeError):
+    """The transfer layer cannot run here now (fleet sync not armed, or
+    this machine does not sync the organization)."""
 
 
 @dataclass(frozen=True)
 class DeltaRequest:
-    """"Generation ``to_manifest`` of folder, minus ``from_manifest``"."""
+    """"Head ``to_manifest`` of the folder, given ``from_manifest``"."""
 
-    org: str
+    org: str                       # the org's scope slug
     folder_id: str
     to_manifest: str
     from_manifest: str | None
-    #: Set when the asker has offered its own manifest bundle (a holder
-    #: answered ``need_manifest``): the holder fetches it from the asker.
+    #: Set when the asker has offered its own manifest bundle because a
+    #: holder lacked it: the holder fetches it by this name.
     from_bundle_object: str | None = None
 
 
 @dataclass(frozen=True)
 class DeltaReply:
-    """One holder's answer. ``kind`` is ``object`` (with the delta object's
-    id and size and the target manifest's object id), ``need_manifest`` or
-    ``not_holder``."""
+    """One machine's answer, as the asker sees it. ``kind`` is ``object``
+    (with the object's name, the sha256 of its bytes, and size),
+    ``need_manifest`` or ``not_holder``."""
 
     machine: str
     kind: str
     object_id: str | None = None
     size: int = 0
-    manifest_object_id: str | None = None
+    reason: str | None = None
 
 
-@dataclass
-class SourceProgress:
-    machine: str
-    path: str          # direct | lan | relay
-    received_bytes: int = 0
+@dataclass(frozen=True)
+class HolderAnswer:
+    """What this machine answers. For ``object``: the file to serve, and
+    whether it is a catch-up delta (kept only while it is pulled: *on_idle*
+    is called with its name once no machine has pulled it for a while)."""
+
+    kind: str                      # object | need_manifest | not_holder
+    path: Path | None = None
+    catch_up: bool = False
+    on_idle: Callable[[str], Any] | None = None
 
 
 @dataclass
 class Progress:
     received_bytes: int
     total_bytes: int
-    sources: list[SourceProgress] = field(default_factory=list)
+    peers: int = 0
+    rate: float | None = None       # bytes/s, when the transfer layer measures it
+    eta: float | None = None        # seconds
+
+
+Answer = Callable[[DeltaRequest, str], Awaitable[HolderAnswer]]
 
 
 class Transfer(Protocol):
+    def install(self, answer: Answer | None) -> None:
+        """Answer other machines' requests with *answer* (None: stop)."""
+
     async def ask_holders(self, request: DeltaRequest) -> list[DeltaReply]:
-        """Send *request* to every online machine of the org; their replies."""
+        ...
 
-    async def offer(self, path: Path) -> str:
-        """Seed a local file (a manifest a holder lacks); its object id."""
+    async def offer(self, path: Path, *, org: str) -> str:
+        """Make a file of this machine's pullable; its name."""
 
-    async def fetch(self, object_id: str, holders: list[str], out: Path,
+    async def fetch(self, name: str, dest: Path, *, org: str,
                     on_progress: Callable[[Progress], None]) -> None:
-        """Fetch *object_id* from every one of *holders* at once into *out*,
-        verified against its hash."""
+        """Pull *name* from every machine of *org* holding it into *dest*,
+        verified; this machine then holds it until :meth:`unseed`."""
 
-    def seed(self, path: Path, *, on_idle: Callable[[], None] | None = None) -> str:
-        """Serve a local file to the org; its object id. *on_idle* is called
-        once no machine is pulling it any more: a catch-up delta is kept
-        only while it is being pulled (v6 "Delta objects and indexes")."""
-
-    def unseed(self, object_id: str) -> None:
+    def unseed(self, name: str) -> None:
         ...
 
 
-#: The request handler the transfer layer calls when another machine asks
-#: this one for a delta.
-DeltaHandler = Callable[[DeltaRequest, str], Awaitable[DeltaReply]]
+#: A holder's reason that means "send me your index" (fleet_transfer note).
+NO_BASE = "no-base"
+NOT_HOLDER = "not-holder"
 
 
-class TransferUnavailable(RuntimeError):
-    """The transfer layer has not landed on this machine yet."""
+class FleetTransferAdapter:
+    """:class:`Transfer` over ``tools.network.fleet_transfer``."""
 
+    def __init__(self, ft: Any = None):
+        if ft is None:
+            from tools.network import fleet_transfer as ft
+        self.ft = ft
 
-class UnavailableTransfer:
-    """Until the RaptorQ transfer session's file-backed objects land: every
-    call fails, so a kept folder reports ``failed: transfer_unavailable``
-    rather than pretending to sync."""
+    # ── holder side ─────────────────────────────────────────────────────
 
-    async def ask_holders(self, request):
-        raise TransferUnavailable("transfer layer not built yet")
+    def install(self, answer: Answer | None) -> None:
+        if answer is None:
+            self.ft.set_answer(None)
+            return
+        ft = self.ft
 
-    async def offer(self, path):
-        raise TransferUnavailable("transfer layer not built yet")
+        async def on_ask(genesis: str, query: dict, peer_machine_pub: str) -> str:
+            slug = self._slug(genesis)
+            if slug is None or not isinstance(query, dict):
+                raise ft.Unavailable(NOT_HOLDER)
+            try:
+                request = DeltaRequest(
+                    slug, str(query["folder"]), str(query["head"]),
+                    query.get("base") or None, query.get("base_bundle") or None)
+            except (KeyError, TypeError):
+                raise ft.Unavailable("bad-query") from None
+            result = await answer(request, peer_machine_pub)
+            if result.kind != "object" or result.path is None:
+                raise ft.Unavailable(NO_BASE if result.kind == "need_manifest" else NOT_HOLDER)
+            if result.catch_up:
+                # Seeded here so it can be cleaned up once no one pulls it;
+                # the transfer layer does not hash it again.
+                await ft.transfer.seed(str(result.path), org=genesis, on_idle=result.on_idle)
+            return str(result.path)
 
-    async def fetch(self, object_id, holders, out, on_progress):
-        raise TransferUnavailable("transfer layer not built yet")
+        ft.set_answer(on_ask)
 
-    def seed(self, path, *, on_idle=None):
-        raise TransferUnavailable("transfer layer not built yet")
-
-    def unseed(self, object_id):
+    def _slug(self, genesis: str) -> str | None:
+        try:
+            channels = self.ft._scheduler()._org_channels()
+        except Exception:
+            return None
+        for slug, channel in channels.items():
+            if getattr(channel, "org", None) == genesis:
+                return slug
         return None
+
+    # ── requester side ──────────────────────────────────────────────────
+
+    async def ask_holders(self, request: DeltaRequest) -> list[DeltaReply]:
+        query = {"folder": request.folder_id, "head": request.to_manifest,
+                 "base": request.from_manifest}
+        if request.from_bundle_object:
+            query["base_bundle"] = request.from_bundle_object
+        try:
+            replies = await self.ft.ask_holders(query, org=request.org)
+        except self.ft.TransferUnavailable as exc:
+            raise TransferUnavailable(str(exc)) from exc
+        out = []
+        for machine, reply in sorted((replies or {}).items()):
+            if isinstance(reply, dict) and reply.get("object"):
+                out.append(DeltaReply(machine, "object", str(reply["object"]),
+                                      int(reply.get("size") or 0)))
+                continue
+            reason = str((reply or {}).get("error") or "") if isinstance(reply, dict) else ""
+            kind = "need_manifest" if reason == NO_BASE else "not_holder"
+            out.append(DeltaReply(machine, kind, reason=reason or None))
+        return out
+
+    async def offer(self, path: Path, *, org: str) -> str:
+        try:
+            return await self.ft.offer(str(path), org=org)
+        except self.ft.TransferUnavailable as exc:
+            raise TransferUnavailable(str(exc)) from exc
+
+    async def fetch(self, name: str, dest: Path, *, org: str,
+                    on_progress: Callable[[Progress], None]) -> None:
+        def progress(p) -> None:
+            on_progress(Progress(int(p.done), int(p.total), int(p.peers),
+                                 float(p.rate), p.eta))
+
+        try:
+            await self.ft.fetch(name, str(dest), org=org, progress=progress)
+        except self.ft.TransferUnavailable as exc:
+            raise TransferUnavailable(str(exc)) from exc
+
+    def unseed(self, name: str) -> None:
+        self.ft.unseed(name)
