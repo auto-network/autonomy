@@ -43,6 +43,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
+from tools.graph.schemas.machine_shared_folder_suspension import (
+    REASONS,
+    SCHEMA_REVISION as SUSPENSION_REVISION,
+    SET_ID as SUSPENSION_SET_ID,
+)
 from tools.graph.schemas.shared_folder import SHARED_FOLDER_HEAD_SET_ID
 
 from . import arrival as arrival_mod
@@ -68,11 +73,10 @@ BACKOFF_MIN_S, BACKOFF_MAX_S = 30.0, 600.0
 #: Live transfer progress is published at most this often per folder.
 PROGRESS_INTERVAL_S = 1.0
 
-#: The closed list of reasons a folder's status can carry.
-REASONS = (
-    "no_holders", "holder_refused", "transfer_failed", "transfer_unavailable",
-    "apply_failed", "disk_full", "snapshot_tool_failed", "head_unreadable",
-)
+#: After the first failure this many retries are made; one more failure
+#: suspends the folder on this machine until a manual Resume (operator
+#: decision, graph://0fba493b-78d v10).
+MAX_RETRIES = 10
 
 STATUS_TOPIC = "shared-folder.changed"
 
@@ -127,6 +131,48 @@ class _Folder:
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
+class MachineSuspensions:
+    """Suspended folders, in this machine's own store
+    (``autonomy.machine.shared-folder-suspension``), so a restart does not
+    resume them. Without a machine store (a test, a node not yet set up)
+    they are kept in memory and say so in the log."""
+
+    def __init__(self):
+        self._memory: dict[tuple[str, str], dict] = {}
+
+    def read(self, org: str, folder_id: str) -> dict | None:
+        try:
+            from tools.graph import ops
+            row = ops.read_set_key(SUSPENSION_SET_ID, f"{org}:{folder_id}",
+                                   org="machine", peers=[])
+            payload = (row or {}).get("payload")
+            return payload if isinstance(payload, dict) else None
+        except Exception:
+            return self._memory.get((org, folder_id))
+
+    def write(self, org: str, folder_id: str, payload: dict) -> None:
+        self._memory[(org, folder_id)] = payload
+        try:
+            from tools.graph import ops
+            ops.upsert_by_key(SUSPENSION_SET_ID, SUSPENSION_REVISION,
+                              f"{org}:{folder_id}", payload, org="machine")
+        except Exception:
+            logger.warning("shared folder %s/%s: suspension kept in memory only",
+                           org, folder_id, exc_info=True)
+
+    def clear(self, org: str, folder_id: str) -> None:
+        self._memory.pop((org, folder_id), None)
+        try:
+            from tools.graph import ops, settings_ops
+            row = ops.read_set_key(SUSPENSION_SET_ID, f"{org}:{folder_id}",
+                                   org="machine", peers=[])
+            if row and row.get("id"):
+                settings_ops.remove_setting(row["id"], org="machine")
+        except Exception:
+            logger.warning("shared folder %s/%s: clearing the stored suspension failed",
+                           org, folder_id, exc_info=True)
+
+
 class FolderService:
     """One per machine. ``read_head(org, folder_id) -> dict | None`` reads
     the head row's payload; ``publish(topic, data)`` reaches open pages;
@@ -142,6 +188,7 @@ class FolderService:
         publish: Callable[[str, dict], object] | None = None,
         machine: str = "",
         clock: Callable[[], float] = time.time,
+        suspensions: Any = None,
     ):
         self.transfer = transfer
         self.read_head = read_head or _read_head_row
@@ -150,6 +197,7 @@ class FolderService:
         self.publish = publish
         self.machine = machine
         self.clock = clock
+        self.suspensions = suspensions if suspensions is not None else MachineSuspensions()
         self._folders: dict[tuple[str, str], _Folder] = {}
         self._queue: set[tuple[str, str]] = set()
         self._kept_dirty = True
@@ -269,14 +317,20 @@ class FolderService:
         if folder is None:
             folder = _Folder(org, folder_id, st.FolderDir(folder_root(org, folder_id, root=self.root)))
             self._folders[address] = folder
+            suspended = self.suspensions.read(org, folder_id)
+            if suspended:
+                folder.state = "suspended"
+                folder.reason = suspended.get("reason")
+                folder.detail = suspended.get("detail")
+                folder.failures = int(suspended.get("failures") or 0)
         return folder
 
     # ── one folder ──────────────────────────────────────────────────────
 
     async def sync(self, org: str, folder_id: str) -> None:
         folder = self._folder(org, folder_id)
-        if not folder.kept:
-            return
+        if not folder.kept or folder.state == "suspended":
+            return                             # only resume() restarts a suspended folder
         if folder.lock.locked():
             folder.dirty = True                # run again after this pass
             return
@@ -558,10 +612,11 @@ class FolderService:
                       "generation": local.generation if local else 0}
         if folder.head_generation is not None:
             body["head_generation"] = folder.head_generation
-        if folder.state == "failed":
+        if folder.state in ("failed", "suspended"):
             body["reason"] = folder.reason
             if folder.detail:
                 body["detail"] = folder.detail
+            body["failures"] = folder.failures
         if folder.state == "syncing" and folder.transfer is not None:
             body["transfer"] = folder.transfer.as_local(now)
         return body
@@ -569,7 +624,7 @@ class FolderService:
     def _set(self, folder: _Folder, state: str) -> None:
         changed = folder.state != state
         folder.state = state
-        if state != "failed":
+        if state not in ("failed", "suspended"):
             folder.reason = folder.detail = None
         if state != "syncing":
             folder.transfer = None
@@ -578,19 +633,47 @@ class FolderService:
             self._emit(folder)
 
     def _fail(self, folder: _Folder, reason: str, detail: str = "") -> None:
+        """A failed attempt: retry after 30 s, doubling to 10 minutes; after
+        the first failure and 10 retries, suspend (only resume() restarts)."""
         assert reason in REASONS, reason
         folder.failures += 1
-        folder.retry_at = self.clock() + min(
-            BACKOFF_MAX_S, BACKOFF_MIN_S * 2 ** (folder.failures - 1))
-        folder.reason, folder.detail = reason, (detail or None)
-        changed = folder.state != "failed"
-        folder.state = "failed"
+        folder.reason, folder.detail = reason, ((detail or "")[:2000] or None)
         folder.transfer = None
-        logger.info("shared folder %s/%s failed: %s %s", folder.org, folder.folder_id,
-                    reason, detail)
-        if changed:
+        previous = folder.state
+        if folder.failures > MAX_RETRIES:
+            folder.state = "suspended"
+            folder.retry_at = 0.0
+            self.suspensions.write(folder.org, folder.folder_id, {
+                "reason": reason, **({"detail": folder.detail} if folder.detail else {}),
+                "failures": folder.failures, "suspended_at": int(self.clock())})
+            logger.warning("shared folder %s/%s suspended after %d failed attempts: %s %s",
+                           folder.org, folder.folder_id, folder.failures, reason, detail)
+        else:
+            folder.state = "failed"
+            folder.retry_at = self.clock() + min(
+                BACKOFF_MAX_S, BACKOFF_MIN_S * 2 ** (folder.failures - 1))
+            logger.info("shared folder %s/%s failed (%d): %s %s", folder.org,
+                        folder.folder_id, folder.failures, reason, detail)
+        if folder.state != previous:
             folder.since = self.clock()
         self._emit(folder)
+
+    def resume(self, org: str, folder_id: str) -> dict:
+        """The manual Resume (Shared mounts screen, ``graph folder resume``):
+        clear a suspension, reset the failure count and try now. Returns
+        ``{"local": ..., "resumed": bool}``; resuming a folder that is not
+        suspended changes nothing and says so."""
+        folder = self._folder(org, folder_id)
+        resumed = folder.state == "suspended"
+        if resumed:
+            self.suspensions.clear(org, folder_id)
+            folder.failures = 0
+            folder.retry_at = 0.0
+            self._set(folder, "behind")
+            self._queue.add((org, folder_id))
+            if self._wake is not None:
+                self._wake.set()
+        return {"local": self._local(folder, self.clock()), "resumed": resumed}
 
     def _progress(self, folder: _Folder, progress: Progress) -> None:
         transfer = folder.transfer
@@ -697,7 +780,8 @@ def _read_head_row(org: str, folder_id: str) -> dict | None:
 
 
 __all__ = [
-    "CATCH_UP_PREFIX", "FolderService", "REASONS", "STATUS_TOPIC",
+    "CATCH_UP_PREFIX", "FolderService", "MAX_RETRIES", "MachineSuspensions",
+    "REASONS", "STATUS_TOPIC",
     "dashboard_service", "install_dashboard_service", "machine_local_status",
     "start_dashboard_service", "stop_dashboard_service",
 ]

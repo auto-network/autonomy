@@ -184,6 +184,7 @@ from tools.dashboard import org_storage_delegate as _org_storage_delegate  # noq
 
 _org_storage_delegate.install_settings_signer()
 from tools.dashboard import network_routes
+from tools.dashboard import shared_folder_routes
 from tools.dashboard import org_membership_routes
 from tools.dashboard import org_runners
 from tools.dashboard import remote_api
@@ -25029,6 +25030,9 @@ routes = [
     # auto.network identity (C2 sign-on ceremony): encrypted org key,
     # binding record, revocation forwarding
     *network_routes.ROUTES,
+
+    # Shared folders: the manual Resume of a folder suspended on this machine
+    *shared_folder_routes.ROUTES,
 
     # Personal identity + passkey enrollment (Get started onboarding)
     *identity_routes.ROUTES,

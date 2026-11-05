@@ -108,6 +108,7 @@ from . import org_follow  # noqa: F401 — autonomy.org.follow#1
 from . import mount  # noqa: F401 — autonomy.workspace.mount#1
 from . import shared_folder  # noqa: F401 — autonomy.org.shared-folder{,-head}#1
 from . import machine_workspace_run  # noqa: F401 — autonomy.machine.workspace-run#1
+from . import machine_shared_folder_suspension  # noqa: F401 — autonomy.machine.shared-folder-suspension#1
 from . import agent_actions  # noqa: F401 — dashboard.agent-actions#1
 from . import capability_contract  # noqa: F401 — autonomy.capability.contract#1
 from . import capability_impl  # noqa: F401 — autonomy.capability.impl#1
