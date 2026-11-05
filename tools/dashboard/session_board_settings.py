@@ -398,7 +398,8 @@ def _live_session_names() -> set[str] | None:
 
 def set_session_group(session: str, group_id: str | None, tab: str = "", joined_by: str = "") -> None:
     """Place ``session`` in ``group_id`` (or nowhere). One group per session:
-    it is removed from any other group in the same write. ``session`` may be
+    it is removed from any other group in the same write, and a group it
+    leaves empty is dissolved. ``session`` may be
     a local tmux name or ``name@machine``; it is stored as its key."""
     session = session_key(session)
     rows = _rows()
@@ -407,6 +408,11 @@ def set_session_group(session: str, group_id: str | None, tab: str = "", joined_
         kept = [m for m in members if m.get("session") != session]
         if slug == group_id:
             kept.append({"session": session, "tab": (tab or "")[:12], "joined_at": time.time(), "joined_by": joined_by or ""})
+        elif members and not kept:
+            # Its last session left: the group is gone, as its column is.
+            # Kept, it is a row no screen shows and nothing ever removes.
+            settings_ops.remove_setting(row["_id"], org=STORE)
+            continue
         if len(kept) != len(members) or slug == group_id:
             row = dict(row)
             row["members"] = kept

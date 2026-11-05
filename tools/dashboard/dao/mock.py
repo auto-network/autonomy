@@ -503,10 +503,14 @@ def delete_group(slug: str) -> int:
 
 
 def set_session_group(session_id: str, group_id: str | None, tab: str = "", joined_by: str = "") -> None:
+    left = (_SESSION_GROUP.get(session_id) or {}).get("group_id")
     if group_id:
         _SESSION_GROUP[session_id] = {"group_id": group_id, "group_tab": tab, "group_joined_by": joined_by}
     else:
         _SESSION_GROUP.pop(session_id, None)
+    # A group its last session leaves is dissolved, as in session_board_settings.
+    if left and left != group_id and not any(m.get("group_id") == left for m in _SESSION_GROUP.values()):
+        _GROUPS.pop(left, None)
 
 
 def group_members(slug: str, live_only: bool = True) -> list[str]:

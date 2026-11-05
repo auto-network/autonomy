@@ -770,9 +770,10 @@
           if (!this.canStartGroup(id)) return;
           if (!this._provisional) {
             var col = { id: 'g-' + Date.now().toString(36), title: 'New group', color: orgColor(this.rowFor(id)), width: DEFAULT_COL, members: [] };
+            // Not written yet: commitMembership creates the group on the drop,
+            // so a drag that only passes over this zone leaves no record behind.
             this.columns.push(col); this._provisional = col.id;
             this.claimForActiveBoard(col.id);
-            this.ensureGroup(col);
           }
           if ((this.columnOf(id) || {}).id !== this._provisional) this.placeCard(id, this._provisional, 0);
           return;

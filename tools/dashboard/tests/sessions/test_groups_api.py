@@ -75,9 +75,23 @@ class TestGroupRecord:
         idx = s.session_group_index()
         assert idx["auto-a"]["group_id"] == "a" and idx["auto-a"]["group_tab"] == "crypto" and idx["auto-a"]["group"]["name"] == "A"
         s.set_session_group("auto-a", "b", "t", "operator")
-        assert s.group_members("a", live_only=False) == [] and s.group_members("b", live_only=False) == ["auto-a"]
+        assert s.get_group("a") is None and s.group_members("b", live_only=False) == ["auto-a"]
         s.set_session_group("auto-a", None)
         assert "auto-a" not in s.session_group_index()
+
+    def test_a_group_its_last_session_leaves_is_dissolved(self, board_settings):
+        """Kept, an emptied group is a row no board column shows and nothing
+        removes: 47 of them had piled up in the operator's record."""
+        s = board_settings
+        s.upsert_group("a", {"name": "A"}); s.upsert_group("b", {"name": "B"})
+        s.set_session_group("auto-a", "a"); s.set_session_group("auto-b", "a")
+        s.set_session_group("auto-a", "b")
+        assert s.get_group("a") is not None                 # auto-b is still there
+        s.set_session_group("auto-b", None)
+        assert s.get_group("a") is None
+        s.upsert_group("c", {"name": "C"})                  # created empty, never joined: kept
+        s.set_session_group("auto-a", None)
+        assert s.get_group("c") is not None and s.get_group("b") is None
 
     def test_dissolve_releases_members(self, board_settings):
         s = board_settings
@@ -201,10 +215,11 @@ class TestGroupsApi:
         test_client.post("/api/groups", json={"name": "B", "slug": "b"})
         test_client.put(f"/api/session/{seeded_session}/group", json={"group": "a"})
         test_client.put(f"/api/session/{seeded_session}/group", json={"group": "b", "tab": "t"})
-        assert test_client.get("/api/groups/a").json()["group"]["members"] == []
+        assert test_client.get("/api/groups/a").status_code == 404   # its last session left
         assert test_client.get("/api/groups/b").json()["group"]["members"] == [seeded_session]
         resp = test_client.put(f"/api/session/{seeded_session}/group", json={"group": None})
         assert resp.status_code == 200 and resp.json()["group"] is None
+        assert test_client.get("/api/groups/b").status_code == 404
         me = _row(test_client, seeded_session)
         assert me["group_id"] is None and me["group_tab"] == "" and me["group"] is None
 
