@@ -65,3 +65,27 @@ def test_a_declined_commit_exits_nonzero(server):
     args.confirm = "c-1"
     with pytest.raises(SystemExit):
         folder_cmd.cmd_folder_commit(args)
+
+
+def test_resume_calls_the_screens_route_for_the_sessions_org(monkeypatch, capsys):
+    calls = []
+
+    def request(path, body):
+        calls.append((path, body))
+        return 200, {"local": {"state": "behind"}, "resumed": True}
+
+    monkeypatch.setattr(folder_cmd, "_request", request)
+    import tools.graph.workspace_doctor_cmd as doctor
+    import tools.graph.client as client
+    monkeypatch.setattr(doctor, "_caller_org", lambda c: "autonomy")
+    monkeypatch.setattr(client, "get_client", lambda: None)
+    folder_cmd.cmd_folder_resume(SimpleNamespace(folder="librarian-db", org=None))
+    assert calls == [("/api/orgs/autonomy/shared-folders/librarian-db/resume", {})]
+    assert "resumed (behind)" in capsys.readouterr().out
+
+
+def test_resume_of_a_folder_that_was_not_suspended_says_so(monkeypatch, capsys):
+    monkeypatch.setattr(folder_cmd, "_request",
+                        lambda path, body: (200, {"local": {"state": "current"}, "resumed": False}))
+    folder_cmd.cmd_folder_resume(SimpleNamespace(folder="librarian-db", org="acme"))
+    assert "was not suspended (current)" in capsys.readouterr().out

@@ -6,12 +6,16 @@
     graph folder commit  <folder> [--release] [--max-bytes N]   prepare; show the cost
     graph folder commit  <folder> --confirm <commit-id>          publish it
     graph folder release <folder> [--discard-uncommitted]
+    graph folder resume  <folder> [--org SLUG]   restart a folder suspended here
 
 The session asks its own machine's dashboard; the host holds the lease for
 it, renews it, and runs the commit. A commit's cost is shown before it is
 confirmed: ``commit`` prepares and stops, unless ``--max-bytes`` says the
 agent accepts that cost. A commit over 100,000,000 bytes then waits for the
 operator's approval, and this command waits with it.
+
+``resume`` restarts a folder this machine suspended after repeated failed
+updates. It calls the same route as the Shared mounts screen's Resume.
 """
 
 from __future__ import annotations
@@ -32,12 +36,16 @@ class FolderCommandError(RuntimeError):
 
 
 def _post(folder: str, which: str, body: dict) -> tuple[int, dict]:
+    return _request(f"/api/shared-folders/{urllib.parse.quote(folder, safe='')}/{which}", body)
+
+
+def _request(path: str, body: dict) -> tuple[int, dict]:
     base = os.environ.get("GRAPH_API", "https://localhost:8080").rstrip("/")
     token = os.environ.get("CROSSTALK_TOKEN", "").strip()
     if not token:
         raise FolderCommandError("graph folder needs this session's CROSSTALK_TOKEN")
     request = urllib.request.Request(
-        f"{base}/api/shared-folders/{urllib.parse.quote(folder, safe='')}/{which}",
+        f"{base}{path}",
         data=json.dumps(body).encode(),
         headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
         method="POST",
@@ -166,6 +174,28 @@ def cmd_folder_commit(args):
         sys.exit(1)
 
 
+def cmd_folder_resume(args):
+    org = args.org
+    if not org:
+        from .client import get_client
+        from .workspace_doctor_cmd import _caller_org
+        org = _caller_org(get_client())
+    if not org:
+        print("error: no organization; pass --org SLUG", file=sys.stderr)
+        sys.exit(2)
+    path = (f"/api/orgs/{urllib.parse.quote(org, safe='')}/shared-folders/"
+            f"{urllib.parse.quote(args.folder, safe='')}/resume")
+    try:
+        _status, body = _request(path, {})
+    except FolderCommandError as exc:
+        _fail(exc)
+    local = body.get("local") or {}
+    if body.get("resumed"):
+        print(f"{args.folder}: resumed ({local.get('state', '?')})")
+    else:
+        print(f"{args.folder}: was not suspended ({local.get('state', '?')})")
+
+
 def register(sub) -> None:
     p = sub.add_parser("folder", help="Lease and commit an org-shared folder (sessions)")
     folder_sub = p.add_subparsers(dest="folder_subcmd", required=True)
@@ -193,3 +223,9 @@ def register(sub) -> None:
     p_release.add_argument("--discard-uncommitted", action="store_true",
                            help="Throw away uncommitted changes (refused otherwise)")
     p_release.set_defaults(func=cmd_folder_release)
+
+    p_resume = folder_sub.add_parser(
+        "resume", help="Restart a folder this machine suspended after failed updates")
+    p_resume.add_argument("folder")
+    p_resume.add_argument("--org", help="Organization (default: this session's)")
+    p_resume.set_defaults(func=cmd_folder_resume)
