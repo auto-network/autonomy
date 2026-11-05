@@ -58,7 +58,7 @@ class DeltaReply:
 class HolderAnswer:
     """What this machine answers. For ``object``: the file to serve, and
     whether it is a catch-up delta (kept only while it is pulled: *on_idle*
-    is called with its name once no machine has pulled it for a while)."""
+    is called with its name 60 s after the last request for it)."""
 
     kind: str                      # object | need_manifest | not_holder
     path: Path | None = None
@@ -97,6 +97,10 @@ class Transfer(Protocol):
         ...
 
 
+#: A catch-up delta is deleted this long after the last request for it
+#: (operator decision, design note v9: a timeout only, no done message).
+CATCH_UP_IDLE_S = 60.0
+
 #: A holder's reason that means "send me your index" (fleet_transfer note).
 NO_BASE = "no-base"
 NOT_HOLDER = "not-holder"
@@ -134,7 +138,8 @@ class FleetTransferAdapter:
             if result.catch_up:
                 # Seeded here so it can be cleaned up once no one pulls it;
                 # the transfer layer does not hash it again.
-                await ft.transfer.seed(str(result.path), org=genesis, on_idle=result.on_idle)
+                await ft.transfer.seed(str(result.path), org=genesis, on_idle=result.on_idle,
+                                       idle_after=CATCH_UP_IDLE_S)
             return str(result.path)
 
         ft.set_answer(on_ask)

@@ -79,7 +79,12 @@ def _page(offset):
     return change
 
 
-def test_a_co_member_joins_follows_a_commit_and_catches_up_over_the_fleet_channel(tmp_path, pair):
+def test_a_co_member_joins_follows_a_commit_and_catches_up_over_the_fleet_channel(
+        tmp_path, pair, monkeypatch):
+    from tools.network.shared_folders import interfaces
+
+    # 60 s in production (design note v9); short here, same code path.
+    monkeypatch.setattr(interfaces, "CATCH_UP_IDLE_S", 0.5)
     a, b, served, pulled = pair
     head: dict = {}
     fetched = []
@@ -142,11 +147,19 @@ def test_a_co_member_joins_follows_a_commit_and_catches_up_over_the_fleet_channe
                 commit(generation, _page(offset))
                 await sync(holder)
             await sync(puller)                     # two behind: one catch-up
-            return joined, commit_name, puller.local_status(SLUG)[FID]
+            catch_ups = sorted(adir.deltas.glob("catchup-*"))
+            assert catch_ups, "A built no catch-up delta"
+            await asyncio.sleep(1.5)               # the timeout after the last request
+            gone = [not p.exists() for p in catch_ups]
+            names = [fetched[2][0]]
+            return (joined, commit_name, puller.local_status(SLUG)[FID], gone,
+                    [served.registry.holds(n) for n in names])
         finally:
             await server.stop()
 
-    joined, commit_name, status = asyncio.run(scenario())
+    joined, commit_name, status, gone, still_held = asyncio.run(scenario())
+    # The holder's catch-up was deleted and unseeded after the idle timeout.
+    assert all(gone) and still_held == [False]
     files = lambda d: {p.relative_to(d).as_posix(): p.read_bytes()
                        for p in sorted(d.rglob("*")) if p.is_file()}
     assert joined == 1

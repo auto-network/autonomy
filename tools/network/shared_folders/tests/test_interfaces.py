@@ -48,8 +48,8 @@ class FakeFT:
     def set_answer(self, answer):
         self.answer = answer
 
-    async def _seed_genesis(self, path, *, org, on_idle=None):
-        self.seeded.append((path, org, on_idle))
+    async def _seed_genesis(self, path, *, org, on_idle=None, idle_after=600.0):
+        self.seeded.append((path, org, on_idle, idle_after))
         return "name"
 
     async def offer(self, path, *, org):
@@ -118,7 +118,8 @@ def test_answers_map_genesis_to_the_org_and_seed_catch_ups_for_cleanup(tmp_path)
     assert ft.seeded == []                      # the transfer layer seeds a returned path
     assert seen[0] == (DeltaRequest("autonomy", "lib", "commit", None, None), "peer")
     assert run(ft.answer(GENESIS, {"folder": "lib", "head": "catch-up"}, "peer")) == str(catch_up)
-    assert ft.seeded == [(str(catch_up), GENESIS, print)]
+    # Deleted 60 s after the last request (operator decision, design note v9).
+    assert ft.seeded == [(str(catch_up), GENESIS, print, 60.0)]
     with pytest.raises(FakeFT.Unavailable, match="no-base"):
         run(ft.answer(GENESIS, {"folder": "lib", "head": "lacks-base"}, "peer"))
     with pytest.raises(FakeFT.Unavailable, match="not-holder"):
@@ -148,5 +149,5 @@ def test_the_adapter_matches_the_real_module():
         assert hasattr(real, name), name
     assert hasattr(real.transfer, "seed")
     import inspect
-    assert "on_idle" in inspect.signature(real.transfer.seed).parameters
+    assert {"on_idle", "idle_after"} <= set(inspect.signature(real.transfer.seed).parameters)
     assert "progress" in inspect.signature(real.fetch).parameters
