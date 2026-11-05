@@ -21018,6 +21018,13 @@ def _settings_emit_hook(
         logger.warning(
             "setting.changed broadcast failed", exc_info=True,
         )
+    # A shared-folder row written here (the host that ran a commit writing
+    # the head) wakes this machine's folder service as a synced one would.
+    try:
+        from tools.network.shared_folders import arrival as _folder_arrival
+        _folder_arrival.on_local_setting_changed(payload["set_id"], payload["key"])
+    except Exception:
+        logger.warning("shared-folder local notice failed", exc_info=True)
 
 
 # Register at module import. ASGITransport-based tests that bypass
@@ -25545,6 +25552,18 @@ async def _on_startup():
                     {"set_id": org_usage, "operation": "sync"}, False)
         except Exception:
             logger.warning("org usage sync notice failed", exc_info=True)
+        # A shared folder's head or folder row: the folder service acts in
+        # the round it arrives (graph://0fba493b-78d), and open Shared
+        # mounts screens update live.
+        try:
+            from tools.network.shared_folders import arrival as _folder_arrival
+            _folder_arrival.on_settings_materialized(
+                addresses, gap,
+                broadcast=lambda topic, data: _materialization_loop.call_soon_threadsafe(
+                    event_bus.broadcast_sync, topic, data, False),
+            )
+        except Exception:
+            logger.warning("shared-folder sync notice failed", exc_info=True)
 
     set_settings_materialization_hook(_settings_sync_materialized)
     # The scheduler itself starts at ACTIVATION (see _activate_worker): it

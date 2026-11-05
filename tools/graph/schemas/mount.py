@@ -583,6 +583,30 @@ _register_upconverter(
 MOUNT_SCHEMA_REVISION_3 = 3
 
 
+def _check_shared_folder(mount) -> None:
+    """A shared-folder mount is the folder's READ path: a directory, never
+    writable (the writable working path exists only in the lease holder's
+    session and is not declared by a mount row), with no subpath (the
+    folder service owns where the machine's copy sits), and organization
+    visibility, since the folder belongs to the organization."""
+    folder = mount.shared_folder
+    if folder is None:
+        return
+    from .shared_folder import valid_folder_id
+    if not valid_folder_id(folder):
+        raise ValueError(f"shared_folder must be a folder id: {folder!r}")
+    if mount.subpath is not None:
+        raise ValueError("a shared_folder mount carries no subpath")
+    if mount.kind != "dir":
+        raise ValueError("a shared_folder mount is kind 'dir'")
+    if mount.mode != "ro":
+        raise ValueError(
+            "a shared_folder mount is read-only; the writable path exists "
+            "only for the lease holder")
+    if mount.visibility != "organization":
+        raise ValueError("a shared_folder mount has visibility 'organization'")
+
+
 class WorkspaceMountV3(BaseModel):
     """A workspace mount: a `subpath` in the org-partitioned autonomy-orgs
     volume, or NEITHER source field — machine-located, resolved through
@@ -621,6 +645,17 @@ class WorkspaceMountV3(BaseModel):
     description: str | None = None
     help: str | None = None
     required: bool = True
+    # The organization-shared folder this mount is the read path of
+    # (graph://0fba493b-78d v6, "Into sessions"), by folder id:
+    # a key of autonomy.org.shared-folder. Its bytes are the machine's one
+    # copy, which the folder service keeps current, so the row carries no
+    # source of its own. Added in place, as machine_id was: optional, and
+    # absent means what every existing row means.
+    shared_folder: str | None = Field(
+        default=None,
+        description="Folder id of the organization-shared folder mounted "
+                    "here (read-only; no subpath).",
+    )
 
     # Reuse rev-2's validators verbatim — the rules did not change, only
     # the grandfathered field is gone.
@@ -631,6 +666,11 @@ class WorkspaceMountV3(BaseModel):
     @model_validator(mode="after")
     def machine_id_pins_a_machine_mount(self):
         _check_machine_pin(self)
+        return self
+
+    @model_validator(mode="after")
+    def shared_folder_is_a_read_only_org_directory(self):
+        _check_shared_folder(self)
         return self
 
     @field_validator("container_path")
@@ -672,6 +712,15 @@ class _WorkspaceMountV3SchemaAdapter(SettingSchema):
         "required": True,
         "description": "Expected target type; the resolver refuses a "
                        "present-but-wrong-type mismatch",
+    }
+    _field_metadata["shared_folder"] = {
+        "type": "string",
+        "references": "autonomy.org.shared-folder",
+        "description": (
+            "Folder id of the organization-shared folder this mount is the "
+            "read path of. Requires kind 'dir', mode 'ro', visibility "
+            "'organization' and no subpath."
+        ),
     }
     _field_metadata["subpath"] = {
         **_WorkspaceMountV2SchemaAdapter._field_metadata["subpath"],
