@@ -1,0 +1,775 @@
+"""The lease and commit host for this machine's sessions
+(graph://0fba493b-78d v8, components 2 and 3).
+
+A session asks; the host does the work, because the files are on the host,
+the commit delta must be served by the machine's one sync point, and the
+approval cannot be enforced inside a session the agent controls.
+
+**Lease.** On a live session's request the host claims the lease Setting
+for it (``{session, machine, persona, expires}``), waits one sync round and
+reads it back; if another machine's claim won, it backs off. It then waits
+until this machine's copy is at the head, takes the writer's copy (a
+hard-linked lower under the folder service's lock, and an overlay on the
+session's working directory), and renews once a minute while the session
+lives. A dead session is not renewed and its lease expires. Whenever the
+value stops naming the holder, or a head arrives that is not the holder's
+base, the host discards the writer's copy: uncommitted changes are gone.
+
+**Commit.** A stage inside a held lease. *Prepare* freezes the copy,
+snapshots it against its base with desync (new manifest, commit delta, its
+size) and thaws it, so the agent sees the cost first. *Confirm* asks the
+operator when the delta is over :data:`COMMIT_APPROVAL_BYTES`, then checks
+the lease and that the base is still the head, hands the delta to the folder
+service and writes the head row. The holder keeps the lease (its base
+becomes the new manifest) or releases it.
+
+State kept here is per process: holdings are rebuilt at start from this
+machine's lease rows and the writers' copies on disk; a prepared commit is
+not, and is prepared again after a restart.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import secrets
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable
+
+from tools.graph.schemas.shared_folder import SHARED_FOLDER_HEAD_REVISION, SHARED_FOLDER_HEAD_SET_ID
+from tools.network.shared_folders import arrival as arrival_mod
+from tools.network.shared_folders import paths as folder_paths
+from tools.network.shared_folders import state as folder_state
+from tools.network.shared_folders.lease import (
+    CLAIM_SETTLE_S,
+    RENEW_INTERVAL_S,
+    Lease,
+    LeaseHeld,
+    LeaseStore,
+)
+from tools.network.shared_folders.writer import WriterCopies, WriterCopyError
+
+logger = logging.getLogger(__name__)
+
+#: A commit whose delta is larger than this needs the operator's approval
+#: (v8 requirement 3). A constant in code, not a setting.
+COMMIT_APPROVAL_BYTES = 100_000_000
+#: How long acquire waits for this machine's copy to reach the head.
+SYNC_WAIT_S = 600
+#: A prepared commit not confirmed within this is dropped.
+PREPARED_TTL_S = 3600
+#: How often a commit waiting for approval looks at the decision.
+APPROVAL_POLL_S = 2.0
+
+STATUS_TOPIC = "shared-folder.lease"
+
+
+class FolderLeaseError(Exception):
+    """A refusal the session sees: ``code`` and an HTTP ``status``."""
+
+    def __init__(self, code: str, message: str, status: int = 409, **detail: Any):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.status = status
+        self.detail = detail
+
+    def body(self) -> dict:
+        return {"ok": False, "error": self.code, "message": self.message, **self.detail}
+
+
+@dataclass
+class Prepared:
+    commit_id: str
+    base: str | None
+    manifest: str
+    delta_path: Path
+    delta_sha256: str
+    delta_bytes: int
+    folder_bytes: int
+    changed: list
+    deleted: list
+    release: bool
+    created: float
+    state: str = "prepared"            # prepared | awaiting_approval | committed | dropped
+    approval_id: str | None = None
+    #: The requesting session's principal: the approval is the session's
+    #: request, so it is canceled under the same principal.
+    principal: Any = None
+    generation: int | None = None
+    reason: str | None = None
+
+    def public(self) -> dict:
+        body = {
+            "commit_id": self.commit_id, "state": self.state,
+            "commit_bytes": self.delta_bytes, "folder_bytes": self.folder_bytes,
+            "changed_files": len(self.changed), "deleted_files": len(self.deleted),
+            "files": self.changed[:20], "release": self.release,
+            "approval_required": self.delta_bytes > COMMIT_APPROVAL_BYTES,
+            "limit_bytes": COMMIT_APPROVAL_BYTES,
+        }
+        if self.approval_id:
+            body["approval_id"] = self.approval_id
+        if self.generation is not None:
+            body["generation"] = self.generation
+        if self.reason:
+            body["reason"] = self.reason
+        return body
+
+
+@dataclass
+class Holding:
+    org: str
+    folder_id: str
+    session: str
+    state: str = "claiming"            # claiming | syncing | held | lost | released
+    base: str | None = None
+    base_generation: int = 0
+    reason: str | None = None
+    commit: Prepared | None = None
+    task: asyncio.Task | None = None
+    changed: asyncio.Event = field(default_factory=asyncio.Event)
+    publishing: bool = False
+    #: The mount row declaring the folder: where the session sees its paths.
+    mount: dict | None = None
+
+    @property
+    def address(self) -> tuple[str, str, str]:
+        return self.org, self.folder_id, self.session
+
+
+# ── defaults wired to the dashboard ─────────────────────────────────────
+
+
+def _tmux_alive(session: str) -> bool:
+    import subprocess
+    from tools.dashboard import tmux_route
+    return subprocess.run(tmux_route.argv(session, "has-session", "-t", session),
+                          capture_output=True).returncode == 0
+
+
+def _machine_pub() -> str:
+    from tools.dashboard import remote_api
+    return remote_api._local_pub() or ""
+
+
+def _org_persona(org: str) -> str | None:
+    from tools.dashboard.live_state import _genesis_for
+    from tools.graph import org_ops
+    genesis = _genesis_for(org)
+    return org_ops.persona_pub_for_org(genesis) if genesis else None
+
+
+def _session_workspace(session: str) -> str | None:
+    from tools.dashboard.dao import dashboard_db
+    row = dashboard_db.get_conn().execute(
+        "SELECT project FROM tmux_sessions WHERE tmux_name = ?", (session,)).fetchone()
+    return row[0] if row else None
+
+
+def _declared_mount(org: str, folder_id: str, workspace: str | None) -> dict | None:
+    """The mount row by which *workspace* declares *folder_id*, or None."""
+    if not workspace:
+        return None
+    from tools.graph import ops
+    from tools.graph.schemas.mount import MOUNT_SCHEMA_REVISION_3, SET_ID
+    members = ops.read_set(SET_ID, org=org, peers=[], target_revision=MOUNT_SCHEMA_REVISION_3)
+    for member in getattr(members, "members", []) or []:
+        key = str(getattr(member, "key", ""))
+        payload = getattr(member, "payload", None)
+        if key.split(":", 1)[0] == workspace and isinstance(payload, dict) \
+                and payload.get("shared_folder") == folder_id:
+            return payload
+    return None
+
+
+def _read_head(org: str, folder_id: str) -> dict | None:
+    from tools.graph import ops
+    row = ops.read_set_key(SHARED_FOLDER_HEAD_SET_ID, folder_id, org=org, peers=[])
+    payload = (row or {}).get("payload")
+    return payload if isinstance(payload, dict) else None
+
+
+def _write_head(org: str, folder_id: str, payload: dict) -> None:
+    from tools.graph import ops
+    ops.upsert_by_key(SHARED_FOLDER_HEAD_SET_ID, SHARED_FOLDER_HEAD_REVISION, folder_id,
+                      payload, org=org)
+
+
+def _folder_service():
+    from tools.network.shared_folders.service import dashboard_service
+    return dashboard_service()
+
+
+# ── the host ────────────────────────────────────────────────────────────
+
+
+class LeaseHost:
+    """One per machine. Every collaborator is injectable for tests."""
+
+    def __init__(self, *,
+                 copies: WriterCopies | None = None,
+                 folder_service: Callable[[], Any] = _folder_service,
+                 lease_store: Callable[[str], LeaseStore] | None = None,
+                 machine: Callable[[], str] = _machine_pub,
+                 persona: Callable[[str], str | None] = _org_persona,
+                 alive: Callable[[str], bool] = _tmux_alive,
+                 workspace_of: Callable[[str], str | None] = _session_workspace,
+                 declared_mount: Callable[[str, str, str | None], dict | None] = _declared_mount,
+                 read_head: Callable[[str, str], dict | None] = _read_head,
+                 write_head: Callable[[str, str, dict], None] = _write_head,
+                 approvals: Callable[[], Any] | None = None,
+                 publish: Callable[[str, dict], object] | None = None,
+                 root: Path | None = None,
+                 clock: Callable[[], float] = time.time,
+                 settle_s: float = CLAIM_SETTLE_S,
+                 sync_wait_s: float = SYNC_WAIT_S):
+        self.copies = copies or WriterCopies(root=root)
+        self.folder_service = folder_service
+        self.lease_store = lease_store or (lambda org: LeaseStore(org, clock=clock))
+        self.machine = machine
+        self.persona = persona
+        self.alive = alive
+        self.workspace_of = workspace_of
+        self.declared_mount = declared_mount
+        self.read_head = read_head
+        self.write_head = write_head
+        self.approvals = approvals or _approvals
+        self.publish = publish
+        self.root = root
+        self.clock = clock
+        self.settle_s = settle_s
+        self.sync_wait_s = sync_wait_s
+        self._holdings: dict[tuple[str, str, str], Holding] = {}
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._renewer: asyncio.Task | None = None
+        self._unobserve: Callable[[], None] | None = None
+
+    # ── lifecycle ───────────────────────────────────────────────────────
+
+    def start(self) -> None:
+        self._loop = asyncio.get_running_loop()
+        self._unobserve = arrival_mod.observe(self.on_arrival)
+        self._renewer = asyncio.create_task(self._renew_loop(), name="shared-folder-lease-renew")
+
+    async def stop(self) -> None:
+        if self._unobserve:
+            self._unobserve()
+        for task in [self._renewer, *(h.task for h in self._holdings.values())]:
+            if task is not None:
+                task.cancel()
+
+    def adopt_existing(self, orgs: list[str]) -> None:
+        """At start: every writer's copy on disk whose lease row still names
+        its session on this machine is a holding again; any other copy is
+        left over from an ended lease and is destroyed."""
+        machine = self.machine()
+        for org in orgs:
+            org_root = (self.root or folder_paths.store_root()) / org
+            try:
+                folder_ids = sorted(p.name for p in org_root.iterdir() if p.is_dir())
+            except FileNotFoundError:
+                continue
+            for folder_id in folder_ids:
+                lease = self.lease_store(org).holder(folder_id)
+                for session in self.copies.sessions(org, folder_id):
+                    base = self._read_base(org, folder_id, session)
+                    if lease is not None and lease.names(session, machine) and base is not None:
+                        holding = Holding(
+                            org, folder_id, session, state="held",
+                            base=base.get("manifest"),
+                            base_generation=int(base.get("generation", 0)),
+                            mount=self._mount_quietly(org, folder_id, session))
+                        self._holdings[holding.address] = holding
+                    else:
+                        self._destroy_quietly(org, folder_id, session)
+
+    def _mount_quietly(self, org: str, folder_id: str, session: str) -> dict | None:
+        try:
+            return self.declared_mount(org, folder_id, self.workspace_of(session))
+        except Exception:
+            return None
+
+    # ── reading state ───────────────────────────────────────────────────
+
+    def holding(self, org: str, folder_id: str, session: str) -> Holding | None:
+        return self._holdings.get((org, folder_id, session))
+
+    def status(self, org: str, folder_id: str, session: str) -> dict:
+        holding = self.holding(org, folder_id, session)
+        lease = self.lease_store(org).holder(folder_id)
+        body: dict = {"ok": True, "folder": folder_id,
+                      "state": holding.state if holding else "none"}
+        if lease is not None:
+            body["holder"] = {"session": lease.session, "machine": lease.machine,
+                              "persona": lease.persona,
+                              "expires_in_s": max(0, int(lease.expires - self.clock()))}
+        if holding is not None:
+            if holding.state == "held":
+                body["base_generation"] = holding.base_generation
+            if holding.reason:
+                body["reason"] = holding.reason
+            if holding.commit is not None and holding.commit.state != "dropped":
+                body["commit"] = holding.commit.public()
+        return body
+
+    async def wait(self, holding: Holding, seconds: float) -> None:
+        if seconds <= 0:
+            return
+        holding.changed.clear()
+        try:
+            await asyncio.wait_for(holding.changed.wait(), timeout=seconds)
+        except asyncio.TimeoutError:
+            pass
+
+    async def wait_while(self, holding: Holding, states: tuple, seconds: float) -> None:
+        """Wait while *holding* is in one of *states*, at most *seconds*."""
+        deadline = time.monotonic() + seconds
+        while holding.state in states:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return
+            await self.wait(holding, left)
+
+    def _changed(self, holding: Holding) -> None:
+        holding.changed.set()
+        if self.publish is not None:
+            try:
+                self.publish(STATUS_TOPIC, {"org": holding.org, "folder": holding.folder_id,
+                                            "session": holding.session, "state": holding.state})
+            except Exception:
+                logger.debug("lease status publish failed", exc_info=True)
+
+    # ── acquire ─────────────────────────────────────────────────────────
+
+    async def acquire(self, org: str, folder_id: str, session: str, *,
+                      wait_s: float = 60) -> dict:
+        """Free → Held for *session*, then its writer's copy. Returns the
+        status after at most *wait_s* seconds; the work continues if it is
+        not done by then (claiming waits one sync round, syncing waits for
+        the head)."""
+        holding = self.holding(org, folder_id, session)
+        if holding is None or holding.state in ("lost", "released"):
+            mount = self._check_may_hold(org, folder_id, session)
+            persona = self.persona(org)
+            if not persona:
+                raise FolderLeaseError("no_persona", f"this machine has no persona in {org}", 409)
+            store = self.lease_store(org)
+            try:
+                store.claim(folder_id, session=session, machine=self.machine(), persona=persona)
+            except LeaseHeld as held:
+                raise FolderLeaseError("held", f"the lease is held by {held.holder.session}",
+                                       409, holder=self._holder_body(held.holder)) from None
+            holding = Holding(org, folder_id, session, mount=mount)
+            self._holdings[holding.address] = holding
+            holding.task = asyncio.create_task(self._grant(holding),
+                                               name=f"shared-folder-grant-{folder_id}-{session}")
+        await self.wait_while(holding, ("claiming", "syncing"), wait_s)
+        return self.granted_body(holding)
+
+    def _check_may_hold(self, org: str, folder_id: str, session: str) -> dict:
+        if not self.alive(session):
+            raise FolderLeaseError("session_not_live", f"{session} is not running here", 409)
+        mount = self.declared_mount(org, folder_id, self.workspace_of(session))
+        if mount is None:
+            raise FolderLeaseError("folder_not_declared",
+                                   f"this session's workspace does not declare {folder_id}", 403)
+        return mount
+
+    def granted_body(self, holding: Holding) -> dict:
+        body = self.status(holding.org, holding.folder_id, holding.session)
+        mount = holding.mount or {}
+        if holding.state == "held" and mount.get("container_path"):
+            body["working_path"] = folder_paths.working_container_path(mount["container_path"])
+            body["read_path"] = mount["container_path"]
+        return body
+
+    @staticmethod
+    def _holder_body(lease: Lease) -> dict:
+        return {"session": lease.session, "machine": lease.machine, "persona": lease.persona}
+
+    async def _grant(self, holding: Holding) -> None:
+        org, folder_id, session = holding.address
+        try:
+            await asyncio.sleep(self.settle_s)
+            lease = self.lease_store(org).read(folder_id)
+            if lease is None or not lease.names(session, self.machine()):
+                return self._lose(holding, "claim_lost", destroy=False)
+            holding.state = "syncing"
+            self._changed(holding)
+            service = self.folder_service()
+            if service is None:
+                return self._lose(holding, "folder_service_unavailable")
+            async with service.at_head(org, folder_id, timeout=self.sync_wait_s) as (local, head):
+                await asyncio.to_thread(self.copies.create, org, folder_id, session)
+                holding.base = local.manifest_sha256 if local else None
+                holding.base_generation = int(head["generation"]) if head else 0
+            self._write_base(holding)
+            holding.state = "held"
+            self._changed(holding)
+        except TimeoutError:
+            self._lose(holding, "head_not_reached")
+        except WriterCopyError as exc:
+            logger.warning("writer's copy for %s/%s %s failed: %s", org, folder_id, session, exc)
+            self._lose(holding, "working_copy_failed", detail=str(exc))
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning("lease grant %s/%s %s failed", org, folder_id, session, exc_info=True)
+            self._lose(holding, "grant_failed", detail=str(exc))
+
+    # ── losing and releasing ────────────────────────────────────────────
+
+    def _lose(self, holding: Holding, reason: str, *, destroy: bool = True,
+              release: bool = True, detail: str = "") -> None:
+        """End *holding*: its uncommitted changes are discarded."""
+        org, folder_id, session = holding.address
+        if destroy:
+            self._destroy_quietly(org, folder_id, session)
+        if release:
+            try:
+                self.lease_store(org).release(folder_id, session=session, machine=self.machine())
+            except Exception:
+                logger.warning("releasing %s/%s failed", org, folder_id, exc_info=True)
+        self._drop_commit(holding, reason)
+        holding.state = "lost"
+        holding.reason = f"{reason}: {detail}" if detail else reason
+        self._changed(holding)
+
+    def _destroy_quietly(self, org: str, folder_id: str, session: str) -> None:
+        try:
+            self.copies.destroy(org, folder_id, session)
+        except Exception:
+            logger.warning("destroying the writer's copy %s/%s %s failed",
+                           org, folder_id, session, exc_info=True)
+
+    async def release(self, org: str, folder_id: str, session: str, *,
+                      discard_uncommitted: bool = False) -> dict:
+        holding = self.holding(org, folder_id, session)
+        if holding is None or holding.state in ("lost", "released"):
+            self.lease_store(org).release(folder_id, session=session, machine=self.machine())
+            return {"ok": True, "state": "released"}
+        if holding.publishing:
+            raise FolderLeaseError("commit_in_progress", "a commit is being published", 409)
+        if holding.state == "held" and not discard_uncommitted and self._dirty(holding):
+            raise FolderLeaseError(
+                "uncommitted_changes",
+                "the working copy has uncommitted changes; commit, or release with "
+                "discard_uncommitted to throw them away", 409)
+        await asyncio.to_thread(self._destroy_quietly, org, folder_id, session)
+        self.lease_store(org).release(folder_id, session=session, machine=self.machine())
+        self._drop_commit(holding, "released")
+        if holding.task is not None and not holding.task.done():
+            holding.task.cancel()
+        holding.state = "released"
+        self._changed(holding)
+        return {"ok": True, "state": "released"}
+
+    # ── renewal and arrivals ────────────────────────────────────────────
+
+    async def _renew_loop(self) -> None:
+        while True:
+            await asyncio.sleep(RENEW_INTERVAL_S)
+            try:
+                await asyncio.to_thread(self.renew_all)
+            except Exception:
+                logger.warning("shared-folder lease renewal pass failed", exc_info=True)
+
+    def renew_all(self) -> None:
+        """Renew every live holder's lease; end the holdings whose session
+        died (not renewed: the value expires) or whose value no longer names
+        them (another claim won)."""
+        machine = self.machine()
+        for holding in list(self._holdings.values()):
+            if holding.state not in ("claiming", "syncing", "held"):
+                continue
+            org, folder_id, session = holding.address
+            if not self.alive(session):
+                self._lose_threadsafe(holding, "session_ended", release=False)
+                continue
+            if self.lease_store(org).renew(folder_id, session=session, machine=machine) is None:
+                self._lose_threadsafe(holding, "lease_lost", release=False)
+
+    def _lose_threadsafe(self, holding: Holding, reason: str, **kw: Any) -> None:
+        if self._loop is not None and self._loop.is_running():
+            try:
+                running = asyncio.get_running_loop()
+            except RuntimeError:
+                running = None
+            if running is not self._loop:
+                self._loop.call_soon_threadsafe(lambda: self._lose(holding, reason, **kw))
+                return
+        self._lose(holding, reason, **kw)
+
+    def on_arrival(self, arrival: "arrival_mod.Arrival") -> None:
+        """Thread-safe. A lease row or head row for a held folder arrived."""
+        if self._loop is None:
+            return
+        self._loop.call_soon_threadsafe(self.check_folders,
+                                        set(arrival.leases) | set(arrival.heads), arrival.gap)
+
+    def check_folders(self, folder_ids: set[str], everything: bool = False) -> None:
+        machine = self.machine()
+        for holding in list(self._holdings.values()):
+            if holding.state not in ("syncing", "held") or holding.publishing:
+                continue
+            if not everything and holding.folder_id not in folder_ids:
+                continue
+            org, folder_id, session = holding.address
+            lease = self.lease_store(org).read(folder_id)
+            if lease is None or not lease.names(session, machine):
+                self._lose(holding, "lease_lost", release=False)
+                continue
+            if holding.state == "held":
+                head = self.read_head(org, folder_id)
+                if (head["manifest_sha256"] if head else None) != holding.base:
+                    # Another machine committed: this base is no longer the
+                    # head, so this holder cannot commit (v8 "Concurrent
+                    # commits" case 2).
+                    self._lose(holding, "head_changed")
+
+    # ── commit ──────────────────────────────────────────────────────────
+
+    def _held(self, org: str, folder_id: str, session: str) -> Holding:
+        holding = self.holding(org, folder_id, session)
+        if holding is None or holding.state != "held":
+            raise FolderLeaseError("not_holder", "this session does not hold the lease", 409)
+        lease = self.lease_store(org).holder(folder_id)
+        if lease is None or not lease.names(session, self.machine()):
+            self._lose(holding, "lease_lost", release=False)
+            raise FolderLeaseError("lease_lost", "the lease no longer names this session; "
+                                   "uncommitted changes were discarded", 409)
+        return holding
+
+    def _check_base(self, holding: Holding) -> dict | None:
+        head = self.read_head(holding.org, holding.folder_id)
+        if (head["manifest_sha256"] if head else None) != holding.base:
+            self._lose(holding, "head_changed")
+            raise FolderLeaseError(
+                "head_changed", "another commit became the head; this copy's changes were "
+                "discarded; acquire again", 409,
+                head_generation=int(head["generation"]) if head else 0)
+        return head
+
+    async def prepare(self, org: str, folder_id: str, session: str, *,
+                      release: bool = False) -> dict:
+        holding = self._held(org, folder_id, session)
+        if holding.publishing or (holding.commit is not None
+                                  and holding.commit.state == "awaiting_approval"):
+            raise FolderLeaseError("commit_in_progress", "a commit is waiting or publishing", 409)
+        self._check_base(holding)
+        self._drop_commit(holding, "replaced")
+        commit_id = "c-" + secrets.token_hex(8)
+        fdir = folder_state.FolderDir(folder_paths.folder_root(org, folder_id, root=self.root))
+        out = fdir.root / "commits" / f"{commit_id}.delta"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            await asyncio.to_thread(self.copies.freeze, org, folder_id, session)
+            try:
+                result = await asyncio.to_thread(
+                    self.copies.snapshot, org, folder_id, session,
+                    parent=holding.base, index_root=fdir.index_root, out=out)
+            finally:
+                await asyncio.to_thread(self.copies.thaw, org, folder_id, session)
+        except WriterCopyError as exc:
+            out.unlink(missing_ok=True)
+            raise FolderLeaseError("prepare_failed", str(exc), 500) from None
+        if result.unchanged:
+            out.unlink(missing_ok=True)
+            return {"ok": True, "state": "no_changes"}
+        holding.commit = Prepared(
+            commit_id, holding.base, result.manifest_sha256, Path(result.delta_path),
+            result.delta_sha256, result.delta_bytes, result.folder_bytes,
+            list(result.changed), list(result.deleted), release, self.clock())
+        self._changed(holding)
+        return {"ok": True, **holding.commit.public()}
+
+    def _commit(self, org: str, folder_id: str, session: str, commit_id: str) -> tuple[Holding, Prepared]:
+        holding = self._held(org, folder_id, session)
+        commit = holding.commit
+        if commit is None or commit.commit_id != commit_id or commit.state == "dropped":
+            raise FolderLeaseError("unknown_commit", "no such prepared commit; prepare again", 404)
+        if commit.state == "prepared" and self.clock() - commit.created > PREPARED_TTL_S:
+            self._drop_commit(holding, "expired")
+            raise FolderLeaseError("prepared_expired", "the prepared commit expired; prepare again", 410)
+        return holding, commit
+
+    async def confirm(self, org: str, folder_id: str, session: str, commit_id: str, *,
+                      principal: Any = None, wait_s: float = 60) -> dict:
+        holding, commit = self._commit(org, folder_id, session, commit_id)
+        if commit.state == "committed":
+            return {"ok": True, **commit.public()}
+        if commit.delta_bytes > COMMIT_APPROVAL_BYTES:
+            if commit.state == "prepared":
+                commit.principal = principal
+                commit.approval_id = self._request_approval(principal, holding, commit_id)
+                commit.state = "awaiting_approval"
+                holding.task = asyncio.create_task(self._await_approval(holding, commit),
+                                                   name=f"shared-folder-approval-{commit_id}")
+                self._changed(holding)
+            await self._wait_commit(holding, commit, wait_s)
+            return {"ok": True, **commit.public()}
+        await self._publish(holding, commit)
+        return {"ok": True, **commit.public()}
+
+    async def commit_status(self, org: str, folder_id: str, session: str, commit_id: str, *,
+                            wait_s: float = 0) -> dict:
+        holding = self.holding(org, folder_id, session)
+        commit = holding.commit if holding else None
+        if commit is None or commit.commit_id != commit_id:
+            raise FolderLeaseError("unknown_commit", "no such commit", 404)
+        await self._wait_commit(holding, commit, wait_s)
+        return {"ok": True, **commit.public()}
+
+    async def _wait_commit(self, holding: Holding, commit: Prepared, seconds: float) -> None:
+        deadline = time.monotonic() + seconds
+        while commit.state == "awaiting_approval" and time.monotonic() < deadline:
+            await self.wait(holding, deadline - time.monotonic())
+
+    async def cancel(self, org: str, folder_id: str, session: str, commit_id: str) -> dict:
+        holding, commit = self._commit(org, folder_id, session, commit_id)
+        if holding.publishing:
+            raise FolderLeaseError("commit_in_progress", "the commit is being published", 409)
+        self._drop_commit(holding, "canceled")
+        return {"ok": True, "state": "dropped", "reason": "canceled"}
+
+    def _request_approval(self, principal: Any, holding: Holding, commit_id: str) -> str:
+        from tools.dashboard.shared_folder_commit_central import KIND
+        record = self.approvals().create_from_principal(
+            KIND, principal, {"commit_id": commit_id, "folder": holding.folder_id,
+                              "org_slug": holding.org})
+        return record.approval_id
+
+    async def _await_approval(self, holding: Holding, commit: Prepared) -> None:
+        runtime = self.approvals()
+        while commit.state == "awaiting_approval":
+            try:
+                status = runtime.status(commit.approval_id)
+            except Exception:
+                logger.warning("reading approval %s failed", commit.approval_id, exc_info=True)
+                await asyncio.sleep(APPROVAL_POLL_S)
+                continue
+            if status.resolution is not None:
+                outcome = status.resolution.payload.get("outcome")
+                if outcome == "granted" and commit.state == "awaiting_approval":
+                    try:
+                        await self._publish(holding, commit)
+                    except FolderLeaseError as exc:
+                        commit.reason = exc.code
+                        self._changed(holding)
+                else:
+                    self._drop_commit(holding, f"approval_{outcome or 'ended'}", cancel=False)
+                return
+            await asyncio.sleep(APPROVAL_POLL_S)
+
+    async def _publish(self, holding: Holding, commit: Prepared) -> None:
+        """Step 3: check the lease and the base, hand the delta to the folder
+        service, write the head row; keep or release the lease."""
+        org, folder_id, session = holding.address
+        self._held(org, folder_id, session)
+        head = self._check_base(holding)
+        service = self.folder_service()
+        if service is None:
+            raise FolderLeaseError("folder_service_unavailable", "the folder service is not running", 503)
+        holding.publishing = True
+        try:
+            generation = (int(head["generation"]) if head else 0) + 1
+            await asyncio.to_thread(service.adopt_commit_delta, org, folder_id, commit.base,
+                                    commit.manifest, commit.delta_path)
+            # The base moves before the head row is written, so this
+            # machine's own head arrival is not taken for another commit.
+            holding.base, holding.base_generation = commit.manifest, generation
+            self.write_head(org, folder_id, {
+                "generation": generation,
+                "manifest_sha256": commit.manifest,
+                "committed_at": int(self.clock()),
+                "delta_sha256": commit.delta_sha256,
+                "delta_bytes": commit.delta_bytes,
+                "folder_bytes": commit.folder_bytes,
+            })
+            commit.state, commit.generation = "committed", generation
+            commit.delta_path.unlink(missing_ok=True)
+            self._write_base(holding)
+        finally:
+            holding.publishing = False
+        if commit.release:
+            await asyncio.to_thread(self._destroy_quietly, org, folder_id, session)
+            self.lease_store(org).release(folder_id, session=session, machine=self.machine())
+            holding.state = "released"
+        self._changed(holding)
+
+    def _drop_commit(self, holding: Holding, reason: str, *, cancel: bool = True) -> None:
+        commit = holding.commit
+        if commit is None or commit.state in ("committed", "dropped"):
+            return
+        if cancel and commit.state == "awaiting_approval" and commit.approval_id:
+            try:
+                self.approvals().cancel_from_principal(commit.approval_id, commit.principal)
+            except Exception:
+                logger.debug("canceling approval %s failed", commit.approval_id, exc_info=True)
+        commit.state, commit.reason = "dropped", reason
+        commit.delta_path.unlink(missing_ok=True)
+
+    # ── the writer's base, beside its copy ──────────────────────────────
+
+    def _base_file(self, org: str, folder_id: str, session: str) -> Path:
+        return self.copies.paths(org, folder_id, session).writer / "base.json"
+
+    def _write_base(self, holding: Holding) -> None:
+        """The copy's base manifest and the upper's listing at that base:
+        a fact about bytes on this machine, kept beside them (as the folder
+        service keeps ``state.json``), never replicated."""
+        path = self._base_file(*holding.address)
+        upper = self.copies.paths(*holding.address).upper
+        body = {"manifest": holding.base, "generation": holding.base_generation,
+                "upper": _listing(upper)}
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(body))
+        os.replace(tmp, path)
+
+    def _read_base(self, org: str, folder_id: str, session: str) -> dict | None:
+        try:
+            return json.loads(self._base_file(org, folder_id, session).read_text())
+        except (OSError, ValueError):
+            return None
+
+    def _dirty(self, holding: Holding) -> bool:
+        """Whether the upper changed since the copy's base was recorded."""
+        base = self._read_base(*holding.address)
+        upper = self.copies.paths(*holding.address).upper
+        return base is None or base.get("upper") != _listing(upper)
+
+
+def _listing(upper: Path) -> list:
+    """``[path, size, mtime_ns]`` of every entry in an overlay upper."""
+    out = []
+    for dirpath, dirnames, filenames in os.walk(upper):
+        for name in sorted(dirnames + filenames):
+            full = os.path.join(dirpath, name)
+            try:
+                st = os.lstat(full)
+            except OSError:
+                continue
+            out.append([os.path.relpath(full, upper), st.st_size, st.st_mtime_ns])
+    return sorted(out)
+
+
+def _approvals():
+    from tools.dashboard.attention_routes import approval_runtime
+    return approval_runtime().approvals
+
+
+_host: LeaseHost | None = None
+
+
+def install(host: LeaseHost | None) -> None:
+    global _host
+    _host = host
+
+
+def host() -> LeaseHost | None:
+    return _host

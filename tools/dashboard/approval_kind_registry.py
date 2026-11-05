@@ -405,6 +405,12 @@ _PRODUCTION_ROWS = (
     ("passkey_gate_enrollment", "remote_access", RequesterPolicy.INTERNAL_PRODUCER,
      AuthorityRequirement.OPERATOR_SESSION,
      ApprovalExpiryPolicy(ExpiryMode.FIXED, fixed_seconds=3600)),
+    # A shared-folder commit whose delta is over 100,000,000 bytes: the
+    # session asks, the operator sees the size the host measured
+    # (tools/dashboard/shared_folder_commit_central.py). It waits for as long
+    # as the holder's lease does; the host cancels it when the lease ends.
+    ("shared_folder_commit", "shared_folders", RequesterPolicy.SESSION_PRINCIPAL,
+     AuthorityRequirement.OPERATOR_SESSION, ApprovalExpiryPolicy(ExpiryMode.NEVER)),
 )
 
 

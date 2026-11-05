@@ -1,0 +1,195 @@
+"""``graph folder``: a session's lease and commit on an org-shared folder
+(graph://0fba493b-78d v8, components 2 and 3).
+
+    graph folder acquire <folder> [--wait 60]
+    graph folder status  <folder>
+    graph folder commit  <folder> [--release] [--max-bytes N]   prepare; show the cost
+    graph folder commit  <folder> --confirm <commit-id>          publish it
+    graph folder release <folder> [--discard-uncommitted]
+
+The session asks its own machine's dashboard; the host holds the lease for
+it, renews it, and runs the commit. A commit's cost is shown before it is
+confirmed: ``commit`` prepares and stops, unless ``--max-bytes`` says the
+agent accepts that cost. A commit over 100,000,000 bytes then waits for the
+operator's approval, and this command waits with it.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import ssl
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+
+
+class FolderCommandError(RuntimeError):
+    def __init__(self, message: str, body: dict | None = None):
+        super().__init__(message)
+        self.body = body or {}
+
+
+def _post(folder: str, which: str, body: dict) -> tuple[int, dict]:
+    base = os.environ.get("GRAPH_API", "https://localhost:8080").rstrip("/")
+    token = os.environ.get("CROSSTALK_TOKEN", "").strip()
+    if not token:
+        raise FolderCommandError("graph folder needs this session's CROSSTALK_TOKEN")
+    request = urllib.request.Request(
+        f"{base}/api/shared-folders/{urllib.parse.quote(folder, safe='')}/{which}",
+        data=json.dumps(body).encode(),
+        headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+        method="POST",
+    )
+    context = ssl.create_default_context()
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE
+    try:
+        with urllib.request.urlopen(request, timeout=120, context=context) as response:
+            return response.status, json.loads(response.read() or b"{}")
+    except urllib.error.HTTPError as exc:
+        try:
+            payload = json.loads(exc.read())
+        except Exception:
+            payload = {}
+        raise FolderCommandError(payload.get("message") or payload.get("error") or str(exc),
+                                 payload) from None
+    except urllib.error.URLError as exc:
+        raise FolderCommandError(f"cannot reach dashboard: {exc.reason}") from None
+
+
+def _mb(n) -> str:
+    try:
+        return f"{int(n) / 1_000_000:.1f} MB"
+    except (TypeError, ValueError):
+        return "?"
+
+
+def _print_lease(body: dict) -> None:
+    state = body.get("state", "?")
+    line = f"{body.get('folder', '')}: {state}"
+    if state == "held":
+        line += f" (generation {body.get('base_generation', 0)})"
+        if body.get("working_path"):
+            line += f"\n  write in: {body['working_path']}\n  read from: {body.get('read_path', '')}"
+    if body.get("reason"):
+        line += f" — {body['reason']}"
+    holder = body.get("holder")
+    if holder and state != "held":
+        line += f"\n  holder: {holder.get('session')} ({holder.get('expires_in_s', '?')} s left)"
+    print(line)
+
+
+def _print_commit(body: dict) -> None:
+    state = body.get("state")
+    if state == "no_changes":
+        print("nothing to commit")
+        return
+    print(f"commit {body.get('commit_id')}: {state}")
+    print(f"  sends {_mb(body.get('commit_bytes'))} "
+          f"({body.get('changed_files', 0)} files changed, {body.get('deleted_files', 0)} removed)")
+    if body.get("approval_required"):
+        print(f"  over the {_mb(body.get('limit_bytes'))} limit: needs the operator's approval")
+    if body.get("generation"):
+        print(f"  generation {body['generation']}")
+    if body.get("reason"):
+        print(f"  {body['reason']}")
+
+
+def _fail(exc: FolderCommandError) -> None:
+    print(f"error: {exc}", file=sys.stderr)
+    holder = exc.body.get("holder")
+    if holder:
+        print(f"  held by {holder.get('session')}", file=sys.stderr)
+    sys.exit(1)
+
+
+def cmd_folder_acquire(args):
+    try:
+        _status, body = _post(args.folder, "lease", {"action": "acquire",
+                                                     "wait_seconds": args.wait})
+        while body.get("state") in ("claiming", "syncing") and args.wait:
+            _status, body = _post(args.folder, "lease", {"action": "status",
+                                                         "wait_seconds": args.wait})
+    except FolderCommandError as exc:
+        _fail(exc)
+    _print_lease(body)
+    if body.get("state") != "held":
+        sys.exit(1)
+
+
+def cmd_folder_status(args):
+    try:
+        _status, body = _post(args.folder, "lease", {"action": "status"})
+    except FolderCommandError as exc:
+        _fail(exc)
+    _print_lease(body)
+    if body.get("commit"):
+        _print_commit(body["commit"])
+
+
+def cmd_folder_release(args):
+    try:
+        _status, body = _post(args.folder, "lease", {
+            "action": "release", "discard_uncommitted": bool(args.discard_uncommitted)})
+    except FolderCommandError as exc:
+        _fail(exc)
+    print(f"{args.folder}: {body.get('state')}")
+
+
+def cmd_folder_commit(args):
+    try:
+        if args.confirm:
+            commit_id = args.confirm
+        else:
+            _status, body = _post(args.folder, "commit", {"action": "prepare",
+                                                          "release": bool(args.release)})
+            _print_commit(body)
+            if body.get("state") != "prepared":
+                return
+            commit_id = body["commit_id"]
+            if args.max_bytes is None or int(body["commit_bytes"]) > args.max_bytes:
+                print(f"confirm with: graph folder commit {args.folder} --confirm {commit_id}")
+                return
+        _status, body = _post(args.folder, "commit", {"action": "confirm",
+                                                      "commit_id": commit_id, "wait_seconds": 60})
+        if body.get("state") == "awaiting_approval":
+            print(f"waiting for the operator's approval ({body.get('approval_id')})")
+        while body.get("state") == "awaiting_approval":
+            _status, body = _post(args.folder, "commit", {"action": "status",
+                                                          "commit_id": commit_id, "wait_seconds": 60})
+    except FolderCommandError as exc:
+        _fail(exc)
+    _print_commit(body)
+    if body.get("state") != "committed":
+        sys.exit(1)
+
+
+def register(sub) -> None:
+    p = sub.add_parser("folder", help="Lease and commit an org-shared folder (sessions)")
+    folder_sub = p.add_subparsers(dest="folder_subcmd", required=True)
+
+    p_acquire = folder_sub.add_parser("acquire", help="Take the folder's lease and a writable copy")
+    p_acquire.add_argument("folder")
+    p_acquire.add_argument("--wait", type=float, default=60,
+                           help="Seconds to wait per request for the copy (default 60; 0 returns at once)")
+    p_acquire.set_defaults(func=cmd_folder_acquire)
+
+    p_status = folder_sub.add_parser("status", help="This session's lease and commit")
+    p_status.add_argument("folder")
+    p_status.set_defaults(func=cmd_folder_status)
+
+    p_commit = folder_sub.add_parser("commit", help="Prepare a commit and show its cost, or confirm one")
+    p_commit.add_argument("folder")
+    p_commit.add_argument("--release", action="store_true", help="Release the lease once committed")
+    p_commit.add_argument("--max-bytes", type=int, default=None,
+                          help="Confirm at once if the commit sends at most this many bytes")
+    p_commit.add_argument("--confirm", metavar="COMMIT_ID", help="Confirm a prepared commit")
+    p_commit.set_defaults(func=cmd_folder_commit)
+
+    p_release = folder_sub.add_parser("release", help="Give up the lease")
+    p_release.add_argument("folder")
+    p_release.add_argument("--discard-uncommitted", action="store_true",
+                           help="Throw away uncommitted changes (refused otherwise)")
+    p_release.set_defaults(func=cmd_folder_release)

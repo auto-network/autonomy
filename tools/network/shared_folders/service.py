@@ -35,6 +35,7 @@ pull of the whole folder.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import os
 import shutil
@@ -340,6 +341,28 @@ class FolderService:
         return folder
 
     # ── one folder ──────────────────────────────────────────────────────
+
+    @contextlib.asynccontextmanager
+    async def at_head(self, org: str, folder_id: str, *, timeout: float):
+        """Hold the folder's lock with this machine's copy at the head row's
+        manifest, yielding ``(local_state, head)``: the lease host takes a
+        writer's hard-linked lower here, so no apply is mid-rename. Raises
+        :class:`TimeoutError` when the copy has not reached the head in
+        *timeout* seconds (the head is still being pulled, or cannot be)."""
+        folder = self._folder(org, folder_id)
+        deadline = self.clock() + timeout
+        while True:
+            await self.sync(org, folder_id)
+            async with folder.lock:
+                head = self.read_head(org, folder_id)
+                local = folder.dir.read_state()
+                if head is None or (local is not None
+                                    and local.manifest_sha256 == head["manifest_sha256"]):
+                    yield local, head
+                    return
+            if self.clock() >= deadline:
+                raise TimeoutError(f"{org}/{folder_id} has not reached the head here")
+            await asyncio.sleep(1.0)
 
     async def sync(self, org: str, folder_id: str) -> None:
         folder = self._folder(org, folder_id)

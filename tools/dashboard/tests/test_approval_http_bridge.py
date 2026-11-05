@@ -239,6 +239,12 @@ PRODUCTION_KIND_INVENTORY = {
     "passkey_gate_enrollment": (
         "internal_producer", "gate record result", "native", False,
     ),
+    # Born on Central: the host opens it for the session's prepared commit and
+    # publishes on the Grant. No HTTP adapter, so a session cannot open one
+    # through /api/approvals (claimed, fails closed as disabled).
+    "shared_folder_commit": (
+        "session_principal", "approved + host publish", "native", False,
+    ),
 }
 
 
@@ -258,7 +264,7 @@ def test_production_composition_shares_one_service_and_activates_dashboard_acces
                      "link_publish", "link_revoke", "external_service_access",
                      "mcp_crosstalk", "visitor_token", "jira_write", "vault_seal", "commit_sign",
                      "serve_publish", "github_write", "org_create", "org_invite",
-                     "passkey_gate_enrollment"})
+                     "passkey_gate_enrollment", "shared_folder_commit"})
         assert runtime.approval_http.migrated_kind(kind) is (
             kind in {"dashboard_access", "email_send", "vault_open", "link_publish",
                      "link_revoke", "visitor_token", "jira_write", "vault_seal", "commit_sign",

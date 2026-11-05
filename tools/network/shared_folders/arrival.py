@@ -33,6 +33,7 @@ from tools.graph.schemas.shared_folder import (
     SHARED_FOLDER_SET_ID,
     SHARED_FOLDER_SET_IDS,
 )
+from tools.graph.schemas.shared_folder_lease import LEASE_SET_ID
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +58,9 @@ class Arrival:
     source: str
     #: The kept set may have changed (a folder row, or a disabled-folder row).
     kept_changed: bool = False
+    #: Folder ids whose lease row arrived: the lease host checks whether
+    #: its holders still hold (v7 component 2).
+    leases: frozenset[str] = frozenset()
 
     @property
     def folder_ids(self) -> frozenset[str]:
@@ -92,6 +96,7 @@ def arrival_from(addresses: Iterable[object] = (), *, gap: bool = False,
     shared-folder row is among them and there is no gap."""
     heads: set[str] = set()
     folders: set[str] = set()
+    leases: set[str] = set()
     kept_changed = False
     for address in addresses or ():
         set_id = getattr(address, "set_id", None)
@@ -99,15 +104,18 @@ def arrival_from(addresses: Iterable[object] = (), *, gap: bool = False,
         if set_id in KEPT_SET_IDS:
             kept_changed = True
             continue
+        if set_id == LEASE_SET_ID and isinstance(key, str):
+            leases.add(key)
+            continue
         if set_id not in SHARED_FOLDER_SET_IDS or not isinstance(key, str):
             continue
         (heads if set_id == SHARED_FOLDER_HEAD_SET_ID else folders).add(key)
-    if not heads and not folders and not gap and not kept_changed:
+    if not heads and not folders and not leases and not gap and not kept_changed:
         return None
     # A new or changed folder row: this machine keeps every folder of the
     # organizations it syncs (v12), so the kept set may have grown.
     return Arrival(frozenset(heads), frozenset(folders), bool(gap), source,
-                   kept_changed or bool(folders) or bool(gap))
+                   kept_changed or bool(folders) or bool(gap), frozenset(leases))
 
 
 def notify(arrival: Arrival) -> None:
@@ -147,11 +155,16 @@ def on_settings_materialized(addresses: Iterable[object] = (), gap: bool = False
     orgs_holding = orgs_holding or _orgs_holding
     synced_orgs = synced_orgs or _synced_orgs
     for set_id, keys in ((SHARED_FOLDER_SET_ID, arrival.folders),
-                         (SHARED_FOLDER_HEAD_SET_ID, arrival.heads)):
+                         (SHARED_FOLDER_HEAD_SET_ID, arrival.heads),
+                         (LEASE_SET_ID, arrival.leases)):
         try:
             by_org: dict[str, list[str]] = {}
             for key in sorted(keys):
-                for org in orgs_holding(set_id, key):
+                # A released lease is a removed row: name the organizations
+                # whose folder it was.
+                holders = orgs_holding(set_id, key) or (
+                    orgs_holding(SHARED_FOLDER_SET_ID, key) if set_id == LEASE_SET_ID else [])
+                for org in holders:
                     by_org.setdefault(org, []).append(key)
             if arrival.gap:
                 for org in synced_orgs():
@@ -189,8 +202,8 @@ def on_local_setting_changed(set_id: object, key: object) -> Arrival | None:
     """The settings emit hook's shared-folder step: a row written on this
     machine (a commit's head, a folder row, a disabled folder) wakes this machine's folder
     service in the same way a synced one does."""
-    if (set_id not in SHARED_FOLDER_SET_IDS and set_id not in KEPT_SET_IDS) \
-            or not isinstance(key, str):
+    if (set_id not in SHARED_FOLDER_SET_IDS and set_id not in KEPT_SET_IDS
+            and set_id != LEASE_SET_ID) or not isinstance(key, str):
         return None
     arrival = arrival_from(
         (_Address(set_id, key),), source="local",

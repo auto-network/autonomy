@@ -63,6 +63,7 @@ EXPECTED_KINDS = {
     "org_create",
     "org_invite",
     "passkey_gate_enrollment",
+    "shared_folder_commit",
 }
 
 
@@ -105,6 +106,7 @@ def test_production_catalog_field_map_is_exact():
         "org_create": ("organizations", "session_principal", "personal_root", "never"),
         "org_invite": ("organizations", "session_principal", "personal_root", "never"),
         "passkey_gate_enrollment": ("remote_access", "internal_producer", "operator_session", "fixed"),
+        "shared_folder_commit": ("shared_folders", "session_principal", "operator_session", "never"),
     }
     actual = {}
     for kind, item in registry.kinds.items():

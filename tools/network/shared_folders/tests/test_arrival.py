@@ -11,6 +11,7 @@ from tools.graph.schemas.shared_folder import (
     SHARED_FOLDER_HEAD_SET_ID,
     SHARED_FOLDER_SET_ID,
 )
+from tools.graph.schemas.shared_folder_lease import LEASE_SET_ID
 from tools.network import fleet_sync_scheduler
 from tools.network.shared_folders import arrival
 
@@ -83,9 +84,9 @@ def test_an_overflowing_round_wakes_the_service_to_reread_everything(woken, sync
         *[("test.set", 1, f"key-{i}") for i in range(257)]
     ))
     assert len(woken) == 1 and woken[0].gap is True and woken[0].folder_ids == frozenset()
-    # Both sets, for every synced organization.
+    # Every set, for every synced organization.
     assert sorted((d["set_id"], d["org"]) for _t, d in sync_round) == sorted(
-        (sid, org) for sid in (SHARED_FOLDER_SET_ID, SHARED_FOLDER_HEAD_SET_ID)
+        (sid, org) for sid in (SHARED_FOLDER_SET_ID, SHARED_FOLDER_HEAD_SET_ID, LEASE_SET_ID)
         for org in ("anchore", "autonomy"))
 
 
@@ -141,3 +142,26 @@ def test_a_folder_row_or_a_disabled_folder_wakes_the_service_to_recompute_what_i
         ("autonomy.workspace.mount", 3, "librarian:db"),
     ))
     assert len(woken) == 2
+
+
+def test_a_lease_row_names_its_organization_and_wakes_the_lease_host(woken):
+    events = []
+    arrival.on_settings_materialized(
+        [SimpleNamespace(set_id=LEASE_SET_ID, key="librarian-db")], False,
+        broadcast=lambda topic, data: events.append(data),
+        orgs_holding=lambda set_id, key: ["autonomy"], synced_orgs=lambda: ["autonomy"])
+    assert woken[0].leases == {"librarian-db"} and woken[0].folder_ids == frozenset()
+    assert events == [{"set_id": LEASE_SET_ID, "org": "autonomy", "operation": "sync",
+                       "keys": ["librarian-db"]}]
+
+
+def test_a_released_lease_still_reaches_the_folders_organization():
+    # The released row is gone, so no organization holds it any more; the
+    # event goes to the organizations whose folder it was.
+    events = []
+    arrival.on_settings_materialized(
+        [SimpleNamespace(set_id=LEASE_SET_ID, key="librarian-db")], False,
+        broadcast=lambda topic, data: events.append(data),
+        orgs_holding=lambda set_id, key: [] if set_id == LEASE_SET_ID else ["autonomy"],
+        synced_orgs=lambda: ["autonomy"])
+    assert [(e["set_id"], e["org"]) for e in events] == [(LEASE_SET_ID, "autonomy")]

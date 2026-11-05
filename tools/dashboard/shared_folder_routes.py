@@ -31,6 +31,19 @@ per-machine toggle (v12). Every folder is enabled by default.
 - 400 ``{"error": "invalid_folder_id"}`` or ``{"error": "enabled_required"}``;
   401/403 as every operator route; 503 ``{"error": "service_not_running"}``.
 
+A session's lease and commit (components 2 and 3). A session asks its own
+machine's dashboard; the host does the work
+(:mod:`tools.dashboard.shared_folder_host`). The session is the
+authenticated principal and the organization the request's approved scope,
+never fields of the body.
+
+    POST /api/shared-folders/{folder}/lease
+        {"action": "acquire", "wait_seconds": 60}
+        {"action": "release", "discard_uncommitted": false}
+        {"action": "status", "wait_seconds": 0}
+    POST /api/shared-folders/{folder}/commit
+        {"action": "prepare", "release": false}
+        {"action": "confirm" | "status" | "cancel", "commit_id": "c-…", "wait_seconds": 60}
 """
 
 from __future__ import annotations
@@ -39,6 +52,9 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
+from tools.dashboard import api_auth
+from tools.dashboard import shared_folder_host
+from tools.dashboard.shared_folder_host import FolderLeaseError
 from tools.graph.schemas.shared_folder import valid_folder_id
 
 
@@ -70,6 +86,98 @@ async def post_resume(request: Request) -> JSONResponse:
     if folders is None:
         return JSONResponse({"error": "service_not_running"}, status_code=503)
     return JSONResponse(folders.resume(slug, folder_id))
+
+#: The longest a request is held open waiting for a state change.
+WAIT_MAX_S = 60.0
+
+_SESSION_KINDS = (api_auth.ApiPrincipalKind.LOCAL_SESSION, api_auth.ApiPrincipalKind.ORG_SESSION)
+
+
+def _error(code: str, message: str, status: int) -> JSONResponse:
+    return JSONResponse({"ok": False, "error": code, "message": message}, status_code=status)
+
+
+async def _caller(request: Request):
+    """``(host, principal, session, org, folder, body)`` or an error response."""
+    principal = api_auth.principal_from_request(request)
+    if principal.kind not in _SESSION_KINDS or not principal.subject:
+        return _error("session_required", "only a session may hold a shared folder's lease", 403)
+    org = api_auth.organization_scope_from_request(request)
+    if not org:
+        return _error("organization_required", "the request names no organization", 400)
+    folder = request.path_params["folder"]
+    if not valid_folder_id(folder):
+        return _error("unknown_folder", f"not a folder id: {folder!r}", 404)
+    try:
+        body = await request.json()
+    except ValueError:
+        body = None
+    if not isinstance(body, dict):
+        return _error("invalid_request", "JSON object required", 400)
+    host = shared_folder_host.host()
+    if host is None:
+        return _error("lease_host_unavailable", "this machine's lease host is not running", 503)
+    return host, principal, principal.subject, org, folder, body
+
+
+def _wait(body: dict, default: float) -> float:
+    try:
+        value = float(body.get("wait_seconds", default))
+    except (TypeError, ValueError):
+        value = default
+    return max(0.0, min(value, WAIT_MAX_S))
+
+
+async def api_shared_folder_lease(request: Request) -> JSONResponse:
+    caller = await _caller(request)
+    if isinstance(caller, JSONResponse):
+        return caller
+    host, _principal, session, org, folder, body = caller
+    action = str(body.get("action") or "status")
+    try:
+        if action == "acquire":
+            result = await host.acquire(org, folder, session, wait_s=_wait(body, 60))
+        elif action == "release":
+            result = await host.release(org, folder, session,
+                                        discard_uncommitted=bool(body.get("discard_uncommitted")))
+        elif action == "status":
+            holding = host.holding(org, folder, session)
+            if holding is not None:
+                await host.wait(holding, _wait(body, 0))
+            result = host.granted_body(holding) if holding else host.status(org, folder, session)
+        else:
+            return _error("invalid_request", f"unknown action: {action}", 400)
+    except FolderLeaseError as exc:
+        return JSONResponse(exc.body(), status_code=exc.status)
+    return JSONResponse(result)
+
+
+async def api_shared_folder_commit(request: Request) -> JSONResponse:
+    caller = await _caller(request)
+    if isinstance(caller, JSONResponse):
+        return caller
+    host, principal, session, org, folder, body = caller
+    action = str(body.get("action") or "")
+    commit_id = str(body.get("commit_id") or "")
+    try:
+        if action == "prepare":
+            result = await host.prepare(org, folder, session, release=bool(body.get("release")))
+        elif action in ("confirm", "status", "cancel") and not commit_id:
+            return _error("invalid_request", "commit_id is required", 400)
+        elif action == "confirm":
+            result = await host.confirm(org, folder, session, commit_id,
+                                        principal=principal, wait_s=_wait(body, 60))
+        elif action == "status":
+            result = await host.commit_status(org, folder, session, commit_id,
+                                              wait_s=_wait(body, 0))
+        elif action == "cancel":
+            result = await host.cancel(org, folder, session, commit_id)
+        else:
+            return _error("invalid_request", f"unknown action: {action}", 400)
+    except FolderLeaseError as exc:
+        return JSONResponse(exc.body(), status_code=exc.status)
+    status = 202 if result.get("state") == "awaiting_approval" else 200
+    return JSONResponse(result, status_code=status)
 
 
 async def put_enabled(request: Request) -> JSONResponse:
@@ -104,4 +212,6 @@ ROUTES = [
           methods=["POST"]),
     Route("/api/orgs/{slug}/shared-folders/{folder_id}/enabled", put_enabled,
           methods=["PUT"]),
+    Route("/api/shared-folders/{folder}/lease", api_shared_folder_lease, methods=["POST"]),
+    Route("/api/shared-folders/{folder}/commit", api_shared_folder_commit, methods=["POST"]),
 ]

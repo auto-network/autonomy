@@ -290,6 +290,7 @@ def build_production_runtime() -> AttentionRouteRuntime:
     from tools.dashboard import org_create_central as org_create
     from tools.dashboard import org_invite_central as org_invite
     from tools.dashboard import passkey_gate_central as passkey_gate
+    from tools.dashboard import shared_folder_commit_central as shared_folder_commit
     dashboard_approval_runtime = dashboard_access_central.build_approval_runtime()
     approval_registry = build_production_registry(runtimes={
         dashboard_access_central.KIND: dashboard_approval_runtime,
@@ -307,6 +308,7 @@ def build_production_runtime() -> AttentionRouteRuntime:
         org_create.KIND: org_create.build_approval_runtime(),
         org_invite.KIND: org_invite.build_approval_runtime(),
         passkey_gate.KIND: passkey_gate.build_approval_runtime(),
+        shared_folder_commit.KIND: shared_folder_commit.build_approval_runtime(),
         **{kind: link_approval_central.build_approval_runtime(kind) for kind in link_approval_central.KINDS},
     })
     approval_waiters = ApprovalWaitHub()
@@ -420,6 +422,7 @@ def build_production_runtime() -> AttentionRouteRuntime:
             org_create.KIND: org_create.inbox_text,
             org_invite.KIND: org_invite.inbox_text,
             passkey_gate.KIND: passkey_gate.inbox_text,
+            shared_folder_commit.KIND: shared_folder_commit.inbox_text,
             **{kind: link_approval_central.inbox_text for kind in link_approval_central.KINDS},
         },
         approval_http=approval_http,

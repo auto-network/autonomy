@@ -158,6 +158,7 @@ from tools.dashboard import session_trace
 from tools.dashboard import turn_corrections as turn_corrections_mod
 from tools.dashboard.dao import auth_db, dashboard_db, mcp_relay_db
 from tools.dashboard import approvals_routes
+from tools.dashboard import shared_folder_routes
 from tools.dashboard import attention_routes
 from tools.dashboard import mcp_relay_routes
 from tools.dashboard import dropbox_routes
@@ -184,7 +185,6 @@ from tools.dashboard import org_storage_delegate as _org_storage_delegate  # noq
 
 _org_storage_delegate.install_settings_signer()
 from tools.dashboard import network_routes
-from tools.dashboard import shared_folder_routes
 from tools.dashboard import org_membership_routes
 from tools.dashboard import org_runners
 from tools.dashboard import remote_api
@@ -25031,7 +25031,8 @@ routes = [
     # binding record, revocation forwarding
     *network_routes.ROUTES,
 
-    # Shared folders: the manual Resume of a folder suspended on this machine
+    # Shared folders: the manual Resume of a folder suspended on this machine,
+    # and a session's lease and commit
     *shared_folder_routes.ROUTES,
 
     # Personal identity + passkey enrollment (Get started onboarding)
@@ -25800,6 +25801,24 @@ async def _on_startup():
         )
     _vault_release_sweeper_task = asyncio.create_task(_vault_release_sweeper())
     _mark("vault_release_sweeper.reconcile_on_startup")
+    # Shared folders: the lease and commit host for this machine's sessions
+    # (graph://0fba493b-78d components 2-3). Holdings whose lease row still
+    # names their session here are taken up again; any other writer's copy
+    # on disk is from an ended lease and is destroyed.
+    try:
+        from tools.dashboard import shared_folder_host as _lease_host
+        from tools.network.shared_folders import paths as _folder_paths
+        _lease = _lease_host.LeaseHost(
+            publish=lambda topic, data: event_bus.broadcast_sync(topic, data, False))
+        _store_root = _folder_paths.store_root()
+        _orgs = sorted(p.name for p in _store_root.iterdir() if p.is_dir()) \
+            if _store_root.is_dir() else []
+        await asyncio.to_thread(_lease.adopt_existing, _orgs)
+        _lease_host.install(_lease)
+        _lease.start()
+    except Exception:
+        logger.exception("shared-folder lease host failed to start")
+    _mark("shared_folder_lease_host.start")
     # Plugin background tasks (auto-jjqct): the supervisor reconciles
     # lifespan-owned tasks against the LIVE enable map, so a plugin
     # toggled via dashboard.plugin gains/loses its tasks without a

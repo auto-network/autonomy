@@ -6907,6 +6907,10 @@ def main():
         p_runner_cmd.add_argument("org", help="Organization slug")
         p_runner_cmd.set_defaults(func=cmd_runner)
 
+    # folder — a session's lease and commit on an org-shared folder
+    from .folder_cmd import register as _register_folder
+    _register_folder(sub)
+
     # worktree — inspect and integrate the current session worktree
     p_wt = sub.add_parser("worktree", help="Inspect, synchronize, and merge session worktrees")
     p_wt.add_argument("--worktrees-dir", help="Override data/worktrees/ path (debugging)")

@@ -1,0 +1,414 @@
+"""The lease and commit host (graph://0fba493b-78d v8, components 2 and 3),
+with the writer's copy, the folder service, the head row and approvals
+faked so each rule is exercised on its own."""
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import shutil
+from dataclasses import dataclass
+from pathlib import Path
+
+import pytest
+
+import tools.graph.schemas  # noqa: F401 — registers every set
+from tools.dashboard import shared_folder_host
+from tools.dashboard.shared_folder_host import COMMIT_APPROVAL_BYTES, FolderLeaseError, LeaseHost
+from tools.graph.schemas.registry import validate_payload
+from tools.graph.schemas.shared_folder import SHARED_FOLDER_HEAD_SET_ID
+from tools.network.shared_folders.arrival import Arrival
+from tools.network.shared_folders.lease import LEASE_TTL_S, LeaseStore
+from tools.network.shared_folders.snapshot_job import SnapshotResult
+from tools.network.shared_folders.state import LocalState
+from tools.network.shared_folders.writer import copy_paths
+
+ORG, FID, SESSION = "autonomy", "librarian-db", "auto-1"
+HERE, THERE = "a" * 64, "b" * 64
+PERSONA = "c" * 64
+M1, M2, M3 = "1" * 64, "2" * 64, "3" * 64
+MOUNT = {"container_path": "/shared/librarian", "kind": "dir", "mode": "ro",
+         "shared_folder": FID}
+
+
+class Rows:
+    def __init__(self):
+        self.rows: dict[str, dict] = {}
+
+    def read_key(self, set_id, key, *, org, peers):
+        row = self.rows.get(key)
+        return dict(row) if row else None
+
+    def upsert(self, set_id, revision, key, payload, *, org):
+        validate_payload(set_id, revision, payload)
+        self.rows[key] = {"id": f"id-{key}", "payload": dict(payload)}
+
+    def remove(self, setting_id, *, org):
+        self.rows = {k: v for k, v in self.rows.items() if v["id"] != setting_id}
+
+
+class Clock:
+    now = 1_800_000_000.0
+
+    def __call__(self):
+        return self.now
+
+
+class FakeCopies:
+    """The writer's copy: directories only, and a snapshot of a set size."""
+
+    def __init__(self, root: Path, log: list):
+        self.root, self.log = root, log
+        self.delta_bytes = 1_000
+        self.manifest = M2
+        self.unchanged = False
+
+    def paths(self, org, folder_id, session):
+        return copy_paths(org, folder_id, session, root=self.root)
+
+    def sessions(self, org, folder_id):
+        writers = self.root / org / folder_id / "writers"
+        return sorted(p.name for p in writers.iterdir()) if writers.exists() else []
+
+    def create(self, org, folder_id, session):
+        self.log.append(("create", session))
+        self.paths(org, folder_id, session).upper.mkdir(parents=True)
+
+    def destroy(self, org, folder_id, session):
+        if self.paths(org, folder_id, session).writer.exists():
+            self.log.append(("destroy", session))
+        shutil.rmtree(self.paths(org, folder_id, session).writer, ignore_errors=True)
+
+    def freeze(self, *a):
+        self.log.append(("freeze",))
+
+    def thaw(self, *a):
+        self.log.append(("thaw",))
+
+    def snapshot(self, org, folder_id, session, *, parent, index_root, out):
+        self.log.append(("snapshot", parent))
+        Path(out).write_bytes(b"delta")
+        if self.unchanged:
+            return SnapshotResult(parent or M1, str(out), "d" * 64, 0, 10, [], [])
+        return SnapshotResult(self.manifest, str(out), "d" * 64, self.delta_bytes,
+                              5_000, ["graph.db"], [])
+
+
+class FakeService:
+    def __init__(self, heads: dict, log: list):
+        self.heads, self.log = heads, log
+        self.local: LocalState | None = None
+
+    @contextlib.asynccontextmanager
+    async def at_head(self, org, folder_id, *, timeout):
+        head = self.heads.get(folder_id)
+        local = self.local
+        if head is not None:
+            local = LocalState(head["generation"], head["manifest_sha256"], 0)
+        yield local, head
+
+    def adopt_commit_delta(self, org, folder_id, parent, head, obj):
+        self.log.append(("adopt", parent, head))
+
+
+@dataclass
+class Record:
+    approval_id: str
+    payload: dict
+
+
+class FakeApprovals:
+    def __init__(self):
+        self.created, self.canceled, self.outcome = [], [], None
+
+    def create_from_principal(self, kind, principal, body):
+        self.created.append((kind, principal, body))
+        return Record(f"ap-{len(self.created)}", {})
+
+    def status(self, approval_id):
+        resolution = Record(approval_id, {"outcome": self.outcome}) if self.outcome else None
+        return type("S", (), {"resolution": resolution})()
+
+    def cancel_from_principal(self, approval_id, principal):
+        self.canceled.append(approval_id)
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    monkeypatch.setattr(shared_folder_host, "APPROVAL_POLL_S", 0.01)
+    rows, clock, log, heads = Rows(), Clock(), [], {}
+    approvals = FakeApprovals()
+    copies = FakeCopies(tmp_path, log)
+    service = FakeService(heads, log)
+    live = {SESSION, "auto-2"}
+
+    def write_head(org, folder_id, payload):
+        validate_payload(SHARED_FOLDER_HEAD_SET_ID, 1, payload)
+        log.append(("head", payload["generation"], payload["manifest_sha256"]))
+        heads[folder_id] = payload
+
+    host = LeaseHost(
+        copies=copies, folder_service=lambda: service,
+        lease_store=lambda org: LeaseStore(org, read_key=rows.read_key, upsert=rows.upsert,
+                                           remove=rows.remove, clock=clock),
+        machine=lambda: HERE, persona=lambda org: PERSONA, alive=lambda s: s in live,
+        workspace_of=lambda s: "autonomy-developer",
+        declared_mount=lambda org, f, ws: MOUNT if f == FID else None,
+        read_head=lambda org, f: heads.get(f), write_head=write_head,
+        approvals=lambda: approvals, root=tmp_path, clock=clock, settle_s=0,
+    )
+    return type("Env", (), dict(host=host, rows=rows, clock=clock, log=log, heads=heads,
+                                copies=copies, approvals=approvals, live=live, service=service))
+
+
+async def _held(env, session=SESSION):
+    body = await env.host.acquire(ORG, FID, session, wait_s=1)
+    assert body["state"] == "held", body
+    return body
+
+
+# ── lease ───────────────────────────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_acquire_writes_the_lease_for_the_session_and_mounts_its_copy(env):
+    body = await _held(env)
+    lease = env.rows.rows[FID]["payload"]
+    assert lease == {"session": SESSION, "machine": HERE, "persona": PERSONA,
+                     "expires": int(env.clock.now) + LEASE_TTL_S}
+    assert body["working_path"] == "/shared/librarian-work"
+    assert body["read_path"] == "/shared/librarian"
+    assert ("create", SESSION) in env.log
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("session,folder,code", [
+    ("auto-dead", FID, "session_not_live"),
+    (SESSION, "other-folder", "folder_not_declared"),
+])
+async def test_acquire_refuses_a_dead_session_or_an_undeclared_folder(env, session, folder, code):
+    with pytest.raises(FolderLeaseError) as refused:
+        await env.host.acquire(ORG, folder, session, wait_s=0)
+    assert refused.value.code == code and FID not in env.rows.rows
+
+
+@pytest.mark.asyncio
+async def test_a_second_session_is_refused_while_the_first_holds(env):
+    await _held(env)
+    with pytest.raises(FolderLeaseError) as refused:
+        await env.host.acquire(ORG, FID, "auto-2", wait_s=0)
+    assert refused.value.code == "held" and refused.value.detail["holder"]["session"] == SESSION
+
+
+@pytest.mark.asyncio
+async def test_a_claim_another_machine_won_during_the_sync_round_backs_off(env):
+    env.host.settle_s = 0.05
+    task = asyncio.create_task(env.host.acquire(ORG, FID, SESSION, wait_s=1))
+    await asyncio.sleep(0.01)
+    env.rows.rows[FID]["payload"].update(session="auto-9", machine=THERE)  # newer claim wins
+    body = await task
+    assert body["state"] == "lost" and body["reason"] == "claim_lost"
+    assert ("create", SESSION) not in env.log
+    assert env.rows.rows[FID]["payload"]["machine"] == THERE   # theirs is left alone
+
+
+@pytest.mark.asyncio
+async def test_renewal_rewrites_expires_once_a_minute_while_the_session_lives(env):
+    await _held(env)
+    env.clock.now += 60
+    env.host.renew_all()
+    assert env.rows.rows[FID]["payload"]["expires"] == int(env.clock.now) + LEASE_TTL_S
+
+
+@pytest.mark.asyncio
+async def test_a_dead_session_is_not_renewed_and_its_copy_is_discarded(env):
+    await _held(env)
+    expires = env.rows.rows[FID]["payload"]["expires"]
+    env.live.discard(SESSION)
+    env.host.renew_all()
+    assert env.rows.rows[FID]["payload"]["expires"] == expires    # left to expire
+    assert ("destroy", SESSION) in env.log
+    assert env.host.status(ORG, FID, SESSION)["state"] == "lost"
+
+
+@pytest.mark.asyncio
+async def test_a_value_naming_someone_else_discards_the_copy(env):
+    await _held(env)
+    env.rows.rows[FID]["payload"].update(session="auto-9", machine=THERE)
+    env.host.check_folders({FID})
+    assert ("destroy", SESSION) in env.log
+    assert env.host.status(ORG, FID, SESSION)["reason"] == "lease_lost"
+    assert env.rows.rows[FID]["payload"]["machine"] == THERE
+
+
+@pytest.mark.asyncio
+async def test_release_refuses_uncommitted_changes_unless_told_to_discard(env):
+    await _held(env)
+    upper = env.copies.paths(ORG, FID, SESSION).upper
+    (upper / "graph.db").write_text("edited")
+    with pytest.raises(FolderLeaseError) as refused:
+        await env.host.release(ORG, FID, SESSION)
+    assert refused.value.code == "uncommitted_changes"
+    body = await env.host.release(ORG, FID, SESSION, discard_uncommitted=True)
+    assert body["state"] == "released" and FID not in env.rows.rows
+    assert ("destroy", SESSION) in env.log
+
+
+@pytest.mark.asyncio
+async def test_release_with_nothing_changed_needs_no_confirmation(env):
+    await _held(env)
+    assert (await env.host.release(ORG, FID, SESSION))["state"] == "released"
+
+
+@pytest.mark.asyncio
+async def test_holdings_survive_a_restart_when_the_lease_still_names_them(env, tmp_path):
+    await _held(env)
+    fresh = LeaseHost(
+        copies=env.copies, folder_service=lambda: env.service,
+        lease_store=env.host.lease_store, machine=lambda: HERE, persona=lambda o: PERSONA,
+        alive=lambda s: True, workspace_of=lambda s: "w",
+        declared_mount=lambda o, f, w: MOUNT, read_head=lambda o, f: env.heads.get(f),
+        write_head=lambda *a: None, approvals=lambda: env.approvals, root=tmp_path,
+        clock=env.clock)
+    fresh.adopt_existing([ORG])
+    assert fresh.status(ORG, FID, SESSION)["state"] == "held"
+    # A copy whose lease ended while the dashboard was down is destroyed.
+    del env.rows.rows[FID]
+    again = LeaseHost(copies=env.copies, lease_store=env.host.lease_store, machine=lambda: HERE,
+                      root=tmp_path, clock=env.clock)
+    again.adopt_existing([ORG])
+    assert again.holding(ORG, FID, SESSION) is None and not env.copies.sessions(ORG, FID)
+
+
+# ── commit ──────────────────────────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_prepare_shows_the_cost_and_confirm_writes_the_head_and_keeps_the_lease(env):
+    await _held(env)
+    prepared = await env.host.prepare(ORG, FID, SESSION)
+    assert prepared["state"] == "prepared" and prepared["commit_bytes"] == 1_000
+    assert prepared["approval_required"] is False
+    assert env.log.index(("freeze",)) < env.log.index(("snapshot", None)) < env.log.index(("thaw",))
+    done = await env.host.confirm(ORG, FID, SESSION, prepared["commit_id"])
+    assert done["state"] == "committed" and done["generation"] == 1
+    # The delta is handed to the folder service before the head names it.
+    assert env.log.index(("adopt", None, M2)) < env.log.index(("head", 1, M2))
+    assert env.heads[FID]["delta_bytes"] == 1_000 and env.heads[FID]["folder_bytes"] == 5_000
+    assert env.host.status(ORG, FID, SESSION)["state"] == "held"
+    assert FID in env.rows.rows
+    # Its own head arrival does not look like another machine's commit.
+    env.host.check_folders({FID})
+    assert env.host.status(ORG, FID, SESSION)["state"] == "held"
+    # The next commit is made against the new generation.
+    env.copies.manifest = M3
+    second = await env.host.prepare(ORG, FID, SESSION)
+    assert ("snapshot", M2) in env.log
+    assert (await env.host.confirm(ORG, FID, SESSION, second["commit_id"]))["generation"] == 2
+
+
+@pytest.mark.asyncio
+async def test_commit_and_release_frees_the_lease_and_destroys_the_copy(env):
+    await _held(env)
+    prepared = await env.host.prepare(ORG, FID, SESSION, release=True)
+    await env.host.confirm(ORG, FID, SESSION, prepared["commit_id"])
+    assert FID not in env.rows.rows and ("destroy", SESSION) in env.log
+    assert env.host.status(ORG, FID, SESSION)["state"] == "released"
+
+
+@pytest.mark.asyncio
+async def test_nothing_to_commit(env):
+    await _held(env)
+    env.copies.unchanged = True
+    assert (await env.host.prepare(ORG, FID, SESSION))["state"] == "no_changes"
+
+
+@pytest.mark.asyncio
+async def test_a_commit_is_refused_once_the_base_is_not_the_head(env):
+    await _held(env)
+    env.heads[FID] = {"generation": 4, "manifest_sha256": M3, "committed_at": 0,
+                      "delta_sha256": "e" * 64, "delta_bytes": 1, "folder_bytes": 1}
+    with pytest.raises(FolderLeaseError) as refused:
+        await env.host.prepare(ORG, FID, SESSION)
+    assert refused.value.code == "head_changed" and refused.value.detail["head_generation"] == 4
+    assert ("destroy", SESSION) in env.log and FID not in env.rows.rows
+
+
+@pytest.mark.asyncio
+async def test_a_head_arriving_from_another_machine_discards_the_copy(env):
+    await _held(env)
+    env.heads[FID] = {"generation": 1, "manifest_sha256": M3, "committed_at": 0,
+                      "delta_sha256": "e" * 64, "delta_bytes": 1, "folder_bytes": 1}
+    env.host.check_folders({FID})
+    assert env.host.status(ORG, FID, SESSION)["reason"] == "head_changed"
+
+
+@pytest.mark.asyncio
+async def test_commits_without_the_lease_are_refused(env):
+    with pytest.raises(FolderLeaseError) as refused:
+        await env.host.prepare(ORG, FID, SESSION)
+    assert refused.value.code == "not_holder"
+
+
+@pytest.mark.asyncio
+async def test_exactly_the_limit_needs_no_approval(env):
+    await _held(env)
+    env.copies.delta_bytes = COMMIT_APPROVAL_BYTES
+    prepared = await env.host.prepare(ORG, FID, SESSION)
+    done = await env.host.confirm(ORG, FID, SESSION, prepared["commit_id"])
+    assert done["state"] == "committed" and env.approvals.created == []
+
+
+@pytest.mark.asyncio
+async def test_one_byte_over_the_limit_waits_for_the_operator(env):
+    await _held(env)
+    env.copies.delta_bytes = COMMIT_APPROVAL_BYTES + 1
+    prepared = await env.host.prepare(ORG, FID, SESSION)
+    assert prepared["approval_required"] is True
+    waiting = await env.host.confirm(ORG, FID, SESSION, prepared["commit_id"],
+                                     principal="the-session", wait_s=0.05)
+    assert waiting["state"] == "awaiting_approval" and waiting["approval_id"] == "ap-1"
+    kind, principal, body = env.approvals.created[0]
+    assert kind == "shared_folder_commit" and principal == "the-session"
+    assert body == {"commit_id": prepared["commit_id"], "folder": FID, "org_slug": ORG}
+    assert FID not in env.heads
+    env.approvals.outcome = "granted"
+    done = await env.host.commit_status(ORG, FID, SESSION, prepared["commit_id"], wait_s=1)
+    assert done["state"] == "committed" and env.heads[FID]["generation"] == 1
+
+
+@pytest.mark.asyncio
+async def test_a_declined_commit_is_dropped_and_the_head_stays(env):
+    await _held(env)
+    env.copies.delta_bytes = COMMIT_APPROVAL_BYTES + 1
+    prepared = await env.host.prepare(ORG, FID, SESSION)
+    await env.host.confirm(ORG, FID, SESSION, prepared["commit_id"], principal="p", wait_s=0)
+    env.approvals.outcome = "declined"
+    done = await env.host.commit_status(ORG, FID, SESSION, prepared["commit_id"], wait_s=1)
+    assert done["state"] == "dropped" and done["reason"] == "approval_declined"
+    assert FID not in env.heads and env.host.status(ORG, FID, SESSION)["state"] == "held"
+
+
+@pytest.mark.asyncio
+async def test_losing_the_lease_while_waiting_cancels_the_approval(env):
+    await _held(env)
+    env.copies.delta_bytes = COMMIT_APPROVAL_BYTES + 1
+    prepared = await env.host.prepare(ORG, FID, SESSION)
+    await env.host.confirm(ORG, FID, SESSION, prepared["commit_id"], principal="p", wait_s=0)
+    env.rows.rows[FID]["payload"].update(session="auto-9", machine=THERE)
+    env.host.renew_all()
+    assert env.approvals.canceled == ["ap-1"]
+    assert ("destroy", SESSION) in env.log
+    env.approvals.outcome = "granted"           # a grant arriving late commits nothing
+    await asyncio.sleep(0.05)
+    assert FID not in env.heads
+
+
+@pytest.mark.asyncio
+async def test_on_arrival_reaches_the_host_from_the_sync_thread(env):
+    env.host._loop = asyncio.get_running_loop()
+    await _held(env)
+    env.rows.rows[FID]["payload"].update(session="auto-9", machine=THERE)
+    await asyncio.to_thread(env.host.on_arrival,
+                            Arrival(frozenset(), frozenset(), False, "sync", False, frozenset({FID})))
+    await asyncio.sleep(0.01)
+    assert env.host.status(ORG, FID, SESSION)["state"] == "lost"
