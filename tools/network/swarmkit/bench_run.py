@@ -67,7 +67,7 @@ def run(scenario: dict, hosts: dict, secret: str) -> dict:
             raise RuntimeError(f"holders disagree on artifact: {artifacts}")
         artifact = artifacts.pop()
         peers = [
-            f"{r['node']}@relay={h['park']}" if h.get("via_relay")
+            f"{r['node']}@relay={h.get('relay_dial', h['park'])}" if h.get("via_relay")
             else f"{r['node']}={r['addr']}"
             for r, h in zip(ready, scenario["holders"])
         ]
