@@ -200,6 +200,16 @@ def _write_head(org: str, folder_id: str, payload: dict) -> None:
                       payload, org=org)
 
 
+def _has_copy(org: str, folder_id: str, *, root: Path | None = None) -> bool:
+    """Whether this machine has a copy of the folder: a generation applied
+    here, or, for a folder nothing has been committed to yet, its (empty)
+    machine copy directory."""
+    fdir = folder_state.FolderDir(folder_paths.folder_root(org, folder_id, root=root))
+    if fdir.read_state() is not None:
+        return True
+    return _read_head(org, folder_id) is None and fdir.current.is_dir()
+
+
 def _folder_service():
     from tools.network.shared_folders.service import dashboard_service
     return dashboard_service()
@@ -220,6 +230,7 @@ class LeaseHost:
                  alive: Callable[[str], bool] = _tmux_alive,
                  workspace_of: Callable[[str], str | None] = _session_workspace,
                  declared_mount: Callable[[str, str, str | None], dict | None] = _declared_mount,
+                 has_copy: Callable[[str, str], bool] | None = None,
                  read_head: Callable[[str, str], dict | None] = _read_head,
                  write_head: Callable[[str, str, dict], None] = _write_head,
                  approvals: Callable[[], Any] | None = None,
@@ -236,6 +247,7 @@ class LeaseHost:
         self.alive = alive
         self.workspace_of = workspace_of
         self.declared_mount = declared_mount
+        self.has_copy = has_copy or (lambda org, folder_id: _has_copy(org, folder_id, root=root))
         self.read_head = read_head
         self.write_head = write_head
         self.approvals = approvals or _approvals
@@ -378,6 +390,13 @@ class LeaseHost:
         if mount is None:
             raise FolderLeaseError("folder_not_declared",
                                    f"this session's workspace does not declare {folder_id}", 403)
+        if not self.has_copy(org, folder_id):
+            # v13: no lease is requested where the folder is not kept; nothing
+            # is written.
+            raise FolderLeaseError(
+                "no_local_copy",
+                f"this machine has no copy of {folder_id}, so no lease can be requested here",
+                409)
         return mount
 
     def granted_body(self, holding: Holding) -> dict:

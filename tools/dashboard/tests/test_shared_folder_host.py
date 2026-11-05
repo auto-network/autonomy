@@ -140,6 +140,7 @@ def env(tmp_path, monkeypatch):
     copies = FakeCopies(tmp_path, log)
     service = FakeService(heads, log)
     live = {SESSION, "auto-2"}
+    no_copy: set = set()
 
     def write_head(org, folder_id, payload):
         validate_payload(SHARED_FOLDER_HEAD_SET_ID, 1, payload)
@@ -153,11 +154,13 @@ def env(tmp_path, monkeypatch):
         machine=lambda: HERE, persona=lambda org: PERSONA, alive=lambda s: s in live,
         workspace_of=lambda s: "autonomy-developer",
         declared_mount=lambda org, f, ws: MOUNT if f == FID else None,
+        has_copy=lambda org, f: f not in no_copy,
         read_head=lambda org, f: heads.get(f), write_head=write_head,
         approvals=lambda: approvals, root=tmp_path, clock=clock, settle_s=0,
     )
     return type("Env", (), dict(host=host, rows=rows, clock=clock, log=log, heads=heads,
-                                copies=copies, approvals=approvals, live=live, service=service))
+                                copies=copies, approvals=approvals, live=live, service=service,
+                                no_copy=no_copy))
 
 
 async def _held(env, session=SESSION):
@@ -189,6 +192,29 @@ async def test_acquire_refuses_a_dead_session_or_an_undeclared_folder(env, sessi
     with pytest.raises(FolderLeaseError) as refused:
         await env.host.acquire(ORG, folder, session, wait_s=0)
     assert refused.value.code == code and FID not in env.rows.rows
+
+
+@pytest.mark.asyncio
+async def test_no_lease_is_requested_on_a_machine_without_a_copy(env):
+    env.no_copy.add(FID)
+    with pytest.raises(FolderLeaseError) as refused:
+        await env.host.acquire(ORG, FID, SESSION, wait_s=0)
+    assert refused.value.code == "no_local_copy" and refused.value.status == 409
+    assert FID not in env.rows.rows and env.log == []        # nothing written
+
+
+def test_a_copy_is_a_generation_applied_here_or_the_empty_folder_before_any_commit(tmp_path, monkeypatch):
+    from tools.network.shared_folders.state import FolderDir, LocalState
+    heads: dict = {}
+    monkeypatch.setattr(shared_folder_host, "_read_head", lambda org, f: heads.get(f))
+    assert not shared_folder_host._has_copy(ORG, FID, root=tmp_path)     # disabled: nothing here
+    fdir = FolderDir(tmp_path / ORG / FID)
+    fdir.current.mkdir(parents=True)
+    assert shared_folder_host._has_copy(ORG, FID, root=tmp_path)         # no commit yet
+    heads[FID] = {"generation": 1, "manifest_sha256": M1}
+    assert not shared_folder_host._has_copy(ORG, FID, root=tmp_path)     # a head, not applied here
+    fdir.write_state(LocalState(1, M1, 0))
+    assert shared_folder_host._has_copy(ORG, FID, root=tmp_path)
 
 
 @pytest.mark.asyncio
