@@ -565,6 +565,17 @@
       // broadcast like any other agent write. The board never invents groups.
       organizeDigest() {
         var all = Alpine.store('sessions'), self = this;
+        var boardName = {}; this.boards.forEach(function (b) { boardName[b.id] = b.name; });
+        return {
+          boards: this.boards.map(function (b) { return b.name; }),
+          groups: this.columns.filter(function (c) { return c.id !== 'solo'; }).map(function (c) {
+            return { slug: c.id, title: c.title, board: boardName[self.boardIdFor(c)] || '' };
+          }),
+          sessions: this.organizeSessions(),
+        };
+      },
+      organizeSessions() {
+        var all = Alpine.store('sessions');
         return this.rows.map(function (r) {
           var store = all[r.id];
           var tail = (store && store.entries ? store.entries : []).filter(function (e) { return !e.internal && (e.content || '').trim(); }).slice(-10)
@@ -576,8 +587,8 @@
       autoOrganize() {
         if (this.organize.state === 'running') return;
         var self = this, digest = this.organizeDigest();
-        if (!digest.length) { this.organize = { state: 'idle', status: 'no live sessions', runId: '' }; return; }
-        this.organize = { state: 'running', status: 'librarian reading ' + digest.length + ' session' + (digest.length === 1 ? '' : 's') + '…', runId: '' };
+        if (!digest.sessions.length) { this.organize = { state: 'idle', status: 'no live sessions', runId: '' }; return; }
+        this.organize = { state: 'running', status: 'librarian reading ' + digest.sessions.length + ' session' + (digest.sessions.length === 1 ? '' : 's') + '…', runId: '' };
         fetch('/api/agent-actions/dispatch', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ member_key: 'session.auto-organize', target_org: 'autonomy', custom_input: JSON.stringify(digest) }) })
           .then(function (r) { return r.json().then(function (d) { if (!r.ok) throw new Error(d.error || ('HTTP ' + r.status)); return d; }); })
@@ -876,6 +887,12 @@
           var cols = order.filter(function (id) { return byId[id]; }).map(function (id) { return byId[id]; })
             .concat(self.columns.filter(function (c) { return order.indexOf(c.id) === -1; }));
           cols.forEach(function (c) { if (layout.widths && layout.widths[c.id]) { c.width = layout.widths[c.id]; c._sized = true; } });
+          // Boards and which board each column is on are written from
+          // elsewhere too (another desktop, the Auto-organize librarian).
+          // Adopt them, or the next persist writes this tab's stale copy back.
+          if (Array.isArray(layout.boards) && layout.boards.length) self.boards = layout.boards.slice();
+          self.boardOf = Object.assign({}, layout.board_of || {});
+          self.ensureBoards();
           self._suppressPersist = true;
           self.columns = self.normalise(cols);
           self._focusSessions = layout.focus_sessions || (layout.focus_session ? [layout.focus_session] : []);

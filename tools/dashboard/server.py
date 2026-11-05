@@ -5247,6 +5247,38 @@ async def api_groups_delete(request):
     return JSONResponse({"ok": True, "released": n})
 
 
+async def api_group_board(request):
+    """PUT /api/groups/{slug}/board — put a group's column on one of the
+    operator's boards (the screens across the top of /sessions/board).
+
+    Body: {"board": "<board name or id>"}. Layout only: membership is not
+    touched. The first board is recorded as the absence of an entry, as the
+    board page records it.
+    """
+    slug = request.path_params["slug"]
+    if not _group_dao().get_group(slug):
+        return JSONResponse({"error": "group not found"}, status_code=404)
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "invalid JSON body"}, status_code=400)
+    want = str(body.get("board") or "").strip()
+    layout = _layout_dao().read_layout()
+    boards = [b for b in (layout.get("boards") or []) if isinstance(b, dict) and b.get("id")]
+    hit = ([b for b in boards if b["id"] == want]
+           or [b for b in boards if str(b.get("name") or "").strip().lower() == want.lower()])
+    if len(hit) != 1:
+        return JSONResponse({"error": f"board not found: {want}",
+                             "boards": [b.get("name") for b in boards]}, status_code=404)
+    board_of = dict(layout.get("board_of") or {})
+    if boards and hit[0]["id"] == boards[0]["id"]:
+        board_of.pop(slug, None)
+    else:
+        board_of[slug] = hit[0]["id"]
+    _layout_dao().write_layout({"board_of": board_of})
+    return JSONResponse({"ok": True, "group": slug, "board": {"id": hit[0]["id"], "name": hit[0].get("name")}})
+
+
 async def api_session_group(request):
     """PUT /api/session/{tmux_name}/group — place a session in a group, or clear it.
 
@@ -24325,6 +24357,7 @@ routes = [
     Route("/api/groups/{slug}", api_groups_get, methods=["GET"]),
     Route("/api/groups/{slug}", api_groups_update, methods=["PUT"]),
     Route("/api/groups/{slug}", api_groups_delete, methods=["DELETE"]),
+    Route("/api/groups/{slug}/board", api_group_board, methods=["PUT"]),
     Route("/api/session-models", api_session_models, methods=["GET"]),
     Route("/api/session-board/layout", api_session_board_layout_get, methods=["GET"]),
     Route("/api/session-board/layout", api_session_board_layout_put, methods=["PUT"]),

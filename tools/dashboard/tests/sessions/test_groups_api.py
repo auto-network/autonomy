@@ -236,6 +236,22 @@ class TestGroupsApi:
         assert _row(test_client, seeded_session)["group_id"] is None
         assert test_client.get("/api/groups/lane").status_code == 404
 
+    def test_a_group_is_put_on_a_board_by_name(self, test_client):
+        """The librarian and `graph group board` place a column on one of the
+        operator's screens by its name; membership is untouched."""
+        test_client.put("/api/session-board/layout", json={"boards": [{"id": "b1", "name": "Autonomy"}, {"id": "b2", "name": "Widget Metrics"}],
+                                                           "board_of": {}})
+        test_client.post("/api/groups", json={"name": "Lane", "slug": "lane"})
+        resp = test_client.put("/api/groups/lane/board", json={"board": "widget metrics"})
+        assert resp.status_code == 200 and resp.json()["board"] == {"id": "b2", "name": "Widget Metrics"}
+        assert test_client.get("/api/session-board/layout").json()["layout"]["board_of"]["lane"] == "b2"
+        # The first board is the absence of an entry, as the board page writes it.
+        test_client.put("/api/groups/lane/board", json={"board": "Autonomy"})
+        assert "lane" not in test_client.get("/api/session-board/layout").json()["layout"]["board_of"]
+        miss = test_client.put("/api/groups/lane/board", json={"board": "Nope"})
+        assert miss.status_code == 404 and miss.json()["boards"] == ["Autonomy", "Widget Metrics"]
+        assert test_client.put("/api/groups/missing/board", json={"board": "Autonomy"}).status_code == 404
+
     def test_unknown_group_is_rejected(self, test_client, seeded_session):
         assert test_client.put(f"/api/session/{seeded_session}/group", json={"group": "nope"}).status_code == 404
         assert test_client.put(f"/api/session/{seeded_session}/group", json={"group": 5}).status_code == 400

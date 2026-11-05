@@ -2683,6 +2683,9 @@ def cmd_group_create(args):
     out = _dashboard_json("POST", "/api/groups", payload)
     g = out.get("group", {})
     print(f"  \u2713 Group {g.get('slug')}: {g.get('name')}" + (f" \u2014 joined as {_get_session_name()}" if args.join else ""))
+    if args.board:
+        b = _dashboard_json("PUT", f"/api/groups/{g.get('slug')}/board", {"board": args.board}).get("board", {})
+        print(f"    on board \"{b.get('name')}\"")
     print(f"    join it:  graph group join {g.get('slug')}   \u00b7  message it:  graph crosstalk send group:{g.get('slug')} \"...\"")
 
 
@@ -2691,6 +2694,24 @@ def cmd_group_join(args):
     payload = {"group": args.slug, "tab": args.tab or "", "joined_by": "self" if not args.session else _get_session_name()}
     _dashboard_json("PUT", f"/api/session/{session}/group", payload)
     print(f"  \u2713 {session} joined group {args.slug}" + (f" as \"{args.tab}\"" if args.tab else ""))
+
+
+def cmd_group_board(args):
+    b = _dashboard_json("PUT", f"/api/groups/{args.slug}/board", {"board": " ".join(args.board)}).get("board", {})
+    print(f"  \u2713 Group {args.slug} is on board \"{b.get('name')}\"")
+
+
+def cmd_group_boards(args):
+    layout = _dashboard_json("GET", "/api/session-board/layout").get("layout", {})
+    boards = layout.get("boards") or []
+    if not boards:
+        print("  (one implicit board)")
+        return
+    board_of = layout.get("board_of") or {}
+    for i, b in enumerate(boards):
+        cols = [slug for slug, bid in board_of.items() if bid == b.get("id")]
+        print(f"  {b.get('name')}" + ("  (default for unassigned groups)" if i == 0 else "")
+              + (f": {', '.join(sorted(cols))}" if cols else ""))
 
 
 def cmd_group_leave(args):
@@ -6369,7 +6390,11 @@ def main():
     pg.add_argument("--why", help="One sentence of rationale (shown under the column title)")
     pg.add_argument("--ref", action="append", help="Reference such as bead:auto-xxxx or mission:<uuid> (repeatable)")
     pg.add_argument("--join", action="store_true", help="Join the new group as this session")
+    pg.add_argument("--board", help="Board (screen) to put the group's column on, by name")
     pg.set_defaults(func=cmd_group_create)
+    pg = g_sub.add_parser("board", help="Put a group's column on a board (one of the screens across the top of the Session Board)")
+    pg.add_argument("slug"); pg.add_argument("board", nargs="+", help="Board name"); pg.set_defaults(func=cmd_group_board)
+    pg = g_sub.add_parser("boards", help="List the boards and the groups assigned to each"); pg.set_defaults(func=cmd_group_boards)
     pg = g_sub.add_parser("join", help="Join a group (this session, or --session <name>)")
     pg.add_argument("slug"); pg.add_argument("--tab", help="This session's short name inside the group (\u226412 chars)")
     pg.add_argument("--session", help="Place another session instead of this one")

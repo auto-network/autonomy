@@ -316,12 +316,19 @@ test('organizeDigest carries identity, title, topics, current group and at most 
     rows.push({ id, session_id: id, tmux_session: id, label: 'Session ' + n, role: 'Builder', topics: ['t1', 't2'], org: { slug: 'autonomy' }, harness: 'claude', model: 'claude-sonnet-5', is_live: true, session_type: 'interactive', project: 'p' });
   }
   const { board } = makeBoard({ rows, sessions });
+  // The librarian is told the operator's screens and where each column sits.
+  board.boards = [{ id: 'b1', name: 'Autonomy' }, { id: 'b2', name: 'Widget Metrics' }];
+  board.boardOf = { lane: 'b2' };
+  board.columns = [{ id: 'solo', title: 'Ungrouped', members: [] }, { id: 'lane', title: 'Deploy lane', members: [] }, { id: 'other', title: 'Other', members: [] }];
   const digest = plain(board.organizeDigest());
-  assert.equal(digest.length, 40);
-  assert.deepEqual(Object.keys(digest[1]).sort(), ['group', 'harness', 'model', 'org', 'role', 'session', 'tail', 'title', 'topics'].sort());
-  assert.equal(digest[1].group, 'lane');
-  assert.equal(digest[0].tail.length, 10);
-  assert.ok(digest[0].tail.every((t) => t.text.length <= 400 && !t.internal));
+  assert.deepEqual(digest.boards, ['Autonomy', 'Widget Metrics']);
+  assert.deepEqual(digest.groups, [{ slug: 'lane', title: 'Deploy lane', board: 'Widget Metrics' }, { slug: 'other', title: 'Other', board: 'Autonomy' }]);
+  const s = digest.sessions;
+  assert.equal(s.length, 40);
+  assert.deepEqual(Object.keys(s[1]).sort(), ['group', 'harness', 'model', 'org', 'role', 'session', 'tail', 'title', 'topics'].sort());
+  assert.equal(s[1].group, 'lane');
+  assert.equal(s[0].tail.length, 10);
+  assert.ok(s[0].tail.every((t) => t.text.length <= 400 && !t.internal));
   assert.ok(JSON.stringify(digest).length < 512 * 1024, 'digest for 40 sessions stays under the 512 KB custom_input cap');
 });
 
