@@ -346,7 +346,7 @@ class FountainStore:
         self._packets: Dict[str, Dict[int, bytes]] = {}
         self._order: Dict[str, List[int]] = {}     # sorted packed ids
         self._rotor: Dict[str, int] = {}
-        self._pools: Dict[str, _StripePool] = {}
+        self._pools: Dict[Tuple[str, int, int], _StripePool] = {}
 
     # ── seeder path ─────────────────────────────────────────────────
 
@@ -408,8 +408,10 @@ class FountainStore:
         """
         with self._serve_lock:
             for table in (self._manifests, self._objects, self._packets,
-                          self._order, self._rotor, self._pools):
+                          self._order, self._rotor):
                 table.pop(artifact_id, None)
+            for key in [k for k in self._pools if k[0] == artifact_id]:
+                del self._pools[key]
 
     # ── reads ───────────────────────────────────────────────────────
 
@@ -448,23 +450,35 @@ class FountainStore:
     # ── serving ─────────────────────────────────────────────────────
 
     def serve(self, artifact_id: str, count: int,
-              exclude: Sequence[Tuple[int, int]]) -> List[bytes]:
+              exclude: Sequence[Tuple[int, int]],
+              stripe: Optional[Tuple[int, int]] = None) -> List[bytes]:
         """Up to *count* packets the requester does not hold.
 
         Complete holder: fresh stripe symbols, monotonic. Partial
         holder: stored packets, round-robin from a per-artifact rotor
         so successive requesters sample different regions.
+
+        *stripe* ``(index, n_stripes)`` is a stripe the REQUESTER assigned
+        this holder. A puller knows the holders it pulls from, so giving
+        each a distinct index is collision-free by construction, where a
+        stripe derived from each holder's own roster view collides when
+        views differ (total upload then ~N_collision x). One cursor per
+        (artifact, stripe): pullers that assign this holder the same
+        stripe share it and receive complementary slices, as before.
+        Absent, the store's own stripe applies.
         """
         manifest = self._manifests.get(artifact_id)
         if manifest is None:
             raise FountainError("unknown artifact")
+        index, n = stripe if stripe is not None else (self._stripe, self._n_stripes)
         with self._serve_lock:
             if artifact_id in self._objects:
-                pool = self._pools.get(artifact_id)
+                key = (artifact_id, index, n)
+                pool = self._pools.get(key)
                 if pool is None:
-                    pool = self._pools[artifact_id] = _StripePool(
+                    pool = self._pools[key] = _StripePool(
                         self._objects[artifact_id], manifest["symbol_size"],
-                        self._stripe, self._n_stripes,
+                        index, n,
                     )
                 return pool.take(count, exclude)
 

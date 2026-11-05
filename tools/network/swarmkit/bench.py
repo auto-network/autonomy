@@ -42,8 +42,8 @@ from tools.network.relaykit.peer import PeerParkConnector, PeerRelay
 from tools.network.swarmkit.fountain_file import (
     DEFAULT_SEGMENT_SIZE,
     FileRegistry,
-    fetch_file,
-    file_handler,
+    fetch_object,
+    transfer_handler,
 )
 from tools.network.swarmkit import (
     DEFAULT_SYMBOL_SIZE,
@@ -182,10 +182,10 @@ async def serve(args) -> None:
             os.replace(tmp, path)
         generated = time.perf_counter()
         registry = FileRegistry(store, max_live=args.max_live)
-        artifact = registry.register_file(
+        artifact = registry.seed(
             path, segment_size=parse_size(args.segment_size),
             symbol_size=args.symbol_size)
-        fountain = file_handler(registry)
+        fountain = transfer_handler(registry)
         manifest = None
     else:
         data = synthetic_object(args.seed, size) if size else None
@@ -361,7 +361,7 @@ async def fetch(args) -> None:
             return wrapped
 
         try:
-            file_report = await fetch_file(
+            file_report = await fetch_object(
                 args.artifact, args.file_dest, dial, window=args.window,
                 symbol_batch=args.batch,
                 progress=lambda p: progress_seen.append(
@@ -372,7 +372,7 @@ async def fetch(args) -> None:
             report_error = repr(exc)[:2000]
         done = time.perf_counter()
         counted = all_links
-        verified = file_report is not None   # fetch_file verifies the hash
+        verified = file_report is not None   # fetch_object verifies the hash
         object_bytes = file_report.size if file_report else 0
         if file_report:
             os.unlink(args.file_dest)

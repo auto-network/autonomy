@@ -127,12 +127,15 @@ class _FountainState:
 
 
 def _symbols_request(state: _FountainState, store: FountainStore,
-                     count: int) -> bytes:
-    return canonical_json({
+                     count: int, stripe: Optional[tuple] = None) -> bytes:
+    request = {
         "v": FOUNTAIN_PROTOCOL_VERSION, "op": "fountain.symbols",
         "artifact": state.artifact_id, "count": count,
         "exclude": store.held_ranges(state.artifact_id),
-    })
+    }
+    if stripe is not None:
+        request["stripe"] = list(stripe)
+    return canonical_json(request)
 
 
 async def _fetch_manifest(store: FountainStore, artifact_id: str, links,
@@ -154,7 +157,8 @@ async def _fetch_manifest(store: FountainStore, artifact_id: str, links,
 
 
 async def _session(store: FountainStore, state: _FountainState, name: str,
-                   link, batch: int, idle_refresh: float) -> None:
+                   link, batch: int, idle_refresh: float,
+                   stripe: Optional[tuple] = None) -> None:
     """One peer link: pull symbols until the artifact settles.
 
     A peer with nothing new (n=0, or all-duplicate batches) idles —
@@ -176,7 +180,8 @@ async def _session(store: FountainStore, state: _FountainState, name: str,
             if state.done.is_set():
                 break
             count = min(batch, max(1, state.k + 2 - state.held()))
-            response = await link.request(_symbols_request(state, store, count))
+            response = await link.request(
+                _symbols_request(state, store, count, stripe))
             packets = parse_symbols_response(response, state.manifest)
             if packets is None:
                 state.report.peer_errors[name] = "malformed symbols response"
@@ -280,6 +285,7 @@ async def fountain_fetch(
     symbol_batch: int = DEFAULT_SYMBOL_BATCH,
     idle_refresh: float = DEFAULT_IDLE_REFRESH,
     timeout: Optional[float] = None,
+    assign_stripes: bool = False,
 ) -> FountainReport:
     """Pull *artifact_id* into *store* from established peer *links*.
 
@@ -287,6 +293,10 @@ async def fountain_fetch(
     ``request``/``close`` shape (``ChannelLink`` from ``dial_links``,
     ``HandlerLink`` in-process). All links are closed by the time this
     returns, success or not.
+
+    *assign_stripes*: tell link *i* to serve stripe ``(i, len(links))``,
+    so complete holders send disjoint slices whatever their own roster
+    view (see ``FountainStore.serve``).
 
     Returns a :class:`FountainReport`; if pollution was detected and a
     single member identified, the fetch still completes honestly and
@@ -311,9 +321,11 @@ async def fountain_fetch(
         if store.is_complete(artifact_id):
             state.data = store.object(artifact_id)
         else:
+            n = len(links)
             await asyncio.gather(*(
-                _session(store, state, name, link, symbol_batch, idle_refresh)
-                for name, link in links
+                _session(store, state, name, link, symbol_batch, idle_refresh,
+                         (i, n) if assign_stripes else None)
+                for i, (name, link) in enumerate(links)
             ))
             if state.data is None and state.poisoned:
                 await _identify_polluters(store, state, links)

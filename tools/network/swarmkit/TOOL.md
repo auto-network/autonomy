@@ -124,14 +124,16 @@ symbols) also need per-block stripe positions (fixed 2026-11-05; before,
 they never decoded from fewer seeders than stripes).
 
 Files therefore move as fixed 8 MiB segments, each an ordinary
-fountain artifact, under a deterministic file manifest (file id =
-SHA-256 of it): `FileRegistry.register_file(path)` seeds from disk with
-bounded live segments; `fetch_file(file_id, dest, dial, window=,
-progress=)` fetches a window of segments, pwrites them, verifies the
-whole-file hash and renames. `resolve_object(links, sha256)` and
-`request_file(links, query)` (op `fountain.provide`, an opaque
-"build me this" request) find the file id. Interface for callers:
-`/workspace/output` note of session auto-1105-142824.
+fountain artifact, under a deterministic file manifest. An object is
+named by the sha256 of its bytes: `FileRegistry.seed(path) -> sha256`
+serves it from disk with bounded live segments; `fetch_object(sha256,
+dest, dial, registry=, window=, progress=)` fetches a window of
+segments, pwrites them, verifies the whole-file hash and renames — with
+the machine's registry it serves while it pulls (partial holder) and
+seeds the result (complete holder). `ask(links, query)` (op
+`fountain.ask`) is an opaque request a holder answers with an object
+name or a reason (`Unavailable`). Interface note: `/workspace/output`
+of session auto-1105-142824.
 
 ## Bench
 

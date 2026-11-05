@@ -8,11 +8,14 @@ node serves symbols over any rung of the connectivity chain:
         → JSON {"v": 1, "ok": true, "manifest": {...}} | {"ok": false, ...}
 
     {"v": 1, "op": "fountain.symbols", "artifact": <64 hex>,
-     "count": 1..64, "exclude": [[start, end], ...]?}
+     "count": 1..64, "exclude": [[start, end], ...]?,
+     "stripe": [index, n_stripes]?}
         → binary  canonical_json({"v": 1, "ok": true, "n": k}) ‖ "\\n"
                   ‖ k serialized packets (each 4 + symbol_size bytes)
         | JSON {"ok": false, ...}
 
+``stripe`` is a stripe the requester assigned this holder (distinct per
+holder it pulls from, so collision-free); absent, the holder's own.
 ``exclude`` is the requester's holdings as packed-id ranges; the store
 serves only symbols outside it (fresh stripe symbols from a complete
 holder, stored packets round-robin from a partial one). ``n`` may be
@@ -43,6 +46,7 @@ from .protocol import _err, _valid_artifact
 FOUNTAIN_PROTOCOL_VERSION = 1
 FOUNTAIN_OPS = ("fountain.manifest", "fountain.symbols")
 MAX_SYMBOL_BATCH = 64
+MAX_ASSIGNED_STRIPES = 256
 
 
 class FountainMetrics:
@@ -122,7 +126,17 @@ def fountain_handler(store: FountainStore, *,
             exclude = check_ranges(request.get("exclude", []))
         except FountainError:
             return _err("bad-exclude")
-        packets = store.serve(artifact_id, count, exclude)
+        stripe = request.get("stripe")
+        if stripe is not None:
+            if (
+                not isinstance(stripe, list) or len(stripe) != 2
+                or not all(isinstance(x, int) and not isinstance(x, bool)
+                           for x in stripe)
+                or not 0 <= stripe[0] < stripe[1] <= MAX_ASSIGNED_STRIPES
+            ):
+                return _err("bad-stripe")
+            stripe = (stripe[0], stripe[1])
+        packets = store.serve(artifact_id, count, exclude, stripe)
         metrics.note_serve(artifact_id, packets)
         header = canonical_json(
             {"v": FOUNTAIN_PROTOCOL_VERSION, "ok": True, "n": len(packets)}
