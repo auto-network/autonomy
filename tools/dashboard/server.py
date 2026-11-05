@@ -26346,10 +26346,10 @@ async def _activate_worker(reason: str) -> None:
     except Exception:
         logger.exception("fleet sync scheduler failed to start")
 
-    # Shared folders (graph://0fba493b-78d v6): this machine's folder service
-    # keeps the folders its workspaces use current and serves other machines,
-    # over the fleet transfer that rides the scheduler above. Activation-only:
-    # one per machine.
+    # Shared folders (graph://0fba493b-78d v12): this machine's folder service
+    # keeps every shared folder of every organization it syncs current (unless
+    # disabled here) and serves other machines, over the fleet transfer that
+    # rides the scheduler above. Activation-only: one per machine.
     if not os.environ.get("DASHBOARD_MOCK"):
         try:
             from tools.network.shared_folders import service as _shared_folders

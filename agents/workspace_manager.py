@@ -1332,13 +1332,6 @@ def prepare_session_mounts(
                     "prepare_session_mounts: progress_callback raised — swallowing",
                     exc_info=True,
                 )
-    # The machine keeps current the shared folders of every workspace that
-    # has run here (graph://0fba493b-78d rule 8); record that this one has.
-    from tools.network.shared_folders.keep import record_workspace_run
-    record_workspace_run(
-        getattr(workspace, "graph_project", None) or "",
-        getattr(workspace, "workspace_id", None) or getattr(workspace, "id", None) or "",
-    )
     _apply_workspace_mount_settings(workspace, mounts, session_name=session_name)
     # Explicit live-host-root opt-in (auto-j3oj3): a workspace that stated a
     # reason gets the LIVE platform checkout — data/ included — read-only at
@@ -1994,8 +1987,9 @@ def _apply_shared_folder_mount(key: str, payload, org: str,
     "Into sessions" and component 4, Docker).
 
     The READ path is the machine's one copy, bound read-only. Launch never
-    waits for it: a folder not yet joined here is an empty directory until
-    the folder service fills it, and it fills in place (files are renamed
+    waits for it or refuses for it (v13): a folder not yet pulled here, or
+    disabled here, is an empty directory until the folder service fills it,
+    and it fills in place (files are renamed
     into this directory, which keeps its inode) so the bind sees it.
 
     The WORKING path is an empty per-session directory bound with receive-
@@ -2014,13 +2008,39 @@ def _apply_shared_folder_mount(key: str, payload, org: str,
     from tools.network.shared_folders import paths as folder_paths
 
     folder = payload.shared_folder
-    read_src = folder_paths.read_path(org, folder)
-    read_src.mkdir(parents=True, exist_ok=True)
+    # Launch never refuses or waits for a shared folder (operator decision,
+    # v13): disabled here, not yet pulled, or even uncreatable, the session
+    # starts -- in the last case without the mount, and the log says why.
+    if _shared_folder_disabled_here(org, folder):
+        # Never create current/ for a folder this machine does not keep: the
+        # lease's acquire reads an existing copy directory as "has a copy".
+        # The session gets an empty placeholder and no working path.
+        try:
+            placeholder = folder_paths.empty_placeholder()
+            placeholder.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            logger.warning("workspace: shared folder %s disabled here and no "
+                           "placeholder (%s); launching without it", key, exc)
+            return
+        mounts[str(placeholder)] = f"{payload.container_path}:ro"
+        return
+    try:
+        read_src = folder_paths.read_path(org, folder)
+        read_src.mkdir(parents=True, exist_ok=True)
+    except (OSError, ValueError) as exc:
+        logger.warning("workspace: shared folder %s unavailable here (%s); the "
+                       "session launches without it", key, exc)
+        return
     mounts[str(read_src)] = f"{payload.container_path}:ro"
     if not session_name:
         return
-    work_src = folder_paths.session_work_path(org, folder, session_name)
-    work_src.mkdir(parents=True, exist_ok=True)
+    try:
+        work_src = folder_paths.session_work_path(org, folder, session_name)
+        work_src.mkdir(parents=True, exist_ok=True)
+    except (OSError, ValueError) as exc:
+        logger.warning("workspace: shared folder %s: no working directory (%s); "
+                       "the session launches without one", key, exc)
+        return
     daemon_src = _daemon_frame_source(work_src)
     if daemon_src is None:
         logger.warning(
@@ -2030,6 +2050,17 @@ def _apply_shared_folder_mount(key: str, payload, org: str,
     mounts[daemon_src] = mount_plan.SharedFolderWorkBind(
         f"{folder_paths.working_container_path(payload.container_path)}:rw"
     )
+
+
+def _shared_folder_disabled_here(org: str, folder: str) -> bool:
+    """Whether the per-machine toggle disabled *folder* on this machine (v12)."""
+    try:
+        from tools.network.shared_folders.keep import MachineDisabledFolders
+        return MachineDisabledFolders().is_disabled(org, folder)
+    except Exception:
+        logger.debug("shared folder %s/%s: disabled state unreadable", org, folder,
+                     exc_info=True)
+        return False
 
 
 def _daemon_frame_source(node_path: Path) -> str | None:

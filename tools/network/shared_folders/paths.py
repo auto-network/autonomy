@@ -58,3 +58,11 @@ def lower_path(org: str, folder_id: str, name: str, *, root: Path | None = None)
     if not name or "/" in name or name.startswith("."):
         raise ValueError(f"not a lower name: {name!r}")
     return folder_root(org, folder_id, root=root) / "lowers" / name
+
+
+def empty_placeholder(*, root: Path | None = None) -> Path:
+    """One empty directory bound read-only where a DISABLED folder's read
+    path would be: a session still launches (v13), and this machine never
+    has a ``current/`` for a folder it does not keep -- an existing copy
+    directory is what the lease's acquire reads as "has a copy"."""
+    return (root if root is not None else store_root()) / ".empty"

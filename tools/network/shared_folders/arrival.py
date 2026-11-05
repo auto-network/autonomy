@@ -36,9 +36,9 @@ from tools.graph.schemas.shared_folder import (
 
 logger = logging.getLogger(__name__)
 
-#: Sets whose change can change WHICH folders this machine keeps: a mount
-#: row naming a folder, or a record that a workspace ran here.
-KEPT_SET_IDS = ("autonomy.workspace.mount", "autonomy.machine.workspace-run")
+#: Sets whose change can change WHICH folders this machine keeps, besides
+#: the folder rows themselves: this machine's disabled folders.
+KEPT_SET_IDS = ("autonomy.machine.shared-folder-disabled",)
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,7 +55,7 @@ class Arrival:
     folders: frozenset[str]
     gap: bool
     source: str
-    #: The kept set may have changed (a mount or workspace-run row arrived).
+    #: The kept set may have changed (a folder row, or a disabled-folder row).
     kept_changed: bool = False
 
     @property
@@ -104,8 +104,10 @@ def arrival_from(addresses: Iterable[object] = (), *, gap: bool = False,
         (heads if set_id == SHARED_FOLDER_HEAD_SET_ID else folders).add(key)
     if not heads and not folders and not gap and not kept_changed:
         return None
+    # A new or changed folder row: this machine keeps every folder of the
+    # organizations it syncs (v12), so the kept set may have grown.
     return Arrival(frozenset(heads), frozenset(folders), bool(gap), source,
-                   kept_changed or bool(gap))
+                   kept_changed or bool(folders) or bool(gap))
 
 
 def notify(arrival: Arrival) -> None:
@@ -123,35 +125,69 @@ def notify(arrival: Arrival) -> None:
 
 def on_settings_materialized(addresses: Iterable[object] = (), gap: bool = False,
                              *, broadcast: Callable[[str, dict], object] | None = None,
+                             orgs_holding: Callable[[str, str], list[str]] | None = None,
+                             synced_orgs: Callable[[], list[str]] | None = None,
                              ) -> Arrival | None:
     """The fleet-sync materialization hook's shared-folder step.
 
     Wakes observers when a round applied a folder or head row (or may have:
     ``gap``), and, through *broadcast*, tells open pages each set changed,
     as a local write would (sync applies rows without the settings emit
-    hook). Returns the arrival delivered, for the caller's logging and tests.
+    hook). Each event names its organization: the hook's addresses carry
+    none, so it is the synced organization whose store holds a row at that
+    key (*orgs_holding*); a gap names every synced organization. Returns
+    the arrival delivered, for the caller's logging and tests.
     """
     arrival = arrival_from(addresses, gap=gap, source="sync")
     if arrival is None:
         return None
     notify(arrival)
-    if broadcast is not None:
-        for set_id, keys in ((SHARED_FOLDER_SET_ID, arrival.folders),
-                             (SHARED_FOLDER_HEAD_SET_ID, arrival.heads)):
-            if keys or (arrival.gap and arrival.source == "sync"):
-                try:
-                    broadcast("setting.changed", {
-                        "set_id": set_id, "operation": "sync",
-                        "keys": sorted(keys),
-                    })
-                except Exception:
-                    logger.warning("shared-folder sync notice failed", exc_info=True)
+    if broadcast is None:
+        return arrival
+    orgs_holding = orgs_holding or _orgs_holding
+    synced_orgs = synced_orgs or _synced_orgs
+    for set_id, keys in ((SHARED_FOLDER_SET_ID, arrival.folders),
+                         (SHARED_FOLDER_HEAD_SET_ID, arrival.heads)):
+        try:
+            by_org: dict[str, list[str]] = {}
+            for key in sorted(keys):
+                for org in orgs_holding(set_id, key):
+                    by_org.setdefault(org, []).append(key)
+            if arrival.gap:
+                for org in synced_orgs():
+                    by_org.setdefault(org, [])
+            for org, org_keys in sorted(by_org.items()):
+                broadcast("setting.changed", {
+                    "set_id": set_id, "org": org, "operation": "sync", "keys": org_keys,
+                })
+        except Exception:
+            logger.warning("shared-folder sync notice failed", exc_info=True)
     return arrival
+
+
+def _synced_orgs() -> list[str]:
+    from .keep import synced_orgs
+    return synced_orgs()
+
+
+def _orgs_holding(set_id: str, key: str) -> list[str]:
+    """The synced organizations whose own store has a row of *set_id* at
+    *key* (a folder id may exist in more than one organization)."""
+    from tools.graph import ops
+
+    found = []
+    for org in _synced_orgs():
+        try:
+            if ops.read_set_key(set_id, key, org=org, peers=[]) is not None:
+                found.append(org)
+        except Exception:
+            continue
+    return found
 
 
 def on_local_setting_changed(set_id: object, key: object) -> Arrival | None:
     """The settings emit hook's shared-folder step: a row written on this
-    machine (a commit's head, or a mount or workspace-run row) wakes this machine's folder
+    machine (a commit's head, a folder row, a disabled folder) wakes this machine's folder
     service in the same way a synced one does."""
     if (set_id not in SHARED_FOLDER_SET_IDS and set_id not in KEPT_SET_IDS) \
             or not isinstance(key, str):

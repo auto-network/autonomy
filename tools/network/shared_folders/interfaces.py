@@ -45,7 +45,8 @@ class DeltaRequest:
 class DeltaReply:
     """One machine's answer, as the asker sees it. ``kind`` is ``object``
     (with the object's name, the sha256 of its bytes, and size),
-    ``need_manifest`` or ``not_holder``."""
+    ``need_manifest`` or ``not_holder``. ``reason`` is the transfer
+    layer's, e.g. ``unreachable``."""
 
     machine: str
     kind: str

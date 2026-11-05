@@ -37,7 +37,9 @@ def sync_round():
     broadcasts = []
     fleet_sync_scheduler.set_settings_materialization_hook(
         lambda addresses=(), gap=False: arrival.on_settings_materialized(
-            addresses, gap, broadcast=lambda topic, data: broadcasts.append((topic, data)))
+            addresses, gap, broadcast=lambda topic, data: broadcasts.append((topic, data)),
+            orgs_holding=lambda set_id, key: ["autonomy"] if key != "both" else ["anchore", "autonomy"],
+            synced_orgs=lambda: ["anchore", "autonomy"])
     )
     try:
         yield broadcasts
@@ -55,7 +57,8 @@ def test_a_synced_head_row_wakes_the_service_in_the_same_round(woken, sync_round
     assert woken[0].folders == frozenset()
     assert woken[0].gap is False and woken[0].source == "sync"
     assert sync_round == [("setting.changed", {
-        "set_id": SHARED_FOLDER_HEAD_SET_ID, "operation": "sync", "keys": ["librarian-db"],
+        "set_id": SHARED_FOLDER_HEAD_SET_ID, "org": "autonomy", "operation": "sync",
+        "keys": ["librarian-db"],
     })]
 
 
@@ -80,7 +83,19 @@ def test_an_overflowing_round_wakes_the_service_to_reread_everything(woken, sync
         *[("test.set", 1, f"key-{i}") for i in range(257)]
     ))
     assert len(woken) == 1 and woken[0].gap is True and woken[0].folder_ids == frozenset()
-    assert len(sync_round) == 2
+    # Both sets, for every synced organization.
+    assert sorted((d["set_id"], d["org"]) for _t, d in sync_round) == sorted(
+        (sid, org) for sid in (SHARED_FOLDER_SET_ID, SHARED_FOLDER_HEAD_SET_ID)
+        for org in ("anchore", "autonomy"))
+
+
+def test_each_event_names_the_organization_whose_row_arrived(woken, sync_round):
+    fleet_sync_scheduler._emit_settings_materialized(_items(
+        (SHARED_FOLDER_HEAD_SET_ID, 1, "both"),
+        (SHARED_FOLDER_HEAD_SET_ID, 1, "librarian-db"),
+    ))
+    assert sorted((d["org"], d["keys"]) for _t, d in sync_round) == [
+        ("anchore", ["both"]), ("autonomy", ["both", "librarian-db"])]
 
 
 def test_a_failing_observer_neither_fails_sync_nor_starves_the_others(woken, sync_round):
@@ -112,11 +127,17 @@ def test_the_dashboard_installs_both_steps():
     assert "_folder_arrival.on_local_setting_changed(" in emit
 
 
-def test_a_mount_or_run_record_wakes_the_service_to_recompute_what_it_keeps(woken, sync_round):
+def test_a_folder_row_or_a_disabled_folder_wakes_the_service_to_recompute_what_it_keeps(
+        woken, sync_round):
+    fleet_sync_scheduler._emit_settings_materialized(_items(
+        (SHARED_FOLDER_SET_ID, 1, "new-folder"),
+    ))
+    assert woken[0].kept_changed and woken[0].folders == {"new-folder"}
+    arrival.on_local_setting_changed("autonomy.machine.shared-folder-disabled",
+                                     "autonomy:librarian-db")
+    assert woken[1].kept_changed and woken[1].source == "local"
+    # A mount row no longer decides what this machine keeps.
     fleet_sync_scheduler._emit_settings_materialized(_items(
         ("autonomy.workspace.mount", 3, "librarian:db"),
     ))
-    assert len(woken) == 1 and woken[0].kept_changed and woken[0].folder_ids == frozenset()
-    assert sync_round == []                      # no folder row changed
-    arrival.on_local_setting_changed("autonomy.machine.workspace-run", "autonomy:librarian")
-    assert woken[1].kept_changed and woken[1].source == "local"
+    assert len(woken) == 2

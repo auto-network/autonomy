@@ -1,8 +1,9 @@
 """The per-machine folder service (graph://0fba493b-78d v6, "Synchronization
 and the folder service", "Delta objects and indexes").
 
-It keeps every shared folder this machine keeps (:mod:`.keep`) at its head,
-and serves other machines. It does not chunk, compare, encode, verify or
+It keeps every shared folder of every organization this machine syncs at its
+head -- all of them, in the background, unless one is disabled here
+(:mod:`.keep`, v12) -- and serves other machines. It does not chunk, compare, encode, verify or
 discover peers: folderkit does the first four, the transfer layer
 (``tools.network.fleet_transfer``, through :mod:`.interfaces`) the rest.
 
@@ -176,7 +177,9 @@ class MachineSuspensions:
 class FolderService:
     """One per machine. ``read_head(org, folder_id) -> dict | None`` reads
     the head row's payload; ``publish(topic, data)`` reaches open pages;
-    ``kept()`` returns :func:`.keep.kept_folders`'s mapping."""
+    ``kept()`` returns every ``(org, folder_id)`` this machine syncs
+    (:func:`.keep.org_folders`); ``disabled`` is this machine's disabled
+    folders (:class:`.keep.MachineDisabledFolders`)."""
 
     def __init__(
         self,
@@ -189,15 +192,17 @@ class FolderService:
         machine: str = "",
         clock: Callable[[], float] = time.time,
         suspensions: Any = None,
+        disabled: Any = None,
     ):
         self.transfer = transfer
         self.read_head = read_head or _read_head_row
-        self.kept = kept or keep_mod.kept_folders
+        self.kept = kept or keep_mod.org_folders
         self.root = root
         self.publish = publish
         self.machine = machine
         self.clock = clock
         self.suspensions = suspensions if suspensions is not None else MachineSuspensions()
+        self.disabled = disabled if disabled is not None else keep_mod.MachineDisabledFolders()
         self._folders: dict[tuple[str, str], _Folder] = {}
         self._queue: set[tuple[str, str]] = set()
         self._kept_dirty = True
@@ -287,19 +292,28 @@ class FolderService:
         await asyncio.gather(*(self.sync(*address) for address in sorted(batch)))
 
     def _refresh_kept(self) -> None:
+        """Every folder of every organization this machine syncs is kept,
+        except the ones disabled here (v12). A folder whose row is gone is
+        forgotten."""
         try:
-            kept = self.kept()
+            folders = set(self.kept())
         except Exception:
-            logger.warning("shared folders: kept set unreadable", exc_info=True)
+            logger.warning("shared folders: folder rows unreadable", exc_info=True)
             return
-        for address, folder in self._folders.items():
-            if address not in kept and folder.kept:
-                folder.kept = False
-                self._set(folder, "not_kept")
-        for address in kept:
+        for address in [a for a in self._folders if a not in folders]:
+            if not self._folders[address].lock.locked():
+                del self._folders[address]
+        for address in sorted(folders):
             known = address in self._folders
             folder = self._folder(*address)
+            if self.disabled.is_disabled(*address):
+                folder.kept = False
+                if folder.state != "disabled":
+                    self._set(folder, "disabled")
+                continue
             folder.kept = True
+            if folder.state == "disabled":
+                self._set(folder, "behind")
             if not known:
                 self._drop_stale_catch_ups(folder)
             self._queue.add(address)
@@ -329,8 +343,8 @@ class FolderService:
 
     async def sync(self, org: str, folder_id: str) -> None:
         folder = self._folder(org, folder_id)
-        if not folder.kept or folder.state == "suspended":
-            return                             # only resume() restarts a suspended folder
+        if not folder.kept or folder.state in ("suspended", "disabled"):
+            return                             # only resume() / enable() restart these
         if folder.lock.locked():
             folder.dirty = True                # run again after this pass
             return
@@ -502,8 +516,9 @@ class FolderService:
         fdir = folder.dir if folder else st.FolderDir(
             folder_root(request.org, request.folder_id, root=self.root))
         local = fdir.read_state()
+        disabled = folder is not None and folder.state == "disabled"
         busy = folder is not None and folder.state == "syncing"
-        if local is None or busy or local.manifest_sha256 != request.to_manifest:
+        if local is None or busy or disabled or local.manifest_sha256 != request.to_manifest:
             return HolderAnswer("not_holder")
         commit = fdir.delta(request.from_manifest, request.to_manifest)
         if commit.exists():
@@ -597,10 +612,10 @@ class FolderService:
     # ── status (the Shared mounts screen's ``local``) ───────────────────
 
     def local_status(self, org: str) -> dict[str, dict]:
-        """``{folder_id: local}`` for the kept or present folders of *org*
-        on this machine, in the screen's shape:
-        ``{state, generation, head_generation?, reason?, detail?, transfer?}``.
-        A folder absent here is ``not_kept`` by omission."""
+        """``{folder_id: local}`` for every folder of *org* this machine
+        knows, in the screen's shape: ``{state, generation, head_generation?,
+        reason?, detail?, failures?, transfer?}``. ``state`` is one of
+        current, behind, syncing, failed, suspended, disabled."""
         now = self.clock()
         return {folder_id: self._local(folder, now)
                 for (folder_org, folder_id), folder in sorted(self._folders.items())
@@ -608,7 +623,7 @@ class FolderService:
 
     def _local(self, folder: _Folder, now: float) -> dict:
         local = folder.dir.read_state()
-        body: dict = {"state": folder.state if folder.kept else "not_kept",
+        body: dict = {"state": folder.state,
                       "generation": local.generation if local else 0}
         if folder.head_generation is not None:
             body["head_generation"] = folder.head_generation
@@ -675,6 +690,51 @@ class FolderService:
                 self._wake.set()
         return {"local": self._local(folder, self.clock()), "resumed": resumed}
 
+    async def disable(self, org: str, folder_id: str) -> dict:
+        """The per-machine toggle, off (v12; the screen confirms first): stop
+        syncing the folder, stop serving it, and delete this machine's copy
+        -- ``current/`` itself included, since an existing copy directory is
+        what the lease's acquire reads as "has a copy" -- its indexes and its
+        deltas. Sessions' working directories (``work/``) and writers'
+        lowers are left to their owners. Returns ``{local, changed}``."""
+        folder = self._folder(org, folder_id)
+        changed = folder.state != "disabled"
+        self.disabled.disable(org, folder_id, now=int(self.clock()))
+        folder.kept = False
+        async with folder.lock:                # let a pass in flight finish
+            self.suspensions.clear(org, folder_id)
+            folder.failures = 0
+            await asyncio.to_thread(self._delete_copy, folder)
+            folder.head_generation = None
+            self._set(folder, "disabled")
+        return {"local": self._local(folder, self.clock()), "changed": changed}
+
+    async def enable(self, org: str, folder_id: str) -> dict:
+        """The per-machine toggle, on: pull the whole folder again. Returns
+        ``{local, changed}``."""
+        folder = self._folder(org, folder_id)
+        changed = folder.state == "disabled" or self.disabled.is_disabled(org, folder_id)
+        if changed:
+            self.disabled.enable(org, folder_id)
+            folder.kept = True
+            folder.failures = 0
+            folder.retry_at = 0.0
+            self._set(folder, "behind")
+            self._queue.add((org, folder_id))
+            if self._wake is not None:
+                self._wake.set()
+        return {"local": self._local(folder, self.clock()), "changed": changed}
+
+    def _delete_copy(self, folder: _Folder) -> None:
+        fdir = folder.dir
+        for path in sorted(fdir.deltas.iterdir()) if fdir.deltas.is_dir() else ():
+            self._drop(path)                   # unseed, then delete
+        # Unlinking only: a running writer's hard-link lower keeps its files.
+        for sub in (fdir.current, fdir.index_root, fdir.deltas, fdir.staging,
+                    fdir.root / "incoming"):
+            shutil.rmtree(sub, ignore_errors=True)
+        fdir.clear_state()
+
     def _progress(self, folder: _Folder, progress: Progress) -> None:
         transfer = folder.transfer
         if transfer is None:
@@ -728,8 +788,8 @@ def dashboard_service() -> FolderService | None:
 def machine_local_status(org: str) -> dict[str, dict] | None:
     """``{folder_id: local}`` for *org* on this machine (see
     :meth:`FolderService.local_status`), or None when no folder service runs
-    in this process -- the caller says so rather than showing every folder
-    as not kept."""
+    in this process -- the caller says so rather than showing a state
+    nothing here measured."""
     service = _dashboard_service
     return None if service is None else service.local_status(org)
 

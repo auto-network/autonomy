@@ -87,6 +87,7 @@ def test_asking_sends_head_given_my_manifest_and_reads_every_answer():
         ("m3", "not_holder", None, 0),
         ("m4", "not_holder", None, 0),
     ]
+    assert replies[2].reason == "unreachable"
 
 
 def test_a_machine_that_does_not_sync_says_so():

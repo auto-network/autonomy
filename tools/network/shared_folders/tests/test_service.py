@@ -109,16 +109,33 @@ def _db_file(path: Path, rows: int, seed: int) -> None:
     path.write_bytes(b"".join(rng.randbytes(300) for _ in range(rows)))
 
 
+class Disabled:
+    """This machine's disabled folders, in memory."""
+
+    def __init__(self):
+        self.rows = {}
+
+    def is_disabled(self, org, folder_id):
+        return (org, folder_id) in self.rows
+
+    def disable(self, org, folder_id, *, now):
+        self.rows[(org, folder_id)] = now
+
+    def enable(self, org, folder_id):
+        self.rows.pop((org, folder_id), None)
+
+
 class Machine:
     def __init__(self, net: Network, root: Path, name: str, head_box: dict):
         self.name, self.net, self.root = name, net, root
         self.published = []
-        self.kept = True
+        self.folders = {(ORG, FID)}            # the org's folder rows
         self.head_box = head_box
+        self.disabled = Disabled()
         self.service = FolderService(
             transfer=FakeTransfer(net, name), root=root / name, machine=name,
             read_head=lambda org, fid: self.head_box.get("head"),
-            kept=lambda: {(ORG, FID): None} if self.kept else {},
+            kept=lambda: set(self.folders), disabled=self.disabled,
             publish=lambda topic, data: self.published.append((topic, data)),
         )
         self.dir = st.FolderDir(root / name / ORG / FID)
@@ -390,15 +407,73 @@ def test_progress_only_moves_forward_and_carries_the_transfer_layers_numbers(wor
                         "rate_bytes_per_s": 25, "seconds_left": 2, "peers": 2}
 
 
-def test_a_folder_no_workspace_here_uses_is_not_kept(world):
+def test_disabling_stops_syncing_and_serving_and_deletes_the_copy(world):
+    net, head, a, b, tmp = world
+    a.commit(1, _gen1)
+    run(a.sync())
+    run(b.sync())
+    assert b.files() and b.deltas()
+    held = [n for n, holders in net.holders.items() if "B" in holders]
+    assert held                                 # B holds the generation-1 commit delta
+    reply = run(b.service.disable(ORG, FID))
+    assert reply == {"local": {"state": "disabled", "generation": 0}, "changed": True}
+    assert not b.dir.current.exists()         # no copy directory: acquire must not see one
+    assert not b.dir.index_root.exists() and not b.dir.deltas.exists()
+    assert b.dir.read_state() is None
+    assert all("B" not in net.holders[n] for n in held)                 # no longer served
+    assert b.disabled.is_disabled(ORG, FID)
+    # A new head does not reach a disabled folder, and B is no holder.
+    a.commit(2, _page(10_000))
+    run(a.sync())
+    run(b.sync())
+    assert not b.files()
+    c = Machine(net, tmp, "C", head)
+    run(c.sync())
+    assert all(f[1] == ("A",) for f in net.fetches if f[0] == "C")
+    assert run(b.service.disable(ORG, FID))["changed"] is False
+
+
+def test_enabling_pulls_the_whole_folder(world):
     net, head, a, b, _ = world
     a.commit(1, _gen1)
     run(a.sync())
     run(b.sync())
-    b.kept = False
-    b.service._kept_dirty = True
+    run(b.service.disable(ORG, FID))
+    a.commit(2, _page(10_000))
+    run(a.sync())
+    reply = run(b.service.enable(ORG, FID))
+    assert reply["changed"] is True and reply["local"]["state"] == "behind"
+    net.fetches.clear()
+    run(b.service.run_once())
+    assert b.files() == a.files() and b.dir.read_state().generation == 2
+    (fetch,) = net.fetches
+    assert fetch[2] > 1_000_000                  # the whole folder, not a delta
+    assert run(b.service.enable(ORG, FID))["changed"] is False
+
+
+def test_a_disable_survives_a_restart(world):
+    net, head, a, b, _ = world
+    a.commit(1, _gen1)
+    run(a.sync())
     run(b.sync())
-    assert b.service.local_status(ORG)[FID]["state"] == "not_kept"
+    run(b.service.disable(ORG, FID))
+    restarted = FolderService(transfer=FakeTransfer(net, "B2"), root=b.root / "B", machine="B2",
+                              read_head=lambda o, f: head.get("head"),
+                              kept=lambda: {(ORG, FID)}, disabled=b.disabled)
+    run(restarted.run_once())
+    assert restarted.local_status(ORG)[FID]["state"] == "disabled"
+    assert not b.dir.current.exists()
+
+
+def test_a_folder_whose_row_is_gone_is_forgotten(world):
+    net, head, a, b, _ = world
+    a.commit(1, _gen1)
+    run(a.sync())
+    run(b.sync())
+    b.folders = set()
+    b.service._kept_dirty = True
+    run(b.service.run_once())
+    assert b.service.local_status(ORG) == {}
 
 
 def test_without_the_transfer_layer_the_status_says_so(tmp_path):
@@ -569,7 +644,7 @@ def test_the_dashboard_starts_and_stops_this_machines_service(monkeypatch, tmp_p
             installed.append(answer)
 
     monkeypatch.setattr(interfaces, "FleetTransferAdapter", Adapter)
-    monkeypatch.setattr(keep, "kept_folders", lambda: {})
+    monkeypatch.setattr(keep, "org_folders", lambda: set())
     monkeypatch.setenv("AUTONOMY_SHARED_FOLDERS_DIR", str(tmp_path))
 
     async def scenario():

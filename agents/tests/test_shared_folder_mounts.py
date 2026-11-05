@@ -1,7 +1,6 @@
 """A shared-folder mount puts the machine's copy into a Docker session
-read-only, plus an empty working directory for a later lease, and records
-that the workspace ran here (graph://0fba493b-78d "Getting the folder into
-sessions", rule 8)."""
+read-only, plus an empty working directory for a later lease
+(graph://0fba493b-78d v12, "Into sessions" and component 4)."""
 from __future__ import annotations
 
 import pytest
@@ -20,15 +19,6 @@ def store(tmp_path, monkeypatch):
     root = tmp_path / "shared-folders"
     monkeypatch.setenv("AUTONOMY_SHARED_FOLDERS_DIR", str(root))
     return root
-
-
-@pytest.fixture
-def runs(monkeypatch):
-    recorded = []
-    import tools.network.shared_folders.keep as keep
-    monkeypatch.setattr(keep, "record_workspace_run",
-                        lambda org, ws, **_kw: recorded.append((org, ws)) or True)
-    return recorded
 
 
 def _rs(key, **payload) -> ResolvedSetting:
@@ -54,7 +44,7 @@ def _prepare(tmp_path, mounts, session="auto-1105-1"):
                                      worktrees_dir=tmp_path / "wt")
 
 
-def test_the_read_path_is_the_machine_copy_read_only_and_never_waits(tmp_path, store, runs):
+def test_the_read_path_is_the_machine_copy_read_only_and_never_waits(tmp_path, store):
     result = _prepare(tmp_path, {"librarian:db": _shared()})
     copy = store / ORG / "librarian-db" / "current"
     # Not joined yet: an empty directory now, filled in place later.
@@ -62,7 +52,7 @@ def test_the_read_path_is_the_machine_copy_read_only_and_never_waits(tmp_path, s
     assert result[str(copy)] == "/shared/librarian:ro"
 
 
-def test_every_declaring_session_gets_an_empty_working_directory(tmp_path, store, runs):
+def test_every_declaring_session_gets_an_empty_working_directory(tmp_path, store):
     result = _prepare(tmp_path, {"librarian:db": _shared()})
     work = store / ORG / "librarian-db" / "work" / "auto-1105-1"
     assert work.is_dir() and not any(work.iterdir())
@@ -73,7 +63,7 @@ def test_every_declaring_session_gets_an_empty_working_directory(tmp_path, store
     assert spec.bind_propagation == "rslave"
 
 
-def test_two_sessions_share_the_copy_but_not_the_working_directory(tmp_path, store, runs):
+def test_two_sessions_share_the_copy_but_not_the_working_directory(tmp_path, store):
     one = _prepare(tmp_path, {"librarian:db": _shared()}, session="s1")
     two = _prepare(tmp_path, {"librarian:db": _shared()}, session="s2")
     copy = str(store / ORG / "librarian-db" / "current")
@@ -82,13 +72,8 @@ def test_two_sessions_share_the_copy_but_not_the_working_directory(tmp_path, sto
             and str(store / ORG / "librarian-db" / "work" / "s2") not in one)
 
 
-def test_the_launch_records_that_the_workspace_ran_here(tmp_path, store, runs):
-    _prepare(tmp_path, {})
-    assert runs == [(ORG, "librarian")]
-
-
 def test_on_a_containerized_node_the_working_directory_binds_from_the_daemon_frame(
-        tmp_path, store, runs, monkeypatch):
+        tmp_path, store, monkeypatch):
     topo = mount_plan.NodeTopology(is_host_process=False, volumes=(mount_plan.NodeVolume(
         name="autonomy-data", mount_point=str(tmp_path),
         host_source="/var/lib/docker/volumes/autonomy-data/_data"),))
@@ -131,7 +116,7 @@ def test_readiness_is_silent_when_it_propagates_or_cannot_be_probed(store, monke
 
 
 def test_the_launch_says_so_when_the_working_path_would_bind_private(
-        tmp_path, store, runs, capsys):
+        tmp_path, store, capsys):
     import agents.session_launcher as sl
     mounts = _prepare(tmp_path, {"librarian:db": _shared()})
     plan = mount_plan.MountPlan()
@@ -150,3 +135,27 @@ def test_the_launch_says_so_when_the_working_path_would_bind_private(
     # The binds a private mount yields are still emitted: the launch proceeds.
     argv = mount_plan.mount_args(plan, topo, set())
     assert any(f"src={work}" in a and "bind-propagation" not in a for a in argv)
+
+
+# ── launch never refuses or waits for a shared folder (v13) ─────────────────
+
+def test_a_disabled_folder_launches_with_an_empty_placeholder_and_no_copy_directory(
+        tmp_path, store, monkeypatch):
+    from tools.network.shared_folders import keep
+    monkeypatch.setattr(keep.MachineDisabledFolders, "is_disabled",
+                        lambda self, org, folder: (org, folder) == (ORG, "librarian-db"))
+    result = _prepare(tmp_path, {"librarian:db": _shared()})
+    placeholder = store / ".empty"
+    assert result[str(placeholder)] == "/shared/librarian:ro"
+    assert placeholder.is_dir() and not any(placeholder.iterdir())
+    # Nothing is created for the folder itself, the copy directory least of all.
+    assert not (store / ORG / "librarian-db").exists()
+    assert not any("-work" in str(v) for v in result.values())
+
+
+def test_a_folder_that_cannot_be_created_here_launches_without_the_mount(tmp_path, monkeypatch):
+    blocked = tmp_path / "blocked"
+    blocked.write_text("a file where the store directory should be")
+    monkeypatch.setenv("AUTONOMY_SHARED_FOLDERS_DIR", str(blocked))
+    result = _prepare(tmp_path, {"librarian:db": _shared(required=True)})
+    assert not any(str(v).startswith("/shared/librarian") for v in result.values())
