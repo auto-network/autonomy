@@ -159,6 +159,7 @@ from tools.dashboard import turn_corrections as turn_corrections_mod
 from tools.dashboard.dao import auth_db, dashboard_db, mcp_relay_db
 from tools.dashboard import approvals_routes
 from tools.dashboard import shared_folder_routes
+from tools.dashboard import shared_folder_view
 from tools.dashboard import attention_routes
 from tools.dashboard import mcp_relay_routes
 from tools.dashboard import dropbox_routes
@@ -25034,6 +25035,9 @@ routes = [
     # Shared folders: the manual Resume of a folder suspended on this machine,
     # and a session's lease and commit
     *shared_folder_routes.ROUTES,
+
+    # Organization settings → Shared mounts: the screen's read
+    *shared_folder_view.ROUTES,
 
     # Personal identity + passkey enrollment (Get started onboarding)
     *identity_routes.ROUTES,
