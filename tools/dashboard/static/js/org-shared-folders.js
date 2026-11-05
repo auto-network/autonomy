@@ -9,8 +9,8 @@
 // `setting.changed` for the folder, head and lease sets (read again).
 // Resume: POST /api/orgs/{slug}/shared-folders/{folder_id}/resume.
 // This machine's switch: PUT /api/orgs/{slug}/shared-folders/{folder_id}/enabled
-// {enabled}, after GET .../{folder_id}/disable-check {only_copy}
-// (both owned by the folder service).
+// {enabled}; disabling warns when local.synced_elsewhere is false
+// (the route and the field are the folder service's).
 (function () {
   'use strict';
   var api = window.AutonomyOrgSettings;
@@ -47,6 +47,13 @@
     var d = Math.floor(s / 86400);
     return d === 1 ? 'yesterday' : d + ' days ago';
   }
+  // "N minutes|hours|days" since *unixSeconds*; under a minute is 1 minute.
+  function age(unixSeconds) {
+    var s = Math.max(0, Date.now() / 1000 - unixSeconds);
+    var n = s < 3600 ? Math.max(1, Math.floor(s / 60)) : s < 86400 ? Math.floor(s / 3600) : Math.floor(s / 86400);
+    var unit = s < 3600 ? 'minute' : s < 86400 ? 'hour' : 'day';
+    return n + ' ' + unit + (n === 1 ? '' : 's');
+  }
   function left(seconds) {
     if (seconds == null) return null;
     if (seconds < 60) return Math.max(1, Math.round(seconds)) + ' s left';
@@ -72,7 +79,6 @@
     this.switching = {};
     this.confirming = null;
     this.errors = {};
-    this.onlyCopy = {};
   }
 
   Controller.prototype.folder = function (id) {
@@ -149,28 +155,16 @@
 
   Controller.prototype.confirmHtml = function (f) {
     var size = f.head ? bytes(f.head.folder_bytes) : null;
-    var only = this.onlyCopy[f.id];
+    var local = f.local || {};
+    var only = local.state === 'current' && local.synced_elsewhere === false
+      && f.head && local.generation === f.head.generation;
     return '<div class="sf-span sf-confirm" role="alertdialog" aria-label="Disable on this machine">'
       + '<span>Disable on this machine' + (size ? ' · deletes ' + esc(size) + ' here' : '')
-      + (only ? '<strong class="sf-only">May be the only copy of the latest change</strong>' : '') + '</span>'
+      + (only ? '<strong class="sf-only">⚠️ Your latest changes committed ' + esc(age(f.head.committed_at))
+        + ' ago have not finished synchronizing. Disabling the mount now could lose your changes!</strong>' : '')
+      + '</span>'
       + '<span class="sf-confirm-actions"><button type="button" class="mem-secondary" data-confirm-cancel>Cancel</button>'
       + '<button type="button" class="mem-danger-sm" data-confirm-disable="' + esc(f.id) + '">Disable</button></span></div>';
-  };
-
-  // Before confirming, ask whether this machine may hold the only copy of
-  // the latest change. If that can't be answered, it may.
-  Controller.prototype.askDisable = function (id) {
-    var self = this;
-    this.switching[id] = true;
-    this.render();
-    request('/api/orgs/' + encodeURIComponent(this.slug) + '/shared-folders/' + encodeURIComponent(id) + '/disable-check')
-      .then(function (check) { return check.only_copy === true; }, function () { return true; })
-      .then(function (only) {
-        delete self.switching[id];
-        self.onlyCopy[id] = only;
-        self.confirming = id;
-        self.render();
-      });
   };
 
   Controller.prototype.setEnabled = function (id, enabled) {
@@ -205,7 +199,7 @@
     this.root.querySelectorAll('[data-switch]').forEach(function (button) {
       button.addEventListener('click', function () {
         var id = button.getAttribute('data-switch');
-        if (button.getAttribute('aria-checked') === 'true') self.askDisable(id);
+        if (button.getAttribute('aria-checked') === 'true') { self.confirming = id; self.render(); }
         else self.setEnabled(id, true);
       });
     });

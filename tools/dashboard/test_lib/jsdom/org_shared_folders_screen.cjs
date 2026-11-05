@@ -19,7 +19,7 @@ function view() {
     folders: [
       { id: "librarian-db", name: "Librarian database", description: "The librarian's catalog.",
         workspaces: ["librarian", "research"], head: head(27, 130, 38_400_000, 4_120_000_000),
-        lease: null, local: { state: "current", generation: 27 } },
+        lease: null, local: { state: "current", generation: 27, synced_elsewhere: true } },
       { id: "site-data", name: "Home page dataset", workspaces: ["website"],
         head: head(42, 1, 214_000_000, 2_930_000_000), lease: null,
         local: { state: "syncing", generation: 39, transfer: {
@@ -31,7 +31,7 @@ function view() {
       { id: "notes", name: "Release notes", workspaces: ["release", "docs"],
         head: head(3, 240, 210_000, 18_400_000),
         lease: { session: "auto-1105-185501", persona_name: "Dana Okafor" },
-        local: { state: "current", generation: 3 } },
+        local: { state: "current", generation: 3, synced_elsewhere: false } },
     ],
   };
 }
@@ -56,12 +56,6 @@ function boot() {
     if (url === "/api/orgs/acme/shared-folders") return reply(200, JSON.parse(JSON.stringify(w.__view)));
     if (url === "/api/orgs/acme/shared-folders/embeddings/resume" && options.method === "POST") {
       return reply(200, { local: { state: "behind", generation: 11 }, resumed: true });
-    }
-    const check = url.match(/^\/api\/orgs\/acme\/shared-folders\/([^/]+)\/disable-check$/);
-    if (check) {
-      if (check[1] === "notes") return reply(503, { error: "service_not_running" });
-      const only = check[1] === "embeddings";
-      return reply(200, { at_head: true, other_holders: only ? 0 : 2, unreachable: 0, only_copy: only });
     }
     const toggle = url.match(/^\/api\/orgs\/acme\/shared-folders\/([^/]+)\/enabled$/);
     if (toggle && options.method === "PUT") {
@@ -139,9 +133,6 @@ async function main() {
   const sw = () => q('[data-switch="librarian-db"]');
   assert.equal(sw().getAttribute("aria-checked"), "true");
   sw().click();
-  assert.equal(sw().disabled, true, "the switch is locked while checking");
-  await settle(10);
-  assert.deepEqual(w.__calls.at(-1).slice(0, 2), ["GET", "/api/orgs/acme/shared-folders/librarian-db/disable-check"]);
   assert.ok(q('[data-folder-row="librarian-db"] .sf-confirm'), "no confirmation before disabling");
   assert.match(text('[data-folder-row="librarian-db"] .sf-confirm'), /deletes 4\.1 GB here/);
   assert.equal(q(".sf-only"), null, "warned with other copies around");
@@ -149,19 +140,21 @@ async function main() {
   assert.equal(q(".sf-confirm"), null);
   const puts = () => w.__calls.filter((c) => c[0] === "PUT").length;
   assert.equal(puts(), 0);
-  sw().click(); await settle(10); q('[data-confirm-disable="librarian-db"]').click(); await settle(10);
+  sw().click(); q('[data-confirm-disable="librarian-db"]').click(); await settle(10);
   assert.deepEqual(w.__calls.at(-1), ["PUT", "/api/orgs/acme/shared-folders/librarian-db/enabled", '{"enabled":false}']);
   assert.match(text('[data-testid="sf-status-librarian-db"]'), /Disabled/);
   assert.equal(sw().getAttribute("aria-checked"), "false");
   sw().click(); await settle(10);                       // enabling does not ask
   assert.deepEqual(w.__calls.at(-1)[2], '{"enabled":true}');
 
-  // the only copy of the latest change, and a check that can't answer, both warn
-  q('[data-switch="embeddings"]').click(); await settle(10);
-  assert.match(text('[data-folder-row="embeddings"] .sf-only'), /only copy/);
+  // at the latest change and not synced anywhere else: the operator's warning, exactly
+  q('[data-switch="notes"]').click();
+  assert.equal(text('[data-folder-row="notes"] .sf-only'),
+    "⚠️ Your latest changes committed 4 hours ago have not finished synchronizing. Disabling the mount now could lose your changes!");
   q("[data-confirm-cancel]").click();
-  q('[data-switch="notes"]').click(); await settle(10);
-  assert.ok(q('[data-folder-row="notes"] .sf-only'), "an unanswered check did not warn");
+  // no warning when the service doesn't say (suspended, no synced_elsewhere)
+  q('[data-switch="embeddings"]').click();
+  assert.equal(q(".sf-only"), null);
   q("[data-confirm-cancel]").click();
 
   // a Settings row arriving by sync (no org on the event) reads the view again
