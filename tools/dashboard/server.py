@@ -5335,7 +5335,7 @@ async def api_crosstalk_send(request):
         members = [m for m in gdao.group_members(slug) if m != sender]
         sender_row = dashboard_db.get_session(sender)
         sender_label = (sender_row or {}).get("label", "") or sender
-        sender_tab = (gdao.session_group_index().get(sender) or {}).get("group_tab") or ""
+        sender_tab = (gdao.session_group_index().get(gdao.session_key(sender)) or {}).get("group_tab") or ""
         sender_source_id = dashboard_db.reconcile_session_graph_source_id(sender_row)
         sender_turn = dashboard_db.get_source_max_turn_number(sender_source_id)
         iso_now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")

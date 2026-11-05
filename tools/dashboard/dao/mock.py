@@ -471,6 +471,11 @@ def list_groups() -> list[dict]:
     return [dict(g) for g in _GROUPS.values()]
 
 
+def session_key(name: str) -> str:
+    """One machine in the mock: a session's name is its key."""
+    return name
+
+
 def get_group(slug: str) -> dict | None:
     g = _GROUPS.get(slug)
     return dict(g) if g else None

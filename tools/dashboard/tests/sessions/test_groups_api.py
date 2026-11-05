@@ -87,6 +87,47 @@ class TestGroupRecord:
         assert s.delete_group("lane") == 2
         assert s.get_group("lane") is None and s.session_group_index() == {}
 
+    def test_a_session_placed_from_another_machine_is_found_where_it_runs(self, board_settings, monkeypatch):
+        """The record replicates, so a member must name its session the same
+        way everywhere. The operator on Home drags SJC's card, which Home
+        addresses as name@<SJC key>; SJC looks its own session up by tmux
+        name. Before members were keyed, SJC found nothing and the card came
+        back ungrouped."""
+        s = board_settings
+        home, sjc = "a" * 64, "b" * 64
+        s.upsert_group("lane", {"name": "Lane"})
+        monkeypatch.setattr(s, "_local_pub", lambda: home)
+        s.set_session_group(f"auto-s@{sjc}", "lane", "", "operator")
+        s.set_session_group("auto-h", "lane", "", "operator")
+        assert s.group_members("lane", live_only=False) == [f"auto-s@{sjc}", f"auto-h@{home}"]
+        monkeypatch.setattr(s, "_local_pub", lambda: sjc)
+        assert s.session_group_index()[s.session_key("auto-s")]["group_id"] == "lane"
+        monkeypatch.setattr(s, "_live_session_names", lambda: {"auto-s"})
+        assert s.group_members("lane") == ["auto-s"]   # the local tmux names a delivery reaches
+        s.set_session_group("auto-s", None)             # leaving by tmux name removes the same member
+        assert s.group_members("lane", live_only=False) == [f"auto-h@{home}"]
+
+    def test_a_machine_named_by_display_name_is_stored_by_key(self, board_settings, monkeypatch):
+        from tools.dashboard import session_control_client
+        s = board_settings
+        sjc = "b" * 64
+        monkeypatch.setattr(session_control_client, "resolve_machine",
+                            lambda name: sjc if name.lower() == "sjc" else None)
+        assert s.session_key("auto-s@SJC") == f"auto-s@{sjc}"
+        assert s.session_key("auto-s@nowhere") == "auto-s@nowhere"
+
+    def test_bare_names_are_upgraded_by_the_machine_that_runs_them(self, board_settings, monkeypatch):
+        from tools.dashboard.dao import dashboard_db
+        s = board_settings
+        sjc = "b" * 64
+        monkeypatch.setattr(s, "_legacy_checked", set())
+        s._write("lane", {"name": "Lane", "members": [{"session": "auto-mine"}, {"session": "auto-theirs"}]})
+        monkeypatch.setattr(s, "_local_pub", lambda: sjc)
+        monkeypatch.setattr(dashboard_db, "get_session", lambda n: {"tmux_name": n} if n == "auto-mine" else None)
+        assert set(s.session_group_index()) == {f"auto-mine@{sjc}", "auto-theirs"}
+        stored = s.group_members("lane", live_only=False)
+        assert stored == [f"auto-mine@{sjc}", "auto-theirs"]   # persisted; the other machine owns auto-theirs
+
     def test_layout_round_trip(self, board_settings):
         s = board_settings
         assert s.read_layout() == {"presentation": "transcript", "presentations": {}, "column_order": [],

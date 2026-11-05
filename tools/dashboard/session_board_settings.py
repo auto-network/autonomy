@@ -217,6 +217,106 @@ def slugify(text: str) -> str:
     return slug or f"g-{int(time.time()) % 100000:05d}"
 
 
+# ── Session identity ────────────────────────────────────────────────────
+#
+# The group record replicates to every machine, so a member must name its
+# session the same way on all of them: ``<tmux name>@<machine_pub>``, the
+# address the remote-session layer already gives a session on another
+# machine. A bare tmux name means a different session on each machine, which
+# is how a card the operator placed on one machine came back ungrouped from
+# the machine that runs it. Every name is turned into this key once, where it
+# enters (a write, or a local tmux name being looked up), and keys are only
+# ever compared to keys. Display is the UI's: it shows name@<machine name>.
+
+_HEX64 = re.compile(r"^[0-9a-f]{64}$")
+_local_pub_cache: str | None = None
+_legacy_checked: set[str] = set()
+
+
+def _local_pub() -> str | None:
+    """This machine's durable key, or None before it is enrolled (one machine,
+    where a bare name is unambiguous)."""
+    global _local_pub_cache
+    if _local_pub_cache:
+        return _local_pub_cache
+    try:
+        from tools.dashboard import session_presence
+        local = session_presence.local_machine()
+    except Exception:
+        local = None
+    if local and local.machine_pub:
+        _local_pub_cache = local.machine_pub
+    return _local_pub_cache
+
+
+def session_key(name: str) -> str:
+    """The one identity a group stores for a session: ``name@machine_pub``.
+
+    A bare name is a session on this machine. ``name@<machine>`` given by
+    display name or key prefix resolves to the machine's full key; one that
+    resolves to nothing is kept as given rather than guessed at."""
+    name = (name or "").strip()
+    if not name:
+        return name
+    base, at, machine = name.rpartition("@")
+    if not at:
+        pub = _local_pub()
+        return f"{name}@{pub}" if pub else name
+    if _HEX64.match(machine):
+        return name
+    try:
+        from tools.dashboard import session_control_client
+        pub = session_control_client.resolve_machine(machine)
+    except Exception:
+        pub = None
+    return f"{base}@{pub}" if pub else name
+
+
+def local_name(key: str) -> str | None:
+    """The tmux name of *key* when that session runs on this machine, else None."""
+    base, at, machine = (key or "").rpartition("@")
+    if not at:
+        return key or None
+    return base if machine == _local_pub() else None
+
+
+def _upgrade_legacy_members(rows: dict[str, dict]) -> None:
+    """Rewrite, in place and in the store, bare member names that are this
+    machine's sessions into keys. Rows written before members were keyed hold
+    bare names; only the machine that knows the session can say whose it is,
+    so a name no local session answers to is left for its own machine."""
+    pub = _local_pub()
+    if not pub:
+        return
+    try:
+        from tools.dashboard.dao import dashboard_db
+    except Exception:
+        return
+    for slug, row in rows.items():
+        members = row.get("members") or []
+        changed = False
+        for m in members:
+            name = m.get("session") or ""
+            if not name or "@" in name or name in _legacy_checked:
+                continue
+            try:
+                known = dashboard_db.get_session(name) is not None
+            except Exception:
+                continue
+            _legacy_checked.add(name)
+            if known:
+                m["session"] = f"{name}@{pub}"
+                changed = True
+        if changed:
+            seen, kept = set(), []
+            for m in members:
+                if m.get("session") not in seen:
+                    seen.add(m.get("session"))
+                    kept.append(m)
+            row["members"] = kept
+            _write(slug, row)
+
+
 def _rows() -> dict[str, dict]:
     """slug → stored payload (own store, every state)."""
     out = {}
@@ -225,6 +325,7 @@ def _rows() -> dict[str, dict]:
         payload["slug"] = member.key
         payload["_id"] = member.id
         out[member.key] = payload
+    _upgrade_legacy_members(out)
     return out
 
 
@@ -274,15 +375,17 @@ def delete_group(slug: str) -> int:
 
 
 def group_members(slug: str, live_only: bool = True) -> list[str]:
+    """Member keys; with ``live_only``, the tmux names of the members live on
+    THIS machine — the sessions a local tmux delivery can reach."""
     row = _rows().get(slug)
     if not row:
         return []
-    names = [m.get("session") for m in (row.get("members") or []) if m.get("session")]
-    if live_only:
-        live = _live_session_names()
-        if live is not None:
-            names = [n for n in names if n in live]
-    return names
+    keys = [m.get("session") for m in (row.get("members") or []) if m.get("session")]
+    if not live_only:
+        return keys
+    names = [n for n in (local_name(k) for k in keys) if n]
+    live = _live_session_names()
+    return names if live is None else [n for n in names if n in live]
 
 
 def _live_session_names() -> set[str] | None:
@@ -295,7 +398,9 @@ def _live_session_names() -> set[str] | None:
 
 def set_session_group(session: str, group_id: str | None, tab: str = "", joined_by: str = "") -> None:
     """Place ``session`` in ``group_id`` (or nowhere). One group per session:
-    it is removed from any other group in the same write."""
+    it is removed from any other group in the same write. ``session`` may be
+    a local tmux name or ``name@machine``; it is stored as its key."""
+    session = session_key(session)
     rows = _rows()
     for slug, row in rows.items():
         members = row.get("members") or []
@@ -314,8 +419,9 @@ def group_summaries() -> dict[str, dict]:
 
 
 def session_group_index() -> dict[str, dict]:
-    """session name → {group_id, group_tab, group}: the per-session projection
-    the registry and the active-sessions DAO stamp onto every row."""
+    """session key → {group_id, group_tab, group}: the per-session projection
+    the registry and the active-sessions DAO stamp onto every row. Look a
+    local session up with ``index.get(session_key(tmux_name))``."""
     out: dict[str, dict] = {}
     for slug, row in _rows().items():
         summary = {k: row.get(k, "") for k in _SUMMARY_FIELDS}

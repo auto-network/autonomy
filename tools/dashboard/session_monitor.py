@@ -1890,7 +1890,7 @@ class SessionMonitor:
             # Session-group membership (Session Board columns, auto-q9y6e.2).
             # One group per session; the summary rides along so a board can
             # paint the column without a second fetch.
-            membership = group_index.get(s["tmux_name"]) or {}
+            membership = group_index.get(_sbs.session_key(s["tmux_name"])) or {}
             entry["group_id"] = membership.get("group_id") or None
             entry["group_tab"] = membership.get("group_tab") or ""
             entry["group"] = membership.get("group") or None

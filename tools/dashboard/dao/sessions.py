@@ -177,11 +177,12 @@ def get_active_sessions(threshold: int = 600) -> list[dict]:
             "harness_token_alias": (
                 alias_map.get(harness_token) if harness_token else None
             ),
-            # Session-group membership (Session Board columns, auto-q9y6e.2).
-            "group_id": (group_index.get(row["tmux_name"]) or {}).get("group_id"),
-            "group_tab": (group_index.get(row["tmux_name"]) or {}).get("group_tab") or "",
-            "group": (group_index.get(row["tmux_name"]) or {}).get("group"),
         }
+        # Session-group membership (Session Board columns, auto-q9y6e.2).
+        membership = group_index.get(_board_settings.session_key(row["tmux_name"])) or {}
+        entry["group_id"] = membership.get("group_id")
+        entry["group_tab"] = membership.get("group_tab") or ""
+        entry["group"] = membership.get("group")
         entry["org"] = resolve_session_org(entry)
         sessions.append(entry)
     sessions.sort(key=lambda s: s["age_seconds"])
