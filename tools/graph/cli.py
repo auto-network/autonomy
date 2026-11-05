@@ -2727,8 +2727,8 @@ def cmd_group_list(args):
         print("  (no session groups)")
         return
     for g in groups:
-        members = g.get("members", [])
-        print(f"  {g['slug']:<18} {g['name']:<36} {len(members)} member(s)")
+        count = g.get("member_count", len(g.get("members", [])))   # every machine's members
+        print(f"  {g['slug']:<18} {g['name']:<36} {count} member(s)")
         if g.get("why"):
             print(f"  {'':<18} \u2726 {g['why']}")
 
@@ -2758,7 +2758,7 @@ def cmd_group_show(args):
 
 def cmd_group_rename(args):
     out = _dashboard_json("PUT", f"/api/groups/{args.slug}", {"name": " ".join(args.name)})
-    print(f"  \u2713 Group {args.slug} is now \"{out.get('group', {}).get('name')}\" (members notified)")
+    print(f"  \u2713 Group {args.slug} is now \"{out.get('group', {}).get('name')}\"")
 
 
 def cmd_group_dissolve(args):
@@ -6404,7 +6404,7 @@ def main():
     pg.set_defaults(func=cmd_group_leave)
     pg = g_sub.add_parser("list", help="List groups with member counts"); pg.set_defaults(func=cmd_group_list)
     pg = g_sub.add_parser("show", help="A group's members with attention and titles"); pg.add_argument("slug"); pg.set_defaults(func=cmd_group_show)
-    pg = g_sub.add_parser("rename", help="Rename a group (members are told)"); pg.add_argument("slug"); pg.add_argument("name", nargs="+"); pg.set_defaults(func=cmd_group_rename)
+    pg = g_sub.add_parser("rename", help="Rename a group"); pg.add_argument("slug"); pg.add_argument("name", nargs="+"); pg.set_defaults(func=cmd_group_rename)
     pg = g_sub.add_parser("dissolve", help="Dissolve a group; members become ungrouped"); pg.add_argument("slug"); pg.set_defaults(func=cmd_group_dissolve)
     pg = g_sub.add_parser("invite", help="Invite a session to a group over CrossTalk"); pg.add_argument("slug"); pg.add_argument("target"); pg.set_defaults(func=cmd_group_invite)
 

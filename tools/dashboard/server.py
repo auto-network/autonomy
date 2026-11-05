@@ -5154,8 +5154,11 @@ async def _broadcast_registry():
 
 
 def _group_with_members(g: dict) -> dict:
+    """``members``: the ones live on this machine (what a local delivery
+    reaches); ``member_count``: every member, on any machine."""
     out = dict(g)
     out["members"] = _group_dao().group_members(g["slug"])
+    out["member_count"] = len(_group_dao().group_members(g["slug"], live_only=False))
     return out
 
 
@@ -5204,7 +5207,7 @@ async def api_groups_get(request):
 
 
 async def api_groups_update(request):
-    """PUT /api/groups/{slug} — rename or edit a group. A rename tells every member."""
+    """PUT /api/groups/{slug} — rename or edit a group."""
     slug = request.path_params["slug"]
     dao = _group_dao()
     before = dao.get_group(slug)
@@ -5220,18 +5223,9 @@ async def api_groups_update(request):
         if not fields["name"]:
             return JSONResponse({"error": "name must not be empty"}, status_code=400)
     g = dao.upsert_group(slug, fields)
-    if fields.get("name") and fields["name"] != before["name"] and not os.environ.get("DASHBOARD_MOCK"):
-        # Members are told in their own transcript so an agent adopts the
-        # operator's name instead of overwriting it on its next write.
-        by = _crosstalk_sender(request) or "operator"
-        note = (f"Your session group was renamed: \"{before['name']}\" is now \"{g['name']}\" "
-                f"(slug {slug}, by {by}). Use the new name when you refer to the lane.")
-        for m in dao.group_members(slug):
-            if m != by:
-                try:
-                    await tmux_send(m, _dashboard_envelope(note))
-                except Exception as exc:  # delivery is best-effort; the record is the truth
-                    logger.warning("group rename notify failed for %s: %s", m, exc)
+    # Members are not told when their group is renamed (operator ruling
+    # 2026-11-05): the board shows the name, and a message in every member's
+    # transcript per rename only interrupted them.
     await _broadcast_registry()
     return JSONResponse({"ok": True, "group": _group_with_members(g)})
 
@@ -5312,19 +5306,6 @@ def _crosstalk_sender(request) -> str | None:
     except Exception:
         return None
     return sender if not err else None
-
-
-def _dashboard_envelope(text: str) -> str:
-    iso_now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    return (
-        '<crosstalk from="dashboard-ui"\n'
-        '           label="Dashboard UI"\n'
-        '           source="" turn="0"\n'
-        '           harness="dashboard" model=""\n'
-        f'           timestamp="{iso_now}">\n'
-        f'{text}\n'
-        '</crosstalk>'
-    )
 
 
 @remote_api.remote("fleet", "org")

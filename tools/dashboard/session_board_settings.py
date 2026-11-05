@@ -21,6 +21,7 @@ block ``settings-first``).
 """
 from __future__ import annotations
 
+import logging
 import re
 import time
 
@@ -41,6 +42,8 @@ SCHEMA_REVISION = 1
 STORE = "personal"
 LAYOUT_KEY = "default"
 _STATE = "raw"
+
+logger = logging.getLogger(__name__)
 
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
 
@@ -419,6 +422,55 @@ def set_session_group(session: str, group_id: str | None, tab: str = "", joined_
             _write(slug, row)
 
 
+# A session keeps its group while it is ended — Restart passes through
+# ENDED, and a resumed session returns to its column — but not for ever: a
+# member that has been ended this long leaves, and a group it leaves empty is
+# dissolved. Each machine prunes only its own sessions; only it knows when
+# they ended.
+ENDED_MEMBER_TTL_S = 7 * 86400
+_PRUNE_EVERY_S = 3600
+_last_prune = 0.0
+
+
+def prune_ended_members(now: float | None = None) -> int:
+    """Remove this machine's members ended over :data:`ENDED_MEMBER_TTL_S`
+    ago. Only members keyed to this machine are judged: a bare legacy name
+    may be another machine's session, and a session this machine has no row
+    for proves nothing. Returns how many left."""
+    from tools.dashboard.dao import dashboard_db
+    from tools.dashboard.session_lifecycle_worker import derive_lifecycle_state
+
+    now = time.time() if now is None else now
+    stale = []
+    for row in _rows().values():
+        for m in row.get("members") or []:
+            key = m.get("session") or ""
+            name = local_name(key) if "@" in key else None
+            if not name:
+                continue
+            session = dashboard_db.get_session(name)
+            if session is not None and derive_lifecycle_state(session) in ("ENDED", "FAILED"):
+                ended = session.get("ended_at") or session.get("last_activity") or session.get("created_at") or 0
+                if now - float(ended) > ENDED_MEMBER_TTL_S:
+                    stale.append(name)
+    for name in stale:
+        set_session_group(name, None)
+    return len(stale)
+
+
+def _prune_now_and_then() -> None:
+    global _last_prune
+    if time.time() - _last_prune < _PRUNE_EVERY_S:
+        return
+    _last_prune = time.time()
+    try:
+        n = prune_ended_members()
+        if n:
+            logger.info("session groups: %d long-ended member(s) left their groups", n)
+    except Exception:
+        logger.warning("session groups: ended-member prune failed", exc_info=True)
+
+
 def group_summaries() -> dict[str, dict]:
     """slug → {slug, name, short, color, why}: what the registry carries per session."""
     return {slug: {k: row.get(k, "") for k in _SUMMARY_FIELDS} for slug, row in _rows().items()}
@@ -428,6 +480,7 @@ def session_group_index() -> dict[str, dict]:
     """session key → {group_id, group_tab, group}: the per-session projection
     the registry and the active-sessions DAO stamp onto every row. Look a
     local session up with ``index.get(session_key(tmux_name))``."""
+    _prune_now_and_then()
     out: dict[str, dict] = {}
     for slug, row in _rows().items():
         summary = {k: row.get(k, "") for k in _SUMMARY_FIELDS}

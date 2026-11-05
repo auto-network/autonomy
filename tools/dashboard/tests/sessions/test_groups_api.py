@@ -93,6 +93,32 @@ class TestGroupRecord:
         s.set_session_group("auto-a", None)
         assert s.get_group("c") is not None and s.get_group("b") is None
 
+    def test_restart_keeps_the_group_and_a_long_ended_member_leaves(self, board_settings, monkeypatch):
+        """Restart passes through ENDED and a resumed session returns to its
+        column, so ending does not release a session. A member ended longer
+        than the TTL does leave, and the group it empties is dissolved."""
+        from tools.dashboard.dao import dashboard_db
+        s = board_settings
+        here, there = "a" * 64, "b" * 64
+        now = 1_000_000_000.0
+        monkeypatch.setattr(s, "_local_pub", lambda: here)
+        rows = {
+            "auto-restarted": {"state": "ACTIVE", "is_live": 1},
+            "auto-ended-yesterday": {"state": "ENDED", "ended_at": now - 86400},
+            "auto-ended-long-ago": {"state": "ENDED", "ended_at": now - s.ENDED_MEMBER_TTL_S - 1},
+        }
+        monkeypatch.setattr(dashboard_db, "get_session", lambda n: dict(rows[n], tmux_name=n) if n in rows else None)
+        s.upsert_group("lane", {"name": "Lane"}); s.upsert_group("old", {"name": "Old"})
+        for name in ("auto-restarted", "auto-ended-yesterday"):
+            s.set_session_group(name, "lane")
+        s.set_session_group("auto-ended-long-ago", "old")
+        s.set_session_group(f"auto-elsewhere@{there}", "old")   # another machine's: not judged here
+        assert s.prune_ended_members(now=now) == 1
+        assert s.group_members("lane", live_only=False) == [f"auto-restarted@{here}", f"auto-ended-yesterday@{here}"]
+        assert s.group_members("old", live_only=False) == [f"auto-elsewhere@{there}"]
+        s.set_session_group(f"auto-elsewhere@{there}", None)
+        assert s.get_group("old") is None
+
     def test_dissolve_releases_members(self, board_settings):
         s = board_settings
         s.upsert_group("lane", {"name": "Lane"})
@@ -190,7 +216,7 @@ class TestGroupsApi:
         assert resp.status_code == 201, resp.text
         g = resp.json()["group"]
         assert g["slug"] == "deploy" and g["name"] == "Registry deploy lane"
-        assert g["refs"] == ["bead:auto-x"] and g["members"] == []
+        assert g["refs"] == ["bead:auto-x"] and g["members"] == [] and g["member_count"] == 0
         assert any(x["slug"] == "deploy" for x in test_client.get("/api/groups").json()["groups"])
         assert test_client.get("/api/groups/deploy").json()["group"]["why"] == "one effort"
 
