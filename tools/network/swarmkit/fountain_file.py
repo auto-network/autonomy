@@ -25,6 +25,7 @@ hashed against the manifest before it is renamed into place.
 Wire ops added beside the fountain ones (same handler seam)::
 
     {"v":1, "op":"fountain.file", "file": <64 hex>}
+    {"v":1, "op":"fountain.file", "object": <sha256 of the file>}
         → {"v":1, "ok":true, "manifest": {...}} | {"ok":false, ...}
     {"v":1, "op":"fountain.provide", "query": {...}}
         → {"v":1, "ok":true, "file": <64 hex>, "size": N}
@@ -155,6 +156,7 @@ class FileRegistry:
         self.store = store
         self.max_live = max_live
         self._files: Dict[str, Tuple[str, dict]] = {}
+        self._by_object: Dict[str, str] = {}       # file sha256 -> file id
         self._segments: Dict[str, Tuple[str, dict, int]] = {}
         self._live: "OrderedDict[str, None]" = OrderedDict()
         self.loads = 0
@@ -168,6 +170,7 @@ class FileRegistry:
             path, segment_size=segment_size, symbol_size=symbol_size)
         fid = file_id(manifest)
         self._files[fid] = (path, manifest)
+        self._by_object[manifest["object"]] = fid
         for index, aid in enumerate(manifest["segments"]):
             self._segments.setdefault(aid, (path, manifest, index))
         return fid
@@ -176,6 +179,8 @@ class FileRegistry:
         _, manifest = self._files.pop(fid, (None, None))
         if manifest is None:
             return
+        if self._by_object.get(manifest["object"]) == fid:
+            del self._by_object[manifest["object"]]
         for aid in manifest["segments"]:
             if self._segments.get(aid, (None, manifest))[1] is manifest:
                 self._segments.pop(aid, None)
@@ -185,6 +190,9 @@ class FileRegistry:
     def manifest(self, fid: str) -> Optional[dict]:
         entry = self._files.get(fid)
         return entry[1] if entry else None
+
+    def by_object(self, sha256: str) -> Optional[str]:
+        return self._by_object.get(sha256)
 
     def path(self, fid: str) -> Optional[str]:
         entry = self._files.get(fid)
@@ -235,7 +243,10 @@ def file_handler(registry: FileRegistry, *,
         if request.get("v") != FOUNTAIN_PROTOCOL_VERSION:
             return _err("bad-version")
         if op == "fountain.file":
-            manifest = registry.manifest(request.get("file"))
+            fid = request.get("file")
+            if fid is None and _valid_artifact(request.get("object")):
+                fid = registry.by_object(request["object"])
+            manifest = registry.manifest(fid)
             if manifest is None:
                 return _err("unknown-file")
             return canonical_json({"v": FOUNTAIN_PROTOCOL_VERSION, "ok": True,
@@ -313,6 +324,28 @@ async def request_file(links, query: dict) -> Dict[str, object]:
             return name, None
         ok = isinstance(reply, dict) and reply.get("ok") is True
         return name, reply.get("file") if ok else None
+
+    return dict(await asyncio.gather(*(one(n, l) for n, l in links)))
+
+
+async def resolve_object(links, sha256: str) -> Dict[str, Optional[str]]:
+    """Ask holders which file id they serve for content hash *sha256*.
+
+    Returns ``{peer: file_id | None}``. A manifest is accepted only if
+    its whole-file hash is *sha256*; holders built with the same
+    segment and symbol sizes return the same id, and the fetch then
+    pulls from all of them.
+    """
+    body = canonical_json({"v": FOUNTAIN_PROTOCOL_VERSION,
+                           "op": "fountain.file", "object": sha256})
+
+    async def one(name, link):
+        try:
+            manifest = check_file_manifest(
+                json.loads(await link.request(body)).get("manifest"))
+        except Exception:
+            return name, None
+        return name, file_id(manifest) if manifest["object"] == sha256 else None
 
     return dict(await asyncio.gather(*(one(n, l) for n, l in links)))
 
@@ -474,4 +507,5 @@ __all__ = [
     "file_handler",
     "file_id",
     "request_file",
+    "resolve_object",
 ]

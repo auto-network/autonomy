@@ -19,6 +19,7 @@ from tools.network.swarmkit.fountain_file import (
     file_handler,
     file_id,
     request_file,
+    resolve_object,
 )
 
 SEG = 64 * 1024
@@ -137,6 +138,21 @@ class TestProvide:
         asyncio.run(fetch_file(yes["h0"], dest, dialer([h]), idle_refresh=0.01))
         with open(dest, "rb") as fh:
             assert fh.read() == data
+
+
+class TestResolveObject:
+    def test_holders_of_identical_bytes_resolve_to_one_file_id(self, tmp_path):
+        data = os.urandom(3 * SEG + 1)
+        _, fid0, h0 = holder(write(tmp_path / "a", data), 0)
+        reg1, fid1, h1 = holder(write(tmp_path / "b", data), 1)
+        _, _, h2 = holder(write(tmp_path / "c", os.urandom(SEG)), 2)
+        assert fid0 == fid1
+        links = [(f"h{i}", HandlerLink(h)) for i, h in enumerate((h0, h1, h2))]
+        got = asyncio.run(resolve_object(links, hashlib.sha256(data).hexdigest()))
+        assert got == {"h0": fid0, "h1": fid0, "h2": None}
+        reg1.forget(fid1)
+        got = asyncio.run(resolve_object(links[:2], hashlib.sha256(data).hexdigest()))
+        assert got == {"h0": fid0, "h1": None}
 
 
 class TestDiscard:
