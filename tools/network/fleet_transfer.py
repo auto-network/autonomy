@@ -68,7 +68,9 @@ logger = logging.getLogger(__name__)
 ASK_CAPABILITY = "fountain-ask"
 ASK_TIMEOUT_S = 600.0        # an answer may build a delta from a large folder
 DIAL_TIMEOUT_S = 3.0
-IDLE_AFTER_S = 600.0         # on_idle: no request for this long
+IDLE_AFTER_S = 60.0          # on_idle: no request for this long. Operator decision
+                             # (design v9): catch-up deltas go 60 s after the last
+                             # request; a timeout only, no "done" message.
 IDLE_CHECK_S = 5.0
 
 #: async answer(org_genesis, query, peer_machine_pub) -> path; raise Unavailable
