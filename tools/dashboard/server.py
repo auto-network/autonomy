@@ -4405,10 +4405,11 @@ async def api_terminals(request):
     result = []
     for row in db_sessions:
         name = row["tmux_name"]
-        if row.get("backend") == dashboard_db.BACKEND_MICROVM:
-            # No pane here: its host reports its liveness (auto-43u21).
-            continue
-        alive = name in live_tmux
+        microvm = row.get("backend") == dashboard_db.BACKEND_MICROVM
+        # A microvm session has no pane here: it is listed, and its host
+        # reports its liveness (auto-43u21); it is never checked or marked
+        # dead from here.
+        alive = microvm or name in live_tmux
         if not alive:
             # Mark dead in DB if tmux is gone — only for an ACTIVE session. A
             # LAUNCHING row has no tmux session until its launch creates one

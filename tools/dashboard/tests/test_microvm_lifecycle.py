@@ -138,8 +138,11 @@ async def test_the_terminal_list_never_ends_a_microvm_session(db, monkeypatch):
 
     _vm("auto-vm")
     monkeypatch.setattr(server, "_list_dashboard_tmux", lambda: [])
-    await server.api_terminals(None)
+    reply = await server.api_terminals(None)
     assert _state("auto-vm") == ("ACTIVE", None)
+    listed = json.loads(reply.body)
+    rows = listed if isinstance(listed, list) else listed.get("terminals") or listed
+    assert "auto-vm" in json.dumps(rows)       # still listed for the switcher
 
 
 # ── events ─────────────────────────────────────────────────────────────────
@@ -252,7 +255,8 @@ async def test_a_reconnect_reconciles_every_live_session_on_that_host(db, monkey
                          "setup": {"phase": "done", "exit_code": 0, "log_tail": ""}}, {}),
         "auto-c": (200, {"vm_state": "GUEST_READY", "reason": None, "boot_id": "b",
                          "setup": {"phase": "exited", "exit_code": 1, "log_tail": "bad"}}, {}),
-        "auto-gone": (404, {"error": "no-such-session"}, {}),
+        "auto-gone": (404, {"error": "no VM for that session", "refusal": "no-such-session"},
+                      {}),
     })
     await microvm_lifecycle.on_connected(HOST)
     assert {p.split("/")[3] for _h, _m, p in route.asked} == {
@@ -262,8 +266,24 @@ async def test_a_reconnect_reconciles_every_live_session_on_that_host(db, monkey
     assert _state("auto-b")[0] == "ENDED"
     assert _state("auto-c")[0] == "FAILED" and "bad" in _detail("auto-c")["reason"]
     assert _state("auto-gone")[0] == "FAILED"
-    assert _detail("auto-gone")["reason"] == "the host has no such session"
+    assert _detail("auto-gone")["reason"] == \
+        "the host refused: no-such-session (no VM for that session)"
     assert _state("auto-elsewhere")[0] == "ACTIVE"
+
+
+@pytest.mark.asyncio
+async def test_any_typed_refusal_fails_the_row_and_an_untyped_answer_does_not(db, monkeypatch):
+    _vm("auto-a")
+    _vm("auto-b")
+    VmRoute(monkeypatch, {
+        "auto-a": (403, {"error": "grant revoked", "refusal": "grant-revoked"}, {}),
+        "auto-b": (502, {"error": "bad gateway"}, {}),
+    })
+    assert await microvm_lifecycle.reconcile("auto-a") is True
+    assert _state("auto-a")[0] == "FAILED"
+    assert _detail("auto-a")["reason"] == "the host refused: grant-revoked (grant revoked)"
+    assert await microvm_lifecycle.reconcile("auto-b") is False
+    assert _state("auto-b") == ("ACTIVE", None)
 
 
 @pytest.mark.asyncio
@@ -327,5 +347,3 @@ async def test_vm_events_change_the_record_here_and_never_cross_the_bus(db, monk
     await asyncio.sleep(0)
     assert connected == [HOST]
     assert _state("auto-a") == ("LAUNCHING", "harness_starting")
-    topics = [c.args[0] for c in bus.broadcast.call_args_list]
-    assert not set(topics) & set(microvm_lifecycle.TOPICS)

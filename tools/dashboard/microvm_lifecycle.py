@@ -34,9 +34,14 @@ TOPICS = ("vm.state", "guest.ready", "setup.exited", "harness.started", "harness
 
 #: The launch chips in the order a launch passes them (§5.2). An event may
 #: only move a LAUNCHING row forward along this list.
-LAUNCH_ORDER = ("requesting", "preparing_workspace", "building_image",
-                "launching_container", "setup_running", "harness_starting",
-                "confirming_trust", "composer_ready", "awaiting_first_response")
+def _launch_order() -> tuple:
+    from tools.dashboard.session_lifecycle_worker import STEP_TIMEOUTS_S
+
+    chips = tuple(STEP_TIMEOUTS_S)
+    return chips[:chips.index("stopping")]
+
+
+LAUNCH_ORDER = _launch_order()
 
 #: The host's VM states (§5.1) that are launch progress, and their chip.
 _VM_CHIP = {
@@ -144,7 +149,6 @@ def _stopping(row: dict, cause: str) -> bool:
 
 
 def _apply_vm_state(row: dict, vm_state, reason, cause: str) -> bool:
-    vm_state = str(vm_state or "").upper()
     if vm_state in _VM_CHIP:
         changed = _advance(row, _VM_CHIP[vm_state], cause)
         if vm_state == "RUNNING":
@@ -173,7 +177,7 @@ def _setup_exited(row: dict, code, log_tail, cause: str) -> bool:
 def apply_event(host: str, topic: str, data: dict) -> bool:
     """Map one host event onto the session's lifecycle. Returns True when
     the row changed. Runs in a thread (it writes the database)."""
-    if topic not in TOPICS or not isinstance(data, dict):
+    if topic not in TOPICS:
         return False
     row = _owned(host, data.get("s"))
     if row is None:
@@ -195,7 +199,7 @@ def apply_event(host: str, topic: str, data: dict) -> bool:
 
 async def on_event(host: str, topic: str, data: dict) -> bool:
     changed = await asyncio.to_thread(apply_event, host, topic, data)
-    if topic == "guest.ready" and isinstance(data, dict):
+    if topic == "guest.ready":
         row = await asyncio.to_thread(_owned, host, data.get("s"))
         if row is not None and row.get("state") == "LAUNCHING":
             # Its sign-ins and credentials, sealed to the key it just
@@ -219,16 +223,21 @@ async def _launch_secrets(name: str) -> None:
 
 
 def apply_vm(row: dict, status: int | None, vm) -> bool:
-    """Reconcile *row* with its host's ``GET /api/session/{s}/vm`` answer:
-    *status* None (no answer) changes nothing; 404 means the host has no
-    such session, so a live row fails with that reason."""
+    """Reconcile *row* with its host's ``GET /api/session/{s}/vm`` answer.
+    *status* None is no answer (the host unreachable): nothing changes, the
+    card shows the host unreachable (§7). Any other answer that carries a
+    refusal fails a live row with it (§5.2, "any refusal")."""
     if status is None:
         return False
     cause = "host:reconcile"
-    if status == 404:
-        return _fail(row, cause, "the host has no such session")
-    if status != 200 or not isinstance(vm, dict):
-        return False
+    if status != 200:
+        refusal = vm.get("refusal") if isinstance(vm, dict) else None
+        if not refusal:
+            return False
+        detail = vm.get("error") or vm.get("detail") or ""
+        return _fail(row, cause, f"the host refused: {refusal}" + (f" ({detail})" if detail
+                                                                   and detail != refusal
+                                                                   else ""))
     changed = _apply_vm_state(row, vm.get("vm_state"), vm.get("reason"), cause)
     setup = vm.get("setup") if isinstance(vm.get("setup"), dict) else {}
     fresh = _row(row["tmux_name"]) or row
