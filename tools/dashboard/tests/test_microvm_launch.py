@@ -6,7 +6,7 @@ relay (D3) recognises the VM from its first call."""
 from __future__ import annotations
 
 import asyncio
-import base64
+import json
 import hashlib
 import time
 from types import SimpleNamespace
@@ -65,15 +65,70 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(server.session_monitor, "register_pending", register_pending)
     replies, calls = [], []
 
-    async def call_json(target, method, path, body=None, **kw):
+    async def call(target, method, path, *, body=None, headers=None, **kw):
+        raw = b"".join([piece async for piece in body])
+        launch_doc, bundle = _parts(headers["content-type"], raw)
         # The record is already written when the host is called.
-        calls.append({"target": target, "method": method, "path": path, "body": body,
-                      "recorded": dashboard_db.get_session_placement(SESSION)})
-        return replies.pop(0)
+        calls.append({"target": target, "method": method, "path": path, "body": launch_doc,
+                      "bundle": bundle, "recorded": dashboard_db.get_session_placement(SESSION)})
+        status, data, record = replies.pop(0)
+        if status is None:
+            return record, None
+        return ({"v": 1, "ok": True, "result": {"status": status, "headers": {}}},
+                _Reply(json.dumps(data).encode()))
 
-    monkeypatch.setattr(remote_api, "call_json", call_json)
+    monkeypatch.setattr(remote_api, "call", call)
     return SimpleNamespace(db=dashboard_db, replies=replies, calls=calls, built=built,
                            channels=channels, choices=choices, persona=persona)
+
+
+class _Reply:
+    def __init__(self, data: bytes):
+        self._pieces = [data]
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        if not self._pieces:
+            raise StopAsyncIteration
+        return self._pieces.pop(0), not self._pieces
+
+    async def cancel(self):
+        pass
+
+
+def _parts(content_type: str, raw: bytes):
+    """The create body as the dashboard's form parser reads an upload
+    (server._parse_form_data: starlette's, or its stdlib fallback):
+    (launch JSON, tar)."""
+    import threading
+
+    from starlette.requests import Request
+
+    from tools.dashboard import server
+
+    async def read():
+        sent = []
+
+        async def receive():
+            if sent:
+                return {"type": "http.disconnect"}
+            sent.append(1)
+            return {"type": "http.request", "body": raw, "more_body": False}
+
+        request = Request({"type": "http", "method": "POST", "path": "/api/session/create",
+                           "headers": [(b"content-type", content_type.encode())]}, receive)
+        form = await server._parse_form_data(request)
+        return json.loads(form["launch"]), await form["bundle"].read()
+
+    out = {}
+    # Called from inside the test's event loop (the stubbed call): parse on
+    # a thread with its own loop.
+    worker = threading.Thread(target=lambda: out.update(r=asyncio.run(read())))
+    worker.start()
+    worker.join()
+    return out["r"]
 
 
 def _launch(**kw):
@@ -93,8 +148,9 @@ def test_a_launch_sends_a_grant_for_that_host_and_records_the_placement(env):
     grant = session_grant.verify(body["grant"], host_machine_pub=HOST, check_expiry=True,
                                  is_member=lambda org, p: p == env.persona.public_hex)
     assert (grant["session"], grant["workspace"], grant["size"]) == (SESSION, "autonomy-developer", SIZE)
-    bundle = base64.b64decode(body["bundle_b64"])
-    assert hashlib.sha256(bundle).hexdigest() == body["bundle_sha256"]
+    assert "bundle_b64" not in body
+    assert call["bundle"] == b"bundle-for-" + SESSION.encode()
+    assert hashlib.sha256(call["bundle"]).hexdigest() == body["bundle_sha256"]
     # The record was written before the host was asked, with this grant.
     assert call["recorded"]["grant_id"] == grant["grant_id"]
     row = env.db.get_session_by_grant(grant["grant_id"])
@@ -124,7 +180,8 @@ def test_a_host_refusal_comes_back_unchanged(env):
     refusal = (409, {"refusal": "host-at-capacity", "check": "memory", "measured": {"x": 1}},
                {"ok": True})
     env.replies.append(refusal)
-    assert _launch() == refusal
+    status, data, record = _launch()
+    assert (status, data) == refusal[:2] and record["ok"]
     assert len(env.calls) == 1
 
 
@@ -145,7 +202,7 @@ def test_another_host_gets_a_new_grant_and_the_record_follows_it(env):
 def test_no_serving_key_for_the_organization_refuses_before_any_call(env):
     env.channels.clear()
     status, data, _ = _launch()
-    assert (status, data["refusal"]) == (503, microvm_launch.NOT_SERVING)
+    assert (status, data["refusal"], data["at"]) == (503, microvm_launch.NOT_SERVING, "local")
     assert env.calls == []
 
 
@@ -252,3 +309,18 @@ def test_the_hook_s_refusals_become_a_repository_refusal(monkeypatch):
     for project in ("missing", "autonomy-developer"):
         with pytest.raises(microvm_launch.RepoRefused):
             microvm_launch._add_repository(project, session=SESSION, org="autonomy")(None)
+
+
+def test_the_multipart_body_is_what_a_form_parser_reads_back():
+    """The create body through starlette's own form parser (python-multipart),
+    as the host's route reads it: the launch JSON and the tar byte for byte,
+    across many bundle pieces."""
+    tar = bytes(range(256)) * (microvm_launch.BUNDLE_PIECE_BYTES // 128 + 3)
+    doc = {"session": SESSION, "grant": {"grant_id": "g"}, "bundle_sha256": "x"}
+    content_type, pieces = microvm_launch.multipart(doc, tar)
+
+    async def collect():
+        return b"".join([p async for p in pieces()])
+
+    raw = asyncio.run(collect())
+    assert _parts(content_type, raw) == (doc, tar)

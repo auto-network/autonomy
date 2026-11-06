@@ -11,8 +11,9 @@ host until one accepts. One attempt:
    passes) and packed into the launch bundle (``agents.launch_bundle``);
 3. a launch grant naming that host is signed with the organization's
    serving key (``tools.network.session_grant``);
-4. ``POST /api/session/create`` goes to the host with ``grant``,
-   ``bundle_b64`` and ``bundle_sha256``; a reply lost on the way is asked
+4. ``POST /api/session/create`` goes to the host as a multipart body
+   (note v11 §10.1): a ``launch`` part, the create JSON with ``grant`` and
+   ``bundle_sha256``, and a ``bundle`` part, the tar; a reply lost on the way is asked
    again once with the same operation id and the SAME grant, so the host's
    idempotency returns the VM that holds it (P9);
 5. before the call, the session's record is written here: its row, its
@@ -27,7 +28,7 @@ reads ``refusal``, ``check`` and the measured values of a refusal.
 from __future__ import annotations
 
 import asyncio
-import base64
+import json
 import logging
 import secrets
 import time
@@ -50,7 +51,9 @@ LAUNCH_REFUSED = "launch-refused"
 
 
 def _refused(status: int, code: str, detail: str) -> tuple[int, dict, dict]:
-    return status, {"error": detail, "refusal": code}, {"v": 1, "ok": True}
+    """A refusal made here, before any host: ``at: local`` tells the
+    placement loop it would repeat on every host, so it stops."""
+    return status, {"error": detail, "refusal": code, "at": "local"}, {"v": 1, "ok": True}
 
 
 def _where(host_machine_pub: str) -> dict:
@@ -162,6 +165,61 @@ def build_bundle(proj, launch: dict, choice: dict, where: dict):
     return data, sha, prep
 
 
+#: The bundle crosses in pieces of this size (the peer layer bounds each
+#: chunk of a streamed request body itself).
+BUNDLE_PIECE_BYTES = 1024 * 1024
+
+
+def multipart(launch_doc: dict, bundle: bytes, boundary: str | None = None):
+    """``(content type, pieces)`` of the create body (note v11 §10.1): a
+    multipart form whose ``launch`` part is the create JSON (with the grant
+    and ``bundle_sha256``) and whose ``bundle`` part is the tar, streamed as
+    it is, never base64."""
+    boundary = boundary or f"autonomy-launch-{secrets.token_hex(12)}"
+    head = (f"--{boundary}\r\n"
+            'Content-Disposition: form-data; name="launch"\r\n'
+            "Content-Type: application/json\r\n\r\n").encode()
+    head += json.dumps(launch_doc).encode() + b"\r\n"
+    head += (f"--{boundary}\r\n"
+             'Content-Disposition: form-data; name="bundle"; filename="launch-bundle.tar"\r\n'
+             "Content-Type: application/x-tar\r\n\r\n").encode()
+    tail = f"\r\n--{boundary}--\r\n".encode()
+
+    async def pieces():
+        yield head
+        for at in range(0, len(bundle), BUNDLE_PIECE_BYTES):
+            yield bundle[at:at + BUNDLE_PIECE_BYTES]
+        yield tail
+
+    return f"multipart/form-data; boundary={boundary}", pieces
+
+
+async def _create(target, launch_doc: dict, bundle: bytes):
+    """``POST /api/session/create`` on the host with the multipart body:
+    ``(status, data, record)`` as ``remote_api.call_json`` shapes it."""
+    from tools.dashboard import remote_api
+
+    content_type, pieces = multipart(launch_doc, bundle)
+    record, reply = await remote_api.call(
+        target, "POST", "/api/session/create", body=pieces(),
+        headers={"content-type": content_type})
+    if not record.get("ok") or reply is None:
+        if reply is not None:
+            await reply.cancel()
+        if record.get("ok"):
+            record = {"v": 1, "ok": False, "refusal": remote_api.REPLY_NOT_STREAMED,
+                      "at": "peer"}
+        return None, None, record
+    out = bytearray()
+    async for piece, _end in reply:
+        out += piece
+    try:
+        data = json.loads(out) if out else None
+    except ValueError:
+        data = None
+    return int((record.get("result") or {}).get("status") or 502), data, record
+
+
 async def _record(name: str, proj, harness: str, choice: dict, where: dict,
                   host_machine_pub: str, grant: dict, operation_id: str,
                   credential_env: list) -> None:
@@ -230,8 +288,7 @@ async def launch_on_host(request, launch: dict, host_machine_pub: str, size: dic
         return _refused(500, LAUNCH_REFUSED, str(exc) or type(exc).__name__)
     body = {"session": name, "project": proj.id, "harness": harness,
             "model": launch.get("model"), "operation_id": operation_id, "size": size,
-            "grant": grant, "bundle_b64": base64.b64encode(bundle).decode("ascii"),
-            "bundle_sha256": sha}
+            "grant": grant, "bundle_sha256": sha}
     # The record first: the VM may call the relay as soon as it boots, and
     # the relay accepts only the grant the record holds. A host that then
     # refuses leaves a placement no VM holds; the next host's attempt
@@ -240,11 +297,10 @@ async def launch_on_host(request, launch: dict, host_machine_pub: str, size: dic
                   prep.credential_env if prep is not None else [])
     target = (remote_api.FLEET, host_machine_pub)
     started = time.monotonic()
-    status, data, record = await remote_api.call_json(target, "POST", "/api/session/create", body)
+    status, data, record = await _create(target, body, bundle)
     if status is None and record.get("refusal") in LOST_REPLY:
         # Same operation id, same grant: the host returns the VM it started.
-        status, data, record = await remote_api.call_json(
-            target, "POST", "/api/session/create", body)
+        status, data, record = await _create(target, body, bundle)
     logger.info("microvm launch %s on %s: %s in %.1fs", name, host_machine_pub[:12],
                 status if status is not None else record.get("refusal"),
                 time.monotonic() - started)
