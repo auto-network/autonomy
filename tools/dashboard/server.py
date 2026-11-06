@@ -4548,7 +4548,16 @@ def authenticate_session_request(
     REFUSED, never treated as a local caller — a forgotten org locks a session
     out rather than escalating it to full dashboard authority. Callers may then
     trust ``org is None`` to mean "genuine local caller."
+
+    A request a host service relayed from a VM session (session_relay) carries
+    no token: the relay already proved its session and organization from the
+    channel and the grant, and it resolves to the same ``(session, org)``. Its
+    org is never None, so it is never a local caller.
     """
+    from tools.dashboard import session_relay
+    relayed = session_relay.from_scope(getattr(request, "scope", None))
+    if relayed is not None:
+        return (relayed.session, relayed.org), None
     auth = request.headers.get("authorization", "")
     parts = auth.split(None, 1)
     if len(parts) != 2 or parts[0].lower() != "bearer" or not parts[1]:

@@ -508,7 +508,12 @@ class ApiIdentityMiddleware:
 
         authorization = request.headers.get("authorization", "")
         bearer_error_status: int | None = None
-        if authorization:
+        # A session call a host service relayed from a VM (session_relay):
+        # no bearer, but the session authenticator resolves it exactly as it
+        # would that session's token (graph://11b8d0f1-4b0 §10.5).
+        from tools.dashboard import session_relay
+        relayed = session_relay.from_scope(request.scope) is not None
+        if authorization or relayed:
             try:
                 identity, error = self.authenticate_bearer(request)
             except Exception:

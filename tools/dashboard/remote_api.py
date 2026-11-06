@@ -750,12 +750,17 @@ class _StreamedResponse:
 
     live = True
 
-    def __init__(self, app, scope: dict, body=None, *, max_body: int | None = MAX_BODY_BYTES):
+    def __init__(self, app, scope: dict, body=None, *, max_body: int | None = MAX_BODY_BYTES,
+                 start_timeout: float | None | object = ...):
         """*body*: the request body, as an async iterator of chunks, or
         None for none. *max_body*: the most of it the app may be given
-        (:class:`RemoteRule` ``max_body``); None for no bound."""
+        (:class:`RemoteRule` ``max_body``); None for no bound.
+        *start_timeout*: how long the app may take to start its response;
+        None to wait as long as the caller does (a relayed session's long
+        poll, session_relay)."""
         self._app, self._scope, self._body = app, scope, body
         self._max_body = max_body
+        self._start_timeout = DISPATCH_TIMEOUT_S if start_timeout is ... else start_timeout
         #: Set once the body passed *max_body*: the request is refused
         #: whatever the app then does with the error.
         self._too_large = False
@@ -775,10 +780,15 @@ class _StreamedResponse:
         self._started = asyncio.get_running_loop().create_future()
         self._task = asyncio.get_running_loop().create_task(self._run())
         try:
-            await asyncio.wait_for(asyncio.shield(self._started), DISPATCH_TIMEOUT_S)
+            await asyncio.wait_for(asyncio.shield(self._started), self._start_timeout)
         except asyncio.TimeoutError:
             await self._stop()
-            return scc.refusal(DISPATCH_TIMEOUT, f"no response within {DISPATCH_TIMEOUT_S:.0f}s")
+            return scc.refusal(DISPATCH_TIMEOUT, f"no response within {self._start_timeout:.0f}s")
+        except asyncio.CancelledError:
+            # The caller went away before the response started (with no
+            # deadline, the only way out of a long poll that never answers).
+            await self._stop()
+            raise
         except _TooLarge:
             await self._stop()
             return scc.refusal(BODY_TOO_LARGE,
@@ -893,6 +903,12 @@ def fleet_op(app):
     session:control handshake proved."""
 
     async def op(body: dict, peer: str, request_body=None) -> dict:
+        from tools.dashboard import session_relay
+
+        if isinstance(body, dict) and session_relay.ENVELOPE_FIELD in body:
+            # A call a host service relayed from one of its VM sessions: run
+            # as that session, never as the machine (graph://11b8d0f1-4b0 §10.5).
+            return await session_relay.relay_op(app, body, peer, request_body)
         acting = body.get("acting_org") if isinstance(body, dict) else None
         org = acting if isinstance(acting, str) and acting else None
         return await dispatch(app, body, RemoteCaller(FLEET, machine_pub=peer, org=org),
@@ -907,6 +923,14 @@ def org_op(app):
     from tools.dashboard import member_message_client as mmc
 
     async def op(body: dict, proved: dict, request_body=None) -> dict:
+        from tools.dashboard import session_relay
+
+        if isinstance(body, dict) and session_relay.ENVELOPE_FIELD in body:
+            # Another member's host relaying a VM session is a later
+            # milestone; until then it is refused, never run as a member call.
+            _discard(request_body)
+            return mmc.refusal(session_relay.SCOPE_REFUSED,
+                               "a relayed session call is accepted only from a fleet host")
         slug = await asyncio.to_thread(mmc.slug_of, proved["org"])
         if slug is None:
             return mmc.refusal("unknown-organization", "no local store for that organization")
