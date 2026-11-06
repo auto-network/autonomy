@@ -575,16 +575,13 @@ def init_db(db_path: Path | None = None) -> None:
     # backend is 'container' or 'microvm' (NULL reads as container); a
     # microvm session's runtime routes go to host_machine_pub, its record
     # routes stay here. host is that machine's display name. grant_id names
-    # the launch grant (§10.4); relayed calls carry it (D3), so it is indexed.
+    # the launch grant (§10.4); relayed calls carry it (D3).
     for column in ("backend", "host", "host_machine_pub", "grant_id"):
         try:
             _conn.execute(f"SELECT {column} FROM tmux_sessions LIMIT 0")
         except sqlite3.OperationalError:
             _conn.execute(f"ALTER TABLE tmux_sessions ADD COLUMN {column} TEXT")
             _conn.commit()
-    _conn.execute("CREATE INDEX IF NOT EXISTS idx_tmux_sessions_grant_id"
-                  " ON tmux_sessions(grant_id)")
-    _conn.commit()
     logger.info("dashboard_db: initialised at %s", path)
 
 

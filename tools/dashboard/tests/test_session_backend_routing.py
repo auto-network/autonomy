@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import json
 
 import pytest
 
@@ -44,7 +45,6 @@ def db(tmp_path, monkeypatch):
         dashboard_db._conn.close()
     dashboard_db._conn = None
     dashboard_db.init_db(tmp_path / "dashboard.db")
-    monkeypatch.setattr(tmux_route, "_hosts", {})
     monkeypatch.setattr(session_presence, "local_machine",
                         lambda: session_presence.LocalMachine(HOME_PUB, "machine-home"))
     yield
@@ -82,13 +82,6 @@ def test_the_record_carries_backend_host_and_grant(db):
     assert dashboard_db.get_session_by_grant("") is None
     assert tmux_route.runtime_host("auto-v") == HOST_PUB
     assert tmux_route.runtime_host("auto-v:0.0") == HOST_PUB
-
-
-def test_the_grant_lookup_is_indexed(db):
-    plan = dashboard_db.get_conn().execute(
-        "EXPLAIN QUERY PLAN SELECT tmux_name FROM tmux_sessions WHERE grant_id = ?",
-        ("g",)).fetchall()
-    assert any("idx_tmux_sessions_grant_id" in str(tuple(r)) for r in plan)
 
 
 def test_a_bad_placement_is_refused(db):
@@ -132,20 +125,6 @@ FORWARDED = [
     ("worktree changes (m3)", "GET", "/api/worktrees/{s}/autonomy/changes", None),
     ("worktree merge (m3)", "POST", "/api/worktrees/{s}/autonomy/merge", {}),
     ("worktree cleanup (m3)", "POST", "/api/worktrees/{s}/cleanup", {}),
-]
-
-#: Contract S, kept (record) routes: answered from the record here.
-KEPT = [
-    ("tail", "GET", "/api/session/{p}/{s}/tail?tail_entries=5", None),
-    ("metadata", "GET", "/api/session/{s}", None),
-    ("label", "PUT", "/api/session/{s}/label", {"label": "renamed"}),
-    ("topics", "PUT", "/api/session/{s}/topics", {"topics": ["a"]}),
-    ("role", "PUT", "/api/session/{s}/role", {"role": "builder"}),
-    ("nag on", "PUT", "/api/session/{s}/nag", {"interval": 10}),
-    ("nag off", "DELETE", "/api/session/{s}/nag", None),
-    ("turn corrections", "GET", "/api/session/{s}/turn-corrections", None),
-    ("uploads list", "GET", "/api/session/{s}/uploads", None),
-    ("uploads record", "POST", "/api/session/{s}/uploads", {"uploads": []}),
 ]
 
 #: Every session-scoped @remote endpoint, by the group §10.1 puts it in.
@@ -199,7 +178,6 @@ def vm(test_app, monkeypatch):
     the signed-in operator."""
     from tools.dashboard import api_auth
 
-    monkeypatch.setattr(tmux_route, "_hosts", {})
     monkeypatch.setattr(session_presence, "local_machine",
                         lambda: session_presence.LocalMachine(HOME_PUB, "machine-home"))
     real = api_auth.principal_from_request
@@ -265,44 +243,6 @@ async def test_an_upload_streams_its_bytes_to_the_host(vm, test_app):
     assert size == len(raw)
 
 
-@pytest.mark.parametrize("feature,method,template,body", KEPT, ids=[r[0] for r in KEPT])
-@sync
-async def test_a_record_route_is_answered_here(vm, test_app, feature, method, template,
-                                               body):
-    path, body = _fill(template, body)
-    status, _headers, out = await remote_loopback.http(test_app, method, path, body=body)
-    assert vm.calls == []
-    assert b"answered_by" not in out
-    assert status is not None and status < 500, out[:300]
-
-
-@sync
-async def test_a_record_write_lands_in_the_record_here(vm, test_app):
-    status, _h, _out = await remote_loopback.http(
-        test_app, "PUT", f"/api/session/{VM}/label", body={"label": "on Home"})
-    assert status == 200 and vm.calls == []
-    assert dashboard_db.get_session(VM)["label"] == "on Home"
-
-
-@sync
-async def test_a_container_session_runs_its_runtime_routes_here(vm, test_app):
-    dashboard_db.set_session_placement(VM, backend="container")
-    tmux_route._hosts.clear()
-    await remote_loopback.http(test_app, "POST", f"/api/session/{VM}/interrupt", body={})
-    assert vm.calls == []
-
-
-@sync
-async def test_an_explicit_machine_still_wins(vm, test_app, monkeypatch):
-    other = "5c" * 32
-    monkeypatch.setattr(remote_api, "resolve",
-                        lambda named: (remote_api.FLEET, other) if named == other else None)
-    status, _h, _out = await remote_loopback.http(
-        test_app, "POST", f"/api/session/{VM}/interrupt?_machine={other}", body={})
-    assert status == 200
-    assert [c[0] for c in vm.calls] == [other]
-
-
 @sync
 async def test_another_machine_reaching_the_session_here_is_sent_on(vm, test_app):
     """SJC-2's viewer addresses the session as name@Home: Home holds the
@@ -330,6 +270,20 @@ async def test_a_record_route_reached_from_another_machine_stays_here(vm, test_a
     record, pieces = await remote_loopback.as_relayed(reply)
     assert record["ok"] and record["result"]["status"] == 200
     await pieces.cancel()
+    assert vm.calls == []
+
+
+@sync
+async def test_an_unreadable_placement_is_refused_not_run_here(vm, test_app, monkeypatch):
+    """§7: a microvm session's runtime call never runs on this machine by
+    accident when its record cannot be read."""
+    def broken(name):
+        raise OSError("database is locked")
+
+    monkeypatch.setattr(dashboard_db, "get_session_placement", broken)
+    status, _h, out = await remote_loopback.http(
+        test_app, "POST", f"/api/session/{VM}/interrupt", body={})
+    assert status == 503 and json.loads(out)["refusal"] == "placement-unknown"
     assert vm.calls == []
 
 

@@ -25,11 +25,11 @@ logger = logging.getLogger(__name__)
 LEGACY_HOST_TMPDIR = "/host-tmp"
 
 _cache: dict[str, str] = {}
-#: name -> host machine_pub, for microvm sessions only. A session's host is
-#: fixed for its life (milestone 1 resumes on the same host), and only a
-#: positive answer is kept: the launch inserts the row before C1 records
-#: where it was placed.
-_hosts: dict[str, str] = {}
+
+
+class PlacementUnknown(RuntimeError):
+    """Where a session runs could not be read from its record. A caller
+    refuses rather than run a microvm session's call here by accident."""
 
 
 def _socket_in(tmpdir: str) -> str:
@@ -143,23 +143,21 @@ def runtime_host(target: str) -> str | None:
     """The machine_pub of the host whose service runs *target*'s session,
     when it is a microvm session on another machine (graph://11b8d0f1-4b0
     §10.1); None for a container session, an unknown name, or a session this
-    machine runs itself. Its runtime routes go there; its record stays here."""
+    machine runs itself. Its runtime routes go there; its record stays here.
+    Read from the record every time. Raises :class:`PlacementUnknown` when
+    the record cannot be read."""
     name = _session_name(target)
-    cached = _hosts.get(name)
-    if cached:
-        return cached
+    from tools.dashboard.dao import dashboard_db
     try:
-        from tools.dashboard.dao import dashboard_db
         placement = dashboard_db.get_session_placement(name)
-    except Exception:
-        logger.debug("tmux_route: placement lookup failed for %s", name, exc_info=True)
-        return None
+    except Exception as exc:
+        logger.warning("tmux_route: placement of %s unreadable", name, exc_info=True)
+        raise PlacementUnknown(f"where {name} runs could not be read") from exc
     if not placement or placement["backend"] != dashboard_db.BACKEND_MICROVM:
         return None
     host = placement.get("host_machine_pub")
     if not host or host == _local_machine_pub():
         return None
-    _hosts[name] = host
     return host
 
 

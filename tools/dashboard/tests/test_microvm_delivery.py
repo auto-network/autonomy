@@ -18,7 +18,7 @@ import threading
 
 import pytest
 
-from tools.dashboard import pending_outbound, server, session_presence, tmux_route
+from tools.dashboard import pending_outbound, server, session_presence
 from tools.dashboard import session_control_client as scc
 from tools.dashboard import tmux_send as tmux_send_mod
 from tools.dashboard.dao import dashboard_db
@@ -89,7 +89,6 @@ async def _no_sleep(delay, *args, **kwargs):
 def vm(test_app, monkeypatch):
     from tools.dashboard import api_auth
 
-    monkeypatch.setattr(tmux_route, "_hosts", {})
     monkeypatch.setattr(session_presence, "local_machine",
                         lambda: session_presence.LocalMachine(HOME_PUB, "machine-home"))
     real = api_auth.principal_from_request
@@ -194,7 +193,6 @@ async def test_a_notification_from_a_thread_forwards_on_the_dashboards_loop(vm, 
 @sync
 async def test_a_container_session_still_pastes_here(vm, test_app, monkeypatch):
     dashboard_db.set_session_placement(VM, backend="container")
-    tmux_route._hosts.clear()
     monkeypatch.setattr(server, "_tmux_session_exists", lambda name: name == VM)
     status, _h, _out = await _http(test_app, "POST",
                                    f"/api/session/{VM}/request-identity-refresh", {})

@@ -18,7 +18,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from tools.dashboard import microvm_lifecycle, remote_api, session_presence, tmux_route
+from tools.dashboard import microvm_lifecycle, remote_api, session_presence
 from tools.dashboard.dao import dashboard_db
 from tools.dashboard.session_lifecycle_worker import STATE_AUTHORITY
 
@@ -33,7 +33,6 @@ def db(tmp_path, monkeypatch):
         dashboard_db._conn.close()
     dashboard_db._conn = None
     dashboard_db.init_db(tmp_path / "dashboard.db")
-    monkeypatch.setattr(tmux_route, "_hosts", {})
     monkeypatch.setattr(session_presence, "local_machine",
                         lambda: session_presence.LocalMachine(HOME_PUB, "machine-home"))
     monkeypatch.setattr(STATE_AUTHORITY, "_on_transition", None)

@@ -73,6 +73,9 @@ MAX_BODY_BYTES = 180 * 1024
 ROUTE_NOT_REMOTE = "route-not-remote"
 SCOPE_REFUSED = "remote-scope-refused"
 NO_SUCH_SESSION = "no-such-session"
+#: A runtime route whose session's placement could not be read: refused,
+#: never run here in its place (§7, no silent failure).
+PLACEMENT_UNKNOWN = "placement-unknown"
 RUNNER_NOT_OFFERED = "runner-not-offered"
 NOT_OWNER = "not-owner"
 BAD_REQUEST = "remote-request-malformed"
@@ -509,6 +512,9 @@ def remote(*kinds: str, session_field: str | None = None,
                     return refused if refused is not None else await forward(
                         request, target, acting_org=acting_org_for(request, target))
                 host = await _runtime_host(rule, request)
+                if host is PLACEMENT_UNKNOWN:
+                    return _refuse(PLACEMENT_UNKNOWN, 503,
+                                   "where this session runs could not be read")
                 if host is not None:
                     target = (FLEET, host)
                     refused = (_forward_guarded(rule, request) or
@@ -525,6 +531,9 @@ def remote(*kinds: str, session_field: str | None = None,
             if refused is not None:
                 return refused
             host = await _runtime_host(rule, request)
+            if host is PLACEMENT_UNKNOWN:
+                return _refuse(PLACEMENT_UNKNOWN, 503,
+                               "where this session runs could not be read")
             if host is not None:
                 # Another machine reached this session here, where its record
                 # is; it runs on its host. Checked here (enforce), it goes on
@@ -543,8 +552,9 @@ def remote(*kinds: str, session_field: str | None = None,
 
 async def _runtime_host(rule: RemoteRule, request: Request) -> str | None:
     """The host to run a runtime route on: the machine_pub of the host
-    service running the named session's VM, or None (a record route, a
-    container session, a session this machine runs)."""
+    service running the named session's VM, None (a record route, a
+    container session, a session this machine runs), or
+    :data:`PLACEMENT_UNKNOWN` when the session's record could not be read."""
     if not rule.runtime:
         return None
     name = await _session_name(request, rule.session_field)
@@ -552,7 +562,10 @@ async def _runtime_host(rule: RemoteRule, request: Request) -> str | None:
         return None
     from tools.dashboard import tmux_route
 
-    return await asyncio.to_thread(tmux_route.runtime_host, name)
+    try:
+        return await asyncio.to_thread(tmux_route.runtime_host, name)
+    except tmux_route.PlacementUnknown:
+        return PLACEMENT_UNKNOWN
 
 
 async def _addressed(request: Request, rule: RemoteRule):

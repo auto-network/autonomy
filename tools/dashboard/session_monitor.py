@@ -5449,8 +5449,11 @@ class SessionMonitor:
         (microvm_lifecycle, auto-43u21). It reads as alive, so the reaper
         leaves it and the nags still reach it (through the forwarded send).
         """
-        if tmux_route.runtime_host(name) is not None:
-            return True
+        try:
+            if tmux_route.runtime_host(name) is not None:
+                return True
+        except tmux_route.PlacementUnknown:
+            return None             # unknown, never a miss
         try:
             return subprocess.run(
                 tmux_route.argv(name, "has-session", "-t", name),
