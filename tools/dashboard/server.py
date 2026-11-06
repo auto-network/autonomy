@@ -13544,9 +13544,15 @@ def _live_session_names_or_none() -> "set[str] | None":
                             capture_output=True, text=True)
     if docker.returncode != 0:
         return None
+    # A microvm session has neither here: it lives while its host says so
+    # (microvm_lifecycle), and its delivered secrets live in its VM.
+    microvm: set = set()
+    for host in dashboard_db.live_microvm_hosts():
+        microvm.update(dashboard_db.live_microvm_sessions(host))
     return (
         {s for s in tmux.stdout.strip().split("\n") if s}
         | {s for s in docker.stdout.strip().split("\n") if s}
+        | microvm
     )
 
 

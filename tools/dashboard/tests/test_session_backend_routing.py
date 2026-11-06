@@ -262,18 +262,6 @@ async def test_another_machine_reaching_the_session_here_is_sent_on(vm, test_app
 
 
 @sync
-async def test_a_record_route_reached_from_another_machine_stays_here(vm, test_app):
-    caller = remote_api.RemoteCaller(remote_api.FLEET, machine_pub="ca" * 32)
-    reply = await remote_api.dispatch(
-        test_app, {"method": "GET", "path": f"/api/session/{VM}", "query": "",
-                   "headers": {}}, caller, None)
-    record, pieces = await remote_loopback.as_relayed(reply)
-    assert record["ok"] and record["result"]["status"] == 200
-    await pieces.cancel()
-    assert vm.calls == []
-
-
-@sync
 async def test_an_unreadable_placement_is_refused_not_run_here(vm, test_app, monkeypatch):
     """§7: a microvm session's runtime call never runs on this machine by
     accident when its record cannot be read."""

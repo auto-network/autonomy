@@ -156,7 +156,28 @@ def apply_event(host: str, topic: str, data: dict) -> bool:
 
 
 async def on_event(host: str, topic: str, data: dict) -> bool:
-    return await asyncio.to_thread(apply_event, host, topic, data)
+    changed = await asyncio.to_thread(apply_event, host, topic, data)
+    if topic == "guest.ready" and isinstance(data, dict):
+        row = await asyncio.to_thread(_owned, host, data.get("s"))
+        if row is not None and row.get("state") == "LAUNCHING":
+            # Its sign-ins and credentials, sealed to the key it just
+            # reported (microvm_secrets, auto-81ddf). Never blocks the stream.
+            asyncio.get_running_loop().create_task(_launch_secrets(row["tmux_name"]))
+    return changed
+
+
+async def _launch_secrets(name: str) -> None:
+    from tools.dashboard import microvm_secrets
+
+    try:
+        delivered = await microvm_secrets.deliver_launch_secrets(name)
+        logger.info("microvm lifecycle: %d launch secret(s) delivered into %s",
+                    len(delivered), name)
+    except Exception as exc:
+        # The harness starts without them and asks to sign in: the truthful
+        # state, as for a container whose sign-in never arrives.
+        logger.warning("microvm lifecycle: launch secrets not delivered into %s: %s",
+                       name, exc)
 
 
 def apply_vm(row: dict, status: int | None, vm) -> bool:

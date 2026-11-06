@@ -27,6 +27,7 @@ from agents.secret_ramfs import (
     ProvisionError,
     deliver_secret_file,
 )
+from tools.dashboard import microvm_secrets, tmux_route
 from tools.dashboard.dao import vault_audit
 from tools.graph.vault_release import delivered_value
 
@@ -129,8 +130,14 @@ def deliver_payload(
         # is wiped as soon as the helper returns; the plaintext transits the
         # helper's stdin only — never argv, env, or any host file.
         encoded = bytearray(value.encode("utf-8"))
-        deliver_secret_file(session, credential_name, bytes(encoded))
-    except (ProvisionError, OSError) as exc:
+        if tmux_route.runtime_host(session) is not None:
+            # A microvm session: sealed to its guest's key, written by its
+            # host into the VM's ramfs (microvm_secrets, auto-81ddf).
+            microvm_secrets.deliver_sync(session, {credential_name: bytes(encoded)})
+        else:
+            deliver_secret_file(session, credential_name, bytes(encoded))
+    except (ProvisionError, OSError, microvm_secrets.SecretDeliveryError,
+            tmux_route.PlacementUnknown) as exc:
         vault_audit.mark_shredded(
             release_id, reason="delivery_failed", now=delivered_at_ms,
         )

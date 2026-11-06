@@ -79,6 +79,15 @@ def _destroy_delivered(rec: dict) -> None:
     filename = posixpath.basename(rec.get("container_path") or "")
     if not filename:
         return
+    from tools.dashboard import tmux_route
+    if tmux_route.runtime_host(rec["session"]) is not None:
+        # In a microvm session's VM: its host removes it (auto-81ddf).
+        from tools.dashboard import microvm_secrets
+        try:
+            microvm_secrets.destroy_sync(rec["session"], [filename])
+        except microvm_secrets.SecretDeliveryError as exc:
+            raise ProvisionError(str(exc)) from exc
+        return
     secret_ramfs.destroy_secret_file(rec["session"], filename)
 
 

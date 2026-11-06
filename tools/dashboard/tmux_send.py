@@ -41,6 +41,23 @@ def bind_loop(loop: asyncio.AbstractEventLoop) -> None:
     _loop = loop
 
 
+def run_on_loop(coro, timeout: float):
+    """Run *coro* on the dashboard's loop from a worker thread and return its
+    result (a call to another machine needs the peer connection, which lives
+    there). Raises RuntimeError when there is no loop to run it on."""
+    if _loop is None or not _loop.is_running():
+        coro.close()
+        raise RuntimeError("the dashboard's event loop is not bound")
+    try:
+        running = asyncio.get_running_loop()
+    except RuntimeError:
+        running = None
+    if running is _loop:
+        coro.close()
+        raise RuntimeError("run_on_loop called on the loop itself")
+    return asyncio.run_coroutine_threadsafe(coro, _loop).result(timeout)
+
+
 async def _forward_send(host: str, target: str, text: str) -> None:
     """Deliver *text* into a microvm session through its host's send route;
     raises :class:`TmuxSendError` (op ``forward``) when it is not accepted."""
