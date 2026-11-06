@@ -259,8 +259,13 @@ def _parse_create(content_type: str, raw: bytes) -> tuple[dict, bytes]:
     return launch, parts["bundle"]
 
 
-def make_app(service: SessionService) -> Starlette:
+def make_app(service: SessionService, guests=None) -> Starlette:
+    """The host service's session app: create, kill and vm (C1) and, with
+    *guests* (``guest_link.GuestLinks``), the runtime routes that call the
+    guest agent (C2, C3: ``runtime_api``)."""
     import asyncio
+
+    from tools.fleet.hostsvc import runtime_api
 
     @remote_api.remote("fleet", max_body=None)
     async def create(request: Request):
@@ -283,6 +288,8 @@ def make_app(service: SessionService) -> Starlette:
         if refused is not None:
             return refused
         status, body = await asyncio.to_thread(service.kill, name)
+        if guests is not None:
+            guests.forget(name)
         return JSONResponse(body, status_code=status)
 
     @remote_api.remote("fleet", session_field="session")
@@ -293,8 +300,11 @@ def make_app(service: SessionService) -> Starlette:
             return refused
         return JSONResponse(await asyncio.to_thread(service.vm, name))
 
+    runtime = [] if guests is None else runtime_api.routes(
+        service, runtime_api.Runtime(service, guests))
     return Starlette(routes=[
         Route("/api/session/create", create, methods=["POST"]),
         Route("/api/terminal/{session}/kill", kill, methods=["POST"]),
         Route("/api/session/{session}/vm", vm, methods=["GET"]),
+        *runtime,
     ])
