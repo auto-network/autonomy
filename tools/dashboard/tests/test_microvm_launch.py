@@ -265,6 +265,8 @@ def test_the_bundle_is_the_workspace_launch_prepared_for_the_host(tmp_path, monk
                         lambda proj, where=None: f"# primer on {where['machine']}\n")
     monkeypatch.setattr(workspace_settings, "materialize_startup_script",
                         lambda proj, run_dir: None)
+    # The repository hook (E1, lane 4) has its own tests; here it adds nothing.
+    monkeypatch.setattr(microvm_launch, "_add_repository", lambda project, **kw: None)
 
     def opened(*a, **kw):
         raise AssertionError("a microVM launch opens no sign-in")
@@ -323,8 +325,13 @@ def test_the_hook_s_refusals_become_a_repository_refusal(monkeypatch):
             raise KeyError(project)
         raise RepoBundleError("no such branch")
 
-    monkeypatch.setitem(sys.modules, "tools.dashboard.microvm_launch_repo",
-                        types.SimpleNamespace(add_base_bundle=add_base_bundle))
+    import tools.dashboard
+
+    fake = types.SimpleNamespace(add_base_bundle=add_base_bundle)
+    # Where the import looks it up: the package attribute (bound once the
+    # real module was imported) and sys.modules.
+    monkeypatch.setitem(sys.modules, "tools.dashboard.microvm_launch_repo", fake)
+    monkeypatch.setattr(tools.dashboard, "microvm_launch_repo", fake, raising=False)
     for project in ("missing", "autonomy-developer"):
         with pytest.raises(microvm_launch.RepoRefused):
             microvm_launch._add_repository(project, session=SESSION, org="autonomy")(None)
