@@ -28,6 +28,7 @@ import subprocess
 import sys
 import threading
 import time
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -2479,7 +2480,60 @@ def _daemon_propagating(plan, topo) -> set:
     return found
 
 
-def launch_session(
+def _launch_timer(name: str):
+    """A per-step launch-timing marker. launch_session was opaquely eating
+    ~12-15s of session-create wall-clock (the worktrees finish in ~2s); these
+    markers attribute that time to a specific step so the slow one is obvious
+    in the log. Each line carries step_ms (since the previous marker) and
+    total_ms (since entry). Grep ``launch-timing:``."""
+    _lt0 = time.monotonic()
+    _lt_prev = [_lt0]
+
+    def _lap(step: str) -> None:
+        now = time.monotonic()
+        logger.info(
+            "launch-timing: %-24s name=%s  step_ms=%d  total_ms=%d",
+            step, name, int((now - _lt_prev[0]) * 1000),
+            int((now - _lt0) * 1000),
+        )
+        _lt_prev[0] = now
+
+    return _lap
+
+
+@dataclass
+class LaunchPreparation:
+    """What :func:`prepare_launch` returns: everything a launch needs, with
+    nothing started and no session token minted."""
+
+    image: str
+    working_dir: str
+    harness: str
+    run_dir: Path
+    sessions_dir: Path
+    plan: Any
+    shim_env: dict
+    resolved_model: str | None
+    resolved_runtime: str
+    runtime_args: list
+    host_terminal_args: list
+    #: Docker ``-e`` args for a Claude token credential; a container's only.
+    auth_args: list
+    #: Sign-in and vault-link payloads to deliver into /run/secrets, by name.
+    signins: dict
+    signin_accounts: dict
+    from_dashboard: dict | None
+    vault_payloads: dict
+    vault_dests: dict
+    vault_entrypoint: list | None
+    #: The workspace, capability and command-surface env: (name, value, secret).
+    env: list
+    #: The harness argv the image's entrypoint execs.
+    command: list
+    startup_script: Any
+
+
+def prepare_launch(
     session_type: str,
     name: str,
     prompt: str | None = None,
@@ -2497,7 +2551,6 @@ def launch_session(
     needs_nested_docker: bool = False,
     runtime: str | None = None,
     startup_script: str | Path | None = None,
-    network_host: bool = True,
     capabilities: tuple = (),
     host_terminal: bool = False,
     claude_alias: str | None = None,
@@ -2510,112 +2563,25 @@ def launch_session(
     initial_message: str | None = None,
     github_repos: tuple = (),
     github_alias_hosts: tuple = (),
-) -> str | None:
-    """Launch an agent container session.
+    validate_plan=None,
+    lap=None,
+) -> "LaunchPreparation | None":
+    """Prepare a session without starting anything (auto-tyscf): the
+    account, the run directory and its meta file, the mount plan, the
+    sign-ins and vault links to deliver, the workspace env and the harness
+    command. :func:`launch_session` runs it as a container; the microVM
+    launch bundle (:mod:`agents.launch_bundle`) packs it for a VM. Takes
+    :func:`launch_session`'s arguments, less ``network_host``, plus:
 
-    Handles credential resolution, session directory creation, .session_meta.json
-    writing, default volume mounts, and docker command building/execution.
+    validate_plan: ``validate_plan(plan) -> bool``, called once the mount
+        plan is built and before any sign-in is opened; False refuses the
+        launch (it has printed why). The container launch resolves the
+        plan into docker argv here, so a refused mount opens nothing.
+    lap: the caller's launch-timing marker (:func:`_launch_timer`).
 
-    Args:
-        session_type: "dispatch" | "librarian" | "chatwith" | "terminal"
-        name: Container name (used in .session_meta.json and as label)
-        prompt: Prompt text for a non-interactive run. None for interactive sessions.
-        mounts: Extra volume mounts {host_path: "container_path[:mode]"}.
-                Entries whose container path matches a default override it.
-        metadata: Extra fields merged into .session_meta.json
-                  (e.g. bead_id, job_id, context_id).
-        detach: True  → docker run -d, returns container_id string on success.
-                False → builds docker run -it --rm command, returns it as a
-                        shell-safe string for the caller to pass to tmux.
-        image: Docker image to use.
-        working_dir: Working directory inside the container.
-        harness: Agent CLI to launch inside the container. ``claude``
-                    remains the default; ``codex`` and ``grok`` (xAI Grok
-                    Build) are also supported for interactive and
-                    non-interactive runs.
-        extra_env: Additional environment variables {key: value}.
-        github_repos: The workspace's GitHub repositories (``owner/name``);
-            git in the session sends them to fetch-origin/push-signed.
-        github_alias_hosts: The workspace's github-* ssh-config alias hosts,
-            whose SSH URLs git in the session sends there too.
-        output_dir: Pre-created output directory. If None, a new directory under
-                    data/agent-runs/ is created using name + UTC timestamp.
-        model: Optional model id to pass to the selected harness. When omitted,
-                    Claude uses DEFAULT_OPUS_MODEL and Codex uses its own
-                    configured default.
-        global_claude_md: Host path to mount as the Claude global user-level
-                    CLAUDE.md (~/.claude/CLAUDE.md) inside the container.
-                    None (default) skips the mount.
-        resume_uuid: Claude session UUID to resume. When set, output_dir must
-                    be provided (reuses existing session directory), session
-                    meta creation is skipped, and --resume is appended to the
-                    entrypoint command.
-        needs_nested_docker: The workspace runs a nested docker daemon
-                    (started by its own startup script). Selects the
-                    default ``privileged`` runtime; it no longer affects
-                    the command shape — every image shares one entrypoint.
-        runtime: Isolation selector. ``privileged`` adds ``--privileged``;
-                    ``sysbox`` adds ``--runtime=sysbox-runc``; ``standard``
-                    adds neither. When omitted, nested-Docker sessions default
-                    to ``privileged`` and all other sessions to ``standard``.
-        startup_script: Host path to a shell script to mount read-only at
-                    ``/startup.sh`` inside the container. The dind entrypoint
-                    wrapper picks it up and runs it in the background before
-                    exec'ing the main command. Exit status lands in
-                    ``/workspace/output/.setup-exit``; log in ``.setup.log``.
-        initial_message: Interactive Codex only — the first message, passed
-                    as the TUI's positional prompt so Codex submits it itself
-                    once it is ready, instead of the dashboard pasting it.
-        network_host: True (default) runs the container with ``--network=host``
-                    so localhost:8080 reaches the host dashboard directly.
-                    Set False to use the default bridge network; the launcher
-                    then adds ``--add-host=host.docker.internal:host-gateway``
-                    and rewrites ``GRAPH_API`` to
-                    ``https://host.docker.internal:8080`` so the container
-                    can still reach the dashboard.
-        capabilities: Tuple of resolved
-                    :class:`~agents.workspace_settings.MaterializedCapability`
-                    rows for the workspace. Each one contributes a
-                    deterministic package-root mount at
-                    ``/opt/autonomy/capabilities/<impl-slug>``, declared
-                    secret-file mounts, and non-secret env bindings.
-                    Disabled / not-installed capabilities never reach
-                    the launcher because the resolver filters them out.
-        host_terminal: The operator's in-node host terminal, a code-only
-                    profile no Setting can select (graph://89d3c8df-544 §3):
-                    image autonomy-host-terminal, working dir /workspace/repo,
-                    the node's code/data/orgs writable, the Docker socket,
-                    the operator home read-only at /host-home, and a
-                    local-operator session token (org None). Raises
-                    RuntimeError when the socket or AUTONOMY_HOST_HOME is
-                    missing.
-        claude_alias: Prefer this Claude account (by alias) when resolving
-                    credentials; the usual pick otherwise.
-        account_org: With *account_id*, the account is that organization's
-                    shared account, opened from this machine's replica of the
-                    organization vault -- also on a carried launch, where it
-                    is the one secret the runner provides (D10).
-        account_id: Launch on exactly this account of the session's harness
-                    (the launch chooser's choice). Strict: an account that is
-                    not a launchable one in this vault refuses the launch.
-        selection_out: When given, receives the full account-selection record
-                    (candidates, excluded accounts and their readings) for the
-                    caller to store where the session cannot read it; the
-                    session's own meta file carries only its own account.
-        carried: An organization member's launch on this runner: every secret
-                    comes from here, and nothing from this machine's vault,
-                    account picker, host environment or host files. A
-                    ``credential:`` the workspace names that was not carried,
-                    or a capability that reads this machine's environment or
-                    files, refuses the launch.
-        credential_group: The workspace's audience when it lives in a private
-                    group (``WorkspaceV1.audience``): its ``credential:`` env
-                    values and vault links are first that group's secrets.
-
-    Returns:
-        detach=True:  container_id string on success, None on failure.
-        detach=False: docker command string on success, None on failure.
+    Returns None, having printed why, when the launch is refused.
     """
+
     if harness not in SUPPORTED_HARNESSES:
         print(
             f"  ERROR: unsupported harness {harness!r} for session '{name}'",
@@ -2688,17 +2654,7 @@ def launch_session(
     # attribute that time to a specific step so the slow one is obvious in the
     # log. Each line carries step_ms (since the previous marker) and total_ms
     # (since entry). Grep ``launch-timing:``.
-    _lt0 = time.monotonic()
-    _lt_prev = [_lt0]
-
-    def _lap(step: str) -> None:
-        now = time.monotonic()
-        logger.info(
-            "launch-timing: %-24s name=%s  step_ms=%d  total_ms=%d",
-            step, name, int((now - _lt_prev[0]) * 1000),
-            int((now - _lt0) * 1000),
-        )
-        _lt_prev[0] = now
+    _lap = lap or _launch_timer(name)
 
     # ── Credentials ───────────────────────────────────────────
     # Claude sessions need host auth injected into the container. Codex
@@ -2906,10 +2862,6 @@ def launch_session(
     # paths, so platform-managed mounts under DATA_ROOT/REPO_ROOT resolve as NODE
     # and only external workspace-declared host paths are HOST. The docker socket
     # is refused once, over the FULL plan, inside mount_args() below.
-    from agents.mount_plan import (
-        mount_args, discover_topology, SocketMountRefused, MountUnresolvable,
-        VolumeSubpathUnsupported,
-    )
     # Secret delivery needs NOTHING at launch: a vault release provisions a
     # PRIVATE ramfs inside this container's own mount namespace on first
     # delivery (agents.secret_ramfs.deliver_secret_file) — no shared host
@@ -2943,15 +2895,7 @@ def launch_session(
     # and minted nothing, so there is nothing to leak or clean up (auto-vm8qh
     # criterion 6). The validated argv is spliced into cmd at the emission point.
     _lap("mount_plan_built")
-    _topo = discover_topology()
-    try:
-        _mount_argv = mount_args(plan, _topo, _daemon_propagating(plan, _topo))
-    except SocketMountRefused:
-        print(f"  ERROR: refusing host Docker socket mount for session '{name}'",
-              file=sys.stderr)
-        return None
-    except (MountUnresolvable, VolumeSubpathUnsupported) as _exc:
-        print(f"  ERROR: {_exc}", file=sys.stderr)
+    if validate_plan is not None and not validate_plan(plan):
         return None
 
     _lap("mount_args_validated")
@@ -2996,6 +2940,7 @@ def launch_session(
     # The workspace's vault links (auto-2eqpb), on the same carrier.
     vault_payloads, vault_dests, vault_accounts = (
         _vault_link_payloads(vault_links, carried, credential_group))
+    vault_entrypoint = None
     if vault_payloads:
         vault_entrypoint = _image_entrypoint(image)
         if vault_entrypoint is None:
@@ -3012,6 +2957,384 @@ def launch_session(
             # reload would open THIS machine's vault for a member's session.
             signin_accounts.update(vault_accounts)
 
+    # The workspace env, in docker argv order: (name, value, secret). A
+    # secret value came from the vault (a ``credential:`` binding); a
+    # container takes it as an env var, a microVM bundle never carries it.
+    env: list[tuple[str, str, bool]] = []
+    if extra_env:
+        for k, v in extra_env.items():
+            # Workspace env resolves ONLY the credential: scheme through the
+            # vault — client GH tokens live here as credential:<key> after the
+            # migration. Every other value stays the literal it has always been;
+            # a value like "host:8080" or "file:///x" must NOT be reinterpreted
+            # as a source scheme (that is why this is not a blanket
+            # _resolve_env_source over workspace env). A credential: that cannot
+            # resolve — cold vault (named at preflight above) or absent key —
+            # drops the binding rather than injecting a wrong/empty value; the
+            # value is never logged.
+            parsed = parse_workspace_env_source(v) if isinstance(v, str) else None
+            if parsed is not None and parsed.kind == "credential" and carried is not None:
+                # Checked above: every credential the workspace names was carried.
+                carried_env[k] = carried.credentials[parsed.locator]
+            elif parsed is not None and parsed.kind == "credential":
+                key = parsed.locator
+                resolved = (_resolve_credential(key, group_id=credential_group)
+                            if parsed.valid else None)
+                if resolved is None:
+                    logger.info(
+                        "workspace env %s: credential %r unavailable; binding dropped",
+                        k, key,
+                    )
+                    continue
+                env.append((k, resolved, True))
+            else:
+                env.append((k, v, False))
+
+    # Capability env bindings: non-secret env vars declared by org installs.
+    # Secret values stay file-mounted (see _capability_mounts) and never
+    # land here per graph://86e04207-a25 § Runtime materialization.
+    if carried is None:
+        for k, v in _capability_env(capabilities).items():
+            env.append((k, v, False))
+    else:
+        # Literal bindings only; host and file sources were refused above.
+        for cap in capabilities:
+            for k, source in cap.env_bindings.items():
+                parsed = parse_capability_env_source(source)
+                if parsed.kind == "credential":
+                    carried_env[k] = carried.credentials[parsed.locator]
+                elif parsed.kind == "literal":
+                    env.append((k, parsed.literal, False))
+        signins.update(_carried_env_files(carried_env))
+
+    # Command-surface env (e.g. AUTONOMY_CAPABILITY_BIN) — only present
+    # when at least one capability declared ``tool_target.expose_commands``.
+    for k, v in shim_env.items():
+        env.append((k, v, False))
+    if shim_env and github_via_dashboard:
+        for k, v in github_redirect_env(github_repos, github_alias_hosts).items():
+            env.append((k, v, False))
+
+
+    # Base images have ENTRYPOINT=["claude", "--dangerously-skip-permissions"];
+    # dind-based images have a shell wrapper that does `exec "$@"` so the
+    # caller must pass the full command starting with `claude`.
+    # Write prompt to file instead of passing on command line — avoids the
+    # prompt text appearing in /proc/cmdline where pkill -f can match it.
+    if prompt is not None:
+        prompt_file = run_dir / ".prompt.md"
+        prompt_file.write_text(prompt)
+        prompt_pipe = "cat /workspace/output/.prompt.md | "
+        if harness == "claude":
+            resume_flag = (
+                f" --resume {shlex.quote(resume_uuid)}"
+                if resume_uuid else ""
+            )
+            shell_cmd = (
+                f"{prompt_pipe}claude --dangerously-skip-permissions "
+                f"--model {shlex.quote(resolved_model or DEFAULT_OPUS_MODEL)}"
+                f"{resume_flag} -p"
+            )
+        elif harness == "grok":
+            assert grok_profile is not None
+            shell_cmd = grok_launch_script(
+                grok_profile,
+                prompt_file="/workspace/output/.prompt.md",
+                resume_uuid=resume_uuid,
+                session_id=grok_session_id,
+            )
+        else:
+            if resume_uuid:
+                m = re.search(
+                    r"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$",
+                    resume_uuid,
+                )
+                codex_cmd = [
+                    "codex",
+                    "exec",
+                    "resume",
+                    "--dangerously-bypass-approvals-and-sandbox",
+                    m.group(1) if m else resume_uuid,
+                    "-",
+                ]
+            else:
+                codex_cmd = [
+                    "codex",
+                    "exec",
+                    "--dangerously-bypass-approvals-and-sandbox",
+                    "-",
+                ]
+            if resolved_model:
+                codex_cmd[3:3] = ["--model", resolved_model]
+            shell_cmd = prompt_pipe + shlex.join(codex_cmd)
+        # Every session image shares one entrypoint (session-entrypoint.sh):
+        # it runs a mounted /startup.sh, writes the setup markers the
+        # dashboard waits on, and execs this full argv. Whether setup runs
+        # must never depend on image family, so there is exactly one
+        # command shape per harness.
+        command = ["sh", "-c", shell_cmd]
+    else:
+        if harness == "claude":
+            command = [
+                "claude",
+                "--dangerously-skip-permissions",
+                "--model",
+                resolved_model or DEFAULT_OPUS_MODEL,
+            ]
+            if resume_uuid:
+                command += ["--resume", resume_uuid]
+        elif harness == "grok":
+            assert grok_profile is not None
+            # One shared entrypoint execs this argv; the script installs the
+            # config, signs in (gateway mode) and execs the TUI.
+            command = ["sh", "-c", grok_launch_script(
+                grok_profile,
+                prompt_file=None,
+                resume_uuid=resume_uuid,
+                session_id=grok_session_id,
+            )]
+        else:
+            codex_args = [
+                "codex",
+                "--no-alt-screen",
+                "--dangerously-bypass-approvals-and-sandbox",
+            ]
+            if resolved_model:
+                codex_args += ["--model", resolved_model]
+            if resume_uuid:
+                # Dashboard stores the rollout filename stem
+                # (rollout-YYYY-MM-DDTHH-MM-SS-<uuid>) as session_uuid for
+                # codex sessions; codex resume only accepts the canonical UUID.
+                m = re.search(
+                    r"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$",
+                    resume_uuid,
+                )
+                codex_args += ["resume", m.group(1) if m else resume_uuid]
+            if initial_message:
+                # The TUI submits its positional prompt as the first turn
+                # once it is ready, so the message cannot be typed into a
+                # screen that is still drawing (Codex 0.157 shows a
+                # provisional input line before its daemon is installed).
+                codex_args.append(initial_message)
+            command = [*codex_args]
+
+
+    return LaunchPreparation(
+        image=image, working_dir=working_dir, harness=harness, run_dir=run_dir,
+        sessions_dir=sessions_dir, plan=plan, shim_env=shim_env,
+        resolved_model=resolved_model, resolved_runtime=resolved_runtime,
+        runtime_args=runtime_args, host_terminal_args=host_terminal_args,
+        auth_args=auth_args, signins=signins, signin_accounts=signin_accounts,
+        from_dashboard=from_dashboard, vault_payloads=vault_payloads,
+        vault_dests=vault_dests, vault_entrypoint=vault_entrypoint, env=env,
+        command=command, startup_script=startup_script,
+    )
+
+
+def launch_session(
+    session_type: str,
+    name: str,
+    prompt: str | None = None,
+    mounts: dict | None = None,
+    metadata: dict | None = None,
+    detach: bool = True,
+    image: str = DEFAULT_IMAGE,
+    working_dir: str = "/workspace/repo",
+    harness: str = "claude",
+    extra_env: dict | None = None,
+    output_dir: str | None = None,
+    model: str | None = None,
+    global_claude_md: Path | str | None = None,
+    resume_uuid: str | None = None,
+    needs_nested_docker: bool = False,
+    runtime: str | None = None,
+    startup_script: str | Path | None = None,
+    network_host: bool = True,
+    capabilities: tuple = (),
+    host_terminal: bool = False,
+    claude_alias: str | None = None,
+    carried: CarriedCredentials | None = None,
+    vault_links: tuple = (),
+    credential_group: str | None = None,
+    selection_out: dict | None = None,
+    account_id: str | None = None,
+    account_org: str | None = None,
+    initial_message: str | None = None,
+    github_repos: tuple = (),
+    github_alias_hosts: tuple = (),
+) -> str | None:
+    """Launch an agent container session.
+
+    Handles credential resolution, session directory creation, .session_meta.json
+    writing, default volume mounts, and docker command building/execution.
+
+    Args:
+        session_type: "dispatch" | "librarian" | "chatwith" | "terminal"
+        name: Container name (used in .session_meta.json and as label)
+        prompt: Prompt text for a non-interactive run. None for interactive sessions.
+        mounts: Extra volume mounts {host_path: "container_path[:mode]"}.
+                Entries whose container path matches a default override it.
+        metadata: Extra fields merged into .session_meta.json
+                  (e.g. bead_id, job_id, context_id).
+        detach: True  → docker run -d, returns container_id string on success.
+                False → builds docker run -it --rm command, returns it as a
+                        shell-safe string for the caller to pass to tmux.
+        image: Docker image to use.
+        working_dir: Working directory inside the container.
+        harness: Agent CLI to launch inside the container. ``claude``
+                    remains the default; ``codex`` and ``grok`` (xAI Grok
+                    Build) are also supported for interactive and
+                    non-interactive runs.
+        extra_env: Additional environment variables {key: value}.
+        github_repos: The workspace's GitHub repositories (``owner/name``);
+            git in the session sends them to fetch-origin/push-signed.
+        github_alias_hosts: The workspace's github-* ssh-config alias hosts,
+            whose SSH URLs git in the session sends there too.
+        output_dir: Pre-created output directory. If None, a new directory under
+                    data/agent-runs/ is created using name + UTC timestamp.
+        model: Optional model id to pass to the selected harness. When omitted,
+                    Claude uses DEFAULT_OPUS_MODEL and Codex uses its own
+                    configured default.
+        global_claude_md: Host path to mount as the Claude global user-level
+                    CLAUDE.md (~/.claude/CLAUDE.md) inside the container.
+                    None (default) skips the mount.
+        resume_uuid: Claude session UUID to resume. When set, output_dir must
+                    be provided (reuses existing session directory), session
+                    meta creation is skipped, and --resume is appended to the
+                    entrypoint command.
+        needs_nested_docker: The workspace runs a nested docker daemon
+                    (started by its own startup script). Selects the
+                    default ``privileged`` runtime; it no longer affects
+                    the command shape — every image shares one entrypoint.
+        runtime: Isolation selector. ``privileged`` adds ``--privileged``;
+                    ``sysbox`` adds ``--runtime=sysbox-runc``; ``standard``
+                    adds neither. When omitted, nested-Docker sessions default
+                    to ``privileged`` and all other sessions to ``standard``.
+        startup_script: Host path to a shell script to mount read-only at
+                    ``/startup.sh`` inside the container. The dind entrypoint
+                    wrapper picks it up and runs it in the background before
+                    exec'ing the main command. Exit status lands in
+                    ``/workspace/output/.setup-exit``; log in ``.setup.log``.
+        initial_message: Interactive Codex only — the first message, passed
+                    as the TUI's positional prompt so Codex submits it itself
+                    once it is ready, instead of the dashboard pasting it.
+        network_host: True (default) runs the container with ``--network=host``
+                    so localhost:8080 reaches the host dashboard directly.
+                    Set False to use the default bridge network; the launcher
+                    then adds ``--add-host=host.docker.internal:host-gateway``
+                    and rewrites ``GRAPH_API`` to
+                    ``https://host.docker.internal:8080`` so the container
+                    can still reach the dashboard.
+        capabilities: Tuple of resolved
+                    :class:`~agents.workspace_settings.MaterializedCapability`
+                    rows for the workspace. Each one contributes a
+                    deterministic package-root mount at
+                    ``/opt/autonomy/capabilities/<impl-slug>``, declared
+                    secret-file mounts, and non-secret env bindings.
+                    Disabled / not-installed capabilities never reach
+                    the launcher because the resolver filters them out.
+        host_terminal: The operator's in-node host terminal, a code-only
+                    profile no Setting can select (graph://89d3c8df-544 §3):
+                    image autonomy-host-terminal, working dir /workspace/repo,
+                    the node's code/data/orgs writable, the Docker socket,
+                    the operator home read-only at /host-home, and a
+                    local-operator session token (org None). Raises
+                    RuntimeError when the socket or AUTONOMY_HOST_HOME is
+                    missing.
+        claude_alias: Prefer this Claude account (by alias) when resolving
+                    credentials; the usual pick otherwise.
+        account_org: With *account_id*, the account is that organization's
+                    shared account, opened from this machine's replica of the
+                    organization vault -- also on a carried launch, where it
+                    is the one secret the runner provides (D10).
+        account_id: Launch on exactly this account of the session's harness
+                    (the launch chooser's choice). Strict: an account that is
+                    not a launchable one in this vault refuses the launch.
+        selection_out: When given, receives the full account-selection record
+                    (candidates, excluded accounts and their readings) for the
+                    caller to store where the session cannot read it; the
+                    session's own meta file carries only its own account.
+        carried: An organization member's launch on this runner: every secret
+                    comes from here, and nothing from this machine's vault,
+                    account picker, host environment or host files. A
+                    ``credential:`` the workspace names that was not carried,
+                    or a capability that reads this machine's environment or
+                    files, refuses the launch.
+        credential_group: The workspace's audience when it lives in a private
+                    group (``WorkspaceV1.audience``): its ``credential:`` env
+                    values and vault links are first that group's secrets.
+
+    Returns:
+        detach=True:  container_id string on success, None on failure.
+        detach=False: docker command string on success, None on failure.
+    """
+    from agents.mount_plan import (
+        mount_args, discover_topology, SocketMountRefused, MountUnresolvable,
+        VolumeSubpathUnsupported,
+    )
+
+    _lap = _launch_timer(name)
+    _resolved: dict = {}
+
+    def _validate(plan) -> bool:
+        # Resolve+validate the DECLARED plan into argv NOW — before any
+        # authority is minted (the session token, the materialized Codex
+        # credential). A socket / unresolvable / subpath refusal returns
+        # having written nothing and minted nothing (auto-vm8qh criterion 6).
+        topo = discover_topology()
+        try:
+            _resolved["argv"] = mount_args(plan, topo, _daemon_propagating(plan, topo))
+        except SocketMountRefused:
+            print(f"  ERROR: refusing host Docker socket mount for session '{name}'",
+                  file=sys.stderr)
+            return False
+        except (MountUnresolvable, VolumeSubpathUnsupported) as _exc:
+            print(f"  ERROR: {_exc}", file=sys.stderr)
+            return False
+        _resolved["topo"] = topo
+        return True
+
+    prep = prepare_launch(
+        session_type=session_type,
+        name=name,
+        prompt=prompt,
+        mounts=mounts,
+        metadata=metadata,
+        detach=detach,
+        image=image,
+        working_dir=working_dir,
+        harness=harness,
+        extra_env=extra_env,
+        output_dir=output_dir,
+        model=model,
+        global_claude_md=global_claude_md,
+        resume_uuid=resume_uuid,
+        needs_nested_docker=needs_nested_docker,
+        runtime=runtime,
+        startup_script=startup_script,
+        capabilities=capabilities,
+        host_terminal=host_terminal,
+        claude_alias=claude_alias,
+        carried=carried,
+        vault_links=vault_links,
+        credential_group=credential_group,
+        selection_out=selection_out,
+        account_id=account_id,
+        account_org=account_org,
+        initial_message=initial_message,
+        github_repos=github_repos,
+        github_alias_hosts=github_alias_hosts,
+        validate_plan=_validate, lap=_lap,
+    )
+    if prep is None:
+        return None
+    image, working_dir, plan = prep.image, prep.working_dir, prep.plan
+    run_dir, resolved_runtime, runtime_args = prep.run_dir, prep.resolved_runtime, prep.runtime_args
+    host_terminal_args, auth_args = prep.host_terminal_args, prep.auth_args
+    signins, signin_accounts, from_dashboard = prep.signins, prep.signin_accounts, prep.from_dashboard
+    vault_payloads, vault_dests = prep.vault_payloads, prep.vault_dests
+    vault_entrypoint = prep.vault_entrypoint
+    _topo, _mount_argv = _resolved["topo"], _resolved["argv"]
     # Preflight EVERY input the docker run depends on that could be missing —
     # the image, the runtime, and every mount source (host binds AND
     # volume-subpaths) — and refuse with the whole list, by name, BEFORE minting
@@ -3162,59 +3485,8 @@ def launch_session(
     cmd.extend(_mount_argv)
     cmd.extend(dind_args)
 
-    if extra_env:
-        for k, v in extra_env.items():
-            # Workspace env resolves ONLY the credential: scheme through the
-            # vault — client GH tokens live here as credential:<key> after the
-            # migration. Every other value stays the literal it has always been;
-            # a value like "host:8080" or "file:///x" must NOT be reinterpreted
-            # as a source scheme (that is why this is not a blanket
-            # _resolve_env_source over workspace env). A credential: that cannot
-            # resolve — cold vault (named at preflight above) or absent key —
-            # drops the binding rather than injecting a wrong/empty value; the
-            # value is never logged.
-            parsed = parse_workspace_env_source(v) if isinstance(v, str) else None
-            if parsed is not None and parsed.kind == "credential" and carried is not None:
-                # Checked above: every credential the workspace names was carried.
-                carried_env[k] = carried.credentials[parsed.locator]
-            elif parsed is not None and parsed.kind == "credential":
-                key = parsed.locator
-                resolved = (_resolve_credential(key, group_id=credential_group)
-                            if parsed.valid else None)
-                if resolved is None:
-                    logger.info(
-                        "workspace env %s: credential %r unavailable; binding dropped",
-                        k, key,
-                    )
-                    continue
-                cmd.extend(["-e", f"{k}={resolved}"])
-            else:
-                cmd.extend(["-e", f"{k}={v}"])
-
-    # Capability env bindings: non-secret env vars declared by org installs.
-    # Secret values stay file-mounted (see _capability_mounts) and never
-    # land here per graph://86e04207-a25 § Runtime materialization.
-    if carried is None:
-        for k, v in _capability_env(capabilities).items():
-            cmd.extend(["-e", f"{k}={v}"])
-    else:
-        # Literal bindings only; host and file sources were refused above.
-        for cap in capabilities:
-            for k, source in cap.env_bindings.items():
-                parsed = parse_capability_env_source(source)
-                if parsed.kind == "credential":
-                    carried_env[k] = carried.credentials[parsed.locator]
-                elif parsed.kind == "literal":
-                    cmd.extend(["-e", f"{k}={parsed.literal}"])
-        signins.update(_carried_env_files(carried_env))
-
-    # Command-surface env (e.g. AUTONOMY_CAPABILITY_BIN) — only present
-    # when at least one capability declared ``tool_target.expose_commands``.
-    for k, v in shim_env.items():
+    for k, v, _secret in prep.env:
         cmd.extend(["-e", f"{k}={v}"])
-    if shim_env and github_via_dashboard:
-        for k, v in github_redirect_env(github_repos, github_alias_hosts).items():
-            cmd.extend(["-e", f"{k}={v}"])
 
     cmd.extend(["-w", working_dir])
 
@@ -3247,108 +3519,7 @@ def launch_session(
         image_head += [image, *_prefix[1:], *vault_entrypoint]
     else:
         image_head = [image, *signin_argv_prefix(awaited)]
-    # Base images have ENTRYPOINT=["claude", "--dangerously-skip-permissions"];
-    # dind-based images have a shell wrapper that does `exec "$@"` so the
-    # caller must pass the full command starting with `claude`.
-    # Write prompt to file instead of passing on command line — avoids the
-    # prompt text appearing in /proc/cmdline where pkill -f can match it.
-    if prompt is not None:
-        prompt_file = run_dir / ".prompt.md"
-        prompt_file.write_text(prompt)
-        prompt_pipe = "cat /workspace/output/.prompt.md | "
-        if harness == "claude":
-            resume_flag = (
-                f" --resume {shlex.quote(resume_uuid)}"
-                if resume_uuid else ""
-            )
-            shell_cmd = (
-                f"{prompt_pipe}claude --dangerously-skip-permissions "
-                f"--model {shlex.quote(resolved_model or DEFAULT_OPUS_MODEL)}"
-                f"{resume_flag} -p"
-            )
-        elif harness == "grok":
-            assert grok_profile is not None
-            shell_cmd = grok_launch_script(
-                grok_profile,
-                prompt_file="/workspace/output/.prompt.md",
-                resume_uuid=resume_uuid,
-                session_id=grok_session_id,
-            )
-        else:
-            if resume_uuid:
-                m = re.search(
-                    r"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$",
-                    resume_uuid,
-                )
-                codex_cmd = [
-                    "codex",
-                    "exec",
-                    "resume",
-                    "--dangerously-bypass-approvals-and-sandbox",
-                    m.group(1) if m else resume_uuid,
-                    "-",
-                ]
-            else:
-                codex_cmd = [
-                    "codex",
-                    "exec",
-                    "--dangerously-bypass-approvals-and-sandbox",
-                    "-",
-                ]
-            if resolved_model:
-                codex_cmd[3:3] = ["--model", resolved_model]
-            shell_cmd = prompt_pipe + shlex.join(codex_cmd)
-        # Every session image shares one entrypoint (session-entrypoint.sh):
-        # it runs a mounted /startup.sh, writes the setup markers the
-        # dashboard waits on, and execs this full argv. Whether setup runs
-        # must never depend on image family, so there is exactly one
-        # command shape per harness.
-        cmd += [*image_head, "sh", "-c", shell_cmd]
-    else:
-        if harness == "claude":
-            cmd += [
-                *image_head,
-                "claude",
-                "--dangerously-skip-permissions",
-                "--model",
-                resolved_model or DEFAULT_OPUS_MODEL,
-            ]
-            if resume_uuid:
-                cmd += ["--resume", resume_uuid]
-        elif harness == "grok":
-            assert grok_profile is not None
-            # One shared entrypoint execs this argv; the script installs the
-            # config, signs in (gateway mode) and execs the TUI.
-            cmd += [*image_head, "sh", "-c", grok_launch_script(
-                grok_profile,
-                prompt_file=None,
-                resume_uuid=resume_uuid,
-                session_id=grok_session_id,
-            )]
-        else:
-            codex_args = [
-                "codex",
-                "--no-alt-screen",
-                "--dangerously-bypass-approvals-and-sandbox",
-            ]
-            if resolved_model:
-                codex_args += ["--model", resolved_model]
-            if resume_uuid:
-                # Dashboard stores the rollout filename stem
-                # (rollout-YYYY-MM-DDTHH-MM-SS-<uuid>) as session_uuid for
-                # codex sessions; codex resume only accepts the canonical UUID.
-                m = re.search(
-                    r"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$",
-                    resume_uuid,
-                )
-                codex_args += ["resume", m.group(1) if m else resume_uuid]
-            if initial_message:
-                # The TUI submits its positional prompt as the first turn
-                # once it is ready, so the message cannot be typed into a
-                # screen that is still drawing (Codex 0.157 shows a
-                # provisional input line before its daemon is installed).
-                codex_args.append(initial_message)
-            cmd += [*image_head, *codex_args]
+    cmd += [*image_head, *prep.command]
 
     _lap("docker_cmd_assembled")
 

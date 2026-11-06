@@ -130,3 +130,83 @@ def test_a_container_launch_is_unchanged(case, pinned, captured_run, fake_crosst
         pytest.fail(f"recorded the golden launch for {case}; rerun to compare")
     assert got["argv"] == golden[case]["argv"]
     assert got["files"] == golden[case]["files"]
+
+
+# ── the microVM launch bundle, from the same preparation ─────────────
+
+
+def _bundle(case, pinned, monkeypatch):
+    import io
+    import tarfile
+
+    from agents import launch_bundle
+    from tools.dashboard.dao import auth_db
+
+    def no_token(*a, **kw):
+        raise AssertionError("a bundle launch mints no session token")
+
+    monkeypatch.setattr(auth_db, "insert_token", no_token)
+    tmp, primer, startup = pinned
+    prep = session_launcher.prepare_launch(
+        session_type="container", name=f"auto-1106-{case}", prompt=None, detach=True,
+        image="autonomy/autonomy-developer", working_dir="/workspace/repo",
+        metadata={"org": "autonomy", "graph_tags": ["microvm", "m1"]},
+        output_dir=str(tmp / f"vm-{case}"), global_claude_md=primer, startup_script=startup,
+        extra_env={"LITERAL": "plain", "SECRET": "credential:autonomy:test.key"},
+        **CASES[case],
+    )
+    assert prep is not None
+    data, sha = launch_bundle.build(prep, session_type="container", name=f"auto-1106-{case}",
+                                    graph_tags=["microvm", "m1"])
+    tar = tarfile.open(fileobj=io.BytesIO(data))
+    members = {m.name: tar.extractfile(m).read() for m in tar.getmembers()}
+    return prep, data, sha, members
+
+
+@pytest.mark.parametrize("case", sorted(CASES))
+def test_the_bundle_holds_exactly_the_mounted_files_at_their_guest_paths(case, pinned, monkeypatch):
+    import hashlib
+
+    tmp, primer, startup = pinned
+    prep, data, sha, members = _bundle(case, pinned, monkeypatch)
+    assert sha == hashlib.sha256(data).hexdigest()
+    shims = sorted(p.name for p in (prep.run_dir / "cap-bin").iterdir())
+    expected = {
+        "home/agent/.claude/CLAUDE.md", "home/agent/.codex/AGENTS.md", "startup.sh",
+        "home/agent/.codex/config.toml", ".autonomy/launch.json",
+        *(f"etc/autonomy/cap-bin/{s}" for s in shims),
+    }
+    assert set(members) == expected
+    assert members["home/agent/.claude/CLAUDE.md"] == primer.read_bytes()
+    assert members["startup.sh"] == startup.read_bytes()
+    # Excluded: the session disk and transcripts, the tracker and its masks,
+    # the platform snapshot and the uploads view (none of their dests).
+    assert not any(m.startswith(("workspace/", "data/", "home/agent/.claude/projects",
+                                 "home/agent/.codex/sessions")) for m in members)
+
+
+@pytest.mark.parametrize("case", sorted(CASES))
+def test_the_bundle_carries_no_secret_and_names_the_commands(case, pinned, monkeypatch):
+    monkeypatch.setattr(session_launcher.secrets, "token_urlsafe",
+                        lambda n=32: "session-token-7f3a9c")
+    prep, data, _sha, members = _bundle(case, pinned, monkeypatch)
+    # No secret VALUE anywhere in the tar: the session token (none is
+    # minted), the Claude token credential, a vault-resolved env value, the
+    # tracker's SQL credential. (Shim scripts name $CROSSTALK_TOKEN; that is
+    # code reading the variable, not a value.)
+    for secret in (b"session-token-7f3a9c", b"tok-xyz", b"resolved-autonomy:test.key",
+                   b"user-autonomy"):
+        assert secret not in data
+    doc = json.loads(members[".autonomy/launch.json"])
+    env = doc["harness"]["env"]
+    assert not {"CROSSTALK_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "BEADS_DOLT_SERVER_USER",
+                "SECRET"} & set(env)
+    assert doc["v"] == 1 and doc["working_dir"] == "/workspace/repo"
+    assert env["GRAPH_API"] == "http://127.0.0.1:8080"
+    assert env["AUTONOMY_SESSION"] == f"auto-1106-{case}" and env["LITERAL"] == "plain"
+    assert env["GRAPH_TAGS"] == "microvm,m1" and "SECRET" not in env
+    assert doc["setup"] == {"argv": ["/startup.sh"], "env": env}
+    # The harness argv is the container's, after the image: identical command.
+    assert doc["harness"]["argv"][-len(prep.command):] == prep.command
+    container = _golden()[case]["argv"]
+    assert container[-len(prep.command):] == prep.command
