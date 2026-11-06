@@ -2034,9 +2034,6 @@ def _apply_shared_folder_mount(key: str, payload, org: str,
     mounts[str(read_src)] = f"{payload.container_path}:ro"
     if not session_name:
         return
-    # The commit directory (v19 component 3): the host puts the base bundle
-    # here at a lease grant and the session writes its candidate delta here.
-    # Files only, so a plain bind: nothing is mounted into it later.
     try:
         work_src = folder_paths.session_work_path(org, folder, session_name)
         work_src.mkdir(parents=True, exist_ok=True)
@@ -2046,6 +2043,9 @@ def _apply_shared_folder_mount(key: str, payload, org: str,
         logger.warning("workspace: shared folder %s: no working or commit directory "
                        "(%s); the session launches without them", key, exc)
         return
+    # The commit directory (v19 component 3): the host puts the base bundle
+    # here at a lease grant and the session writes its candidate delta here.
+    # Files only, so a plain bind: nothing is mounted into it later.
     mounts[str(commit_src)] = f"{folder_paths.commit_container_path(payload.container_path)}:rw"
     daemon_src = _daemon_frame_source(work_src)
     if daemon_src is None:

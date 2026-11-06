@@ -103,6 +103,13 @@ def test_on_a_containerized_node_the_working_directory_binds_from_the_daemon_fra
     assert str(result[daemon]) == "/shared/librarian-work:rw"
     # The read path stays a node path; the mount plan maps it like any other.
     assert result[str(store / ORG / "librarian-db" / "current")] == "/shared/librarian:ro"
+    # So does the commit directory: a plain bind nothing is mounted onto.
+    commit = store / ORG / "librarian-db" / "commit" / "auto-1105-1"
+    assert result[str(commit)] == "/shared/librarian-commit:rw"
+    mapped = mount_plan.resolve(mount_plan.mount_spec(str(commit), "/shared/librarian-commit"), topo)
+    # Through the node's data volume, as the read path is.
+    assert (mapped.volume, mapped.subpath) == (
+        "autonomy-data", f"shared-folders/{ORG}/librarian-db/commit/auto-1105-1")
 
 
 # ── propagation: the host must make the store a shared mount ────────────────
