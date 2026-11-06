@@ -4,7 +4,8 @@ env and the content of every file it mounts equal what master's
 launch_session produced, for a Claude and a Codex workspace.
 
 The expectation is a golden record taken from master's code before the
-extraction (``golden/launch_preparation.json``). Everything that varies by
+extraction (``golden/launch_preparation.json``, committed; a missing one
+fails). Everything that varies by
 machine or by run is pinned or normalized: the home directory, the node
 topology, the clock, the session token, and the temporary, repository and
 data paths.
@@ -121,13 +122,7 @@ def _golden() -> dict:
 def test_a_container_launch_is_unchanged(case, pinned, captured_run, fake_crosstalk):
     got = _launch(case, pinned, captured_run)
     golden = _golden()
-    if case not in golden:
-        # Recording mode: only ever taken from master's code (see the module
-        # docstring); a missing case fails so it cannot pass unrecorded.
-        golden[case] = got
-        GOLDEN.parent.mkdir(exist_ok=True)
-        GOLDEN.write_text(json.dumps(golden, indent=1, sort_keys=True) + "\n")
-        pytest.fail(f"recorded the golden launch for {case}; rerun to compare")
+    assert case in golden, f"no golden launch recorded for {case}"
     assert got["argv"] == golden[case]["argv"]
     assert got["files"] == golden[case]["files"]
 
@@ -209,8 +204,14 @@ def test_the_bundle_carries_no_secret_and_names_the_commands(case, pinned, monke
     # The credential binding arrives sealed as env.SECRET; the argv prefix
     # waits for it and exports it, as a carried launch's does in a container.
     assert prep.credential_env == ["SECRET"]
-    assert doc["harness"]["argv"][:-len(prep.command)] == session_launcher.signin_argv_prefix(
-        [*prep.signins, "env.SECRET"])
+    assert prep.signins == {}
+    assert doc["harness"]["argv"][:-len(prep.command)] == [
+        "sh", "-c",
+        'n=0; f="/run/secrets/env.SECRET"; while [ ! -s "$f" ] && [ "$n" -lt 1200 ]; do '
+        'sleep 0.1; n=$((n+1)); done; if [ -s "$f" ]; then SECRET="$(cat "$f")"; '
+        'export SECRET; else echo "autonomy: SECRET was not delivered" >&2; fi; '
+        'exec "$@"',
+        "autonomy-signin"]
     assert "env.SECRET" in " ".join(doc["harness"]["argv"])
     # The harness argv is the container's, after the image: identical command.
     assert doc["harness"]["argv"][-len(prep.command):] == prep.command
@@ -264,3 +265,30 @@ def test_the_repositories_the_hook_adds_are_named_in_launch_json(pinned, monkeyp
     tar = tarfile.open(fileobj=io.BytesIO(data))
     assert tar.extractfile("repos/repo.bundle").read() == b"pack"
     assert json.loads(tar.extractfile(".autonomy/launch.json").read())["repos"] == repos
+
+
+def test_a_mount_the_bundle_cannot_carry_is_a_typed_refusal(pinned, tmp_path):
+    """Exactly the mounted files: a source that is neither a file nor a
+    directory refuses the bundle rather than leaving the file out."""
+    import socket as _socket
+
+    from agents import launch_bundle
+
+    tmp, primer, _startup = pinned
+    prep = session_launcher.prepare_launch(
+        session_type="container", name="auto-1106-sock", prompt=None, detach=True,
+        image="autonomy/autonomy-developer", metadata={"org": "autonomy"},
+        output_dir=str(tmp / "vm-sock"), global_claude_md=primer, harness="claude")
+    sock_path = tmp / "s.sock"
+    server = _socket.socket(_socket.AF_UNIX)
+    server.bind(str(sock_path))
+    try:
+        from agents.mount_plan import mount_spec
+
+        prep.plan.set(mount_spec(sock_path, "/home/agent/odd.sock"))
+        with pytest.raises(launch_bundle.BundleError) as exc:
+            launch_bundle.bundle_files(prep)
+        assert exc.value.code == "bundle-source-unusable"
+        assert "/home/agent/odd.sock" in str(exc.value)
+    finally:
+        server.close()

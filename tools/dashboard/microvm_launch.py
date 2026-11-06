@@ -285,7 +285,9 @@ async def launch_on_host(request, launch: dict, host_machine_pub: str, size: dic
         return _refused(409, REPO_REFUSED, str(exc))
     except Exception as exc:
         logger.warning("microvm launch %s: not prepared", name, exc_info=True)
-        return _refused(500, LAUNCH_REFUSED, str(exc) or type(exc).__name__)
+        # A typed preparation refusal (launch_bundle.BundleError) keeps its code.
+        return _refused(500, getattr(exc, "code", None) or LAUNCH_REFUSED,
+                        str(exc) or type(exc).__name__)
     body = {"session": name, "project": proj.id, "harness": harness,
             "model": launch.get("model"), "operation_id": operation_id, "size": size,
             "grant": grant, "bundle_sha256": sha}

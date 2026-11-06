@@ -35,6 +35,13 @@ VM_GRAPH_API = "http://127.0.0.1:8080"
 EXCLUDED_DESTS = ("/workspace/output", "/data/.beads", "/workspace/repo")
 
 
+class BundleError(ValueError):
+    """A mount the bundle cannot carry: its source is neither a file nor a
+    directory (a socket, a device, or missing)."""
+
+    code = "bundle-source-unusable"
+
+
 def _excluded(dest: str, source: str, transcript_source: str) -> bool:
     if source == "/dev/null" or source == transcript_source:
         return True
@@ -57,6 +64,11 @@ def bundle_files(prep) -> dict[str, Path]:
         elif source.is_dir():
             for path in sorted(p for p in source.rglob("*") if p.is_file()):
                 out[str(PurePosixPath(dest) / path.relative_to(source).as_posix())] = path
+        else:
+            # "Exactly the mounted files": a mount it cannot carry is a
+            # refusal, never a silently missing file in the VM.
+            raise BundleError(f"the mount at {dest} has a source that is neither a file "
+                              f"nor a directory: {source}")
     return out
 
 
