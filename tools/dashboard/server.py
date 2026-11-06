@@ -10443,7 +10443,7 @@ def _run_microvm_session_start(job: LifecycleJob, writer: SessionLifecycleStateW
             proj = None
         _await_composer_and_inject(
             writer, tmux_name=tmux_name, proj=proj,
-            primer_url=cfg.get("primer") if isinstance(cfg.get("primer"), str) else None,
+            primer_url=cfg.get("primer_url") if isinstance(cfg.get("primer_url"), str) else None,
             primer_text=cfg.get("primer_text"), harness=cfg.get("harness"),
             progress=progress,
         )

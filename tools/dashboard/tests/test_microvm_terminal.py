@@ -215,7 +215,8 @@ def test_harness_started_enqueues_the_start_job_once_with_the_primer(db, monkeyp
                                            "harness": "claude", "account": "x"})
     microvm_lifecycle.apply_event(HOST, "harness.started", {"s": VM})
     microvm_lifecycle.apply_event(HOST, "vm.state", {"s": VM, "state": "RUNNING"})
-    assert enqueued == [(VM, {"project": "p", "harness": "claude", "primer": "graph://abc"})]
+    assert enqueued == [(VM, {"project": "p", "harness": "claude",
+                              "primer_url": "graph://abc"})]
 
 
 def test_the_start_job_finishes_the_launch_through_the_host(db, monkeypatch, dashboard_loop,

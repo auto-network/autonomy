@@ -57,7 +57,8 @@ _LIVE = ("LAUNCHING", "ACTIVE", "STOPPING")
 #: microvm session whose harness has started (installed by server.py).
 _start_hook = None
 #: What each launch's start job needs that only the create request knew
-#: (its primer), from placement; memory only.
+#: (its primer, as ``primer_url``), from placement. Memory only, as a
+#: container's queued job config is: a restart mid-launch loses it there too.
 _launches: dict[str, dict] = {}
 #: Sessions whose start job is enqueued: once each.
 _started: set[str] = set()
@@ -70,9 +71,11 @@ def set_start_hook(hook) -> None:
 
 def remember_launch(name: str, launch: dict) -> None:
     """Keep *launch*'s primer, model and harness for its start job."""
-    _launches[name] = {k: launch.get(k) for k in ("project", "primer", "primer_text",
-                                                   "harness", "model")
-                       if launch.get(k) is not None}
+    kept = {k: launch.get(k) for k in ("project", "primer_text", "harness", "model")
+            if launch.get(k) is not None}
+    if launch.get("primer") is not None:
+        kept["primer_url"] = launch["primer"]       # the container job's key
+    _launches[name] = kept
 
 
 def _start(row: dict) -> None:
