@@ -1,7 +1,8 @@
 """Fleet-sync ingest does not delete a permanent row (auto-fiavo).
 
 The writer refuses deletion of a row whose schema declares
-``@append_only_log(permanent=True)`` — the machine and org fleet rosters. A
+``@append_only_log(permanent=True)`` — the machine and org fleet rosters and
+the private-group pool's deletion records. A
 tombstone for such a row can still arrive from a peer running older code; the
 receiver sets it aside under ``settings_permanent_row`` (visible in the
 report, and from there in quarantine) instead of applying it. A tombstone for
@@ -22,9 +23,9 @@ from tools.graph.schemas.fleet_org_roster import (
     FLEET_ORG_ROSTER_SET_ID,
 )
 from tools.graph.schemas.fleet_roster import FLEET_ROSTER_REVISION, FLEET_ROSTER_SET_ID
-from tools.graph.schemas.org_private_envelope import (
-    PRIVATE_ENVELOPE_REVISION,
-    PRIVATE_ENVELOPE_SET_ID,
+from tools.graph.schemas.org_private_deletion import (
+    PRIVATE_DELETION_REVISION,
+    PRIVATE_DELETION_SET_ID,
 )
 from tools.network.fleet_sync.codec import Mutation
 from tools.network.fleet_sync.materialize import PERMANENT_ROW_REASON, materialize
@@ -32,7 +33,9 @@ from tools.network.fleet_sync.materialize import PERMANENT_ROW_REASON, materiali
 PERMANENT_SETS = [
     (FLEET_ROSTER_SET_ID, FLEET_ROSTER_REVISION),
     (FLEET_ORG_ROSTER_SET_ID, FLEET_ORG_ROSTER_REVISION),
-    (PRIVATE_ENVELOPE_SET_ID, PRIVATE_ENVELOPE_REVISION),   # auto-lx8bh
+    # The private-group pool's deletion records (auto-2yzly); the pool itself
+    # is deleted by them (test_private_pool_deletion.py).
+    (PRIVATE_DELETION_SET_ID, PRIVATE_DELETION_REVISION),
 ]
 
 

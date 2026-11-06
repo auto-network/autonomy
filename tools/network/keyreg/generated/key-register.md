@@ -37,9 +37,9 @@ Custody describes intended storage; read each snapshot's stated conditions separ
 | [persona_personal_signing_key](#key-persona_personal_signing_key) | org-authority | signing | cold | designed |
 | [persona_signing_key](#key-persona_signing_key) | org-authority | signing | cold | built |
 | [personal_root_seed](#key-personal_root_seed) | identity-armor | seed | cold | built |
-| [pool_row_deletion_seed](#key-pool_row_deletion_seed) | private-groups | derived-secret | memory | designed |
-| [pool_row_deletion_signing_key](#key-pool_row_deletion_signing_key) | private-groups | signing | memory | designed |
-| [private_delete_root](#key-private_delete_root) | private-groups | derived-secret | memory | designed |
+| [pool_row_deletion_seed](#key-pool_row_deletion_seed) | private-groups | derived-secret | memory | built |
+| [pool_row_deletion_signing_key](#key-pool_row_deletion_signing_key) | private-groups | signing | memory | built |
+| [private_delete_root](#key-private_delete_root) | private-groups | derived-secret | memory | built |
 | [private_group_roster_key](#key-private_group_roster_key) | private-groups | symmetric | memory | built |
 | [recovery_code](#key-recovery_code) | recovery | seed | cold | built |
 | [recovery_signing_key](#key-recovery_signing_key) | recovery | signing | cold | built |
@@ -415,7 +415,7 @@ Custody describes intended storage; read each snapshot's stated conditions separ
 - **notes** Initial founding and admission derive counter zero, then bind the pair with kem_purpose(genesis_id). PersonaKemCredential has no counter field. Version 2 (designed) adds the member's org_persona_class_recipient public key inside the signed binding. Every new credential has a new kem_key_id because the binding includes created_hlc, so publishing one must trigger provision_missing for that member (designed, auto-r2lpw.6). Organization sign-in handoffs open existing grants and keep KEM keys in process memory. Organization reads open late grants, and graceful reload uses the existing RAM-backed carrier to retain organization KEM keys, not generation secrets (graph://35308bf7-584, auto-a1pub). Personal values do not use grants (personal_object); the personal self-grant recovery at sign-in and its reload KEM carrier were removed 2026-10-02, so no personal KEM key is derived or handed off. This key is not stored in audited Settings; cold restart needs sign-in. * The four proofs below model persona-addressed grants without distinguishing the personal domain from an organization's, so they also covered the personal grant recovery removed 2026-10-02; they have not been re-checked against today's organization-only use.
 
 <a id="key-pool_row_deletion_seed"></a>
-### pool_row_deletion_seed — derived-secret, memory (Derived on demand from D_e and the row's key at deletion and dropped after; never stored — the row stores only the public lock.) · DESIGNED
+### pool_row_deletion_seed — derived-secret, memory (Derived on demand from D_e and the row's key at deletion and dropped after; never stored — the row stores only the public lock.)
 
 - **derived** from `private_delete_root` via HKDF(pool row key s (salt))
 - **derivation purpose** `row (HKDF info)`
@@ -424,11 +424,12 @@ Custody describes intended storage; read each snapshot's stated conditions separ
 - **live?** No.
 - **revoke** None; the row's deletion ends its use.
 - **bound** One pool row.
+- **code** `tools/network/storagekit/private_pool.py:_deletion_key`
 - **crib** §3, §7
 - **notes** seed_s = HKDF(D_e, salt=s, info="row"), s the 32 random bytes of the pool row key. The salt is what scopes it to one row: the calibration that drops it (one key per epoch) lets a leaked key of one row delete every other row of the epoch, and makes two rows of an epoch carry the same lock (VaultPrivateRowDeletionUnlinkNoSalt).
 
 <a id="key-pool_row_deletion_signing_key"></a>
-### pool_row_deletion_signing_key — signing, memory (sk_s exists only while a holder of R_e signs one tombstone; pk_s is public, stored in clear on the row as its deletion lock.) · DESIGNED
+### pool_row_deletion_signing_key — signing, memory (sk_s exists only while a holder of R_e signs one tombstone; pk_s is public, stored in clear on the row as its deletion lock.)
 
 - **derived** from `pool_row_deletion_seed` via Ed25519.KeyGen
 - **reaches** sk_s: a tombstone {key: s, sig} over "autonomy/private-delete/v1" || G || s that every receiving machine, member or not, accepts against the stored row's lock pk_s, then deletes the row, records the tombstone and forwards it. pk_s: nothing.
@@ -437,11 +438,12 @@ Custody describes intended storage; read each snapshot's stated conditions separ
 - **revoke** None; the tombstone is final.
 - **bound** One pool row of one organization (G in the signed message).
 - **signs** pool row tombstone
+- **code** `tools/network/storagekit/private_pool.py:deletion_lock` · `tools/network/storagekit/private_pool.py:sign_deletion` · `tools/network/storagekit/private_pool.py:verifies`
 - **crib** §3, §7
 - **notes** (sk_s, pk_s) = Ed25519.KeyGen(seed_s). Row: {key: s, ct: Seal(R_e, body), del: pk_s}. Holder of sk_s: whoever derives it from R_e — the managers and members of the row's epoch, and a member removed after it; the removed member's power over its own epochs' rows is a declared non-claim, as reading them is. Lifetime: the row's. Locks of two rows reveal no shared epoch (VaultPrivateRowDeletionUnlink, verified); which rows' tombstones arrive together is traffic, outside that proof — a group deletion's burst names its rows as one group's.
 
 <a id="key-private_delete_root"></a>
-### private_delete_root — derived-secret, memory (Derived on demand from R_e by a holder at the moment it deletes and dropped after; never stored or sent. Re-derivable from R_e, so holding it adds nothing to a holder of R_e.) · DESIGNED
+### private_delete_root — derived-secret, memory (Derived on demand from R_e by a holder at the moment it deletes and dropped after; never stored or sent. Re-derivable from R_e, so holding it adds nothing to a holder of R_e.)
 
 - **derived** from `private_group_roster_key` via HKDF(salt "" (empty))
 - **derivation purpose** `autonomy/private-delete/v1`
@@ -450,8 +452,9 @@ Custody describes intended storage; read each snapshot's stated conditions separ
 - **live?** No — any receiver verifies a tombstone against the row's stored lock with no online party.
 - **revoke** A removal from the group, or from the organization (OQ3 = (b), 2026-11-05), rewrites the group (designed, group.rewrite): every live row re-sealed under the next epoch with a lock from its root, every row of this epoch deleted, so this root locks no stored row (VaultPrivateGroupRewrite, VaultPrivateGroupRewriteOrgRevoke rewritten_rows_beyond_removed). Until the rewrite reaches a replica, a removed member of the epoch can delete its rows there.
 - **bound** One epoch of one private group.
+- **code** `tools/network/storagekit/private_pool.py:_deletion_key`
 - **crib** §3, §7
-- **notes** D_e = HKDF(R_e, salt="", info="autonomy/private-delete/v1"), one per epoch (operator's mechanism, 2026-11-03). Holder: every holder of R_e — the managers and members of epoch e, and a member removed after e. Stored nowhere. Lifetime: the epoch's rows'. Authorizes nothing by itself; it is the parent of each row's deletion seed. The calibration that derives it from a non-rotating group secret instead of R_e lets a removed member delete rows written after its removal. The purpose label joins the purposes map when code uses it (lint 2 matches code literals).
+- **notes** D_e = HKDF(R_e, salt="", info="autonomy/private-delete/v1"), one per epoch (operator's mechanism, 2026-11-03). Holder: every holder of R_e — the managers and members of epoch e, and a member removed after e. Stored nowhere. Lifetime: the epoch's rows'. Authorizes nothing by itself; it is the parent of each row's deletion seed. The calibration that derives it from a non-rotating group secret instead of R_e lets a removed member delete rows written after its removal.
 
 <a id="key-private_group_roster_key"></a>
 ### private_group_roster_key — symmetric, memory (Opens its epoch's rows and, through the bridges, every earlier epoch's, offline; held in the reader's process (PoolReader.epoch_keys) and re-obtained from the pool's roster grants with the persona KEM key.)

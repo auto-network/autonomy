@@ -50,6 +50,17 @@ RETIRED_REVISIONS: dict[str, dict[int, str]] = {
             "every store after all three organizations re-minted."
         ),
     },
+    "autonomy.org.private-envelope": {
+        1: (
+            "Retired 2026-11-06 by auto-2yzly (deletion locks on every pool "
+            "row). Operator ruling, relayed by host-1020-220308: code to the "
+            "final state only, no compatibility path -- a revision-1 row has "
+            "no deletion lock, so it is neither read nor accepted at ingest, "
+            "and reading it as absent is the intended result. NOT an audit "
+            "of zero rows: the live release group holds about 109 revision-1 "
+            "rows, removed by a one-time operator step at deploy."
+        ),
+    },
     "autonomy.fleet.roster": {
         1: (
             "Retired 2026-08-21 by 963bd609 ('Bind fleet approval to "

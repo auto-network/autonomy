@@ -307,6 +307,85 @@ def _tombstones_permanent_row(conn: sqlite3.Connection, mutation: Mutation) -> b
     return False
 
 
+def _batch_records(mutations: Iterable[Mutation]) -> dict[tuple[str, str], list[str]]:
+    """``{(records set id, row key): [sig, ...]}`` of the deletion records
+    arriving in this batch: a tombstone is judged before the writes of its
+    batch apply, so the records it travels with are read here."""
+    out: dict[tuple[str, str], list[str]] = {}
+    for mutation in mutations:
+        if mutation.tombstone:
+            continue
+        row = dict(mutation.values)
+        try:
+            payload = json.loads(str(row.get("payload") or "null"))
+        except ValueError:
+            continue
+        if isinstance(payload, dict) and isinstance(payload.get("row"), str) \
+                and isinstance(payload.get("sig"), str):
+            out.setdefault((str(row.get("set_id")), payload["row"]), []).append(payload["sig"])
+    return out
+
+
+def _locked_tombstone_verdict(conn: sqlite3.Connection, mutation: Mutation,
+                              genesis: str | None,
+                              batch: dict[tuple[str, str], list[str]]) -> str | None:
+    """None to apply a settings tombstone as usual; else why it is refused.
+
+    A row of a set declaring ``append_only_log(deletion_lock=)`` is deleted
+    only when a deletion record held here, or arriving with the tombstone,
+    verifies against the lock the STORED row carries. A tombstone for such a
+    row not stored here is refused as pending: applying it would install a
+    winner at the row's address that no one has shown to be authorized."""
+    from tools.graph import schemas
+    from tools.network.storagekit import private_pool
+
+    address = tuple(mutation.address)
+    where, params = _settings_tombstone_target(mutation)
+    stored = conn.execute(
+        "SELECT set_id, schema_revision, key, payload FROM settings WHERE " + where, params,
+    ).fetchall()
+    if not stored:
+        if str(address[4]) == "base" and schemas.declared_deletion_lock(
+                str(address[0]), int(address[1])) is not None:
+            return DELETION_PENDING_REASON
+        return None
+    for set_id, revision, key, payload in stored:
+        records = schemas.declared_deletion_lock(str(set_id), int(revision))
+        if records is None:
+            continue
+        lock = (json.loads(payload) or {}).get("del")
+        if not isinstance(lock, str) or not private_pool.verified_deletion(
+                conn, str(key), lock, genesis,
+                extra=tuple(batch.get((records, str(key)), ()))):
+            return DELETION_PENDING_REASON
+    return None
+
+
+def _sealed_row_verdict(conn: sqlite3.Connection, row: dict[str, object],
+                        genesis: str | None,
+                        batch: dict[tuple[str, str], list[str]]) -> str | None:
+    """Why an arriving row of a ``@signer("sealed")`` set is refused, or
+    None. Its schema judges its payload and key (nothing else can: the row is
+    unsigned); a row of a deletion-locked set is refused when a deletion
+    record verifies against its own lock."""
+    from tools.graph import schemas
+    from tools.network.storagekit import private_pool
+
+    set_id, revision, key = str(row["set_id"]), int(row["schema_revision"]), str(row["key"])
+    try:
+        payload = json.loads(str(row.get("payload") or "null"))
+        schemas.validate_payload(set_id, revision, payload)
+        schemas.validate_key(set_id, revision, key)
+        schemas.validate_keyed_payload(set_id, revision, key, payload)
+    except (ValueError, schemas.SchemaValidationError):
+        return SEALED_ROW_INVALID_REASON
+    records = schemas.declared_deletion_lock(set_id, revision)
+    if records is not None and private_pool.verified_deletion(
+            conn, key, payload["del"], genesis, extra=tuple(batch.get((records, key), ()))):
+        return ROW_DELETED_REASON
+    return None
+
+
 def _declared_permanent(row: dict[str, object]) -> bool:
     from tools.graph import schemas
 
@@ -722,6 +801,22 @@ PRIVATE_GROUP_CHARTER_REASON = "ledger_private_group_charter"
 #: valid rows Home had signed with float payloads under the FINAL reason
 #: and could never take them back.
 ENVELOPE_UNREADABLE_REASON = "settings_envelope_unreadable"
+#: A tombstone for a row whose set declares a deletion lock
+#: (``append_only_log(deletion_lock=)``: the private-group pool) that no
+#: deletion record held here verifies yet -- its row or its record has not
+#: arrived. Drainable: once both are here and the record verifies against the
+#: row's own lock, the drain applies it (graph://912cc9da-fb3 §2(h); TLA+
+#: PrivateSlotSync, a tombstone held until its row arrives). Never a catalog
+#: winner while refused, so it can block no row it cannot delete.
+DELETION_PENDING_REASON = "settings_deletion_pending"
+#: An arriving row of a deletion-locked set for which a deletion record held
+#: here verifies against the arriving row's own lock: the row was deleted, and
+#: a later copy is refused forever (TLA+ PrivateSlotSync NoResurrection).
+ROW_DELETED_REASON = "settings_row_deleted"
+#: An arriving row of a ``@signer("sealed")`` set whose payload or key its
+#: schema refuses (a pool row without its deletion lock, a deletion record
+#: under another record's key). Final.
+SEALED_ROW_INVALID_REASON = "settings_sealed_row_invalid"
 
 #: Refuse an UNSIGNED settings row arriving for a founded organization
 #: store (settings_unsigned). On since the one-time signing pass (S4)
@@ -1022,8 +1117,14 @@ def materialize(
                     not (table == "settings" and m.address and m.address[0] == LEDGER_EVENT_SET_ID),
                 ),
             )
+            records = _batch_records(table_mutations) if table == "settings" else {}
             for mutation in ordered:
                 if mutation.tombstone:
+                    if table == "settings":
+                        verdict = _locked_tombstone_verdict(conn, mutation, genesis, records)
+                        if verdict is not None:
+                            rejected.append((mutation.table, tuple(mutation.address), verdict))
+                            continue
                     if table == "settings" and _tombstones_permanent_row(conn, mutation):
                         rejected.append((
                             mutation.table, tuple(mutation.address),
@@ -1043,6 +1144,11 @@ def materialize(
                         and _declared_strict(row):
                     rejected.append((mutation.table, tuple(mutation.address), STRICT_LAYER_REASON))
                     continue
+                if table == "settings" and row.get("signature") is None and _declared_sealed(row):
+                    verdict = _sealed_row_verdict(conn, row, genesis, records)
+                    if verdict is not None:
+                        rejected.append((mutation.table, tuple(mutation.address), verdict))
+                        continue
                 if table == "settings" and row.get("set_id") == PERSONAL_IDENTITY_SET_ID:
                     verdict = _verify_identity_row(conn, row)
                     if verdict is not None:

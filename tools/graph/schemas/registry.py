@@ -482,6 +482,7 @@ def append_only_log(
     key: str | Callable[..., Any] = "uuid_v4",
     strict: bool = False,
     permanent: bool = False,
+    deletion_lock: str | None = None,
 ) -> Any:
     """Schema decorator: declare append-only event log semantics.
 
@@ -500,6 +501,13 @@ def append_only_log(
     not prune them. It is orthogonal to ``strict`` — a set that also needs its
     rows unhidden declares both. Removal in a permanent set is itself a row
     the set's own semantics resolve (the fleet roster's signed KICK entry).
+
+    ``deletion_lock=<set id>`` declares that each row carries a public
+    deletion lock and is deleted only by a record of that set whose
+    signature verifies against the lock the row stores (the private-group
+    pool, graph://912cc9da-fb3 §2(h)). No generic route removes, replaces,
+    deprecates or erases such a row; the verified deletion is the only one,
+    at the writer and at ingest. It excludes ``permanent``.
 
     The design signpost shows ``@append_only_log(key=uuid_v4)`` (a
     callable reference) as the canonical authoring shape. We normalize
@@ -524,8 +532,15 @@ def append_only_log(
             raise SchemaValidationError(
                 f"{target.__name__}: append_only_log permanent must be a boolean"
             )
+        if deletion_lock is not None and (permanent or not isinstance(deletion_lock, str)
+                                          or not deletion_lock):
+            raise SchemaValidationError(
+                f"{target.__name__}: append_only_log deletion_lock names the set of its "
+                "deletion records and excludes permanent"
+            )
         target._strict_append_only = strict
         target._permanent_append_only = permanent
+        target._deletion_lock_records = deletion_lock
         return _claim_access_pattern(target, "append_only_log", key_name)
 
     if cls is None:
@@ -551,6 +566,15 @@ def declared_permanent(set_id: str, revision: int) -> bool:
         and getattr(schema, "_access_pattern", None) == "append_only_log"
         and getattr(schema, "_permanent_append_only", False)
     )
+
+
+def declared_deletion_lock(set_id: str, revision: int) -> str | None:
+    """The set of deletion records that alone may delete rows of this
+    registered schema revision, or None (``append_only_log(deletion_lock=)``)."""
+    schema = get_schema(set_id, int(revision))
+    if schema is None or getattr(schema, "_access_pattern", None) != "append_only_log":
+        return None
+    return getattr(schema, "_deletion_lock_records", None)
 
 
 def singleton(cls: type | None = None, *, key: str = "default") -> Any:
@@ -2311,6 +2335,16 @@ def validate_key(set_id: str, revision: int, key: str) -> None:
         raise SchemaValidationError(
             f"{schema.__name__}: keys are generated uuids, got {key!r}"
         )
+
+
+def validate_keyed_payload(set_id: str, revision: int, key: str, payload: Any) -> None:
+    """Check what a schema declares about its key and payload together, via
+    its optional ``validate_keyed(key, payload)`` (a content-derived key, as
+    a private-pool deletion record's). Unknown schema is left alone."""
+    schema = get_schema(set_id, revision)
+    check = getattr(schema, "validate_keyed", None) if schema is not None else None
+    if callable(check):
+        check(key, payload)
 
 
 def validate_payload(set_id: str, revision: int, payload: Any) -> None:

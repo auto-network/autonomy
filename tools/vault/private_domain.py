@@ -496,7 +496,9 @@ class PrivateView:
             prev=(tips[0], self._epoch_key(tips[0])) if tips else None,
         )
         for row in minted.rows:
-            private_pool.append(self.org, row)
+            # Grants, decoys and the bridge are rows of the new epoch: each is
+            # locked from its deletion root (graph://912cc9da-fb3 §2(h)).
+            private_pool.append(self.org, row, roster_key=minted.roster_key)
         self.refresh()
         return minted.epoch_id, minted.roster_key
 
@@ -508,7 +510,8 @@ class PrivateView:
         this write and append it; returns the epoch id."""
         epoch_id, roster_key = self.epoch_for_write(group_id, seams, author)
         for kind, body in items:
-            private_pool.append(self.org, pe.seal_under_epoch(kind, epoch_id, roster_key, body))
+            private_pool.append(self.org, pe.seal_under_epoch(kind, epoch_id, roster_key, body),
+                                roster_key=roster_key)
         return epoch_id
 
     def emit_event(self, event: Event, author) -> None:

@@ -20,6 +20,7 @@ from .registry import (
     upconvert_chain,
     upconvert_payload,
     validate_key,
+    validate_keyed_payload,
     validate_payload,
     list_registered_set_ids,
     registered_schemas,
@@ -42,6 +43,7 @@ from .registry import (
     # using these helpers / decorators.
     field,
     append_only_log,
+    declared_deletion_lock,
     declared_permanent,
     declared_strict_append_only,
     singleton,
@@ -143,7 +145,8 @@ from . import serve_publish  # noqa: F401 — autonomy.machine.serve-publish#1
 from . import github_write  # noqa: F401 — autonomy.machine.github-write#1
 from . import link_operation  # noqa: F401 — autonomy.machine.link-operation#1
 from . import sealed_row  # noqa: F401 — autonomy.sealed-settings.row#1
-from . import org_private_envelope  # noqa: F401 — autonomy.org.private-envelope#1
+from . import org_private_deletion  # noqa: F401 — autonomy.org.private-deletion#1
+from . import org_private_envelope  # noqa: F401 — autonomy.org.private-envelope#2
 from . import commit_signing_key  # noqa: F401 — autonomy.commit.signing-key#1
 from . import beads_tracker_home  # noqa: F401 — autonomy.beads.tracker-home#1
 from . import github_credential  # noqa: F401 — autonomy.github.credential#1
@@ -207,6 +210,7 @@ __all__ = [
     "upconvert_chain",
     "upconvert_payload",
     "validate_key",
+    "validate_keyed_payload",
     "validate_payload",
     "list_registered_set_ids",
     "registered_schemas",
@@ -219,6 +223,7 @@ __all__ = [
     "SYNOPSIS_META_REVISION",
     "field",
     "append_only_log",
+    "declared_deletion_lock",
     "declared_permanent",
     "declared_strict_append_only",
     "singleton",

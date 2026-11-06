@@ -1025,7 +1025,7 @@ keys:
 
   private_delete_root:
     group: private-groups
-    status: designed
+    status: built
     kind: derived-secret
     custody:
       class: memory
@@ -1054,7 +1054,8 @@ keys:
         rewritten_rows_beyond_removed). Until the rewrite reaches a replica, a
         removed member of the epoch can delete its rows there.
       bound: One epoch of one private group.
-    code: []
+    code:
+      - tools/network/storagekit/private_pool.py:_deletion_key
     crib: ["§3", "§7"]
     proofs:
       - {framework: tamarin, theory: VaultPrivateRowDeletion, lemma: roster_key_one_way}
@@ -1067,12 +1068,11 @@ keys:
       Stored nowhere. Lifetime: the epoch's rows'. Authorizes nothing by
       itself; it is the parent of each row's deletion seed. The calibration
       that derives it from a non-rotating group secret instead of R_e lets a
-      removed member delete rows written after its removal. The purpose label
-      joins the purposes map when code uses it (lint 2 matches code literals).
+      removed member delete rows written after its removal.
 
   pool_row_deletion_seed:
     group: private-groups
-    status: designed
+    status: built
     kind: derived-secret
     custody:
       class: memory
@@ -1090,7 +1090,8 @@ keys:
       live: "No."
       revoke: None; the row's deletion ends its use.
       bound: One pool row.
-    code: []
+    code:
+      - tools/network/storagekit/private_pool.py:_deletion_key
     crib: ["§3", "§7"]
     proofs:
       - {framework: tamarin, theory: VaultPrivateRowDeletion, lemma: deletion_authentic}
@@ -1104,7 +1105,7 @@ keys:
 
   pool_row_deletion_signing_key:
     group: private-groups
-    status: designed
+    status: built
     kind: signing
     custody:
       class: memory
@@ -1125,7 +1126,10 @@ keys:
       revoke: None; the tombstone is final.
       bound: One pool row of one organization (G in the signed message).
     signs: [pool row tombstone]
-    code: []
+    code:
+      - tools/network/storagekit/private_pool.py:deletion_lock
+      - tools/network/storagekit/private_pool.py:sign_deletion
+      - tools/network/storagekit/private_pool.py:verifies
     crib: ["§3", "§7"]
     proofs:
       - {framework: tamarin, theory: VaultPrivateRowDeletion, lemma: deletion_authentic}
@@ -1718,8 +1722,7 @@ mutations:
       before a removal would orphan a group (graph://52d41773-fb9 §5.7).
 
   group.delete_row:
-    status: designed
-    source: {kind: module-op, file: tools/network/storagekit/tamarin/VaultPrivateRowDeletion.spthy, symbol: Accept_Tombstone}
+    source: {kind: module-op, file: tools/network/storagekit/private_pool.py, symbol: delete_row}
     authority: [pool_row_deletion_signing_key]
     preconditions:
       - The signer holds the roster key R_e of the epoch the row was written under (a manager or member of that epoch, or a member removed after it).
@@ -1738,7 +1741,14 @@ mutations:
       - {framework: tla, theory: PrivateSlotSync, lemma: EveryMachineHoldsLive}
       - {framework: tla, theory: PrivateSlotSync, lemma: Convergence}
     notes: >-
-      Operator's mechanism (2026-11-03), design only. A superseded row is
+      Operator's mechanism (2026-11-03). The record is a row of
+      autonomy.org.private-deletion written before the row's removal; every
+      receiver applies the removal only when a record verifies against the
+      lock its stored row carries (fleet_sync.materialize
+      _locked_tombstone_verdict), refuses a later copy of a row a record
+      verifies against (_sealed_row_verdict), and holds a tombstone whose row
+      or record has not arrived (settings_deletion_pending, drained). A
+      superseded row is
       deleted by its superseding writer at once; its group.content entry stays
       as a deletion marker (graph://cf0d6b23-7ee). A tombstone that arrives
       before its row is held and verified when the row arrives; a row whose
@@ -2384,6 +2394,12 @@ purposes:
       roster-key commitment (/key-commitment), the epoch AEAD key derivation
       (/epoch-aead) and the row nonce (/nonce).
     used_by: [tools/network/storagekit/private_envelope.py]
+  autonomy/private-delete/v1:
+    description: >-
+      Private-group pool deletion: the HKDF info of an epoch's deletion root
+      D_e = HKDF(R_e, salt="", info) and the prefix of every deletion
+      record's signed message (|| genesis id || row key).
+    used_by: [tools/network/storagekit/private_pool.py]
   autonomy/vault-policy-class/v1:
     description: Domain label for a vault policy class record.
     used_by: [tools/vault/policy_class.py]

@@ -241,8 +241,9 @@ def test_an_epoch_the_roster_did_not_mint_is_never_written_under(env):
                            cited_heads=after_removal)
     bobs = pe.mint_epoch(org.p["bob"], group_id=org.group, recipients=roster,
                          cited_heads=before_removal)
-    for row in (*forged.rows, *bobs.rows):
-        private_pool.append(ORG, row)
+    for minted in (forged, bobs):
+        for row in minted.rows:
+            private_pool.append(ORG, row, roster_key=minted.roster_key)
     alice.refresh()
     assert {forged.epoch_id, bobs.epoch_id} <= set(next(iter(alice.readers.values())).statements)
 

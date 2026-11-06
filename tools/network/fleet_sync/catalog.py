@@ -2500,11 +2500,13 @@ class MutationCatalog:
         apply: it lands, or it is inert against a newer winner, or it is
         re-parked with its current reason and one more retry. Returns the
         entries cleared. ``settings_envelope_unreadable`` (this code could
-        not rebuild the envelope) is re-judged each round; an already
+        not rebuild the envelope) and ``settings_deletion_pending`` (a
+        deletion-locked row's tombstone whose row or record had not arrived)
+        are re-judged each round; an already
         parked ``settings_signature_invalid`` is re-judged once (retries=0);
         ``settings_signer_stale`` is final."""
         from tools.network.fleet_sync.materialize import (
-            ENVELOPE_UNREADABLE_REASON, SIGNER_PENDING_PREFIX,
+            DELETION_PENDING_REASON, ENVELOPE_UNREADABLE_REASON, SIGNER_PENDING_PREFIX,
         )
 
         ensure_quarantine_table(self.conn)
@@ -2519,12 +2521,12 @@ class MutationCatalog:
         rows = self.conn.execute(
             "SELECT address,frame,origin,transaction_id,operation_index "
             "FROM fleet_sync_quarantine WHERE (reason='settings_signature_pending' "
-            "OR reason=? OR (reason='settings_signature_invalid' AND retries=0) "
+            "OR reason=? OR reason=? OR (reason='settings_signature_invalid' AND retries=0) "
             "OR (reason='settings_unsigned' AND retries=0) "
             "OR (reason LIKE ? AND reason!='settings_signer_stale')) "
             "AND frame IS NOT NULL AND origin IS NOT NULL "
             "AND transaction_id IS NOT NULL AND operation_index IS NOT NULL",
-            (ENVELOPE_UNREADABLE_REASON, SIGNER_PENDING_PREFIX + "%"),
+            (ENVELOPE_UNREADABLE_REASON, DELETION_PENDING_REASON, SIGNER_PENDING_PREFIX + "%"),
         ).fetchall()
         cleared = 0
         for address, frame, origin, transaction_id, operation_index in rows:

@@ -309,6 +309,53 @@ def _assert_not_permanent(set_id: str, revision: int, action: str) -> None:
         raise PermanentSettingError(
             f"{set_id}#{revision} is permanent: its rows are never {action}"
         )
+    if schemas.declared_deletion_lock(set_id, int(revision)) is not None:
+        # Deleted only by a record that verifies against the row's own lock
+        # (delete_locked_row); never by a generic route.
+        raise PermanentSettingError(
+            f"{set_id}#{revision} rows carry a deletion lock: they are never "
+            f"{action} except by a verified deletion record"
+        )
+
+
+def delete_locked_row(set_id: str, key: str, *, org: "str | None | _CallerOrgSentinel",
+                      genesis_id: str) -> bool:
+    """Remove the row *key* of a set declaring ``append_only_log(deletion_lock=)``
+    when a deletion record this store holds verifies against the row's lock
+    (``del``) for the organization's genesis id *genesis_id* (the writer's
+    frontier; every receiver checks again against its own). Returns whether a row was
+    removed; raises PermanentSettingError when no record verifies. The
+    removal replicates as the row's tombstone, which every receiver applies
+    only after its own check (fleet_sync.materialize)."""
+    from tools.network.storagekit import private_pool
+
+    org = _resolve_org_arg(org)
+    db = _open(org)
+    snapshot = None
+    try:
+        row = db.conn.execute(
+            "SELECT id, schema_revision, publication_state, deprecated, payload "
+            "FROM settings WHERE set_id = ? AND key = ? AND supersedes IS NULL "
+            "AND excludes IS NULL",
+            (set_id, key),
+        ).fetchone()
+        if row is None:
+            return False
+        if schemas.declared_deletion_lock(set_id, int(row["schema_revision"])) is None:
+            raise PermanentSettingError(f"{set_id}#{row['schema_revision']} has no deletion lock")
+        lock = (json.loads(row["payload"]) or {}).get("del")
+        if not isinstance(lock, str) or not private_pool.verified_deletion(
+                db.conn, key, lock, genesis_id):
+            raise PermanentSettingError(
+                f"{set_id}/{key}: no deletion record verifies against the row's lock")
+        snapshot = _make_snapshot(set_id, row["schema_revision"], key,
+                                  row["publication_state"], row["deprecated"])
+        db.conn.execute("DELETE FROM settings WHERE id = ?", (row["id"],))
+        db.conn.commit()
+    finally:
+        db.close()
+    _call_emit_hook(operation="delete", snapshot=snapshot, org=org)
+    return True
 
 
 class SettingsSignerRefused(PermissionError):
@@ -3593,6 +3640,7 @@ def add_setting(
     schemas.validate_payload(set_id, schema_revision, payload)
     _refuse_workspace_audience(set_id, org, None, key, payload)
     schemas.validate_key(set_id, schema_revision, key)
+    schemas.validate_keyed_payload(set_id, schema_revision, key, payload)
     sid = str(uuid4())
     stored_payload = payload
     vault_tier = schemas.declared_vault_tier(set_id)
