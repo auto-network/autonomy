@@ -24,11 +24,6 @@ logger = logging.getLogger(__name__)
 NO_HOST_HAS_ROOM = "no-host-has-room"
 NO_FIRECRACKER_HOST = "no-firecracker-host"
 UNKNOWN_MACHINE_TYPE = "unknown-machine-type"
-#: Refusals made by launch_on_host before anything reached a host: every
-#: host would give the same, so placement stops (lane 2 also marks these
-#: ``at: local``).
-LOCAL_REFUSALS = ("unknown-project", "org-not-serving", "launch-refused",
-                  "repo-bundle-refused")
 
 #: Round-robin position, per machine type: the next launch starts one host on.
 _next: dict[tuple, int] = {}
@@ -81,8 +76,9 @@ def _refusal_entry(target: dict, data, record) -> dict:
 
 
 def _local(data, record) -> bool:
-    data = data if isinstance(data, dict) else {}
-    return data.get("at") == "local" or (record.get("ok") and data.get("refusal") in LOCAL_REFUSALS)
+    """A refusal launch_on_host made here, before any host was asked
+    (lane 2 marks it ``at: local``): every host would get the same."""
+    return isinstance(data, dict) and data.get("at") == "local"
 
 
 def _fail(name: str, reason: str) -> None:
@@ -105,8 +101,9 @@ async def place(request, launch: dict, size: dict) -> tuple[int, dict]:
     ``(http status, body)``."""
     from tools.dashboard import fleet_machines
 
+    # §6.3: every Firecracker host is in one pool, this machine too.
     targets = [t for t in await fleet_machines.launch_targets()
-               if not t.get("local") and t.get("reachable") and t.get("firecracker")]
+               if t.get("reachable") and t.get("firecracker")]
     if not targets:
         return 409, {"error": "no Firecracker host is reachable",
                      "refusal": NO_FIRECRACKER_HOST, "size": size, "refusals": []}

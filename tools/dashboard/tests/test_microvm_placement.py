@@ -193,6 +193,26 @@ def test_a_refusal_made_before_any_host_stops_placement(db, monkeypatch):
     assert hosts.discarded == [body["tmux_name"]]
 
 
+def test_a_hosts_own_launch_refused_moves_to_the_next_host(db, monkeypatch):
+    """Only ``at: local`` stops placement: the same code from a host is that
+    host's answer."""
+    _status(monkeypatch, _targets(h4=_fc()))
+    hosts = Hosts(monkeypatch, {H3: (409, {"error": "image pull failed",
+                                           "refusal": "launch-refused"}, {"ok": True})})
+    status, body = _place(SMALL)
+    assert status == 202 and body["machine_pub"] == H4
+    assert [a["host"] for a in hosts.attempts] == [H3, H4]
+
+
+def test_this_machine_is_in_the_pool_when_it_is_a_firecracker_host(db, monkeypatch):
+    targets = _targets()
+    targets[0]["firecracker"] = _fc()                      # Home serves VMs too
+    _status(monkeypatch, [targets[0]])
+    hosts = Hosts(monkeypatch)
+    status, body = _place(SMALL)
+    assert status == 202 and [a["host"] for a in hosts.attempts] == [HOME]
+
+
 def test_no_firecracker_host_and_an_unknown_type(db, monkeypatch):
     _status(monkeypatch, _targets()[:2])
     assert _place(SMALL)[1]["refusal"] == "no-firecracker-host"
