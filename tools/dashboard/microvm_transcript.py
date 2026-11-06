@@ -36,17 +36,11 @@ RECONNECT_INITIAL_S = 1.0
 RECONNECT_MAX_S = 30.0
 
 
-def run_dir_for(name: str, agent_runs: Path) -> Path:
-    """*name*'s run directory: the newest ``<name>-*`` (as the launch made
-    it, microvm_launch._run_dir), else a new one."""
-    from datetime import datetime, timezone
-
-    existing = sorted(agent_runs.glob(f"{name}-*"))
-    if existing:
-        return existing[-1]
-    path = agent_runs / f"{name}-{datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')}"
-    path.mkdir(parents=True, exist_ok=True)
-    return path
+def run_dir_for(name: str, agent_runs: Path) -> Path | None:
+    """*name*'s run directory: the newest ``<name>-*``, made at launch
+    (microvm_launch). None when there is none; never a second one."""
+    existing = sorted(p for p in agent_runs.glob(f"{name}-*") if p.is_dir())
+    return existing[-1] if existing else None
 
 
 def safe_path(root: Path, file) -> Path | None:
@@ -82,6 +76,12 @@ class Gap(Exception):
     """A record starts past the local length: reopen from the local length."""
 
 
+class Malformed(Exception):
+    """A record the contract does not allow (undecodable bytes, a bad
+    offset, an event that does not parse): nothing is written, and the
+    stream is reopened from the local lengths, as for a gap."""
+
+
 def write_record(root: Path, record: dict) -> int:
     """Write one ``{file, offset, data_b64}`` record at its offset; returns
     the bytes written (0 for a refused path). Rewriting bytes already held
@@ -94,11 +94,10 @@ def write_record(root: Path, record: dict) -> int:
     offset = record.get("offset")
     try:
         data = base64.b64decode(record.get("data_b64") or "", validate=True)
-    except (ValueError, TypeError):
-        logger.warning("microvm transcript: undecodable record for %s", path.name)
-        return 0
+    except (ValueError, TypeError) as exc:
+        raise Malformed(f"{path.name}: undecodable bytes") from exc
     if not isinstance(offset, int) or isinstance(offset, bool) or offset < 0:
-        return 0
+        raise Malformed(f"{path.name}: offset {offset!r}")
     if offset > 0 and not path.exists():
         raise Gap(f"{path.name}: offset {offset} of a file not held here")
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -121,9 +120,12 @@ def _sse_records(buffer: str):
         if not data:
             continue
         try:
-            records.append(json.loads("\n".join(data)))
-        except ValueError:
-            logger.warning("microvm transcript: unparsable event dropped")
+            record = json.loads("\n".join(data))
+        except ValueError as exc:
+            raise Malformed("an event does not parse") from exc
+        if not isinstance(record, dict):
+            raise Malformed("an event is not an object")
+        records.append(record)
     return records, buffer
 
 
@@ -157,13 +159,17 @@ async def follow_once(name: str, host: str, root: Path, connected=None) -> str:
                 await asyncio.to_thread(write_record, root, rec)
     except Gap as exc:
         return f"gap: {exc}"
+    except Malformed as exc:
+        logger.error("microvm transcript: %s sent a malformed record (%s); nothing "
+                     "written, reopening from the local lengths", name, exc)
+        return f"malformed: {exc}"
     finally:
         await pieces.cancel()
     return "ended"
 
 
 class TranscriptReceiver:
-    """One follower task per live microvm session on another machine."""
+    """One follower task per live microvm session whose record is here."""
 
     def __init__(self, agent_runs: Path, register=None, *, poll_s: float = POLL_S):
         #: ``register(name, sessions_dir, row)``: the session monitor's tail
@@ -173,6 +179,8 @@ class TranscriptReceiver:
         self._poll_s = poll_s
         self._tasks: dict[str, asyncio.Task] = {}
         self._loop_task: asyncio.Task | None = None
+        #: Sessions with no run directory: reported once, never followed.
+        self._no_run_dir: set[str] = set()
 
     def start(self) -> None:
         if self._loop_task is None:
@@ -186,14 +194,12 @@ class TranscriptReceiver:
         self._loop_task = None
 
     def live(self) -> dict[str, str]:
-        """``{session: host}`` for every live microvm session another
-        machine runs."""
-        from tools.dashboard import session_presence
+        """``{session: host}`` for every live microvm session this machine
+        holds the record of, wherever it runs: even a VM on this machine
+        shares no disk with the dashboard (§1.3, §10.1)."""
         from tools.dashboard.dao import dashboard_db
 
-        local = session_presence.local_machine()
-        here = local.machine_pub if local else None
-        return {name: host for host in dashboard_db.live_microvm_hosts() if host != here
+        return {name: host for host in dashboard_db.live_microvm_hosts()
                 for name in dashboard_db.live_microvm_sessions(host)}
 
     async def once(self) -> set[str]:
@@ -203,12 +209,15 @@ class TranscriptReceiver:
             logger.debug("microvm transcript: live sessions unreadable", exc_info=True)
             return set(self._tasks)
         for name, host in live.items():
+            if name in self._no_run_dir:
+                continue
             task = self._tasks.get(name)
             if task is None or task.done():
                 self._tasks[name] = asyncio.get_running_loop().create_task(
                     self._follow(name, host))
         for name in set(self._tasks) - set(live):
             self._tasks.pop(name).cancel()
+        self._no_run_dir &= set(live)
         return set(live)
 
     async def _run(self) -> None:
@@ -220,6 +229,11 @@ class TranscriptReceiver:
         from tools.dashboard.dao import dashboard_db
 
         run_dir = await asyncio.to_thread(run_dir_for, name, self._agent_runs)
+        if run_dir is None:
+            self._no_run_dir.add(name)
+            logger.error("microvm transcript: %s has no run directory under %s; its "
+                         "transcript is not followed", name, self._agent_runs)
+            return
         root = run_dir / "sessions"
         root.mkdir(parents=True, exist_ok=True)
         if self._register is not None:

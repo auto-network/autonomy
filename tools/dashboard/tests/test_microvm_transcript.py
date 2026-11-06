@@ -150,7 +150,7 @@ def test_a_record_past_the_local_length_reopens_from_it(root, monkeypatch):
     assert (root / FILE).read_bytes() == b"0123456789"
 
 
-@pytest.mark.parametrize("bad", ["../escape.jsonl", "/etc/passwd", "a/../../b.jsonl", "",
+@pytest.mark.parametrize("bad", ["../escape.jsonl", "a/../../b.jsonl", "",
                                  "a\\b", "a\x00b", None, 7])
 def test_a_path_outside_the_transcript_root_is_never_written(root, monkeypatch, bad):
     guest = Guest(monkeypatch, {})
@@ -159,6 +159,48 @@ def test_a_path_outside_the_transcript_root_is_never_written(root, monkeypatch, 
     outside = [p for p in root.parent.parent.rglob("*")
                if p.is_file() and root not in p.parents]
     assert outside == [] and _local(root) == {}
+
+
+def test_an_absolute_path_is_never_written(root, monkeypatch, tmp_path):
+    """A writable absolute path: written if the refusal failed."""
+    target = tmp_path / "outside" / "stolen.jsonl"
+    target.parent.mkdir()
+    guest = Guest(monkeypatch, {})
+    guest.inject = [{"file": str(target), "offset": 0,
+                     "data_b64": base64.b64encode(b"x").decode()}]
+    asyncio.run(mt.follow_once(VM, HOST, root))
+    assert not target.exists() and _local(root) == {}
+
+
+@pytest.mark.parametrize("bad", [
+    {"file": FILE, "offset": 0, "data_b64": "not base64!"},
+    {"file": FILE, "offset": -1, "data_b64": base64.b64encode(b"x").decode()},
+    {"file": FILE, "offset": "0", "data_b64": base64.b64encode(b"x").decode()},
+])
+def test_a_malformed_record_writes_nothing_and_reopens(root, monkeypatch, bad):
+    guest = Guest(monkeypatch, {FILE: b"0123456789"})
+    guest.inject = [bad]
+    why = asyncio.run(mt.follow_once(VM, HOST, root))
+    assert why.startswith("malformed") and _local(root) == {}
+    asyncio.run(mt.follow_once(VM, HOST, root))
+    assert _local(root) == {FILE: b"0123456789"}
+
+
+def test_an_unparsable_event_writes_nothing_and_reopens(root, monkeypatch):
+    guest = Guest(monkeypatch, {FILE: b"0123456789"})
+    real = guest._events
+
+    async def events(offsets, inject):
+        yield b"data: {not json\n\n"
+        async for e in real(offsets, inject):
+            yield e
+
+    guest._events = events
+    why = asyncio.run(mt.follow_once(VM, HOST, root))
+    assert why.startswith("malformed") and _local(root) == {}
+    guest._events = real
+    asyncio.run(mt.follow_once(VM, HOST, root))
+    assert _local(root) == {FILE: b"0123456789"}
 
 
 def test_a_refused_stream_writes_nothing(root, monkeypatch):
@@ -240,18 +282,34 @@ async def test_the_receiver_resumes_after_a_drop_and_stops_when_the_session_ends
         await receiver.stop()
 
 
-def test_only_microvm_sessions_on_other_machines_are_followed(db):
+def test_every_microvm_session_is_followed_even_one_on_this_machine(db):
+    """A VM on this machine shares no disk with the dashboard either."""
     dashboard_db.insert_session(tmux_name="auto-own", session_type="container", project="p")
     dashboard_db.set_session_placement("auto-own", backend="microvm", host_machine_pub=HOME,
                                        grant_id="g2")
     dashboard_db.insert_session(tmux_name="auto-c", session_type="container", project="p")
-    assert mt.TranscriptReceiver(Path("/nonexistent")).live() == {VM: HOST}
+    assert mt.TranscriptReceiver(Path("/nonexistent")).live() == {VM: HOST, "auto-own": HOME}
 
 
-def test_the_run_directory_is_the_launchs(tmp_path):
+def test_the_run_directory_is_the_launchs_and_never_a_new_one(tmp_path):
     runs = tmp_path / "agent-runs"
     (runs / f"{VM}-20261106-230000").mkdir(parents=True)
     (runs / f"{VM}-20261106-230500").mkdir()
     assert mt.run_dir_for(VM, runs).name == f"{VM}-20261106-230500"
-    fresh = mt.run_dir_for("auto-new", runs)
-    assert fresh.is_dir() and fresh.name.startswith("auto-new-")
+    assert mt.run_dir_for("auto-new", runs) is None
+    assert not list(runs.glob("auto-new-*"))
+
+
+@pytest.mark.asyncio
+async def test_a_session_with_no_run_directory_is_not_followed(db, tmp_path, monkeypatch):
+    guest = Guest(monkeypatch, {FILE: b"x\n"})
+    runs = tmp_path / "empty-runs"
+    runs.mkdir()
+    receiver = mt.TranscriptReceiver(runs, poll_s=0.02)
+    receiver.start()
+    try:
+        await asyncio.sleep(0.2)
+        assert guest.asked == [] and VM in receiver._no_run_dir
+        assert not list(runs.iterdir())
+    finally:
+        await receiver.stop()
