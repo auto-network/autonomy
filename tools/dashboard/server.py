@@ -7618,6 +7618,19 @@ def _parse_and_enrich_segments(
 
 #: Live session events from the operator's other machines (remote_sessions).
 _remote_subscriptions = None
+_microvm_transcripts = None
+
+
+async def _register_microvm_transcript(name: str, sessions_dir: Path, row: dict) -> None:
+    """The monitor tails a microvm session's transcript copy as it tails a
+    container's: its run directory's ``sessions/`` (auto-aqp3g). A row that
+    already names it (a dashboard restart) is left as it is."""
+    if row.get("resolution_dir") or row.get("jsonl_path"):
+        return
+    await session_monitor.register(
+        tmux_name=name, session_type="container",
+        project=row.get("project") or "personal", jsonl_path=sessions_dir,
+        harness=row.get("harness") or "claude")
 
 
 async def _present_remote_tail(request, address: str, target, record: dict, pieces):
@@ -25899,6 +25912,16 @@ async def _activate_worker(reason: str) -> None:
             _remote_subscriptions.start()
         except Exception:
             logger.exception("session-control inbound ops failed to install")
+        try:
+            # Each microvm session's transcript, copied into its run
+            # directory here from its host (auto-aqp3g).
+            from tools.dashboard import microvm_transcript
+            global _microvm_transcripts
+            _microvm_transcripts = microvm_transcript.TranscriptReceiver(
+                DATA_ROOT / "agent-runs", register=_register_microvm_transcript)
+            _microvm_transcripts.start()
+        except Exception:
+            logger.exception("microvm transcript receiver failed to start")
         try:
             from tools.dashboard import member_message_client
             member_message_client.install({"api": remote_api.org_op(app)})
