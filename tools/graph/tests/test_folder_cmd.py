@@ -27,22 +27,29 @@ def _args(**kw):
     return SimpleNamespace(folder="librarian-db", release=False, max_bytes=None, confirm=None, **kw)
 
 
-def test_commit_prepares_shows_the_cost_and_stops(server, capsys):
-    calls, replies = server
-    replies.append(PREPARED)
+@pytest.fixture
+def built(monkeypatch):
+    handed = []
+    monkeypatch.setattr(folder_cmd, "_build_and_hand_over",
+                        lambda folder, release: handed.append((folder, release)) or dict(PREPARED))
+    return handed
+
+
+def test_commit_builds_hands_over_shows_the_cost_and_stops(server, built, capsys):
+    calls, _replies = server
     folder_cmd.cmd_folder_commit(_args())
     out = capsys.readouterr().out
     assert "sends 0.0 MB" in out and "--confirm c-1" in out
-    assert calls == [("commit", "prepare")]
+    assert built == [("librarian-db", False)] and calls == []
 
 
-def test_a_stated_ceiling_that_covers_the_cost_confirms(server, capsys):
+def test_a_stated_ceiling_that_covers_the_cost_confirms(server, built, capsys):
     calls, replies = server
-    replies += [PREPARED, {"ok": True, "state": "committed", "commit_bytes": 5_000, "generation": 3}]
+    replies += [{"ok": True, "state": "committed", "commit_bytes": 5_000, "generation": 3}]
     args = _args()
     args.max_bytes = 5_000
     folder_cmd.cmd_folder_commit(args)
-    assert calls == [("commit", "prepare"), ("commit", "confirm")]
+    assert calls == [("commit", "confirm")]
     assert "generation 3" in capsys.readouterr().out
 
 
@@ -89,3 +96,37 @@ def test_resume_of_a_folder_that_was_not_suspended_says_so(monkeypatch, capsys):
                         lambda path, body: (200, {"local": {"state": "current"}, "resumed": False}))
     folder_cmd.cmd_folder_resume(SimpleNamespace(folder="librarian-db", org="acme"))
     assert "was not suspended (current)" in capsys.readouterr().out
+
+
+def test_the_build_runs_here_between_begin_and_prepare(server, monkeypatch, tmp_path):
+    calls, replies = server
+    replies += [{"ok": True, "state": "frozen", "commit_dir": str(tmp_path / "c"),
+                 "working_path": str(tmp_path / "w")}, PREPARED]
+    from tools.network.shared_folders import candidate
+    seen = []
+    monkeypatch.setattr(candidate, "build", lambda c, w, s: seen.append((str(c), str(w))) or
+                        {"base": None, "changed": ["a"], "deleted": [], "candidate_bytes": 9})
+    body = folder_cmd._build_and_hand_over("librarian-db", True)
+    assert calls == [("commit", "begin"), ("commit", "prepare")]
+    assert seen == [(str(tmp_path / "c"), str(tmp_path / "w"))] and body["commit_id"] == "c-1"
+
+
+def test_a_failed_build_still_hands_over_so_the_host_thaws(server, monkeypatch, tmp_path):
+    calls, replies = server
+    replies += [{"ok": True, "state": "frozen", "commit_dir": "/c", "working_path": "/w"}]
+    from tools.network.shared_folders import candidate
+
+    def boom(*a):
+        raise RuntimeError("desync missing")
+
+    def post(folder, which, body):
+        calls.append((which, body["action"]))
+        if body["action"] == "prepare":
+            raise folder_cmd.FolderCommandError("no candidate", {"error": "no_candidate"})
+        return 200, replies.pop(0)
+
+    monkeypatch.setattr(candidate, "build", boom)
+    monkeypatch.setattr(folder_cmd, "_post", post)
+    with pytest.raises(folder_cmd.FolderCommandError, match="desync missing"):
+        folder_cmd._build_and_hand_over("librarian-db", False)
+    assert calls == [("commit", "begin"), ("commit", "prepare")]

@@ -3,15 +3,18 @@
 
     graph folder acquire <folder> [--wait 60]
     graph folder status  <folder>
-    graph folder commit  <folder> [--release] [--max-bytes N]   prepare; show the cost
+    graph folder commit  <folder> [--release] [--max-bytes N]   build, hand over; show the cost
     graph folder commit  <folder> --confirm <commit-id>          publish it
     graph folder release <folder> [--discard-uncommitted]
     graph folder resume  <folder> [--org SLUG]   restart a folder suspended here
 
 The session asks its own machine's dashboard; the host holds the lease for
-it, renews it, and runs the commit. A commit's cost is shown before it is
-confirmed: ``commit`` prepares and stops, unless ``--max-bytes`` says the
-agent accepts that cost. A commit over 100,000,000 bytes then waits for the
+it and renews it. A commit is one pipeline (graph://0fba493b-78d v19): the
+host freezes the working copy; desync, here in the session, builds a
+candidate delta against the base the host placed in ``<path>-commit``; the
+host takes it, rebuilds the new version from it on its own copy and chops
+its own delta, whose cost is shown before it is confirmed: ``commit`` stops
+there, unless ``--max-bytes`` says the agent accepts that cost. A commit over 100,000,000 bytes then waits for the
 operator's approval, and this command waits with it.
 
 ``resume`` restarts a folder this machine suspended after repeated failed
@@ -146,13 +149,42 @@ def cmd_folder_release(args):
     print(f"{args.folder}: {body.get('state')}")
 
 
+def _build_and_hand_over(folder: str, release: bool) -> dict:
+    """begin → build the candidate here → prepare. A failed build still
+    sends prepare, so the host thaws the copy at once."""
+    import tempfile
+    from pathlib import Path
+
+    from tools.network.shared_folders import candidate
+
+    _status, begun = _post(folder, "commit", {"action": "begin"})
+    if not begun.get("commit_dir") or not begun.get("working_path"):
+        raise FolderCommandError("this session has no commit directory for the folder")
+    print(f"building the candidate from {begun['working_path']} (copy read-only meanwhile)")
+    build_error = None
+    with tempfile.TemporaryDirectory(prefix="shared-folder-") as scratch:
+        try:
+            built = candidate.build(Path(begun["commit_dir"]), Path(begun["working_path"]),
+                                    Path(scratch))
+        except Exception as exc:     # reported after the host thaws the copy
+            build_error = exc
+    try:
+        _status, body = _post(folder, "commit", {"action": "prepare", "release": release})
+    except FolderCommandError as exc:
+        if build_error is not None:
+            raise FolderCommandError(f"building the candidate failed: {build_error}") from None
+        if exc.body.get("error") == "no_candidate" and not built["changed"] and not built["deleted"]:
+            return {"ok": True, "state": "no_changes"}
+        raise
+    return body
+
+
 def cmd_folder_commit(args):
     try:
         if args.confirm:
             commit_id = args.confirm
         else:
-            _status, body = _post(args.folder, "commit", {"action": "prepare",
-                                                          "release": bool(args.release)})
+            body = _build_and_hand_over(args.folder, bool(args.release))
             _print_commit(body)
             if body.get("state") != "prepared":
                 return

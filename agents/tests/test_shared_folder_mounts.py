@@ -63,6 +63,24 @@ def test_every_declaring_session_gets_an_empty_working_directory(tmp_path, store
     assert spec.bind_propagation == "rslave"
 
 
+def test_every_declaring_session_gets_a_commit_directory_beside_its_working_path(tmp_path, store):
+    result = _prepare(tmp_path, {"librarian:db": _shared()})
+    commit = store / ORG / "librarian-db" / "commit" / "auto-1105-1"
+    assert commit.is_dir() and not any(commit.iterdir())
+    # Read-write, and a plain bind: the host only writes files into it.
+    assert result[str(commit)] == "/shared/librarian-commit:rw"
+
+
+def test_a_commit_directory_that_cannot_be_created_launches_without_it(tmp_path, store):
+    folder = store / ORG / "librarian-db"
+    folder.mkdir(parents=True)
+    (folder / "commit").write_text("a file where the commit directory should be")
+    result = _prepare(tmp_path, {"librarian:db": _shared()})
+    # The session still launches with its read path; no commit or working bind.
+    assert result[str(folder / "current")] == "/shared/librarian:ro"
+    assert not any("-commit" in str(v) or "-work" in str(v) for v in result.values())
+
+
 def test_two_sessions_share_the_copy_but_not_the_working_directory(tmp_path, store):
     one = _prepare(tmp_path, {"librarian:db": _shared()}, session="s1")
     two = _prepare(tmp_path, {"librarian:db": _shared()}, session="s2")
@@ -151,6 +169,7 @@ def test_a_disabled_folder_launches_with_an_empty_placeholder_and_no_copy_direct
     # Nothing is created for the folder itself, the copy directory least of all.
     assert not (store / ORG / "librarian-db").exists()
     assert not any("-work" in str(v) for v in result.values())
+    assert not any("-commit" in str(v) for v in result.values())
 
 
 def test_a_folder_that_cannot_be_created_here_launches_without_the_mount(tmp_path, monkeypatch):

@@ -14,6 +14,9 @@ mount appears in the running container:
   edit to a file copies that file up.
 
 When the lease ends the working path is detached and the copy destroyed.
+The host never reads the overlay to commit: the session builds a candidate
+delta from it, and the host rebuilds the new version from that
+(:mod:`.candidate`, v19 component 3).
 
 The overlay must be mounted in the Docker daemon's mount namespace, on the
 daemon-frame path of the working directory, so that propagation carries it
@@ -96,12 +99,10 @@ class HostRuntime:
     def __init__(self, *,
                  host_process: bool | None = None,
                  run_host_script: Callable[[str, str], None] | None = None,
-                 daemon_frame: Callable[[Path], str | None] | None = None,
-                 run_helper: Callable[[list[str], bytes], bytes] | None = None):
+                 daemon_frame: Callable[[Path], str | None] | None = None):
         self._host_process = host_process
         self._run_host_script = run_host_script
         self._daemon_frame = daemon_frame
-        self._run_helper = run_helper
 
     @property
     def host_process(self) -> bool:
@@ -136,29 +137,6 @@ class HostRuntime:
         except secret_ramfs.ProvisionError as exc:
             raise WriterCopyError(str(exc)) from exc
         return None
-
-    def helper(self, extra_args: list[str], stdin: bytes) -> bytes:
-        """Run ``python3 -m tools.network.shared_folders.snapshot_job`` in a
-        one-shot container of this dashboard's own image, with its volumes,
-        uid and code, plus *extra_args* (the writer's copy bind)."""
-        if self._run_helper is not None:
-            return self._run_helper(extra_args, stdin)
-        from agents import secret_ramfs
-        from agents.mount_plan import _own_container_id
-        cid = _own_container_id()
-        if cid is None:
-            raise WriterCopyError("snapshot helper: own container id is unknown")
-        image = secret_ramfs._own_image(cid)
-        argv = ["docker", "run", "--rm", "-i", "--volumes-from", cid,
-                "--user", f"{os.getuid()}:{os.getgid()}", "--network", "none",
-                "--workdir", "/app", *extra_args,
-                "--entrypoint", "python3", image,
-                "-m", "tools.network.shared_folders.snapshot_job"]
-        r = subprocess.run(argv, input=stdin, capture_output=True, timeout=6 * 3600)
-        if not r.stdout:
-            raise WriterCopyError(
-                f"snapshot helper (rc={r.returncode}): {r.stderr.decode(errors='replace')[-800:]}")
-        return r.stdout
 
 
 def _q(path: str) -> str:
@@ -264,31 +242,6 @@ class WriterCopies:
         except Exception:
             logger.warning("cleaning up a failed writer's copy at %s failed", p.writer,
                            exc_info=True)
-
-    # ── reading it for a commit ─────────────────────────────────────────
-
-    def snapshot(self, org: str, folder_id: str, session: str, *, parent: str | None,
-                 index_root: Path, out: Path):
-        """The commit's snapshot of the session's copy (``snapshot_job``),
-        run where the overlay is visible."""
-        import json
-
-        from . import snapshot_job
-
-        p = self.paths(org, folder_id, session)
-        if self.runtime.host_process:
-            return snapshot_job.run(p.target, parent, index_root, out)
-        request = json.dumps({"folder": "/writer", "parent": parent,
-                              "index_root": str(index_root), "out": str(out)}).encode()
-        bind = f"type=bind,src={self.runtime.daemon_path(p.target)},dst=/writer,readonly"
-        raw = self.runtime.helper(["--mount", bind], request)
-        try:
-            body = json.loads(raw)
-        except ValueError as exc:
-            raise WriterCopyError(f"snapshot helper answered {raw[:200]!r}") from exc
-        if "error" in body:
-            raise WriterCopyError(f"snapshot failed: {body['error']}: {body.get('detail', '')}")
-        return snapshot_job.SnapshotResult(**body)
 
 
 def _parts(p: CopyPaths) -> tuple[str, str, str]:

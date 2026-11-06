@@ -15,13 +15,19 @@ lives. A dead session is not renewed and its lease expires. Whenever the
 value stops naming the holder, or a head arrives that is not the holder's
 base, the host discards the writer's copy: uncommitted changes are gone.
 
-**Commit.** A stage inside a held lease. *Prepare* freezes the copy,
-snapshots it against its base with desync (new manifest, commit delta, its
-size) and thaws it, so the agent sees the cost first. *Confirm* asks the
-operator when the delta is over :data:`COMMIT_APPROVAL_BYTES`, then checks
-the lease and that the base is still the head, hands the delta to the folder
-service and writes the head row. The holder keeps the lease (its base
-becomes the new manifest) or releases it.
+**Commit** (v19 component 3, one pipeline). A stage inside a held lease. At
+the grant the host places the base version's manifest and indexes in the
+session's commit directory. *Begin* freezes the copy; inside the session,
+desync builds a candidate delta against that base and leaves it in the
+commit directory. *Prepare* thaws the copy, takes the candidate, applies it
+onto a hard-linked copy of the current version in fresh staging (refusing a
+candidate not on the current version, or too large, before extracting;
+every chunk and file verified), recomputes the manifest and re-chops: the
+host delta, whose size the agent sees. *Confirm* asks the operator when that
+delta is over :data:`COMMIT_APPROVAL_BYTES`, then checks the lease and that
+the base is still the head, hands the host delta to the folder service and
+writes the head row. The holder keeps the lease (its base becomes the new
+manifest) or releases it. The host never reads the overlay.
 
 State kept here is per process: holdings are rebuilt at start from this
 machine's lease rows and the writers' copies on disk; a prepared commit is
@@ -42,6 +48,7 @@ from typing import Any, Callable
 
 from tools.graph.schemas.shared_folder import SHARED_FOLDER_HEAD_REVISION, SHARED_FOLDER_HEAD_SET_ID
 from tools.network.shared_folders import arrival as arrival_mod
+from tools.network.shared_folders import candidate as candidate_mod
 from tools.network.shared_folders import paths as folder_paths
 from tools.network.shared_folders import state as folder_state
 from tools.network.shared_folders.lease import (
@@ -64,6 +71,8 @@ SYNC_WAIT_S = 600
 PREPARED_TTL_S = 3600
 #: How often a commit waiting for approval looks at the decision.
 APPROVAL_POLL_S = 2.0
+#: A copy frozen for a candidate build thaws by itself after this.
+FREEZE_S = 600
 
 STATUS_TOPIC = "shared-folder.lease"
 
@@ -136,6 +145,9 @@ class Holding:
     publishing: bool = False
     #: The mount row declaring the folder: where the session sees its paths.
     mount: dict | None = None
+    #: Frozen for a candidate build (begin), until prepare or FREEZE_S.
+    frozen: bool = False
+    thaw_task: asyncio.Task | None = None
 
     @property
     def address(self) -> tuple[str, str, str]:
@@ -234,6 +246,7 @@ class LeaseHost:
                  read_head: Callable[[str, str], dict | None] = _read_head,
                  write_head: Callable[[str, str, dict], None] = _write_head,
                  approvals: Callable[[], Any] | None = None,
+                 candidates: Any = candidate_mod,
                  publish: Callable[[str, dict], object] | None = None,
                  root: Path | None = None,
                  clock: Callable[[], float] = time.time,
@@ -251,6 +264,7 @@ class LeaseHost:
         self.read_head = read_head
         self.write_head = write_head
         self.approvals = approvals or _approvals
+        self.candidates = candidates
         self.publish = publish
         self.root = root
         self.clock = clock
@@ -444,6 +458,7 @@ class LeaseHost:
                 holding.base = local.manifest_sha256 if local else None
                 holding.base_generation = int(head["generation"]) if head else 0
             self._write_base(holding)
+            await asyncio.to_thread(self._place_base, holding)
             holding.state = "held"
             self._changed(holding)
         except TimeoutError:
@@ -471,11 +486,17 @@ class LeaseHost:
             except Exception:
                 logger.warning("releasing %s/%s failed", org, folder_id, exc_info=True)
         self._drop_commit(holding, reason)
+        self._unfreeze(holding)
         holding.state = "lost"
         holding.reason = f"{reason}: {detail}" if detail else reason
         self._changed(holding)
 
     def _destroy_quietly(self, org: str, folder_id: str, session: str) -> None:
+        try:
+            self.candidates.clear(self._commit_dir(org, folder_id, session))
+        except Exception:
+            logger.warning("clearing the commit directory %s/%s %s failed",
+                           org, folder_id, session, exc_info=True)
         try:
             self.copies.destroy(org, folder_id, session)
         except Exception:
@@ -498,6 +519,7 @@ class LeaseHost:
         await asyncio.to_thread(self._destroy_quietly, org, folder_id, session)
         self.lease_store(org).release(folder_id, session=session, machine=self.machine())
         self._drop_commit(holding, "released")
+        self._unfreeze(holding)
         if holding.task is not None and not holding.task.done():
             holding.task.cancel()
         holding.state = "released"
@@ -590,29 +612,94 @@ class LeaseHost:
                 head_generation=int(head["generation"]) if head else 0)
         return head
 
-    async def prepare(self, org: str, folder_id: str, session: str, *,
-                      release: bool = False) -> dict:
+    def _commit_dir(self, org: str, folder_id: str, session: str) -> Path:
+        return folder_paths.session_commit_path(org, folder_id, session, root=self.root)
+
+    def _place_base(self, holding: Holding) -> None:
+        """The base version's manifest and indexes, for the session's build."""
+        fdir = folder_state.FolderDir(folder_paths.folder_root(holding.org, holding.folder_id,
+                                                               root=self.root))
+        commit_dir = self._commit_dir(*holding.address)
+        commit_dir.mkdir(parents=True, exist_ok=True)
+        self.candidates.place_base(commit_dir, fdir.indexes(), holding.base,
+                                   holding.base_generation)
+
+    async def begin(self, org: str, folder_id: str, session: str) -> dict:
+        """Freeze the copy for the session's candidate build; say where it is."""
         holding = self._held(org, folder_id, session)
         if holding.publishing or (holding.commit is not None
                                   and holding.commit.state == "awaiting_approval"):
             raise FolderLeaseError("commit_in_progress", "a commit is waiting or publishing", 409)
         self._check_base(holding)
         self._drop_commit(holding, "replaced")
+        (self._commit_dir(*holding.address) / self.candidates.CANDIDATE_NAME).unlink(missing_ok=True)
+        if not holding.frozen:
+            await asyncio.to_thread(self.copies.freeze, org, folder_id, session)
+            holding.frozen = True
+            holding.thaw_task = asyncio.create_task(self._thaw_later(holding))
+        container = (holding.mount or {}).get("container_path") or ""
+        return {"ok": True, "state": "frozen", "base_generation": holding.base_generation,
+                "working_path": folder_paths.working_container_path(container) if container else None,
+                "commit_dir": folder_paths.commit_container_path(container) if container else None,
+                "expires_in_s": FREEZE_S}
+
+    async def _thaw_later(self, holding: Holding) -> None:
+        await asyncio.sleep(FREEZE_S)
+        holding.thaw_task = None
+        await self._thaw(holding)
+
+    @staticmethod
+    def _unfreeze(holding: Holding) -> None:
+        """Forget a freeze whose copy is being destroyed anyway."""
+        holding.frozen = False
+        if holding.thaw_task is not None:
+            holding.thaw_task.cancel()
+            holding.thaw_task = None
+
+    async def _thaw(self, holding: Holding) -> None:
+        if not holding.frozen:
+            return
+        holding.frozen = False
+        if holding.thaw_task is not None and holding.thaw_task is not asyncio.current_task():
+            holding.thaw_task.cancel()
+        holding.thaw_task = None
+        try:
+            await asyncio.to_thread(self.copies.thaw, *holding.address)
+        except WriterCopyError:
+            logger.warning("thawing the writer's copy %s failed", holding.address, exc_info=True)
+
+    async def prepare(self, org: str, folder_id: str, session: str, *,
+                      release: bool = False) -> dict:
+        """Take the session's candidate and build the host's commit from it."""
+        holding = self._held(org, folder_id, session)
+        if not holding.frozen:
+            raise FolderLeaseError("not_begun", "begin the commit first; graph folder commit "
+                                   "builds the candidate in the session", 409)
+        await self._thaw(holding)
         commit_id = "c-" + secrets.token_hex(8)
         fdir = folder_state.FolderDir(folder_paths.folder_root(org, folder_id, root=self.root))
-        out = fdir.root / "commits" / f"{commit_id}.delta"
-        out.parent.mkdir(parents=True, exist_ok=True)
+        work = fdir.root / "commits"
+        taken, out = work / f"{commit_id}.candidate", work / f"{commit_id}.delta"
+        service = self.folder_service()
+        if service is None:
+            raise FolderLeaseError("folder_service_unavailable", "the folder service is not running", 503)
         try:
-            await asyncio.to_thread(self.copies.freeze, org, folder_id, session)
-            try:
-                result = await asyncio.to_thread(
-                    self.copies.snapshot, org, folder_id, session,
-                    parent=holding.base, index_root=fdir.index_root, out=out)
-            finally:
-                await asyncio.to_thread(self.copies.thaw, org, folder_id, session)
-        except WriterCopyError as exc:
+            await asyncio.to_thread(self.candidates.take, self._commit_dir(*holding.address), taken)
+            async with service.at_head(org, folder_id, timeout=60) as (_local, _head):
+                self._check_base(holding)
+                staging = await asyncio.to_thread(self.candidates.stage, fdir.current,
+                                                  fdir.root / "commit-staging")
+            limit = await asyncio.to_thread(self.candidates.size_limit, fdir.root)
+            result = await asyncio.to_thread(
+                self.candidates.process, taken, staging, current=holding.base,
+                indexes=fdir.indexes(), out=out, limit_bytes=limit)
+        except self.candidates.CandidateRefused as exc:
             out.unlink(missing_ok=True)
-            raise FolderLeaseError("prepare_failed", str(exc), 500) from None
+            raise FolderLeaseError(exc.code, str(exc), 422) from None
+        except TimeoutError:
+            raise FolderLeaseError("head_not_reached", "this machine is not at the head", 409) from None
+        finally:
+            taken.unlink(missing_ok=True)
         if result.unchanged:
             out.unlink(missing_ok=True)
             return {"ok": True, "state": "no_changes"}
@@ -729,6 +816,8 @@ class LeaseHost:
             commit.state, commit.generation = "committed", generation
             commit.delta_path.unlink(missing_ok=True)
             self._write_base(holding)
+            if not commit.release:
+                await asyncio.to_thread(self._place_base, holding)
         finally:
             holding.publishing = False
         if commit.release:

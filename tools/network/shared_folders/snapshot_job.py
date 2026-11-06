@@ -1,22 +1,12 @@
-"""A commit's snapshot step (graph://0fba493b-78d v8, component 3 step 1),
-runnable in-process or as ``python -m tools.network.shared_folders.snapshot_job``.
-
-desync snapshots the writer's copy against the head: the new manifest, the
-commit delta, and its size. The host runs it where the writer's copy is
-visible. On a host-process node that is the dashboard itself. On a
-containerized node the overlay is mounted in the host's mount namespace,
-which the dashboard's data volume does not propagate, so the host runs this
-module in a one-shot helper container that binds the overlay's mountpoint.
-
-As a module it reads one JSON request on stdin and writes one JSON result on
-stdout; a failure is ``{"error": ..., "detail": ...}`` with exit status 1.
+"""The host's re-chop (graph://0fba493b-78d v19, component 3 step 4): index
+the new version the host built in staging and chop it against the old. The
+result's delta is the host delta, which ships and which the approval limit
+applies to; the candidate a session handed over never ships.
 """
 
 from __future__ import annotations
 
-import json
-import sys
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from pathlib import Path
 
 
@@ -51,19 +41,3 @@ def run(folder: Path, parent: str | None, index_root: Path, out_path: Path) -> S
         changed=changed,
         deleted=deleted,
     )
-
-
-def main() -> int:
-    try:
-        request = json.load(sys.stdin)
-        result = run(Path(request["folder"]), request.get("parent"),
-                     Path(request["index_root"]), Path(request["out"]))
-    except Exception as exc:  # reported to the host, which maps it
-        json.dump({"error": type(exc).__name__, "detail": str(exc)[-2000:]}, sys.stdout)
-        return 1
-    json.dump(asdict(result), sys.stdout)
-    return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

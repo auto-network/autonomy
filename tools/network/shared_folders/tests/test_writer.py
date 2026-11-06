@@ -3,7 +3,6 @@ component 4): what runs in the host's mount namespace, and the hard-linked
 lower, with the namespace itself faked."""
 from __future__ import annotations
 
-import json
 import os
 from pathlib import Path
 
@@ -102,35 +101,6 @@ def test_freeze_and_thaw_remount_read_only_and_back(tmp_path, machine):
     copies.freeze(ORG, FID, SESSION)
     copies.thaw(ORG, FID, SESSION)
     assert "remount,ro" in rec.scripts[-2] and "remount,rw" in rec.scripts[-1]
-
-
-def test_a_containerized_node_snapshots_through_a_helper_that_binds_the_overlay(tmp_path, machine):
-    seen = {}
-
-    def helper(extra_args, stdin):
-        seen["args"], seen["request"] = extra_args, json.loads(stdin)
-        return json.dumps({"manifest_sha256": "1" * 64, "delta_path": "/d", "delta_sha256": "2" * 64,
-                           "delta_bytes": 7, "folder_bytes": 9, "changed": ["graph.db"],
-                           "deleted": []}).encode()
-
-    copies = WriterCopies(HostRuntime(host_process=False, run_host_script=Recorder(),
-                                      daemon_frame=_daemon(tmp_path), run_helper=helper),
-                          root=tmp_path)
-    result = copies.snapshot(ORG, FID, SESSION, parent="3" * 64,
-                             index_root=tmp_path / "index", out=tmp_path / "out.delta")
-    assert result.delta_bytes == 7 and result.changed == ["graph.db"]
-    assert seen["args"] == ["--mount", "type=bind,src=/var/lib/docker/volumes/data/_data/"
-                            f"autonomy/librarian-db/work/{SESSION},dst=/writer,readonly"]
-    assert seen["request"]["folder"] == "/writer" and seen["request"]["parent"] == "3" * 64
-
-
-def test_a_helper_failure_is_reported(tmp_path):
-    copies = WriterCopies(HostRuntime(host_process=False, run_host_script=Recorder(),
-                                      daemon_frame=_daemon(tmp_path),
-                                      run_helper=lambda a, s: b'{"error": "DesyncError", "detail": "boom"}'),
-                          root=tmp_path)
-    with pytest.raises(WriterCopyError, match="DesyncError: boom"):
-        copies.snapshot(ORG, FID, SESSION, parent=None, index_root=tmp_path, out=tmp_path / "o")
 
 
 def test_a_path_with_no_daemon_frame_is_refused(tmp_path, machine):

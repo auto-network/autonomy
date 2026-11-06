@@ -6,6 +6,8 @@ contract's ``shared_folders`` store.
       current/              the machine's one copy: the read path
       work/<session>/       an empty directory per declaring session; the
                             lease holder's working copy is mounted on it
+      commit/<session>/     per declaring session, bound read-write at
+                            <path>-commit: the base bundle in, the candidate out
       lowers/<name>/        hard-link copies of current/ that writers' overlay
                             working copies use as their lower layer; inside
                             the folder root so they share current/'s filesystem
@@ -45,6 +47,21 @@ def session_work_path(org: str, folder_id: str, session_name: str, *,
     if not session_name or "/" in session_name or session_name.startswith("."):
         raise ValueError(f"not a session name: {session_name!r}")
     return folder_root(org, folder_id, root=root) / "work" / session_name
+
+
+def session_commit_path(org: str, folder_id: str, session_name: str, *,
+                        root: Path | None = None) -> Path:
+    """The session's commit directory: the host puts the base bundle here at
+    a lease grant, and the session writes its candidate delta here
+    (graph://0fba493b-78d v19 component 3). A plain read-write bind."""
+    if not session_name or "/" in session_name or session_name.startswith("."):
+        raise ValueError(f"not a session name: {session_name!r}")
+    return folder_root(org, folder_id, root=root) / "commit" / session_name
+
+
+def commit_container_path(container_path: str) -> str:
+    """Where the session sees its commit directory: beside the read path."""
+    return container_path.rstrip("/") + "-commit"
 
 
 def working_container_path(container_path: str) -> str:

@@ -42,7 +42,8 @@ never fields of the body.
         {"action": "release", "discard_uncommitted": false}
         {"action": "status", "wait_seconds": 0}
     POST /api/shared-folders/{folder}/commit
-        {"action": "prepare", "release": false}
+        {"action": "begin"}                     freeze; the session builds its candidate
+        {"action": "prepare", "release": false} hand it over; the host builds its own
         {"action": "confirm" | "status" | "cancel", "commit_id": "c-…", "wait_seconds": 60}
 """
 
@@ -160,7 +161,9 @@ async def api_shared_folder_commit(request: Request) -> JSONResponse:
     action = str(body.get("action") or "")
     commit_id = str(body.get("commit_id") or "")
     try:
-        if action == "prepare":
+        if action == "begin":
+            result = await host.begin(org, folder, session)
+        elif action == "prepare":
             result = await host.prepare(org, folder, session, release=bool(body.get("release")))
         elif action in ("confirm", "status", "cancel") and not commit_id:
             return _error("invalid_request", "commit_id is required", 400)
