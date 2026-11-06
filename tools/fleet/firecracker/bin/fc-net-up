@@ -4,43 +4,48 @@
 # is an isolated bridge port (no guest-to-guest traffic). Guests may reach the
 # internet; they may NOT reach the host, the SJC LAN, the BMC network, other
 # RFC1918 space or the tailnet. The host may reach guests (replies return as
-# established). Test nodes (fc-vm indices 1001-1127) use routed taps fctn<idx>,
-# not the bridge, and get the same confinement through the fctn+ rules below.
+# established). Routed taps get the same confinement, one rule set per prefix:
+#   fctn+  test nodes (fc-vm indices 1001-1127), 10.200.(128+n).0/24
+#   fcs+   session VMs of the host service (tools/fleet/hostsvc), a /30 each
+#          in 10.201.0.0/16
+# The FC-FWD and FC-IN chains are replaced in one iptables-restore transaction,
+# so re-running this with VMs up never leaves them unfiltered for a moment.
 set -euo pipefail
-BR=fcbr0; NET=10.200.0.0/16; GW=10.200.0.1/16
+BR=fcbr0; NET=10.200.0.0/16; GW=10.200.0.1/16; SESS_NET=10.201.0.0/16
+PRIVATE="10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 169.254.0.0/16"
 UPLINK=$(ip route show default | awk '{print $5; exit}')
 ip link show $BR >/dev/null 2>&1 || ip link add $BR type bridge
 ip addr show dev $BR | grep -q "${GW%/*}/" || ip addr add $GW dev $BR
 ip link set $BR up
 sysctl -qw net.ipv4.ip_forward=1
-r() { iptables -C "$@" 2>/dev/null || iptables -A "$@"; }
 rn() { iptables -t nat -C "$@" 2>/dev/null || iptables -t nat -A "$@"; }
-# own chains, hooked first in FORWARD (via DOCKER-USER when docker owns FORWARD) and INPUT
-iptables -N FC-FWD 2>/dev/null || true
-iptables -N FC-IN 2>/dev/null || true
-iptables -F FC-FWD; iptables -F FC-IN
-iptables -A FC-FWD -o $BR -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
-iptables -A FC-FWD -i $BR -o $BR -j DROP
-for d in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 169.254.0.0/16; do
-  iptables -A FC-FWD -i $BR -d $d -j DROP
-done
-iptables -A FC-FWD -i $BR -o $UPLINK -j ACCEPT
-iptables -A FC-FWD -i $BR -j DROP
-iptables -A FC-FWD -o fctn+ -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
-iptables -A FC-FWD -o fctn+ -j DROP
-for d in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 169.254.0.0/16; do
-  iptables -A FC-FWD -i fctn+ -d $d -j DROP
-done
-iptables -A FC-FWD -i fctn+ -o $UPLINK -j ACCEPT
-iptables -A FC-FWD -i fctn+ -j DROP
-iptables -A FC-IN -i $BR -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
-iptables -A FC-IN -i $BR -j DROP
-iptables -A FC-IN -i fctn+ -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
-iptables -A FC-IN -i fctn+ -j DROP
+{
+  echo "*filter"
+  echo ":FC-FWD - [0:0]"   # declaring a chain flushes it, inside this transaction
+  echo ":FC-IN - [0:0]"
+  echo "-A FC-FWD -o $BR -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT"
+  echo "-A FC-FWD -i $BR -o $BR -j DROP"
+  for d in $PRIVATE; do echo "-A FC-FWD -i $BR -d $d -j DROP"; done
+  echo "-A FC-FWD -i $BR -o $UPLINK -j ACCEPT"
+  echo "-A FC-FWD -i $BR -j DROP"
+  for T in fctn+ fcs+; do
+    echo "-A FC-FWD -o $T -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT"
+    echo "-A FC-FWD -o $T -j DROP"
+    for d in $PRIVATE; do echo "-A FC-FWD -i $T -d $d -j DROP"; done
+    echo "-A FC-FWD -i $T -o $UPLINK -j ACCEPT"
+    echo "-A FC-FWD -i $T -j DROP"
+  done
+  for T in $BR fctn+ fcs+; do
+    echo "-A FC-IN -i $T -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT"
+    echo "-A FC-IN -i $T -j DROP"
+  done
+  echo "COMMIT"
+} | iptables-restore --noflush
 if iptables -L DOCKER-USER >/dev/null 2>&1; then
   iptables -C DOCKER-USER -j FC-FWD 2>/dev/null || iptables -I DOCKER-USER 1 -j FC-FWD
 fi
 iptables -C FORWARD -j FC-FWD 2>/dev/null || iptables -I FORWARD 1 -j FC-FWD
 iptables -C INPUT -j FC-IN 2>/dev/null || iptables -I INPUT 1 -j FC-IN
 rn POSTROUTING -s $NET -o $UPLINK -j MASQUERADE
-echo "fc-net up: $BR ${GW} via $UPLINK"
+rn POSTROUTING -s $SESS_NET -o $UPLINK -j MASQUERADE
+echo "fc-net up: $BR ${GW} and $SESS_NET via $UPLINK"

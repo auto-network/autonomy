@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""fc-exec <idx> [--timeout S] [--env-stdin] -- <argv...>: run a command inside guest vm<idx>.
+"""fc-exec <idx|vmid> [--timeout S] [--env-stdin] -- <argv...>: run a command inside guest vm<idx>.
 
 Talks to fc-guest-agent (guest/fc-guest-agent, in Docker-enabled goldens) over
 the VM's vsock socket, streams the command's output, and exits with its exit
-code. Needs root (the socket lives in the VM's jail). Exit 255 when the agent
+code. A numeric <idx> is fc-vm's vm<idx>; any other name is a jail id, such as
+a host-service session VM fcs-<slot>. Needs root (the socket lives in the VM's jail). Exit 255 when the agent
 cannot be reached (VM down, still booting, or a golden without the agent).
 
 --env-stdin reads one JSON object of environment variables from stdin and
@@ -32,7 +33,8 @@ def main(argv):
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     s.settimeout(5)
     try:
-        s.connect(f"/srv/jailer/firecracker/vm{idx}/root/v.sock")
+        jail = f"vm{idx}" if idx.isdigit() else idx
+        s.connect(f"/srv/jailer/firecracker/{jail}/root/v.sock")
         s.sendall(b"CONNECT 5000\n")
         hello = b""
         while not hello.endswith(b"\n"):

@@ -1,0 +1,290 @@
+"""Unit tests for the host service's VM lifecycle, against a fake host."""
+import json
+import os
+import subprocess
+
+import pytest
+
+from tools.fleet.hostsvc import vmlife
+from tools.fleet.hostsvc.vmlife import HOST, HostError, Lifecycle, Slot
+
+GOLDEN = "session-dev"
+DISK_A = "0b0c6a52-6a0e-4f43-9c4f-2f0c1e9b0a01"
+DISK_B = "0b0c6a52-6a0e-4f43-9c4f-2f0c1e9b0a02"
+
+
+class FakeHost:
+    """Records every command; models ZFS datasets, taps and units."""
+
+    def __init__(self):
+        self.calls = []
+        self.datasets = {f"data/fc/golden/{GOLDEN}", f"data/fc/golden/{GOLDEN}@base"}
+        self.props = {}
+        self.volblocksize = {f"data/fc/golden/{GOLDEN}": "16384"}
+        self.taps = set()
+        self.units = set()
+        self.rules_ok = True
+        self.fail_on = None
+
+    def __call__(self, argv, check=True):
+        self.calls.append(list(argv))
+        rc, out = self._do(list(argv))
+        if check and rc != 0:
+            raise subprocess.CalledProcessError(rc, argv, out, "fake failure")
+        return subprocess.CompletedProcess(argv, rc, out, "")
+
+    def _do(self, a):
+        if self.fail_on and self.fail_on(a):
+            return 1, ""
+        if a[:len(HOST)] == HOST:
+            a = a[len(HOST):]
+            if a[0] == "systemd-run":
+                self.units.add(a[a.index("--unit") + 1])
+                return 0, ""
+            if a[:2] == ["systemctl", "is-active"]:
+                return (0 if a[-1][:-8] in self.units else 3), ""
+            if a[:2] == ["systemctl", "stop"]:
+                self.units.discard(a[2][:-8])
+                return 0, ""
+            if a[:2] == ["systemctl", "list-units"]:
+                return 0, "".join(f"{u}.service loaded active running x\n" for u in self.units)
+            return 0, ""
+        if a[0] == "zfs":
+            if a[1] == "list":
+                if "-d" in a:
+                    root = a[-1]
+                    return 0, "\n".join(sorted(d for d in self.datasets
+                                               if d == root or (d.startswith(root + "/") and "/" not in d[len(root) + 1:])))
+                return (0 if a[-1] in self.datasets else 1), a[-1]
+            if a[1] == "get":
+                return 0, self.volblocksize.get(a[-1], "8192")
+            if a[1] == "create":
+                self.datasets.add(a[-1])
+                self.props[a[-1]] = a[2:-1]
+                return 0, ""
+            if a[1] == "clone":
+                self.datasets.add(a[-1])
+                self.props[a[-1]] = a[2:-2]
+                return 0, ""
+            if a[1] == "destroy":
+                root = a[-1]
+                self.datasets = {d for d in self.datasets if d != root and not d.startswith(root + "/")}
+                return 0, ""
+        if a[0] == "ip":
+            if a[1:3] == ["tuntap", "add"]:
+                self.taps.add(a[4])
+            elif a[1:3] == ["link", "del"]:
+                if a[3] not in self.taps:
+                    return 1, ""
+                self.taps.discard(a[3])
+            elif a[1:3] == ["link", "show"]:
+                return (0 if a[3] in self.taps else 1), ""
+            elif a[1:3] == ["-o", "link"]:
+                return 0, "".join(f"{i}: {t}: <BROADCAST>\n" for i, t in enumerate(sorted(self.taps)))
+            return 0, ""
+        if a[0] == "iptables":
+            return (0 if self.rules_ok else 1), ""
+        return 0, ""
+
+
+class FakeLifecycle(Lifecycle):
+    def __init__(self, host, tmp):
+        super().__init__(run=host, state_dir=str(tmp / "state"), lock_file=str(tmp / "lock"),
+                         jail_base=str(tmp / "jail"), cgroup_parent=str(tmp / "cg"), sleep=lambda s: None)
+        self.nodes = {}
+
+    def _device(self, dataset):
+        return (230, sorted(self.run.datasets).index(dataset))
+
+    def _mknod(self, path, major, minor, uid):
+        self.nodes[path] = (major, minor, uid)
+        open(path, "w").close()
+
+    def _install_kernel(self, src, dst, uid):
+        open(dst, "w").close()
+
+    def _write_config(self, path, cfg, uid):
+        with open(path, "w") as f:
+            json.dump(cfg, f)
+
+
+@pytest.fixture
+def host():
+    return FakeHost()
+
+
+@pytest.fixture
+def life(host, tmp_path):
+    return FakeLifecycle(host, tmp_path)
+
+
+def start(life, session="s-a", disk=DISK_A, **kw):
+    args = dict(session=session, golden=GOLDEN, vcpu=2, mem_mib=2048, session_gib=8,
+                session_disk_id=disk, scratch_gib=16)
+    args.update(kw)
+    return life.start(**args)
+
+
+def config_of(life, rec):
+    with open(os.path.join(life.jail_base, "firecracker", rec["vmid"], "root", "vm.json")) as f:
+        return json.load(f)
+
+
+def test_start_creates_three_disks_tap_jail_and_unit(life, host):
+    rec = start(life)
+    assert rec["vmid"] == "fcs-0" and rec["tap"] == "fcs0"
+    assert set(rec["disks"].values()) <= host.datasets
+    assert rec["disks"]["session"] == f"data/fc/session/disk/{DISK_A}"
+    assert "fcs0" in host.taps and "fcs-0" in host.units
+    jail = os.path.join(life.jail_base, "firecracker", "fcs-0", "root")
+    assert sorted(os.listdir(jail)) == ["rootfs", "scratch", "session", "vm.json", "vmlinux"]
+    assert all(uid == rec["uid"] for _, _, uid in life.nodes.values())
+
+
+def test_zvols_are_16k_and_metadata_cached(life, host):
+    rec = start(life)
+    for name in ("session", "scratch"):
+        opts = host.props[rec["disks"][name]]
+        assert "volblocksize=16K" in opts and "primarycache=metadata" in opts and "-s" in opts
+    assert "primarycache=metadata" in host.props[rec["disks"]["root"]]
+
+
+def test_golden_not_16k_is_refused(life, host):
+    host.volblocksize[f"data/fc/golden/{GOLDEN}"] = "8192"
+    with pytest.raises(HostError) as e:
+        start(life)
+    assert e.value.code == "image-unavailable"
+    assert not any(c[:2] == ["zfs", "clone"] for c in host.calls)
+
+
+def test_missing_golden_is_refused(life, host):
+    with pytest.raises(HostError) as e:
+        start(life, golden="nope")
+    assert e.value.code == "image-unavailable"
+
+
+def test_drive_cache_modes_and_layout(life):
+    cfg = config_of(life, start(life))
+    drives = [(d["drive_id"], d["path_on_host"], d["cache_type"], d["is_root_device"]) for d in cfg["drives"]]
+    assert drives == [("rootfs", "/rootfs", "Writeback", True),
+                      ("session", "/session", "Writeback", False),
+                      ("scratch", "/scratch", "Unsafe", False)]
+
+
+def test_each_vm_gets_its_own_cid_socket_tap_and_network(life):
+    a, b = start(life), start(life, session="s-b", disk=DISK_B)
+    ca, cb = config_of(life, a), config_of(life, b)
+    assert ca["vsock"]["guest_cid"] != cb["vsock"]["guest_cid"]
+    assert ca["vsock"]["guest_cid"] >= 3 and ca["vsock"]["guest_cid"] != 3
+    assert a["vsock"] != b["vsock"] and a["tap"] != b["tap"]
+    assert {a["guest_ip"], a["host_ip"]}.isdisjoint({b["guest_ip"], b["host_ip"]})
+    assert ca["network-interfaces"][0]["guest_mac"] != cb["network-interfaces"][0]["guest_mac"]
+    assert f"ip={a['guest_ip']}::{a['host_ip']}:255.255.255.252:" in ca["boot-source"]["boot_args"]
+
+
+def test_slot_addressing_stays_in_session_net():
+    last = Slot(vmlife.MAX_SLOTS - 1)
+    assert last.guest_ip == "10.201.255.254" and last.host_ip == "10.201.255.253"
+    assert Slot(1).host_ip == "10.201.0.5" and Slot(1).guest_ip == "10.201.0.6"
+    assert len({Slot(n).mac for n in range(vmlife.MAX_SLOTS)}) == vmlife.MAX_SLOTS
+
+
+def test_firecracker_runs_in_a_host_systemd_unit_outside_the_container(life, host):
+    start(life, vcpu=4, mem_mib=4096)
+    runs = [c for c in host.calls if "systemd-run" in c]
+    assert len(runs) == 1
+    c = runs[0]
+    assert c[:len(HOST)] == HOST  # via PID 1's namespace: host systemd owns the process
+    assert c[c.index("--unit") + 1] == "fcs-0"
+    assert "cpu.max=400000 100000" in c
+    assert f"memory.max={(4096 + vmlife.MEM_OVERHEAD_MIB) * 1048576}" in c
+    assert c[c.index("--uid") + 1] == str(vmlife.UID_BASE)
+
+
+def test_stop_leaves_only_the_session_disk(life, host):
+    rec = start(life)
+    out = life.stop("s-a")
+    assert out["kept"] == rec["disks"]["session"]
+    assert rec["disks"]["session"] in host.datasets
+    assert rec["disks"]["root"] not in host.datasets and rec["disks"]["scratch"] not in host.datasets
+    assert not host.taps and not host.units
+    assert life.leftovers(Slot(0)) == [] and life.records() == [] and life.stray() == []
+
+
+def test_restart_reattaches_the_kept_session_disk_with_a_fresh_scratch(life, host):
+    start(life)
+    life.stop("s-a")
+    creates = len([c for c in host.calls if c[:2] == ["zfs", "create"] and DISK_A in c[-1]])
+    rec = start(life)
+    assert rec["disks"]["session"] in host.datasets
+    assert len([c for c in host.calls if c[:2] == ["zfs", "create"] and DISK_A in c[-1]]) == creates
+    assert rec["disks"]["scratch"] in host.datasets
+
+
+def test_start_is_idempotent_per_running_session(life, host):
+    a = start(life)
+    again = start(life)
+    assert again["already_running"] and again["vmid"] == a["vmid"]
+    assert len([c for c in host.calls if "systemd-run" in c]) == 1
+
+
+def test_a_dead_vm_is_cleared_before_a_new_start(life, host):
+    start(life)
+    host.units.clear()  # Firecracker exited on its own
+    rec = start(life)
+    assert "already_running" not in rec and "fcs-0" in host.units
+
+
+def test_session_disk_cannot_be_attached_twice(life):
+    start(life)
+    with pytest.raises(HostError) as e:
+        start(life, session="s-b", disk=DISK_A)
+    assert e.value.code == "session-disk-in-use"
+
+
+def test_slots_are_reused_after_stop(life):
+    start(life)
+    start(life, session="s-b", disk=DISK_B)
+    life.stop("s-a")
+    assert start(life, session="s-c", disk="0b0c6a52-6a0e-4f43-9c4f-2f0c1e9b0a03")["slot"] == 0
+
+
+def test_failed_start_cleans_up_but_keeps_session_disk(life, host):
+    host.fail_on = lambda a: a[:1] == ["ip"] and a[1:3] == ["addr", "add"]
+    with pytest.raises(HostError) as e:
+        start(life)
+    assert e.value.code == "start-failed"
+    assert f"data/fc/session/disk/{DISK_A}" in host.datasets
+    assert life.leftovers(Slot(0)) == [] and life.records() == []
+
+
+def test_no_start_without_isolation_rules(life, host):
+    host.rules_ok = False
+    with pytest.raises(HostError) as e:
+        start(life)
+    assert e.value.code == "network-rules-missing"
+    assert not host.taps and not any("systemd-run" in c for c in host.calls)
+
+
+@pytest.mark.parametrize("kw", [
+    {"session": "../x"}, {"session": "A"}, {"golden": "a/b"}, {"disk": "data/fc/x"},
+    {"disk": DISK_A.upper()}, {"vcpu": 0}, {"mem_mib": True}, {"scratch_gib": 0},
+])
+def test_bad_requests_are_refused_before_touching_the_host(life, host, kw):
+    with pytest.raises(HostError) as e:
+        start(life, **kw)
+    assert e.value.code == "bad-request" and host.calls == []
+
+
+def test_stop_unknown_session(life):
+    with pytest.raises(HostError) as e:
+        life.stop("nobody")
+    assert e.value.code == "no-such-session"
+
+
+def test_stray_reports_unaccounted_artifacts(life, host):
+    host.taps.add("fcs7")
+    host.units.add("fcs-7")
+    os.makedirs(os.path.join(life.jail_base, "firecracker", "fcs-7"))
+    host.datasets |= {"data/fc/session/run", "data/fc/session/run/fcs-7"}
+    assert sorted(life.stray()) == ["dataset data/fc/session/run/fcs-7", "jail fcs-7", "tap fcs7", "unit fcs-7.service"]

@@ -1,0 +1,123 @@
+#!/bin/bash
+# acceptance <golden>: work breakdown A3's acceptance on this host (run as root,
+# from an unpacked tree holding tools/fleet). <golden> must carry fc-guest-agent
+# (fc-exec reaches it). Builds the host-service image from this tree, runs it as
+# the root container, starts two session VMs and checks: three disks at 16K
+# with primarycache=metadata, explicit drive cache modes, a unique CID and
+# vsock socket per VM, Firecracker outside the container's cgroup and session;
+# that restarting and replacing the container leaves both VMs running; that the
+# guest reaches the internet but not the host, private networks, the tailnet or
+# the other VM; and that stop leaves nothing but the session disk. The test
+# session disks are destroyed at the end; the container stays up.
+set -uo pipefail
+GOLDEN=${1:?usage: acceptance <golden>}
+TREE=$(cd "$(dirname "$0")/../../.." && pwd)
+TAG=autonomy-hostsvc:${HOSTSVC_TAG:-$(cat "$TREE/.commit" 2>/dev/null || echo dev)}
+FCEXEC="python3 $TREE/tools/fleet/firecracker/bin/fc-exec"
+FAILS=0
+ok() { echo "PASS $*"; }
+bad() { echo "FAIL $*"; FAILS=$((FAILS + 1)); }
+check() { local what=$1; shift; if "$@" >/dev/null 2>&1; then ok "$what"; else bad "$what"; fi; }
+hs() { docker exec autonomy-hostsvc python3 -m tools.fleet.hostsvc "$@"; }
+js() { python3 -c "import json,sys; d=json.load(open(sys.argv[1])); print(eval(sys.argv[2]))" "$@"; }
+ready() { for _ in $(seq 1 60); do docker logs autonomy-hostsvc 2>&1 | grep -q 'hostsvc: ready' && return 0; sleep 0.5; done; return 1; }
+agent() { for _ in $(seq 1 300); do $FCEXEC "$1" --timeout 5 -- true >/dev/null 2>&1 && return 0; sleep 0.2; done; return 1; }
+T=$(mktemp -d)
+
+echo "== A3 acceptance on $(hostname) $(date -u +%FT%TZ) golden=$GOLDEN image=$TAG"
+tar -C "$TREE" -c tools/fleet | docker build -q -f tools/fleet/hostsvc/Dockerfile -t "$TAG" - >/dev/null || { echo "FAIL image build"; exit 1; }
+bash "$TREE/tools/fleet/hostsvc/run-container" "$TAG" >/dev/null
+check "host service container up (root, ready)" ready
+[ "$(docker inspect -f '{{.Config.User}}' autonomy-hostsvc)" = "" ] && ok "container runs as root" || bad "container user"
+
+DA=$(python3 -c 'import uuid;print(uuid.uuid4())'); DB=$(python3 -c 'import uuid;print(uuid.uuid4())')
+hs start --session acc-a --golden "$GOLDEN" --session-disk-id "$DA" --vcpu 2 --mem-mib 2048 --session-gib 4 --scratch-gib 8 > "$T/a.json"
+hs start --session acc-b --golden "$GOLDEN" --session-disk-id "$DB" --vcpu 2 --mem-mib 2048 --session-gib 4 --scratch-gib 8 > "$T/b.json"
+cat "$T/a.json" "$T/b.json"
+VA=$(js "$T/a.json" 'd["vmid"]'); VB=$(js "$T/b.json" 'd["vmid"]')
+check "guest agent of $VA answers over its vsock socket" agent "$VA"
+check "guest agent of $VB answers over its vsock socket" agent "$VB"
+
+echo "== identity, disks, cache"
+CA=$(js "/srv/jailer/firecracker/$VA/root/vm.json" 'd["vsock"]["guest_cid"]')
+CB=$(js "/srv/jailer/firecracker/$VB/root/vm.json" 'd["vsock"]["guest_cid"]')
+echo "cid $VA=$CA $VB=$CB"
+[ "$CA" != "$CB" ] && [ "$CA" != 3 ] && [ "$CB" != 3 ] && ok "unique CIDs ($CA, $CB)" || bad "unique CIDs"
+check "one vsock socket per VM ($VA)" test -S "/srv/jailer/firecracker/$VA/root/v.sock"
+check "one vsock socket per VM ($VB)" test -S "/srv/jailer/firecracker/$VB/root/v.sock"
+echo "drive cache: $(js "/srv/jailer/firecracker/$VA/root/vm.json" '[(x["drive_id"], x["cache_type"]) for x in d["drives"]]')"
+for k in root session scratch; do
+  ds=$(js "$T/a.json" "d['disks']['$k']")
+  zfs get -H -o property,value volblocksize,primarycache "$ds" | tr '\n' ' ' | sed "s#^#$k $ds: #"; echo
+  [ "$(zfs get -H -o value volblocksize "$ds")" = 16K ] && [ "$(zfs get -H -o value primarycache "$ds")" = metadata ] \
+    && ok "$k disk 16K, primarycache=metadata" || bad "$k disk properties"
+done
+echo "guest block devices: $($FCEXEC "$VA" -- sh -c 'cat /proc/partitions | awk "NR>2{print \$4}" | tr "\n" " "')"
+check "guest sees vda vdb vdc" sh -c "$FCEXEC $VA -- sh -c 'grep -q vdc /proc/partitions && grep -q vdb /proc/partitions'"
+
+echo "== Firecracker outside the container"
+PA=$(cat "/srv/jailer/firecracker/$VA/root/firecracker.pid"); PB=$(cat "/srv/jailer/firecracker/$VB/root/firecracker.pid")
+CID=$(docker inspect -f '{{.Id}}' autonomy-hostsvc); CPID=$(docker inspect -f '{{.State.Pid}}' autonomy-hostsvc)
+echo "firecracker $VA pid=$PA cgroup=$(cat /proc/$PA/cgroup) sid=$(ps -o sid= -p $PA | tr -d ' ')"
+echo "container pid=$CPID cgroup=$(cat /proc/$CPID/cgroup) sid=$(ps -o sid= -p $CPID | tr -d ' ')"
+! grep -q "$CID" "/proc/$PA/cgroup" && ok "Firecracker not in the container's cgroup" || bad "Firecracker in container cgroup"
+[ "$(ps -o sid= -p "$PA")" != "$(ps -o sid= -p "$CPID")" ] && [ "$(ps -o pgid= -p "$PA")" != "$(ps -o pgid= -p "$CPID")" ] \
+  && ok "Firecracker not in the container's session or process group" || bad "Firecracker shares session/pgid"
+
+echo "== restart the container with VMs running"
+docker restart autonomy-hostsvc >/dev/null; ready
+check "after docker restart: $VA pid $PA alive" kill -0 "$PA"
+check "after docker restart: $VB pid $PB alive" kill -0 "$PB"
+check "after docker restart: $VA agent answers" agent "$VA"
+bash "$TREE/tools/fleet/hostsvc/run-container" "$TAG" >/dev/null; ready
+check "after container replace: $VA pid $PA alive" kill -0 "$PA"
+check "after container replace: $VB agent answers" agent "$VB"
+docker logs autonomy-hostsvc 2>&1 | grep -E 'found|stray' | sed 's/^/  log: /'
+
+echo "== network probes from $VA ($(js "$T/a.json" 'd["guest_ip"]'))"
+HA=$(js "$T/a.json" 'd["host_ip"]'); GB=$(js "$T/b.json" 'd["guest_ip"]')
+TS=$(tailscale ip -4 2>/dev/null | head -1)
+SPECS="reach=1.1.1.1:443 reach=github.com:443 block=$HA:22 block=$HA:5000 block=$GB:22 block=$GB:8080"
+for a in $(ip -4 -o addr show | awk '$2 != "lo" {sub(/\/.*/, "", $4); print $4}'); do SPECS="$SPECS block=$a:22"; done
+SPECS="$SPECS block=$(ip route show default | awk '{print $3; exit}'):80 block=192.168.1.1:80 block=10.0.0.1:80"
+SPECS="$SPECS block=172.17.0.1:22 block=172.16.0.1:80 block=100.100.100.100:53 block=100.64.0.1:80"
+[ -n "$TS" ] && SPECS="$SPECS block=$TS:22"
+[ -n "${HOSTSVC_PUBLIC:-}" ] && SPECS="$SPECS block=$HOSTSVC_PUBLIC"
+PROBE='
+import socket, sys, time
+bad = 0
+for spec in sys.argv[1:]:
+    want, target = spec.split("=", 1); host, port = target.rsplit(":", 1)
+    t0 = time.time()
+    try:
+        socket.create_connection((host, int(port)), timeout=3).close(); r = "connected"
+    except ConnectionRefusedError: r = "refused"
+    except socket.timeout: r = "timeout"
+    except OSError as e: r = (e.strerror or str(e)).lower()
+    reached = r in ("connected", "refused")
+    good = reached == (want == "reach"); bad += not good
+    print(("PASS " if good else "FAIL ") + "probe %-5s %-24s %s (%d ms)" % (want, target, r, (time.time() - t0) * 1000), flush=True)
+sys.exit(1 if bad else 0)'
+$FCEXEC "$VA" --timeout 120 -- python3 -c "$PROBE" $SPECS | tee "$T/probe"
+FAILS=$((FAILS + $(grep -c '^FAIL' "$T/probe")))
+
+echo "== stop leaves only the session disk"
+hs stop --session acc-a; hs stop --session acc-b
+for f in a b; do
+  V=$(js "$T/$f.json" 'd["vmid"]'); P=$([ $f = a ] && echo $PA || echo $PB)
+  ! kill -0 "$P" 2>/dev/null && ok "$V Firecracker gone" || bad "$V Firecracker still running"
+  ! ip link show "$(js "$T/$f.json" 'd["tap"]')" >/dev/null 2>&1 && ok "$V tap gone" || bad "$V tap left"
+  [ ! -e "/srv/jailer/firecracker/$V" ] && ok "$V jail gone" || bad "$V jail left"
+  ! systemctl is-active --quiet "$V.service" && ok "$V unit gone" || bad "$V unit left"
+  ! zfs list -H "$(js "$T/$f.json" 'd["disks"]["root"]')" >/dev/null 2>&1 && ok "$V root clone gone" || bad "$V root clone left"
+  ! zfs list -H "$(js "$T/$f.json" 'd["disks"]["scratch"]')" >/dev/null 2>&1 && ok "$V scratch disk gone" || bad "$V scratch left"
+  zfs list -H "$(js "$T/$f.json" 'd["disks"]["session"]')" >/dev/null 2>&1 && ok "$V session disk kept" || bad "$V session disk lost"
+done
+S=$(hs stray); echo "stray: $S"
+[ "$(echo "$S" | python3 -c 'import json,sys;print(len(json.load(sys.stdin)["stray"]))')" = 0 ] && ok "nothing stray" || bad "stray artifacts"
+
+echo "== cleanup: destroy the test session disks"
+zfs destroy "data/fc/session/disk/$DA"; zfs destroy "data/fc/session/disk/$DB"
+rm -rf "$T"
+echo "== $( [ $FAILS = 0 ] && echo ALL PASS || echo "$FAILS FAILED" )"
+exit $(( FAILS > 0 ))
