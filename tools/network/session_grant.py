@@ -1,0 +1,172 @@
+"""The launch grant (design graph://11b8d0f1-4b0 §3.4, §10.4 Contract G;
+bead auto-is2mz): the record a member's dashboard signs to authorize one
+session on one host.
+
+It is signed by the dashboard's per-organization serving key and carries the
+certificate from the member's persona to that key, the chain runner-offer
+rows carry (org_session_runner). Canonical JSON, Ed25519, domain-separated
+with ``autonomy.network.session-grant.v1\\n``. The dashboard builds it
+(:func:`build`); the host service checks it on create and on every later
+request to that session (:func:`verify`).
+
+Milestone 1 settlements (§10.4): ``size`` is one of the two machine types;
+``network_profile`` is ``internet``; ``repos`` is empty (the repository
+arrives as a bundle in the launch bundle); there is no revocation yet
+(``grant-revoked`` arrives with ``POST /api/host/grants/revoke``).
+"""
+
+from __future__ import annotations
+
+import secrets
+import time
+import uuid
+from collections.abc import Callable
+from typing import Any
+
+from tools.network.idkit import DelegationCert, IdkitError, KeyPair, canonical_json
+from tools.network.idkit.keys import verify_signature
+from tools.network.idkit.verify import verify_chain
+
+DOMAIN = b"autonomy.network.session-grant.v1\n"
+VERSION = 1
+#: The certificate scope the serving key holds (the fleet:sync certificate
+#: the org channel already carries).
+SCOPE = "fleet:sync"
+#: §3.4: a grant lasts 24 hours; the dashboard renews it while connected.
+LIFETIME_S = 24 * 3600
+#: The machine types a host offers (R-SIZE, §10.2).
+MACHINE_TYPES = ({"vcpu": 16, "mem_mib": 16384}, {"vcpu": 32, "mem_mib": 32768})
+NETWORK_PROFILES = ("internet",)
+
+GRANT_INVALID = "grant-invalid"
+GRANT_EXPIRED = "grant-expired"
+
+_FIELDS = ("v", "grant_id", "session", "persona_pub", "org", "dashboard_machine_pub",
+           "host_machine_pub", "workspace", "image_digest", "size", "disk",
+           "network_profile", "repos", "resume_of", "not_before", "not_after",
+           "nonce", "cert_chain", "sig")
+
+
+class GrantRefused(Exception):
+    """A grant that does not authorize the request: ``code`` is the typed
+    refusal (``grant-invalid`` or ``grant-expired``)."""
+
+    def __init__(self, code: str, detail: str):
+        super().__init__(detail)
+        self.code = code
+        self.detail = detail
+
+
+def _signing_input(grant: dict[str, Any]) -> bytes:
+    return DOMAIN + canonical_json({k: v for k, v in grant.items() if k != "sig"})
+
+
+def build(serving_key: KeyPair, persona_cert: DelegationCert, *, session: str,
+          host_machine_pub: str, workspace: str, image_digest: str, size: dict,
+          disk: dict, network_profile: str = "internet", resume_of: str | None = None,
+          grant_id: str | None = None, now: int | None = None) -> dict[str, Any]:
+    """A grant for *session* on *host_machine_pub*, signed by *serving_key*
+    (this dashboard's serving key in the organization *persona_cert* is
+    for). Raises :class:`GrantRefused` on a shape the host would refuse."""
+    at = int(time.time() if now is None else now)
+    grant = {
+        "v": VERSION,
+        "grant_id": grant_id or str(uuid.uuid4()),
+        "session": session,
+        "persona_pub": str(persona_cert.subject.id),
+        "org": str(persona_cert.org),
+        "dashboard_machine_pub": serving_key.public_hex,
+        "host_machine_pub": host_machine_pub,
+        "workspace": workspace,
+        "image_digest": image_digest,
+        "size": {"vcpu": int(size["vcpu"]), "mem_mib": int(size["mem_mib"])},
+        "disk": {"session_gib": int(disk["session_gib"]),
+                 "session_disk_id": str(disk["session_disk_id"]),
+                 "scratch_gib": int(disk["scratch_gib"])},
+        "network_profile": network_profile,
+        "repos": [],
+        "resume_of": resume_of,
+        "not_before": at,
+        "not_after": at + LIFETIME_S,
+        "nonce": secrets.token_hex(16),
+        "cert_chain": [persona_cert.to_dict()],
+    }
+    _check_shape(grant, signed=False)
+    grant["sig"] = serving_key.sign_hex(_signing_input(grant))
+    return grant
+
+
+def _invalid(detail: str) -> GrantRefused:
+    return GrantRefused(GRANT_INVALID, detail)
+
+
+def _check_shape(grant: Any, *, signed: bool = True) -> None:
+    if not isinstance(grant, dict):
+        raise _invalid("a grant is an object")
+    wanted = set(_FIELDS) if signed else set(_FIELDS) - {"sig"}
+    if set(grant) != wanted:
+        raise _invalid(f"fields differ from v{VERSION}: "
+                       f"{sorted(set(grant) ^ wanted)}")
+    if grant["v"] != VERSION:
+        raise _invalid(f"version {grant['v']!r} is not {VERSION}")
+    for name in ("grant_id", "session", "persona_pub", "org", "dashboard_machine_pub",
+                 "host_machine_pub", "workspace", "image_digest", "nonce"):
+        if not isinstance(grant[name], str) or not grant[name]:
+            raise _invalid(f"{name} must be a non-empty string")
+    if grant["size"] not in MACHINE_TYPES:
+        raise _invalid(f"size {grant['size']!r} is not a machine type")
+    disk = grant["disk"]
+    if not isinstance(disk, dict) or set(disk) != {"session_gib", "session_disk_id", "scratch_gib"} \
+            or not all(isinstance(disk[k], int) and disk[k] > 0
+                       for k in ("session_gib", "scratch_gib")) \
+            or not isinstance(disk["session_disk_id"], str) or not disk["session_disk_id"]:
+        raise _invalid("disk must be {session_gib, session_disk_id, scratch_gib}")
+    if grant["network_profile"] not in NETWORK_PROFILES:
+        raise _invalid(f"network_profile {grant['network_profile']!r} is not offered")
+    if grant["repos"] != []:
+        raise _invalid("repos must be empty in milestone 1")
+    if grant["resume_of"] is not None and not isinstance(grant["resume_of"], str):
+        raise _invalid("resume_of must be a string or null")
+    if not all(isinstance(grant[k], int) for k in ("not_before", "not_after")) \
+            or grant["not_after"] <= grant["not_before"]:
+        raise _invalid("not_before and not_after must be integers, in order")
+    if not isinstance(grant["cert_chain"], list) or len(grant["cert_chain"]) != 1:
+        raise _invalid("cert_chain must hold the persona's certificate")
+    if signed and (not isinstance(grant["sig"], str) or not grant["sig"]):
+        raise _invalid("sig must be a non-empty string")
+
+
+def verify(grant: Any, *, host_machine_pub: str, check_expiry: bool,
+           is_member: Callable[[str, str], bool | None] | None = None,
+           now: int | None = None) -> dict[str, Any]:
+    """The grant, when it authorizes a request on the host
+    *host_machine_pub*; else raises :class:`GrantRefused`.
+
+    *check_expiry*: True for start and resume, which an expired grant may not
+    do; False for every other request to a running session (§3.4: expiry does
+    not stop a running VM). *is_member(org, persona_pub)*: the organization's
+    ledger answer (False refuses; None, unknown, does not)."""
+    _check_shape(grant)
+    at = int(time.time() if now is None else now)
+    if grant["host_machine_pub"] != host_machine_pub:
+        raise _invalid("the grant names another host")
+    try:
+        cert = DelegationCert.from_dict(grant["cert_chain"][0])
+    except (IdkitError, ValueError, TypeError, KeyError):
+        raise _invalid("the certificate does not parse") from None
+    if cert.subject.kind != "persona" or str(cert.subject.id) != grant["persona_pub"] \
+            or str(cert.org) != grant["org"]:
+        raise _invalid("the certificate is not the named persona's in the named organization")
+    try:
+        chain = verify_chain(cert, grant["persona_pub"], org=grant["org"], now=at,
+                             required_scope=SCOPE)
+        if chain.leaf_pub != grant["dashboard_machine_pub"]:
+            raise _invalid("the certificate ends at another key than the signer")
+        verify_signature(grant["dashboard_machine_pub"], grant["sig"], _signing_input(grant))
+    except IdkitError as exc:
+        raise _invalid(f"signature or certificate: {type(exc).__name__}") from None
+    if is_member is not None and is_member(grant["org"], grant["persona_pub"]) is False:
+        raise _invalid("the persona is not a member of the organization")
+    if check_expiry and not (grant["not_before"] <= at < grant["not_after"]):
+        raise GrantRefused(GRANT_EXPIRED, "the grant is outside its validity window")
+    return grant
