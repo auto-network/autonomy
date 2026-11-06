@@ -8,9 +8,9 @@ bytes)`` for :class:`~tools.network.storagekit.private_envelope.PoolReader`.
 
 Every row carries a deletion lock (§2(h)): :func:`deletion_lock` derives it
 from the roster key R_e of the row's epoch and the row's key, and
-:func:`delete_row` deletes a row by writing an
-``autonomy.org.private-deletion`` record signed with the row's deletion key,
-then removing the row. Any replica, member or not, applies a deletion only
+:func:`delete_row` deletes a row by storing an
+``autonomy.org.private-deletion`` record signed with the row's deletion key
+and removing the row, in one transaction. Any replica, member or not, applies a deletion only
 when the record verifies against the lock it stores (:func:`verifies`,
 :func:`verified_deletion`; ``tools.network.fleet_sync.materialize``).
 """
@@ -128,31 +128,16 @@ def append(org: str, sealed: bytes, *, roster_key: bytes) -> str:
 
 
 def delete_row(org: str, key: str, *, roster_key: bytes, genesis_id: str) -> str:
-    """Delete pool row *key* (registry ``group.delete_row``): write its
-    signed deletion record, then remove the row. The record is written
-    first, in its own transaction, so every replica receives it before the
-    row's removal from the same origin. Returns the record's key."""
+    """Delete pool row *key* (registry ``group.delete_row``): its signed
+    deletion record is stored and the row removed in one transaction
+    (``settings_ops.delete_locked_row``). Returns the record's key."""
     from tools.graph import settings_ops
 
     record = sign_deletion(roster_key, genesis_id, key)
     rkey = record_key(record["row"], record["sig"])
-    if record["sig"] not in _held_signatures(org, key):
-        # Ed25519 is deterministic: a repeated deletion signs the same record.
-        settings_ops.add_setting(
-            PRIVATE_DELETION_SET_ID, PRIVATE_DELETION_REVISION, rkey, record, org=org,
-        )
-    settings_ops.delete_locked_row(PRIVATE_ENVELOPE_SET_ID, key, org=org, genesis_id=genesis_id)
+    settings_ops.delete_locked_row(PRIVATE_ENVELOPE_SET_ID, key, rkey, record,
+                                   org=org, genesis_id=genesis_id)
     return rkey
-
-
-def _held_signatures(org: str, key: str) -> list[str]:
-    from tools.graph import settings_ops
-
-    db = settings_ops._open(org, for_read=True)
-    try:
-        return stored_records(db.conn, key)
-    finally:
-        db.close()
 
 
 def rows(conn: sqlite3.Connection) -> list:

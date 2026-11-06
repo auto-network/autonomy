@@ -318,21 +318,23 @@ def _assert_not_permanent(set_id: str, revision: int, action: str) -> None:
         )
 
 
-def delete_locked_row(set_id: str, key: str, *, org: "str | None | _CallerOrgSentinel",
-                      genesis_id: str) -> bool:
-    """Remove the row *key* of a set declaring ``append_only_log(deletion_lock=)``
-    when a deletion record this store holds verifies against the row's lock
-    (``del``) for the organization's genesis id *genesis_id* (the writer's
-    frontier; every receiver checks again against its own). Returns whether a row was
-    removed; raises PermanentSettingError when no record verifies. The
-    removal replicates as the row's tombstone, which every receiver applies
-    only after its own check (fleet_sync.materialize)."""
+def delete_locked_row(set_id: str, key: str, record_id: str, record: dict, *,
+                      org: "str | None | _CallerOrgSentinel", genesis_id: str) -> None:
+    """Delete the row *key* of a set declaring ``append_only_log(deletion_lock=)``
+    in ONE transaction with the deletion *record* that authorizes it: the
+    record is stored (under *record_id*) and the row removed together, so
+    every replica receives them as one transaction. Refused unless *record*
+    is a valid row of the declared records set (SchemaValidationError) and
+    its signature verifies (PermanentSettingError)
+    against the row's stored lock (``del``) for the organization's genesis id
+    *genesis_id* (the writer's frontier; every receiver checks again against
+    its own); LookupError when the row is not stored."""
     from tools.network.storagekit import private_pool
 
     org = _resolve_org_arg(org)
     db = _open(org)
-    snapshot = None
     try:
+        db.conn.execute("BEGIN IMMEDIATE")
         row = db.conn.execute(
             "SELECT id, schema_revision, publication_state, deprecated, payload "
             "FROM settings WHERE set_id = ? AND key = ? AND supersedes IS NULL "
@@ -340,22 +342,39 @@ def delete_locked_row(set_id: str, key: str, *, org: "str | None | _CallerOrgSen
             (set_id, key),
         ).fetchone()
         if row is None:
-            return False
-        if schemas.declared_deletion_lock(set_id, int(row["schema_revision"])) is None:
+            raise LookupError(f"no stored {set_id}/{key} row to delete")
+        records = schemas.declared_deletion_lock(set_id, int(row["schema_revision"]))
+        if records is None:
             raise PermanentSettingError(f"{set_id}#{row['schema_revision']} has no deletion lock")
+        revision = schemas.registered_schemas(records)[-1].schema_revision
+        schemas.validate_payload(records, revision, record)
+        schemas.validate_key(records, revision, record_id)
+        schemas.validate_keyed_payload(records, revision, record_id, record)
         lock = (json.loads(row["payload"]) or {}).get("del")
-        if not isinstance(lock, str) or not private_pool.verified_deletion(
-                db.conn, key, lock, genesis_id):
+        if record["row"] != key or not isinstance(lock, str) \
+                or not private_pool.verifies(lock, genesis_id, key, record["sig"]):
             raise PermanentSettingError(
-                f"{set_id}/{key}: no deletion record verifies against the row's lock")
-        snapshot = _make_snapshot(set_id, row["schema_revision"], key,
-                                  row["publication_state"], row["deprecated"])
+                f"{set_id}/{key}: the deletion record does not verify against the row's lock")
+        now = _now_iso()
+        db.conn.execute(
+            "INSERT INTO settings(id, set_id, schema_revision, key, payload, "
+            "publication_state, created_at, updated_at, expires_at) "
+            "VALUES(?,?,?,?,?,'raw',?,?,?)",
+            (str(uuid4()), records, revision, record_id, json.dumps(record), now, now,
+             schemas.cache_expires_at(records, revision, now)),
+        )
         db.conn.execute("DELETE FROM settings WHERE id = ?", (row["id"],))
         db.conn.commit()
+    except BaseException:
+        db.conn.rollback()
+        raise
     finally:
         db.close()
-    _call_emit_hook(operation="delete", snapshot=snapshot, org=org)
-    return True
+    _call_emit_hook(operation="write", org=org,
+                    snapshot=_make_snapshot(records, revision, record_id, "raw", False))
+    _call_emit_hook(operation="delete", org=org,
+                    snapshot=_make_snapshot(set_id, row["schema_revision"], key,
+                                            row["publication_state"], row["deprecated"]))
 
 
 class SettingsSignerRefused(PermissionError):

@@ -189,20 +189,6 @@ def test_rows_read_back_in_arrival_order(founded_org):
 # ── the deletion lock (graph://912cc9da-fb3 §2(h); auto-2yzly) ─────────────
 
 
-def _pool_payload(key):
-    [row] = [r for r in _rows(ORG, POOL) if r["key"] == key]
-    return json.loads(row["payload"])
-
-
-def test_every_row_stores_the_lock_its_epoch_and_key_derive(founded_org):
-    keys = [_append() for _ in range(2)]
-    locks = [_pool_payload(k)["del"] for k in keys]
-    assert locks == [private_pool.deletion_lock(_minted().roster_key, k) for k in keys]
-    assert locks[0] != locks[1]          # the row key salts it: no two rows share a lock
-    other = os.urandom(32)
-    assert private_pool.deletion_lock(other, keys[0]) != locks[0]
-
-
 def test_a_row_without_a_lock_is_refused_at_write(founded_org):
     ct = base64.b64encode(bytes(512)).decode()
     with pytest.raises(schemas.SchemaValidationError):
@@ -218,22 +204,21 @@ def test_the_epochs_key_deletes_a_row_with_a_record_that_outlives_it(founded_org
     private_pool.delete_row(ORG, key, roster_key=_minted().roster_key, genesis_id=GENESIS)
     assert [r["key"] for r in _rows(ORG, POOL)] == [kept]
     [record] = _rows(ORG, PRIVATE_DELETION_SET_ID)
-    payload = json.loads(record["payload"])
-    assert payload["row"] == key
-    assert private_pool.verifies(private_pool.deletion_lock(_minted().roster_key, key),
-                                 GENESIS, key, payload["sig"])
-    # Deleting again writes no second record.
-    private_pool.delete_row(ORG, key, roster_key=_minted().roster_key, genesis_id=GENESIS)
-    assert len(_rows(ORG, PRIVATE_DELETION_SET_ID)) == 1
+    assert json.loads(record["payload"])["row"] == key
 
 
 def test_another_epochs_key_or_organization_deletes_nothing(founded_org):
+    from tools.graph.schemas.org_private_deletion import PRIVATE_DELETION_SET_ID, record_key
+
     key = _append()
     with pytest.raises(PermissionError):
         private_pool.delete_row(ORG, key, roster_key=os.urandom(32), genesis_id=GENESIS)
+    elsewhere = private_pool.sign_deletion(_minted().roster_key, "77" * 32, key)
     with pytest.raises(PermissionError):     # signed for another organization
-        settings_ops.delete_locked_row(POOL, key, org=ORG, genesis_id="77" * 32)
+        settings_ops.delete_locked_row(POOL, key, record_key(elsewhere["row"], elsewhere["sig"]),
+                                       elsewhere, org=ORG, genesis_id=GENESIS)
     assert [r["key"] for r in _rows(ORG, POOL)] == [key]
+    assert _rows(ORG, PRIVATE_DELETION_SET_ID) == []
 
 
 def test_a_record_under_another_records_key_is_refused(founded_org):

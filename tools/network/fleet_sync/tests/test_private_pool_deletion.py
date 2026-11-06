@@ -4,10 +4,9 @@ PrivateSlotSync ``Deliver``).
 
 Between real stores through the real catalog and ``materialize``: a pool row
 without its lock is refused; a row's removal is applied only when a deletion
-record verifies against the lock the receiver stores; a removal that no
-record verifies yet waits and lands once it does; a record that arrives
-before its row makes the row's later arrival refused; and a copy of a
-deleted row is refused forever.
+record the receiver admits verifies against the lock the receiver stores; a
+record that arrives before its row makes the row's later arrival refused;
+and a copy of a deleted row is refused forever.
 """
 
 from __future__ import annotations
@@ -72,21 +71,19 @@ def _write_row(db, catalog, ts, roster_key, key=None, *, payload=None):
     return key
 
 
-def _write_record(db, catalog, ts, record):
-    with catalog.transaction(ts, f"record-{ts}"):
-        _insert(db.conn, RECORDS, RECORD_REV, record_key(record["row"], record["sig"]), record)
-
-
 def _remove_row(db, catalog, ts, key):
     with catalog.transaction(ts, f"remove-{ts}"):
         db.conn.execute("DELETE FROM settings WHERE set_id=? AND key=?", (POOL, key))
 
 
-def _delete(db, catalog, ts, roster_key, genesis, key):
-    """What private_pool.delete_row does on its writer: the record, then the
-    removal, each its own transaction."""
-    _write_record(db, catalog, ts, private_pool.sign_deletion(roster_key, genesis, key))
-    _remove_row(db, catalog, ts + 1, key)
+def _delete(db, catalog, ts, roster_key, genesis, key, *, record_key_=None, revision=RECORD_REV):
+    """What private_pool.delete_row does on its writer: the record stored and
+    the row removed in ONE transaction. *record_key_* and *revision* forge it."""
+    record = private_pool.sign_deletion(roster_key, genesis, key)
+    with catalog.transaction(ts, f"delete-{ts}"):
+        _insert(db.conn, RECORDS, revision,
+                record_key_ or record_key(record["row"], record["sig"]), record)
+        db.conn.execute("DELETE FROM settings WHERE set_id=? AND key=?", (POOL, key))
 
 
 def _pool(db):
@@ -125,39 +122,47 @@ def test_a_removal_no_record_verifies_deletes_nothing(org, forger):
     a_db, a, b_db, b, sim, roster = org
     key = _write_row(a_db, a, 100, roster)
     _exchange(a, A, b)
-    if forger == "another epoch":
-        _write_record(a_db, a, 200, private_pool.sign_deletion(os.urandom(32), sim.genesis_id, key))
-    elif forger == "another organization":
-        _write_record(a_db, a, 200, private_pool.sign_deletion(roster, "77" * 32, key))
-    _remove_row(a_db, a, 201, key)
+    if forger == "no record":
+        _remove_row(a_db, a, 200, key)
+    else:
+        signer = os.urandom(32) if forger == "another epoch" else roster
+        genesis = sim.genesis_id if forger == "another epoch" else "77" * 32
+        _delete(a_db, a, 200, signer, genesis, key)
     _exchange(a, A, b)
 
     assert _pool(b_db) == [key]
-    assert ("settings_deletion_pending", 0) in _quarantine(b_db)
+    assert ("settings_deletion_unverified", 0) in _quarantine(b_db)
 
 
-def test_a_waiting_removal_lands_once_its_record_arrives(org, tmp_path):
-    """B holds the row and receives a removal with no record yet (the record
-    travelled from another machine); the drain applies it once the record is
-    here and verifies against B's own lock."""
+@pytest.mark.parametrize("forgery", ["another key", "unknown revision"])
+def test_a_record_the_store_would_not_admit_deletes_nothing(org, forgery):
+    """A compromised peer sends a VALID signature for row s as a record under
+    a key that is not its digest, or at an unregistered revision, together
+    with s's removal, in one transaction: s stays."""
     a_db, a, b_db, b, sim, roster = org
-    c_db, c = _open(tmp_path / "c.db", C)
-    try:
-        _write_ledger(c_db, c, 12, sim)
-        key = _write_row(a_db, a, 100, roster)
-        _exchange(a, A, b)
-        _remove_row(a_db, a, 201, key)
-        _exchange(a, A, b)
-        assert _pool(b_db) == [key]
+    key = _write_row(a_db, a, 100, roster)
+    _exchange(a, A, b)
+    forged = {"record_key_": "bb" * 32} if forgery == "another key" else {"revision": 7}
+    _delete(a_db, a, 200, roster, sim.genesis_id, key, **forged)
+    _exchange(a, A, b)
 
-        _write_record(c_db, c, 300, private_pool.sign_deletion(roster, sim.genesis_id, key))
-        _exchange(c, C, b)
-        b.drain_pending_signatures()
+    assert _pool(b_db) == [key]
+    assert b_db.conn.execute("SELECT COUNT(*) FROM settings WHERE set_id=?",
+                             (RECORDS,)).fetchone()[0] == 0
+    assert ("settings_deletion_unverified", 0) in _quarantine(b_db)
 
-        assert _pool(b_db) == []
-        assert [r for r in _quarantine(b_db) if r[0] == "settings_deletion_pending"] == []
-    finally:
-        c_db.close()
+
+def test_a_row_arriving_beside_a_record_the_store_would_not_admit_lands(org):
+    a_db, a, b_db, b, sim, roster = org
+    key = private_pool.new_key()
+    record = private_pool.sign_deletion(roster, sim.genesis_id, key)
+    with a.transaction(100, "row-and-forgery-100"):
+        _insert(a_db.conn, POOL, REV, key,
+                {"ct": CT, "del": private_pool.deletion_lock(roster, key)})
+        _insert(a_db.conn, RECORDS, RECORD_REV, "bb" * 32, record)
+    _exchange(a, A, b)
+
+    assert _pool(b_db) == [key]
 
 
 def test_a_record_that_arrives_before_its_row_refuses_the_row(org, tmp_path):

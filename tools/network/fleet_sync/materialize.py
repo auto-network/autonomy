@@ -307,23 +307,38 @@ def _tombstones_permanent_row(conn: sqlite3.Connection, mutation: Mutation) -> b
     return False
 
 
-def _batch_records(mutations: Iterable[Mutation]) -> dict[tuple[str, str], list[str]]:
+def _batch_records(conn: sqlite3.Connection, mutations: Iterable[Mutation],
+                   genesis: str | None) -> dict[tuple[str, str], list[str]]:
     """``{(records set id, row key): [sig, ...]}`` of the deletion records
     arriving in this batch: a tombstone is judged before the writes of its
-    batch apply, so the records it travels with are read here."""
+    batch apply, so the records it travels with are read here. A record
+    counts only if this batch will store it: it passes exactly the checks
+    that admit an unsigned sealed row (:func:`_admits_sealed`)."""
     out: dict[tuple[str, str], list[str]] = {}
     for mutation in mutations:
         if mutation.tombstone:
             continue
-        row = dict(mutation.values)
-        try:
-            payload = json.loads(str(row.get("payload") or "null"))
-        except ValueError:
+        row = _row(mutation)
+        if not _admits_sealed(conn, row, genesis):
             continue
+        payload = json.loads(str(row["payload"]))
         if isinstance(payload, dict) and isinstance(payload.get("row"), str) \
                 and isinstance(payload.get("sig"), str):
-            out.setdefault((str(row.get("set_id")), payload["row"]), []).append(payload["sig"])
+            out.setdefault((str(row["set_id"]), payload["row"]), []).append(payload["sig"])
     return out
+
+
+def _admits_sealed(conn: sqlite3.Connection, row: dict[str, object],
+                   genesis: str | None) -> bool:
+    """Whether materialize stores *row* as an unsigned sealed row: no
+    signature, a registered ``@signer("sealed")`` revision, no layer, not
+    deprecated where permanent, and a payload and key its schema admits."""
+    return (
+        row.get("signature") is None and _declared_sealed(row)
+        and not (row.get("supersedes") or row.get("excludes"))
+        and not (row.get("deprecated") and _declared_permanent(row))
+        and _sealed_row_verdict(conn, row, genesis, {}) is None
+    )
 
 
 def _locked_tombstone_verdict(conn: sqlite3.Connection, mutation: Mutation,
@@ -334,8 +349,8 @@ def _locked_tombstone_verdict(conn: sqlite3.Connection, mutation: Mutation,
     A row of a set declaring ``append_only_log(deletion_lock=)`` is deleted
     only when a deletion record held here, or arriving with the tombstone,
     verifies against the lock the STORED row carries. A tombstone for such a
-    row not stored here is refused as pending: applying it would install a
-    winner at the row's address that no one has shown to be authorized."""
+    row not stored here is refused: applying it would install a winner at the
+    row's address that no one has shown to be authorized."""
     from tools.graph import schemas
     from tools.network.storagekit import private_pool
 
@@ -347,7 +362,7 @@ def _locked_tombstone_verdict(conn: sqlite3.Connection, mutation: Mutation,
     if not stored:
         if str(address[4]) == "base" and schemas.declared_deletion_lock(
                 str(address[0]), int(address[1])) is not None:
-            return DELETION_PENDING_REASON
+            return DELETION_UNVERIFIED_REASON
         return None
     for set_id, revision, key, payload in stored:
         records = schemas.declared_deletion_lock(str(set_id), int(revision))
@@ -357,7 +372,7 @@ def _locked_tombstone_verdict(conn: sqlite3.Connection, mutation: Mutation,
         if not isinstance(lock, str) or not private_pool.verified_deletion(
                 conn, str(key), lock, genesis,
                 extra=tuple(batch.get((records, str(key)), ()))):
-            return DELETION_PENDING_REASON
+            return DELETION_UNVERIFIED_REASON
     return None
 
 
@@ -803,12 +818,13 @@ PRIVATE_GROUP_CHARTER_REASON = "ledger_private_group_charter"
 ENVELOPE_UNREADABLE_REASON = "settings_envelope_unreadable"
 #: A tombstone for a row whose set declares a deletion lock
 #: (``append_only_log(deletion_lock=)``: the private-group pool) that no
-#: deletion record held here verifies yet -- its row or its record has not
-#: arrived. Drainable: once both are here and the record verifies against the
-#: row's own lock, the drain applies it (graph://912cc9da-fb3 §2(h); TLA+
-#: PrivateSlotSync, a tombstone held until its row arrives). Never a catalog
-#: winner while refused, so it can block no row it cannot delete.
-DELETION_PENDING_REASON = "settings_deletion_pending"
+#: admitted deletion record verifies against the row this store holds, or for
+#: such a row this store does not hold. A writer stores the record and removes
+#: the row in ONE transaction, so an authorized removal always arrives with
+#: its record; when the row is not here yet, the record is stored and refuses
+#: the row on arrival (ROW_DELETED_REASON). Final: never a catalog winner, so
+#: it can block no row it could not delete (graph://912cc9da-fb3 §2(h)).
+DELETION_UNVERIFIED_REASON = "settings_deletion_unverified"
 #: An arriving row of a deletion-locked set for which a deletion record held
 #: here verifies against the arriving row's own lock: the row was deleted, and
 #: a later copy is refused forever (TLA+ PrivateSlotSync NoResurrection).
@@ -1117,7 +1133,7 @@ def materialize(
                     not (table == "settings" and m.address and m.address[0] == LEDGER_EVENT_SET_ID),
                 ),
             )
-            records = _batch_records(table_mutations) if table == "settings" else {}
+            records = _batch_records(conn, table_mutations, genesis) if table == "settings" else {}
             for mutation in ordered:
                 if mutation.tombstone:
                     if table == "settings":

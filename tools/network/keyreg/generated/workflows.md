@@ -1114,7 +1114,7 @@ Step 5 of the mechanism: deleting a private group is deleting every row of it. A
 
 **Crib:** §3, §7
 
-Operator's mechanism (2026-11-03). The record is a row of autonomy.org.private-deletion written before the row's removal; every receiver applies the removal only when a record verifies against the lock its stored row carries (fleet_sync.materialize _locked_tombstone_verdict), refuses a later copy of a row a record verifies against (_sealed_row_verdict), and holds a tombstone whose row or record has not arrived (settings_deletion_pending, drained). A superseded row is deleted by its superseding writer at once; its group.content entry stays as a deletion marker (graph://cf0d6b23-7ee). A tombstone that arrives before its row is held and verified when the row arrives; a row whose tombstone a machine verified is refused (TLA+ PrivateSlotSync).
+Operator's mechanism (2026-11-03). The record is a row of autonomy.org.private-deletion, stored in the same transaction that removes the row; every receiver applies the removal only when a record it admits verifies against the lock its stored row carries (fleet_sync.materialize _locked_tombstone_verdict), and refuses a later copy of a row a held record verifies against (_sealed_row_verdict), so a record that arrives before its row deletes it on arrival. A superseded row is deleted by its superseding writer at once; its group.content entry stays as a deletion marker (graph://cf0d6b23-7ee). A tombstone that arrives before its row is held and verified when the row arrives; a row whose tombstone a machine verified is refused (TLA+ PrivateSlotSync).
 
 <a id="workflow-group-remove"></a>
 ## group.remove
