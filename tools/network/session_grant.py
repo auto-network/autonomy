@@ -9,7 +9,9 @@ with ``autonomy.network.session-grant.v1\\n``. The dashboard builds it
 (:func:`build`); the host service checks it on create and on every later
 request to that session (:func:`verify`).
 
-Milestone 1 settlements (§10.4): ``size`` is one of the two machine types;
+Milestone 1 settlements (§10.4): ``image`` is the workspace's image
+reference, which the host maps to its golden disk; ``size`` is one of the
+two machine types;
 ``network_profile`` is ``internet``; ``repos`` is empty (the repository
 arrives as a bundle in the launch bundle); there is no revocation yet
 (``grant-revoked`` arrives with ``POST /api/host/grants/revoke``).
@@ -42,7 +44,7 @@ GRANT_INVALID = "grant-invalid"
 GRANT_EXPIRED = "grant-expired"
 
 _FIELDS = ("v", "grant_id", "session", "persona_pub", "org", "dashboard_machine_pub",
-           "host_machine_pub", "workspace", "image_digest", "size", "disk",
+           "host_machine_pub", "workspace", "image", "size", "disk",
            "network_profile", "repos", "resume_of", "not_before", "not_after",
            "nonce", "cert_chain", "sig")
 
@@ -62,7 +64,7 @@ def _signing_input(grant: dict[str, Any]) -> bytes:
 
 
 def build(serving_key: KeyPair, persona_cert: DelegationCert, *, session: str,
-          host_machine_pub: str, workspace: str, image_digest: str, size: dict,
+          host_machine_pub: str, workspace: str, image: str, size: dict,
           disk: dict, network_profile: str = "internet", resume_of: str | None = None,
           grant_id: str | None = None, now: int | None = None) -> dict[str, Any]:
     """A grant for *session* on *host_machine_pub*, signed by *serving_key*
@@ -78,7 +80,7 @@ def build(serving_key: KeyPair, persona_cert: DelegationCert, *, session: str,
         "dashboard_machine_pub": serving_key.public_hex,
         "host_machine_pub": host_machine_pub,
         "workspace": workspace,
-        "image_digest": image_digest,
+        "image": image,
         "size": {"vcpu": int(size["vcpu"]), "mem_mib": int(size["mem_mib"])},
         "disk": {"session_gib": int(disk["session_gib"]),
                  "session_disk_id": str(disk["session_disk_id"]),
@@ -110,7 +112,7 @@ def _check_shape(grant: Any, *, signed: bool = True) -> None:
     if grant["v"] != VERSION:
         raise _invalid(f"version {grant['v']!r} is not {VERSION}")
     for name in ("grant_id", "session", "persona_pub", "org", "dashboard_machine_pub",
-                 "host_machine_pub", "workspace", "image_digest", "nonce"):
+                 "host_machine_pub", "workspace", "image", "nonce"):
         if not isinstance(grant[name], str) or not grant[name]:
             raise _invalid(f"{name} must be a non-empty string")
     if grant["size"] not in MACHINE_TYPES:

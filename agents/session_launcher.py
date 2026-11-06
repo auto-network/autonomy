@@ -2531,9 +2531,10 @@ class LaunchPreparation:
     #: The harness argv the image's entrypoint execs.
     command: list
     startup_script: Any
-    #: Names of the workspace env bindings that are ``credential:`` sources,
-    #: resolved here or not. A container takes their values as env vars; a
-    #: microVM receives each sealed as ``env.<NAME>`` in /run/secrets.
+    #: Names of the workspace's ``credential:`` env bindings that RESOLVED
+    #: here: exactly the ones a container carries as env vars (an unresolved
+    #: one is dropped, as the container launch drops it). A microVM receives
+    #: each sealed as ``env.<NAME>`` in /run/secrets, and waits for no other.
     credential_env: list = field(default_factory=list)
 
 
@@ -3140,10 +3141,7 @@ def prepare_launch(
         from_dashboard=from_dashboard, vault_payloads=vault_payloads,
         vault_dests=vault_dests, vault_entrypoint=vault_entrypoint, env=env,
         command=command, startup_script=startup_script,
-        credential_env=[
-            k for k, v in (extra_env or {}).items()
-            if isinstance(v, str)
-            and getattr(parse_workspace_env_source(v), "kind", None) == "credential"],
+        credential_env=[k for k, _value, secret in env if secret],
     )
 
 

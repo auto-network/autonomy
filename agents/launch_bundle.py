@@ -84,7 +84,8 @@ def launch_env(prep, *, session_type: str, name: str, graph_tags=None) -> dict[s
     return env
 
 
-def launch_json(prep, *, session_type: str, name: str, graph_tags=None) -> dict:
+def launch_json(prep, *, session_type: str, name: str, graph_tags=None,
+                repos=None) -> dict:
     """``/.autonomy/launch.json``: ``{v, harness: {argv, env}, setup: {argv,
     env}, working_dir}``. The harness argv is the one the container's
     entrypoint execs, behind the same sign-in wait (the sign-ins arrive in
@@ -102,8 +103,13 @@ def launch_json(prep, *, session_type: str, name: str, graph_tags=None) -> dict:
     argv = [*signin_argv_prefix(awaited, prep.vault_dests), *prep.command]
     setup = ({"argv": ["/startup.sh"], "env": env} if prep.startup_script is not None
              else {"argv": [], "env": env})
-    return {"v": 1, "harness": {"argv": argv, "env": env}, "setup": setup,
-            "working_dir": prep.working_dir}
+    doc = {"v": 1, "harness": {"argv": argv, "env": env}, "setup": setup,
+           "working_dir": prep.working_dir}
+    if repos is not None:
+        # The repositories the bundle carries (E1), as the hook described
+        # them: the guest clones each at its mount.
+        doc["repos"] = repos
+    return doc
 
 
 def _add(tar: tarfile.TarFile, path: str, data: bytes, mode: int) -> None:
@@ -117,15 +123,18 @@ def build(prep, *, session_type: str, name: str, graph_tags=None,
           add_repository=None) -> tuple[bytes, str]:
     """The launch bundle for *prep* and its SHA-256 (hex).
 
-    *add_repository*: ``add_repository(tar)``, called while the tar is open,
-    to add the repository's git bundle (E1's hook)."""
+    *add_repository*: ``add_repository(tar) -> {"repos": [...]}``, called
+    while the tar is open, to add the repositories' git bundles (E1's hook);
+    its ``repos`` list goes into launch.json as it is."""
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w", format=tarfile.PAX_FORMAT) as tar:
         for dest, source in sorted(bundle_files(prep).items()):
             _add(tar, dest, source.read_bytes(), source.stat().st_mode & 0o777)
+        repos = None
         if add_repository is not None:
-            add_repository(tar)
-        doc = launch_json(prep, session_type=session_type, name=name, graph_tags=graph_tags)
+            repos = (add_repository(tar) or {}).get("repos")
+        doc = launch_json(prep, session_type=session_type, name=name, graph_tags=graph_tags,
+                          repos=repos)
         _add(tar, LAUNCH_JSON, (json.dumps(doc, indent=2, sort_keys=True) + "\n").encode(), 0o644)
     data = buffer.getvalue()
     return data, hashlib.sha256(data).hexdigest()

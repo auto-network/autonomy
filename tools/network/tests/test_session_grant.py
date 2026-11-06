@@ -36,7 +36,7 @@ def _grant(keys, **kw):
     persona, serving = keys
     cert = kw.pop("cert", None) or _cert(persona, serving)
     fields = {"session": "auto-1106-200000", "host_machine_pub": HOST,
-              "workspace": "autonomy-developer", "image_digest": "sha256:" + "0" * 64,
+              "workspace": "autonomy-developer", "image": "autonomy/autonomy-developer",
               "size": SIZE, "disk": DISK, **kw}
     return sg.build(serving, cert, **fields)
 
@@ -80,12 +80,12 @@ def test_a_grant_signed_by_a_key_the_certificate_does_not_name_is_refused(keys):
     # The persona's certificate, but signed by another key claiming to be the
     # dashboard: the chain ends at the serving key, not the forger.
     grant = sg.build(forger, _cert(persona, serving), session="s", host_machine_pub=HOST,
-                     workspace="w", image_digest="sha256:x", size=SIZE, disk=DISK)
+                     workspace="w", image="w/img", size=SIZE, disk=DISK)
     assert _refusal(grant) == sg.GRANT_INVALID
     # A certificate the forger made for itself, from a key that is not a
     # persona of the organization's ledger, fails membership.
     self_signed = sg.build(forger, _cert(forger, forger), session="s", host_machine_pub=HOST,
-                           workspace="w", image_digest="sha256:x", size=SIZE, disk=DISK)
+                           workspace="w", image="w/img", size=SIZE, disk=DISK)
     assert _refusal(self_signed, is_member=lambda org, p: p == persona.public_hex) == sg.GRANT_INVALID
     assert sg.verify(_grant(keys), host_machine_pub=HOST, check_expiry=True,
                      is_member=lambda org, p: p == persona.public_hex)
@@ -107,7 +107,7 @@ def test_expiry_refuses_start_but_not_a_running_session(keys):
     then = int(time.time()) - sg.LIFETIME_S - 60
     persona, serving = keys
     grant = sg.build(serving, _cert(persona, serving, now=then), session="s",
-                     host_machine_pub=HOST, workspace="w", image_digest="sha256:x",
+                     host_machine_pub=HOST, workspace="w", image="w/img",
                      size=SIZE, disk=DISK, now=then)
     assert _refusal(grant) == sg.GRANT_EXPIRED
     # Every later request to a running VM: expiry does not stop it (§3.4).

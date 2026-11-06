@@ -44,6 +44,7 @@ SCRATCH_GIB = 64
 LOST_REPLY = ("reply-timeout", "handshake-timeout", "reply-lost")
 
 NOT_SERVING = "org-not-serving"
+REPO_REFUSED = "repo-bundle-refused"
 UNKNOWN_PROJECT = "unknown-project"
 LAUNCH_REFUSED = "launch-refused"
 
@@ -84,14 +85,30 @@ def _run_dir(name: str):
     return path
 
 
-def _add_repository(project: str):
+class RepoRefused(Exception):
+    """The workspace's repositories could not be bundled (E1): a refusal of
+    the launch itself, made before any host is tried."""
+
+
+def _add_repository(project: str, *, session: str, org: str | None):
     """E1's hook (lane 4, ``microvm_launch_repo.add_base_bundle``), or None
-    until it lands."""
+    until it lands. Its refusals become :class:`RepoRefused`."""
     try:
         from tools.dashboard import microvm_launch_repo
     except ImportError:
         return None
-    return lambda tar: microvm_launch_repo.add_base_bundle(tar, project)
+
+    def add(tar):
+        try:
+            return microvm_launch_repo.add_base_bundle(tar, project, session=session, org=org)
+        except KeyError as exc:
+            raise RepoRefused(f"unknown workspace {exc}") from exc
+        except Exception as exc:
+            if type(exc).__name__ == "RepoBundleError":
+                raise RepoRefused(str(exc)) from exc
+            raise
+
+    return add
 
 
 def build_bundle(proj, launch: dict, choice: dict, where: dict):
@@ -140,12 +157,14 @@ def build_bundle(proj, launch: dict, choice: dict, where: dict):
         raise RuntimeError(f"the launch of {proj.id} could not be prepared")
     data, sha = launch_bundle.build(prep, session_type="terminal", name=name,
                                     graph_tags=meta.get("graph_tags"),
-                                    add_repository=_add_repository(proj.id))
+                                    add_repository=_add_repository(
+                                        proj.id, session=name, org=proj.graph_project))
     return data, sha, prep
 
 
 async def _record(name: str, proj, harness: str, choice: dict, where: dict,
-                  host_machine_pub: str, grant: dict, operation_id: str) -> None:
+                  host_machine_pub: str, grant: dict, operation_id: str,
+                  credential_env: list) -> None:
     from tools.dashboard import server
     from tools.dashboard.dao import dashboard_db
 
@@ -154,8 +173,11 @@ async def _record(name: str, proj, harness: str, choice: dict, where: dict,
     await asyncio.to_thread(
         dashboard_db.set_launch_provenance, name, launched_by="local",
         home_machine=where["home_machine_pub"], launch_op_id=operation_id)
-    if choice.get("selection"):
-        await asyncio.to_thread(dashboard_db.set_account_selection, name, choice["selection"])
+    # The selection also names the credential env bindings that resolved at
+    # preparation: exactly the env.<NAME> files the VM waits for, which D4
+    # delivers sealed at guest.ready without deciding the set again.
+    selection = {**(choice.get("selection") or {}), "credential_env": list(credential_env)}
+    await asyncio.to_thread(dashboard_db.set_account_selection, name, selection)
     await asyncio.to_thread(
         dashboard_db.set_session_placement, name, backend=dashboard_db.BACKEND_MICROVM,
         host=where["machine"], host_machine_pub=host_machine_pub,
@@ -196,11 +218,13 @@ async def launch_on_host(request, launch: dict, host_machine_pub: str, size: dic
         bundle, sha, prep = await asyncio.to_thread(build_bundle, proj, launch, choice, where)
         grant = session_grant.build(
             channel.machine_key, channel.persona_cert, session=name,
-            host_machine_pub=host_machine_pub, workspace=proj.id, image_digest=proj.image,
+            host_machine_pub=host_machine_pub, workspace=proj.id, image=proj.image,
             size=size, disk={"session_gib": SESSION_GIB, "session_disk_id": str(uuid.uuid4()),
                              "scratch_gib": SCRATCH_GIB})
     except session_grant.GrantRefused as exc:
         return _refused(400, exc.code, exc.detail)
+    except RepoRefused as exc:
+        return _refused(409, REPO_REFUSED, str(exc))
     except Exception as exc:
         logger.warning("microvm launch %s: not prepared", name, exc_info=True)
         return _refused(500, LAUNCH_REFUSED, str(exc) or type(exc).__name__)
@@ -212,7 +236,8 @@ async def launch_on_host(request, launch: dict, host_machine_pub: str, size: dic
     # the relay accepts only the grant the record holds. A host that then
     # refuses leaves a placement no VM holds; the next host's attempt
     # overwrites it, and a launch no host takes is failed by the caller.
-    await _record(name, proj, harness, choice, where, host_machine_pub, grant, operation_id)
+    await _record(name, proj, harness, choice, where, host_machine_pub, grant, operation_id,
+                  prep.credential_env if prep is not None else [])
     target = (remote_api.FLEET, host_machine_pub)
     started = time.monotonic()
     status, data, record = await remote_api.call_json(target, "POST", "/api/session/create", body)

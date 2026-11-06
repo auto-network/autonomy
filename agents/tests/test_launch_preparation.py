@@ -216,3 +216,51 @@ def test_the_bundle_carries_no_secret_and_names_the_commands(case, pinned, monke
     assert doc["harness"]["argv"][-len(prep.command):] == prep.command
     container = _golden()[case]["argv"]
     assert container[-len(prep.command):] == prep.command
+
+
+def test_only_a_resolved_credential_binding_is_awaited(pinned, monkeypatch):
+    """The VM waits for exactly the env.<NAME> files the container would
+    have carried as env vars: an unresolved binding is dropped by both."""
+    monkeypatch.setattr(session_launcher, "_resolve_credential",
+                        lambda key, group_id=None: None if key == "autonomy:cold.key"
+                        else f"resolved-{key}")
+    tmp, primer, startup = pinned
+    prep = session_launcher.prepare_launch(
+        session_type="container", name="auto-1106-cold", prompt=None, detach=True,
+        image="autonomy/autonomy-developer", metadata={"org": "autonomy"},
+        output_dir=str(tmp / "vm-cold"), global_claude_md=primer, startup_script=startup,
+        extra_env={"SECRET": "credential:autonomy:test.key",
+                   "COLD": "credential:autonomy:cold.key", "LITERAL": "plain"},
+        harness="claude")
+    assert prep.credential_env == ["SECRET"]
+    from agents import launch_bundle
+
+    argv = " ".join(launch_bundle.launch_json(prep, session_type="container",
+                                              name="auto-1106-cold")["harness"]["argv"])
+    assert "env.SECRET" in argv and "env.COLD" not in argv
+
+
+def test_the_repositories_the_hook_adds_are_named_in_launch_json(pinned, monkeypatch):
+    import io
+    import tarfile
+
+    from agents import launch_bundle
+
+    tmp, primer, startup = pinned
+    prep = session_launcher.prepare_launch(
+        session_type="container", name="auto-1106-repo", prompt=None, detach=True,
+        image="autonomy/autonomy-developer", metadata={"org": "autonomy"},
+        output_dir=str(tmp / "vm-repo"), global_claude_md=primer, harness="claude")
+    repos = [{"mount": "/workspace/repo", "writable": True, "path": "repos/repo.bundle",
+              "sha256": "ab", "size": 4, "ref": "master", "base_commit": "c0",
+              "session_branch": "session/auto-1106-repo"}]
+
+    def add(tar):
+        launch_bundle._add(tar, "repos/repo.bundle", b"pack", 0o644)
+        return {"repos": repos}
+
+    data, _ = launch_bundle.build(prep, session_type="container", name="auto-1106-repo",
+                                  add_repository=add)
+    tar = tarfile.open(fileobj=io.BytesIO(data))
+    assert tar.extractfile("repos/repo.bundle").read() == b"pack"
+    assert json.loads(tar.extractfile(".autonomy/launch.json").read())["repos"] == repos

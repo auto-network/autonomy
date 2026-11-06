@@ -54,7 +54,8 @@ def env(tmp_path, monkeypatch):
     def build_bundle(proj_, launch, choice, where):
         built.update(launch=launch, choice=choice, where=where)
         data = b"bundle-for-" + launch["session"].encode()
-        return data, hashlib.sha256(data).hexdigest(), None
+        return data, hashlib.sha256(data).hexdigest(), SimpleNamespace(
+            credential_env=["OPENROUTER_API_KEY"])
 
     monkeypatch.setattr(microvm_launch, "build_bundle", build_bundle)
 
@@ -98,6 +99,12 @@ def test_a_launch_sends_a_grant_for_that_host_and_records_the_placement(env):
     assert call["recorded"]["grant_id"] == grant["grant_id"]
     row = env.db.get_session_by_grant(grant["grant_id"])
     assert (row["tmux_name"], row["backend"], row["host_machine_pub"]) == (SESSION, "microvm", HOST)
+    # The selection carries the resolved credential env names for D4.
+    import json
+
+    stored = json.loads(env.db.get_session(SESSION)["account_selection"])
+    assert stored == {"account_id": "acct-1", "method": "test",
+                      "credential_env": ["OPENROUTER_API_KEY"]}
     # The sign-ins were chosen, never opened, and named to the bundle.
     assert env.built["choice"] == {"account_id": "acct-1", "signins": ["claude.json"],
                                    "selection": {"account_id": "acct-1", "method": "test"}}
@@ -214,3 +221,34 @@ def test_the_bundle_is_the_workspace_launch_prepared_for_the_host(tmp_path, monk
     # The session's run directory here (its transcript copy) is the one
     # prepared, and a second attempt on another host reuses it.
     assert prep.run_dir == microvm_launch._run_dir(SESSION)
+
+
+def test_a_repository_that_cannot_be_bundled_refuses_before_any_call(env, monkeypatch):
+    def build_bundle(proj_, launch, choice, where):
+        raise microvm_launch.RepoRefused("base branch master not found")
+
+    monkeypatch.setattr(microvm_launch, "build_bundle", build_bundle)
+    status, data, _ = _launch()
+    assert (status, data["refusal"]) == (409, microvm_launch.REPO_REFUSED)
+    assert env.calls == []
+    # Nothing was recorded either: no host was tried.
+    assert env.db.get_session_placement(SESSION) is None
+
+
+def test_the_hook_s_refusals_become_a_repository_refusal(monkeypatch):
+    import sys
+    import types
+
+    class RepoBundleError(Exception):
+        pass
+
+    def add_base_bundle(tar, project, *, session, org=None):
+        if project == "missing":
+            raise KeyError(project)
+        raise RepoBundleError("no such branch")
+
+    monkeypatch.setitem(sys.modules, "tools.dashboard.microvm_launch_repo",
+                        types.SimpleNamespace(add_base_bundle=add_base_bundle))
+    for project in ("missing", "autonomy-developer"):
+        with pytest.raises(microvm_launch.RepoRefused):
+            microvm_launch._add_repository(project, session=SESSION, org="autonomy")(None)
