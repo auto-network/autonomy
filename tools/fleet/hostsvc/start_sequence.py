@@ -6,7 +6,8 @@ auto-is2mz, C1's host side):
    ``/workspace/output/.uploads/launch-bundle.tar``;
 2. ``bundle.apply {path, sha256}``: the guest checks the hash and untars it;
 3. ``setup.run`` with ``launch.json``'s setup (when it names one);
-4. ``harness.start`` with ``launch.json``'s harness.
+4. ``harness.start`` with ``launch.json``'s harness;
+both in ``launch.json``'s ``working_dir`` (``cwd``, note v14).
 
 Nothing waits for secrets: Home delivers them on guest.ready in parallel, and
 the harness argv's prefix waits for its /run/secrets files exactly as in a
@@ -104,13 +105,17 @@ class StartSequence:
         self.guests.request(session, "bundle.apply",
                             {"path": self.guest_bundle, "sha256": record["bundle_sha256"]},
                             timeout=APPLY_TIMEOUT_S)
+        # Both run in launch.json's working_dir (note v14 §10.3), as the
+        # container's -w puts them.
+        cwd = {"cwd": doc["working_dir"]} if doc.get("working_dir") else {}
         setup = doc.get("setup") or {}
         if setup.get("argv"):
             self.guests.request(session, "setup.run",
-                                {"argv": setup["argv"], "env": setup.get("env") or {}})
+                                {"argv": setup["argv"], "env": setup.get("env") or {}, **cwd})
         harness = doc.get("harness") or {}
         self.guests.request(session, "harness.start",
-                            {"argv": harness.get("argv") or [], "env": harness.get("env") or {}})
+                            {"argv": harness.get("argv") or [], "env": harness.get("env") or {},
+                             **cwd})
         logger.info("hostsvc start %s: bundle applied, setup %s, harness started",
                     session, "run" if setup.get("argv") else "none")
 

@@ -393,10 +393,10 @@ def test_the_host_drives_the_start_sequence_on_the_guests_hello(keys, guest, tmp
     start it again."""
     output = Path(guest["transcripts"]).parent / "output"
     root = Path(guest["transcripts"]).parent / "root"
-    launch_json = {"v": 1, "working_dir": "/workspace/repo",
+    launch_json = {"v": 1, "working_dir": str(output),
                    "setup": {"argv": ["sh", "-c", "echo setup-ran > \"$OUT/setup-mark\""],
                              "env": {"OUT": str(output)}},
-                   "harness": {"argv": ["sh", "-c", "echo harness-$((6*7)); exec sh"],
+                   "harness": {"argv": ["sh", "-c", 'echo "harness-$((6*7)) in $(pwd)"; exec sh'],
                                "env": {"GRAPH_API": "http://127.0.0.1:8080"}}}
     tar = _bundle_tar({".autonomy/launch.json": json.dumps(launch_json).encode(),
                        "home/agent/.claude/CLAUDE.md": b"# primer\n"})
@@ -425,7 +425,7 @@ def test_the_host_drives_the_start_sequence_on_the_guests_hello(keys, guest, tmp
     while not (output / "setup-mark").exists():
         assert time.time() < deadline, "setup never ran"
         time.sleep(0.1)
-    _wait_screen(app, lambda t: "harness-42" in t)
+    _wait_screen(app, lambda t: f"harness-42 in {output}" in t)
     ctl = links.peek(SESSION)
     assert ctl.events["setup.exited"]["code"] == 0
     boot_id = ctl.events["hello"]["boot_id"]
