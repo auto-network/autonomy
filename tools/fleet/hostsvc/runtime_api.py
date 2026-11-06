@@ -113,14 +113,10 @@ class Runtime:
 
 
 def _read_only(request: Request) -> bool:
-    """Whether this attachment is read-only, as today's route decides it
-    (terminal_stream, server._terminal_read_only): an organization member's
-    terminal is ``tmux attach -r``, only the operator's is writable. The
-    member's dashboard forwards the viewer's mode as ``read_only=1``; a
-    caller bound to an organization is read-only whatever it asks."""
-    caller = request.scope.get(remote_api.SCOPE_KEY)
-    if caller is not None and (caller.kind == remote_api.ORG or caller.org):
-        return True
+    """Whether this attachment is read-only (note v16 §10.1): the member's
+    dashboard sends ``read_only=1`` for a read-only caller (today's route:
+    an organization member's terminal is ``tmux attach -r``); without it the
+    attach is writable."""
     return request.query_params.get("read_only", "").lower() in ("1", "true")
 
 
