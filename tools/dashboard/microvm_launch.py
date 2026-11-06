@@ -100,12 +100,9 @@ class RepoRefused(Exception):
 
 
 def _add_repository(project: str, *, session: str, org: str | None):
-    """E1's hook (lane 4, ``microvm_launch_repo.add_base_bundle``), or None
-    until it lands. Its refusals become :class:`RepoRefused`."""
-    try:
-        from tools.dashboard import microvm_launch_repo
-    except ImportError:
-        return None
+    """E1's hook (``microvm_launch_repo.add_base_bundle``); its refusals
+    become :class:`RepoRefused`."""
+    from tools.dashboard import microvm_launch_repo
 
     def add(tar):
         try:
@@ -320,6 +317,7 @@ async def launch_on_host(request, launch: dict, host_machine_pub: str, size: dic
         bundle, sha, prep = await asyncio.to_thread(build_bundle, proj, launch, choice, where)
         grant = session_grant.build(
             channel.machine_key, channel.persona_cert, session=name,
+            dashboard_machine_pub=where["home_machine_pub"],
             host_machine_pub=host_machine_pub, workspace=proj.id, image=proj.image,
             size=size, disk={"session_gib": SESSION_GIB, "session_disk_id": str(uuid.uuid4()),
                              "scratch_gib": SCRATCH_GIB})

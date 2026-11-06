@@ -76,7 +76,8 @@ def svc(tmp_path):
 
 def _grant(keys, **kw):
     serving, cert = keys
-    fields = {"session": SESSION, "host_machine_pub": HOST, "workspace": "autonomy-developer",
+    fields = {"session": SESSION, "host_machine_pub": HOST, "dashboard_machine_pub": HOME,
+              "workspace": "autonomy-developer",
               "image": "autonomy/autonomy-developer", "size": SIZE, "disk": DISK, **kw}
     return session_grant.build(serving, cert, **fields)
 
@@ -185,14 +186,18 @@ def test_a_start_refusal_is_typed_and_leaves_no_session(keys, svc):
     assert _call(app, "GET", f"/api/session/{SESSION}/vm")[1]["refusal"] == session_api.NO_SUCH_SESSION
 
 
-def test_kill_stops_the_vm_keeping_the_session_disk(keys, svc):
+def test_kill_stops_the_vm_keeping_the_session_disk_and_the_record(keys, svc):
     service, life, app = svc
     _create(app, _launch(_grant(keys)))
-    status, body = _call(app, "POST", f"/api/terminal/{SESSION}/kill")
+    first = _call(app, "POST", f"/api/terminal/{SESSION}/kill")
+    status, body = first
     assert (status, body["vm_state"], body["kept"]) == (200, "STOPPED", f"disk/{DISK['session_disk_id']}")
-    assert life.vms == {} and service.session(SESSION) is None
-    # Every later request to the session finds no grant (P3).
-    assert _call(app, "POST", f"/api/terminal/{SESSION}/kill")[0] == 404
+    assert life.vms == {}
+    # The record stays, STOPPED (the session disk is kept for resume), and a
+    # repeated kill returns the same answer: kill is idempotent.
+    assert service.session(SESSION)["stopped"] == body
+    assert _call(app, "POST", f"/api/terminal/{SESSION}/kill") == first
+    assert _call(app, "GET", f"/api/session/{SESSION}/vm")[1]["vm_state"] == "STOPPED"
 
 
 def test_every_later_request_is_checked_against_the_sessions_grant(keys, svc):
@@ -252,3 +257,70 @@ def test_a_create_that_is_not_multipart_is_refused(svc):
     ("registry.example/org/dev:1.2", "dev"), ("dev@sha256:ab", "dev"), ("", None)])
 def test_the_grant_image_maps_to_a_golden_disk(image, golden):
     assert session_api.golden_for_image(image) == golden
+
+
+def test_a_cached_answer_needs_the_grant_to_verify_first(keys, svc):
+    """The operation record is keyed by (grant_id, operation id), and the
+    grant is verified before any cached answer is returned."""
+    _service, life, app = svc
+    grant = _grant(keys)
+    launch = _launch(grant)
+    assert _create(app, launch)[0] == 202
+    forged = json.loads(json.dumps(grant))
+    forged["sig"] = "00" * 64
+    status, body = _create(app, {**launch, "grant": forged})
+    assert (status, body["refusal"]) == (403, session_grant.GRANT_INVALID)
+    # The same operation id under another grant is a new operation.
+    other = _grant(keys, session="auto-1106-230001",
+                   disk={**DISK, "session_disk_id": "0b0c6a52-6a0e-4f43-9c4f-2f0c1e9b0a02"})
+    status, body = _create(app, _launch(other))
+    assert (status, body["session"]) == (202, "auto-1106-230001")
+    assert len(life.starts) == 2
+
+
+def test_create_takes_a_grant_only_from_the_dashboard_it_names(keys, svc):
+    _service, life, app = svc
+    status, body = _create(app, _launch(_grant(keys)), caller="c0" * 32)
+    assert (status, body["refusal"]) == (403, session_api.NOT_OWNER)
+    assert life.starts == []
+
+
+def _feed_all(content_type, raw, step):
+    body = session_api.CreateBody(content_type)
+    got = bytearray()
+    for at in range(0, len(raw), step):
+        body.feed(raw[at:at + step])
+        if body.launch is not None and body.sink is None:
+            body.sink = got.extend
+            body.feed(b"")
+    return body, bytes(got)
+
+
+@pytest.mark.parametrize("step", [1, 7, 4096, 10 ** 7])
+def test_the_create_body_streams_the_bundle_in_any_chunking(step):
+    # A tar whose bytes contain delimiter-like runs must come through whole.
+    tar = (b"--autonomy-launch-x\r\n" * 50) + bytes(range(256)) * 40 + b"\r\n--"
+    doc = {"operation_id": "0f" * 16, "grant": {"session": SESSION}}
+    content_type, pieces = microvm_launch.multipart(doc, tar, boundary="autonomy-launch-x9")
+
+    async def collect():
+        return b"".join([p async for p in pieces()])
+
+    raw = asyncio.run(collect())
+    body, got = _feed_all(content_type, raw, step)
+    assert body.finished and body.launch == doc and got == tar
+    assert body.sha.hexdigest() == hashlib.sha256(tar).hexdigest()
+
+
+def test_a_create_body_out_of_order_or_unfinished_is_refused():
+    boundary = "b1"
+    ct = f"multipart/form-data; boundary={boundary}"
+    bundle_first = (b"--b1\r\nContent-Disposition: form-data; name=\"bundle\"\r\n\r\nx"
+                    b"\r\n--b1--\r\n")
+    with pytest.raises(ValueError):
+        session_api.CreateBody(ct).feed(bundle_first)
+    body = session_api.CreateBody(ct)
+    body.feed(b'--b1\r\nContent-Disposition: form-data; name="launch"\r\n\r\n{}')
+    assert not body.finished and body.launch is None
+    with pytest.raises(ValueError):
+        session_api.CreateBody("application/json")

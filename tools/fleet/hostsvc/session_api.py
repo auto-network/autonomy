@@ -10,11 +10,15 @@ This module is the route layer only: VM start and stop are the skeleton's
 
 * ``POST /api/session/create``: a multipart body (note v11 §10.1), part
   ``launch`` the create JSON with the grant and ``bundle_sha256``, part
-  ``bundle`` the launch tar. The grant must verify for this host and be in
-  date (``session_grant.verify``, ``check_expiry``). Idempotent (P9): a
-  repeated operation id returns its first answer, and a second create under
-  the same grant returns the VM that grant started.
-* ``POST /api/terminal/{s}/kill``: stops the VM, keeping its session disk.
+  ``bundle`` the launch tar, streamed to a file as it arrives. The grant
+  must verify for this host and be in date (``session_grant.verify``,
+  ``check_expiry``), and name the calling dashboard as the one its relays go
+  to. Idempotent (P9): a repeated (grant_id, operation id) returns its first
+  answer, the grant verified first, and a second create under the same
+  grant returns the VM that grant started.
+* ``POST /api/terminal/{s}/kill``: stops the VM, keeping its session disk;
+  the session's record stays, STOPPED, and a repeated kill returns the same
+  answer.
 * ``GET /api/session/{s}/vm``: the VM's state.
 
 Every request to an existing session is checked against the grant it was
@@ -32,8 +36,6 @@ import os
 import re
 import threading
 import time
-from email.parser import BytesParser
-from email.policy import default as email_policy
 
 from starlette.applications import Starlette
 from starlette.requests import Request
@@ -47,8 +49,6 @@ from tools.network import session_grant
 logger = logging.getLogger(__name__)
 
 STATE_DIR = "/var/lib/autonomy-hostsvc/sessions"
-#: The largest create body taken (the measured base bundle is 143 MiB).
-MAX_CREATE_BYTES = 1024 * 1024 * 1024
 #: How long a repeated operation id returns its first answer (§3.1).
 OP_TTL_S = 24 * 3600
 
@@ -58,7 +58,6 @@ NO_SUCH_SESSION = "no-such-session"
 NOT_OWNER = "not-owner"
 SESSION_MISMATCH = "grant-session-mismatch"
 IMAGE_UNAVAILABLE = "image-unavailable"
-TOO_LARGE = "create-too-large"
 
 _SESSION_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 _OP_RE = re.compile(r"^[0-9a-f]{32}$")
@@ -115,11 +114,23 @@ class SessionService:
     def save_session(self, name: str, record: dict) -> None:
         self._write_json(self._path("session", f"{name}.json"), record)
 
-    def _answered(self, operation_id: str) -> dict | None:
-        doc = self._read_json(self._path("ops", f"{operation_id}.json"))
+    def _op_path(self, grant_id: str, operation_id: str) -> str:
+        """The operation record, keyed by (grant_id, operation_id) (§3.1)."""
+        key = hashlib.sha256(f"{grant_id}\0{operation_id}".encode()).hexdigest()[:40]
+        return self._path("ops", f"{key}.json")
+
+    def _answered(self, grant_id: str, operation_id: str) -> dict | None:
+        doc = self._read_json(self._op_path(grant_id, operation_id))
         if doc is None or self.clock() - doc.get("at", 0) > OP_TTL_S:
             return None
         return doc
+
+    def _remember(self, grant_id: str, operation_id: str, status: int, body: dict) -> None:
+        # Refusals a retry could not change are remembered, so a repeat is
+        # answered the same; a start failure is not, so a retry may try again.
+        if body.get("refusal") != "start-failed":
+            self._write_json(self._op_path(grant_id, operation_id),
+                             {"status": status, "body": body, "at": self.clock()})
 
     # ---- the grant on every request (P3) ---------------------------------
     def authorize(self, name: str, caller) -> tuple[dict | None, JSONResponse | None]:
@@ -138,53 +149,77 @@ class SessionService:
         return record, None
 
     # ---- create ----------------------------------------------------------
-    def create(self, launch: dict, bundle: bytes, caller) -> tuple[int, dict]:
-        """``(status, body)`` for a parsed create. Blocking."""
+    def begin(self, launch: dict, caller) -> tuple[int, dict] | None:
+        """Decide a create from its launch part, before any bundle byte is
+        taken: an answer ``(status, body)``, or None to take the bundle.
+        The grant is verified before anything else, a cached answer
+        included (P9). Blocking."""
         operation_id = launch.get("operation_id")
         if not isinstance(operation_id, str) or not _OP_RE.fullmatch(operation_id):
             return 400, {"refusal": BAD_REQUEST, "error": "operation_id must be 32 lowercase hex"}
-        with self._lock:
-            answered = self._answered(operation_id)
-            if answered is not None:
-                return answered["status"], answered["body"]
-            status, body = self._create(launch, bundle, caller)
-            # Refusals that a retry could not change are remembered too, so
-            # a repeat is answered the same; a start failure is not, so a
-            # retry may try again.
-            if body.get("refusal") != "start-failed":
-                self._write_json(self._path("ops", f"{operation_id}.json"),
-                                 {"status": status, "body": body, "at": self.clock()})
-            return status, body
-
-    def _create(self, launch: dict, bundle: bytes, caller) -> tuple[int, dict]:
         try:
             grant = session_grant.verify(launch.get("grant"), host_machine_pub=self.host_machine_pub,
                                          check_expiry=True, now=int(self.clock()))
         except session_grant.GrantRefused as exc:
             return 403, {"refusal": exc.code, "error": exc.detail}
+        if caller is None or caller.machine_pub != grant["dashboard_machine_pub"]:
+            # The grant names the dashboard its relays go to: the creator.
+            return 403, {"refusal": NOT_OWNER, "error": "the grant names another dashboard"}
+        answered = self._answered(grant["grant_id"], operation_id)
+        if answered is not None:
+            return answered["status"], answered["body"]
         name = grant["session"]
+        refusal = None
         if launch.get("session") not in (None, name):
-            return 400, {"refusal": SESSION_MISMATCH, "error": "the grant names another session"}
-        if hashlib.sha256(bundle).hexdigest() != launch.get("bundle_sha256"):
+            refusal = 400, {"refusal": SESSION_MISMATCH, "error": "the grant names another session"}
+        existing = self.session(name)
+        if refusal is None and existing is not None \
+                and existing["grant"]["grant_id"] != grant["grant_id"]:
+            refusal = 409, {"refusal": "session-exists",
+                            "error": f"{name} runs here under another grant"}
+        if refusal is None and not self.golden_for(grant["image"]):
+            refusal = 409, {"refusal": IMAGE_UNAVAILABLE,
+                            "error": f"no golden disk for {grant['image']}"}
+        if refusal is not None:
+            self._remember(grant["grant_id"], operation_id, *refusal)
+        return refusal
+
+    def bundle_upload(self, launch: dict) -> str:
+        """Where the bundle of an accepted create is written as it arrives."""
+        name = launch["grant"]["session"]
+        path = self._path("bundle", f"{name}.{launch['operation_id']}.part")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        return path
+
+    def finish(self, launch: dict, caller, upload: str, sha256: str) -> tuple[int, dict]:
+        """Complete a create whose bundle was written to *upload* (with its
+        *sha256* taken as it arrived). Blocking."""
+        grant = launch["grant"]
+        operation_id = launch["operation_id"]
+        with self._lock:
+            answered = self._answered(grant["grant_id"], operation_id)
+            if answered is not None:       # the same operation finished meanwhile
+                _unlink(upload)
+                return answered["status"], answered["body"]
+            status, body = self._finish(launch, caller, upload, sha256)
+            self._remember(grant["grant_id"], operation_id, status, body)
+            return status, body
+
+    def _finish(self, launch: dict, caller, upload: str, sha256: str) -> tuple[int, dict]:
+        grant = launch["grant"]
+        name = grant["session"]
+        if sha256 != launch.get("bundle_sha256"):
+            _unlink(upload)
             return 400, {"refusal": BUNDLE_MISMATCH, "error": "the bundle is not the one named"}
         existing = self.session(name)
-        if existing is not None and existing["grant"]["grant_id"] != grant["grant_id"]:
-            return 409, {"refusal": "session-exists",
-                         "error": f"{name} runs here under another grant"}
-        golden = self.golden_for(grant["image"])
-        if not golden:
-            return 409, {"refusal": IMAGE_UNAVAILABLE, "error": f"no golden disk for {grant['image']}"}
         bundle_path = self._path("bundle", f"{name}.tar")
-        os.makedirs(os.path.dirname(bundle_path), exist_ok=True)
-        with open(f"{bundle_path}.tmp", "wb") as f:
-            f.write(bundle)
-        os.replace(f"{bundle_path}.tmp", bundle_path)
+        os.replace(upload, bundle_path)
         self._write_json(self._path("session", f"{name}.json"), {
             "grant": grant, "caller": caller.machine_pub, "bundle": bundle_path,
-            "bundle_sha256": launch["bundle_sha256"], "created_at": self.clock()})
+            "bundle_sha256": sha256, "created_at": self.clock()})
         try:
             vm = self.life.start(
-                session=name, golden=golden, vcpu=grant["size"]["vcpu"],
+                session=name, golden=self.golden_for(grant["image"]), vcpu=grant["size"]["vcpu"],
                 mem_mib=grant["size"]["mem_mib"], session_gib=grant["disk"]["session_gib"],
                 session_disk_id=grant["disk"]["session_disk_id"],
                 scratch_gib=grant["disk"]["scratch_gib"])
@@ -201,24 +236,28 @@ class SessionService:
 
     def _forget(self, name: str) -> None:
         for path in (self._path("session", f"{name}.json"), self._path("bundle", f"{name}.tar")):
-            try:
-                os.unlink(path)
-            except FileNotFoundError:
-                pass
+            _unlink(path)
 
     # ---- kill, vm ----------------------------------------------------------
     def kill(self, name: str) -> tuple[int, dict]:
+        """Stop the VM, keeping its session disk. The record stays, STOPPED
+        (resume needs it), and a repeated kill returns the same answer."""
+        record = self.session(name)
+        if record is not None and record.get("stopped"):
+            return 200, record["stopped"]
         try:
             out = self.life.stop(name)
         except HostError as exc:
             if exc.code == "no-such-session":
-                # Nothing runs (already stopped): stop is done.
-                out = {"session": name, "stopped": True}
+                out = {"session": name, "stopped": True}     # nothing was running
             else:
                 return 500, {"refusal": exc.code, "error": exc.detail}
-        self._forget(name)
-        return 200, {"ok": True, "session": name, "vm_state": "STOPPED",
-                     **({"kept": out["kept"]} if out.get("kept") else {})}
+        answer = {"ok": True, "session": name, "vm_state": "STOPPED",
+                  **({"kept": out["kept"]} if out.get("kept") else {})}
+        if record is not None:
+            _unlink(record.get("bundle") or "")
+            self.save_session(name, {**record, "bundle": None, "stopped": answer})
+        return 200, answer
 
     def vm(self, name: str, control=None) -> dict:
         """``{vm_state, reason, boot_id, setup}``: from the skeleton's record
@@ -259,24 +298,95 @@ def _caller(request: Request):
     return request.scope.get(remote_api.SCOPE_KEY)
 
 
-def _parse_create(content_type: str, raw: bytes) -> tuple[dict, bytes]:
-    if "multipart/form-data" not in content_type:
-        raise ValueError("create is a multipart body")
-    message = BytesParser(policy=email_policy).parsebytes(
-        f"Content-Type: {content_type}\r\nMIME-Version: 1.0\r\n\r\n".encode() + raw)
-    if not message.is_multipart():
-        raise ValueError("create is a multipart body")
-    parts = {}
-    for part in message.iter_parts():
-        name = part.get_param("name", header="content-disposition")
-        if name in ("launch", "bundle") and name not in parts:
-            parts[name] = part.get_payload(decode=True) or b""
-    if set(parts) != {"launch", "bundle"}:
-        raise ValueError("create needs a launch part and a bundle part")
-    launch = json.loads(parts["launch"])
-    if not isinstance(launch, dict):
-        raise ValueError("the launch part is a JSON object")
-    return launch, parts["bundle"]
+def _unlink(path: str) -> None:
+    try:
+        if path:
+            os.unlink(path)
+    except FileNotFoundError:
+        pass
+
+
+class CreateBody:
+    """The create's multipart body (note v11 §10.1), parsed as it streams:
+    the ``launch`` part first, held whole (it is the create JSON); then the
+    ``bundle`` part, passed to ``sink`` as it arrives, never held. Parsing
+    pauses after the launch part until the caller sets ``sink``, so a create
+    can be answered (a refused grant, a repeated operation) before any
+    bundle byte is taken."""
+
+    def __init__(self, content_type: str):
+        found = re.search(r'boundary="?([^";]+)"?', content_type or "")
+        if "multipart/form-data" not in (content_type or "") or not found:
+            raise ValueError("create is a multipart body")
+        self.delim = b"\r\n--" + found.group(1).encode("latin-1")
+        self.buf = bytearray(b"\r\n")      # the first delimiter reads like the rest
+        self.state = "delim"
+        self.name: str | None = None
+        self.launch: dict | None = None
+        self.sink = None
+        self.sha = hashlib.sha256()
+        self.finished = False
+        self._launch_raw = bytearray()
+
+    def feed(self, data: bytes) -> None:
+        self.buf += data
+        while not self.finished:
+            if self.state == "delim":
+                need = len(self.delim) + 2
+                if len(self.buf) < need:
+                    return
+                if not self.buf.startswith(self.delim):
+                    raise ValueError("the body is not the multipart it names")
+                tail = bytes(self.buf[len(self.delim):need])
+                if tail == b"--":
+                    if self.launch is None or self.sink is None:
+                        raise ValueError("create needs a launch part and a bundle part")
+                    self.finished = True
+                    return
+                if tail != b"\r\n":
+                    raise ValueError("a malformed part delimiter")
+                del self.buf[:need]
+                self.state = "headers"
+            elif self.state == "headers":
+                end = self.buf.find(b"\r\n\r\n")
+                if end < 0:
+                    if len(self.buf) > 64 * 1024:
+                        raise ValueError("part headers too long")
+                    return
+                headers = bytes(self.buf[:end]).decode("latin-1")
+                del self.buf[:end + 4]
+                found = re.search(r'name="([^"]*)"', headers)
+                self.name = found.group(1) if found else None
+                first_launch = self.name == "launch" and self.launch is None
+                then_bundle = self.name == "bundle" and self.launch is not None
+                if not (first_launch or then_bundle):
+                    raise ValueError("create is one launch part, then one bundle part")
+                self.state = "body"
+            elif self.state == "body":
+                if self.name == "bundle" and self.sink is None:
+                    return                       # paused: the caller decides first
+                end = self.buf.find(self.delim)
+                if end < 0:
+                    n = len(self.buf) - (len(self.delim) - 1)
+                    if n > 0:
+                        self._take(bytes(self.buf[:n]))
+                        del self.buf[:n]
+                    return
+                self._take(bytes(self.buf[:end]))
+                del self.buf[:end]
+                self.state = "delim"
+                if self.name == "launch":
+                    doc = json.loads(bytes(self._launch_raw))
+                    if not isinstance(doc, dict):
+                        raise ValueError("the launch part is a JSON object")
+                    self.launch = doc
+
+    def _take(self, data: bytes) -> None:
+        if self.name == "launch":
+            self._launch_raw += data
+        else:
+            self.sha.update(data)
+            self.sink(data)
 
 
 def build(life, *, host_machine_pub: str, connector, state_dir: str = STATE_DIR,
@@ -316,23 +426,43 @@ def make_app(service: SessionService, guests=None, hub=None) -> Starlette:
 
     @remote_api.remote("fleet", max_body=None)
     async def create(request: Request):
-        raw = bytearray()
-        async for chunk in request.stream():
-            raw += chunk
-            if len(raw) > MAX_CREATE_BYTES:
-                return _refuse(TOO_LARGE, 413, f"over {MAX_CREATE_BYTES} bytes")
+        caller = _caller(request)
         try:
-            launch, bundle = _parse_create(request.headers.get("content-type", ""), bytes(raw))
-        except (ValueError, UnicodeDecodeError) as exc:
+            body = CreateBody(request.headers.get("content-type", ""))
+        except ValueError as exc:
             return _refuse(BAD_REQUEST, 400, str(exc))
-        status, body = await asyncio.to_thread(service.create, launch, bundle, _caller(request))
+        upload, out = None, None
+        try:
+            async for chunk in request.stream():
+                await asyncio.to_thread(body.feed, chunk)
+                if body.launch is not None and body.sink is None:
+                    answer = await asyncio.to_thread(service.begin, body.launch, caller)
+                    if answer is not None:
+                        # Nothing more of the body is read: the channel drops it.
+                        return JSONResponse(answer[1], status_code=answer[0])
+                    upload = service.bundle_upload(body.launch)
+                    out = open(upload, "wb")
+                    body.sink = out.write
+                    await asyncio.to_thread(body.feed, b"")
+                if body.finished:
+                    break
+            if not body.finished:
+                raise ValueError("the body ended before its closing delimiter")
+        except (ValueError, UnicodeDecodeError) as exc:
+            if out is not None:
+                out.close()
+                _unlink(upload)
+            return _refuse(BAD_REQUEST, 400, str(exc))
+        out.close()
+        status, reply = await asyncio.to_thread(service.finish, body.launch, caller, upload,
+                                                body.sha.hexdigest())
         if status == 202:
-            name = body["session"]
-            if hub is not None and not body.get("already_running"):
-                hub.vm_state(name, body["vm_state"])
+            name = reply["session"]
+            if hub is not None and not reply.get("already_running"):
+                hub.vm_state(name, reply["vm_state"])
             if guests is not None:
                 guests.watch(name)
-        return JSONResponse(body, status_code=status)
+        return JSONResponse(reply, status_code=status)
 
     @remote_api.remote("fleet", session_field="session")
     async def kill(request: Request):

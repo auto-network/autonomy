@@ -159,6 +159,8 @@ def test_a_launch_sends_a_grant_for_that_host_and_records_the_placement(env):
     assert (body["session"], body["operation_id"], body["size"]) == (SESSION, OP, SIZE)
     grant = session_grant.verify(body["grant"], host_machine_pub=HOST, check_expiry=True)
     assert (grant["session"], grant["workspace"], grant["size"]) == (SESSION, "autonomy-developer", SIZE)
+    # The grant names this dashboard's machine, where the VM's relays go.
+    assert grant["dashboard_machine_pub"] == "b0" * 32
     assert "bundle_b64" not in body
     assert call["bundle"] == b"bundle-for-" + SESSION.encode()
     assert hashlib.sha256(call["bundle"]).hexdigest() == body["bundle_sha256"]

@@ -63,12 +63,15 @@ def _signing_input(grant: dict[str, Any]) -> bytes:
 
 
 def build(serving_key: KeyPair, persona_cert: DelegationCert, *, session: str,
-          host_machine_pub: str, workspace: str, image: str, size: dict,
+          dashboard_machine_pub: str, host_machine_pub: str, workspace: str, image: str,
+          size: dict,
           disk: dict, network_profile: str = "internet", resume_of: str | None = None,
           grant_id: str | None = None, now: int | None = None) -> dict[str, Any]:
     """A grant for *session* on *host_machine_pub*, signed by *serving_key*
     (this dashboard's serving key in the organization *persona_cert* is
-    for). Raises :class:`GrantRefused` on a shape the host would refuse."""
+    for, the certificate's leaf). *dashboard_machine_pub* is this
+    dashboard's machine, where the session's relays go (§3.4). Raises
+    :class:`GrantRefused` on a shape the host would refuse."""
     at = int(time.time() if now is None else now)
     grant = {
         "v": VERSION,
@@ -76,7 +79,7 @@ def build(serving_key: KeyPair, persona_cert: DelegationCert, *, session: str,
         "session": session,
         "persona_pub": str(persona_cert.subject.id),
         "org": str(persona_cert.org),
-        "dashboard_machine_pub": serving_key.public_hex,
+        "dashboard_machine_pub": dashboard_machine_pub,
         "host_machine_pub": host_machine_pub,
         "workspace": workspace,
         "image": image,
@@ -163,9 +166,9 @@ def verify(grant: Any, *, host_machine_pub: str, check_expiry: bool,
     try:
         chain = verify_chain(cert, grant["persona_pub"], org=grant["org"], now=at,
                              required_scope=SCOPE)
-        if chain.leaf_pub != grant["dashboard_machine_pub"]:
-            raise _invalid("the certificate ends at another key than the signer")
-        verify_signature(grant["dashboard_machine_pub"], grant["sig"], _signing_input(grant))
+        # The signer is the certificate's leaf, the dashboard's serving key;
+        # dashboard_machine_pub names the dashboard's machine, not that key.
+        verify_signature(chain.leaf_pub, grant["sig"], _signing_input(grant))
     except IdkitError as exc:
         raise _invalid(f"signature or certificate: {type(exc).__name__}") from None
     if check_expiry and not (grant["not_before"] <= at < grant["not_after"]):

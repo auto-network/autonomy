@@ -16,6 +16,7 @@ from tools.network.idkit import KeyPair, Subject, issue_cert
 ORG = "genesis-" + "ab" * 28
 OTHER_ORG = "genesis-" + "cd" * 28
 HOST = "a3" * 32
+HOME = "b0" * 32     # the dashboard's machine, where relays go
 SIZE = {"vcpu": 16, "mem_mib": 16384}
 DISK = {"session_gib": 16, "session_disk_id": "d-1", "scratch_gib": 64}
 
@@ -36,6 +37,7 @@ def _grant(keys, **kw):
     persona, serving = keys
     cert = kw.pop("cert", None) or _cert(persona, serving)
     fields = {"session": "auto-1106-200000", "host_machine_pub": HOST,
+              "dashboard_machine_pub": HOME,
               "workspace": "autonomy-developer", "image": "autonomy/autonomy-developer",
               "size": SIZE, "disk": DISK, **kw}
     return sg.build(serving, cert, **fields)
@@ -51,8 +53,11 @@ def test_a_grant_the_dashboard_signed_verifies_on_the_host_it_names(keys):
     persona, serving = keys
     grant = _grant(keys)
     assert sg.verify(grant, host_machine_pub=HOST, check_expiry=True) is grant
+    # dashboard_machine_pub names the dashboard's machine (where relays go,
+    # §3.4), not the serving key that signed it.
     assert (grant["persona_pub"], grant["org"], grant["dashboard_machine_pub"]) == (
-        persona.public_hex, ORG, serving.public_hex)
+        persona.public_hex, ORG, HOME)
+    assert grant["dashboard_machine_pub"] != serving.public_hex
     assert grant["not_after"] - grant["not_before"] == sg.LIFETIME_S
     assert (grant["network_profile"], grant["repos"], grant["resume_of"]) == ("internet", [], None)
     # Two grants for the same launch are distinct records.
@@ -66,6 +71,7 @@ def test_a_wrong_host_is_refused(keys):
 @pytest.mark.parametrize("field,value", [
     ("session", "auto-victim"), ("host_machine_pub", "a4" * 32), ("size", {"vcpu": 32, "mem_mib": 32768}),
     ("workspace", "anchore-enterprise"), ("not_after", 2 ** 40), ("persona_pub", "ee" * 32),
+    ("dashboard_machine_pub", "c0" * 32),
 ])
 def test_a_tampered_field_is_refused(keys, field, value):
     grant = copy.deepcopy(_grant(keys))
@@ -79,7 +85,7 @@ def test_a_grant_signed_by_a_key_the_certificate_does_not_name_is_refused(keys):
     forger = KeyPair.generate()
     # The persona's certificate, but signed by another key claiming to be the
     # dashboard: the chain ends at the serving key, not the forger.
-    grant = sg.build(forger, _cert(persona, serving), session="s", host_machine_pub=HOST,
+    grant = sg.build(forger, _cert(persona, serving), session="s", dashboard_machine_pub=HOME, host_machine_pub=HOST,
                      workspace="w", image="w/img", size=SIZE, disk=DISK)
     assert _refusal(grant) == sg.GRANT_INVALID
 
@@ -100,6 +106,7 @@ def test_expiry_refuses_start_but_not_a_running_session(keys):
     then = int(time.time()) - sg.LIFETIME_S - 60
     persona, serving = keys
     grant = sg.build(serving, _cert(persona, serving, now=then), session="s",
+                     dashboard_machine_pub=HOME,
                      host_machine_pub=HOST, workspace="w", image="w/img",
                      size=SIZE, disk=DISK, now=then)
     assert _refusal(grant) == sg.GRANT_EXPIRED
