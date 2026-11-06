@@ -70,15 +70,23 @@ def test_the_launcher_does_not_resolve_a_dashboard_secret(monkeypatch, store):  
     assert session_launcher._resolve_credential("openrouter.key") == "sk-OK"
 
 
-def test_in_session_delivery_refuses_a_dashboard_secret(monkeypatch, store):  # noqa: F811
+def test_in_session_delivery_of_a_dashboard_secret_waits_for_approval(monkeypatch, store):  # noqa: F811
+    """auto-r2lpw.20: not delivered unasked; the read files an approval
+    (test_vault_click_release.py covers the approval end to end)."""
+    from tools.dashboard import attention_routes
+
     _write("dashboard")
-    written = []
+    written, filed = [], []
     monkeypatch.setattr(vault_release_delivery, "deliver_secret_file",
                         lambda container, filename, data, **_k: written.append(filename))
+    monkeypatch.setattr(attention_routes, "approval_runtime", lambda: SimpleNamespace(
+        approvals=SimpleNamespace(create_from_principal=lambda kind, principal, body, **_k:
+                                  filed.append((kind, body)) or SimpleNamespace(approval_id="a1"))))
     client = _vault_app(monkeypatch, CONTAINER, None)
     r = client.post(f"/api/vault/credential/{VAULT_AUDITED_SET_ID}/{GH}/deliver", json={})
-    assert r.status_code == 403, r.text
+    assert r.status_code == 202, r.text
     assert written == [] and "ghp_SECRET" not in r.text
+    assert [kind for kind, _body in filed] == ["vault_open"]
 
 
 def test_a_harness_credential_marked_dashboard_does_not_open_for_a_launch(monkeypatch):

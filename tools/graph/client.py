@@ -866,6 +866,9 @@ class HttpClient:
         """
         org = _resolve_client_org_arg(org)
         request_id = self._post_vault_open(set_id, key, org, ttl_seconds)
+        return self._wait_vault_release(request_id, key, org, wait_seconds)
+
+    def _wait_vault_release(self, request_id, key, org, wait_seconds):
         if wait_seconds is not None and wait_seconds <= 0:
             return self._pending_vault_receipt(request_id, key)
         budget = self._APPROVAL_WAIT_S if wait_seconds is None else float(wait_seconds)
@@ -1025,7 +1028,7 @@ class HttpClient:
         if result is None:
             return None
         if result.get("approved") is not True:
-            raise PermissionError("secured Setting release was declined")
+            raise PermissionError("the vault release was declined")
         execution = result.get("execution") or {}
         if execution.get("ok") is not True:
             raise GraphHttpError(
@@ -1186,12 +1189,18 @@ class HttpClient:
             headers=_settings_headers(org),
         )
 
-    def deliver_vault_credential(self, set_id, name, *, org, ttl_seconds=0):
-        """Deliver one AUDITED credential into this session's private ramfs,
-        unattended; returns the receipt ({"delivery": "session-ramfs", "path":
-        "/run/secrets/<name>"}). The value never crosses this client."""
+    def deliver_vault_credential(self, set_id, name, *, org, ttl_seconds=0,
+                                 wait_seconds=None):
+        """Deliver one AUDITED credential into this session's private ramfs;
+        returns the receipt ({"delivery": "session-ramfs", "path":
+        "/run/secrets/<name>"}). The value never crosses this client.
+
+        A secret only the dashboard uses unasked is released once the
+        operator approves (auto-r2lpw.20): the dashboard answers with a
+        pending approval, which is awaited exactly as a secured release
+        (``wait_seconds`` as in :meth:`request_vault_open`)."""
         org = _resolve_client_org_arg(org)
-        return self._request(
+        receipt = self._request(
             "POST",
             f"/api/vault/credential/"
             f"{urllib.parse.quote(set_id, safe='')}/"
@@ -1199,6 +1208,12 @@ class HttpClient:
             body={"ttl_seconds": int(ttl_seconds or 0)},
             headers=_settings_headers(org),
         )
+        if not (isinstance(receipt, dict) and receipt.get("pending")):
+            return receipt
+        request_id = receipt.get("approval_id")
+        if not isinstance(request_id, str) or not request_id:
+            raise GraphHttpError("dashboard created no vault release request", 500)
+        return self._wait_vault_release(request_id, name, org, wait_seconds)
 
     def share_vault_credential(self, set_id, name, *, to_org, org, replace=False):
         """Re-seal one AUDITED credential from the caller's namespace into

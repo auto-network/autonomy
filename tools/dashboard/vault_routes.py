@@ -13,7 +13,6 @@ import json
 
 from datetime import datetime, timezone
 import logging
-from types import SimpleNamespace
 
 from starlette.requests import Request
 from starlette.responses import JSONResponse
@@ -1289,6 +1288,33 @@ def _prepare_access_change(approval_id: str, destination: dict) -> "JSONResponse
     return None
 
 
+async def _request_click_release(request: Request, principal, set_id: str, name: str,
+                                 ttl) -> JSONResponse:
+    """File the one ``vault_open`` approval for a dashboard-only audited
+    secret and return its pending receipt; the session waits on it as on a
+    secured release (``GET /api/approvals/<id>?wait=``)."""
+    from tools.dashboard import attention_routes
+    from tools.dashboard.approval_service import ApprovalServiceError
+
+    body = {"set_id": set_id, "key": name, "ttl_seconds": int(ttl)}
+    try:
+        operator_org = operator_org_for_request(request, principal)
+        record = await asyncio.to_thread(
+            attention_routes.approval_runtime().approvals.create_from_principal,
+            "vault_open", principal, body,
+            **({"operator_org": operator_org} if operator_org else {}))
+    except NamedOrgRefused as exc:
+        return JSONResponse({"error": str(exc)}, status_code=exc.status_code)
+    except ApprovalServiceError as exc:
+        detail = getattr(exc, "public_detail", None) or exc.code
+        return JSONResponse({"error": f"the approval could not be opened: {detail}"},
+                            status_code=400)
+    filename = name.rsplit(":", 1)[-1]
+    return JSONResponse({"pending": True, "approval_id": record.approval_id,
+                         "name": filename, "path": f"/run/secrets/{filename}"},
+                        status_code=202)
+
+
 async def deliver_vault_credential(request: Request):
     """Deliver one AUDITED secret of any ``@vaulted`` set from the caller's
     namespace into the caller's own private session ramfs, unattended
@@ -1359,28 +1385,11 @@ async def deliver_vault_credential(request: Request):
             message = "vault_deliver " + message[len("vault_open "):]
         return JSONResponse({"error": message}, status_code=400)
 
-    members = settings_ops.read_set(set_id, org=scope, peers=[], key_equals=routed_key)
-    source = next(
-        (m for m in (getattr(members, "members", None) or []) if getattr(m, "key", None) == routed_key),
-        None,
-    )
-    # The operator's own read (their terminal or dashboard) also finds a
-    # secret inside a private group this dashboard is a member of, as
-    # vault_open does for a secured one (B4 R-e); an organization session
-    # is told nothing of a private group here (ruling Q3).
+    from tools.dashboard.vault_open_approvals import audited_source
     try:
-        private = settings_ops.read_private(scope, set_id, routed_key) \
-            if principal.global_authority else None
-    except ValueError as exc:            # the name is live in two private groups
+        source = audited_source(principal, set_id, routed_key, scope)
+    except ValueError as exc:            # the name is live in two places
         return JSONResponse({"error": str(exc)}, status_code=400)
-    if private is not None and source is not None:
-        return JSONResponse(
-            {"error": f"{routed_key!r} is held by the organization and a private group"},
-            status_code=400,
-        )
-    if private is not None:
-        source = SimpleNamespace(vault_access=private.payload.get("access"), vault_error=None,
-                                 payload=private.value())
     if source is None:
         return JSONResponse(
             {"error": f"no sealed credential named {name!r} in your vault namespace"},
@@ -1389,10 +1398,9 @@ async def deliver_vault_credential(request: Request):
     from tools.vault.storage_object import DASHBOARD_ONLY
 
     if getattr(source, "vault_access", None) == DASHBOARD_ONLY:
-        # Only the member's dashboard uses it; never a session (auto-r2lpw.12).
-        return JSONResponse(
-            {"error": "this secret is not released into sessions"}, status_code=403,
-        )
+        # Only the member's dashboard uses it unasked; a session receives it
+        # once the operator approves, with a click (auto-r2lpw.20).
+        return await _request_click_release(request, principal, set_id, name, ttl)
     if getattr(source, "vault_error", None) is not None:
         return JSONResponse(
             {"error": "the vault is cold; unlock the dashboard, then read again"},

@@ -131,3 +131,24 @@ test('a browser sign-in names the session, not a site or secret, and the session
   await until(()=>!q('#result').hidden&&!q('.result-mark').classList.contains('working'));
   assert.equal(q('.result-mark').classList.contains('failed'),false);
 });
+
+// auto-r2lpw.20: a dashboard-only audited secret, approved with a click.
+const clickItem=()=>{const i=item();i.safeReview={...i.safeReview,mode:'click',friendly_name:'GitHub token'};return i;};
+test('Approve on a click release grants with nothing and runs no ceremony',async()=>{
+  let collected=0;
+  await openVaultCentralApproval(clickItem(),{collect:async()=>{collected++;return {openers:[]};},
+    openKey:async()=>CEK});
+  q('#primary').click();
+  await until(()=>!q('#result').hidden&&!q('.result-mark').classList.contains('working'));
+  assert.deepEqual(posts(),[{url:'/approval-decision',body:{outcome:'granted',decision:{}}}]);
+  assert.equal(collected,0);
+  assert.ok(!calls.some(c=>/vault-open-(bootstrap|delivery)/.test(c.url)));
+  assert.equal(q('.result-mark').classList.contains('failed'),false);
+});
+
+test('decline on a click release records a decline only',async()=>{
+  await openVaultCentralApproval(clickItem(),opts);
+  q('#secondary').click();q('#primary').click();
+  await until(()=>q('#result-title').textContent==='Request declined');
+  assert.deepEqual(posts(),[{url:'/approval-decision',body:{outcome:'declined',decision:{}}}]);
+});

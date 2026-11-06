@@ -14,7 +14,12 @@
  * opens the credential and seals it to the request's one-time reply key; the
  * sealed value rides the Grant and the requesting machine delivers it. A
  * Grant whose delivery did not finish offers Deliver, which repeats the
- * ceremony; nothing about the key is ever stored to resume from. */
+ * ceremony; nothing about the key is ever stored to resume from.
+ *
+ * A secret only the dashboard uses unasked (review.mode 'click',
+ * auto-r2lpw.20) has no ceremony: Approve records the empty Grant and the
+ * requesting machine's Dashboard opens and delivers it itself. The dialog
+ * reads the same; only the button path differs. */
 import {localHref, openApprovalDialog, requestingSession} from './approval-dialog.js';
 import {collectVaultOpeners, clearVaultOpeners} from '../ceremony/open-vault.js';
 import {openContentKey} from '../ceremony/policy-class-open.js';
@@ -52,8 +57,11 @@ async function readJson(url, init) {
 }
 
 /* What the review says for each delivery state; '' means the action is open. */
-export function vaultReviewState(result, actions) {
+export function vaultReviewState(result, actions, click = false) {
   const state = result?.state || 'pending';
+  if (click && state === 'awaiting_delivery') {
+    return {state, deliver: false, unavailable: 'Approved. The secret is on its way to the session.'};
+  }
   if (state === 'elsewhere') {
     return {state, deliver: false, unavailable: 'This release was already approved.'};
   }
@@ -75,10 +83,11 @@ export async function openVaultCentralApproval(item, {
 } = {}) {
   const read = readJson;
   const review = item.safeReview || {};
+  const click = review.mode === 'click';
   const itemUrl = '/api/attention/items/' + encodeURIComponent(item.id);
   const detail = await read(itemUrl);
   const result = detail.review?.application_result || null;
-  const view = vaultReviewState(result, item.actions);
+  const view = vaultReviewState(result, item.actions, click);
   const label = review.requester_label || 'A session';
   const session = await requestingSession(label.split(' · ')[0], label);
   const organization = session.organization || null;
@@ -119,6 +128,7 @@ export async function openVaultCentralApproval(item, {
       unavailable: view.unavailable,
     },
     authorize: async (options) => {
+      if (click) { options.onAuthenticated(); return {}; }
       // The ceremony material is served only here, only to the operator, and
       // only while this machine can still deliver.
       const {ceremony, bundle} = await read(itemUrl + '/vault-open-bootstrap');
@@ -133,6 +143,11 @@ export async function openVaultCentralApproval(item, {
       }
     },
     execute: async (decision) => {
+      if (click) {
+        await decide('granted');
+        onResolved();
+        return {approved: true, execution: {ok: true}};
+      }
       try {
         if (!view.deliver && !result?.seal) await decide('granted');
         const delivered = await read(itemUrl + '/vault-open-delivery', {

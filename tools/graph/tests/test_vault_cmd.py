@@ -260,7 +260,7 @@ def test_audited_read_over_http_delivers_a_path_never_the_value(monkeypatch, cap
     member.payload = {"value": "sk-secret"}
     c = FakeClient({AUDITED: [member]})
     calls = []
-    c.deliver_vault_credential = lambda set_id, name, *, org, ttl_seconds=0: (
+    c.deliver_vault_credential = lambda set_id, name, *, org, ttl_seconds=0, **_k: (
         calls.append((set_id, name, org)) or {"delivery": "session-ramfs", "path": f"/run/secrets/{name}"}
     )
     _use(monkeypatch, c)
@@ -424,7 +424,7 @@ def test_read_and_list_cover_every_vaulted_set_in_the_registry(monkeypatch, caps
     assert "autonomy.org.harness.account" not in sets      # public, not vaulted
     c = FakeClient({"autonomy.network.service-auth-secret": [FakeMember("oidc.client")]})
     calls = []
-    c.deliver_vault_credential = lambda set_id, name, *, org, ttl_seconds=0: (
+    c.deliver_vault_credential = lambda set_id, name, *, org, ttl_seconds=0, **_k: (
         calls.append((set_id, name)) or {"path": f"/run/secrets/{name}"})
     _use(monkeypatch, c)
     vault_cmd.cmd_vault_list(_args())

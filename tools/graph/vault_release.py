@@ -4,7 +4,9 @@ For any set whose schema is ``@vaulted`` the dashboard never returns the
 value inline. A read is a delivery into this session's private ramfs at
 ``/run/secrets/<name>``, and what the caller prints is the path:
 
-* audited tier -- delivered at once (``POST /api/vault/credential/.../deliver``);
+* audited tier -- delivered at once (``POST /api/vault/credential/.../deliver``),
+  or, for a secret only the dashboard uses unasked, after the operator
+  approves with a click;
 * secured tier -- delivered after the operator approves (``vault_open``).
 
 ``graph set read`` on a vaulted set and ``graph vault read`` both call
@@ -53,10 +55,10 @@ def release(client, set_id: str, key: str, *, org, ttl_seconds: int = 0,
     if not (hasattr(client, "deliver_vault_credential")
             or hasattr(client, "request_vault_open")):
         return _read_in_process(client, set_id, key, org, tier)
+    wait = {} if wait_seconds is None else {"wait_seconds": wait_seconds}
     if tier == "audited":
         return client.deliver_vault_credential(set_id, key, org=org,
-                                               ttl_seconds=ttl_seconds)
-    wait = {} if wait_seconds is None else {"wait_seconds": wait_seconds}
+                                               ttl_seconds=ttl_seconds, **wait)
     return client.request_vault_open(set_id, key, org=org, ttl_seconds=ttl_seconds, **wait)
 
 

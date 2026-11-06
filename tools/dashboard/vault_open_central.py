@@ -195,7 +195,11 @@ def build_request_planner(
         destination = destination_resolver()
         if not isinstance(destination, str) or len(destination) != 43:
             raise ValueError("this Dashboard cannot deliver a vault release right now")
-        request = {**request, "reply_pub": _new_reply_key(context.approval_id)}
+        click = vault.is_click(staged)
+        if not click:
+            # Only a factor release can be approved on another machine and
+            # sealed back; a click release is opened where it was asked.
+            request = {**request, "reply_pub": _new_reply_key(context.approval_id)}
         machine = machine_label()
         label = context.requester_ref.get("label") or principal.subject
         deliver_to = request.get("deliver_to", "session")
@@ -216,6 +220,8 @@ def build_request_planner(
                 # The review words a browser sign-in differently: the session
                 # never receives the value, so no copy can outlive it.
                 "deliver_to": deliver_to,
+                # Approved by a click, with no factor (auto-r2lpw.20).
+                **({"mode": vault.CLICK} if click else {}),
                 **_field_names(staged, str((request.get("setting") or {}).get("key") or "")),
             },
             request=request,
@@ -225,12 +231,15 @@ def build_request_planner(
     return plan
 
 
-def _validate_decision(_context, _request, decision, is_grant) -> dict[str, Any]:
+def _validate_decision(_context, approval, decision, is_grant) -> dict[str, Any]:
     # The CEK never rides a replicated Central resolution. A Grant made on the
     # requesting machine carries nothing; one made elsewhere carries only the
-    # value sealed to the request's one-time reply key.
+    # value sealed to the request's one-time reply key. A click release has
+    # no reply key, so it carries nothing at all.
     if not decision:
         return {}
+    if isinstance(approval, Mapping) and vault.is_click(approval.get("staged")):
+        raise ValueError("vault_open click decisions carry no payload")
     sealed = decision.get("sealed_value")
     if (is_grant and set(decision) == {"sealed_value"} and isinstance(sealed, str)
             and 0 < len(sealed) <= MAX_SEALED_B64):
@@ -300,6 +309,7 @@ class VaultOpenDelivery:
         notify: Callable[..., None] = _notify,
         open_and_seal: Callable[[str, dict, dict, bytearray], bytes] = vault.open_and_seal,
         open_sealed: Callable[[str, dict, dict, bytes, str], dict] = vault.open_sealed_and_deliver,
+        deliver_click: Callable[[str, dict, dict], dict] = vault.deliver_click,
     ) -> None:
         self.approvals = approvals
         self._destination_resolver = destination_resolver
@@ -310,6 +320,7 @@ class VaultOpenDelivery:
         self._notify = notify
         self._open_and_seal = open_and_seal
         self._open_sealed = open_sealed
+        self._deliver_click = deliver_click
 
     # ── state ───────────────────────────────────────────────────────────
 
@@ -396,9 +407,9 @@ class VaultOpenDelivery:
         operator, while the request is pending or granted and undelivered."""
         status = self._approval(approval_id)
         state = self.state(status)
-        if state not in (PENDING, AWAITING):
-            raise VaultOpenDeliveryError("not_actionable")
         payload = status.request.payload
+        if state not in (PENDING, AWAITING) or vault.is_click(payload.get("staged")):
+            raise VaultOpenDeliveryError("not_actionable")
         try:
             return self._ceremony(payload["request"], payload["staged"])
         except Exception:
@@ -420,6 +431,8 @@ class VaultOpenDelivery:
             status = self._approval(approval_id)
             approval_id = status.request.approval_id
             payload = status.request.payload
+            if vault.is_click(payload.get("staged")):
+                raise VaultOpenDeliveryError("not_actionable")
             with self._lock:
                 state = self.state(status)
                 if state == PENDING and not self._here(payload):
@@ -496,6 +509,19 @@ class VaultOpenDelivery:
                 return
         self._notify_released(approval_id, request, receipt)
 
+    def deliver_granted_click(self, status: ApprovalStatus) -> None:
+        """On the requesting machine: deliver a granted click release with
+        this dashboard's own key. A failure after the audit row is terminal
+        (delivery_failed)."""
+        approval_id = status.request.approval_id
+        payload = status.request.payload
+        with self._lock:
+            if self.state(status) != AWAITING:
+                return
+            request = payload["request"]
+            receipt = self._deliver_click(approval_id, request, payload["staged"])
+        self._notify_released(approval_id, request, receipt)
+
     def _notify_released(self, approval_id: str, request: Mapping[str, Any], receipt: Mapping) -> None:
         name = (request.get("setting") or {}).get("key") or "secret"
         self._notify(
@@ -559,7 +585,10 @@ class VaultOpenCoordinator(DashboardAccessCoordinator):
         resolution = status.resolution
         if resolution is not None and resolution.payload.get("outcome") == "granted" \
                 and self.delivery._here(payload):
-            self.delivery.deliver_sealed(status)
+            if vault.is_click(payload.get("staged")):
+                self.delivery.deliver_granted_click(status)
+            else:
+                self.delivery.deliver_sealed(status)
             return self.approvals.status(status.request.approval_id)
         if resolution is not None and resolution.payload.get("outcome") in ("declined", "expired") \
                 and self.delivery._here(payload):

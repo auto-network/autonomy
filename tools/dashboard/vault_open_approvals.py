@@ -375,9 +375,12 @@ def freeze_request(
         raise ValueError("vault_open set_id must be a short non-empty string")
     if not isinstance(key, str) or not key or len(key) > 256:
         raise ValueError("vault_open key must be a short non-empty string")
-    if schemas.declared_vault_tier(set_id) != "secured":
+    tier = schemas.declared_vault_tier(set_id)
+    if tier not in ("secured", "audited"):
         raise ValueError(f"{set_id!r} is not a secured vault set")
     deliver_to = request.get("deliver_to", "session")
+    if tier == "audited" and deliver_to != "session":
+        raise ValueError("vault_open of an audited secret delivers to the session only")
     if deliver_to not in DELIVERY_TARGETS:
         raise ValueError(f"vault_open deliver_to must be one of {DELIVERY_TARGETS}")
     if deliver_to == "browser" and not _is_browser_store(key):
@@ -399,6 +402,9 @@ def freeze_request(
 
     routed_key, read_org = _setting_route(principal, set_id, key,
                                           operator_org=operator_org)
+    if tier == "audited":
+        return _freeze_click(principal, set_id, routed_key, read_org, ttl,
+                             launcher, workspace)
     group_id = None
     private = _private_secured(read_org, set_id, routed_key) \
         if principal.global_authority \
@@ -487,6 +493,105 @@ def freeze_request(
     if group_id is not None:
         staged["group_id"] = group_id
     return safe_request, staged
+
+
+def audited_source(principal: api_auth.ApiPrincipal, set_id: str, routed_key: str,
+                   scope: str | None):
+    """The live AUDITED row of ``routed_key`` the caller may be released, or
+    None: the organization's row, or -- for the operator's own read -- a row
+    of a private group this dashboard is a member of (B4 R-e); an
+    organization session is told nothing of a private group (ruling Q3).
+    The result has ``vault_access``, ``vault_error`` and ``payload``.
+    Raises ValueError when the name is live in two places."""
+    members = settings_ops.read_set(set_id, org=scope, peers=[], key_equals=routed_key)
+    source = next(
+        (m for m in (getattr(members, "members", None) or [])
+         if getattr(m, "key", None) == routed_key),
+        None,
+    )
+    private = settings_ops.read_private(scope, set_id, routed_key) \
+        if principal.global_authority else None
+    if private is not None and source is not None:
+        raise ValueError(f"{routed_key!r} is held by the organization and a private group")
+    if private is not None:
+        return SimpleNamespace(vault_access=private.payload.get("access"),
+                               vault_error=None, payload=private.value())
+    return source
+
+
+def _freeze_click(principal, set_id: str, routed_key: str, read_org: str | None,
+                  ttl: int, launcher: dict, workspace: str) -> tuple[dict, dict]:
+    """Freeze the release of one AUDITED secret whose access is dashboard
+    (auto-r2lpw.20): the operator approves with a click, no factor, and the
+    requesting machine's dashboard opens and delivers it on the Grant
+    (:func:`deliver_click`). Every other audited secret is released without
+    an approval, by the deliver route."""
+    from tools.vault.storage_object import DASHBOARD_ONLY
+
+    source = audited_source(principal, set_id, routed_key, read_org)
+    if source is None:
+        raise ValueError(f"no audited Setting matches {set_id}/{routed_key}")
+    if getattr(source, "vault_access", None) != DASHBOARD_ONLY:
+        raise ValueError("this secret is released without approval; read it directly")
+    if source.vault_error is not None:
+        raise ValueError(source.vault_error.message)
+    safe_request = {
+        "setting": {"set_id": set_id, "key": routed_key},
+        "operation": "read",
+        "requester": {
+            "session": principal.subject,
+            "organization": principal.org or "local",
+            "workspace": workspace,
+            "label": str(launcher.get("label") or principal.subject)[:120],
+        },
+        "target": f"{set_id}/{routed_key}",
+        "delivery": "plaintext Setting value to the requesting session",
+        "release_mode": "delivered",
+        "deliver_to": "session",
+        "access": DASHBOARD_ONLY,
+        "ttl_seconds": ttl,
+    }
+    staged = {"v": 2, "mode": CLICK, "org": read_org}
+    return safe_request, staged
+
+
+#: The release mode of an audited dashboard-only secret: approved by a click.
+CLICK = "click"
+
+
+def is_click(staged: object) -> bool:
+    return isinstance(staged, dict) and staged.get("mode") == CLICK
+
+
+def deliver_click(release_id: str, request: dict, staged: dict) -> dict:
+    """On the requesting machine, after the Grant: open the secret's
+    current value with this dashboard's own key and deliver it exactly as an
+    audited release, audit row first. The operator approved releasing the
+    secret, not one version of it. A moved session is drift."""
+    requester = request.get("requester") or {}
+    setting = request.get("setting") or {}
+    if not is_click(staged) or staged.get("v") != 2 or not setting:
+        raise VaultError("this request has no frozen vault-open context")
+    launcher = dashboard_db.get_session(requester.get("session"))
+    if launcher is None or str(launcher.get("project") or "").strip() != (
+        requester.get("workspace")
+    ):
+        raise VaultError("the requesting session changed before approval")
+    organization = requester.get("organization")
+    principal = (
+        api_auth.ApiPrincipal(api_auth.ApiPrincipalKind.LOCAL_SESSION,
+                              subject=requester.get("session"))
+        if organization == "local" else
+        api_auth.ApiPrincipal(api_auth.ApiPrincipalKind.ORG_SESSION,
+                              subject=requester.get("session"), org=organization)
+    )
+    source = audited_source(principal, setting.get("set_id"), setting.get("key"),
+                            staged.get("org"))
+    if source is None:
+        raise VaultError("the audited Setting no longer exists")
+    if source.vault_error is not None:
+        raise VaultError(source.vault_error.message)
+    return _deliver(release_id, request, dict(source.payload or {}))
 
 
 def _passkey_for_public_key(public_key: str) -> dict | None:
