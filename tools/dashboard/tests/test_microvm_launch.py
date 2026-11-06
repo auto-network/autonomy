@@ -1,0 +1,216 @@
+"""C1's member-dashboard side (auto-is2mz): one launch attempt on one host
+issues a grant naming that host, sends the bundle with it, retries a lost
+reply with the same grant, and records the session's placement so the
+relay (D3) recognises the VM from its first call."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import hashlib
+import time
+from types import SimpleNamespace
+
+import pytest
+
+from tools.dashboard import microvm_launch
+from tools.network import session_grant
+from tools.network.idkit import KeyPair, Subject, issue_cert
+
+ORG = "genesis-" + "ab" * 28
+HOST = "a3" * 32
+SIZE = {"vcpu": 16, "mem_mib": 16384}
+SESSION = "auto-1106-230000"
+OP = "0f" * 16
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    from agents import session_launcher, workspace_settings
+    from tools.dashboard import org_sync_channels, remote_api, server
+    from tools.dashboard.dao import dashboard_db
+
+    dashboard_db.init_db(tmp_path / "dashboard.db")
+    persona, serving = KeyPair.generate(), KeyPair.generate()
+    now = int(time.time())
+    cert = issue_cert(persona, serving.public_hex, scope=("fleet:sync",), org=ORG,
+                      subject=Subject("persona", persona.public_hex),
+                      not_before=now - 60, not_after=now + 86_400)
+    channel = SimpleNamespace(machine_key=serving, persona_cert=cert)
+    channels = {"autonomy": channel}
+    monkeypatch.setattr(org_sync_channels, "provider", lambda: lambda: channels)
+    proj = SimpleNamespace(id="autonomy-developer", graph_project="autonomy", harness="claude",
+                           image="autonomy/autonomy-developer")
+    monkeypatch.setattr(workspace_settings, "get_workspace",
+                        lambda name: proj if name == proj.id else (_ for _ in ()).throw(KeyError(name)))
+    choices = {"result": ("acct-1", ["claude.json"], {"account_id": "acct-1", "method": "test"})}
+    monkeypatch.setattr(session_launcher, "choose_launch_signins",
+                        lambda harness, account=None: choices["result"])
+    monkeypatch.setattr(microvm_launch, "_where", lambda host: {
+        "machine": "SJC-3", "machine_pub": host, "home_machine": "Home",
+        "home_machine_pub": "b0" * 32, "launched_by": "local", "remote": True})
+    built = {}
+
+    def build_bundle(proj_, launch, choice, where):
+        built.update(launch=launch, choice=choice, where=where)
+        data = b"bundle-for-" + launch["session"].encode()
+        return data, hashlib.sha256(data).hexdigest(), None
+
+    monkeypatch.setattr(microvm_launch, "build_bundle", build_bundle)
+
+    async def register_pending(name, *, session_type, project, harness):
+        dashboard_db.upsert_session(name, session_type, project, harness=harness)
+
+    monkeypatch.setattr(server.session_monitor, "register_pending", register_pending)
+    replies, calls = [], []
+
+    async def call_json(target, method, path, body=None, **kw):
+        # The record is already written when the host is called.
+        calls.append({"target": target, "method": method, "path": path, "body": body,
+                      "recorded": dashboard_db.get_session_placement(SESSION)})
+        return replies.pop(0)
+
+    monkeypatch.setattr(remote_api, "call_json", call_json)
+    return SimpleNamespace(db=dashboard_db, replies=replies, calls=calls, built=built,
+                           channels=channels, choices=choices, persona=persona)
+
+
+def _launch(**kw):
+    launch = {"session": SESSION, "project": "autonomy-developer", "operation_id": OP, **kw}
+    return asyncio.run(microvm_launch.launch_on_host(None, launch, HOST, SIZE))
+
+
+def test_a_launch_sends_a_grant_for_that_host_and_records_the_placement(env):
+    env.replies.append((202, {"session": SESSION, "vm_state": "ALLOCATED"}, {"ok": True}))
+    status, data, _record = _launch()
+    assert (status, data["vm_state"]) == (202, "ALLOCATED")
+    (call,) = env.calls
+    body = call["body"]
+    assert (call["target"], call["method"], call["path"]) == (
+        ("fleet", HOST), "POST", "/api/session/create")
+    assert (body["session"], body["operation_id"], body["size"]) == (SESSION, OP, SIZE)
+    grant = session_grant.verify(body["grant"], host_machine_pub=HOST, check_expiry=True,
+                                 is_member=lambda org, p: p == env.persona.public_hex)
+    assert (grant["session"], grant["workspace"], grant["size"]) == (SESSION, "autonomy-developer", SIZE)
+    bundle = base64.b64decode(body["bundle_b64"])
+    assert hashlib.sha256(bundle).hexdigest() == body["bundle_sha256"]
+    # The record was written before the host was asked, with this grant.
+    assert call["recorded"]["grant_id"] == grant["grant_id"]
+    row = env.db.get_session_by_grant(grant["grant_id"])
+    assert (row["tmux_name"], row["backend"], row["host_machine_pub"]) == (SESSION, "microvm", HOST)
+    # The sign-ins were chosen, never opened, and named to the bundle.
+    assert env.built["choice"] == {"account_id": "acct-1", "signins": ["claude.json"],
+                                   "selection": {"account_id": "acct-1", "method": "test"}}
+
+
+def test_a_lost_reply_is_asked_again_with_the_same_grant_and_operation(env):
+    env.replies += [(None, None, {"ok": False, "refusal": "reply-lost"}),
+                    (202, {"session": SESSION}, {"ok": True})]
+    assert _launch()[0] == 202
+    first, second = env.calls
+    assert first["body"] == second["body"]
+    grant_id = first["body"]["grant"]["grant_id"]
+    assert env.db.get_session_by_grant(grant_id)["tmux_name"] == SESSION
+
+
+def test_a_host_refusal_comes_back_unchanged(env):
+    refusal = (409, {"refusal": "host-at-capacity", "check": "memory", "measured": {"x": 1}},
+               {"ok": True})
+    env.replies.append(refusal)
+    assert _launch() == refusal
+    assert len(env.calls) == 1
+
+
+def test_another_host_gets_a_new_grant_and_the_record_follows_it(env):
+    env.replies += [(409, {"refusal": "host-at-capacity"}, {"ok": True}),
+                    (202, {"session": SESSION}, {"ok": True})]
+    _launch()
+    other = "a4" * 32
+    asyncio.run(microvm_launch.launch_on_host(None, {
+        "session": SESSION, "project": "autonomy-developer", "operation_id": "1f" * 16},
+        other, SIZE))
+    first, second = (c["body"]["grant"] for c in env.calls)
+    assert first["grant_id"] != second["grant_id"] and second["host_machine_pub"] == other
+    assert env.db.get_session_by_grant(first["grant_id"]) is None
+    assert env.db.get_session_by_grant(second["grant_id"])["host_machine_pub"] == other
+
+
+def test_no_serving_key_for_the_organization_refuses_before_any_call(env):
+    env.channels.clear()
+    status, data, _ = _launch()
+    assert (status, data["refusal"]) == (503, microvm_launch.NOT_SERVING)
+    assert env.calls == []
+
+
+def test_an_account_that_cannot_launch_refuses_before_any_call(env):
+    env.choices["result"] = "no launchable claude account"
+    status, data, _ = _launch()
+    assert (status, data["refusal"], data["error"]) == (
+        409, microvm_launch.LAUNCH_REFUSED, "no launchable claude account")
+    assert env.calls == []
+
+
+def test_an_unknown_project_refuses_before_any_call(env):
+    status, data, _ = _launch(project="nope")
+    assert (status, data["refusal"]) == (400, microvm_launch.UNKNOWN_PROJECT)
+    assert env.calls == []
+
+
+def test_the_bundle_is_the_workspace_launch_prepared_for_the_host(tmp_path, monkeypatch):
+    """build_bundle through the real prepare_launch and launch_bundle: the
+    workspace's primer at its guest path, the machine context naming the
+    host, the relay endpoint, and the chosen sign-in awaited, not opened."""
+    import io
+    import json
+    import tarfile
+
+    from agents import primer_renderer, session_launcher, workspace_settings
+    from tools.dashboard import server
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    data = tmp_path / "data"
+    (data / ".beads" / "orgs" / "autonomy").mkdir(parents=True)
+    (data / ".beads" / "orgs" / "autonomy" / "metadata.json").write_text("{}")
+    monkeypatch.setattr(session_launcher, "DATA_ROOT", data)
+    monkeypatch.setattr(server, "DATA_ROOT", data)
+    snapshot = tmp_path / "snapshot"
+    (snapshot / "data" / "uploads").mkdir(parents=True)
+    monkeypatch.setattr(session_launcher, "_ensure_platform_snapshot", lambda: str(snapshot))
+    monkeypatch.setattr(primer_renderer, "render_workspace_primer",
+                        lambda proj, where=None: f"# primer on {where['machine']}\n")
+    monkeypatch.setattr(workspace_settings, "materialize_startup_script",
+                        lambda proj, run_dir: None)
+
+    def opened(*a, **kw):
+        raise AssertionError("a microVM launch opens no sign-in")
+
+    monkeypatch.setattr(session_launcher, "_signin_payloads", opened)
+    monkeypatch.setattr(session_launcher, "_resolve_credentials", opened)
+    proj = SimpleNamespace(
+        id="autonomy-developer", graph_project="autonomy", harness="claude",
+        image="autonomy/autonomy-developer", default_tags=(), env={"LITERAL": "x"},
+        env_from_host=(), model=None, needs_nested_docker=False, session_runtime=None,
+        working_dir="/workspace/repo", capabilities=(), vault_links=(), audience=None,
+        repos=())
+    where = {"machine": "SJC-3", "machine_pub": HOST, "home_machine": "Home",
+             "home_machine_pub": "b0" * 32, "launched_by": "local", "remote": True}
+    signin = session_launcher.CLAUDE_BUNDLE_FILENAME
+    choice = {"account_id": "acct-1", "signins": [signin], "selection": None}
+    bundle, sha, prep = microvm_launch.build_bundle(
+        proj, {"session": SESSION}, choice, where)
+    assert hashlib.sha256(bundle).hexdigest() == sha
+    members = {m.name: m for m in tarfile.open(fileobj=io.BytesIO(bundle)).getmembers()}
+    tar = tarfile.open(fileobj=io.BytesIO(bundle))
+    assert tar.extractfile("home/agent/.claude/CLAUDE.md").read() == b"# primer on SJC-3\n"
+    doc = json.loads(tar.extractfile(".autonomy/launch.json").read())
+    env = doc["harness"]["env"]
+    assert (env["AUTONOMY_MACHINE"], env["AUTONOMY_MACHINE_PUB"]) == ("SJC-3", HOST)
+    assert env["GRAPH_API"] == "http://127.0.0.1:8080" and env["LITERAL"] == "x"
+    assert doc["harness"]["argv"][:-len(prep.command)] == session_launcher.signin_argv_prefix([signin])
+    assert doc["harness"]["argv"][-len(prep.command):] == prep.command
+    assert "startup.sh" not in members and doc["setup"]["argv"] == []
+    # The session's run directory here (its transcript copy) is the one
+    # prepared, and a second attempt on another host reuses it.
+    assert prep.run_dir == microvm_launch._run_dir(SESSION)

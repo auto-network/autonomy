@@ -1,0 +1,226 @@
+"""Launch one microVM session on one host (bead auto-is2mz, C1's member-
+dashboard side; design graph://11b8d0f1-4b0 §3.4, §10.1, §10.4).
+
+D2's placement (``_create_microvm_session``) orders the Firecracker hosts
+that admit the chosen machine type and calls :func:`launch_on_host` once per
+host until one accepts. One attempt:
+
+1. the sign-ins are chosen (``choose_launch_signins``), nothing opened;
+2. the launch is prepared exactly as a container launch is
+   (``prepare_launch``, the same workspace inputs the lifecycle worker
+   passes) and packed into the launch bundle (``agents.launch_bundle``);
+3. a launch grant naming that host is signed with the organization's
+   serving key (``tools.network.session_grant``);
+4. ``POST /api/session/create`` goes to the host with ``grant``,
+   ``bundle_b64`` and ``bundle_sha256``; a reply lost on the way is asked
+   again once with the same operation id and the SAME grant, so the host's
+   idempotency returns the VM that holds it (P9);
+5. before the call, the session's record is written here: its row, its
+   account selection, and its placement (backend, host, grant_id), which
+   the session relay (D3) and the runtime-route forwarding (D1) read, so a
+   VM that boots before the reply arrives is already recognised.
+
+The reply is returned as ``remote_api.call_json`` gives it, so the caller
+reads ``refusal``, ``check`` and the measured values of a refusal.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import logging
+import secrets
+import time
+import uuid
+from datetime import datetime, timezone
+
+logger = logging.getLogger(__name__)
+
+#: Disk sizes for milestone 1 (§3.4's example; no requirement names others).
+SESSION_GIB = 16
+SCRATCH_GIB = 64
+#: Refusals after which the far side may have acted and only the reply was
+#: lost: asked once more with the same operation id and grant.
+LOST_REPLY = ("reply-timeout", "handshake-timeout", "reply-lost")
+
+NOT_SERVING = "org-not-serving"
+UNKNOWN_PROJECT = "unknown-project"
+LAUNCH_REFUSED = "launch-refused"
+
+
+def _refused(status: int, code: str, detail: str) -> tuple[int, dict, dict]:
+    return status, {"error": detail, "refusal": code}, {"v": 1, "ok": True}
+
+
+def _where(host_machine_pub: str) -> dict:
+    """The session's machine context (server._session_machine_context's
+    shape): it runs on the host, launched from here."""
+    from tools.dashboard import fleet_machines, session_presence
+
+    local = session_presence.local_machine()
+    home = local.machine_pub if local else ""
+    return {
+        "machine": fleet_machines.label_for(host_machine_pub),
+        "machine_pub": host_machine_pub,
+        "home_machine": fleet_machines.label_for(home) if home else "",
+        "home_machine_pub": home,
+        "launched_by": "local",
+        "remote": True,
+    }
+
+
+def _run_dir(name: str):
+    """The session's run directory here, where its transcript copy lands
+    (C3): one per session, reused when a placement tries another host."""
+    from tools.dashboard import server
+
+    base = server.DATA_ROOT / "agent-runs"
+    existing = sorted(base.glob(f"{name}-*"))
+    if existing:
+        return existing[-1]
+    ts = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+    path = base / f"{name}-{ts}"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def _add_repository(project: str):
+    """E1's hook (lane 4, ``microvm_launch_repo.add_base_bundle``), or None
+    until it lands."""
+    try:
+        from tools.dashboard import microvm_launch_repo
+    except ImportError:
+        return None
+    return lambda tar: microvm_launch_repo.add_base_bundle(tar, project)
+
+
+def build_bundle(proj, launch: dict, choice: dict, where: dict):
+    """``(bundle bytes, sha256, prep)`` for *launch* of workspace *proj*,
+    from the workspace inputs the lifecycle worker's start passes to
+    launch_session (server._run_project_session_start), less what a VM
+    gets otherwise (the worktree: E1's bundle). Blocking."""
+    from agents import launch_bundle, session_launcher, workspace_settings
+    from agents.primer_renderer import render_workspace_primer
+    from tools.dashboard import server
+
+    name = launch["session"]
+    harness = launch.get("harness") or proj.harness or "claude"
+    meta: dict = {"tmux_session": name, "project": proj.id, "org": proj.graph_project}
+    if proj.default_tags:
+        meta["graph_tags"] = list(proj.default_tags)
+    extra_env: dict[str, str] = dict(proj.env) if proj.env else {}
+    server._apply_env_from_host(proj.env_from_host, extra_env,
+                                context=f"workspace {proj.id}")
+    extra_env.update(server._machine_env(where))
+    run_dir = _run_dir(name)
+    primer_path = run_dir / ".claude_md"
+    primer_path.write_text(render_workspace_primer(proj, where=where))
+    startup_script = workspace_settings.materialize_startup_script(proj, run_dir)
+    launch_message = None
+    if server._first_message_at_launch(harness):
+        launch_message, _ = server._render_worker_first_message(
+            tmux_name=name, proj=proj, primer_url=launch.get("primer"),
+            primer_text=launch.get("primer_text"))
+    prep = session_launcher.prepare_launch(
+        session_type="terminal", name=name, prompt=None, detach=False,
+        image=proj.image, initial_message=launch_message, mounts=None,
+        metadata=meta, harness=harness,
+        model=launch.get("model") or proj.model or None,
+        account_id=choice.get("account_id"), extra_env=extra_env or None,
+        output_dir=str(run_dir), global_claude_md=primer_path,
+        startup_script=startup_script, needs_nested_docker=proj.needs_nested_docker,
+        runtime=proj.session_runtime, working_dir=proj.working_dir or "/workspace/repo",
+        capabilities=proj.capabilities, vault_links=getattr(proj, "vault_links", ()),
+        credential_group=getattr(proj, "audience", None),
+        github_repos=session_launcher.fetch_origin_repos(
+            getattr(proj, "repos", ()), getattr(proj, "graph_project", None)),
+        signin_choice=choice,
+    )
+    if prep is None:
+        raise RuntimeError(f"the launch of {proj.id} could not be prepared")
+    data, sha = launch_bundle.build(prep, session_type="terminal", name=name,
+                                    graph_tags=meta.get("graph_tags"),
+                                    add_repository=_add_repository(proj.id))
+    return data, sha, prep
+
+
+async def _record(name: str, proj, harness: str, choice: dict, where: dict,
+                  host_machine_pub: str, grant: dict, operation_id: str) -> None:
+    from tools.dashboard import server
+    from tools.dashboard.dao import dashboard_db
+
+    await server.session_monitor.register_pending(
+        name, session_type="container", project=proj.id, harness=harness)
+    await asyncio.to_thread(
+        dashboard_db.set_launch_provenance, name, launched_by="local",
+        home_machine=where["home_machine_pub"], launch_op_id=operation_id)
+    if choice.get("selection"):
+        await asyncio.to_thread(dashboard_db.set_account_selection, name, choice["selection"])
+    await asyncio.to_thread(
+        dashboard_db.set_session_placement, name, backend=dashboard_db.BACKEND_MICROVM,
+        host=where["machine"], host_machine_pub=host_machine_pub,
+        grant_id=grant["grant_id"])
+
+
+async def launch_on_host(request, launch: dict, host_machine_pub: str, size: dict):
+    """One launch attempt on *host_machine_pub*: ``(status, data, record)``
+    as ``remote_api.call_json`` returns it, or a refusal made here
+    (``status`` set, ``data.refusal``) before anything reached the host.
+
+    *launch*: ``{session, project, operation_id, harness?, model?, account?,
+    primer?, primer_text?}``; *session* and *operation_id* are the caller's
+    (one session name per launch, one operation id per host)."""
+    from agents import session_launcher, workspace_settings
+    from tools.dashboard import org_sync_channels, remote_api
+    from tools.network import session_grant
+
+    name = launch["session"]
+    operation_id = launch.get("operation_id") or secrets.token_hex(16)
+    try:
+        proj = await asyncio.to_thread(workspace_settings.get_workspace, launch["project"])
+    except KeyError:
+        return _refused(400, UNKNOWN_PROJECT, f"unknown project {launch['project']!r}")
+    harness = launch.get("harness") or proj.harness or "claude"
+    channel = await asyncio.to_thread(lambda: org_sync_channels.provider()().get(proj.graph_project))
+    if channel is None:
+        return _refused(503, NOT_SERVING,
+                        f"this dashboard holds no serving key for {proj.graph_project}")
+    chosen = await asyncio.to_thread(session_launcher.choose_launch_signins, harness,
+                                     launch.get("account"))
+    if isinstance(chosen, str):
+        return _refused(409, LAUNCH_REFUSED, chosen)
+    account_id, filenames, selection = chosen
+    choice = {"account_id": account_id, "signins": list(filenames), "selection": selection}
+    where = await asyncio.to_thread(_where, host_machine_pub)
+    try:
+        bundle, sha, prep = await asyncio.to_thread(build_bundle, proj, launch, choice, where)
+        grant = session_grant.build(
+            channel.machine_key, channel.persona_cert, session=name,
+            host_machine_pub=host_machine_pub, workspace=proj.id, image_digest=proj.image,
+            size=size, disk={"session_gib": SESSION_GIB, "session_disk_id": str(uuid.uuid4()),
+                             "scratch_gib": SCRATCH_GIB})
+    except session_grant.GrantRefused as exc:
+        return _refused(400, exc.code, exc.detail)
+    except Exception as exc:
+        logger.warning("microvm launch %s: not prepared", name, exc_info=True)
+        return _refused(500, LAUNCH_REFUSED, str(exc) or type(exc).__name__)
+    body = {"session": name, "project": proj.id, "harness": harness,
+            "model": launch.get("model"), "operation_id": operation_id, "size": size,
+            "grant": grant, "bundle_b64": base64.b64encode(bundle).decode("ascii"),
+            "bundle_sha256": sha}
+    # The record first: the VM may call the relay as soon as it boots, and
+    # the relay accepts only the grant the record holds. A host that then
+    # refuses leaves a placement no VM holds; the next host's attempt
+    # overwrites it, and a launch no host takes is failed by the caller.
+    await _record(name, proj, harness, choice, where, host_machine_pub, grant, operation_id)
+    target = (remote_api.FLEET, host_machine_pub)
+    started = time.monotonic()
+    status, data, record = await remote_api.call_json(target, "POST", "/api/session/create", body)
+    if status is None and record.get("refusal") in LOST_REPLY:
+        # Same operation id, same grant: the host returns the VM it started.
+        status, data, record = await remote_api.call_json(
+            target, "POST", "/api/session/create", body)
+    logger.info("microvm launch %s on %s: %s in %.1fs", name, host_machine_pub[:12],
+                status if status is not None else record.get("refusal"),
+                time.monotonic() - started)
+    return status, data, record

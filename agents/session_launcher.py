@@ -2569,6 +2569,7 @@ def prepare_launch(
     github_alias_hosts: tuple = (),
     validate_plan=None,
     lap=None,
+    signin_choice: dict | None = None,
 ) -> "LaunchPreparation | None":
     """Prepare a session without starting anything (auto-tyscf): the
     account, the run directory and its meta file, the mount plan, the
@@ -2582,6 +2583,9 @@ def prepare_launch(
         launch (it has printed why). The container launch resolves the
         plan into docker argv here, so a refused mount opens nothing.
     lap: the caller's launch-timing marker (:func:`_launch_timer`).
+    signin_choice: ``{account_id, signins, selection}`` from
+        :func:`choose_launch_signins`, made by the caller: nothing is opened
+        here, and the sign-ins named are delivered by the dashboard.
 
     Returns None, having printed why, when the launch is refused.
     """
@@ -2675,8 +2679,12 @@ def prepare_launch(
     # it learns only the account id and the filenames to wait for.
     # The account is chosen here, before docker run, from public rows only;
     # its sign-ins are opened and delivered after the run succeeds.
-    from_dashboard: dict | None = None
-    if (detach and carried is None and account_org is None and claude_alias is None
+    # A microVM launch has chosen already (choose_launch_signins) and opens
+    # nothing here: the dashboard delivers its sign-ins sealed once the VM
+    # is ready, as for a launcher that cannot open the vault.
+    from_dashboard: dict | None = signin_choice
+    if (from_dashboard is None and detach and carried is None and account_org is None
+            and claude_alias is None
             and not (harness == "claude" and os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"))):
         from tools.graph import harness_credentials as _hv
         if _hv.signins_via_dashboard():
