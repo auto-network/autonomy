@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import os
 import time
 from pathlib import Path
 from urllib.parse import parse_qs
@@ -131,6 +132,20 @@ def test_the_copy_is_byte_identical_after_drops(root, monkeypatch):
     assert len(guest.asked) > 2
 
 
+def test_a_crlf_framed_stream_is_read(root, monkeypatch):
+    """SSE lines may end CRLF; a record boundary is still a boundary."""
+    guest = Guest(monkeypatch, {FILE: b'{"n":1}\n{"n":2}\n'})
+    real = guest._events
+
+    async def crlf(offsets, inject):
+        async for event in real(offsets, inject):
+            yield event.replace(b"\n", b"\r\n")
+
+    guest._events = crlf
+    asyncio.run(mt.follow_once(VM, HOST, root))
+    assert _local(root) == {FILE: b'{"n":1}\n{"n":2}\n'}
+
+
 def test_the_launchs_own_files_are_not_asked_for(root, monkeypatch):
     (root / ".session_meta.json").write_text("{}")
     guest = Guest(monkeypatch, {FILE: b"x\n"})
@@ -223,7 +238,8 @@ def db(tmp_path, monkeypatch):
     monkeypatch.setattr(STATE_AUTHORITY, "_on_transition", None)
     monkeypatch.setattr(session_presence, "local_machine",
                         lambda: session_presence.LocalMachine(HOME, "machine-home"))
-    monkeypatch.setattr(mt, "RECONNECT_INITIAL_S", 0.01)
+    from tools.dashboard import keyed_supervisor
+    monkeypatch.setattr(keyed_supervisor, "RECONNECT_INITIAL_S", 0.01)
     dashboard_db.insert_session(tmux_name=VM, session_type="container", project="p",
                                 state="LAUNCHING")
     dashboard_db.set_session_placement(VM, backend="microvm", host_machine_pub=HOST,
@@ -295,7 +311,12 @@ def test_the_run_directory_is_the_launchs_and_never_a_new_one(tmp_path):
     runs = tmp_path / "agent-runs"
     (runs / f"{VM}-20261106-230000").mkdir(parents=True)
     (runs / f"{VM}-20261106-230500").mkdir()
+    os.utime(runs / f"{VM}-20261106-230000", (100, 100))
+    os.utime(runs / f"{VM}-20261106-230500", (200, 200))
     assert mt.run_dir_for(VM, runs).name == f"{VM}-20261106-230500"
+    # The one rule (session_monitor.current_run_dir): newest by mtime.
+    os.utime(runs / f"{VM}-20261106-230500", (1, 1))
+    assert mt.run_dir_for(VM, runs).name == f"{VM}-20261106-230000"
     assert mt.run_dir_for("auto-new", runs) is None
     assert not list(runs.glob("auto-new-*"))
 

@@ -566,6 +566,17 @@ def _dind_volume_gc_pass() -> None:
         logger.exception("session_monitor: dind volume GC pass raised")
 
 
+def current_run_dir(agent_runs: Path, tmux_name: str) -> Path | None:
+    """*tmux_name*'s current run directory: the newest ``<name>-*`` under
+    *agent_runs* by modification time, or None. The one rule for it (startup
+    recovery here, the microvm transcript receiver)."""
+    if not agent_runs.exists():
+        return None
+    run_dirs = sorted(agent_runs.glob(f"{tmux_name}-*"),
+                      key=lambda p: p.stat().st_mtime, reverse=True)
+    return run_dirs[0] if run_dirs else None
+
+
 def _send_nag_crosstalk(tmux_name: str, message: str) -> None:
     """Send a nag message to a session via CrossTalk envelope.
 
@@ -2024,12 +2035,9 @@ class SessionMonitor:
             if tmux_name in self._tail_states:
                 continue  # already has a tail state
             # Derive resolution_dir from agent-runs/{tmux_name}-*/sessions/
-            run_dirs = sorted(
-                agent_runs.glob(f"{tmux_name}-*"),
-                key=lambda p: p.stat().st_mtime, reverse=True,
-            ) if agent_runs.exists() else []
-            if run_dirs:
-                sess_dir = run_dirs[0] / "sessions"
+            run_dir = current_run_dir(agent_runs, tmux_name)
+            if run_dir is not None:
+                sess_dir = run_dir / "sessions"
                 if sess_dir.exists():
                     self._tail_states[tmux_name] = _TailState(
                         needs_resolution=True,

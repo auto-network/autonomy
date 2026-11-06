@@ -32,6 +32,7 @@ import logging
 import time
 
 from tools.dashboard import worktree_summary
+from tools.dashboard.keyed_supervisor import KeyedTasks, reconnecting
 
 logger = logging.getLogger(__name__)
 
@@ -58,8 +59,6 @@ REMOTE_WORKTREES_TOPIC = "session:remote-worktrees"
 REMOTE_MACHINES_TOPIC = "session:remote-machines"
 #: How often the caller re-reads presence to decide which streams to hold.
 PRESENCE_POLL_S = 5.0
-RECONNECT_INITIAL_S = 2.0
-RECONNECT_MAX_S = 60.0
 
 
 # ── host side ────────────────────────────────────────────────────────────────
@@ -281,7 +280,10 @@ class RemoteEvents:
     def __init__(self, bus, *, interval: float = PRESENCE_POLL_S):
         self._bus = bus
         self._interval = interval
-        self._streams: dict[str, asyncio.Task] = {}
+        #: One stream task per wanted machine (keyed_supervisor).
+        self._keyed = KeyedTasks(self.wanted, lambda pub, _value: self._hold(pub),
+                                 interval=interval, on_drop=self._dropped,
+                                 what="remote sessions")
         self._live: set[str] = set()
         self._names: dict[str, str] = {}
         #: The latest session rows each machine sent. Every remote-rows
@@ -294,7 +296,10 @@ class RemoteEvents:
         #: name@machine_pub -> the newest activity and tokens its events
         #: carried, for graph sessions --status (fold_latest).
         self._latest: dict[str, dict] = {}
-        self._task: asyncio.Task | None = None
+
+    @property
+    def _streams(self) -> dict[str, asyncio.Task]:
+        return self._keyed.tasks
 
     def connected(self, machine_pub: str | None) -> bool:
         return machine_pub in self._live
@@ -324,16 +329,10 @@ class RemoteEvents:
         return {address: dict(entry) for address, entry in self._latest.items()}
 
     def start(self) -> None:
-        if self._task is None:
-            self._task = asyncio.get_running_loop().create_task(self._run())
+        self._keyed.start()
 
     async def stop(self) -> None:
-        tasks = [t for t in (self._task, *self._streams.values()) if t is not None]
-        self._task = None
-        self._streams.clear()
-        for task in tasks:
-            task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
+        await self._keyed.stop()
 
     def wanted(self) -> set[str]:
         """The machines presence shows a live session of the operator on,
@@ -352,24 +351,12 @@ class RemoteEvents:
 
     async def once(self) -> set[str]:
         """Hold a stream to every wanted machine and none other."""
-        try:
-            wanted = await asyncio.to_thread(self.wanted)
-        except Exception:
-            logger.debug("remote sessions: presence unreadable", exc_info=True)
-            return set(self._streams)
-        for pub in wanted - set(self._streams):
-            self._streams[pub] = asyncio.get_running_loop().create_task(self._hold(pub))
-        for pub in set(self._streams) - wanted:
-            self._streams.pop(pub).cancel()
-            self._worktrees.pop(pub, None)
-            self._set_live(pub, False)
-            forget_machine(self._latest, pub)
-        return wanted
+        return await self._keyed.once()
 
-    async def _run(self) -> None:
-        while True:
-            await self.once()
-            await asyncio.sleep(self._interval)
+    def _dropped(self, pub: str) -> None:
+        self._worktrees.pop(pub, None)
+        self._set_live(pub, False)
+        forget_machine(self._latest, pub)
 
     def _set_live(self, pub: str, live: bool) -> None:
         if (pub in self._live) == live:
@@ -384,36 +371,36 @@ class RemoteEvents:
     async def _hold(self, pub: str) -> None:
         """Stream machine *pub*'s events until cancelled, reopening with
         backoff whenever the stream ends or is refused."""
+        await reconnecting(lambda: self._attempt(pub))
+
+    async def _attempt(self, pub: str) -> bool:
+        """One stream of *pub*'s events; True when it was open."""
         from tools.dashboard import remote_api
 
-        delay = RECONNECT_INITIAL_S
-        while True:
-            record, pieces = await remote_api.call(
-                (remote_api.FLEET, pub), "GET", "/api/events",
-                headers={"accept": "text/event-stream"})
-            if record.get("ok") and pieces is not None:
-                delay = RECONNECT_INITIAL_S
-                try:
-                    await self._stream(pub, pieces)
-                    why = "ended"
-                except asyncio.CancelledError:
-                    raise
-                except Exception as exc:
-                    # The peer connection was lost under it (lifecycle rule 7).
-                    why = f"lost: {getattr(exc, 'refusal', None) or type(exc).__name__}"
-                finally:
-                    await pieces.cancel()
-                    self._worktrees.pop(pub, None)
-                    self._set_live(pub, False)
-                    forget_machine(self._latest, pub)
-                logger.info("remote sessions: the event stream from %s %s",
-                            self._names.get(pub, pub[:12]), why)
-            else:
-                logger.info("remote sessions: no event stream from %s: %s %s",
-                            self._names.get(pub, pub[:12]), record.get("refusal"),
-                            record.get("detail", ""))
-            await asyncio.sleep(delay)
-            delay = min(delay * 2, RECONNECT_MAX_S)
+        record, pieces = await remote_api.call(
+            (remote_api.FLEET, pub), "GET", "/api/events",
+            headers={"accept": "text/event-stream"})
+        if not (record.get("ok") and pieces is not None):
+            logger.info("remote sessions: no event stream from %s: %s %s",
+                        self._names.get(pub, pub[:12]), record.get("refusal"),
+                        record.get("detail", ""))
+            return False
+        try:
+            await self._stream(pub, pieces)
+            why = "ended"
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            # The peer connection was lost under it (lifecycle rule 7).
+            why = f"lost: {getattr(exc, 'refusal', None) or type(exc).__name__}"
+        finally:
+            await pieces.cancel()
+            self._worktrees.pop(pub, None)
+            self._set_live(pub, False)
+            forget_machine(self._latest, pub)
+        logger.info("remote sessions: the event stream from %s %s",
+                    self._names.get(pub, pub[:12]), why)
+        return True
 
     async def _stream(self, pub: str, pieces) -> None:
         from tools.dashboard import microvm_lifecycle

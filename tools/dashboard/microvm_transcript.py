@@ -32,15 +32,15 @@ logger = logging.getLogger(__name__)
 
 #: How often the set of live microvm sessions is read again.
 POLL_S = 2.0
-RECONNECT_INITIAL_S = 1.0
-RECONNECT_MAX_S = 30.0
 
 
 def run_dir_for(name: str, agent_runs: Path) -> Path | None:
-    """*name*'s run directory: the newest ``<name>-*``, made at launch
-    (microvm_launch). None when there is none; never a second one."""
-    existing = sorted(p for p in agent_runs.glob(f"{name}-*") if p.is_dir())
-    return existing[-1] if existing else None
+    """*name*'s run directory, made at launch (microvm_launch), by the one
+    rule (session_monitor.current_run_dir); None when there is none --
+    never a second one."""
+    from tools.dashboard.session_monitor import current_run_dir
+
+    return current_run_dir(agent_runs, name)
 
 
 def safe_path(root: Path, file) -> Path | None:
@@ -111,22 +111,20 @@ def write_record(root: Path, record: dict) -> int:
     return len(data)
 
 
-def _sse_records(buffer: str):
-    """Complete ``data:`` events in *buffer*: ``(records, rest)``."""
+def _records(sse, chunk: bytes) -> list[dict]:
+    """The complete ``data`` events in *chunk*, parsed by the SSE reader
+    RemoteEvents uses (remote_sessions._Sse); an event that does not parse,
+    or is not an object, is :class:`Malformed`."""
     records = []
-    while "\n\n" in buffer:
-        block, buffer = buffer.split("\n\n", 1)
-        data = [line[5:].strip() for line in block.splitlines() if line.startswith("data:")]
-        if not data:
-            continue
+    for _event, raw in sse.feed(chunk):
         try:
-            record = json.loads("\n".join(data))
+            record = json.loads(raw)
         except ValueError as exc:
             raise Malformed("an event does not parse") from exc
         if not isinstance(record, dict):
             raise Malformed("an event is not an object")
         records.append(record)
-    return records, buffer
+    return records
 
 
 async def follow_once(name: str, host: str, root: Path, connected=None) -> str:
@@ -148,14 +146,14 @@ async def follow_once(name: str, host: str, root: Path, connected=None) -> str:
     if status != 200:
         await pieces.cancel()
         return f"status {status}"
+    from tools.dashboard.remote_sessions import _Sse
+
     if connected is not None:
         connected()
-    buffer = ""
+    sse = _Sse()
     try:
         async for chunk, _end in pieces:
-            buffer += chunk.decode("utf-8", "replace")
-            records, buffer = _sse_records(buffer)
-            for rec in records:
+            for rec in _records(sse, chunk):
                 await asyncio.to_thread(write_record, root, rec)
     except Gap as exc:
         return f"gap: {exc}"
@@ -169,29 +167,33 @@ async def follow_once(name: str, host: str, root: Path, connected=None) -> str:
 
 
 class TranscriptReceiver:
-    """One follower task per live microvm session whose record is here."""
+    """One follower task per live microvm session whose record is here
+    (keyed_supervisor.KeyedTasks), each reopening with the shared backoff."""
 
     def __init__(self, agent_runs: Path, register=None, *, poll_s: float = POLL_S):
         #: ``register(name, sessions_dir, row)``: the session monitor's tail
         #: of the copy, set up once per session, as a container launch does.
+        from tools.dashboard.keyed_supervisor import KeyedTasks
+
         self._agent_runs = agent_runs
         self._register = register
-        self._poll_s = poll_s
-        self._tasks: dict[str, asyncio.Task] = {}
-        self._loop_task: asyncio.Task | None = None
         #: Sessions with no run directory: reported once, never followed.
         self._no_run_dir: set[str] = set()
+        self._keyed = KeyedTasks(self._wanted, self._follow, interval=poll_s,
+                                 what="microvm transcript")
+
+    @property
+    def _tasks(self) -> dict:
+        return self._keyed.tasks
 
     def start(self) -> None:
-        if self._loop_task is None:
-            self._loop_task = asyncio.get_running_loop().create_task(self._run())
+        self._keyed.start()
 
     async def stop(self) -> None:
-        for task in [self._loop_task, *self._tasks.values()]:
-            if task is not None:
-                task.cancel()
-        self._tasks.clear()
-        self._loop_task = None
+        await self._keyed.stop()
+
+    async def once(self) -> set[str]:
+        return await self._keyed.once()
 
     def live(self) -> dict[str, str]:
         """``{session: host}`` for every live microvm session this machine
@@ -202,31 +204,14 @@ class TranscriptReceiver:
         return {name: host for host in dashboard_db.live_microvm_hosts()
                 for name in dashboard_db.live_microvm_sessions(host)}
 
-    async def once(self) -> set[str]:
-        try:
-            live = await asyncio.to_thread(self.live)
-        except Exception:
-            logger.debug("microvm transcript: live sessions unreadable", exc_info=True)
-            return set(self._tasks)
-        for name, host in live.items():
-            if name in self._no_run_dir:
-                continue
-            task = self._tasks.get(name)
-            if task is None or task.done():
-                self._tasks[name] = asyncio.get_running_loop().create_task(
-                    self._follow(name, host))
-        for name in set(self._tasks) - set(live):
-            self._tasks.pop(name).cancel()
+    def _wanted(self) -> dict[str, str]:
+        live = self.live()
         self._no_run_dir &= set(live)
-        return set(live)
-
-    async def _run(self) -> None:
-        while True:
-            await self.once()
-            await asyncio.sleep(self._poll_s)
+        return {name: host for name, host in live.items() if name not in self._no_run_dir}
 
     async def _follow(self, name: str, host: str) -> None:
         from tools.dashboard.dao import dashboard_db
+        from tools.dashboard.keyed_supervisor import reconnecting
 
         run_dir = await asyncio.to_thread(run_dir_for, name, self._agent_runs)
         if run_dir is None:
@@ -243,8 +228,8 @@ class TranscriptReceiver:
             except Exception:
                 logger.warning("microvm transcript: %s not registered for tailing", name,
                                exc_info=True)
-        delay = RECONNECT_INITIAL_S
-        while True:
+
+        async def attempt() -> bool:
             opened = []
             try:
                 why = await follow_once(name, host, root, connected=lambda: opened.append(1))
@@ -254,8 +239,6 @@ class TranscriptReceiver:
                 why = f"lost: {getattr(exc, 'refusal', None) or type(exc).__name__}"
             logger.info("microvm transcript: %s stream %s; resuming from local lengths",
                         name, why)
-            if opened:
-                delay = RECONNECT_INITIAL_S     # it was up: come back at once
-            await asyncio.sleep(delay)
-            if not opened:
-                delay = min(delay * 2, RECONNECT_MAX_S)
+            return bool(opened)
+
+        await reconnecting(attempt)
