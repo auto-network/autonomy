@@ -25,6 +25,11 @@ logger = logging.getLogger(__name__)
 LEGACY_HOST_TMPDIR = "/host-tmp"
 
 _cache: dict[str, str] = {}
+#: name -> host machine_pub, for microvm sessions only. A session's host is
+#: fixed for its life (milestone 1 resumes on the same host), and only a
+#: positive answer is kept: the launch inserts the row before C1 records
+#: where it was placed.
+_hosts: dict[str, str] = {}
 
 
 def _socket_in(tmpdir: str) -> str:
@@ -132,3 +137,34 @@ def list_sessions_result(**kwargs) -> subprocess.CompletedProcess:
             if line and line not in names:
                 names.append(line)
     return subprocess.CompletedProcess(base.args, 0, "\n".join(names) + "\n", base.stderr)
+
+
+def runtime_host(target: str) -> str | None:
+    """The machine_pub of the host whose service runs *target*'s session,
+    when it is a microvm session on another machine (graph://11b8d0f1-4b0
+    §10.1); None for a container session, an unknown name, or a session this
+    machine runs itself. Its runtime routes go there; its record stays here."""
+    name = _session_name(target)
+    cached = _hosts.get(name)
+    if cached:
+        return cached
+    try:
+        from tools.dashboard.dao import dashboard_db
+        placement = dashboard_db.get_session_placement(name)
+    except Exception:
+        logger.debug("tmux_route: placement lookup failed for %s", name, exc_info=True)
+        return None
+    if not placement or placement["backend"] != dashboard_db.BACKEND_MICROVM:
+        return None
+    host = placement.get("host_machine_pub")
+    if not host or host == _local_machine_pub():
+        return None
+    _hosts[name] = host
+    return host
+
+
+def _local_machine_pub() -> str | None:
+    from tools.dashboard import session_presence
+
+    local = session_presence.local_machine()
+    return local.machine_pub if local else None

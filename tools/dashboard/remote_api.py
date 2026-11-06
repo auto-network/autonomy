@@ -115,6 +115,11 @@ class RemoteRule:
     #: Bound on the request body in bytes (:data:`MAX_BODY_BYTES`); None for
     #: a route that reads its body as a stream and never holds it whole.
     max_body: int | None = MAX_BODY_BYTES
+    #: A runtime route (graph://11b8d0f1-4b0 §10.1): for a microvm session it
+    #: runs on the host whose service runs the session's VM
+    #: (``tmux_route.runtime_host``), with no target named. False is a record
+    #: route: it is answered here, where the session's record lives.
+    runtime: bool = False
 
 
 @dataclass(frozen=True)
@@ -456,15 +461,17 @@ def _forward_guarded(rule: RemoteRule, request: Request) -> Response | None:
 def remote(*kinds: str, session_field: str | None = None,
            check_is_runner: bool = False, check_is_owner: bool = False, present=None,
            org_bound_forward: bool = True, org_scoped: bool = False, forward_guard=None,
-           max_body: int | None = MAX_BODY_BYTES):
+           max_body: int | None = MAX_BODY_BYTES, runtime: bool = False):
     if not kinds or any(k not in (FLEET, ORG) for k in kinds):
         raise ValueError("remote() takes 'fleet' and/or 'org'")
     if check_is_owner and not session_field:
         raise ValueError("check_is_owner needs session_field")
     if org_scoped and ORG not in kinds:
         raise ValueError("org_scoped needs the 'org' kind")
+    if runtime and not session_field:
+        raise ValueError("runtime needs session_field")
     rule = RemoteRule(tuple(kinds), session_field, check_is_runner, check_is_owner, present,
-                      org_bound_forward, org_scoped, forward_guard, max_body)
+                      org_bound_forward, org_scoped, forward_guard, max_body, runtime)
 
     def decorate(fn):
         @functools.wraps(fn)
@@ -493,14 +500,45 @@ def remote(*kinds: str, session_field: str | None = None,
                                                  org_bound=rule.org_bound_forward, rule=rule))
                     return refused if refused is not None else await forward(
                         request, target, acting_org=acting_org_for(request, target))
+                host = await _runtime_host(rule, request)
+                if host is not None:
+                    target = (FLEET, host)
+                    refused = (_forward_guarded(rule, request) or
+                               authorize_forward(request, target,
+                                                 org_bound=rule.org_bound_forward, rule=rule))
+                    return refused if refused is not None else await forward(
+                        request, target, acting_org=acting_org_for(request, target))
                 return await fn(request)
             refused = await enforce(rule, request, caller)
-            return refused if refused is not None else await fn(request)
+            if refused is not None:
+                return refused
+            host = await _runtime_host(rule, request)
+            if host is not None:
+                # Another machine reached this session here, where its record
+                # is; it runs on its host. Checked here (enforce), it goes on
+                # as this machine, limited as the caller was.
+                return await forward(request, (FLEET, host),
+                                     acting_org=caller.org if caller.kind == FLEET else None)
+            return await fn(request)
 
         endpoint.__remote__ = rule
         return endpoint
 
     return decorate
+
+
+async def _runtime_host(rule: RemoteRule, request: Request) -> str | None:
+    """The host to run a runtime route on: the machine_pub of the host
+    service running the named session's VM, or None (a record route, a
+    container session, a session this machine runs)."""
+    if not rule.runtime:
+        return None
+    name = await _session_name(request, rule.session_field)
+    if not name:
+        return None
+    from tools.dashboard import tmux_route
+
+    return await asyncio.to_thread(tmux_route.runtime_host, name)
 
 
 async def _addressed(request: Request, rule: RemoteRule):

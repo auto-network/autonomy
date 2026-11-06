@@ -571,7 +571,74 @@ def init_db(db_path: Path | None = None) -> None:
         except sqlite3.OperationalError:
             _conn.execute(f"ALTER TABLE tmux_sessions ADD COLUMN {column} TEXT")
             _conn.commit()
+    # Migrate: where a session runs (graph://11b8d0f1-4b0 §10.1, auto-bf82q).
+    # backend is 'container' or 'microvm' (NULL reads as container); a
+    # microvm session's runtime routes go to host_machine_pub, its record
+    # routes stay here. host is that machine's display name. grant_id names
+    # the launch grant (§10.4); relayed calls carry it (D3), so it is indexed.
+    for column in ("backend", "host", "host_machine_pub", "grant_id"):
+        try:
+            _conn.execute(f"SELECT {column} FROM tmux_sessions LIMIT 0")
+        except sqlite3.OperationalError:
+            _conn.execute(f"ALTER TABLE tmux_sessions ADD COLUMN {column} TEXT")
+            _conn.commit()
+    _conn.execute("CREATE INDEX IF NOT EXISTS idx_tmux_sessions_grant_id"
+                  " ON tmux_sessions(grant_id)")
+    _conn.commit()
     logger.info("dashboard_db: initialised at %s", path)
+
+
+#: The two backends a session runs on (§10.1). NULL in the column is CONTAINER.
+BACKEND_CONTAINER, BACKEND_MICROVM = "container", "microvm"
+BACKENDS = (BACKEND_CONTAINER, BACKEND_MICROVM)
+_PLACEMENT = ("backend", "host", "host_machine_pub", "grant_id")
+
+
+def set_session_placement(
+    tmux_name: str, *, backend: str, host: str | None = None,
+    host_machine_pub: str | None = None, grant_id: str | None = None,
+) -> None:
+    """Record which backend runs *tmux_name*, on which host, under which grant."""
+    if backend not in BACKENDS:
+        raise ValueError(f"backend must be one of {BACKENDS}, not {backend!r}")
+    if backend == BACKEND_MICROVM and not host_machine_pub:
+        raise ValueError("a microvm session needs its host_machine_pub")
+    conn = get_conn()
+    conn.execute(
+        "UPDATE tmux_sessions SET backend = ?, host = ?, host_machine_pub = ?, "
+        "grant_id = ? WHERE tmux_name = ?",
+        (backend, host, host_machine_pub, grant_id, tmux_name),
+    )
+    conn.commit()
+
+
+def get_session_placement(tmux_name: str) -> dict | None:
+    """``{backend, host, host_machine_pub, grant_id}`` for *tmux_name*, or
+    None when there is no such session. A row that never recorded a backend
+    reads as a container."""
+    row = get_conn().execute(
+        "SELECT backend, host, host_machine_pub, grant_id FROM tmux_sessions "
+        "WHERE tmux_name = ?", (tmux_name,),
+    ).fetchone()
+    if row is None:
+        return None
+    out = dict(zip(_PLACEMENT, tuple(row)))
+    out["backend"] = out["backend"] or BACKEND_CONTAINER
+    return out
+
+
+def get_session_by_grant(grant_id: str) -> dict | None:
+    """The session launched under *grant_id*, whatever its state:
+    ``{tmux_name, state, backend, host_machine_pub, grant_id, project}``,
+    or None. Relayed calls name only the grant (§10.5, D3)."""
+    if not grant_id:
+        return None
+    row = get_conn().execute(
+        "SELECT tmux_name, state, backend, host_machine_pub, grant_id, project "
+        "FROM tmux_sessions WHERE grant_id = ?", (grant_id,),
+    ).fetchone()
+    return dict(zip(("tmux_name", "state", "backend", "host_machine_pub",
+                     "grant_id", "project"), tuple(row))) if row else None
 
 
 def set_launch_provenance(

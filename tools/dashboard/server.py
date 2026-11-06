@@ -4432,7 +4432,7 @@ async def api_terminals(request):
             result.append({"id": name, "alive": True, **info})
     return JSONResponse(result)
 
-@remote_api.remote("fleet", "org", session_field="id", check_is_owner=True)
+@remote_api.remote("fleet", "org", session_field="id", check_is_owner=True, runtime=True)
 async def api_terminal_kill(request):
     """Stop a terminal session via the lifecycle worker.
 
@@ -4760,7 +4760,7 @@ async def api_resources(request):
     return JSONResponse(resource_monitor.snapshot(include_history=include_history))
 
 
-@remote_api.remote("fleet", session_field="tmux_name")
+@remote_api.remote("fleet", session_field="tmux_name", runtime=True)
 async def api_resources_refresh(request):
     """POST /api/resources/{tmux_name}/refresh — force a full disk re-measure.
 
@@ -8098,7 +8098,7 @@ async def api_session_tail(request):
     return _finish(resp)
 
 
-@remote_api.remote("fleet", "org", session_field="tmux_session")
+@remote_api.remote("fleet", "org", session_field="tmux_session", runtime=True)
 async def api_session_send(request):
     """Send a message to a tmux-managed session via paste-buffer injection.
 
@@ -8278,7 +8278,7 @@ async def api_agent_test_leases(request):
     return JSONResponse(result, status_code=status_code)
 
 
-@remote_api.remote("fleet", "org", session_field="tmux_name", check_is_owner=True)
+@remote_api.remote("fleet", "org", session_field="tmux_name", check_is_owner=True, runtime=True)
 async def api_session_interrupt(request):
     """Send Escape key to a tmux session to interrupt a running tool.
 
@@ -8306,7 +8306,7 @@ async def api_session_interrupt(request):
     return JSONResponse({"ok": True})
 
 
-@remote_api.remote("fleet", "org", session_field="tmux_name", check_is_owner=True)
+@remote_api.remote("fleet", "org", session_field="tmux_name", check_is_owner=True, runtime=True)
 async def api_session_background(request):
     """Send Ctrl-B to a tmux session to background a running task.
 
@@ -8564,7 +8564,7 @@ async def api_session_share(request):
     return JSONResponse({"ok": True, "id": sid}, status_code=201)
 
 
-@remote_api.remote("fleet", "org", session_field="tmux_name", org_scoped=True)
+@remote_api.remote("fleet", "org", session_field="tmux_name", org_scoped=True, runtime=True)
 async def api_session_output(request):
     """GET /api/session/{tmux_name}/output/{path:path}
 
@@ -12865,7 +12865,7 @@ async def api_session_retry(request):
     )
 
 
-@remote_api.remote("fleet", "org", session_field="tmux_name", check_is_owner=True)
+@remote_api.remote("fleet", "org", session_field="tmux_name", check_is_owner=True, runtime=True)
 async def api_session_restart(request):
     """Gracefully stop and resume a live session as one lifecycle job.
 
@@ -12958,7 +12958,7 @@ async def api_session_resume(request):
     return await _resume_session(request, body)
 
 
-@remote_api.remote("fleet", "org", session_field="tmux_name", check_is_owner=True)
+@remote_api.remote("fleet", "org", session_field="tmux_name", check_is_owner=True, runtime=True)
 async def api_session_resume_named(request):
     """POST /api/session/{tmux_name}/resume -- resume the ended session
     *tmux_name* from this machine's own record of it (its graph source, or
@@ -13352,7 +13352,7 @@ async def api_upload(request):
 
 
 @remote_api.remote("fleet", "org", session_field="tmux_name", check_is_owner=True,
-                   max_body=None)
+                   max_body=None, runtime=True)
 async def api_session_upload(request):
     """POST /api/session/{tmux_name}/upload -- attach files to a session.
 
@@ -13590,7 +13590,7 @@ def _terminal_read_only(request) -> bool:
     return caller is not None and caller.kind == remote_api.ORG
 
 
-@remote_api.remote("fleet", "org", session_field="tmux_name")
+@remote_api.remote("fleet", "org", session_field="tmux_name", runtime=True)
 async def api_terminal_stream(request):
     """GET /api/terminal/{tmux_name}/stream?rows=&cols= -- the session's
     terminal as server-sent events (terminal_stream): ``attached`` names the
@@ -13621,7 +13621,7 @@ async def api_terminal_stream(request):
                              headers={"cache-control": "no-store"})
 
 
-@remote_api.remote("fleet", "org", session_field="tmux_name")
+@remote_api.remote("fleet", "org", session_field="tmux_name", runtime=True)
 async def api_terminal_input(request):
     """POST /api/terminal/{tmux_name}/input -- ``{id, seq?, data?, rows?,
     cols?}``: keystrokes (UTF-8 text) and/or a resize for one attachment of
@@ -15210,7 +15210,7 @@ async def api_worktrees_refresh(request):
     return JSONResponse(_filter_worktree_payload_by_org(payload, org))
 
 
-@remote_api.remote("fleet", session_field="session")
+@remote_api.remote("fleet", session_field="session", runtime=True)
 async def api_worktree_refresh(request):
     """Force-refresh a single worktree row's source_control snapshot.
 
@@ -15281,7 +15281,7 @@ async def api_worktree_refresh(request):
     return JSONResponse(_worktree_state_json(row))
 
 
-@remote_api.remote("fleet", session_field="session")
+@remote_api.remote("fleet", session_field="session", runtime=True)
 async def api_worktree_invalidate(request):
     """Accept an authenticated, state-free advisory refresh hint.
 
@@ -15330,7 +15330,7 @@ async def api_worktree_invalidate(request):
         status_code=202,
     )
 
-@remote_api.remote("fleet", session_field="session")
+@remote_api.remote("fleet", session_field="session", runtime=True)
 async def api_worktree_commit(request):
     session_name = request.path_params["session"]
     repo_name = request.path_params["repo"]
@@ -15355,7 +15355,7 @@ async def api_worktree_commit(request):
     return JSONResponse(_worktree_commit_json(commit, include_patch=True))
 
 
-@remote_api.remote("fleet", session_field="session")
+@remote_api.remote("fleet", session_field="session", runtime=True)
 async def api_worktree_bundle(request):
     """GET /api/worktrees/{session}/{repo}/bundle -- the session's commits
     ahead of its review base as a git bundle. With ``name@machine`` it runs on
@@ -15374,7 +15374,7 @@ async def api_worktree_bundle(request):
     return Response(data, media_type="application/octet-stream")
 
 
-@remote_api.remote("fleet", session_field="session")
+@remote_api.remote("fleet", session_field="session", runtime=True)
 async def api_worktree_changes(request):
     session_name = request.path_params["session"]
     repo_name = request.path_params["repo"]
@@ -15397,7 +15397,7 @@ async def api_worktree_changes(request):
     return JSONResponse(_worktree_dirty_detail_json(detail))
 
 
-@remote_api.remote("fleet", session_field="session")
+@remote_api.remote("fleet", session_field="session", runtime=True)
 async def api_worktree_integrated_diff(request):
     """Integrated PR diff for one worktree.
 
@@ -15546,7 +15546,7 @@ async def _deliver_merge_notification_and_timeline(
     )
 
 
-@remote_api.remote("fleet", session_field="session")
+@remote_api.remote("fleet", session_field="session", runtime=True)
 async def api_worktree_commit_merge(request):
     session_name = request.path_params["session"]
     repo_name = request.path_params["repo"]
@@ -15589,7 +15589,7 @@ async def api_worktree_commit_merge(request):
         "message": result.get("message", ""),
     })
 
-@remote_api.remote("fleet", session_field="session")
+@remote_api.remote("fleet", session_field="session", runtime=True)
 async def api_worktree_merge(request):
     session_name = request.path_params["session"]
     repo_name = request.path_params["repo"]
@@ -15667,7 +15667,7 @@ def _other_sessions_request(request, session_name: str) -> bool:
         and principal.subject != session_name
 
 
-@remote_api.remote("fleet", session_field="session")
+@remote_api.remote("fleet", session_field="session", runtime=True)
 async def api_worktree_push_signed(request):
     """POST /api/worktrees/{session}/{repo}/push-signed ``{branch}`` --
     push the session's branch to GitHub as the workspace's commit policy
@@ -15696,7 +15696,7 @@ async def api_worktree_push_signed(request):
     return JSONResponse(result)
 
 
-@remote_api.remote("fleet", session_field="session")
+@remote_api.remote("fleet", session_field="session", runtime=True)
 async def api_worktree_fetch_origin(request):
     """POST /api/worktrees/{session}/{repo}/fetch-origin -- fetch the session's
     repository from GitHub into the managed clone its worktree shares, with the
@@ -15760,7 +15760,7 @@ async def api_git_github(request):
 GH_BROKER_MAX_BODY = 16 * 1024 * 1024
 
 
-@remote_api.remote("fleet", session_field="session", max_body=GH_BROKER_MAX_BODY)
+@remote_api.remote("fleet", session_field="session", max_body=GH_BROKER_MAX_BODY, runtime=True)
 async def api_worktree_gh(request):
     """POST /api/worktrees/{session}/{repo}/gh ``{argv, files?, cwd?, toplevel?}`` --
     a session's forwarded gh command, classified and run here with the
@@ -15807,7 +15807,7 @@ async def api_worktree_gh(request):
     return JSONResponse(result.to_json())
 
 
-@remote_api.remote("fleet", session_field="session")
+@remote_api.remote("fleet", session_field="session", runtime=True)
 async def api_worktree_cherry_pick(request):
     session_name = request.path_params["session"]
     repo_name = request.path_params["repo"]
@@ -15854,7 +15854,7 @@ async def api_worktree_cherry_pick(request):
     })
 
 
-@remote_api.remote("fleet", session_field="session")
+@remote_api.remote("fleet", session_field="session", runtime=True)
 async def api_worktree_watch_set(request):
     """Persist the source_control nag mode for a worktree row.
 
@@ -15908,7 +15908,7 @@ async def api_worktree_watch_set(request):
     })
 
 
-@remote_api.remote("fleet", session_field="session")
+@remote_api.remote("fleet", session_field="session", runtime=True)
 async def api_worktree_sync_base(request):
     session_name = request.path_params["session"]
     repo_name = request.path_params["repo"]
@@ -15968,7 +15968,7 @@ async def api_session_request_identity_refresh(request):
     return JSONResponse({"ok": True, "session": tmux_name})
 
 
-@remote_api.remote("fleet", session_field="session")
+@remote_api.remote("fleet", session_field="session", runtime=True)
 async def api_worktree_cleanup(request):
     session_name = request.path_params["session"]
     force = False
@@ -15997,7 +15997,7 @@ async def api_worktree_cleanup(request):
     return JSONResponse({"ok": True, **_cleanup_result_json(result)})
 
 
-@remote_api.remote("fleet", session_field="session")
+@remote_api.remote("fleet", session_field="session", runtime=True)
 async def api_worktree_discard(request):
     session_name = request.path_params["session"]
     repo_name = request.path_params["repo"]
