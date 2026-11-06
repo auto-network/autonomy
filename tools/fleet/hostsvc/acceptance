@@ -25,7 +25,8 @@ agent() { for _ in $(seq 1 300); do $FCEXEC "$1" --timeout 5 -- true >/dev/null 
 T=$(mktemp -d)
 
 echo "== A3 acceptance on $(hostname) $(date -u +%FT%TZ) golden=$GOLDEN image=$TAG"
-tar -C "$TREE" -c tools/fleet | docker build -q -f tools/fleet/hostsvc/Dockerfile -t "$TAG" - >/dev/null || { echo "FAIL image build"; exit 1; }
+tar -C "$TREE" -c tools/fleet tools/dashboard tools/network deploy/requirements.txt \
+    | docker build -q -f tools/fleet/hostsvc/Dockerfile -t "$TAG" - >/dev/null || { echo "FAIL image build"; exit 1; }
 bash "$TREE/tools/fleet/hostsvc/run-container" "$TAG" >/dev/null
 check "host service container up (root, ready)" ready
 [ "$(docker inspect -f '{{.Config.User}}' autonomy-hostsvc)" = "" ] && ok "container runs as root" || bad "container user"

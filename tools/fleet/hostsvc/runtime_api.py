@@ -117,7 +117,7 @@ def _read_only(request: Request) -> bool:
     dashboard sends ``read_only=1`` for a read-only caller (today's route:
     an organization member's terminal is ``tmux attach -r``); without it the
     attach is writable."""
-    return request.query_params.get("read_only", "").lower() in ("1", "true")
+    return request.query_params.get("read_only") == "1"
 
 
 def _sse(event: str | None, data: str) -> bytes:
