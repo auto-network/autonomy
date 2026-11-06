@@ -53,6 +53,7 @@ def guest(tmp_path):
            "FC_SECRETS_DIR": str(dirs["secrets"]),
            "FC_WRITABLE_ROOTS": ":".join(str(d) for d in dirs.values()),
            "FC_RELAY_BIND": "127.0.0.1", "FC_RELAY_PORT": str(_free_port()),
+           "FC_IDKIT_DIR": str(REPO / "tools/network/idkit"),
            "FC_HEARTBEAT_S": "0.3", "FC_BUNDLE_ROOT": str(dirs["root"])}
     proc = subprocess.Popen([sys.executable, str(AGENT)], env=env)
     deadline = time.time() + 10
