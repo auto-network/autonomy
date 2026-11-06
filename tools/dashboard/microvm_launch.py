@@ -5,7 +5,11 @@ D2's placement (``_create_microvm_session``) orders the Firecracker hosts
 that admit the chosen machine type and calls :func:`launch_on_host` once per
 host until one accepts. One attempt:
 
-1. the sign-ins are chosen (``choose_launch_signins``), nothing opened;
+1. the sign-ins are chosen (``choose_launch_signins``) and opened
+   (``open_launch_signins``), as a container launch opens them: one that
+   will not open refuses the launch here; the opened ones, with each
+   resolved credential env value, are held in memory for D4's delivery
+   (:func:`take_launch_secrets`);
 2. the launch is prepared exactly as a container launch is
    (``prepare_launch``, the same workspace inputs the lifecycle worker
    passes) and packed into the launch bundle (``agents.launch_bundle``);
@@ -31,6 +35,7 @@ import asyncio
 import json
 import logging
 import secrets
+import threading
 import time
 import uuid
 from datetime import datetime, timezone
@@ -45,6 +50,7 @@ SCRATCH_GIB = 64
 LOST_REPLY = ("reply-timeout", "handshake-timeout", "reply-lost")
 
 NOT_SERVING = "org-not-serving"
+SIGNIN_UNAVAILABLE = "signin-unavailable"
 REPO_REFUSED = "repo-bundle-refused"
 UNKNOWN_PROJECT = "unknown-project"
 LAUNCH_REFUSED = "launch-refused"
@@ -220,6 +226,34 @@ async def _create(target, launch_doc: dict, bundle: bytes):
     return int((record.get("result") or {}).get("status") or 502), data, record
 
 
+#: The secrets each launch opened, held in this process's memory only until
+#: D4 delivers them sealed at guest.ready (take_launch_secrets). A dashboard
+#: restart loses them, as a container launch's undelivered sign-ins are lost.
+_SECRETS: dict[str, dict[str, bytes]] = {}
+_SECRETS_LOCK = threading.Lock()
+
+
+def _hold(name: str, secrets_: dict[str, bytes]) -> None:
+    with _SECRETS_LOCK:
+        _SECRETS[name] = dict(secrets_)       # a later host attempt's hold wins
+
+
+def take_launch_secrets(name: str) -> dict[str, bytes] | None:
+    """The secrets *name*'s launch opened: the chosen account's sign-ins and
+    an ``env.<NAME>`` file for each credential env binding that resolved,
+    ``{filename: content}``, exactly what the VM's argv prefix waits for.
+    Taken once (D4 at guest.ready); None when nothing is held."""
+    with _SECRETS_LOCK:
+        return _SECRETS.pop(name, None)
+
+
+def discard_launch_secrets(name: str) -> None:
+    """Drop what *name*'s launch holds (no host took it); nothing when
+    nothing is held."""
+    with _SECRETS_LOCK:
+        _SECRETS.pop(name, None)
+
+
 async def _record(name: str, proj, harness: str, choice: dict, where: dict,
                   host_machine_pub: str, grant: dict, operation_id: str,
                   credential_env: list) -> None:
@@ -271,6 +305,16 @@ async def launch_on_host(request, launch: dict, host_machine_pub: str, size: dic
         return _refused(409, LAUNCH_REFUSED, chosen)
     account_id, filenames, selection = chosen
     choice = {"account_id": account_id, "signins": list(filenames), "selection": selection}
+    # The chosen account's sign-ins are opened here, as a container launch
+    # opens them, and a launch whose sign-in will not open is refused before
+    # any host is asked ("refusing to launch" when signins is None).
+    payloads: dict[str, bytes] = {}
+    if account_id and filenames:
+        opened = await asyncio.to_thread(session_launcher.open_launch_signins, harness,
+                                         account_id)
+        if isinstance(opened, str):
+            return _refused(409, SIGNIN_UNAVAILABLE, opened)
+        payloads = opened
     where = await asyncio.to_thread(_where, host_machine_pub)
     try:
         bundle, sha, prep = await asyncio.to_thread(build_bundle, proj, launch, choice, where)
@@ -291,6 +335,13 @@ async def launch_on_host(request, launch: dict, host_machine_pub: str, size: dic
     body = {"session": name, "project": proj.id, "harness": harness,
             "model": launch.get("model"), "operation_id": operation_id, "size": size,
             "grant": grant, "bundle_sha256": sha}
+    # The opened sign-ins, and each resolved credential env value as its
+    # env.<NAME> file, go to D4's guest.ready delivery in memory: nothing is
+    # opened or resolved again.
+    from agents.session_launcher import _carried_env_files
+
+    credentials = {k: v for k, v, secret in (prep.env if prep is not None else []) if secret}
+    _hold(name, {**payloads, **_carried_env_files(credentials)})
     # The record first: the VM may call the relay as soon as it boots, and
     # the relay accepts only the grant the record holds. A host that then
     # refuses leaves a placement no VM holds; the next host's attempt

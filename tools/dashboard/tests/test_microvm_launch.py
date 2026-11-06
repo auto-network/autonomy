@@ -46,6 +46,15 @@ def env(tmp_path, monkeypatch):
     choices = {"result": ("acct-1", ["claude.json"], {"account_id": "acct-1", "method": "test"})}
     monkeypatch.setattr(session_launcher, "choose_launch_signins",
                         lambda harness, account=None: choices["result"])
+    opens = {"result": {"claude.json": b"sealed-later"}, "calls": []}
+
+    def open_launch_signins(harness, account_id):
+        opens["calls"].append((harness, account_id))
+        return opens["result"]
+
+    monkeypatch.setattr(session_launcher, "open_launch_signins", open_launch_signins)
+    monkeypatch.setattr(microvm_launch, "_SECRETS", {})
+    held = microvm_launch._SECRETS
     monkeypatch.setattr(microvm_launch, "_where", lambda host: {
         "machine": "SJC-3", "machine_pub": host, "home_machine": "Home",
         "home_machine_pub": "b0" * 32, "launched_by": "local", "remote": True})
@@ -55,7 +64,8 @@ def env(tmp_path, monkeypatch):
         built.update(launch=launch, choice=choice, where=where)
         data = b"bundle-for-" + launch["session"].encode()
         return data, hashlib.sha256(data).hexdigest(), SimpleNamespace(
-            credential_env=["OPENROUTER_API_KEY"])
+            credential_env=["OPENROUTER_API_KEY"],
+            env=[("LITERAL", "x", False), ("OPENROUTER_API_KEY", "sk-or-1", True)])
 
     monkeypatch.setattr(microvm_launch, "build_bundle", build_bundle)
 
@@ -70,7 +80,8 @@ def env(tmp_path, monkeypatch):
         launch_doc, bundle = _parts(headers["content-type"], raw)
         # The record is already written when the host is called.
         calls.append({"target": target, "method": method, "path": path, "body": launch_doc,
-                      "bundle": bundle, "recorded": dashboard_db.get_session_placement(SESSION)})
+                      "bundle": bundle, "recorded": dashboard_db.get_session_placement(SESSION),
+                      "held": dict(held)})
         status, data, record = replies.pop(0)
         if status is None:
             return record, None
@@ -79,7 +90,8 @@ def env(tmp_path, monkeypatch):
 
     monkeypatch.setattr(remote_api, "call", call)
     return SimpleNamespace(db=dashboard_db, replies=replies, calls=calls, built=built,
-                           channels=channels, choices=choices, persona=persona)
+                           channels=channels, choices=choices, persona=persona,
+                           opens=opens, held=held)
 
 
 class _Reply:
@@ -160,7 +172,15 @@ def test_a_launch_sends_a_grant_for_that_host_and_records_the_placement(env):
     stored = json.loads(env.db.get_session(SESSION)["account_selection"])
     assert stored == {"account_id": "acct-1", "method": "test",
                       "credential_env": ["OPENROUTER_API_KEY"]}
-    # The sign-ins were chosen, never opened, and named to the bundle.
+    # The chosen account's sign-ins were opened here and handed to D4 in
+    # memory before the host was asked.
+    assert env.opens["calls"] == [("claude", "acct-1")]
+    assert call["held"] == {SESSION: {"claude.json": b"sealed-later",
+                                      "env.OPENROUTER_API_KEY": b"sk-or-1"}}
+    # Taken once, by D4 at guest.ready.
+    assert microvm_launch.take_launch_secrets(SESSION) == call["held"][SESSION]
+    assert microvm_launch.take_launch_secrets(SESSION) is None
+    # The sign-ins were named to the bundle (their files, not their content).
     assert env.built["choice"] == {"account_id": "acct-1", "signins": ["claude.json"],
                                    "selection": {"account_id": "acct-1", "method": "test"}}
 
@@ -323,3 +343,27 @@ def test_the_multipart_body_is_what_a_form_parser_reads_back():
 
     raw = asyncio.run(collect())
     assert _parts(content_type, raw) == (doc, tar)
+
+
+def test_a_sign_in_that_will_not_open_refuses_before_any_host(env):
+    env.opens["result"] = "the Claude account acct-1 could not be opened"
+    status, data, _ = _launch()
+    assert (status, data["refusal"], data["at"]) == (
+        409, microvm_launch.SIGNIN_UNAVAILABLE, "local")
+    assert data["error"] == "the Claude account acct-1 could not be opened"
+    assert env.calls == [] and env.held == {}
+    assert env.db.get_session_placement(SESSION) is None
+
+
+def test_a_launch_with_no_sign_in_opens_nothing(env):
+    env.choices["result"] = (None, [], None)
+    env.replies.append((202, {"session": SESSION}, {"ok": True}))
+    assert _launch()[0] == 202
+    assert env.opens["calls"] == [] and env.held == {SESSION: {
+        "env.OPENROUTER_API_KEY": b"sk-or-1"}}
+    # A launch no host took: discarded; discarding again (or what was never
+    # held) does nothing.
+    microvm_launch.discard_launch_secrets(SESSION)
+    microvm_launch.discard_launch_secrets(SESSION)
+    microvm_launch.discard_launch_secrets("auto-never")
+    assert microvm_launch.take_launch_secrets(SESSION) is None
