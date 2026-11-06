@@ -8114,29 +8114,29 @@ async def api_session_tail(request):
     return _finish(resp)
 
 
-#: Refusals after which a forwarded send may still have reached the VM.
-_SEND_MAYBE_DELIVERED = ("reply-timeout", "reply-lost", remote_api.DISPATCH_TIMEOUT)
-
-
 async def _send_on_host(request, host: str) -> JSONResponse:
     """api_session_send for a microvm session: the paste happens in its VM,
     through its host's send route; what the record keeps stays here
-    (auto-q92rg). The client_id is in pending_outbound BEFORE the forward,
-    as the local path records it before pasting, so the echo in this
-    machine's transcript copy confirms the viewer's sending row; a repeat
-    while it is in flight is not sent again; last_input_at is written once
-    the host accepted the text."""
+    (auto-q92rg). The body is read and checked as the local path reads it.
+    The client_id is in pending_outbound BEFORE the forward, as the local
+    path records it before pasting, so the echo in this machine's transcript
+    copy confirms the viewer's sending row; a repeat while it is in flight
+    is not sent again. The client_id travels in the body and is the guest's
+    send_id: a repeat the guest already took is dropped there (term.send_text,
+    §10.3), so ANY failed forward frees it for the client's retry.
+    last_input_at is written once the host accepted the text."""
     from tools.dashboard import pending_outbound
 
-    try:
-        body = await request.json()
-    except ValueError:
-        body = None
-    if not isinstance(body, dict):
-        return JSONResponse({"error": "a JSON body is required"}, status_code=400)
-    message = body.get("message") or ""
+    body = await request.json()
+    message = (body.get("message") or "")
     tmux_session = (body.get("tmux_session") or "").strip()
     client_id = (body.get("client_id") or "").strip()
+    if not tmux_session:
+        return JSONResponse(
+            {"error": "tmux_session is required. "
+                       "Host interactive sessions have no stdin injection path."},
+            status_code=400,
+        )
     if not message:
         return JSONResponse({"error": "message is required"}, status_code=400)
     if client_id:
@@ -8147,13 +8147,10 @@ async def _send_on_host(request, host: str) -> JSONResponse:
     status, data, record = await remote_api.call_json(
         (remote_api.FLEET, host), "POST", "/api/session/send", body)
     if status is None or status >= 400:
-        # A lost reply may have been pasted: it stays in flight, so a retry
-        # cannot paste it twice. Any other failure did not reach the VM.
-        if record.get("refusal") not in _SEND_MAYBE_DELIVERED:
-            pending_outbound.discard(tmux_session, client_id)
+        pending_outbound.discard(tmux_session, client_id)
     if status is None:
         return remote_api.refused_response(record)
-    if 200 <= status < 300:
+    if 200 <= status < 300 and not os.environ.get("DASHBOARD_MOCK"):
         try:
             dashboard_db.update_last_input_at(tmux_session, time.time())
         except Exception:
@@ -13558,7 +13555,7 @@ def _tmux_session_exists(name: str) -> bool:
 def _deliverable(name: str) -> bool:
     """Whether text can be delivered into *name*: a pane here, or a microvm
     session whose host takes it through the forwarded send (auto-q92rg)."""
-    return tmux_route.runtime_host(name) is not None or _tmux_session_exists(name)
+    return tmux_route.deliverable(name, has_session=_tmux_session_exists)
 
 
 def _live_session_names_or_none() -> "set[str] | None":

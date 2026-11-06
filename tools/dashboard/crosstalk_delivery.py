@@ -16,7 +16,6 @@ to any non-live target (another chat's handle, an offline participant) is stored
 from __future__ import annotations
 
 import asyncio
-import subprocess
 import time
 
 from tools.dashboard.dao import auth_db
@@ -27,10 +26,7 @@ from tools.dashboard import tmux_route
 def _tmux_session_exists(name: str) -> bool:
     """Whether text can be delivered into *name*: a pane here, or a microvm
     session whose host takes it through the forwarded send (auto-q92rg)."""
-    if tmux_route.runtime_host(name) is not None:
-        return True
-    return subprocess.run(tmux_route.argv(name, "has-session", "-t", name),
-                          capture_output=True).returncode == 0
+    return tmux_route.deliverable(name)
 
 
 def render_envelope(*, from_id: str, label: str, message: str,

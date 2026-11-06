@@ -192,7 +192,9 @@ async def test_a_notification_from_a_thread_forwards_on_the_dashboards_loop(vm, 
 
 @sync
 async def test_a_container_session_still_pastes_here(vm, test_app, monkeypatch):
-    dashboard_db.set_session_placement(VM, backend="container")
+    """The backend alone decides: a container row with a stray host still
+    pastes here."""
+    dashboard_db.set_session_placement(VM, backend="container", host_machine_pub=HOST_PUB)
     monkeypatch.setattr(server, "_tmux_session_exists", lambda name: name == VM)
     status, _h, _out = await _http(test_app, "POST",
                                    f"/api/session/{VM}/request-identity-refresh", {})
@@ -238,9 +240,20 @@ async def test_a_refused_send_can_be_retried(vm, test_app):
 
 
 @sync
-async def test_a_lost_reply_stays_in_flight(vm, test_app):
-    """The host may have pasted it: a retry must not paste it twice."""
+async def test_a_lost_reply_is_retried_with_the_same_id(vm, test_app):
+    """The host may have pasted it: the retry carries the same client_id,
+    the guest's send_id, and the guest drops it as a repeat (§10.3)."""
     vm.host.refusal = "reply-lost"
-    await _http(test_app, "POST", "/api/session/send",
-                {"tmux_session": VM, "message": "maybe", "client_id": "c-4"})
-    assert pending_outbound.is_in_flight(VM, "c-4")
+    body = {"tmux_session": VM, "message": "maybe", "client_id": "c-4"}
+    await _http(test_app, "POST", "/api/session/send", body)
+    assert not pending_outbound.is_in_flight(VM, "c-4")
+    vm.host.refusal = None
+    status, _h, _out = await _http(test_app, "POST", "/api/session/send", body)
+    assert status == 200
+    assert [s["client_id"] for s in vm.host.sends] == ["c-4", "c-4"]
+
+
+def test_a_send_from_a_thread_with_no_loop_is_an_error(vm, monkeypatch):
+    monkeypatch.setattr(tmux_send_mod, "_loop", None)
+    with pytest.raises(tmux_send_mod.TmuxSendError):
+        tmux_send_mod.tmux_send_sync(VM, "nowhere to go")

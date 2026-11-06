@@ -161,6 +161,19 @@ def runtime_host(target: str) -> str | None:
     return host
 
 
+def deliverable(target: str, *, has_session=None) -> bool:
+    """Whether text can be delivered into *target*'s session: a microvm
+    session whose host takes it through the forwarded send, or a pane on a
+    tmux server here (*has_session*, default ``tmux has-session``)."""
+    if runtime_host(target) is not None:
+        return True
+    if has_session is not None:
+        return bool(has_session(target))
+    name = _session_name(target)
+    return subprocess.run(argv(name, "has-session", "-t", name),
+                          capture_output=True).returncode == 0
+
+
 def _local_machine_pub() -> str | None:
     from tools.dashboard import session_presence
 

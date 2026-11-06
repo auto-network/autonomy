@@ -588,7 +588,10 @@ def _send_nag_crosstalk(tmux_name: str, message: str) -> None:
         # A microvm session: its host pastes it (tmux_send, auto-q92rg).
         from tools.dashboard.tmux_send import tmux_send_sync
 
-        tmux_send_sync(tmux_name, envelope)
+        try:
+            tmux_send_sync(tmux_name, envelope)
+        except Exception:
+            logger.warning("session_monitor: nag send failed for %s", tmux_name, exc_info=True)
         return
     try:
         _tmux_paste(tmux_name, envelope)

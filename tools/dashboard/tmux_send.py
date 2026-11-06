@@ -186,10 +186,11 @@ def tmux_send_sync(target: str, text: str) -> None:
     except RuntimeError:
         host = tmux_route.runtime_host(target)
         if host is not None:
-            # A thread: the forward runs on the dashboard's loop.
+            # A thread: the forward runs on the dashboard's loop. Without
+            # one the text cannot go anywhere: the caller is told.
             if _loop is None or not _loop.is_running():
-                logger.warning("tmux_send: no loop to forward to %s on", target)
-                return
+                raise TmuxSendError("forward", -1,
+                                    f"no dashboard event loop to forward to {target} on")
             asyncio.run_coroutine_threadsafe(_forward_worker(host, target, text), _loop)
             return
         # We're in a thread — no running loop, call subprocesses directly
