@@ -11380,9 +11380,11 @@ _SESSION_LIFECYCLE_WORKER.register_handler("retry", _run_session_retry)
 _SESSION_LIFECYCLE_WORKER.register_handler("restart", _run_session_restart)
 
 
-def _enqueue_microvm_start(name: str, config: dict) -> None:
+def _enqueue_microvm_start(name: str, config: dict) -> bool:
     """microvm_lifecycle's start hook: the worker's start job for a microvm
-    session whose harness started (auto-wn013)."""
+    session whose harness started (auto-wn013). A full queue fails the
+    launch, as every other enqueue site does; returns whether it was
+    enqueued."""
     loop = None
     try:
         from tools.dashboard import tmux_send as _tmux_send_mod
@@ -11391,7 +11393,14 @@ def _enqueue_microvm_start(name: str, config: dict) -> None:
         pass
     job = LifecycleJob("start", name, {**config, "kind": "microvm", "event_loop": loop})
     if not _SESSION_LIFECYCLE_WORKER.try_enqueue(job):
-        logger.warning("microvm start: lifecycle queue full; %s not started", name)
+        _SESSION_LIFECYCLE_WORKER.state_writer.fail(
+            name,
+            phase="waiting_ready",
+            reason="session lifecycle queue is full",
+            retryable=True,
+        )
+        return False
+    return True
 
 
 def _install_microvm_start_hook() -> None:

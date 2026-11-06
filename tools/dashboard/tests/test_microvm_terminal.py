@@ -208,7 +208,8 @@ async def test_the_poller_confirms_a_trust_dialog_through_the_keys_route(
 
 def test_harness_started_enqueues_the_start_job_once_with_the_primer(db, monkeypatch):
     enqueued = []
-    monkeypatch.setattr(microvm_lifecycle, "_start_hook", lambda n, c: enqueued.append((n, c)))
+    monkeypatch.setattr(microvm_lifecycle, "_start_hook",
+                        lambda n, c: enqueued.append((n, c)) or True)
     monkeypatch.setattr(microvm_lifecycle, "_started", set())
     monkeypatch.setattr(microvm_lifecycle, "_launches", {})
     microvm_lifecycle.remember_launch(VM, {"project": "p", "primer": "graph://abc",
@@ -217,6 +218,20 @@ def test_harness_started_enqueues_the_start_job_once_with_the_primer(db, monkeyp
     microvm_lifecycle.apply_event(HOST, "vm.state", {"s": VM, "state": "RUNNING"})
     assert enqueued == [(VM, {"project": "p", "harness": "claude",
                               "primer_url": "graph://abc"})]
+
+
+def test_a_full_lifecycle_queue_fails_the_launch_and_leaves_it_unstarted(db, monkeypatch):
+    from tools.dashboard import server
+
+    monkeypatch.setattr(server._SESSION_LIFECYCLE_WORKER, "try_enqueue", lambda job: False)
+    monkeypatch.setattr(microvm_lifecycle, "_start_hook", server._enqueue_microvm_start)
+    monkeypatch.setattr(microvm_lifecycle, "_started", set())
+    microvm_lifecycle.apply_event(HOST, "harness.started", {"s": VM})
+    row = dashboard_db.get_session(VM)
+    assert row["state"] == "FAILED"
+    detail = json.loads(row["lifecycle_detail"])
+    assert detail["reason"] == "session lifecycle queue is full" and detail["retryable"]
+    assert VM not in microvm_lifecycle._started
 
 
 def test_the_start_job_finishes_the_launch_through_the_host(db, monkeypatch, dashboard_loop,

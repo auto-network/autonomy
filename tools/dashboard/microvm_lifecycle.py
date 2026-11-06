@@ -84,10 +84,10 @@ def _start(row: dict) -> None:
     name = row["tmux_name"]
     if _start_hook is None or name in _started or row.get("state") != "LAUNCHING":
         return
-    _started.add(name)
     config = {"project": row.get("project"), "harness": row.get("harness"),
               **_launches.pop(name, {})}
-    _start_hook(name, config)
+    if _start_hook(name, config):
+        _started.add(name)
 
 
 def _authority():
