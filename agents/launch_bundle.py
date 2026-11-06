@@ -89,11 +89,16 @@ def launch_json(prep, *, session_type: str, name: str, graph_tags=None) -> dict:
     env}, working_dir}``. The harness argv is the one the container's
     entrypoint execs, behind the same sign-in wait (the sign-ins arrive in
     ``/run/secrets`` through the secrets route); setup is ``/startup.sh``
-    when the workspace has one."""
-    from agents.session_launcher import signin_argv_prefix
+    when the workspace has one. The harness waits for every sign-in and
+    credential env file (``env.<NAME>``) the dashboard delivers sealed."""
+    from agents.session_launcher import ENV_FILE_PREFIX, signin_argv_prefix
 
     env = launch_env(prep, session_type=session_type, name=name, graph_tags=graph_tags)
-    awaited = [*prep.signins, *(prep.from_dashboard or {}).get("signins", ())]
+    # The sign-ins, and every credential env binding by name: each arrives
+    # sealed as /run/secrets/env.<NAME>, which the prefix exports, the form
+    # a carried launch's credentials take in a container.
+    awaited = [*prep.signins, *(prep.from_dashboard or {}).get("signins", ()),
+               *(f"{ENV_FILE_PREFIX}{k}" for k in prep.credential_env)]
     argv = [*signin_argv_prefix(awaited, prep.vault_dests), *prep.command]
     setup = ({"argv": ["/startup.sh"], "env": env} if prep.startup_script is not None
              else {"argv": [], "env": env})

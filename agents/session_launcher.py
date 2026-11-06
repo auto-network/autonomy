@@ -28,7 +28,7 @@ import subprocess
 import sys
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -2531,6 +2531,10 @@ class LaunchPreparation:
     #: The harness argv the image's entrypoint execs.
     command: list
     startup_script: Any
+    #: Names of the workspace env bindings that are ``credential:`` sources,
+    #: resolved here or not. A container takes their values as env vars; a
+    #: microVM receives each sealed as ``env.<NAME>`` in /run/secrets.
+    credential_env: list = field(default_factory=list)
 
 
 def prepare_launch(
@@ -3128,6 +3132,10 @@ def prepare_launch(
         from_dashboard=from_dashboard, vault_payloads=vault_payloads,
         vault_dests=vault_dests, vault_entrypoint=vault_entrypoint, env=env,
         command=command, startup_script=startup_script,
+        credential_env=[
+            k for k, v in (extra_env or {}).items()
+            if isinstance(v, str)
+            and getattr(parse_workspace_env_source(v), "kind", None) == "credential"],
     )
 
 

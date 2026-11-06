@@ -206,6 +206,12 @@ def test_the_bundle_carries_no_secret_and_names_the_commands(case, pinned, monke
     assert env["AUTONOMY_SESSION"] == f"auto-1106-{case}" and env["LITERAL"] == "plain"
     assert env["GRAPH_TAGS"] == "microvm,m1" and "SECRET" not in env
     assert doc["setup"] == {"argv": ["/startup.sh"], "env": env}
+    # The credential binding arrives sealed as env.SECRET; the argv prefix
+    # waits for it and exports it, as a carried launch's does in a container.
+    assert prep.credential_env == ["SECRET"]
+    assert doc["harness"]["argv"][:-len(prep.command)] == session_launcher.signin_argv_prefix(
+        [*prep.signins, "env.SECRET"])
+    assert "env.SECRET" in " ".join(doc["harness"]["argv"])
     # The harness argv is the container's, after the image: identical command.
     assert doc["harness"]["argv"][-len(prep.command):] == prep.command
     container = _golden()[case]["argv"]
