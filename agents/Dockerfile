@@ -72,7 +72,7 @@ RUN curl -fsSL -o /tmp/dolt.tgz \
 #    each machine's harness whatever was latest when IT last built (SJC-2 on
 #    2.1.233 while the workspace model needed >= 2.1.251, 2026-09-29).
 #    CLAUDE_VERSION in build.sh's environment overrides it for one build.
-ARG CLAUDE_VERSION=2.1.312
+ARG CLAUDE_VERSION=2.1.314
 RUN curl -fsSL https://claude.ai/install.sh | bash -s -- "${CLAUDE_VERSION}" \
     && ( install -m 0755 "$(readlink -f /root/.local/bin/claude)" /usr/local/bin/claude \
          || ln -sf /root/.local/bin/claude /usr/local/bin/claude ) \
@@ -144,7 +144,7 @@ RUN userdel -r ubuntu 2>/dev/null; useradd -m -s /bin/bash -u 1000 agent \
 # ── Codex CLI + agent-browser (needs node + agent user to exist) ──
 # Codex is an npm package plus platform-specific optional dependency, not a
 # standalone host ELF like Claude, so install it inside the image directly.
-ARG CODEX_VERSION=0.165.0
+ARG CODEX_VERSION=0.166.0
 # jsdom: a DOM-in-Node implementation used by the dashboard's browser-free
 # (Category B) UI tests — those that assert data->render->interact->DOM state
 # without a real browser or layout engine. Installed globally alongside the
