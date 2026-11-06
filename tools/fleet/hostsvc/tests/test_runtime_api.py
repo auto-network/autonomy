@@ -277,3 +277,96 @@ def test_the_runtime_routes_check_the_sessions_grant_and_caller(host):
         assert (status, reply["refusal"]) == (403, session_api.NOT_OWNER), path
     status, reply = _call(app, "GET", "/api/session/auto-other/screen")
     assert (status, reply["refusal"]) == (404, session_api.NO_SUCH_SESSION)
+
+
+def test_the_event_stream_and_vm_follow_the_vm_from_boot_to_stop(keys, guest, tmp_path):
+    """GET /api/events (v8 §10.1) and /vm (§5.1) from the real guest's
+    hello and harness events: BOOTING, GUEST_READY, RUNNING, harness.exited,
+    STOPPED; another machine's stream sees none of it."""
+    from tools.fleet.hostsvc import events as host_events
+
+    life = FakeLife()
+    service = session_api.SessionService(life, host_machine_pub=HOST,
+                                         state_dir=str(tmp_path / "state"))
+    hub = host_events.EventHub(service)
+    links = guest_link.GuestLinks(guest_link.UnixDirConnector({SESSION: guest["vsock"]}),
+                                  on_event=hub.guest_event)
+    app = session_api.make_app(service, links, hub)
+
+    async def subscribe(pub):
+        reply = await remote_api.dispatch(app, _payload("GET", "/api/events"), _caller(pub), None)
+        pieces = reply.__aiter__()
+        assert json.loads(await anext(pieces))["result"]["status"] == 200
+        return reply, pieces
+
+    async def next_event(pieces, state):
+        while True:
+            while b"\n\n" in state["buf"]:
+                block, state["buf"] = state["buf"].split(b"\n\n", 1)
+                lines = dict(line.split(": ", 1) for line in block.decode().splitlines()
+                             if ": " in line and not line.startswith(":"))
+                if "event" in lines:
+                    return lines["event"], json.loads(lines["data"])
+            state["buf"] += await asyncio.wait_for(anext(pieces), 10)
+
+    async def run():
+        loop = asyncio.get_running_loop()
+
+        def blocking(fn):
+            return loop.run_in_executor(None, fn)
+
+        mine, mine_pieces = await subscribe(HOME)
+        theirs, theirs_pieces = await subscribe("c0" * 32)
+        st = {"buf": b""}
+        status, body = await blocking(lambda: _call(app, "POST", "/api/session/create",
+                                                    launch=_launch(_grant(keys))))
+        assert status == 202
+        seen = [await next_event(mine_pieces, st) for _ in range(3)]
+        assert seen[0] == ("vm.state", {"s": SESSION, "state": "BOOTING", "reason": None,
+                                        "boot_id": None})
+        assert seen[1][0] == "guest.ready" and seen[1][1]["guest_pub"]
+        boot_id = seen[1][1]["boot_id"]
+        assert seen[2] == ("vm.state", {"s": SESSION, "state": "GUEST_READY", "reason": None,
+                                        "boot_id": boot_id})
+        vm = (await blocking(lambda: _call(app, "GET", f"/api/session/{SESSION}/vm")))[1]
+        assert (vm["vm_state"], vm["boot_id"]) == ("GUEST_READY", boot_id)
+
+        await blocking(lambda: links.request(SESSION, "harness.start",
+                                             {"argv": ["sh", "-c", "sleep 1; exit 3"], "env": {}}))
+        assert await next_event(mine_pieces, st) == ("harness.started", {"s": SESSION})
+        assert (await next_event(mine_pieces, st))[1]["state"] == "RUNNING"
+        vm = (await blocking(lambda: _call(app, "GET", f"/api/session/{SESSION}/vm")))[1]
+        assert vm["vm_state"] == "RUNNING"
+        assert await next_event(mine_pieces, st) == ("harness.exited", {"s": SESSION, "code": 3})
+        vm = (await blocking(lambda: _call(app, "GET", f"/api/session/{SESSION}/vm")))[1]
+        assert (vm["vm_state"], vm["reason"]) == ("GUEST_READY", "harness exited with 3")
+
+        status, _ = await blocking(lambda: _call(app, "POST", f"/api/terminal/{SESSION}/kill"))
+        assert status == 200
+        assert await next_event(mine_pieces, st) == ("vm.state", {
+            "s": SESSION, "state": "STOPPED", "reason": "stopped", "boot_id": None})
+        # Another machine's stream received nothing but its own keepalive.
+        with pytest.raises(asyncio.TimeoutError):
+            await next_event(theirs_pieces, {"buf": b""})
+        await mine._stop()
+        await theirs._stop()
+
+    asyncio.run(run())
+
+
+def test_a_subscriber_that_falls_behind_is_dropped_not_buffered(tmp_path, monkeypatch):
+    from tools.fleet.hostsvc import events as host_events
+
+    monkeypatch.setattr(host_events, "QUEUE_LIMIT", 3)
+    service = session_api.SessionService(FakeLife(), host_machine_pub=HOST,
+                                         state_dir=str(tmp_path))
+    hub = host_events.EventHub(service)
+
+    async def run():
+        sub = hub.subscribe(HOME)
+        for i in range(5):
+            hub.publish(SESSION, "vm.state", {"state": str(i)}, owner=HOME)
+        await asyncio.sleep(0.05)
+        assert sub.dropped and await sub.queue.get() is None
+
+    asyncio.run(run())

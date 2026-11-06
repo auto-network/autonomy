@@ -142,20 +142,37 @@ class UnixDirConnector:
 
 
 class Control:
-    """One VM's control connection: requests by id, events kept by name."""
+    """One VM's control connection: requests by id, events kept by name with
+    the order they arrived in (``order``), and each passed to *on_event*."""
 
-    def __init__(self, sock: socket.socket):
+    def __init__(self, sock: socket.socket, on_event=None):
         self.sock = sock
         self.lock = threading.Lock()
         self.waiting: dict[str, list] = {}
         self.events: dict[str, dict] = {}
+        self.order: dict[str, int] = {}
+        self._n = 0
+        self.on_event = on_event
         self.closed = threading.Event()
         hello = read(sock)
         if not hello or hello.get("event") != "hello":
             sock.close()
             raise GuestRefused(GUEST_UNREACHABLE, "the guest did not say hello")
-        self.events["hello"] = hello.get("body") or {}
+        self._event("hello", hello.get("body") or {})
         threading.Thread(target=self._read, name="guest-control", daemon=True).start()
+
+    def _event(self, name: str, body: dict) -> None:
+        self._n += 1
+        self.events[name], self.order[name] = body, self._n
+        if self.on_event is not None and name != "heartbeat":
+            try:
+                self.on_event(name, body)
+            except Exception:
+                logger.warning("guest event %s not delivered", name, exc_info=True)
+
+    def later(self, a: str, b: str) -> bool:
+        """Whether event *a* arrived after event *b* (or *b* never did)."""
+        return self.order.get(a, 0) > self.order.get(b, 0)
 
     def _read(self):
         try:
@@ -164,7 +181,7 @@ class Control:
                 if rec is None:
                     break
                 if "event" in rec:
-                    self.events[str(rec["event"])] = rec.get("body") or {}
+                    self._event(str(rec["event"]), rec.get("body") or {})
                     continue
                 slot = self.waiting.get(str(rec.get("id")))
                 if slot is not None:
@@ -243,22 +260,58 @@ class Stream:
         self.sock.close()
 
 
-class GuestLinks:
-    """Every VM's control connection, opened on first use, replaced when it
-    breaks (a VM's reboot is a new boot id and a new hello)."""
+#: How often a watched VM's control connection is tried while it is down.
+WATCH_RETRY_S = 1.0
 
-    def __init__(self, connector):
+
+class GuestLinks:
+    """Every VM's control connection, opened on first use (or kept open by
+    :meth:`watch`), replaced when it breaks (a VM's reboot is a new boot id
+    and a new hello). *on_event(session, name, body)* receives each guest
+    event but heartbeats."""
+
+    def __init__(self, connector, on_event=None):
         self.connector = connector
+        self.on_event = on_event
         self.lock = threading.Lock()
         self.controls: dict[str, Control] = {}
+        self.watched: dict[str, threading.Event] = {}
 
     def control(self, session: str) -> Control:
         with self.lock:
             ctl = self.controls.get(session)
             if ctl is None or ctl.closed.is_set():
-                ctl = Control(self.connector.connect(session, CONTROL_PORT))
+                handler = None if self.on_event is None else (
+                    lambda name, body, _s=session: self.on_event(_s, name, body))
+                ctl = Control(self.connector.connect(session, CONTROL_PORT), handler)
                 self.controls[session] = ctl
             return ctl
+
+    def peek(self, session: str) -> Control | None:
+        """The VM's control connection if one is open; never connects."""
+        ctl = self.controls.get(session)
+        return None if ctl is None or ctl.closed.is_set() else ctl
+
+    def watch(self, session: str) -> None:
+        """Keep *session*'s control connection open from now on, so its
+        hello and events arrive without a request asking (until
+        :meth:`forget`)."""
+        with self.lock:
+            if session in self.watched:
+                return
+            stop = self.watched[session] = threading.Event()
+
+        def loop():
+            while not stop.is_set():
+                try:
+                    ctl = self.control(session)
+                except GuestRefused:
+                    stop.wait(WATCH_RETRY_S)
+                    continue
+                while not stop.is_set() and not ctl.closed.wait(WATCH_RETRY_S):
+                    pass
+
+        threading.Thread(target=loop, name=f"guest-watch-{session}", daemon=True).start()
 
     def request(self, session: str, op: str, body: dict, timeout: float = OP_TIMEOUT_S) -> dict:
         return self.control(session).request(op, body, timeout)
@@ -268,7 +321,10 @@ class GuestLinks:
 
     def forget(self, session: str) -> None:
         with self.lock:
+            stop = self.watched.pop(session, None)
             ctl = self.controls.pop(session, None)
+        if stop is not None:
+            stop.set()
         if ctl is not None:
             try:
                 ctl.sock.close()

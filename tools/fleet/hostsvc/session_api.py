@@ -217,20 +217,37 @@ class SessionService:
         return 200, {"ok": True, "session": name, "vm_state": "STOPPED",
                      **({"kept": out["kept"]} if out.get("kept") else {})}
 
-    def vm(self, name: str) -> dict:
+    def vm(self, name: str, control=None) -> dict:
+        """``{vm_state, reason, boot_id, setup}``: from the skeleton's record
+        and, once the guest has said hello, its control connection
+        (*control*, ``guest_link.Control``; never opened here)."""
         found = next((v for v in self.life.status() if v.get("session") == name), None)
         if found is None:
             return {"vm_state": "STOPPED", "reason": "no VM", "boot_id": None, "setup": None}
-        return {"vm_state": vm_state(found), "reason": None, "boot_id": None, "setup": None}
+        state = vm_state(found, control)
+        events = control.events if control is not None else {}
+        setup = None
+        if "setup.exited" in events:
+            setup = {"phase": "exited", "exit_code": events["setup.exited"].get("code"),
+                     "log_tail": events["setup.exited"].get("log_tail")}
+        reason = None
+        if control is not None and "harness.exited" in events and state != "RUNNING":
+            reason = f"harness exited with {events['harness.exited'].get('code')}"
+        return {"vm_state": state, "reason": reason,
+                "boot_id": (events.get("hello") or {}).get("boot_id"), "setup": setup}
 
 
-def vm_state(vm: dict) -> str:
-    """The §5.1 state the skeleton's record shows. Until the guest agent
-    reports (guest.ready, harness.started: B1/C3), a VM whose unit is up is
-    BOOTING; one whose unit is gone is FAILED."""
-    if vm.get("already_running") or vm.get("running", True):
+def vm_state(vm: dict, control=None) -> str:
+    """The §5.1 state: a VM whose unit is gone is FAILED; one that is up is
+    BOOTING until the guest's hello (GUEST_READY), and RUNNING while its
+    harness has started and not exited since."""
+    if not (vm.get("already_running") or vm.get("running", True)):
+        return "FAILED"
+    if control is None:
         return "BOOTING"
-    return "FAILED"
+    if "harness.started" in control.events and control.later("harness.started", "harness.exited"):
+        return "RUNNING"
+    return "GUEST_READY"
 
 
 # ---- routes ----------------------------------------------------------------
@@ -259,12 +276,14 @@ def _parse_create(content_type: str, raw: bytes) -> tuple[dict, bytes]:
     return launch, parts["bundle"]
 
 
-def make_app(service: SessionService, guests=None) -> Starlette:
-    """The host service's session app: create, kill and vm (C1) and, with
+def make_app(service: SessionService, guests=None, hub=None) -> Starlette:
+    """The host service's session app: create, kill and vm (C1); with
     *guests* (``guest_link.GuestLinks``), the runtime routes that call the
-    guest agent (C2, C3: ``runtime_api``)."""
+    guest agent (C2, C3: ``runtime_api``); with *hub* (``events.EventHub``,
+    the guests' ``on_event``), ``GET /api/events`` (C3)."""
     import asyncio
 
+    from tools.fleet.hostsvc import events as host_events
     from tools.fleet.hostsvc import runtime_api
 
     @remote_api.remote("fleet", max_body=None)
@@ -279,17 +298,25 @@ def make_app(service: SessionService, guests=None) -> Starlette:
         except (ValueError, UnicodeDecodeError) as exc:
             return _refuse(BAD_REQUEST, 400, str(exc))
         status, body = await asyncio.to_thread(service.create, launch, bundle, _caller(request))
+        if status == 202:
+            name = body["session"]
+            if hub is not None and not body.get("already_running"):
+                hub.vm_state(name, body["vm_state"])
+            if guests is not None:
+                guests.watch(name)
         return JSONResponse(body, status_code=status)
 
     @remote_api.remote("fleet", session_field="session")
     async def kill(request: Request):
         name = request.path_params["session"]
-        _record, refused = await asyncio.to_thread(service.authorize, name, _caller(request))
+        record, refused = await asyncio.to_thread(service.authorize, name, _caller(request))
         if refused is not None:
             return refused
         status, body = await asyncio.to_thread(service.kill, name)
         if guests is not None:
             guests.forget(name)
+        if hub is not None and status == 200:
+            hub.vm_state(name, "STOPPED", reason="stopped", owner=record["caller"])
         return JSONResponse(body, status_code=status)
 
     @remote_api.remote("fleet", session_field="session")
@@ -298,10 +325,13 @@ def make_app(service: SessionService, guests=None) -> Starlette:
         _record, refused = await asyncio.to_thread(service.authorize, name, _caller(request))
         if refused is not None:
             return refused
-        return JSONResponse(await asyncio.to_thread(service.vm, name))
+        control = guests.peek(name) if guests is not None else None
+        return JSONResponse(await asyncio.to_thread(service.vm, name, control))
 
     runtime = [] if guests is None else runtime_api.routes(
         service, runtime_api.Runtime(service, guests))
+    if hub is not None:
+        runtime += host_events.routes(hub)
     return Starlette(routes=[
         Route("/api/session/create", create, methods=["POST"]),
         Route("/api/terminal/{session}/kill", kill, methods=["POST"]),
