@@ -2,7 +2,8 @@
 """fc-exec <idx|vmid> [--timeout S] [--env-stdin] -- <argv...>: run a command inside guest vm<idx>.
 
 Talks to fc-guest-agent (guest/fc-guest-agent, in Docker-enabled goldens) over
-the VM's vsock socket, streams the command's output, and exits with its exit
+the VM's vsock socket (one-shot exec on port 5005; port 5000 for goldens built
+before the session guest agent), streams the command's output, and exits with its exit
 code. A numeric <idx> is fc-vm's vm<idx>; any other name is a jail id, such as
 a host-service session VM fcs-<slot>. Needs root (the socket lives in the VM's jail). Exit 255 when the agent
 cannot be reached (VM down, still booting, or a golden without the agent).
@@ -18,6 +19,26 @@ import sys
 SENTINEL = b"\n\0FCEXIT "
 
 
+def _connect(path, port):
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(5)
+    try:
+        s.connect(path)
+        s.sendall(b"CONNECT %d\n" % port)
+        hello = b""
+        while not hello.endswith(b"\n"):
+            b = s.recv(1)
+            if not b:
+                raise ConnectionError("vsock closed")
+            hello += b
+        if not hello.startswith(b"OK "):
+            raise ConnectionError(hello.decode(errors="replace").strip())
+    except BaseException:
+        s.close()
+        raise
+    return s
+
+
 def main(argv):
     if len(argv) < 3 or "--" not in argv:
         sys.exit(__doc__)
@@ -30,23 +51,18 @@ def main(argv):
         if not isinstance(env, dict) or not all(
                 isinstance(k, str) and isinstance(v, str) for k, v in env.items()):
             sys.exit("fc-exec: --env-stdin wants one JSON object of string values")
-    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    s.settimeout(5)
+    jail = f"vm{idx}" if idx.isdigit() else idx
+    path = f"/srv/jailer/firecracker/{jail}/root/v.sock"
     try:
-        jail = f"vm{idx}" if idx.isdigit() else idx
-        s.connect(f"/srv/jailer/firecracker/{jail}/root/v.sock")
-        s.sendall(b"CONNECT 5000\n")
-        hello = b""
-        while not hello.endswith(b"\n"):
-            b = s.recv(1)
-            if not b:
-                raise ConnectionError("vsock closed")
-            hello += b
-        if not hello.startswith(b"OK "):
-            raise ConnectionError(hello.decode(errors="replace").strip())
-    except (OSError, ConnectionError) as e:
-        print(f"fc-exec: vm{idx} agent unreachable: {e}", file=sys.stderr)
-        return 255
+        s = _connect(path, 5005)
+    except (OSError, ConnectionError):
+        # Goldens built before the session guest agent serve exec on 5000;
+        # fc-testnode's test nodes (the SJC-4 shared-folder demo) still do.
+        try:
+            s = _connect(path, 5000)
+        except (OSError, ConnectionError) as e:
+            print(f"fc-exec: vm{idx} agent unreachable: {e}", file=sys.stderr)
+            return 255
     s.settimeout(timeout)
     s.sendall(json.dumps({"argv": cmd, "env": env}).encode() + b"\n")
     out, buf = sys.stdout.buffer, b""

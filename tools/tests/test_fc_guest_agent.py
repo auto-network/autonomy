@@ -1,0 +1,603 @@
+"""The session guest agent (tools/fleet/firecracker/guest/fc-guest-agent) over
+a Unix-socket stand-in for vsock, with the framing of Contract V
+(graph://11b8d0f1-4b0 §10.3). Beads auto-dszf4 (B1), auto-vwn8j (B2),
+auto-vthxx (B3), auto-2d0ky (B4).
+
+Each test starts the real agent as a subprocess with FC_GUEST_VSOCK_DIR set, so
+its vsock ports become <dir>/<port>.sock and its outbound port 6000 goes to
+<dir>/host_6000.sock. Needs tmux; the ramfs case needs root (it runs in the
+throwaway --privileged container) and otherwise checks the agent fails closed.
+"""
+from __future__ import annotations
+
+import base64
+import hashlib
+import io
+import tarfile
+import json
+import os
+import shutil
+import socket
+import stat
+import struct
+import subprocess
+import sys
+import threading
+import time
+import uuid
+from pathlib import Path
+
+import pytest
+
+from tools.network.idkit import canonical, sealing
+
+REPO = Path(__file__).resolve().parents[2]
+AGENT = REPO / "tools/fleet/firecracker/guest/fc-guest-agent"
+PURPOSE = "autonomy.session-vm.secret.v1"
+
+pytestmark = pytest.mark.skipif(shutil.which("tmux") is None, reason="needs tmux")
+
+
+# ── client side of the framing ──────────────────────────────────────────────
+
+def send(sock, rec):
+    body = canonical.canonical_json(rec)
+    sock.sendall(struct.pack(">I", len(body)) + body)
+
+
+def recv(sock):
+    head = _exact(sock, 4)
+    if head is None:
+        return None
+    body = _exact(sock, struct.unpack(">I", head)[0])
+    return None if body is None else json.loads(body)
+
+
+def _exact(sock, n):
+    buf = b""
+    while len(buf) < n:
+        b = sock.recv(n - len(buf))
+        if not b:
+            return None
+        buf += b
+    return buf
+
+
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+class Guest:
+    """One running agent, with a control connection already open."""
+
+    def __init__(self, tmp: Path, *, wrap_tmux_log: Path | None = None):
+        self.tmp = tmp
+        self.vsock = tmp / "vsock"
+        self.vsock.mkdir()
+        self.output = tmp / "output"
+        self.transcripts = tmp / "transcripts"
+        self.secrets = tmp / "secrets"
+        self.worktree = tmp / "worktree"
+        self.root = tmp / "root"
+        for d in (self.output, self.transcripts, self.worktree, self.root):
+            d.mkdir()
+        self.relay_port = free_port()
+        env = {
+            **os.environ,
+            "FC_GUEST_VSOCK_DIR": str(self.vsock),
+            "FC_TMUX_SOCKET": str(tmp / "tmux" / "tmux.sock"),
+            "FC_OUTPUT_DIR": str(self.output),
+            "FC_TRANSCRIPT_ROOT": str(self.transcripts),
+            "FC_SECRETS_DIR": str(self.secrets),
+            "FC_WRITABLE_ROOTS": ":".join(map(str, (
+                self.output, self.transcripts, self.worktree, self.secrets))),
+            "FC_RELAY_BIND": "127.0.0.1",
+            "FC_RELAY_PORT": str(self.relay_port),
+            "FC_HEARTBEAT_S": "0.3",
+            "FC_BUNDLE_ROOT": str(tmp / "root"),
+        }
+        if wrap_tmux_log is not None:
+            bindir = tmp / "bin"
+            bindir.mkdir()
+            real = shutil.which("tmux")
+            (bindir / "tmux").write_text(
+                f'#!/bin/sh\nprintf "%s\\n" "$*" >> "{wrap_tmux_log}"\nexec {real} "$@"\n')
+            (bindir / "tmux").chmod(0o755)
+            env["PATH"] = f"{bindir}:{env['PATH']}"
+        self.proc = subprocess.Popen([sys.executable, str(AGENT)], env=env)
+        deadline = time.time() + 10
+        while not (self.vsock / "ready").exists():
+            assert self.proc.poll() is None, "agent exited at start"
+            assert time.time() < deadline, "agent did not become ready"
+            time.sleep(0.02)
+        self.events: list[dict] = []
+        self.replies: dict[str, dict] = {}
+        self.cv = threading.Condition()
+        self.ctl = self.connect(5000)
+        self.hello = recv(self.ctl)
+        threading.Thread(target=self._read_control, daemon=True).start()
+
+    def connect(self, port):
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.settimeout(15)
+        s.connect(str(self.vsock / f"{port}.sock"))
+        return s
+
+    def _read_control(self):
+        while True:
+            try:
+                rec = recv(self.ctl)
+            except OSError:
+                return
+            if rec is None:
+                return
+            with self.cv:
+                if "event" in rec:
+                    self.events.append(rec)
+                else:
+                    self.replies[rec["id"]] = rec
+                self.cv.notify_all()
+
+    def call(self, op, body=None, timeout=10):
+        rid = uuid.uuid4().hex
+        send(self.ctl, {"v": 1, "id": rid, "op": op, "body": body or {}})
+        with self.cv:
+            assert self.cv.wait_for(lambda: rid in self.replies, timeout), op
+            return self.replies.pop(rid)
+
+    def wait_event(self, name, timeout=10):
+        with self.cv:
+            assert self.cv.wait_for(
+                lambda: any(e["event"] == name for e in self.events), timeout), name
+            return next(e for e in self.events if e["event"] == name)
+
+    def stream(self, op, body):
+        s = self.connect(5001)
+        send(s, {"v": 1, "id": uuid.uuid4().hex, "op": op, "body": body})
+        return s, recv(s)
+
+    def screen(self):
+        r = self.call("term.capture")
+        assert r["ok"], r
+        return r["result"]
+
+    def wait_screen(self, pred, timeout=10):
+        deadline = time.time() + timeout
+        while True:
+            text = self.screen()["text"]
+            if pred(text):
+                return text
+            assert time.time() < deadline, f"screen never matched:\n{text}"
+            time.sleep(0.1)
+
+    def close(self):
+        subprocess.run(["tmux", "-S", str(self.tmp / "tmux" / "tmux.sock"),
+                        "kill-server"], capture_output=True)
+        self.proc.kill()
+        self.proc.wait()
+
+
+@pytest.fixture
+def guest(tmp_path):
+    g = Guest(tmp_path)
+    yield g
+    g.close()
+
+
+def start_cat(g):
+    r = g.call("harness.start", {"argv": ["sh", "-c", "echo READY; exec cat"],
+                                 "env": {"FC_TEST_VAR": "v1"}})
+    assert r["ok"], r
+    g.wait_screen(lambda t: "READY" in t)
+
+
+# ── framing and hello ───────────────────────────────────────────────────────
+
+def test_hello_is_first_and_heartbeats_follow(guest):
+    h = guest.hello
+    assert h["event"] == "hello"
+    assert set(h["body"]) == {"boot_id", "agent_version", "guest_pub"}
+    assert len(h["body"]["guest_pub"]) == 64
+    hb = guest.wait_event("heartbeat", timeout=3)
+    assert hb["seq"] >= 1 and hb["body"]["boot_id"] == h["body"]["boot_id"]
+
+
+@pytest.mark.parametrize("bad", [
+    struct.pack(">I", 256 * 1024 + 1) + b"{}",
+    struct.pack(">I", 5) + b"{nope",
+    struct.pack(">I", 2) + b"[]",
+])
+def test_oversize_or_unparseable_record_closes_the_connection(guest, bad):
+    s = guest.connect(5001)
+    s.sendall(bad)
+    try:
+        assert s.recv(1) == b""
+    except ConnectionResetError:
+        pass          # closed with our bytes unread: also a close
+
+
+def test_unknown_op_is_refused(guest):
+    r = guest.call("bundle.nonsense")
+    assert r["ok"] is False and r["refusal"] == "unknown-op" and r["end"] is True
+
+
+# ── B1: terminal ────────────────────────────────────────────────────────────
+
+def test_harness_start_runs_argv_in_tmux_and_reports_exit(guest):
+    r = guest.call("harness.start",
+                   {"argv": ["sh", "-c", 'echo "var=$FC_TEST_VAR"; sleep 1; exit 7'],
+                    "env": {"FC_TEST_VAR": "v1"}})
+    assert r["ok"], r
+    assert guest.wait_event("harness.started")["body"]["pid"] == r["result"]["pid"]
+    scr = guest.screen()
+    assert "var=v1" in scr["text"] and (scr["rows"], scr["cols"]) == (40, 120)
+    assert guest.call("harness.start", {"argv": ["true"]})["refusal"] == "harness-running"
+    assert guest.wait_event("harness.exited")["body"] == {"code": 7}
+    assert guest.call("term.capture")["refusal"] == "harness-not-running"
+
+
+def test_send_text_uses_tmux_send_sequence_and_dedups_send_id(tmp_path):
+    log = tmp_path / "tmux.log"
+    g = Guest(tmp_path, wrap_tmux_log=log)
+    try:
+        start_cat(g)
+        log.write_text("")
+        r = g.call("term.send_text", {"send_id": "s1", "text": "hello there"})
+        assert r["ok"] and r["result"]["delivered"], r
+        seq_ops = {"load-buffer", "paste-buffer", "delete-buffer", "send-keys"}
+        lines = [ln for ln in log.read_text().splitlines()
+                 if ln.split()[2] in seq_ops]     # not the watcher's polls
+        calls = [ln.split()[2] for ln in lines]
+        assert calls == ["load-buffer", "paste-buffer", "delete-buffer",
+                         "send-keys", "send-keys"]
+        paste = lines[1]
+        assert " -p " in paste           # bracketed paste, as tmux_send
+        g.wait_screen(lambda t: t.count("hello there") == 2)  # echo + cat
+        again = g.call("term.send_text", {"send_id": "s1", "text": "hello there"})
+        assert again["ok"] and again["result"]["duplicate"] is True
+        time.sleep(1.0)
+        assert g.screen()["text"].count("hello there") == 2   # not typed again
+    finally:
+        g.close()
+
+
+def test_keys_and_capture(guest):
+    start_cat(guest)
+    r = guest.call("term.keys", {"keys": ["x", "y", "z", "Enter"]})
+    assert r["ok"], r
+    guest.wait_screen(lambda t: t.count("xyz") == 2)
+    assert guest.call("term.keys", {"keys": "x"})["refusal"] == "bad-request"
+
+
+def _read_until(s, pred, timeout=10):
+    seen = b""
+    deadline = time.time() + timeout
+    while not pred(seen):
+        assert time.time() < deadline, seen[-500:]
+        rec = recv(s)
+        assert rec is not None and "data_b64" in rec, rec
+        seen += base64.b64decode(rec["data_b64"])
+    return seen
+
+
+def test_attach_is_an_interactive_terminal_with_resize(guest):
+    start_cat(guest)
+    s, start = guest.stream("term.attach", {"rows": 30, "cols": 100})
+    assert start["ok"] and start["end"] is False
+    _read_until(s, lambda b: b"READY" in b)
+    send(s, {"data_b64": base64.b64encode(b"typed-in\r").decode()})
+    _read_until(s, lambda b: b"typed-in" in b)
+    guest.wait_screen(lambda t: t.count("typed-in") == 2)
+    # The pane is the client's size less tmux's status line.
+    assert (guest.screen()["rows"], guest.screen()["cols"]) == (29, 100)
+    send(s, {"resize": {"rows": 25, "cols": 90}})
+    deadline = time.time() + 5
+    while (guest.screen()["rows"], guest.screen()["cols"]) != (24, 90):
+        assert time.time() < deadline, guest.screen()
+        time.sleep(0.1)
+    s.close()      # detaches; the harness keeps running
+    time.sleep(0.3)
+    assert guest.call("term.capture")["ok"]
+
+
+def test_read_only_attach_ignores_input(guest):
+    start_cat(guest)
+    s, start = guest.stream("term.attach", {"rows": 40, "cols": 120, "read_only": True})
+    assert start["ok"]
+    _read_until(s, lambda b: b"READY" in b)
+    send(s, {"data_b64": base64.b64encode(b"sneaky\r").decode()})
+    time.sleep(0.8)
+    assert "sneaky" not in guest.screen()["text"]
+    s.close()
+
+
+# ── B2: transcript, files, setup ────────────────────────────────────────────
+
+def _collect(s, want_total, timeout=10):
+    """Read transcript records until want_total bytes; return per-file bytes."""
+    got: dict[str, bytearray] = {}
+    starts: dict[str, int] = {}
+    n = 0
+    deadline = time.time() + timeout
+    while n < want_total:
+        assert time.time() < deadline, (n, want_total)
+        rec = recv(s)
+        assert rec is not None and set(rec) == {"file", "offset", "data_b64"}, rec
+        buf = got.setdefault(rec["file"], bytearray())
+        starts.setdefault(rec["file"], rec["offset"])
+        assert rec["offset"] == starts[rec["file"]] + len(buf)   # contiguous
+        data = base64.b64decode(rec["data_b64"])
+        buf += data
+        n += len(data)
+    return got, starts
+
+
+def test_transcript_follow_streams_appends_and_new_files(guest):
+    a = guest.transcripts / "-workspace-repo" / "a.jsonl"
+    a.parent.mkdir()
+    a.write_bytes(b'{"n":1}\n')
+    s, start = guest.stream("transcript.follow", {"from": {}})
+    assert start["ok"] and start["end"] is False
+    got, _ = _collect(s, 8)
+    assert got == {"-workspace-repo/a.jsonl": bytearray(b'{"n":1}\n')}
+    with a.open("ab") as f:
+        f.write(b'{"n":2}\n')
+    b = guest.transcripts / "-workspace-repo" / "sub" / "b.jsonl"
+    b.parent.mkdir()
+    b.write_bytes(b"x" * 100_000)            # crosses the chunk size
+    got, starts = _collect(s, 8 + 100_000)
+    assert got["-workspace-repo/a.jsonl"] == b'{"n":2}\n'
+    assert starts["-workspace-repo/a.jsonl"] == 8
+    assert bytes(got["-workspace-repo/sub/b.jsonl"]) == b"x" * 100_000
+    s.close()
+
+
+def test_transcript_follow_from_any_offset_is_identical(guest):
+    data = bytes(range(256)) * 600               # 153600 bytes, several chunks
+    (guest.transcripts / "t.jsonl").write_bytes(data)
+    for off in (0, 1, 49151, 49152, 100_000, len(data) - 1, len(data)):
+        s, start = guest.stream("transcript.follow", {"from": {"t.jsonl": off}})
+        assert start["ok"]
+        if off < len(data):
+            got, starts = _collect(s, len(data) - off)
+            assert starts["t.jsonl"] == off and bytes(got["t.jsonl"]) == data[off:]
+        s.close()
+
+
+def test_transcript_follow_refuses_escaping_paths(guest):
+    s, start = guest.stream("transcript.follow", {"from": {"../etc/passwd": 0}})
+    assert start["ok"] is False and start["refusal"] == "path-refused"
+
+
+def _put(guest, path, chunks, end=True, mode=None):
+    body = {"path": str(path)}
+    if mode is not None:
+        body["mode"] = mode
+    s, start = guest.stream("files.put", body)
+    if not start["ok"]:
+        return start
+    for c in chunks:
+        send(s, {"data_b64": base64.b64encode(c).decode()})
+    if not end:
+        s.close()
+        return None
+    send(s, {"end": True})
+    final = recv(s)
+    s.close()
+    return final
+
+
+def test_files_put_is_atomic_and_get_reads_back(guest):
+    target = guest.output / "deep" / "share.png"
+    s, start = guest.stream("files.put", {"path": str(target), "mode": 0o640})
+    assert start["ok"] and start["end"] is False
+    send(s, {"data_b64": base64.b64encode(b"A" * 70_000).decode()})
+    time.sleep(0.3)
+    assert not target.exists()                       # nothing until end
+    send(s, {"data_b64": base64.b64encode(b"B" * 10).decode()})
+    send(s, {"end": True})
+    final = recv(s)
+    assert final["ok"] and final["end"] and final["result"] == {"size": 70_010}
+    assert target.read_bytes() == b"A" * 70_000 + b"B" * 10
+    assert stat.S_IMODE(target.stat().st_mode) == 0o640
+    assert not list(target.parent.glob(".put-*"))
+
+    g, start = guest.stream("files.get", {"path": str(target)})
+    assert start["ok"] and start["result"] == {"size": 70_010, "mode": 0o640}
+    data = b""
+    while True:
+        rec = recv(g)
+        if rec.get("end"):
+            break
+        data += base64.b64decode(rec["data_b64"])
+    assert data == target.read_bytes()
+
+
+def test_files_put_abandoned_leaves_nothing(guest):
+    target = guest.output / "half.bin"
+    target.write_bytes(b"old")
+    assert _put(guest, target, [b"new-but-partial"], end=False) is None
+    time.sleep(0.3)
+    assert target.read_bytes() == b"old"
+    assert not list(guest.output.glob(".put-*"))
+
+
+def test_files_put_refused_outside_writable_roots(guest, tmp_path):
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    (guest.output / "link").symlink_to(outside)
+    for path in ("/etc/passwd", outside / "x", guest.output / "link" / "x",
+                 guest.output / ".." / "escape"):
+        r = _put(guest, path, [b"x"])
+        assert r["ok"] is False and r["refusal"] == "path-refused", (path, r)
+    assert not (outside / "x").exists()
+    assert _put(guest, "relative/path", [b"x"])["refusal"] == "bad-request"
+
+
+def test_files_get_missing(guest):
+    _, start = guest.stream("files.get", {"path": str(guest.output / "nope")})
+    assert start["refusal"] == "not-found"
+
+
+def _bundle(members):
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tar:
+        for name, data, mode in members:
+            info = tarfile.TarInfo(name)
+            info.size, info.mode = len(data), mode
+            tar.addfile(info, io.BytesIO(data))
+    return buf.getvalue()
+
+
+def test_bundle_apply_checks_hash_then_untars_into_guest_paths(guest):
+    tar = _bundle([("home/agent/.claude/CLAUDE.md", b"# primer", 0o644),
+                   ("workspace/output/.prompt.md", b"hello", 0o644),
+                   ("opt/autonomy/bin/shim", b"#!/bin/sh\n", 0o4755)])
+    path = guest.output / ".uploads" / "launch-bundle.tar"
+    assert _put(guest, path, [tar])["ok"]
+    bad = guest.call("bundle.apply", {"path": str(path), "sha256": "0" * 64})
+    assert bad["ok"] is False and bad["refusal"] == "bundle-hash-mismatch"
+    assert not (guest.root / "home").exists()
+    r = guest.call("bundle.apply", {"path": str(path),
+                                    "sha256": hashlib.sha256(tar).hexdigest()})
+    assert r["ok"] and r["result"] == {"files": 3}, r
+    assert (guest.root / "home/agent/.claude/CLAUDE.md").read_bytes() == b"# primer"
+    assert (guest.root / "workspace/output/.prompt.md").read_bytes() == b"hello"
+    shim = guest.root / "opt/autonomy/bin/shim"
+    assert stat.S_IMODE(shim.stat().st_mode) == 0o755      # setuid stripped
+
+
+def test_bundle_apply_refuses_a_non_tar(guest):
+    path = guest.output / ".uploads" / "launch-bundle.tar"
+    data = b"not a tar at all" * 100
+    assert _put(guest, path, [data])["ok"]
+    r = guest.call("bundle.apply", {"path": str(path),
+                                    "sha256": hashlib.sha256(data).hexdigest()})
+    assert r["refusal"] == "bundle-invalid"
+
+
+def test_setup_run_emits_exit_code_and_log_tail(guest):
+    r = guest.call("setup.run", {"argv": ["sh", "-c", 'echo "setup $X"; exit 3'],
+                                 "env": {"X": "ran"}})
+    assert r["ok"], r
+    ev = guest.wait_event("setup.exited")["body"]
+    assert ev["code"] == 3 and "setup ran" in ev["log_tail"]
+    assert (guest.output / ".setup-exit").read_text().strip() == "3"
+    assert "setup ran" in (guest.output / ".setup.log").read_text()
+
+
+# ── B3: the relay endpoint ──────────────────────────────────────────────────
+
+def test_relay_forwards_bytes_unread_over_6000(guest):
+    host = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    host.bind(str(guest.vsock / "host_6000.sock"))
+    host.listen(4)
+    received = []
+
+    def fake_host():
+        c, _ = host.accept()
+        buf = b""
+        while not buf.endswith(b"END"):
+            buf += c.recv(65536)
+        received.append(buf)
+        c.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+        c.close()
+
+    t = threading.Thread(target=fake_host, daemon=True)
+    t.start()
+    raw = (b"POST /api/x HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n"
+           b"Authorization: Bearer forged\r\nX-Autonomy-Session: other\r\n"
+           b"\r\n\x00\xffnot-http-at-all END")
+    with socket.create_connection(("127.0.0.1", guest.relay_port), timeout=5) as c:
+        c.sendall(raw)
+        reply = b""
+        while True:
+            b = c.recv(65536)
+            if not b:
+                break
+            reply += b
+    t.join(5)
+    assert received == [raw]          # byte for byte: the guest strips nothing
+    assert reply.endswith(b"\r\n\r\nok")
+    host.close()
+
+
+def test_relay_answers_503_within_a_second_without_a_host(guest):
+    t0 = time.time()
+    with socket.create_connection(("127.0.0.1", guest.relay_port), timeout=5) as c:
+        c.sendall(b"GET /api/x HTTP/1.1\r\nHost: x\r\n\r\n")
+        reply = c.recv(65536)
+    assert time.time() - t0 < 1.0
+    assert reply.startswith(b"HTTP/1.1 503 ")
+    assert json.loads(reply.split(b"\r\n\r\n", 1)[1])["refusal"] == "dashboard-unreachable"
+
+
+# ── B4: secrets ─────────────────────────────────────────────────────────────
+
+def _sealed(pub, data):
+    return base64.b64encode(sealing.seal(data, pub, PURPOSE)).decode()
+
+
+@pytest.mark.skipif(os.geteuid() != 0, reason="mounting ramfs needs root")
+def test_secrets_write_lands_in_ramfs_with_name_uid_mode(guest):
+    pub = guest.hello["body"]["guest_pub"]
+    r = guest.call("secrets.write", {"name": "claude-credentials.json",
+                                     "sealed_b64": _sealed(pub, b"s3cr3t-token"),
+                                     "uid": 1000, "mode": 0o400})
+    assert r["ok"], r
+    path = guest.secrets / "claude-credentials.json"
+    st = path.stat()
+    assert path.read_bytes() == b"s3cr3t-token"
+    assert (st.st_uid, stat.S_IMODE(st.st_mode)) == (1000, 0o400)
+    mounts = Path("/proc/mounts").read_text().splitlines()
+    assert any(m.split()[1] == str(guest.secrets) and m.split()[2] == "ramfs"
+               for m in mounts)
+    assert not list(guest.secrets.glob(".*.tmp"))
+    d = guest.call("secrets.destroy", {"name": "claude-credentials.json"})
+    assert d["ok"] and d["result"]["removed"] and not path.exists()
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="as root the ramfs mounts")
+def test_secrets_write_fails_closed_without_ramfs(guest):
+    pub = guest.hello["body"]["guest_pub"]
+    r = guest.call("secrets.write", {"name": "k", "sealed_b64": _sealed(pub, b"x"),
+                                     "uid": os.getuid(), "mode": 0o600})
+    assert r["refusal"] == "secrets-not-ramfs"
+    assert not (guest.secrets / "k").exists()
+
+
+def test_secret_sealed_to_another_key_is_refused(guest):
+    _, other_pub = sealing.derive_encapsulation_keypair(os.urandom(32), PURPOSE)
+    r = guest.call("secrets.write", {"name": "k", "sealed_b64": _sealed(other_pub, b"x"),
+                                     "uid": 0, "mode": 0o600})
+    assert r["ok"] is False and r["refusal"] == "guest-key-changed"
+    wrong_purpose = base64.b64encode(sealing.seal(
+        b"x", guest.hello["body"]["guest_pub"], "some.other.purpose")).decode()
+    r = guest.call("secrets.write", {"name": "k", "sealed_b64": wrong_purpose,
+                                     "uid": 0, "mode": 0o600})
+    assert r["refusal"] == "guest-key-changed"
+    assert not (guest.secrets / "k").exists()
+
+
+@pytest.mark.parametrize("name", ["../x", "a/b", "", ".hidden", "x" * 200])
+def test_secret_names_are_plain_file_names(guest, name):
+    pub = guest.hello["body"]["guest_pub"]
+    r = guest.call("secrets.write", {"name": name, "sealed_b64": _sealed(pub, b"x"),
+                                     "uid": 0, "mode": 0o600})
+    assert r["refusal"] == "bad-request"
+
+
+# ── the one-shot exec on 5005 ───────────────────────────────────────────────
+
+def test_one_shot_exec_on_5005(guest):
+    s = guest.connect(5005)
+    s.sendall(json.dumps({"argv": ["sh", "-c", "echo hi; exit 4"]}).encode() + b"\n")
+    out = b""
+    while True:
+        b = s.recv(65536)
+        if not b:
+            break
+        out += b
+    assert out == b"hi\n\n\0FCEXIT 4\n"

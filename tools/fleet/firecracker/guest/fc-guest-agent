@@ -1,22 +1,928 @@
 #!/usr/bin/env python3
-"""Run commands in this Firecracker guest on the host's behalf, over vsock.
+"""The session's guest agent: the host service's hands inside a session microVM.
 
-The host reaches it through the VM's vsock socket (fc-vm puts one at
-/srv/jailer/firecracker/vm<N>/root/v.sock; bin/fc-exec is the client). One
-connection runs one command: the client sends a JSON line {"argv": [...]},
-the agent streams the command's combined stdout/stderr back and ends with
-"\\n\\0FCEXIT <rc>\\n". Only the host can open a vsock connection to a guest.
+Contract V of the design of record (graph://11b8d0f1-4b0 §3.2, §10.3). Ports,
+all reached over the VM's vsock (the host end is <jail>/v.sock):
+
+  5000  control: one long-lived connection per host service. Framed records
+        both ways: requests from the host, replies and events from the guest.
+        The first record from the guest is ``hello``; ``heartbeat`` every 5 s.
+  5001  one connection per stream: term.attach, transcript.follow, files.get,
+        files.put. The same framing; the host sends one request record, the
+        guest answers {ok:true, end:false, result} to start the stream (or a
+        refusal and closes), then the stream records follow.
+  5005  the original one-shot exec for operator diagnostics (bin/fc-exec): a
+        JSON line {"argv": [...], "env": {...}}; combined output streams back
+        and ends with "\\n\\0FCEXIT <rc>\\n".
+  6000  guest -> host. Every connection accepted on 127.0.0.1:8080 (and the
+        guest's Docker bridge gateway) is forwarded over vsock 6000 unread:
+        GRAPH_API inside the VM is this relay (Contract R, §3.3).
+
+Framing: a 4-byte big-endian length, then JSON (senders encode canonical JSON,
+receivers json.loads it), at most 256 KiB. A longer length or a record that
+does not parse as a JSON object closes the connection. This and the HTTP bytes
+the relay forwards without reading are the only guest input the host parses
+(§11 P1).
+
+Test double (§10.3): with FC_GUEST_VSOCK_DIR set, every listener is a Unix
+socket <dir>/<port>.sock and the outbound 6000 connection goes to
+<dir>/host_6000.sock, so the unit tests drive the agent over a Unix socket
+pair with the same framing.
 """
+import base64
+import collections
+import errno
+import fcntl
+import hashlib
+import importlib
 import json
 import os
+import pty
+import re
+import secrets as _secrets
+import select
+import signal
 import socket
+import stat
+import struct
 import subprocess
+import sys
+import tarfile
+import tempfile
+import termios
 import threading
+import time
+import types
+import uuid
 
-PORT = 5000
+AGENT_VERSION = "2"
+MAX_RECORD = 256 * 1024
+CHUNK = 48 * 1024            # raw bytes per data_b64 record (64 KiB encoded)
+HEARTBEAT_S = float(os.environ.get("FC_HEARTBEAT_S", "5"))
+SEND_ID_TTL_S = 600.0        # term.send_text deduplication window
+SEAL_PURPOSE = "autonomy.session-vm.secret.v1"
+HOST_CID = 2
+
+PORT_CONTROL, PORT_STREAM, PORT_RELAY, PORT_EXEC = 5000, 5001, 6000, 5005
+RELAY_PORT_TCP = 8080
+
+ENV = os.environ
+VSOCK_DIR = ENV.get("FC_GUEST_VSOCK_DIR")
+TMUX_SOCKET = ENV.get("FC_TMUX_SOCKET", "/run/fc-guest-agent/tmux.sock")
+TMUX_SESSION = "main"
+OUTPUT_DIR = ENV.get("FC_OUTPUT_DIR", "/workspace/output")
+SECRETS_DIR = ENV.get("FC_SECRETS_DIR", "/run/secrets")
+TRANSCRIPT_ROOT = ENV.get("FC_TRANSCRIPT_ROOT", "/home/agent/.claude/projects")
+WRITABLE_ROOTS = [p for p in ENV.get(
+    "FC_WRITABLE_ROOTS",
+    ":".join([OUTPUT_DIR, TRANSCRIPT_ROOT, "/home/agent/.codex/sessions",
+              "/workspace/repo", SECRETS_DIR])).split(":") if p]
+# Loopback, and the default Docker bridge gateway for the guest's own containers.
+RELAY_BIND = [a for a in ENV.get("FC_RELAY_BIND", "127.0.0.1,172.17.0.1").split(",") if a]
+RELAY_TCP_PORT = int(ENV.get("FC_RELAY_PORT", RELAY_PORT_TCP))
+RAMFS_MAGIC = 0x858458F6
+# The launch bundle's member names are in-guest paths relative to this root.
+BUNDLE_ROOT = ENV.get("FC_BUNDLE_ROOT", "/")
 
 
-def handle(conn):
+class Refusal(Exception):
+    def __init__(self, code, detail=""):
+        super().__init__(f"{code}: {detail}")
+        self.code, self.detail = code, detail
+
+
+# ── idkit, loaded without its package __init__ (which imports all of idkit) ──
+
+def _load_idkit():
+    here = os.path.dirname(os.path.realpath(__file__))
+    candidates = [
+        ENV.get("FC_IDKIT_DIR", ""),
+        "/usr/local/lib/fc-guest-agent/idkit",
+        "/usr/local/lib/fc-guest-agent/tools/network/idkit",
+        os.path.join(here, "..", "..", "..", "network", "idkit"),  # the repository
+    ]
+    for d in candidates:
+        if d and os.path.isfile(os.path.join(d, "sealing.py")):
+            pkg = types.ModuleType("fc_idkit")
+            pkg.__path__ = [os.path.realpath(d)]
+            sys.modules["fc_idkit"] = pkg
+            return (importlib.import_module("fc_idkit.canonical"),
+                    importlib.import_module("fc_idkit.sealing"))
+    raise SystemExit("fc-guest-agent: idkit (sealing.py, canonical.py) not found")
+
+
+canonical, sealing = _load_idkit()
+
+
+# ── framing ──────────────────────────────────────────────────────────────────
+
+def _recv_exact(sock, n):
+    buf = bytearray()
+    while len(buf) < n:
+        b = sock.recv(n - len(buf))
+        if not b:
+            return None
+        buf += b
+    return bytes(buf)
+
+
+def read_record(sock):
+    """One framed record, or None when the peer closed or broke the framing."""
+    head = _recv_exact(sock, 4)
+    if head is None:
+        return None
+    (n,) = struct.unpack(">I", head)
+    if n > MAX_RECORD:
+        return None
+    body = _recv_exact(sock, n)
+    if body is None:
+        return None
+    try:
+        rec = json.loads(body)
+    except ValueError:
+        return None
+    return rec if isinstance(rec, dict) else None
+
+
+def encode_record(rec):
+    body = canonical.canonical_json(rec)
+    if len(body) > MAX_RECORD:
+        raise ValueError("record exceeds 256 KiB")
+    return struct.pack(">I", len(body)) + body
+
+
+class Conn:
+    """A framed connection; writes from several threads are serialized."""
+
+    def __init__(self, sock):
+        self.sock = sock
+        self.lock = threading.Lock()
+        self.closed = False
+
+    def send(self, rec):
+        data = encode_record(rec)
+        with self.lock:
+            if self.closed:
+                raise OSError(errno.EPIPE, "connection closed")
+            try:
+                self.sock.sendall(data)
+            except OSError:
+                self.closed = True
+                raise
+
+    def recv(self):
+        return read_record(self.sock)
+
+    def close(self):
+        self.closed = True
+        try:
+            self.sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        self.sock.close()
+
+
+def reply_ok(rid, result, end=True):
+    return {"v": 1, "id": rid, "ok": True, "result": result, "end": end}
+
+
+def reply_refused(rid, code, detail=""):
+    return {"v": 1, "id": rid, "ok": False, "refusal": code,
+            "detail": str(detail)[:2000], "end": True}
+
+
+def b64(data):
+    return base64.b64encode(data).decode("ascii")
+
+
+# ── transport (vsock, or Unix sockets in tests) ─────────────────────────────
+
+def listen(port):
+    if VSOCK_DIR:
+        path = os.path.join(VSOCK_DIR, f"{port}.sock")
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            pass
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.bind(path)
+    else:
+        s = socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM)
+        s.bind((socket.VMADDR_CID_ANY, port))
+    s.listen(64)
+    return s
+
+
+def connect_host(port, timeout=None):
+    if VSOCK_DIR:
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        addr = os.path.join(VSOCK_DIR, f"host_{port}.sock")
+    else:
+        s = socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM)
+        addr = (HOST_CID, port)
+    s.settimeout(timeout)
+    try:
+        s.connect(addr)
+    except OSError:
+        s.close()
+        raise
+    s.settimeout(None)
+    return s
+
+
+def serve(sock, handler):
+    while True:
+        try:
+            conn, _ = sock.accept()
+        except OSError:
+            continue
+        threading.Thread(target=handler, args=(conn,), daemon=True).start()
+
+
+# ── the agent ────────────────────────────────────────────────────────────────
+
+def _str_list(v, what):
+    if not isinstance(v, list) or not all(isinstance(x, str) for x in v):
+        raise Refusal("bad-request", f"{what} must be a list of strings")
+    return v
+
+
+def _str_map(v, what):
+    if v is None:
+        return {}
+    if not isinstance(v, dict) or not all(
+            isinstance(k, str) and isinstance(x, str) for k, x in v.items()):
+        raise Refusal("bad-request", f"{what} must be an object of strings")
+    return v
+
+
+def _int(v, what, lo, hi):
+    if not isinstance(v, int) or isinstance(v, bool) or not lo <= v <= hi:
+        raise Refusal("bad-request", f"{what} must be an integer in [{lo}, {hi}]")
+    return v
+
+
+class Agent:
+    def __init__(self):
+        self.boot_id = uuid.uuid4().hex
+        # The boot key: generated here, held only in this process's memory.
+        self.seal_priv, self.guest_pub = sealing.derive_encapsulation_keypair(
+            _secrets.token_bytes(32), SEAL_PURPOSE)
+        self.control = None                  # the current control Conn
+        self.control_lock = threading.Lock()
+        self.seq = 0
+        self.seq_lock = threading.Lock()
+        self.send_lock = threading.Lock()    # one paste sequence at a time
+        self.sent = collections.OrderedDict()  # send_id -> (time, result)
+        self.harness_lock = threading.Lock()
+        self.harness_running = False
+        self.setup_lock = threading.Lock()
+        self.setup_proc = None
+
+    # events ---------------------------------------------------------------
+
+    def emit(self, name, body):
+        with self.seq_lock:
+            self.seq += 1
+            rec = {"v": 1, "event": name, "seq": self.seq, "body": body}
+        conn = self.control
+        if conn is None:
+            return
+        try:
+            conn.send(rec)
+        except (OSError, ValueError):
+            pass
+
+    def heartbeat_loop(self):
+        while True:
+            time.sleep(HEARTBEAT_S)
+            self.emit("heartbeat", {"boot_id": self.boot_id})
+
+    # control connection (5000) -------------------------------------------
+
+    def handle_control(self, sock):
+        conn = Conn(sock)
+        conn.send({"v": 1, "event": "hello", "seq": 0, "body": {
+            "boot_id": self.boot_id, "agent_version": AGENT_VERSION,
+            "guest_pub": self.guest_pub}})
+        with self.control_lock:
+            old, self.control = self.control, conn   # a reconnect replaces it
+        if old is not None:
+            old.close()
+        try:
+            while True:
+                rec = conn.recv()
+                if rec is None:
+                    break
+                if "cancel" in rec:
+                    continue      # control ops are short; nothing to cancel
+                threading.Thread(target=self.dispatch, args=(conn, rec),
+                                 daemon=True).start()
+        finally:
+            with self.control_lock:
+                if self.control is conn:
+                    self.control = None
+            conn.close()
+
+    def dispatch(self, conn, rec):
+        rid = rec.get("id")
+        if not isinstance(rid, str):
+            return
+        op, body = rec.get("op"), rec.get("body") or {}
+        fn = self.CONTROL_OPS.get(op)
+        try:
+            if fn is None:
+                raise Refusal("unknown-op", f"{op!r} is not served on port 5000")
+            if not isinstance(body, dict):
+                raise Refusal("bad-request", "body must be an object")
+            out = reply_ok(rid, fn(self, body))
+        except Refusal as r:
+            out = reply_refused(rid, r.code, r.detail)
+        except Exception as e:  # report, never kill the agent
+            out = reply_refused(rid, "internal", f"{type(e).__name__}: {e}")
+        try:
+            conn.send(out)
+        except (OSError, ValueError):
+            pass
+
+    # tmux -----------------------------------------------------------------
+
+    def tmux(self, *args, input=None, check=True):
+        p = subprocess.run(["tmux", "-S", TMUX_SOCKET, *args], input=input,
+                           capture_output=True)
+        if check and p.returncode != 0:
+            raise Refusal("tmux-failed", f"tmux {args[0]}: rc={p.returncode} "
+                          f"{p.stderr.decode(errors='replace').strip()}")
+        return p
+
+    def _require_harness(self):
+        if self.tmux("has-session", "-t", TMUX_SESSION, check=False).returncode != 0:
+            raise Refusal("harness-not-running", "no harness tmux session")
+
+    def op_harness_start(self, body):
+        argv = _str_list(body.get("argv"), "argv")
+        if not argv:
+            raise Refusal("bad-request", "argv is empty")
+        env = _str_map(body.get("env"), "env")
+        with self.harness_lock:
+            if self.harness_running:
+                raise Refusal("harness-running", "the harness is already running")
+            os.makedirs(os.path.dirname(TMUX_SOCKET), mode=0o700, exist_ok=True)
+            envargs = [a for k, v in env.items() for a in ("-e", f"{k}={v}")]
+            # remain-on-exit keeps the dead pane so its exit status is readable.
+            self.tmux("new-session", "-d", "-s", TMUX_SESSION, "-x", "120", "-y", "40",
+                      *envargs, "--", *argv, ";",
+                      "set-option", "-t", TMUX_SESSION, "remain-on-exit", "on")
+            pid = self.tmux("display-message", "-p", "-t", TMUX_SESSION,
+                            "#{pane_pid}").stdout.decode().strip()
+            self.harness_running = True
+        threading.Thread(target=self._watch_harness, daemon=True).start()
+        result = {"pid": int(pid) if pid.isdigit() else None}
+        self.emit("harness.started", result)
+        return result
+
+    def _watch_harness(self):
+        code = None
+        while True:
+            time.sleep(0.5)
+            p = self.tmux("display-message", "-p", "-t", TMUX_SESSION,
+                          "#{pane_dead} #{pane_dead_status}", check=False)
+            if p.returncode != 0:
+                break                       # session gone (killed)
+            dead, _, status = p.stdout.decode().strip().partition(" ")
+            if dead == "1":
+                code = int(status) if status.lstrip("-").isdigit() else None
+                break
+        self.tmux("kill-session", "-t", TMUX_SESSION, check=False)
+        with self.harness_lock:
+            self.harness_running = False
+        self.emit("harness.exited", {"code": code})
+
+    def op_term_send_text(self, body):
+        send_id, text = body.get("send_id"), body.get("text")
+        if not isinstance(send_id, str) or not send_id or not isinstance(text, str):
+            raise Refusal("bad-request", "send_id and text are required strings")
+        with self.send_lock:
+            now = time.monotonic()
+            while self.sent and next(iter(self.sent.values()))[0] < now - SEND_ID_TTL_S:
+                self.sent.popitem(last=False)
+            if send_id in self.sent:
+                return {**self.sent[send_id][1], "duplicate": True}
+            self._require_harness()
+            # tools/dashboard/tmux_send.py's sequence: a uniquely named buffer,
+            # bracketed paste, Enter at +0.3 s, a retry Enter at +0.8 s. The text
+            # reaches tmux on stdin, never a file.
+            buf = f"inject_{_secrets.token_hex(4)}"
+            self.tmux("load-buffer", "-b", buf, "-", input=text.encode("utf-8"))
+            try:
+                self.tmux("paste-buffer", "-p", "-b", buf, "-t", TMUX_SESSION)
+            finally:
+                self.tmux("delete-buffer", "-b", buf, check=False)
+            time.sleep(0.3)
+            self.tmux("send-keys", "-t", TMUX_SESSION, "\r")
+            time.sleep(0.5)
+            self.tmux("send-keys", "-t", TMUX_SESSION, "\r", check=False)
+            result = {"send_id": send_id, "delivered": True}
+            self.sent[send_id] = (time.monotonic(), result)
+            return result
+
+    def op_term_keys(self, body):
+        keys = _str_list(body.get("keys"), "keys")
+        if not keys:
+            raise Refusal("bad-request", "keys is empty")
+        self._require_harness()
+        self.tmux("send-keys", "-t", TMUX_SESSION, *keys)
+        return {"sent": len(keys)}
+
+    def op_term_capture(self, body):
+        self._require_harness()
+        text = self.tmux("capture-pane", "-p", "-t", TMUX_SESSION).stdout
+        size = self.tmux("display-message", "-p", "-t", TMUX_SESSION,
+                         "#{pane_height} #{pane_width}").stdout.decode().split()
+        return {"text": text.decode("utf-8", errors="replace"),
+                "rows": int(size[0]), "cols": int(size[1])}
+
+    # launch bundle --------------------------------------------------------
+
+    def op_bundle_apply(self, body):
+        path = _abs_path(body.get("path"))
+        want = body.get("sha256")
+        if not isinstance(want, str) or not re.fullmatch(r"[0-9a-f]{64}", want):
+            raise Refusal("bad-request", "sha256 must be 64 lowercase hex")
+        try:
+            f = open(path, "rb")
+        except OSError as e:
+            raise Refusal("not-found", f"{path}: {e.strerror}")
+        with f:
+            h = hashlib.sha256()
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                h.update(chunk)
+            if h.hexdigest() != want:
+                raise Refusal("bundle-hash-mismatch",
+                              f"sha256 of {path} is {h.hexdigest()}")
+            f.seek(0)              # extract the very bytes that were hashed
+            try:
+                with tarfile.open(fileobj=f, mode="r:") as tar:
+                    names = tar.getnames()
+                    # The "tar" filter: no device files, no setuid bits, leading
+                    # "/" stripped; ownership kept so the harness user owns its
+                    # files, as when the launcher writes them today.
+                    tar.extractall(BUNDLE_ROOT, filter="tar", numeric_owner=True)
+            except (tarfile.TarError, OSError) as e:
+                raise Refusal("bundle-invalid", str(e))
+        return {"files": len(names)}
+
+    # setup ----------------------------------------------------------------
+
+    def op_setup_run(self, body):
+        argv = _str_list(body.get("argv"), "argv")
+        if not argv:
+            raise Refusal("bad-request", "argv is empty")
+        env = _str_map(body.get("env"), "env")
+        with self.setup_lock:
+            if self.setup_proc is not None and self.setup_proc.poll() is None:
+                raise Refusal("setup-running", "setup is already running")
+            os.makedirs(OUTPUT_DIR, exist_ok=True)
+            for stale in (".setup-exit", ".setup_phase"):
+                try:
+                    os.unlink(os.path.join(OUTPUT_DIR, stale))
+                except FileNotFoundError:
+                    pass
+            log = open(os.path.join(OUTPUT_DIR, ".setup.log"), "wb")
+            try:
+                proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=log,
+                                        stderr=subprocess.STDOUT,
+                                        env={**os.environ, **env}, start_new_session=True)
+            except OSError as e:
+                log.close()
+                raise Refusal("setup-failed", str(e))
+            log.close()
+            self.setup_proc = proc
+        threading.Thread(target=self._watch_setup, args=(proc,), daemon=True).start()
+        return {"pid": proc.pid}
+
+    def _watch_setup(self, proc):
+        code = proc.wait()
+        # The in-guest marker stays: the session's own primer reads it.
+        with open(os.path.join(OUTPUT_DIR, ".setup-exit.tmp"), "w") as f:
+            f.write(f"{code}\n")
+        os.replace(os.path.join(OUTPUT_DIR, ".setup-exit.tmp"),
+                   os.path.join(OUTPUT_DIR, ".setup-exit"))
+        self.emit("setup.exited", {"code": code, "log_tail": _log_tail(
+            os.path.join(OUTPUT_DIR, ".setup.log"))})
+
+    # secrets (B4) ---------------------------------------------------------
+
+    def op_secrets_write(self, body):
+        name = _secret_name(body.get("name"))
+        sealed_b64 = body.get("sealed_b64")
+        uid = _int(body.get("uid", 0), "uid", 0, 2**31 - 1)
+        mode = _int(body.get("mode", 0o600), "mode", 0, 0o777)
+        if not isinstance(sealed_b64, str):
+            raise Refusal("bad-request", "sealed_b64 is required")
+        try:
+            record = base64.b64decode(sealed_b64, validate=True)
+        except ValueError:
+            raise Refusal("bad-request", "sealed_b64 is not base64")
+        try:
+            data = sealing.open(record, self.seal_priv, SEAL_PURPOSE)
+        except Exception:
+            raise Refusal("guest-key-changed",
+                          "the record does not open with this boot's key")
+        _ensure_ramfs(SECRETS_DIR)
+        path = os.path.join(SECRETS_DIR, name)
+        tmp = os.path.join(SECRETS_DIR, f".{name}.{_secrets.token_hex(4)}.tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            os.write(fd, data)
+            os.fchown(fd, uid, uid)
+            os.fchmod(fd, mode)
+        finally:
+            os.close(fd)
+        os.replace(tmp, path)
+        return {"name": name, "size": len(data)}
+
+    def op_secrets_destroy(self, body):
+        name = _secret_name(body.get("name"))
+        try:
+            os.unlink(os.path.join(SECRETS_DIR, name))
+            return {"name": name, "removed": True}
+        except FileNotFoundError:
+            return {"name": name, "removed": False}
+
+    CONTROL_OPS = {
+        "bundle.apply": op_bundle_apply,
+        "harness.start": op_harness_start,
+        "term.send_text": op_term_send_text,
+        "term.keys": op_term_keys,
+        "term.capture": op_term_capture,
+        "setup.run": op_setup_run,
+        "secrets.write": op_secrets_write,
+        "secrets.destroy": op_secrets_destroy,
+    }
+
+    # stream connections (5001) ------------------------------------------
+
+    def handle_stream(self, sock):
+        conn = Conn(sock)
+        try:
+            rec = conn.recv()
+            if rec is None or not isinstance(rec.get("id"), str):
+                return
+            rid, op, body = rec["id"], rec.get("op"), rec.get("body") or {}
+            fn = self.STREAM_OPS.get(op)
+            try:
+                if fn is None:
+                    raise Refusal("unknown-op", f"{op!r} is not served on port 5001")
+                if not isinstance(body, dict):
+                    raise Refusal("bad-request", "body must be an object")
+                fn(self, conn, rid, body)
+            except Refusal as r:
+                conn.send(reply_refused(rid, r.code, r.detail))
+            except (OSError, ValueError):
+                pass
+            except Exception as e:
+                try:
+                    conn.send(reply_refused(rid, "internal", f"{type(e).__name__}: {e}"))
+                except (OSError, ValueError):
+                    pass
+        finally:
+            conn.close()
+
+    def st_term_attach(self, conn, rid, body):
+        rows = _int(body.get("rows", 40), "rows", 1, 1000)
+        cols = _int(body.get("cols", 120), "cols", 1, 1000)
+        read_only = body.get("read_only", False)
+        if not isinstance(read_only, bool):
+            raise Refusal("bad-request", "read_only must be a boolean")
+        self._require_harness()
+        master, slave = pty.openpty()
+        _set_winsize(slave, rows, cols)
+        argv = ["tmux", "-S", TMUX_SOCKET, "attach-session", "-t", TMUX_SESSION]
+        if read_only:
+            argv.append("-r")
+        proc = subprocess.Popen(
+            argv, stdin=slave, stdout=slave, stderr=slave, close_fds=True,
+            env={**os.environ, "TERM": "xterm-256color"},
+            preexec_fn=lambda: (os.setsid(), fcntl.ioctl(0, termios.TIOCSCTTY, 0)))
+        os.close(slave)
+        conn.send(reply_ok(rid, {"rows": rows, "cols": cols}, end=False))
+
+        def pump_input():
+            while True:
+                rec = conn.recv()
+                if rec is None:
+                    break
+                if "resize" in rec:
+                    r = rec["resize"] if isinstance(rec["resize"], dict) else {}
+                    try:
+                        _set_winsize(master, _int(r.get("rows"), "rows", 1, 1000),
+                                     _int(r.get("cols"), "cols", 1, 1000))
+                    except Refusal:
+                        pass
+                elif isinstance(rec.get("data_b64"), str) and not read_only:
+                    try:
+                        data = base64.b64decode(rec["data_b64"])
+                        while data:
+                            data = data[os.write(master, data):]
+                    except (ValueError, OSError):
+                        break
+            # The host closed: detach (the tmux session keeps running).
+            try:
+                proc.terminate()
+            except OSError:
+                pass
+
+        threading.Thread(target=pump_input, daemon=True).start()
+        try:
+            while True:
+                try:
+                    data = os.read(master, CHUNK)
+                except OSError:          # EIO: the client side closed
+                    break
+                if not data:
+                    break
+                conn.send({"data_b64": b64(data)})
+        finally:
+            code = proc.wait()
+            os.close(master)
+            try:
+                conn.send({"end": True, "exit": code})
+            except (OSError, ValueError):
+                pass
+
+    def st_transcript_follow(self, conn, rid, body):
+        start = body.get("from") or {}
+        if not isinstance(start, dict) or not all(
+                isinstance(k, str) and isinstance(v, int) and not isinstance(v, bool)
+                and v >= 0 for k, v in start.items()):
+            raise Refusal("bad-request", "from must map file to a byte offset")
+        offsets = {}
+        for rel, off in start.items():
+            offsets[_safe_rel(rel)] = off
+        root = os.path.realpath(TRANSCRIPT_ROOT)
+        conn.send(reply_ok(rid, {"root": TRANSCRIPT_ROOT}, end=False))
+        gone = threading.Event()
+        threading.Thread(target=lambda: (_drain(conn), gone.set()), daemon=True).start()
+        while not gone.is_set():
+            sent = False
+            for rel in _walk_files(root):
+                off = offsets.get(rel, 0)
+                path = os.path.join(root, rel)
+                try:
+                    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+                except OSError:
+                    continue
+                try:
+                    size = os.fstat(fd).st_size
+                    while off < size and not gone.is_set():
+                        data = os.pread(fd, min(CHUNK, size - off), off)
+                        if not data:
+                            break
+                        conn.send({"file": rel, "offset": off, "data_b64": b64(data)})
+                        off += len(data)
+                        sent = True
+                finally:
+                    os.close(fd)
+                offsets[rel] = off
+            if not sent:
+                gone.wait(0.25)
+
+    def st_files_get(self, conn, rid, body):
+        path = _abs_path(body.get("path"))
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        except FileNotFoundError:
+            raise Refusal("not-found", path)
+        except OSError as e:
+            raise Refusal("path-refused", f"{path}: {e.strerror}")
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode):
+                raise Refusal("path-refused", f"{path} is not a regular file")
+            conn.send(reply_ok(rid, {"size": st.st_size, "mode": st.st_mode & 0o7777},
+                               end=False))
+            while True:
+                data = os.read(fd, CHUNK)
+                if not data:
+                    break
+                conn.send({"data_b64": b64(data)})
+            conn.send({"end": True})
+        finally:
+            os.close(fd)
+
+    def st_files_put(self, conn, rid, body):
+        path = _writable_path(body.get("path"))
+        mode = _int(body.get("mode", 0o644), "mode", 0, 0o777)
+        directory = os.path.dirname(path)
+        os.makedirs(directory, exist_ok=True)
+        _check_under_roots(os.path.realpath(directory))
+        fd, tmp = tempfile.mkstemp(dir=directory, prefix=".put-", suffix=".tmp")
+        size, done = 0, False
+        try:
+            conn.send(reply_ok(rid, {"path": path}, end=False))
+            while True:
+                rec = conn.recv()
+                if rec is None:
+                    break                   # the host went away: nothing lands
+                if rec.get("end") is True:
+                    done = True
+                    break
+                data = base64.b64decode(rec.get("data_b64") or "", validate=True)
+                while data:
+                    n = os.write(fd, data)
+                    size += n
+                    data = data[n:]
+            if done:
+                os.fchmod(fd, mode)
+                os.fsync(fd)
+        finally:
+            os.close(fd)
+            if not done:
+                os.unlink(tmp)
+        if done:
+            os.replace(tmp, path)
+            conn.send(reply_ok(rid, {"size": size}))
+
+    STREAM_OPS = {
+        "term.attach": st_term_attach,
+        "transcript.follow": st_transcript_follow,
+        "files.get": st_files_get,
+        "files.put": st_files_put,
+    }
+
+
+# ── helpers ──────────────────────────────────────────────────────────────────
+
+def _log_tail(path, limit=4096):
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            f.seek(max(0, f.tell() - limit))
+            return f.read().decode("utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
+def _set_winsize(fd, rows, cols):
+    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+
+
+def _drain(conn):
+    """Read and discard until the peer closes (a stream's end signal)."""
+    while conn.recv() is not None:
+        pass
+
+
+def _walk_files(root):
+    out = []
+    for d, dirs, files in os.walk(root):
+        dirs.sort()
+        for name in sorted(files):
+            p = os.path.join(d, name)
+            if not os.path.islink(p) and os.path.isfile(p):
+                out.append(os.path.relpath(p, root))
+    return out
+
+
+def _safe_rel(rel):
+    parts = rel.split("/")
+    if not rel or rel.startswith("/") or any(p in ("", ".", "..") for p in parts):
+        raise Refusal("path-refused", f"{rel!r} is not a path under the transcript root")
+    return rel
+
+
+def _abs_path(path):
+    if not isinstance(path, str) or not path.startswith("/") or "\0" in path:
+        raise Refusal("bad-request", "path must be an absolute path")
+    return os.path.normpath(path)
+
+
+def _check_under_roots(real):
+    for root in WRITABLE_ROOTS:
+        r = os.path.realpath(root)
+        if real == r or real.startswith(r.rstrip("/") + "/"):
+            return
+    raise Refusal("path-refused", f"{real} is outside the writable roots")
+
+
+def _writable_path(path):
+    path = _abs_path(path)
+    # Resolve the deepest existing ancestor, so a symlink cannot lead out.
+    probe = os.path.dirname(path)
+    while not os.path.exists(probe):
+        probe = os.path.dirname(probe)
+    _check_under_roots(os.path.realpath(probe))
+    _check_under_roots(path)
+    if os.path.islink(path) or (os.path.exists(path) and not os.path.isfile(path)):
+        raise Refusal("path-refused", f"{path} is not a regular file")
+    return path
+
+
+_SECRET_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@:+-]{0,127}$")
+
+
+def _secret_name(name):
+    if not isinstance(name, str) or not _SECRET_NAME.match(name) or ".." in name:
+        raise Refusal("bad-request", "name must be a plain file name")
+    return name
+
+
+def _fs_magic(path):
+    """f_type of statfs(2), via ctypes: os.statvfs does not expose it."""
+    import ctypes
+    buf = ctypes.create_string_buffer(256)
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.statfs(path.encode(), buf) != 0:
+        raise OSError(ctypes.get_errno(), os.strerror(ctypes.get_errno()), path)
+    return struct.unpack_from("l", buf.raw)[0] & 0xFFFFFFFF
+
+
+def _ensure_ramfs(path):
+    """Mount a private ramfs at *path* unless one is there; refuse otherwise.
+
+    ramfs, never tmpfs: tmpfs pages swap (agents/secret_ramfs.py)."""
+    os.makedirs(path, mode=0o700, exist_ok=True)
+    if _fs_magic(path) != RAMFS_MAGIC:
+        subprocess.run(["mount", "-t", "ramfs", "-o", "mode=0700", "ramfs", path],
+                       capture_output=True)
+    if _fs_magic(path) != RAMFS_MAGIC:
+        raise Refusal("secrets-not-ramfs", f"{path} is not a ramfs mount")
+    os.chmod(path, 0o755)  # names visible to their owners; files keep their modes
+
+
+# ── the relay (6000) and the one-shot exec (5005) ────────────────────────────
+
+def _splice(a, b):
+    """Copy bytes both ways between two sockets until either side closes."""
+    socks = [a, b]
+    try:
+        while socks:
+            ready, _, _ = select.select(socks, [], [], 3600)
+            if not ready:
+                break
+            for s in ready:
+                other = b if s is a else a
+                try:
+                    data = s.recv(65536)
+                except OSError:
+                    data = b""
+                if not data:
+                    try:
+                        other.shutdown(socket.SHUT_WR)
+                    except OSError:
+                        pass
+                    socks.remove(s)
+                    continue
+                other.sendall(data)
+    except OSError:
+        pass
+    finally:
+        a.close()
+        b.close()
+
+
+def handle_relay(client):
+    try:
+        upstream = connect_host(PORT_RELAY, timeout=1.0)
+    except OSError:
+        # The host service answers 503 itself when the dashboard is down; this
+        # is the same answer when the host service is not there at all (P8).
+        body = json.dumps({"refusal": "dashboard-unreachable",
+                           "detail": "the host service is not answering"}).encode()
+        try:
+            client.sendall(b"HTTP/1.1 503 Service Unavailable\r\n"
+                           b"Content-Type: application/json\r\nConnection: close\r\n"
+                           b"Content-Length: %d\r\n\r\n%s" % (len(body), body))
+        except OSError:
+            pass
+        client.close()
+        return
+    _splice(client, upstream)
+
+
+def relay_listeners():
+    out = []
+    for addr in RELAY_BIND:
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            s.setsockopt(socket.IPPROTO_IP, getattr(socket, "IP_FREEBIND", 15), 1)
+        except OSError:
+            pass
+        try:
+            s.bind((addr, RELAY_TCP_PORT))
+        except OSError as e:     # one missing address must not stop the agent
+            print(f"fc-guest-agent: relay on {addr}:{RELAY_TCP_PORT}: {e}",
+                  file=sys.stderr, flush=True)
+            s.close()
+            continue
+        s.listen(128)
+        out.append(s)
+    return out
+
+
+def handle_exec(conn):
     with conn:
         try:
             req = json.loads(conn.makefile("rb").readline())
@@ -33,12 +939,19 @@ def handle(conn):
 
 
 def main():
-    s = socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM)
-    s.bind((socket.VMADDR_CID_ANY, PORT))
-    s.listen(16)
-    while True:
-        conn, _ = s.accept()
-        threading.Thread(target=handle, args=(conn,), daemon=True).start()
+    signal.signal(signal.SIGPIPE, signal.SIG_IGN)
+    agent = Agent()
+    servers = [
+        (listen(PORT_EXEC), handle_exec),
+        (listen(PORT_CONTROL), agent.handle_control),
+        (listen(PORT_STREAM), agent.handle_stream),
+    ] + [(s, handle_relay) for s in relay_listeners()]
+    threading.Thread(target=agent.heartbeat_loop, daemon=True).start()
+    for sock, handler in servers[1:]:
+        threading.Thread(target=serve, args=(sock, handler), daemon=True).start()
+    if VSOCK_DIR:
+        open(os.path.join(VSOCK_DIR, "ready"), "w").close()
+    serve(*servers[0])
 
 
 if __name__ == "__main__":
