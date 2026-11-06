@@ -145,8 +145,7 @@ def test_a_launch_sends_a_grant_for_that_host_and_records_the_placement(env):
     assert (call["target"], call["method"], call["path"]) == (
         ("fleet", HOST), "POST", "/api/session/create")
     assert (body["session"], body["operation_id"], body["size"]) == (SESSION, OP, SIZE)
-    grant = session_grant.verify(body["grant"], host_machine_pub=HOST, check_expiry=True,
-                                 is_member=lambda org, p: p == env.persona.public_hex)
+    grant = session_grant.verify(body["grant"], host_machine_pub=HOST, check_expiry=True)
     assert (grant["session"], grant["workspace"], grant["size"]) == (SESSION, "autonomy-developer", SIZE)
     assert "bundle_b64" not in body
     assert call["bundle"] == b"bundle-for-" + SESSION.encode()

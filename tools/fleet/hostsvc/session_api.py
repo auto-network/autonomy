@@ -82,11 +82,10 @@ class SessionService:
     files under *state_dir* so a host-service restart keeps them."""
 
     def __init__(self, life, *, host_machine_pub: str, state_dir: str = STATE_DIR,
-                 is_member=None, golden_for=golden_for_image, clock=time.time):
+                 golden_for=golden_for_image, clock=time.time):
         self.life = life
         self.host_machine_pub = host_machine_pub
         self.state_dir = state_dir
-        self.is_member = is_member
         self.golden_for = golden_for
         self.clock = clock
         self._lock = threading.Lock()
@@ -128,7 +127,7 @@ class SessionService:
             return None, _refuse(NO_SUCH_SESSION, 404, name or "no session named")
         try:
             session_grant.verify(record["grant"], host_machine_pub=self.host_machine_pub,
-                                 check_expiry=False, is_member=self.is_member)
+                                 check_expiry=False)
         except session_grant.GrantRefused as exc:
             return None, _refuse(exc.code, 403, exc.detail)
         if caller is None or caller.machine_pub != record["caller"]:
@@ -157,8 +156,7 @@ class SessionService:
     def _create(self, launch: dict, bundle: bytes, caller) -> tuple[int, dict]:
         try:
             grant = session_grant.verify(launch.get("grant"), host_machine_pub=self.host_machine_pub,
-                                         check_expiry=True, is_member=self.is_member,
-                                         now=int(self.clock()))
+                                         check_expiry=True, now=int(self.clock()))
         except session_grant.GrantRefused as exc:
             return 403, {"refusal": exc.code, "error": exc.detail}
         name = grant["session"]

@@ -82,13 +82,6 @@ def test_a_grant_signed_by_a_key_the_certificate_does_not_name_is_refused(keys):
     grant = sg.build(forger, _cert(persona, serving), session="s", host_machine_pub=HOST,
                      workspace="w", image="w/img", size=SIZE, disk=DISK)
     assert _refusal(grant) == sg.GRANT_INVALID
-    # A certificate the forger made for itself, from a key that is not a
-    # persona of the organization's ledger, fails membership.
-    self_signed = sg.build(forger, _cert(forger, forger), session="s", host_machine_pub=HOST,
-                           workspace="w", image="w/img", size=SIZE, disk=DISK)
-    assert _refusal(self_signed, is_member=lambda org, p: p == persona.public_hex) == sg.GRANT_INVALID
-    assert sg.verify(_grant(keys), host_machine_pub=HOST, check_expiry=True,
-                     is_member=lambda org, p: p == persona.public_hex)
 
 
 def test_a_certificate_for_another_org_or_scope_is_refused(keys):

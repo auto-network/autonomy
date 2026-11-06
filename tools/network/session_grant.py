@@ -22,7 +22,6 @@ from __future__ import annotations
 import secrets
 import time
 import uuid
-from collections.abc import Callable
 from typing import Any
 
 from tools.network.idkit import DelegationCert, IdkitError, KeyPair, canonical_json
@@ -139,15 +138,17 @@ def _check_shape(grant: Any, *, signed: bool = True) -> None:
 
 
 def verify(grant: Any, *, host_machine_pub: str, check_expiry: bool,
-           is_member: Callable[[str, str], bool | None] | None = None,
            now: int | None = None) -> dict[str, Any]:
     """The grant, when it authorizes a request on the host
     *host_machine_pub*; else raises :class:`GrantRefused`.
 
     *check_expiry*: True for start and resume, which an expired grant may not
     do; False for every other request to a running session (§3.4: expiry does
-    not stop a running VM). *is_member(org, persona_pub)*: the organization's
-    ledger answer (False refuses; None, unknown, does not)."""
+    not stop a running VM).
+
+    Organization membership is not checked here: in milestone 1 the host
+    takes a grant only from one of the operator's own fleet machines, and
+    the ledger check arrives with a second member's dashboard (v12 §10.4)."""
     _check_shape(grant)
     at = int(time.time() if now is None else now)
     if grant["host_machine_pub"] != host_machine_pub:
@@ -167,8 +168,6 @@ def verify(grant: Any, *, host_machine_pub: str, check_expiry: bool,
         verify_signature(grant["dashboard_machine_pub"], grant["sig"], _signing_input(grant))
     except IdkitError as exc:
         raise _invalid(f"signature or certificate: {type(exc).__name__}") from None
-    if is_member is not None and is_member(grant["org"], grant["persona_pub"]) is False:
-        raise _invalid("the persona is not a member of the organization")
     if check_expiry and not (grant["not_before"] <= at < grant["not_after"]):
         raise GrantRefused(GRANT_EXPIRED, "the grant is outside its validity window")
     return grant
