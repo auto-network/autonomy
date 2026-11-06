@@ -149,64 +149,37 @@ def test_a_container_session_is_never_sealed_to(db, monkeypatch):
 
 
 @pytest.fixture
-def launcher(monkeypatch):
-    """The launcher's resolution, as a container launch uses it."""
-    from types import SimpleNamespace
+def launch(monkeypatch):
+    """Lane 2's launch preparation, as far as D4 sees it: what it opened
+    before the create, held for one taker; nothing may be opened here."""
+    import sys
+    import types
 
-    from agents import session_launcher, workspace_settings
-
-    opened = []
-    monkeypatch.setattr(session_launcher, "open_launch_signins",
-                        lambda harness, account_id: opened.append((harness, account_id)) or {
-                            "env.CLAUDE_CODE_OAUTH_TOKEN": b"oat-token"})
-    vault = {"autonomy:openrouter.api-key": "or-key"}
-    monkeypatch.setattr(session_launcher, "_resolve_credential",
-                        lambda key, group_id=None: vault.get(key))
-    workspace = SimpleNamespace(env={
-        "OPENROUTER_API_KEY": "credential:autonomy:openrouter.api-key",
-        "MISSING_KEY": "credential:autonomy:absent",
-        "PLAIN": "literal-value"}, audience=None)
-    monkeypatch.setattr(workspace_settings, "get_workspace", lambda wid, org=None: workspace)
-    return opened
-
-
-def test_launch_secrets_are_the_chosen_sign_in_and_the_recorded_credential_env(db, launcher):
-    """Exactly the names the launch preparation recorded: MISSING_KEY is a
-    credential: binding too, but the launch did not list it."""
-    files, missing = microvm_secrets.launch_secrets(dashboard_db.get_session(VM))
-    assert launcher == [("claude", "acct-1")]
-    assert files == {"env.CLAUDE_CODE_OAUTH_TOKEN": b"oat-token",
-                     "env.OPENROUTER_API_KEY": b"or-key"}
-    assert missing == []
-
-
-def test_a_recorded_name_that_does_not_open_is_reported_not_dropped(db, launcher):
-    dashboard_db.set_account_selection(VM, {
-        "harness": "claude", "account_id": "acct-1",
-        "credential_env": ["OPENROUTER_API_KEY", "MISSING_KEY", "PLAIN"]})
-    files, missing = microvm_secrets.launch_secrets(dashboard_db.get_session(VM))
-    assert set(files) == {"env.CLAUDE_CODE_OAUTH_TOKEN", "env.OPENROUTER_API_KEY"}
-    assert missing == ["MISSING_KEY", "PLAIN"]
-
-
-def test_no_recorded_list_delivers_no_credential_env(db, launcher):
-    dashboard_db.set_account_selection(VM, {"harness": "claude", "account_id": "acct-1"})
-    files, missing = microvm_secrets.launch_secrets(dashboard_db.get_session(VM))
-    assert files == {"env.CLAUDE_CODE_OAUTH_TOKEN": b"oat-token"} and missing == []
-
-
-def test_a_sign_in_that_does_not_open_is_an_error(db, launcher, monkeypatch):
     from agents import session_launcher
 
+    held = {VM: {"env.CLAUDE_CODE_OAUTH_TOKEN": b"oat-token",
+                 "env.OPENROUTER_API_KEY": b"or-key"}}
+    module = types.ModuleType("tools.dashboard.microvm_launch")
+    module.take_launch_secrets = lambda name: held.pop(name, None)
+    module.discard_launch_secrets = lambda name: held.pop(name, None)
+    monkeypatch.setitem(sys.modules, "tools.dashboard.microvm_launch", module)
+    import tools.dashboard as pkg
+    monkeypatch.setattr(pkg, "microvm_launch", module, raising=False)
     monkeypatch.setattr(session_launcher, "open_launch_signins",
-                        lambda harness, account_id: "the Claude account acct-1 could not be opened")
-    with pytest.raises(microvm_secrets.SecretDeliveryError) as err:
-        microvm_secrets.launch_secrets(dashboard_db.get_session(VM))
-    assert err.value.refusal == "signin-unavailable"
+                        lambda *a: pytest.fail("a sign-in was opened at delivery"))
+    monkeypatch.setattr(session_launcher, "_resolve_credential",
+                        lambda *a, **k: pytest.fail("a credential was resolved at delivery"))
+    return held
+
+
+def test_launch_secrets_are_exactly_what_the_launch_opened_taken_once(db, launch):
+    assert microvm_secrets.launch_secrets(VM) == {
+        "env.CLAUDE_CODE_OAUTH_TOKEN": b"oat-token", "env.OPENROUTER_API_KEY": b"or-key"}
+    assert microvm_secrets.launch_secrets(VM) == {}         # one taker
 
 
 @pytest.mark.asyncio
-async def test_guest_ready_delivers_the_launch_secrets_sealed(db, launcher, monkeypatch):
+async def test_guest_ready_delivers_the_launch_secrets_sealed(db, launch, monkeypatch):
     host = Host(monkeypatch)
     await microvm_lifecycle.on_event(HOST, "guest.ready",
                                      {"s": VM, "boot_id": "b1", "guest_pub": host.pub})
@@ -220,7 +193,7 @@ async def test_guest_ready_delivers_the_launch_secrets_sealed(db, launcher, monk
 
 
 @pytest.mark.asyncio
-async def test_guest_ready_of_a_running_session_delivers_nothing(db, launcher, monkeypatch):
+async def test_guest_ready_of_a_running_session_delivers_nothing(db, launch, monkeypatch):
     host = Host(monkeypatch)
     STATE_AUTHORITY.set_state(VM, "running")
     await microvm_lifecycle.on_event(HOST, "guest.ready", {"s": VM, "guest_pub": host.pub})

@@ -8,11 +8,12 @@ and handed to its host's ``POST /api/session/{s}/secrets`` as
 ``{records: [{name, sealed_b64, uid, mode}]}``; only the guest, in its
 ramfs ``/run/secrets``, can open them. The host carries ciphertext.
 
-* At launch: when the guest reports ready, the launch's sign-ins (the
-  account the launch chose, opened as :func:`open_launch_signins` does for
-  a container) and the workspace's ``credential:`` env values (as
-  ``env.<NAME>``, the carried form the harness argv prefix reads) are
-  opened, sealed and delivered.
+* At launch: the launch opens its sign-ins and credential env values on
+  this machine before its create, and is refused there if a sign-in does
+  not open, as a container launch is (lane 2, microvm_launch). When the
+  guest reports ready, exactly what it opened (sign-ins, and ``env.<NAME>``
+  files, the carried form the harness argv prefix reads) is sealed and
+  delivered.
 * Mid-session: a vault release (vault_release_delivery) is sealed and
   delivered the same way; its expiry is a ``{name, destroy: true}`` record.
 
@@ -158,71 +159,28 @@ def destroy_sync(name: str, filenames) -> None:
 # ── at launch ──────────────────────────────────────────────────────────────
 
 
-def launch_secrets(row: dict) -> tuple[dict, list[str]]:
-    """The secrets a microvm launch delivers, opened on this machine as a
-    container launch opens them: ``({filename: bytes}, [names not opened])``.
+def launch_secrets(name: str) -> dict:
+    """The secrets *name*'s launch delivers when its guest is ready: exactly
+    what the launch preparation opened on this machine before its create
+    (``microvm_launch.take_launch_secrets``: the chosen account's sign-ins
+    and an ``env.<NAME>`` file per credential env value that resolved),
+    taken once. Nothing is opened or resolved here. A container launch
+    likewise opens them before anything starts, refuses the launch if a
+    sign-in does not open, drops a binding that does not resolve, and holds
+    them in memory until delivery."""
+    from tools.dashboard import microvm_launch     # lane 2, auto-is2mz
 
-    * The sign-ins of the account the launch chose (``account_selection``).
-    * ``env.<NAME>`` for exactly the names the launch preparation recorded
-      (``account_selection["credential_env"]``, the same list the guest's
-      harness waits for), each opened from the workspace's ``credential:``
-      binding for that name. Nothing is resolved a second time to decide
-      the set, so what is delivered and what is waited for cannot diverge;
-      a name that does not open is returned, never silently dropped.
-
-    A sign-in that does not open raises."""
-    from agents import session_launcher as launcher
-    from agents.env_sources import parse_workspace_env_source
-    from agents.workspace_settings import get_workspace
-    from tools.dashboard import session_presence
-
-    files: dict = {}
-    missing: list[str] = []
-    harness = row.get("harness") or "claude"
-    try:
-        selection = json.loads(row.get("account_selection") or "{}")
-    except ValueError:
-        selection = {}
-    selection = selection if isinstance(selection, dict) else {}
-    account_id = selection.get("account_id")
-    if account_id:
-        opened = launcher.open_launch_signins(harness, account_id)
-        if isinstance(opened, str):
-            raise SecretDeliveryError(opened, "signin-unavailable")
-        files.update(opened)
-    names = [n for n in (selection.get("credential_env") or []) if isinstance(n, str)]
-    if not names:
-        return files, missing
-    try:
-        workspace = get_workspace(row["project"], org=session_presence.session_org(row))
-    except KeyError:
-        return files, names
-    env = getattr(workspace, "env", None) or {}
-    for env_name in names:
-        source = env.get(env_name)
-        parsed = parse_workspace_env_source(source) if isinstance(source, str) else None
-        value = None
-        if parsed is not None and parsed.kind == "credential" and parsed.valid:
-            value = launcher._resolve_credential(
-                parsed.locator, group_id=getattr(workspace, "audience", None))
-        if value is None:
-            missing.append(env_name)
-            continue
-        files[f"{launcher.ENV_FILE_PREFIX}{env_name}"] = value.encode()
-    return files, missing
+    files = microvm_launch.take_launch_secrets(name)
+    if files is None:
+        logger.warning("microvm launch %s: no launch secrets held for delivery (this "
+                       "dashboard restarted since the launch); the harness will ask to "
+                       "sign in", name)
+        return {}
+    return dict(files)
 
 
 async def deliver_launch_secrets(name: str) -> list[str]:
-    """Open *name*'s launch secrets and deliver them sealed; called when its
-    guest reports ready (microvm_lifecycle)."""
-    from tools.dashboard.dao import dashboard_db
-
-    row = await asyncio.to_thread(dashboard_db.get_session, name)
-    if row is None:
-        return []
-    files, missing = await asyncio.to_thread(launch_secrets, row)
-    if missing:
-        # The harness reports each as "was not delivered" and runs without it.
-        logger.error("microvm launch %s: credential env %s could not be opened; "
-                     "not delivered", name, ", ".join(missing))
+    """Deliver *name*'s launch secrets sealed; called when its guest reports
+    ready (microvm_lifecycle)."""
+    files = await asyncio.to_thread(launch_secrets, name)
     return await deliver(name, files)

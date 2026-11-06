@@ -219,8 +219,8 @@ async def _launch_secrets(name: str) -> None:
         logger.info("microvm lifecycle: %d launch secret(s) delivered into %s",
                     len(delivered), name)
     except Exception as exc:
-        # The harness starts without them and asks to sign in: the truthful
-        # state, as for a container whose sign-in never arrives.
+        # The harness starts without them and asks to sign in; its argv
+        # prefix reports each file that was not delivered.
         logger.warning("microvm lifecycle: launch secrets not delivered into %s: %s",
                        name, exc)
 

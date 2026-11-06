@@ -148,6 +148,7 @@ async def place(request, launch: dict, size: dict) -> tuple[int, dict]:
                          **({"repeated": True} if data.get("repeated") else {})}
         if _local(data, record):
             # Not the host's answer: every host would get the same.
+            microvm_launch.discard_launch_secrets(name)
             await asyncio.to_thread(_fail, name, (data or {}).get("error") or "launch refused")
             body = dict(data) if isinstance(data, dict) else {}
             return (status or 409), {**body, "tmux_name": name, "size": size}
@@ -158,6 +159,8 @@ async def place(request, launch: dict, size: dict) -> tuple[int, dict]:
                     _type_text(size), refusals[-1]["refusal"])
 
     reason = f"no Firecracker host has room for {_type_text(size)}"
+    if order:
+        microvm_launch.discard_launch_secrets(name)
     await asyncio.to_thread(_fail, name, reason)
     return 409, {"error": reason, "refusal": NO_HOST_HAS_ROOM, "size": size,
                  "tmux_name": name if order else None, "refusals": refusals}

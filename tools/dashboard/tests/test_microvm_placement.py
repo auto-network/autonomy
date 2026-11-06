@@ -57,8 +57,10 @@ class Hosts:
     def __init__(self, monkeypatch, answers: dict | None = None):
         self.answers = answers or {}
         self.attempts: list[dict] = []
+        self.discarded: list[str] = []
         module = types.ModuleType("tools.dashboard.microvm_launch")
         module.launch_on_host = self.launch_on_host
+        module.discard_launch_secrets = self.discarded.append
         monkeypatch.setitem(sys.modules, "tools.dashboard.microvm_launch", module)
         import tools.dashboard as pkg
         monkeypatch.setattr(pkg, "microvm_launch", module, raising=False)
@@ -159,6 +161,7 @@ def test_no_host_with_room_bounces_with_every_refusal_and_fails_the_row(db, monk
     assert row["state"] == "FAILED"
     assert json.loads(row["lifecycle_detail"])["reason"] == \
         "no Firecracker host has room for 32 vCPU / 32 GB"
+    assert hosts.discarded == [body["tmux_name"]]       # its opened secrets go
 
 
 def test_an_unreachable_host_is_a_refusal_and_the_next_is_tried(db, monkeypatch):
@@ -187,6 +190,7 @@ def test_a_refusal_made_before_any_host_stops_placement(db, monkeypatch):
     assert status == 409 and body["refusal"] == "repo-bundle-refused"
     assert [a["host"] for a in hosts.attempts] == [H3]
     assert dashboard_db.get_session(body["tmux_name"])["state"] == "FAILED"
+    assert hosts.discarded == [body["tmux_name"]]
 
 
 def test_no_firecracker_host_and_an_unknown_type(db, monkeypatch):
