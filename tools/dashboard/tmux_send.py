@@ -381,6 +381,11 @@ async def tmux_send_keys(target: str, keystrokes: list[dict]) -> None:
 
 async def _tmux_send_keys_worker(target: str, keystrokes: list[dict]) -> None:
     lock = _session_locks.setdefault(target, asyncio.Lock())
+    host = await asyncio.to_thread(tmux_route.runtime_host, target)
+    if host is not None:
+        async with lock:
+            await _keys_on_host(host, target, keystrokes)
+        return
     async with lock:
         for ks in keystrokes:
             _tmux_send_one_key(target, ks)
@@ -406,3 +411,101 @@ def _tmux_send_one_key(target: str, keystroke: dict) -> None:
             tmux_route.argv(target, "send-keys", "-t", target, value),
             capture_output=True,
         )
+
+
+# ── microvm sessions: the screen and keys through the host (auto-wn013) ─────
+
+
+class ScreenUnavailable(RuntimeError):
+    """The pane's text could not be read."""
+
+
+def _literal_key_names(value: str) -> list[str]:
+    """A literal keystroke as tmux key names, one per character, for the
+    host's keys route (which takes key names only, §10.1). A character with
+    no plain key name is refused rather than guessed."""
+    names = []
+    for ch in value:
+        if ch == " ":
+            names.append("Space")
+        elif ch.isprintable() and ch not in ";\\":
+            names.append(ch)
+        else:
+            raise ValueError(f"no tmux key name for {ch!r}")
+    return names
+
+
+async def _keys_on_host(host: str, target: str, keystrokes: list[dict]) -> None:
+    """Send *keystrokes* to a microvm session through its host's
+    ``POST /api/session/{s}/keys``. Fire and forget, as the local injection
+    is: a failure is logged, and the next screen poll sees the result."""
+    from tools.dashboard import remote_api
+
+    names: list[str] = []
+    try:
+        for ks in keystrokes:
+            value = (ks or {}).get("value")
+            if not value:
+                continue
+            if (ks or {}).get("kind") == "literal":
+                names.extend(_literal_key_names(value))
+            else:
+                names.append(value)
+    except ValueError:
+        logger.warning("tmux_send: keystrokes for %s not sent", target, exc_info=True)
+        return
+    if not names:
+        return
+    name = str(target).split(":", 1)[0]
+    status, data, record = await remote_api.call_json(
+        (remote_api.FLEET, host), "POST", f"/api/session/{name}/keys", {"keys": names})
+    if status is None or status >= 300:
+        logger.warning("tmux_send: keys for %s refused: %s", target,
+                       record.get("refusal") if status is None else status)
+
+
+def capture_screen(target: str, *, scrollback: int = 0, join_wrapped: bool = False,
+                   timeout: float = 5.0) -> str:
+    """THE pane capture: its text as ``tmux capture-pane -p`` prints it
+    (``-J`` with *join_wrapped*, *scrollback* lines of history with ``-S``).
+    For a microvm session, the host's ``GET /api/session/{s}/screen`` text,
+    which is that same output (§10.1), run on the dashboard's loop. Raises
+    :class:`ScreenUnavailable`."""
+    host = tmux_route.runtime_host(target)
+    if host is not None:
+        try:
+            return run_on_loop(_screen_on_host(host, target), timeout)
+        except ScreenUnavailable:
+            raise
+        except Exception as exc:
+            raise ScreenUnavailable(f"screen of {target} unreadable: {exc}") from exc
+    args = ["capture-pane", "-p"]
+    if join_wrapped:
+        args.append("-J")
+    if scrollback:
+        args += ["-S", f"-{int(scrollback)}"]
+    result = subprocess.run(tmux_route.argv(target, *args, "-t", target),
+                            capture_output=True, text=True, timeout=timeout)
+    if result.returncode != 0:
+        raise ScreenUnavailable(f"tmux capture-pane failed: {(result.stderr or '').strip()}")
+    return result.stdout or ""
+
+
+async def capture_screen_async(target: str, **kwargs) -> str:
+    """:func:`capture_screen` from the event loop."""
+    host = await asyncio.to_thread(tmux_route.runtime_host, target)
+    if host is not None:
+        return await _screen_on_host(host, target)
+    return await asyncio.to_thread(capture_screen, target, **kwargs)
+
+
+async def _screen_on_host(host: str, target: str) -> str:
+    from tools.dashboard import remote_api
+
+    name = str(target).split(":", 1)[0]
+    status, data, record = await remote_api.call_json(
+        (remote_api.FLEET, host), "GET", f"/api/session/{name}/screen")
+    if status != 200 or not isinstance(data, dict) or not isinstance(data.get("text"), str):
+        raise ScreenUnavailable(
+            f"screen of {target}: {record.get('refusal') if status is None else status}")
+    return data["text"]

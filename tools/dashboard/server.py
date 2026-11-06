@@ -9598,16 +9598,14 @@ def _remaining_step_timeout(deadline: float, phase: str) -> int:
 
 
 def _run_tmux_capture(tmux_name: str, *, timeout: float | None = None) -> str:
-    result = subprocess.run(
-        tmux_route.argv(tmux_name, "capture-pane", "-pJ", "-S", "-200", "-t", tmux_name),
-        capture_output=True,
-        text=True,
-        timeout=timeout or _LIFECYCLE_TMUX_OP_TIMEOUT_S,
-    )
-    if result.returncode != 0:
-        stderr = (result.stderr or "").strip()
-        raise RuntimeError(f"tmux capture-pane failed: {stderr}")
-    return result.stdout or ""
+    """The pane with 200 lines of history, wrapped lines joined: the one
+    capture (tmux_send.capture_screen), which reads a microvm session's
+    screen through its host. Raises RuntimeError (ScreenUnavailable)."""
+    from tools.dashboard import tmux_send as _tmux_send_mod
+
+    return _tmux_send_mod.capture_screen(
+        tmux_name, scrollback=200, join_wrapped=True,
+        timeout=timeout or _LIFECYCLE_TMUX_OP_TIMEOUT_S)
 
 
 def _container_exists(tmux_name: str) -> bool | None:
@@ -10014,6 +10012,17 @@ def _inject_echo_verified(
 ) -> None:
     harness = (harness_name or "").lower()
 
+    if tmux_route.runtime_host(tmux_name) is not None:
+        # A microvm session: its host pastes and submits it in one send
+        # (term.send_text), so there is no echo to check between the two;
+        # the first response confirms it, as for Codex below (auto-wn013).
+        from tools.dashboard import tmux_send as _tmux_send_mod
+
+        _tmux_send_mod.run_on_loop(
+            tmux_send_awaited(tmux_name, message),
+            max(1.0, deadline - time.monotonic()))
+        return
+
     last_error = "paste echo was not visible"
     while time.monotonic() < deadline:
         op_timeout = min(
@@ -10365,6 +10374,86 @@ def _machine_env(where: dict | None) -> dict[str, str]:
     }
 
 
+def _await_composer_and_inject(
+    writer: SessionLifecycleStateWriter,
+    *,
+    tmux_name: str,
+    proj,
+    primer_url: str | None,
+    primer_text: str | None,
+    harness: str | None,
+    progress: dict,
+) -> None:
+    """The start job's last steps, for a container and a microvm session
+    alike (§5.2: unchanged): wait for the screen poll's composer_ready (the
+    trust dialog mirrored onto the chip), inject the first message, and the
+    session is running. *progress* ``["phase"]`` names the step reached, for
+    the caller's failure record."""
+    progress["phase"] = "waiting_ready"
+    writer.set_state(tmux_name, "waiting_ready")
+    wait_deadline = time.monotonic() + _LIFECYCLE_WAITING_READY_TIMEOUT_S
+    _wait_for_prompt(
+        tmux_name=tmux_name,
+        deadline=wait_deadline,
+        writer=writer,
+    )
+
+    writer.set_state(tmux_name, "composer_ready")
+    first_message, used_primer = _render_worker_first_message(
+        tmux_name=tmux_name,
+        proj=proj,
+        primer_url=primer_url,
+        primer_text=primer_text,
+    )
+    if first_message:
+        progress["phase"] = "injecting"
+        writer.set_state(tmux_name, "injecting")
+        inject_deadline = time.monotonic() + _LIFECYCLE_INJECTING_TIMEOUT_S
+        _inject_echo_verified(
+            tmux_name=tmux_name,
+            message=first_message,
+            harness_name=harness,
+            deadline=inject_deadline,
+        )
+        logger.info(
+            "session_lifecycle: first message injected tmux=%s len=%d primer=%s harness=%s",
+            tmux_name,
+            len(first_message),
+            used_primer,
+            harness,
+        )
+    writer.set_state(tmux_name, "running")
+
+
+def _run_microvm_session_start(job: LifecycleJob, writer: SessionLifecycleStateWriter) -> None:
+    """The start job of a microvm session, enqueued once its harness has
+    started in the VM (microvm_lifecycle): the container start job's own
+    last steps, with the screen read through /screen, keystrokes through
+    /keys and the first message through the forwarded send (auto-wn013).
+    A failure is recorded FAILED with its phase; the VM is the host's to
+    stop."""
+    tmux_name = job.tmux_name
+    cfg = job.config
+    progress: dict = {"phase": "waiting_ready"}
+    try:
+        try:
+            proj = workspace_settings.get_workspace(cfg.get("project") or "")
+        except KeyError:
+            proj = None
+        _await_composer_and_inject(
+            writer, tmux_name=tmux_name, proj=proj,
+            primer_url=cfg.get("primer") if isinstance(cfg.get("primer"), str) else None,
+            primer_text=cfg.get("primer_text"), harness=cfg.get("harness"),
+            progress=progress,
+        )
+    except TimeoutError as exc:
+        writer.fail(tmux_name, phase=(str(exc).split() or [progress["phase"]])[0],
+                    reason=str(exc), attempt=int(cfg.get("attempt") or 1))
+    except Exception as exc:
+        writer.fail(tmux_name, phase=progress["phase"],
+                    reason=f"{type(exc).__name__}: {exc}", attempt=int(cfg.get("attempt") or 1))
+
+
 def _run_project_session_start(job: LifecycleJob, writer: SessionLifecycleStateWriter) -> None:
     """Worker-thread implementation of workspace prepare/launch/tmux/register."""
     tmux_name = job.tmux_name
@@ -10409,6 +10498,8 @@ def _run_project_session_start(job: LifecycleJob, writer: SessionLifecycleStateW
     resolved_harness = job.config.get("harness") or proj.harness or "claude"
 
     phase = "start"
+    #: The step the shared tail (_await_composer_and_inject) reached.
+    progress: dict = {}
     try:
         phase = "preparing"
         writer.set_state(tmux_name, "preparing")
@@ -10614,40 +10705,14 @@ def _run_project_session_start(job: LifecycleJob, writer: SessionLifecycleStateW
             return
 
         phase = "waiting_ready"
-        writer.set_state(tmux_name, "waiting_ready")
-        wait_deadline = time.monotonic() + _LIFECYCLE_WAITING_READY_TIMEOUT_S
-        _wait_for_prompt(
-            tmux_name=tmux_name,
-            deadline=wait_deadline,
-            writer=writer,
-        )
-
-        writer.set_state(tmux_name, "composer_ready")
-        first_message, used_primer = _render_worker_first_message(
-            tmux_name=tmux_name,
-            proj=proj,
+        _await_composer_and_inject(
+            writer, tmux_name=tmux_name, proj=proj,
             primer_url=primer_url if isinstance(primer_url, str) else None,
-            primer_text=job.config.get("primer_text"),
+            primer_text=job.config.get("primer_text"), harness=resolved_harness,
+            progress=progress,
         )
-        if first_message:
-            phase = "injecting"
-            writer.set_state(tmux_name, "injecting")
-            inject_deadline = time.monotonic() + _LIFECYCLE_INJECTING_TIMEOUT_S
-            _inject_echo_verified(
-                tmux_name=tmux_name,
-                message=first_message,
-                harness_name=resolved_harness,
-                deadline=inject_deadline,
-            )
-            logger.info(
-                "session_lifecycle: first message injected tmux=%s len=%d primer=%s harness=%s",
-                tmux_name,
-                len(first_message),
-                used_primer,
-                resolved_harness,
-            )
-        writer.set_state(tmux_name, "running")
     except TimeoutError as exc:
+        phase = progress.get("phase", phase)
         failed_phase = (str(exc).split() or [phase])[0]
         _fail_lifecycle_start_with_cleanup(
             writer=writer,
@@ -10658,6 +10723,7 @@ def _run_project_session_start(job: LifecycleJob, writer: SessionLifecycleStateW
             loop=loop,
         )
     except (WorkspaceError, workspace_settings.WorkspaceMountError, RuntimeError, subprocess.SubprocessError) as exc:
+        phase = progress.get("phase", phase)
         _fail_lifecycle_start_with_cleanup(
             writer=writer,
             tmux_name=tmux_name,
@@ -10667,6 +10733,7 @@ def _run_project_session_start(job: LifecycleJob, writer: SessionLifecycleStateW
             loop=loop,
         )
     except Exception as exc:
+        phase = progress.get("phase", phase)
         _fail_lifecycle_start_with_cleanup(
             writer=writer,
             tmux_name=tmux_name,
@@ -11158,7 +11225,9 @@ def _run_session_start(job: LifecycleJob, writer: SessionLifecycleStateWriter) -
     Fresh creates (workspace, generic container, host) and resumes all
     share the same FSM and writer; the config decides which step list runs.
     """
-    if job.config.get("resume"):
+    if job.config.get("kind") == "microvm":
+        _run_microvm_session_start(job, writer)
+    elif job.config.get("resume"):
         _run_session_resume_start(job, writer)
     elif job.config.get("kind") in ("container", "host"):
         _run_simple_session_start(job, writer)
@@ -11308,6 +11377,28 @@ _SESSION_LIFECYCLE_WORKER.register_handler("start", _run_session_start)
 _SESSION_LIFECYCLE_WORKER.register_handler("stop", _run_session_stop)
 _SESSION_LIFECYCLE_WORKER.register_handler("retry", _run_session_retry)
 _SESSION_LIFECYCLE_WORKER.register_handler("restart", _run_session_restart)
+
+
+def _enqueue_microvm_start(name: str, config: dict) -> None:
+    """microvm_lifecycle's start hook: the worker's start job for a microvm
+    session whose harness started (auto-wn013)."""
+    loop = None
+    try:
+        from tools.dashboard import tmux_send as _tmux_send_mod
+        loop = _tmux_send_mod._loop
+    except Exception:
+        pass
+    job = LifecycleJob("start", name, {**config, "kind": "microvm", "event_loop": loop})
+    if not _SESSION_LIFECYCLE_WORKER.try_enqueue(job):
+        logger.warning("microvm start: lifecycle queue full; %s not started", name)
+
+
+def _install_microvm_start_hook() -> None:
+    from tools.dashboard import microvm_lifecycle
+    microvm_lifecycle.set_start_hook(_enqueue_microvm_start)
+
+
+_install_microvm_start_hook()
 
 
 #: Slack after a step's budget before the deferred startup-recovery re-check

@@ -4335,8 +4335,7 @@ class SessionMonitor:
         but not yet known-good-input. Sessions in composer_ready or any
         failed state are skipped (no transition expected).
         """
-        import subprocess as _subprocess
-        from tools.dashboard.tmux_send import tmux_send_keys
+        from tools.dashboard.tmux_send import capture_screen_async, tmux_send_keys
         while True:
             try:
                 await asyncio.sleep(self.SCREEN_POLL_INTERVAL_S)
@@ -4360,22 +4359,17 @@ class SessionMonitor:
                         continue
                     harness = resolve_harness_for_session_row(row)
                     try:
-                        result = await asyncio.to_thread(
-                            _subprocess.run,
-                            tmux_route.argv(tmux_name, "capture-pane", "-p", "-t", tmux_name),
-                            capture_output=True, text=True, timeout=5,
-                        )
+                        # The one capture: a microvm session's screen comes
+                        # through its host (auto-wn013).
+                        pane_text = await capture_screen_async(tmux_name, timeout=5)
                     except Exception:
+                        # Pane gone (session dead) or unreadable. Liveness
+                        # handles the dead transition; we just skip.
                         logger.debug(
-                            "screen_poll: capture-pane failed for %s",
+                            "screen_poll: capture failed for %s",
                             tmux_name, exc_info=True,
                         )
                         continue
-                    if result.returncode != 0:
-                        # Pane gone (session dead). Liveness sweep handles
-                        # the dead transition; we just skip.
-                        continue
-                    pane_text = result.stdout or ""
 
                     current_state_str = row.get("harness_state") or "{}"
                     try:

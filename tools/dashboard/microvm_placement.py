@@ -139,6 +139,8 @@ async def place(request, launch: dict, size: dict) -> tuple[int, dict]:
             request, attempt, target["machine_pub"], size)
         if status is not None and 200 <= status < 300:
             data = data if isinstance(data, dict) else {}
+            from tools.dashboard import microvm_lifecycle
+            microvm_lifecycle.remember_launch(name, launch)
             return 202, {"tmux_name": name, "label": "", "type": "container",
                          "backend": "microvm", "pending": True, "size": size,
                          "machine_pub": target["machine_pub"],

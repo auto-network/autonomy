@@ -48,6 +48,39 @@ _VM_CHIP = {
 }
 _LIVE = ("LAUNCHING", "ACTIVE", "STOPPING")
 
+#: ``start(name, config)``: enqueue the lifecycle worker's start job for a
+#: microvm session whose harness has started (installed by server.py).
+_start_hook = None
+#: What each launch's start job needs that only the create request knew
+#: (its primer), from placement; memory only.
+_launches: dict[str, dict] = {}
+#: Sessions whose start job is enqueued: once each.
+_started: set[str] = set()
+
+
+def set_start_hook(hook) -> None:
+    global _start_hook
+    _start_hook = hook
+
+
+def remember_launch(name: str, launch: dict) -> None:
+    """Keep *launch*'s primer, model and harness for its start job."""
+    _launches[name] = {k: launch.get(k) for k in ("project", "primer", "primer_text",
+                                                   "harness", "model")
+                       if launch.get(k) is not None}
+
+
+def _start(row: dict) -> None:
+    """Enqueue *row*'s start job once: the screen poll, the trust dialog,
+    the first message and ACTIVE, as for a container (§5.2; auto-wn013)."""
+    name = row["tmux_name"]
+    if _start_hook is None or name in _started or row.get("state") != "LAUNCHING":
+        return
+    _started.add(name)
+    config = {"project": row.get("project"), "harness": row.get("harness"),
+              **_launches.pop(name, {})}
+    _start_hook(name, config)
+
 
 def _authority():
     from tools.dashboard.session_lifecycle_worker import STATE_AUTHORITY
@@ -113,7 +146,10 @@ def _stopping(row: dict, cause: str) -> bool:
 def _apply_vm_state(row: dict, vm_state, reason, cause: str) -> bool:
     vm_state = str(vm_state or "").upper()
     if vm_state in _VM_CHIP:
-        return _advance(row, _VM_CHIP[vm_state], cause)
+        changed = _advance(row, _VM_CHIP[vm_state], cause)
+        if vm_state == "RUNNING":
+            _start(_row(row["tmux_name"]) or row)
+        return changed
     if vm_state == "STOPPING":
         return _stopping(row, cause)
     if vm_state in ("STOPPED", "DESTROYED"):
@@ -150,7 +186,9 @@ def apply_event(host: str, topic: str, data: dict) -> bool:
     if topic == "setup.exited":
         return _setup_exited(row, data.get("code"), data.get("log_tail"), cause)
     if topic == "harness.started":
-        return _advance(row, "harness_starting", cause)
+        changed = _advance(row, "harness_starting", cause)
+        _start(_row(row["tmux_name"]) or row)
+        return changed
     # harness.exited
     return _end(row, cause, f"harness exited {data.get('code')}")
 
