@@ -488,6 +488,22 @@ def test_setup_run_emits_exit_code_and_log_tail(guest):
     assert "setup ran" in (guest.output / ".setup.log").read_text()
 
 
+def test_setup_and_harness_run_in_the_cwd_they_are_given(guest):
+    """Note v14 §10.3: setup.run and harness.start take cwd, launch.json's
+    working_dir; a relative or missing directory is refused."""
+    work = guest.worktree
+    r = guest.call("setup.run", {"argv": ["sh", "-c", "pwd"], "cwd": str(work)})
+    assert r["ok"], r
+    assert guest.wait_event("setup.exited")["body"]["log_tail"].strip() == str(work)
+    r = guest.call("harness.start", {"argv": ["sh", "-c", 'echo "at=$(pwd)"; exec cat'],
+                                     "cwd": str(work)})
+    assert r["ok"], r
+    guest.wait_screen(lambda t: f"at={work}" in t)
+    for bad in ("relative/dir", str(work / "missing"), 7):
+        for op in ("setup.run", "harness.start"):
+            assert guest.call(op, {"argv": ["true"], "cwd": bad})["refusal"] == "bad-request"
+
+
 # ── B3: the relay endpoint ──────────────────────────────────────────────────
 
 def test_relay_forwards_bytes_unread_over_6000(guest):
