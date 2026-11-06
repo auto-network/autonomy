@@ -52,7 +52,6 @@ import tempfile
 import termios
 import threading
 import time
-import types
 import uuid
 
 AGENT_VERSION = "2"
@@ -81,6 +80,8 @@ WRITABLE_ROOTS = [p for p in ENV.get(
 RELAY_BIND = [a for a in ENV.get("FC_RELAY_BIND", "127.0.0.1,172.17.0.1").split(",") if a]
 RELAY_TCP_PORT = int(ENV.get("FC_RELAY_PORT", RELAY_PORT_TCP))
 RAMFS_MAGIC = 0x858458F6
+#: The session user that owns /run/secrets (agents/secret_ramfs.py's).
+SESSION_SECRET_UID = 1000
 # The launch bundle's member names are in-guest paths relative to this root.
 BUNDLE_ROOT = ENV.get("FC_BUNDLE_ROOT", "/")
 
@@ -91,24 +92,22 @@ class Refusal(Exception):
         self.code, self.detail = code, detail
 
 
-# ── idkit, loaded without its package __init__ (which imports all of idkit) ──
+# ── idkit, from the one directory A2 installs it in ─────────────────────────
+
+#: Where A2 installs idkit's canonical, errors, keys and sealing modules (a
+#: package directory without the full package's __init__); FC_IDKIT_DIR
+#: points the tests at the repository's.
+IDKIT_DIR = ENV.get("FC_IDKIT_DIR", "/usr/local/lib/fc-guest-agent/idkit")
+
 
 def _load_idkit():
-    here = os.path.dirname(os.path.realpath(__file__))
-    candidates = [
-        ENV.get("FC_IDKIT_DIR", ""),
-        "/usr/local/lib/fc-guest-agent/idkit",
-        "/usr/local/lib/fc-guest-agent/tools/network/idkit",
-        os.path.join(here, "..", "..", "..", "network", "idkit"),  # the repository
-    ]
-    for d in candidates:
-        if d and os.path.isfile(os.path.join(d, "sealing.py")):
-            pkg = types.ModuleType("fc_idkit")
-            pkg.__path__ = [os.path.realpath(d)]
-            sys.modules["fc_idkit"] = pkg
-            return (importlib.import_module("fc_idkit.canonical"),
-                    importlib.import_module("fc_idkit.sealing"))
-    raise SystemExit("fc-guest-agent: idkit (sealing.py, canonical.py) not found")
+    if not os.path.isfile(os.path.join(IDKIT_DIR, "sealing.py")):
+        raise SystemExit(f"fc-guest-agent: idkit not found in {IDKIT_DIR}")
+    root = os.path.realpath(IDKIT_DIR)
+    sys.path.insert(0, os.path.dirname(root))
+    name = os.path.basename(root)
+    return (importlib.import_module(f"{name}.canonical"),
+            importlib.import_module(f"{name}.sealing"))
 
 
 canonical, sealing = _load_idkit()
@@ -188,7 +187,7 @@ def reply_ok(rid, result, end=True):
 
 def reply_refused(rid, code, detail=""):
     return {"v": 1, "id": rid, "ok": False, "refusal": code,
-            "detail": str(detail)[:2000], "end": True}
+            "detail": str(detail)[:300], "end": True}
 
 
 def b64(data):
@@ -325,8 +324,6 @@ class Agent:
                 rec = conn.recv()
                 if rec is None:
                     break
-                if "cancel" in rec:
-                    continue      # control ops are short; nothing to cancel
                 threading.Thread(target=self.dispatch, args=(conn, rec),
                                  daemon=True).start()
         finally:
@@ -497,11 +494,10 @@ class Agent:
             if self.setup_proc is not None and self.setup_proc.poll() is None:
                 raise Refusal("setup-running", "setup is already running")
             os.makedirs(OUTPUT_DIR, exist_ok=True)
-            for stale in (".setup-exit", ".setup_phase"):
-                try:
-                    os.unlink(os.path.join(OUTPUT_DIR, stale))
-                except FileNotFoundError:
-                    pass
+            try:
+                os.unlink(os.path.join(OUTPUT_DIR, ".setup-exit"))
+            except FileNotFoundError:
+                pass
             log = open(os.path.join(OUTPUT_DIR, ".setup.log"), "wb")
             try:
                 proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=log,
@@ -531,7 +527,7 @@ class Agent:
     def op_secrets_write(self, body):
         name = _secret_name(body.get("name"))
         sealed_b64 = body.get("sealed_b64")
-        uid = _int(body.get("uid", 0), "uid", 0, 2**31 - 1)
+        uid = _int(body.get("uid", SESSION_SECRET_UID), "uid", 0, 2**31 - 1)
         mode = _int(body.get("mode", 0o600), "mode", 0, 0o777)
         if not isinstance(sealed_b64, str):
             raise Refusal("bad-request", "sealed_b64 is required")
@@ -544,7 +540,7 @@ class Agent:
         except Exception:
             raise Refusal("guest-key-changed",
                           "the record does not open with this boot's key")
-        _ensure_ramfs(SECRETS_DIR)
+        _ensure_ramfs(SECRETS_DIR, uid)
         path = os.path.join(SECRETS_DIR, name)
         tmp = os.path.join(SECRETS_DIR, f".{name}.{_secrets.token_hex(4)}.tmp")
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -769,14 +765,15 @@ class Agent:
 
 # ── helpers ──────────────────────────────────────────────────────────────────
 
-def _log_tail(path, limit=4096):
+def _log_tail(path, lines=20, limit=1000):
+    """The last *lines* lines of *path*, at most *limit* characters (the
+    dashboard's own setup-failure detail, server.py)."""
     try:
         with open(path, "rb") as f:
-            f.seek(0, os.SEEK_END)
-            f.seek(max(0, f.tell() - limit))
-            return f.read().decode("utf-8", errors="replace")
+            text = f.read().decode("utf-8", errors="replace")
     except OSError:
         return ""
+    return "\n".join(text.splitlines()[-lines:])[-limit:]
 
 
 def _set_winsize(fd, rows, cols):
@@ -853,17 +850,17 @@ def _fs_magic(path):
     return struct.unpack_from("l", buf.raw)[0] & 0xFFFFFFFF
 
 
-def _ensure_ramfs(path):
-    """Mount a private ramfs at *path* unless one is there; refuse otherwise.
-
-    ramfs, never tmpfs: tmpfs pages swap (agents/secret_ramfs.py)."""
+def _ensure_ramfs(path, uid):
+    """Mount a private ramfs at *path* unless one is there, owned by the
+    session user and 0700, exactly as agents/secret_ramfs.py provisions a
+    container's; refuse otherwise. ramfs, never tmpfs: tmpfs pages swap."""
     os.makedirs(path, mode=0o700, exist_ok=True)
     if _fs_magic(path) != RAMFS_MAGIC:
-        subprocess.run(["mount", "-t", "ramfs", "-o", "mode=0700", "ramfs", path],
-                       capture_output=True)
+        subprocess.run(["mount", "-t", "ramfs", "ramfs", path], capture_output=True)
     if _fs_magic(path) != RAMFS_MAGIC:
         raise Refusal("secrets-not-ramfs", f"{path} is not a ramfs mount")
-    os.chmod(path, 0o755)  # names visible to their owners; files keep their modes
+    os.chown(path, uid, uid)
+    os.chmod(path, 0o700)
 
 
 # ── the relay (6000) and the one-shot exec (5005) ────────────────────────────
@@ -873,9 +870,7 @@ def _splice(a, b):
     socks = [a, b]
     try:
         while socks:
-            ready, _, _ = select.select(socks, [], [], 3600)
-            if not ready:
-                break
+            ready, _, _ = select.select(socks, [], [])
             for s in ready:
                 other = b if s is a else a
                 try:
@@ -917,21 +912,19 @@ def handle_relay(client):
 
 
 def relay_listeners():
+    """The relay's listeners, every one or none: a missing address fails the
+    agent's start, so the VM's boot fails visibly (§7). IP_FREEBIND lets the
+    Docker bridge gateway bind before dockerd has made it."""
     out = []
     for addr in RELAY_BIND:
         s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        try:
-            s.setsockopt(socket.IPPROTO_IP, getattr(socket, "IP_FREEBIND", 15), 1)
-        except OSError:
-            pass
+        s.setsockopt(socket.IPPROTO_IP, getattr(socket, "IP_FREEBIND", 15), 1)
         try:
             s.bind((addr, RELAY_TCP_PORT))
-        except OSError as e:     # one missing address must not stop the agent
-            print(f"fc-guest-agent: relay on {addr}:{RELAY_TCP_PORT}: {e}",
-                  file=sys.stderr, flush=True)
-            s.close()
-            continue
+        except OSError as e:
+            raise SystemExit(f"fc-guest-agent: relay cannot listen on "
+                             f"{addr}:{RELAY_TCP_PORT}: {e}")
         s.listen(128)
         out.append(s)
     return out

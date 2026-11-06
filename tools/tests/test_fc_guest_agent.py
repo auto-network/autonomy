@@ -94,6 +94,7 @@ class Guest:
             "FC_WRITABLE_ROOTS": ":".join(map(str, (
                 self.output, self.transcripts, self.worktree, self.secrets))),
             "FC_RELAY_BIND": "127.0.0.1",
+            "FC_IDKIT_DIR": str(REPO / "tools/network/idkit"),
             "FC_RELAY_PORT": str(self.relay_port),
             "FC_HEARTBEAT_S": "0.3",
             "FC_BUNDLE_ROOT": str(tmp / "root"),
@@ -504,6 +505,50 @@ def test_setup_and_harness_run_in_the_cwd_they_are_given(guest):
             assert guest.call(op, {"argv": ["true"], "cwd": bad})["refusal"] == "bad-request"
 
 
+def test_the_setup_log_tail_is_the_last_20_lines_at_most_1000_characters(guest):
+    r = guest.call("setup.run", {"argv": ["sh", "-c",
+                                          'i=0; while [ $i -lt 60 ]; do '
+                                          'echo "line $i $(printf "%080d" 0)"; i=$((i+1)); done']})
+    assert r["ok"], r
+    tail = guest.wait_event("setup.exited")["body"]["log_tail"]
+    assert len(tail) <= 1000 and len(tail.splitlines()) <= 20
+    assert tail.endswith("line 59 " + "0" * 80)
+
+
+def test_a_refusal_detail_is_at_most_300_characters_and_cancel_is_no_record(guest):
+    long_op = "x" * 1000
+    r = guest.call(long_op)
+    assert r["refusal"] == "unknown-op" and len(r["detail"]) <= 300
+    # Contract V has no cancel record (note v15): one is answered as any
+    # record with no known op.
+    rid = uuid.uuid4().hex
+    send(guest.ctl, {"v": 1, "id": rid, "cancel": "something"})
+    with guest.cv:
+        assert guest.cv.wait_for(lambda: rid in guest.replies, 10)
+        assert guest.replies.pop(rid)["refusal"] == "unknown-op"
+
+
+def test_the_agent_does_not_start_when_the_relay_cannot_listen(tmp_path):
+    taken = socket.socket()
+    taken.bind(("127.0.0.1", 0))
+    taken.listen(1)
+    port = taken.getsockname()[1]
+    vsock = tmp_path / "vsock"
+    vsock.mkdir()
+    env = {**os.environ, "FC_GUEST_VSOCK_DIR": str(vsock),
+           "FC_IDKIT_DIR": str(REPO / "tools/network/idkit"),
+           "FC_RELAY_BIND": "127.0.0.1", "FC_RELAY_PORT": str(port),
+           "FC_TMUX_SOCKET": str(tmp_path / "tmux" / "tmux.sock")}
+    try:
+        proc = subprocess.run([sys.executable, str(AGENT)], env=env, capture_output=True,
+                              text=True, timeout=20)
+    finally:
+        taken.close()
+    assert proc.returncode != 0
+    assert f"relay cannot listen on 127.0.0.1:{port}" in proc.stderr
+    assert not (vsock / "ready").exists()
+
+
 # ── B3: the relay endpoint ──────────────────────────────────────────────────
 
 def test_relay_forwards_bytes_unread_over_6000(guest):
@@ -567,6 +612,10 @@ def test_secrets_write_lands_in_ramfs_with_name_uid_mode(guest):
     st = path.stat()
     assert path.read_bytes() == b"s3cr3t-token"
     assert (st.st_uid, stat.S_IMODE(st.st_mode)) == (1000, 0o400)
+    # The directory as agents/secret_ramfs.py leaves a container's: the
+    # session user's, 0700.
+    d = os.stat(guest.secrets)
+    assert (d.st_uid, stat.S_IMODE(d.st_mode)) == (1000, 0o700)
     mounts = Path("/proc/mounts").read_text().splitlines()
     assert any(m.split()[1] == str(guest.secrets) and m.split()[2] == "ramfs"
                for m in mounts)
