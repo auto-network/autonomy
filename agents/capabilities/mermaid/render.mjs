@@ -138,10 +138,28 @@ mermaid.initialize({ startOnLoad: false, theme: 'default', securityLevel: 'loose
 </body></html>`;
 }
 
+// The diagram type is the first word of the first line that is not blank,
+// not a %% comment and not inside a leading --- front-matter block.
+function diagramType(source) {
+  const lines = source.split('\n');
+  let i = 0;
+  if (lines[0]?.trim() === '---') {
+    i = lines.findIndex((l, j) => j > 0 && l.trim() === '---') + 1;
+  }
+  for (; i < lines.length; i++) {
+    const t = lines[i].trim();
+    if (t && !t.startsWith('%%')) return t.split(/\s+/)[0];
+  }
+  return '';
+}
+
+// Only flowcharts accept classDef lines; any other diagram type fails to
+// parse with the palette appended, so it is left as written.
 function injectPalette(source, theme) {
   const palette = PALETTE[theme];
   if (!palette) throw new Error(`unknown theme: ${theme}`);
   if (source.includes('classDef')) return source;  // author already styled
+  if (!['flowchart', 'graph'].includes(diagramType(source))) return source;
   return `${source.trimEnd()}\n${palette}\n`;
 }
 

@@ -54,8 +54,10 @@ selectively.
 
 ## Palette doctrine
 
-Apply class names; the renderer injects `classDef` lines automatically
-when the source doesn't already declare them:
+Apply class names; in a flowchart (`flowchart` or `graph`) the renderer
+injects `classDef` lines automatically when the source doesn't already
+declare them. Other diagram types, such as `sequenceDiagram`, do not accept
+`classDef`, so they are rendered as written:
 
 | Class | Background | Border | Foreground | Use for |
 |---|---|---|---|---|
