@@ -337,14 +337,18 @@ class RemoteEvents:
 
     def wanted(self) -> set[str]:
         """The machines presence shows a live session of the operator on,
-        other than this one."""
+        other than this one, and the host of every live microvm session
+        whose record is here: its events are that session's liveness
+        (microvm_lifecycle)."""
         from tools.dashboard import fleet_machines, session_presence
+        from tools.dashboard.dao import dashboard_db
 
         local, roster, names, _last = fleet_machines._context()
         self._names = {pub: fleet_machines._label(pub, roster, names) for pub in roster}
         here = local.machine_pub if local else None
-        return {row["machine_pub"] for row in session_presence.read_presence()
-                if not row.get("local") and row.get("machine_pub") not in (None, here)}
+        hosts = {pub for pub in dashboard_db.live_microvm_hosts() if pub != here}
+        return hosts | {row["machine_pub"] for row in session_presence.read_presence()
+                        if not row.get("local") and row.get("machine_pub") not in (None, here)}
 
     async def once(self) -> set[str]:
         """Hold a stream to every wanted machine and none other."""
@@ -412,7 +416,11 @@ class RemoteEvents:
             delay = min(delay * 2, RECONNECT_MAX_S)
 
     async def _stream(self, pub: str, pieces) -> None:
+        from tools.dashboard import microvm_lifecycle
+
         self._set_live(pub, True)
+        # Whatever a microvm host reported while its stream was down.
+        asyncio.get_running_loop().create_task(microvm_lifecycle.on_connected(pub))
         machine = {"machine": self._names.get(pub, pub[:12]), "machine_pub": pub,
                    "machine_reachable": True}
         sse = _Sse()
@@ -421,6 +429,15 @@ class RemoteEvents:
                 try:
                     data = json.loads(raw)
                 except ValueError:
+                    continue
+                if topic in microvm_lifecycle.TOPICS:
+                    # A session whose record is HERE: its lifecycle, never a
+                    # name@host row on the bus.
+                    try:
+                        await microvm_lifecycle.on_event(pub, topic, data)
+                    except Exception:
+                        logger.warning("remote sessions: %s from %s not applied",
+                                       topic, pub[:12], exc_info=True)
                     continue
                 out = addressed(topic, data, pub, machine)
                 if out is None:

@@ -627,6 +627,29 @@ def get_session_placement(tmux_name: str) -> dict | None:
     return out
 
 
+def live_microvm_hosts() -> set[str]:
+    """The host machine_pub of every microvm session not yet ENDED or FAILED:
+    the hosts whose event streams this machine holds (auto-43u21)."""
+    rows = get_conn().execute(
+        "SELECT DISTINCT host_machine_pub FROM tmux_sessions WHERE backend = ? "
+        "AND host_machine_pub IS NOT NULL "
+        "AND (state IS NULL OR state NOT IN ('ENDED','FAILED'))",
+        (BACKEND_MICROVM,),
+    ).fetchall()
+    return {r[0] for r in rows}
+
+
+def live_microvm_sessions(host_machine_pub: str) -> list[str]:
+    """The microvm sessions *host_machine_pub* runs that are not yet ENDED
+    or FAILED."""
+    rows = get_conn().execute(
+        "SELECT tmux_name FROM tmux_sessions WHERE backend = ? AND host_machine_pub = ? "
+        "AND (state IS NULL OR state NOT IN ('ENDED','FAILED')) ORDER BY created_at",
+        (BACKEND_MICROVM, host_machine_pub),
+    ).fetchall()
+    return [r[0] for r in rows]
+
+
 def get_session_by_grant(grant_id: str) -> dict | None:
     """The session launched under *grant_id*, whatever its state:
     ``{tmux_name, state, backend, host_machine_pub, grant_id, project}``,

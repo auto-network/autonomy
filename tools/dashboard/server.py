@@ -4405,6 +4405,9 @@ async def api_terminals(request):
     result = []
     for row in db_sessions:
         name = row["tmux_name"]
+        if row.get("backend") == dashboard_db.BACKEND_MICROVM:
+            # No pane here: its host reports its liveness (auto-43u21).
+            continue
         alive = name in live_tmux
         if not alive:
             # Mark dead in DB if tmux is gone — only for an ACTIVE session. A
@@ -11347,7 +11350,12 @@ def _recover_lifecycle_row(tmux_name: str, state: str) -> None:
 
 
 def _recoverable(row: dict | None) -> bool:
-    return bool(row) and bool(row.get("startup_state")) and row.get("startup_state") != "setup_failed"
+    """A launch startup recovery decides by local tmux. Never a microvm
+    session: its host's event stream reconciles it on (re)connect
+    (microvm_lifecycle.on_connected, auto-43u21)."""
+    return (bool(row) and bool(row.get("startup_state"))
+            and row.get("startup_state") != "setup_failed"
+            and row.get("backend") != dashboard_db.BACKEND_MICROVM)
 
 
 async def _recheck_launch_after_budget(tmux_name: str, seen: dict, delay: float) -> None:

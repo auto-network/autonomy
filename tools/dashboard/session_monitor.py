@@ -584,6 +584,12 @@ def _send_nag_crosstalk(tmux_name: str, message: str) -> None:
         f'{message}\n'
         f'</crosstalk>'
     )
+    if tmux_route.runtime_host(tmux_name) is not None:
+        # A microvm session: its host pastes it (tmux_send, auto-q92rg).
+        from tools.dashboard.tmux_send import tmux_send_sync
+
+        tmux_send_sync(tmux_name, envelope)
+        return
     try:
         _tmux_paste(tmux_name, envelope)
         time.sleep(0.3)
@@ -5437,7 +5443,14 @@ class SessionMonitor:
           spike makes every spawn raise BlockingIOError (an OSError) at
           once — a bool probe returning False here reaps the entire
           live fleet in a single sweep tick.
+
+        A microvm session is never probed here: it has no pane on this
+        machine, and its liveness is its host's to report
+        (microvm_lifecycle, auto-43u21). It reads as alive, so the reaper
+        leaves it and the nags still reach it (through the forwarded send).
         """
+        if tmux_route.runtime_host(name) is not None:
+            return True
         try:
             return subprocess.run(
                 tmux_route.argv(name, "has-session", "-t", name),

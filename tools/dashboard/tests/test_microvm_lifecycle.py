@@ -1,0 +1,332 @@
+"""A microvm session's liveness comes from its host, never a local probe
+(graph://11b8d0f1-4b0 §2 row 13, §5.2, §10.1 "Live state"; auto-43u21, D7).
+
+* The monitors leave a microvm session alone: no tmux or docker probe runs
+  for it, and with no pane and no container here it stays LAUNCHING or
+  ACTIVE for ten minutes of sweeps.
+* The host's events move it through the existing §5.2 chips, forward only;
+  harness.exited ends it; a failure fails it with lifecycle_detail.
+* When the host's event stream (re)connects, GET /api/session/{s}/vm
+  reconciles every live microvm session that host runs.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+from tools.dashboard import microvm_lifecycle, remote_api, session_presence, tmux_route
+from tools.dashboard.dao import dashboard_db
+from tools.dashboard.session_lifecycle_worker import STATE_AUTHORITY
+
+HOME_PUB = "a0" * 32
+HOST = "f3" * 32
+OTHER_HOST = "f4" * 32
+
+
+@pytest.fixture
+def db(tmp_path, monkeypatch):
+    if dashboard_db._conn is not None:
+        dashboard_db._conn.close()
+    dashboard_db._conn = None
+    dashboard_db.init_db(tmp_path / "dashboard.db")
+    monkeypatch.setattr(tmux_route, "_hosts", {})
+    monkeypatch.setattr(session_presence, "local_machine",
+                        lambda: session_presence.LocalMachine(HOME_PUB, "machine-home"))
+    monkeypatch.setattr(STATE_AUTHORITY, "_on_transition", None)
+    yield
+    if dashboard_db._conn is not None:
+        dashboard_db._conn.close()
+    dashboard_db._conn = None
+
+
+def _vm(name: str, *, state: str = "ACTIVE", phase: str | None = None,
+        host: str = HOST) -> None:
+    dashboard_db.insert_session(tmux_name=name, session_type="container", project="p",
+                                state="LAUNCHING" if phase else state)
+    if phase:
+        STATE_AUTHORITY.transition(name, "LAUNCHING", phase=phase, cause="test")
+    dashboard_db.set_session_placement(name, backend="microvm", host="SJC-3",
+                                       host_machine_pub=host, grant_id=f"g-{name}")
+
+
+def _container(name: str) -> None:
+    dashboard_db.insert_session(tmux_name=name, session_type="container", project="p")
+
+
+def _state(name: str) -> tuple:
+    row = dashboard_db.get_session(name)
+    return row["state"], row["startup_state"]
+
+
+def _detail(name: str) -> dict:
+    return json.loads(dashboard_db.get_session(name)["lifecycle_detail"] or "{}")
+
+
+# ── no local probe ─────────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def monitor(monkeypatch):
+    from tools.dashboard import resource_monitor as rm
+    from tools.dashboard import session_monitor as sm
+
+    m = sm.SessionMonitor()
+    m._event_bus = AsyncMock()
+    m._final_graph_catchup = AsyncMock()
+    monkeypatch.setattr(rm.resource_monitor, "on_session_dead", AsyncMock())
+    monkeypatch.setattr(sm, "cleanup_session_worktrees", lambda name, **kw: None)
+    return m
+
+
+@pytest.mark.asyncio
+async def test_ten_minutes_of_sweeps_leave_a_microvm_session_alone(db, monitor, monkeypatch):
+    """No pane and no container here: every local probe would say gone. A
+    container session in the same sweeps dies, so the probes did run."""
+    from tools.dashboard import session_monitor as sm
+
+    _vm("auto-vm-active")
+    _vm("auto-vm-setup", phase="setup_running")
+    _container("auto-container")
+    probed = []
+
+    class Missing:
+        returncode, stdout, stderr = 1, "", "can't find session"
+
+    def run(argv, *a, **kw):
+        probed.append(list(argv))
+        return Missing()
+
+    monkeypatch.setattr(sm.subprocess, "run", run)
+    start = time.time()
+    for tick in range(61):                  # every 10 s for 600 s
+        rows = dashboard_db.get_live_sessions()
+        await monitor._sweep_tmux_liveness(rows, start + tick * 10)
+    assert _state("auto-vm-active") == ("ACTIVE", None)
+    assert _state("auto-vm-setup") == ("LAUNCHING", "setup_running")
+    assert _state("auto-container")[0] == "ENDED"
+    touched = {arg for argv in probed for arg in argv}
+    assert "auto-vm-active" not in touched and "auto-vm-setup" not in touched
+    assert "auto-container" in touched
+
+
+def test_the_probe_answers_alive_for_a_microvm_session_without_running(db, monkeypatch):
+    from tools.dashboard import session_monitor as sm
+
+    _vm("auto-vm")
+    monkeypatch.setattr(sm.subprocess, "run",
+                        lambda *a, **k: pytest.fail("a local probe ran"))
+    assert sm.SessionMonitor._check_tmux("auto-vm") is True
+
+
+def test_startup_recovery_leaves_a_microvm_launch_to_its_host(db):
+    from tools.dashboard import server
+
+    _vm("auto-vm", phase="launching_container")
+    dashboard_db.insert_session(tmux_name="auto-c", session_type="container", project="p",
+                                state="LAUNCHING")
+    STATE_AUTHORITY.transition("auto-c", "LAUNCHING", phase="launching_container", cause="t")
+    assert server._recoverable(dashboard_db.get_session("auto-vm")) is False
+    assert server._recoverable(dashboard_db.get_session("auto-c")) is True
+
+
+@pytest.mark.asyncio
+async def test_the_terminal_list_never_ends_a_microvm_session(db, monkeypatch):
+    from tools.dashboard import server
+
+    _vm("auto-vm")
+    monkeypatch.setattr(server, "_list_dashboard_tmux", lambda: [])
+    await server.api_terminals(None)
+    assert _state("auto-vm") == ("ACTIVE", None)
+
+
+# ── events ─────────────────────────────────────────────────────────────────
+
+
+def test_events_walk_the_launch_chips_forward(db):
+    _vm("auto-vm", phase="requesting")
+    steps = [
+        ("vm.state", {"state": "ALLOCATED"}, "preparing_workspace"),
+        ("vm.state", {"state": "PREPARING"}, "preparing_workspace"),
+        ("vm.state", {"state": "BOOTING"}, "launching_container"),
+        ("guest.ready", {"boot_id": "b1", "guest_pub": "x"}, "setup_running"),
+        ("setup.exited", {"code": 0, "log_tail": ""}, "harness_starting"),
+        ("harness.started", {}, "harness_starting"),
+        ("vm.state", {"state": "RUNNING"}, "harness_starting"),
+        # A late or replayed event never moves the chip back.
+        ("vm.state", {"state": "BOOTING"}, "harness_starting"),
+    ]
+    for topic, body, chip in steps:
+        microvm_lifecycle.apply_event(HOST, topic, {"s": "auto-vm", **body})
+        assert _state("auto-vm") == ("LAUNCHING", chip), topic
+
+
+def test_the_screen_poll_owns_active_and_harness_exit_ends_it(db):
+    _vm("auto-vm", phase="harness_starting")
+    microvm_lifecycle.apply_event(HOST, "vm.state", {"s": "auto-vm", "state": "RUNNING"})
+    assert _state("auto-vm")[0] == "LAUNCHING"        # first response makes it ACTIVE
+    STATE_AUTHORITY.set_state("auto-vm", "running")
+    microvm_lifecycle.apply_event(HOST, "guest.ready", {"s": "auto-vm"})
+    assert _state("auto-vm") == ("ACTIVE", None)
+    microvm_lifecycle.apply_event(HOST, "harness.exited", {"s": "auto-vm", "code": 0})
+    assert _state("auto-vm")[0] == "ENDED"
+
+
+def test_a_failed_setup_fails_the_session_with_its_detail(db):
+    _vm("auto-vm", phase="setup_running")
+    microvm_lifecycle.apply_event(HOST, "setup.exited",
+                                  {"s": "auto-vm", "code": 2, "log_tail": "npm ERR! boom"})
+    assert _state("auto-vm") == ("FAILED", "setup_failed")
+    detail = _detail("auto-vm")
+    assert detail["failed_phase"] == "setup_running" and detail["retryable"] is True
+    assert "setup exited 2" in detail["reason"] and "npm ERR! boom" in detail["reason"]
+
+
+def test_a_failed_vm_fails_the_session_with_the_hosts_reason(db):
+    _vm("auto-vm", phase="launching_container")
+    microvm_lifecycle.apply_event(HOST, "vm.state", {"s": "auto-vm", "state": "FAILED",
+                                                     "reason": "kernel panic"})
+    assert _state("auto-vm")[0] == "FAILED"
+    assert _detail("auto-vm")["reason"] == "kernel panic"
+    assert _detail("auto-vm")["failed_phase"] == "launching_container"
+
+
+def test_stop_and_stopped(db):
+    _vm("auto-vm")
+    microvm_lifecycle.apply_event(HOST, "vm.state", {"s": "auto-vm", "state": "STOPPING"})
+    assert _state("auto-vm") == ("STOPPING", None)
+    microvm_lifecycle.apply_event(HOST, "vm.state", {"s": "auto-vm", "state": "STOPPED"})
+    assert _state("auto-vm")[0] == "ENDED"
+
+
+def test_a_host_reports_only_on_its_own_sessions(db):
+    _vm("auto-vm")
+    _container("auto-c")
+    assert not microvm_lifecycle.apply_event(OTHER_HOST, "harness.exited", {"s": "auto-vm"})
+    assert not microvm_lifecycle.apply_event(HOST, "harness.exited", {"s": "auto-c"})
+    assert not microvm_lifecycle.apply_event(HOST, "harness.exited", {"s": "auto-none"})
+    assert _state("auto-vm")[0] == "ACTIVE" and _state("auto-c")[0] == "ACTIVE"
+
+
+def test_a_terminal_session_stays_terminal(db):
+    _vm("auto-vm", phase="setup_running")
+    microvm_lifecycle.apply_event(HOST, "vm.state", {"s": "auto-vm", "state": "FAILED"})
+    microvm_lifecycle.apply_event(HOST, "harness.exited", {"s": "auto-vm"})
+    assert _state("auto-vm")[0] == "FAILED"
+
+
+# ── reconcile on (re)connect ───────────────────────────────────────────────
+
+
+class VmRoute:
+    """The hosts' GET /api/session/{s}/vm, as the transport reaches them."""
+
+    def __init__(self, monkeypatch, answers: dict):
+        self.answers, self.asked = answers, []
+        monkeypatch.setattr(remote_api, "call_json", self._call)
+
+    async def _call(self, target, method, path, body=None, **kw):
+        self.asked.append((target[1], method, path))
+        name = path.split("/")[3]
+        answer = self.answers.get(name)
+        if answer is None:
+            return None, None, {"ok": False, "refusal": "unreachable"}
+        return answer
+
+
+@pytest.mark.asyncio
+async def test_a_reconnect_reconciles_every_live_session_on_that_host(db, monkeypatch):
+    _vm("auto-a", phase="launching_container")
+    _vm("auto-b")
+    _vm("auto-c", phase="setup_running")
+    _vm("auto-gone")
+    _vm("auto-elsewhere", host=OTHER_HOST)
+    _vm("auto-ended")
+    STATE_AUTHORITY.transition("auto-ended", "ENDED", cause="t")
+    route = VmRoute(monkeypatch, {
+        "auto-a": (200, {"vm_state": "RUNNING", "reason": None, "boot_id": "b",
+                         "setup": {"phase": "done", "exit_code": 0, "log_tail": ""}}, {}),
+        "auto-b": (200, {"vm_state": "STOPPED", "reason": None, "boot_id": "b",
+                         "setup": {"phase": "done", "exit_code": 0, "log_tail": ""}}, {}),
+        "auto-c": (200, {"vm_state": "GUEST_READY", "reason": None, "boot_id": "b",
+                         "setup": {"phase": "exited", "exit_code": 1, "log_tail": "bad"}}, {}),
+        "auto-gone": (404, {"error": "no-such-session"}, {}),
+    })
+    await microvm_lifecycle.on_connected(HOST)
+    assert {p.split("/")[3] for _h, _m, p in route.asked} == {
+        "auto-a", "auto-b", "auto-c", "auto-gone"}
+    assert all(h == HOST and m == "GET" and p.endswith("/vm") for h, m, p in route.asked)
+    assert _state("auto-a") == ("LAUNCHING", "harness_starting")
+    assert _state("auto-b")[0] == "ENDED"
+    assert _state("auto-c")[0] == "FAILED" and "bad" in _detail("auto-c")["reason"]
+    assert _state("auto-gone")[0] == "FAILED"
+    assert _detail("auto-gone")["reason"] == "the host has no such session"
+    assert _state("auto-elsewhere")[0] == "ACTIVE"
+
+
+@pytest.mark.asyncio
+async def test_an_unanswered_reconcile_changes_nothing(db, monkeypatch):
+    _vm("auto-a")
+    VmRoute(monkeypatch, {})
+    assert await microvm_lifecycle.reconcile("auto-a") is False
+    assert _state("auto-a") == ("ACTIVE", None)
+
+
+# ── the event stream (RemoteEvents) ────────────────────────────────────────
+
+
+class _Pieces:
+    def __init__(self, chunks):
+        self._chunks = list(chunks)
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        if not self._chunks:
+            raise StopAsyncIteration
+        return self._chunks.pop(0), False
+
+
+@pytest.mark.asyncio
+async def test_the_host_of_a_live_microvm_session_is_streamed(db, monkeypatch):
+    from tools.dashboard import fleet_machines
+    from tools.dashboard import remote_sessions as rs
+
+    _vm("auto-a")
+    _vm("auto-b", host=OTHER_HOST)
+    STATE_AUTHORITY.transition("auto-b", "ENDED", cause="t")
+    _vm("auto-own", host=HOME_PUB)
+    monkeypatch.setattr(fleet_machines, "_context", lambda: (
+        session_presence.LocalMachine(HOME_PUB, "machine-home"), {}, {}, {}))
+    monkeypatch.setattr(session_presence, "read_presence", lambda **kw: [])
+    assert rs.RemoteEvents(MagicMock()).wanted() == {HOST}
+
+
+@pytest.mark.asyncio
+async def test_vm_events_change_the_record_here_and_never_cross_the_bus(db, monkeypatch):
+    import asyncio
+
+    from tools.dashboard import remote_sessions as rs
+
+    _vm("auto-a", phase="launching_container")
+    connected = []
+
+    async def on_connected(host):
+        connected.append(host)
+
+    monkeypatch.setattr(microvm_lifecycle, "on_connected", on_connected)
+    bus = MagicMock()
+    bus.broadcast = AsyncMock()
+    events = rs.RemoteEvents(bus)
+    sse = (b'event: guest.ready\ndata: {"s": "auto-a", "boot_id": "b", "guest_pub": "k"}\n\n'
+           b'event: setup.exited\ndata: {"s": "auto-a", "code": 0, "log_tail": ""}\n\n')
+    await events._stream(HOST, _Pieces([sse]))
+    await asyncio.sleep(0)
+    assert connected == [HOST]
+    assert _state("auto-a") == ("LAUNCHING", "harness_starting")
+    topics = [c.args[0] for c in bus.broadcast.call_args_list]
+    assert not set(topics) & set(microvm_lifecycle.TOPICS)

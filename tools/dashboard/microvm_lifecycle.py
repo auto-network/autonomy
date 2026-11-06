@@ -1,0 +1,203 @@
+"""A microvm session's liveness, from the host service that runs it
+(graph://11b8d0f1-4b0 §2 row 13, §5, §10.1 "Live state"; auto-43u21, D7).
+
+A microvm session has no tmux pane or container on this machine, so no local
+probe can say whether it lives. Its host's event stream says it instead,
+and this module maps those events onto the lifecycle's EXISTING states and
+startup_state chips (§5.2), through the one transition authority
+(``STATE_AUTHORITY``). The events, read by ``remote_sessions.RemoteEvents``
+on the host's ``GET /api/events`` stream:
+
+* ``vm.state {s, state, reason, boot_id}``
+* ``guest.ready {s, boot_id, guest_pub}``
+* ``setup.exited {s, code, log_tail}``
+* ``harness.started {s}``
+* ``harness.exited {s, code}``
+
+Whenever that stream (re)connects, each live microvm session on the host is
+reconciled with ``GET /api/session/{s}/vm`` (``{vm_state, reason, boot_id,
+setup: {phase, exit_code, log_tail}}``), so nothing missed while it was down
+is lost. A launch chip only moves forward; the screen poll's chips
+(confirming_trust onward) and ACTIVE stay the dashboard's own.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+
+logger = logging.getLogger(__name__)
+
+#: The event topics this module owns; RemoteEvents hands them here and never
+#: republishes them.
+TOPICS = ("vm.state", "guest.ready", "setup.exited", "harness.started", "harness.exited")
+
+#: The launch chips in the order a launch passes them (§5.2). An event may
+#: only move a LAUNCHING row forward along this list.
+LAUNCH_ORDER = ("requesting", "preparing_workspace", "building_image",
+                "launching_container", "setup_running", "harness_starting",
+                "confirming_trust", "composer_ready", "awaiting_first_response")
+
+#: The host's VM states (§5.1) that are launch progress, and their chip.
+_VM_CHIP = {
+    "ALLOCATED": "preparing_workspace",
+    "PREPARING": "preparing_workspace",
+    "BOOTING": "launching_container",
+    "GUEST_READY": "setup_running",
+    "RUNNING": "harness_starting",
+}
+_LIVE = ("LAUNCHING", "ACTIVE", "STOPPING")
+
+
+def _authority():
+    from tools.dashboard.session_lifecycle_worker import STATE_AUTHORITY
+
+    return STATE_AUTHORITY
+
+
+def _row(name: str) -> dict | None:
+    from tools.dashboard.dao import dashboard_db
+
+    return dashboard_db.get_session(name)
+
+
+def _owned(host: str, name) -> dict | None:
+    """*name*'s row, when it is a microvm session that *host* runs: a host
+    reports only on its own sessions."""
+    from tools.dashboard.dao import dashboard_db
+
+    if not isinstance(name, str) or not name:
+        return None
+    row = _row(name)
+    if row is None or row.get("backend") != dashboard_db.BACKEND_MICROVM:
+        return None
+    return row if row.get("host_machine_pub") == host else None
+
+
+def _rank(chip) -> int:
+    return LAUNCH_ORDER.index(chip) if chip in LAUNCH_ORDER else -1
+
+
+def _advance(row: dict, chip: str, cause: str) -> bool:
+    """Move a LAUNCHING row forward to *chip*; never back, never out of
+    LAUNCHING (ACTIVE is the dashboard's: the first response)."""
+    if row.get("state") != "LAUNCHING":
+        return False
+    if _rank(row.get("startup_state") or "requesting") >= _rank(chip):
+        return False
+    return _authority().transition(row["tmux_name"], "LAUNCHING", phase=chip, cause=cause)
+
+
+def _end(row: dict, cause: str, reason: str) -> bool:
+    if row.get("state") not in _LIVE:
+        return False
+    return _authority().transition(row["tmux_name"], "ENDED", cause=cause, reason=reason)
+
+
+def _fail(row: dict, cause: str, reason: str, phase: str | None = None) -> bool:
+    if row.get("state") not in _LIVE:
+        return False
+    return _authority().transition(
+        row["tmux_name"], "FAILED", cause=cause, reason=reason,
+        failed_phase=phase or row.get("startup_state") or row.get("state") or "",
+        retryable=True)
+
+
+def _stopping(row: dict, cause: str) -> bool:
+    if row.get("state") not in ("LAUNCHING", "ACTIVE"):
+        return False
+    return _authority().transition(row["tmux_name"], "STOPPING", phase="stopping",
+                                   cause=cause)
+
+
+def _apply_vm_state(row: dict, vm_state, reason, cause: str) -> bool:
+    vm_state = str(vm_state or "").upper()
+    if vm_state in _VM_CHIP:
+        return _advance(row, _VM_CHIP[vm_state], cause)
+    if vm_state == "STOPPING":
+        return _stopping(row, cause)
+    if vm_state in ("STOPPED", "DESTROYED"):
+        return _end(row, cause, reason or f"VM {vm_state.lower()}")
+    if vm_state == "FAILED":
+        return _fail(row, cause, reason or "the host reported the VM failed")
+    return False
+
+
+def _setup_exited(row: dict, code, log_tail, cause: str) -> bool:
+    if code is None:
+        return False
+    if int(code) == 0:
+        return _advance(row, "harness_starting", cause)
+    detail = f"setup exited {code}"
+    if log_tail:
+        detail += f": {str(log_tail)[-1000:]}"
+    return _fail(row, cause, detail, phase="setup_running")
+
+
+def apply_event(host: str, topic: str, data: dict) -> bool:
+    """Map one host event onto the session's lifecycle. Returns True when
+    the row changed. Runs in a thread (it writes the database)."""
+    if topic not in TOPICS or not isinstance(data, dict):
+        return False
+    row = _owned(host, data.get("s"))
+    if row is None:
+        return False
+    cause = f"host:{topic}"
+    if topic == "vm.state":
+        return _apply_vm_state(row, data.get("state"), data.get("reason"), cause)
+    if topic == "guest.ready":
+        return _advance(row, "setup_running", cause)
+    if topic == "setup.exited":
+        return _setup_exited(row, data.get("code"), data.get("log_tail"), cause)
+    if topic == "harness.started":
+        return _advance(row, "harness_starting", cause)
+    # harness.exited
+    return _end(row, cause, f"harness exited {data.get('code')}")
+
+
+async def on_event(host: str, topic: str, data: dict) -> bool:
+    return await asyncio.to_thread(apply_event, host, topic, data)
+
+
+def apply_vm(row: dict, status: int | None, vm) -> bool:
+    """Reconcile *row* with its host's ``GET /api/session/{s}/vm`` answer:
+    *status* None (no answer) changes nothing; 404 means the host has no
+    such session, so a live row fails with that reason."""
+    if status is None:
+        return False
+    cause = "host:reconcile"
+    if status == 404:
+        return _fail(row, cause, "the host has no such session")
+    if status != 200 or not isinstance(vm, dict):
+        return False
+    changed = _apply_vm_state(row, vm.get("vm_state"), vm.get("reason"), cause)
+    setup = vm.get("setup") if isinstance(vm.get("setup"), dict) else {}
+    fresh = _row(row["tmux_name"]) or row
+    return _setup_exited(fresh, setup.get("exit_code"), setup.get("log_tail"), cause) or changed
+
+
+async def reconcile(name: str) -> bool:
+    """Ask *name*'s host for its VM and reconcile the row with the answer."""
+    from tools.dashboard import remote_api
+
+    row = await asyncio.to_thread(_row, name)
+    host = (row or {}).get("host_machine_pub")
+    if row is None or row.get("backend") != "microvm" or not host \
+            or row.get("state") not in _LIVE:
+        return False
+    status, data, _record = await remote_api.call_json(
+        (remote_api.FLEET, host), "GET", f"/api/session/{name}/vm")
+    return await asyncio.to_thread(apply_vm, row, status, data)
+
+
+async def on_connected(host: str) -> None:
+    """*host*'s event stream (re)connected: reconcile every live microvm
+    session it runs, for whatever happened while the stream was down."""
+    from tools.dashboard.dao import dashboard_db
+
+    names = await asyncio.to_thread(dashboard_db.live_microvm_sessions, host)
+    for name in names:
+        try:
+            await reconcile(name)
+        except Exception:
+            logger.warning("microvm lifecycle: reconcile of %s failed", name, exc_info=True)
