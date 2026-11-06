@@ -1,0 +1,132 @@
+"""The workspace's repository reaches a microvm session as a git bundle in
+its launch tar (graph://11b8d0f1-4b0 §10.4; auto-s99lk, E1).
+
+Home bundles the managed clone's integration base -- what a container
+session's worktree would start from -- and the guest clones that bundle
+onto the session disk and checks out its session branch. The test plays
+the guest with plain git on the tar Home produced.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import subprocess
+import tarfile
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from tools.dashboard import microvm_launch_repo
+
+
+def _git(cwd: Path, *args: str) -> str:
+    return subprocess.run(["git", "-C", str(cwd), *args], check=True, capture_output=True,
+                          text=True).stdout.strip()
+
+
+@pytest.fixture
+def clone(tmp_path):
+    """A managed clone: master with history, and a remote-tracking
+    origin/master behind it, as after a fetch of unpushed local work."""
+    repo = tmp_path / "autonomy.git"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "master")
+    _git(repo, "config", "user.email", "t@example.com")
+    _git(repo, "config", "user.name", "t")
+    for i in range(3):
+        (repo / "file.txt").write_text(f"v{i}\n")
+        _git(repo, "add", "file.txt")
+        _git(repo, "commit", "-q", "-m", f"commit {i}")
+    _git(repo, "branch", "side")
+    (repo / "side.txt").write_text("not on the base\n")
+    _git(repo, "checkout", "-q", "side")
+    _git(repo, "add", "side.txt")
+    _git(repo, "commit", "-q", "-m", "side work")
+    _git(repo, "checkout", "-q", "master")
+    return repo
+
+
+@pytest.fixture
+def workspace(monkeypatch, clone):
+    from agents import workspace_manager, workspace_settings
+
+    repos = (SimpleNamespace(url="git@github-autonomy:auto-network/autonomy.git",
+                             mount="/workspace/repo", writable=True),)
+    ws = SimpleNamespace(repos=repos, graph_project="autonomy")
+    asked = []
+    monkeypatch.setattr(workspace_settings, "get_workspace",
+                        lambda wid, org=None: asked.append((wid, org)) or ws)
+    fetched = []
+    monkeypatch.setattr(workspace_manager, "ensure_managed_clone",
+                        lambda url, org=None, **kw: fetched.append((url, org)) or clone)
+    return SimpleNamespace(asked=asked, fetched=fetched)
+
+
+def _launch_tar(project="autonomy-developer", session="auto-vm-1"):
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tar:
+        manifest = microvm_launch_repo.add_base_bundle(tar, project, session=session,
+                                                       org="autonomy")
+    buf.seek(0)
+    return manifest, buf
+
+
+def test_the_base_branch_is_bundled_from_the_refreshed_managed_clone(workspace, clone):
+    manifest, buf = _launch_tar()
+    assert workspace.asked == [("autonomy-developer", "autonomy")]
+    assert workspace.fetched == [("git@github-autonomy:auto-network/autonomy.git", "autonomy")]
+    [repo] = manifest["repos"]
+    assert repo["mount"] == "/workspace/repo" and repo["writable"] is True
+    assert repo["session_branch"] == "session/auto-vm-1"
+    assert repo["base_commit"] == _git(clone, "rev-parse", "master")
+    assert repo["ref"] == "refs/heads/master"
+    with tarfile.open(fileobj=buf) as tar:
+        assert tar.getnames() == [repo["path"]] == ["repos/autonomy.bundle"]
+        data = tar.extractfile(repo["path"]).read()
+    assert hashlib.sha256(data).hexdigest() == repo["sha256"]
+    assert len(data) == repo["size"]
+
+
+def test_the_guest_gets_a_working_checkout_on_its_session_branch(workspace, clone, tmp_path):
+    manifest, buf = _launch_tar()
+    [repo] = manifest["repos"]
+    bundle = tmp_path / "launch" / "autonomy.bundle"
+    bundle.parent.mkdir()
+    with tarfile.open(fileobj=buf) as tar:
+        bundle.write_bytes(tar.extractfile(repo["path"]).read())
+    checkout = tmp_path / "session-disk" / "repo"
+    # What the guest does with the manifest entry.
+    subprocess.run(["git", "clone", "-q", "--no-checkout", str(bundle), str(checkout)],
+                   check=True)
+    _git(checkout, "checkout", "-q", "-b", repo["session_branch"], repo["base_commit"])
+    assert _git(checkout, "rev-parse", "--abbrev-ref", "HEAD") == "session/auto-vm-1"
+    assert _git(checkout, "rev-parse", "HEAD") == repo["base_commit"]
+    assert (checkout / "file.txt").read_text() == "v2\n"
+    assert not (checkout / "side.txt").exists()          # only the base
+    assert _git(checkout, "rev-list", "--count", "HEAD") == "3"      # with its history
+    assert _git(checkout, "status", "--porcelain") == ""
+
+
+def test_a_read_only_repository_has_no_session_branch(workspace, monkeypatch, clone):
+    from agents import workspace_settings
+
+    ro = SimpleNamespace(repos=(SimpleNamespace(url="git@github.com:o/docs.git",
+                                                mount="/workspace/docs", writable=False),),
+                         graph_project=None)
+    monkeypatch.setattr(workspace_settings, "get_workspace", lambda wid, org=None: ro)
+    manifest, _buf = _launch_tar()
+    [repo] = manifest["repos"]
+    assert repo["session_branch"] is None and repo["path"] == "repos/docs.bundle"
+
+
+def test_an_unreadable_clone_is_a_bundle_error(workspace, monkeypatch, tmp_path):
+    from agents import workspace_manager
+
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    _git(empty, "init", "-q")
+    monkeypatch.setattr(workspace_manager, "ensure_managed_clone", lambda url, **kw: empty)
+    with pytest.raises(microvm_launch_repo.RepoBundleError):
+        _launch_tar()
