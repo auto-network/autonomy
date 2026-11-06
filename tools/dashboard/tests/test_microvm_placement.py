@@ -1,0 +1,264 @@
+"""Placement of a microvm launch among the Firecracker hosts
+(graph://11b8d0f1-4b0 §6.3, §7 row 1, §10.2; auto-4htph, D2 server half).
+
+The member picks a machine type, never a host. Placement keeps the hosts
+whose live status admits it, tries them round-robin, the next on a refusal;
+when none takes it, the launch is refused with every host's refusal and
+check, and the row the attempts wrote is FAILED (P7).
+
+launch_on_host (lane 2, tools/dashboard/microvm_launch.py) is played by a
+fake that records each attempt and writes the session row first, as the
+real one does.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import sys
+import types
+
+import pytest
+
+from tools.dashboard import fleet_machines, microvm_placement, session_presence
+from tools.dashboard.dao import dashboard_db
+from tools.dashboard.session_lifecycle_worker import STATE_AUTHORITY
+
+HOME = "a0" * 32
+SJC2 = "b2" * 32
+H3 = "c3" * 32
+H4 = "c4" * 32
+SMALL = {"vcpu": 16, "mem_mib": 16384}
+LARGE = {"vcpu": 32, "mem_mib": 32768}
+TYPES = [SMALL, LARGE]
+
+
+def _fc(admits_small=True, admits_large=True, check="memory"):
+    return {"machine_types": TYPES,
+            "admits": [{**SMALL, "ok": admits_small, "check": None if admits_small else check},
+                       {**LARGE, "ok": admits_large, "check": None if admits_large else check}],
+            "usage": {}}
+
+
+def _targets(h3=None, h4=None):
+    return [
+        {"machine_pub": HOME, "label": "Home", "local": True, "reachable": True},
+        {"machine_pub": SJC2, "label": "SJC-2", "local": False, "reachable": True},
+        {"machine_pub": H3, "label": "SJC-3", "local": False, "reachable": True,
+         "firecracker": h3 or _fc()},
+        {"machine_pub": H4, "label": "SJC-4", "local": False, "reachable": True,
+         "firecracker": h4 or _fc(admits_large=False)},
+    ]
+
+
+class Hosts:
+    """launch_on_host, scripted per host: an answer, or accept (202)."""
+
+    def __init__(self, monkeypatch, answers: dict | None = None):
+        self.answers = answers or {}
+        self.attempts: list[dict] = []
+        module = types.ModuleType("tools.dashboard.microvm_launch")
+        module.launch_on_host = self.launch_on_host
+        monkeypatch.setitem(sys.modules, "tools.dashboard.microvm_launch", module)
+        import tools.dashboard as pkg
+        monkeypatch.setattr(pkg, "microvm_launch", module, raising=False)
+
+    async def launch_on_host(self, request, launch, host, size):
+        self.attempts.append({"host": host, **launch, "size": size})
+        if dashboard_db.get_session(launch["session"]) is None:
+            dashboard_db.insert_session(tmux_name=launch["session"], session_type="container",
+                                        project=launch["project"], state="LAUNCHING")
+        dashboard_db.set_session_placement(launch["session"], backend="microvm",
+                                           host_machine_pub=host, grant_id=f"g-{host[:4]}")
+        answer = self.answers.get(host)
+        if answer is None:
+            return 202, {"tmux_name": launch["session"], "vm_state": "ALLOCATED"}, {"ok": True}
+        return answer
+
+
+@pytest.fixture
+def db(tmp_path, monkeypatch):
+    if dashboard_db._conn is not None:
+        dashboard_db._conn.close()
+    dashboard_db._conn = None
+    dashboard_db.init_db(tmp_path / "dashboard.db")
+    monkeypatch.setattr(STATE_AUTHORITY, "_on_transition", None)
+    monkeypatch.setattr(session_presence, "local_machine",
+                        lambda: session_presence.LocalMachine(HOME, "machine-home"))
+    monkeypatch.setattr(microvm_placement, "_next", {})
+    forgot = []
+    monkeypatch.setattr(fleet_machines, "forget", lambda pub: forgot.append(pub))
+    yield forgot
+    if dashboard_db._conn is not None:
+        dashboard_db._conn.close()
+    dashboard_db._conn = None
+
+
+def _status(monkeypatch, targets):
+    async def launch_targets():
+        return targets
+    monkeypatch.setattr(fleet_machines, "launch_targets", launch_targets)
+
+
+def _place(size, **launch):
+    return asyncio.run(microvm_placement.place(None, {"project": "autonomy-developer", **launch},
+                                               size))
+
+
+def _at_capacity(check="memory", **measured):
+    return 409, {"error": f"short of {check}", "refusal": "host-at-capacity", "check": check,
+                 **measured}, {"ok": True}
+
+
+def test_a_launch_lands_on_a_host_that_admits_its_type(db, monkeypatch):
+    _status(monkeypatch, _targets())
+    hosts = Hosts(monkeypatch)
+    status, body = _place(LARGE)
+    assert status == 202
+    assert [a["host"] for a in hosts.attempts] == [H3]      # SJC-4 does not admit 32/32
+    assert body["machine_pub"] == H3 and body["backend"] == "microvm"
+    assert body["tmux_name"] == hosts.attempts[0]["session"]
+    assert dashboard_db.get_session(body["tmux_name"])["state"] == "LAUNCHING"
+
+
+def test_launches_go_round_robin_among_admitting_hosts(db, monkeypatch):
+    _status(monkeypatch, _targets())
+    hosts = Hosts(monkeypatch)
+    for _ in range(3):
+        _place(SMALL)
+    assert [a["host"] for a in hosts.attempts] == [H3, H4, H3]
+
+
+def test_a_refusal_moves_to_the_next_host_with_the_same_session(db, monkeypatch):
+    forgot = db
+    _status(monkeypatch, _targets(h4=_fc()))
+    hosts = Hosts(monkeypatch, {H3: _at_capacity("memory", mem_available_min_15m_mib=14400)})
+    status, body = _place(LARGE)
+    assert status == 202 and body["machine_pub"] == H4
+    first, second = hosts.attempts
+    assert (first["host"], second["host"]) == (H3, H4)
+    assert first["session"] == second["session"]
+    assert first["operation_id"] != second["operation_id"]      # one per host
+    assert forgot == [H3]
+
+
+def test_no_host_with_room_bounces_with_every_refusal_and_fails_the_row(db, monkeypatch):
+    _status(monkeypatch, _targets())
+    hosts = Hosts(monkeypatch, {H3: _at_capacity("cpu", load_15m=70.2, threads=64)})
+    status, body = _place(LARGE, harness="claude")
+    assert status == 409 and body["refusal"] == "no-host-has-room"
+    assert body["size"] == LARGE
+    assert [a["host"] for a in hosts.attempts] == [H3]
+    by_host = {r["machine_pub"]: r for r in body["refusals"]}
+    assert set(by_host) == {H3, H4}
+    assert by_host[H3]["check"] == "cpu" and by_host[H3]["refusal"] == "host-at-capacity"
+    assert by_host[H3]["measured"] == {"load_15m": 70.2, "threads": 64}
+    assert by_host[H4]["check"] == "memory"                 # from its status, no attempt
+    assert {r["label"] for r in body["refusals"]} == {"SJC-3", "SJC-4"}
+    row = dashboard_db.get_session(body["tmux_name"])
+    assert row["state"] == "FAILED"
+    assert json.loads(row["lifecycle_detail"])["reason"] == \
+        "no Firecracker host has room for 32 vCPU / 32 GB"
+
+
+def test_an_unreachable_host_is_a_refusal_and_the_next_is_tried(db, monkeypatch):
+    _status(monkeypatch, _targets(h4=_fc()))
+    hosts = Hosts(monkeypatch, {H3: (None, None, {"ok": False, "refusal": "unreachable",
+                                                  "detail": "no route"})})
+    status, body = _place(SMALL)
+    assert status == 202 and [a["host"] for a in hosts.attempts] == [H3, H4]
+
+
+def test_when_status_admits_nowhere_nothing_is_attempted(db, monkeypatch):
+    _status(monkeypatch, _targets(h3=_fc(admits_large=False, check="disk")))
+    hosts = Hosts(monkeypatch)
+    status, body = _place(LARGE)
+    assert status == 409 and body["refusal"] == "no-host-has-room"
+    assert hosts.attempts == [] and body["tmux_name"] is None
+    assert {r["check"] for r in body["refusals"]} == {"disk", "memory"}
+
+
+def test_a_refusal_made_before_any_host_stops_placement(db, monkeypatch):
+    _status(monkeypatch, _targets(h4=_fc()))
+    hosts = Hosts(monkeypatch, {H3: (409, {"error": "clone unreadable",
+                                           "refusal": "repo-bundle-refused", "at": "local"},
+                                     {"v": 1, "ok": True})})
+    status, body = _place(SMALL)
+    assert status == 409 and body["refusal"] == "repo-bundle-refused"
+    assert [a["host"] for a in hosts.attempts] == [H3]
+    assert dashboard_db.get_session(body["tmux_name"])["state"] == "FAILED"
+
+
+def test_no_firecracker_host_and_an_unknown_type(db, monkeypatch):
+    _status(monkeypatch, _targets()[:2])
+    assert _place(SMALL)[1]["refusal"] == "no-firecracker-host"
+    _status(monkeypatch, _targets())
+    status, body = _place({"vcpu": 8, "mem_mib": 8192})
+    assert status == 400 and body["refusal"] == "unknown-machine-type"
+
+
+def test_a_firecracker_hosts_status_reaches_the_chooser(monkeypatch):
+    from types import SimpleNamespace
+
+    from tools.dashboard import machine_resources
+
+    monkeypatch.setattr(fleet_machines, "_context", lambda: (
+        SimpleNamespace(machine_pub=HOME), {HOME: "m-home", H3: "m-3"},
+        {"m-home": "Home", "m-3": "SJC-3"}, {}))
+    monkeypatch.setattr(dashboard_db, "get_live_sessions", lambda: [])
+    monkeypatch.setattr(machine_resources, "sample", lambda: {})
+
+    async def ask(pub, **kw):
+        return {"ok": True, "result": {"live_sessions": 0, "resources": {},
+                                       "firecracker": _fc()}}
+
+    monkeypatch.setattr(fleet_machines, "_ask", ask)
+    targets = asyncio.run(fleet_machines.launch_targets())
+    assert targets[1]["firecracker"]["machine_types"] == TYPES
+    assert "firecracker" not in targets[0]
+
+
+# ── the route ──────────────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def operator(monkeypatch):
+    from tools.dashboard import api_auth
+
+    monkeypatch.setattr(api_auth, "require_global_api_authority", lambda request: None)
+
+
+def _create(app, body):
+    from tools.dashboard.tests import remote_loopback
+
+    status, _h, out = asyncio.run(remote_loopback.http(app, "POST", "/api/session/create",
+                                                       body=body))
+    return status, json.loads(out)
+
+
+def test_the_create_route_places_a_microvm_launch(test_app, operator, monkeypatch):
+    seen = []
+
+    async def place(request, launch, size):
+        seen.append((launch, size))
+        return 202, {"tmux_name": "auto-x", "backend": "microvm"}
+
+    monkeypatch.setattr(microvm_placement, "place", place)
+    status, body = _create(test_app, {"project": "autonomy-developer", "backend": "microvm",
+                                      "size": LARGE, "harness": "claude"})
+    assert status == 202 and body["tmux_name"] == "auto-x"
+    assert seen == [({"project": "autonomy-developer", "harness": "claude"}, LARGE)]
+
+
+@pytest.mark.parametrize("body", [
+    {"project": "p", "backend": "microvm"},
+    {"project": "p", "backend": "microvm", "size": {"vcpu": "16", "mem_mib": 16384}},
+    {"backend": "microvm", "size": SMALL},
+    {"project": "p", "backend": "microvm", "size": SMALL, "machine": "SJC-3"},
+])
+def test_the_create_route_refuses_a_malformed_microvm_launch(test_app, operator, monkeypatch,
+                                                             body):
+    monkeypatch.setattr(microvm_placement, "place",
+                        lambda *a: pytest.fail("placed a malformed launch"))
+    status, _body = _create(test_app, body)
+    assert status == 400

@@ -11496,10 +11496,39 @@ async def api_session_create(request):
                  if hasattr(request, "state") else None)
     if principal is not None and principal.kind == api_auth.ApiPrincipalKind.ORG_SESSION:
         return await _session_caller_create(request, body, principal)
+    if body.get("backend") == dashboard_db.BACKEND_MICROVM:
+        return await _create_microvm_session(request, body)
     machine = body.get("machine")
     if machine:
         return await _create_remote_session(request, body)
     return await _create_session_from_body(body, request)
+
+
+async def _create_microvm_session(request, body: dict):
+    """The ``backend: "microvm"`` branch of api_session_create (auto-4htph):
+    the member chose a machine type (``size``), never a host; placement
+    tries the Firecracker hosts that admit it (microvm_placement). A launch
+    no host takes answers 409 with each host's refusal, for the selection
+    window to refresh from."""
+    from tools.dashboard import microvm_placement
+
+    refused = api_auth.require_global_api_authority(request)
+    if refused is not None:
+        return refused
+    size = body.get("size")
+    if body.get("machine"):
+        return JSONResponse({"error": "a microvm launch names a machine type, never a host"},
+                            status_code=400)
+    if not body.get("project") or not isinstance(size, dict) or not all(
+            isinstance(size.get(k), int) and not isinstance(size.get(k), bool)
+            for k in ("vcpu", "mem_mib")):
+        return JSONResponse({"error": "a microvm launch needs project and "
+                                      "size {vcpu, mem_mib}"}, status_code=400)
+    launch = {k: body.get(k) for k in ("project", "harness", "model", "account", "primer",
+                                       "primer_text") if body.get(k) is not None}
+    status, payload = await microvm_placement.place(
+        request, launch, {"vcpu": size["vcpu"], "mem_mib": size["mem_mib"]})
+    return JSONResponse(payload, status_code=status)
 
 
 async def _create_remote_session(request, body: dict):

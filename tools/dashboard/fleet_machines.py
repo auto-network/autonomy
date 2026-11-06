@@ -77,6 +77,12 @@ async def _ask(pub: str, *, now=None) -> dict:
             future.exception()  # mark retrieved
 
 
+def forget(pub: str) -> None:
+    """Drop *pub*'s cached status: it just refused, and the next read must
+    ask it again rather than repeat what it said before."""
+    _cache.pop((pub, "status"), None)
+
+
 def machine_state(reply: dict) -> dict:
     """How a machine that did not answer reads: unreachable, or reachable but
     without remote sessions enabled (a missing capability or grant)."""
@@ -131,10 +137,15 @@ async def launch_targets() -> list[dict]:
             return {**base, **machine_state(reply), "refusal": reply.get("refusal"),
                     "unreachable_since": last.get(pub)}
         result = reply.get("result") or {}
-        return {**base, "reachable": True, "state": "reachable",
-                "unreachable_since": None,
-                "live_sessions": result.get("live_sessions", result.get("active")),
-                **(result.get("resources") or {})}
+        target = {**base, "reachable": True, "state": "reachable",
+                  "unreachable_since": None,
+                  "live_sessions": result.get("live_sessions", result.get("active")),
+                  **(result.get("resources") or {})}
+        if isinstance(result.get("firecracker"), dict):
+            # A Firecracker host: its machine types and what it admits now
+            # (graph://11b8d0f1-4b0 §10.2), for placement (microvm_placement).
+            target["firecracker"] = result["firecracker"]
+        return target
 
     targets.extend(await asyncio.gather(*(ask(pub) for pub in others)))
     return targets
