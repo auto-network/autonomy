@@ -8,6 +8,7 @@ import contextlib
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -61,6 +62,7 @@ class FakeCopies:
         self.delta_bytes = 1_000
         self.manifest = M2
         self.unchanged = False
+        self.candidate_base = "same"    # "same": the placed base; else this manifest
 
     def paths(self, org, folder_id, session):
         return copy_paths(org, folder_id, session, root=self.root)
@@ -96,10 +98,13 @@ class FakeCandidates:
             self.code = code
 
     def __init__(self, copies, log):
-        self.copies, self.log, self.refuse = copies, log, None
+        self.copies, self.log, self.refuse, self.refuse_at = copies, log, None, None
+        self._base = None
+
 
     def place_base(self, commit_dir, indexes, base, generation):
         self.log.append(("place_base", base, generation))
+        self._base = base               # the candidate is built on the placed base
 
     def clear(self, commit_dir):
         self.log.append(("clear",))
@@ -114,18 +119,23 @@ class FakeCandidates:
         self.log.append(("stage",))
         return Path(staging_root)
 
-    def size_limit(self, path):
-        return 10**12
+    def inspect(self, taken, indexes):
+        self.log.append(("inspect",))
+        if self.refuse_at == "inspect":
+            raise self.CandidateRefused(self.refuse, "refused")
+        c = self.copies
+        changed = [] if c.unchanged else ["graph.db"]
+        return SimpleNamespace(base=c.candidate_base if c.candidate_base != "same" else self._base,
+                               head=c.manifest, size=c.delta_bytes, sha256="d" * 64,
+                               changed=changed, deleted=[], folder_bytes=4_000)
 
-    def process(self, taken, staging, *, current, indexes, out, limit_bytes):
+    def process(self, taken, staging, *, current, indexes, out, expect):
         self.log.append(("process", current))
-        if self.refuse:
+        if self.refuse_at == "process":
             raise self.CandidateRefused(self.refuse, "refused")
         Path(out).write_bytes(b"delta")
-        c = self.copies
-        if c.unchanged:
-            return SnapshotResult(current or M1, str(out), "d" * 64, 0, 10, [], [])
-        return SnapshotResult(c.manifest, str(out), "d" * 64, c.delta_bytes, 5_000, ["graph.db"], [])
+        return SnapshotResult(expect.head, str(out), expect.sha256, expect.size, 5_000,
+                              list(expect.changed), [])
 
 
 class FakeService:
@@ -373,12 +383,16 @@ async def test_prepare_shows_the_cost_and_confirm_writes_the_head_and_keeps_the_
     prepared = await _prepare(env, ORG, FID, SESSION)
     assert prepared["state"] == "prepared" and prepared["commit_bytes"] == 1_000
     assert prepared["approval_required"] is False
-    # Frozen for the session's build, thawed when it hands over, then rebuilt.
+    # Frozen for the session's build, thawed when it hands over, inspected:
+    # nothing is applied until it is confirmed.
     assert env.log.index(("freeze",)) < env.log.index(("thaw",)) \
-        < env.log.index(("take",)) < env.log.index(("stage",)) < env.log.index(("process", None))
+        < env.log.index(("take",)) < env.log.index(("inspect",))
+    assert ("stage",) not in env.log and ("process", None) not in env.log
     assert ("place_base", None, 0) in env.log                     # at grant
     done = await env.host.confirm(ORG, FID, SESSION, prepared["commit_id"])
     assert done["state"] == "committed" and done["generation"] == 1
+    assert env.log.index(("stage",)) < env.log.index(("process", None)) \
+        < env.log.index(("adopt", None, M2))
     # The delta is handed to the folder service before the head names it.
     assert env.log.index(("adopt", None, M2)) < env.log.index(("head", 1, M2))
     assert env.heads[FID]["delta_bytes"] == 1_000 and env.heads[FID]["folder_bytes"] == 5_000
@@ -390,9 +404,9 @@ async def test_prepare_shows_the_cost_and_confirm_writes_the_head_and_keeps_the_
     # The next commit is made against the new generation.
     env.copies.manifest = M3
     second = await _prepare(env, ORG, FID, SESSION)
-    assert ("process", M2) in env.log
     assert ("place_base", M2, 1) in env.log                       # the next base, after keep
     assert (await env.host.confirm(ORG, FID, SESSION, second["commit_id"]))["generation"] == 2
+    assert ("process", M2) in env.log
 
 
 @pytest.mark.asyncio
@@ -527,10 +541,10 @@ async def test_begin_freezes_and_says_where_the_session_builds(env):
 @pytest.mark.asyncio
 async def test_a_refused_candidate_is_reported_with_its_code_and_nothing_is_prepared(env):
     await _held(env)
-    env.candidates.refuse = "not_on_current_version"
+    env.candidates.refuse, env.candidates.refuse_at = "bad_candidate", "inspect"
     with pytest.raises(FolderLeaseError) as refused:
         await _prepare(env, ORG, FID, SESSION)
-    assert refused.value.code == "not_on_current_version" and refused.value.status == 422
+    assert refused.value.code == "bad_candidate" and refused.value.status == 422
     assert env.host.status(ORG, FID, SESSION).get("commit") is None
     assert ("thaw",) in env.log                     # the copy is writable again
 
@@ -552,3 +566,40 @@ async def test_the_commit_directory_is_cleared_when_the_copy_goes(env):
     await _held(env)
     await env.host.release(ORG, FID, SESSION)
     assert ("clear",) in env.log
+
+
+@pytest.mark.asyncio
+async def test_a_candidate_on_another_base_is_refused_at_hand_over(env):
+    await _held(env)
+    env.copies.candidate_base = M3
+    with pytest.raises(FolderLeaseError) as refused:
+        await _prepare(env, ORG, FID, SESSION)
+    assert refused.value.code == "not_on_current_version"
+    assert ("stage",) not in env.log
+
+
+@pytest.mark.asyncio
+async def test_over_the_limit_nothing_is_processed_until_approved(env):
+    await _held(env)
+    env.copies.delta_bytes = COMMIT_APPROVAL_BYTES + 1
+    prepared = await _prepare(env, ORG, FID, SESSION)
+    assert prepared["commit_bytes"] == COMMIT_APPROVAL_BYTES + 1     # the candidate's size
+    await env.host.confirm(ORG, FID, SESSION, prepared["commit_id"], principal="p", wait_s=0.05)
+    assert ("stage",) not in env.log and ("process", None) not in env.log
+    env.approvals.outcome = "granted"
+    done = await env.host.commit_status(ORG, FID, SESSION, prepared["commit_id"], wait_s=1)
+    assert done["state"] == "committed"
+    assert ("process", None) in env.log
+
+
+@pytest.mark.asyncio
+async def test_a_host_delta_that_does_not_match_the_candidate_refuses_the_commit(env):
+    await _held(env)
+    env.candidates.refuse, env.candidates.refuse_at = "candidate_mismatch", "process"
+    prepared = await _prepare(env, ORG, FID, SESSION)
+    with pytest.raises(FolderLeaseError) as refused:
+        await env.host.confirm(ORG, FID, SESSION, prepared["commit_id"])
+    assert refused.value.code == "candidate_mismatch"
+    assert FID not in env.heads
+    status = env.host.status(ORG, FID, SESSION)
+    assert status["state"] == "held" and "commit" not in status

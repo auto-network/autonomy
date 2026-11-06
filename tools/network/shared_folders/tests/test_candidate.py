@@ -58,10 +58,16 @@ def test_the_host_rebuilds_the_writers_version_and_ships_its_own_delta(machine):
     built, taken, staging = _hand_over(m)
     assert built["base"] == m["base"] and sorted(built["changed"]) == ["graph.db", "new.txt", "notes.txt"]
     assert not (m["commit_dir"] / cand.CANDIDATE_NAME).exists()          # taken out
+    info = cand.inspect(taken, m["indexes"])
+    assert info.base == m["base"] and info.size == taken.stat().st_size
+    assert info.changed == ["graph.db", "new.txt", "notes.txt"] and info.deleted == []
     out = m["root"] / "host" / "host.delta"
     result = cand.process(taken, staging, current=m["base"], indexes=m["indexes"],
-                          out=out, limit_bytes=10**12)
+                          out=out, expect=info)
     assert not staging.exists()
+    # The host's delta IS the candidate: same manifest, same bytes.
+    assert result.manifest_sha256 == info.head
+    assert out.read_bytes() == taken.read_bytes()
     # The recomputed manifest is the writer's version, byte for byte.
     expected = folderkit.index_folder(m["writer"], folderkit.IndexStore(m["root"] / "check"))
     assert result.manifest_sha256 == expected
@@ -74,29 +80,57 @@ def test_the_host_rebuilds_the_writers_version_and_ships_its_own_delta(machine):
     assert (m["current"] / "new.txt").read_text() == "added\n"
 
 
+def test_inspecting_applies_nothing_and_reports_the_candidates_base(machine):
+    m = machine
+    _edit(m["writer"])
+    _built, taken, staging = _hand_over(m)
+    before = sorted(p.name for p in staging.rglob("*"))
+    info = cand.inspect(taken, m["indexes"])
+    assert info.base == m["base"]
+    assert sorted(p.name for p in staging.rglob("*")) == before        # nothing applied
+    assert (m["current"] / "notes.txt").read_text() == "generation 1\n"
+
+
 def test_a_candidate_not_built_on_the_current_version_is_refused(machine):
     m = machine
     _edit(m["writer"])
-    built, taken, staging = _hand_over(m)
+    _built, taken, staging = _hand_over(m)
     other = m["root"] / "other"
     other.mkdir()
     (other / "x").write_text("another version")
     newer = folderkit.index_folder(other, m["indexes"])
     with pytest.raises(cand.CandidateRefused) as refused:
         cand.process(taken, staging, current=newer, indexes=m["indexes"],
-                     out=m["root"] / "o", limit_bytes=10**12)
+                     out=m["root"] / "o", expect=cand.inspect(taken, m["indexes"]))
     assert refused.value.code == "not_on_current_version" and not staging.exists()
 
 
-def test_a_candidate_over_the_size_limit_is_refused_before_extracting(machine):
+def test_a_host_delta_that_differs_from_the_candidate_is_refused(machine):
+    import dataclasses
     m = machine
     _edit(m["writer"])
     _built, taken, staging = _hand_over(m)
+    info = dataclasses.replace(cand.inspect(taken, m["indexes"]), sha256="0" * 64)
+    out = m["root"] / "o"
     with pytest.raises(cand.CandidateRefused) as refused:
-        cand.process(taken, staging, current=m["base"], indexes=m["indexes"],
-                     out=m["root"] / "o", limit_bytes=1000)
-    assert refused.value.code == "candidate_too_large"
-    assert not staging.exists() and not (m["root"] / "o").exists()
+        cand.process(taken, staging, current=m["base"], indexes=m["indexes"], out=out, expect=info)
+    assert refused.value.code == "candidate_mismatch"
+    assert not out.exists() and not staging.exists()
+
+
+def test_a_candidate_whose_manifest_does_not_match_its_name_is_refused(machine, tmp_path):
+    import io
+    import tarfile
+    bogus = tmp_path / "bogus.delta"
+    with tarfile.open(bogus, "w") as tar:
+        for name, data in (("delta.json", b'{"base":null,"head":"' + b"a" * 64 + b'"}'),
+                           ("manifest.json", b'{"entries":[]}')):
+            item = tarfile.TarInfo(name)
+            item.size = len(data)
+            tar.addfile(item, io.BytesIO(data))
+    with pytest.raises(cand.CandidateRefused) as refused:
+        cand.inspect(bogus, machine["indexes"])
+    assert refused.value.code == "bad_candidate"
 
 
 def test_a_tampered_candidate_is_refused(machine):
@@ -108,8 +142,9 @@ def test_a_tampered_candidate_is_refused(machine):
         data[at] ^= 0xFF
     taken.write_bytes(bytes(data))
     with pytest.raises(cand.CandidateRefused) as refused:
+        info = cand.inspect(taken, m["indexes"])
         cand.process(taken, staging, current=m["base"], indexes=m["indexes"],
-                     out=m["root"] / "o", limit_bytes=10**12)
+                     out=m["root"] / "o", expect=info)
     assert refused.value.code in ("bad_candidate", "candidate_invalid")
     assert (m["current"] / "notes.txt").read_text() == "generation 1\n"
 
@@ -147,7 +182,7 @@ def test_the_first_commit_has_no_base(tmp_path):
     taken = cand.take(commit_dir, tmp_path / "taken")
     staging = cand.stage(current, tmp_path / "staging")
     result = cand.process(taken, staging, current=None, indexes=indexes,
-                          out=tmp_path / "host.delta", limit_bytes=10**12)
+                          out=tmp_path / "host.delta", expect=cand.inspect(taken, indexes))
     assert result.changed == ["a.txt"]
 
 

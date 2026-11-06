@@ -15,19 +15,20 @@ lives. A dead session is not renewed and its lease expires. Whenever the
 value stops naming the holder, or a head arrives that is not the holder's
 base, the host discards the writer's copy: uncommitted changes are gone.
 
-**Commit** (v19 component 3, one pipeline). A stage inside a held lease. At
+**Commit** (v21 component 3, one pipeline). A stage inside a held lease. At
 the grant the host places the base version's manifest and indexes in the
 session's commit directory. *Begin* freezes the copy; inside the session,
 desync builds a candidate delta against that base and leaves it in the
-commit directory. *Prepare* thaws the copy, takes the candidate, applies it
-onto a hard-linked copy of the current version in fresh staging (refusing a
-candidate not on the current version, or too large, before extracting;
-every chunk and file verified), recomputes the manifest and re-chops: the
-host delta, whose size the agent sees. *Confirm* asks the operator when that
-delta is over :data:`COMMIT_APPROVAL_BYTES`, then checks the lease and that
-the base is still the head, hands the host delta to the folder service and
-writes the head row. The holder keeps the lease (its base becomes the new
-manifest) or releases it. The host never reads the overlay.
+commit directory. *Prepare* thaws the copy, takes the candidate and checks
+it without applying anything: the lease is held, its base is the current
+head, and its size is the commit's impact, which the agent sees. *Confirm*
+asks the operator first when that is over :data:`COMMIT_APPROVAL_BYTES`.
+Only then does the host apply the candidate onto a hard-linked copy of the
+current version in fresh staging (every chunk and file verified), recompute
+the manifest and re-chop; the commit proceeds only if the host's delta is
+the candidate (same manifest, same bytes). It hands that delta to the folder
+service and writes the head row. The holder keeps the lease (its base
+becomes the new manifest) or releases it. The host never reads the overlay.
 
 State kept here is per process: holdings are rebuilt at start from this
 machine's lease rows and the writers' copies on disk; a prepared commit is
@@ -111,6 +112,10 @@ class Prepared:
     principal: Any = None
     generation: int | None = None
     reason: str | None = None
+    #: The session's candidate (host-owned copy) and what inspecting it
+    #: found; it is applied only after approval (v21 steps 4-6).
+    candidate: Path | None = None
+    info: Any = None
 
     def public(self) -> dict:
         body = {
@@ -670,45 +675,62 @@ class LeaseHost:
 
     async def prepare(self, org: str, folder_id: str, session: str, *,
                       release: bool = False) -> dict:
-        """Take the session's candidate and build the host's commit from it."""
+        """Take the session's candidate and check it, applying nothing
+        (v21 step 4): the lease is held, its base is the current head, and
+        its size is the commit's impact."""
         holding = self._held(org, folder_id, session)
         if not holding.frozen:
             raise FolderLeaseError("not_begun", "begin the commit first; graph folder commit "
                                    "builds the candidate in the session", 409)
         await self._thaw(holding)
+        self._check_base(holding)
         commit_id = "c-" + secrets.token_hex(8)
         fdir = folder_state.FolderDir(folder_paths.folder_root(org, folder_id, root=self.root))
         work = fdir.root / "commits"
         taken, out = work / f"{commit_id}.candidate", work / f"{commit_id}.delta"
+        try:
+            await asyncio.to_thread(self.candidates.take, self._commit_dir(*holding.address), taken)
+            info = await asyncio.to_thread(self.candidates.inspect, taken, fdir.indexes())
+            if info.base != holding.base:
+                raise self.candidates.CandidateRefused(
+                    "not_on_current_version", "the candidate was not built on the current version")
+        except self.candidates.CandidateRefused as exc:
+            taken.unlink(missing_ok=True)
+            raise FolderLeaseError(exc.code, str(exc), 422) from None
+        if not info.changed and not info.deleted:
+            taken.unlink(missing_ok=True)
+            return {"ok": True, "state": "no_changes"}
+        holding.commit = Prepared(
+            commit_id, holding.base, info.head, out, info.sha256, info.size, info.folder_bytes,
+            list(info.changed), list(info.deleted), release, self.clock(),
+            candidate=taken, info=info)
+        self._changed(holding)
+        return {"ok": True, **holding.commit.public()}
+
+    async def _rebuild(self, holding: Holding, commit: Prepared) -> None:
+        """v21 step 6, after approval or under the limit: apply the candidate
+        onto the host's own copy in fresh staging, verify, recompute and
+        re-chop; proceed only if the host's delta is the candidate."""
+        org, folder_id, _session = holding.address
         service = self.folder_service()
         if service is None:
             raise FolderLeaseError("folder_service_unavailable", "the folder service is not running", 503)
+        fdir = folder_state.FolderDir(folder_paths.folder_root(org, folder_id, root=self.root))
         try:
-            await asyncio.to_thread(self.candidates.take, self._commit_dir(*holding.address), taken)
             async with service.at_head(org, folder_id, timeout=60) as (_local, _head):
                 self._check_base(holding)
                 staging = await asyncio.to_thread(self.candidates.stage, fdir.current,
                                                   fdir.root / "commit-staging")
-            limit = await asyncio.to_thread(self.candidates.size_limit, fdir.root)
             result = await asyncio.to_thread(
-                self.candidates.process, taken, staging, current=holding.base,
-                indexes=fdir.indexes(), out=out, limit_bytes=limit)
+                self.candidates.process, commit.candidate, staging, current=commit.base,
+                indexes=fdir.indexes(), out=commit.delta_path, expect=commit.info)
         except self.candidates.CandidateRefused as exc:
-            out.unlink(missing_ok=True)
             raise FolderLeaseError(exc.code, str(exc), 422) from None
         except TimeoutError:
             raise FolderLeaseError("head_not_reached", "this machine is not at the head", 409) from None
         finally:
-            taken.unlink(missing_ok=True)
-        if result.unchanged:
-            out.unlink(missing_ok=True)
-            return {"ok": True, "state": "no_changes"}
-        holding.commit = Prepared(
-            commit_id, holding.base, result.manifest_sha256, Path(result.delta_path),
-            result.delta_sha256, result.delta_bytes, result.folder_bytes,
-            list(result.changed), list(result.deleted), release, self.clock())
-        self._changed(holding)
-        return {"ok": True, **holding.commit.public()}
+            commit.candidate.unlink(missing_ok=True)
+        commit.folder_bytes = result.folder_bytes
 
     def _commit(self, org: str, folder_id: str, session: str, commit_id: str) -> tuple[Holding, Prepared]:
         holding = self._held(org, folder_id, session)
@@ -789,8 +811,9 @@ class LeaseHost:
             await asyncio.sleep(APPROVAL_POLL_S)
 
     async def _publish(self, holding: Holding, commit: Prepared) -> None:
-        """Step 3: check the lease and the base, hand the delta to the folder
-        service, write the head row; keep or release the lease."""
+        """Steps 6-7: check the lease and the base, rebuild and match, hand
+        the host's delta to the folder service, write the head row; keep or
+        release the lease."""
         org, folder_id, session = holding.address
         self._held(org, folder_id, session)
         head = self._check_base(holding)
@@ -799,6 +822,12 @@ class LeaseHost:
             raise FolderLeaseError("folder_service_unavailable", "the folder service is not running", 503)
         holding.publishing = True
         try:
+            try:
+                await self._rebuild(holding, commit)
+            except FolderLeaseError as exc:
+                self._drop_commit(holding, exc.code)
+                self._changed(holding)
+                raise
             generation = (int(head["generation"]) if head else 0) + 1
             await asyncio.to_thread(service.adopt_commit_delta, org, folder_id, commit.base,
                                     commit.manifest, commit.delta_path)
@@ -837,6 +866,8 @@ class LeaseHost:
                 logger.debug("canceling approval %s failed", commit.approval_id, exc_info=True)
         commit.state, commit.reason = "dropped", reason
         commit.delta_path.unlink(missing_ok=True)
+        if commit.candidate is not None:
+            commit.candidate.unlink(missing_ok=True)
 
     # ── the writer's base, beside its copy ──────────────────────────────
 

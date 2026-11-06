@@ -7,13 +7,16 @@
    edited copy against those indexes (:func:`build`, run by
    ``graph folder commit`` inside the session).
 3. The candidate is handed to the host as a file in that directory.
-4. The host applies it onto its own copy of the current version in fresh
-   staging (:func:`stage`, then :func:`process`): it refuses a candidate not
-   built on the current version, refuses one whose files would exceed the
-   size limit before extracting anything, lets desync and folderkit verify
-   every chunk and file against its sha256, recomputes the manifest, and
-   re-chops the new version against the old. That **host delta** is what
-   ships, and its size is what the approval limit applies to.
+4. The host checks it without applying anything (:func:`inspect`): its base
+   must be the current head, and its size is the commit's impact, which the
+   approval limit applies to (the host's delta cannot exceed the candidate's
+   chunks).
+5. Only once approved, or not over the limit, the host applies it onto its
+   own copy of the current version in fresh staging (:func:`stage`, then
+   :func:`process`): desync and folderkit verify every chunk and file
+   against its sha256, the host recomputes the manifest and re-chops the new
+   version against the old, and the commit proceeds only if that **host
+   delta** matches the candidate, the same manifest and the same bytes.
 
 The candidate is untrusted: it comes from a directory the agent controls.
 It is copied out without following links, its names and paths are checked
@@ -35,12 +38,6 @@ from pathlib import Path
 BUNDLE_NAME = "base.bundle"
 BASE_NAME = "base.json"
 CANDIDATE_NAME = "candidate.delta"
-
-#: The size limit's current rule (pending the operator's value): the files a
-#: candidate rebuilds may not need more than the folder filesystem's free
-#: space less this fraction of the filesystem.
-FREE_SPACE_RESERVE = 0.10
-
 
 class CandidateRefused(Exception):
     """The host will not take this candidate. ``code`` names why."""
@@ -131,7 +128,60 @@ def take(commit_dir: Path, dest: Path) -> Path:
     return dest
 
 
-# ── 4. on the host ──────────────────────────────────────────────────────
+# ── 4. on the host, before anything is applied ──────────────────────────
+
+
+@dataclass(frozen=True)
+class CandidateInfo:
+    base: str | None
+    head: str
+    size: int
+    sha256: str
+    changed: list
+    deleted: list
+    folder_bytes: int
+
+
+def inspect(candidate: Path, indexes) -> CandidateInfo:
+    """Read the candidate's description and manifest, applying nothing."""
+    import hashlib
+
+    from tools.network.folderkit import pack
+    from tools.network.folderkit.folder import sha256_bytes
+
+    found: dict[str, bytes] = {}
+    try:
+        for info, tar in pack.members(candidate):
+            if info.name in ("delta.json", "manifest.json"):
+                source = tar.extractfile(info)
+                found[info.name] = source.read(16 << 20) if source else b""
+    except Exception as exc:
+        raise CandidateRefused("bad_candidate", f"the candidate is not a delta: {exc}") from None
+    try:
+        meta = json.loads(found["delta.json"])
+        manifest_bytes = found["manifest.json"]
+        manifest = json.loads(manifest_bytes)
+        head = str(meta["head"])
+        base = meta.get("base")
+    except (KeyError, ValueError, TypeError):
+        raise CandidateRefused("bad_candidate", "the candidate has no readable description") from None
+    if sha256_bytes(manifest_bytes) != head:
+        raise CandidateRefused("bad_candidate", "the candidate's manifest does not match its name")
+    old = {e["path"]: e for e in indexes.manifest(base)["entries"]} if base else {}
+    new = {e["path"]: e for e in manifest.get("entries", [])}
+    digest = hashlib.sha256()
+    with open(candidate, "rb") as fh:
+        for block in iter(lambda: fh.read(1 << 20), b""):
+            digest.update(block)
+    return CandidateInfo(
+        base=base, head=head, size=Path(candidate).stat().st_size, sha256=digest.hexdigest(),
+        changed=sorted(p for p, e in new.items() if old.get(p) != e),
+        deleted=sorted(p for p in old if p not in new),
+        folder_bytes=sum(e.get("size", 0) for e in new.values() if e.get("type") == "file"),
+    )
+
+
+# ── 5. on the host, after approval ──────────────────────────────────────
 
 
 def stage(current: Path, staging_root: Path) -> Path:
@@ -148,14 +198,10 @@ def stage(current: Path, staging_root: Path) -> Path:
     return staging
 
 
-def size_limit(path: Path, reserve: float = FREE_SPACE_RESERVE) -> int:
-    usage = shutil.disk_usage(path)
-    return max(0, usage.free - int(usage.total * reserve))
-
-
 def process(candidate: Path, staging: Path, *, current: str | None, indexes,
-            out: Path, limit_bytes: int):
-    """Apply *candidate* in *staging*, then recompute and re-chop.
+            out: Path, expect: CandidateInfo):
+    """Apply *candidate* in *staging*, recompute and re-chop, and require the
+    host's delta to be the candidate: the same manifest, the same bytes.
 
     Returns the host's :class:`~.snapshot_job.SnapshotResult` (its delta at
     *out*). Raises :class:`CandidateRefused`. *staging* is removed either way.
@@ -173,11 +219,7 @@ def process(candidate: Path, staging: Path, *, current: str | None, indexes,
         if unpacked.base != current:
             raise CandidateRefused("not_on_current_version",
                                    "the candidate was not built on the current version")
-        needed = _declared_bytes(unpacked.head, current, indexes)
-        if needed > limit_bytes:
-            raise CandidateRefused(
-                "candidate_too_large",
-                f"the candidate's files need {needed} bytes; the limit is {limit_bytes}")
+        _check_sizes(unpacked.head, current, indexes)
         try:
             staged = folderkit.extract(unpacked.head, current, tree, unpacked.store,
                                        staging / "files", indexes)
@@ -187,22 +229,26 @@ def process(candidate: Path, staging: Path, *, current: str | None, indexes,
             # sha256 is the candidate's fault here, not this machine's.
             raise CandidateRefused("candidate_invalid", f"the candidate does not verify: {exc}") from None
         try:
-            return snapshot_job.run(tree, current, indexes.root, out)
+            result = snapshot_job.run(tree, current, indexes.root, out)
         except (folderkit.FolderError, folderkit.DesyncError) as exc:
             raise CandidateRefused("rechop_failed", f"re-chopping the new version failed: {exc}") from None
+        if result.manifest_sha256 != expect.head or result.delta_sha256 != expect.sha256:
+            Path(out).unlink(missing_ok=True)
+            raise CandidateRefused(
+                "candidate_mismatch",
+                "the host's delta does not match the candidate (manifest or bytes differ)")
+        return result
     finally:
         shutil.rmtree(staging, ignore_errors=True)
 
 
-def _declared_bytes(head: str, current: str | None, indexes) -> int:
-    """What extracting *head* would write: the size each changed file's
-    desync index declares (desync writes exactly that), checked against the
-    manifest's own size for that file."""
+def _check_sizes(head: str, current: str | None, indexes) -> None:
+    """Each changed file's desync index must declare the size its manifest
+    entry does (desync writes exactly the index's size)."""
     from tools.network import folderkit
 
     changed, _deleted = folderkit.changed_files(current, head, indexes)
     entries = {e["path"]: e for e in indexes.manifest(head)["entries"]}
-    total = 0
     for path in changed:
         entry = entries[path]
         if entry["type"] != "file":
@@ -211,5 +257,4 @@ def _declared_bytes(head: str, current: str | None, indexes) -> int:
         if size != entry["size"]:
             raise CandidateRefused("candidate_invalid",
                                    f"{path}: its index and manifest disagree on its size")
-        total += size
-    return total
+
