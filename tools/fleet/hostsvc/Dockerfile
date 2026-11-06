@@ -28,5 +28,8 @@ COPY tools/network /app/tools/network
 COPY tools/fleet/firecracker/bin/fc-net-up /usr/local/sbin/fc-net-up
 WORKDIR /app
 ENV PYTHONPATH=/app PYTHONUNBUFFERED=1
+# The build fails if the session app does not import and answer on this
+# Python (3.10): shared tools/ code must not need a newer one here.
+RUN python3 -m tools.fleet.hostsvc.smoke
 ENTRYPOINT ["python3", "-m", "tools.fleet.hostsvc"]
 CMD ["serve"]

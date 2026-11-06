@@ -1,0 +1,43 @@
+"""The host-service image's build check (run by its Dockerfile): the whole
+session app wires with the real VM layer and vsock connector, and a request
+dispatched through the remote API answers. The image runs Ubuntu 22.04's
+Python 3.10 (its ZFS userland must match the hosts'), so this is what fails
+the build when shared tools/ code stops importing there.
+
+    python3 -m tools.fleet.hostsvc.smoke
+"""
+
+import asyncio
+import json
+import sys
+import tempfile
+
+
+def main() -> int:
+    from tools.dashboard import remote_api
+    from tools.fleet.hostsvc import guest_link, session_api, vmlife
+
+    with tempfile.TemporaryDirectory() as tmp:
+        life = vmlife.Lifecycle(state_dir=f"{tmp}/vms", lock_file=f"{tmp}/lock")
+        app = session_api.build(life, host_machine_pub="00" * 32,
+                                connector=guest_link.VsockConnector(life), state_dir=f"{tmp}/state")
+        routes = sorted(route.path for route in app.routes)
+
+        async def ask():
+            reply = await remote_api.dispatch(
+                app, {"method": "GET", "path": "/api/session/auto-smoke/vm", "query": "",
+                      "headers": {}},
+                remote_api.RemoteCaller(remote_api.FLEET, machine_pub="11" * 32), None)
+            messages = [m async for m in reply]
+            return json.loads(messages[0])["result"]["status"], json.loads(b"".join(messages[1:]))
+
+        status, body = asyncio.run(ask())
+    if (status, body.get("refusal")) != (404, "no-such-session"):
+        print(f"hostsvc smoke: unexpected answer {status} {body}", file=sys.stderr)
+        return 1
+    print(f"hostsvc smoke: Python {sys.version.split()[0]}, {len(routes)} routes, dispatch answers")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
