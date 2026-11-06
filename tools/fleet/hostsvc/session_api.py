@@ -312,7 +312,11 @@ def _unlink(path: str) -> None:
 
 
 class CreateBody:
-    """The create's multipart body (note v11 §10.1), parsed as it streams:
+    """The create's multipart body (note v11 §10.1), parsed as it streams.
+    Its own parser because the dashboard's form path either needs a new
+    dependency (request.form, python-multipart) or holds the body in memory
+    (server._parse_form_data's fallback); the caller is Home, a trusted
+    fleet peer. Parsed:
     the ``launch`` part first, held whole (it is the create JSON); then the
     ``bundle`` part, passed to ``sink`` as it arrives, never held. Parsing
     pauses after the launch part until the caller sets ``sink``, so a create
@@ -355,8 +359,6 @@ class CreateBody:
             elif self.state == "headers":
                 end = self.buf.find(b"\r\n\r\n")
                 if end < 0:
-                    if len(self.buf) > 64 * 1024:
-                        raise ValueError("part headers too long")
                     return
                 headers = bytes(self.buf[:end]).decode("latin-1")
                 del self.buf[:end + 4]
