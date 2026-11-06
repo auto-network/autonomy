@@ -112,6 +112,9 @@ class SessionService:
         return self._read_json(self._path("session", f"{name}.json")) \
             if _SESSION_RE.fullmatch(name or "") else None
 
+    def save_session(self, name: str, record: dict) -> None:
+        self._write_json(self._path("session", f"{name}.json"), record)
+
     def _answered(self, operation_id: str) -> dict | None:
         doc = self._read_json(self._path("ops", f"{operation_id}.json"))
         if doc is None or self.clock() - doc.get("at", 0) > OP_TTL_S:
@@ -274,6 +277,31 @@ def _parse_create(content_type: str, raw: bytes) -> tuple[dict, bytes]:
     if not isinstance(launch, dict):
         raise ValueError("the launch part is a JSON object")
     return launch, parts["bundle"]
+
+
+def build(life, *, host_machine_pub: str, connector, state_dir: str = STATE_DIR,
+          guest_bundle: str | None = None) -> Starlette:
+    """The host service's whole session app, wired: the routes, the guest
+    links (*connector*: ``guest_link.VsockConnector(life)`` on a host), the
+    event hub, and the start sequence on each guest's hello."""
+    from tools.fleet.hostsvc import events as host_events
+    from tools.fleet.hostsvc import guest_link, start_sequence
+
+    service = SessionService(life, host_machine_pub=host_machine_pub, state_dir=state_dir)
+    hub = host_events.EventHub(service)
+    starts: list = []
+
+    def on_event(session, name, body):
+        hub.guest_event(session, name, body)
+        for seq in starts:
+            seq.on_event(session, name, body)
+
+    guests = guest_link.GuestLinks(connector, on_event=on_event)
+    starts.append(start_sequence.StartSequence(
+        service, guests, hub, **({"guest_bundle": guest_bundle} if guest_bundle else {})))
+    app = make_app(service, guests, hub)
+    app.state.service, app.state.guests, app.state.hub = service, guests, hub
+    return app
 
 
 def make_app(service: SessionService, guests=None, hub=None) -> Starlette:

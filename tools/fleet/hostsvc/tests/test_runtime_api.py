@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import json
 import os
 import shutil
@@ -370,3 +371,90 @@ def test_a_subscriber_that_falls_behind_is_dropped_not_buffered(tmp_path, monkey
         assert sub.dropped and await sub.queue.get() is None
 
     asyncio.run(run())
+
+
+def _bundle_tar(files: dict[str, bytes]) -> bytes:
+    import io
+    import tarfile
+
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tar:
+        for name, data in files.items():
+            info = tarfile.TarInfo(name)
+            info.size, info.mode = len(data), 0o644
+            tar.addfile(info, io.BytesIO(data))
+    return buf.getvalue()
+
+
+def test_the_host_drives_the_start_sequence_on_the_guests_hello(keys, guest, tmp_path):
+    """v13 §10.3: on the hello the host puts the bundle, has it applied, runs
+    launch.json's setup and starts its harness, with no request from Home;
+    the guest's events report it; a reconnect to the same boot does not
+    start it again."""
+    output = Path(guest["transcripts"]).parent / "output"
+    root = Path(guest["transcripts"]).parent / "root"
+    launch_json = {"v": 1, "working_dir": "/workspace/repo",
+                   "setup": {"argv": ["sh", "-c", "echo setup-ran > \"$OUT/setup-mark\""],
+                             "env": {"OUT": str(output)}},
+                   "harness": {"argv": ["sh", "-c", "echo harness-$((6*7)); exec sh"],
+                               "env": {"GRAPH_API": "http://127.0.0.1:8080"}}}
+    tar = _bundle_tar({".autonomy/launch.json": json.dumps(launch_json).encode(),
+                       "home/agent/.claude/CLAUDE.md": b"# primer\n"})
+    app = session_api.build(FakeLife(), host_machine_pub=HOST,
+                            connector=guest_link.UnixDirConnector({SESSION: guest["vsock"]}),
+                            state_dir=str(tmp_path / "state"),
+                            guest_bundle=str(output / ".uploads" / "launch-bundle.tar"))
+    service, links = app.state.service, app.state.guests
+    launch = {**_launch(_grant(keys)), "bundle_sha256": hashlib.sha256(tar).hexdigest()}
+    content_type, pieces = microvm_launch.multipart(launch, tar)
+
+    async def create():
+        reply = await remote_api.dispatch(app, _payload(
+            "POST", "/api/session/create", headers={"content-type": content_type}),
+            _caller(), pieces())
+        messages = [m async for m in reply]
+        return json.loads(messages[0])["result"]["status"]
+
+    assert asyncio.run(create()) == 202
+    deadline = time.time() + 15
+    while _call(app, "GET", f"/api/session/{SESSION}/vm")[1].get("vm_state") != "RUNNING":
+        assert time.time() < deadline, "the harness never started"
+        time.sleep(0.1)
+    # The bundle landed where its paths say, and the setup ran.
+    assert (root / "home/agent/.claude/CLAUDE.md").read_bytes() == b"# primer\n"
+    while not (output / "setup-mark").exists():
+        assert time.time() < deadline, "setup never ran"
+        time.sleep(0.1)
+    _wait_screen(app, lambda t: "harness-42" in t)
+    ctl = links.peek(SESSION)
+    assert ctl.events["setup.exited"]["code"] == 0
+    boot_id = ctl.events["hello"]["boot_id"]
+    assert service.session(SESSION)["started_boot_id"] == boot_id
+    # The same boot again (a reconnect): nothing is started twice.
+    seq_events = dict(ctl.order)
+    from tools.fleet.hostsvc import start_sequence
+    start_sequence.StartSequence(service, links).run(SESSION, boot_id)
+    assert ctl.order.get("harness.started") == seq_events.get("harness.started")
+
+
+def test_a_failed_start_step_is_reported_as_failed(keys, guest, tmp_path):
+    from tools.fleet.hostsvc import events as host_events
+    from tools.fleet.hostsvc import start_sequence
+
+    service = session_api.SessionService(FakeLife(), host_machine_pub=HOST,
+                                         state_dir=str(tmp_path / "state"))
+    published = []
+
+    class Hub:
+        def vm_state(self, session, state, **kw):
+            published.append((session, state, kw))
+
+    links = guest_link.GuestLinks(guest_link.UnixDirConnector({SESSION: guest["vsock"]}))
+    app = session_api.make_app(service, links)
+    assert _call(app, "POST", "/api/session/create", launch=_launch(_grant(keys)))[0] == 202
+    # BUNDLE is not a tar: launch.json cannot be read, so nothing is started.
+    start_sequence.StartSequence(service, links, Hub()).run(SESSION, "boot-1")
+    ((session, state, kw),) = published
+    assert (session, state) == (SESSION, "FAILED") and kw["boot_id"] == "boot-1"
+    assert "started_boot_id" not in service.session(SESSION)
+    assert host_events  # imported for the real hub's contract above
