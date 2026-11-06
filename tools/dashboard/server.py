@@ -13799,7 +13799,35 @@ def _terminal_read_only(request) -> bool:
     return caller is not None and caller.kind == remote_api.ORG
 
 
-@remote_api.remote("fleet", "org", session_field="tmux_name", runtime=True)
+async def _terminal_stream_on_host(request, host: str):
+    """api_terminal_stream for a microvm session: the host attaches it,
+    read-only when this caller's terminal is (an organization member's,
+    graph://7b5284be-483), which only this machine can tell: the host's
+    caller is always this machine (note v16 §10.1)."""
+    refused = _terminal_refused(request)
+    if refused is not None:
+        return refused
+    return await remote_api.forward(
+        request, (remote_api.FLEET, host),
+        acting_org=remote_api.runtime_acting_org(request, host),
+        extra_query={"read_only": "1"} if _terminal_read_only(request) else None)
+
+
+async def _terminal_input_on_host(request, host: str):
+    """api_terminal_input for a microvm session: a read-only caller's input
+    is refused here, as for a local session, and never forwarded."""
+    refused = _terminal_refused(request)
+    if refused is not None:
+        return refused
+    if _terminal_read_only(request):
+        return JSONResponse({"error": "this terminal is read-only"}, status_code=403)
+    return await remote_api.forward(
+        request, (remote_api.FLEET, host),
+        acting_org=remote_api.runtime_acting_org(request, host))
+
+
+@remote_api.remote("fleet", "org", session_field="tmux_name", runtime=True,
+                   runtime_forward=_terminal_stream_on_host)
 async def api_terminal_stream(request):
     """GET /api/terminal/{tmux_name}/stream?rows=&cols= -- the session's
     terminal as server-sent events (terminal_stream): ``attached`` names the
@@ -13830,7 +13858,8 @@ async def api_terminal_stream(request):
                              headers={"cache-control": "no-store"})
 
 
-@remote_api.remote("fleet", "org", session_field="tmux_name", runtime=True)
+@remote_api.remote("fleet", "org", session_field="tmux_name", runtime=True,
+                   runtime_forward=_terminal_input_on_host)
 async def api_terminal_input(request):
     """POST /api/terminal/{tmux_name}/input -- ``{id, seq?, data?, rows?,
     cols?}``: keystrokes (UTF-8 text) and/or a resize for one attachment of

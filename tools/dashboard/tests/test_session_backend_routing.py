@@ -261,6 +261,60 @@ async def test_another_machine_reaching_the_session_here_is_sent_on(vm, test_app
     assert [(c[0], c[2]) for c in vm.calls] == [(HOST_PUB, f"/api/session/{VM}/interrupt")]
 
 
+def _member(test_app):
+    """An organization member's call reaching this machine (org hello)."""
+    from tools.dashboard import session_presence
+
+    org = session_presence.session_org(dashboard_db.get_session(VM))
+    assert org, "the seeded session belongs to an organization"
+    return remote_api.RemoteCaller(remote_api.ORG, machine_pub="ca" * 32,
+                                   persona="pe" * 32, org=org)
+
+
+async def _dispatch(test_app, caller, method, path, query="", body=None):
+    raw = json.dumps(body).encode() if body is not None else None
+    reply = await remote_api.dispatch(
+        test_app, {"method": method, "path": path, "query": query,
+                   "headers": {"content-type": "application/json"} if body is not None else {}},
+        caller, remote_loopback._chunks(raw))
+    record, pieces = await remote_loopback.as_relayed(reply)
+    out = bytearray()
+    if pieces is not None:
+        async for piece, _end in pieces:
+            out += piece
+    return record, bytes(out)
+
+
+@sync
+async def test_a_members_terminal_is_forwarded_read_only(vm, test_app):
+    """Note v16 §10.1: only this machine knows the caller is a member."""
+    record, _out = await _dispatch(test_app, _member(test_app), "GET",
+                                   f"/api/terminal/{VM}/stream", query="rows=40&cols=120")
+    assert record["ok"], record
+    [(machine, method, path, query, _org, _size)] = vm.calls
+    assert (machine, method, path) == (HOST_PUB, "GET", f"/api/terminal/{VM}/stream")
+    from urllib.parse import parse_qs
+    assert parse_qs(query) == {"rows": ["40"], "cols": ["120"], "read_only": ["1"]}
+
+
+@sync
+async def test_a_members_terminal_input_is_refused_here(vm, test_app):
+    record, out = await _dispatch(test_app, _member(test_app), "POST",
+                                  f"/api/terminal/{VM}/input", body={"data": "rm -rf ~\r"})
+    assert record["ok"] and record["result"]["status"] == 403, record
+    assert b"read-only" in out
+    assert vm.calls == []
+
+
+@sync
+async def test_the_operators_terminal_is_forwarded_writable(vm, test_app):
+    status, _h, _out = await remote_loopback.http(test_app, "GET",
+                                                  f"/api/terminal/{VM}/stream?rows=40")
+    assert status == 200
+    [(_m, _method, _path, query, _org, _size)] = vm.calls
+    assert "read_only" not in query
+
+
 @sync
 async def test_an_unreadable_placement_is_refused_not_run_here(vm, test_app, monkeypatch):
     """§7: a microvm session's runtime call never runs on this machine by

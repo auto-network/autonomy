@@ -362,7 +362,8 @@ def refused_response(record: dict) -> JSONResponse:
 
 async def forward(request: Request, target: tuple[str, object], *,
                   present=None, address: str | None = None,
-                  acting_org: str | None = None) -> Response:
+                  acting_org: str | None = None,
+                  extra_query: dict | None = None) -> Response:
     """Run *request* on *target* and answer with its response as it
     arrives (or as *present* renders it, for a ``name@machine`` address)."""
     kind, where = target
@@ -374,7 +375,8 @@ async def forward(request: Request, target: tuple[str, object], *,
                 "at": "local"}, None)
         return _refuse("unknown-machine", 404, detail)
     query = [(k, v) for k, v in parse_qsl(request.url.query, keep_blank_values=True)
-             if k != TARGET_PARAM]
+             if k != TARGET_PARAM and k not in (extra_query or {})]
+    query += list((extra_query or {}).items())
     record, pieces = await call(target, request.method, request.url.path,
                                 query=urlencode(query), body=_body_of(request),
                                 headers=dict(request.headers), acting_org=acting_org)
@@ -548,6 +550,16 @@ def remote(*kinds: str, session_field: str | None = None,
         return endpoint
 
     return decorate
+
+
+def runtime_acting_org(request: Request, host: str) -> str | None:
+    """The organization a runtime forward to *host* is limited to, as the
+    decorator limits it: a remote fleet caller's own, else the local
+    caller's (:func:`acting_org_for`). For a ``runtime_forward`` hook."""
+    caller = (getattr(request, "scope", None) or {}).get(SCOPE_KEY)
+    if caller is not None:
+        return caller.org if caller.kind == FLEET else None
+    return acting_org_for(request, (FLEET, host))
 
 
 async def _runtime_host(rule: RemoteRule, request: Request) -> str | None:
