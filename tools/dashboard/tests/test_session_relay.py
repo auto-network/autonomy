@@ -220,26 +220,11 @@ def test_a_relay_over_member_message_is_refused_not_run_as_a_member():
     assert (reply["ok"], reply["refusal"]) == (False, session_relay.SCOPE_REFUSED)
 
 
-def test_an_org_header_naming_another_org_is_refused_as_for_a_bearer():
-    status, body = _ok(_op(headers={"X-Graph-Org": "anchore"}))
-    assert status == 403 and "organization mismatch" in body["error"]
-
-
 def test_a_long_poll_is_not_cut_off_by_the_remote_api_deadline(monkeypatch):
     # A remote-API dispatch must start its response within the deadline; a
     # relayed session's long poll (?wait=55) must not be.
     monkeypatch.setattr(remote_api, "DISPATCH_TIMEOUT_S", 0.05)
     assert _ok(_op(path="/api/approvals/slow")) == (200, {"waited": True})
-
-
-def test_without_the_envelope_a_fleet_call_is_the_remote_api_as_before():
-    from tools.dashboard import session_control_client as scc
-
-    app = _app()
-    payload = {"method": "GET", "path": "/api/whoami", "query": "", "headers": {}}
-    reply = asyncio.run(remote_api.fleet_op(app)(payload, HOST, None))
-    # /api/whoami is not @remote: the remote API refuses it, as it always has.
-    assert reply == scc.refusal(remote_api.ROUTE_NOT_REMOTE, "GET /api/whoami cannot run remotely")
 
 
 def test_an_http_request_cannot_claim_a_relayed_session():

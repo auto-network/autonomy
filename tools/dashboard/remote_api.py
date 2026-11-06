@@ -703,15 +703,21 @@ async def dispatch(app, payload: dict, caller: RemoteCaller, request_body=None):
     return reply
 
 
+def forwarded_headers(raw) -> list[tuple[bytes, bytes]]:
+    """The request headers a forwarded request carries into this app:
+    :data:`REQUEST_HEADERS` only; everything else stays on the caller."""
+    return [(k.lower().encode("latin-1"), str(v).encode("latin-1"))
+            for k, v in (raw or {}).items()
+            if isinstance(k, str) and k.lower() in REQUEST_HEADERS]
+
+
 async def _dispatch(app, payload: dict, caller: RemoteCaller, request_body=None):
     from tools.dashboard import session_control_client as scc
 
     method, path = payload.get("method"), payload.get("path")
     if not isinstance(method, str) or not isinstance(path, str) or not path.startswith("/api/"):
         return scc.refusal(BAD_REQUEST, "method and an /api/ path are required")
-    headers = [(k.lower().encode("latin-1"), str(v).encode("latin-1"))
-               for k, v in (payload.get("headers") or {}).items()
-               if isinstance(k, str) and k.lower() in REQUEST_HEADERS]
+    headers = forwarded_headers(payload.get("headers"))
     scope = {
         "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1",
         "method": method.upper(), "scheme": "https", "path": path,

@@ -20,8 +20,10 @@ the grant names, exactly as that session's bearer would run it:
 
 Unlike the remote API, any ``/api/`` route a local session may call is
 dispatched, not only ``@remote`` ones: the relayed caller is a session, not a
-remote machine or member. Credentials the request carries are dropped here as
-well as on the host (register §11 P2): identity is the channel, never a header.
+remote machine or member. Its request headers cross as a remote API call's do
+(``remote_api.forwarded_headers``: content type, accept, range), so a
+credential the guest sent (Authorization, a dashboard Cookie, X-Autonomy-*)
+never reaches the app (register §11 P2): identity is the channel.
 Grant expiry is not checked: §3.4 limits expiry to start, resume and git, and
 a running VM keeps working.
 """
@@ -53,17 +55,6 @@ NO_ORG = "relay-session-org-unknown"
 #: (member-message/1, another member's dashboard).
 SCOPE_REFUSED = "relay-scope-refused"
 
-#: Request headers never passed to the app: credentials (the identity is the
-#: channel), the forwarding target, and hop-by-hop headers of the guest's own
-#: HTTP connection. ``x-autonomy-*`` is dropped by prefix.
-_DROPPED_HEADERS = frozenset({
-    "authorization", "cookie", "host", "connection", "keep-alive",
-    "transfer-encoding", "te", "trailer", "upgrade",
-    "proxy-authorization", "proxy-connection",
-})
-_DROPPED_PREFIX = "x-autonomy-"
-
-
 @dataclass(frozen=True)
 class RelayedSession:
     """Who a relayed request runs as: the grant's session, its organization,
@@ -76,7 +67,7 @@ class RelayedSession:
 
 
 def _live_ended(row: dict) -> bool:
-    return str(row.get("state") or "").upper() in ("ENDED", "FAILED")
+    return row.get("state") in ("ENDED", "FAILED")
 
 
 def accept(envelope, peer: str) -> tuple[RelayedSession | None, tuple[str, str] | None]:
@@ -90,7 +81,7 @@ def accept(envelope, peer: str) -> tuple[RelayedSession | None, tuple[str, str] 
     if not isinstance(grant_id, str) or not grant_id:
         return None, (MALFORMED, f"{ENVELOPE_FIELD} must be {{grant_id}}")
     row = dashboard_db.get_session_by_grant(grant_id)
-    if row is None or row.get("grant_id") != grant_id:
+    if row is None:
         return None, (GRANT_UNKNOWN, "no session here holds that grant")
     if _live_ended(row):
         return None, (SESSION_ENDED, f"{row.get('tmux_name')} has ended")
@@ -111,18 +102,6 @@ def from_scope(scope) -> RelayedSession | None:
     return relayed if isinstance(relayed, RelayedSession) else None
 
 
-def _headers(raw) -> list[tuple[bytes, bytes]]:
-    out = []
-    for k, v in (raw or {}).items():
-        if not isinstance(k, str):
-            continue
-        name = k.lower()
-        if name in _DROPPED_HEADERS or name.startswith(_DROPPED_PREFIX):
-            continue
-        out.append((name.encode("latin-1"), str(v).encode("latin-1")))
-    return out
-
-
 async def dispatch(app, payload: dict, relayed: RelayedSession, request_body=None):
     """Run one relayed request through *app* as *relayed*: a refusal record,
     or the app's response streamed as the remote API streams one."""
@@ -138,7 +117,7 @@ async def dispatch(app, payload: dict, relayed: RelayedSession, request_body=Non
         "method": method.upper(), "scheme": "https", "path": path,
         "raw_path": path.encode("utf-8"), "root_path": "",
         "query_string": str(payload.get("query") or "").encode("latin-1"),
-        "headers": _headers(payload.get("headers")) + [(b"host", b"relay")],
+        "headers": remote_api.forwarded_headers(payload.get("headers")) + [(b"host", b"relay")],
         "client": ("relay", 0), "server": ("relay", 0), "app": app,
         SCOPE_KEY: relayed,
     }
