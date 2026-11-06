@@ -7,7 +7,7 @@ These blocking reads belong off the dashboard event loop.
 
 from __future__ import annotations
 
-import hashlib
+import json
 import time
 from dataclasses import dataclass
 
@@ -50,20 +50,30 @@ def _fresh_workspace(project: str):
     return workspace_settings.get_workspace(project)
 
 
-def resolve_caller(authorization: str | None) -> CallerScope:
+def calling_session(request) -> tuple[str, str | None]:
+    """``(session, org)`` of the calling session, from the dashboard's one
+    session resolver (``server.authenticate_session_request``): a session
+    bearer, or a call relayed from a VM session (session_relay), which carries
+    none. Raises :class:`CapabilityRefused` with the resolver's status."""
+    from tools.dashboard.server import authenticate_session_request
+
+    identity, error = authenticate_session_request(request)
+    if error is not None:
+        try:
+            detail = json.loads(error.body).get("error") or "unauthorized"
+        except (ValueError, AttributeError):
+            detail = "unauthorized"
+        if error.status_code == 401:
+            detail = f"{detail}: send Authorization: Bearer $CROSSTALK_TOKEN"
+        raise CapabilityRefused(detail, status=error.status_code)
+    return identity
+
+
+def resolve_caller(request) -> CallerScope:
     """Resolve trusted scope without granting any capability."""
-    auth = authorization or ""
-    if not auth.startswith("Bearer ") or not auth[7:]:
-        raise CapabilityRefused(
-            "missing bearer token: send Authorization: Bearer "
-            "$CROSSTALK_TOKEN", status=401)
+    from tools.dashboard.dao import dashboard_db
 
-    from tools.dashboard.dao import auth_db, dashboard_db
-
-    resolved = auth_db.resolve_token(hashlib.sha256(auth[7:].encode()).hexdigest())
-    if resolved is None:
-        raise CapabilityRefused("invalid or revoked token", status=401)
-    session, _token_org = resolved
+    session, _token_org = calling_session(request)
     row = dashboard_db.get_session(session)
     project = ((row or {}).get("project") or "").strip()
     if not project:
@@ -93,9 +103,9 @@ def capability_enabled(org: str, workspace: str, capability: str) -> bool:
     return False
 
 
-def require_capability(authorization: str | None, capability: str) -> CallerScope:
+def require_capability(request, capability: str) -> CallerScope:
     """Resolve the caller and require a fresh, explicitly enabled grant."""
-    scope = resolve_caller(authorization)
+    scope = resolve_caller(request)
     if capability_enabled(scope.org, scope.workspace, capability):
         return scope
     raise CapabilityRefused(

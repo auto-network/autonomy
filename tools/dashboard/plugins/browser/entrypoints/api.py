@@ -43,9 +43,9 @@ class _Reply(Exception):
         self.payload = payload
 
 
-def _scope(authorization):
+def _scope(caller):
     try:
-        return require_capability(authorization, "browser")
+        return require_capability(caller, "browser")
     except CapabilityRefused as exc:
         raise _Reply(exc.status, {"error": exc.detail}) from exc
 
@@ -90,8 +90,8 @@ def _free_gib() -> float:
     return containers.free_gib(path)
 
 
-def create_lease(authorization, body) -> tuple[int, dict]:
-    scope = _scope(authorization)
+def create_lease(caller, body) -> tuple[int, dict]:
+    scope = _scope(caller)
     adapter, kind, name, ttl = parse_request(body)
     epoch = _epoch()
     if not reconciler.isolation_checked():
@@ -178,16 +178,16 @@ def create_lease(authorization, body) -> tuple[int, dict]:
                  "expires_at": expires_at}
 
 
-def _owned(authorization, lease_id: str) -> store.Lease:
-    scope = _scope(authorization)
+def _owned(caller, lease_id: str) -> store.Lease:
+    scope = _scope(caller)
     lease = store.get(store.lease_hash(lease_id)) if _LEASE_RE.fullmatch(lease_id) else None
     if lease is None or lease.session != scope.session:
         raise _Reply(404, {"error": "not found"})
     return lease
 
 
-def lease_status(authorization, lease_id: str) -> tuple[int, dict]:
-    lease = _owned(authorization, lease_id)
+def lease_status(caller, lease_id: str) -> tuple[int, dict]:
+    lease = _owned(caller, lease_id)
     running = lease.state in ("starting", "ready", "busy", "locked", "unhealthy")
     usage = containers.stats(lease.container_name) if running else {"cpu": None, "mem_mb": None}
     if lease.state in ("ready", "busy", "locked"):
@@ -202,8 +202,8 @@ def lease_status(authorization, lease_id: str) -> tuple[int, dict]:
     return 200, payload
 
 
-def release_lease(authorization, lease_id: str) -> tuple[int, dict]:
-    lease = _owned(authorization, lease_id)
+def release_lease(caller, lease_id: str) -> tuple[int, dict]:
+    lease = _owned(caller, lease_id)
     if lease.state in store.FINAL_STATES:
         return 200, {"state": lease.state}
     epoch = _epoch()
@@ -215,7 +215,7 @@ def release_lease(authorization, lease_id: str) -> tuple[int, dict]:
     return 200, {"state": "releasing"}
 
 
-def run_command(authorization, lease_id: str, body) -> tuple[int, dict]:
+def run_command(caller, lease_id: str, body) -> tuple[int, dict]:
     """Forward one structured command from the lease's owner to its agent.
 
     404 for another session's lease (nothing reaches the agent), 400 for an
@@ -225,7 +225,7 @@ def run_command(authorization, lease_id: str, body) -> tuple[int, dict]:
     trail records the operation and a result category, never page content."""
     from tools.browser_broker.lease_agent import BadRequest, validate_command
 
-    lease = _owned(authorization, lease_id)
+    lease = _owned(caller, lease_id)
     try:
         op, checked = validate_command(body)
     except BadRequest as exc:
@@ -236,11 +236,11 @@ def run_command(authorization, lease_id: str, body) -> tuple[int, dict]:
         # read from the sealed sign-in store (same unlock as secure sign-in),
         # never from the caller. Without them nothing is recorded.
         from tools.dashboard.plugins.browser import logins
-        scope = _scope(authorization)
+        scope = _scope(caller)
         try:
             login_store = _secrets_pool().submit(logins.open_store, scope.session).result(timeout=30)
         except logins.GrantNeeded as needed:
-            status, payload = _grant_reply(_session_principal(authorization, scope.session), needed)
+            status, payload = _grant_reply(_session_principal(caller, scope.session), needed)
             raise _Reply(status, payload) from None
         agent_body["rules"] = _secrets_pool().submit(
             logins.all_response_rules, login_store).result(timeout=30)
@@ -305,7 +305,7 @@ async def post_command(request: Request) -> JSONResponse:
         body = await request.json()
     except ValueError:
         return JSONResponse({"error": "body is not JSON"}, status_code=400)
-    return await _serve(run_command, request.headers.get("Authorization"),
+    return await _serve(run_command, request,
                         request.path_params["lease"], body)
 
 
@@ -332,15 +332,16 @@ _PENDING_GRANTS: dict = {}
 _GRANT_REUSE_S = 900
 
 
-def _session_principal(authorization, session: str):
-    """The vault_open requester for a session bearer (an org or local session)."""
-    import hashlib
-
+def _session_principal(caller, session: str):
+    """The vault_open requester for the calling session (an org or local
+    session), from the dashboard's one session resolver."""
     from tools.dashboard import api_auth
-    from tools.dashboard.dao import auth_db
+    from tools.dashboard.capability_gate import CapabilityRefused, calling_session
 
-    resolved = auth_db.resolve_token(hashlib.sha256((authorization or "")[7:].encode()).hexdigest())
-    token_org = resolved[1] if resolved else None
+    try:
+        _session, token_org = calling_session(caller)
+    except CapabilityRefused:
+        token_org = None
     return api_auth.ApiPrincipal(
         api_auth.ApiPrincipalKind.ORG_SESSION if token_org else api_auth.ApiPrincipalKind.LOCAL_SESSION,
         subject=session, org=token_org or None)
@@ -397,7 +398,7 @@ def _owned_lease(scope, lease_id: str):
     return lease
 
 
-def secure_login(authorization, lease_id: str, body) -> tuple[int, dict]:
+def secure_login(caller, lease_id: str, body) -> tuple[int, dict]:
     """Sign in at the page the lease is on, with the login stored for that
     origin, in the caller's name and without the caller seeing anything
     secret (the design's seven steps: lock, check the page, decrypt, type,
@@ -409,7 +410,7 @@ def secure_login(authorization, lease_id: str, body) -> tuple[int, dict]:
     for the store and returns 202 with its id."""
     from tools.dashboard.plugins.browser import logins
 
-    scope = _scope(authorization)
+    scope = _scope(caller)
     lease = _owned_lease(scope, lease_id)
     if body not in (None, {}) and body not in ({"method": "password"}, {"method": "passkey"}):
         raise _Reply(400, {"error": 'body is {} or {"method": "password"|"passkey"}; '
@@ -425,7 +426,7 @@ def secure_login(authorization, lease_id: str, body) -> tuple[int, dict]:
     try:
         login_store = _secrets_pool().submit(logins.open_store, scope.session).result(timeout=30)
     except logins.GrantNeeded as needed:
-        return _grant_reply(_session_principal(authorization, scope.session), needed)
+        return _grant_reply(_session_principal(caller, scope.session), needed)
     except Exception as exc:
         logger.warning("browser sign-in: store unavailable for %s: %s",
                        scope.session, type(exc).__name__)
@@ -467,7 +468,7 @@ def secure_login(authorization, lease_id: str, body) -> tuple[int, dict]:
         credentials.clear()
 
 
-def provision_login(authorization, body) -> tuple[int, dict]:
+def provision_login(caller, body) -> tuple[int, dict]:
     """Store (or replace) the login for an origin in the sealed sign-in store:
     ``{origin, function, args, workspaces}``, from any session with the
     browser capability. Nothing secret is in the body.
@@ -482,7 +483,7 @@ def provision_login(authorization, body) -> tuple[int, dict]:
     from tools.browser_broker.lease_agent import BadRequest, parse_login_request
     from tools.dashboard.plugins.browser import logins
 
-    scope = _scope(authorization)
+    scope = _scope(caller)
     if not isinstance(body, dict) or set(body) != {"origin", "function", "args", "workspaces"}:
         raise _Reply(400, {"error": "body is {origin, function, args, workspaces}"})
     origin = logins.canonical_origin(body["origin"]) if isinstance(body["origin"], str) else None
@@ -496,7 +497,7 @@ def provision_login(authorization, body) -> tuple[int, dict]:
     if not isinstance(workspaces, list) or not 1 <= len(workspaces) <= 16 or not all(
             isinstance(w, str) and _WORKSPACE_REF_RE.fullmatch(w) for w in workspaces):
         raise _Reply(400, {"error": "workspaces is a list of 1-16 \"<org>/<workspace>\" strings"})
-    principal = _session_principal(authorization, scope.session)
+    principal = _session_principal(caller, scope.session)
     try:
         login_store = _secrets_pool().submit(logins.open_store, scope.session).result(timeout=30)
     except logins.GrantNeeded as needed:
@@ -541,18 +542,18 @@ def _request_secret(principal, name: str, secret: str, origin: str, record: dict
                       "field": secret, "workspaces": list(record["workspaces"])})
 
 
-def login_status(authorization, origin: str) -> tuple[int, dict]:
+def login_status(caller, origin: str) -> tuple[int, dict]:
     """Whether a login is stored for an origin, and whether its password is."""
     from tools.dashboard.plugins.browser import logins
 
-    scope = _scope(authorization)
+    scope = _scope(caller)
     canonical = logins.canonical_origin(origin or "")
     if canonical is None:
         raise _Reply(400, {"error": "origin must be an https origin"})
     try:
         login_store = _secrets_pool().submit(logins.open_store, scope.session).result(timeout=30)
     except logins.GrantNeeded as needed:
-        return _grant_reply(_session_principal(authorization, scope.session), needed)
+        return _grant_reply(_session_principal(caller, scope.session), needed)
     record = _secrets_pool().submit(login_store.get, canonical).result(timeout=30)
     name = logins.secret_name(login_store, canonical, "password",
                               record if isinstance(record, dict) else None)
@@ -685,11 +686,11 @@ async def post_secure_login(request: Request) -> JSONResponse:
         body = await request.json()
     except ValueError:
         return JSONResponse({"error": "body is not JSON"}, status_code=400)
-    return await _serve(secure_login, request.headers.get("Authorization"),
+    return await _serve(secure_login, request,
                         request.path_params["lease"], body)
 
 
-def passkey_enroll(authorization, lease_id: str, body) -> tuple[int, dict]:
+def passkey_enroll(caller, lease_id: str, body) -> tuple[int, dict]:
     """Enroll a passkey for the site the lease is on, held only by the broker.
 
     ``{"action": "start"}`` gives the page an empty virtual authenticator;
@@ -702,7 +703,7 @@ def passkey_enroll(authorization, lease_id: str, body) -> tuple[int, dict]:
     from tools.browser_broker.lease_agent import BadRequest, parse_login_request
     from tools.dashboard.plugins.browser import logins
 
-    scope = _scope(authorization)
+    scope = _scope(caller)
     lease = _owned_lease(scope, lease_id)
     if not isinstance(body, dict) or body.get("action") not in ("start", "finish") \
             or set(body) - {"action", "steps", "frame"} \
@@ -714,7 +715,7 @@ def passkey_enroll(authorization, lease_id: str, body) -> tuple[int, dict]:
     origin = _page_origin(lease)
     if origin is None:
         return 200, {"enrolled": False, "reason": "page-not-https"}
-    principal = _session_principal(authorization, scope.session)
+    principal = _session_principal(caller, scope.session)
     try:
         login_store = _secrets_pool().submit(logins.open_store, scope.session).result(timeout=30)
     except logins.GrantNeeded as needed:
@@ -764,7 +765,7 @@ async def post_passkey(request: Request) -> JSONResponse:
         body = await request.json()
     except ValueError:
         return JSONResponse({"error": "body is not JSON"}, status_code=400)
-    return await _serve(passkey_enroll, request.headers.get("Authorization"),
+    return await _serve(passkey_enroll, request,
                         request.path_params["lease"], body)
 
 
@@ -773,16 +774,16 @@ async def post_login(request: Request) -> JSONResponse:
         body = await request.json()
     except ValueError:
         return JSONResponse({"error": "body is not JSON"}, status_code=400)
-    return await _serve(provision_login, request.headers.get("Authorization"), body)
+    return await _serve(provision_login, request, body)
 
 
 async def get_login(request: Request) -> JSONResponse:
-    return await _serve(login_status, request.headers.get("Authorization"),
+    return await _serve(login_status, request,
                         request.query_params.get("origin", ""))
 
 
-def _file_source(authorization, lease_id: str, file_id: str):
-    scope = _scope(authorization)
+def _file_source(caller, lease_id: str, file_id: str):
+    scope = _scope(caller)
     lease = _owned_lease(scope, lease_id)
     if not _FILE_ID_RE.fullmatch(file_id or ""):
         raise _Reply(404, {"error": "not found"})
@@ -806,7 +807,7 @@ async def get_file(request: Request):
     the lease's owner. The file id is the one the command returned."""
     try:
         response = await asyncio.to_thread(
-            _file_source, request.headers.get("Authorization"),
+            _file_source, request,
             request.path_params["lease"], request.path_params["file_id"])
     except _Reply as reply:
         return JSONResponse(reply.payload, status_code=reply.status)
@@ -825,9 +826,9 @@ async def get_file(request: Request):
     return StreamingResponse(chunks(), media_type="application/octet-stream", headers=headers)
 
 
-def delete_file(authorization, lease_id: str, file_id: str) -> tuple[int, dict]:
+def delete_file(caller, lease_id: str, file_id: str) -> tuple[int, dict]:
     """Delete a lease file, freeing its share of the lease's disk quota."""
-    scope = _scope(authorization)
+    scope = _scope(caller)
     lease = _owned_lease(scope, lease_id)
     if not _FILE_ID_RE.fullmatch(file_id or ""):
         raise _Reply(404, {"error": "not found"})
@@ -843,18 +844,18 @@ def delete_file(authorization, lease_id: str, file_id: str) -> tuple[int, dict]:
 
 
 async def del_file(request: Request) -> JSONResponse:
-    return await _serve(delete_file, request.headers.get("Authorization"),
+    return await _serve(delete_file, request,
                         request.path_params["lease"], request.path_params["file_id"])
 
 
-def read_notifications(authorization, query) -> tuple[int, dict]:
+def read_notifications(caller, query) -> tuple[int, dict]:
     """The website notifications a running lease on one of the caller's
     persistent stores showed, as the lease keeps them. For the lease's owner
     and, on a standing lease, the session its autonomy.browser.standing row
     names; anyone else, or no running lease, is 404."""
     from tools.browser_broker.profiles import PROFILE_NAME_RE
 
-    scope = _scope(authorization)
+    scope = _scope(caller)
     store_name, since = query.get("store", ""), query.get("since", "0")
     if not PROFILE_NAME_RE.fullmatch(store_name) or not since.isdigit() or len(since) > 12:
         raise _Reply(400, {"error": "store must be a persistent store name and since an integer"})
@@ -871,7 +872,7 @@ def read_notifications(authorization, query) -> tuple[int, dict]:
 
 
 async def get_notifications(request: Request) -> JSONResponse:
-    return await _serve(read_notifications, request.headers.get("Authorization"),
+    return await _serve(read_notifications, request,
                         dict(request.query_params))
 
 
@@ -888,7 +889,7 @@ async def post_lease(request: Request) -> JSONResponse:
         body = await request.json()
     except ValueError:
         return JSONResponse({"error": "body is not JSON"}, status_code=400)
-    response = await _serve(create_lease, request.headers.get("Authorization"), body)
+    response = await _serve(create_lease, request, body)
     if response.status_code == 201:
         import json as _json
         lease_id = _json.loads(response.body).get("lease", "")
@@ -897,12 +898,12 @@ async def post_lease(request: Request) -> JSONResponse:
 
 
 async def get_lease(request: Request) -> JSONResponse:
-    return await _serve(lease_status, request.headers.get("Authorization"),
+    return await _serve(lease_status, request,
                         request.path_params["lease"])
 
 
 async def delete_lease(request: Request) -> JSONResponse:
-    response = await _serve(release_lease, request.headers.get("Authorization"),
+    response = await _serve(release_lease, request,
                             request.path_params["lease"])
     if response.status_code == 200:
         await _refresh_session_icon(await asyncio.to_thread(_session_of, request.path_params["lease"]))
@@ -930,7 +931,7 @@ def _rules_caller(request: Request):
     return principal
 
 
-def response_rules(principal, authorization, origin: str, rules) -> tuple[int, dict]:
+def response_rules(principal, caller, origin: str, rules) -> tuple[int, dict]:
     """GET (rules None) or set an origin's response rules in the sealed
     sign-in store. An empty list removes them."""
     from tools.browser_broker.observe import ObserveError, parse_response_rules
@@ -963,7 +964,7 @@ async def get_response_rules(request: Request) -> JSONResponse:
         principal = _rules_caller(request)
     except _Reply as reply:
         return JSONResponse(reply.payload, status_code=reply.status)
-    return await _serve(response_rules, principal, request.headers.get("Authorization"),
+    return await _serve(response_rules, principal, request,
                         request.query_params.get("origin", ""), None)
 
 
@@ -977,7 +978,7 @@ async def put_response_rules(request: Request) -> JSONResponse:
         return JSONResponse({"error": "body is not JSON"}, status_code=400)
     if not isinstance(body, dict) or set(body) != {"origin", "rules"}:
         return JSONResponse({"error": "body is {origin, rules}"}, status_code=400)
-    return await _serve(response_rules, principal, request.headers.get("Authorization"),
+    return await _serve(response_rules, principal, request,
                         body["origin"], body["rules"])
 
 

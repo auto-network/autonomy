@@ -53,7 +53,7 @@ def records(monkeypatch):
 
     rows = _rows()
     monkeypatch.setattr(dashboard_db, "get_session_by_grant",
-                        lambda grant_id: rows.get(grant_id), raising=False)
+                        lambda grant_id: rows.get(grant_id))
     monkeypatch.setattr(session_presence, "session_org", lambda row: row.get("org"))
     # A token store that knows one real bearer, so a forged one is visibly
     # not what decided the identity.
@@ -251,3 +251,49 @@ def test_an_http_request_cannot_claim_a_relayed_session():
             "X-Autonomy-Relayed-Session": GRANT}).json()
     assert seen["identity"] is None and seen["auth_error"] == 401
     assert seen["kind"] == api_auth.ApiPrincipalKind.COMPATIBILITY.value
+
+
+def test_the_grant_is_read_from_the_session_record(tmp_path, monkeypatch):
+    """Against the real session record (D1's placement fields), not a stub."""
+    from tools.dashboard.dao import dashboard_db
+
+    monkeypatch.undo()   # the real get_session_by_grant and session_org
+    dashboard_db.init_db(tmp_path / "dashboard.db")
+    dashboard_db.upsert_session(SESSION, "container", "autonomy")
+    dashboard_db.set_session_placement(SESSION, backend=dashboard_db.BACKEND_MICROVM,
+                                       host="SJC-3", host_machine_pub=HOST, grant_id=GRANT)
+    dashboard_db.upsert_session("auto-gone", "container", "autonomy", is_live=False)
+    dashboard_db.set_session_placement("auto-gone", backend=dashboard_db.BACKEND_MICROVM,
+                                       host="SJC-3", host_machine_pub=HOST, grant_id="gone")
+
+    relayed, refusal = session_relay.accept({"grant_id": GRANT}, HOST)
+    assert refusal is None
+    assert (relayed.session, relayed.org) == (SESSION, "autonomy")
+    assert session_relay.accept({"grant_id": GRANT}, OTHER_HOST)[1][0] == session_relay.WRONG_HOST
+    assert session_relay.accept({"grant_id": "gone"}, HOST)[1][0] == session_relay.SESSION_ENDED
+    assert session_relay.accept({"grant_id": "never"}, HOST)[1][0] == session_relay.GRANT_UNKNOWN
+
+
+def _relayed_request(headers=()):
+    from starlette.requests import Request
+
+    relayed = session_relay.RelayedSession(session=SESSION, org="autonomy", grant_id=GRANT,
+                                           host_machine_pub=HOST)
+    return Request({"type": "http", "method": "GET", "path": "/api/mail/list",
+                    "headers": list(headers), session_relay.SCOPE_KEY: relayed})
+
+
+def test_the_mailbox_resolves_a_relayed_session_through_the_one_resolver():
+    from tools.dashboard import mailbox_routes
+
+    assert mailbox_routes._caller(_relayed_request([(b"authorization", b"Bearer forged")])) \
+        == (SESSION, "autonomy")
+    with pytest.raises(mailbox_routes._Refusal) as exc:
+        mailbox_routes._caller(_plain_request())
+    assert exc.value.status == 401
+
+
+def _plain_request():
+    from starlette.requests import Request
+
+    return Request({"type": "http", "method": "GET", "path": "/api/mail/list", "headers": []})

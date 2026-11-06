@@ -19,7 +19,6 @@ and ``_execute_email_send`` sends it only after an approval.
 from __future__ import annotations
 
 import asyncio
-import hashlib
 
 from starlette.requests import Request
 from starlette.responses import JSONResponse
@@ -38,15 +37,15 @@ class _Refusal(Exception):
 
 
 def _caller(request: Request) -> tuple[str, str | None]:
-    """(session, org) of the bearer; 401 when missing, unknown or revoked."""
-    auth = request.headers.get("authorization") or ""
-    if not auth.startswith("Bearer ") or not auth[7:]:
-        raise _Refusal("missing bearer token: send Authorization: Bearer $CROSSTALK_TOKEN", 401)
-    from tools.dashboard.dao import auth_db
-    resolved = auth_db.resolve_token(hashlib.sha256(auth[7:].encode()).hexdigest())
-    if resolved is None:
-        raise _Refusal("invalid or revoked token", 401)
-    return resolved[0], resolved[1]
+    """(session, org) of the calling session, from the dashboard's one session
+    resolver (capability_gate.calling_session); 401 when missing, unknown or
+    revoked."""
+    from tools.dashboard.capability_gate import CapabilityRefused, calling_session
+
+    try:
+        return calling_session(request)
+    except CapabilityRefused as exc:
+        raise _Refusal(exc.detail, exc.status) from None
 
 
 def _require_enabled(session: str) -> str:

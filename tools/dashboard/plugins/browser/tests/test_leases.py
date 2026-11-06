@@ -183,6 +183,17 @@ def broker(db, monkeypatch, tmp_path):
         return "172.30.0.2"
 
     monkeypatch.setattr(routes, "require_capability", require)
+    # The plugin names the calling session through the dashboard's one
+    # session resolver (capability_gate.calling_session); here it is the
+    # same fake callers.
+    from tools.dashboard import capability_gate
+
+    def calling_session(caller):
+        if caller not in callers:
+            raise CapabilityRefused("no", status=401)
+        return callers[caller].session, callers[caller].org
+
+    monkeypatch.setattr(capability_gate, "calling_session", calling_session)
     monkeypatch.setattr(containers, "create_and_start", create_and_start)
     monkeypatch.setattr(containers, "profile_mount_argv", lambda *a: ["-v", "x:/profile"])
     monkeypatch.setattr(containers, "stats", lambda name: {"cpu": 1.0, "mem_mb": 300.0})

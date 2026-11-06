@@ -225,8 +225,8 @@ class _JiraAuthError(Exception):
         self.status = status
 
 
-def _authorized_workspace(authorization: str | None) -> tuple[str, dict]:
-    """Authenticate the caller from the bearer token and resolve their
+def _authorized_workspace(request) -> tuple[str, dict]:
+    """Authenticate the calling session (capability_gate) and resolve their
     workspace's ``issue_tracker`` query overrides. Blocking (DB + graph
     reads); call via :func:`asyncio.to_thread`.
 
@@ -237,7 +237,7 @@ def _authorized_workspace(authorization: str | None) -> tuple[str, dict]:
     from tools.dashboard.capability_gate import CapabilityRefused, require_capability
 
     try:
-        scope = require_capability(authorization, "issue_tracker")
+        scope = require_capability(request, "issue_tracker")
         return _workspace_overrides(scope.session)
     except CapabilityRefused as e:
         raise _JiraAuthError(e.detail, status=e.status) from e
@@ -257,7 +257,7 @@ async def list_named_queries(request: Request) -> JSONResponse:
     for discovery (``jira-query --list``). Identity is the bearer token."""
     try:
         workspace_id, overrides = await asyncio.to_thread(
-            _authorized_workspace, request.headers.get("Authorization"))
+            _authorized_workspace, request)
     except _JiraAuthError as e:
         return JSONResponse({"error": str(e)}, status_code=e.status)
     return JSONResponse({"workspace": workspace_id,
@@ -273,7 +273,7 @@ async def run_named_query(request: Request) -> JSONResponse:
               if k not in _RESERVED_QUERY_PARAMS}
     try:
         workspace_id, overrides = await asyncio.to_thread(
-            _authorized_workspace, request.headers.get("Authorization"))
+            _authorized_workspace, request)
     except _JiraAuthError as e:
         return JSONResponse({"error": str(e)}, status_code=e.status)
     try:

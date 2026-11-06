@@ -23,6 +23,14 @@ ORG = "gate-org"
 HEADER = f"Bearer {TOKEN}"
 
 
+def caller(header):
+    """A request carrying *header* as its Authorization, as the routes pass it."""
+    from starlette.requests import Request
+
+    headers = [] if header is None else [(b"authorization", header.encode())]
+    return Request({"type": "http", "method": "GET", "path": "/api/x", "headers": headers})
+
+
 @pytest.fixture
 def env(tmp_path, monkeypatch):
     from agents import workspace_settings
@@ -58,7 +66,7 @@ def grant(enabled=True, capability="browser"):
 @pytest.mark.parametrize("header", [None, "", "Basic token", "Bearer ", "Bearer unknown"])
 def test_missing_malformed_unknown_token(env, header):
     with pytest.raises(gate.CapabilityRefused) as exc:
-        gate.resolve_caller(header)
+        gate.resolve_caller(caller(header))
     assert exc.value.status == 401
     assert exc.value.detail == str(exc.value)
 
@@ -72,42 +80,42 @@ def test_unmapped_workspace(env, project):
     auth_db.insert_token(hashlib.sha256(token.encode()).hexdigest(), session, ORG)
     dashboard_db.upsert_session(session, "agent", project)
     with pytest.raises(gate.CapabilityRefused) as exc:
-        gate.resolve_caller(f"Bearer {token}")
+        gate.resolve_caller(caller(f"Bearer {token}"))
     assert exc.value.status == 403
 
 
 def test_resolution_does_not_require_a_grant(env):
-    scope = gate.resolve_caller(HEADER)
+    scope = gate.resolve_caller(caller(HEADER))
     assert scope == gate.CallerScope(org=ORG, workspace=WORKSPACE, session=SESSION)
     with pytest.raises(FrozenInstanceError):
         scope.workspace = "victim"
     with pytest.raises(gate.CapabilityRefused) as exc:
-        gate.require_capability(HEADER, "browser")
+        gate.require_capability(caller(HEADER), "browser")
     assert exc.value.status == 403
 
 
 def test_disable_effective_on_next_call(env):
     grant()
-    assert gate.require_capability(HEADER, "browser").workspace == WORKSPACE
+    assert gate.require_capability(caller(HEADER), "browser").workspace == WORKSPACE
     grant(False)
     with pytest.raises(gate.CapabilityRefused) as exc:
-        gate.require_capability(HEADER, "browser")
+        gate.require_capability(caller(HEADER), "browser")
     assert exc.value.status == 403
 
 
 def test_token_revocation_effective_on_next_call(env):
     grant()
-    gate.require_capability(HEADER, "browser")
+    gate.require_capability(caller(HEADER), "browser")
     auth_db.revoke_token(SESSION)
     with pytest.raises(gate.CapabilityRefused) as exc:
-        gate.require_capability(HEADER, "browser")
+        gate.require_capability(caller(HEADER), "browser")
     assert exc.value.status == 401
 
 
 def test_grant_does_not_enable_another_capability(env):
     grant(capability="issue_tracker")
     with pytest.raises(gate.CapabilityRefused) as exc:
-        gate.require_capability(HEADER, "browser")
+        gate.require_capability(caller(HEADER), "browser")
     assert exc.value.status == 403
 
 
@@ -115,11 +123,28 @@ def test_request_body_cannot_supply_scope(env):
     grant()
 
     async def endpoint(request):
-        return JSONResponse(asdict(gate.require_capability(
-            request.headers.get("authorization"), "browser")))
+        return JSONResponse(asdict(gate.require_capability(request, "browser")))
 
     client = TestClient(Starlette(routes=[Route("/gate", endpoint, methods=["POST"])]))
     response = client.post("/gate", headers={"Authorization": HEADER}, json={
         "org": "victim-org", "workspace": "victim-workspace", "session": "victim-session"})
     assert response.status_code == 200
     assert response.json() == {"org": ORG, "workspace": WORKSPACE, "session": SESSION}
+
+
+def test_a_relayed_vm_session_resolves_as_its_own_bearer_would(env):
+    # A call a host relayed from a VM session carries no bearer; the one
+    # session resolver names its session (auto-xnsqb), so the gate scopes it
+    # exactly as that session's token would be scoped.
+    from starlette.requests import Request
+
+    from tools.dashboard import session_relay
+
+    grant()
+    relayed = session_relay.RelayedSession(session=SESSION, org=ORG, grant_id="g",
+                                           host_machine_pub="a3" * 32)
+    request = Request({"type": "http", "method": "GET", "path": "/api/x",
+                       "headers": [(b"authorization", b"Bearer forged")],
+                       session_relay.SCOPE_KEY: relayed})
+    assert gate.require_capability(request, "browser") == gate.CallerScope(
+        org=ORG, workspace=WORKSPACE, session=SESSION)
