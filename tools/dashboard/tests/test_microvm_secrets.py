@@ -80,7 +80,8 @@ def db(tmp_path, monkeypatch):
     STATE_AUTHORITY.transition(VM, "LAUNCHING", phase="launching_container", cause="t")
     dashboard_db.set_session_placement(VM, backend="microvm", host="SJC-3",
                                        host_machine_pub=HOST, grant_id="g-1")
-    dashboard_db.set_account_selection(VM, {"harness": "claude", "account_id": "acct-1"})
+    dashboard_db.set_account_selection(VM, {"harness": "claude", "account_id": "acct-1",
+                                            "credential_env": ["OPENROUTER_API_KEY"]})
     yield
     if dashboard_db._conn is not None:
         dashboard_db._conn.close()
@@ -169,11 +170,29 @@ def launcher(monkeypatch):
     return opened
 
 
-def test_launch_secrets_are_the_chosen_sign_in_and_the_credential_env(db, launcher):
-    files = microvm_secrets.launch_secrets(dashboard_db.get_session(VM))
+def test_launch_secrets_are_the_chosen_sign_in_and_the_recorded_credential_env(db, launcher):
+    """Exactly the names the launch preparation recorded: MISSING_KEY is a
+    credential: binding too, but the launch did not list it."""
+    files, missing = microvm_secrets.launch_secrets(dashboard_db.get_session(VM))
     assert launcher == [("claude", "acct-1")]
     assert files == {"env.CLAUDE_CODE_OAUTH_TOKEN": b"oat-token",
                      "env.OPENROUTER_API_KEY": b"or-key"}
+    assert missing == []
+
+
+def test_a_recorded_name_that_does_not_open_is_reported_not_dropped(db, launcher):
+    dashboard_db.set_account_selection(VM, {
+        "harness": "claude", "account_id": "acct-1",
+        "credential_env": ["OPENROUTER_API_KEY", "MISSING_KEY", "PLAIN"]})
+    files, missing = microvm_secrets.launch_secrets(dashboard_db.get_session(VM))
+    assert set(files) == {"env.CLAUDE_CODE_OAUTH_TOKEN", "env.OPENROUTER_API_KEY"}
+    assert missing == ["MISSING_KEY", "PLAIN"]
+
+
+def test_no_recorded_list_delivers_no_credential_env(db, launcher):
+    dashboard_db.set_account_selection(VM, {"harness": "claude", "account_id": "acct-1"})
+    files, missing = microvm_secrets.launch_secrets(dashboard_db.get_session(VM))
+    assert files == {"env.CLAUDE_CODE_OAUTH_TOKEN": b"oat-token"} and missing == []
 
 
 def test_a_sign_in_that_does_not_open_is_an_error(db, launcher, monkeypatch):

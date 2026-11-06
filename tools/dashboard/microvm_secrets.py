@@ -158,46 +158,58 @@ def destroy_sync(name: str, filenames) -> None:
 # ── at launch ──────────────────────────────────────────────────────────────
 
 
-def launch_secrets(row: dict) -> dict:
+def launch_secrets(row: dict) -> tuple[dict, list[str]]:
     """The secrets a microvm launch delivers, opened on this machine as a
-    container launch opens them: ``{filename: bytes}``. The sign-ins of the
-    account the launch chose (``account_selection``), and each ``credential:``
-    env value of the workspace as ``env.<NAME>``. A credential that does not
-    open is left out, as the launcher drops the binding; a sign-in that does
-    not open raises."""
+    container launch opens them: ``({filename: bytes}, [names not opened])``.
+
+    * The sign-ins of the account the launch chose (``account_selection``).
+    * ``env.<NAME>`` for exactly the names the launch preparation recorded
+      (``account_selection["credential_env"]``, the same list the guest's
+      harness waits for), each opened from the workspace's ``credential:``
+      binding for that name. Nothing is resolved a second time to decide
+      the set, so what is delivered and what is waited for cannot diverge;
+      a name that does not open is returned, never silently dropped.
+
+    A sign-in that does not open raises."""
     from agents import session_launcher as launcher
     from agents.env_sources import parse_workspace_env_source
     from agents.workspace_settings import get_workspace
     from tools.dashboard import session_presence
 
     files: dict = {}
+    missing: list[str] = []
     harness = row.get("harness") or "claude"
     try:
         selection = json.loads(row.get("account_selection") or "{}")
     except ValueError:
         selection = {}
-    account_id = selection.get("account_id") if isinstance(selection, dict) else None
+    selection = selection if isinstance(selection, dict) else {}
+    account_id = selection.get("account_id")
     if account_id:
         opened = launcher.open_launch_signins(harness, account_id)
         if isinstance(opened, str):
             raise SecretDeliveryError(opened, "signin-unavailable")
         files.update(opened)
+    names = [n for n in (selection.get("credential_env") or []) if isinstance(n, str)]
+    if not names:
+        return files, missing
     try:
         workspace = get_workspace(row["project"], org=session_presence.session_org(row))
     except KeyError:
-        workspace = None
-    for env_name, source in (getattr(workspace, "env", None) or {}).items():
+        return files, names
+    env = getattr(workspace, "env", None) or {}
+    for env_name in names:
+        source = env.get(env_name)
         parsed = parse_workspace_env_source(source) if isinstance(source, str) else None
-        if parsed is None or parsed.kind != "credential" or not parsed.valid:
-            continue
-        value = launcher._resolve_credential(
-            parsed.locator, group_id=getattr(workspace, "audience", None))
+        value = None
+        if parsed is not None and parsed.kind == "credential" and parsed.valid:
+            value = launcher._resolve_credential(
+                parsed.locator, group_id=getattr(workspace, "audience", None))
         if value is None:
-            logger.info("microvm launch %s: credential for %s unavailable; not delivered",
-                        row["tmux_name"], env_name)
+            missing.append(env_name)
             continue
         files[f"{launcher.ENV_FILE_PREFIX}{env_name}"] = value.encode()
-    return files
+    return files, missing
 
 
 async def deliver_launch_secrets(name: str) -> list[str]:
@@ -208,5 +220,9 @@ async def deliver_launch_secrets(name: str) -> list[str]:
     row = await asyncio.to_thread(dashboard_db.get_session, name)
     if row is None:
         return []
-    files = await asyncio.to_thread(launch_secrets, row)
+    files, missing = await asyncio.to_thread(launch_secrets, row)
+    if missing:
+        # The harness reports each as "was not delivered" and runs without it.
+        logger.error("microvm launch %s: credential env %s could not be opened; "
+                     "not delivered", name, ", ".join(missing))
     return await deliver(name, files)
