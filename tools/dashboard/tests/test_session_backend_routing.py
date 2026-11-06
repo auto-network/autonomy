@@ -182,7 +182,9 @@ class Host:
     async def _request(self, machine, op, body=None, *, timeout=15.0, request_body=None):
         assert op == "api"
         size = 0
-        if request_body is not None:
+        if isinstance(request_body, (bytes, bytearray)):
+            size = len(request_body)
+        elif request_body is not None:
             async for chunk in request_body:
                 size += len(chunk)
         self.calls.append((machine, body["method"], body["path"], body.get("query", ""),
@@ -238,7 +240,10 @@ async def test_a_runtime_route_runs_on_the_sessions_host(vm, test_app, feature, 
     assert b'"answered_by": "host"' in out or b'"answered_by":"host"' in out
     assert len(vm.calls) == 1
     machine, sent_method, sent_path, _query, acting_org, _size = vm.calls[0]
-    assert (machine, sent_method, sent_path) == (HOST_PUB, method, path.split("?")[0])
+    # A send goes as the one send route the host serves (its runtime_forward
+    # keeps the client_id here first); the project path is the same handler.
+    expected = "/api/session/send" if feature.startswith("send") else path.split("?")[0]
+    assert (machine, sent_method, sent_path) == (HOST_PUB, method, expected)
     assert acting_org is None
 
 

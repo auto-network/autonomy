@@ -98,6 +98,17 @@ def record_send(tmux_name: str, client_id: str, text: str) -> None:
         buf[client_id] = _Pending(client_id, text, time.time())
 
 
+def discard(tmux_name: str, client_id: str) -> None:
+    """Drop one entry whose send definitely did not reach the session (a
+    forwarded send the host refused), so the client's retry is sent."""
+    if not client_id:
+        return
+    with _lock:
+        buf = _buffers.get(tmux_name)
+        if buf is not None:
+            buf.pop(client_id, None)
+
+
 def match_and_consume(tmux_name: str, text: str) -> Optional[str]:
     """Return + remove the ``client_id`` of the oldest pending entry
     whose ``text`` exactly matches *text*.

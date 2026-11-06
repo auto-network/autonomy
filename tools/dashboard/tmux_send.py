@@ -11,6 +11,9 @@ Design:
     If it was dropped, the retry unsticks the submission.
   - tmux_send() spawns a background task and returns immediately.
   - tmux_send_sync() schedules from synchronous code (thread-safe).
+  - A microvm session has no pane here: its text goes to the forwarded send
+    route on its host (graph://11b8d0f1-4b0 §10.1, auto-q92rg), which pastes
+    in the VM. Same lock, same text; the host does the Enter retry.
 """
 
 from __future__ import annotations
@@ -19,12 +22,38 @@ import asyncio
 import os
 import secrets
 import subprocess
+import logging
 import tempfile
 import time
 
 from tools.dashboard import tmux_route
 
+logger = logging.getLogger(__name__)
+
 _session_locks: dict[str, asyncio.Lock] = {}
+#: The dashboard's event loop, bound at startup: a send from a thread to a
+#: microvm session runs its forward there (the peer connection lives on it).
+_loop: asyncio.AbstractEventLoop | None = None
+
+
+def bind_loop(loop: asyncio.AbstractEventLoop) -> None:
+    global _loop
+    _loop = loop
+
+
+async def _forward_send(host: str, target: str, text: str) -> None:
+    """Deliver *text* into a microvm session through its host's send route;
+    raises :class:`TmuxSendError` (op ``forward``) when it is not accepted."""
+    from tools.dashboard import remote_api
+
+    name = str(target).split(":", 1)[0]
+    status, data, record = await remote_api.call_json(
+        (remote_api.FLEET, host), "POST", "/api/session/send",
+        {"tmux_session": name, "message": text})
+    if status is None or status >= 300:
+        detail = (data or {}).get("error") if isinstance(data, dict) else None
+        raise TmuxSendError("forward", status if status is not None else -1,
+                            str(detail or record.get("refusal") or record.get("detail") or ""))
 
 
 class TmuxSendError(Exception):
@@ -63,6 +92,16 @@ async def tmux_send(target: str, text: str) -> None:
     asyncio.create_task(_tmux_send_worker(target, text))
 
 
+async def _forward_worker(host: str, target: str, text: str) -> None:
+    lock = _session_locks.setdefault(target, asyncio.Lock())
+    async with lock:
+        try:
+            await _forward_send(host, target, text)
+        except Exception:
+            logger.warning("tmux_send: forwarded send to %s on %s failed",
+                           target, host[:12], exc_info=True)
+
+
 async def tmux_send_awaited(target: str, text: str) -> None:
     """Synchronous paste+Enter that awaits the actual subprocess
     completion AND raises :class:`TmuxSendError` on any non-zero
@@ -83,6 +122,11 @@ async def tmux_send_awaited(target: str, text: str) -> None:
     to be an independent reliability signal.
     """
     lock = _session_locks.setdefault(target, asyncio.Lock())
+    host = await asyncio.to_thread(tmux_route.runtime_host, target)
+    if host is not None:
+        async with lock:
+            await _forward_send(host, target, text)
+        return
     async with lock:
         # The checked helpers use synchronous subprocess.run. Keep them off the
         # event loop so WebSocket receivers (notably /ws/voice's immediate
@@ -101,6 +145,10 @@ async def tmux_send_awaited(target: str, text: str) -> None:
 
 
 async def _tmux_send_worker(target: str, text: str) -> None:
+    host = await asyncio.to_thread(tmux_route.runtime_host, target)
+    if host is not None:
+        await _forward_worker(host, target, text)
+        return
     lock = _session_locks.setdefault(target, asyncio.Lock())
     async with lock:
         await asyncio.to_thread(_tmux_paste, target, text)
@@ -119,6 +167,14 @@ def tmux_send_sync(target: str, text: str) -> None:
         # We're on the event loop — schedule as a task
         loop.create_task(tmux_send(target, text))
     except RuntimeError:
+        host = tmux_route.runtime_host(target)
+        if host is not None:
+            # A thread: the forward runs on the dashboard's loop.
+            if _loop is None or not _loop.is_running():
+                logger.warning("tmux_send: no loop to forward to %s on", target)
+                return
+            asyncio.run_coroutine_threadsafe(_forward_worker(host, target, text), _loop)
+            return
         # We're in a thread — no running loop, call subprocesses directly
         _tmux_paste(target, text)
         time.sleep(0.3)

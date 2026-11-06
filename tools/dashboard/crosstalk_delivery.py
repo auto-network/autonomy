@@ -25,6 +25,10 @@ from tools.dashboard import tmux_route
 
 
 def _tmux_session_exists(name: str) -> bool:
+    """Whether text can be delivered into *name*: a pane here, or a microvm
+    session whose host takes it through the forwarded send (auto-q92rg)."""
+    if tmux_route.runtime_host(name) is not None:
+        return True
     return subprocess.run(tmux_route.argv(name, "has-session", "-t", name),
                           capture_output=True).returncode == 0
 

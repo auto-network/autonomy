@@ -120,6 +120,10 @@ class RemoteRule:
     #: (``tmux_route.runtime_host``), with no target named. False is a record
     #: route: it is answered here, where the session's record lives.
     runtime: bool = False
+    #: ``runtime_forward(request, host) -> Response``: how a runtime route
+    #: goes to its host when it also keeps something in the record here (a
+    #: send's client_id). None forwards the request as it is.
+    runtime_forward: object = None
 
 
 @dataclass(frozen=True)
@@ -461,7 +465,8 @@ def _forward_guarded(rule: RemoteRule, request: Request) -> Response | None:
 def remote(*kinds: str, session_field: str | None = None,
            check_is_runner: bool = False, check_is_owner: bool = False, present=None,
            org_bound_forward: bool = True, org_scoped: bool = False, forward_guard=None,
-           max_body: int | None = MAX_BODY_BYTES, runtime: bool = False):
+           max_body: int | None = MAX_BODY_BYTES, runtime: bool = False,
+           runtime_forward=None):
     if not kinds or any(k not in (FLEET, ORG) for k in kinds):
         raise ValueError("remote() takes 'fleet' and/or 'org'")
     if check_is_owner and not session_field:
@@ -470,8 +475,11 @@ def remote(*kinds: str, session_field: str | None = None,
         raise ValueError("org_scoped needs the 'org' kind")
     if runtime and not session_field:
         raise ValueError("runtime needs session_field")
+    if runtime_forward is not None and not runtime:
+        raise ValueError("runtime_forward needs runtime")
     rule = RemoteRule(tuple(kinds), session_field, check_is_runner, check_is_owner, present,
-                      org_bound_forward, org_scoped, forward_guard, max_body, runtime)
+                      org_bound_forward, org_scoped, forward_guard, max_body, runtime,
+                      runtime_forward)
 
     def decorate(fn):
         @functools.wraps(fn)
@@ -506,8 +514,12 @@ def remote(*kinds: str, session_field: str | None = None,
                     refused = (_forward_guarded(rule, request) or
                                authorize_forward(request, target,
                                                  org_bound=rule.org_bound_forward, rule=rule))
-                    return refused if refused is not None else await forward(
-                        request, target, acting_org=acting_org_for(request, target))
+                    if refused is not None:
+                        return refused
+                    if rule.runtime_forward is not None:
+                        return await rule.runtime_forward(request, host)
+                    return await forward(request, target,
+                                         acting_org=acting_org_for(request, target))
                 return await fn(request)
             refused = await enforce(rule, request, caller)
             if refused is not None:
@@ -517,6 +529,8 @@ def remote(*kinds: str, session_field: str | None = None,
                 # Another machine reached this session here, where its record
                 # is; it runs on its host. Checked here (enforce), it goes on
                 # as this machine, limited as the caller was.
+                if rule.runtime_forward is not None:
+                    return await rule.runtime_forward(request, host)
                 return await forward(request, (FLEET, host),
                                      acting_org=caller.org if caller.kind == FLEET else None)
             return await fn(request)

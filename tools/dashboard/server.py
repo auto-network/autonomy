@@ -4937,7 +4937,7 @@ async def api_monitor_dispatch_nag(request):
         if target in seen:
             continue
         seen.add(target)
-        if not _tmux_session_exists(target):
+        if not _deliverable(target):
             offline.append(target)
             continue
         try:
@@ -5364,7 +5364,7 @@ async def api_crosstalk_send(request):
         )
         delivered = []
         for m in members:
-            if not _tmux_session_exists(m):
+            if not _deliverable(m):
                 continue
             try:
                 await tmux_send(m, envelope)
@@ -5415,7 +5415,7 @@ async def api_crosstalk_send(request):
     # message for that chat to collect — but only while an approved crosstalk grant
     # links this sender to that chat (the same grant the chat's own send created;
     # no new approval for the reply). Any other target is unknown → 404.
-    if not target or not _tmux_session_exists(target):
+    if not target or not _deliverable(target):
         chat = mcp_relay_db.get_session_by_handle(target) if target else None
         if chat is None:
             return JSONResponse({"error": f"target session not found: {target}"},
@@ -5514,7 +5514,7 @@ async def _crosstalk_from_remote(request, caller) -> JSONResponse:
     error = _validate_crosstalk_message(text)
     if error:
         return refuse("invalid-crosstalk", error, 400)
-    if not await asyncio.to_thread(_tmux_session_exists, name):
+    if not await asyncio.to_thread(_deliverable, name):
         return refuse(mmc.NO_SUCH_SESSION, name, 404)
     claimed = body.get("from_session")
     # The receiver owns the envelope's shape: only a tmux-name-shaped claim
@@ -8098,7 +8098,56 @@ async def api_session_tail(request):
     return _finish(resp)
 
 
-@remote_api.remote("fleet", "org", session_field="tmux_session", runtime=True)
+#: Refusals after which a forwarded send may still have reached the VM.
+_SEND_MAYBE_DELIVERED = ("reply-timeout", "reply-lost", remote_api.DISPATCH_TIMEOUT)
+
+
+async def _send_on_host(request, host: str) -> JSONResponse:
+    """api_session_send for a microvm session: the paste happens in its VM,
+    through its host's send route; what the record keeps stays here
+    (auto-q92rg). The client_id is in pending_outbound BEFORE the forward,
+    as the local path records it before pasting, so the echo in this
+    machine's transcript copy confirms the viewer's sending row; a repeat
+    while it is in flight is not sent again; last_input_at is written once
+    the host accepted the text."""
+    from tools.dashboard import pending_outbound
+
+    try:
+        body = await request.json()
+    except ValueError:
+        body = None
+    if not isinstance(body, dict):
+        return JSONResponse({"error": "a JSON body is required"}, status_code=400)
+    message = body.get("message") or ""
+    tmux_session = (body.get("tmux_session") or "").strip()
+    client_id = (body.get("client_id") or "").strip()
+    if not message:
+        return JSONResponse({"error": "message is required"}, status_code=400)
+    if client_id:
+        if pending_outbound.is_in_flight(tmux_session, client_id):
+            return JSONResponse({"ok": True, "tmux_session": tmux_session,
+                                 "status": "in_flight"})
+        pending_outbound.record_send(tmux_session, client_id, message)
+    status, data, record = await remote_api.call_json(
+        (remote_api.FLEET, host), "POST", "/api/session/send", body)
+    if status is None or status >= 400:
+        # A lost reply may have been pasted: it stays in flight, so a retry
+        # cannot paste it twice. Any other failure did not reach the VM.
+        if record.get("refusal") not in _SEND_MAYBE_DELIVERED:
+            pending_outbound.discard(tmux_session, client_id)
+    if status is None:
+        return remote_api.refused_response(record)
+    if 200 <= status < 300:
+        try:
+            dashboard_db.update_last_input_at(tmux_session, time.time())
+        except Exception:
+            logger.exception("[session-send] failed to persist last_input_at for %s",
+                             tmux_session)
+    return JSONResponse(data if data is not None else {}, status_code=status)
+
+
+@remote_api.remote("fleet", "org", session_field="tmux_session", runtime=True,
+                   runtime_forward=_send_on_host)
 async def api_session_send(request):
     """Send a message to a tmux-managed session via paste-buffer injection.
 
@@ -8237,7 +8286,7 @@ async def api_session_notify(request):
     if len(summary) > 2000 or len(detail) > 4000:
         return JSONResponse({"error": "notification content exceeds its bounded limit"}, status_code=400)
     try:
-        exists = _tmux_session_exists(tmux_session)
+        exists = _deliverable(tmux_session)
     except FileNotFoundError:
         return JSONResponse({"error": "tmux is not available in this environment"}, status_code=503)
     if not exists:
@@ -13456,6 +13505,12 @@ def _tmux_session_exists(name: str) -> bool:
                           capture_output=True).returncode == 0
 
 
+def _deliverable(name: str) -> bool:
+    """Whether text can be delivered into *name*: a pane here, or a microvm
+    session whose host takes it through the forwarded send (auto-q92rg)."""
+    return tmux_route.runtime_host(name) is not None or _tmux_session_exists(name)
+
+
 def _live_session_names_or_none() -> "set[str] | None":
     """Live tmux session names, or None when tmux could not ANSWER.
 
@@ -14931,7 +14986,7 @@ async def _send_dashboard_ui_crosstalk(
     triggers a ``uvicorn --reload`` restart, and a fire-and-forget paste can
     be killed mid-flight before the keystrokes land.
     """
-    if not _tmux_session_exists(target_session):
+    if not _deliverable(target_session):
         raise WorkspaceError(f"target session not found: {target_session}")
 
     sender = "dashboard-ui"
@@ -21585,7 +21640,7 @@ async def _send_to_via_crosstalk(
     ``"Dashboard Send-To"`` so the receiver can recognise the subsystem
     at a glance instead of seeing the bare ``dashboard`` sentinel.
     """
-    if not _tmux_session_exists(target_session):
+    if not _deliverable(target_session):
         return False, "session not live"
 
     sender_row = dashboard_db.get_session(sender_session)
@@ -24798,6 +24853,10 @@ async def _on_startup():
             "startup phase: %-42s %8.1fms", label, (now - _startup_last[0]) * 1000,
         )
         _startup_last[0] = now
+
+    # A send from a thread to a microvm session forwards on this loop.
+    import tools.dashboard.tmux_send as _tmux_send_mod
+    _tmux_send_mod.bind_loop(asyncio.get_running_loop())
 
     # Re-arm the emit hook on every lifespan startup. Module import
     # already wires it (so ASGITransport-based tests that skip lifespan
