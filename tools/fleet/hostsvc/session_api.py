@@ -268,6 +268,7 @@ class SessionService:
             return {"vm_state": "STOPPED", "reason": "no VM", "boot_id": None, "setup": None}
         state = vm_state(found, control)
         events = control.events if control is not None else {}
+        failed = (self.session(name) or {}).get("failed")
         setup = None
         if "setup.exited" in events:
             setup = {"phase": "exited", "exit_code": events["setup.exited"].get("code"),
@@ -275,6 +276,10 @@ class SessionService:
         reason = None
         if control is not None and "harness.exited" in events and state != "RUNNING":
             reason = f"harness exited with {events['harness.exited'].get('code')}"
+        if failed:
+            # The start sequence failed (start_sequence): persisted, so a
+            # dashboard that reconnects reads it here.
+            state, reason = "FAILED", f"{failed['phase']}: {failed['reason']}"
         return {"vm_state": state, "reason": reason,
                 "boot_id": (events.get("hello") or {}).get("boot_id"), "setup": setup}
 

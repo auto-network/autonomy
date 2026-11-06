@@ -11,9 +11,10 @@ data is JSON naming the session ``s``):
   ``harness.exited {s, code}``, as the guest reports them.
 
 A caller receives only the events of the sessions it created (the member's
-dashboard that owns them). There is no replay: Home reconciles each of its
-sessions through ``GET /api/session/{s}/vm`` on every (re)connect, so a
-subscriber that falls behind is dropped rather than buffered without bound.
+dashboard that owns them). The stream relies on the transport's flow control
+(R-NET), with no application-level limit. There is no replay (§10.2): Home
+reconciles each of its sessions through ``GET /api/session/{s}/vm`` on every
+(re)connect.
 """
 
 from __future__ import annotations
@@ -29,29 +30,16 @@ from starlette.routing import Route
 from tools.dashboard import remote_api
 
 KEEPALIVE_S = 15.0
-#: Events one subscriber may have waiting before it is dropped.
-QUEUE_LIMIT = 1024
-
-
 class _Subscriber:
     def __init__(self, caller: str, loop):
         self.caller = caller
         self.loop = loop
-        self.queue: asyncio.Queue = asyncio.Queue(maxsize=QUEUE_LIMIT + 1)
-        self.dropped = False
+        # Unbounded: the stream relies on the transport's flow control
+        # (R-NET), with no application-level queue limit.
+        self.queue: asyncio.Queue = asyncio.Queue()
 
     def offer(self, item) -> None:
-        if self.dropped:
-            return
-        if self.queue.qsize() < QUEUE_LIMIT:
-            self.queue.put_nowait(item)
-        else:
-            # Fallen behind: what is waiting is discarded and the stream
-            # ends, so the caller reconnects and reconciles.
-            self.dropped = True
-            while not self.queue.empty():
-                self.queue.get_nowait()
-            self.queue.put_nowait(None)
+        self.queue.put_nowait(item)
 
 
 class EventHub:
@@ -127,8 +115,6 @@ def routes(hub: EventHub) -> list[Route]:
                     except asyncio.TimeoutError:
                         yield b": keepalive\n\n"
                         continue
-                    if item is None:
-                        return      # fell behind: the caller reconnects and reconciles
                     yield _sse(*item)
             finally:
                 hub.unsubscribe(sub)

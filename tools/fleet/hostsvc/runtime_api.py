@@ -10,11 +10,12 @@ answered by calling the session's guest agent over Contract V.
   ``POST /api/session/{s}/keys`` ``{keys}`` -> ``term.keys``.
 * ``GET /api/session/{s}/screen`` -> ``term.capture`` as ``{text, rows,
   cols, captured_at}``.
-* ``GET /api/terminal/{s}/stream?rows=&cols=`` -> ``term.attach`` as
+* ``GET /api/terminal/{s}/stream?rows=&cols=&read_only=`` -> ``term.attach`` as
   server-sent events (``attached {id, read_only}``, ``data`` base64,
   ``exit``), and ``POST /api/terminal/{s}/input`` ``{id, seq?, data?, rows?,
   cols?}`` for that attachment, numbered input typed exactly once and in
-  order (terminal_stream.write_numbered's rule).
+  order (terminal_stream.write_numbered's rule). A read-only attachment
+  (an organization member's, as today) takes resizes only.
 * ``GET /api/session/{s}/transcript?from=<JSON map file -> offset>`` ->
   ``transcript.follow`` as server-sent events, one ``data: {file, offset,
   data_b64}`` per record, following until the caller closes (note v5).
@@ -109,6 +110,18 @@ class Runtime:
                 self._write(att, att.early.pop(att.next_seq))
                 att.next_seq += 1
             return outcome
+
+
+def _read_only(request: Request) -> bool:
+    """Whether this attachment is read-only, as today's route decides it
+    (terminal_stream, server._terminal_read_only): an organization member's
+    terminal is ``tmux attach -r``, only the operator's is writable. The
+    member's dashboard forwards the viewer's mode as ``read_only=1``; a
+    caller bound to an organization is read-only whatever it asks."""
+    caller = request.scope.get(remote_api.SCOPE_KEY)
+    if caller is not None and (caller.kind == remote_api.ORG or caller.org):
+        return True
+    return request.query_params.get("read_only", "").lower() in ("1", "true")
 
 
 def _sse(event: str | None, data: str) -> bytes:
@@ -236,12 +249,14 @@ def routes(service, runtime: Runtime) -> list[Route]:
             return refused
         rows = clamp(request.query_params.get("rows"), 40)
         cols = clamp(request.query_params.get("cols"), 120)
+        read_only = _read_only(request)
         try:
             stream = await asyncio.to_thread(runtime.guests.stream, name, "term.attach",
-                                             {"rows": rows, "cols": cols, "read_only": False})
+                                             {"rows": rows, "cols": cols, "read_only": read_only})
         except GuestRefused as exc:
             return _guest_refusal(exc)
-        att = Attachment(id=secrets.token_hex(16), session=name, stream=stream, read_only=False)
+        att = Attachment(id=secrets.token_hex(16), session=name, stream=stream,
+                         read_only=read_only)
         runtime.attachments[att.id] = att
 
         def render(rec):

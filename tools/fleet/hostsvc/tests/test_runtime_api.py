@@ -356,24 +356,6 @@ def test_the_event_stream_and_vm_follow_the_vm_from_boot_to_stop(keys, guest, tm
     asyncio.run(run())
 
 
-def test_a_subscriber_that_falls_behind_is_dropped_not_buffered(tmp_path, monkeypatch):
-    from tools.fleet.hostsvc import events as host_events
-
-    monkeypatch.setattr(host_events, "QUEUE_LIMIT", 3)
-    service = session_api.SessionService(FakeLife(), host_machine_pub=HOST,
-                                         state_dir=str(tmp_path))
-    hub = host_events.EventHub(service)
-
-    async def run():
-        sub = hub.subscribe(HOME)
-        for i in range(5):
-            hub.publish(SESSION, "vm.state", {"state": str(i)}, owner=HOME)
-        await asyncio.sleep(0.05)
-        assert sub.dropped and await sub.queue.get() is None
-
-    asyncio.run(run())
-
-
 def _bundle_tar(files: dict[str, bytes]) -> bytes:
     import io
     import tarfile
@@ -458,4 +440,74 @@ def test_a_failed_start_step_is_reported_as_failed(keys, guest, tmp_path):
     ((session, state, kw),) = published
     assert (session, state) == (SESSION, "FAILED") and kw["boot_id"] == "boot-1"
     assert "started_boot_id" not in service.session(SESSION)
+    # Persisted: /vm reports it to a dashboard that reconnects (§10.1).
+    vm = _call(app, "GET", f"/api/session/{SESSION}/vm")[1]
+    assert vm["vm_state"] == "FAILED" and vm["reason"].startswith("preparing: ")
     assert host_events  # imported for the real hub's contract above
+
+
+def test_a_setup_that_fails_never_starts_the_harness(keys, guest, tmp_path):
+    """§5.2: the harness starts only after setup.exited code 0; a non-zero
+    exit is FAILED at setup_running with the log tail (§7), on /vm too."""
+    output = Path(guest["transcripts"]).parent / "output"
+    launch_json = {"v": 1, "working_dir": str(output),
+                   "setup": {"argv": ["sh", "-c", "echo apt-get broke; exit 3"], "env": {}},
+                   "harness": {"argv": ["sh", "-c", "echo SHOULD-NOT-RUN; exec sh"], "env": {}}}
+    tar = _bundle_tar({".autonomy/launch.json": json.dumps(launch_json).encode()})
+    app = session_api.build(FakeLife(), host_machine_pub=HOST,
+                            connector=guest_link.UnixDirConnector({SESSION: guest["vsock"]}),
+                            state_dir=str(tmp_path / "state"),
+                            guest_bundle=str(output / ".uploads" / "launch-bundle.tar"))
+    launch = {**_launch(_grant(keys)), "bundle_sha256": hashlib.sha256(tar).hexdigest()}
+    content_type, pieces = microvm_launch.multipart(launch, tar)
+
+    async def create():
+        reply = await remote_api.dispatch(app, _payload(
+            "POST", "/api/session/create", headers={"content-type": content_type}),
+            _caller(), pieces())
+        return json.loads([m async for m in reply][0])["result"]["status"]
+
+    assert asyncio.run(create()) == 202
+    deadline = time.time() + 15
+    while (vm := _call(app, "GET", f"/api/session/{SESSION}/vm")[1])["vm_state"] != "FAILED":
+        assert vm["vm_state"] != "RUNNING", "the harness started after a failed setup"
+        assert time.time() < deadline, vm
+        time.sleep(0.1)
+    assert vm["reason"].startswith("setup_running: setup-failed: setup exited 3")
+    assert "apt-get broke" in vm["reason"]
+    assert (vm["setup"]["exit_code"], "apt-get broke" in vm["setup"]["log_tail"]) == (3, True)
+    time.sleep(0.6)
+    status, body = _call(app, "GET", f"/api/session/{SESSION}/screen")
+    assert (status, body["refusal"]) == (409, "harness-not-running")
+
+
+def test_a_read_only_attach_is_read_only_as_today(host):
+    """An organization member's terminal is tmux attach -r (terminal_stream);
+    the dashboard forwards that mode, and the attachment takes no input."""
+    app, links, _guest = host
+    _start_harness(links)
+
+    async def run():
+        reply = await remote_api.dispatch(app, _payload(
+            "GET", f"/api/terminal/{SESSION}/stream", "rows=24&cols=80&read_only=1"),
+            _caller(), None)
+        pieces = reply.__aiter__()
+        assert json.loads(await anext(pieces))["result"]["status"] == 200
+        buffer = b""
+        while b"event: attached" not in buffer:
+            buffer += await asyncio.wait_for(anext(pieces), 10)
+        block = buffer[buffer.index(b"event: attached"):].split(b"\n\n", 1)[0].decode()
+        attached = json.loads(block.split("data: ", 1)[1])
+        loop = asyncio.get_running_loop()
+        typed = await loop.run_in_executor(None, lambda: _call(
+            app, "POST", f"/api/terminal/{SESSION}/input",
+            json_body={"id": attached["id"], "seq": 0, "data": "echo nope\r"}))
+        resized = await loop.run_in_executor(None, lambda: _call(
+            app, "POST", f"/api/terminal/{SESSION}/input",
+            json_body={"id": attached["id"], "rows": 30, "cols": 90}))
+        await reply._stop()
+        return attached, typed, resized
+
+    attached, typed, resized = asyncio.run(run())
+    assert attached["read_only"] is True
+    assert typed[0] == 403 and resized[0] == 200
