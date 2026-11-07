@@ -23,7 +23,9 @@ echo "nameserver 1.1.1.1" > /etc/resolv.conf
 export PATH=/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin LANG=C.UTF-8 HOME=/root
 log() { echo "FCINIT $* uptime=$(cut -d' ' -f1 /proc/uptime)" | tee -a /var/log/fc-init.log > /dev/console; }
 log start
-python3 /usr/local/sbin/fc-guest-agent > /var/log/fc-guest-agent.log 2>&1 &
+# A node guest has no session to relay for, and its dashboard owns port 8080:
+# the agent runs without its session relay listener (FC_RELAY_BIND empty).
+FC_RELAY_BIND= python3 /usr/local/sbin/fc-guest-agent > /var/log/fc-guest-agent.log 2>&1 &
 # The guest kernel has no iptables raw table, which Docker 28+ uses for its
 # direct-access filter; without this dockerd refuses to create networks.
 DOCKER_INSECURE_NO_IPTABLES_RAW=1 dockerd > /var/log/dockerd.log 2>&1 &
