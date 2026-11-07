@@ -1132,6 +1132,34 @@ def _report_rows_left_for(set_id: str, key: str, org) -> None:
         print(f"      {len(leftover)} row(s) still under this key")
 
 
+def _remove_in_private_group(args, parts) -> None:
+    """``graph set remove <set_id[#rev]> <key> --to <group>``: the member's
+    dashboard writes the row's tombstone revision inside the group, which
+    supersedes the row and deletes it (graph://bcb3e06d-a57 Q6)."""
+    from tools.graph import schemas
+
+    if len(parts) != 2:
+        print("Error: --to removes `set_id key` (a row inside the group has no store id)",
+              file=sys.stderr)
+        sys.exit(1)
+    set_id, _, rev = parts[0].partition("#")
+    revisions = [s.schema_revision for s in schemas.registered_schemas(set_id)]
+    if not revisions:
+        print(f"Error: {set_id!r} is not a registered set", file=sys.stderr)
+        sys.exit(1)
+    revision = int(rev) if rev else max(revisions)
+    from .client import GraphHttpError
+    try:
+        sid = get_client().remove_private_setting(set_id, revision, parts[1], to=args.to,
+                                                  org=_org(args))
+    except (GraphHttpError, ValueError, LookupError) as e:
+        detail = (getattr(e, "body", None) or {}).get("error") or str(e)
+        print(f"Error: {detail}", file=sys.stderr)
+        sys.exit(1)
+    print(f"  ✓ Removed {set_id}/{parts[1]} inside private group {args.to}"
+          + (f"  (tombstone {str(sid)[:11]})" if sid else ""))
+
+
 def cmd_set_remove(args) -> None:
     # Removing BY KEY is refused when the key is ambiguous. Resolution picks
     # the winning row, and during a revision migration the winner is the row
@@ -1139,6 +1167,9 @@ def cmd_set_remove(args) -> None:
     # the new one and left the legacy row resolving again (host finding,
     # 2026-08-30). More than one live base under the key → name an id.
     parts = list(getattr(args, "id_parts", []) or [])
+    if getattr(args, "to", None):
+        _remove_in_private_group(args, parts)
+        return
     if len(parts) == 2:
         # A vault credential's stored key carries a server-derived org
         # namespace the caller never types (and must not guess), so removal
@@ -1827,6 +1858,9 @@ def attach_set_subparser(sub) -> None:
         help_text="Setting id (full or unique prefix), or `set_id key`",
     )
     _add_org_arg(p_rem)
+    p_rem.add_argument("--to", dest="to", default=None, metavar="GROUP",
+                       help="Remove `set_id key` inside this private group (name or id): a "
+                            "tombstone revision written by the member's dashboard")
     p_rem.set_defaults(func=cmd_set_remove)
 
     # schema — pretty-print field shape for a registered schema

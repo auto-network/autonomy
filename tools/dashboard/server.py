@@ -20933,6 +20933,13 @@ async def api_graph_setting_create(request):
         return JSONResponse(
             {"error": f"missing fields: {missing}"}, status_code=400,
         )
+    if body["payload"] is None and body.get("to") is None:
+        # A null payload is a private group's tombstone revision
+        # (`graph set remove --to`); a row of a store is removed by id.
+        return JSONResponse(
+            {"error": "a null payload removes a row inside a private group and needs to"},
+            status_code=400,
+        )
     org = api_auth.organization_scope_from_request(request)
     # A PINNED HOME IS THE DESTINATION, even when the request carries an org.
     #
