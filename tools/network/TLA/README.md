@@ -82,5 +82,6 @@ member's tombstones. See MODEL.md.
   `SlotNoLock.cfg` — each deletes one rule and must fail its named property.
 - `calibration/SlotLedgerTieBreak.cfg`, `SlotRewriteFromPool.cfg` — the two
   findings; `SlotLedgerNoTieDelete.cfg` the alternative tie rule;
-  `SlotRewriteReachable.cfg`, `SlotHeldTombstoneReachable.cfg` probes.
+  `SlotRewriteReachable.cfg`, `SlotHeldTombstoneReachable.cfg`,
+  `SlotNamelessObjectReachable.cfg` probes.
 

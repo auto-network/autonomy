@@ -167,13 +167,14 @@ CALIBRATION = [
     # Private slot sync: the three required calibrations, two findings that
     # fix design rules, one option, and two reachability probes.
     ("calibration/SlotDeleteBeforeStore.cfg", "PrivateSlotSync", "HonestDeletesOnlySuperseded"),
-    ("calibration/SlotTimestampWinner.cfg", "PrivateSlotSync", "LiveIsCausalMax"),
+    ("calibration/SlotTimestampWinner.cfg", "PrivateSlotSync", "LiveIsCausalMaxPerObject"),
     ("calibration/SlotNoLock.cfg", "PrivateSlotSync", "RemovedMemberDeletesNoCurrentRow"),
     ("calibration/SlotLedgerTieBreak.cfg", "PrivateSlotSync", "EveryMachineHoldsLive"),
     ("calibration/SlotRewriteFromPool.cfg", "PrivateSlotSync", "EveryMachineHoldsLive"),
     ("calibration/SlotLedgerNoTieDelete.cfg", "PrivateSlotSync", "LoserEventuallyDeleted"),
     ("calibration/SlotRewriteReachable.cfg", "PrivateSlotSync", "NoConcurrentUpdateWithRewrite"),
     ("calibration/SlotHeldTombstoneReachable.cfg", "PrivateSlotSync", "NoHeldTombstoneApplied"),
+    ("calibration/SlotNamelessObjectReachable.cfg", "PrivateSlotSync", "NamelessWinnerNeverSkipped"),
 ]
 
 VIOLATION_MARKERS = (

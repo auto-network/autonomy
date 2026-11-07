@@ -94,9 +94,13 @@ def test_after_the_removal_no_row_is_deleted_by_any_key_the_removed_member_held(
 
 
 def test_every_members_view_is_unchanged_by_the_rewrite(trio):
-    org, _carol_keys = trio
+    org, carol_keys = trio
     before = {name: _picture(org, name) for name in ("alice", "bob")}
+    old_rows = set(_pool())
     org.change("alice", "remove", "carol", (HLC0[0] + 1, 0))
+    # The rewrite happened: every old row is gone and none Carol could delete remains.
+    assert not old_rows & set(_pool())
+    _removed_deletes_nothing(org, carol_keys)
     for name in ("alice", "bob"):
         live, generations, events, members = _picture(org, name)
         old_live, old_generations, old_events, _old_members = before[name]
@@ -214,6 +218,7 @@ def test_a_thousand_rows_are_rewritten_in_two_seconds(env):
     org.emit("alice", make_group_event(org.p["alice"], org.charter, "remove",
                                        org.p["carol"].public_hex, (HLC0[0] + 1, 0)))
     started = time.perf_counter()
-    org.views["alice"].rewrite_group(org.group, org.p["alice"], org.caches["alice"])
+    deleted = org.views["alice"].rewrite_group(org.group, org.p["alice"], org.caches["alice"])
     elapsed = time.perf_counter() - started
+    assert deleted >= 1000                       # every filler row was moved and its old row deleted
     assert elapsed <= 2.0, elapsed

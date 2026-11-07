@@ -465,13 +465,19 @@ One secret of a private group, updated concurrently by members on different
 machines, with the operator's rulings of 2026-11-03: a member storing a new
 value deletes the row it superseded straight away, the chain entry stays as a
 deletion marker, and a removal from the group rewrites the group (decision
-graph://cf0d6b23-7ee; deletion lock graph://912cc9da-fb3 §2(h)). Design
-only. TLA+ rather than Tamarin because the claims are about every delivery
+graph://cf0d6b23-7ee; deletion lock graph://912cc9da-fb3 §2(h)). Code:
+`tools/vault/private_domain.py` (`_slots`, `delete_superseded`,
+`rewrite_group`). TLA+ rather than Tamarin because the claims are about every delivery
 order (convergence, no loss, eventual deletion), which TLC checks
 exhaustively; who can sign a valid tombstone is Tamarin models 16 and 17.
 
 The model. An entry (the signed `group.content` event) cites the slot's heads
-its writer knows; its row is `<<entry, epoch>>`, so the rewrite's copy under
+its writer knows and names the OBJECT it writes: a first write mints a fresh
+object (its own id), every later write reuses the object of its writer's
+live value, so two machines first-writing concurrently mint two objects for
+one name. A machine ties an object to the name only once it has held a row of
+one of its entries (the name is inside the row); until then the object is
+nameless there and its entries take no part in the view. its row is `<<entry, epoch>>`, so the rewrite's copy under
 the new epoch is a second row of the same entry. Sync delivers any message
 ever sent (entry, row, tombstone, the removal) to any machine at any time,
 again and in any order; a machine that takes no step is offline. A receiver
@@ -485,9 +491,10 @@ pool shows, signed with the old epoch's root. Before the removal C is a
 member, whose deletions are the declared non-claim (R8).
 
 Rules under test (green):
-- **Winner:** the entry of greatest causal height, then lowest id, a total
-  order that extends causality, so the winner only moves forward as a
-  machine learns entries.
+- **Winner:** over the entries of the objects a machine can name, the entry
+  of greatest causal height, then lowest id, a total order that extends
+  causality, so the winner only moves forward as a machine learns entries.
+  "Pending, never an older row" holds within one object.
 - **Delete after store:** the writer stores and sends its entry and row
   first; an honest machine deletes a row only if an entry it knows
   supersedes the row's entry and it stores a row of that entry.
@@ -498,11 +505,14 @@ Rules under test (green):
 
 | Config | Scenario | Result | States | Wall |
 |---|---|---|---|---|
-| `PrivateSlotSyncConcurrent.cfg` | 3 machines, 3 entries, no removal | clean | 12,244,892 | 17 min 47 s |
-| `PrivateSlotSyncRewrite.cfg` | 2 machines, 2 entries, removal, rewrite, stale writer, C's tombstones | clean | 4,065,902 | 6 min 0 s |
+| `PrivateSlotSyncConcurrent.cfg` | 3 machines, 3 entries, no removal, concurrent first writes (two objects of one name) | clean | 22,248,377 | 42 min 2 s |
+| `PrivateSlotSyncRewrite.cfg` | 2 machines, 2 entries, removal, rewrite, stale writer, C's tombstones | clean | 5,071,642 | 9 min 39 s |
 
 Checked in both: `NoResurrection` (a deleted row is never stored again on
-that machine), `LiveIsCausalMax`, `HonestDeletesOnlySuperseded` (an honest
+that machine), `LiveIsCausalMaxPerObject` (an object's live entry is a causal
+maximum of the entries of that object the machine knows),
+`LiveIsCausalMaxOverNamed` (the live value is a causal maximum over the
+entries of the objects it can name), `HonestDeletesOnlySuperseded` (an honest
 machine never deletes the last row it holds of its live value),
 `RemovedMemberDeletesNoCurrentRow`; and under fair delivery `Convergence`
 (every machine ends with the same rows and the same live value, the global
@@ -514,13 +524,14 @@ so convergence holds whatever order each machine received messages in.
 | Calibration | Changed | Fails (wall) |
 |---|---|---|
 | `SlotDeleteBeforeStore` | the writer deletes the row it supersedes before storing its new one | `HonestDeletesOnlySuperseded` (0.6 s) |
-| `SlotTimestampWinner` | winner by the writer's clock | `LiveIsCausalMax` (0.6 s): a later write with an earlier clock loses to its ancestor |
+| `SlotTimestampWinner` | winner by the writer's clock | `LiveIsCausalMaxPerObject`: a later write with an earlier clock loses to its ancestor |
 | `SlotNoLock` | tombstone accepted without its lock | `RemovedMemberDeletesNoCurrentRow` (0.7 s) |
 | `SlotLedgerTieBreak` (finding) | the ledger's rule, lowest id among causal maxima, with tie losers deleted | `EveryMachineHoldsLive` (2.8 s) |
 | `SlotRewriteFromPool` (finding) | the rewrite copies only rows still stored | `EveryMachineHoldsLive` (278 s) |
 | `SlotLedgerNoTieDelete` (option) | the ledger's rule, deleting only causally dominated rows | `LoserEventuallyDeleted` (2.5 s); its safety invariants hold |
 | `SlotRewriteReachable` (probe) | — | `NoConcurrentUpdateWithRewrite` (0.7 s): two concurrent writes, the removal and a rewrite copy occur together |
 | `SlotHeldTombstoneReachable` (probe) | — | `NoHeldTombstoneApplied` (0.7 s): a tombstone arriving before its row is applied when the row arrives |
+| `SlotNamelessObjectReachable` (probe) | — | `NamelessWinnerNeverSkipped`: two concurrent first writes mint two objects, and a machine holding the other's entry but not its row shows its own value (the narrower rule's window; convergence and no loss still hold in the green configs) |
 
 The two findings, as traces:
 - **Lowest id among maxima is not monotone.** b writes 2, a writes 1
@@ -536,7 +547,8 @@ The two findings, as traces:
   until something supersedes it, and the rewrite re-seals from that.
 
 Abstraction register:
-1. **One slot.** Different secrets do not interact in these rules.
+1. **One name.** Different secrets do not interact in these rules; one name
+   may have several objects (concurrent first writes).
 2. **Entries are undeletable messages.** They are deletion markers, and the
    rewrite re-seals them from the member's ledger like rows; an attacker
    deleting an old entry row is therefore the row case.

@@ -732,7 +732,13 @@ class PrivateView:
         does not count, and nor does its entry; nor does an entry whose row
         opened here but does not verify. Two objects of one name (two
         machines first-writing it concurrently) are merged by the same
-        order. An object no held row names is unknown here and absent."""
+        order, once this view holds a row of each: an object no held row
+        names cannot be tied to its name (the name is inside the row) and is
+        absent here, so until then this view shows its own object's value.
+        "Pending, never an older row" therefore holds within one object, and
+        concurrent first writes converge once both objects' rows are held
+        (TLA+ PrivateSlotSync: LiveIsCausalMaxPerObject,
+        LiveIsCausalMaxOverNamed, Convergence)."""
         from tools.network.settingskit.authority import private_row_refused
 
         frontier, fold_at, _ancestry = self.seams()
@@ -772,9 +778,10 @@ class PrivateView:
     def judge(self, cache) -> dict:
         """The live revision of every ``(group_id, set_id, key)``, a tombstone
         included, at the member's current augmented fold (auto-9wy3r.1): the
-        row of the slot's winning entry (:meth:`_slots`). A slot whose winning
-        entry's row has not arrived here is pending and absent: never an
-        older row. A row with no entry in effect does not count."""
+        row of the winning entry of the name's best nameable object
+        (:meth:`_slots`). A name whose winning entry's row has not arrived
+        here is pending and absent: never an older row of that object. A row
+        with no entry in effect does not count."""
         out = {}
         for name, ranked in self._slots(cache).items():
             _rank, _eid, rows = ranked[0][1][0]

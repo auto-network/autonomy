@@ -9,9 +9,20 @@
 (* graph://912cc9da-fb3 §2(h) (deletion lock), graph://bcb3e06d-a57 (the   *)
 (* chain). Operator rulings 2026-11-03: a member storing a new value       *)
 (* deletes the row it superseded straight away, and the chain entry stays  *)
-(* as a deletion marker. Design only; no production code implements it.   *)
+(* as a deletion marker. Code: tools/vault/private_domain.py (_slots,       *)
+(* delete_superseded, rewrite_group).                                      *)
+(*                                                                         *)
+(* The carried object (auto-owoib): an entry names the OBJECT it writes,   *)
+(* not the secret's name. A first write mints a fresh object; every later  *)
+(* write reuses the object of the writer's live value. Two machines        *)
+(* first-writing concurrently therefore mint two objects for one name. A   *)
+(* machine can tie an object to the name only once it has held a row of    *)
+(* one of that object's entries (the name is inside the row): until then   *)
+(* the object is nameless there, and its entries do not take part.         *)
 (*                                                                         *)
 (* Abstractions (MODEL.md, "Private slot sync"):                           *)
+(* - One name (one secret). Objects are entry ids: a first write's object  *)
+(*   is its own id.                                                        *)
 (* - An entry is the signed group.content event; its row is the content    *)
 (*   row it names. A row is <<entry, epoch>>: the rewrite's copy of an     *)
 (*   entry's row under the new epoch is a second row of the same entry.    *)
@@ -49,6 +60,7 @@ Rows == Ids \X Epochs
 VARIABLES
     written,      \* entry ids written so far
     par,          \* par[i]: the entries entry i cites (the slot's heads at its writer)
+    obj,          \* obj[i]: the object entry i writes
     hgt,          \* hgt[i]: 1 + the greatest parent height (causal depth)
     ts,           \* ts[i]: the writer's clock at entry i
     ents,         \* ents[m]: entries machine m has received
@@ -63,7 +75,7 @@ VARIABLES
     badDel,       \* ghost: an honest machine deleted the last row it held of its live value
     attDel        \* ghost: a receiver deleted a current-epoch row on the attacker's tombstone
 
-vars == <<written, par, hgt, ts, ents, stored, dead, pend, seen, knowsRm, removed,
+vars == <<written, par, obj, hgt, ts, ents, stored, dead, pend, seen, knowsRm, removed,
           sent, pendingWrite, badDel, attDel>>
 
 Max(S) == CHOOSE x \in S : \A y \in S : y <= x
@@ -96,7 +108,19 @@ LiveOf(K) ==
     ELSE IF TieRule = "ledger" THEN Min(Maxima(K))       \* causal maxima, lowest id
     ELSE CHOOSE e \in K : \A f \in K \ {e} : Above(e, f)
 
-Live(m) == LiveOf(Known(m))
+\* The objects m can tie to the name: one of their entries' rows has been held.
+Named(m) == {obj[e] : e \in seen[m]}
+
+\* The entries m can fold whose object it can name: what its view decides over.
+KnownN(m) == {e \in Known(m) : obj[e] \in Named(m)}
+
+\* An object's live entry at m, over the entries of that object it knows.
+LiveIn(m, o) == LiveOf({e \in Known(m) : obj[e] = o})
+
+\* m's live value: the greatest entry over its nameable objects (per object
+\* the winner, then merged by the same order). It may be an entry whose row
+\* m does not hold: the value is then pending, never an older row of it.
+Live(m) == LiveOf(KnownN(m))
 
 \* At m, entry f supersedes entry e: e is f's ancestor, or (tie-loser
 \* deletion on) e loses to f under the rule.
@@ -115,6 +139,7 @@ Valid(p) == ~CheckLock \/ p.l = p.r[2]
 Init ==
     /\ written = {}
     /\ par = [i \in Ids |-> {}]
+    /\ obj = [i \in Ids |-> NoEntry]
     /\ hgt = [i \in Ids |-> 0]
     /\ ts = [i \in Ids |-> Min(TS)]
     /\ ents = [m \in Machines |-> {}]
@@ -130,9 +155,11 @@ Init ==
     /\ attDel = FALSE
 
 (* A member stores a new value: a fresh entry citing the slot's heads it   *)
-(* knows, and its row under the epoch it holds (the old one until it has   *)
-(* received the removal: an offline writer). Green: the entry and the row  *)
-(* are stored and sent first; deleting what they supersede is DelSup.      *)
+(* knows, writing the object of its live value (a fresh object, its own    *)
+(* id, when it can name none), and its row under the epoch it holds (the   *)
+(* old one until it has received the removal: an offline writer). Green:  *)
+(* the entry and the row are stored and sent first; deleting what they     *)
+(* supersede is DelSup.                                                    *)
 Write(m) ==
     /\ pendingWrite[m] = NoEntry
     /\ \E i \in Ids \ written, t \in TS :
@@ -142,6 +169,7 @@ Write(m) ==
         IN
         /\ written' = written \cup {i}
         /\ par' = [par EXCEPT ![i] = ps]
+        /\ obj' = [obj EXCEPT ![i] = IF Live(m) = NoEntry THEN i ELSE obj[Live(m)]]
         /\ hgt' = [hgt EXCEPT ![i] = IF ps = {} THEN 1 ELSE 1 + Max({hgt[p] : p \in ps})]
         /\ ts' = [ts EXCEPT ![i] = t]
         /\ IF DeleteBeforeStore
@@ -172,11 +200,12 @@ WriteStore(m) ==
           /\ seen' = [seen EXCEPT ![m] = @ \cup {i}]
           /\ sent' = sent \cup {EntMsg(i), RowMsg(x)}
     /\ pendingWrite' = [pendingWrite EXCEPT ![m] = NoEntry]
-    /\ UNCHANGED <<written, par, hgt, ts, dead, pend, knowsRm, removed, badDel, attDel>>
+    /\ UNCHANGED <<written, par, obj, hgt, ts, dead, pend, knowsRm, removed, badDel, attDel>>
 
 (* An honest member deletes a superseded row: one whose entry another     *)
 (* entry it knows supersedes, and only while it stores a row of that      *)
-(* superseding entry. Signed with the row's own lock.                     *)
+(* superseding entry (so both objects are named there). Signed with the   *)
+(* row's own lock.                                                        *)
 DelSup(m, x) ==
     /\ x \in stored[m]
     /\ Openable(m, x)
@@ -188,7 +217,7 @@ DelSup(m, x) ==
     /\ stored' = [stored EXCEPT ![m] = @ \ {x}]
     /\ dead' = [dead EXCEPT ![m] = @ \cup {x}]
     /\ sent' = sent \cup {TombMsg(x, x[2], "honest")}
-    /\ UNCHANGED <<written, par, hgt, ts, ents, pend, seen, knowsRm, removed, pendingWrite, attDel>>
+    /\ UNCHANGED <<written, par, obj, hgt, ts, ents, pend, seen, knowsRm, removed, pendingWrite, attDel>>
 
 (* The removal of C from the group, or from the organization (OQ3 = (b)): *)
 (* the remover writes it (and so holds the new epoch).                     *)
@@ -198,7 +227,7 @@ Remove ==
     /\ removed' = TRUE
     /\ knowsRm' = [knowsRm EXCEPT ![Remover] = TRUE]
     /\ sent' = sent \cup {RmMsg}
-    /\ UNCHANGED <<written, par, hgt, ts, ents, stored, dead, pend, seen, pendingWrite, badDel, attDel>>
+    /\ UNCHANGED <<written, par, obj, hgt, ts, ents, stored, dead, pend, seen, pendingWrite, badDel, attDel>>
 
 (* The rewrite, copy half: a member that knows the removal re-seals a live *)
 (* value under the new epoch: from a stored old row, or (RetainLive) from  *)
@@ -211,7 +240,7 @@ Copy(m, e) ==
        \/ RetainLive /\ e \in seen[m] /\ ~\E f \in Known(m) : Beats(f, e, Known(m))
     /\ stored' = [stored EXCEPT ![m] = @ \cup {<<e, "new">>}]
     /\ sent' = sent \cup {RowMsg(<<e, "new">>)}
-    /\ UNCHANGED <<written, par, hgt, ts, ents, dead, pend, seen, knowsRm, removed, pendingWrite, badDel, attDel>>
+    /\ UNCHANGED <<written, par, obj, hgt, ts, ents, dead, pend, seen, knowsRm, removed, pendingWrite, badDel, attDel>>
 
 (* The rewrite, delete half: an old row whose copy this member stores. *)
 DelOld(m, x) ==
@@ -222,7 +251,7 @@ DelOld(m, x) ==
     /\ stored' = [stored EXCEPT ![m] = @ \ {x}]
     /\ dead' = [dead EXCEPT ![m] = @ \cup {x}]
     /\ sent' = sent \cup {TombMsg(x, "old", "honest")}
-    /\ UNCHANGED <<written, par, hgt, ts, ents, pend, seen, knowsRm, removed, pendingWrite, badDel, attDel>>
+    /\ UNCHANGED <<written, par, obj, hgt, ts, ents, pend, seen, knowsRm, removed, pendingWrite, badDel, attDel>>
 
 (* The removed member injects a tombstone for any row key the pool shows,  *)
 (* signed with the old epoch's deletion root it still holds.              *)
@@ -231,7 +260,7 @@ Forge(x) ==
     /\ RowMsg(x) \in sent
     /\ TombMsg(x, "old", "att") \notin sent
     /\ sent' = sent \cup {TombMsg(x, "old", "att")}
-    /\ UNCHANGED <<written, par, hgt, ts, ents, stored, dead, pend, seen, knowsRm, removed,
+    /\ UNCHANGED <<written, par, obj, hgt, ts, ents, stored, dead, pend, seen, knowsRm, removed,
                    pendingWrite, badDel, attDel>>
 
 (* Sync delivers any message ever sent, again and in any order. A row a   *)
@@ -270,7 +299,7 @@ Deliver(m, msg) ==
                    THEN UNCHANGED <<ents, stored, dead, pend, seen, knowsRm, attDel>>
                    ELSE /\ pend' = [pend EXCEPT ![m] = @ \cup {msg}]
                         /\ UNCHANGED <<ents, stored, dead, seen, knowsRm, attDel>>
-    /\ UNCHANGED <<written, par, hgt, ts, removed, sent, pendingWrite, badDel>>
+    /\ UNCHANGED <<written, par, obj, hgt, ts, removed, sent, pendingWrite, badDel>>
 
 Next ==
     \/ \E m \in Machines : Write(m) \/ WriteStore(m)
@@ -301,14 +330,30 @@ Spec == Init /\ [][Next]_vars /\ Fairness
 
 TypeOK ==
     /\ written \subseteq Ids
+    /\ \A i \in written : obj[i] \in written
     /\ \A m \in Machines : stored[m] \subseteq Rows /\ dead[m] \subseteq Rows
 
 \* No resurrection: a row a machine deleted is never stored there again.
 NoResurrection == \A m \in Machines : stored[m] \cap dead[m] = {}
 
-\* The live value is a causal maximum of what the machine knows.
-LiveIsCausalMax ==
-    \A m \in Machines : Live(m) # NoEntry => \A f \in Known(m) : Live(m) \notin Anc(f)
+\* Within one object, "pending, never an older row": an object's live entry
+\* at m is a causal maximum of the entries of that object m knows.
+LiveIsCausalMaxPerObject ==
+    \A m \in Machines : \A o \in Named(m) :
+        LiveIn(m, o) # NoEntry =>
+            \A f \in Known(m) : obj[f] = o => LiveIn(m, o) \notin Anc(f)
+
+\* m's live value is a causal maximum over the entries of the objects it
+\* can name.
+LiveIsCausalMaxOverNamed ==
+    \A m \in Machines : Live(m) # NoEntry => \A f \in KnownN(m) : Live(m) \notin Anc(f)
+
+\* Probe (violated = reachable): a machine's view skips a nameless object's
+\* winning entry. Holding its own first write and the other machine's
+\* concurrent first entry but not that entry's row, it shows its own value
+\* until the row arrives (the narrower rule; calibration
+\* SlotNamelessObjectReachable.cfg).
+NamelessWinnerNeverSkipped == \A m \in Machines : Live(m) = LiveOf(Known(m))
 
 \* An honest machine never deletes the last row it holds of its live value.
 HonestDeletesOnlySuperseded == ~badDel

@@ -14,6 +14,8 @@ snapshot, optionally holding pool rows back):
   pending, never the older value, and deletes nothing;
 - an entry naming an object other than its row's does not count;
 - two machines first-writing one name concurrently are merged into one slot;
+  until a row of the other's object arrives, each shows its own value and
+  deletes nothing (pending holds within one object);
 - a timestamp decides nothing.
 """
 
@@ -261,3 +263,28 @@ def test_a_timestamp_decides_nothing(two, monkeypatch):
     machines.use("m1")
     _write(machines, org, "m1", "alice", "later")
     assert _read(machines, org, "m1", "alice") == "later"
+
+
+def test_a_nameless_winning_object_shows_the_local_value_until_its_row_arrives(two):
+    """Alice and Bob first-write one name concurrently, so two objects. Bob
+    writes it twice, so his object's winner is causally higher. Alice gets
+    Bob's entries but not his rows: she cannot name his object, shows her
+    own value, and deletes nothing; once his rows arrive, both converge on
+    Bob's value and Alice's row is deleted."""
+    machines, org = two
+    _write(machines, org, "m1", "alice", "a-new", key="new-token")
+    bobs = _write(machines, org, "m2", "bob", "b-new", key="new-token")
+    bobs |= _write(machines, org, "m2", "bob", "b-new-2", key="new-token")
+
+    machines.sync("m2", "m1", hold=bobs)
+    assert _read(machines, org, "m1", "alice", key="new-token") == "a-new"
+    assert [r.value()["value"] for r in _slot_rows(machines, org, "m1", "alice",
+                                                   key="new-token")] == ["a-new"]
+
+    machines.sync("m2", "m1")
+    machines.sync("m1", "m2")
+    assert _read(machines, org, "m1", "alice", key="new-token") == "b-new-2"
+    assert _read(machines, org, "m2", "bob", key="new-token") == "b-new-2"
+    for machine, name in (("m1", "alice"), ("m2", "bob")):
+        assert [r.value()["value"] for r in _slot_rows(machines, org, machine, name,
+                                                       key="new-token")] == ["b-new-2"]
