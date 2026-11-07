@@ -12,6 +12,21 @@ from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 from tools.network.registry import __main__ as registry_main
 
 
+
+@pytest.fixture(autouse=True)
+def _restore_registry_logger():
+    """main() runs configure_registry_logging, which attaches a stderr
+    handler to the process-wide registry logger and turns off propagation.
+    That function is idempotent on the handler, so leaving it attached made
+    a later test on the same worker (test_log_level_option) write into this
+    test's captured stderr instead of its own stream."""
+    logger = logging.getLogger(registry_main.REGISTRY_LOGGER)
+    state = (list(logger.handlers), logger.level, logger.propagate)
+    yield
+    logger.handlers[:] = state[0]
+    logger.setLevel(state[1])
+    logger.propagate = state[2]
+
 @pytest.mark.parametrize('direct_tls', [False, True])
 def test_entrypoint_disables_http_and_websocket_route_logging(monkeypatch, direct_tls):
     app = object()
