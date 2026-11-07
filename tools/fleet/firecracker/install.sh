@@ -21,7 +21,7 @@ SRC=$(cd "$(dirname "$0")" && pwd); REPO=$(cd "$SRC/../../.." && pwd); FC=/opt/f
 FC_VERSION=v1.17.0; KERNEL=vmlinux-6.1.188-autonomy
 FC_SHA=99ad0f5cd0514a88aad0e9ae8cfdb3cc3b4ab9d190e1194602406c786b5de7a5
 JAILER_SHA=65ef226e96f0ceda55ba643f445801ef2cc0ea667ef67cad8ac4f406c9c8434f
-KERNEL_SHA=b8b20f2fb90833aa6219cfe7c6c4f6ed1593289e340e6979d459dfd8d2c987eb
+KERNEL_SHA=6a825fbca20bebf19de4a72d01a0aec48469a1fbb1051c0b4fdbc45d4329532f
 check() { echo "$1  $2" | sha256sum -c --quiet - ; }
 mkdir -p "$FC/$FC_VERSION" "$FC/kernels" "$FC/bin" "$FC/lib" "$FC/guest" "$FC/releases"
 if ! { check $FC_SHA "$FC/$FC_VERSION/firecracker" && check $JAILER_SHA "$FC/$FC_VERSION/jailer"; } 2>/dev/null; then

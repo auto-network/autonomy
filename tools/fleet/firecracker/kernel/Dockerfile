@@ -7,7 +7,7 @@ RUN printf 'deb [check-valid-until=no] http://snapshot.debian.org/archive/%s/%s 
         debian "$SNAPSHOT" bookworm debian "$SNAPSHOT" bookworm-updates \
         debian-security "$SNAPSHOT" bookworm-security > /etc/apt/sources.list \
  && rm -f /etc/apt/sources.list.d/* \
- && apt-get -o Acquire::Retries=5 update \
- && apt-get install -y --no-install-recommends -o Acquire::Retries=5 \
+ && apt-get update \
+ && apt-get install -y --no-install-recommends \
         gcc make flex bison bc libelf-dev libssl-dev xz-utils perl python3 cpio ca-certificates curl git \
  && rm -rf /var/lib/apt/lists/*

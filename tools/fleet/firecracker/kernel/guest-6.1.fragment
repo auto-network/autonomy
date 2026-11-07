@@ -16,6 +16,5 @@ CONFIG_MACVLAN=y
 CONFIG_IPVLAN=y
 # The kernel embeds its own config, so fc-kernel-check can read it.
 CONFIG_IKCONFIG=y
-CONFIG_IKCONFIG_PROC=y
 # Not the Amazon Linux build's salt: this kernel's own.
 CONFIG_BUILD_SALT="autonomy-fc-guest-6.1"

@@ -1,5 +1,5 @@
 #!/bin/bash
-# build-kernel [--refresh-config] <outdir>: build the Firecracker guest kernel
+# build-kernel <outdir>: build the Firecracker guest kernel
 # (vmlinux) from this directory, the same bytes on any host with Docker.
 #
 #   ci-6.1.config      Firecracker v1.17.0's CI guest config for 6.1
@@ -16,7 +16,8 @@
 # git and checked against the tag's commit id. (Upstream 6.1.192 with this
 # config stalled the guest's block I/O under sustained writes on SJC-3.)
 # The build fails if guest-6.1.config is not what ci-6.1.config plus the
-# fragment resolve to on this source (--refresh-config rewrites it instead).
+# fragment resolve to on this source (it prints the difference), or if the
+# built kernel lacks an option bin/fc-kernel-check requires.
 # Reproducible: fixed build path, timestamp, user and host, no modules (so no
 # signing key), no random structure layout.
 #
@@ -26,15 +27,16 @@ set -euo pipefail
 VERSION=6.1.188
 TAG=microvm-kernel-6.1.188-56.393.amzn2023
 COMMIT=8785eb28815fdac7e6743bb6fad34ef67dc24b26
-REFRESH=0; [ "${1:-}" = --refresh-config ] && { REFRESH=1; shift; }
-OUT=${1:?usage: build-kernel [--refresh-config] <outdir>}
+OUT=${1:?usage: build-kernel <outdir>}
 DIR=$(cd "$(dirname "$0")" && pwd)
 mkdir -p "$OUT"; OUT=$(cd "$OUT" && pwd)
 IMG=autonomy-fc-kernel-build:$(sha256sum "$DIR/Dockerfile" | cut -c1-12)
 docker image inspect "$IMG" >/dev/null 2>&1 || docker build -q -t "$IMG" "$DIR" >/dev/null
-docker run --rm -e VERSION="$VERSION" -e TAG="$TAG" -e COMMIT="$COMMIT" -e REFRESH="$REFRESH" -e JOBS="$(nproc)" \
+docker run --rm -e VERSION="$VERSION" -e TAG="$TAG" -e COMMIT="$COMMIT" -e JOBS="$(nproc)" \
   -v "$DIR:/kernel:ro" -v "$OUT:/out" "$IMG" bash -euo pipefail -c '
     G=/out/src-$COMMIT.git
+    # A cached source may belong to another uid than this container'"'"'s root.
+    git config --global --add safe.directory "$G"
     [ -d "$G" ] || { git init -q --bare "$G.tmp" \
       && git -C "$G.tmp" fetch -q --depth 1 https://github.com/amazonlinux/linux "refs/tags/$TAG:refs/tags/$TAG" \
       && mv "$G.tmp" "$G"; }
@@ -45,12 +47,6 @@ docker run --rm -e VERSION="$VERSION" -e TAG="$TAG" -e COMMIT="$COMMIT" -e REFRE
     cp /kernel/ci-6.1.config .config
     scripts/kconfig/merge_config.sh -m -O . .config /kernel/guest-6.1.fragment >/dev/null
     make -s olddefconfig
-    # Every line of the fragment must have survived olddefconfig (a dependency
-    # it lacks would drop it silently).
-    grep -E "^CONFIG_" /kernel/guest-6.1.fragment | while read -r want; do
-      grep -qxF "$want" .config || { echo "fragment line not in the resolved config: $want" >&2; exit 1; }
-    done
-    if [ "$REFRESH" = 1 ]; then cp .config /out/guest-6.1.config; echo "resolved config written to /out/guest-6.1.config"; exit 0; fi
     cmp -s .config /kernel/guest-6.1.config || {
       echo "guest-6.1.config differs from what ci-6.1.config + guest-6.1.fragment resolve to:" >&2
       diff /kernel/guest-6.1.config .config >&2 || true; exit 1; }
@@ -58,5 +54,7 @@ docker run --rm -e VERSION="$VERSION" -e TAG="$TAG" -e COMMIT="$COMMIT" -e REFRE
            KBUILD_BUILD_HOST=fc-guest KBUILD_BUILD_VERSION=1 SOURCE_DATE_EPOCH=0
     make -s -j"$JOBS" vmlinux
     cp vmlinux "/out/vmlinux-$VERSION-autonomy"'
-[ "$REFRESH" = 1 ] && exit 0
+# What the kernel must have (A1's options among them), read from the built
+# kernel's own embedded config.
+"$DIR/../bin/fc-kernel-check" --require "$OUT/vmlinux-$VERSION-autonomy" >/dev/null
 cd "$OUT" && sha256sum "vmlinux-$VERSION-autonomy"
