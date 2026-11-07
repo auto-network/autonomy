@@ -47,6 +47,12 @@ def _isolate_graph_env(monkeypatch, tmp_path):
     orgs.mkdir(exist_ok=True)
     monkeypatch.setenv("AUTONOMY_ORGS_DIR", str(orgs))
     monkeypatch.setattr(_client_mod, "_FORCE_HOST_DIRECT", True)
+    # cli.main() mounts plugin verbs, and when the local Setting read fails
+    # it asks the dashboard (with the session's bearer, at localhost when
+    # GRAPH_API is cleared) or reads a /tmp cache shared by every process.
+    # Neither is this test's state; tests of that fallback patch it back.
+    from tools.graph import plugin_cli as _plugin_cli
+    monkeypatch.setattr(_plugin_cli, "_http_enabled_ids", lambda: None)
 
 
 @pytest.fixture(autouse=True)

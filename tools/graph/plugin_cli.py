@@ -116,17 +116,22 @@ def _http_enabled_ids() -> dict[str, dict] | None:
             return _json.loads(_HTTP_CACHE.read_text())
     except OSError:
         pass
+    # The container's own bearer, read directly: the CLI's resolver exits
+    # the process when it finds none (a SystemExit the except below cannot
+    # catch), and a host caller without one reads the Setting, not this.
+    token = os.environ.get("CROSSTALK_TOKEN")
+    if not token:
+        return None
     try:
         import ssl
         import urllib.request
-        from tools.graph.cli import _resolve_crosstalk_token
         base = os.environ.get("GRAPH_API", "https://localhost:8080")
         ctx = ssl.create_default_context()
         ctx.check_hostname = False
         ctx.verify_mode = ssl.CERT_NONE
         req = urllib.request.Request(
             base + "/api/plugins",
-            headers={"Authorization": "Bearer " + _resolve_crosstalk_token()})
+            headers={"Authorization": "Bearer " + token})
         data = _json.loads(urllib.request.urlopen(
             req, timeout=10, context=ctx).read())
         out = {p["id"]: {"enabled": True} for p in data.get("plugins", [])}

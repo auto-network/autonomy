@@ -168,6 +168,24 @@ def test_http_fallback_when_org_db_absent(monkeypatch):
     assert plugin_cli._read_payloads(None) == {}
 
 
+#: Captured at import, before the conftest pins the fallback to None.
+from tools.graph.plugin_cli import _http_enabled_ids as _REAL_HTTP_ENABLED_IDS
+
+
+def test_http_fallback_without_a_bearer_is_none_not_an_exit(tmp_path, monkeypatch):
+    """A caller with no $CROSSTALK_TOKEN and no tmux (a cron job, a hermetic
+    test run) gets no HTTP list. The CLI's token resolver sys.exit()s there,
+    and SystemExit escaped the fallback's except, so every ``graph``
+    command died at startup with "not inside tmux and $CROSSTALK_TOKEN not
+    set" before parsing its own arguments."""
+    import tools.graph.plugin_cli as plugin_cli_mod
+
+    monkeypatch.setattr(plugin_cli_mod, "_HTTP_CACHE", tmp_path / "absent.json")
+    monkeypatch.delenv("CROSSTALK_TOKEN", raising=False)
+    monkeypatch.delenv("TMUX", raising=False)
+    assert _REAL_HTTP_ENABLED_IDS() is None
+
+
 def test_two_plugins_mount_independently(tmp_path, sub):
     _toy_module(tmp_path, "one_cli", """
         def register(sub):
