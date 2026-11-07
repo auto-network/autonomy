@@ -1569,42 +1569,6 @@ def _commit_generation(pending, signature: str) -> str:
     return view.publish_generation(class_id, record, signature, author)
 
 
-# ── Private groups: the one-time migration into the chain (auto-9wy3r.1) ──
-
-
-async def private_chain_migrate(request: Request):
-    """POST /api/vault/private-chain-migrate/{org} ``{"apply": bool}``: give
-    each live private row written before content entries existed its entry
-    in its group's chain, from this dashboard (whose member signed it).
-    ``apply`` false (the default) is the dry run: what would be written, and
-    every row this dashboard cannot migrate and why. Operator only."""
-    if (denied := _guard(request)) is not None:
-        return denied
-    from tools.dashboard.unlock_routes import _VAULT_CACHE, _agent_delegate
-
-    org = request.path_params["org"]
-    try:
-        body = await request.json()
-    except Exception:  # noqa: BLE001 — an empty body is the dry run
-        body = {}
-    if not isinstance(body, dict) or set(body) - {"apply"} or not isinstance(body.get("apply", False), bool):
-        return JSONResponse({"error": "the body is {} or {\"apply\": true|false}"}, status_code=400)
-    view, cache = settings_ops.private_view(org), _VAULT_CACHE.get("cache")
-    if view is None or cache is None:
-        return JSONResponse({"error": _NO_PRIVATE_VIEW}, status_code=409)
-    author = _agent_delegate(org)
-    if author is None and body.get("apply"):
-        return JSONResponse({"error": "storage_delegate_unavailable"}, status_code=409)
-    from tools.vault.private_domain import ChainMigrationIncomplete
-
-    try:
-        plan = await asyncio.to_thread(view.chain_migration, cache, author,
-                                       apply=bool(body.get("apply")))
-    except ChainMigrationIncomplete as exc:
-        return JSONResponse({"error": str(exc)}, status_code=409)
-    return JSONResponse(plan)
-
-
 # ── Private groups: the roster (auto-99oc2) ─────────────────────────────
 
 
@@ -1672,7 +1636,6 @@ async def org_audiences(request: Request):
 ROUTES = [
     Route("/api/orgs/{slug}/audiences", org_audiences, methods=["GET"]),
     Route("/api/vault/secured-layer", secured_layer_state, methods=["GET"]),
-    Route("/api/vault/private-chain-migrate/{org}", private_chain_migrate, methods=["POST"]),
     Route("/api/vault/groups", vault_groups, methods=["GET"]),
     Route("/api/vault/secured-layer/{org}/generation", secured_layer_generation,
           methods=["POST"]),

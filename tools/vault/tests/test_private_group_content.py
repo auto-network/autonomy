@@ -15,7 +15,6 @@ real views, as each member's own dashboard.
 from __future__ import annotations
 
 import shutil
-import sqlite3
 
 import pytest
 
@@ -24,7 +23,6 @@ from tools.graph.schemas.vault_credential import ORG_VAULT_AUDITED_SET_ID
 from tools.graph.schemas.vault_definition import SET_ID as DEFINITION_SET_ID, read_definition
 from tools.network.ledger.store import org_ledger_db_path
 from tools.network.settingskit.envelope import build_record, sign_record
-from tools.vault import private_domain
 from tools.vault.private_domain import row_plaintext, stored_form
 from tools.vault.tests.org_vault_harness import ORG, LifecycleOrg
 
@@ -390,116 +388,3 @@ def test_a_secured_commit_after_a_removal_fails_closed(org):
     with pytest.raises(StateAdvanceRequired):
         settings_ops.commit_persona_write(pending, sign_record(a, pending.record))
     assert org.reads_group(a, "okapi-key", secured=True) == "v1"
-
-
-# ── the one-time migration into the chain (auto-9wy3r.1) ─────────────────
-
-
-def _legacy(monkeypatch):
-    """Rows written as before content entries existed: the content object
-    goes into the pool with no entry in the group's chain."""
-    def publish_row(self, group_id, advance, header, body, author, seams, *, digest, signer):
-        items = list(private_domain._advance_items(advance))
-        items.append((private_domain.pe.CONTENT_OBJECT,
-                      private_domain.content_object_body(header, body)))
-        self.emit(group_id, items, author, seams)
-        self.refresh()
-    monkeypatch.setattr(private_domain.PrivateView, "publish_row", publish_row)
-
-
-def _migrate(org, persona, *, apply):
-    org.act_as(persona)
-    author = org.principals[persona.public_hex]["delegate"]
-    return org.view.chain_migration(org.cache, author, apply=apply)
-
-
-def test_legacy_rows_count_only_once_their_signers_dashboard_migrates_them(org, monkeypatch):
-    """Rows with no entry do not count. The dry run writes nothing and names,
-    per row, what it would do; applying writes an entry for each live row
-    this member signed, and another member's rows wait for their dashboard."""
-    a, b, _c, charter = _pair(org)
-    with monkeypatch.context() as before:
-        _legacy(before)
-        org.act_as(a)
-        org.write_audited("ka", "v1", group=charter.group_id)
-        org.write_audited("ka", "v2", group=charter.group_id)
-        org.act_as(b)
-        org.write_audited("kb", "b1", group=charter.group_id)
-    assert org.reads_group(a, "ka") is None, "a row with no entry does not count"
-
-    pool = _pool_rows(org)
-    dry = _migrate(org, a, apply=False)
-    assert _pool_rows(org) == pool, "the dry run writes nothing"
-    actions = sorted((r["name"].split("/")[-1], r["action"]) for r in dry["rows"])
-    assert actions == [("ka", "superseded"), ("ka", "write"), ("kb", "other_member")]
-
-    _migrate(org, a, apply=True)
-    assert org.reads_group(a, "ka") == "v2"
-    assert org.reads_group(a, "kb") is None
-    _migrate(org, b, apply=True)
-    assert org.reads_group(a, "kb") == "b1"
-    assert _migrate(org, a, apply=False)["rows"] == [r for r in dry["rows"] if r["action"] == "superseded"]
-
-
-def test_a_legacy_row_whose_signer_left_is_named_and_gets_no_entry(org, monkeypatch):
-    a, b, _c, charter = _pair(org)
-    with monkeypatch.context() as before:
-        _legacy(before)
-        org.act_as(b)
-        org.write_audited("kb", "b1", group=charter.group_id)
-    _removal(org, charter, a, b)
-    dry = _migrate(org, a, apply=True)
-    assert [(r["name"].split("/")[-1], r["action"], r["signer_persona"]) for r in dry["rows"]] == \
-        [("kb", "signer_not_member", b.public_hex)]
-    assert org.reads_group(a, "kb") is None
-
-
-def _pool_rows(org):
-    import sqlite3 as _sql
-    from contextlib import closing
-
-    from tools.network.storagekit import private_pool
-    from tools.vault.db_content_store import vault_db_path_for
-
-    with closing(_sql.connect(vault_db_path_for(ORG))) as conn:
-        return len(private_pool.rows(conn))
-
-
-def test_a_row_this_dashboard_cannot_open_is_named_and_blocks_the_migration(org, monkeypatch):
-    """A dashboard whose storage generations are not back in its key cache
-    (a hot reload before recovery) cannot open a legacy row: the dry run
-    names it unopened, apply writes nothing, and once the generations are
-    recovered the row is migrated as usual."""
-    a, _b, _c, charter = _pair(org)
-    with monkeypatch.context() as before:
-        _legacy(before)
-        org.act_as(a)
-        org.write_audited("ka", "v1", group=charter.group_id)
-    view, cache = org.private_view_of(a), org.unlock(a)    # nothing recovered yet
-    delegate = org.principals[a.public_hex]["delegate"]
-
-    plan = view.chain_migration(cache, delegate)
-    assert [(r["kind"], r["action"]) for r in plan["rows"]] == [("content", "unopened")]
-    pool = _pool_rows(org)
-    with pytest.raises(private_domain.ChainMigrationIncomplete):
-        view.chain_migration(cache, delegate, apply=True)
-    assert _pool_rows(org) == pool, "nothing was written"
-
-    diagnosis = plan["rows"][0]["diagnosis"]
-    view.recover(cache)
-    state_id = view.rows(cache)[0].header.storage_state_id
-    # The diagnosis names the row's real storage state and why it did not
-    # open here: the descriptor is accepted and a grant to a key this
-    # dashboard holds is admitted, but the secret was not in the cache.
-    assert diagnosis["storage_state_id"] == state_id
-    assert diagnosis["domain_id"] == view.rows(cache)[0].header.domain_id
-    assert diagnosis["descriptor"] == "accepted"
-    assert diagnosis["secret_held"] is False
-    held = [g for g in diagnosis["grants"] if g["recipient_held"]]
-    assert held and all(g["status"] == "accepted" and g["admission"] == "admitted" for g in held)
-    assert set(diagnosis["held_kem_key_ids"]) == set(view.kem_keys)
-    import json as _json
-    assert cache.secrets[state_id].hex() not in _json.dumps(plan), "nothing secret in the output"
-    assert [r["action"] for r in view.chain_migration(cache, delegate)["rows"]] == ["write"]
-    view.chain_migration(cache, delegate, apply=True)
-    assert view.get(cache, ORG_VAULT_AUDITED_SET_ID, "ka").value() == {"value": "v1"}
