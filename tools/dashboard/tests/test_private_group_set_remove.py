@@ -75,12 +75,12 @@ def test_the_cli_posts_the_tombstone_inside_the_group(monkeypatch, capsys):
     sent = []
 
     class Client:
-        def remove_private_setting(self, set_id, schema_revision, key, *, to, org):
-            sent.append((set_id, schema_revision, key, to))
+        def add_setting(self, set_id, schema_revision, key, payload, *, to, org, **_kw):
+            sent.append((set_id, schema_revision, key, payload, to))
             return "tombstone-id-0001"
 
     monkeypatch.setattr(set_cmd, "get_client", lambda: Client())
     set_cmd.cmd_set_remove(argparse.Namespace(
         id_parts=[f"{WORKSPACE_SET_ID}#2", "release-check"], to="release", org="autonomy"))
-    assert sent == [(WORKSPACE_SET_ID, 2, "release-check", "release")]
+    assert sent == [(WORKSPACE_SET_ID, 2, "release-check", None, "release")]
     assert "release-check" in capsys.readouterr().out

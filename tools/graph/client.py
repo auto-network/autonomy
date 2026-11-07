@@ -1182,19 +1182,6 @@ class HttpClient:
             body={}, headers=_settings_headers(org),
         )
 
-    def remove_private_setting(self, set_id, schema_revision, key, *, to, org):
-        """Remove ``set_id/key`` inside private group *to*: a tombstone
-        revision written by the member's dashboard, which deletes the row it
-        supersedes (graph://bcb3e06d-a57 Q6). Returns the tombstone's id."""
-        org = _resolve_client_org_arg(org)
-        out = self._request(
-            "POST", "/api/graph/setting",
-            body={"set_id": set_id, "schema_revision": int(schema_revision), "key": key,
-                  "payload": None, "state": "raw", "to": to},
-            headers=_settings_headers(org),
-        )
-        return (out or {}).get("id")
-
     def remove_setting(self, setting_id, *, org):
         org = _resolve_client_org_arg(org)
         self._request(

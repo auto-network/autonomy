@@ -1150,8 +1150,9 @@ def _remove_in_private_group(args, parts) -> None:
     revision = int(rev) if rev else max(revisions)
     from .client import GraphHttpError
     try:
-        sid = get_client().remove_private_setting(set_id, revision, parts[1], to=args.to,
-                                                  org=_org(args))
+        # The same write as `set add --to`, with a null payload: the tombstone.
+        sid = get_client().add_setting(set_id, revision, parts[1], None, to=args.to,
+                                       org=_org(args))
     except (GraphHttpError, ValueError, LookupError) as e:
         detail = (getattr(e, "body", None) or {}).get("error") or str(e)
         print(f"Error: {detail}", file=sys.stderr)
