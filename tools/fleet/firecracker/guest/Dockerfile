@@ -18,8 +18,7 @@ RUN apt-get update \
  && cd /tmp/docker \
  && install -m 0755 dockerd containerd containerd-shim-runc-v2 runc docker-init docker-proxy ctr /usr/local/bin/ \
  && rm -rf /tmp/docker /tmp/docker.tgz
-# The legacy iptables backend: the guest Docker's rules go in the xtables tables
-# (filter, nat, raw) the guest kernel provides (kernel/guest-6.1.fragment).
+# The CI guest kernel (6.1.128) has no nf_tables: use the legacy iptables backend.
 RUN update-alternatives --set iptables /usr/sbin/iptables-legacy \
  && update-alternatives --set ip6tables /usr/sbin/ip6tables-legacy
 COPY fc-init-docker /sbin/fc-init
