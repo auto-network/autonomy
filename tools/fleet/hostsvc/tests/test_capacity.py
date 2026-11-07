@@ -14,31 +14,10 @@ from tools.dashboard import remote_api
 from tools.fleet.hostsvc import capacity as cap
 from tools.fleet.hostsvc import session_api
 from tools.fleet.hostsvc.tests.test_session_api import (  # noqa: F401 - fixture
-    HOME, HOST, SESSION, FakeLife, _call, _create, _grant, _launch, keys,
+    HOME, HOST, SESSION, FakeLife, FakeMeasures, _call, _create, _grant, _launch, keys,
 )
 
 GIB = 1024
-
-
-class FakeMeasures:
-    def __init__(self, mem=64 * GIB, load=4.0, threads=32, pool_free=50.0):
-        self.mem, self.load, self.threads_, self.pool_free = mem, load, threads, pool_free
-        self.vm_mem: dict[str, int] = {}
-
-    def mem_available_mib(self):
-        return self.mem
-
-    def load_15m(self):
-        return self.load
-
-    def threads(self):
-        return self.threads_
-
-    def pool_free_pct(self):
-        return self.pool_free
-
-    def vm_memory_mib(self, vmid):
-        return self.vm_mem.get(vmid)
 
 
 class Clock:
@@ -130,6 +109,50 @@ def test_the_checks_run_in_order_memory_cpu_disk(rule):
     assert capacity.check("w")["check"] == "cpu"
 
 
+def test_an_unreadable_vm_memory_is_logged_naming_the_vm_and_skipped(rule, caplog):
+    capacity, measures, _c = rule
+    measures.vm_mem["fcs-0"] = OSError("No such file: memory.current")
+    measures.vm_mem["fcs-1"] = 2000
+    with caplog.at_level("ERROR", logger="tools.fleet.hostsvc.capacity"):
+        capacity.sample([{"session": "s0", "vmid": "fcs-0", "workspace": "dev"},
+                         {"session": "s1", "vmid": "fcs-1", "workspace": "dev"}])
+    assert any("fcs-0" in r.getMessage() and "s0" in r.getMessage() for r in caplog.records)
+    assert capacity.expected_mib("dev") == 2000          # fcs-0 skipped, fcs-1 kept
+
+
+def test_a_corrupt_history_refuses_rather_than_reading_as_empty(rule):
+    capacity, _m, _c = rule
+    import os
+
+    os.makedirs(capacity.state_dir, exist_ok=True)
+    with open(capacity._history_path(), "w") as f:
+        f.write("{not json")
+    full = capacity.check("dev")
+    assert (full["refusal"], full["check"]) == ("capacity-history-unreadable", None)
+    assert capacity._history_path() in full["error"]
+    admits = capacity.firecracker_status(vms=0)["admits"]
+    assert [(a["ok"], a.get("refusal")) for a in admits] == [
+        (False, "capacity-history-unreadable")] * 2
+
+
+def test_live_measures_read_the_vm_cgroup_as_the_resource_monitor_does(tmp_path, monkeypatch):
+    from tools.dashboard import machine_resources
+
+    vm = tmp_path / "fcs-3"
+    vm.mkdir()
+    (vm / "memory.current").write_text(str(3 * 1024 ** 3))
+    (vm / "memory.stat").write_text("anon 1\ninactive_file %d\nactive_file 5\n" % (1024 ** 3))
+    measures = cap.Measures(cgroup_parent=str(tmp_path))
+    assert measures.vm_memory_mib("fcs-3") == 2 * 1024      # usage minus inactive_file
+    with pytest.raises(OSError):
+        measures.vm_memory_mib("fcs-missing")
+    monkeypatch.setattr(machine_resources, "_meminfo", lambda: {"MemAvailable": 5 * 1024 ** 3})
+    assert measures.mem_available_mib() == 5 * 1024
+    monkeypatch.setattr(machine_resources, "_meminfo", lambda: {})
+    with pytest.raises(OSError):
+        measures.mem_available_mib()
+
+
 def test_the_history_survives_a_restart(rule, tmp_path):
     capacity, measures, clock = rule
     measures.vm_mem["fcs-0"] = 5000
@@ -193,3 +216,16 @@ async def _status(app, query):
                                       None)
     messages = [m async for m in reply]
     return json.loads(b"".join(messages[1:]))
+
+
+def test_create_with_a_corrupt_history_is_refused_naming_the_file(keys, host):
+    service, life, _measures, app = host
+    import os
+
+    os.makedirs(service.capacity.state_dir, exist_ok=True)
+    with open(service.capacity._history_path(), "w") as f:
+        f.write("garbage")
+    status, body = _create(app, _launch(_grant(keys)))
+    assert (status, body["refusal"]) == (500, "capacity-history-unreadable")
+    assert service.capacity._history_path() in body["error"]
+    assert life.starts == []

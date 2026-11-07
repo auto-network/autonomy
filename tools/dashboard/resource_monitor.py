@@ -48,6 +48,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from tools.dashboard import tmux_route
+from tools.dashboard.cgroup_sample import (
+    default_cpu_interval, memory_bytes as _cgroup_memory_bytes,
+    read_first_int as _read_first_int, read_stat_field as _read_stat_field,
+)
 
 from tools.dashboard.dao.dashboard_db import (
     get_live_sessions,
@@ -98,16 +102,6 @@ _BOOTING_STATES = frozenset({
 })
 
 
-def _read_first_int(path: Path) -> int:
-    return int(path.read_text().split()[0])
-
-
-def _read_stat_field(path: Path, key: str) -> int | None:
-    for line in path.read_text().splitlines():
-        k, _, v = line.partition(" ")
-        if k == key:
-            return int(v)
-    return None
 
 
 class _CgroupReader:
@@ -156,17 +150,9 @@ class _CgroupReader:
         return _read_first_int(self._cpu_dir / "cpuacct.usage")
 
     def read_mem_bytes(self) -> int:
-        # Parity with `docker stats`: usage minus inactive file cache, so a
-        # session doing heavy file IO doesn't read as a memory hog.
-        if self._v2:
-            usage = _read_first_int(self._mem_dir / "memory.current")
-            inactive = _read_stat_field(
-                self._mem_dir / "memory.stat", "inactive_file") or 0
-        else:
-            usage = _read_first_int(self._mem_dir / "memory.usage_in_bytes")
-            inactive = _read_stat_field(
-                self._mem_dir / "memory.stat", "total_inactive_file") or 0
-        return max(0, usage - inactive)
+        # Parity with `docker stats` (cgroup_sample.memory_bytes, shared
+        # with the host service's capacity rule).
+        return _cgroup_memory_bytes(self._mem_dir, v2=self._v2)
 
 
 def _proc_tree_sample(root_pid: int) -> tuple[int, int]:
@@ -319,8 +305,7 @@ class ResourceMonitor:
         disk_cadence: dict[str, tuple[float, float]] | None = None,
         worktrees_dir: Path | None = None,
     ) -> None:
-        self.cpu_interval = cpu_interval or float(
-            os.environ.get("RESOURCE_CPU_INTERVAL", "6"))
+        self.cpu_interval = cpu_interval or default_cpu_interval()
         self.disk_cadence = disk_cadence or _DISK_CADENCE
         if worktrees_dir is None:
             from agents.workspace_manager import WORKTREES_DIR

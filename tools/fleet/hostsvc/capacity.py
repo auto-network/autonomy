@@ -15,19 +15,25 @@ values:
 A machine type's memory is only that VM's ceiling (its cgroup), never a
 reservation. The constants below change only by a commit. Every measurement
 comes from a :class:`Measures`, so the rule is tested with fakes; the live
-one reads /proc, the load average, the firecracker cgroups and ``zpool``.
+one reads /proc/meminfo (machine_resources), the load average, each VM's
+cgroup as the resource monitor reads a container's (cgroup_sample), and
+``zpool``.
 """
 
 from __future__ import annotations
 
 import json
+import logging
 import math
 import os
 import threading
 import time
 from collections import deque
+from pathlib import Path
 
 from tools.network.session_grant import MACHINE_TYPES
+
+logger = logging.getLogger(__name__)
 
 RESERVE_MIB = 16 * 1024
 MEM_WINDOW_S = 15 * 60
@@ -35,10 +41,18 @@ HISTORY_WINDOW_S = 7 * 24 * 3600
 PERCENTILE = 90
 DEFAULT_EXPECTED_MIB = 1024
 POOL_FREE_MIN_PCT = 10.0
-#: How often the sampler reads MemAvailable and each VM's memory.
-SAMPLE_INTERVAL_S = 30.0
 
 HOST_AT_CAPACITY = "host-at-capacity"
+HISTORY_UNREADABLE = "capacity-history-unreadable"
+
+
+class HistoryUnreadable(Exception):
+    """The usage history exists and cannot be read: never taken as empty
+    (§7), so no admission rests on a history that was lost."""
+
+    def __init__(self, path: str, detail: str):
+        super().__init__(f"{path}: {detail}")
+        self.path, self.detail = path, detail
 
 
 class Measures:
@@ -50,11 +64,12 @@ class Measures:
         self.cgroup_parent = cgroup_parent
 
     def mem_available_mib(self) -> int:
-        with open("/proc/meminfo") as f:
-            for line in f:
-                if line.startswith("MemAvailable:"):
-                    return int(line.split()[1]) // 1024
-        raise OSError("MemAvailable not in /proc/meminfo")
+        from tools.dashboard import machine_resources
+
+        available = machine_resources._meminfo().get("MemAvailable")
+        if available is None:
+            raise OSError("MemAvailable not in /proc/meminfo")
+        return available // (1024 * 1024)
 
     def load_15m(self) -> float:
         return os.getloadavg()[2]
@@ -67,13 +82,13 @@ class Measures:
         size, free = int(out[0]), int(out[1])
         return 100.0 * free / size if size else 0.0
 
-    def vm_memory_mib(self, vmid: str) -> int | None:
-        """A running VM's memory now (its cgroup's memory.current)."""
-        try:
-            with open(os.path.join(self.cgroup_parent, vmid, "memory.current")) as f:
-                return int(f.read()) // (1024 * 1024)
-        except (OSError, ValueError):
-            return None
+    def vm_memory_mib(self, vmid: str) -> int:
+        """A running VM's memory now, as the resource monitor measures a
+        container's (cgroup_sample.memory_bytes: usage minus inactive file
+        cache). Raises OSError or ValueError when its cgroup cannot be read."""
+        from tools.dashboard import cgroup_sample
+
+        return cgroup_sample.memory_bytes(Path(self.cgroup_parent) / vmid) // (1024 * 1024)
 
 
 def percentile(values: list[int], pct: int = PERCENTILE) -> int:
@@ -99,11 +114,19 @@ class Capacity:
         return os.path.join(self.state_dir, "usage.json")
 
     def _history(self) -> dict:
+        """The usage history; {} when there is none yet. Raises
+        :class:`HistoryUnreadable` when it exists and does not read."""
+        path = self._history_path()
         try:
-            with open(self._history_path()) as f:
-                return json.load(f)
-        except (FileNotFoundError, ValueError):
+            with open(path) as f:
+                doc = json.load(f)
+        except FileNotFoundError:
             return {}
+        except (OSError, ValueError) as exc:
+            raise HistoryUnreadable(path, str(exc)) from None
+        if not isinstance(doc, dict):
+            raise HistoryUnreadable(path, "not a JSON object")
+        return doc
 
     def _save_history(self, history: dict) -> None:
         os.makedirs(self.state_dir, exist_ok=True)
@@ -122,8 +145,13 @@ class Capacity:
                 self.mem_samples.popleft()
             history = self._history()
             for vm in vms:
-                used = self.measures.vm_memory_mib(vm["vmid"])
-                if used is None or not vm.get("workspace"):
+                if not vm.get("workspace"):
+                    continue
+                try:
+                    used = self.measures.vm_memory_mib(vm["vmid"])
+                except (OSError, ValueError) as exc:
+                    logger.error("capacity: memory of VM %s (%s) unreadable, sample "
+                                 "skipped: %s", vm["vmid"], vm["session"], exc)
                     continue
                 sessions = history.setdefault(vm["workspace"], {})
                 seen = sessions.get(vm["session"], {"peak_mib": 0})
@@ -147,10 +175,13 @@ class Capacity:
     def expected_mib(self, workspace: str | None) -> int:
         """A session of *workspace*'s expected memory: the p90 of its
         sessions' peaks here over 7 days, or 1 GB with none."""
+        # Read first, whatever the workspace: an unreadable history refuses
+        # (and shows in status) rather than admitting by default.
+        history = self._history()
         if not workspace:
             return DEFAULT_EXPECTED_MIB
         now = self.clock()
-        peaks = [v["peak_mib"] for v in self._history().get(workspace, {}).values()
+        peaks = [v["peak_mib"] for v in history.get(workspace, {}).values()
                  if v["at"] >= now - HISTORY_WINDOW_S]
         return percentile(peaks) if peaks else DEFAULT_EXPECTED_MIB
 
@@ -169,7 +200,11 @@ class Capacity:
         refusal: ``{refusal, check, measured, error}``, the first check
         that fails, in order memory, cpu, disk."""
         mem_min = self.mem_available_min_15m_mib()
-        expected = self.expected_mib(workspace)
+        try:
+            expected = self.expected_mib(workspace)
+        except HistoryUnreadable as exc:
+            return {"refusal": HISTORY_UNREADABLE, "check": None,
+                    "error": f"the usage history {exc.path} cannot be read: {exc.detail}"}
         if mem_min - RESERVE_MIB < expected:
             return _refusal("memory", {"mem_available_min_15m_mib": mem_min,
                                        "reserve_mib": RESERVE_MIB, "expected_mib": expected},
@@ -189,7 +224,9 @@ class Capacity:
     def firecracker_status(self, vms: int, workspace: str | None = None) -> dict:
         """§10.2's top-level ``firecracker`` block of the status answer."""
         refusal = self.check(workspace)
-        admits = [{**t, "ok": refusal is None, "check": refusal["check"] if refusal else None}
+        admits = [{**t, "ok": refusal is None, "check": refusal["check"] if refusal else None,
+                   **({"refusal": refusal["refusal"]}
+                      if refusal and refusal["refusal"] != HOST_AT_CAPACITY else {})}
                   for t in MACHINE_TYPES]
         return {"machine_types": [dict(t) for t in MACHINE_TYPES], "admits": admits,
                 "usage": self.usage(vms)}

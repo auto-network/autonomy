@@ -57,17 +57,38 @@ class FakeLife:
         return [{**v, "running": True} for v in self.vms.values()]
 
 
-class AdmitAll:
-    """A capacity rule that admits every create (capacity has its own tests)."""
+class FakeMeasures:
+    """capacity.Measures with set figures: a roomy host unless changed."""
 
-    def check(self, workspace):
-        return None
+    def __init__(self, mem=64 * 1024, load=4.0, threads=32, pool_free=50.0):
+        self.mem, self.load, self.threads_, self.pool_free = mem, load, threads, pool_free
+        self.vm_mem: dict = {}
 
-    def sample(self, vms):
-        pass
+    def mem_available_mib(self):
+        return self.mem
 
-    def firecracker_status(self, vms, workspace=None):
-        return {"machine_types": [], "admits": [], "usage": {"vms": vms}}
+    def load_15m(self):
+        return self.load
+
+    def threads(self):
+        return self.threads_
+
+    def pool_free_pct(self):
+        return self.pool_free
+
+    def vm_memory_mib(self, vmid):
+        value = self.vm_mem.get(vmid)
+        if isinstance(value, Exception):
+            raise value
+        if value is None:
+            raise OSError(f"no cgroup for {vmid}")
+        return value
+
+
+def capacity_for(tmp, measures=None):
+    from tools.fleet.hostsvc import capacity
+
+    return capacity.Capacity(measures or FakeMeasures(), state_dir=str(tmp / "capacity"))
 
 
 @pytest.fixture
@@ -83,7 +104,8 @@ def keys():
 @pytest.fixture
 def svc(tmp_path):
     life = FakeLife()
-    service = session_api.SessionService(life, host_machine_pub=HOST, state_dir=str(tmp_path))
+    service = session_api.SessionService(life, host_machine_pub=HOST, state_dir=str(tmp_path),
+                                         capacity=capacity_for(tmp_path))
     return service, life, session_api.make_app(service)
 
 

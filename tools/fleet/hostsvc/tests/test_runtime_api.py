@@ -23,7 +23,7 @@ import pytest
 from tools.dashboard import microvm_launch, remote_api
 from tools.fleet.hostsvc import guest_link, session_api
 from tools.fleet.hostsvc.tests.test_session_api import (  # noqa: F401 - fixture
-    BUNDLE, HOME, HOST, SESSION, AdmitAll, FakeLife, _grant, _launch, keys,
+    BUNDLE, HOME, HOST, SESSION, FakeLife, FakeMeasures, _grant, _launch, capacity_for, keys,
 )
 
 REPO = Path(__file__).resolve().parents[4]
@@ -73,7 +73,8 @@ def guest(tmp_path):
 def host(keys, guest, tmp_path):
     life = FakeLife()
     service = session_api.SessionService(life, host_machine_pub=HOST,
-                                         state_dir=str(tmp_path / "state"))
+                                         state_dir=str(tmp_path / "state"),
+                                         capacity=capacity_for(tmp_path))
     links = guest_link.GuestLinks(guest_link.UnixDirConnector({SESSION: guest["vsock"]}))
     app = session_api.make_app(service, links)
     status, body = _call(app, "POST", "/api/session/create", launch=_launch(_grant(keys)))
@@ -290,7 +291,8 @@ def test_the_event_stream_and_vm_follow_the_vm_from_boot_to_stop(keys, guest, tm
 
     life = FakeLife()
     service = session_api.SessionService(life, host_machine_pub=HOST,
-                                         state_dir=str(tmp_path / "state"))
+                                         state_dir=str(tmp_path / "state"),
+                                         capacity=capacity_for(tmp_path))
     hub = host_events.EventHub(service)
     links = guest_link.GuestLinks(guest_link.UnixDirConnector({SESSION: guest["vsock"]}),
                                   on_event=hub.guest_event)
@@ -384,7 +386,7 @@ def test_the_host_drives_the_start_sequence_on_the_guests_hello(keys, guest, tmp
                                "env": {"GRAPH_API": "http://127.0.0.1:8080"}}}
     tar = _bundle_tar({".autonomy/launch.json": json.dumps(launch_json).encode(),
                        "home/agent/.claude/CLAUDE.md": b"# primer\n"})
-    app = session_api.build(FakeLife(), host_machine_pub=HOST, capacity=AdmitAll(),
+    app = session_api.build(FakeLife(), host_machine_pub=HOST, measures=FakeMeasures(),
                             connector=guest_link.UnixDirConnector({SESSION: guest["vsock"]}),
                             state_dir=str(tmp_path / "state"),
                             guest_bundle=str(output / ".uploads" / "launch-bundle.tar"))
@@ -426,7 +428,8 @@ def test_a_failed_start_step_is_reported_as_failed(keys, guest, tmp_path):
     from tools.fleet.hostsvc import start_sequence
 
     service = session_api.SessionService(FakeLife(), host_machine_pub=HOST,
-                                         state_dir=str(tmp_path / "state"))
+                                         state_dir=str(tmp_path / "state"),
+                                         capacity=capacity_for(tmp_path))
     published = []
 
     class Hub:
@@ -455,7 +458,7 @@ def test_a_setup_that_fails_never_starts_the_harness(keys, guest, tmp_path):
                    "setup": {"argv": ["sh", "-c", "echo apt-get broke; exit 3"], "env": {}},
                    "harness": {"argv": ["sh", "-c", "echo SHOULD-NOT-RUN; exec sh"], "env": {}}}
     tar = _bundle_tar({".autonomy/launch.json": json.dumps(launch_json).encode()})
-    app = session_api.build(FakeLife(), host_machine_pub=HOST, capacity=AdmitAll(),
+    app = session_api.build(FakeLife(), host_machine_pub=HOST, measures=FakeMeasures(),
                             connector=guest_link.UnixDirConnector({SESSION: guest["vsock"]}),
                             state_dir=str(tmp_path / "state"),
                             guest_bundle=str(output / ".uploads" / "launch-bundle.tar"))
