@@ -46,7 +46,10 @@ echo "cid $VA=$CA $VB=$CB"
 [ "$CA" != "$CB" ] && [ "$CA" != 3 ] && [ "$CB" != 3 ] && ok "unique CIDs ($CA, $CB)" || bad "unique CIDs"
 check "one vsock socket per VM ($VA)" test -S "/srv/jailer/firecracker/$VA/root/v.sock"
 check "one vsock socket per VM ($VB)" test -S "/srv/jailer/firecracker/$VB/root/v.sock"
-echo "drive cache: $(js "/srv/jailer/firecracker/$VA/root/vm.json" '[(x["drive_id"], x["cache_type"]) for x in d["drives"]]')"
+CACHE=$(js "/srv/jailer/firecracker/$VA/root/vm.json" '",".join(x["drive_id"] + "=" + x["cache_type"] for x in d["drives"])')
+echo "drive cache: $CACHE"
+[ "$CACHE" = "rootfs=Writeback,session=Writeback,scratch=Unsafe" ] \
+  && ok "drive cache modes: root and session Writeback, scratch Unsafe" || bad "drive cache modes $CACHE"
 for k in root session scratch; do
   ds=$(js "$T/a.json" "d['disks']['$k']")
   zfs get -H -o property,value volblocksize,primarycache "$ds" | tr '\n' ' ' | sed "s#^#$k $ds: #"; echo
@@ -73,7 +76,7 @@ check "after docker restart: $VA agent answers" agent "$VA"
 bash "$TREE/tools/fleet/hostsvc/run-container" "$TAG" >/dev/null; ready
 check "after container replace: $VA pid $PA alive" kill -0 "$PA"
 check "after container replace: $VB agent answers" agent "$VB"
-docker logs autonomy-hostsvc 2>&1 | grep -E 'found|stray' | sed 's/^/  log: /'
+docker logs autonomy-hostsvc 2>&1 | grep -E 'found' | sed 's/^/  log: /'
 
 echo "== network probes from $VA ($(js "$T/a.json" 'd["guest_ip"]'))"
 HA=$(js "$T/a.json" 'd["host_ip"]'); GB=$(js "$T/b.json" 'd["guest_ip"]')
@@ -114,8 +117,10 @@ for f in a b; do
   ! zfs list -H "$(js "$T/$f.json" 'd["disks"]["scratch"]')" >/dev/null 2>&1 && ok "$V scratch disk gone" || bad "$V scratch left"
   zfs list -H "$(js "$T/$f.json" 'd["disks"]["session"]')" >/dev/null 2>&1 && ok "$V session disk kept" || bad "$V session disk lost"
 done
-S=$(hs stray); echo "stray: $S"
-[ "$(echo "$S" | python3 -c 'import json,sys;print(len(json.load(sys.stdin)["stray"]))')" = 0 ] && ok "nothing stray" || bad "stray artifacts"
+check "no session VM taps left" sh -c '! ip -o link show | grep -qE "^[0-9]+: fcs[0-9]+[:@]"'
+check "no session VM units left" sh -c '! systemctl list-units --all --plain --no-legend "fcs-*" | grep -q .'
+check "no session VM jails left" sh -c '! ls /srv/jailer/firecracker 2>/dev/null | grep -q "^fcs-"'
+check "no root clones or scratch disks left" sh -c '[ -z "$(zfs list -H -o name -d 1 data/fc/session/run | grep -v "^data/fc/session/run$")" ]'
 
 echo "== cleanup: destroy the test session disks"
 zfs destroy "data/fc/session/disk/$DA"; zfs destroy "data/fc/session/disk/$DB"

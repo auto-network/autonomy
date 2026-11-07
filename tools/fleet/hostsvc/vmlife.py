@@ -30,7 +30,6 @@ import fcntl
 import ipaddress
 import json
 import os
-import re
 import subprocess
 import time
 from contextlib import contextmanager
@@ -54,11 +53,6 @@ UID_BASE = 30000   # fc-vm uses 20000+idx (idx <= 1127)
 VOLBLOCKSIZE = 16384
 VOLBLOCKSIZE_ARG = "16K"
 MEM_OVERHEAD_MIB = microvm.MEM_OVERHEAD_MIB
-
-SESSION_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
-GOLDEN_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
-DISK_ID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
-
 
 @dataclass(frozen=True)
 class Slot:
@@ -106,19 +100,6 @@ class Slot:
                     microvm.Drive("scratch", disks.get("scratch", ""), "Unsafe")),
             net=microvm.Net(self.tap, self.guest_ip, self.host_ip, 30, self.mac),
             cid=self.cid, hostname=self.vmid)
-
-
-def validate_start(session, golden, vcpu, mem_mib, session_gib, session_disk_id, scratch_gib):
-    if not SESSION_RE.match(session or ""):
-        raise HostError("bad-request", f"session name {session!r}")
-    if not GOLDEN_RE.match(golden or ""):
-        raise HostError("bad-request", f"golden name {golden!r}")
-    if not DISK_ID_RE.match(session_disk_id or ""):
-        raise HostError("bad-request", f"session_disk_id {session_disk_id!r} is not a lowercase uuid")
-    for name, v, lo, hi in (("vcpu", vcpu, 1, 32), ("mem_mib", mem_mib, 128, 262144),
-                            ("session_gib", session_gib, 1, 4096), ("scratch_gib", scratch_gib, 1, 4096)):
-        if not isinstance(v, int) or isinstance(v, bool) or not lo <= v <= hi:
-            raise HostError("bad-request", f"{name}={v!r} outside {lo}..{hi}")
 
 
 class Lifecycle:
@@ -211,7 +192,9 @@ class Lifecycle:
 
     # ---- start -------------------------------------------------------------
     def start(self, *, session, golden, vcpu, mem_mib, session_gib, session_disk_id, scratch_gib) -> dict:
-        validate_start(session, golden, vcpu, mem_mib, session_gib, session_disk_id, scratch_gib)
+        """Values come from a verified launch grant (session_grant checks the
+        session name, disk id and image formats, and the machine type); each
+        reaches a command only as one argv element, never through a shell."""
         with self.locked():
             existing = self.find(session)
             if existing:
@@ -306,27 +289,3 @@ class Lifecycle:
             out.append({**r, "running": self.unit_active(slot),
                         "firecracker_pid": self.fc.firecracker_pid(slot.vmid)})
         return out
-
-    def stray(self) -> list[str]:
-        """Host-service artifacts on this host that no state file accounts for."""
-        known = {r["vmid"] for r in self.records()}
-        found = []
-        links = self.run(["ip", "-o", "link", "show"], check=False).stdout
-        for m in re.finditer(r"^\d+: (fcs\d+)[:@]", links, re.M):
-            if f"fcs-{m.group(1)[3:]}" not in known:
-                found.append(f"tap {m.group(1)}")
-        jails = os.path.join(self.fc.jail_base, "firecracker")
-        if os.path.isdir(jails):
-            found += [f"jail {n}" for n in sorted(os.listdir(jails))
-                      if n.startswith("fcs-") and n not in known]
-        if self._exists(RUN_ROOT):
-            for ds in self.run(["zfs", "list", "-H", "-o", "name", "-d", "1", RUN_ROOT]).stdout.split():
-                if ds != RUN_ROOT and ds.rsplit("/", 1)[1] not in known:
-                    found.append(f"dataset {ds}")
-        units = self.run(HOST + ["systemctl", "list-units", "--all", "--plain", "--no-legend", "fcs-*"],
-                         check=False).stdout
-        for line in units.splitlines():
-            u = line.split()[0] if line.split() else ""
-            if u.endswith(".service") and u[:-8] not in known:
-                found.append(f"unit {u}")
-        return found

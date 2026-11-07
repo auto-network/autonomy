@@ -2,6 +2,7 @@
 # run-container <image>: (re)start the host service container on this host (as root).
 # Replacing the container leaves every session VM running: Firecracker runs in
 # host systemd units (fcs-<slot>.service), outside this container's cgroup.
+# No restart policy: coming back after a host reboot is milestone 2.
 #   --privileged --network host  taps, iptables, zvol device nodes
 #   --pid host --cgroupns host   nsenter into PID 1 for systemd-run; the jailer's cgroups
 #   /dev                         zvols created after the container starts
@@ -12,7 +13,7 @@ set -euo pipefail
 IMAGE=${1:?usage: run-container <image>}; NAME=autonomy-hostsvc
 mkdir -p /srv/jailer /var/lib/autonomy-hostsvc
 docker rm -f "$NAME" >/dev/null 2>&1 || true
-docker run -d --name "$NAME" --restart unless-stopped \
+docker run -d --name "$NAME" \
   --privileged --network host --pid host --cgroupns host \
   -v /dev:/dev -v /srv/jailer:/srv/jailer -v /opt/firecracker:/opt/firecracker:ro \
   -v /var/lib/autonomy-hostsvc:/var/lib/autonomy-hostsvc \

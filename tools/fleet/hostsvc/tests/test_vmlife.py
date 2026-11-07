@@ -226,7 +226,7 @@ def test_stop_leaves_only_the_session_disk(life, host):
     assert rec["disks"]["session"] in host.datasets
     assert rec["disks"]["root"] not in host.datasets and rec["disks"]["scratch"] not in host.datasets
     assert not host.taps and not host.units
-    assert life.leftovers(Slot(0)) == [] and life.records() == [] and life.stray() == []
+    assert life.leftovers(Slot(0)) == [] and life.records() == []
 
 
 def test_restart_reattaches_the_kept_session_disk_with_a_fresh_scratch(life, host):
@@ -284,25 +284,18 @@ def test_no_start_without_isolation_rules(life, host):
     assert not host.taps and not any("systemd-run" in c for c in host.calls)
 
 
-@pytest.mark.parametrize("kw", [
-    {"session": "../x"}, {"session": "A"}, {"golden": "a/b"}, {"disk": "data/fc/x"},
-    {"disk": DISK_A.upper()}, {"vcpu": 0}, {"mem_mib": True}, {"scratch_gib": 0},
-])
-def test_bad_requests_are_refused_before_touching_the_host(life, host, kw):
-    with pytest.raises(HostError) as e:
-        start(life, **kw)
-    assert e.value.code == "bad-request" and host.calls == []
+def test_sizes_are_the_grants_to_enforce(life, host):
+    rec = start(life, vcpu=3, mem_mib=777, session_gib=1, scratch_gib=1)   # no ranges here
+    assert config_of(life, rec)["machine-config"] == {"vcpu_count": 3, "mem_size_mib": 777}
+
+
+def test_the_session_name_never_reaches_the_kernel_command_line(life):
+    rec = start(life, session="auto-1106-230404")
+    boot = config_of(life, rec)["boot-source"]["boot_args"]
+    assert "auto-1106-230404" not in boot and boot.endswith("fc_name=fcs-0")
 
 
 def test_stop_unknown_session(life):
     with pytest.raises(HostError) as e:
         life.stop("nobody")
     assert e.value.code == "no-such-session"
-
-
-def test_stray_reports_unaccounted_artifacts(life, host):
-    host.taps.add("fcs7")
-    host.units.add("fcs-7")
-    os.makedirs(os.path.join(life.jail_base, "firecracker", "fcs-7"))
-    host.datasets |= {"data/fc/session/run", "data/fc/session/run/fcs-7"}
-    assert sorted(life.stray()) == ["dataset data/fc/session/run/fcs-7", "jail fcs-7", "tap fcs7", "unit fcs-7.service"]

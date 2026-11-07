@@ -5,7 +5,6 @@
                                          [--vcpu N] [--mem-mib M] [--session-gib G] [--scratch-gib G]
     python3 -m tools.fleet.hostsvc stop --session S
     python3 -m tools.fleet.hostsvc list
-    python3 -m tools.fleet.hostsvc stray      artifacts no state file accounts for
 
 start/stop/list print one JSON object; a refusal prints {"ok": false, "refusal", "detail"}
 and exits 1. The session API (work breakdown C1) calls the same Lifecycle.
@@ -32,8 +31,6 @@ def serve(life: Lifecycle) -> int:
     for v in life.status():
         print(f"hostsvc: found {v['vmid']} session={v['session']} running={v['running']} "
               f"pid={v['firecracker_pid']}", flush=True)
-    for s in life.stray():
-        print(f"hostsvc: stray {s}", flush=True)
     stop = []
     signal.signal(signal.SIGTERM, lambda *_: stop.append(1))
     signal.signal(signal.SIGINT, lambda *_: stop.append(1))
@@ -60,7 +57,6 @@ def main(argv=None) -> int:
     t = sub.add_parser("stop")
     t.add_argument("--session", required=True)
     sub.add_parser("list")
-    sub.add_parser("stray")
     a = p.parse_args(argv)
     life = Lifecycle()
     try:
@@ -75,8 +71,6 @@ def main(argv=None) -> int:
             _print({"ok": True, **life.stop(a.session)})
         elif a.cmd == "list":
             _print({"ok": True, "vms": life.status()})
-        elif a.cmd == "stray":
-            _print({"ok": True, "stray": life.stray()})
     except HostError as e:
         _print({"ok": False, "refusal": e.code, "detail": e.detail})
         return 1
