@@ -489,6 +489,20 @@ class TestBufferOverflow:
             f"{seq_before + 250}: the overflow never happened"
         )
 
+        # The banner clears itself after INTERRUPTED_CLEAR_MS (5s, events.js),
+        # and each poll below is an out-of-process agent-browser call. Under a
+        # loaded parallel run the banner could show and clear between two
+        # polls, so latch the first message it showed inside the page.
+        ab_eval(
+            "window.__sseInterruptedSeen = false;"
+            "Alpine.effect(function () {"
+            "  var shown = Alpine.store('app').sseInterrupted;"
+            "  if (shown && !window.__sseInterruptedSeen) window.__sseInterruptedSeen = shown;"
+            "});"
+            "return 'latched';"
+        )
+        seen = "return window.__sseInterruptedSeen || Alpine.store('app').sseInterrupted;"
+
         # Reconnect
         ab_eval("window._connect(); return 'reconnecting';")
 
@@ -496,10 +510,10 @@ class TestBufferOverflow:
         trigger = _assistant_entry("Overflow trigger", 59)
         harness.write_gap_events([trigger])
         deadline = time.time() + 20
-        result = ab_eval("return Alpine.store('app').sseInterrupted;")
+        result = ab_eval(seen)
         while not result and time.time() < deadline:
             time.sleep(0.25)
-            result = ab_eval("return Alpine.store('app').sseInterrupted;")
+            result = ab_eval(seen)
 
         # Check for interruption banner
         assert result, (
