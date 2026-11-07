@@ -259,3 +259,25 @@ def test_a_group_whose_entries_predate_the_object_is_deleted_whole(org):
     assert charter.group_id not in _groups_of(org)
     _as(org, a)                                                  # a fresh sign-in
     assert charter.group_id not in _groups_of(org)
+
+
+def test_the_secured_layer_state_cites_only_the_audiences_own_group(org):
+    """What the browser mints a group's generation at: the organization's
+    heads and that group's own events, never another group's."""
+    from tools.vault.org_secured_layer import audience_state
+
+    a = org.admit()
+    _as(org, a)
+    _f, shared, _ = _charter(org, a, [a], name="shared")
+    _f, other, _ = _charter(org, a, [a], name="other")
+    org.write_audited("other.token", "o-1", group=other.group_id)
+    view = org.view
+    view.refresh()
+    from tools.network.storagekit.private_log import event_group_id
+
+    other_events = {eid for eid, e in view.events.items() if event_group_id(e) == other.group_id}
+    assert other_events
+    state = audience_state(ORG, view, viewer=org._author.public_hex)
+    [audience] = [x for x in state["audiences"] if x["audience_id"] == shared.group_id]
+    assert audience["heads"]
+    assert not other_events & set(audience["heads"])

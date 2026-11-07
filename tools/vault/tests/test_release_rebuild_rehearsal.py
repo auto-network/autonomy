@@ -9,13 +9,20 @@ replica of the organization store. The sequence:
 
 1. delete the old group through the ceremony's operator route (auto-2y17c),
    and sync the deletion to the replica through the real fleet ingest;
-2. charter a new "release" group;
-3. seal an audited and a secured secret into it;
+2. charter a new "release" group (Carol in it too), while the operator is in
+   another private group, so a write that cited another group's events
+   would show;
+3. seal an audited and a secured secret into it, the secured one through the
+   live ceremony: the dashboard's secured_layer_state, the generation the
+   browser mints from it (the real secured-layer module under node, against
+   the real routes), and the deposit;
 4. add two definitions and a workspace into it;
 5. a session launched from the group workspace resolves the audited secret
    directly, and the secured one through vault_open, its Central approval
    stood in for by the member's own ceremony opening;
-6. the replica ends with no row of the deleted group, and refuses one that
+6. Carol, who is only in the release group, reads both: nothing the
+   operator wrote cites the other group's events;
+7. the replica ends with no row of the deleted group, and refuses one that
    arrives again.
 """
 
@@ -144,7 +151,7 @@ def test_the_release_group_rebuild(org, monkeypatch, tmp_path):
     from tools.graph.db import GraphDB
 
     monkeypatch.setattr(settings_ops, "_vault_key_holder", object(), raising=False)
-    a = org.admit()
+    a, c = org.admit(), org.admit()
     org.act_as(a)
 
     # Home's broken release group: five content items whose entries predate the object.
@@ -175,12 +182,22 @@ def test_the_release_group_rebuild(org, monkeypatch, tmp_path):
     _deliver(replica, _deletion_sync(_snapshot(), replica))
 
     # 2-4. The new group, its two secrets, two definitions and a workspace.
-    release = org.charter_private(a, "release", [a], hlc=(org.sim.next_ts(), 0))
+    other = org.charter_private(a, "other", [a], hlc=(org.sim.next_ts(), 0))
+    org.write_audited("other.token", "o-1", group=other.group_id)
+    release = org.charter_private(a, "release", [a, c], hlc=(org.sim.next_ts(), 0))
     assert release.group_id != broken.group_id          # the browser charters at its clock
     gid = release.group_id
-    org.ensure_generation(gid)
+    org.ensure_generation(gid)          # secured_layer_state -> the browser's mint -> the store
     org.write_audited("release.audited", "audited-value", group=gid)
     org.write_secured("release.secured", "secured-value", group=gid)
+    org.provision()
+    from tools.network.storagekit.private_log import event_group_id
+
+    other_events = {eid for eid, e in org.view.events.items()
+                    if event_group_id(e) == other.group_id}
+    for row, _signer, _digest in org.view.class_rows.values():
+        if row["class_id"] == gid:
+            assert not other_events & set(row["frontier"]), "a generation cites another group"
     for name, tier in (("release.audited", "audited"), ("release.secured", "secured")):
         settings_ops.write_by_key(DEFINITION_SET_ID, 1, name, {
             "title": name, "description": "release check", "kind": "password",
@@ -208,8 +225,11 @@ def test_the_release_group_rebuild(org, monkeypatch, tmp_path):
     assert safe["setting"]["set_id"] == ORG_VAULT_SECURED_SET_ID
     # The approval's stand-in: the member's own ceremony opens the frozen row.
     assert org.reads_group(a, "release.secured", secured=True) == "secured-value"
+    # 6. Carol, in the release group only, reads both.
+    assert org.reads_group(c, "release.audited") == "audited-value"
+    assert org.reads_group(c, "release.secured", secured=True) == "secured-value"
 
-    # 6. The replica holds no row of the deleted group, and refuses one again.
+    # 7. The replica holds no row of the deleted group, and refuses one again.
     assert not doomed & _replica_pool(replica)
     again = [m for m in before if m.table == "settings"
              and dict(m.values).get("set_id") == POOL and dict(m.values).get("key") in doomed]

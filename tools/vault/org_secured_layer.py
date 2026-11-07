@@ -232,8 +232,10 @@ def audience_state(org: str, view=None, *, viewer: str | None = None) -> dict:
     organization, then each group of which the key *viewer* (the
     dashboard's storage delegate) is a current member. No viewer, no group.
     With *view*, the member's private groups follow, each with its own
-    ``heads``: the augmented heads, which a non-member could never fold, so
-    only a private group's rows cite them."""
+    ``heads``: the organization's public heads plus that group's own private
+    events (``PrivateView.seams_for``), never another group's, which a member
+    of only this group could not fold and whose deletion would strand the
+    row (auto-2y17c). Only a private group's rows cite them."""
     from tools.network.ledger import LedgerStore, org_ledger_db_path
 
     with LedgerStore(org_ledger_db_path(org)) as store:
@@ -247,7 +249,8 @@ def audience_state(org: str, view=None, *, viewer: str | None = None) -> dict:
 
         view.refresh()
         frontier, fold_at, _ancestry = view.seams()
-        entries += [(frontier, gid, list(frontier.heads)) for gid in private_groups(frontier)
+        entries += [(frontier, gid, sorted(view.seams_for(gid)[0].heads))
+                    for gid in private_groups(frontier)
                     if viewer_is_member(frontier, viewer, gid)]
     generations = _valid_generations(org, fold_at, view)
     audiences = []
