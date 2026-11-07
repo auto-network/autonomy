@@ -13,12 +13,10 @@ USER root
 # The guest agent and its idkit modules (sealing, canonical, errors, keys) flat
 # in the directory it loads them from; it needs tmux and python3 with
 # cryptography >= 44 (idkit's HPKE sealing). The init library both inits source.
-# The guest kernel has the xtables tables but not nftables' inet and ipv6
-# families: the guest's Docker uses the legacy iptables backend.
-RUN command -v iptables-legacy >/dev/null || { apt-get update \
+# The guest's Docker needs iptables; the guest kernel (kernel/) has the raw
+# table and nftables, so the image's default backend serves.
+RUN command -v iptables >/dev/null || { apt-get update \
       && apt-get install -y --no-install-recommends iptables && rm -rf /var/lib/apt/lists/*; } \
- && update-alternatives --set iptables /usr/sbin/iptables-legacy \
- && update-alternatives --set ip6tables /usr/sbin/ip6tables-legacy \
  && command -v tmux >/dev/null \
  && python3 -c 'import cryptography, sys; v = tuple(map(int, cryptography.__version__.split(".")[:2])); sys.exit(v < (44, 0))'
 COPY fc-guest-agent /usr/local/sbin/fc-guest-agent

@@ -78,6 +78,10 @@ done
 for _ in $(seq 1 60); do gx 'docker info >/dev/null 2>&1' && break; sleep 1; done
 R=$(gx 'docker info --format "{{.DockerRootDir}} {{.Driver}}"'); echo "docker: $R"
 [ "${R%% *}" = /var/lib/docker ] && ok "Docker's store is /var/lib/docker (scratch)" || bad "Docker root $R"
+gx 'for p in /proc/[0-9]*; do [ "$(cat $p/comm 2>/dev/null)" = dockerd ] && tr "\0" "\n" < $p/environ; done' | grep -q DOCKER_INSECURE_NO_IPTABLES_RAW \
+  && bad "dockerd runs with DOCKER_INSECURE_NO_IPTABLES_RAW" || ok "dockerd runs without DOCKER_INSECURE_NO_IPTABLES_RAW"
+gx 'iptables -t raw -S >/dev/null && iptables -V' | sed 's/^/iptables: /'
+gx 'iptables -t raw -S >/dev/null' && ok "the guest's iptables has the raw table" || bad "no raw table in the guest"
 gx 'test "$(hostname)" = "$(cat /etc/hostname)"' && echo "guest hostname: $(gx hostname)"
 gx "hostname" | grep -qx "$VM" && ok "the hostname is the VM id, made at boot" || bad "hostname"
 

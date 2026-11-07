@@ -33,9 +33,7 @@ fc_start_agent() {
 }
 
 fc_start_dockerd() {
-  # The CI guest kernel has no iptables raw table, which Docker 28+ uses for its
-  # direct-access filter; without this dockerd refuses to create networks.
-  DOCKER_INSECURE_NO_IPTABLES_RAW=1 dockerd > /var/log/dockerd.log 2>&1 &
+  dockerd > /var/log/dockerd.log 2>&1 &
   DOCKERD=$!
   _i=0; until docker info >/dev/null 2>&1; do
     _i=$((_i+1)); [ $_i -gt 60 ] && { log dockerd-failed; tail -20 /var/log/dockerd.log > /dev/console; return 1; }; sleep 1
