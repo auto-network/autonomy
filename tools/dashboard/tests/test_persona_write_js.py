@@ -28,7 +28,9 @@ needs_node = pytest.mark.skipif(shutil.which("node") is None, reason="node not o
 
 def _sign_in_browser(seed: bytes, record: dict) -> str:
     result = subprocess.run(
-        ["node", str(HERE / "persona_sign_runner.mjs"),
+        # A program driven with an argument, kept out of the *.mjs suites
+        # beside this file so `node --test tests/*.mjs` does not run it bare.
+        ["node", str(HERE / "node_programs" / "persona_sign_runner.mjs"),
          json.dumps({"seed_hex": seed.hex(), "record": record})],
         cwd=REPO_ROOT, capture_output=True, text=True, timeout=60,
     )

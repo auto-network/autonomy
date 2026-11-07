@@ -21,9 +21,12 @@ from tools.network.idkit import (
 from tools.network.idkit.keys import verify_signature
 from tools.network.registry.signing import request_signing_input
 
+# A program this test drives with arguments, not a node suite: it lives
+# outside the directory's *.mjs suites so `node --test tests/*.mjs` does not
+# run it bare (it exits 2 without its mode argument).
 HARNESS = (
     Path(__file__).resolve().parent
-    / "network_signon_autoconfigure_harness.mjs"
+    / "node_programs" / "network_signon_autoconfigure_harness.mjs"
 )
 
 

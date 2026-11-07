@@ -9,6 +9,7 @@ const mode = process.argv[2];
 const moduleUrl = pathToFileURL(path.join(
   path.dirname(new URL(import.meta.url).pathname),
   '..',
+  '..',
   'static',
   'js',
   'network-signon.mjs',
