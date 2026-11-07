@@ -96,6 +96,22 @@ def env(tmp_path, monkeypatch):
 
 
 def _launch_argv(monkeypatch):
+    # main() sets up a whole connector process: a cpu-stack-sampler thread
+    # that lives as long as the process, basicConfig, a global
+    # Formatter.converter, a SIGUSR1 dump and boot globals. Run inside a
+    # test worker, the sampler kept logging "cpu sampler: process at N%"
+    # WARNINGs into whatever stdout a later test had captured (seen as
+    # junk in test_org_cmd_create's JSON). These gate tests need none of
+    # it, so keep all of it out of the shared process.
+    import faulthandler
+    import logging
+
+    monkeypatch.setattr(link_serving, "_start_cpu_stack_sampler", lambda: None)
+    monkeypatch.setattr(logging, "basicConfig", lambda **_kw: None)
+    monkeypatch.setattr(logging.Formatter, "converter", logging.Formatter.converter)
+    monkeypatch.setattr(faulthandler, "register", lambda *_a, **_kw: None)
+    monkeypatch.setattr(link_serving, "_BOOT_COMMIT", link_serving._BOOT_COMMIT)
+    monkeypatch.setattr(link_serving, "_CODE_STARTED_AT", link_serving._CODE_STARTED_AT)
     monkeypatch.setattr(
         "sys.argv",
         [
