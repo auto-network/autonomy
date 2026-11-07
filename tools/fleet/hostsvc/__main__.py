@@ -17,7 +17,7 @@ import subprocess
 import sys
 import time
 
-from tools.fleet.hostsvc.vmlife import KERNEL_DEFAULT, HostError, Lifecycle
+from tools.fleet.hostsvc.vmlife import HostError, Lifecycle
 
 
 def _print(obj):
@@ -57,7 +57,6 @@ def main(argv=None) -> int:
     s.add_argument("--mem-mib", type=int, default=16384)
     s.add_argument("--session-gib", type=int, default=16)
     s.add_argument("--scratch-gib", type=int, default=64)
-    s.add_argument("--kernel", default=KERNEL_DEFAULT)
     t = sub.add_parser("stop")
     t.add_argument("--session", required=True)
     sub.add_parser("list")
@@ -71,7 +70,7 @@ def main(argv=None) -> int:
             _print({"ok": True, **life.start(
                 session=a.session, golden=a.golden, vcpu=a.vcpu, mem_mib=a.mem_mib,
                 session_gib=a.session_gib, session_disk_id=a.session_disk_id,
-                scratch_gib=a.scratch_gib, kernel=a.kernel)})
+                scratch_gib=a.scratch_gib)})
         elif a.cmd == "stop":
             _print({"ok": True, **life.stop(a.session)})
         elif a.cmd == "list":

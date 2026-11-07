@@ -1,72 +1,141 @@
-#!/bin/bash
-# fc-vm — run Autonomy nodes as Firecracker microVMs under the jailer.
-#   fc-vm up <idx> [--vcpu N] [--mem MiB] [--golden NAME]   clone (if new) + boot
-#   fc-vm down <idx> [--destroy]                             stop (+ destroy its disk)
-#   fc-vm list                                               running VMs
-#   fc-vm ip <idx>                                           guest IP
-# Each VM: ZFS clone data/fc/vm/vm<idx> of the golden @base, uid/gid 20000+idx,
-# cgroup cpu/memory limits, systemd unit fc-vm<idx>, and a vsock device whose
-# host end is <jail>/v.sock (fc-exec runs commands through it in goldens that
-# carry fc-guest-agent). Network by index:
-#   1-999      tap fctap<idx>, an isolated port on fcbr0 (10.200.0.0/16).
-#   1001-1127  test nodes (fc-testnode): tap fctn<idx> on no bridge, its own
-#              routed /24 10.200.<idx-872>.0/24 (host .1, guest .2), IPv6 off.
-#              fc-net-up's FC-FWD/FC-IN rules for fctn+ confine it to the
-#              internet, so a test node reaches no other node, LAN, tailnet or host.
-set -euo pipefail
-FC=/opt/firecracker/current; KERNEL=/opt/firecracker/kernels/vmlinux-current
-CHROOT_BASE=/srv/jailer; GOLDEN_DEFAULT_FILE=/opt/firecracker/golden-default
-istn() { [ "$1" -ge 1001 ] && [ "$1" -le 1127 ]; }
-ipof() { if istn "$1"; then echo "10.200.$(( $1 - 872 )).2"; else echo "10.200.$(( $1 / 200 )).$(( $1 % 200 + 10 ))"; fi; }
-macof() { printf '06:00:0a:c8:%02x:%02x' $(( $1 / 256 )) $(( $1 % 256 )); }
-cmd=${1:-}; shift || true
-case "$cmd" in
-ip) ipof "$1" ;;
-list) systemctl list-units 'fc-vm*.service' --no-legend --plain | awk '{print $1, $4}' | while read u s; do i=${u#fc-vm}; i=${i%.service}; echo "vm$i $(ipof $i) $s"; done ;;
-up)
-  idx=$1; shift; vcpu=1; mem=1024; golden=$(cat $GOLDEN_DEFAULT_FILE 2>/dev/null || true)
-  while [ $# -gt 0 ]; do case "$1" in --vcpu) vcpu=$2; shift 2;; --mem) mem=$2; shift 2;; --golden) golden=$2; shift 2;; *) echo "bad arg $1" >&2; exit 2;; esac; done
-  [ -n "$golden" ] || { echo "no golden image (set --golden or $GOLDEN_DEFAULT_FILE)" >&2; exit 2; }
-  name=vm$idx; uid=$((20000 + idx)); ip=$(ipof $idx); vol=data/fc/vm/$name
-  if istn $idx; then tap=fctn$idx; gw=${ip%.2}.1; mask=255.255.255.0; else tap=fctap$idx; gw=10.200.0.1; mask=255.255.0.0; fi
-  systemctl is-active --quiet fc-$name && { echo "$name already running ($ip)"; exit 0; }
-  zfs list -H "$vol" >/dev/null 2>&1 || zfs clone "data/fc/golden/$golden@base" "$vol"
-  udevadm settle; dev=$(readlink -f /dev/zvol/$vol)
-  ip link show $tap >/dev/null 2>&1 && ip link del $tap
-  ip tuntap add dev $tap mode tap user $uid group $uid
-  if istn $idx; then
-    sysctl -qw net.ipv6.conf.$tap.disable_ipv6=1; ip addr add $gw/24 dev $tap; ip link set $tap up
-  else
-    ip link set $tap master fcbr0; bridge link set dev $tap isolated on; ip link set $tap up
-  fi
-  jail=$CHROOT_BASE/firecracker/$name/root
-  rm -rf "$CHROOT_BASE/firecracker/$name"; mkdir -p "$jail"
-  cp --reflink=auto "$(readlink -f $KERNEL)" "$jail/vmlinux"
-  mknod "$jail/rootfs" b $(stat -c '0x%t 0x%T' "$dev" | awk '{printf "%d %d", strtonum($1), strtonum($2)}')
-  chown $uid:$uid "$jail/rootfs" "$jail/vmlinux"
-  cat > "$jail/vm.json" <<J
-{"boot-source":{"kernel_image_path":"/vmlinux","boot_args":"console=ttyS0 reboot=k panic=1 pci=off ip=$ip::$gw:$mask:$name:eth0:off init=/sbin/fc-init fc_name=$name"},
- "drives":[{"drive_id":"rootfs","path_on_host":"/rootfs","is_root_device":true,"is_read_only":false}],
- "machine-config":{"vcpu_count":$vcpu,"mem_size_mib":$mem},
- "network-interfaces":[{"iface_id":"eth0","guest_mac":"$(macof $idx)","host_dev_name":"$tap"}],
- "vsock":{"guest_cid":3,"uds_path":"/v.sock"}}
-J
-  chown $uid:$uid "$jail/vm.json"
-  systemd-run --quiet --unit fc-$name --collect -p KillMode=mixed \
-    $FC/jailer --id $name --exec-file $FC/firecracker --uid $uid --gid $uid \
-      --chroot-base-dir $CHROOT_BASE --cgroup-version 2 \
-      --cgroup "cpu.max=$((vcpu * 100000)) 100000" --cgroup "memory.max=$(( (mem + 256) * 1048576 ))" \
-      -- --config-file /vm.json --api-sock /api.sock
-  echo "$name up: $ip (vcpu=$vcpu mem=${mem}MiB disk=$vol)"
-  ;;
-down)
-  idx=$1; shift; name=vm$idx
-  systemctl stop fc-$name 2>/dev/null || true
-  ip link del fctap$idx 2>/dev/null || true; ip link del fctn$idx 2>/dev/null || true
-  rm -rf "$CHROOT_BASE/firecracker/$name"
-  rmdir /sys/fs/cgroup/firecracker/$name 2>/dev/null || true
-  if [ "${1:-}" = "--destroy" ]; then zfs destroy "data/fc/vm/$name" && echo "$name disk destroyed"; fi
-  echo "$name down"
-  ;;
-*) sed -n '2,10p' "$0"; exit 2 ;;
-esac
+#!/usr/bin/env python3
+"""fc-vm — run Autonomy nodes as Firecracker microVMs under the jailer.
+  fc-vm up <idx> [--vcpu N] [--mem MiB] [--golden NAME]   clone (if new) + boot
+  fc-vm down <idx> [--destroy]                             stop (+ destroy its disk)
+  fc-vm list                                               running VMs
+  fc-vm ip <idx>                                           guest IP
+Each VM: ZFS clone data/fc/vm/vm<idx> of the golden @base, uid/gid 20000+idx,
+cgroup cpu/memory limits, systemd unit fc-vm<idx>, and a vsock device whose
+host end is <jail>/v.sock (fc-exec runs commands through it in goldens that
+carry fc-guest-agent). Network by index:
+  1-999      tap fctap<idx>, an isolated port on fcbr0 (10.200.0.0/16).
+  1001-1127  test nodes (fc-testnode): tap fctn<idx> on no bridge, its own
+             routed /24 10.200.<idx-872>.0/24 (host .1, guest .2), IPv6 off.
+             fc-net-up's FC-FWD/FC-IN rules for fctn+ confine it to the
+             internet, so a test node reaches no other node, LAN, tailnet or host.
+The VM is started and stopped by microvm.py (../lib, installed as
+/opt/firecracker/lib), the host's one Firecracker lifecycle; the host
+service's session VMs are its other caller.
+"""
+import os
+import subprocess
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
+import microvm  # noqa: E402
+
+GOLDEN_DEFAULT_FILE = "/opt/firecracker/golden-default"
+
+
+def is_testnode(idx: int) -> bool:
+    return 1001 <= idx <= 1127
+
+
+def ip_of(idx: int) -> str:
+    return f"10.200.{idx - 872}.2" if is_testnode(idx) else f"10.200.{idx // 200}.{idx % 200 + 10}"
+
+
+def disk_of(idx: int) -> str:
+    return f"data/fc/vm/vm{idx}"
+
+
+def spec_of(idx: int, vcpu: int = 1, mem: int = 1024) -> microvm.Spec:
+    ip, mac = ip_of(idx), "06:00:0a:c8:%02x:%02x" % (idx // 256, idx % 256)
+    if is_testnode(idx):
+        net = microvm.Net(f"fctn{idx}", ip, ip.rsplit(".", 1)[0] + ".1", 24, mac)
+    else:
+        net = microvm.Net(f"fctap{idx}", ip, "10.200.0.1", 16, mac, bridge="fcbr0")
+    # One kept disk; "Unsafe" is the cache mode fc-vm VMs have always had
+    # (Firecracker's default), now stated.
+    return microvm.Spec(jail_id=f"vm{idx}", unit=f"fc-vm{idx}", uid=20000 + idx, vcpu=vcpu, mem_mib=mem,
+                        drives=(microvm.Drive("rootfs", disk_of(idx), "Unsafe", root=True),),
+                        net=net, cid=3, hostname=f"vm{idx}")
+
+
+def up(fc: microvm.Host, idx: int, args: list) -> int:
+    vcpu, mem, golden = 1, 1024, None
+    try:
+        with open(GOLDEN_DEFAULT_FILE) as f:
+            golden = f.read().strip() or None
+    except OSError:
+        pass
+    while args:
+        flag = args.pop(0)
+        if flag in ("--vcpu", "--mem", "--golden") and args:
+            val = args.pop(0)
+            if flag == "--golden":
+                golden = val
+            elif flag == "--vcpu":
+                vcpu = int(val)
+            else:
+                mem = int(val)
+        else:
+            print(f"bad arg {flag}", file=sys.stderr)
+            return 2
+    if not golden:
+        print(f"no golden image (set --golden or {GOLDEN_DEFAULT_FILE})", file=sys.stderr)
+        return 2
+    spec = spec_of(idx, vcpu, mem)
+    if fc.active(spec.unit):
+        print(f"{spec.jail_id} already running ({ip_of(idx)})")
+        return 0
+    vol = disk_of(idx)
+    if fc.run(["zfs", "list", "-H", vol], check=False).returncode != 0:
+        fc.run(["zfs", "clone", f"data/fc/golden/{golden}@base", vol])
+    fc.boot(spec)
+    print(f"{spec.jail_id} up: {ip_of(idx)} (vcpu={vcpu} mem={mem}MiB disk={vol})")
+    return 0
+
+
+def down(fc: microvm.Host, idx: int, args: list) -> int:
+    spec = spec_of(idx)
+    fc.halt(spec)
+    if args[:1] == ["--destroy"]:
+        fc.run(["zfs", "destroy", disk_of(idx)])
+        print(f"{spec.jail_id} disk destroyed")
+    print(f"{spec.jail_id} down")
+    return 0
+
+
+def list_vms(fc: microvm.Host) -> int:
+    out = fc.run(["systemctl", "list-units", "fc-vm*.service", "--no-legend", "--plain"], check=False).stdout
+    for line in out.splitlines():
+        f = line.split()
+        if len(f) < 4 or not f[0].startswith("fc-vm") or not f[0].endswith(".service"):
+            continue
+        idx = f[0][len("fc-vm"):-len(".service")]
+        if idx.isdigit():
+            print(f"vm{idx} {ip_of(int(idx))} {f[3]}")
+    return 0
+
+
+def usage() -> int:
+    print("\n".join(__doc__.splitlines()[:9]))
+    return 2
+
+
+def main(argv: list, fc: microvm.Host | None = None) -> int:
+    fc = fc or microvm.Host()
+    cmd, rest = (argv[0], argv[1:]) if argv else ("", [])
+    try:
+        if cmd == "list":
+            return list_vms(fc)
+        if cmd in ("ip", "up", "down"):
+            if not rest or not rest[0].isdigit():
+                return usage()
+            idx = int(rest[0])
+            if cmd == "ip":
+                print(ip_of(idx))
+                return 0
+            return (up if cmd == "up" else down)(fc, idx, rest[1:])
+        return usage()
+    except subprocess.CalledProcessError as e:
+        print(f"{' '.join(map(str, e.cmd))}: {(e.stderr or '').strip()}", file=sys.stderr)
+        return 1
+    except (microvm.HostError, ValueError) as e:
+        print(str(e), file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

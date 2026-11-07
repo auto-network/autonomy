@@ -5,6 +5,7 @@ import subprocess
 
 import pytest
 
+from tools.fleet.firecracker.lib import microvm
 from tools.fleet.hostsvc import vmlife
 from tools.fleet.hostsvc.vmlife import HOST, HostError, Lifecycle, Slot
 
@@ -87,10 +88,12 @@ class FakeHost:
         return 0, ""
 
 
-class FakeLifecycle(Lifecycle):
-    def __init__(self, host, tmp):
-        super().__init__(run=host, state_dir=str(tmp / "state"), lock_file=str(tmp / "lock"),
-                         jail_base=str(tmp / "jail"), cgroup_parent=str(tmp / "cg"), sleep=lambda s: None)
+class FakeFC(microvm.Host):
+    """microvm.Host with the device and file helpers that need root recorded instead."""
+
+    def __init__(self, run, tmp):
+        super().__init__(run=run, host=HOST, jail_base=str(tmp / "jail"), cgroup_parent=str(tmp / "cg"),
+                         sleep=lambda s: None)
         self.nodes = {}
 
     def _device(self, dataset):
@@ -100,12 +103,20 @@ class FakeLifecycle(Lifecycle):
         self.nodes[path] = (major, minor, uid)
         open(path, "w").close()
 
-    def _install_kernel(self, src, dst, uid):
+    def _install_kernel(self, dst, uid):
         open(dst, "w").close()
 
     def _write_config(self, path, cfg, uid):
         with open(path, "w") as f:
             json.dump(cfg, f)
+
+
+class FakeLifecycle(Lifecycle):
+    def __init__(self, host, tmp):
+        super().__init__(run=host, state_dir=str(tmp / "state"), lock_file=str(tmp / "lock"),
+                         cgroup_parent=str(tmp / "cg"), sleep=lambda s: None, fc=FakeFC(host, tmp))
+        self.jail_base = self.fc.jail_base
+        self.nodes = self.fc.nodes
 
 
 @pytest.fixture
@@ -199,6 +210,13 @@ def test_firecracker_runs_in_a_host_systemd_unit_outside_the_container(life, hos
     assert "cpu.max=400000 100000" in c
     assert f"memory.max={(4096 + vmlife.MEM_OVERHEAD_MIB) * 1048576}" in c
     assert c[c.index("--uid") + 1] == str(vmlife.UID_BASE)
+
+
+def test_device_nodes_follow_udevadm_settle_on_the_host(life, host):
+    start(life)
+    settle = host.calls.index(HOST + ["udevadm", "settle"])
+    assert settle > max(i for i, c in enumerate(host.calls) if c[:2] in (["zfs", "clone"], ["zfs", "create"]))
+    assert settle < next(i for i, c in enumerate(host.calls) if "systemd-run" in c)
 
 
 def test_stop_leaves_only_the_session_disk(life, host):

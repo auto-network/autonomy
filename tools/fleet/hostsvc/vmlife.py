@@ -1,32 +1,25 @@
 """Session VM lifecycle for the host service (work breakdown A3).
 
-The fc-vm script's logic, as the host service's own code. A session VM has:
+The VM itself (tap, jail, device nodes, Firecracker under the jailer in a host
+systemd unit) is started and stopped by tools/fleet/firecracker/lib/microvm.py,
+the one Firecracker lifecycle on the host; fc-vm is its other caller. This
+module adds what a session VM has beyond that:
 
 - a root disk: a ZFS clone of the golden image's @base snapshot (/dev/vda);
 - a session disk: a sparse zvol keyed by the grant's session_disk_id, created
   on first start and kept across stops (/dev/vdb);
 - a scratch disk: a sparse zvol created empty at every start (/dev/vdc);
-- a tap with its own routed /30 in 10.201.0.0/16, confined by fc-net-up's
-  fcs+ rules to the internet (design §11 P5);
-- Firecracker under the jailer, as uid 30000+slot, with cgroup CPU and memory
-  limits;
-- one vsock Unix socket inside its jail (<jail>/v.sock) and a guest CID unique
-  on this host: the socket a connection arrives on is the VM's identity
-  (design §10.3).
+- a slot: a tap with its own routed /30 in 10.201.0.0/16, confined by
+  fc-net-up's fcs+ rules to the internet (design §11 P5), uid 30000+slot, and a
+  guest CID unique on this host, 10000+slot. The VM's vsock socket in its jail
+  is its identity (design §10.3).
 
-Firecracker runs as a transient systemd unit on the host (started through
-nsenter into PID 1's mount namespace), so it lives outside the host-service
-container's process group and cgroup: restarting or updating the container
-leaves every VM running (§11 P10).
+Firecracker's unit is started through nsenter into PID 1's mount namespace, so
+it lives outside the host-service container's process group and cgroup:
+restarting or updating the container leaves every VM running (§11 P10).
 
 Stop removes the VM, its tap, jail, cgroup, root clone and scratch disk, and
 keeps only the session disk (§11 P13).
-
-ZFS: every zvol is created with volblocksize=16K (ZFS 2.1.5 defaults to 8K)
-and primarycache=metadata (the guest caches its own data). Clones inherit
-volblocksize from the golden, so a golden that is not 16K is refused.
-Drive cache: Writeback for the root and session disks (guest flushes reach
-ZFS), Unsafe for the scratch disk, which is discarded at every stop.
 
 Machine-local state (which VM runs in which slot) is a JSON file per VM in
 STATE_DIR. It is a fact about processes on this box, never replicated.
@@ -38,24 +31,20 @@ import ipaddress
 import json
 import os
 import re
-import shutil
-import signal
-import stat
 import subprocess
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
 
+from tools.fleet.firecracker.lib import microvm
+from tools.fleet.firecracker.lib.microvm import HostError  # noqa: F401  (callers import it from here)
+
 POOL_ROOT = "data/fc/session"
 DISK_ROOT = f"{POOL_ROOT}/disk"
 RUN_ROOT = f"{POOL_ROOT}/run"
 GOLDEN_ROOT = "data/fc/golden"
-JAIL_BASE = "/srv/jailer"
 STATE_DIR = "/var/lib/autonomy-hostsvc/vms"
 LOCK_FILE = "/var/lib/autonomy-hostsvc/lock"
-CGROUP_PARENT = "/sys/fs/cgroup/firecracker"
-FC_DIR = "/opt/firecracker/current"
-KERNEL_DEFAULT = "/opt/firecracker/kernels/vmlinux-current"
 HOST = ["nsenter", "--target", "1", "--mount", "--"]  # host systemd, outside our cgroup
 
 SESSION_NET = ipaddress.IPv4Network("10.201.0.0/16")
@@ -64,20 +53,11 @@ CID_BASE = 10000   # fc-vm's node VMs all use CID 3; session VMs get 10000+slot
 UID_BASE = 30000   # fc-vm uses 20000+idx (idx <= 1127)
 VOLBLOCKSIZE = 16384
 VOLBLOCKSIZE_ARG = "16K"
-MEM_OVERHEAD_MIB = 256
+MEM_OVERHEAD_MIB = microvm.MEM_OVERHEAD_MIB
 
 SESSION_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 GOLDEN_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 DISK_ID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
-
-
-class HostError(Exception):
-    """A typed refusal: `code` is a stable token, `detail` says what was seen."""
-
-    def __init__(self, code: str, detail: str = ""):
-        super().__init__(f"{code}: {detail}" if detail else code)
-        self.code = code
-        self.detail = detail
 
 
 @dataclass(frozen=True)
@@ -112,6 +92,21 @@ class Slot:
     def mac(self) -> str:
         return "06:00:0a:c9:%02x:%02x" % (self.n // 256, self.n % 256)
 
+    def spec(self, rec=None) -> microvm.Spec:
+        """The microVM: three drives with explicit cache modes (Writeback for the
+        root and session disks, so guest flushes reach ZFS; Unsafe for the
+        scratch disk, which is new at every start), a routed /30 tap, its own CID."""
+        rec = rec or {}
+        disks = rec.get("disks", {})
+        return microvm.Spec(
+            jail_id=self.vmid, unit=self.vmid, uid=self.uid,
+            vcpu=rec.get("vcpu", 1), mem_mib=rec.get("mem_mib", 128),
+            drives=(microvm.Drive("rootfs", disks.get("root", ""), "Writeback", root=True),
+                    microvm.Drive("session", disks.get("session", ""), "Writeback"),
+                    microvm.Drive("scratch", disks.get("scratch", ""), "Unsafe")),
+            net=microvm.Net(self.tap, self.guest_ip, self.host_ip, 30, self.mac),
+            cid=self.cid, hostname=self.vmid)
+
 
 def validate_start(session, golden, vcpu, mem_mib, session_gib, session_disk_id, scratch_gib):
     if not SESSION_RE.match(session or ""):
@@ -126,59 +121,20 @@ def validate_start(session, golden, vcpu, mem_mib, session_gib, session_disk_id,
             raise HostError("bad-request", f"{name}={v!r} outside {lo}..{hi}")
 
 
-def boot_args(slot: Slot, session: str) -> str:
-    return (f"console=ttyS0 reboot=k panic=1 pci=off "
-            f"ip={slot.guest_ip}::{slot.host_ip}:255.255.255.252:{slot.vmid}:eth0:off "
-            f"init=/sbin/fc-init fc_name={session}")
-
-
-def vm_config(slot: Slot, session: str, vcpu: int, mem_mib: int) -> dict:
-    """Firecracker's --config-file, with paths inside the jail."""
-    return {
-        "boot-source": {"kernel_image_path": "/vmlinux", "boot_args": boot_args(slot, session)},
-        "drives": [
-            {"drive_id": "rootfs", "path_on_host": "/rootfs", "is_root_device": True,
-             "is_read_only": False, "cache_type": "Writeback"},
-            {"drive_id": "session", "path_on_host": "/session", "is_root_device": False,
-             "is_read_only": False, "cache_type": "Writeback"},
-            {"drive_id": "scratch", "path_on_host": "/scratch", "is_root_device": False,
-             "is_read_only": False, "cache_type": "Unsafe"},
-        ],
-        "machine-config": {"vcpu_count": vcpu, "mem_size_mib": mem_mib},
-        "network-interfaces": [{"iface_id": "eth0", "guest_mac": slot.mac, "host_dev_name": slot.tap}],
-        "vsock": {"guest_cid": slot.cid, "uds_path": "/v.sock"},
-    }
-
-
-def jailer_argv(slot: Slot, vcpu: int, mem_mib: int, fc_dir: str = FC_DIR) -> list[str]:
-    """The host-side command: a transient systemd unit running the jailer."""
-    return HOST + [
-        "systemd-run", "--quiet", "--unit", slot.vmid, "--collect",
-        "-p", "KillMode=mixed",
-        f"{fc_dir}/jailer", "--id", slot.vmid, "--exec-file", f"{fc_dir}/firecracker",
-        "--uid", str(slot.uid), "--gid", str(slot.uid),
-        "--chroot-base-dir", JAIL_BASE, "--cgroup-version", "2",
-        "--cgroup", f"cpu.max={vcpu * 100000} 100000",
-        "--cgroup", f"memory.max={(mem_mib + MEM_OVERHEAD_MIB) * 1048576}",
-        "--", "--config-file", "/vm.json", "--api-sock", "/api.sock",
-    ]
-
-
-def _run(argv, check=True):
-    return subprocess.run(argv, capture_output=True, text=True, check=check)
-
-
 class Lifecycle:
-    """Start and stop session VMs. Every host action goes through `self.run`."""
+    """Start and stop session VMs: the disks and the slot record here, the
+    microVM itself through microvm.Host. Every host action goes through `self.run`."""
 
-    def __init__(self, run=_run, state_dir=STATE_DIR, lock_file=LOCK_FILE, jail_base=JAIL_BASE,
-                 cgroup_parent=CGROUP_PARENT, sleep=time.sleep):
+    def __init__(self, run=microvm._run, state_dir=STATE_DIR, lock_file=LOCK_FILE,
+                 jail_base=microvm.JAIL_BASE, cgroup_parent=microvm.CGROUP_PARENT, sleep=time.sleep,
+                 fc: microvm.Host | None = None):
         self.run = run
         self.state_dir = state_dir
         self.lock_file = lock_file
-        self.jail_base = jail_base
         self.cgroup_parent = cgroup_parent
         self.sleep = sleep
+        self.fc = fc or microvm.Host(run=run, host=HOST, jail_base=jail_base,
+                                     cgroup_parent=cgroup_parent, sleep=sleep)
 
     # ---- state ---------------------------------------------------------
     @contextmanager
@@ -214,7 +170,7 @@ class Lifecycle:
         return next((r for r in self.records() if r["session"] == session), None)
 
     def jail_dir(self, slot: Slot):
-        return os.path.join(self.jail_base, "firecracker", slot.vmid)
+        return self.fc.jail_dir(slot.vmid)
 
     # ---- probes ----------------------------------------------------------
     def _exists(self, dataset) -> bool:
@@ -224,23 +180,11 @@ class Lifecycle:
         return self.run(["zfs", "get", "-Hp", "-o", "value", prop, dataset]).stdout.strip()
 
     def unit_active(self, slot: Slot) -> bool:
-        r = self.run(HOST + ["systemctl", "is-active", "--quiet", f"{slot.vmid}.service"], check=False)
-        return r.returncode == 0
-
-    def _tap_exists(self, slot: Slot) -> bool:
-        return self.run(["ip", "link", "show", slot.tap], check=False).returncode == 0
+        return self.fc.active(slot.vmid)
 
     def leftovers(self, slot: Slot) -> list[str]:
         """Everything a stopped VM must not leave behind; empty means clean."""
-        found = []
-        if self.unit_active(slot):
-            found.append(f"unit {slot.vmid}.service active")
-        if self._tap_exists(slot):
-            found.append(f"tap {slot.tap}")
-        if os.path.exists(self.jail_dir(slot)):
-            found.append(f"jail {self.jail_dir(slot)}")
-        if os.path.exists(os.path.join(self.cgroup_parent, slot.vmid)):
-            found.append(f"cgroup {self.cgroup_parent}/{slot.vmid}")
+        found = self.fc.leftovers(slot.spec())
         if self._exists(f"{RUN_ROOT}/{slot.vmid}"):
             found.append(f"dataset {RUN_ROOT}/{slot.vmid}")
         if os.path.exists(self._state_path(slot.vmid)):
@@ -257,7 +201,7 @@ class Lifecycle:
                 return s
         raise HostError("no-slot", f"all {MAX_SLOTS} slots in use")
 
-    def check_network(self, slot: Slot | None = None):
+    def check_network(self):
         """Fail closed: never start a VM whose tap the isolation rules do not cover."""
         for chain, rule in (("FC-IN", ["-i", "fcs+", "-j", "DROP"]),
                             ("FC-FWD", ["-i", "fcs+", "-j", "DROP"]),
@@ -265,56 +209,15 @@ class Lifecycle:
             if self.run(["iptables", "-C", chain] + rule, check=False).returncode != 0:
                 raise HostError("network-rules-missing", f"{chain} {' '.join(rule)} (run fc-net-up)")
 
-    # ---- device helpers (overridden in tests) ------------------------------
-    def _device(self, dataset) -> tuple[int, int]:
-        path = f"/dev/zvol/{dataset}"
-        for _ in range(100):
-            if os.path.exists(path):
-                st = os.stat(path)
-                if stat.S_ISBLK(st.st_mode):
-                    return os.major(st.st_rdev), os.minor(st.st_rdev)
-            self.sleep(0.1)
-        raise HostError("disk-unavailable", f"{path} did not appear")
-
-    def _mknod(self, path, major, minor, uid):
-        os.mknod(path, 0o600 | stat.S_IFBLK, os.makedev(major, minor))
-        os.chown(path, uid, uid)
-
-    def _install_kernel(self, src, dst, uid):
-        shutil.copyfile(os.path.realpath(src), dst)
-        os.chown(dst, uid, uid)
-
-    def _write_config(self, path, cfg, uid):
-        with open(path, "w") as f:
-            json.dump(cfg, f)
-        os.chown(path, uid, uid)
-
-    def _firecracker_pid(self, slot: Slot) -> int | None:
-        try:
-            with open(os.path.join(self.jail_dir(slot), "root", "firecracker.pid")) as f:
-                return int(f.read().strip())
-        except (OSError, ValueError):
-            return None
-
-    def _alive(self, pid) -> bool:
-        try:
-            os.kill(pid, 0)
-            return True
-        except ProcessLookupError:
-            return False
-        except PermissionError:
-            return True
-
     # ---- start -------------------------------------------------------------
-    def start(self, *, session, golden, vcpu, mem_mib, session_gib, session_disk_id, scratch_gib,
-              kernel=KERNEL_DEFAULT) -> dict:
+    def start(self, *, session, golden, vcpu, mem_mib, session_gib, session_disk_id, scratch_gib) -> dict:
         validate_start(session, golden, vcpu, mem_mib, session_gib, session_disk_id, scratch_gib)
         with self.locked():
             existing = self.find(session)
             if existing:
                 if self.unit_active(Slot(existing["slot"])):
                     return {**existing, "already_running": True}
-                self._teardown(Slot(existing["slot"]))  # a VM that died: clear it, start fresh
+                self._teardown(Slot(existing["slot"]), existing)  # a VM that died: clear it, start fresh
             for r in self.records():
                 if r["session_disk_id"] == session_disk_id:
                     raise HostError("session-disk-in-use", f"{session_disk_id} is attached to {r['session']}")
@@ -334,14 +237,15 @@ class Lifecycle:
                 "disks": {"root": f"{RUN_ROOT}/{slot.vmid}/root",
                           "session": f"{DISK_ROOT}/{session_disk_id}",
                           "scratch": f"{RUN_ROOT}/{slot.vmid}/scratch"},
-                "vsock": os.path.join(self.jail_dir(slot), "root", "v.sock"),
-                "unit": f"{slot.vmid}.service", "started_at": time.time(),
+                "vsock": self.fc.vsock_path(slot.vmid),
+                "unit": f"{slot.vmid}.service",
             }
             self._write_state(rec)
             try:
-                self._prepare_and_boot(slot, rec, golden_ds, kernel)
+                self._create_disks(slot, rec, golden_ds)
+                self.fc.boot(slot.spec(rec))
             except Exception as e:
-                self._teardown(slot)
+                self._teardown(slot, rec)
                 if isinstance(e, HostError):
                     raise
                 if isinstance(e, subprocess.CalledProcessError):
@@ -349,7 +253,10 @@ class Lifecycle:
                 raise HostError("start-failed", repr(e)) from e
             return rec
 
-    def _prepare_and_boot(self, slot: Slot, rec, golden_ds, kernel):
+    def _create_disks(self, slot: Slot, rec, golden_ds):
+        """Root clone, kept session disk, fresh scratch disk: zvols at 16K
+        (ZFS 2.1.5 defaults to 8K) with primarycache=metadata (the guest caches
+        its own data). Clones inherit volblocksize from the golden."""
         z = self.run
         mc = ["-o", "primarycache=metadata"]
         zvol = ["-s", "-o", f"volblocksize={VOLBLOCKSIZE_ARG}"] + mc
@@ -362,22 +269,6 @@ class Lifecycle:
             z(["zfs", "create"] + zvol + ["-V", f"{rec['session_gib']}G", rec["disks"]["session"]])
         z(["zfs", "create"] + zvol + ["-V", f"{rec['scratch_gib']}G", rec["disks"]["scratch"]])
 
-        z(["ip", "tuntap", "add", "dev", slot.tap, "mode", "tap", "user", str(slot.uid), "group", str(slot.uid)])
-        z(["sysctl", "-qw", f"net.ipv6.conf.{slot.tap}.disable_ipv6=1"])
-        z(["ip", "addr", "add", f"{slot.host_ip}/30", "dev", slot.tap])
-        z(["ip", "link", "set", slot.tap, "up"])
-
-        jail = os.path.join(self.jail_dir(slot), "root")
-        os.makedirs(jail)
-        self._install_kernel(kernel, os.path.join(jail, "vmlinux"), slot.uid)
-        for name, ds in (("rootfs", rec["disks"]["root"]), ("session", rec["disks"]["session"]),
-                         ("scratch", rec["disks"]["scratch"])):
-            major, minor = self._device(ds)
-            self._mknod(os.path.join(jail, name), major, minor, slot.uid)
-        self._write_config(os.path.join(jail, "vm.json"),
-                           vm_config(slot, rec["session"], rec["vcpu"], rec["mem_mib"]), slot.uid)
-        z(jailer_argv(slot, rec["vcpu"], rec["mem_mib"]))
-
     # ---- stop --------------------------------------------------------------
     def stop(self, session) -> dict:
         with self.locked():
@@ -385,39 +276,16 @@ class Lifecycle:
             if not rec:
                 raise HostError("no-such-session", session)
             slot = Slot(rec["slot"])
-            self._teardown(slot)
+            self._teardown(slot, rec)
             left = self.leftovers(slot)
             if left:
                 raise HostError("stop-incomplete", "; ".join(left))
             return {"session": session, "vmid": slot.vmid, "stopped": True,
                     "kept": rec["disks"]["session"]}
 
-    def _teardown(self, slot: Slot):
+    def _teardown(self, slot: Slot, rec=None):
         """Remove everything but the session disk. Tolerates any part being absent."""
-        pid = self._firecracker_pid(slot)
-        self.run(HOST + ["systemctl", "stop", f"{slot.vmid}.service"], check=False)
-        if pid:
-            # The jailer moves Firecracker into its own cgroup; make sure it is gone.
-            for sig, wait in ((signal.SIGTERM, 50), (signal.SIGKILL, 50)):
-                if not self._alive(pid):
-                    break
-                try:
-                    os.kill(pid, sig)
-                except ProcessLookupError:
-                    break
-                for _ in range(wait):
-                    if not self._alive(pid):
-                        break
-                    self.sleep(0.1)
-        self.run(HOST + ["systemctl", "reset-failed", f"{slot.vmid}.service"], check=False)
-        self.run(["ip", "link", "del", slot.tap], check=False)
-        shutil.rmtree(self.jail_dir(slot), ignore_errors=True)
-        try:
-            os.rmdir(os.path.join(self.cgroup_parent, slot.vmid))
-        except FileNotFoundError:
-            pass
-        except OSError:
-            pass  # reported by leftovers()
+        self.fc.halt(slot.spec(rec))
         run_ds = f"{RUN_ROOT}/{slot.vmid}"
         for _ in range(20):  # the zvols can stay busy for a moment after Firecracker exits
             if not self._exists(run_ds):
@@ -435,7 +303,8 @@ class Lifecycle:
         out = []
         for r in self.records():
             slot = Slot(r["slot"])
-            out.append({**r, "running": self.unit_active(slot), "firecracker_pid": self._firecracker_pid(slot)})
+            out.append({**r, "running": self.unit_active(slot),
+                        "firecracker_pid": self.fc.firecracker_pid(slot.vmid)})
         return out
 
     def stray(self) -> list[str]:
@@ -446,7 +315,7 @@ class Lifecycle:
         for m in re.finditer(r"^\d+: (fcs\d+)[:@]", links, re.M):
             if f"fcs-{m.group(1)[3:]}" not in known:
                 found.append(f"tap {m.group(1)}")
-        jails = os.path.join(self.jail_base, "firecracker")
+        jails = os.path.join(self.fc.jail_base, "firecracker")
         if os.path.isdir(jails):
             found += [f"jail {n}" for n in sorted(os.listdir(jails))
                       if n.startswith("fcs-") and n not in known]

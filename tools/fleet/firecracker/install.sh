@@ -9,7 +9,8 @@
 #               sudo /opt/firecracker/src/$C/tools/fleet/firecracker/install.sh $C"
 #
 # Installs Firecracker + jailer v1.17.0 and the CI guest kernel 6.1.128 when
-# missing (checksum-verified either way), the scripts into /opt/firecracker/bin,
+# missing (checksum-verified either way), the scripts into /opt/firecracker/bin
+# (and microvm.py, the VM lifecycle fc-vm runs, into /opt/firecracker/lib),
 # the guest build files into /opt/firecracker/guest, the release locks into
 # /opt/firecracker/releases, and the fc-net unit. It does not change
 # /opt/firecracker/golden-default or any running VM.
@@ -20,7 +21,7 @@ FC_SHA=99ad0f5cd0514a88aad0e9ae8cfdb3cc3b4ab9d190e1194602406c786b5de7a5
 JAILER_SHA=65ef226e96f0ceda55ba643f445801ef2cc0ea667ef67cad8ac4f406c9c8434f
 KERNEL_SHA=27a8310b9a727517e9eb02044524b6ceb77de5728e3491b6974d5c846227ecc8
 check() { echo "$1  $2" | sha256sum -c --quiet - ; }
-mkdir -p "$FC/$FC_VERSION" "$FC/kernels" "$FC/bin" "$FC/guest" "$FC/releases"
+mkdir -p "$FC/$FC_VERSION" "$FC/kernels" "$FC/bin" "$FC/lib" "$FC/guest" "$FC/releases"
 if ! { check $FC_SHA "$FC/$FC_VERSION/firecracker" && check $JAILER_SHA "$FC/$FC_VERSION/jailer"; } 2>/dev/null; then
   t=$(mktemp -d)
   curl -fsSL "https://github.com/firecracker-microvm/firecracker/releases/download/$FC_VERSION/firecracker-$FC_VERSION-x86_64.tgz" | tar -xz -C "$t"
@@ -37,6 +38,7 @@ ln -sfn "$FC/$FC_VERSION" "$FC/current"; ln -sfn "$FC/kernels/$KERNEL" "$FC/kern
 ln -sfn "$FC/current/firecracker" /usr/local/bin/firecracker; ln -sfn "$FC/current/jailer" /usr/local/bin/jailer
 
 install -m 0755 "$SRC"/bin/* "$FC/bin/"
+install -m 0644 "$SRC"/lib/*.py "$FC/lib/"   # microvm.py: fc-vm imports it from ../lib
 install -m 0644 "$SRC/guest/Dockerfile" "$FC/guest/"
 install -m 0755 "$SRC/guest/fc-init-docker" "$SRC/guest/fc-guest-agent" "$FC/guest/"
 [ -d "$REPO/deploy/releases" ] && install -m 0644 "$REPO"/deploy/releases/*.env "$FC/releases/"
