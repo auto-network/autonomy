@@ -53,6 +53,7 @@ LEDGER_EVENT_TYPES = (
     "genesis",
     "group.add",
     "group.charter",
+    "group.content",
     "group.remove",
     "invite",
     "key.epoch",
