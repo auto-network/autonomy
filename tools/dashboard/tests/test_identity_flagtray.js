@@ -244,7 +244,10 @@ describe('identity flag tray', () => {
     assert.ok(!mark.classList.contains('has-favicon'), 'before load: still a drawn tile');
     img.dispatchEvent(new dom.window.Event('load'));
     assert.ok(mark.classList.contains('has-favicon'), 'after load: tile goes transparent');
-    assert.equal(mark.style.background, 'transparent');
+    // The colour, not the shorthand's text: jsdom 31 serialises the
+    // shorthand `background: transparent` as 'none' (every longhand at its
+    // initial value), while background-color still reads 'transparent'.
+    assert.equal(mark.style.backgroundColor, 'transparent');
     const initial = mark.querySelector('span');
     assert.equal(initial.style.display, 'none', 'the initial hides so the logo stands alone');
   });
