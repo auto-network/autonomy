@@ -35,6 +35,7 @@ import http.client
 import io
 import json
 import logging
+import math
 import os
 import time
 
@@ -60,13 +61,13 @@ async def default_forward(machine_pub: str, payload: dict, request_body=None):
     """The dashboard's own session-control client: ``(record, rest)``."""
     from tools.dashboard import session_control_client
 
-    # The reply record's bound is exactly what the remote API's own
-    # forwarding of a streamed route passes: remote_api.call's default,
-    # DISPATCH_TIMEOUT_S + 5 (remote_api.forward passes none). The body
-    # then streams with no deadline (§6.4).
+    # No bound: a relayed call is the session's own call, and a local
+    # session's call to its dashboard has none; §3.3 requires the ?wait=55
+    # commit-sign poll and long vault waits to work unchanged, and §6.4
+    # exempts streams from call deadlines. The transport's own refusals
+    # still come back at once (the 503).
     return await session_control_client.request_streamed(
-        machine_pub, "api", payload, timeout=remote_api.DISPATCH_TIMEOUT_S + 5,
-        request_body=request_body)
+        machine_pub, "api", payload, timeout=math.inf, request_body=request_body)
 
 
 class Relay:

@@ -263,3 +263,36 @@ def test_a_restarted_host_service_reopens_a_running_sessions_relay(stack, keys, 
     assert (gone[0], gone[1]["refusal"]) == (503, host_relay.UNREACHABLE)
     assert reopened == [SESSION]
     assert (back[0], back[1]["identity"]) == (200, [SESSION, "autonomy"])
+
+
+def test_a_reply_that_starts_late_comes_back_whole_through_the_default_transport(
+        stack, keys, monkeypatch):
+    """The relay's own transport call (default_forward) puts no bound on the
+    reply's start: a reply starting after remote_api's dispatch timeout
+    (patched short) comes back whole. The faked session-control transport
+    enforces the timeout it is given on the first record, as the real one
+    does (connector_link.stream)."""
+    import math
+
+    from tools.dashboard import session_control_client
+
+    monkeypatch.setattr(remote_api, "DISPATCH_TIMEOUT_S", 0.05)
+    app, _service, state, guest = stack
+    home = _home_app()
+    seen = {}
+
+    async def request_streamed(machine, op, body=None, *, timeout=15.0, request_body=None):
+        seen["timeout"] = timeout
+        reply = await remote_api.fleet_op(home)(body, HOST, None)
+        if isinstance(reply, dict):
+            return reply, None
+        pieces = reply.__aiter__()
+        first = await asyncio.wait_for(anext(pieces), timeout)
+        return json.loads(first), _Rest(reply, pieces)
+
+    monkeypatch.setattr(session_control_client, "request_streamed", request_streamed)
+    app.state.relay.forward = host_relay.default_forward
+    port = guest["relay_port"]
+    status, body, took = _run(stack, keys, lambda: _from_vm(port, "GET", "/api/approvals/slow"))
+    assert (status, body) == (200, {"waited": True}) and took >= 1.4
+    assert seen["timeout"] == math.inf
