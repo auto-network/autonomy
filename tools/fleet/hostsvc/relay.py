@@ -18,11 +18,9 @@ For each HTTP request on that connection the host service:
    envelope, which the member's dashboard accepts (D3, session_relay);
 4. streams the reply back as HTTP/1.1 chunked, so long polls work.
 
-With the dashboard unreachable the request is answered at once, 503
-``{"refusal": "dashboard-unreachable", "since": ...}``, within a second
-(P8): a transport refusal answers immediately, and a reachability probe
-bounded at one second (remembered while it succeeds) catches a peer that is
-connected but not answering, without bounding a long poll's own wait.
+With the dashboard unreachable the transport refuses at once, and the VM
+gets 503 ``{"refusal": "dashboard-unreachable", "since": ...}`` (§3.3, P8);
+a long poll's own wait is not bounded.
 
 The host's part is transport, not interpretation: the request line and
 headers are read with the standard library's HTTP header parser
@@ -45,10 +43,6 @@ from tools.network import session_grant
 
 logger = logging.getLogger(__name__)
 
-#: The longest wait for the dashboard to show it is there (P8: 1 s).
-REACHABLE_TIMEOUT_S = 1.0
-#: How long a successful probe stands for the dashboard being reachable.
-REACHABLE_TTL_S = 5.0
 #: How long the reply record may take: a long poll holds it (``wait=55``,
 #: ``graph vault read --wait 300``), so it is bounded only generously.
 REPLY_TIMEOUT_S = 900.0
@@ -79,13 +73,12 @@ async def default_forward(machine_pub: str, payload: dict, request_body=None):
 class Relay:
     """Every session VM's relay listener, and the requests on them."""
 
-    def __init__(self, service, connector, *, forward=default_forward, probe=None):
+    def __init__(self, service, connector, *, forward=default_forward):
         self.service = service
         self.connector = connector
         self.forward = forward
-        self.probe = probe if probe is not None else self._probe
         self.servers: dict[str, asyncio.AbstractServer] = {}
-        self.reachable_at: dict[str, float] = {}
+        #: Since when each dashboard's transport has refused (for "since").
         self.unreachable_since: dict[str, float] = {}
 
     # ---- listeners ---------------------------------------------------------
@@ -106,35 +99,6 @@ class Relay:
         if server is not None:
             server.close()
             await server.wait_closed()
-
-    # ---- reachability (P8) ---------------------------------------------------
-    async def _probe(self, machine_pub: str) -> bool:
-        """Whether the dashboard answers at all: any reply from it, even a
-        refusal of the probe itself, shows it is there."""
-        payload = {"method": "GET", "path": "/api/relay/reachable", "query": "", "headers": {}}
-        try:
-            record, rest = await asyncio.wait_for(
-                self.forward(machine_pub, payload, None), REACHABLE_TIMEOUT_S)
-        except asyncio.TimeoutError:
-            return False
-        if rest is not None:
-            await rest.cancel()
-        return not _transport_refusal(record)
-
-    async def _reachable(self, machine_pub: str) -> bool:
-        if time.monotonic() - self.reachable_at.get(machine_pub, -1e9) < REACHABLE_TTL_S:
-            return True
-        try:
-            ok = await asyncio.wait_for(self.probe(machine_pub), REACHABLE_TIMEOUT_S)
-        except asyncio.TimeoutError:
-            ok = False
-        if ok:
-            self.reachable_at[machine_pub] = time.monotonic()
-            self.unreachable_since.pop(machine_pub, None)
-        else:
-            self.reachable_at.pop(machine_pub, None)
-            self.unreachable_since.setdefault(machine_pub, time.time())
-        return ok
 
     # ---- one connection, one or more requests ------------------------------
     async def _connection(self, session: str, reader, writer) -> None:
@@ -170,9 +134,6 @@ class Relay:
             await _write_json(writer, 403, {"refusal": exc.code, "error": exc.detail}, keep)
             return keep
         dashboard = grant["dashboard_machine_pub"]
-        if not await self._reachable(dashboard):
-            await self._unreachable(writer, dashboard, keep)
-            return keep
         payload = {
             "method": request["method"], "path": request["path"], "query": request["query"],
             "headers": {k: v for k, v in request["headers"].items()
@@ -185,7 +146,6 @@ class Relay:
             if rest is not None:
                 await rest.cancel()
             if _transport_refusal(reply):
-                self.reachable_at.pop(dashboard, None)
                 self.unreachable_since.setdefault(dashboard, time.time())
                 await self._unreachable(writer, dashboard, keep)
             else:
@@ -193,6 +153,7 @@ class Relay:
                 await _write_json(writer, 502 if reply.get("refusal") else 500, {
                     "refusal": reply.get("refusal"), "error": reply.get("detail") or ""}, keep)
             return keep
+        self.unreachable_since.pop(dashboard, None)
         result = reply.get("result") or {}
         status = int(result.get("status") or 502)
         head = [f"HTTP/1.1 {status} {http.client.responses.get(status, 'Status')}"]

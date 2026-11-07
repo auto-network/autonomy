@@ -85,12 +85,10 @@ def stack(keys, guest, tmp_path, monkeypatch):
     from tools.dashboard.dao import auth_db, dashboard_db
 
     home = _home_app()
-    state = {"down": False, "hang": False, "calls": []}
+    state = {"down": False, "calls": []}
 
     async def forward(machine_pub, payload, body):
         state["calls"].append((machine_pub, payload))
-        if state["hang"]:
-            await asyncio.sleep(30)
         if state["down"]:
             return {"v": 1, "ok": False, "refusal": "connector-call-failed", "at": "local"}, None
         assert machine_pub == HOME          # the grant's dashboard, Home's machine
@@ -195,16 +193,14 @@ def test_with_the_dashboard_unreachable_the_vm_gets_503_within_a_second(stack, k
         assert _from_vm(port, "GET", "/api/whoami")[0] == 200
         state["down"] = True                       # the transport refuses
         refused = _from_vm(port, "GET", "/api/whoami")
-        stack[0].state.relay.reachable_at.clear()  # a later call probes again
-        state["down"], state["hang"] = False, True  # connected, not answering
-        hung = _from_vm(port, "GET", "/api/whoami")
-        return refused, hung
+        state["down"] = False
+        back = _from_vm(port, "GET", "/api/whoami")
+        return refused, back
 
-    refused, hung = _run(stack, keys, steps)
-    for status, body, took in (refused, hung):
-        assert (status, body["refusal"]) == (503, host_relay.UNREACHABLE)
-        assert body["since"].endswith("Z") and took < 1.5
-    assert hung[2] >= 0.9                          # the probe's one second
+    (status, body, took), back = _run(stack, keys, steps)
+    assert (status, body["refusal"]) == (503, host_relay.UNREACHABLE)
+    assert body["since"].endswith("Z") and took < 1.0
+    assert back[0] == 200
 
 
 def test_a_stopped_session_or_a_missing_grant_is_refused(stack, keys):
@@ -228,3 +224,42 @@ def test_a_stopped_session_or_a_missing_grant_is_refused(stack, keys):
     (s1, b1, _), (s2, b2, _) = _run(stack, keys, steps)
     assert (s1, b1["refusal"]) == (409, host_relay.STOPPED)
     assert (s2, b2["refusal"]) == (403, host_relay.NO_GRANT)
+
+
+def test_a_restarted_host_service_reopens_a_running_sessions_relay(stack, keys, tmp_path):
+    """P10: a host-service update must not cut a running session off. A
+    new service object over the same records and the same running VM
+    reopens its relay (and guest watch), and the VM's calls answer again."""
+    app, service, state, guest = stack
+    port = guest["relay_port"]
+    content_type, pieces = microvm_launch.multipart(_launch(_grant(keys)), BUNDLE)
+
+    async def main():
+        reply = await remote_api.dispatch(app, {
+            "method": "POST", "path": "/api/session/create", "query": "",
+            "headers": {"content-type": content_type}},
+            remote_api.RemoteCaller(remote_api.FLEET, machine_pub=HOME), pieces())
+        assert json.loads([m async for m in reply][0])["result"]["status"] == 202
+        loop = asyncio.get_running_loop()
+        assert (await loop.run_in_executor(None, _from_vm, port, "GET", "/api/whoami"))[0] == 200
+        # The old service process goes away: its listener with it.
+        await app.state.relay.close(SESSION)
+        for ctl in list(app.state.guests.controls.values()):
+            ctl.sock.close()
+        gone = await loop.run_in_executor(None, _from_vm, port, "GET", "/api/whoami")
+        # A new one over the same records and VM, as serve() builds it.
+        again = session_api.build(service.life, host_machine_pub=HOST,
+                                  connector=app.state.relay.connector,
+                                  state_dir=service.state_dir,
+                                  forward=app.state.relay.forward)
+        reopened = await session_api.reopen_sessions(again)
+        back = await loop.run_in_executor(None, _from_vm, port, "GET", "/api/whoami")
+        for ctl in list(again.state.guests.controls.values()):
+            ctl.sock.close()
+        return gone, reopened, back
+
+    gone, reopened, back = asyncio.run(main())
+    # With no host service the guest answers 503 itself (P8).
+    assert (gone[0], gone[1]["refusal"]) == (503, host_relay.UNREACHABLE)
+    assert reopened == [SESSION]
+    assert (back[0], back[1]["identity"]) == (200, [SESSION, "autonomy"])

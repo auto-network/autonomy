@@ -29,6 +29,7 @@ checked after create (§3.4: a running VM keeps working).
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import logging
@@ -110,6 +111,14 @@ class SessionService:
     def session(self, name: str) -> dict | None:
         return self._read_json(self._path("session", f"{name}.json")) \
             if _SESSION_RE.fullmatch(name or "") else None
+
+    def sessions(self) -> list[str]:
+        """The sessions with a record here."""
+        try:
+            names = os.listdir(self._path("session"))
+        except FileNotFoundError:
+            return []
+        return sorted(n[:-5] for n in names if n.endswith(".json"))
 
     def save_session(self, name: str, record: dict) -> None:
         self._write_json(self._path("session", f"{name}.json"), record)
@@ -397,12 +406,13 @@ class CreateBody:
 
 
 def build(life, *, host_machine_pub: str, connector, state_dir: str = STATE_DIR,
-          guest_bundle: str | None = None, forward=None, probe=None) -> Starlette:
+          guest_bundle: str | None = None, forward=None) -> Starlette:
     """The host service's whole session app, wired: the routes, the guest
     links (*connector*: ``guest_link.VsockConnector(life)`` on a host), the
     event hub, the start sequence on each guest's hello, and the session
     relay (*forward*: the transport to a dashboard, ``relay.default_forward``
-    unless given; *probe*: its reachability check)."""
+    unless given). When the app is served, its lifespan reopens every
+    running session's relay and guest watch (:func:`reopen_sessions`)."""
     from tools.fleet.hostsvc import events as host_events
     from tools.fleet.hostsvc import guest_link, relay as host_relay, start_sequence
 
@@ -418,12 +428,30 @@ def build(life, *, host_machine_pub: str, connector, state_dir: str = STATE_DIR,
     guests = guest_link.GuestLinks(connector, on_event=on_event)
     starts.append(start_sequence.StartSequence(
         service, guests, hub, **({"guest_bundle": guest_bundle} if guest_bundle else {})))
-    relay = host_relay.Relay(service, connector, forward=forward or host_relay.default_forward,
-                             probe=probe)
+    relay = host_relay.Relay(service, connector, forward=forward or host_relay.default_forward)
     app = make_app(service, guests, hub, relay)
     app.state.service, app.state.guests, app.state.hub = service, guests, hub
     app.state.relay = relay
     return app
+
+
+async def reopen_sessions(app) -> list[str]:
+    """After a host-service restart (P10: an update must not kill running
+    sessions), reopen the relay listener and the guest watch of every
+    session its record says is running: recorded, not stopped, and with a
+    VM the skeleton reports up. The start sequence does not run again for
+    the same boot (started_boot_id). Returns the sessions reopened."""
+    service, guests, relay = app.state.service, app.state.guests, app.state.relay
+    running = {v["session"] for v in service.life.status() if v.get("running")}
+    reopened = []
+    for name in service.sessions():
+        record = service.session(name)
+        if record is None or record.get("stopped") or name not in running:
+            continue
+        guests.watch(name)
+        await relay.open(name)
+        reopened.append(name)
+    return reopened
 
 
 def make_app(service: SessionService, guests=None, hub=None, relay=None) -> Starlette:
@@ -506,7 +534,14 @@ def make_app(service: SessionService, guests=None, hub=None, relay=None) -> Star
         service, runtime_api.Runtime(service, guests))
     if hub is not None:
         runtime += host_events.routes(hub)
-    return Starlette(routes=[
+
+    @contextlib.asynccontextmanager
+    async def lifespan(app):
+        if relay is not None and guests is not None:
+            await reopen_sessions(app)
+        yield
+
+    return Starlette(lifespan=lifespan, routes=[
         Route("/api/session/create", create, methods=["POST"]),
         Route("/api/terminal/{session}/kill", kill, methods=["POST"]),
         Route("/api/session/{session}/vm", vm, methods=["GET"]),
