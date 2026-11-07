@@ -89,12 +89,13 @@ SPECS="$SPECS block=172.17.0.1:22 block=172.16.0.1:80 block=100.100.100.100:53 b
 [ -n "${HOSTSVC_PUBLIC:-}" ] && SPECS="$SPECS block=$HOSTSVC_PUBLIC"
 PROBE='
 import ipaddress, socket, struct, sys, time
-routes = []
-for line in open("/proc/net/route").read().splitlines()[1:]:
-    f = line.split()
-    dst, mask = (ipaddress.IPv4Address(struct.pack("<I", int(x, 16))) for x in (f[1], f[7]))
-    routes.append((ipaddress.IPv4Network(f"{dst}/{mask}"), f[0]))
 def dev(host):
+    # Read per target: the guest may bring up a Docker network while probing.
+    routes = []
+    for line in open("/proc/net/route").read().splitlines()[1:]:
+        f = line.split()
+        dst, mask = (ipaddress.IPv4Address(struct.pack("<I", int(x, 16))) for x in (f[1], f[7]))
+        routes.append((ipaddress.IPv4Network(f"{dst}/{mask}"), f[0]))
     a = ipaddress.IPv4Address(socket.gethostbyname(host))
     return max((r for r in routes if a in r[0]), key=lambda r: r[0].prefixlen)[1]
 bad = 0
