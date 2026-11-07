@@ -1,0 +1,55 @@
+#!/bin/bash
+# acceptance <golden> [idx]: work breakdown A1's acceptance on this host (root).
+# Boots a fresh microVM (fc-vm index idx, default 62) from <golden>, a
+# Docker-enabled golden baked after the raw-table workaround was removed from
+# fc-init-docker, on the installed guest kernel, and checks that Docker runs
+# without DOCKER_INSECURE_NO_IPTABLES_RAW: dockerd's environment lacks it, the
+# raw table exists, an image builds, and a two-container Compose stack serves
+# one container from the other by service name. The VM and its disk are
+# destroyed at the end. That the kernel is byte-identical to the committed
+# build is install.sh's check (KERNEL_SHA); this prints the hash it booted.
+set -uo pipefail
+GOLDEN=${1:?usage: acceptance <golden> [idx]}; IDX=${2:-62}
+FC=/opt/firecracker; export PATH=$FC/bin:$PATH
+FAILS=0
+ok() { echo "PASS $*"; }
+bad() { echo "FAIL $*"; FAILS=$((FAILS + 1)); }
+gx() { fc-exec "$IDX" --timeout "${T:-60}" -- sh -c "$1"; }
+finish() { fc-vm down "$IDX" --destroy >/dev/null 2>&1; echo "vm$IDX destroyed"; }
+trap finish EXIT
+
+echo "== A1 acceptance on $(hostname) $(date -u +%FT%TZ) golden=$GOLDEN"
+K=$(readlink -f $FC/kernels/vmlinux-current); echo "kernel $K sha256 $(sha256sum "$K" | cut -d' ' -f1)"
+zfs list -H "data/fc/vm/vm$IDX" >/dev/null 2>&1 && { echo "vm$IDX already has a disk; pick another index" >&2; trap - EXIT; exit 2; }
+fc-vm up "$IDX" --golden "$GOLDEN" --vcpu 4 --mem 4096 || { bad "fc-vm up"; exit 1; }
+for _ in $(seq 1 120); do gx true >/dev/null 2>&1 && break; sleep 0.5; done
+for _ in $(seq 1 60); do gx 'docker info >/dev/null 2>&1' && break; sleep 1; done
+
+R=$(gx 'uname -r'); [ "${R%%[-+]*}" = 6.1.192 ] && ok "guest runs kernel $R" || bad "guest kernel $R"
+gx 'tr "\0" "\n" < /proc/$(pidof dockerd)/environ | grep -q DOCKER_INSECURE_NO_IPTABLES_RAW' \
+  && bad "dockerd runs with DOCKER_INSECURE_NO_IPTABLES_RAW" || ok "dockerd runs without DOCKER_INSECURE_NO_IPTABLES_RAW"
+gx 'iptables -t raw -S >/dev/null' && ok "iptables raw table present" || bad "no iptables raw table"
+gx 'iptables -t raw -S' | sed 's/^/  raw: /' | head -8
+
+T=300 gx 'set -e; mkdir -p /tmp/a1/img && cd /tmp/a1/img
+printf "FROM busybox:1.36\nRUN echo built-in-guest > /built\nCMD [\"cat\", \"/built\"]\n" > Dockerfile
+docker build -q -t a1-build . >/dev/null && docker run --rm a1-build' | grep -qx built-in-guest \
+  && ok "docker build and run in the guest" || bad "docker build"
+
+T=300 gx 'set -e; mkdir -p /tmp/a1/stack && cd /tmp/a1/stack
+cat > compose.yaml <<\Y
+services:
+  web:
+    image: busybox:1.36
+    command: ["sh", "-c", "mkdir -p /w && echo served-by-web > /w/index.html && httpd -f -p 8000 -h /w"]
+  client:
+    image: busybox:1.36
+    depends_on: [web]
+    command: ["sh", "-c", "for i in $$(seq 1 30); do wget -qO- http://web:8000/ && exit 0; sleep 1; done; exit 1"]
+Y
+docker compose up --abort-on-container-exit --exit-code-from client 2>/dev/null | grep -o served-by-web
+docker compose down -v >/dev/null 2>&1' | grep -qx served-by-web \
+  && ok "two-container Compose stack: client reached web by service name" || bad "Compose stack"
+
+echo "== $( [ $FAILS = 0 ] && echo ALL PASS || echo "$FAILS FAILED" )"
+exit $(( FAILS > 0 ))

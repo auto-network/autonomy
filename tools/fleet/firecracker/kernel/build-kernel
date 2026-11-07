@@ -1,0 +1,56 @@
+#!/bin/bash
+# build-kernel [--refresh-config] <outdir>: build the Firecracker guest kernel
+# (vmlinux) from this directory, the same bytes on any host with Docker.
+#
+#   ci-6.1.config      Firecracker v1.17.0's CI guest config for 6.1
+#                      (resources/guest_configs/microvm-kernel-ci-x86_64-6.1.config)
+#   guest-6.1.fragment what this kernel adds to it (the iptables raw table,
+#                      nftables families, MACVLAN, IPVLAN, IKCONFIG)
+#   guest-6.1.config   the resolved config the kernel is built from:
+#                      ci-6.1.config + guest-6.1.fragment after `make olddefconfig`
+#   Dockerfile         the build environment: base image by digest, packages
+#                      from one Debian snapshot date
+#
+# Source: upstream linux-$VERSION from kernel.org, checked against its SHA-256.
+# The build fails if guest-6.1.config is not what ci-6.1.config plus the
+# fragment resolve to on this source (--refresh-config rewrites it instead).
+# Reproducible: fixed build path, timestamp, user and host, no modules (so no
+# signing key), no random structure layout.
+#
+# Writes <outdir>/vmlinux-$VERSION-autonomy and prints its SHA-256.
+# install.sh installs that kernel from this directory's release (KERNEL_SHA).
+set -euo pipefail
+VERSION=6.1.192
+SOURCE_SHA=1e88e317e20dbc79a2cb9e3d9667e908b262d12e76eb66eed894c5460eb87fca
+REFRESH=0; [ "${1:-}" = --refresh-config ] && { REFRESH=1; shift; }
+OUT=${1:?usage: build-kernel [--refresh-config] <outdir>}
+DIR=$(cd "$(dirname "$0")" && pwd)
+mkdir -p "$OUT"; OUT=$(cd "$OUT" && pwd)
+IMG=autonomy-fc-kernel-build:$(sha256sum "$DIR/Dockerfile" | cut -c1-12)
+docker image inspect "$IMG" >/dev/null 2>&1 || docker build -q -t "$IMG" "$DIR" >/dev/null
+TARBALL=linux-$VERSION.tar.xz
+if ! echo "$SOURCE_SHA  $OUT/$TARBALL" | sha256sum -c --quiet - >/dev/null 2>&1; then
+  curl -fsSL -o "$OUT/$TARBALL" "https://cdn.kernel.org/pub/linux/kernel/v6.x/$TARBALL"
+  echo "$SOURCE_SHA  $OUT/$TARBALL" | sha256sum -c --quiet -
+fi
+docker run --rm -e VERSION="$VERSION" -e REFRESH="$REFRESH" -e JOBS="$(nproc)" \
+  -v "$DIR:/kernel:ro" -v "$OUT:/out" "$IMG" bash -euo pipefail -c '
+    mkdir -p /build && cd /build && tar -xf "/out/linux-$VERSION.tar.xz" && cd "linux-$VERSION"
+    cp /kernel/ci-6.1.config .config
+    scripts/kconfig/merge_config.sh -m -O . .config /kernel/guest-6.1.fragment >/dev/null
+    make -s olddefconfig
+    # Every line of the fragment must have survived olddefconfig (a dependency
+    # it lacks would drop it silently).
+    grep -E "^CONFIG_" /kernel/guest-6.1.fragment | while read -r want; do
+      grep -qxF "$want" .config || { echo "fragment line not in the resolved config: $want" >&2; exit 1; }
+    done
+    if [ "$REFRESH" = 1 ]; then cp .config /out/guest-6.1.config; echo "resolved config written to /out/guest-6.1.config"; exit 0; fi
+    cmp -s .config /kernel/guest-6.1.config || {
+      echo "guest-6.1.config differs from what ci-6.1.config + guest-6.1.fragment resolve to:" >&2
+      diff /kernel/guest-6.1.config .config >&2 || true; exit 1; }
+    export KBUILD_BUILD_TIMESTAMP="1970-01-01 00:00:00 UTC" KBUILD_BUILD_USER=autonomy \
+           KBUILD_BUILD_HOST=fc-guest KBUILD_BUILD_VERSION=1 SOURCE_DATE_EPOCH=0
+    make -s -j"$JOBS" vmlinux
+    cp vmlinux "/out/vmlinux-$VERSION-autonomy"'
+[ "$REFRESH" = 1 ] && exit 0
+cd "$OUT" && sha256sum "vmlinux-$VERSION-autonomy"

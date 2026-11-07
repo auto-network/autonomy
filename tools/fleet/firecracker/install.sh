@@ -9,18 +9,19 @@
 #     ssh host "sudo mkdir -p /opt/firecracker/src/$C && sudo tar -x -C /opt/firecracker/src/$C &&
 #               sudo /opt/firecracker/src/$C/tools/fleet/firecracker/install.sh $C"
 #
-# Installs Firecracker + jailer v1.17.0 and the CI guest kernel 6.1.128 when
-# missing (checksum-verified either way), the scripts into /opt/firecracker/bin
+# Installs Firecracker + jailer v1.17.0 when missing (checksum-verified either
+# way), the guest kernel built on this host from kernel/ (build-kernel; the
+# result must match KERNEL_SHA, so every host has the same bytes), the scripts into /opt/firecracker/bin
 # (and microvm.py, the VM lifecycle fc-vm runs, into /opt/firecracker/lib),
 # the guest build files into /opt/firecracker/guest, the release locks into
 # /opt/firecracker/releases, and the fc-net unit. It does not change
 # /opt/firecracker/golden-default or any running VM.
 set -euo pipefail
 SRC=$(cd "$(dirname "$0")" && pwd); REPO=$(cd "$SRC/../../.." && pwd); FC=/opt/firecracker
-FC_VERSION=v1.17.0; KERNEL=vmlinux-6.1.128
+FC_VERSION=v1.17.0; KERNEL=vmlinux-6.1.192-autonomy
 FC_SHA=99ad0f5cd0514a88aad0e9ae8cfdb3cc3b4ab9d190e1194602406c786b5de7a5
 JAILER_SHA=65ef226e96f0ceda55ba643f445801ef2cc0ea667ef67cad8ac4f406c9c8434f
-KERNEL_SHA=27a8310b9a727517e9eb02044524b6ceb77de5728e3491b6974d5c846227ecc8
+KERNEL_SHA=8e98f30e7353d408dcc1652b53b0bf2e8dbfd18f993a3d3f003a720f471021de
 check() { echo "$1  $2" | sha256sum -c --quiet - ; }
 mkdir -p "$FC/$FC_VERSION" "$FC/kernels" "$FC/bin" "$FC/lib" "$FC/guest" "$FC/releases"
 if ! { check $FC_SHA "$FC/$FC_VERSION/firecracker" && check $JAILER_SHA "$FC/$FC_VERSION/jailer"; } 2>/dev/null; then
@@ -32,7 +33,8 @@ if ! { check $FC_SHA "$FC/$FC_VERSION/firecracker" && check $JAILER_SHA "$FC/$FC
 fi
 check $FC_SHA "$FC/$FC_VERSION/firecracker"; check $JAILER_SHA "$FC/$FC_VERSION/jailer"
 if ! check $KERNEL_SHA "$FC/kernels/$KERNEL" 2>/dev/null; then
-  curl -fsSL -o "$FC/kernels/$KERNEL" "https://s3.amazonaws.com/spec.ccfc.min/firecracker-ci/v1.12/x86_64/$KERNEL"
+  t=$(mktemp -d); "$SRC/kernel/build-kernel" "$t" >/dev/null
+  install -m 0644 "$t/$KERNEL" "$FC/kernels/$KERNEL"; rm -rf "$t"
 fi
 check $KERNEL_SHA "$FC/kernels/$KERNEL"
 ln -sfn "$FC/$FC_VERSION" "$FC/current"; ln -sfn "$FC/kernels/$KERNEL" "$FC/kernels/vmlinux-current"

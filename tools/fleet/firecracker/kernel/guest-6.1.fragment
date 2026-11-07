@@ -1,0 +1,21 @@
+# Additions to Firecracker's CI 6.1 guest config (ci-6.1.config), applied by
+# build-kernel before `make olddefconfig`. Each line is a gap found on SJC-3
+# (work breakdown A1) or what the tooling needs to read the result.
+#
+# Docker 28+ installs a direct-access filter in the raw table; without it
+# dockerd refuses to create networks unless DOCKER_INSECURE_NO_IPTABLES_RAW=1.
+CONFIG_IP_NF_RAW=y
+CONFIG_IP6_NF_RAW=y
+# nftables: the CI config has NF_TABLES but not the inet/ipv6 families or
+# masquerade, which Docker's nftables firewall backend uses.
+CONFIG_NF_TABLES_INET=y
+CONFIG_NF_TABLES_IPV6=y
+CONFIG_NFT_MASQ=y
+# Network drivers Docker offers (docker network create -d macvlan|ipvlan).
+CONFIG_MACVLAN=y
+CONFIG_IPVLAN=y
+# The kernel embeds its own config, so fc-kernel-check can read it.
+CONFIG_IKCONFIG=y
+CONFIG_IKCONFIG_PROC=y
+# Not the Amazon Linux build's salt: this kernel's own.
+CONFIG_BUILD_SALT="autonomy-fc-guest-6.1"
