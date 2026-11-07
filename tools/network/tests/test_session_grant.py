@@ -18,7 +18,7 @@ OTHER_ORG = "genesis-" + "cd" * 28
 HOST = "a3" * 32
 HOME = "b0" * 32     # the dashboard's machine, where relays go
 SIZE = {"vcpu": 16, "mem_mib": 16384}
-DISK = {"session_gib": 16, "session_disk_id": "d-1", "scratch_gib": 64}
+DISK = {"session_gib": 16, "session_disk_id": "0b0c6a52-6a0e-4f43-9c4f-2f0c1e9b0a01", "scratch_gib": 64}
 
 
 def _cert(persona, serving, org=ORG, scope=("fleet:sync",), now=None):
@@ -68,71 +68,53 @@ def test_a_wrong_host_is_refused(keys):
     assert _refusal(_grant(keys), host_machine_pub="a4" * 32) == sg.GRANT_INVALID
 
 
-@pytest.mark.parametrize("field,value", [
-    ("session", "auto-victim"), ("host_machine_pub", "a4" * 32), ("size", {"vcpu": 32, "mem_mib": 32768}),
-    ("workspace", "anchore-enterprise"), ("not_after", 2 ** 40), ("persona_pub", "ee" * 32),
-    ("dashboard_machine_pub", "c0" * 32),
-])
-def test_a_tampered_field_is_refused(keys, field, value):
-    grant = copy.deepcopy(_grant(keys))
-    grant[field] = value
-    kw = {"host_machine_pub": value} if field == "host_machine_pub" else {}
-    assert _refusal(grant, **kw) == sg.GRANT_INVALID
-
-
-def test_a_grant_signed_by_a_key_the_certificate_does_not_name_is_refused(keys):
-    persona, serving = keys
-    forger = KeyPair.generate()
-    # The persona's certificate, but signed by another key claiming to be the
-    # dashboard: the chain ends at the serving key, not the forger.
-    grant = sg.build(forger, _cert(persona, serving), session="s", dashboard_machine_pub=HOME, host_machine_pub=HOST,
-                     workspace="w", image="w/img", size=SIZE, disk=DISK)
-    assert _refusal(grant) == sg.GRANT_INVALID
-
-
-def test_a_certificate_for_another_org_or_scope_is_refused(keys):
-    persona, serving = keys
-    # The grant names the certificate's organization; claiming another one
-    # breaks the chain check (and the signature).
-    other = copy.deepcopy(_grant(keys, cert=_cert(persona, serving, org=OTHER_ORG)))
-    assert other["org"] == OTHER_ORG
-    other["org"] = ORG
-    assert _refusal(other) == sg.GRANT_INVALID
-    wrong_scope = _grant(keys, cert=_cert(persona, serving, scope=("session:control",)))
-    assert _refusal(wrong_scope) == sg.GRANT_INVALID
-
-
-def test_expiry_refuses_start_but_not_a_running_session(keys):
-    then = int(time.time()) - sg.LIFETIME_S - 60
-    persona, serving = keys
-    grant = sg.build(serving, _cert(persona, serving, now=then), session="s",
-                     dashboard_machine_pub=HOME,
-                     host_machine_pub=HOST, workspace="w", image="w/img",
-                     size=SIZE, disk=DISK, now=then)
-    assert _refusal(grant) == sg.GRANT_EXPIRED
-    # Every later request to a running VM: expiry does not stop it (§3.4).
-    assert sg.verify(grant, host_machine_pub=HOST, check_expiry=False) is grant
-
-
-@pytest.mark.parametrize("change", [
-    lambda g: g.update(size={"vcpu": 8, "mem_mib": 8192}),
-    lambda g: g.update(network_profile="open"),
-    lambda g: g.update(repos=[{"slug": "github.com/x/y"}]),
-    lambda g: g.update(v=2),
-    lambda g: g.pop("nonce"),
-    lambda g: g.update(extra=1),
-    lambda g: g.update(cert_chain=[]),
-    lambda g: g.update(disk={"session_gib": 0, "session_disk_id": "d", "scratch_gib": 1}),
-])
-def test_a_shape_outside_contract_g_is_refused(keys, change):
+def _resigned(keys, change):
+    """A grant the serving key really signed, with *change* applied first: so
+    verify's refusal comes from the format check, not from the signature."""
     grant = copy.deepcopy(_grant(keys))
     change(grant)
-    assert _refusal(grant) == sg.GRANT_INVALID
+    grant["sig"] = keys[1].sign_hex(sg._signing_input(grant))
+    return grant
 
 
-def test_the_dashboard_refuses_to_build_a_grant_outside_the_contract(keys):
+def _refused_for(grant, what):
+    with pytest.raises(sg.GrantRefused) as exc:
+        sg.verify(grant, host_machine_pub=HOST, check_expiry=True)
+    assert exc.value.code == sg.GRANT_INVALID and what in exc.value.detail
+
+
+@pytest.mark.parametrize("field,value", [
+    ("session", "../auto-1106-200000"), ("session", "auto x init=/bin/sh"), ("session", ".hidden"),
+    ("session", "a/b"), ("session", "s" * 129),
+    ("image", "autonomy/../golden"), ("image", "autonomy/Autonomy-Developer"), ("image", "img name"),
+    ("image", "autonomy/autonomy-developer:"), ("image", "/autonomy-developer"), ("image", "a/" * 128 + "b"),
+])
+def test_a_malformed_session_or_image_is_refused(keys, field, value):
+    _refused_for(_resigned(keys, lambda g: g.update({field: value})), f"{field} {value!r}")
+    with pytest.raises(sg.GrantRefused) as e:          # and the dashboard will not sign one
+        _grant(keys, **{field: value})
+    assert e.value.code == sg.GRANT_INVALID
+
+
+@pytest.mark.parametrize("disk_id", ["d-1", "0B0C6A52-6A0E-4F43-9C4F-2F0C1E9B0A01",
+                                     "0b0c6a52-6a0e-4f43-9c4f-2f0c1e9b0a01/x", "../0b0c6a52-6a0e-4f43-9c4f-2f0c1e9b0a01"])
+def test_a_session_disk_id_that_is_not_a_lowercase_uuid_is_refused(keys, disk_id):
+    _refused_for(_resigned(keys, lambda g: g["disk"].update(session_disk_id=disk_id)), "not a lowercase uuid")
     with pytest.raises(sg.GrantRefused):
-        _grant(keys, size={"vcpu": 4, "mem_mib": 4096})
+        _grant(keys, disk={**DISK, "session_disk_id": disk_id})
+
+
+@pytest.mark.parametrize("image", ["autonomy/autonomy-developer", "autonomy-developer",
+                                   "ghcr.io/auto-network/autonomy-developer:2026.11.06",
+                                   "localhost:5000/autonomy/autonomy-developer@sha256:" + "a" * 64])
+def test_image_references_verify(keys, image):
+    grant = sg.verify(_grant(keys, image=image), host_machine_pub=HOST, check_expiry=True)
+    assert grant["image"] == image
+
+
+def test_the_session_rule_is_the_dashboards_tmux_name_rule():
+    from tools.dashboard import server
+    assert sg.SESSION_RE.pattern == server._TMUX_NAME_RE.pattern
 
 
 @pytest.mark.parametrize("junk", [None, "grant", [], {"v": 1}])

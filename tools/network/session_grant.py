@@ -19,6 +19,7 @@ arrives as a bundle in the launch bundle); there is no revocation yet
 
 from __future__ import annotations
 
+import re
 import secrets
 import time
 import uuid
@@ -38,6 +39,17 @@ LIFETIME_S = 24 * 3600
 #: The machine types a host offers (R-SIZE, §10.2).
 MACHINE_TYPES = ({"vcpu": 16, "mem_mib": 16384}, {"vcpu": 32, "mem_mib": 32768})
 NETWORK_PROFILES = ("internet",)
+
+#: §3.4's formats, checked once here so that everything downstream of a
+#: verified grant (the host's dataset and file names) can rely on them:
+#: ``session`` is the dashboard's session name (its tmux-name rule,
+#: ``server._TMUX_NAME_RE``), ``disk.session_disk_id`` a lowercase uuid (as
+#: ``microvm_launch`` mints it), ``image`` a Docker image reference.
+SESSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
+DISK_ID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+_IMAGE_COMPONENT = r"[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*"
+IMAGE_RE = re.compile(rf"^(?:[A-Za-z0-9.-]+(?::[0-9]+)?/)?{_IMAGE_COMPONENT}(?:/{_IMAGE_COMPONENT})*"
+                      r"(?::[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(?:@sha256:[0-9a-f]{64})?$")
 
 GRANT_INVALID = "grant-invalid"
 GRANT_EXPIRED = "grant-expired"
@@ -117,6 +129,10 @@ def _check_shape(grant: Any, *, signed: bool = True) -> None:
                  "host_machine_pub", "workspace", "image", "nonce"):
         if not isinstance(grant[name], str) or not grant[name]:
             raise _invalid(f"{name} must be a non-empty string")
+    if not SESSION_RE.match(grant["session"]):
+        raise _invalid(f"session {grant['session']!r} is not a session name")
+    if len(grant["image"]) > 255 or not IMAGE_RE.match(grant["image"]):
+        raise _invalid(f"image {grant['image']!r} is not an image reference")
     if grant["size"] not in MACHINE_TYPES:
         raise _invalid(f"size {grant['size']!r} is not a machine type")
     disk = grant["disk"]
@@ -125,6 +141,8 @@ def _check_shape(grant: Any, *, signed: bool = True) -> None:
                        for k in ("session_gib", "scratch_gib")) \
             or not isinstance(disk["session_disk_id"], str) or not disk["session_disk_id"]:
         raise _invalid("disk must be {session_gib, session_disk_id, scratch_gib}")
+    if not DISK_ID_RE.match(disk["session_disk_id"]):
+        raise _invalid(f"session_disk_id {disk['session_disk_id']!r} is not a lowercase uuid")
     if grant["network_profile"] not in NETWORK_PROFILES:
         raise _invalid(f"network_profile {grant['network_profile']!r} is not offered")
     if grant["repos"] != []:
