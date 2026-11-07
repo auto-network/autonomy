@@ -749,6 +749,35 @@ def _logging_restore(snapshot):
         lg.propagate = propagate
 
 
+@pytest.fixture(scope="module", autouse=True)
+def _server_not_left_in_mock_mode():
+    """Reload the server after a module that left it imported in mock mode.
+
+    server.py binds its DAO and design functions from dao.mock when
+    DASHBOARD_MOCK is set at import. Many modules set it, reload the
+    server, and restore only the variable, so every later module on the
+    worker kept a mock-bound server: test_isolation_design_revisions'
+    fixture then called the mock create_design, which takes no org
+    (TypeError), and the test passed alone but failed in the full run.
+    """
+    yield
+    import importlib
+    import sys
+
+    server = sys.modules.get("tools.dashboard.server")
+    if server is None or os.environ.get("DASHBOARD_MOCK"):
+        return
+    from tools.dashboard.dao import mock
+
+    if getattr(server, "dao_beads", None) is not mock:
+        return
+    snapshot = _logging_snapshot()
+    try:
+        importlib.reload(server)
+    finally:
+        _logging_restore(snapshot)
+
+
 @pytest.fixture
 def test_client(test_app):
     """Sync HTTP client for API testing."""
