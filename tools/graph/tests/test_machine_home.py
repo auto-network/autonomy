@@ -25,6 +25,7 @@ from tools.graph.schemas.registry import (
     home,
     keyed_per_entity,
     org_writeback_namespace,
+    unregister_schema,
 )
 
 
@@ -54,7 +55,15 @@ def schemas():
         schema_revision = 1
         v: str = field(required=True, description="value")
 
-    return OnThisBox, Mine, PerOrgOnThisBox
+    probes = (OnThisBox, Mine, PerOrgOnThisBox)
+    yield probes
+    # Defining a SettingSchema registers it in the process-global registry,
+    # and this module-scoped fixture runs before the conftest's per-test
+    # snapshot, so that restore keeps them. Left registered, a later module
+    # on the worker walking every schema (test_host_paths_declare_readiness)
+    # found probe.home.machine.path declaring no readiness check.
+    for probe in probes:
+        unregister_schema(probe.set_id, probe.schema_revision)
 
 
 @pytest.fixture
