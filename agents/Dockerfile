@@ -72,7 +72,7 @@ RUN curl -fsSL -o /tmp/dolt.tgz \
 #    each machine's harness whatever was latest when IT last built (SJC-2 on
 #    2.1.233 while the workspace model needed >= 2.1.251, 2026-09-29).
 #    CLAUDE_VERSION in build.sh's environment overrides it for one build.
-ARG CLAUDE_VERSION=2.1.314
+ARG CLAUDE_VERSION=2.1.316
 RUN curl -fsSL https://claude.ai/install.sh | bash -s -- "${CLAUDE_VERSION}" \
     && ( install -m 0755 "$(readlink -f /root/.local/bin/claude)" /usr/local/bin/claude \
          || ln -sf /root/.local/bin/claude /usr/local/bin/claude ) \
