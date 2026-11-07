@@ -35,8 +35,6 @@ docker image inspect "$IMG" >/dev/null 2>&1 || docker build -q -t "$IMG" "$DIR" 
 docker run --rm -e VERSION="$VERSION" -e TAG="$TAG" -e COMMIT="$COMMIT" -e JOBS="$(nproc)" \
   -v "$DIR:/kernel:ro" -v "$OUT:/out" "$IMG" bash -euo pipefail -c '
     G=/out/src-$COMMIT.git
-    # A cached source may belong to another uid than this container'"'"'s root.
-    git config --global --add safe.directory "$G"
     [ -d "$G" ] || { git init -q --bare "$G.tmp" \
       && git -C "$G.tmp" fetch -q --depth 1 https://github.com/amazonlinux/linux "refs/tags/$TAG:refs/tags/$TAG" \
       && mv "$G.tmp" "$G"; }
