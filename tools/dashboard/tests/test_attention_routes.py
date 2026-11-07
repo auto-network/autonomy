@@ -704,10 +704,13 @@ class _ElsewhereDesk:
         raise jira_central.JiraWriteError("elsewhere", machine_label=self.label)
 
 
-def _with_desk(monkeypatch, desk):
-    import dataclasses
-    monkeypatch.setattr(attention_routes, "_runtime",
-                        dataclasses.replace(attention_routes._runtime, jira_write_desk=desk))
+def _with_desk(runtime, desk):
+    # The route_client fixture's own runtime, which it installs and then
+    # replaces with the previous one. A monkeypatch of the module global made
+    # here was undone after that fixture's restore, because monkeypatch tears
+    # down last, so it reinstalled this test runtime for every later test on
+    # the worker (test_org_create_central found no org_create kind).
+    runtime.jira_write_desk = desk
 
 
 def test_jira_content_staged_on_another_machine_is_read_from_there(route_client, monkeypatch):
@@ -717,7 +720,7 @@ def test_jira_content_staged_on_another_machine_is_read_from_there(route_client,
     from starlette.responses import JSONResponse
     from tools.dashboard import remote_api
     client, _runtime = route_client
-    _with_desk(monkeypatch, _ElsewhereDesk("SJC"))
+    _with_desk(_runtime, _ElsewhereDesk("SJC"))
     seen = []
     monkeypatch.setattr(remote_api, "resolve",
                         lambda name: seen.append(name) or (remote_api.FLEET, "pub-sjc"))
@@ -738,7 +741,7 @@ def test_jira_content_forward_needs_the_operator_here_first(route_client, monkey
     from tools.dashboard import remote_api
     client, _runtime = route_client
     desk = _ElsewhereDesk("SJC")
-    _with_desk(monkeypatch, desk)
+    _with_desk(_runtime, desk)
     monkeypatch.setattr(api_auth, "principal_from_request", lambda _r: api_auth.ApiPrincipal(
         api_auth.ApiPrincipalKind.LOCAL_SESSION, subject="host-x"))
     crossed = []
@@ -755,7 +758,7 @@ def test_jira_content_unknown_machine_still_answers_elsewhere(route_client, monk
     """A label no fleet machine answers to keeps the existing 409."""
     from tools.dashboard import remote_api
     client, _runtime = route_client
-    _with_desk(monkeypatch, _ElsewhereDesk("Gone"))
+    _with_desk(_runtime, _ElsewhereDesk("Gone"))
     monkeypatch.setattr(remote_api, "resolve", lambda name: ("unknown", name))
     got = client.get(f"/api/attention/items/{APPROVAL_ID}/jira-write-content")
     assert got.status_code == 409 and got.json() == {"error": "elsewhere"}
@@ -766,7 +769,10 @@ def test_jira_content_forwarded_here_serves_only_a_fleet_caller(monkeypatch):
     (the operator was checked where the cookie is); anything else that
     arrives forwarded is refused."""
     from tools.dashboard import remote_api
-    _with_desk(monkeypatch, _ElsewhereDesk(here=("json", {"lines": ["whole"]}, {})))
+    import dataclasses
+    monkeypatch.setattr(attention_routes, "_runtime", dataclasses.replace(
+        attention_routes._runtime,
+        jira_write_desk=_ElsewhereDesk(here=("json", {"lines": ["whole"]}, {}))))
 
     def call(kind):
         monkeypatch.setattr(api_auth, "principal_from_request",
