@@ -31,10 +31,26 @@ ORG = "77777777-7777-4777-8777-777777777777"
 PERSONA = "ab" * 32
 
 
+#: Ports handed out by _free_port and still held, until a registry listens.
+_RESERVED: dict[int, socket.socket] = {}
+
+
 def _free_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
+    """A port no other process can be given until _live_registry takes it.
+
+    Binding to 0 and closing at once left a window before uvicorn bound the
+    port, in which another xdist worker's bind(0) could be handed the same
+    number. The registry then failed to start, or a test reached another
+    worker's registry. These suites fail only in the full parallel run. A
+    bound, non-listening SO_REUSEADDR socket holds the number, and uvicorn's
+    SO_REUSEADDR listener can still bind beside it.
+    """
+    sock = socket.socket()
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    _RESERVED[port] = sock
+    return port
 
 
 @contextmanager
@@ -46,6 +62,9 @@ def _live_registry(port: int):
     deadline = time.time() + 10
     while not server.started and thread.is_alive() and time.time() < deadline:
         time.sleep(0.02)
+    reservation = _RESERVED.pop(port, None)
+    if reservation is not None:
+        reservation.close()
     assert server.started
     try:
         yield app
