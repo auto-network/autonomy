@@ -206,7 +206,9 @@ def _one_line(value: Any) -> Any:
 _CAPABILITY_PRESENTATION: ContextVar[dict | None] = ContextVar(
     "vault_seal_capability_presentation", default=None)
 _ORIGIN_RE = re.compile(r"^https://[a-z0-9.-]{1,253}(?::[0-9]{1,5})?$")
-_WORKSPACE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+#: The browser capability's own workspace form, "<org>/<workspace>"
+#: (plugins/browser/entrypoints/api.py, _WORKSPACE_REF_RE).
+_WORKSPACE_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}/[a-z0-9][a-z0-9._-]{0,127}$")
 
 
 def _browser_presentation(value: Any) -> dict:

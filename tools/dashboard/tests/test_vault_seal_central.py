@@ -525,7 +525,7 @@ def test_a_helpers_error_is_not_presented_as_the_requesters_reason(personal_stor
 # ── a capability's presentation (personal-p26) ──────────────────────────
 
 BROWSER = {"kind": "browser_sign_in", "origin": "https://github.com:443", "frame": None,
-           "field": "password", "workspaces": ["autonomy-developer-opus"]}
+           "field": "password", "workspaces": ["autonomy/autonomy-developer-opus"]}
 
 
 def test_the_browser_capability_presents_its_sign_in_secret(personal_store, monkeypatch):
