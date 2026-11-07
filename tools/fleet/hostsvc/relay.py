@@ -43,31 +43,30 @@ from tools.network import session_grant
 
 logger = logging.getLogger(__name__)
 
-#: How long the reply record may take: a long poll holds it (``wait=55``,
-#: ``graph vault read --wait 300``), so it is bounded only generously.
-REPLY_TIMEOUT_S = 900.0
-
 UNREACHABLE = "dashboard-unreachable"
 NO_GRANT = "relay-no-grant"
 STOPPED = "relay-session-stopped"
-#: Refusals that mean the dashboard could not be reached (the transport's
-#: own), as opposed to the dashboard's answer.
-TRANSPORT_REFUSALS = frozenset({
-    "unknown-machine", "connector-call-failed", "handshake-timeout", "reply-timeout",
-    "reply-lost", "peer-unreachable", "not-connected",
-})
-
-
 def _transport_refusal(record: dict) -> bool:
-    return record.get("at") == "local" or record.get("refusal") in TRANSPORT_REFUSALS
+    """Whether a refusal says the dashboard could not be reached, as the
+    remote view classifies session-control failures (its ``unreachable``
+    and ``timeout`` states), rather than being the dashboard's answer."""
+    from tools.dashboard import remote_view
+
+    return remote_view.refusal_state(record.get("refusal"), record.get("detail")) in (
+        "unreachable", "timeout")
 
 
 async def default_forward(machine_pub: str, payload: dict, request_body=None):
     """The dashboard's own session-control client: ``(record, rest)``."""
     from tools.dashboard import session_control_client
 
+    # The reply record's bound is exactly what the remote API's own
+    # forwarding of a streamed route passes: remote_api.call's default,
+    # DISPATCH_TIMEOUT_S + 5 (remote_api.forward passes none). The body
+    # then streams with no deadline (§6.4).
     return await session_control_client.request_streamed(
-        machine_pub, "api", payload, timeout=REPLY_TIMEOUT_S, request_body=request_body)
+        machine_pub, "api", payload, timeout=remote_api.DISPATCH_TIMEOUT_S + 5,
+        request_body=request_body)
 
 
 class Relay:
