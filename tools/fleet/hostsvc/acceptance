@@ -88,10 +88,22 @@ SPECS="$SPECS block=172.17.0.1:22 block=172.16.0.1:80 block=100.100.100.100:53 b
 [ -n "$TS" ] && SPECS="$SPECS block=$TS:22"
 [ -n "${HOSTSVC_PUBLIC:-}" ] && SPECS="$SPECS block=$HOSTSVC_PUBLIC"
 PROBE='
-import socket, sys, time
+import ipaddress, socket, struct, sys, time
+routes = []
+for line in open("/proc/net/route").read().splitlines()[1:]:
+    f = line.split()
+    dst, mask = (ipaddress.IPv4Address(struct.pack("<I", int(x, 16))) for x in (f[1], f[7]))
+    routes.append((ipaddress.IPv4Network(f"{dst}/{mask}"), f[0]))
+def dev(host):
+    a = ipaddress.IPv4Address(socket.gethostbyname(host))
+    return max((r for r in routes if a in r[0]), key=lambda r: r[0].prefixlen)[1]
 bad = 0
 for spec in sys.argv[1:]:
     want, target = spec.split("=", 1); host, port = target.rsplit(":", 1)
+    # As fc-testnode probe: an address inside one of the guest own (Docker)
+    # networks never leaves the guest, so it says nothing about isolation.
+    if want == "block" and dev(host) != "eth0":
+        print("SKIP probe %-5s %-24s guest-local (routes via %s)" % (want, target, dev(host)), flush=True); continue
     t0 = time.time()
     try:
         socket.create_connection((host, int(port)), timeout=3).close(); r = "connected"
