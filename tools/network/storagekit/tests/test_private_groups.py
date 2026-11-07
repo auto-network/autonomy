@@ -278,3 +278,50 @@ def test_a_private_state_must_cover_the_private_removal():
         acceptance._require_loss_coverage(
             group_audience(frontier, charter.group_id), stale.covered_loss_heads, ancestry
         )
+
+
+# -- a content entry and its author's removal (fold._content_alive) ---------------------
+
+
+def _entry(log, author, group_id, parents):
+    """A group.content entry by *author*, citing *parents*: what any software
+    holding the author's key can write, whatever its dashboard would refuse."""
+    from tools.network.storagekit.private_log import content_entry_payload
+
+    event = make_event(author, content_entry_payload(group_id, os.urandom(32).hex(),
+                                                     author.public_hex, os.urandom(32).hex()),
+                       parents, HLC(log.world.sim.next_ts()))
+    log.events.append(event)
+    return event.event_id
+
+
+def test_an_entry_before_its_authors_removal_stays_in_effect():
+    world = World(member_count=2)
+    alice, bob = _pub(world, 0), _pub(world, 1)
+    log = PrivateLog(world)
+    charter, _ = log.charter(world.member(0), [alice], [alice, bob])
+    entry = _entry(log, world.member(1), charter.group_id, set(world.frontier()) | log.heads())
+    log.change(world.member(0), charter, "remove", bob)      # cites the entry
+    assert entry in log.fold().group_contents
+
+
+def test_an_entry_beside_its_authors_group_removal_is_dead():
+    world = World(member_count=2)
+    alice, bob = _pub(world, 0), _pub(world, 1)
+    log = PrivateLog(world)
+    charter, _ = log.charter(world.member(0), [alice], [alice, bob])
+    before = set(world.frontier()) | log.heads()
+    log.change(world.member(0), charter, "remove", bob, parents=before)
+    entry = _entry(log, world.member(1), charter.group_id, before)   # beside the removal
+    assert entry not in log.fold().group_contents
+
+
+def test_an_entry_beside_its_authors_organization_revoke_is_dead():
+    world = World(member_count=2)
+    alice, bob = _pub(world, 0), _pub(world, 1)
+    log = PrivateLog(world)
+    charter, _ = log.charter(world.member(0), [alice], [alice, bob])
+    before = set(world.frontier()) | log.heads()
+    world.remove(world.member(1), parents=world.frontier())          # no group event at all
+    entry = _entry(log, world.member(1), charter.group_id, before)   # beside the revoke
+    assert entry not in log.fold().group_contents
