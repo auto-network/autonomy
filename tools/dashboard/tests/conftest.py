@@ -466,6 +466,15 @@ def _isolate_repo_data_writes():
 
 _isolate_repo_data_writes()
 
+# The app lifespan (every TestClient(app) in the suite) starts the process's
+# perf telemetry: a stack sampler, a telemetry thread, a :9464 metrics
+# listener and a gc.callbacks hook, once and for the life of the process.
+# In a test worker they outlived the module that started them, logged
+# SLOW-GC lines into later tests' captured output, and fed the gc queue
+# test_perf_telemetry asserts on. Tests drive perf_telemetry directly; an
+# explicit DASHBOARD_PERF_TELEMETRY in the environment still wins.
+_os.environ.setdefault("DASHBOARD_PERF_TELEMETRY", "off")
+
 
 def pytest_sessionfinish(session, exitstatus):
     """Close this worker's namespaced browser session so Chromium
