@@ -25,6 +25,7 @@ class FakeHost:
         self.taps = set()
         self.units = set()
         self.rules_ok = True
+        self.missing_tables = set()   # iptables tables whose fc-net-up rules are absent
         self.fail_on = None
 
     def __call__(self, argv, check=True):
@@ -84,7 +85,8 @@ class FakeHost:
                 return 0, "".join(f"{i}: {t}: <BROADCAST>\n" for i, t in enumerate(sorted(self.taps)))
             return 0, ""
         if a[0] == "iptables":
-            return (0 if self.rules_ok else 1), ""
+            table = a[a.index("-t") + 1] if "-t" in a else "filter"
+            return (0 if self.rules_ok and table not in self.missing_tables else 1), ""
         return 0, ""
 
 
@@ -293,6 +295,15 @@ def test_the_session_name_never_reaches_the_kernel_command_line(life):
     rec = start(life, session="auto-1106-230404")
     boot = config_of(life, rec)["boot-source"]["boot_args"]
     assert "auto-1106-230404" not in boot and boot.endswith("fc_name=fcs-0")
+
+
+@pytest.mark.parametrize("table", ["raw", "mangle"])
+def test_no_start_without_the_rules_tailscale_cannot_precede(life, host, table):
+    host.missing_tables.add(table)    # e.g. fc-net-up from before the raw and mangle confinement
+    with pytest.raises(HostError) as e:
+        start(life)
+    assert e.value.code == "network-rules-missing" and table in e.value.detail
+    assert not host.taps and not any("systemd-run" in c for c in host.calls)
 
 
 def test_stop_unknown_session(life):

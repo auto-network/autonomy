@@ -10,6 +10,22 @@
 #          in 10.201.0.0/16
 # The FC-FWD and FC-IN chains are replaced in one iptables-restore transaction,
 # so re-running this with VMs up never leaves them unfiltered for a moment.
+#
+# The confinement is also enforced where no other filter rule can come first:
+# Tailscale re-inserts its ts-forward and ts-input chains at the top of FORWARD
+# and INPUT at every restart and auto-update, and ts-forward accepts anything
+# routed to tailscale0, ts-input UDP 41641 on any interface. So, for traffic
+# arriving from any guest interface:
+#   raw    FC-RAW     drops every private destination that is not this host
+#                     (other guests, the LAN, RFC1918, the tailnet including
+#                     100.100.100.100) before routing; Tailscale uses no raw rules.
+#   mangle FC-LOCAL   drops traffic to this host's own addresses unless it
+#                     belongs to a connection the host opened (replies to the
+#                     host reaching a guest). The raw table runs before
+#                     connection tracking, so this half needs mangle, which
+#                     runs after it and before filter; Tailscale's only mangle
+#                     rule there is a CONNMARK restore, which does not stop
+#                     evaluation.
 set -euo pipefail
 BR=fcbr0; NET=10.200.0.0/16; GW=10.200.0.1/16; SESS_NET=10.201.0.0/16
 PRIVATE="10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 169.254.0.0/16"
@@ -40,7 +56,21 @@ rn() { iptables -t nat -C "$@" 2>/dev/null || iptables -t nat -A "$@"; }
     echo "-A FC-IN -i $T -j DROP"
   done
   echo "COMMIT"
+  echo "*raw"
+  echo ":FC-RAW - [0:0]"
+  for T in $BR fctn+ fcs+; do
+    for d in $PRIVATE; do echo "-A FC-RAW -i $T -d $d -m addrtype ! --dst-type LOCAL -j DROP"; done
+  done
+  echo "COMMIT"
+  echo "*mangle"
+  echo ":FC-LOCAL - [0:0]"
+  for T in $BR fctn+ fcs+; do
+    echo "-A FC-LOCAL -i $T -m addrtype --dst-type LOCAL -m conntrack ! --ctstate RELATED,ESTABLISHED -j DROP"
+  done
+  echo "COMMIT"
 } | iptables-restore --noflush
+iptables -t raw -C PREROUTING -j FC-RAW 2>/dev/null || iptables -t raw -I PREROUTING 1 -j FC-RAW
+iptables -t mangle -C PREROUTING -j FC-LOCAL 2>/dev/null || iptables -t mangle -I PREROUTING 1 -j FC-LOCAL
 if iptables -L DOCKER-USER >/dev/null 2>&1; then
   iptables -C DOCKER-USER -j FC-FWD 2>/dev/null || iptables -I DOCKER-USER 1 -j FC-FWD
 fi
