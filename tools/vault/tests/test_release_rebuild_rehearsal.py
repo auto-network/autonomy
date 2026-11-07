@@ -65,7 +65,6 @@ def org(tmp_path, monkeypatch):
     monkeypatch.setenv("DASHBOARD_LOG_DIR", str(tmp_path / "logs"))
     monkeypatch.setattr(settings_ops, "_SIGNER_PROVIDER", None)
     monkeypatch.setattr(settings_ops, "_vault_sealer", None)
-    monkeypatch.setattr(vault_routes, "_start_rewrite", lambda run: run())
     world = LifecycleOrg(tmp_path, monkeypatch)
     workspace_settings.invalidate_caches()
     try:

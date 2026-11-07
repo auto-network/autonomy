@@ -45,11 +45,22 @@ VECTOR = _REPO / "tools/dashboard/static/js/ceremony/node/group-event-vector.mjs
 needs_node = pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
 
 
+def _wait_for_rewrites():
+    """A removal's rewrite runs after the route returns, on its worker thread
+    (vault_routes.REWRITE_THREAD): wait for it, as the next refresh would
+    find its result."""
+    import threading
+
+    for thread in threading.enumerate():
+        if thread.name == vault_routes.REWRITE_THREAD:
+            thread.join(timeout=60)
+
+
 @pytest.fixture(autouse=True)
-def _inline_rewrite(monkeypatch):
-    """A removal's rewrite runs after the route returns, on a worker thread;
-    here it runs inline, so it cannot outlive its test."""
-    monkeypatch.setattr(vault_routes, "_start_rewrite", lambda run: run())
+def _join_rewrites():
+    """No rewrite thread outlives its test."""
+    yield
+    _wait_for_rewrites()
 
 
 @pytest.fixture
@@ -135,6 +146,7 @@ def _change(org, author, charter, op, subject, *, parents=None):
                                      (org.sim.next_ts(), 0))
     event = _event(author, record, parents, org, signing.get("hlc_floor"))
     status, body = _deposit(frozen, {"event": event.to_json().decode()})
+    _wait_for_rewrites()
     return frozen, status, body
 
 

@@ -708,9 +708,15 @@ def _seal_private_group_event(frozen: dict, event):
     return event.event_id
 
 
+#: The name of the worker thread a removal's rewrite runs on.
+REWRITE_THREAD = "private-group-rewrite"
+
+
 def _rewrite_in_background(view, group_id, author) -> None:
     """Run :meth:`PrivateView.rewrite_group` (or, without a group, the
     rewrite of every stale group at refresh) on a worker thread."""
+    import threading
+
     from tools.dashboard.unlock_routes import _VAULT_CACHE
 
     cache = _VAULT_CACHE.get("cache")
@@ -726,14 +732,7 @@ def _rewrite_in_background(view, group_id, author) -> None:
         except Exception:  # noqa: BLE001 - the next refresh retries the rewrite
             logger.warning("private group rewrite failed", exc_info=True)
 
-    _start_rewrite(run)
-
-
-def _start_rewrite(run) -> None:
-    """Run *run* after the response, on a worker thread (tests run it inline)."""
-    import threading
-
-    threading.Thread(target=run, name="private-group-rewrite", daemon=True).start()
+    threading.Thread(target=run, name=REWRITE_THREAD, daemon=True).start()
 
 
 def _raise_persona_signature(principal, operator_org, name: str, args: tuple,

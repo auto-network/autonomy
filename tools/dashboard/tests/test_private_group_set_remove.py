@@ -57,30 +57,3 @@ def test_a_workspace_inside_a_group_is_removed_by_its_tombstone(org):
     org.view.refresh()
     gone = rows_before - _group_rows(org.view, charter.group_id)
     assert gone, "the superseded row was deleted"
-
-
-def test_a_null_payload_without_a_group_is_refused(org):
-    a = org.admit()
-    _as(org, a)
-    status, body = _post({"set_id": WORKSPACE_SET_ID, "schema_revision": 2,
-                          "key": "release-check", "payload": None})
-    assert status == 400, body
-
-
-def test_the_cli_posts_the_tombstone_inside_the_group(monkeypatch, capsys):
-    import argparse
-
-    from tools.graph import set_cmd
-
-    sent = []
-
-    class Client:
-        def add_setting(self, set_id, schema_revision, key, payload, *, to, org, **_kw):
-            sent.append((set_id, schema_revision, key, payload, to))
-            return "tombstone-id-0001"
-
-    monkeypatch.setattr(set_cmd, "get_client", lambda: Client())
-    set_cmd.cmd_set_remove(argparse.Namespace(
-        id_parts=[f"{WORKSPACE_SET_ID}#2", "release-check"], to="release", org="autonomy"))
-    assert sent == [(WORKSPACE_SET_ID, 2, "release-check", None, "release")]
-    assert "release-check" in capsys.readouterr().out

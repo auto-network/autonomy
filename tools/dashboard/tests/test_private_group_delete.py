@@ -29,7 +29,7 @@ from tools.dashboard.tests.test_private_group_ceremonies import (  # noqa: F401 
     _change,
     _charter,
     _deposit,
-    _inline_rewrite,
+    _join_rewrites,
     _plan,
     org,
 )
@@ -241,25 +241,36 @@ def _group_rows(view, group_id):
             if any(private_pool.lock_under_root(r, k) == lock for r in roots)}
 
 
-def test_a_group_whose_entries_predate_the_object_is_deleted_whole(org):
+def test_a_group_whose_entries_predate_the_object_is_deleted_whole(org, monkeypatch):
+    """Every row written for the group, recorded as it is written, is gone,
+    and the pool is again exactly what it was before the group existed."""
     a = org.admit()
     _as(org, a)
+    before = set(_pool())
+    written = []
+    append = private_pool.append
+
+    def recording(org_, sealed, *, roster_key):
+        key = append(org_, sealed, roster_key=roster_key)
+        written.append(key)
+        return key
+
+    monkeypatch.setattr(private_pool, "append", recording)
     _f, charter, _ = _charter(org, a, [a], name="release")
     org.write_audited("t", "v", group=charter.group_id)
     for _ in range(5):
         _legacy_entry(org, charter.group_id, org._author)
-    rows = _group_rows(org.view, charter.group_id)
-    assert len(rows) > 5
+    monkeypatch.setattr(private_pool, "append", append)
+    assert len(written) > 5 and set(written) <= set(_pool())
 
     status, body = _delete(_delete_frozen(charter))
 
     assert status == 201, body
-    assert body["deleted"] == len(rows)
-    assert not rows & set(_pool())
+    assert set(_pool()) == before
+    assert not set(written) & set(_pool())
     assert charter.group_id not in _groups_of(org)
     _as(org, a)                                                  # a fresh sign-in
     assert charter.group_id not in _groups_of(org)
-
 
 def test_the_secured_layer_state_cites_only_the_audiences_own_group(org):
     """What the browser mints a group's generation at: the organization's

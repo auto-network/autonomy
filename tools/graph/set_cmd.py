@@ -1133,21 +1133,14 @@ def _report_rows_left_for(set_id: str, key: str, org) -> None:
 
 
 def _remove_in_private_group(args, parts) -> None:
-    """``graph set remove <set_id[#rev]> <key> --to <group>``: the member's
+    """``graph set remove <set_id#rev> <key> --to <group>``: the member's
     dashboard writes the row's tombstone revision inside the group, which
     supersedes the row and deletes it (graph://bcb3e06d-a57 Q6)."""
-    from tools.graph import schemas
-
     if len(parts) != 2:
-        print("Error: --to removes `set_id key` (a row inside the group has no store id)",
+        print("Error: --to removes `set_id#rev key` (a row inside the group has no store id)",
               file=sys.stderr)
         sys.exit(1)
-    set_id, _, rev = parts[0].partition("#")
-    revisions = [s.schema_revision for s in schemas.registered_schemas(set_id)]
-    if not revisions:
-        print(f"Error: {set_id!r} is not a registered set", file=sys.stderr)
-        sys.exit(1)
-    revision = int(rev) if rev else max(revisions)
+    set_id, revision = _parse_set_at_rev(parts[0])
     from .client import GraphHttpError
     try:
         # The same write as `set add --to`, with a null payload: the tombstone.
@@ -1860,8 +1853,8 @@ def attach_set_subparser(sub) -> None:
     )
     _add_org_arg(p_rem)
     p_rem.add_argument("--to", dest="to", default=None, metavar="GROUP",
-                       help="Remove `set_id key` inside this private group (name or id): a "
-                            "tombstone revision written by the member's dashboard")
+                       help="Remove `set_id#rev key` inside this private group (name or id): "
+                            "a tombstone revision written by the member's dashboard")
     p_rem.set_defaults(func=cmd_set_remove)
 
     # schema — pretty-print field shape for a registered schema
