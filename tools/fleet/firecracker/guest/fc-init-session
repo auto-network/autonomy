@@ -1,0 +1,67 @@
+#!/bin/sh
+# PID 1 of a session VM (a session golden built by fc-golden-session; design
+# graph://11b8d0f1-4b0 §4, §10.3). Disks, from the host service (vmlife):
+#   /dev/vda  root: a clone of the golden image
+#   /dev/vdb  session disk, kept across stop and resume: /workspace/output, the
+#             harness transcripts and the worktree. Formatted only when it holds
+#             no filesystem yet (a new session).
+#   /dev/vdc  scratch disk, new at every start: /tmp, /var/lib/docker and
+#             /var/lib/containerd. Formatted at every boot.
+# Then the guest agent (fc-guest-agent; it says hello to the host over vsock)
+# and the guest's own Docker. The golden holds no identity: the hostname comes
+# from fc_name= on the kernel command line, the machine id is made at boot,
+# and the agent's sealing key exists only in its memory.
+# Progress lines go to the console and /var/log/fc-init.log.
+mount -t proc proc /proc; mount -t sysfs sys /sys; mount -t devtmpfs dev /dev 2>/dev/null
+mkdir -p /dev/pts /dev/shm; mount -t devpts devpts /dev/pts; mount -t tmpfs tmpfs /dev/shm
+mount -t tmpfs tmpfs /run
+mount --make-rshared /
+mkdir -p /sys/fs/cgroup && mount -t cgroup2 none /sys/fs/cgroup 2>/dev/null
+echo "+cpu +cpuset +io +memory +pids" > /sys/fs/cgroup/cgroup.subtree_control 2>/dev/null
+for a in $(cat /proc/cmdline); do case "$a" in fc_name=*) hostname "${a#fc_name=}";; esac; done
+hostname > /etc/hostname
+echo "nameserver 1.1.1.1" > /etc/resolv.conf
+systemd-machine-id-setup >/dev/null 2>&1 || cat /proc/sys/kernel/random/uuid | tr -d - > /etc/machine-id
+export PATH=/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin LANG=C.UTF-8 HOME=/root
+log() { echo "FCINIT $* uptime=$(cut -d' ' -f1 /proc/uptime)" | tee -a /var/log/fc-init.log > /dev/console; }
+log start
+U=1000   # the session user, agent (the workspace image's)
+
+# Scratch: new at every start.
+mkfs.ext4 -q -F -L fcscratch -E lazy_itable_init=1,lazy_journal_init=1 /dev/vdc
+mkdir -p /scratch && mount -o noatime /dev/vdc /scratch
+for d in tmp docker containerd; do mkdir -p /scratch/$d; done
+chmod 1777 /scratch/tmp
+mount --bind /scratch/tmp /tmp
+mkdir -p /var/lib/docker /var/lib/containerd
+mount --bind /scratch/docker /var/lib/docker
+mount --bind /scratch/containerd /var/lib/containerd
+log scratch-mounted
+
+# Session disk: formatted once, kept after.
+blkid /dev/vdb >/dev/null 2>&1 || { mkfs.ext4 -q -L fcsession /dev/vdb; log session-disk-formatted; }
+mkdir -p /session && mount -o noatime /dev/vdb /session
+while read -r sub target; do
+  mkdir -p "/session/$sub" "$target"
+  [ "$(stat -c %u "/session/$sub")" = $U ] || chown $U:$U "/session/$sub"
+  mount --bind "/session/$sub" "$target"
+done <<EOF
+output /workspace/output
+repo /workspace/repo
+claude-projects /home/agent/.claude/projects
+codex-sessions /home/agent/.codex/sessions
+EOF
+log session-mounted
+
+python3 /usr/local/sbin/fc-guest-agent > /var/log/fc-guest-agent.log 2>&1 &
+log agent-started
+
+# The CI guest kernel has no iptables raw table, which Docker 28+ uses for its
+# direct-access filter; without this dockerd refuses to create networks
+# (work breakdown A1 removes the need).
+DOCKER_INSECURE_NO_IPTABLES_RAW=1 dockerd --host=unix:///var/run/docker.sock > /var/log/dockerd.log 2>&1 &
+i=0; until docker info >/dev/null 2>&1; do
+  i=$((i+1)); [ $i -gt 60 ] && { log dockerd-failed; tail -20 /var/log/dockerd.log > /dev/console; break; }; sleep 1
+done
+[ $i -le 60 ] && log dockerd-up
+while true; do sleep 3600; done

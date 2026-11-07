@@ -40,8 +40,8 @@ ln -sfn "$FC/current/firecracker" /usr/local/bin/firecracker; ln -sfn "$FC/curre
 
 install -m 0755 "$SRC"/bin/* "$FC/bin/"
 install -m 0644 "$SRC"/lib/*.py "$FC/lib/"   # microvm.py: fc-vm imports it from ../lib
-install -m 0644 "$SRC/guest/Dockerfile" "$FC/guest/"
-install -m 0755 "$SRC/guest/fc-init-docker" "$SRC/guest/fc-guest-agent" "$FC/guest/"
+install -m 0644 "$SRC/guest/Dockerfile" "$SRC/guest/Dockerfile.session" "$FC/guest/"
+install -m 0755 "$SRC/guest/fc-init-docker" "$SRC/guest/fc-init-session" "$SRC/guest/fc-guest-agent" "$FC/guest/"
 # The idkit modules fc-guest-agent loads from /usr/local/lib/fc-guest-agent/idkit.
 mkdir -p "$FC/guest/idkit"
 for m in sealing canonical errors keys; do install -m 0644 "$REPO/tools/network/idkit/$m.py" "$FC/guest/idkit/"; done

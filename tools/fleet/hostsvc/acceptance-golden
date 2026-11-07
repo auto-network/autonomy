@@ -1,0 +1,98 @@
+#!/bin/bash
+# acceptance-golden <golden>: work breakdown A2's acceptance on this host (run
+# as root, from an unpacked tree holding tools/fleet). Starts a session VM from
+# the session golden <golden> (fc-golden-session) through vmlife, with its
+# three disks, and checks: the guest agent's hello arrives over the VM's vsock
+# socket within 5 s of the start; /tmp, /var/lib/docker and /var/lib/containerd
+# are on the scratch disk and the output, transcript and worktree directories
+# on the session disk; the guest's Docker keeps its store on the scratch disk;
+# and the golden itself holds no machine or session identity (no host keys,
+# private keys, machine id, host name or host entries). The VM, its session
+# disk and the scan clone are removed at the end.
+set -uo pipefail
+GOLDEN=${1:?usage: acceptance-golden <golden>}
+TREE=$(cd "$(dirname "$0")/../../.." && pwd)
+FAILS=0
+ok() { echo "PASS $*"; }
+bad() { echo "FAIL $*"; FAILS=$((FAILS + 1)); }
+hs() { (cd "$TREE" && python3 -m tools.fleet.hostsvc "$@"); }
+gx() { python3 "$TREE/tools/fleet/firecracker/bin/fc-exec" "$VM" --timeout 60 -- sh -c "$1"; }
+DISK=$(python3 -c 'import uuid;print(uuid.uuid4())'); SESSION=a2-acceptance; SCAN=data/fc/session/a2-scan
+T=$(mktemp -d)
+finish() {
+  hs stop --session "$SESSION" >/dev/null 2>&1
+  zfs destroy "data/fc/session/disk/$DISK" 2>/dev/null
+  umount "$T/m" 2>/dev/null; zfs destroy "$SCAN" 2>/dev/null; rm -rf "$T"
+}
+trap finish EXIT
+
+echo "== A2 acceptance on $(hostname) $(date -u +%FT%TZ) golden=$GOLDEN"
+zfs get -H -o property,value volblocksize,primarycache "data/fc/golden/$GOLDEN" | tr '\n' ' '; echo
+cat > "$T/hello.py" <<'PY'
+import json, socket, struct, sys, time
+path, t0, deadline = sys.argv[1], float(sys.argv[2]), float(sys.argv[2]) + 30
+while time.time() < deadline:
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.settimeout(2)
+    try:
+        s.connect(path); s.sendall(b"CONNECT 5000\n")
+        line = b""
+        while not line.endswith(b"\n"):
+            b = s.recv(1)
+            if not b: raise OSError("closed")
+            line += b
+        if not line.startswith(b"OK"): raise OSError(line)
+        s.settimeout(10)
+        head = b""
+        while len(head) < 4: head += s.recv(4 - len(head))
+        n = struct.unpack(">I", head)[0]; body = b""
+        while len(body) < n: body += s.recv(n - len(body))
+        rec = json.loads(body)
+        print("%.2f %s" % (time.time() - t0, json.dumps(rec, sort_keys=True))); sys.exit(0)
+    except OSError:
+        s.close(); time.sleep(0.05)
+print("timeout"); sys.exit(1)
+PY
+
+T0=$(date +%s.%N)
+hs start --session "$SESSION" --golden "$GOLDEN" --session-disk-id "$DISK" --vcpu 2 --mem-mib 2048 \
+   --session-gib 4 --scratch-gib 8 > "$T/vm.json" || { cat "$T/vm.json"; bad "start"; exit 1; }
+VM=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["vmid"])' "$T/vm.json")
+SOCK=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["vsock"])' "$T/vm.json")
+H=$(python3 "$T/hello.py" "$SOCK" "$T0"); echo "hello: $H"
+S=${H%% *}
+python3 -c 'import json,sys; r=json.loads(sys.argv[1].split(" ",1)[1]); b=r.get("body",{});
+sys.exit(not (r.get("event")=="hello" and b.get("boot_id") and b.get("guest_pub")))' "$H" 2>/dev/null \
+  && ok "hello {boot_id, agent_version, guest_pub} received" || bad "no hello record"
+python3 -c "import sys; sys.exit(not float('$S') <= 5.0)" 2>/dev/null \
+  && ok "hello within 5 s of the start (${S} s)" || bad "hello took ${S} s"
+
+echo "== disks"
+gx 'for p in /tmp /var/lib/docker /var/lib/containerd /workspace/output /home/agent/.claude/projects /workspace/repo; do
+      printf "%s %s\n" "$p" "$(findmnt -no SOURCE "$p")"; done' | tee "$T/mounts"
+for p in /tmp /var/lib/docker /var/lib/containerd; do
+  grep -q "^$p /dev/vdc" "$T/mounts" && ok "$p on the scratch disk" || bad "$p not on the scratch disk"
+done
+for p in /workspace/output /home/agent/.claude/projects /workspace/repo; do
+  grep -q "^$p /dev/vdb" "$T/mounts" && ok "$p on the session disk" || bad "$p not on the session disk"
+done
+for _ in $(seq 1 60); do gx 'docker info >/dev/null 2>&1' && break; sleep 1; done
+R=$(gx 'docker info --format "{{.DockerRootDir}} {{.Driver}}"'); echo "docker: $R"
+[ "${R%% *}" = /var/lib/docker ] && ok "Docker's store is /var/lib/docker (scratch)" || bad "Docker root $R"
+gx 'test "$(hostname)" = "$(cat /etc/hostname)"' && echo "guest hostname: $(gx hostname)"
+gx "hostname" | grep -qx "$VM" && ok "the hostname is the VM id, made at boot" || bad "hostname"
+
+echo "== the golden holds no identity"
+zfs clone -o readonly=on "data/fc/golden/$GOLDEN@base" "$SCAN"; udevadm settle
+mkdir -p "$T/m"; mount -o ro,noload "/dev/zvol/$SCAN" "$T/m"
+M=$T/m
+[ -z "$(ls "$M"/etc/ssh/ssh_host_* 2>/dev/null)" ] && ok "no SSH host keys" || bad "SSH host keys: $(ls "$M"/etc/ssh/ssh_host_*)"
+[ ! -s "$M/etc/machine-id" ] && ok "empty machine id" || bad "machine id $(cat "$M/etc/machine-id")"
+[ ! -s "$M/etc/hostname" ] && ok "empty /etc/hostname" || bad "/etc/hostname $(cat "$M/etc/hostname")"
+[ -z "$(grep -v -E '^(127\.0\.0\.1|::1) localhost$' "$M/etc/hosts")" ] && ok "/etc/hosts holds only localhost" || bad "/etc/hosts entries"
+K=$(grep -rlsI -- "-----BEGIN [A-Z ]*PRIVATE KEY-----" "$M/etc" "$M/root" "$M/home" "$M/var/lib" 2>/dev/null | head -5)
+[ -z "$K" ] && ok "no private keys under /etc, /root, /home, /var/lib" || bad "private keys: $K"
+F=$(grep -rlsI -e "$(hostname)" -e "$(hostname -f 2>/dev/null)" "$M/etc" "$M/root" "$M/home/agent" 2>/dev/null | head -5)
+[ -z "$F" ] && ok "this host's name appears nowhere in /etc, /root or /home/agent" || bad "host name in: $F"
+
+echo "== $( [ $FAILS = 0 ] && echo ALL PASS || echo "$FAILS FAILED" )"
+exit $(( FAILS > 0 ))
