@@ -321,6 +321,19 @@ def test_the_run_directory_is_the_launchs_and_never_a_new_one(tmp_path):
     assert not list(runs.glob("auto-new-*"))
 
 
+def test_a_stray_file_is_never_the_run_directory(tmp_path):
+    runs = tmp_path / "agent-runs"
+    (runs / f"{VM}-20261106-230000").mkdir(parents=True)
+    stray = runs / f"{VM}-20261106-239999.log"
+    stray.write_text("not a run directory")
+    os.utime(runs / f"{VM}-20261106-230000", (100, 100))
+    os.utime(stray, (200, 200))                         # newer, but a file
+    assert mt.run_dir_for(VM, runs).name == f"{VM}-20261106-230000"
+    stray2 = runs / "auto-only-file-1"
+    stray2.write_text("x")
+    assert mt.run_dir_for("auto-only-file", runs) is None
+
+
 @pytest.mark.asyncio
 async def test_a_session_with_no_run_directory_is_not_followed(db, tmp_path, monkeypatch):
     guest = Guest(monkeypatch, {FILE: b"x\n"})

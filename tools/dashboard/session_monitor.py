@@ -567,12 +567,12 @@ def _dind_volume_gc_pass() -> None:
 
 
 def current_run_dir(agent_runs: Path, tmux_name: str) -> Path | None:
-    """*tmux_name*'s current run directory: the newest ``<name>-*`` under
-    *agent_runs* by modification time, or None. The one rule for it (startup
+    """*tmux_name*'s current run directory: the newest ``<name>-*``
+    directory under *agent_runs* by modification time, or None. The one rule for it (startup
     recovery here, the microvm transcript receiver)."""
     if not agent_runs.exists():
         return None
-    run_dirs = sorted(agent_runs.glob(f"{tmux_name}-*"),
+    run_dirs = sorted((p for p in agent_runs.glob(f"{tmux_name}-*") if p.is_dir()),
                       key=lambda p: p.stat().st_mtime, reverse=True)
     return run_dirs[0] if run_dirs else None
 
