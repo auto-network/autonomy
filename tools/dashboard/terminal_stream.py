@@ -142,7 +142,7 @@ async def write(att: Attachment, data: bytes, *, deadline_s: float = 2.0) -> Non
 MAX_EARLY = 64
 
 
-async def write_numbered(att: Attachment, seq: int, data: bytes) -> str:
+async def write_numbered(att, seq: int, data: bytes, *, write_fn=None) -> str:
     """Batch *seq* of this attachment's input: ``"typed"`` (it went in),
     ``"duplicate"`` (already typed or already held -- a retry), ``"held"``
     (it arrived before an earlier batch and is typed when that one is).
@@ -154,7 +154,13 @@ async def write_numbered(att: Attachment, seq: int, data: bytes) -> str:
     "Once" holds for whole writes. A write that times out partway (the pty
     stopped accepting input) raises after some bytes went in, and its retry
     types the batch from the start, so its first part can repeat. Not seen on
-    a real pty; not tracked."""
+    a real pty; not tracked.
+
+    *att* is anything with ``next_seq``, ``early`` and an asyncio ``lock``;
+    *write_fn* (``async write_fn(data)``) is how a batch goes in: this
+    attachment's pty unless given (the host service's attachment writes to
+    the guest's term.attach stream)."""
+    put = write_fn or (lambda chunk: write(att, chunk))
     async with att.lock:
         if seq < att.next_seq or seq in att.early:
             outcome = "duplicate"
@@ -164,12 +170,12 @@ async def write_numbered(att: Attachment, seq: int, data: bytes) -> str:
             att.early[seq] = data
             outcome = "held"
         else:
-            await write(att, data)
+            await put(data)
             att.next_seq += 1
             outcome = "typed"
         try:
             while att.next_seq in att.early:
-                await write(att, att.early[att.next_seq])
+                await put(att.early[att.next_seq])
                 del att.early[att.next_seq]
                 att.next_seq += 1
         except (OSError, TimeoutError):

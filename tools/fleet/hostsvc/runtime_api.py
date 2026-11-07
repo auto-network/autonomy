@@ -14,7 +14,7 @@ answered by calling the session's guest agent over Contract V.
   server-sent events (``attached {id, read_only}``, ``data`` base64,
   ``exit``), and ``POST /api/terminal/{s}/input`` ``{id, seq?, data?, rows?,
   cols?}`` for that attachment, numbered input typed exactly once and in
-  order (terminal_stream.write_numbered's rule). A read-only attachment
+  order (terminal_stream.write_numbered itself). A read-only attachment
   (an organization member's, as today) takes resizes only.
 * ``GET /api/session/{s}/transcript?from=<JSON map file -> offset>`` ->
   ``transcript.follow`` as server-sent events, one ``data: {file, offset,
@@ -44,7 +44,6 @@ from tools.fleet.hostsvc.guest_link import GUEST_TIMEOUT, GUEST_UNREACHABLE, Gue
 #: Seconds between keepalive comments on a quiet stream (terminal_stream's).
 KEEPALIVE_S = 15.0
 MAX_INPUT_BYTES = 256 * 1024
-MAX_EARLY = 64
 MIN_DIM, MAX_DIM = 2, 1000
 
 NO_SUCH_ATTACHMENT = "no-such-attachment"
@@ -72,9 +71,10 @@ class Attachment:
     session: str
     stream: object
     read_only: bool
+    #: Numbered input, kept as terminal_stream.Attachment keeps it.
     next_seq: int = 0
     early: dict = field(default_factory=dict)
-    lock: threading.Lock = field(default_factory=threading.Lock)
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
 class Runtime:
@@ -92,25 +92,14 @@ class Runtime:
     def _write(self, att: Attachment, data: bytes) -> None:
         att.stream.send({"data_b64": base64.b64encode(data).decode("ascii")})
 
-    def write_numbered(self, att: Attachment, seq: int, data: bytes) -> str:
-        """terminal_stream.write_numbered's outcomes: typed, duplicate, held."""
-        with att.lock:
-            if seq < att.next_seq or seq in att.early:
-                outcome = "duplicate"
-            elif seq > att.next_seq:
-                if seq - att.next_seq > MAX_EARLY:
-                    raise ValueError("input batch too far ahead")
-                att.early[seq] = data
-                outcome = "held"
-            else:
-                self._write(att, data)
-                att.next_seq += 1
-                outcome = "typed"
-            while att.next_seq in att.early:
-                self._write(att, att.early.pop(att.next_seq))
-                att.next_seq += 1
-            return outcome
+    async def write_numbered(self, att: Attachment, seq: int, data: bytes) -> str:
+        """The dashboard's own numbered-input rule (terminal_stream.
+        write_numbered: typed, duplicate, held), writing to the guest's
+        stream."""
+        from tools.dashboard import terminal_stream
 
+        return await terminal_stream.write_numbered(
+            att, seq, data, write_fn=lambda chunk: asyncio.to_thread(self._write, att, chunk))
 
 def _read_only(request: Request) -> bool:
     """Whether this attachment is read-only (note v16 §10.1): the member's
@@ -304,7 +293,7 @@ def routes(service, runtime: Runtime) -> list[Route]:
             if body.get("seq") is None:
                 await asyncio.to_thread(runtime._write, att, raw)
                 return JSONResponse({"ok": True})
-            outcome = await asyncio.to_thread(runtime.write_numbered, att, int(body["seq"]), raw)
+            outcome = await runtime.write_numbered(att, int(body["seq"]), raw)
         except (TypeError, ValueError) as exc:
             return JSONResponse({"error": f"bad input batch: {exc}"}, status_code=400)
         except OSError as exc:
