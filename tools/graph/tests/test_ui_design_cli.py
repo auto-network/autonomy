@@ -62,6 +62,14 @@ def _no_thumbnail_render(monkeypatch):
     monkeypatch.setenv("GRAPH_UI_DESIGN_THUMBNAILS", "0")
 
 
+@pytest.fixture(autouse=True)
+def _session_bearer(monkeypatch):
+    # The Design Studio API is authenticated, so cmd_ui_design resolves a
+    # bearer before its first request. A session exports one; a bare run
+    # (no token, no tmux) exits in the resolver before urlopen is reached.
+    monkeypatch.setenv("CROSSTALK_TOKEN", "test-bearer")
+
+
 def test_once_publishes_with_timeout_and_skips_watch(tmp_path, monkeypatch, capsys):
     calls = []
 
