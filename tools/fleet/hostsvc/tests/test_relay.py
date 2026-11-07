@@ -1,0 +1,230 @@
+"""C5 (auto-6mvel): the session relay end to end in one process. A client
+inside the "VM" calls the real guest agent's 127.0.0.1:8080; the guest
+forwards the connection unread to the host service's relay socket; the
+relay forwards the request to the grant's dashboard as the api op with
+relayed_session, and the dashboard is D3's real receiver
+(remote_api.fleet_op -> session_relay -> the identity middleware and
+server.authenticate_session_request). Only the session-control transport
+between host and dashboard is faked. Needs tmux (the guest agent)."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import http.client
+import json
+import time
+
+import pytest
+
+from tools.dashboard import api_auth, microvm_launch, remote_api
+from tools.fleet.hostsvc import guest_link, relay as host_relay, session_api
+from tools.fleet.hostsvc.tests.test_runtime_api import guest  # noqa: F401 - fixture
+from tools.fleet.hostsvc.tests.test_session_api import (  # noqa: F401 - fixture
+    BUNDLE, HOME, HOST, SESSION, FakeLife, _grant, _launch, keys,
+)
+
+
+def _home_app():
+    """D3's receiving app: the dashboard's identity middleware and session
+    resolver, and three routes a session calls."""
+    from starlette.applications import Starlette
+    from starlette.middleware import Middleware
+    from starlette.responses import JSONResponse
+    from starlette.routing import Route
+
+    from tools.dashboard import server
+
+    async def whoami(request):
+        principal = api_auth.principal_from_request(request)
+        identity, _err = server.authenticate_session_request(request)
+        return JSONResponse({"kind": principal.kind.value,
+                             "identity": list(identity) if identity else None,
+                             "saw_authorization": request.headers.get("authorization"),
+                             "body": (await request.body()).decode()})
+
+    async def send(request):
+        sender, err = server._crosstalk_auth(request)
+        if err is not None:
+            return err
+        return JSONResponse({"from": sender, "to": (await request.json())["target"]})
+
+    async def slow(request):
+        await asyncio.sleep(1.5)
+        return JSONResponse({"waited": True})
+
+    return Starlette(routes=[
+        Route("/api/whoami", whoami, methods=["GET", "POST"]),
+        Route("/api/crosstalk/send", send, methods=["POST"]),
+        Route("/api/approvals/slow", slow),
+    ], middleware=[Middleware(api_auth.ApiIdentityMiddleware,
+                              authenticate_bearer=server.authenticate_session_request,
+                              verify_cookie=lambda v: None, cookie_name="dash")])
+
+
+class _Rest:
+    """A streamed reply's remaining pieces, as the transport hands them."""
+
+    def __init__(self, reply, pieces):
+        self.reply, self.pieces = reply, pieces
+
+    def __aiter__(self):
+        return self._gen()
+
+    async def _gen(self):
+        async for piece in self.pieces:
+            yield piece, False
+
+    async def cancel(self):
+        await self.reply._stop()
+
+
+@pytest.fixture
+def stack(keys, guest, tmp_path, monkeypatch):
+    from tools.dashboard import session_presence
+    from tools.dashboard.dao import auth_db, dashboard_db
+
+    home = _home_app()
+    state = {"down": False, "hang": False, "calls": []}
+
+    async def forward(machine_pub, payload, body):
+        state["calls"].append((machine_pub, payload))
+        if state["hang"]:
+            await asyncio.sleep(30)
+        if state["down"]:
+            return {"v": 1, "ok": False, "refusal": "connector-call-failed", "at": "local"}, None
+        assert machine_pub == HOME          # the grant's dashboard, Home's machine
+
+        async def chunks():
+            yield body
+
+        reply = await remote_api.fleet_op(home)(payload, HOST, chunks() if body else None)
+        if isinstance(reply, dict):
+            return reply, None
+        pieces = reply.__aiter__()
+        first = json.loads(await anext(pieces))
+        return first, _Rest(reply, pieces)
+
+    app = session_api.build(FakeLife(), host_machine_pub=HOST,
+                            connector=guest_link.UnixDirConnector({SESSION: guest["vsock"]}),
+                            state_dir=str(tmp_path / "state"), forward=forward)
+    service = app.state.service
+
+    def by_grant(grant_id):
+        record = service.session(SESSION)
+        if record is None or record["grant"]["grant_id"] != grant_id:
+            return None
+        return {"tmux_name": SESSION, "state": "ACTIVE", "backend": "microvm",
+                "host_machine_pub": HOST, "grant_id": grant_id, "project": "autonomy"}
+
+    monkeypatch.setattr(dashboard_db, "get_session_by_grant", by_grant)
+    monkeypatch.setattr(session_presence, "session_org", lambda row: "autonomy")
+    tokens = {hashlib.sha256(b"stolen").hexdigest(): ("auto-victim", "autonomy")}
+    monkeypatch.setattr(auth_db, "resolve_token", lambda h: tokens.get(h))
+    return app, service, state, guest
+
+
+def _from_vm(port, method, path, body=None, headers=None):
+    """A call from inside the VM to GRAPH_API (the guest's 8080)."""
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=20)
+    started = time.monotonic()
+    conn.request(method, path, body=body, headers=headers or {})
+    resp = conn.getresponse()
+    data = resp.read()
+    conn.close()
+    return resp.status, json.loads(data), time.monotonic() - started
+
+
+def _run(stack, keys, steps):
+    """Create the session through the host app, then run *steps* (blocking
+    calls from the VM) on an executor while the relay serves in this loop."""
+    app, service, state, guest = stack
+    content_type, pieces = microvm_launch.multipart(_launch(_grant(keys)), BUNDLE)
+
+    async def main():
+        reply = await remote_api.dispatch(app, {
+            "method": "POST", "path": "/api/session/create", "query": "",
+            "headers": {"content-type": content_type}},
+            remote_api.RemoteCaller(remote_api.FLEET, machine_pub=HOME), pieces())
+        assert json.loads([m async for m in reply][0])["result"]["status"] == 202
+        return await asyncio.get_running_loop().run_in_executor(None, steps)
+
+    try:
+        return asyncio.run(main())
+    finally:
+        for ctl in list(app.state.guests.controls.values()):
+            ctl.sock.close()
+
+
+def test_a_call_from_the_vm_runs_as_its_session_and_a_forged_bearer_changes_nothing(stack, keys):
+    port = stack[3]["relay_port"]
+
+    def steps():
+        who = _from_vm(port, "GET", "/api/whoami",
+                       headers={"Authorization": "Bearer stolen", "Cookie": "dash=operator",
+                                "X-Autonomy-Machine": "c0" * 32})
+        sent = _from_vm(port, "POST", "/api/crosstalk/send",
+                        body=json.dumps({"target": "host-1006-005829"}),
+                        headers={"Content-Type": "application/json"})
+        return who, sent
+
+    (status, who, _t), (status2, sent, _t2) = _run(stack, keys, steps)
+    assert status == 200
+    assert who["identity"] == [SESSION, "autonomy"]
+    assert who["kind"] == api_auth.ApiPrincipalKind.ORG_SESSION.value
+    assert who["saw_authorization"] is None
+    assert (status2, sent) == (200, {"from": SESSION, "to": "host-1006-005829"})
+    # The envelope named the grant; nothing but the allowed headers crossed.
+    _machine, payload = stack[2]["calls"][-1]
+    assert set(payload["relayed_session"]) == {"grant_id"}
+    assert set(payload["headers"]) <= set(remote_api.REQUEST_HEADERS)
+
+
+def test_a_long_poll_is_streamed_back_whole(stack, keys, monkeypatch):
+    monkeypatch.setattr(remote_api, "DISPATCH_TIMEOUT_S", 0.05)
+    port = stack[3]["relay_port"]
+    status, body, took = _run(stack, keys, lambda: _from_vm(port, "GET", "/api/approvals/slow"))
+    assert (status, body) == (200, {"waited": True}) and took >= 1.4
+
+
+def test_with_the_dashboard_unreachable_the_vm_gets_503_within_a_second(stack, keys):
+    port = stack[3]["relay_port"]
+    state = stack[2]
+
+    def steps():
+        assert _from_vm(port, "GET", "/api/whoami")[0] == 200
+        state["down"] = True                       # the transport refuses
+        refused = _from_vm(port, "GET", "/api/whoami")
+        stack[0].state.relay.reachable_at.clear()  # a later call probes again
+        state["down"], state["hang"] = False, True  # connected, not answering
+        hung = _from_vm(port, "GET", "/api/whoami")
+        return refused, hung
+
+    refused, hung = _run(stack, keys, steps)
+    for status, body, took in (refused, hung):
+        assert (status, body["refusal"]) == (503, host_relay.UNREACHABLE)
+        assert body["since"].endswith("Z") and took < 1.5
+    assert hung[2] >= 0.9                          # the probe's one second
+
+
+def test_a_stopped_session_or_a_missing_grant_is_refused(stack, keys):
+    port = stack[3]["relay_port"]
+    service = stack[1]
+
+    def steps():
+        # The start sequence (this bundle is not a tar) records its failure
+        # first; change the record only once it is done with it.
+        deadline = time.time() + 10
+        while not (service.session(SESSION) or {}).get("failed"):
+            assert time.time() < deadline
+            time.sleep(0.05)
+        record = service.session(SESSION)
+        service.save_session(SESSION, {**record, "stopped": {"vm_state": "STOPPED"}})
+        stopped = _from_vm(port, "GET", "/api/whoami")
+        service._forget(SESSION)
+        missing = _from_vm(port, "GET", "/api/whoami")
+        return stopped, missing
+
+    (s1, b1, _), (s2, b2, _) = _run(stack, keys, steps)
+    assert (s1, b1["refusal"]) == (409, host_relay.STOPPED)
+    assert (s2, b2["refusal"]) == (403, host_relay.NO_GRANT)

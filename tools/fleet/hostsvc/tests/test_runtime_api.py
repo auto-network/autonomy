@@ -46,13 +46,14 @@ def guest(tmp_path):
     dirs = {name: tmp_path / name for name in ("output", "transcripts", "secrets", "root")}
     for d in dirs.values():
         d.mkdir()
+    relay_port = _free_port()
     env = {**os.environ,
            "FC_GUEST_VSOCK_DIR": str(vsock),
            "FC_TMUX_SOCKET": str(tmp_path / "tmux" / "tmux.sock"),
            "FC_OUTPUT_DIR": str(dirs["output"]), "FC_TRANSCRIPT_ROOT": str(dirs["transcripts"]),
            "FC_SECRETS_DIR": str(dirs["secrets"]),
            "FC_WRITABLE_ROOTS": ":".join(str(d) for d in dirs.values()),
-           "FC_RELAY_BIND": "127.0.0.1", "FC_RELAY_PORT": str(_free_port()),
+           "FC_RELAY_BIND": "127.0.0.1", "FC_RELAY_PORT": str(relay_port),
            "FC_IDKIT_DIR": str(REPO / "tools/network/idkit"),
            "FC_HEARTBEAT_S": "0.3", "FC_BUNDLE_ROOT": str(dirs["root"])}
     proc = subprocess.Popen([sys.executable, str(AGENT)], env=env)
@@ -61,7 +62,7 @@ def guest(tmp_path):
         assert proc.poll() is None, "agent exited at start"
         assert time.time() < deadline, "agent did not become ready"
         time.sleep(0.02)
-    yield {"vsock": str(vsock), "transcripts": dirs["transcripts"]}
+    yield {"vsock": str(vsock), "transcripts": dirs["transcripts"], "relay_port": relay_port}
     proc.terminate()
     proc.wait(5)
     subprocess.run(["tmux", "-S", str(tmp_path / "tmux" / "tmux.sock"), "kill-server"],

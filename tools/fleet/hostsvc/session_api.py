@@ -397,12 +397,14 @@ class CreateBody:
 
 
 def build(life, *, host_machine_pub: str, connector, state_dir: str = STATE_DIR,
-          guest_bundle: str | None = None) -> Starlette:
+          guest_bundle: str | None = None, forward=None, probe=None) -> Starlette:
     """The host service's whole session app, wired: the routes, the guest
     links (*connector*: ``guest_link.VsockConnector(life)`` on a host), the
-    event hub, and the start sequence on each guest's hello."""
+    event hub, the start sequence on each guest's hello, and the session
+    relay (*forward*: the transport to a dashboard, ``relay.default_forward``
+    unless given; *probe*: its reachability check)."""
     from tools.fleet.hostsvc import events as host_events
-    from tools.fleet.hostsvc import guest_link, start_sequence
+    from tools.fleet.hostsvc import guest_link, relay as host_relay, start_sequence
 
     service = SessionService(life, host_machine_pub=host_machine_pub, state_dir=state_dir)
     hub = host_events.EventHub(service)
@@ -416,12 +418,15 @@ def build(life, *, host_machine_pub: str, connector, state_dir: str = STATE_DIR,
     guests = guest_link.GuestLinks(connector, on_event=on_event)
     starts.append(start_sequence.StartSequence(
         service, guests, hub, **({"guest_bundle": guest_bundle} if guest_bundle else {})))
-    app = make_app(service, guests, hub)
+    relay = host_relay.Relay(service, connector, forward=forward or host_relay.default_forward,
+                             probe=probe)
+    app = make_app(service, guests, hub, relay)
     app.state.service, app.state.guests, app.state.hub = service, guests, hub
+    app.state.relay = relay
     return app
 
 
-def make_app(service: SessionService, guests=None, hub=None) -> Starlette:
+def make_app(service: SessionService, guests=None, hub=None, relay=None) -> Starlette:
     """The host service's session app: create, kill and vm (C1); with
     *guests* (``guest_link.GuestLinks``), the runtime routes that call the
     guest agent (C2, C3: ``runtime_api``); with *hub* (``events.EventHub``,
@@ -469,6 +474,8 @@ def make_app(service: SessionService, guests=None, hub=None) -> Starlette:
                 hub.vm_state(name, reply["vm_state"])
             if guests is not None:
                 guests.watch(name)
+            if relay is not None:
+                await relay.open(name)
         return JSONResponse(reply, status_code=status)
 
     @remote_api.remote("fleet", session_field="session")
@@ -480,6 +487,8 @@ def make_app(service: SessionService, guests=None, hub=None) -> Starlette:
         status, body = await asyncio.to_thread(service.kill, name)
         if guests is not None:
             guests.forget(name)
+        if relay is not None:
+            await relay.close(name)
         if hub is not None and status == 200:
             hub.vm_state(name, "STOPPED", reason="stopped", owner=record["caller"])
         return JSONResponse(body, status_code=status)

@@ -95,6 +95,14 @@ class VsockConnector:
     def __init__(self, life):
         self.life = life
 
+    def relay_path(self, session: str) -> str:
+        """Where a guest-made connection to host port 6000 arrives: the VM's
+        socket with ``_6000`` (Firecracker's hybrid vsock)."""
+        rec = self.life.find(session)
+        if rec is None:
+            raise GuestRefused(GUEST_UNREACHABLE, f"no VM for {session}")
+        return f"{rec['vsock']}_6000"
+
     def connect(self, session: str, port: int) -> socket.socket:
         rec = self.life.find(session)
         if rec is None:
@@ -125,6 +133,10 @@ class UnixDirConnector:
 
     def __init__(self, dirs: dict[str, str]):
         self.dirs = dirs
+
+    def relay_path(self, session: str) -> str:
+        """The stand-in's host side of port 6000 (``host_6000.sock``)."""
+        return os.path.join(self.dirs[session], "host_6000.sock")
 
     def connect(self, session: str, port: int) -> socket.socket:
         where = self.dirs.get(session)
