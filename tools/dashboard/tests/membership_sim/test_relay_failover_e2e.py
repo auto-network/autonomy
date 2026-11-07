@@ -54,6 +54,18 @@ def _member(registry, org, persona, *, seq, held: dict):
     )
 
 
+def _finished_log(registry, tmp_path) -> str:
+    """The registry's log once it has written everything it will.
+
+    The relay logs a tunnel's unregister when it processes that connector's
+    disconnect, in its own process, after the connectors here have closed.
+    Read at once, the log held one of the two shutdown lines in 4 of 20
+    loaded runs. Stopping the registry first waits for its handlers to
+    finish; the fixture's own stop is then a no-op."""
+    registry.stop()
+    return (tmp_path / "registry.log").read_text(errors="replace")
+
+
 def test_a_member_without_the_grant_is_failed_over_to_one_that_has_it(registry, tmp_path):
     org = Org.found()
     registry.register(org.sim.root)
@@ -73,7 +85,7 @@ def test_a_member_without_the_grant_is_failed_over_to_one_that_has_it(registry, 
                     assert await fetch(registry, token, link_key.public_hex) == CONTENT
 
     asyncio.run(run())
-    log = (tmp_path / "registry.log").read_text(errors="replace")
+    log = _finished_log(registry, tmp_path)
     assert "relay viewer failover" in log, log[-2000:]
     assert "4502" in log
     # The refusing member's TUNNEL survives its refusal. Before 278363d3 the
@@ -104,6 +116,6 @@ def test_every_member_lacking_the_grant_yields_one_honest_refusal(registry, tmp_
                 return str(excinfo.value)
 
     detail = asyncio.run(run())
-    log = (tmp_path / "registry.log").read_text(errors="replace")
+    log = _finished_log(registry, tmp_path)
     assert "failed over every candidate" in log, log[-2000:]
     assert "tried=[" in log and log.count("4502") >= 2, log[-2000:]
