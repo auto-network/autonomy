@@ -82,8 +82,10 @@ class SessionService:
     files under *state_dir* so a host-service restart keeps them."""
 
     def __init__(self, life, *, host_machine_pub: str, state_dir: str = STATE_DIR,
-                 golden_for=golden_for_image, clock=time.time):
+                 golden_for=golden_for_image, clock=time.time, capacity=None):
         self.life = life
+        #: The capacity rule (capacity.Capacity); None admits every create.
+        self.capacity = capacity
         self.host_machine_pub = host_machine_pub
         self.state_dir = state_dir
         self.golden_for = golden_for
@@ -112,6 +114,30 @@ class SessionService:
         return self._read_json(self._path("session", f"{name}.json")) \
             if _SESSION_RE.fullmatch(name or "") else None
 
+    def running_vms(self) -> list[dict]:
+        """``{session, vmid, workspace}`` of each VM the skeleton reports up."""
+        out = []
+        for vm in self.life.status():
+            if not vm.get("running"):
+                continue
+            record = self.session(vm["session"]) or {}
+            out.append({"session": vm["session"], "vmid": vm.get("vmid"),
+                        "workspace": (record.get("grant") or {}).get("workspace")})
+        return out
+
+    def status(self, workspace: str | None = None) -> dict:
+        """``GET /api/machine/status`` as the host service answers it: the
+        dashboard route's fields that a host has, and §10.2's
+        ``firecracker`` block."""
+        from tools.dashboard import machine_resources
+
+        vms = self.running_vms()
+        out = {"machine_pub": self.host_machine_pub, "active": len(vms),
+               "live_sessions": len(vms), "resources": machine_resources.sample("/")}
+        if self.capacity is not None:
+            out["firecracker"] = self.capacity.firecracker_status(len(vms), workspace)
+        return out
+
     def sessions(self) -> list[str]:
         """The sessions with a record here."""
         try:
@@ -136,8 +162,9 @@ class SessionService:
 
     def _remember(self, grant_id: str, operation_id: str, status: int, body: dict) -> None:
         # Refusals a retry could not change are remembered, so a repeat is
-        # answered the same; a start failure is not, so a retry may try again.
-        if body.get("refusal") != "start-failed":
+        # answered the same; a start failure or a full host is not, so a
+        # retry may try again.
+        if body.get("refusal") not in ("start-failed", "host-at-capacity"):
             self._write_json(self._op_path(grant_id, operation_id),
                              {"status": status, "body": body, "at": self.clock()})
 
@@ -189,6 +216,12 @@ class SessionService:
         if refusal is None and not self.golden_for(grant["image"]):
             refusal = 409, {"refusal": IMAGE_UNAVAILABLE,
                             "error": f"no golden disk for {grant['image']}"}
+        if refusal is None and existing is None and self.capacity is not None:
+            # Admission by the capacity rule (§6.3), for a new VM only: a
+            # second create under the same grant is the VM already running.
+            full = self.capacity.check(grant["workspace"])
+            if full is not None:
+                refusal = 409, full
         if refusal is not None:
             self._remember(grant["grant_id"], operation_id, *refusal)
         return refusal
@@ -406,17 +439,26 @@ class CreateBody:
 
 
 def build(life, *, host_machine_pub: str, connector, state_dir: str = STATE_DIR,
-          guest_bundle: str | None = None, forward=None) -> Starlette:
+          guest_bundle: str | None = None, forward=None, capacity=None) -> Starlette:
     """The host service's whole session app, wired: the routes, the guest
     links (*connector*: ``guest_link.VsockConnector(life)`` on a host), the
     event hub, the start sequence on each guest's hello, and the session
     relay (*forward*: the transport to a dashboard, ``relay.default_forward``
-    unless given). When the app is served, its lifespan reopens every
-    running session's relay and guest watch (:func:`reopen_sessions`)."""
+    unless given), and admission (*capacity*: ``capacity.Capacity`` over
+    the live measurements unless given). When the app is served, its
+    lifespan reopens every running session's relay and guest watch
+    (:func:`reopen_sessions`) and samples the host for the capacity rule."""
     from tools.fleet.hostsvc import events as host_events
     from tools.fleet.hostsvc import guest_link, relay as host_relay, start_sequence
 
-    service = SessionService(life, host_machine_pub=host_machine_pub, state_dir=state_dir)
+    from tools.fleet.hostsvc import capacity as host_capacity
+
+    if capacity is None:
+        capacity = host_capacity.Capacity(
+            host_capacity.Measures(life.run, cgroup_parent=life.cgroup_parent),
+            state_dir=os.path.join(state_dir, "capacity"))
+    service = SessionService(life, host_machine_pub=host_machine_pub, state_dir=state_dir,
+                             capacity=capacity)
     hub = host_events.EventHub(service)
     starts: list = []
 
@@ -433,6 +475,21 @@ def build(life, *, host_machine_pub: str, connector, state_dir: str = STATE_DIR,
     app.state.service, app.state.guests, app.state.hub = service, guests, hub
     app.state.relay = relay
     return app
+
+
+async def _sample_forever(service) -> None:
+    """The capacity rule's samples (capacity.Capacity.sample), every
+    SAMPLE_INTERVAL_S while the app is served."""
+    import asyncio
+
+    from tools.fleet.hostsvc import capacity as host_capacity
+
+    while True:
+        try:
+            await asyncio.to_thread(service.capacity.sample, service.running_vms())
+        except Exception:
+            logger.warning("hostsvc capacity sample failed", exc_info=True)
+        await asyncio.sleep(host_capacity.SAMPLE_INTERVAL_S)
 
 
 async def reopen_sessions(app) -> list[str]:
@@ -539,9 +596,22 @@ def make_app(service: SessionService, guests=None, hub=None, relay=None) -> Star
     async def lifespan(app):
         if relay is not None and guests is not None:
             await reopen_sessions(app)
-        yield
+        sampler = None
+        if service.capacity is not None:
+            sampler = asyncio.get_running_loop().create_task(_sample_forever(service))
+        try:
+            yield
+        finally:
+            if sampler is not None:
+                sampler.cancel()
+
+    @remote_api.remote("fleet")
+    async def machine_status(request: Request):
+        workspace = request.query_params.get("workspace") or None
+        return JSONResponse(await asyncio.to_thread(service.status, workspace))
 
     return Starlette(lifespan=lifespan, routes=[
+        Route("/api/machine/status", machine_status, methods=["GET"]),
         Route("/api/session/create", create, methods=["POST"]),
         Route("/api/terminal/{session}/kill", kill, methods=["POST"]),
         Route("/api/session/{session}/vm", vm, methods=["GET"]),

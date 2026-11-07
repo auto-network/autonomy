@@ -23,7 +23,7 @@ import pytest
 from tools.dashboard import microvm_launch, remote_api
 from tools.fleet.hostsvc import guest_link, session_api
 from tools.fleet.hostsvc.tests.test_session_api import (  # noqa: F401 - fixture
-    BUNDLE, HOME, HOST, SESSION, FakeLife, _grant, _launch, keys,
+    BUNDLE, HOME, HOST, SESSION, AdmitAll, FakeLife, _grant, _launch, keys,
 )
 
 REPO = Path(__file__).resolve().parents[4]
@@ -384,7 +384,7 @@ def test_the_host_drives_the_start_sequence_on_the_guests_hello(keys, guest, tmp
                                "env": {"GRAPH_API": "http://127.0.0.1:8080"}}}
     tar = _bundle_tar({".autonomy/launch.json": json.dumps(launch_json).encode(),
                        "home/agent/.claude/CLAUDE.md": b"# primer\n"})
-    app = session_api.build(FakeLife(), host_machine_pub=HOST,
+    app = session_api.build(FakeLife(), host_machine_pub=HOST, capacity=AdmitAll(),
                             connector=guest_link.UnixDirConnector({SESSION: guest["vsock"]}),
                             state_dir=str(tmp_path / "state"),
                             guest_bundle=str(output / ".uploads" / "launch-bundle.tar"))
@@ -455,7 +455,7 @@ def test_a_setup_that_fails_never_starts_the_harness(keys, guest, tmp_path):
                    "setup": {"argv": ["sh", "-c", "echo apt-get broke; exit 3"], "env": {}},
                    "harness": {"argv": ["sh", "-c", "echo SHOULD-NOT-RUN; exec sh"], "env": {}}}
     tar = _bundle_tar({".autonomy/launch.json": json.dumps(launch_json).encode()})
-    app = session_api.build(FakeLife(), host_machine_pub=HOST,
+    app = session_api.build(FakeLife(), host_machine_pub=HOST, capacity=AdmitAll(),
                             connector=guest_link.UnixDirConnector({SESSION: guest["vsock"]}),
                             state_dir=str(tmp_path / "state"),
                             guest_bundle=str(output / ".uploads" / "launch-bundle.tar"))

@@ -57,6 +57,19 @@ class FakeLife:
         return [{**v, "running": True} for v in self.vms.values()]
 
 
+class AdmitAll:
+    """A capacity rule that admits every create (capacity has its own tests)."""
+
+    def check(self, workspace):
+        return None
+
+    def sample(self, vms):
+        pass
+
+    def firecracker_status(self, vms, workspace=None):
+        return {"machine_types": [], "admits": [], "usage": {"vms": vms}}
+
+
 @pytest.fixture
 def keys():
     persona, serving = KeyPair.generate(), KeyPair.generate()
