@@ -596,6 +596,8 @@ async def _group_deposit(frozen: dict, body) -> JSONResponse:
     from tools.dashboard import vault_seal_central
     from tools.network.ledger import Event, LedgerError
 
+    if frozen["op"] == "delete":
+        return await _group_delete(frozen, body)
     if body == {}:
         try:
             genesis_id = vault_seal_central.organization_fold(frozen["org"]).genesis_id
@@ -635,6 +637,36 @@ async def _group_deposit(frozen: dict, body) -> JSONResponse:
 
 _NO_PRIVATE_VIEW = ("this dashboard holds no private view of the organization; "
                     "unlock it and try again")
+
+
+async def _group_delete(frozen: dict, body) -> JSONResponse:
+    """The operator's half of a whole-group delete (auto-2y17c;
+    graph://912cc9da-fb3 §2(h) step 5). ``{}`` returns what is deleted;
+    ``{"confirm": <group id>}`` deletes every row of the group from this
+    dashboard, which must hold it as a current manager or member. The
+    operator's click on this operator-only route is the authority: nothing
+    is signed (operator 2026-11-07). The browser then records the Grant with
+    ``{"deleted": n}``."""
+    from tools.dashboard.unlock_routes import _agent_delegate
+
+    if body == {}:
+        return JSONResponse({"confirm_delete": frozen}, status_code=202)
+    if not isinstance(body, dict) or set(body) != {"confirm"} \
+            or body["confirm"] != frozen["group_id"]:
+        return JSONResponse({"error": "a delete is confirmed with exactly the frozen group id"},
+                            status_code=400)
+    view = settings_ops.private_view(frozen["org"])
+    if view is None:
+        return JSONResponse({"error": _NO_PRIVATE_VIEW}, status_code=409)
+    author = _agent_delegate(frozen["org"])
+    if author is None:
+        return JSONResponse({"error": "this dashboard holds no storage delegate for the "
+                                      "organization; unlock it and try again"}, status_code=423)
+    try:
+        deleted = await asyncio.to_thread(view.delete_group, frozen["group_id"], author)
+    except PermissionError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=403)
+    return JSONResponse({"op": "delete", "deleted": deleted}, status_code=201)
 
 
 def _seal_private_group_event(frozen: dict, event):
@@ -679,8 +711,6 @@ def _seal_private_group_event(frozen: dict, event):
 def _rewrite_in_background(view, group_id, author) -> None:
     """Run :meth:`PrivateView.rewrite_group` (or, without a group, the
     rewrite of every stale group at refresh) on a worker thread."""
-    import threading
-
     from tools.dashboard.unlock_routes import _VAULT_CACHE
 
     cache = _VAULT_CACHE.get("cache")
@@ -695,6 +725,13 @@ def _rewrite_in_background(view, group_id, author) -> None:
                 view.refresh(cache, author)
         except Exception:  # noqa: BLE001 - the next refresh retries the rewrite
             logger.warning("private group rewrite failed", exc_info=True)
+
+    _start_rewrite(run)
+
+
+def _start_rewrite(run) -> None:
+    """Run *run* after the response, on a worker thread (tests run it inline)."""
+    import threading
 
     threading.Thread(target=run, name="private-group-rewrite", daemon=True).start()
 

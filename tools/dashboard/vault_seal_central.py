@@ -120,7 +120,7 @@ _PERSONA_RE = re.compile(r"^[0-9a-f]{64}$")
 _EVENT_ID_RE = re.compile(r"^[0-9a-f]{64}$")
 #: A secret-group event (graph://52d41773-fb9 §7.2 flow 9): the operator
 #: signs it in the same dialog after a root unlock.
-GROUP_OPS = ("charter", "add", "remove")
+GROUP_OPS = ("charter", "add", "remove", "delete")
 
 
 def _clean_text(value: Any, *, label: str, maximum: int) -> str:
@@ -278,6 +278,7 @@ TITLES = {
     "charter": "Create a new private group",
     "add": "Add a new member to a group",
     "remove": "Remove a member from a group",
+    "delete": "Delete a private group",
 }
 
 
@@ -600,7 +601,8 @@ def _group_review(org: str, state, personas) -> dict[str, Any]:
 
 def _plan_group(context: ApprovalPlanningContext, body: Mapping[str, Any]) -> ApprovalRequestPlan:
     """A charter, add or remove for the requester's organization, frozen
-    for the operator to sign in the browser (flow 9)."""
+    for the operator to sign in the browser (flow 9), or a whole-group
+    delete, frozen for the operator to approve with a click."""
     from tools.network.storagekit import groups
     from tools.network.storagekit.errors import StorageError
 
@@ -611,7 +613,7 @@ def _plan_group(context: ApprovalPlanningContext, body: Mapping[str, Any]) -> Ap
             "a vault_seal group request carries only group, from an organization")
     op = group.get("op")
     if op not in GROUP_OPS:
-        raise ApprovalRequestRefused("vault_seal group op must be charter, add or remove")
+        raise ApprovalRequestRefused("vault_seal group op must be charter, add, remove or delete")
     if op == "charter":
         if set(group) - {"op", "name", "description", "admins", "members"}:
             raise ApprovalRequestRefused("a charter carries name, description, admins and members")
@@ -629,6 +631,19 @@ def _plan_group(context: ApprovalPlanningContext, body: Mapping[str, Any]) -> Ap
                   "visibility": "private"}
         state = _requester_fold(org, context)
         shown = dict(frozen)
+    elif op == "delete":
+        if set(group) != {"op", "group"} or not isinstance(group.get("group"), str):
+            raise ApprovalRequestRefused("a delete carries only the group")
+        state = _requester_fold(org, context)
+        try:
+            group_id = groups.resolve_group(state, group["group"])
+        except StorageError as exc:
+            raise ApprovalRequestRefused(str(exc)) from exc
+        charter = state.groups[group_id].charter
+        frozen = {"op": op, "org": org, "group_id": group_id, "name": charter.name,
+                  "visibility": charter.visibility}
+        shown = {**frozen, "admins": list(charter.admins),
+                 "members": sorted(state.group_members(group_id))}
     else:
         if set(group) != {"op", "group", "subject"} or not isinstance(group.get("group"), str):
             raise ApprovalRequestRefused("an add or remove carries group and subject")
@@ -651,10 +666,14 @@ def _plan_group(context: ApprovalPlanningContext, body: Mapping[str, Any]) -> Ap
     label = (operator_display_name() if session is None
              else context.requester_ref.get("label") or session)
     return ApprovalRequestPlan(
-        subject_ref=f"vault-group:{op}/{frozen.get('group_id') or name}",
+        subject_ref=f"vault-group:{op}/{frozen.get('group_id') or frozen['name']}",
         safe_review={"title": TITLES[op], "detail": frozen.get("description", ""),
                      "requester_label": label, "approval_id": context.approval_id,
-                     "name": name, "sign_only": True, "group": shown,
+                     "name": frozen["name"], "group": shown,
+                     # A charter, add or remove is signed by the persona; a
+                     # delete signs nothing and is approved with a click
+                     # (operator 2026-11-07).
+                     **({} if op == "delete" else {"sign_only": True}),
                      **_group_review(org, state, {*shown["admins"], *shown["members"],
                                                   *filter(None, [shown.get("subject")])})},
         request={"group": dict(group)},
@@ -693,6 +712,14 @@ def event_matches_group(event, frozen: Mapping[str, Any]) -> bool:
                 and list(record.initial_members) == frozen["members"])
     return (record.charter_id == frozen["group_id"] and record.op == frozen["op"]
             and record.subject == frozen["subject"])
+
+
+def _group_in_view(frozen: Mapping[str, Any]) -> bool:
+    """Whether the frozen group still folds in this member's private view."""
+    from tools.vault.private_domain import private_groups
+
+    view = settings_ops.private_view(frozen["org"])
+    return view is not None and frozen["group_id"] in private_groups(view.seams()[0])
 
 
 def _group_event_in_ledger(event_id: str, frozen: Mapping[str, Any]) -> bool:
@@ -775,6 +802,14 @@ def _validate_decision(
             raise ValueError("a declined vault_seal carries no decision payload")
         return {}
     frozen = frozen_group(request_payload)
+    if frozen is not None and frozen["op"] == "delete":
+        deleted = decision.get("deleted") if isinstance(decision, Mapping) else None
+        if (set(decision or {}) != {"deleted"} or isinstance(deleted, bool)
+                or not isinstance(deleted, int) or deleted < 0):
+            raise ValueError("a vault_seal group delete carries only the rows deleted")
+        if _group_in_view(frozen):
+            raise ValueError("the group is still in this dashboard's view: nothing was deleted")
+        return {"op": "delete", "deleted": deleted}
     if frozen is not None:
         event_id = decision.get("event_id") if isinstance(decision, Mapping) else None
         if (set(decision or {}) != {"event_id"} or not isinstance(event_id, str)
@@ -831,6 +866,9 @@ def project_result(status: ApprovalStatus) -> Mapping[str, Any] | None:
     if resolution is None or resolution.payload.get("outcome") != "granted":
         return None
     decision = resolution.payload.get("decision")
+    if isinstance(decision, Mapping) and decision.get("op") == "delete":
+        return {"approved": True, "execution": {
+            "ok": True, "op": "delete", "deleted": decision.get("deleted")}}
     if isinstance(decision, Mapping) and decision.get("event_id"):
         return {"approved": True, "execution": {
             "ok": True, "op": decision.get("op"), "event_id": decision["event_id"]}}

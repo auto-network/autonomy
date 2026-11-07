@@ -291,6 +291,7 @@ class PrivateView:
         # removal's rewrite re-seals a live value from the view, not the pool
         # (graph://cf0d6b23-7ee R13).
         self._content_seen: dict = {}   # pool row key -> (object_id, revision_id)
+        self._event_rows: dict = {}     # event id -> pool row keys carrying it
 
     def add_kem_keys(self, kem_keys: dict) -> None:
         for kem_key_id, private in kem_keys.items():
@@ -323,6 +324,14 @@ class PrivateView:
         present = {key for key, _sealed in rows}
         for key in [k for k in self._content_rows if k not in present]:
             del self._content_rows[key]
+        # A private event none of whose rows remains (its group deleted,
+        # graph://912cc9da-fb3 §2(h) step 5) no longer folds here. A rewrite
+        # keeps every event: its copy is another row of the same event.
+        for eid in [e for e, keys in self._event_rows.items() if not keys & present]:
+            del self._event_rows[eid]
+            self.events.pop(eid, None)
+        for key in [k for k in self._class_rows if k not in present]:
+            del self._class_rows[key]
         opened = {}
         for reader in self.readers.values():
             for item in reader.ingest(rows):
@@ -330,7 +339,7 @@ class PrivateView:
         for item in opened.values():
             self._row_epochs.setdefault(item.row_key, item.epoch_id)
             if item.kind == pe.LOG_EVENT:
-                self._open_event(item.body)
+                self._open_event(item.row_key, item.body)
             elif item.kind == pe.KEY_CONTROL:
                 self._key_control_waiting[item.row_key] = item.body
             elif item.kind == pe.CONTENT_OBJECT:
@@ -347,13 +356,14 @@ class PrivateView:
         if cache is not None:
             self.delete_superseded(cache)
 
-    def _open_event(self, body: bytes) -> None:
+    def _open_event(self, row_key: str, body: bytes) -> None:
         try:
             event = Event.from_json(body)
         except Exception:  # noqa: BLE001 — a body that is not an event is not one
             return
         if event.type in PRIVATE_EVENT_TYPES:
             self.events[event.event_id] = event
+            self._event_rows.setdefault(event.event_id, set()).add(row_key)
 
     def _open_content(self, row_key: str, body: bytes) -> None:
         try:
@@ -418,11 +428,11 @@ class PrivateView:
 
     # -- the augmented fold ------------------------------------------------------
 
-    def _foldable_events(self, public, extra=()) -> list:
+    def _foldable_events(self, public, extra=(), events=None) -> list:
         """The private events whose parents are all present, transitively: an
         event citing a head this replica has not received waits."""
         known = set(public.all_ids())
-        pending = [*self.events.values(), *extra]
+        pending = [*(self.events.values() if events is None else events), *extra]
         ready = []
         while True:
             now = [e for e in pending if all(p in known for p in e.parents)]
@@ -464,6 +474,20 @@ class PrivateView:
     def seams(self, extra=()) -> tuple:
         """``(frontier, fold_at, ancestry)`` over the augmented ledger."""
         return ledger_seams(self.ledger(extra))
+
+    def ledger_for(self, group_id: str, extra=()):
+        """The organization's public ledger and *group_id*'s own private
+        events only: what a write for that group cites. Never another
+        group's events, which a member of only this group does not have and
+        whose deletion would strand what cited them (auto-2y17c)."""
+        public = self._public()
+        mine = [e for e in self.events.values() if event_group_id(e) == group_id]
+        return augmented_ledger(public, self._foldable_events(public, extra, events=mine))
+
+    def seams_for(self, group_id: str, extra=()) -> tuple:
+        """``(frontier, fold_at, ancestry)`` scoped to *group_id*
+        (:meth:`ledger_for`): every head a write for the group cites."""
+        return ledger_seams(self.ledger_for(group_id, extra))
 
     def recover(self, cache) -> int:
         """Load the generation keys this member's grants in the pool open into
@@ -566,7 +590,8 @@ class PrivateView:
         pool, under the epoch of the roster the event itself produces: a
         charter's first epoch is minted for its own roster."""
         group_id = event_group_id(event)
-        self.emit(group_id, [(pe.LOG_EVENT, event.to_json())], author, self.seams([event]))
+        self.emit(group_id, [(pe.LOG_EVENT, event.to_json())], author,
+                  self.seams_for(group_id, [event]))
         self.refresh()
 
     def content_entry(self, group_id: str, digest: str, signer: str, author,
@@ -618,7 +643,7 @@ class PrivateView:
             # still open older secured values).
             self.content_entry(class_id, row_digest(record, signature), record["signing_key"],
                                author, row_digest(record, signature)),
-        ], author, self.seams())
+        ], author, self.seams_for(class_id))
         self.refresh()
         return epoch_id
 
@@ -630,10 +655,11 @@ class PrivateView:
         from tools.vault.key_sealer import member_credentials
 
         self.refresh()
-        seams = self.seams()
-        frontier, fold_at, ancestry = seams
         persisted = 0
-        for group_id in private_groups(frontier):
+        for group_id in private_groups(self.seams()[0]):
+            # Each group's grants cite that group's frontier only.
+            seams = self.seams_for(group_id)
+            frontier, fold_at, ancestry = seams
             audience = group_audience(frontier, group_id)
             if resolve_member_key(frontier, grantor.public_hex, audience.members) is None:
                 continue
@@ -911,7 +937,7 @@ class PrivateView:
         of rows deleted; 0 when nothing was stale."""
         if not self._stale_rows(group_id):
             return 0
-        seams = self.seams()
+        seams = self.seams_for(group_id)
         epoch_id, roster_key = self.epoch_for_write(group_id, seams, author)
         statements, _keys, opened = self._group_epochs(group_id)
         present = {(item.kind, item.body) for item in opened.values() if item.epoch_id == epoch_id}
@@ -938,6 +964,39 @@ class PrivateView:
         deleted = private_pool.delete_rows(
             self.org, [(row_key, keys[eid]) for row_key, eid in stale.items()],
             genesis_id=frontier.genesis_id)
+        self.refresh()
+        return deleted
+
+    @_locked
+    def delete_group(self, group_id: str, author) -> int:
+        """Delete private group *group_id* (registry ``group.delete``;
+        graph://912cc9da-fb3 §2(h) step 5): every pool row of it, under every
+        epoch this view holds a key of, grants, decoys, bridges, log events,
+        key control, class generations and content alike, each with its own
+        lock, in one transaction. Nothing of the group remains to fold, here
+        or on any replica the deletions reach. Refused (PermissionError)
+        unless *author*, this dashboard's storage delegate, resolves to a
+        current manager or member of the group (any of them may: operator
+        2026-11-06, OQ6 = (a)). Returns how many rows were deleted."""
+        from tools.network.storagekit.acceptance import resolve_member_key
+
+        frontier = self.seams()[0]
+        if group_id not in private_groups(frontier):
+            raise PermissionError("this dashboard's view holds no such private group")
+        if resolve_member_key(frontier, author.public_hex,
+                              _roster_personas(frontier, group_id)) is None:
+            raise PermissionError("only a current manager or member deletes a private group")
+        _statements, keys, _opened = self._group_epochs(group_id)
+        roots = {eid: private_pool.deletion_root(k) for eid, k in keys.items()}
+        with closing(sqlite3.connect(vault_db_path_for(self.org))) as conn:
+            locks = private_pool.locks(conn)
+        doomed = []
+        for row_key, lock in locks.items():
+            for eid, root in roots.items():
+                if private_pool.lock_under_root(root, row_key) == lock:
+                    doomed.append((row_key, keys[eid]))
+                    break
+        deleted = private_pool.delete_rows(self.org, doomed, genesis_id=frontier.genesis_id)
         self.refresh()
         return deleted
 

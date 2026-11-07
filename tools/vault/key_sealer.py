@@ -426,7 +426,8 @@ class PrivateWriter:
             raise VaultSealerNotReady(
                 "this process holds no agent delegate to author the seal; unlock this node"
             )
-        seams = view.seams()
+        # A write cites only this group's frontier (auto-2y17c).
+        seams = view.seams_for(group_id)
         frontier, fold_at, ancestry = seams
         audience = group_audience(frontier, group_id)
         key_control = view.key_control
@@ -503,7 +504,7 @@ class PrivateWriter:
         from tools.vault.storage_object import secured_inner_body
 
         view = self._require_view(org, group_id)
-        seams = view.seams()
+        seams = view.seams_for(group_id)
         frontier, fold_at, ancestry = seams
         self._refuse(frontier, org, group_id, set_id, schema_revision, key, signing_key)
         setting_id, object_id, revision_id = self._ids(view, group_id, set_id, key)

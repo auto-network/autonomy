@@ -322,12 +322,14 @@ class LifecycleOrg(World):
         self.sync()
         return delegate
 
-    def charter_private(self, author, name, members):
+    def charter_private(self, author, name, members, *, hlc=_HLC0):
         """*author* (acting) charters a PRIVATE group: the signed charter is
         sealed into the envelope pool from the author's dashboard, as the
-        Central ceremony will (B6). Returns the charter."""
+        Central ceremony will (B6). Returns the charter. The group id derives
+        from the charter, so a second charter of one name needs its own *hlc*
+        (the browser's is its clock)."""
         charter = _groups.create_charter(author, name, [author.public_hex],
-                                         [m.public_hex for m in members], _HLC0)
+                                         [m.public_hex for m in members], hlc)
         self._emit_private(author, charter)
         return charter
 
@@ -345,10 +347,10 @@ class LifecycleOrg(World):
         from tools.network.ledger.hlc import HLC
 
         self.view.refresh()
-        events = self.view.events.values()
-        cited = {p for e in events for p in e.parents}
-        group_heads = {e.event_id for e in events if e.event_id not in cited}
-        parents = set(self.sim.ledger.heads()) | group_heads
+        # What the dashboard's sign step hands out (PrivateView.event_parents):
+        # the organization's heads, plus the group's own for an add or remove.
+        group_id = getattr(record, "charter_id", None) if getattr(record, "op", None) else None
+        parents = set(self.view.event_parents(group_id))
         # Past every parent's HLC, as a ledger event must be (content entries
         # carry their writer's clock).
         newest = max((self.view.events[p].hlc if p in self.view.events

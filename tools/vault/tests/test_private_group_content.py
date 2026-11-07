@@ -154,16 +154,20 @@ def test_a_departed_signers_earlier_row_stays_valid_on_a_fresh_reader(org):
 
 def test_a_removed_members_write_beside_its_removal_is_refused(org):
     """B, removed from the group but still in the organization, writes through
-    its own dashboard, whose view never opens its removal: its entries cite
-    the heads before the removal, beside it. No reader counts them."""
+    its own dashboard, whose view never opens its removal. The removal's
+    rewrite deleted every row B's keys open, so B's dashboard no longer holds
+    the group and its writes are refused; no reader counts anything of B."""
+    from tools.vault.key_sealer import VaultSealerNotReady
+
     a, b, c, charter = _pair(org)
     org.act_as(b)
     org.write_audited("k", "v1", group=charter.group_id)
     _removal(org, charter, a, b)
 
     org.act_as(b, unlock=False)          # B's running dashboard, stale
-    org.write_audited("k", "evil", group=charter.group_id)
-    org.write_audited("fresh", "evil", group=charter.group_id)
+    for key in ("k", "fresh"):
+        with pytest.raises(VaultSealerNotReady):
+            org.write_audited(key, "evil", group=charter.group_id)
 
     assert org.reads_group(a, "k") == "v1"
     assert org.reads_group(a, "fresh") is None
@@ -201,7 +205,11 @@ def test_a_removed_members_write_citing_its_removal_is_refused(org):
 
     b_view.content_entry = citing_removal
     try:
-        org.write_audited("cites", "evil", group=charter.group_id)
+        # The removal's rewrite already took the group from B's dashboard.
+        from tools.vault.key_sealer import VaultSealerNotReady
+
+        with pytest.raises(VaultSealerNotReady):
+            org.write_audited("cites", "evil", group=charter.group_id)
     finally:
         del b_view.content_entry
     assert org.reads_group(a, "cites") is None

@@ -85,10 +85,11 @@ class _Org:
         pool: parents are the organization heads and the group's heads."""
         view = self.views[name]
         view.refresh()
-        cited = {p for e in view.events.values() for p in e.parents}
-        group_heads = {eid for eid in view.events if eid not in cited}
+        # The dashboard's sign step: the organization's heads, plus the
+        # group's own for an add or remove (PrivateView.event_parents).
+        group_id = getattr(record, "charter_id", None) if getattr(record, "op", None) else None
         event = make_event(self.p[name], ledger_payload(record),
-                           set(self.world.sim.ledger.heads()) | group_heads,
+                           set(view.event_parents(group_id)) | set(self.world.sim.ledger.heads()),
                            HLC(self.world.sim.next_ts()))
         view.emit_event(event, self.p[name])
         return event

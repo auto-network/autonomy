@@ -45,6 +45,13 @@ VECTOR = _REPO / "tools/dashboard/static/js/ceremony/node/group-event-vector.mjs
 needs_node = pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
 
 
+@pytest.fixture(autouse=True)
+def _inline_rewrite(monkeypatch):
+    """A removal's rewrite runs after the route returns, on a worker thread;
+    here it runs inline, so it cannot outlive its test."""
+    monkeypatch.setattr(vault_routes, "_start_rewrite", lambda run: run())
+
+
 @pytest.fixture
 def org(tmp_path, monkeypatch):
     from tools.graph.db import GraphDB
@@ -446,7 +453,9 @@ def test_a_removed_members_far_future_generation_is_never_current(org):
     assert status == 202, prepared
     status, stored = _generation_route(org, {"setting_id": prepared["setting_id"],
                                              "signature": sign_record(b, prepared["sign"])})
-    assert status == 201, stored
+    # The removal's rewrite deleted every row B's keys open, so B's dashboard
+    # no longer holds the group: its generation is refused at the store.
+    assert status == 409, stored
 
     _as(org, a)
     current = layer.current_class(ORG, gid, view=org.view).generations[-1]

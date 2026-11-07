@@ -536,9 +536,12 @@ def cmd_vault_share(args) -> None:
 
 
 def cmd_vault_group(args) -> None:
-    """Charter a secret group, or add or remove a member (auto-bwfsh). The
-    event is signed by the operator's persona in Central after a root unlock;
-    the organization's ledger decides whether the signer may make it."""
+    """Charter a secret group, add or remove a member (auto-bwfsh), or delete
+    a whole private group (auto-2y17c). A charter, add or remove is signed
+    by the operator's persona in Central after a root unlock, and the
+    organization's ledger decides whether the signer may make it; a delete
+    is approved in Central and run by the operator's dashboard, which must
+    hold the group as a current manager or member."""
     if args.org is None:
         print("Error: a secret group belongs to an organization; pass --org",
               file=sys.stderr)
@@ -546,6 +549,8 @@ def cmd_vault_group(args) -> None:
     if args.group_subcmd == "create":
         group = {"op": "charter", "name": args.name, "description": args.description or "",
                  "admins": list(args.admin), "members": list(args.member or [])}
+    elif args.group_subcmd == "delete":
+        group = {"op": "delete", "group": args.group}
     else:
         group = {"op": args.group_subcmd, "group": args.group, "subject": args.persona}
     client = get_client()
@@ -554,6 +559,12 @@ def cmd_vault_group(args) -> None:
     except Exception as exc:  # the server's message is the useful part
         print(f"Error: {exc}", file=sys.stderr)
         sys.exit(1)
+    if group["op"] == "delete":
+        print(f"⧖ Deleting secret group {args.group} awaits your approval — approval "
+              f"{receipt['approval_id']}.\n"
+              "  Approve it in Central; every row of the group is deleted, and this "
+              "session is notified when it is decided.")
+        return
     print(
         f"⧖ Secret group {group['op']} awaits your signature — approval "
         f"{receipt['approval_id']}.\n"
@@ -650,7 +661,8 @@ def attach_vault_subparser(sub) -> None:
 
     p_group = vault_sub.add_parser(
         "group",
-        help="Secret groups: charter one, add or remove a member (signed in Central)",
+        help="Secret groups: charter one, add or remove a member (signed in Central), "
+             "or delete one (approved in Central)",
     )
     group_sub = p_group.add_subparsers(dest="group_subcmd", required=True)
     p_create = group_sub.add_parser("create", help="Charter a secret group")
@@ -665,7 +677,9 @@ def attach_vault_subparser(sub) -> None:
         p_op = group_sub.add_parser(op, help=f"{op.capitalize()} a member")
         p_op.add_argument("group", help="the group's name or id")
         p_op.add_argument("persona", help="the member's persona key")
-    for p_g in (p_create, *(group_sub.choices[o] for o in ("add", "remove"))):
+    p_delete = group_sub.add_parser("delete", help="Delete a whole private group (approved in Central)")
+    p_delete.add_argument("group", help="the group's name or id")
+    for p_g in (p_create, *(group_sub.choices[o] for o in ("add", "remove", "delete"))):
         p_g.add_argument("--org", dest="org", nargs="?", const=_ORG_SENTINEL, default=None,
                          metavar="SLUG", help="the organization (this session's, or a slug)")
         p_g.set_defaults(func=cmd_vault_group)
