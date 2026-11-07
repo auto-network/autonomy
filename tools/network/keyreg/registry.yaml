@@ -1055,7 +1055,7 @@ keys:
         removed member of the epoch can delete its rows there.
       bound: One epoch of one private group.
     code:
-      - tools/network/storagekit/private_pool.py:_deletion_key
+      - tools/network/storagekit/private_pool.py:deletion_root
     crib: ["§3", "§7"]
     proofs:
       - {framework: tamarin, theory: VaultPrivateRowDeletion, lemma: roster_key_one_way}
@@ -1091,7 +1091,7 @@ keys:
       revoke: None; the row's deletion ends its use.
       bound: One pool row.
     code:
-      - tools/network/storagekit/private_pool.py:_deletion_key
+      - tools/network/storagekit/private_pool.py:_root_key
     crib: ["§3", "§7"]
     proofs:
       - {framework: tamarin, theory: VaultPrivateRowDeletion, lemma: deletion_authentic}
@@ -1623,10 +1623,19 @@ mutations:
       - The group is chartered in the entry's causal ancestry.
       - The row's signer (payload.signer) and the entry's author both resolve, through the delegation edges at the entry's ancestry, to the same current member of the group there.
     effects:
-      writes: [private group log event group.content naming one row (content or secured-layer generation) by its digest and signer, sealed into the envelope pool; never the organization ledger]
+      writes: [private group log event group.content naming one row (content or secured-layer generation) by its digest and signer, and the slot it writes (object), sealed into the envelope pool; never the organization ledger]
     refusals: [group-unknown-charter, group-content-not-member]
     crib: ["§7", "§16"]
     notes: >-
+      Payload {group_id, digest, signer, object}, every field required, no
+      compatibility (auto-owoib). object names the slot: a content row's
+      header object id, random at a name's first write and reused by every
+      later write of it, never object_id_for(G, set_id, key), which would let
+      a manager who is not a member test a guessed name (a manager learns
+      only which rows are revisions of one secret, graph://912cc9da-fb3 D4);
+      a class generation names its own digest, so it is its own slot and is
+      never superseded. A content row counts only when its header object id
+      is its entry's object.
       A row of a private group counts only through its entry (auto-9wy3r.1).
       An entry stops counting when a removal of its member from the group (a
       group.remove) or from the organization (a revoke) is concurrent with
@@ -1635,12 +1644,14 @@ mutations:
       from stays valid with nothing rewritten. The causally newest counted
       revision of a name wins, and the current secured-layer generation of a
       private group is the causal maximum of its counted generations; no
-      timestamp decides either. Designed (graph://cf0d6b23-7ee): a superseded
-      row is deleted at once by its superseding writer and its entry stays as
-      a deletion marker, so the winner is chosen over entries (markers
-      included), by causal height then lowest event id, and a row is deleted
-      only by a machine that stores a row of an entry superseding it
-      (TLA+ PrivateSlotSync).
+      timestamp decides either. A superseded row is deleted at once by its
+      superseding writer (PrivateView.delete_superseded) and its entry stays
+      as a deletion marker; the winner is chosen over entries (markers
+      included), by causal height then lowest event id (entry_rank), a slot
+      whose winning entry's row has not arrived is pending, never an older
+      row, concurrent first writes of one name are merged by the same order,
+      and a row is deleted only by a machine that stores a row of an entry
+      outranking it (graph://cf0d6b23-7ee; TLA+ PrivateSlotSync).
 
   vault.mint_secured_layer:
     status: designed
@@ -1755,8 +1766,7 @@ mutations:
       tombstone a machine verified is refused (TLA+ PrivateSlotSync).
 
   group.rewrite:
-    status: designed
-    source: {kind: module-op, file: tools/network/storagekit/tamarin/VaultPrivateGroupRewrite.spthy, symbol: Rewrite_Row}
+    source: {kind: module-op, file: tools/vault/private_domain.py, symbol: rewrite_group}
     authority: [private_group_roster_key, pool_row_deletion_signing_key]
     preconditions:
       - A row of the group lies under a stale epoch - one whose recipients include someone who is no longer a manager or member of the group, whether removed from the group or from the organization.

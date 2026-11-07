@@ -71,7 +71,7 @@ def test_a_private_groups_content_entry_is_refused(tmp_path):
     store.append(sim.genesis)
     author = KeyPair.generate()
     rows = _event_rows(store)
-    event = make_event(author, content_entry_payload("ab" * 32, "cd" * 32, author.public_hex),
+    event = make_event(author, content_entry_payload("ab" * 32, "cd" * 32, author.public_hex, "ef" * 32),
                        list(store.heads()), HLC(sim.next_ts()))
     with pytest.raises(SchemaError):
         store.append(event)

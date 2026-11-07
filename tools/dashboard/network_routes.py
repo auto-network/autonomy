@@ -1583,6 +1583,20 @@ async def post_ledger_invite(request: Request) -> JSONResponse:
     return JSONResponse({"ok": True, "invite_id": invite_id})
 
 
+def _rewrite_private_groups(org: str) -> None:
+    """After an organization revoke: rewrite, on a worker thread, every
+    private group of this dashboard's view with a row under an epoch whose
+    recipients include someone no longer in it (graph://cf0d6b23-7ee)."""
+    from tools.dashboard.unlock_routes import _agent_delegate
+    from tools.dashboard.vault_routes import _rewrite_in_background
+    from tools.graph import settings_ops
+
+    view = settings_ops.private_view(org)
+    author = _agent_delegate(org) if view is not None else None
+    if view is not None and author is not None:
+        _rewrite_in_background(view, None, author)
+
+
 async def post_ledger_revoke(request: Request) -> JSONResponse:
     """Append one client-signed revoke that deactivates an invitation or
     removes a member.
@@ -1713,6 +1727,10 @@ async def post_ledger_revoke(request: Request) -> JSONResponse:
     if isinstance(outcome, JSONResponse):
         return outcome
     revoke_id = outcome
+    # Removing someone from the organization rewrites every private group
+    # they were in (operator 2026-11-05, OQ3 = (b)): a deletion signed with
+    # their old lock is valid from any source.
+    _rewrite_private_groups(requested_org)
     from tools.dashboard import membership_checkpoint as cp
     checkpoint = await asyncio.to_thread(cp.publish_after_membership_change, requested_org)
     return JSONResponse({"ok": True, "revoke_id": revoke_id, "checkpoint": checkpoint})

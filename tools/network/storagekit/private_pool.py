@@ -52,15 +52,28 @@ def _hkdf(ikm: bytes, *, salt: bytes, info: bytes) -> bytes:
     return HKDF(algorithm=hashes.SHA256(), length=32, salt=salt, info=info).derive(ikm)
 
 
-def _deletion_key(roster_key: bytes, key: str) -> KeyPair:
-    """The row's deletion keypair (registry ``pool_row_deletion_signing_key``):
-    seed_s = HKDF(D_e, salt=s, info="row"), D_e = HKDF(R_e, salt="",
-    info=DELETE_PURPOSE). Derived when needed and never stored."""
+def deletion_root(roster_key: bytes) -> bytes:
+    """An epoch's deletion root D_e = HKDF(R_e, salt="", info=DELETE_PURPOSE)
+    (registry ``private_delete_root``). Derived when needed, never stored."""
     if not isinstance(roster_key, (bytes, bytearray)) or len(roster_key) != 32:
         raise ValueError("a deletion lock needs the epoch's 32-byte roster key")
-    root = _hkdf(bytes(roster_key), salt=b"", info=DELETE_PURPOSE.encode("ascii"))
+    return _hkdf(bytes(roster_key), salt=b"", info=DELETE_PURPOSE.encode("ascii"))
+
+
+def lock_under_root(root: bytes, key: str) -> str:
+    """The lock row *key* stores under the epoch whose deletion root is *root*."""
+    return _root_key(root, key).public_hex
+
+
+def _root_key(root: bytes, key: str) -> KeyPair:
     seed = _hkdf(root, salt=bytes.fromhex(key), info=b"row")
     return KeyPair.from_private_hex(seed.hex())
+
+
+def _deletion_key(roster_key: bytes, key: str) -> KeyPair:
+    """The row's deletion keypair (registry ``pool_row_deletion_signing_key``):
+    seed_s = HKDF(D_e, salt=s, info="row"). Derived when needed and never stored."""
+    return _root_key(deletion_root(roster_key), key)
 
 
 def deletion_lock(roster_key: bytes, key: str) -> str:
@@ -138,6 +151,31 @@ def delete_row(org: str, key: str, *, roster_key: bytes, genesis_id: str) -> str
     settings_ops.delete_locked_row(PRIVATE_ENVELOPE_SET_ID, key, rkey, record,
                                    org=org, genesis_id=genesis_id)
     return rkey
+
+
+def delete_rows(org: str, rows, *, genesis_id: str) -> int:
+    """Delete each ``(key, roster_key)`` of *rows* as :func:`delete_row` does,
+    all in one transaction; a row no longer stored is skipped. Returns how
+    many were deleted."""
+    from tools.graph import settings_ops
+
+    deletions = []
+    for key, roster_key in rows:
+        record = sign_deletion(roster_key, genesis_id, key)
+        deletions.append((key, record_key(record["row"], record["sig"]), record))
+    return settings_ops.delete_locked_rows(PRIVATE_ENVELOPE_SET_ID, deletions,
+                                           org=org, genesis_id=genesis_id)
+
+
+def locks(conn: sqlite3.Connection) -> dict:
+    """``{row key: deletion lock}`` of every pool row in *conn*'s store: a
+    holder of an epoch's roster key finds that epoch's rows among them,
+    including grants it cannot open and decoys no one opens, by deriving
+    each row's lock (:func:`deletion_lock`)."""
+    return {str(key): json.loads(payload)["del"] for key, payload in conn.execute(
+        "SELECT key, payload FROM settings WHERE set_id = ? AND schema_revision = ?",
+        (PRIVATE_ENVELOPE_SET_ID, PRIVATE_ENVELOPE_REVISION),
+    )}
 
 
 def rows(conn: sqlite3.Connection) -> list:

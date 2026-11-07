@@ -611,14 +611,18 @@ def _v_group_record(p: dict) -> None:
 
 def _v_group_content(p: dict) -> None:
     """A private group's content entry (auto-9wy3r.1): one row of the group,
-    named by the digest of its signed plaintext, and the key that signed it.
+    named by the digest of its signed plaintext, the key that signed it, and
+    the slot it writes (``object``: the row's object id, object_id_for(G,
+    set_id, key); a class generation's own digest), so the slot's winner is
+    chosen over entries even when a row is gone (graph://bcb3e06d-a57 Q3).
     It lives only in a member's augmented ledger, never the organization's
     (the store refuses it), and its authority is the fold's to judge: the
     signer and the entry's author resolve to one group member at the entry's
     own ancestry, and no removal of that member is concurrent with it."""
-    _require_fields(p, "group.content", frozenset({"group_id", "digest", "signer"}))
+    _require_fields(p, "group.content", frozenset({"group_id", "digest", "signer", "object"}))
     _require_hash(p["group_id"], "group.content.group_id")
     _require_hash(p["digest"], "group.content.digest")
+    _require_hash(p["object"], "group.content.object")
     _require_key(p["signer"], "group.content.signer")
 
 

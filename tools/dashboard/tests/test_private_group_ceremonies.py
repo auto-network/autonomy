@@ -430,11 +430,14 @@ def test_a_removed_members_far_future_generation_is_never_current(org):
     gid = charter.group_id
     org.ensure_generation(gid)                          # A's browser mints generation 1 {A, B}
     first = org._generations()[gid][-1][2]
+    _as(org, b)                                         # B's dashboard, running from here on
+    _as(org, a)
     _frozen, status, body = _change(org, a, charter, "remove", b)
     assert status == 201, body
     org._browser("cycle", audienceId=gid)               # the removal's one new key, {A}
 
-    _as(org, b)
+    org.act_as(b, unlock=False)                         # its view never opens the removal
+    org._monkeypatch.setitem(unlock_routes._VAULT_CACHE, "cache", org.cache)
     attacker_key = pe.X25519PrivateKey.generate().public_key().public_bytes_raw().hex()
     forged = {**{k: v for k, v in first.items() if k not in ("class_id", "gen_id")},
               "class_id": gid, "gen_id": "f0" * 16, "sealing_public_key": attacker_key,

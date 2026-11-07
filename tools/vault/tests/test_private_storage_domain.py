@@ -94,8 +94,13 @@ class _Org:
         return event
 
     def change(self, name, op, subject, hlc):
-        return self.emit(name, make_group_event(
+        """*name* adds or removes *subject*; a removal is followed by the
+        remover's rewrite of the group, as the dashboard runs it."""
+        event = self.emit(name, make_group_event(
             self.p[name], self.charter, op, self.p[subject].public_hex, hlc))
+        if op == "remove":
+            self.views[name].rewrite_group(self.group, self.p[name], self.caches[name])
+        return event
 
     def sealer(self, name):
         return build_vault_sealer(self.caches[name], lambda _org: self.p[name],
@@ -212,10 +217,15 @@ def test_m14_a_group_removal_remints_the_storage_and_the_roster_key(env):
     loc1 = org.seal("alice", "g-1", "token-v1")
     org.change("alice", "remove", "bob", (HLC0[0] + 1, 0))
     assert org.p["bob"].public_hex in {m.persona for m in org.world.fold().members.values()}
-    loc2 = org.seal("alice", "g-2", "token-v2")
+    # Another secret: a second revision of the first would delete it (Q6).
+    loc2 = org.seal("alice", "g-2", "token-v2", key="npm-token")
 
     assert _state(loc2) != _state(loc1), "the next write mints a new storage generation"
-    assert org.reads(loc1, "bob") == "token-v1", "future-only"
+    # The removal's rewrite deleted every row Bob's keys lock: he keeps what
+    # he copied before, the pool gives him nothing (graph://cf0d6b23-7ee R9),
+    # and Alice reads the value from its copy under the new epoch.
+    assert org.reads(loc1, "bob") is None
+    assert org.reads(loc1, "alice") == "token-v1"
     assert org.reads(loc2, "bob") is None
     assert org.reads(loc2, "alice") == "token-v2"
     # The roster key the write was sealed under excludes Bob, and Bob never learns it.
@@ -275,7 +285,7 @@ def test_a_newcomer_reads_the_whole_history_through_the_pool(env):
     org = _Org(env)
     loc1 = org.seal("alice", "g-1", "token-v1")
     org.change("alice", "remove", "bob", (HLC0[0] + 1, 0))
-    loc2 = org.seal("alice", "g-2", "token-v2")
+    loc2 = org.seal("alice", "g-2", "token-v2", key="npm-token")
     assert org.reads(loc1, "carol") is None
     org.change("alice", "add", "carol", (HLC0[0] + 2, 0))
     assert org.provision("alice") >= 1

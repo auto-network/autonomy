@@ -36,6 +36,7 @@ from __future__ import annotations
 import base64
 import binascii
 import functools
+import hashlib
 import sqlite3
 import threading
 from contextlib import closing
@@ -204,13 +205,37 @@ class PrivateRow:
                                      required_policy=payload["required_policy"])
 
 
-def _causal_newest(fold, candidates) -> "object | None":
-    """Of ``(entry_id, item)`` pairs, the item whose entry no other entry
-    descends from; among several such concurrent maxima, the lowest entry id
-    (the fold's own tie-break). No timestamp decides anything."""
-    ids = [eid for eid, _item in candidates]
-    maxima = sorted(eid for eid in ids if not any(fold.precedes(eid, other) for other in ids))
-    return dict(candidates)[maxima[0]] if maxima else None
+def causal_heights(events: dict) -> dict:
+    """``{event id: causal height}`` of the private events: one more than the
+    highest private parent's, 1 for an event no private event precedes. A
+    private event's private ancestors are reached only through private
+    parents (a public event cites none), so the order this gives extends the
+    causal order among private events, and every machine holding the same
+    events computes the same heights."""
+    heights: dict = {}
+    for root in events:
+        stack = [root]
+        while stack:
+            eid = stack[-1]
+            if eid in heights:
+                stack.pop()
+                continue
+            parents = [p for p in events[eid].parents if p in events]
+            pending = [p for p in parents if p not in heights]
+            if pending:
+                stack.extend(pending)
+                continue
+            heights[eid] = 1 + max((heights[p] for p in parents), default=0)
+            stack.pop()
+    return heights
+
+
+def entry_rank(heights: dict, eid: str) -> tuple:
+    """The sort key of an entry in its slot's order, greatest first:
+    greater causal height, then the LOWEST event id (graph://bcb3e06d-a57
+    Q3; cf0d6b23 OQ7 = (a)). It extends causality (a descendant is higher)
+    and only moves forward as a machine learns entries. No timestamp."""
+    return (-heights.get(eid, 0), eid)
 
 
 class _ContentStores:
@@ -264,6 +289,12 @@ class PrivateView:
         self._key_control_waiting: dict = {}   # row key -> body not yet accepted
         self._key_control_refusals: dict = {}  # row key -> why it was last not accepted
         self._content_rows: dict = {}   # pool row key -> (object_id, revision_id)
+        self._row_epochs: dict = {}     # pool row key -> the epoch it is sealed under
+        self._invalid: set = set()      # (group_id, digest) of rows that opened but are no row
+        # Every content row ever opened, kept after its pool row is deleted: a
+        # removal's rewrite re-seals a live value from the view, not the pool
+        # (graph://cf0d6b23-7ee R13).
+        self._content_seen: dict = {}   # pool row key -> (object_id, revision_id)
 
     def add_kem_keys(self, kem_keys: dict) -> None:
         for kem_key_id, private in kem_keys.items():
@@ -280,15 +311,28 @@ class PrivateView:
             return private_pool.rows(conn)
 
     @_locked
-    def refresh(self) -> None:
-        """Open every pool row that arrived since the last refresh and route it."""
+    def refresh(self, cache=None, author=None) -> None:
+        """Open every pool row that arrived since the last refresh and route
+        it. Given the member's key *cache*, also delete the content rows that
+        lost their slot (:meth:`delete_superseded`), which removes concurrent
+        losers once this view holds the winner's row; given this dashboard's
+        storage delegate *author* as well, first rewrite every group with a
+        row under a stale epoch (:meth:`rewrite_group`), which finishes an
+        interrupted rewrite, moves a late old-epoch row and rewrites a group
+        once an organization revoke of its member reaches this view."""
         rows = self._pool_rows()
         self._arrival.update((key, at) for at, (key, _sealed) in enumerate(rows))
+        # A content row deleted from the pool (a superseded revision,
+        # graph://bcb3e06d-a57 Q6) no longer counts here; its entry stays.
+        present = {key for key, _sealed in rows}
+        for key in [k for k in self._content_rows if k not in present]:
+            del self._content_rows[key]
         opened = {}
         for reader in self.readers.values():
             for item in reader.ingest(rows):
                 opened.setdefault(item.row_key, item)
         for item in opened.values():
+            self._row_epochs.setdefault(item.row_key, item.epoch_id)
             if item.kind == pe.LOG_EVENT:
                 self._open_event(item.body)
             elif item.kind == pe.KEY_CONTROL:
@@ -300,6 +344,12 @@ class PrivateView:
         seams = self.seams()
         self._seed_credentials(seams[0])
         self._accept_key_control(seams)
+        if cache is not None and author is not None:
+            for group_id in private_groups(seams[0]):
+                if self._holds_group(seams[0], group_id):
+                    self.rewrite_group(group_id, author, cache)
+        if cache is not None:
+            self.delete_superseded(cache)
 
     def _open_event(self, body: bytes) -> None:
         try:
@@ -317,6 +367,7 @@ class PrivateView:
         except (StorageError, binascii.Error, ValueError, TypeError):
             return
         self._content_rows[row_key] = (header.object_id, header.revision_id)
+        self._content_seen[row_key] = (header.object_id, header.revision_id)
 
     def _open_generation(self, row_key: str, body: bytes) -> None:
         from tools.network.settingskit.envelope import verify_record
@@ -522,10 +573,12 @@ class PrivateView:
         self.emit(group_id, [(pe.LOG_EVENT, event.to_json())], author, self.seams([event]))
         self.refresh()
 
-    def content_entry(self, group_id: str, digest: str, signer: str, author) -> tuple:
+    def content_entry(self, group_id: str, digest: str, signer: str, author,
+                      object_id: str) -> tuple:
         """The ``(kind, body)`` of the entry that anchors one row in the
         group's chain (auto-9wy3r.1): a ``group.content`` event naming the
-        row by its digest and signer, signed by *author* (this dashboard's
+        row by its digest and signer and the slot it writes (*object_id*: the
+        row's object id, or a class generation's own digest), signed by *author* (this dashboard's
         storage delegate, acting for the same member as the signer), citing
         the organization heads plus the group's own. A row counts only
         through such an entry."""
@@ -537,7 +590,8 @@ class PrivateView:
         # A ledger event's HLC must advance past every parent's: the newest
         # parent's, ticked by this machine's clock (an ordering hint only;
         # nothing about an entry's validity reads it).
-        event = make_event(author, content_entry_payload(group_id, digest, signer), parents,
+        event = make_event(author, content_entry_payload(group_id, digest, signer, object_id),
+                           parents,
                            self.newest_hlc(parents).tick(int(now_ms())))
         return pe.LOG_EVENT, event.to_json()
 
@@ -548,7 +602,7 @@ class PrivateView:
         and its entry in the group's chain."""
         items = list(_advance_items(advance))
         items.append((pe.CONTENT_OBJECT, content_object_body(header, body)))
-        items.append(self.content_entry(group_id, digest, signer, author))
+        items.append(self.content_entry(group_id, digest, signer, author, header.object_id))
         self.emit(group_id, items, author, seams)
         self.refresh()
 
@@ -564,8 +618,10 @@ class PrivateView:
         into the pool."""
         epoch_id = self.emit(class_id, [
             (pe.CLASS_GENERATION, class_generation_body(record, signature)),
+            # A generation is its own slot: never superseded (older wraps
+            # still open older secured values).
             self.content_entry(class_id, row_digest(record, signature), record["signing_key"],
-                               author),
+                               author, row_digest(record, signature)),
         ], author, self.seams())
         self.refresh()
         return epoch_id
@@ -667,7 +723,7 @@ class PrivateView:
                 "descriptor": descriptor_status, "secret_held": sid in cache.secrets,
                 "held_kem_key_ids": sorted(ours), "grants": grants, "bridges_to": bridges}
 
-    def _open_rows(self, cache, frontier=None) -> tuple:
+    def _open_rows(self, cache, frontier=None, *, seen: bool = False) -> tuple:
         """``(rows, unopened)``: the rows :meth:`rows` returns, and
         ``(group_id, row_key, header)`` of each private group's content row whose
         body this dashboard could not open (its storage generation is not in
@@ -681,7 +737,8 @@ class PrivateView:
         holdings = Holdings(secrets=cache.secrets, descriptors=self.key_control.states,
                             bridges=list(self.key_control.accepted_bridges()))
         out, unopened = [], []
-        for row_key, (object_id, revision_id) in self._content_rows.items():
+        for row_key, (object_id, revision_id) in (
+                self._content_seen if seen else self._content_rows).items():
             try:
                 header, body = self.content.get_object(object_id, revision_id)
             except Exception:  # noqa: BLE001 — no object, no row
@@ -698,50 +755,243 @@ class PrivateView:
                 data = parse_canonical(ROW_FIELDS, plaintext)
                 record = verify_record(data["record"], data["signature"])
             except Exception:  # noqa: BLE001 — a row that does not verify is no row
+                self._invalid.add((group_id, hashlib.sha256(plaintext).hexdigest()))
                 continue
             if record["org"] == frontier.genesis_id:
                 out.append(PrivateRow(row_key, group_id, record, data["signature"], header))
+            else:
+                self._invalid.add((group_id, hashlib.sha256(plaintext).hexdigest()))
         return out, unopened
 
     def _entries(self, frontier) -> dict:
         """``{(group_id, digest, signer): [entry ids]}`` of the content entries
         in effect at *frontier* (the fold's ``group_contents``)."""
         out: dict = {}
-        for eid, (group_id, digest, signer, _member) in frontier.group_contents.items():
+        for eid, (group_id, digest, signer, _member, _object) in frontier.group_contents.items():
             out.setdefault((group_id, digest, signer), []).append(eid)
         return out
 
-    def judge(self, cache) -> dict:
-        """The live revision of every ``(group_id, set_id, key)``, a tombstone
-        included, at the member's current augmented fold (auto-9wy3r.1).
+    def _slots(self, cache, *, seen: bool = False) -> dict:
+        """``{(group_id, set_id, key): [(object_id, entries)]}``, best object
+        first, each object's ``entries`` a best-first list of
+        ``(rank, entry_id, rows)``: the entries in effect naming the object
+        and the rows held of each (empty while its row has not arrived).
 
-        A row counts only through an entry in its group's chain naming it
-        (its digest and signer) that is in effect: valid at its own ancestry
-        and not beside a removal of its member. The row's signer rules
-        (``private_row_refused``) are judged at the entry's ancestry, so a
-        row written while its signer was a member stays valid after they
-        leave, and one written after the removal is refused whether its entry
-        cites the removal or branches beside it. Of a slot's counted rows the
-        causally newest wins. A row with no entry does not count."""
+        A slot is one object: the first write of a name picks a random object
+        id and every later write of it reuses the live row's
+        (graph://bcb3e06d-a57 Q3). Its live revision is chosen over ENTRIES,
+        deletion markers included: among the entries in effect naming the
+        object (the fold's ``group_contents``), the one of greatest causal
+        height, then lowest event id (:func:`entry_rank`). A held row the
+        signer rules refuse at its entry's ancestry (``private_row_refused``)
+        does not count, and nor does its entry; nor does an entry whose row
+        opened here but does not verify. Two objects of one name (two
+        machines first-writing it concurrently) are merged by the same
+        order. An object no held row names is unknown here and absent."""
         from tools.network.settingskit.authority import private_row_refused
 
         frontier, fold_at, _ancestry = self.seams()
-        entries = self._entries(frontier)
+        heights = causal_heights(self.events)
+        held: dict = {}
+        for row in self._open_rows(cache, frontier, seen=seen)[0]:
+            held.setdefault((row.group_id, row_digest(row.record, row.signature),
+                             row.signing_key, row.header.object_id), []).append(row)
         folds: dict = {}
-        slots: dict = {}
-        for row in self.rows(cache, frontier):
-            for eid in sorted(entries.get((row.group_id, row_digest(row.record, row.signature),
-                                           row.signing_key), ())):
+        objects: dict = {}
+        for eid, (group_id, digest, signer, _member, object_id) in frontier.group_contents.items():
+            if (group_id, digest) in self._invalid:
+                continue                       # its row is here and is no row: no pending
+            rows = held.get((group_id, digest, signer, object_id), [])
+            if rows:
                 at = tuple(sorted(self.events[eid].parents))
                 if at not in folds:
                     folds[at] = fold_at(list(at))
-                if private_row_refused(
-                    folds[at], group_id=row.group_id, set_id=row.set_id,
-                    schema_revision=row.schema_revision, key=row.key, signing_key=row.signing_key,
-                ) is None:
-                    slots.setdefault((row.group_id, row.set_id, row.key), []).append((eid, row))
+                rows = [r for r in rows if private_row_refused(
+                    folds[at], group_id=group_id, set_id=r.set_id,
+                    schema_revision=r.schema_revision, key=r.key, signing_key=r.signing_key,
+                ) is None]
+                if not rows:
+                    continue
+            objects.setdefault((group_id, object_id), []).append((entry_rank(heights, eid), eid, rows))
+        names: dict = {}
+        for (group_id, object_id), entries in objects.items():
+            entries.sort(key=lambda e: e[0])
+            named = [r for _rank, _eid, rows in entries for r in rows]
+            if named:
+                names.setdefault((group_id, named[0].set_id, named[0].key), []).append(
+                    (object_id, entries))
+        for ranked in names.values():
+            ranked.sort(key=lambda o: o[1][0][0])
+        return names
+
+    def judge(self, cache) -> dict:
+        """The live revision of every ``(group_id, set_id, key)``, a tombstone
+        included, at the member's current augmented fold (auto-9wy3r.1): the
+        row of the slot's winning entry (:meth:`_slots`). A slot whose winning
+        entry's row has not arrived here is pending and absent: never an
+        older row. A row with no entry in effect does not count."""
+        out = {}
+        for name, ranked in self._slots(cache).items():
+            _rank, _eid, rows = ranked[0][1][0]
+            if rows:
+                out[name] = rows[0]
+        return out
+
+    def slot_object(self, cache, group_id: str, set_id: str, key: str) -> "str | None":
+        """The object id a new write of ``(set_id, key)`` in *group_id*
+        reuses: the winning object of the name, or None for a first write."""
+        ranked = self._slots(cache).get((group_id, set_id, key))
+        return ranked[0][0] if ranked else None
+
+    @_locked
+    def delete_superseded(self, cache) -> int:
+        """Delete every held content row that lost its slot, each with its
+        own epoch's deletion key (graph://bcb3e06d-a57 Q6, cf0d6b23 R11): only
+        where this view holds a row of the slot's winning entry, so a row is
+        deleted only by a machine that stores a row of an entry outranking
+        it. The losing entries stay, as deletion markers. Returns how many
+        rows were deleted."""
+        frontier = self.seams()[0]
+        doomed = []
+        for ranked in self._slots(cache).values():
+            (_object, entries), losing_objects = ranked[0], ranked[1:]
+            if not entries[0][2]:
+                continue                       # the winner's row is not here
+            # Only rows whose OWN entry is known and outranked: a row whose
+            # entry has not arrived may be a newer write in flight.
+            keep = {r.row_key for r in entries[0][2]}
+            doomed += [r.row_key for _rank, _eid, rows in entries[1:] for r in rows
+                       if r.row_key not in keep]
+            doomed += [r.row_key for _obj, others in losing_objects
+                       for _rank, _eid, rows in others for r in rows if r.row_key not in keep]
+        deleted = private_pool.delete_rows(
+            self.org, [(row_key, self._epoch_key(self._row_epochs[row_key]))
+                       for row_key in dict.fromkeys(doomed)],
+            genesis_id=frontier.genesis_id) if doomed else 0
+        if deleted:
+            self.refresh()
+        return deleted
+
+    # -- the rewrite on removal (graph://cf0d6b23-7ee §8) --------------------------
+
+    def _holds_group(self, frontier, group_id: str) -> bool:
+        """Whether this view holds the group's current epoch: it is a
+        manager or member there and has opened an epoch of the group."""
+        return any(st.group_id == group_id for reader in self.readers.values()
+                   for st in reader.statements.values())
+
+    def _group_epochs(self, group_id: str) -> tuple:
+        """``(statements, keys, opened)`` of *group_id* across this view's
+        readers: ``{epoch_id: statement}``, ``{epoch_id: R_e}``, and
+        ``{row key: Opened}`` of every row of the group ever opened."""
+        statements, keys, opened = {}, {}, {}
+        for reader in self.readers.values():
+            for eid, st in reader.statements.items():
+                if st.group_id == group_id:
+                    statements[eid] = st
+                    if eid in reader.epoch_keys:
+                        keys[eid] = reader.epoch_keys[eid]
+            # An epoch a completed rewrite left without its statement is still
+            # known by its key, through the bridge of the epoch after it.
+            frontier = [st.prev_epoch_id for st in statements.values() if st.prev_epoch_id]
+            while frontier:
+                eid = frontier.pop()
+                if eid in keys or eid not in reader.epoch_keys:
+                    continue
+                keys[eid] = reader.epoch_keys[eid]
+                if eid in reader.statements and reader.statements[eid].prev_epoch_id:
+                    frontier.append(reader.statements[eid].prev_epoch_id)
+            for row_key, item in reader.opened.items():
+                if item.epoch_id in statements:
+                    opened.setdefault(row_key, item)
+        return statements, keys, opened
+
+    def _stale_rows(self, group_id: str) -> dict:
+        """``{row key: epoch id}`` of every pool row of the group under an
+        epoch other than a current one (whose recipients are exactly the
+        group's managers and members at this view's frontier), found by its
+        lock, so grants this view cannot open and decoys are found too;
+        empty unless one of those epochs is STALE: a recipient of it is no
+        longer a manager or member (graph://cf0d6b23-7ee §8). An add leaves
+        older epochs behind that are not stale, and rewrites nothing."""
+        frontier = self.seams()[0]
+        required = _roster_personas(frontier, group_id)
+        statements, keys, _opened = self._group_epochs(group_id)
+        current = {eid for eid, st in statements.items() if pe.epoch_matches(st, required)}
+
+        def stale(eid):
+            # A recipient left, or a completed rewrite already deleted its
+            # statement (its rows are leftovers: a late or re-injected row).
+            st = statements.get(eid)
+            return st is None or bool(set(st.recipients) - required)
+
+        old = {eid: private_pool.deletion_root(k) for eid, k in keys.items() if eid not in current}
+        if not any(stale(eid) for eid in old):
+            return {}
+        with closing(sqlite3.connect(vault_db_path_for(self.org))) as conn:
+            locks = private_pool.locks(conn)
+        found = {}
+        for row_key, lock in locks.items():
+            for eid, root in old.items():
+                if private_pool.lock_under_root(root, row_key) == lock:
+                    found[row_key] = eid
                     break
-        return {slot: _causal_newest(frontier, candidates) for slot, candidates in slots.items()}
+        if not any(stale(eid) for eid in set(found.values())):
+            return {}                          # every stale epoch's rows are gone already
+        return found
+
+    @_locked
+    def rewrite_group(self, group_id: str, author, cache) -> int:
+        """Rewrite *group_id* when a row of it lies under a stale epoch, one
+        whose recipients include someone no longer a manager or member
+        (graph://cf0d6b23-7ee §8 steps 1-4; registry ``group.rewrite``).
+
+        Every item of the group under another epoch is re-sealed, body for
+        body, under the current epoch with a fresh row key and a lock from
+        that epoch's deletion root, in pool order, skipping one already
+        there: every log event, every key-control row, every class
+        generation, each slot's live revision (judged over every content row
+        this view has opened, so a value whose old row was already deleted is
+        still copied) and every content row this view cannot open. Old grants
+        and bridges are not copied: the current epoch's replace them. Only
+        once every copy is in this store is each row under another epoch
+        deleted, with its own lock. Nothing is re-signed. Returns the number
+        of rows deleted; 0 when nothing was stale."""
+        if not self._stale_rows(group_id):
+            return 0
+        seams = self.seams()
+        epoch_id, roster_key = self.epoch_for_write(group_id, seams, author)
+        statements, _keys, opened = self._group_epochs(group_id)
+        present = {(item.kind, item.body) for item in opened.values() if item.epoch_id == epoch_id}
+        live = {row.row_key for ranked in self._slots(cache, seen=True).values()
+                for row in ranked[0][1][0][2]}
+        decided = set(self._content_seen) - set(self._unopened_content(cache))
+        copies = []
+        for row_key, item in sorted(opened.items(),
+                                    key=lambda kv: self._arrival.get(kv[0], 0)):
+            if item.epoch_id == epoch_id or item.kind in (pe.ROSTER_GRANT, pe.EPOCH_BRIDGE):
+                continue
+            if item.kind == pe.CONTENT_OBJECT and row_key in decided and row_key not in live:
+                continue                       # superseded, or no row: not copied
+            if (item.kind, item.body) in present:
+                continue
+            present.add((item.kind, item.body))
+            copies.append(pe.seal_under_epoch(item.kind, epoch_id, roster_key, item.body))
+        for sealed in copies:
+            private_pool.append(self.org, sealed, roster_key=roster_key)
+        self.refresh()
+        frontier = self.seams()[0]
+        stale = self._stale_rows(group_id)
+        _statements, keys, _opened = self._group_epochs(group_id)
+        deleted = private_pool.delete_rows(
+            self.org, [(row_key, keys[eid]) for row_key, eid in stale.items()],
+            genesis_id=frontier.genesis_id)
+        self.refresh()
+        return deleted
+
+    def _unopened_content(self, cache) -> list:
+        """Row keys of content rows this view holds but cannot open."""
+        return [row_key for _gid, row_key, _header in self._open_rows(cache, seen=True)[1]]
 
     def generation_rows(self, frontier) -> list:
         """``(row, author, entry_id)`` for every secured-layer generation row
@@ -835,7 +1085,7 @@ class PrivateView:
                 action = "other_member"
             else:
                 action = "write"
-                writes.append((group_id, digest, signer))
+                writes.append((group_id, digest, signer, digest))   # its own slot
             plan.append(item(group_id, "generation", gen_id, signer, action))
         content_rows, unopened = self._open_rows(cache, frontier)
         seams = self.seams()
@@ -882,11 +1132,12 @@ class PrivateView:
                 continue
             plan.append(item(live.group_id, "content", f"{live.set_id}/{live.key}",
                              live.signing_key, "write"))
-            writes.append((live.group_id, digest, live.signing_key))
+            writes.append((live.group_id, digest, live.signing_key, live.header.object_id))
         if apply:
-            for group_id, digest, signer in writes:
+            for group_id, digest, signer, object_id in writes:
                 # One at a time, each citing the group's heads after the last.
-                self.emit(group_id, [self.content_entry(group_id, digest, signer, author)],
+                self.emit(group_id, [self.content_entry(group_id, digest, signer, author,
+                                                        object_id)],
                           author, self.seams())
                 self.refresh()
         return {"member": persona_of(mine_key) if mine_key else None,

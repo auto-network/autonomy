@@ -144,10 +144,14 @@ def test_a_private_group_secret_reaches_its_members_only(org):
 def test_an_org_removal_cascades_into_the_private_group_at_the_next_write(org):
     loc1 = org.seal("g-1", "token-v1")
     org.world.remove(org.bob)  # a public organization event; no group event
-    loc2 = org.seal("g-2", "token-v2")
+    loc2 = org.seal("g-2", "token-v2", key="npm-token")   # another secret: Q6
 
     assert loc2[1] != loc1[1]
-    assert org.reads(loc1, org.bob) == {"value": "token-v1"}, "future-only"
+    # Alice's next write rewrote the group once her view folded the revoke
+    # (OQ3 = (b)): every row Bob's keys lock is gone (R9), and Alice reads
+    # the value from its copy (graph://cf0d6b23-7ee).
+    assert org.reads(loc1, org.bob) is None
+    assert org.reads(loc1, org.alice) == {"value": "token-v1"}
     assert org.reads(loc2, org.bob) is None
     assert org.reads(loc2, org.alice) == {"value": "token-v2"}
 
@@ -156,10 +160,13 @@ def test_a_private_group_removal_remints_on_the_next_write(org):
     loc1 = org.seal("g-1", "token-v1")
     org.change("remove", org.bob, (HLC0[0] + 1, 0))
     assert org.bob.public_hex in {m.persona for m in org.world.fold().members.values()}
-    loc2 = org.seal("g-2", "token-v2")
+    loc2 = org.seal("g-2", "token-v2", key="npm-token")   # another secret: Q6
 
     assert loc2[1] != loc1[1]
-    assert org.reads(loc1, org.bob) == {"value": "token-v1"}, "future-only"
+    # The removal's rewrite deleted every row Bob's keys lock (R9); Alice
+    # reads the value from its copy (graph://cf0d6b23-7ee).
+    assert org.reads(loc1, org.bob) is None
+    assert org.reads(loc1, org.alice) == {"value": "token-v1"}
     assert org.reads(loc2, org.bob) is None
     assert org.reads(loc2, org.alice) == {"value": "token-v2"}
 

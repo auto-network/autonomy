@@ -1055,6 +1055,7 @@ Creates a secret group: an audience whose membership is replay_group(group event
 **Writes**
 
 - private group log event group.content naming one row (content or secured-layer generation) by its digest and signer
+- and the slot it writes (object)
 - sealed into the envelope pool; never the organization ledger
 
 **Refusals**
@@ -1066,7 +1067,7 @@ Creates a secret group: an audience whose membership is replay_group(group event
 
 **Crib:** §7, §16
 
-A row of a private group counts only through its entry (auto-9wy3r.1). An entry stops counting when a removal of its member from the group (a group.remove) or from the organization (a revoke) is concurrent with it, so a removed member's later write is refused whether it cites the removal or branches beside it, and every entry the removal descends from stays valid with nothing rewritten. The causally newest counted revision of a name wins, and the current secured-layer generation of a private group is the causal maximum of its counted generations; no timestamp decides either. Designed (graph://cf0d6b23-7ee): a superseded row is deleted at once by its superseding writer and its entry stays as a deletion marker, so the winner is chosen over entries (markers included), by causal height then lowest event id, and a row is deleted only by a machine that stores a row of an entry superseding it (TLA+ PrivateSlotSync).
+Payload {group_id, digest, signer, object}, every field required, no compatibility (auto-owoib). object names the slot: a content row's header object id, random at a name's first write and reused by every later write of it, never object_id_for(G, set_id, key), which would let a manager who is not a member test a guessed name (a manager learns only which rows are revisions of one secret, graph://912cc9da-fb3 D4); a class generation names its own digest, so it is its own slot and is never superseded. A content row counts only when its header object id is its entry's object. A row of a private group counts only through its entry (auto-9wy3r.1). An entry stops counting when a removal of its member from the group (a group.remove) or from the organization (a revoke) is concurrent with it, so a removed member's later write is refused whether it cites the removal or branches beside it, and every entry the removal descends from stays valid with nothing rewritten. The causally newest counted revision of a name wins, and the current secured-layer generation of a private group is the causal maximum of its counted generations; no timestamp decides either. A superseded row is deleted at once by its superseding writer (PrivateView.delete_superseded) and its entry stays as a deletion marker; the winner is chosen over entries (markers included), by causal height then lowest event id (entry_rank), a slot whose winning entry's row has not arrived is pending, never an older row, concurrent first writes of one name are merged by the same order, and a row is deleted only by a machine that stores a row of an entry outranking it (graph://cf0d6b23-7ee; TLA+ PrivateSlotSync).
 
 <a id="workflow-group-delete"></a>
 ## group.delete
@@ -1147,7 +1148,7 @@ A contraction of the group's storage domain: the group's loss heads are the orga
 <a id="workflow-group-rewrite"></a>
 ## group.rewrite
 
-**Status:** designed
+**Status:** built
 
 **Authority:** private_group_roster_key, pool_row_deletion_signing_key
 
@@ -1161,7 +1162,7 @@ A contraction of the group's storage domain: the group's loss heads are the orga
 - every log event, key-control row, class generation (in pool order) and live content revision of the group re-sealed byte for byte under the current epoch, each with a fresh row key and a lock from that epoch's deletion root
 - then one group.delete_row tombstone per row under every earlier epoch, each with its own lock, once its copy is in the rewriter's store
 
-**Source:** `tools/network/storagekit/tamarin/VaultPrivateGroupRewrite.spthy:Rewrite_Row` (module-op)
+**Source:** `tools/vault/private_domain.py:rewrite_group` (module-op)
 
 **Crib:** §3, §7
 

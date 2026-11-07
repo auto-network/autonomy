@@ -668,7 +668,35 @@ def _seal_private_group_event(frozen: dict, event):
         view.emit_event(event, author)
     except VaultSealerNotReady as exc:
         return JSONResponse({"error": str(exc)}, status_code=409)
+    if frozen.get("op") == "remove":
+        # The removal revokes the authority to delete (graph://cf0d6b23-7ee):
+        # rewrite the group unattended, after the response, with the epoch
+        # keys this dashboard holds. Any member's next refresh finishes it.
+        _rewrite_in_background(view, frozen.get("group_id"), author)
     return event.event_id
+
+
+def _rewrite_in_background(view, group_id, author) -> None:
+    """Run :meth:`PrivateView.rewrite_group` (or, without a group, the
+    rewrite of every stale group at refresh) on a worker thread."""
+    import threading
+
+    from tools.dashboard.unlock_routes import _VAULT_CACHE
+
+    cache = _VAULT_CACHE.get("cache")
+    if cache is None:
+        return
+
+    def run():
+        try:
+            if group_id:
+                view.rewrite_group(group_id, author, cache)
+            else:
+                view.refresh(cache, author)
+        except Exception:  # noqa: BLE001 - the next refresh retries the rewrite
+            logger.warning("private group rewrite failed", exc_info=True)
+
+    threading.Thread(target=run, name="private-group-rewrite", daemon=True).start()
 
 
 def _raise_persona_signature(principal, operator_org, name: str, args: tuple,

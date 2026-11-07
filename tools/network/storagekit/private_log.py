@@ -41,9 +41,11 @@ def event_group_id(event) -> str:
     return record_from_ledger_payload(event.payload).charter_id
 
 
-def content_entry_payload(group_id: str, digest: str, signer: str) -> dict:
-    """The payload of the entry that anchors one row in the group's chain."""
-    return {"type": CONTENT_EVENT, "group_id": group_id, "digest": digest, "signer": signer}
+def content_entry_payload(group_id: str, digest: str, signer: str, object_id: str) -> dict:
+    """The payload of the entry that anchors one row in the group's chain:
+    the row (its digest and signer) and the slot it writes (*object_id*)."""
+    return {"type": CONTENT_EVENT, "group_id": group_id, "digest": digest, "signer": signer,
+            "object": object_id}
 
 
 def augmented_ledger(public: Ledger, private_events) -> Ledger:

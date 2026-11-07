@@ -392,7 +392,8 @@ class PrivateWriter:
         view = self._views(org) if org else None
         if view is None:
             return None
-        view.refresh()
+        # A write first finishes any rewrite a removal left (graph://cf0d6b23-7ee).
+        view.refresh(self._cache, self._author(org))
         if group_id is not None and not is_private_group(view.seams()[0], group_id):
             return None
         return view
@@ -445,19 +446,25 @@ class PrivateWriter:
         # very plaintext and its signer (auto-9wy3r.1).
         view.publish_row(group_id, advance, header, body, author, seams,
                          digest=hashlib.sha256(plaintext).hexdigest(), signer=signer)
+        # The new row is stored: the row it supersedes goes now, its entry
+        # staying as the deletion marker (graph://bcb3e06d-a57 Q6).
+        view.delete_superseded(self._cache)
 
-    @staticmethod
-    def _ids(genesis_id: str) -> tuple:
+    def _ids(self, view, group_id: str, set_id: str, key: str) -> tuple:
         """``(setting_id, object_id, revision_id)`` of a new row. The object id
-        is random: one derived from the name would let anyone holding only
-        the header (a manager who is not a member) test a guessed name."""
+        names the slot: a later write of a name reuses its live object's
+        (graph://bcb3e06d-a57 Q3), a first write draws it at random. Never
+        one derived from the name, which would let anyone holding only the
+        header (a manager who is not a member) test a guessed name; a manager
+        learns only which rows are revisions of one secret (912cc9da D4)."""
         import secrets
         from uuid import uuid4
 
         from tools.vault.storage_object import revision_id_for
 
         setting_id = str(uuid4())
-        return setting_id, secrets.token_hex(32), revision_id_for(genesis_id, setting_id)
+        object_id = view.slot_object(self._cache, group_id, set_id, key) or secrets.token_hex(32)
+        return setting_id, object_id, revision_id_for(view.seams()[0].genesis_id, setting_id)
 
     def write(self, org: str, group_id: str, *, set_id: str, schema_revision: int, key: str,
               payload, state: str, signer) -> str:
@@ -472,7 +479,7 @@ class PrivateWriter:
         view = self._require_view(org, group_id)
         frontier = view.seams()[0]
         self._refuse(frontier, org, group_id, set_id, schema_revision, key, signer.key.public_hex)
-        setting_id, object_id, revision_id = self._ids(frontier.genesis_id)
+        setting_id, object_id, revision_id = self._ids(view, group_id, set_id, key)
         record = build_record(
             org=frontier.genesis_id, set_id=set_id, key=key, schema_revision=int(schema_revision),
             publication_state=state, deprecated=False, successor_id=None, payload=payload,
@@ -499,7 +506,7 @@ class PrivateWriter:
         seams = view.seams()
         frontier, fold_at, ancestry = seams
         self._refuse(frontier, org, group_id, set_id, schema_revision, key, signing_key)
-        setting_id, object_id, revision_id = self._ids(frontier.genesis_id)
+        setting_id, object_id, revision_id = self._ids(view, group_id, set_id, key)
         state_id, stored = None, payload
         if tier == "secured" and payload is not None:
             from tools.vault.org_secured_layer import current_class

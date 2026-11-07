@@ -332,9 +332,13 @@ class LifecycleOrg(World):
         return charter
 
     def group_change(self, author, charter, op, subject):
-        """*author* (acting) signs a private group add or remove into the pool."""
+        """*author* (acting) signs a private group add or remove into the pool;
+        a removal is followed by the remover's rewrite of the group, as the
+        dashboard runs it after the removal (graph://cf0d6b23-7ee)."""
         self._emit_private(author, _groups.make_group_event(
             author, charter, op, subject.public_hex, (self.sim.next_ts(), 0)))
+        if op == "remove":
+            self.view.rewrite_group(charter.group_id, self._author, self.cache)
 
     def _emit_private(self, author, record):
         from tools.network.ledger.events import make_event
@@ -1016,10 +1020,11 @@ def run_private_group(org: LifecycleOrg) -> dict:
              "secured": org.write_group("secured", "pair.secured", "gs-1b", group),
              "new": org.write_group("secured", "pair.new", "gn-1", group)}
     assert later["audited"] != first["audited"]
-    # A reseal and a new secret are closed to B and open to A and C. (B's
-    # own view never opens the removal, so B still reads what it held.)
-    assert org.reads_group(b, "pair.audited") == "ga-1"
-    assert org.reads_group(b, "pair.secured", secured=True) == "gs-1"
+    # A reseal and a new secret are closed to B and open to A and C. A's
+    # update deleted the rows it superseded (graph://bcb3e06d-a57 Q6), so B
+    # holds only what it copied before; the pool gives it nothing of either.
+    assert org.reads_group(b, "pair.audited") is None
+    assert org.reads_group(b, "pair.secured", secured=True) is None
     assert org.reads_group(b, "pair.new", secured=True) is None
     for persona in (a, c):
         assert org.reads_group(persona, "pair.audited") == "ga-1b"

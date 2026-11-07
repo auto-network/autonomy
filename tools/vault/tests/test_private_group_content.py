@@ -112,7 +112,8 @@ def test_a_forged_or_outsider_row_is_ignored(org):
         signature = sign_record(signer, record)
         if tamper:
             record = {**record, "payload": stored_form("audited", {"value": "tampered"})}
-        _sid, object_id, revision_id = writer._ids(genesis)
+        _sid, object_id, revision_id = writer._ids(view, charter.group_id,
+                                                   ORG_VAULT_AUDITED_SET_ID, key)
         writer._seal(ORG, view, charter.group_id, object_id=object_id, revision_id=revision_id,
                      plaintext=row_plaintext(record, signature), signer=record["signing_key"])
 
@@ -162,7 +163,7 @@ def test_a_removed_members_write_beside_its_removal_is_refused(org):
     org.write_audited("k", "v1", group=charter.group_id)
     _removal(org, charter, a, b)
 
-    org.act_as(b)
+    org.act_as(b, unlock=False)          # B's running dashboard, stale
     org.write_audited("k", "evil", group=charter.group_id)
     org.write_audited("fresh", "evil", group=charter.group_id)
 
@@ -183,10 +184,10 @@ def test_a_removed_members_write_citing_its_removal_is_refused(org):
     org.write_audited("k", "v1", group=charter.group_id)
     removal = _removal(org, charter, a, b)
 
-    org.act_as(b)
+    org.act_as(b, unlock=False)          # B's running dashboard, stale
     b_view = org.view
 
-    def citing_removal(group_id, digest, signer, author):
+    def citing_removal(group_id, digest, signer, author, object_id):
         # B's own software: the entry cites the removal (and B's heads),
         # past every parent's HLC; nothing else about the write changes.
         from tools.network.ledger import HLC
@@ -195,7 +196,8 @@ def test_a_removed_members_write_citing_its_removal_is_refused(org):
         from tools.network.storagekit.private_log import content_entry_payload
 
         parents = sorted({*b_view.event_parents(group_id), removal.event_id})
-        event = make_event(author, content_entry_payload(group_id, digest, signer), parents,
+        event = make_event(author, content_entry_payload(group_id, digest, signer, object_id),
+                           parents,
                            HLC(removal.hlc.ts + 10**9))
         return pe.LOG_EVENT, event.to_json()
 

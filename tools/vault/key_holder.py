@@ -125,6 +125,7 @@ def build_key_holder(
             if view is not None:
                 view.refresh()
                 view.recover(cache)
+                view.refresh(cache)
                 holdings = view.holdings_with(key_control, cache)
             else:
                 holdings = Holdings(

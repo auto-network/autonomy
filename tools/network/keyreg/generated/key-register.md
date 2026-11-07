@@ -424,7 +424,7 @@ Custody describes intended storage; read each snapshot's stated conditions separ
 - **live?** No.
 - **revoke** None; the row's deletion ends its use.
 - **bound** One pool row.
-- **code** `tools/network/storagekit/private_pool.py:_deletion_key`
+- **code** `tools/network/storagekit/private_pool.py:_root_key`
 - **crib** §3, §7
 - **notes** seed_s = HKDF(D_e, salt=s, info="row"), s the 32 random bytes of the pool row key. The salt is what scopes it to one row: the calibration that drops it (one key per epoch) lets a leaked key of one row delete every other row of the epoch, and makes two rows of an epoch carry the same lock (VaultPrivateRowDeletionUnlinkNoSalt).
 
@@ -452,7 +452,7 @@ Custody describes intended storage; read each snapshot's stated conditions separ
 - **live?** No — any receiver verifies a tombstone against the row's stored lock with no online party.
 - **revoke** A removal from the group, or from the organization (OQ3 = (b), 2026-11-05), rewrites the group (designed, group.rewrite): every live row re-sealed under the next epoch with a lock from its root, every row of this epoch deleted, so this root locks no stored row (VaultPrivateGroupRewrite, VaultPrivateGroupRewriteOrgRevoke rewritten_rows_beyond_removed). Until the rewrite reaches a replica, a removed member of the epoch can delete its rows there.
 - **bound** One epoch of one private group.
-- **code** `tools/network/storagekit/private_pool.py:_deletion_key`
+- **code** `tools/network/storagekit/private_pool.py:deletion_root`
 - **crib** §3, §7
 - **notes** D_e = HKDF(R_e, salt="", info="autonomy/private-delete/v1"), one per epoch (operator's mechanism, 2026-11-03). Holder: every holder of R_e — the managers and members of epoch e, and a member removed after e. Stored nowhere. Lifetime: the epoch's rows'. Authorizes nothing by itself; it is the parent of each row's deletion seed. The calibration that derives it from a non-rotating group secret instead of R_e lets a removed member delete rows written after its removal.
 

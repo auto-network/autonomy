@@ -1333,7 +1333,8 @@ class _Folder:
         member = resolve_member_key(at, p["signer"], members)
         if member is None or resolve_member_key(at, event.author_key, members) != member:
             return R_GROUP_CONTENT_NOT_MEMBER
-        self.group_contents[event.event_id] = (p["group_id"], p["digest"], p["signer"], member)
+        self.group_contents[event.event_id] = (p["group_id"], p["digest"], p["signer"], member,
+                                               p["object"])
         return None
 
     def _content_alive(self, eid: str, view: frozenset) -> bool:
@@ -1343,7 +1344,7 @@ class _Folder:
         member from the entry's group. An entry citing the removal was
         already refused (not a member at its ancestry); an entry beside it is
         refused here. An entry the removal cites stays in effect."""
-        group_id, _digest, _signer, member = self.group_contents[eid]
+        group_id, _digest, _signer, member, _object = self.group_contents[eid]
         if not self._group_record_alive(eid, member, view):
             return False
         for rid in view:
