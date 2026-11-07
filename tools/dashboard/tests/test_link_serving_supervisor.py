@@ -1207,6 +1207,12 @@ def _lame_duck_fixture(env, monkeypatch, *, now=None):
         )),
     )
     monkeypatch.setattr(sup, "_has_live_grant", lambda org, now: True)
+    # The incumbent is stale against a known disk commit. Unpatched, the
+    # head came from git, and a checkout without a resolvable .git (a
+    # worktree mounted alone, an exported tree) read as None, meaning
+    # "currency unknown", so the duck was adopted rather than drained.
+    from tools.network import build_version
+    monkeypatch.setattr(build_version, "disk_head", lambda: "d" * 40)
     return supervisor, spawn, sleeper, probe, reaped, state
 
 
