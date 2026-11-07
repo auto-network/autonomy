@@ -23,5 +23,8 @@ RUN update-alternatives --set iptables /usr/sbin/iptables-legacy \
  && update-alternatives --set ip6tables /usr/sbin/ip6tables-legacy
 COPY fc-init-docker /sbin/fc-init
 COPY fc-guest-agent /usr/local/sbin/fc-guest-agent
+# The agent's idkit modules (sealing, canonical, errors, keys), flat in the
+# directory it loads them from; the node image already has python3 and cryptography.
+COPY idkit /usr/local/lib/fc-guest-agent/idkit
 RUN chmod 0755 /sbin/fc-init /usr/local/sbin/fc-guest-agent \
  && mkdir -p /app/data /app/orgs /app/attachments /etc/autonomy-fc /opt/autonomy

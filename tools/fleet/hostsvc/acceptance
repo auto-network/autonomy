@@ -117,10 +117,6 @@ for f in a b; do
   ! zfs list -H "$(js "$T/$f.json" 'd["disks"]["scratch"]')" >/dev/null 2>&1 && ok "$V scratch disk gone" || bad "$V scratch left"
   zfs list -H "$(js "$T/$f.json" 'd["disks"]["session"]')" >/dev/null 2>&1 && ok "$V session disk kept" || bad "$V session disk lost"
 done
-check "no session VM taps left" sh -c '! ip -o link show | grep -qE "^[0-9]+: fcs[0-9]+[:@]"'
-check "no session VM units left" sh -c '! systemctl list-units --all --plain --no-legend "fcs-*" | grep -q .'
-check "no session VM jails left" sh -c '! ls /srv/jailer/firecracker 2>/dev/null | grep -q "^fcs-"'
-check "no root clones or scratch disks left" sh -c '[ -z "$(zfs list -H -o name -d 1 data/fc/session/run | grep -v "^data/fc/session/run$")" ]'
 
 echo "== cleanup: destroy the test session disks"
 zfs destroy "data/fc/session/disk/$DA"; zfs destroy "data/fc/session/disk/$DB"

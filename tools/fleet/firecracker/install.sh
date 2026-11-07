@@ -1,10 +1,11 @@
 #!/bin/bash
 # install.sh: install this directory onto an SJC Firecracker host (as root).
 # Idempotent. Run from an unpacked copy of the repository's tools/fleet/firecracker
-# (plus deploy/releases for the release locks), e.g. a `git archive` of a commit:
+# (plus deploy/releases for the release locks and tools/network/idkit for the
+# guest agent), e.g. a `git archive` of a commit:
 #
 #   C=$(git rev-parse --short <commit>)
-#   git archive $C tools/fleet/firecracker deploy/releases |
+#   git archive $C tools/fleet/firecracker deploy/releases tools/network/idkit |
 #     ssh host "sudo mkdir -p /opt/firecracker/src/$C && sudo tar -x -C /opt/firecracker/src/$C &&
 #               sudo /opt/firecracker/src/$C/tools/fleet/firecracker/install.sh $C"
 #
@@ -41,6 +42,9 @@ install -m 0755 "$SRC"/bin/* "$FC/bin/"
 install -m 0644 "$SRC"/lib/*.py "$FC/lib/"   # microvm.py: fc-vm imports it from ../lib
 install -m 0644 "$SRC/guest/Dockerfile" "$FC/guest/"
 install -m 0755 "$SRC/guest/fc-init-docker" "$SRC/guest/fc-guest-agent" "$FC/guest/"
+# The idkit modules fc-guest-agent loads from /usr/local/lib/fc-guest-agent/idkit.
+mkdir -p "$FC/guest/idkit"
+for m in sealing canonical errors keys; do install -m 0644 "$REPO/tools/network/idkit/$m.py" "$FC/guest/idkit/"; done
 [ -d "$REPO/deploy/releases" ] && install -m 0644 "$REPO"/deploy/releases/*.env "$FC/releases/"
 # The repository fc-golden-docker --commit and fc-testnode build from; send-commit fills it.
 [ -d "$FC/repo.git" ] || { git init -q --bare "$FC/repo.git"; }
