@@ -5,13 +5,15 @@
 # path component, untagged (autonomy-developer): the name the host service
 # looks a grant's image up by (design §10.4). Run as root.
 #
-# The root filesystem is the image plus guest/Dockerfile.session: fc-init-session
-# as /sbin/fc-init, fc-guest-agent with idkit, and no identity. A golden is
-# rebuilt whenever its workspace image changes: the image id is recorded in
-# /etc/autonomy-golden-image, and a golden whose recorded id differs from the
+# The root filesystem is the image plus guest/Dockerfile's session target (the
+# shared guest stage, fc-init-session as /sbin/fc-init, no identity), written
+# by lib/golden.sh. A golden is rebuilt whenever its workspace image changes:
+# the image id is recorded as the zvol's autonomy:image-id (and in
+# /etc/autonomy-golden-image), and a golden whose recorded id differs from the
 # image's is replaced when no VM is cloned from it.
 set -euo pipefail
 FCDIR=/opt/firecracker; IMG=${1:?usage: fc-golden-session <image> [name]}
+. "$(dirname "$(readlink -f "$0")")/../lib/golden.sh"
 DEF=${IMG##*/}; DEF=${DEF%%@*}; DEF=${DEF%%:*}
 NAME=${2:-$DEF}; VOL=data/fc/golden/$NAME
 exec 9>"$FCDIR/golden.lock"; flock 9
@@ -24,22 +26,19 @@ if zfs list -H "$VOL@base" >/dev/null 2>&1; then
   [ "$clones" = - ] || { echo "$VOL@base is from $have, $IMG is now $ID, and VMs are cloned from it ($clones)" >&2; exit 2; }
   zfs destroy -r "$VOL"; echo "replacing $VOL: $IMG changed ($have -> $ID)"
 fi
-zfs list -H "$VOL" >/dev/null 2>&1 && { echo "leftover $VOL without @base: zfs destroy -r $VOL" >&2; exit 2; }
 T0=$(date +%s.%N); lap() { printf '%-28s %6.1f s\n' "$1" "$(echo "$(date +%s.%N) - $T0" | bc)"; }
 
 G=autonomy-fc-session:$NAME
-docker build -q -t "$G" --build-arg BASE_IMAGE="$IMG" -f "$FCDIR/guest/Dockerfile.session" "$FCDIR/guest" >/dev/null
+docker build -q -t "$G" --build-arg BASE_IMAGE="$IMG" --target session "$FCDIR/guest" >/dev/null
 lap "session guest image built"
-zfs create -s -V 32G -o volblocksize=16k -o primarycache=metadata -o autonomy:image-id="$ID" "$VOL"
-udevadm settle
-mkfs.ext4 -q -F -L fcroot "/dev/zvol/$VOL"
-M=$(mktemp -d); mount "/dev/zvol/$VOL" "$M"
-cid=$(docker create --entrypoint /bin/true "$G"); docker export "$cid" | tar -x -C "$M"; docker rm "$cid" >/dev/null
+fill() {
+  # docker export leaves the container's own /etc/hosts and /etc/resolv.conf.
+  printf '127.0.0.1 localhost\n::1 localhost\n' > "$1/etc/hosts"; : > "$1/etc/resolv.conf"; : > "$1/etc/hostname"
+  echo "$IMG $ID" > "$1/etc/autonomy-golden-image"
+  echo "root filesystem: $(du -sh "$1" | cut -f1)"
+}
+golden_rootfs "$VOL" 32G "$G" fill
+zfs set autonomy:image-id="$ID" "$VOL"
 docker rmi "$G" >/dev/null
-# docker export leaves the container's own /etc/hosts and /etc/resolv.conf.
-printf '127.0.0.1 localhost\n::1 localhost\n' > "$M/etc/hosts"; : > "$M/etc/resolv.conf"; : > "$M/etc/hostname"
-echo "$IMG $ID" > "$M/etc/autonomy-golden-image"
-lap "root filesystem written ($(du -sh "$M" | cut -f1))"
-umount "$M"; rmdir "$M"
-zfs snapshot "$VOL@base"
+lap "root filesystem written"
 echo "golden: $VOL@base from $IMG ($ID)"

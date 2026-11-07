@@ -4,8 +4,8 @@
 # the session golden <golden> (fc-golden-session) through vmlife, with its
 # three disks, and checks: the guest agent's hello arrives over the VM's vsock
 # socket within 5 s of the start; /tmp, /var/lib/docker and /var/lib/containerd
-# are on the scratch disk and the output, transcript and worktree directories
-# on the session disk; the guest's Docker keeps its store on the scratch disk;
+# are on the scratch disk and the output directory, the Claude and Codex
+# transcript directories and the worktree on the session disk; the guest's Docker keeps its store on the scratch disk;
 # and the golden itself holds no machine or session identity (no host keys,
 # private keys, machine id, host name or host entries). The VM, its session
 # disk and the scan clone are removed at the end.
@@ -67,12 +67,12 @@ python3 -c "import sys; sys.exit(not float('$S') <= 5.0)" 2>/dev/null \
   && ok "hello within 5 s of the start (${S} s)" || bad "hello took ${S} s"
 
 echo "== disks"
-gx 'for p in /tmp /var/lib/docker /var/lib/containerd /workspace/output /home/agent/.claude/projects /workspace/repo; do
+gx 'for p in /tmp /var/lib/docker /var/lib/containerd /workspace/output /home/agent/.claude/projects /home/agent/.codex/sessions /workspace/repo; do
       printf "%s %s\n" "$p" "$(findmnt -no SOURCE "$p")"; done' | tee "$T/mounts"
 for p in /tmp /var/lib/docker /var/lib/containerd; do
   grep -q "^$p /dev/vdc" "$T/mounts" && ok "$p on the scratch disk" || bad "$p not on the scratch disk"
 done
-for p in /workspace/output /home/agent/.claude/projects /workspace/repo; do
+for p in /workspace/output /home/agent/.claude/projects /home/agent/.codex/sessions /workspace/repo; do
   grep -q "^$p /dev/vdb" "$T/mounts" && ok "$p on the session disk" || bad "$p not on the session disk"
 done
 for _ in $(seq 1 60); do gx 'docker info >/dev/null 2>&1' && break; sleep 1; done

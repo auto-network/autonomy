@@ -10,30 +10,14 @@
 #         image, remove the marker, power off. No node is started, so
 #         the golden holds no identity.
 #   run   (every boot after): start the node with docker compose.
-# Progress lines go to /var/log/fc-init.log (read it with fc-exec).
-mount -t proc proc /proc; mount -t sysfs sys /sys; mount -t devtmpfs dev /dev 2>/dev/null
-mkdir -p /dev/pts /dev/shm; mount -t devpts devpts /dev/pts; mount -t tmpfs tmpfs /dev/shm
-mount -t tmpfs tmpfs /run; mount -t tmpfs tmpfs /tmp
-# The dashboard's key cache is an rslave bind of /run/autonomy-keycache.
-mount --make-rshared /
-mkdir -p /sys/fs/cgroup && mount -t cgroup2 none /sys/fs/cgroup 2>/dev/null
-echo "+cpu +cpuset +io +memory +pids" > /sys/fs/cgroup/cgroup.subtree_control 2>/dev/null
-for a in $(cat /proc/cmdline); do case "$a" in fc_name=*) hostname "${a#fc_name=}";; esac; done
-echo "nameserver 1.1.1.1" > /etc/resolv.conf
-export PATH=/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin LANG=C.UTF-8 HOME=/root
-log() { echo "FCINIT $* uptime=$(cut -d' ' -f1 /proc/uptime)" | tee -a /var/log/fc-init.log > /dev/console; }
-log start
+# The shared bootstrap is fc-init-common.
+. /usr/local/lib/fc-init/common.sh
+fc_boot
+mount -t tmpfs tmpfs /tmp
 # A node guest has no session to relay for, and its dashboard owns port 8080:
 # the agent runs without its session relay listener (FC_RELAY_BIND empty).
-FC_RELAY_BIND= python3 /usr/local/sbin/fc-guest-agent > /var/log/fc-guest-agent.log 2>&1 &
-# The guest kernel has no iptables raw table, which Docker 28+ uses for its
-# direct-access filter; without this dockerd refuses to create networks.
-DOCKER_INSECURE_NO_IPTABLES_RAW=1 dockerd > /var/log/dockerd.log 2>&1 &
-DOCKERD=$!
-i=0; until docker info >/dev/null 2>&1; do
-  i=$((i+1)); [ $i -gt 60 ] && { log "dockerd-failed"; tail -20 /var/log/dockerd.log > /dev/console; break; }; sleep 1
-done
-log dockerd-up
+fc_start_agent FC_RELAY_BIND=
+fc_start_dockerd
 . /etc/autonomy-fc/images.env
 if [ -e /etc/autonomy-fc/bake ]; then
   ok=1

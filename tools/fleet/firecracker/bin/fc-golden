@@ -1,19 +1,17 @@
 #!/bin/bash
 # fc-golden <release-env-file-or-image> <name>: build a golden node zvol + @base snapshot.
 set -euo pipefail
-IMG="$1"; NAME="$2"; VOL=data/fc/golden/$NAME; DEV=/dev/zvol/$VOL
+. "$(dirname "$(readlink -f "$0")")/../lib/golden.sh"
+IMG="$1"; NAME="$2"; VOL=data/fc/golden/$NAME
 zfs list -H data/fc/golden >/dev/null 2>&1 || zfs create -p data/fc/golden
 zfs list -H data/fc/vm >/dev/null 2>&1 || zfs create -p data/fc/vm
 if zfs list -H "$VOL@base" >/dev/null 2>&1; then echo "exists: $VOL@base"; exit 0; fi
 docker pull -q "$IMG" >/dev/null
-zfs create -s -V 8G -o volblocksize=16k "$VOL"; udevadm settle; sleep 1
-mkfs.ext4 -q -F -L fcroot "$DEV"
-M=$(mktemp -d); mount "$DEV" "$M"
-cid=$(docker create --entrypoint /bin/true "$IMG"); docker export "$cid" | tar -x -C "$M"; docker rm "$cid" >/dev/null
-install -m 0755 /opt/firecracker/bin/fc-init "$M/sbin/fc-init"
-mkdir -p "$M/app/data" "$M/app/orgs" "$M/app/attachments"
-echo "$IMG" > "$M/etc/autonomy-golden-image"
-du -sh "$M" | cut -f1 | sed 's/^/rootfs used: /'
-umount "$M"; rmdir "$M"
-zfs snapshot "$VOL@base"
+fill() {
+  install -m 0755 /opt/firecracker/bin/fc-init "$1/sbin/fc-init"
+  mkdir -p "$1/app/data" "$1/app/orgs" "$1/app/attachments"
+  echo "$IMG" > "$1/etc/autonomy-golden-image"
+  du -sh "$1" | cut -f1 | sed 's/^/rootfs used: /'
+}
+golden_rootfs "$VOL" 8G "$IMG" fill
 echo "golden: $VOL@base from $IMG"

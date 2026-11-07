@@ -1,0 +1,44 @@
+# fc-init-common: the bootstrap both guest inits (fc-init-docker for node
+# goldens, fc-init-session for session goldens) source, installed in the guest
+# as /usr/local/lib/fc-init/common.sh. POSIX sh.
+#
+#   fc_boot                  kernel filesystems, cgroup v2 controllers, the
+#                            hostname from fc_name= on the kernel command line,
+#                            DNS, PATH, and log()
+#   fc_start_agent [VAR=v..] fc-guest-agent in the background, with those
+#                            variables set (e.g. FC_RELAY_BIND=)
+#   fc_start_dockerd         the guest's dockerd in the background ($DOCKERD is
+#                            its pid), waiting up to 60 s for it to answer
+# Progress lines go to the console and /var/log/fc-init.log (read it with fc-exec).
+
+fc_boot() {
+  mount -t proc proc /proc; mount -t sysfs sys /sys; mount -t devtmpfs dev /dev 2>/dev/null
+  mkdir -p /dev/pts /dev/shm; mount -t devpts devpts /dev/pts; mount -t tmpfs tmpfs /dev/shm
+  mount -t tmpfs tmpfs /run
+  # Shared, so a container's rslave binds (the dashboard's key cache) see mounts.
+  mount --make-rshared /
+  mkdir -p /sys/fs/cgroup && mount -t cgroup2 none /sys/fs/cgroup 2>/dev/null
+  echo "+cpu +cpuset +io +memory +pids" > /sys/fs/cgroup/cgroup.subtree_control 2>/dev/null
+  for a in $(cat /proc/cmdline); do case "$a" in fc_name=*) hostname "${a#fc_name=}";; esac; done
+  echo "nameserver 1.1.1.1" > /etc/resolv.conf
+  export PATH=/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin LANG=C.UTF-8 HOME=/root
+  log start
+}
+
+log() { echo "FCINIT $* uptime=$(cut -d' ' -f1 /proc/uptime)" | tee -a /var/log/fc-init.log > /dev/console; }
+
+fc_start_agent() {
+  env "$@" python3 /usr/local/sbin/fc-guest-agent > /var/log/fc-guest-agent.log 2>&1 &
+  log agent-started
+}
+
+fc_start_dockerd() {
+  # The CI guest kernel has no iptables raw table, which Docker 28+ uses for its
+  # direct-access filter; without this dockerd refuses to create networks.
+  DOCKER_INSECURE_NO_IPTABLES_RAW=1 dockerd > /var/log/dockerd.log 2>&1 &
+  DOCKERD=$!
+  _i=0; until docker info >/dev/null 2>&1; do
+    _i=$((_i+1)); [ $_i -gt 60 ] && { log dockerd-failed; tail -20 /var/log/dockerd.log > /dev/console; return 1; }; sleep 1
+  done
+  log dockerd-up
+}

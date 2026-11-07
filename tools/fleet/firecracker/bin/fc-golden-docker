@@ -16,10 +16,11 @@
 #                 The images go onto the stage disk with docker save and are
 #                 loaded during the bake boot. Default name node-docker-c<sha12>.
 # Then:
-#   1. docker build guest/Dockerfile on top of the node image (adds the
-#      static Docker engine, fc-init-docker as /sbin/fc-init, fc-guest-agent);
-#   2. export it into a stage zvol with the node's compose file and .env, and a
-#      bake marker;
+#   1. docker build guest/Dockerfile's node target on top of the node image
+#      (the shared guest stage, the static Docker engine, fc-init-docker as
+#      /sbin/fc-init);
+#   2. export it into a stage zvol (lib/golden.sh) with the node's compose
+#      file and .env, and a bake marker;
 #   3. boot the stage once (vm250): the guest's dockerd
 #      pulls or loads the images, then powers off. No node starts, so the
 #      golden carries no identity;
@@ -29,6 +30,7 @@
 # Needs root, docker, git, zfs, and fc-net up (the bake may pull over the guest network).
 set -euo pipefail
 FCDIR=/opt/firecracker; export PATH=$FCDIR/bin:$PATH; REPO=$FCDIR/repo.git
+. "$(dirname "$(readlink -f "$0")")/../lib/golden.sh"
 exec 9>"$FCDIR/golden.lock"; flock 9
 if [ "${1:-}" = --commit ]; then
   SHA=$(git -C "$REPO" rev-parse --verify --quiet "${2:?usage: fc-golden-docker --commit <sha> [name]}^{commit}") \
@@ -65,21 +67,19 @@ if [ -n "$SHA" ]; then
   lap "session images built"
 fi
 IMG=autonomy-fc-guest:$TAG
-docker build -q -t "$IMG" --build-arg NODE_IMAGE="$NODE" "$FCDIR/guest" >/dev/null
+docker build -q -t "$IMG" --build-arg BASE_IMAGE="$NODE" --target node "$FCDIR/guest" >/dev/null
 lap "guest image built"
 
-zfs create -s -V 32G -o volblocksize=16k "$STAGE"; udevadm settle; sleep 1
-mkfs.ext4 -q -F -L fcroot "/dev/zvol/$STAGE"
-M=$(mktemp -d); mount "/dev/zvol/$STAGE" "$M"
-cid=$(docker create --entrypoint /bin/true "$IMG"); docker export "$cid" | tar -x -C "$M"; docker rm "$cid" >/dev/null
-cat > "$M/etc/autonomy-fc/images.env" <<E
+fill() {
+  local M=$1
+  cat > "$M/etc/autonomy-fc/images.env" <<E
 AUTONOMY_RELEASE_TAG=$TAG
 AUTONOMY_NODE_IMAGE=$NODE
 AUTONOMY_SESSION_IMAGE=$SESSION
 E
-cp "$M/app/docker-compose.yml" "$M/opt/autonomy/docker-compose.yml"
-# The .env install-published.sh would write. The subnet is private to the guest.
-cat > "$M/opt/autonomy/.env" <<E
+  cp "$M/app/docker-compose.yml" "$M/opt/autonomy/docker-compose.yml"
+  # The .env install-published.sh would write. The subnet is private to the guest.
+  cat > "$M/opt/autonomy/.env" <<E
 AUTONOMY_IMAGE=$NODE
 AUTONOMY_SERVICE_GATEWAY_IMAGE=${GATEWAY:-autonomy-service-gateway:local}
 AUTONOMY_HOST_HOME=/root
@@ -88,16 +88,16 @@ DASHBOARD_PORT=8080
 DASHBOARD_HTTP_PORT=80
 TZ=UTC
 E
-echo "$NODE $SESSION${SHA:+ commit=$SHA}" > "$M/etc/autonomy-golden-image"
-if [ -n "$SHA" ]; then
-  # Loaded (and deleted) by the bake boot; the local names are the ones the
-  # node uses (compose AUTONOMY_IMAGE, the launcher's autonomy-session-platform).
-  mkdir -p "$M/var/lib/autonomy-fc"
-  docker save -o "$M/var/lib/autonomy-fc/images.tar" "$NODE" autonomy-session autonomy-session-platform
-fi
-touch "$M/etc/autonomy-fc/bake"
-umount "$M"; rmdir "$M"
-zfs snapshot "$STAGE@base"
+  echo "$NODE $SESSION${SHA:+ commit=$SHA}" > "$M/etc/autonomy-golden-image"
+  if [ -n "$SHA" ]; then
+    # Loaded (and deleted) by the bake boot; the local names are the ones the
+    # node uses (compose AUTONOMY_IMAGE, the launcher's autonomy-session-platform).
+    mkdir -p "$M/var/lib/autonomy-fc"
+    docker save -o "$M/var/lib/autonomy-fc/images.tar" "$NODE" autonomy-session autonomy-session-platform
+  fi
+  touch "$M/etc/autonomy-fc/bake"
+}
+golden_rootfs "$STAGE" 32G "$IMG" fill
 lap "stage disk written"
 
 fc-vm up "$B" --golden "$NAME-stage" --vcpu 4 --mem 4096 >/dev/null

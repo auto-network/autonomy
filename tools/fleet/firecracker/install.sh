@@ -39,9 +39,10 @@ ln -sfn "$FC/$FC_VERSION" "$FC/current"; ln -sfn "$FC/kernels/$KERNEL" "$FC/kern
 ln -sfn "$FC/current/firecracker" /usr/local/bin/firecracker; ln -sfn "$FC/current/jailer" /usr/local/bin/jailer
 
 install -m 0755 "$SRC"/bin/* "$FC/bin/"
-install -m 0644 "$SRC"/lib/*.py "$FC/lib/"   # microvm.py: fc-vm imports it from ../lib
-install -m 0644 "$SRC/guest/Dockerfile" "$SRC/guest/Dockerfile.session" "$FC/guest/"
+install -m 0644 "$SRC"/lib/*.py "$SRC"/lib/*.sh "$FC/lib/"   # microvm.py (fc-vm) and golden.sh (the fc-golden* scripts), read from ../lib
+install -m 0644 "$SRC/guest/Dockerfile" "$SRC/guest/fc-init-common" "$FC/guest/"
 install -m 0755 "$SRC/guest/fc-init-docker" "$SRC/guest/fc-init-session" "$SRC/guest/fc-guest-agent" "$FC/guest/"
+rm -f "$FC/guest/Dockerfile.session"   # merged into guest/Dockerfile's session target
 # The idkit modules fc-guest-agent loads from /usr/local/lib/fc-guest-agent/idkit.
 mkdir -p "$FC/guest/idkit"
 for m in sealing canonical errors keys; do install -m 0644 "$REPO/tools/network/idkit/$m.py" "$FC/guest/idkit/"; done
