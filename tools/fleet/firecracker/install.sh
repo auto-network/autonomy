@@ -41,7 +41,7 @@ ln -sfn "$FC/$FC_VERSION" "$FC/current"; ln -sfn "$FC/kernels/$KERNEL" "$FC/kern
 ln -sfn "$FC/current/firecracker" /usr/local/bin/firecracker; ln -sfn "$FC/current/jailer" /usr/local/bin/jailer
 
 install -m 0755 "$SRC"/bin/* "$FC/bin/"
-install -m 0644 "$SRC"/lib/*.py "$SRC"/lib/*.sh "$FC/lib/"   # microvm.py (fc-vm) and golden.sh (the fc-golden* scripts), read from ../lib
+install -m 0644 "$SRC"/lib/*.py "$SRC"/lib/*.sh "$SRC/lib/private-ranges" "$FC/lib/"   # microvm.py (fc-vm), golden.sh (fc-golden*), private-ranges (fc-net-up), read from ../lib
 install -m 0644 "$SRC/guest/Dockerfile" "$SRC/guest/fc-init-common" "$FC/guest/"
 install -m 0755 "$SRC/guest/fc-init-docker" "$SRC/guest/fc-init-session" "$SRC/guest/fc-guest-agent" "$FC/guest/"
 rm -f "$FC/guest/Dockerfile.session"   # merged into guest/Dockerfile's session target

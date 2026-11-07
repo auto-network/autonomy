@@ -26,6 +26,7 @@ COPY tools/fleet /app/tools/fleet
 COPY tools/dashboard /app/tools/dashboard
 COPY tools/network /app/tools/network
 COPY tools/fleet/firecracker/bin/fc-net-up /usr/local/sbin/fc-net-up
+COPY tools/fleet/firecracker/lib/private-ranges /usr/local/lib/private-ranges
 WORKDIR /app
 ENV PYTHONPATH=/app PYTHONUNBUFFERED=1
 # The build fails if the session app does not import and answer on this

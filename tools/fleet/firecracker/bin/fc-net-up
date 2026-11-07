@@ -28,7 +28,11 @@
 #                     evaluation.
 set -euo pipefail
 BR=fcbr0; NET=10.200.0.0/16; GW=10.200.0.1/16; SESS_NET=10.201.0.0/16
-PRIVATE="10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 169.254.0.0/16"
+# The ranges, shared with the host service's start check (microvm.PRIVATE_RANGES):
+# ../lib/private-ranges beside this script (the repository, /opt/firecracker and
+# the host-service image all keep that layout).
+PRIVATE=$(grep -v '^#' "$(dirname "$(readlink -f "$0")")/../lib/private-ranges" | tr '\n' ' ')
+[ -n "${PRIVATE// /}" ] || { echo "fc-net-up: no private ranges" >&2; exit 1; }
 UPLINK=$(ip route show default | awk '{print $5; exit}')
 ip link show $BR >/dev/null 2>&1 || ip link add $BR type bridge
 ip addr show dev $BR | grep -q "${GW%/*}/" || ip addr add $GW dev $BR

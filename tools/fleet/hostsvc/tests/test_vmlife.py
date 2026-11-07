@@ -26,6 +26,7 @@ class FakeHost:
         self.units = set()
         self.rules_ok = True
         self.missing_tables = set()   # iptables tables whose fc-net-up rules are absent
+        self.missing_ranges = set()   # (table, cidr) whose fc-net-up drop is absent
         self.fail_on = None
 
     def __call__(self, argv, check=True):
@@ -86,7 +87,8 @@ class FakeHost:
             return 0, ""
         if a[0] == "iptables":
             table = a[a.index("-t") + 1] if "-t" in a else "filter"
-            return (0 if self.rules_ok and table not in self.missing_tables else 1), ""
+            gone = table in self.missing_tables or any(t == table and d in a for t, d in self.missing_ranges)
+            return (0 if self.rules_ok and not gone else 1), ""
         return 0, ""
 
 
@@ -304,6 +306,24 @@ def test_no_start_without_the_rules_tailscale_cannot_precede(life, host, table):
         start(life)
     assert e.value.code == "network-rules-missing" and table in e.value.detail
     assert not host.taps and not any("systemd-run" in c for c in host.calls)
+
+
+@pytest.mark.parametrize("table", ["raw", "filter"])
+@pytest.mark.parametrize("cidr", microvm.PRIVATE_RANGES)
+def test_no_start_when_any_private_range_drop_is_missing(life, host, table, cidr):
+    host.missing_ranges.add((table, cidr))
+    with pytest.raises(HostError) as e:
+        start(life)
+    assert e.value.code == "network-rules-missing" and cidr in e.value.detail
+    assert not host.taps and not any("systemd-run" in c for c in host.calls)
+
+
+def test_the_ranges_are_one_list_with_fc_net_up():
+    assert microvm.PRIVATE_RANGES == ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
+                                      "100.64.0.0/10", "169.254.0.0/16")
+    net_up = open(os.path.join(os.path.dirname(microvm.__file__), "..", "bin", "fc-net-up")).read()
+    assert "lib/private-ranges" in net_up
+    assert not any(cidr in net_up for cidr in microvm.PRIVATE_RANGES)   # no second copy
 
 
 def test_stop_unknown_session(life):

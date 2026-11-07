@@ -185,17 +185,18 @@ class Lifecycle:
     def check_network(self):
         """Fail closed: never start a VM whose tap the isolation rules do not cover."""
         nonlocal_ = ["-m", "addrtype", "!", "--dst-type", "LOCAL", "-j", "DROP"]
-        for table, chain, rule in (
-                ("filter", "FC-IN", ["-i", "fcs+", "-j", "DROP"]),
-                ("filter", "FC-FWD", ["-i", "fcs+", "-j", "DROP"]),
-                ("filter", "FC-FWD", ["-o", "fcs+", "-j", "DROP"]),
-                # Where Tailscale's chains cannot come first (fc-net-up).
-                ("raw", "PREROUTING", ["-j", "FC-RAW"]),
-                ("raw", "FC-RAW", ["-i", "fcs+", "-d", "100.64.0.0/10"] + nonlocal_),
-                ("raw", "FC-RAW", ["-i", "fcs+", "-d", "10.0.0.0/8"] + nonlocal_),
-                ("mangle", "PREROUTING", ["-j", "FC-LOCAL"]),
-                ("mangle", "FC-LOCAL", ["-i", "fcs+", "-m", "addrtype", "--dst-type", "LOCAL", "-m", "conntrack",
-                                        "!", "--ctstate", "RELATED,ESTABLISHED", "-j", "DROP"])):
+        rules = [("filter", "FC-IN", ["-i", "fcs+", "-j", "DROP"]),
+                 ("filter", "FC-FWD", ["-o", "fcs+", "-j", "DROP"]),
+                 ("filter", "FC-FWD", ["-i", "fcs+", "-j", "DROP"]),
+                 # Where Tailscale's chains cannot come first (fc-net-up).
+                 ("raw", "PREROUTING", ["-j", "FC-RAW"]),
+                 ("mangle", "PREROUTING", ["-j", "FC-LOCAL"]),
+                 ("mangle", "FC-LOCAL", ["-i", "fcs+", "-m", "addrtype", "--dst-type", "LOCAL", "-m", "conntrack",
+                                         "!", "--ctstate", "RELATED,ESTABLISHED", "-j", "DROP"])]
+        for d in microvm.PRIVATE_RANGES:
+            rules += [("filter", "FC-FWD", ["-i", "fcs+", "-d", d, "-j", "DROP"]),
+                      ("raw", "FC-RAW", ["-i", "fcs+", "-d", d] + nonlocal_)]
+        for table, chain, rule in rules:
             if self.run(["iptables", "-t", table, "-C", chain] + rule, check=False).returncode != 0:
                 raise HostError("network-rules-missing", f"{table} {chain} {' '.join(rule)} (run fc-net-up)")
 

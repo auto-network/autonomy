@@ -40,6 +40,9 @@ CGROUP_PARENT = "/sys/fs/cgroup/firecracker"
 FC_DIR = "/opt/firecracker/current"
 KERNEL = "/opt/firecracker/kernels/vmlinux-current"
 MEM_OVERHEAD_MIB = 256   # memory.max headroom over the guest's memory (fc-vm's formula)
+#: Destinations no guest may reach, one list with bin/fc-net-up (private-ranges).
+with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "private-ranges")) as _f:
+    PRIVATE_RANGES = tuple(line.strip() for line in _f if line.strip() and not line.startswith("#"))
 
 
 class HostError(Exception):

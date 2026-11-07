@@ -1,0 +1,9 @@
+# Destinations a Firecracker guest may never reach (design §11 P5): RFC1918,
+# the tailnet's CGNAT range (including 100.100.100.100) and link-local.
+# One CIDR per line. Read by bin/fc-net-up, which drops guest traffic to them,
+# and by microvm.PRIVATE_RANGES, which the host service checks before a start.
+10.0.0.0/8
+172.16.0.0/12
+192.168.0.0/16
+100.64.0.0/10
+169.254.0.0/16
