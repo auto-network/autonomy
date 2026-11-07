@@ -258,6 +258,32 @@ def _load_quarantine() -> set[str]:
 _QUARANTINE = _load_quarantine()
 
 
+def pytest_collection_finish(session):
+    """Undo the log channels a collection-time dashboard import installed.
+
+    Importing tools.dashboard.server runs log_channels.configure(): a
+    WARNING+ handler on root that writes to whatever sys.stdout is current,
+    and routed loggers (tools.network, tools.graph.write_lock_stats, ...)
+    with propagation off. Dozens of test modules import the server at top
+    level, so by the end of collection every worker carried that state into
+    every test, and any WARNING a lingering thread logged landed in a later
+    test's captured stdout (auto-hc9gy, auto-pg8d2: each victim had to
+    detach the handlers itself). Tests that want the channels call
+    configure(); the test_app fixture snapshots and restores its own reload.
+    """
+    import logging
+    import sys
+
+    channels = sys.modules.get("tools.dashboard.log_channels")
+    if channels is None:
+        return
+    routed = [prefix for _channel, prefix in channels._routed_loggers()]
+    for name in [None, "uvicorn.error", channels.logger.name, *routed]:
+        channels._remove_tagged(logging.getLogger(name))
+    for name in routed:
+        logging.getLogger(name).propagate = True
+
+
 def pytest_collection_modifyitems(config, items):
     """Apply one identical skip marker to every quarantined baseline failure."""
     # Burn-down affordance: QUARANTINE_OFF=1 runs quarantined tests for real so
