@@ -43,7 +43,7 @@ def test_a_declined_release_says_declined(monkeypatch):
     c, _calls = _client(monkeypatch, [
         {"pending": True, "approval_id": "a1", "name": "github.token",
          "path": "/run/secrets/github.token"},
-        {"result": {"approved": False}},
+        {"result": {"approved": False, "outcome": "declined"}},
     ])
     with pytest.raises(PermissionError, match="declined"):
         c.deliver_vault_credential(SET, "github.token", org=None, wait_seconds=30)
