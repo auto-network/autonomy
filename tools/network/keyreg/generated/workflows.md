@@ -42,6 +42,7 @@ See the [reading guide](../GUIDE.md) and [key register](key-register.md).
 - [fold.key_rotate](#workflow-fold-key_rotate)
 - [fold.member_admission](#workflow-fold-member_admission)
 - [fold.member_claim](#workflow-fold-member_claim)
+- [fold.member_credential](#workflow-fold-member_credential)
 - [fold.member_rekey](#workflow-fold-member_rekey)
 - [fold.revoke](#workflow-fold-revoke)
 - [fold.role_define](#workflow-fold-role_define)
@@ -847,6 +848,32 @@ OrgAdmission.tla admission event (auto-qrmlg.12; operator ruling 2026-09-25): th
 **Source:** `tools/network/ledger/fold.py:_h_member_claim` (fold)
 
 **Crib:** §8, §9
+
+<a id="workflow-fold-member_credential"></a>
+## fold.member_credential
+
+**Status:** built
+
+**Authority:** persona_signing_key
+
+**Preconditions**
+
+- The persona is a current member and its own current key signs the event (not rekeyed).
+- The carried credential is version 2, the persona's, bound to this organization, and its signature verifies.
+
+**Writes**
+
+- superseding PersonaKemCredential publishing org_persona_class_recipient
+
+**Refusals**
+
+- unknown-persona
+- credential-unauthorized
+- credential-bad
+
+**Source:** `tools/network/ledger/fold.py:_h_member_credential` (fold)
+
+**Crib:** §5
 
 <a id="workflow-fold-member_rekey"></a>
 ## fold.member_rekey

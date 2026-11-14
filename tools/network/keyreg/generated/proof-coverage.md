@@ -80,6 +80,7 @@ counts, not a percentage of system security proved. See [MODEL.md](../../storage
 | fold.key_rotate | mutation | **GAP** |
 | fold.member_admission | mutation | **GAP** |
 | fold.member_claim | mutation | **GAP** |
+| fold.member_credential | mutation | **GAP** |
 | fold.member_rekey | mutation | VaultRecoveryRace: recovery_beats_thief<br>VaultRecoveryRace: recovery_key_secret |
 | fold.revoke | mutation | VaultDelegateChain: write_requires_live_delegate<br>VaultPrivateGroupRewriteOrgRevoke: rewritten_rows_beyond_removed |
 | fold.role_define | mutation | **GAP** |
@@ -122,4 +123,4 @@ counts, not a percentage of system security proved. See [MODEL.md](../../storage
 | vault.mint_secured_layer | mutation | VaultOrgPolicyClass: member_root_reaches_every_generation<br>VaultOrgPolicyClass: subset_non_member_excluded |
 | vault.revoke_class_factor | mutation | VaultPolicyClass: revoked_factor_excluded_forward<br>VaultPolicyClass: revoked_factor_keeps_old |
 
-44 of 111 entries carry at least one model reference; 67 gaps.
+44 of 112 entries carry at least one model reference; 68 gaps.

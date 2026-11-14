@@ -17,7 +17,8 @@ import {
 } from './ledger-event.js';
 import { signSettingsRecord } from './settings-envelope.js';
 
-async function rootPubOf(rootSeed) {
+/** The personal root's public key, from the unlocked root `seed`. */
+export async function rootPubOf(rootSeed) {
   const seed = new Uint8Array(rootSeed);
   try { return (await importDerivedPersonaKey(seed)).publicHex; } finally { seed.fill(0); }
 }

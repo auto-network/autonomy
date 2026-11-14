@@ -253,7 +253,7 @@ def _require_kem_credential(value: object, persona_pub: str) -> None:
         raise SchemaError(f"kem_credential exceeds {limit} canonical bytes")
     if value["persona"] != persona_pub:
         # A claim cannot bind another persona's credential onto its record.
-        raise SchemaError("kem_credential.persona must equal member.claim.persona_pub")
+        raise SchemaError("kem_credential.persona must equal the event's persona")
 
 
 def _profile_size_ok(profile: object) -> None:
@@ -593,6 +593,19 @@ def _v_key_epoch(p: dict) -> None:
     _require_key(p["persona"], "key.epoch.persona")
 
 
+def _v_member_credential(p: dict) -> None:
+    """A member superseding their PersonaKemCredential (auto-biqme): the
+    version-2 credential that publishes their ORG persona class recipient
+    (graph://52d41773-fb9 §5.4). Only version 2 travels here, so the event
+    can never retract a published recipient. The persona signs its own
+    event; the fold checks that and the credential's signature."""
+    _require_fields(p, "member.credential", frozenset({"persona", "kem_credential"}))
+    _require_key(p["persona"], "member.credential.persona")
+    _require_kem_credential(p["kem_credential"], p["persona"])
+    if p["kem_credential"]["version"] < 2:
+        raise SchemaError("member.credential carries a version 2 credential")
+
+
 def _v_group_record(p: dict) -> None:
     """A secret-group charter or membership change (decision note
     graph://52d41773-fb9 §7.1): the signed ``groups.py`` record under
@@ -638,6 +651,7 @@ EVENT_TYPES = {
     "member.claim": _v_member_claim,
     "member.admission": _v_member_admission,
     "member.rekey": _v_member_rekey,
+    "member.credential": _v_member_credential,
     "key.rotate": _v_key_rotate,
     "key.epoch": _v_key_epoch,
     "checkpoint": _v_checkpoint,

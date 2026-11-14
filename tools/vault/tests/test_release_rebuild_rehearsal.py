@@ -150,8 +150,12 @@ def test_the_release_group_rebuild(org, monkeypatch, tmp_path):
     from tools.graph.db import GraphDB
 
     monkeypatch.setattr(settings_ops, "_vault_key_holder", object(), raising=False)
-    a, c = org.admit(), org.admit()
+    # The operator holds a version-1 credential and no ORG persona anchor, as
+    # every member of Home's organizations does (auto-biqme): the secured
+    # deposit's unlock must publish their recipient before it mints.
+    a, c = org.admit(legacy=True), org.admit()
     org.act_as(a)
+    assert org.fold().members[a.public_hex].kem_credential["version"] == 1
 
     # Home's broken release group: five content items whose entries predate the object.
     with monkeypatch.context() as old:
@@ -187,6 +191,8 @@ def test_the_release_group_rebuild(org, monkeypatch, tmp_path):
     assert release.group_id != broken.group_id          # the browser charters at its clock
     gid = release.group_id
     org.ensure_generation(gid)          # secured_layer_state -> the browser's mint -> the store
+    assert org.fold().members[a.public_hex].kem_credential["version"] == 2
+    assert org.wraps(gid) == {a.public_hex, c.public_hex}
     org.write_audited("release.audited", "audited-value", group=gid)
     org.write_secured("release.secured", "secured-value", group=gid)
     org.provision()

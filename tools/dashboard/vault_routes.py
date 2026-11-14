@@ -1559,6 +1559,70 @@ async def secured_layer_generation(request: Request):
     return JSONResponse({"setting_id": setting_id}, status_code=201)
 
 
+async def secured_layer_recipient(request: Request):
+    """POST /api/vault/secured-layer/{org}/recipient: publish the member's
+    ORG persona class recipient when their credential carries none
+    (auto-biqme, graph://52d41773-fb9 §5.4).
+
+    ``{}`` returns what the browser builds and signs at: the genesis id, the
+    ledger heads (the event's parents and the credential's authority
+    heads) and the newest head's HLC. ``{"event"}`` is the persona-signed
+    ``member.credential``: its signature verified, gated on the current
+    heads, trial-folded so a refused event is never a replicated invalid
+    row, then appended."""
+    if (denied := _guard(request)) is not None:
+        return denied
+    from tools.network.ledger import Event, Ledger, LedgerError, LedgerStore, org_ledger_db_path
+    from tools.network.ledger.fold import fold
+
+    path = org_ledger_db_path(request.path_params["org"])
+    if not path.exists():
+        return JSONResponse({"error": "organization ledger is not founded"}, status_code=404)
+    body = await request.json()
+    if body == {}:
+        def _context():
+            with LedgerStore(path) as store:
+                heads = store.heads()
+                return {"genesis_id": store.fold(heads=heads).genesis_id, "parents": heads,
+                        "hlc_floor": max(store.get(h).hlc for h in heads).to_list()}
+
+        return JSONResponse(await asyncio.to_thread(_context), status_code=202)
+    if not isinstance(body, dict) or set(body) != {"event"} or not isinstance(body["event"], str):
+        return JSONResponse({"error": "a recipient publication carries only event"}, status_code=400)
+    try:
+        event = Event.from_json(body["event"])
+        if event.type != "member.credential":
+            raise ValueError("event type must be member.credential")
+        event.verify_sig()
+    except (LedgerError, ValueError, TypeError) as exc:
+        return JSONResponse({"error": f"recipient publication rejected: {exc}"}, status_code=400)
+
+    def _append():
+        with LedgerStore(path) as store:
+            if event.parents != store.heads():
+                return JSONResponse({"error": "authority ledger advanced; refresh and retry"},
+                                    status_code=409)
+            scratch = Ledger()
+            scratch.ingest(store.ledger.events())
+            scratch.add(event)
+            verdict = fold(scratch)
+            if not verdict.valid.get(event.event_id, False):
+                return JSONResponse({"error": "recipient publication refused: "
+                                     + verdict.reasons.get(event.event_id, "invalid")},
+                                    status_code=403)
+            event_id = store.append(event)
+            store.refresh_projections()
+            return event_id
+
+    try:
+        outcome = await asyncio.to_thread(_append)
+    except (LedgerError, OSError) as exc:
+        return JSONResponse({"error": f"could not append the publication: {exc}"}, status_code=400)
+    if isinstance(outcome, JSONResponse):
+        return outcome
+    return JSONResponse({"event_id": outcome}, status_code=201)
+
+
 def _commit_generation(pending, signature: str) -> str:
     """Store a signed generation row: an org row, or, for a private group in
     this member's view, a pool row (graph://912cc9da-fb3 §2d item 1). The
@@ -1673,6 +1737,8 @@ ROUTES = [
     Route("/api/orgs/{slug}/audiences", org_audiences, methods=["GET"]),
     Route("/api/vault/secured-layer", secured_layer_state, methods=["GET"]),
     Route("/api/vault/groups", vault_groups, methods=["GET"]),
+    Route("/api/vault/secured-layer/{org}/recipient", secured_layer_recipient,
+          methods=["POST"]),
     Route("/api/vault/secured-layer/{org}/generation", secured_layer_generation,
           methods=["POST"]),
     Route("/api/identity/factors", factors, methods=["GET"]),

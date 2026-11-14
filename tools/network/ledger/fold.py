@@ -93,6 +93,8 @@ R_CLAIM_WRONG_KEY = "claim-wrong-key"
 R_CLAIM_NOT_PERSONA = "claim-not-persona"
 R_CLAIM_BAD_TOKEN = "claim-bad-token"
 R_CLAIM_BAD_CREDENTIAL = "claim-bad-credential"
+R_CREDENTIAL_BAD = "credential-bad"
+R_CREDENTIAL_UNAUTHORIZED = "credential-unauthorized"
 R_PERSONA_EXISTS = "persona-exists"
 R_APPROVAL_BAD = "bad-approval"
 R_APPROVAL_MISSING = "approval-missing"
@@ -362,7 +364,8 @@ class FoldState:
                 sponsor=invite.author,
                 claim_id=claim.id,
                 invite_id=invite.id,
-                kem_credential=claim.kem_credential if current_key == pid else None,
+                kem_credential=(folder.credential_at(claim, ctx)
+                                if current_key == pid else None),
             )
         self._bare_roles = {
             pid: tuple(sorted(roles))
@@ -581,6 +584,8 @@ class _Folder:
         self.invites: Dict[str, _Invite] = {}
         self.claims: Dict[str, _Claim] = {}
         self.rekeys: Dict[str, _Rekey] = {}
+        #: Valid member.credential events: event id -> (persona, credential).
+        self.credentials: Dict[str, tuple] = {}
         self.rotations: Dict[str, _Rotation] = {}
         self.checkpoint_ids: List[str] = []
         self.group_charters: Dict[str, object] = {}
@@ -1001,26 +1006,8 @@ class _Folder:
         # Embedded KEM credential (contract §5): no admitted claim carries
         # a credential the fold could not verify with idkit alone.
         credential = p.get("kem_credential")
-        if credential is not None:
-            binding = {
-                k: v for k, v in credential.items() if k not in ("kem_key_id", "signature")
-            }
-            if (
-                hashlib.sha256(canonical_json(binding)).hexdigest()
-                != credential["kem_key_id"]
-            ):
-                return R_CLAIM_BAD_CREDENTIAL
-            signed = {**binding, "kem_key_id": credential["kem_key_id"]}
-            try:
-                verify_signature(
-                    p["persona_pub"],
-                    credential["signature"],
-                    KEM_CREDENTIAL_DOMAIN + canonical_json(signed),
-                )
-            except IdkitError:
-                return R_CLAIM_BAD_CREDENTIAL
-            if credential["genesis_id"] != self.genesis_id:
-                return R_CLAIM_BAD_CREDENTIAL
+        if credential is not None and not self._credential_verifies(credential, p["persona_pub"]):
+            return R_CLAIM_BAD_CREDENTIAL
 
         reason = self._check_approvals(event, ctx, invite, approvals)
         if reason is not None:
@@ -1046,6 +1033,21 @@ class _Folder:
             recovery_pub=recovery_pub,
         )
         return None
+
+    def _credential_verifies(self, credential: dict, persona: str) -> bool:
+        """Whether *credential* is *persona*'s, bound to this organization:
+        its ``kem_key_id`` is the hash of its binding and *persona* signed it
+        (contract §5). The fold verifies with idkit alone."""
+        binding = {k: v for k, v in credential.items() if k not in ("kem_key_id", "signature")}
+        if hashlib.sha256(canonical_json(binding)).hexdigest() != credential["kem_key_id"]:
+            return False
+        signed = {**binding, "kem_key_id": credential["kem_key_id"]}
+        try:
+            verify_signature(persona, credential["signature"],
+                             KEM_CREDENTIAL_DOMAIN + canonical_json(signed))
+        except IdkitError:
+            return False
+        return credential["genesis_id"] == self.genesis_id
 
     def _check_approvals(self, event, ctx, invite: _Invite, approvals) -> Optional[str]:
         p = event.payload
@@ -1248,6 +1250,42 @@ class _Folder:
         if event.author_key != current and event.author_key != self.root_at(ctx):
             return R_KEY_EPOCH_UNAUTHORIZED
         return None
+
+    def _h_member_credential(self, event, ctx) -> Optional[str]:
+        """A member supersedes their PersonaKemCredential (auto-biqme).
+
+        The version-2 credential it carries publishes the member's ORG
+        persona class recipient (graph://52d41773-fb9 §5.4), for a member
+        whose claim carried version 1 or none. Self-only: the persona, as
+        its own current key, signs both the event and the credential. A
+        rekeyed persona cannot publish here: a rekey retires the claim's
+        credential and this event alike (MemberView), as before.
+
+        It touches no authority state; :meth:`credential_at` makes the
+        causally newest one the member's current credential.
+        """
+        p = event.payload
+        members, _ = self.members_at(ctx)
+        persona = p["persona"]
+        if persona not in members:
+            return R_UNKNOWN_PERSONA
+        if event.author_key != persona or members[persona][2] != persona:
+            return R_CREDENTIAL_UNAUTHORIZED
+        if not self._credential_verifies(p["kem_credential"], persona):
+            return R_CREDENTIAL_BAD
+        self.credentials[event.event_id] = (persona, p["kem_credential"])
+        return None
+
+    def credential_at(self, claim: _Claim, ctx: frozenset) -> Optional[dict]:
+        """The member's current credential at *ctx*: the causal maximum of
+        the valid ``member.credential`` events issued after their current
+        *claim* (concurrent maxima: the lowest event id, as everywhere in
+        the fold), else the claim's own. A re-admission's new claim starts
+        afresh, carrying its own credential."""
+        issued = [eid for eid, (persona, _c) in self.credentials.items()
+                  if eid in ctx and persona == claim.persona_pub and claim.id in self.anc[eid]]
+        newest = sorted(e for e in issued if not any(e in self.anc[o] for o in issued))
+        return self.credentials[newest[0]][1] if newest else claim.kem_credential
 
     def _h_checkpoint(self, event, ctx) -> Optional[str]:
         if event.author_key != self.root_at(ctx):

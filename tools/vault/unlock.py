@@ -64,19 +64,48 @@ def recover_organization_generations(genesis_id, kem_keys, key_control, cache, l
     grants = key_control.accepted_grants()
     held = set(cache.secrets)
     recovered = 0
-    for key_id, private in kem_keys.items():
-        for grant in grants:
-            sid = grant.storage_state_id
-            if (sid in held or sid not in descriptors
-                    or grant.recipient_kem_key_id != key_id):
-                continue
-            if not _admissible(grant, descriptors[sid], key_control, fold_at, authority_ancestry):
-                continue
-            for state_id, secret in open_generation_keys(private, (grant,), descriptors).items():
-                cache.add(state_id, secret)
-                held.add(state_id)
-                recovered += 1
+    by_public = {_x25519_public(private): private for private in kem_keys.values()}
+    for grant in grants:
+        sid = grant.storage_state_id
+        if sid in held or sid not in descriptors:
+            continue
+        private = kem_keys.get(grant.recipient_kem_key_id)
+        if private is None:
+            # A superseding credential that kept the KEM key (auto-biqme's
+            # recipient publication) has a new kem_key_id, and grants made
+            # before it name the old one: the same private key opens them.
+            recipient = _grant_credential(grant, key_control, fold_at)
+            private = None if recipient is None else by_public.get(recipient["kem_public_key"])
+        if private is None:
+            continue
+        if not _admissible(grant, descriptors[sid], key_control, fold_at, authority_ancestry):
+            continue
+        for state_id, secret in open_generation_keys(private, (grant,), descriptors).items():
+            cache.add(state_id, secret)
+            held.add(state_id)
+            recovered += 1
     return recovered
+
+
+def _x25519_public(private_hex: str) -> str:
+    from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+
+    return X25519PrivateKey.from_private_bytes(bytes.fromhex(private_hex)).public_key() \
+        .public_bytes_raw().hex()
+
+
+def _grant_credential(grant, key_control, fold_at) -> "dict | None":
+    """The credential *grant* is addressed to, as a dict: the stored one, or
+    the member's at the grant's own frontier; None when neither names it."""
+    stored = key_control.get_credential(grant.recipient_kem_key_id)
+    if stored is not None:
+        return stored.to_dict()
+    try:
+        members = fold_at(grant.authority_heads).members.values()
+    except Exception:  # noqa: BLE001 -- a frontier this ledger cannot fold names nothing
+        return None
+    return next((m.kem_credential for m in members if m.kem_credential is not None
+                 and m.kem_credential["kem_key_id"] == grant.recipient_kem_key_id), None)
 
 
 def _admissible(grant, descriptor, key_control, fold_at, authority_ancestry) -> bool:

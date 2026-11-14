@@ -60,6 +60,7 @@ LEDGER_EVENT_TYPES = (
     "key.rotate",
     "member.admission",
     "member.claim",
+    "member.credential",
     "member.rekey",
     "revoke",
     "role.define",

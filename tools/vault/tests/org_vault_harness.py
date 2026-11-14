@@ -157,6 +157,7 @@ from tools.vault.policy_class import ORGANIZATION_POLICY, open_cek  # noqa: E402
 from tools.vault.root_anchor import (  # noqa: E402
     create_org_persona_anchor,
     open_root_anchor,
+    org_persona_anchor_id,
     org_persona_class_recipient,
 )
 from tools.vault.storage_object import open_revision_for_member, parse_locator  # noqa: E402
@@ -197,7 +198,8 @@ class LifecycleOrg(World):
     its own view of membership (L3: the registry admits or refuses that
     member)."""
 
-    def __init__(self, tmp_path, monkeypatch, *, org_uuid=LIFECYCLE_ORG_UUID, on_membership=None):
+    def __init__(self, tmp_path, monkeypatch, *, org_uuid=LIFECYCLE_ORG_UUID, on_membership=None,
+                 legacy_founder=False):
         from tools.graph.db import GraphDB
 
         orgs = tmp_path / "orgs"
@@ -214,7 +216,7 @@ class LifecycleOrg(World):
         self._monkeypatch = monkeypatch
         self._tmp = tmp_path
         self._machine = "founder"
-        self.founder = self._found(org_uuid)
+        self.founder = self._found(org_uuid, legacy=legacy_founder)
         self.sim.role_define(self.sim.root, "member", scope_set=[*self.scopes, "link:publish"],
                              requires="self")
         self._serve_routes()
@@ -233,11 +235,16 @@ class LifecycleOrg(World):
         assert open_root_anchor(anchor, seed) == anchor_seed
         return derive_persona(seed, genesis_id), anchor, anchor_seed
 
-    def _found(self, org_uuid):
+    def _found(self, org_uuid, legacy=False):
         """Production founding, with the founder's root seed, then the Sim
         continued from that ledger. The founder's claim carries a version-2
         credential naming its ORG persona class recipient, from the anchor
-        minted for the new genesis (auto-j7zm6), as every member's does."""
+        minted for the new genesis (auto-j7zm6), as every member's does.
+
+        *legacy*: founded as every organization was before auto-j7zm6: a
+        version-1 credential and no ORG persona anchor at all."""
+        from tools.network.ledger import found as _found_mod
+
         seed, org_root = _os.urandom(32), KeyPair.generate()
         minted = {}
 
@@ -245,12 +252,17 @@ class LifecycleOrg(World):
             minted["identity"] = self._identity(seed, genesis_id)
             return org_persona_class_recipient(minted["identity"][2])[1]
 
-        with LedgerStore(org_ledger_db_path(ORG)) as store:
+        with LedgerStore(org_ledger_db_path(ORG)) as store, self._monkeypatch.context() as mp:
+            if legacy:
+                mp.setattr(_found_mod, "_recipient", lambda _r, genesis_id: None)
             founded = found_org_ledger(store, org_id=org_uuid, org_root=org_root,
                                        personal_root_seed=seed, now=_T0,
                                        org_persona_recipient=recipient,
                                        kem_seed=_credentials.derive_kem_seed(seed))
             events = store.events()
+        if legacy:
+            assert founded.kem_credential["version"] == 1
+            minted["identity"] = (derive_persona(seed, founded.genesis_id), None, None)
         self.sim = sim = Sim.__new__(Sim)
         sim.root, sim.ledger, sim._ts, sim.recovery_key = org_root, Ledger(), _T0 + 10_000, None
         sim.ledger.ingest(events)
@@ -276,14 +288,20 @@ class LifecycleOrg(World):
             kc.accept_credential(self.principals[persona.public_hex]["credential"])
         return delegate
 
-    def admit(self, role: str = "member", seed_index: int = 0) -> KeyPair:
+    def admit(self, role: str = "member", seed_index: int = 0, *, legacy=False) -> KeyPair:
         """Invite and claim; the claim carries the member's version-2
-        credential, which publishes its ORG persona class recipient."""
+        credential, which publishes its ORG persona class recipient. With
+        *legacy*, a version-1 credential and no ORG persona anchor, as every
+        member admitted before auto-j7zm6 holds."""
         seed = _os.urandom(32)
-        persona, anchor, anchor_seed = self._identity(seed, self.gen)
+        if legacy:
+            persona, anchor, anchor_seed = derive_persona(seed, self.gen), None, None
+        else:
+            persona, anchor, anchor_seed = self._identity(seed, self.gen)
         credential, kem_private = _credentials.build(
             persona, self.gen, _credentials.derive_kem_seed(seed), [self.gen], _HLC0,
-            org_persona_class_recipient=org_persona_class_recipient(anchor_seed)[1])
+            org_persona_class_recipient=None if legacy
+            else org_persona_class_recipient(anchor_seed)[1])
         self.principals[persona.public_hex] = {
             "keypair": persona, "credential": credential.to_dict(), "kem_private": kem_private,
             "held": {}, "seed": seed, "anchor": anchor, "anchor_seed": anchor_seed, "role": role,
@@ -417,6 +435,15 @@ class LifecycleOrg(World):
             store.append_bundle(list(self.sim.ledger.events()))
         _authority.forget()
 
+    def pull(self):
+        """The Sim takes every event a route appended to the organization's
+        store (a member's ``member.credential``); returns the Sim's ledger,
+        which is what production's ``public_ledger(org)`` reads."""
+        with LedgerStore(org_ledger_db_path(ORG)) as store:
+            self.sim.ledger.ingest(store.events())
+        _authority.forget()
+        return self.sim.ledger
+
     def _changed(self, persona, admitted):
         self.sync()
         self.on_membership(self, persona, admitted)
@@ -478,8 +505,7 @@ class LifecycleOrg(World):
         credential = p["credential"]
         kem_key_id = credential["kem_key_id"] if isinstance(credential, dict) \
             else credential.kem_key_id
-        view = PrivateView(ORG, {kem_key_id: p["kem_private"]},
-                           ledger_provider=lambda: self.sim.ledger)
+        view = PrivateView(ORG, {kem_key_id: p["kem_private"]}, ledger_provider=self.pull)
         view.refresh()
         return view
 
@@ -525,15 +551,35 @@ class LifecycleOrg(World):
         self._server.should_exit = True
 
     def _browser(self, mode, **extra):
+        from tools.dashboard import vault_routes
+        from tools.vault.root_anchor import RootAnchorRecord
+
         p = self.principals[self.actor.public_hex]
+        # The personal store's anchor routes check the acting member's root.
+        root_pub = KeyPair.from_private_hex(p["seed"].hex()).public_hex
+        self._monkeypatch.setattr(vault_routes, "_personal_root_pub", lambda: root_pub)
+        # A member without an ORG persona anchor (legacy): the browser reads
+        # the personal store's inventory, and creates one there.
+        anchors = None if p["anchor"] is None else [p["anchor"].to_dict()]
         payload = {"mode": mode, "base": self.base, "seed": p["seed"].hex(), "org": ORG,
-                   "anchors": [p["anchor"].to_dict()], **extra}
+                   "anchors": anchors, **extra}
         proc = _subprocess.run(
             ["node", str(_RECONCILE_VECTOR)], cwd=_REPO, capture_output=True, text=True,
             timeout=120, env={**_os.environ, "AUTONOMY_VECTOR_INPUT": _json.dumps(payload)})
         assert proc.returncode == 0, proc.stderr
         out = _json.loads(proc.stdout.strip().splitlines()[-1])
         self.random_seen.extend(out["random"])
+        self.pull()
+        if p["anchor"] is None:
+            # The anchor the browser created, opened as the member's root would.
+            stored = vault_routes.root_anchor_inventory()["org_persona_anchors"]
+            mine = [a for a in stored if a["anchor_id"] == org_persona_anchor_id(self.gen, 0)]
+            if mine:
+                p["anchor"] = RootAnchorRecord.from_dict(mine[0])
+                p["anchor_seed"] = open_root_anchor(p["anchor"], p["seed"])
+        current = self.fold().members[self.actor.public_hex].kem_credential
+        if current is not None:
+            p["credential"] = current
         return out["result"]
 
     def ensure_generation(self, audience):
@@ -551,8 +597,10 @@ class LifecycleOrg(World):
         schema's. Empty when the dashboard was handed none of them."""
         secrets = set(self.random_seen)
         for p in self.principals.values():
-            secrets.update({p["seed"].hex(), p["anchor_seed"].hex(),
-                            org_persona_class_recipient(p["anchor_seed"])[0], p["kem_private"]})
+            secrets.update({p["seed"].hex(), p["kem_private"]})
+            if p["anchor_seed"] is not None:
+                secrets.update({p["anchor_seed"].hex(),
+                                org_persona_class_recipient(p["anchor_seed"])[0]})
         found = []
         for path, body in self.bodies:
             text = body.decode("utf-8", "replace")

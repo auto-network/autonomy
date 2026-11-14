@@ -137,10 +137,12 @@ def test_the_state_names_each_audiences_members_and_the_heads_to_cite(client, fo
     assert organization["generations"] == []
 
 
-def test_a_generation_the_member_signed_is_stored_and_becomes_current(client, founded_org):  # noqa: F811
+def test_a_generation_wrapping_nobody_is_refused(client, founded_org):  # noqa: F811
+    """The member has published no recipient yet, so a generation can wrap
+    nobody, and one that does opens for nobody: it is refused at the write,
+    and nothing is stored (auto-biqme; it used to be stored and become
+    current)."""
     state = client.get(f"/api/vault/secured-layer?org={ORG}").json()
-    # The member has published no recipient yet, so the audience's exact
-    # recipient set is empty and so are the wraps.
     g = _mint_generation(ORGANIZATION_POLICY, [], state["genesis_id"], "g1", os.urandom(32))
     row = {"class_id": state["genesis_id"], "frontier": state["heads"],
            "minted_at": "2026-11-01T06:00:00Z", **g.to_dict()}
@@ -151,12 +153,11 @@ def test_a_generation_the_member_signed_is_stored_and_becomes_current(client, fo
     stored = client.post(f"/api/vault/secured-layer/{ORG}/generation", json={
         "setting_id": prepared.json()["setting_id"],
         "signature": sign_record(founded_org.member, sign)})
-    assert stored.status_code == 201, stored.text
-    [member] = settings_ops.read_owned_set(CLASS_GENERATION_SET_ID, org=ORG).members
-    assert member.signing_key == founded_org.member.public_hex
-    assert member.key == f"{state['genesis_id']}:g1"          # <audience>:<gen_id>
+    assert stored.status_code == 409, stored.text
+    assert stored.json()["reason"] == "signer_generation_invalid"
+    assert settings_ops.read_owned_set(CLASS_GENERATION_SET_ID, org=ORG).members == []
     [organization] = audience_state(ORG)["audiences"]
-    assert [r["gen_id"] for r in organization["generations"]] == ["g1"]
+    assert organization["generations"] == []
 
 
 def test_a_signature_by_another_key_stores_nothing(client):

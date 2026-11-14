@@ -1241,7 +1241,7 @@
       },
       "group": "vault-classes",
       "kind": "kem",
-      "notes": "recipient_keypair_from_seed(anchor_seed, ORGANIZATION_PERSONA_RECIPIENT): purpose autonomy/vault-policy-recipient/v1|organization-persona. The public half travels in PersonaKemCredential (version 2): published in the founder's and each joiner's claim and at the sign-in publication, and by existing members through credential rotation (auto-biqme). Never the persona_kem_private key, which the dashboard holds for unattended audited reads (graph://52d41773-fb9 \u00a75.3).",
+      "notes": "recipient_keypair_from_seed(anchor_seed, ORGANIZATION_PERSONA_RECIPIENT): purpose autonomy/vault-policy-recipient/v1|organization-persona. The public half travels in PersonaKemCredential (version 2): published in the founder's and each joiner's claim and at the sign-in publication; a member whose credential is version 1 publishes it at their next root unlock in a member.credential ledger event that supersedes the claim's credential and keeps its KEM key (auto-biqme; the fold makes the causally newest valid one current). Never the persona_kem_private key, which the dashboard holds for unattended audited reads (graph://52d41773-fb9 \u00a75.3).",
       "proofs": [
         {
           "framework": "tamarin",
@@ -1393,7 +1393,9 @@
         "tools/dashboard/static/js/ceremony/vault-unlock.js:prepareVault",
         "tools/dashboard/unlock_routes.py:_accept_organization_kem_key",
         "tools/dashboard/unlock_routes.py:_restore_organization_kem_keys",
-        "tools/vault/key_holder.py:build_key_holder"
+        "tools/vault/key_holder.py:build_key_holder",
+        "tools/vault/unlock.py:recover_organization_generations",
+        "tools/dashboard/static/js/ceremony/secured-layer.js:publishRecipient"
       ],
       "crib": [
         "\u00a79",
@@ -1420,7 +1422,7 @@
       },
       "group": "domain-storage",
       "kind": "kem",
-      "notes": "Initial founding and admission derive counter zero, then bind the pair with kem_purpose(genesis_id). PersonaKemCredential has no counter field. Version 2 (designed) adds the member's org_persona_class_recipient public key inside the signed binding. Every new credential has a new kem_key_id because the binding includes created_hlc, so publishing one must trigger provision_missing for that member (designed, auto-r2lpw.6). Organization sign-in handoffs open existing grants and keep KEM keys in process memory. Organization reads open late grants, and graceful reload uses the existing RAM-backed carrier to retain organization KEM keys, not generation secrets (graph://35308bf7-584, auto-a1pub). Personal values do not use grants (personal_object); the personal self-grant recovery at sign-in and its reload KEM carrier were removed 2026-10-02, so no personal KEM key is derived or handed off. This key is not stored in audited Settings; cold restart needs sign-in. * The four proofs below model persona-addressed grants without distinguishing the personal domain from an organization's, so they also covered the personal grant recovery removed 2026-10-02; they have not been re-checked against today's organization-only use.",
+      "notes": "Initial founding and admission derive counter zero, then bind the pair with kem_purpose(genesis_id). PersonaKemCredential has no counter field. Version 2 adds the member's org_persona_class_recipient public key inside the signed binding. A member holding version 1 publishes it at their next root unlock as a member.credential ledger event (auto-biqme): the superseding credential keeps this key (counter zero), so its new kem_key_id needs no provisioning. Sign-in recovery opens a grant addressed to the old id with the same private key, matched by the credential's kem_public_key (unlock.py:recover_organization_generations). A rotation to a new counter is not built; it needs the storage re-key. Organization sign-in handoffs open existing grants and keep KEM keys in process memory. Organization reads open late grants, and graceful reload uses the existing RAM-backed carrier to retain organization KEM keys, not generation secrets (graph://35308bf7-584, auto-a1pub). Personal values do not use grants (personal_object); the personal self-grant recovery at sign-in and its reload KEM carrier were removed 2026-10-02, so no personal KEM key is derived or handed off. This key is not stored in audited Settings; cold restart needs sign-in. * The four proofs below model persona-addressed grants without distinguishing the personal domain from an organization's, so they also covered the personal grant recovery removed 2026-10-02; they have not been re-checked against today's organization-only use.",
       "proofs": [
         {
           "framework": "tamarin",
@@ -3074,6 +3076,33 @@
         "file": "tools/network/ledger/fold.py",
         "kind": "fold",
         "symbol": "_h_member_claim"
+      }
+    },
+    "fold.member_credential": {
+      "authority": [
+        "persona_signing_key"
+      ],
+      "crib": [
+        "\u00a75"
+      ],
+      "effects": {
+        "writes": [
+          "superseding PersonaKemCredential publishing org_persona_class_recipient"
+        ]
+      },
+      "preconditions": [
+        "The persona is a current member and its own current key signs the event (not rekeyed).",
+        "The carried credential is version 2, the persona's, bound to this organization, and its signature verifies."
+      ],
+      "refusals": [
+        "unknown-persona",
+        "credential-unauthorized",
+        "credential-bad"
+      ],
+      "source": {
+        "file": "tools/network/ledger/fold.py",
+        "kind": "fold",
+        "symbol": "_h_member_credential"
       }
     },
     "fold.member_rekey": {

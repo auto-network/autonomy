@@ -10,11 +10,13 @@
  * wraps (rows 20 and 28).
  */
 
-import { derivePersona } from './ledger-event.js';
-import { signPersonaRecord } from './persona-write.js';
-import { bytesToHex } from './primitives.js';
+import { buildPersonaKemCredential, deriveKemSeed } from './founding.js';
+import { hlcAfter } from './group-event.js';
+import { buildEvent, derivePersona, signEvent } from './ledger-event.js';
+import { rootPubOf, signPersonaRecord } from './persona-write.js';
+import { bytesToHex, canonicalJson, importEd25519RootSigningKey } from './primitives.js';
 import { classSealKeyPurpose, openContentKey, openWrap, wrapPurpose } from './policy-class-open.js';
-import { openRootAnchorEnvelope, orgPersonaAnchorId } from './root-anchor.js';
+import { openRootAnchorEnvelope, orgPersonaAnchorId, resolveOrgPersonaAnchor } from './root-anchor.js';
 import { deriveEncapsulationKeypair, sealToEncapsulationKey } from './sealing.js';
 
 const POLICY = 'organization';
@@ -124,6 +126,55 @@ async function store(fetchImpl, seed, org, row) {
   return json(fetchImpl, url, { setting_id: prepared.setting_id, signature });
 }
 
+/**
+ * Publish my ORG persona class recipient in the organization `genesisId`
+ * when my credential carries none (auto-biqme, graph://52d41773-fb9 §5.4):
+ * a version-1 credential, from before the recipient existed. The superseding
+ * version-2 credential keeps my KEM key (seed counter 0), so every grant made
+ * to the old one still opens; it adds the recipient of my ORG persona anchor,
+ * which is created and stored first when I have none. Signed by my persona as
+ * a `member.credential` ledger event. Returns the anchors, with any new one.
+ */
+async function publishRecipient(fetchImpl, seed, org, genesisId, anchors) {
+  const known = anchors || (await json(fetchImpl, '/api/identity/vault-anchors')).org_persona_anchors || [];
+  const resolved = await resolveOrgPersonaAnchor({ seed,
+    signingKey: await importEd25519RootSigningKey(new Uint8Array(seed)),
+    rootPub: await rootPubOf(seed) }, { genesisId, existing: known });
+  // The anchor is stored before the credential publishes its recipient, so no
+  // published recipient lacks the envelope its seed is sealed in.
+  if (resolved.created) await json(fetchImpl, '/api/identity/vault-anchors', { anchor: resolved.anchor });
+  const url = '/api/vault/secured-layer/' + encodeURIComponent(org) + '/recipient';
+  const context = await json(fetchImpl, url, {});
+  if (context.genesis_id !== genesisId) throw new Error('The organization ledger changed under this unlock.');
+  const persona = await derivePersona(seed, genesisId);
+  const hlc = hlcAfter(context.hlc_floor);
+  const kemSeed = await deriveKemSeed(seed, 0);
+  let credential;
+  try {
+    ({ credential } = await buildPersonaKemCredential({ persona, genesisId, kemSeed,
+      authorityHeads: context.parents, createdHlc: hlc,
+      orgPersonaClassRecipient: resolved.recipientPublicKey }));
+  } finally {
+    kemSeed.fill(0);
+  }
+  const event = await signEvent(buildEvent({ authorKey: persona.publicHex, parents: context.parents, hlc,
+    payload: { type: 'member.credential', persona: persona.publicHex, kem_credential: credential } }),
+  persona.signingKey);
+  await json(fetchImpl, url, { event: canonicalJson(event) });
+  return resolved.created ? [...known, resolved.anchor] : known;
+}
+
+/** The secured-layer state after publishing my recipient when my credential
+ * carries none: {current, anchors}. */
+async function withMyRecipient(fetchImpl, seed, org, current, anchors) {
+  const persona = (await derivePersona(seed, current.genesis_id)).publicHex;
+  const self = current.audiences.find(a => a.audience_id === current.genesis_id)
+    ?.members.find(m => m.persona === persona);
+  if (!self || self.recipient) return { current, anchors };
+  anchors = await publishRecipient(fetchImpl, seed, org, current.genesis_id, anchors);
+  return { current: await state(fetchImpl, org), anchors };
+}
+
 function withRecipients(audience) {
   return audience.members.filter(m => m.recipient);
 }
@@ -131,6 +182,10 @@ function withRecipients(audience) {
 // A private group's generations cite the group's own heads, which carry its
 // private events; every other audience's cite the organization's.
 async function mintFor(fetchImpl, seed, org, current, audience) {
+  // A generation wrapping nobody is valid nowhere (auto-biqme): never write one.
+  if (!withRecipients(audience).length) {
+    throw new Error('Nobody in this audience can receive its secured key yet.');
+  }
   const row = await mintGeneration({
     classId: audience.audience_id, frontier: audience.heads || current.heads,
     recipients: withRecipients(audience),
@@ -155,7 +210,7 @@ export async function cycleAudience({ seed, org, audienceId, fetchImpl = fetch }
 /** Generation 1 of `audienceId` when it has none: the first secured
  * deposit's unlock mints it in the browser (rows 12, 28). */
 export async function ensureGeneration({ seed, org, audienceId, fetchImpl = fetch }) {
-  const current = await state(fetchImpl, org);
+  const { current } = await withMyRecipient(fetchImpl, seed, org, await state(fetchImpl, org), null);
   const audience = current.audiences.find(a => a.audience_id === audienceId);
   if (audience.generations.length) {
     const newest = audience.generations[audience.generations.length - 1];
@@ -173,20 +228,29 @@ export async function ensureGeneration({ seed, org, audienceId, fetchImpl = fetc
 }
 
 /**
- * At an unlock (admission, group add, sign-in; rows 14-18): for every
- * audience I belong to, extend each generation I can open that lacks a
- * current member with a published recipient (§5.5: a newcomer gets full
- * history; nothing is dropped); then, if the newest generation wrapped
- * someone who has left, mint a new one (§5.6).
+ * At an unlock (admission, group add, sign-in; rows 14-18): first publish my
+ * recipient if my credential carries none (auto-biqme). Then for every
+ * audience I belong to: mint its first generation when it has no valid one
+ * (a generation wrapping nobody never counted); extend each generation I can
+ * open that lacks a current member with a published recipient (§5.5: a
+ * newcomer gets full history; nothing is dropped); then, if the newest
+ * generation wrapped someone who has left, mint a new one (§5.6).
  */
 export async function reconcileAudiences({ seed, org, anchors = null, fetchImpl = fetch }) {
-  const current = await state(fetchImpl, org);
+  let current;
+  ({ current, anchors } = await withMyRecipient(fetchImpl, seed, org, await state(fetchImpl, org), anchors));
   const mine = await me(fetchImpl, seed, current.genesis_id, anchors);
   if (!mine) return;
   for (const audience of current.audiences) {
     const members = new Set(audience.members.map(m => m.persona));
-    if (!members.has(mine.persona) || !audience.generations.length) continue;
+    if (!members.has(mine.persona)) continue;
     const recipients = withRecipients(audience);
+    if (!audience.generations.length) {
+      if (recipients.some(r => r.persona === mine.persona)) {
+        await mintFor(fetchImpl, seed, org, current, audience);
+      }
+      continue;
+    }
     for (const generation of audience.generations) {
       const wrapped = new Set(generation.wraps.map(w => w.factor_id));
       if (!wrapped.has(mine.persona) || recipients.every(r => wrapped.has(r.persona))) continue;

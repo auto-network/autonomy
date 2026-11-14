@@ -60,7 +60,8 @@ def _audience_members(fold, audience_id: str):
 
 def _recipient(member) -> str | None:
     """The member's published ORG persona class recipient, or None (a
-    version-1 credential publishes none until auto-biqme rotates it)."""
+    version-1 credential publishes none until the member's next unlock
+    supersedes it with a version-2 ``member.credential``, auto-biqme)."""
     credential = member.kem_credential or {}
     return credential.get("org_persona_class_recipient") or None
 
@@ -86,7 +87,8 @@ def ever_members(fold, audience_id: str):
 def generation_valid(row: dict, author: str | None, fold_at) -> bool:
     """§5.6, §5.7: the author is a current member of the audience at the
     cited frontier; every current member with a published recipient has a
-    wrap at that recipient; every wrap is of someone who was a member at or
+    wrap at that recipient, and there is at least one (a generation that
+    wraps no current member opens for nobody, auto-biqme); every wrap is of someone who was a member at or
     before that frontier (the current members are among them). Removal
     is future-only: a generation keeps the wraps of members who left, and
     only a new generation excludes them. ``fold_at(heads)`` folds the
@@ -101,7 +103,7 @@ def generation_valid(row: dict, author: str | None, fold_at) -> bool:
     expected = {(m.persona, _recipient(m)) for m in members.values() if _recipient(m)}
     wraps = row["wraps"]
     actual = {(w.get("factor_id"), w.get("public_key")) for w in wraps}
-    return (len(actual) == len(wraps) and expected <= actual
+    return (bool(expected) and len(actual) == len(wraps) and expected <= actual
             and {factor for factor, _key in actual} <= ever_members(fold, row["class_id"]))
 
 
@@ -225,7 +227,7 @@ def viewer_is_member(fold, viewer: str | None, group_id: str) -> bool:
 def audience_state(org: str, view=None, *, viewer: str | None = None) -> dict:
     """What a member's browser needs to mint, extend or cycle: per audience
     its current members with their published recipients (None until a
-    version-1 credential rotates) and its valid generation rows in minting
+    version-1 credential is superseded) and its valid generation rows in minting
     order, at the ledger's current heads, which a new row cites.
 
     Only audiences the viewer is in are listed (§2d item 3): the

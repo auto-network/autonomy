@@ -399,13 +399,19 @@ keys:
       - tools/dashboard/unlock_routes.py:_accept_organization_kem_key
       - tools/dashboard/unlock_routes.py:_restore_organization_kem_keys
       - tools/vault/key_holder.py:build_key_holder
+      - tools/vault/unlock.py:recover_organization_generations
+      - tools/dashboard/static/js/ceremony/secured-layer.js:publishRecipient
     notes: >-
       Initial founding and admission derive counter zero, then bind the pair
       with kem_purpose(genesis_id). PersonaKemCredential has no counter field.
-      Version 2 (designed) adds the member's org_persona_class_recipient public
-      key inside the signed binding. Every new credential has a new kem_key_id
-      because the binding includes created_hlc, so publishing one must trigger
-      provision_missing for that member (designed, auto-r2lpw.6).
+      Version 2 adds the member's org_persona_class_recipient public key
+      inside the signed binding. A member holding version 1 publishes it at
+      their next root unlock as a member.credential ledger event (auto-biqme):
+      the superseding credential keeps this key (counter zero), so its new
+      kem_key_id needs no provisioning. Sign-in recovery opens a grant
+      addressed to the old id with the same private key, matched by the
+      credential's kem_public_key (unlock.py:recover_organization_generations).
+      A rotation to a new counter is not built; it needs the storage re-key.
       Organization sign-in handoffs open existing grants and keep KEM keys in
       process memory. Organization reads open late grants, and graceful
       reload uses the existing RAM-backed carrier to retain organization KEM
@@ -867,8 +873,11 @@ keys:
       recipient_keypair_from_seed(anchor_seed, ORGANIZATION_PERSONA_RECIPIENT):
       purpose autonomy/vault-policy-recipient/v1|organization-persona. The
       public half travels in PersonaKemCredential (version 2): published in
-      the founder's and each joiner's claim and at the sign-in publication,
-      and by existing members through credential rotation (auto-biqme). Never the persona_kem_private key,
+      the founder's and each joiner's claim and at the sign-in publication;
+      a member whose credential is version 1 publishes it at their next root
+      unlock in a member.credential ledger event that supersedes the claim's
+      credential and keeps its KEM key (auto-biqme; the fold makes the causally
+      newest valid one current). Never the persona_kem_private key,
       which the dashboard holds for unattended audited reads (graph://52d41773-fb9 §5.3).
 
   persona_personal_signing_key:
@@ -1279,6 +1288,17 @@ mutations:
       writes: [rotation record]
     refusals: [not-root, rotate-wrong-old, bad-continuity, recovery-not-enrolled, recovery-sig-bad, recovery-continuity-missing, bad-recovery-continuity, recovery-continuity-not-declared]
     crib: ["§8", "§9"]
+
+  fold.member_credential:
+    source: {kind: fold, file: tools/network/ledger/fold.py, symbol: _h_member_credential}
+    authority: [persona_signing_key]
+    preconditions:
+      - The persona is a current member and its own current key signs the event (not rekeyed).
+      - The carried credential is version 2, the persona's, bound to this organization, and its signature verifies.
+    effects:
+      writes: [superseding PersonaKemCredential publishing org_persona_class_recipient]
+    refusals: [unknown-persona, credential-unauthorized, credential-bad]
+    crib: ["§5"]
 
   fold.key_epoch:
     source: {kind: fold, file: tools/network/ledger/fold.py, symbol: _h_key_epoch}
