@@ -43,6 +43,26 @@ class GraphHttpError(Exception):
         self.body = body or {}
 
 
+class VaultReleaseRefused(PermissionError):
+    """A vault release whose approval resolved without granting it.
+
+    ``outcome`` is what the resolution says (``declined``, ``expired``,
+    ``canceled``), never inferred: an expired request was seen by nobody, and
+    reporting it as declined tells the operator they refused something they
+    never saw."""
+
+    MESSAGES = {
+        "declined": "the vault release was declined",
+        "expired": "the vault release request expired before anyone decided it",
+        "canceled": "the vault release request was canceled",
+    }
+
+    def __init__(self, outcome):
+        self.outcome = outcome
+        super().__init__(self.MESSAGES.get(
+            outcome, f"the vault release was not approved (outcome: {outcome or 'not reported'})"))
+
+
 class NotFoundError(LookupError):
     """404 from the dashboard graph API, carrying the response body.
 
@@ -876,7 +896,11 @@ class HttpClient:
         if receipt is not None:
             return receipt
         if wait_seconds is None:
-            raise GraphHttpError("vault-open approval expired", 408)
+            # This client stopped waiting; the request itself is still open
+            # and the operator can still decide it. Not an expiry.
+            raise GraphHttpError(
+                f"vault-open approval still pending: no decision within {budget:.0f}s "
+                f"(request {request_id})", 408)
         return self._pending_vault_receipt(request_id, key)
 
     def request_vault_group(self, group, *, org):
@@ -1028,7 +1052,7 @@ class HttpClient:
         if result is None:
             return None
         if result.get("approved") is not True:
-            raise PermissionError("the vault release was declined")
+            raise VaultReleaseRefused(result.get("outcome"))
         execution = result.get("execution") or {}
         if execution.get("ok") is not True:
             raise GraphHttpError(

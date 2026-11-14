@@ -150,12 +150,16 @@ class VaultLocked(SealedSettingsError):
     """The credential exists but could not be released now.
 
     ``state`` is one of ``PENDING`` (operator has not yet decided),
-    ``DENIED`` (operator declined), or ``COLD`` (no key holder is warm — the
-    browser warm ceremony is required, not this rendezvous).
+    ``DENIED`` (operator declined), ``EXPIRED`` (the request expired with no
+    decision), ``CANCELED`` (the request was canceled), or ``COLD`` (no key
+    holder is warm — the browser warm ceremony is required, not this
+    rendezvous).
     """
 
     PENDING = "PENDING"
     DENIED = "DENIED"
+    EXPIRED = "EXPIRED"
+    CANCELED = "CANCELED"
     COLD = "COLD"
 
     def __init__(self, state: str, *, ticket: str | None = None):
@@ -711,8 +715,15 @@ class ClientBackend:
                 VAULT_SECURED_SET_ID, address,
                 org=None, ttl_seconds=self._ttl,
             )
-        except PermissionError:
-            raise VaultLocked(VaultLocked.DENIED)
+        except PermissionError as exc:
+            # What the approval's resolution says (VaultReleaseRefused.outcome):
+            # an expired request was never declined.
+            outcome = getattr(exc, "outcome", "declined")
+            state = {"declined": VaultLocked.DENIED, "expired": VaultLocked.EXPIRED,
+                     "canceled": VaultLocked.CANCELED}.get(outcome)
+            if state is None:
+                raise
+            raise VaultLocked(state) from exc
         except Exception as exc:  # GraphHttpError et al.
             status = getattr(exc, "status", None) or getattr(exc, "status_code", None)
             if status == 408:

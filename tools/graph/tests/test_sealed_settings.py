@@ -647,3 +647,32 @@ def test_ops_backend_in_process_roundtrip(monkeypatch):
     assert any(k.startswith("autonomy:" + PEPPER_KEY) for k in fake.store[FakeOps.VAULT])
     # item rows are stored org-prefixed too
     assert all(k.startswith("autonomy:") for k in fake.store[FakeOps.ROWS])
+
+
+@pytest.mark.parametrize("outcome, state", [
+    ("declined", "DENIED"), ("expired", "EXPIRED"), ("canceled", "CANCELED"),
+])
+def test_a_refused_index_release_is_locked_with_what_the_resolution_says(
+        monkeypatch, outcome, state):
+    """An expired release is EXPIRED, never DENIED: nobody declined it."""
+    from types import SimpleNamespace
+
+    from tools.graph.client import VaultReleaseRefused
+    from tools.graph.sealed_settings import ClientBackend
+
+    address = "gpZ0yFl8HO0uX63yAtFOtyMxp3HEgXrO1onEcTRUhCk"
+
+    class StubClient:
+        def read_set_member(self, set_id, key, *, org):
+            return SimpleNamespace(key="autonomy:" + address, payload=None, vault_error=None)
+
+        def read_set(self, set_id, *, org):
+            return SimpleNamespace(members=[self.read_set_member(set_id, None, org=org)])
+
+        def request_vault_open(self, *a, **k):
+            raise VaultReleaseRefused(outcome)
+
+    monkeypatch.setattr(ClientBackend, "_released_path", staticmethod(lambda addr: None))
+    with pytest.raises(VaultLocked) as locked:
+        ClientBackend(StubClient()).read_sealed_index(address, block=True)
+    assert locked.value.state == getattr(VaultLocked, state)

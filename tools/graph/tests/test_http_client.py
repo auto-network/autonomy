@@ -559,3 +559,76 @@ def test_no_settings_call_site_can_opt_out_of_the_bearer():
         "the bearer is no longer attached in _request; if it moved back into "
         "the header builders, a settings call can silently lose it again"
     )
+
+
+def _resolved(outcome):
+    """A vault_open approval that resolved without granting, as the Central
+    bridge reports it: ``{"approved": False, "outcome": ...}``."""
+    def fake_urlopen(req, timeout=None, context=None):
+        if req.get_method() == "POST":
+            return _FakeResponse({"id": "open-9"})
+        return _FakeResponse({"result": {"approved": False, "outcome": outcome}})
+    return fake_urlopen
+
+
+@pytest.mark.parametrize("outcome, says, never", [
+    ("declined", "was declined", "expired"),
+    ("expired", "expired before anyone decided it", "declined"),
+    ("canceled", "was canceled", "declined"),
+])
+def test_a_refused_release_reports_what_its_resolution_says(outcome, says, never):
+    """An EXPIRED request was seen by nobody: reporting it as declined told
+    the operator they had refused it."""
+    from tools.graph.client import VaultReleaseRefused
+
+    with patch("urllib.request.urlopen", _resolved(outcome)), \
+            pytest.raises(VaultReleaseRefused) as refused:
+        _make_client().request_vault_open("autonomy.vault.secured", "mac.ssh", org="autonomy")
+    assert refused.value.outcome == outcome
+    assert says in str(refused.value) and never not in str(refused.value)
+    assert isinstance(refused.value, PermissionError)
+
+
+def test_a_refusal_without_an_outcome_is_not_called_declined():
+    from tools.graph.client import VaultReleaseRefused
+
+    with patch("urllib.request.urlopen", _resolved(None)), \
+            pytest.raises(VaultReleaseRefused) as refused:
+        _make_client().request_vault_open("autonomy.vault.secured", "mac.ssh", org="autonomy")
+    assert "declined" not in str(refused.value)
+    assert "not reported" in str(refused.value)
+
+
+def test_the_credential_delivery_wait_reports_an_expired_request_as_expired():
+    """The audited credential delivery waits through the same path."""
+    from tools.graph.client import VaultReleaseRefused
+
+    def fake_urlopen(req, timeout=None, context=None):
+        if req.get_method() == "POST":
+            return _FakeResponse({"pending": True, "approval_id": "open-10"})
+        return _FakeResponse({"result": {"approved": False, "outcome": "expired"}})
+
+    with patch("urllib.request.urlopen", fake_urlopen), \
+            pytest.raises(VaultReleaseRefused) as refused:
+        _make_client().deliver_vault_credential("autonomy.vault.secured", "mac.ssh",
+                                                org="autonomy")
+    assert refused.value.outcome == "expired"
+
+
+def test_the_clients_own_wait_running_out_is_pending_not_expired(monkeypatch):
+    """No decision within the client's wait: the request is still open and
+    the operator can still decide it, so it is not called expired."""
+    client = _make_client()
+    monkeypatch.setattr(client, "_APPROVAL_WAIT_S", 0.05)
+
+    def fake_urlopen(req, timeout=None, context=None):
+        if req.get_method() == "POST":
+            return _FakeResponse({"id": "open-11"})
+        return _FakeResponse({"result": None})
+
+    with patch("urllib.request.urlopen", fake_urlopen), \
+            pytest.raises(GraphHttpError) as waited:
+        client.request_vault_open("autonomy.vault.secured", "mac.ssh", org="autonomy")
+    assert waited.value.status == 408
+    assert "still pending" in str(waited.value) and "expired" not in str(waited.value)
+    assert "open-11" in str(waited.value)

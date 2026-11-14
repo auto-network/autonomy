@@ -348,7 +348,7 @@ def cmd_vault_request(args) -> None:
         return
     print(
         f"Error: the operator did not vault {args.name!r} "
-        f"({receipt.get('outcome') or 'declined'})",
+        f"({receipt.get('outcome') or 'outcome not reported'})",
         file=sys.stderr,
     )
     sys.exit(2)
@@ -437,7 +437,7 @@ def cmd_vault_access(args) -> None:
         )
     elif receipt.get("approved") is False:
         print(f"Error: access of {args.name!r} not changed "
-              f"({receipt.get('outcome') or 'declined'})", file=sys.stderr)
+              f"({receipt.get('outcome') or 'outcome not reported'})", file=sys.stderr)
         sys.exit(2)
     else:
         print(f"  ✓ {args.name} access: {args.access}")
