@@ -227,3 +227,75 @@ def test_a_seal_into_an_audience_with_only_a_zero_wrap_generation_is_refused(org
     assert layer.current_generations(ORG) == {}
     with pytest.raises(VaultSealerNotReady):
         org.write_secured("refused", "never-sealed")
+
+
+@pytest.fixture
+def credential_free_org(tmp_path, monkeypatch):
+    """Founded before claims carried a credential (autonomy, anchore and
+    dynbench on Home): the founder's claim has none, and their counter-0
+    credential is in key control only, as sign-in provisioning published it."""
+    from tools.graph.db import GraphDB
+
+    monkeypatch.setenv("AUTONOMY_DATA_ROOT", str(tmp_path))
+    monkeypatch.setenv("AUTONOMY_ORGS_DIR", str(tmp_path / "orgs"))
+    monkeypatch.setattr(settings_ops, "_SIGNER_PROVIDER", None)
+    monkeypatch.setattr(settings_ops, "_vault_sealer", None)
+    world = LifecycleOrg(tmp_path, monkeypatch, legacy_founder="none")
+    try:
+        yield world
+    finally:
+        world.close()
+        GraphDB.close_all_pooled()
+
+
+def test_a_credential_free_founder_publishes_at_the_next_unlock(credential_free_org):
+    org = credential_free_org
+    founder = org.founder
+    org.act_as(founder)
+    assert org.fold().members[founder.public_hex].kem_credential is None   # the claim's
+    provisioned = org.principals[founder.public_hex]["credential"]           # key control's
+    org.write_audited("before.audited", "audited-value")
+    for audience in (None,):
+        with pytest.raises(VaultSealerNotReady):
+            org.write_secured("refused", "never-sealed", group=audience)
+
+    org.reconcile()
+    credential = org.fold().members[founder.public_hex].kem_credential
+    assert credential["version"] == 2
+    assert credential["kem_public_key"] == provisioned["kem_public_key"]
+    assert org.wraps(org.gen) == {founder.public_hex}
+    org.write_secured("org.secured", "org-secret")
+    assert org.opens_secured(founder, org.locator(ORG_VAULT_SECURED_SET_ID, "org.secured")) \
+        == "org-secret"
+
+
+def test_a_credential_free_member_cannot_publish_another_kem_key(credential_free_org):
+    """The fold holds no KEM key for a claim that carried none, so the route
+    holds the publication to the member's key-control credential: another
+    KEM key is refused and nothing is appended."""
+    import httpx
+
+    from tools.network.ledger import Event
+    from tools.network.ledger.events import make_event
+    from tools.network.ledger.hlc import HLC
+    from tools.network.storagekit import credentials
+
+    org = credential_free_org
+    founder = org.founder
+    org.act_as(founder)
+    url = f"{org.base}/api/vault/secured-layer/{ORG}/recipient"
+    context = httpx.post(url, json={}).json()
+    floor = HLC(*context["hlc_floor"])
+    hlc = floor.tick(floor.ts + 1_000)
+    attacker, _ = credentials.build(founder, org.gen, os.urandom(32), context["parents"],
+                                    tuple(hlc.to_list()),
+                                    org_persona_class_recipient=os.urandom(32).hex())
+    event = make_event(founder, {"type": "member.credential", "persona": founder.public_hex,
+                                 "kem_credential": attacker.to_dict()},
+                       context["parents"], hlc)
+    refused = httpx.post(url, json={"event": event.to_json().decode()})
+    assert refused.status_code == 403
+    assert "credential-not-an-upgrade" in refused.json()["error"]
+    with LedgerStore(org_ledger_db_path(ORG)) as store:
+        assert not any(e.type == "member.credential" for e in store.events())
+    assert isinstance(event, Event)

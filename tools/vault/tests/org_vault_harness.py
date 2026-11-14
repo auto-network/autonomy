@@ -242,7 +242,12 @@ class LifecycleOrg(World):
         minted for the new genesis (auto-j7zm6), as every member's does.
 
         *legacy*: founded as every organization was before auto-j7zm6: a
-        version-1 credential and no ORG persona anchor at all."""
+        version-1 credential and no ORG persona anchor at all. ``"none"``:
+        founded before claims carried a credential at all (the credential-free
+        founding): the claim has none, and the founder's counter-0
+        credential lives only in key control, as sign-in provisioning
+        publishes it (``signon_preparation.organization_encryption_recovery``:
+        authority heads the genesis, the genesis HLC)."""
         from tools.network.ledger import found as _found_mod
 
         seed, org_root = _os.urandom(32), KeyPair.generate()
@@ -258,10 +263,21 @@ class LifecycleOrg(World):
             founded = found_org_ledger(store, org_id=org_uuid, org_root=org_root,
                                        personal_root_seed=seed, now=_T0,
                                        org_persona_recipient=recipient,
-                                       kem_seed=_credentials.derive_kem_seed(seed))
+                                       kem_seed=None if legacy == "none"
+                                       else _credentials.derive_kem_seed(seed))
             events = store.events()
-        if legacy:
-            assert founded.kem_credential["version"] == 1
+            genesis_hlc = store.get(founded.genesis_id).hlc.to_list()
+        credential, kem_private = founded.kem_credential, founded.kem_private_key
+        if legacy == "none":
+            assert credential is None
+            persona = derive_persona(seed, founded.genesis_id)
+            provisioned, kem_private = _credentials.build(
+                persona, founded.genesis_id, _credentials.derive_kem_seed(seed),
+                [founded.genesis_id], tuple(genesis_hlc))
+            credential = provisioned.to_dict()
+            minted["identity"] = (persona, None, None)
+        elif legacy:
+            assert credential["version"] == 1
             minted["identity"] = (derive_persona(seed, founded.genesis_id), None, None)
         self.sim = sim = Sim.__new__(Sim)
         sim.root, sim.ledger, sim._ts, sim.recovery_key = org_root, Ledger(), _T0 + 10_000, None
@@ -272,8 +288,8 @@ class LifecycleOrg(World):
         founder, anchor, anchor_seed = minted["identity"]
         assert founder.public_hex == founded.founder_persona_pub
         self.principals[founder.public_hex] = {
-            "keypair": founder, "credential": founded.kem_credential,
-            "kem_private": founded.kem_private_key, "held": {}, "seed": seed,
+            "keypair": founder, "credential": credential,
+            "kem_private": kem_private, "held": {}, "seed": seed,
             "anchor": anchor, "anchor_seed": anchor_seed, "role": "owner",
         }
         self.claims[founder.public_hex] = founded.founder_claim_id

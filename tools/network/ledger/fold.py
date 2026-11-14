@@ -1262,12 +1262,16 @@ class _Folder:
 
         - the persona, as its own current key, signs the event (a rekeyed
           persona cannot: a rekey retires its credentials, as before);
-        - the member's current credential is version 1 (no recipient), so a
-          member who has a recipient can never publish again, and an older
-          version-2 credential can never be re-embedded to roll them back;
-        - the new credential keeps that credential's ``kem_public_key``, so
-          the event can never install another KEM key (rotating the key is
-          the storage re-key, the rest of auto-biqme);
+        - the member's current credential has no recipient: version 1, or
+          none (a claim from before claims carried a credential, whose
+          counter-0 credential sign-in provisioning published to key control
+          only). A member who has a recipient can never publish again, and an
+          older version-2 credential can never be re-embedded to roll them back;
+        - over a version-1 credential, the new one keeps its
+          ``kem_public_key``, so the event can never install another KEM key
+          (rotating the key is the storage re-key, the rest of auto-biqme).
+          Over none, the fold holds no KEM key to compare: the recipient
+          route holds it to the member's current key-control credential;
         - the credential cites exactly the event's parents as its authority
           heads, so it is bound to this event and cannot be replayed later.
 
@@ -1288,9 +1292,14 @@ class _Folder:
         current = self.credential_at(claim, ctx)
         if current is not None and current.get("org_persona_class_recipient"):
             return R_CREDENTIAL_PUBLISHED
-        if (current is None or current["version"] != 1
-                or new["kem_public_key"] != current["kem_public_key"]
-                or sorted(new["authority_heads"]) != sorted(event.parents)):
+        if sorted(new["authority_heads"]) != sorted(event.parents):
+            return R_CREDENTIAL_NOT_UPGRADE
+        # A claim that carried none (founded or joined before claims carried
+        # a credential) has no ledger-recorded KEM key to keep: its counter-0
+        # credential lives in key control only, which the fold cannot read,
+        # so the recipient route checks the KEM key there.
+        if current is not None and (current["version"] != 1
+                                    or new["kem_public_key"] != current["kem_public_key"]):
             return R_CREDENTIAL_NOT_UPGRADE
         self.credentials[event.event_id] = (persona, new)
         return None
