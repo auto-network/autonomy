@@ -1295,9 +1295,11 @@ mutations:
     preconditions:
       - The persona is a current member and its own current key signs the event (not rekeyed).
       - The carried credential is version 2, the persona's, bound to this organization, and its signature verifies.
+      - The member's current credential is version 1 (no recipient); once a recipient is published, no further member.credential is valid.
+      - The new credential keeps the current credential's kem_public_key, and its authority heads are exactly the event's parents.
     effects:
-      writes: [superseding PersonaKemCredential publishing org_persona_class_recipient]
-    refusals: [unknown-persona, credential-unauthorized, credential-bad]
+      writes: [one-way upgrade of the PersonaKemCredential publishing org_persona_class_recipient]
+    refusals: [unknown-persona, credential-unauthorized, credential-bad, credential-recipient-already-published, credential-not-an-upgrade]
     crib: ["§5"]
 
   fold.key_epoch:

@@ -860,16 +860,20 @@ OrgAdmission.tla admission event (auto-qrmlg.12; operator ruling 2026-09-25): th
 
 - The persona is a current member and its own current key signs the event (not rekeyed).
 - The carried credential is version 2, the persona's, bound to this organization, and its signature verifies.
+- The member's current credential is version 1 (no recipient); once a recipient is published, no further member.credential is valid.
+- The new credential keeps the current credential's kem_public_key, and its authority heads are exactly the event's parents.
 
 **Writes**
 
-- superseding PersonaKemCredential publishing org_persona_class_recipient
+- one-way upgrade of the PersonaKemCredential publishing org_persona_class_recipient
 
 **Refusals**
 
 - unknown-persona
 - credential-unauthorized
 - credential-bad
+- credential-recipient-already-published
+- credential-not-an-upgrade
 
 **Source:** `tools/network/ledger/fold.py:_h_member_credential` (fold)
 

@@ -95,6 +95,8 @@ R_CLAIM_BAD_TOKEN = "claim-bad-token"
 R_CLAIM_BAD_CREDENTIAL = "claim-bad-credential"
 R_CREDENTIAL_BAD = "credential-bad"
 R_CREDENTIAL_UNAUTHORIZED = "credential-unauthorized"
+R_CREDENTIAL_PUBLISHED = "credential-recipient-already-published"
+R_CREDENTIAL_NOT_UPGRADE = "credential-not-an-upgrade"
 R_PERSONA_EXISTS = "persona-exists"
 R_APPROVAL_BAD = "bad-approval"
 R_APPROVAL_MISSING = "approval-missing"
@@ -1252,28 +1254,45 @@ class _Folder:
         return None
 
     def _h_member_credential(self, event, ctx) -> Optional[str]:
-        """A member supersedes their PersonaKemCredential (auto-biqme).
+        """A member's one-way upgrade of a version-1 PersonaKemCredential to
+        version 2, publishing their ORG persona class recipient (auto-biqme,
+        graph://52d41773-fb9 §5.4). Nothing else: it is not a rotation.
 
-        The version-2 credential it carries publishes the member's ORG
-        persona class recipient (graph://52d41773-fb9 §5.4), for a member
-        whose claim carried version 1 or none. Self-only: the persona, as
-        its own current key, signs both the event and the credential. A
-        rekeyed persona cannot publish here: a rekey retires the claim's
-        credential and this event alike (MemberView), as before.
+        Valid only when, in the event's own ancestry:
 
-        It touches no authority state; :meth:`credential_at` makes the
-        causally newest one the member's current credential.
+        - the persona, as its own current key, signs the event (a rekeyed
+          persona cannot: a rekey retires its credentials, as before);
+        - the member's current credential is version 1 (no recipient), so a
+          member who has a recipient can never publish again, and an older
+          version-2 credential can never be re-embedded to roll them back;
+        - the new credential keeps that credential's ``kem_public_key``, so
+          the event can never install another KEM key (rotating the key is
+          the storage re-key, the rest of auto-biqme);
+        - the credential cites exactly the event's parents as its authority
+          heads, so it is bound to this event and cannot be replayed later.
+
+        Two concurrent upgrades can each pass; :meth:`credential_at` picks
+        one deterministically, and both keep the member's KEM key.
         """
         p = event.payload
         members, _ = self.members_at(ctx)
         persona = p["persona"]
         if persona not in members:
             return R_UNKNOWN_PERSONA
-        if event.author_key != persona or members[persona][2] != persona:
+        claim, _invite, current_key = members[persona]
+        if event.author_key != persona or current_key != persona:
             return R_CREDENTIAL_UNAUTHORIZED
-        if not self._credential_verifies(p["kem_credential"], persona):
+        new = p["kem_credential"]
+        if not self._credential_verifies(new, persona):
             return R_CREDENTIAL_BAD
-        self.credentials[event.event_id] = (persona, p["kem_credential"])
+        current = self.credential_at(claim, ctx)
+        if current is not None and current.get("org_persona_class_recipient"):
+            return R_CREDENTIAL_PUBLISHED
+        if (current is None or current["version"] != 1
+                or new["kem_public_key"] != current["kem_public_key"]
+                or sorted(new["authority_heads"]) != sorted(event.parents)):
+            return R_CREDENTIAL_NOT_UPGRADE
+        self.credentials[event.event_id] = (persona, new)
         return None
 
     def credential_at(self, claim: _Claim, ctx: frozenset) -> Optional[dict]:

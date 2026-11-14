@@ -100,10 +100,7 @@ def _grant_credential(grant, key_control, fold_at) -> "dict | None":
     stored = key_control.get_credential(grant.recipient_kem_key_id)
     if stored is not None:
         return stored.to_dict()
-    try:
-        members = fold_at(grant.authority_heads).members.values()
-    except Exception:  # noqa: BLE001 -- a frontier this ledger cannot fold names nothing
-        return None
+    members = fold_at(grant.authority_heads).members.values()
     return next((m.kem_credential for m in members if m.kem_credential is not None
                  and m.kem_credential["kem_key_id"] == grant.recipient_kem_key_id), None)
 

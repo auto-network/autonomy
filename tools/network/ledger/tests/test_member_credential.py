@@ -3,10 +3,11 @@ recipient (auto-biqme, graph://52d41773-fb9 §5.4).
 
 A member whose claim carried a version-1 PersonaKemCredential (every member
 of an organization founded before version 2) has no recipient, so no secured
-generation can be wrapped to them. This event supersedes the claim's
-credential with a version-2 one that keeps the KEM key and adds the
-recipient; the fold makes the causally newest one the member's current
-credential.
+generation can be wrapped to them. This event is exactly the one-way upgrade:
+a version-2 credential that keeps the member's KEM key, adds the recipient
+and cites the event's own parents. Whoever holds the persona key cannot use
+it to install another KEM key, publish a second recipient, or re-embed an
+older credential to roll the member back.
 """
 
 from __future__ import annotations
@@ -17,6 +18,8 @@ from tools.network.idkit import KeyPair
 from tools.network.ledger import SchemaError
 from tools.network.ledger.fold import (
     R_CREDENTIAL_BAD,
+    R_CREDENTIAL_NOT_UPGRADE,
+    R_CREDENTIAL_PUBLISHED,
     R_CREDENTIAL_UNAUTHORIZED,
     R_UNKNOWN_PERSONA,
 )
@@ -73,13 +76,62 @@ def test_the_version_2_credential_becomes_current_and_keeps_the_kem_key():
     assert sim.fold(heads=[parent]).members[persona.public_hex].kem_credential == v1.to_dict()
 
 
-def test_a_later_publication_supersedes_an_earlier_one():
+def test_a_second_publication_is_refused_once_a_recipient_exists():
     sim, persona, _v1 = _v1_member()
     first = _v2(sim, persona)
     _publish(sim, persona, persona, first)
-    second = _v2(sim, persona, hlc=(3, 0))
-    _publish(sim, persona, persona, second)
-    assert sim.fold().members[persona.public_hex].kem_credential == second.to_dict()
+    second = _publish(sim, persona, persona, _v2(sim, persona, hlc=(3, 0)))
+    state = sim.fold()
+    assert state.reasons[second] == R_CREDENTIAL_PUBLISHED
+    assert state.members[persona.public_hex].kem_credential == first.to_dict()
+
+
+def test_an_older_version_2_credential_cannot_be_re_embedded_to_roll_back():
+    """The holder of the persona key keeps the first published credential;
+    after a second (concurrent, deterministically losing) one, replaying the
+    loser in a new event changes nothing."""
+    sim, persona, _v1 = _v1_member()
+    at = sim.ledger.heads()
+    a = _v2(sim, persona, at=at)
+    b = _v2(sim, persona, at=at, hlc=(3, 0))
+    ea = _publish(sim, persona, persona, a, parents=at)
+    eb = _publish(sim, persona, persona, b, parents=at)
+    current = sim.fold().members[persona.public_hex].kem_credential
+    loser = b if current == a.to_dict() else a
+    replay = sim.emit(persona, {"type": "member.credential", "persona": persona.public_hex,
+                                "kem_credential": loser.to_dict()})
+    state = sim.fold()
+    assert state.reasons[replay] == R_CREDENTIAL_PUBLISHED
+    assert state.members[persona.public_hex].kem_credential == current
+    assert state.valid[ea] and state.valid[eb]
+
+
+def test_a_different_kem_key_is_refused():
+    sim, persona, v1 = _v1_member()
+    attacker = _v2(sim, persona, seed=b"\x22" * 32)
+    assert attacker.kem_public_key != v1.kem_public_key
+    event = _publish(sim, persona, persona, attacker)
+    state = sim.fold()
+    assert state.reasons[event] == R_CREDENTIAL_NOT_UPGRADE
+    assert state.members[persona.public_hex].kem_credential == v1.to_dict()
+
+
+def test_a_credential_citing_other_heads_than_the_event_is_refused():
+    """A credential built at another frontier (here: the genesis) is not
+    bound to this event, so a stored one cannot be replayed later."""
+    sim, persona, _v1 = _v1_member()
+    stale = _v2(sim, persona, at=[sim.genesis_id])
+    event = _publish(sim, persona, persona, stale)
+    assert sim.fold().reasons[event] == R_CREDENTIAL_NOT_UPGRADE
+
+
+def test_a_member_whose_claim_carried_no_credential_has_nothing_to_upgrade():
+    sim = Sim()
+    sim.role_define(sim.root, "member", ["link:publish"])
+    persona = KeyPair.generate()
+    sim.claim(sim.invite(sim.root, "member", invite_key=persona), persona, persona)
+    event = _publish(sim, persona, persona, _v2(sim, persona))
+    assert sim.fold().reasons[event] == R_CREDENTIAL_NOT_UPGRADE
 
 
 def test_concurrent_publications_resolve_identically_by_lowest_event_id():

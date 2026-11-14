@@ -1564,9 +1564,10 @@ async def secured_layer_recipient(request: Request):
     ORG persona class recipient when their credential carries none
     (auto-biqme, graph://52d41773-fb9 §5.4).
 
-    ``{}`` returns what the browser builds and signs at: the genesis id, the
-    ledger heads (the event's parents and the credential's authority
-    heads) and the newest head's HLC. ``{"event"}`` is the persona-signed
+    A body without ``event`` returns what the browser builds and signs at:
+    the genesis id, the ledger heads (the event's parents and the
+    credential's authority heads) and the newest head's HLC. ``event`` is the
+    persona-signed
     ``member.credential``: its signature verified, gated on the current
     heads, trial-folded so a refused event is never a replicated invalid
     row, then appended."""
@@ -1576,10 +1577,8 @@ async def secured_layer_recipient(request: Request):
     from tools.network.ledger.fold import fold
 
     path = org_ledger_db_path(request.path_params["org"])
-    if not path.exists():
-        return JSONResponse({"error": "organization ledger is not founded"}, status_code=404)
-    body = await request.json()
-    if body == {}:
+    wire = (await request.json()).get("event")
+    if wire is None:
         def _context():
             with LedgerStore(path) as store:
                 heads = store.heads()
@@ -1587,10 +1586,8 @@ async def secured_layer_recipient(request: Request):
                         "hlc_floor": max(store.get(h).hlc for h in heads).to_list()}
 
         return JSONResponse(await asyncio.to_thread(_context), status_code=202)
-    if not isinstance(body, dict) or set(body) != {"event"} or not isinstance(body["event"], str):
-        return JSONResponse({"error": "a recipient publication carries only event"}, status_code=400)
     try:
-        event = Event.from_json(body["event"])
+        event = Event.from_json(wire)
         if event.type != "member.credential":
             raise ValueError("event type must be member.credential")
         event.verify_sig()
@@ -1614,10 +1611,7 @@ async def secured_layer_recipient(request: Request):
             store.refresh_projections()
             return event_id
 
-    try:
-        outcome = await asyncio.to_thread(_append)
-    except (LedgerError, OSError) as exc:
-        return JSONResponse({"error": f"could not append the publication: {exc}"}, status_code=400)
+    outcome = await asyncio.to_thread(_append)
     if isinstance(outcome, JSONResponse):
         return outcome
     return JSONResponse({"event_id": outcome}, status_code=201)
