@@ -3,7 +3,7 @@
 #
 # Policy:
 #   - Codex: bump to the latest stable (no -alpha/-beta/-rc) version whose npm
-#     release timestamp is at least 7 days old.
+#     release timestamp is at least HOLD_DAYS (default 2) days old.
 #   - Grok (xAI Grok Build, @xai-official/grok): same rule as Codex.
 #   - Claude Code (@anthropic-ai/claude-code): same rule as Codex. The
 #     official installer in agents/Dockerfile installs the pinned version.
@@ -21,7 +21,7 @@ LOG_DIR="$HOME/.cache/autonomy"
 LOG_FILE="$LOG_DIR/image-updates.log"
 STATE_FILE="$SCRIPT_DIR/.build-state"
 LOCK_FILE="/tmp/autonomy-auto-update-image.lock"
-HOLD_DAYS="${HOLD_DAYS:-7}"
+HOLD_DAYS="${HOLD_DAYS:-2}"
 DRY_RUN="${DRY_RUN:-0}"
 
 mkdir -p "$LOG_DIR"
@@ -85,7 +85,7 @@ log "Claude pinned:   $CLAUDE_CUR"
 # ── Decide ──
 NEED_REBUILD=0
 REASONS=()
-# Never downgrade: the 7-day hold gates UPGRADES only. If the eligible
+# Never downgrade: the HOLD_DAYS hold gates UPGRADES only. If the eligible
 # (newest ≥HOLD_DAYS-old) version is older than what's already baked — e.g. a
 # deliberate manual bump to a newer-than-hold codex — LEAVE it, don't revert.
 # (Regression 2026-07-12: a manual 0.144.1 bump for GPT-5.6 got reverted to
