@@ -5,6 +5,14 @@ recommended as "the test file itself changed". Run by path, pytest imported it
 as a test module under its rootdir-based name beside the name its importers
 use, so it executed twice and its schema collided with itself: an
 order-dependent failure in whichever importer ran after it in that worker.
+
+Kept outside ``tools/agent_test/tests`` on purpose, like
+``test_agent_test_hang_watchdog.py``: pytest names a module there
+``agent_test.tests.*``, and in a launched session the agent-test plugin has
+already imported top-level ``agent_test`` from the capability mount
+(``/opt/agent_test``, the host master's copy), so a module there resolves to
+the mount, and a test new on a branch is not collected at all. Here it imports
+the repository's ``tools.agent_test.planning``.
 """
 
 from __future__ import annotations
