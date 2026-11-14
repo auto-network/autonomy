@@ -128,8 +128,8 @@ def test_a_credential_citing_other_heads_than_the_event_is_refused():
 def test_a_member_whose_claim_carried_no_credential_publishes_once():
     """Founded or joined before claims carried a credential (three orgs on one
     node): the fold holds no KEM key to keep, so the
-    first publication is valid (the recipient route holds its KEM key to the
-    member's key-control credential); a second is refused like any other."""
+    first publication is trusted on the persona's signature, as a claim's
+    credential is; a second is refused like any other."""
     sim = Sim()
     sim.role_define(sim.root, "member", ["link:publish"])
     persona = KeyPair.generate()
@@ -142,14 +142,6 @@ def test_a_member_whose_claim_carried_no_credential_publishes_once():
     assert state.members[persona.public_hex].kem_credential == first.to_dict()
     assert state.reasons[again] == R_CREDENTIAL_PUBLISHED
 
-
-def test_a_first_publication_citing_other_heads_is_refused():
-    sim = Sim()
-    sim.role_define(sim.root, "member", ["link:publish"])
-    persona = KeyPair.generate()
-    sim.claim(sim.invite(sim.root, "member", invite_key=persona), persona, persona)
-    event = _publish(sim, persona, persona, _v2(sim, persona, at=[sim.genesis_id]))
-    assert sim.fold().reasons[event] == R_CREDENTIAL_NOT_UPGRADE
 
 def test_concurrent_publications_resolve_identically_by_lowest_event_id():
     sim, persona, _v1 = _v1_member()

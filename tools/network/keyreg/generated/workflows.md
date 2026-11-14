@@ -861,7 +861,7 @@ OrgAdmission.tla admission event (auto-qrmlg.12; operator ruling 2026-09-25): th
 - The persona is a current member and its own current key signs the event (not rekeyed).
 - The carried credential is version 2, the persona's, bound to this organization, and its signature verifies.
 - The member's current credential has no recipient (version 1, or none for a claim that carried no credential); once a recipient is published, no further member.credential is valid.
-- Over a version-1 credential the new one keeps its kem_public_key; over none, the recipient route holds it to the member's current key-control credential (sign-in provisioning's counter-0 one). Its authority heads are exactly the event's parents.
+- Over a version-1 credential the new one keeps its kem_public_key; over none, the first is trusted on the persona's signature, as a claim's credential is. Its authority heads are exactly the event's parents.
 
 **Writes**
 

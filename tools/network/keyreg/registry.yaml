@@ -412,6 +412,15 @@ keys:
       addressed to the old id with the same private key, matched by the
       credential's kem_public_key (unlock.py:recover_organization_generations).
       A rotation to a new counter is not built; it needs the storage re-key.
+      Threat bound: KEM-key continuity holds against a holder of this key or
+      of a storage delegate (neither can sign as the persona), never against
+      the persona signing key. A member.credential over a claim that carried
+      no credential, like a claim's own credential, is trusted on the persona's
+      signature alone. Independently, any persona-signed credential replicated
+      through keycontrol_credential that cites later authority heads becomes
+      current for sealing and sign-in recovery; that path predates the
+      recipient publication and is closed only by the persona-compromise
+      response (member.rekey plus the storage re-key, the rest of auto-biqme).
       Organization sign-in handoffs open existing grants and keep KEM keys in
       process memory. Organization reads open late grants, and graceful
       reload uses the existing RAM-backed carrier to retain organization KEM
@@ -1296,7 +1305,7 @@ mutations:
       - The persona is a current member and its own current key signs the event (not rekeyed).
       - The carried credential is version 2, the persona's, bound to this organization, and its signature verifies.
       - The member's current credential has no recipient (version 1, or none for a claim that carried no credential); once a recipient is published, no further member.credential is valid.
-      - Over a version-1 credential the new one keeps its kem_public_key; over none, the recipient route holds it to the member's current key-control credential (sign-in provisioning's counter-0 one). Its authority heads are exactly the event's parents.
+      - Over a version-1 credential the new one keeps its kem_public_key; over none, the first is trusted on the persona's signature, as a claim's credential is. Its authority heads are exactly the event's parents.
     effects:
       writes: [one-way upgrade of the PersonaKemCredential publishing org_persona_class_recipient]
     refusals: [unknown-persona, credential-unauthorized, credential-bad, credential-recipient-already-published, credential-not-an-upgrade]

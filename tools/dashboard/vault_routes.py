@@ -1607,22 +1607,6 @@ async def secured_layer_recipient(request: Request):
                 return JSONResponse({"error": "recipient publication refused: "
                                      + verdict.reasons.get(event.event_id, "invalid")},
                                     status_code=403)
-            persona = event.payload["persona"]
-            before = store.fold()
-            if before.members[persona].kem_credential is None:
-                # The claim carried none: the KEM key to keep is the
-                # member's key-control credential, which the fold cannot read.
-                from tools.network.storagekit.keycontrol import KeyControlStore
-                from tools.vault.db_content_store import vault_db_path_for
-                from tools.vault.unlock import current_recovery_credentials
-
-                with KeyControlStore(vault_db_path_for(request.path_params["org"])) as kc:
-                    held = [c for c in current_recovery_credentials(
-                        before, kc, store.ledger.ancestry) if c.persona == persona]
-                if [c.kem_public_key for c in held] != [
-                        event.payload["kem_credential"]["kem_public_key"]]:
-                    return JSONResponse({"error": "recipient publication refused: "
-                                         "credential-not-an-upgrade"}, status_code=403)
             event_id = store.append(event)
             store.refresh_projections()
             return event_id

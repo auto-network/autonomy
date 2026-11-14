@@ -1268,10 +1268,12 @@ class _Folder:
           only). A member who has a recipient can never publish again, and an
           older version-2 credential can never be re-embedded to roll them back;
         - over a version-1 credential, the new one keeps its
-          ``kem_public_key``, so the event can never install another KEM key
-          (rotating the key is the storage re-key, the rest of auto-biqme).
-          Over none, the fold holds no KEM key to compare: the recipient
-          route holds it to the member's current key-control credential;
+          ``kem_public_key`` (rotating the key is the storage re-key, the
+          rest of auto-biqme). Over none, the fold holds no KEM key to
+          compare: the first is trusted on the persona's signature, exactly
+          as a claim's credential is. KEM continuity therefore holds against
+          a holder of the KEM private key or a delegate, never against the
+          persona key (graph://52d41773-fb9 §5.4);
         - the credential cites exactly the event's parents as its authority
           heads, so it is bound to this event and cannot be replayed later.
 
@@ -1296,8 +1298,8 @@ class _Folder:
             return R_CREDENTIAL_NOT_UPGRADE
         # A claim that carried none (founded or joined before claims carried
         # a credential) has no ledger-recorded KEM key to keep: its counter-0
-        # credential lives in key control only, which the fold cannot read,
-        # so the recipient route checks the KEM key there.
+        # credential lives in key control only, which the fold cannot read.
+        # The first ledger credential is trusted on the persona's signature.
         if current is not None and (current["version"] != 1
                                     or new["kem_public_key"] != current["kem_public_key"]):
             return R_CREDENTIAL_NOT_UPGRADE

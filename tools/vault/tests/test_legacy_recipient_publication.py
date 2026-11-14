@@ -267,35 +267,3 @@ def test_a_credential_free_founder_publishes_at_the_next_unlock(credential_free_
     org.write_secured("org.secured", "org-secret")
     assert org.opens_secured(founder, org.locator(ORG_VAULT_SECURED_SET_ID, "org.secured")) \
         == "org-secret"
-
-
-def test_a_credential_free_member_cannot_publish_another_kem_key(credential_free_org):
-    """The fold holds no KEM key for a claim that carried none, so the route
-    holds the publication to the member's key-control credential: another
-    KEM key is refused and nothing is appended."""
-    import httpx
-
-    from tools.network.ledger import Event
-    from tools.network.ledger.events import make_event
-    from tools.network.ledger.hlc import HLC
-    from tools.network.storagekit import credentials
-
-    org = credential_free_org
-    founder = org.founder
-    org.act_as(founder)
-    url = f"{org.base}/api/vault/secured-layer/{ORG}/recipient"
-    context = httpx.post(url, json={}).json()
-    floor = HLC(*context["hlc_floor"])
-    hlc = floor.tick(floor.ts + 1_000)
-    attacker, _ = credentials.build(founder, org.gen, os.urandom(32), context["parents"],
-                                    tuple(hlc.to_list()),
-                                    org_persona_class_recipient=os.urandom(32).hex())
-    event = make_event(founder, {"type": "member.credential", "persona": founder.public_hex,
-                                 "kem_credential": attacker.to_dict()},
-                       context["parents"], hlc)
-    refused = httpx.post(url, json={"event": event.to_json().decode()})
-    assert refused.status_code == 403
-    assert "credential-not-an-upgrade" in refused.json()["error"]
-    with LedgerStore(org_ledger_db_path(ORG)) as store:
-        assert not any(e.type == "member.credential" for e in store.events())
-    assert isinstance(event, Event)
