@@ -71,6 +71,20 @@ def _test_files(repo: Path) -> list[Path]:
     )[:5000]
 
 
+def _collectable(path: Path) -> bool:
+    """Whether pytest collects *path* as a test module (its default
+    ``python_files``, which this repository does not override).
+
+    Any other module under a ``tests`` directory is a helper that tests
+    import (a harness, a fixture module). Selecting it by path makes pytest
+    import it as a test module under its rootdir-based name
+    (``vault.tests.org_vault_harness``) beside the name its importers use
+    (``tools.vault.tests.org_vault_harness``): it executes twice, and a schema
+    it declares collides with itself. Such a helper is planned through the
+    tests that reference it instead."""
+    return path.suffix == ".py" and (path.name.startswith("test_") or path.stem.endswith("_test"))
+
+
 def build_plan(repo: Path, state_root: Path) -> dict[str, Any]:
     changed = changed_lines(repo)
     candidates: dict[str, dict[str, Any]] = {}
@@ -89,9 +103,10 @@ def build_plan(repo: Path, state_root: Path) -> dict[str, Any]:
 
     for source in changed:
         source_path = Path(source)
-        if source_path.name.startswith("test_") or "tests" in source_path.parts:
-            if (repo / source).is_file():
-                add(source, "the test file itself changed", 100, source)
+        if _collectable(source_path) and (repo / source).is_file():
+            add(source, "the test file itself changed", 100, source)
+        elif source_path.name == "conftest.py" and (repo / source).is_file():
+            add(source_path.parent.as_posix(), "a conftest its tests load changed", 90, source)
         stem = source_path.stem
         direct = [
             source_path.parent / "tests" / f"test_{stem}.py",
