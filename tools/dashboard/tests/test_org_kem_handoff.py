@@ -200,8 +200,20 @@ def test_route_isolates_refusal_and_retains_before_snapshot(org, monkeypatch):
     assert snapshots == [unlock_routes._VAULT_CACHE["organization_kem_keys"]]
 
 
+def _x25519():
+    from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+
+    key = X25519PrivateKey.generate()
+    return key.private_bytes_raw().hex(), key.public_key().public_bytes_raw().hex()
+
+
 def test_shared_recovery_skips_held_states_and_does_not_cache_failed_opens(monkeypatch):
+    """A grant to another credential id is resolved through that credential
+    (auto-biqme): here someone else's KEM key, so it is skipped."""
     from tools.vault import unlock
+    bad, _bad_public = _x25519()
+    good, _good_public = _x25519()
+    _theirs, their_public = _x25519()
     cache = VaultKeyCache()
     cache.add("held", b"h" * 32)
     states = {s: SimpleNamespace(genesis_id="org", state_id=s) for s in ("held", "new")}
@@ -209,18 +221,41 @@ def test_shared_recovery_skips_held_states_and_does_not_cache_failed_opens(monke
     grants = [SimpleNamespace(storage_state_id=s, recipient_kem_key_id="ours")
               for s in ("held", "new", "new", "foreign")]
     grants.append(SimpleNamespace(storage_state_id="new", recipient_kem_key_id="someone-else"))
-    store = SimpleNamespace(states=states, accepted_grants=lambda: grants)
+    theirs = SimpleNamespace(to_dict=lambda: {"kem_public_key": their_public})
+    store = SimpleNamespace(states=states, accepted_grants=lambda: grants,
+                            get_credential={"someone-else": theirs}.get)
     calls = []
     def opens(private, candidates, descriptors):
         sid = candidates[0].storage_state_id
         calls.append((private, sid))
-        return {sid: b"n" * 32} if private == "good" else {}
+        return {sid: b"n" * 32} if private == good else {}
     monkeypatch.setattr(unlock, "open_generation_keys", opens)
     # Skipping and caching are under test here; acceptance has its own tests.
     monkeypatch.setattr(unlock, "_admissible", lambda *_: True)
     ledger = (None, None)
-    assert recover_organization_generations("org", {"ours": "bad"}, store, cache, ledger) == 0
-    assert recover_organization_generations("org", {"ours": "good"}, store, cache, ledger) == 1
-    assert recover_organization_generations("org", {"ours": "good"}, store, cache, ledger) == 0
-    assert calls == [("bad", "new"), ("bad", "new"), ("good", "new")]
+    assert recover_organization_generations("org", {"ours": bad}, store, cache, ledger) == 0
+    assert recover_organization_generations("org", {"ours": good}, store, cache, ledger) == 1
+    assert recover_organization_generations("org", {"ours": good}, store, cache, ledger) == 0
+    assert calls == [(bad, "new"), (bad, "new"), (good, "new")]
     assert cache.secrets == {"held": b"h" * 32, "new": b"n" * 32}
+
+
+def test_recovery_opens_a_grant_to_a_superseded_credential_with_the_same_kem_key(monkeypatch):
+    """auto-biqme: a member's recipient publication supersedes their
+    credential and keeps its KEM key, so a grant made to the old credential
+    id opens with the key handed over under the new id."""
+    from tools.vault import unlock
+    private, public = _x25519()
+    states = {"old": SimpleNamespace(genesis_id="org", state_id="old")}
+    grants = [SimpleNamespace(storage_state_id="old", recipient_kem_key_id="v1-id")]
+    v1 = SimpleNamespace(to_dict=lambda: {"kem_public_key": public})
+    store = SimpleNamespace(states=states, accepted_grants=lambda: grants,
+                            get_credential={"v1-id": v1}.get)
+    opened = []
+    monkeypatch.setattr(unlock, "open_generation_keys", lambda key, candidates, _d: (
+        opened.append(key) or {"old": b"o" * 32}))
+    monkeypatch.setattr(unlock, "_admissible", lambda *_: True)
+    cache = VaultKeyCache()
+    assert recover_organization_generations("org", {"v2-id": private}, store, cache, (None, None)) == 1
+    assert opened == [private]
+    assert cache.secrets == {"old": b"o" * 32}
