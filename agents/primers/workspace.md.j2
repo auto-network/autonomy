@@ -473,6 +473,41 @@ Tools that take a dashboard URL should be given `$GRAPH_API` too — for example
 
 **OPERATOR-FACING LINKS MUST NEVER USE `localhost` OR `host.docker.internal`.** Resolve this node's Tailnet MagicDNS name before giving the operator a clickable dashboard URL; configure `DASHBOARD_DOMAIN` when automatic discovery is unavailable.
 {% endif %}
+
+### Publishing a port at serve.auto.network
+
+A container session can publish a TCP port it listens on as a public HTTPS
+hostname, `<app>.<persona-label>.serve.auto.network` (or `<app>.<zone>` under a
+zone the organization has claimed). TLS ends at this machine's gateway, which
+proxies plain HTTP to your container. There is no `graph serve` command: use
+the API with your session bearer. Creating a link, pointing it elsewhere or
+widening its access waits for the operator's approval in Central.
+
+```bash
+# Listen on 0.0.0.0:<port> first (the route probes your container's network IP).
+curl -sk -X POST "$GRAPH_API/api/network/service-reservations" \
+  -H "Authorization: Bearer $CROSSTALK_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"app_label":"telemetry","port":8000,"access_mode":"public"}'
+# → 202 {"error":"approval_required","approval_id":"…","origin":"https://…"}
+curl -sk "$GRAPH_API/api/approvals/<approval_id>?wait=60" \
+  -H "Authorization: Bearer $CROSSTALK_TOKEN"
+# → result {"approved":true,"execution":{"ok":true,"reservation":{…},"target":{…}}}
+#   or {"approved":false,"outcome":"declined"|"expired"}: ask again
+```
+
+- `access_mode`: `personal` (the operator's passkey gate), `oidc` (the
+  organization's identity provider) or `public`; omitted, the organization's
+  default applies. A device or webhook client cannot sign in, so it needs
+  `public`, and the application must authenticate each request itself.
+- Host sessions cannot publish (`host_session_unsupported`); the port must
+  answer (`target_port_unreachable`).
+- On a link whose target is this session, no approval is needed to refresh
+  (`POST /api/network/service-targets/<reservation_id>/check`), read status
+  (`GET …/<reservation_id>/status`), narrow access, or change state
+  (`PUT /api/network/service-reservations/<reservation_id>/state` with
+  `{"state":"active"|"paused"|"released"}`). A session controls only its own
+  links (`not_this_sessions_link`).
+- Sharing a note, deck, design or file is `graph link publish`, not this.
 {% for cap in capability_blocks %}
 
 ### {{ cap.implementation }} — {{ cap.contract }}@{{ cap.contract_version }}
