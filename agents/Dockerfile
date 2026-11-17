@@ -164,7 +164,7 @@ ENV NODE_PATH=/usr/lib/node_modules
 # (/home/agent/.grok, above) holds only session state, and a container never
 # re-extracts 165 MB at start. autonomy-grok-auth is the external auth
 # provider gateway sessions sign in through (agents/grok_auth_shim.sh).
-ARG GROK_VERSION=1.0.85
+ARG GROK_VERSION=1.0.87
 RUN GROK_HOME=/opt/grok npm install -g "@xai-official/grok@${GROK_VERSION}" \
     && test -x "/opt/grok/bin/grok-${GROK_VERSION}" \
     && ln -sf "/opt/grok/bin/grok-${GROK_VERSION}" /usr/bin/grok
