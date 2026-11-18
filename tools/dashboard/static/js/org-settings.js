@@ -316,6 +316,8 @@
     capability_install_contract_version_mismatch: 'Install version does not match',
     missing_capability_implementation_version: 'Implementation version is unavailable',
     capability_implementation_contract_mismatch: 'Implementation contract does not match',
+    missing_repository_credential: 'No credential to fetch it',
+    machine_repository_credential: "Fetched with this machine's SSH setup",
     unanswerable_here: 'Cannot be answered from here',
     unreadable: 'Could not be read',
     unreadable_reference: 'Exists, but not readable from here',

@@ -50,6 +50,7 @@ from pathlib import Path
 from typing import Callable, Iterable
 
 from tools.data_paths import DATA_ROOT
+from tools.graph.git_hosts import github_host  # noqa: F401 — re-exported (wm.github_host)
 from agents.git_status import has_working_tree_changes
 from agents.workspace_settings import (
     RepoMount,
@@ -235,14 +236,6 @@ def parse_repo_url(url: str) -> tuple[str, str]:
     if path.endswith(".git"):
         path = path[:-4]
     return m.group("host"), path
-
-
-def github_host(host: str) -> bool:
-    """Whether ``host`` is GitHub: ``github.com``, or an ssh-config alias of it
-    such as ``github-autonomy``, which reaches GitHub over https with a token
-    like github.com itself."""
-    host = host.lower()
-    return host == "github.com" or host.startswith("github-")
 
 
 def managed_clone_path(url: str, *, repos_dir: Path = REPOS_DIR) -> Path:

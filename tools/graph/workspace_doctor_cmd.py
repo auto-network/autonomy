@@ -33,6 +33,8 @@ KIND_LABELS = {
     "capability_implementation_contract_mismatch": "Implementation contract does not match",
     "missing_vault_credential": "Not in the vault",
     "unreadable_vault": "Vault could not be read",
+    "missing_repository_credential": "No credential to fetch it",
+    "machine_repository_credential": "Fetched with this machine's SSH setup",
     "machine_mount_elsewhere": "Lives on another machine",
     "unanswerable_here": "Cannot be answered from here",
     "unreadable": "Could not be read",

@@ -142,6 +142,32 @@ class _VaultLinkIssue:
         self.remediation_params = {}
 
 
+def audited_entry_exists(key: str) -> bool:
+    """Whether audited vault entry *key* has a live base row. Both tiers live
+    in the personal store (org None). An existence probe only -- nothing is
+    decrypted, so it answers the same while the vault is cold."""
+    from tools.graph import settings_ops
+    from .vault_credential import VAULT_AUDITED_SET_ID, VAULT_CREDENTIAL_REVISION
+
+    return settings_ops._existing_base_id(
+        VAULT_AUDITED_SET_ID, VAULT_CREDENTIAL_REVISION, key, None) is not None
+
+
+def probe_audited_entry(key: str, exists, *, field: str, name: str):
+    """``(present, unreadable)`` for audited vault entry *key*: ``unreadable``
+    is an ``unreadable_vault`` finding when the store could not be read --
+    that is not "no such entry", and telling the operator to seal what may
+    already be sealed would be wrong -- else None."""
+    try:
+        return bool(exists(key)), None
+    except Exception as exc:
+        return False, _VaultLinkIssue(
+            kind="unreadable_vault",
+            detail=(f"could not read the vault store to look for {key!r} "
+                    f"({type(exc).__name__}: {exc})"[:300]),
+            field=field, subject=key, name=name, description="")
+
+
 def vault_link_findings(links, org: str, *, exists=None) -> list:
     """``missing_vault_credential`` for each declared link whose entry is not
     in the audited vault, named and described by the org's registry
@@ -150,30 +176,15 @@ def vault_link_findings(links, org: str, *, exists=None) -> list:
     existence probe only (nothing decrypted), so it answers the same while
     the vault is cold."""
     if exists is None:
-        from tools.graph import settings_ops
-        from .vault_credential import VAULT_AUDITED_SET_ID, VAULT_CREDENTIAL_REVISION
-
-        def exists(key):
-            # The live base row, or None; both tiers live in the personal
-            # store (org None). Nothing is decrypted.
-            return settings_ops._existing_base_id(
-                VAULT_AUDITED_SET_ID, VAULT_CREDENTIAL_REVISION, key, None) is not None
+        exists = audited_entry_exists
     from .vault_definition import read_definition
     findings = []
     for i, link in enumerate(links or ()):
         key = vault_link_key(org, link["vault"])
-        try:
-            present = exists(key)
-        except Exception as exc:
-            # The store could not be read: that is not "no such entry", and
-            # telling the operator to seal what may already be sealed would
-            # be wrong. Say the vault store is unreadable, by name.
-            findings.append(_VaultLinkIssue(
-                kind="unreadable_vault",
-                detail=(f"could not read the vault store to look for {key!r} "
-                        f"({type(exc).__name__}: {exc})"[:300]),
-                field=f"vault_links[{i}]", subject=key,
-                name=link["vault"], description=""))
+        present, unreadable = probe_audited_entry(
+            key, exists, field=f"vault_links[{i}]", name=link["vault"])
+        if unreadable is not None:
+            findings.append(unreadable)
             continue
         if present:
             continue
@@ -185,6 +196,118 @@ def vault_link_findings(links, org: str, *, exists=None) -> list:
         findings.append(_VaultLinkIssue(
             detail=detail, field=f"vault_links[{i}]", subject=key,
             name=name, description=description))
+    return findings
+
+
+class _RepoCredentialIssue:
+    """A readiness finding for one declared repository's credential, in the
+    shape the schema-declared readiness hook reads. Its *How to get* travels
+    as ``help``: no registered remediation adds a mapping row."""
+
+    __slots__ = ("kind", "detail", "field", "subject", "looked_in", "severity",
+                 "frame", "remediation_id", "remediation_params",
+                 "name", "description", "help")
+
+    def __init__(self, *, kind, detail, field, subject, name, description,
+                 looked_in, severity, help=""):
+        self.kind = kind
+        self.detail = detail
+        self.field = field
+        self.subject = subject
+        self.name = name
+        self.description = description
+        self.looked_in = looked_in
+        self.severity = severity
+        self.frame = "settings-store"
+        self.remediation_id = ""
+        self.remediation_params = {}
+        self.help = help
+
+
+def repository_credential_findings(repos, org: str, *, read, exists=None) -> list:
+    """Each declared repository the launch cannot fetch for lack of a
+    credential (auto-s7gzj).
+
+    A GitHub-host repository fetches with ``org``'s token for its owner
+    (``agents.workspace_manager._owner_git_auth``): an owner with no
+    ``autonomy.github.credential`` row, or whose mapped entry is not sealed
+    in the audited vault, is a blocking ``missing_repository_credential``. A
+    repository on any other host clones with this machine's own SSH setup,
+    which is not checked: an advisory ``machine_repository_credential``. A
+    local repository needs no credential. Settings reads and an existence
+    probe only -- no network, nothing decrypted.
+    """
+    from .github_credential import SET_ID as GITHUB_CREDENTIAL_SET_ID
+    from .vault_credential import VAULT_AUDITED_SET_ID
+
+    from tools.graph.git_hosts import github_host
+
+    if exists is None:
+        exists = audited_entry_exists
+    findings = []
+    for i, repo in enumerate(repos or ()):
+        if not isinstance(repo, dict) or not repo.get("host") or not repo.get("repo"):
+            continue  # local (``local: true`` or a deprecated local_path)
+        host, slug = str(repo["host"]), str(repo["repo"])
+        where = f"repos[{i}]"
+        if not github_host(host):
+            findings.append(_RepoCredentialIssue(
+                kind="machine_repository_credential",
+                detail=(f"{host}:{slug} is not on GitHub: it clones with this "
+                        "machine's own SSH configuration, which the doctor "
+                        "does not check, and fetches only where that setup "
+                        "exists"),
+                field=where, subject=f"{host}:{slug}", name=slug,
+                description=f"Repository on {host}",
+                looked_in="nothing: this machine's SSH setup is not checked",
+                severity="advisory",
+                help=(f"Make sure this machine's SSH configuration reaches "
+                      f"{host} for {slug}, or move the repository to GitHub "
+                      "so the organization's token fetches it"),
+            ))
+            continue
+        owner = slug.split("/", 1)[0]
+        description = f"GitHub repository {slug}"
+        scope = ("--personal" if org in _UNPREFIXED_VAULT_STORES
+                 else f"--org {org}")
+        map_cmd = (f"graph set add {GITHUB_CREDENTIAL_SET_ID}#1 --key {owner} "
+                   f"--org {org} --inline '{{\"credential\": \"{org}:<entry>\"}}'")
+        # An unreadable store propagates: inspect_setting reports the hook
+        # as ``unreadable``.
+        row = read(GITHUB_CREDENTIAL_SET_ID, owner, org=org, peers=[])
+        entry = str(((row or {}).get("payload") or {}).get("credential") or "")
+        if not entry:
+            findings.append(_RepoCredentialIssue(
+                kind="missing_repository_credential",
+                detail=(f"{slug}: no {GITHUB_CREDENTIAL_SET_ID} row for owner "
+                        f"{owner!r} in organization {org!r}, so the launch "
+                        "fetches it with no token"),
+                field=where, subject=owner, name=slug, description=description,
+                looked_in=f"{GITHUB_CREDENTIAL_SET_ID} in organization {org!r}",
+                severity="blocking",
+                help=(f"Add the mapping row: {map_cmd}; and seal <entry> at "
+                      f"the audited tier (graph vault request <entry> {scope} "
+                      f"--tier audited)"),
+            ))
+            continue
+        present, unreadable = probe_audited_entry(
+            entry, exists, field=where, name=slug)
+        if unreadable is not None:
+            findings.append(unreadable)
+            continue
+        if present:
+            continue
+        name = entry.split(":", 1)[1] if ":" in entry else entry
+        findings.append(_RepoCredentialIssue(
+            kind="missing_repository_credential",
+            detail=(f"{slug}: owner {owner!r} maps to audited vault entry "
+                    f"{entry!r}, which is not in the vault"),
+            field=where, subject=entry, name=slug, description=description,
+            looked_in=f"the operator's audited vault ({VAULT_AUDITED_SET_ID})",
+            severity="blocking",
+            help=(f"Seal {entry!r} at the audited tier: graph vault request "
+                  f"{name} {scope} --tier audited"),
+        ))
     return findings
 
 
@@ -523,11 +646,14 @@ class WorkspaceV1(SettingSchema):
 
     @classmethod
     def readiness_findings(cls, *, key, payload, org, read):
-        """Each declared vault link whose entry the audited vault lacks."""
-        links = payload.get("vault_links") if isinstance(payload, dict) else None
-        if not links or not org:
+        """Each declared vault link whose entry the audited vault lacks, and
+        each declared repository the launch has no credential to fetch."""
+        if not isinstance(payload, dict) or not org:
             return ()
-        return tuple(vault_link_findings(links, org))
+        findings = vault_link_findings(payload.get("vault_links") or (), org)
+        findings += repository_credential_findings(
+            payload.get("repos") or (), org, read=read)
+        return tuple(findings)
 
     @classmethod
     def validate(cls, payload: Any) -> None:  # noqa: C901 — flat checks

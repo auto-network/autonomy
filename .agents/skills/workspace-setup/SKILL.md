@@ -58,6 +58,40 @@ operator approves and releases it.
 The vault store could not be read, so the entry may already be sealed. Tell the
 operator the store is unreadable, quoting *Why*.
 
+### No credential to fetch it (`missing_repository_credential`)
+
+A workspace declares a GitHub repository the launch has no token for, so the
+clone fails. *What it is* names the repository; *Why* says which link is
+missing. The token is chosen per repository owner: the organization's
+`autonomy.github.credential` row keyed by the owner names an audited vault
+entry `<org>:<entry>`, and that entry holds the token.
+
+- **No row for the owner** (the subject is the owner): add the mapping, then
+  seal the entry if it is not sealed yet (see *Not in the vault* above and
+  section 4 for the token's creation link):
+
+  ```bash
+  graph set members autonomy.github.credential --org <org>   # what other owners map to
+  graph set add autonomy.github.credential#1 --key <owner> --org <org> \
+    --inline '{"credential": "<org>:<entry>"}'
+  graph vault request <entry> --org <org> --tier audited
+  ```
+
+  Reuse an entry another owner already maps to when the same token covers this
+  owner's repositories.
+- **Row present, entry not sealed** (the subject is `<org>:<entry>`): raise the
+  vault request at the audited tier, `graph vault request <entry> --org <org> --tier audited`.
+
+A public repository also reports this; mapping a token for its owner clears it.
+
+### Fetched with this machine's SSH setup (`machine_repository_credential`)
+
+Advisory. A workspace declares a repository on a host other than GitHub. It
+clones with this machine's own SSH configuration and keys, which the doctor does
+not check, so it fetches only on machines where that setup exists. Tell the
+operator the host and repository; if the workspace must launch on machines
+without that setup, move the repository to GitHub. No other action.
+
 ### Lives on another machine (`machine_mount_elsewhere`)
 
 Advisory. A machine-local mount is pinned to another fleet machine; this machine
