@@ -867,7 +867,7 @@ var signRegistryRequestCore;
           org_uuid: runtime.personal_org_uuid, root_pub: runtime.personal_root_pub, recovery_policy: 'none',
         });
         posts.push({ step: 'binding', url: '/api/network/register', body: { org: null, envelope: registration } });
-        if (runtime.serves && (!personalServe || personalServe.status !== 'ok' || personalServe.remint_required)) {
+        if (runtime.serves && (!personalServe || personalServe.status !== 'ok' || personalServe.required || personalServe.remint_required)) {
           // Subject = the personal scope's persona, the root itself (auto-8sdrr);
           // remint_required is the dashboard saying the stored delegate names
           // something else.

@@ -156,9 +156,13 @@ def collect(only_org: str | None = None):
             entry = {"slug": org, "error": "organization-preparation-unavailable"}
         organizations.append(entry)
     # A personal serving certificate status read is local and needs no signer.
-    from tools.dashboard.link_serving_supervisor import serve_cert_state
+    # ``required`` is serve_cert_requirement's verdict, the one renewal rule
+    # (renew inside the window, not only once expired): without it the
+    # personal scope renewed only after its credential had died.
+    from tools.dashboard.link_serving_supervisor import serve_cert_requirement, serve_cert_state
     try:
-        personal_serve = serve_cert_state(None)
+        personal_serve = dict(serve_cert_state(None))
+        personal_serve["required"] = serve_cert_requirement(None)["required"]
     except Exception:
         logger.exception("sign-in personal serving preparation unavailable")
         personal_serve = {"error": "serving-status-unreadable"}

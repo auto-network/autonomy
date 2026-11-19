@@ -208,3 +208,15 @@ def test_the_join_window_prepares_only_the_joined_organization(healthy):
     assert result["vault"] == _VAULT          # personal inputs unchanged
     everything = signon_preparation.collect()
     assert sorted(o["slug"] for o in everything["organizations"]) == ["bad", "good"]
+
+
+def test_personal_serve_carries_the_renewal_rule(healthy, monkeypatch):
+    """A personal credential still valid inside its renewal window reads
+    status ok; the preparation must also say it is due (the one rule,
+    serve_cert_requirement), or the unlock skips it until it has expired."""
+    monkeypatch.setattr(link_serving_supervisor, "serve_cert_state",
+                        lambda org, now=None: {"status": "ok", "row": {
+                            "dns01_cert": "{}", "not_after": int(__import__("time").time()) + 86400}})
+    result = signon_preparation.collect()
+    assert result["personal_serve"]["status"] == "ok"
+    assert result["personal_serve"]["required"] is True
