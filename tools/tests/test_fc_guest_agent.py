@@ -808,8 +808,9 @@ def test_setup_harness_and_attach_run_as_the_recorded_user_with_its_environment(
         assert r["ok"], r
         g.wait_screen(lambda t: want in t.replace("\n", ""))   # the line wraps at 120 columns
         assert pwd.getpwuid(os.stat(shared / "tmux" / "tmux.sock").st_uid).pw_name == pw.pw_name
-        pane = int(r["result"]["pid"])
-        assert os.stat(f"/proc/{pane}").st_uid == pw.pw_uid
+        # The pane's uid is shown above by the harness itself (id -u in want),
+        # not read from /proc, which a test process may not share.
+        assert isinstance(r["result"]["pid"], int) and r["result"]["pid"] > 0
         # The terminal attach is a tmux client running as that user (container
         # parity: a container's attach runs as the container's user).
         s = g.connect(5001)
@@ -818,13 +819,12 @@ def test_setup_harness_and_attach_run_as_the_recorded_user_with_its_environment(
         clients = []
         for _ in range(50):
             clients = subprocess.run(
-                ["tmux", "-S", str(shared / "tmux" / "tmux.sock"), "list-clients", "-F", "#{client_pid}"],
+                ["tmux", "-S", str(shared / "tmux" / "tmux.sock"), "list-clients", "-F", "#{client_uid}"],
                 capture_output=True, text=True).stdout.split()
             if clients:
                 break
             time.sleep(0.1)
-        assert len(clients) == 1, clients
-        assert os.stat(f"/proc/{clients[0]}").st_uid == pw.pw_uid
+        assert clients == [str(pw.pw_uid)], clients     # tmux's own record of the client's uid
         s.close()
     finally:
         g.close()

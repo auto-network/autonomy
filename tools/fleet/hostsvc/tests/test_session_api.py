@@ -376,6 +376,46 @@ def test_an_event_for_an_unreadable_record_is_logged_not_lost_silently(keys, svc
     assert any(f"{SESSION}.json" in r.getMessage() and "not sent" in r.getMessage() for r in caplog.records)
 
 
+def test_a_create_over_an_unreadable_session_record_is_refused_naming_the_file(keys, svc, tmp_path):
+    service, life, app = svc
+    grant = _grant(keys)
+    assert _create(app, _launch(grant))[0] == 202
+    (tmp_path / "session" / f"{SESSION}.json").write_text("{torn")
+    status, body = _create(app, _launch(grant, op="1e" * 16))      # a new operation: begin reads the record
+    assert status == 500 and body["refusal"] == session_api.RECORD_UNREADABLE
+    assert f"{SESSION}.json" in body["error"]
+    assert len(life.starts) == 1
+
+
+def test_supervision_skips_only_the_session_whose_record_is_unreadable(keys, svc, tmp_path):
+    from tools.fleet.hostsvc import supervise
+    service, life, app = svc
+    other = "auto-1106-230001"                                     # sorted after SESSION
+    assert _create(app, _launch(_grant(keys)))[0] == 202
+    assert _create(app, _launch(_grant(keys, session=other, disk={**DISK, "session_disk_id":
+                                "0b0c6a52-6a0e-4f43-9c4f-2f0c1e9b0a02"}), op="1f" * 16))[0] == 202
+    (tmp_path / "session" / f"{SESSION}.json").write_text("{torn")
+    life.down.add(other)                                           # the other VM's process died
+    published = []
+
+    class Hub:
+        def vm_state(self, session, state, **kw):
+            published.append((session, state))
+
+    class Links:
+        def peek(self, session):
+            return None
+
+        def forget(self, session):
+            pass
+
+        def silent_since(self, session):
+            return None
+
+    supervise.Supervisor(service, Links(), Hub()).tick()          # the torn record first
+    assert published == [(other, "FAILED")]
+
+
 def test_concurrent_record_writes_leave_a_parseable_file(svc):
     import threading
     service, _, _ = svc
