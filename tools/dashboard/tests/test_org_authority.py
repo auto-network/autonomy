@@ -163,3 +163,59 @@ class TestAuthorize:
             assert len(keys) == 1  # miss evicted the older entry
         finally:
             store.close()
+
+
+def _role(store, root, name, scope_set, persona, at):
+    define_id = store.append(make_event(
+        root, {"type": "role.define", "name": name, "scope_set": scope_set,
+               "claim_requires": "self", "version": 1},
+        list(store.heads()), HLC(at)))
+    store.append(make_event(
+        root, {"type": "role.grant", "persona": persona, "role": name},
+        [define_id], HLC(at + 500)))
+
+
+class TestIsHost:
+    """org_authority.is_host (decision note d8214670-eb6, T8): holding the
+    role that names host:serve, never covering it."""
+
+    def test_the_founding_owner_s_star_does_not_make_it_a_host(self):
+        store, _, result = _found("acme")
+        try:
+            owner = result.founder_persona_pub
+            assert authorize("acme", owner, "host:serve") is True      # covered by '*'
+            assert org_authority.is_host("acme", owner) is False        # but not a host
+        finally:
+            store.close()
+
+    def test_a_persona_holding_the_host_role_is_a_host(self):
+        store, root, _ = _found("acme")
+        try:
+            host = KeyPair.generate().public_hex
+            _role(store, root, "host",
+                  ["host:serve", "settings:sign:autonomy.org.host-usage"], host, T0 + 1_000)
+            assert org_authority.is_host("acme", host) is True
+        finally:
+            store.close()
+
+    @pytest.mark.parametrize("scope_set", [["host:*"], ["*"], ["link:publish"],
+                                            ["host:serve:extra"], ["hosts:serve"]])
+    def test_any_other_role_is_not_a_host(self, scope_set):
+        store, root, _ = _found("acme")
+        try:
+            persona = KeyPair.generate().public_hex
+            _role(store, root, "other", scope_set, persona, T0 + 1_000)
+            assert org_authority.is_host("acme", persona) is False
+        finally:
+            store.close()
+
+    def test_a_persona_the_ledger_does_not_know_is_not_a_host(self):
+        store, _, _ = _found("acme")
+        try:
+            assert org_authority.is_host("acme", KeyPair.generate().public_hex) is False
+        finally:
+            store.close()
+
+    def test_a_missing_ledger_fails_closed(self):
+        with pytest.raises(Exception):
+            org_authority.is_host("no-such-org", "ab" * 32)

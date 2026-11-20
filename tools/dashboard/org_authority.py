@@ -61,3 +61,26 @@ def authorize(org: str, persona_pub: str, required_scope: str, at_head=None) -> 
         if view is not None:
             patterns.update(view.scope_set)
     return set_covers(patterns, required_scope)
+
+
+#: The host role's marker scope (decision note graph://d8214670-eb6 §7.2).
+HOST_SCOPE = "host:serve"
+
+
+def is_host(org: str, persona_pub: str, at_head=None) -> bool:
+    """True iff a role *persona_pub* holds names ``host:serve`` itself in its
+    scope set, at the head (decision note graph://d8214670-eb6, T8: "is a
+    host" is read from the fold at each point of use).
+
+    Deliberately NOT :func:`authorize`: its covering order lets an owner's
+    ``*`` (or a ``host:*``) cover ``host:serve``, which would make every owner
+    a host -- synced the host projection, called as a host caller. Being a
+    host is holding the host role, never being allowed what it allows.
+    Fails closed as :func:`authorize` does (a missing ledger raises).
+    """
+    state = _fold_at(org, at_head)
+    for role in state.roles(persona_pub):
+        view = state.role_defs.get(role)
+        if view is not None and HOST_SCOPE in view.scope_set:
+            return True
+    return False
