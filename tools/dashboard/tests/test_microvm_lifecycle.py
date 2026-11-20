@@ -357,22 +357,38 @@ async def test_a_reconcile_makes_up_a_missed_harness_exit(db, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_the_reaper_stops_the_vm_of_an_orphaned_launch(db, monitor, monkeypatch):
-    """The reaper's orphaned-launch belt fails the row and Home stops its VM,
-    as the start job does (review L1, reaper path)."""
+    """The reaper's orphaned-launch belt fails the row and Home stops its VM
+    through the forwarded kill, as the start job does (review L1, reaper
+    path); an orphaned container launch sends no kill to any host."""
     import asyncio
 
+    from tools.dashboard import tmux_send
+
     _vm("auto-vm", phase="harness_starting")
+    dashboard_db.insert_session(tmux_name="auto-c", session_type="container", project="p",
+                                state="LAUNCHING")
+    STATE_AUTHORITY.transition("auto-c", "LAUNCHING", phase="harness_starting", cause="t")
     dashboard_db.get_conn().execute(
-        "UPDATE tmux_sessions SET last_activity = 1 WHERE tmux_name = 'auto-vm'")
-    stopped = []
-    monkeypatch.setattr(microvm_lifecycle, "stop_given_up", lambda name: stopped.append(name))
-    await monitor._sweep_tmux_liveness([dashboard_db.get_session("auto-vm")], time.time())
-    for _ in range(100):
-        if stopped:
+        "UPDATE tmux_sessions SET last_activity = 1 WHERE tmux_name IN ('auto-vm', 'auto-c')")
+    # The dashboard's loop is this test's: stop_given_up runs in an executor
+    # thread and reaches the host through it, as it does in the dashboard.
+    monkeypatch.setattr(tmux_send, "_loop", asyncio.get_running_loop())
+    sent = []
+
+    async def host(target, method, path, body=None, **kw):
+        sent.append((target, method, path))
+        return 200, {"vm_state": "STOPPED"}, {}
+
+    monkeypatch.setattr(remote_api, "call_json", host)
+    await monitor._sweep_tmux_liveness(
+        [dashboard_db.get_session("auto-vm"), dashboard_db.get_session("auto-c")], time.time())
+    for _ in range(200):
+        if sent:
             break
         await asyncio.sleep(0.01)
-    assert _state("auto-vm")[0] == "FAILED"
-    assert stopped == ["auto-vm"]
+    await asyncio.sleep(0.05)
+    assert _state("auto-vm")[0] == "FAILED" and _state("auto-c")[0] == "FAILED"
+    assert sent == [((remote_api.FLEET, HOST), "POST", "/api/terminal/auto-vm/kill")]
 
 
 @pytest.mark.asyncio
