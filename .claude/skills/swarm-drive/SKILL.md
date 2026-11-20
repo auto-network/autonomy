@@ -151,6 +151,8 @@ verbatim refusal text and the `functional_check.sh` pipeline path.
 
 47. The dry run and the demonstration use a workspace that is NOT the platform itself. The first microVM session (autonomy-developer) could call the platform because its repository IS the platform; the second (widgets-ng) could not — its /workspace/repo was empty, which no earlier run could show (20:01). A path proven only with the platform's own workspace is proven for one workspace. Pick the demonstration's second case from another organization with another repository layout, and read what the guest actually has (ls, env) before calling it a session.
 
+48. A landing is not done until every clone that launches from it has moved. Home's landings went onto the live checkout for a day while the managed clone's master (the base every autonomy-developer session, VM or worktree, is bundled from) stayed at the previous night's commit; the first VM session of the platform workspace ran a graph CLI older than the fix it needed (20:38). The peer-update script moves clone + synced-source marker on peers; nothing did on Home. A landing procedure names every ref a launch reads and moves them all, and the base selection should refuse a clone behind the checkout it serves.
+
 ## Proof this works
 
 First live run, both beads cross-model validated (Opus built → Codex validated):
