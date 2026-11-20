@@ -200,15 +200,37 @@ def apply_event(host: str, topic: str, data: dict) -> bool:
     return _end(row, cause, f"harness exited {data.get('code')}")
 
 
+#: The guest states (§5.1) in which its boot key is known: launch secrets
+#: can be sealed to it.
+_GUEST_UP = ("GUEST_READY", "RUNNING")
+#: Sessions whose launch-secret delivery is in flight: one at a time each.
+_delivering: set[str] = set()
+
+
 async def on_event(host: str, topic: str, data: dict) -> bool:
     changed = await asyncio.to_thread(apply_event, host, topic, data)
     if topic == "guest.ready":
         row = await asyncio.to_thread(_owned, host, data.get("s"))
-        if row is not None and row.get("state") == "LAUNCHING":
-            # Its sign-ins and credentials, sealed to the key it just
-            # reported (microvm_secrets, auto-81ddf). Never blocks the stream.
-            asyncio.get_running_loop().create_task(_launch_secrets(row["tmux_name"]))
+        if row is not None:
+            await _deliver_held(row)
     return changed
+
+
+async def _deliver_held(row: dict) -> None:
+    """Deliver *row*'s held launch secrets, sealed to the key its guest
+    reported (microvm_secrets, auto-81ddf), while it is LAUNCHING; a row
+    that left LAUNCHING drops them. Never blocks the caller."""
+    from tools.dashboard import microvm_launch
+
+    name = row["tmux_name"]
+    fresh = await asyncio.to_thread(_row, name) or row
+    if fresh.get("state") != "LAUNCHING":
+        microvm_launch.discard_launch_secrets(name)
+        return
+    if name in _delivering or microvm_launch.held_launch_secrets(name) is None:
+        return
+    _delivering.add(name)
+    asyncio.get_running_loop().create_task(_launch_secrets(name))
 
 
 async def _launch_secrets(name: str) -> None:
@@ -219,10 +241,13 @@ async def _launch_secrets(name: str) -> None:
         logger.info("microvm lifecycle: %d launch secret(s) delivered into %s",
                     len(delivered), name)
     except Exception as exc:
-        # The harness starts without them and asks to sign in; its argv
-        # prefix reports each file that was not delivered.
+        # Still held: the next reconcile of this session tries again. The
+        # harness meanwhile waits for them, then asks to sign in, as a
+        # container's does; its argv prefix reports each file not delivered.
         logger.warning("microvm lifecycle: launch secrets not delivered into %s: %s",
                        name, exc)
+    finally:
+        _delivering.discard(name)
 
 
 def apply_vm(row: dict, status: int | None, vm) -> bool:
@@ -258,7 +283,12 @@ async def reconcile(name: str) -> bool:
         return False
     status, data, _record = await remote_api.call_json(
         (remote_api.FLEET, host), "GET", f"/api/session/{name}/vm")
-    return await asyncio.to_thread(apply_vm, row, status, data)
+    changed = await asyncio.to_thread(apply_vm, row, status, data)
+    if status == 200 and isinstance(data, dict) and data.get("vm_state") in _GUEST_UP:
+        # A guest.ready this stream missed is made up here (§10.1: on every
+        # (re)connect Home delivers the launch secrets it still holds).
+        await _deliver_held(row)
+    return changed
 
 
 async def on_connected(host: str) -> None:

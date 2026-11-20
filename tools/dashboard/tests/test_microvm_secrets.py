@@ -160,7 +160,7 @@ def launch(monkeypatch):
     held = {VM: {"env.CLAUDE_CODE_OAUTH_TOKEN": b"oat-token",
                  "env.OPENROUTER_API_KEY": b"or-key"}}
     module = types.ModuleType("tools.dashboard.microvm_launch")
-    module.take_launch_secrets = lambda name: held.pop(name, None)
+    module.held_launch_secrets = lambda name: dict(held[name]) if name in held else None
     module.discard_launch_secrets = lambda name: held.pop(name, None)
     monkeypatch.setitem(sys.modules, "tools.dashboard.microvm_launch", module)
     import tools.dashboard as pkg
@@ -172,10 +172,15 @@ def launch(monkeypatch):
     return held
 
 
-def test_launch_secrets_are_exactly_what_the_launch_opened_taken_once(db, launch):
-    assert microvm_secrets.launch_secrets(VM) == {
-        "env.CLAUDE_CODE_OAUTH_TOKEN": b"oat-token", "env.OPENROUTER_API_KEY": b"or-key"}
-    assert microvm_secrets.launch_secrets(VM) == {}         # one taker
+def test_launch_secrets_are_exactly_what_the_launch_opened_held_until_delivered(
+        db, launch, monkeypatch):
+    opened = {"env.CLAUDE_CODE_OAUTH_TOKEN": b"oat-token", "env.OPENROUTER_API_KEY": b"or-key"}
+    assert microvm_secrets.launch_secrets(VM) == opened
+    assert microvm_secrets.launch_secrets(VM) == opened     # still held
+    host = Host(monkeypatch)
+    asyncio.run(microvm_secrets.deliver_launch_secrets(VM))
+    assert host.opened() == opened and launch == {}         # dropped once delivered
+    assert microvm_secrets.launch_secrets(VM) == {}
 
 
 @pytest.mark.asyncio
@@ -199,6 +204,49 @@ async def test_guest_ready_of_a_running_session_delivers_nothing(db, launch, mon
     await microvm_lifecycle.on_event(HOST, "guest.ready", {"s": VM, "guest_pub": host.pub})
     await asyncio.sleep(0.05)
     assert host.posts == []
+
+
+async def _until(pred, n=300):
+    for _ in range(n):
+        if pred():
+            return True
+        await asyncio.sleep(0.01)
+    return pred()
+
+
+@pytest.mark.asyncio
+async def test_a_missed_guest_ready_is_made_up_by_the_reconcile(db, launch, monkeypatch):
+    """I14 (§10.1): the stream was down when the guest said hello; the
+    reconcile on reconnect finds it GUEST_READY and delivers what Home
+    still holds."""
+    host = Host(monkeypatch)
+    await microvm_lifecycle.reconcile(VM)
+    assert await _until(lambda: host.posts)
+    assert host.opened() == {"env.CLAUDE_CODE_OAUTH_TOKEN": b"oat-token",
+                             "env.OPENROUTER_API_KEY": b"or-key"}
+    assert await _until(lambda: VM not in launch)
+
+
+@pytest.mark.asyncio
+async def test_a_failed_delivery_stays_held_and_the_next_reconcile_delivers(
+        db, launch, monkeypatch):
+    host = Host(monkeypatch)
+    host.refuse_next = "guest-unreachable"
+    await microvm_lifecycle.on_event(HOST, "guest.ready", {"s": VM, "guest_pub": host.pub})
+    assert await _until(lambda: host.posts and not microvm_lifecycle._delivering)
+    assert VM in launch                                    # kept for another try
+    await microvm_lifecycle.reconcile(VM)
+    assert await _until(lambda: len(host.posts) == 2 and VM not in launch)
+    assert host.opened(host.posts[-1])["env.OPENROUTER_API_KEY"] == b"or-key"
+
+
+@pytest.mark.asyncio
+async def test_held_secrets_are_dropped_once_the_row_leaves_launching(db, launch, monkeypatch):
+    host = Host(monkeypatch)
+    STATE_AUTHORITY.set_state(VM, "running")
+    await microvm_lifecycle.on_event(HOST, "guest.ready", {"s": VM, "guest_pub": host.pub})
+    await asyncio.sleep(0.05)
+    assert host.posts == [] and VM not in launch
 
 
 # ── mid-session vault releases ─────────────────────────────────────────────

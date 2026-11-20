@@ -11656,8 +11656,9 @@ async def _create_microvm_session(request, body: dict):
             for k in ("vcpu", "mem_mib")):
         return JSONResponse({"error": "a microvm launch needs project and "
                                       "size {vcpu, mem_mib}"}, status_code=400)
-    launch = {k: body.get(k) for k in ("project", "harness", "model", "account", "primer",
-                                       "primer_text") if body.get(k) is not None}
+    launch = {k: body.get(k) for k in ("project", "harness", "model", "account",
+                                       "account_org", "primer", "primer_text")
+              if body.get(k) is not None}
     status, payload = await microvm_placement.place(
         request, launch, {"vcpu": size["vcpu"], "mem_mib": size["mem_mib"]})
     return JSONResponse(payload, status_code=status)

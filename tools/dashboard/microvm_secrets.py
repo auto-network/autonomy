@@ -164,13 +164,13 @@ def launch_secrets(name: str) -> dict:
     what the launch preparation opened on this machine before its create
     (``microvm_launch.take_launch_secrets``: the chosen account's sign-ins
     and an ``env.<NAME>`` file per credential env value that resolved),
-    taken once. Nothing is opened or resolved here. A container launch
-    likewise opens them before anything starts, refuses the launch if a
-    sign-in does not open, drops a binding that does not resolve, and holds
-    them in memory until delivery."""
+    still held (dropped once delivered). Nothing is opened or resolved here.
+    A container launch likewise opens them before anything starts, refuses
+    the launch if a sign-in does not open, drops a binding that does not
+    resolve, and holds them in memory until delivery."""
     from tools.dashboard import microvm_launch     # lane 2, auto-is2mz
 
-    files = microvm_launch.take_launch_secrets(name)
+    files = microvm_launch.held_launch_secrets(name)
     if files is None:
         logger.warning("microvm launch %s: no launch secrets held for delivery (this "
                        "dashboard restarted since the launch); the harness will ask to "
@@ -181,6 +181,11 @@ def launch_secrets(name: str) -> dict:
 
 async def deliver_launch_secrets(name: str) -> list[str]:
     """Deliver *name*'s launch secrets sealed; called when its guest reports
-    ready (microvm_lifecycle)."""
+    ready, live or found by a reconcile (microvm_lifecycle). They stay held
+    until a delivery succeeds."""
+    from tools.dashboard import microvm_launch
+
     files = await asyncio.to_thread(launch_secrets, name)
-    return await deliver(name, files)
+    delivered = await deliver(name, files)
+    microvm_launch.discard_launch_secrets(name)
+    return delivered

@@ -224,8 +224,9 @@ async def _create(target, launch_doc: dict, bundle: bytes):
 
 
 #: The secrets each launch opened, held in this process's memory only until
-#: D4 delivers them sealed at guest.ready (take_launch_secrets). A dashboard
-#: restart loses them, as a container launch's undelivered sign-ins are lost.
+#: D4 has delivered them sealed (held_launch_secrets, then
+#: discard_launch_secrets), or the row leaves LAUNCHING. A dashboard restart
+#: loses them, as a container launch's undelivered sign-ins are lost.
 _SECRETS: dict[str, dict[str, bytes]] = {}
 _SECRETS_LOCK = threading.Lock()
 
@@ -242,6 +243,15 @@ def take_launch_secrets(name: str) -> dict[str, bytes] | None:
     Taken once (D4 at guest.ready); None when nothing is held."""
     with _SECRETS_LOCK:
         return _SECRETS.pop(name, None)
+
+
+def held_launch_secrets(name: str) -> dict[str, bytes] | None:
+    """What *name*'s launch holds, left held: D4 discards it only once a
+    delivery succeeded, so a failed or missed one is tried again (the
+    reconcile on reconnect, §10.1). None when nothing is held."""
+    with _SECRETS_LOCK:
+        held = _SECRETS.get(name)
+        return None if held is None else dict(held)
 
 
 def discard_launch_secrets(name: str) -> None:
@@ -296,8 +306,11 @@ async def launch_on_host(request, launch: dict, host_machine_pub: str, size: dic
     if channel is None:
         return _refused(503, NOT_SERVING,
                         f"this dashboard holds no serving key for {proj.graph_project}")
+    # An organization-shared account (account_org) is opened and sealed as a
+    # personal one is, from this machine's replica of that vault (auto-81ddf).
+    account_org = launch.get("account_org")
     chosen = await asyncio.to_thread(session_launcher.choose_launch_signins, harness,
-                                     launch.get("account"))
+                                     launch.get("account"), account_org)
     if isinstance(chosen, str):
         return _refused(409, LAUNCH_REFUSED, chosen)
     account_id, filenames, selection = chosen
@@ -308,7 +321,7 @@ async def launch_on_host(request, launch: dict, host_machine_pub: str, size: dic
     payloads: dict[str, bytes] = {}
     if account_id and filenames:
         opened = await asyncio.to_thread(session_launcher.open_launch_signins, harness,
-                                         account_id)
+                                         account_id, account_org)
         if isinstance(opened, str):
             return _refused(409, SIGNIN_UNAVAILABLE, opened)
         payloads = opened

@@ -1546,7 +1546,8 @@ def _signin_payloads(claude_account: str | None,
     return payloads
 
 
-def choose_launch_signins(harness: str, account_id: str | None = None
+def choose_launch_signins(harness: str, account_id: str | None = None,
+                          account_org: str | None = None
                           ) -> tuple[str | None, list[str], dict | None] | str:
     """The account a launch of *harness* will use and the sign-in filenames
     its argv waits for, chosen from the PUBLIC rows only (:func:`choose`),
@@ -1558,14 +1559,22 @@ def choose_launch_signins(harness: str, account_id: str | None = None
     is missing. A Codex or Grok launch with no account has no sign-in, as
     in :func:`_signin_payloads`. A Claude account with a fresh setup token
     signs in by the carried ``CLAUDE_CODE_OAUTH_TOKEN`` file, as on a
-    carried launch; any other by its OAuth bundle."""
-    chosen, selection = choose(harness, account_id=account_id)
+    carried launch; any other by its OAuth bundle.
+
+    *account_org*: the account is that organization's shared one
+    (auto-26e8a), from this machine's replica of its vault, as a container
+    launch takes it; it is chosen explicitly only, never auto-picked."""
+    if account_org is not None and not account_id:
+        return f"an account of organization {account_org} is chosen explicitly only"
+    chosen, selection = choose(harness, account_id=account_id, org=account_org)
     if chosen is None:
         if harness == "claude" or account_id:
             return (f"no launchable {harness} account"
-                    + (f" {account_id}" if account_id else "") + " in this machine's vault")
+                    + (f" {account_id}" if account_id else "")
+                    + (f" of organization {account_org}" if account_org else "")
+                    + " in this machine's vault")
         return None, [], None
-    selection["source"] = "personal"
+    selection["source"] = account_org or "personal"
     if harness == "claude":
         filename = (f"{ENV_FILE_PREFIX}CLAUDE_CODE_OAUTH_TOKEN"
                     if chosen.setup_token_fresh() else CLAUDE_BUNDLE_FILENAME)
@@ -1574,20 +1583,23 @@ def choose_launch_signins(harness: str, account_id: str | None = None
     return chosen.id, [filename], selection
 
 
-def open_launch_signins(harness: str, account_id: str) -> dict[str, bytes] | str:
+def open_launch_signins(harness: str, account_id: str,
+                        account_org: str | None = None) -> dict[str, bytes] | str:
     """The sign-ins of the chosen *account_id* (:func:`choose_launch_signins`),
     opened here -- exactly that account's one credential -- as
-    ``{filename: content}``, or a refusal naming what did not open."""
+    ``{filename: content}``, or a refusal naming what did not open.
+    *account_org*: an organization's shared account, as chosen."""
     if harness == "claude":
-        creds = _resolve_credentials_via_substrate(prefer_alias=None, account_id=account_id)
+        creds = _resolve_credentials_via_substrate(prefer_alias=None, account_id=account_id,
+                                                   account_org=account_org)
         if creds is None:
             return f"the Claude account {account_id} could not be opened"
         if creds.get("type") == "token":
             return _carried_env_files({"CLAUDE_CODE_OAUTH_TOKEN": creds["token"]})
-        payloads = _signin_payloads(account_id, harness="claude")
+        payloads = _signin_payloads(account_id, harness="claude", claude_org=account_org)
         return payloads if payloads else f"the Claude account {account_id} could not be opened"
     from tools.graph import harness_credentials as hv
-    acct = hv.read_credential(harness, account_id)
+    acct = hv.read_credential(harness, account_id, org=account_org)
     payloads = (_signin_payloads(None, harness=harness, picked={harness: acct})
                 if acct is not None else None)
     if not payloads:

@@ -44,12 +44,15 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(workspace_settings, "get_workspace",
                         lambda name: proj if name == proj.id else (_ for _ in ()).throw(KeyError(name)))
     choices = {"result": ("acct-1", ["claude.json"], {"account_id": "acct-1", "method": "test"})}
-    monkeypatch.setattr(session_launcher, "choose_launch_signins",
-                        lambda harness, account=None: choices["result"])
+    def choose_launch_signins(harness, account=None, account_org=None):
+        choices.setdefault("calls", []).append((harness, account, account_org))
+        return choices["result"]
+
+    monkeypatch.setattr(session_launcher, "choose_launch_signins", choose_launch_signins)
     opens = {"result": {"claude.json": b"sealed-later"}, "calls": []}
 
-    def open_launch_signins(harness, account_id):
-        opens["calls"].append((harness, account_id))
+    def open_launch_signins(harness, account_id, account_org=None):
+        opens["calls"].append((harness, account_id, account_org))
         return opens["result"]
 
     monkeypatch.setattr(session_launcher, "open_launch_signins", open_launch_signins)
@@ -176,7 +179,7 @@ def test_a_launch_sends_a_grant_for_that_host_and_records_the_placement(env):
                       "credential_env": ["OPENROUTER_API_KEY"]}
     # The chosen account's sign-ins were opened here and handed to D4 in
     # memory before the host was asked.
-    assert env.opens["calls"] == [("claude", "acct-1")]
+    assert env.opens["calls"] == [("claude", "acct-1", None)]
     assert call["held"] == {SESSION: {"claude.json": b"sealed-later",
                                       "env.OPENROUTER_API_KEY": b"sk-or-1"}}
     # Taken once, by D4 at guest.ready.
@@ -376,3 +379,13 @@ def test_a_launch_with_no_sign_in_opens_nothing(env):
     microvm_launch.discard_launch_secrets(SESSION)
     microvm_launch.discard_launch_secrets("auto-never")
     assert microvm_launch.take_launch_secrets(SESSION) is None
+
+
+def test_an_organization_shared_account_is_chosen_and_opened_from_that_organization(env):
+    """auto-81ddf item 2: account_org reaches the choice and the opening of
+    the sign-in, which is then held and sealed like a personal one."""
+    env.replies.append((202, {"session": SESSION}, {"ok": True}))
+    assert _launch(account="acct-1", account_org="widgets-ng")[0] == 202
+    assert env.choices["calls"][-1] == ("claude", "acct-1", "widgets-ng")
+    assert env.opens["calls"][-1] == ("claude", "acct-1", "widgets-ng")
+    assert env.held[SESSION]["claude.json"] == b"sealed-later"

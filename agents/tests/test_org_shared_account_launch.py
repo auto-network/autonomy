@@ -47,3 +47,17 @@ def test_a_carried_launch_opens_only_the_organizations_account_here(
     assert delivered["env.GH_TOKEN"] == b"ghp_MEMBER"
 
 
+
+
+def test_a_microvm_launch_chooses_and_opens_the_organizations_account(monkeypatch):
+    """auto-81ddf item 2: the microvm path's chooser and opener take the
+    organization, as a container launch does; an organization account is
+    chosen explicitly only."""
+    _store(monkeypatch)
+    monkeypatch.setattr(sl, "_claude_usage_rows", lambda: [])
+    account_id, filenames, selection = sl.choose_launch_signins("claude", "O1", "acme")
+    assert (account_id, selection["source"]) == ("O1", "acme")
+    opened = sl.open_launch_signins("claude", "O1", "acme")
+    bundle = json.loads(opened[filenames[0]])
+    assert bundle["claudeAiOauth"]["accessToken"] == "at-ORG"
+    assert isinstance(sl.choose_launch_signins("claude", None, "acme"), str)
