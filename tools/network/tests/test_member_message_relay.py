@@ -265,7 +265,7 @@ def test_a_down_tunnel_is_named_as_down_and_not_as_an_unnegotiated_relay():
         state = {"last_disconnect": {"error": "ConnectionError: refusing organization "
                                               "tunnel without membership proof"}}
         return type("C", (), {"member_streams": None, "connected": connected,
-                              "_tunnel_state": state})()
+                              "tunnel_state": state})()
 
     async def ask(up):
         return await _request(connector(up), runtime, genesis=GENESIS,

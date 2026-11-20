@@ -745,7 +745,7 @@ async def _open_channel_steps(connector, runtime, machine_pub: str, timeout: flo
             # The adapter is None between tunnels too: this machine's own
             # tunnel is down, which says nothing about the relay or the
             # target (auto-bgab4). Name why it went down.
-            last = (getattr(connector, "_tunnel_state", None) or {}).get("last_disconnect") or {}
+            last = (getattr(connector, "tunnel_state", None) or {}).get("last_disconnect") or {}
             why = last.get("error") or last.get("reason") or "it has not come up yet"
             raise SessionControlError(
                 TUNNEL_DOWN, f"this node's {scope.inbound} tunnel is down: {why}")
