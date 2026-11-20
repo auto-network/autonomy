@@ -332,3 +332,46 @@ def test_an_undecided_approval_whose_host_has_joined_reads_joined(env):
     env.publish(invite_id)
     env.join(invite_id)
     assert env.desk.operator_result(env.approvals.status(reopened)) == {"state": "joined"}
+
+
+def test_a_granted_invitation_the_host_joined_through_leaves_needs_me(env, monkeypatch):
+    """auto-i92ax, live 2026-11-20 (Home's records, read 17:45Z): SJC-4's two
+    approvals were resolved granted and their invitations published, and
+    SJC-4 joined with them. Yet Central's feed kept both under Needs me, and
+    the dialog offered Approve, which mints again. The resolution was not
+    lost: the desk's read-back took only live invitations, so once the host's
+    claim folded the invitation 'claimed' the operator result read 'awaiting'
+    again. Through the real attention feed: a granted approval whose
+    invitation is not yet published needs attention, and it is resolved once
+    published, and stays resolved after the host joins."""
+    from starlette.applications import Starlette as App
+
+    from tools.dashboard.approval_service import HumanApprovalActor as Actor
+
+    approval = _queue(env).json()["id"]            # as the session, before the operator stubs
+    _grant(env, approval)
+    feed_runtime = attention_routes.AttentionRouteRuntime(
+        approvals=env.approvals, hub=attention_routes.PrivateAttentionHub(),
+        inbox_texts={central.KIND: central.inbox_text},
+        operator_result_projectors={central.KIND: env.desk.operator_result})
+    previous = attention_routes.configure_runtime(feed_runtime)
+    monkeypatch.setattr(api_auth, "principal_from_request", lambda _r: api_auth.ApiPrincipal(
+        api_auth.ApiPrincipalKind.OPERATOR_COOKIE, "cookie-1"))
+    monkeypatch.setattr(attention_routes.unlock_routes, "gate_enforced", lambda: True)
+    monkeypatch.setattr(attention_routes, "resolve_human_approval_actor",
+                        lambda _r: Actor._verified(DECIDER))
+    try:
+        with TestClient(App(routes=attention_routes.routes), base_url="https://dashboard.test") as feed:
+            def state(approval_id):
+                items = feed.get("/api/attention/items").json()["items"]
+                return next(i["attention_state"] for i in items if i["attention_id"] == approval_id)
+
+            invite_id = env.invite()
+            assert state(approval) == "needs_attention"            # granted, not yet published
+            env.publish(invite_id)
+            assert state(approval) == "resolved"
+            env.join(invite_id)                                      # the host joins with it
+            assert state(approval) == "resolved"
+            assert env.desk.operator_result(env.approvals.status(approval)) == {"state": "published"}
+    finally:
+        attention_routes.configure_runtime(previous)

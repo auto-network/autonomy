@@ -97,7 +97,8 @@ export async function openOrgInviteCentralApproval(item, {onResolved = () => {},
         {label: 'Host', value: review.label || '?'},
         ...(review.define_host_role ? [{label: 'Host role', value: 'Defined by this approval'}] : []),
       ],
-      effect: 'Joins when it claims this invitation. No second approval.',
+      // Not true of a host that has already joined.
+      effect: view.state === 'joined' ? '' : 'Joins when it claims this invitation. No second approval.',
       unavailable: view.unavailable,
     },
     async authorize(options) {

@@ -137,6 +137,7 @@ test('an approval reopened after its host has joined says so, mints nothing, and
   await openOrgInviteCentralApproval(item(), {ceremony});
   assert.equal(q('#primary').disabled, true);
   assert.match(q('#review-unavailable').textContent, /Already a host here/);
+  assert.equal(q('#effect').hidden, true, 'no "joins when it claims" for a host that has joined');
   q('#secondary').click(); q('#primary').click();
   await until(() => q('#result-title').textContent === 'Request declined');
   assert.deepEqual(order, ['decision:declined'], 'nothing is minted');
