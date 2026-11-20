@@ -72,3 +72,14 @@ test('a waiting commit signature pops, and the next pops when its review closes'
   await settle();
   assert.deepEqual(opened, ['sign-1', 'jira']);
 });
+
+// 2026-11-20, live on Home: 'Review approval' on an org_invite card (a
+// session asking to invite a host, auto-yhsbs.10) went to the legacy panel,
+// whose dialog never showed: its review was not registered as shared.
+test('an org_invite approval opens in its shared review, as org_create does', async () => {
+  const {ui, opened} = surface();
+  ui.items = [approval('invite', 'needs_attention', 'approval.org_invite.review')];
+  ui.popNextApproval();
+  await settle();
+  assert.deepEqual(opened, ['invite']);
+});
