@@ -610,3 +610,35 @@ def test_a_later_host_chip_still_advances_a_row_whose_202_never_arrived(db):
     microvm_lifecycle.upload_started("auto-up")
     microvm_lifecycle.apply_event(HOST, "vm.state", {"s": "auto-up", "state": "BOOTING"})
     assert _state("auto-up") == ("LAUNCHING", "launching_container")
+
+
+def test_a_vm_session_is_named_by_its_hosts_label_on_the_vm_seam_never_as_a_remote_machine(
+        db, monkeypatch):
+    """auto-q6upb (live, 2026-11-20 19:56Z, auto-1120-145458 on SJC-3): the
+    session's API record and machine context named Home and no backend or
+    host, and the card showed no host tag. From the launch row, the
+    registry's VM fields carry the host's key and the label its organization
+    gave it (here "Rack-7", not the stored host column), on the VM seam:
+    ``host_label``, never ``machine``, which names a remote dashboard
+    addressed as name@machine (81e147715). A host without a label gets none."""
+    from tools.dashboard import fleet_machines, server, session_presence
+    from tools.dashboard import session_monitor as sm
+
+    monkeypatch.setattr(fleet_machines, "org_hosts", lambda orgs=None: [
+        {**ORG_HOST, "machine_id": "e3" * 32, "invite_id": "inv-3"},
+        {**ORG_HOST, "persona_pub": "d4" * 32, "machine_pub": OTHER_HOST,
+         "machine_id": "e4" * 32, "invite_id": "inv-4"}])
+    monkeypatch.setattr(fleet_machines, "host_labels", lambda org: {"inv-3": "Rack-7"})
+    monkeypatch.setattr(session_presence, "session_org", lambda row: "autonomy")
+    _vm("auto-vm")
+    _vm("auto-unlabelled", host=OTHER_HOST)
+
+    fields = sm._vm_card_fields(dashboard_db.get_session("auto-vm"))
+    assert (fields["host_label"], fields["host_machine_pub"]) == ("Rack-7", HOST)
+    assert "machine" not in fields
+    where = server._session_machine_context("auto-vm")
+    assert (where["host_label"], where["machine_pub"], where["backend"]) == ("Rack-7", HOST, "microvm")
+
+    bare = sm._vm_card_fields(dashboard_db.get_session("auto-unlabelled"))
+    assert "host_label" not in bare and "machine" not in bare
+    assert server._session_machine_context("auto-unlabelled")["host_label"] is None

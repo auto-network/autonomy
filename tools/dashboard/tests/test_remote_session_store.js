@@ -160,3 +160,22 @@ describe('an address naming this machine', () => {
     assert.equal(win.ownSessionKey('host-1'), 'host-1');
   });
 });
+
+// auto-q6upb: a microVM session's host reaches its card and the viewer on
+// the VM seam (host, host_machine_pub, host_label), never as ``machine``:
+// that names a remote dashboard (the model picker addresses it name@machine
+// and the machine filter keys on it), and a VM session is this dashboard's.
+describe('a microVM session in the store', () => {
+  it('carries its host by its organization\'s label and is never a remote machine', () => {
+    const h = makeStore();
+    h.handlers['session:registry']([{ session_id: 'auto-vm', is_live: true, backend: 'microvm',
+      host: 'SJC-3', host_machine_pub: 'c3'.repeat(32), host_label: 'Rack-7',
+      machine_reachable: true }]);
+    const s = h.sessions()['auto-vm'];
+    assert.equal(s.backend, 'microvm');
+    assert.equal(s.hostLabel, 'Rack-7');
+    assert.equal(s.hostMachinePub, 'c3'.repeat(32));
+    assert.equal(s.machine, undefined);
+    assert.equal(s.machinePub, undefined);
+  });
+});

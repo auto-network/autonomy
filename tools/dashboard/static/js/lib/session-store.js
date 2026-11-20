@@ -117,6 +117,10 @@ function _applySessionVmFields(store, s) {
   if (!s || s.backend !== 'microvm') return;
   store.backend = 'microvm';
   store.host = s.host || null;
+  // The host's label from its organization, and its key: the VM seam's
+  // location, never ``machine`` (a remote dashboard, name@machine) (auto-q6upb).
+  store.hostLabel = s.host_label || null;
+  store.hostMachinePub = s.host_machine_pub || null;
   store.machineReachable = s.machine_reachable !== false;
   store.machineUnreachableSince = s.machine_unreachable_since || null;
   store.vmUnresponsiveSince = s.vm_unresponsive_since || null;

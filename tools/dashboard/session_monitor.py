@@ -1250,18 +1250,29 @@ def _read_harness_token_from_meta(
 def _vm_card_fields(row: dict) -> dict:
     """What a microvm session's card shows of its VM and host (design §7,
     auto-2uxol.7): the host it runs on (``host``, the record's own column,
-    never ``machine``, which addresses another dashboard); whether this dashboard can reach
-    it, as remote rows say it (``machine_reachable`` and
+    never ``machine``, which addresses another dashboard as name@machine),
+    its serving key (``host_machine_pub``) and ``host_label``, the label the
+    organization gave that host (its invitation's, as the launch picker shows
+    it; omitted when it has none, never its key), which the card's host tag
+    and the viewer's badge render (auto-q6upb); whether this dashboard can
+    reach it, as remote rows say it (``machine_reachable`` and
     ``machine_unreachable_since``, so the dot is never live while it
     cannot); and since when the VM has not answered, from harness_state."""
+    from tools.dashboard import fleet_machines, session_presence
+
     host = row.get("host") or (row.get("host_machine_pub") or "")[:12]
+    label = fleet_machines.host_label(session_presence.session_org(row),
+                                      row.get("host_machine_pub") or "")
     reachable, since = tmux_route.host_reachability(row.get("host_machine_pub") or "")
     try:
         state = json.loads(row.get("harness_state") or "{}")
     except (TypeError, ValueError):
         state = {}
     out = {"backend": "microvm", "host": host,
+           "host_machine_pub": row.get("host_machine_pub") or None,
            "vm_unresponsive_since": (state or {}).get("vm_unresponsive_since")}
+    if label:
+        out["host_label"] = label
     if reachable is not None:
         out["machine_reachable"] = reachable
         out["machine_unreachable_since"] = since

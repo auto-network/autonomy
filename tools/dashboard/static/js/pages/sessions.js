@@ -2168,6 +2168,7 @@
             // A microvm session's host and VM condition (auto-2uxol.7).
             backend: s.backend || undefined,
             host: s.host || undefined,
+            host_label: s.hostLabel || undefined,
             vm_unresponsive_since: s.vmUnresponsiveSince || undefined,
             machine_unreachable_since: s.machineUnreachableSince || undefined,
           });

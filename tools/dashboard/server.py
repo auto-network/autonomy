@@ -8506,7 +8506,22 @@ async def api_session_get(request):
         "nag_interval": session.get("nag_interval"),
         "nag_message": session.get("nag_message"),
         "nag_last_sent": session.get("nag_last_sent"),
+        # Where it runs: a microvm session's backend, host and the host's
+        # label, from its launch row, as its card has them (auto-q6upb).
+        **(await asyncio.to_thread(_vm_location, session)),
     })
+
+
+def _vm_location(session: dict) -> dict:
+    """A microvm session's location fields as the session registry gives
+    them (session_monitor._vm_card_fields), or {} for any other session."""
+    if session.get("backend") != dashboard_db.BACKEND_MICROVM:
+        return {}
+    from tools.dashboard.session_monitor import _vm_card_fields
+
+    fields = _vm_card_fields(session)
+    return {k: fields[k] for k in ("backend", "host", "host_machine_pub", "host_label")
+            if k in fields}
 
 
 _TMUX_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
@@ -10465,6 +10480,20 @@ def _session_machine_context(tmux_name: str) -> dict | None:
         logger.debug("session machine context unavailable", exc_info=True)
         return None
     home = row.get("home_machine") or machine.machine_pub
+    if row.get("backend") == dashboard_db.BACKEND_MICROVM:
+        # A microvm session runs on its host, launched from here: the host
+        # by its label, from the launch row (auto-q6upb).
+        located = _vm_location(row)
+        return {
+            "machine": located.get("host_label"),
+            "machine_pub": located.get("host_machine_pub"),
+            "backend": located.get("backend"),
+            "host_label": located.get("host_label"),
+            "home_machine": names.get(roster.get(home, "")) or home[:12],
+            "home_machine_pub": home,
+            "launched_by": row.get("launched_by") or "local",
+            "remote": False,
+        }
     return {
         "machine": names.get(machine.machine_id) or machine.machine_pub[:12],
         "machine_pub": machine.machine_pub,

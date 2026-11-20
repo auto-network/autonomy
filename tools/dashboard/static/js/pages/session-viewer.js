@@ -2374,6 +2374,14 @@
         if (!s || !s.machine) return null;
         return {name: s.machine, state: s.machineReachable === false ? 'unreachable' : 'reachable'};
       },
+      // A microVM session's host, by its organization's label (auto-q6upb):
+      // the VM seam's hostLabel. Display only: never remoteMachine, which
+      // names a remote dashboard and keys the session as name@machine.
+      get vmHost() {
+        var all = window.Alpine && Alpine.store('sessions');
+        var s = this.sessionKey && all && all[this.sessionKey];
+        return (s && s.backend === 'microvm' && s.hostLabel) || '';
+      },
       set remoteMachine(value) {
         this._remoteMachine = value;
         this._remoteMachineKey = this.sessionKey;
@@ -2435,7 +2443,7 @@
 
       machineText() {
         var m = this.remoteMachine;
-        if (!m) return '';
+        if (!m) return this.vmHost;
         if (m.state === 'timeout') {
           return m.name + ' did not answer in time \u2014 retrying';
         }

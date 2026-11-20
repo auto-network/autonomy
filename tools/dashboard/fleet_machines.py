@@ -193,6 +193,20 @@ def session_host_target(session: str, machine_pub: str) -> tuple:
     return host_target(session_presence.session_org(row) if row else None, machine_pub)
 
 
+def host_label(org: str | None, machine_pub: str) -> str | None:
+    """The label organization *org* gave the host whose serving key is
+    *machine_pub* (its invitation's label, the word the launch picker and
+    Membership show), or None when *org* lists no such host or its
+    invitation has no label. Read at each call from the fold and the link
+    rows, as the picker reads it (auto-q6upb)."""
+    if not org or not machine_pub:
+        return None
+    for host in org_hosts([org]):
+        if host["machine_pub"] == machine_pub:
+            return host_labels(org).get(host.get("invite_id"))
+    return None
+
+
 async def launch_targets(org: str | None = None) -> list[dict]:
     """This machine, then every other active roster machine, with figures,
     then the hosts of organization *org* (:func:`org_hosts`): the only

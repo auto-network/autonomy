@@ -560,3 +560,35 @@ def test_a_host_chosen_in_the_picker_is_the_host_launched_on(test_app, operator,
         status, body = _create(test_app, {**launch, "size": size, "host": host})
         assert (status, body["refusal"]) == (code, refusal), body
     assert [a["host"] for a in hosts.attempts] == [H4]            # no fallback, ever
+
+
+def test_the_session_api_names_a_vm_sessions_host_on_the_vm_seam(test_app, operator, db,
+                                                                   monkeypatch):
+    """auto-q6upb (live, 2026-11-20 19:56Z): GET /api/session/<name> for a
+    running microVM session had no backend or host. Through the route itself:
+    it gives the backend, the host, its key and the label the organization
+    gave it, from the launch row, and no ``machine`` (that names a remote
+    dashboard, 81e147715)."""
+    from tools.dashboard import session_presence
+
+    monkeypatch.setattr(fleet_machines, "org_hosts", lambda orgs=None: [
+        {**_host(H3), "machine_id": "e3" * 32, "invite_id": "inv-3"}])
+    monkeypatch.setattr(fleet_machines, "host_labels", lambda org: {"inv-3": "Rack-7"})
+    monkeypatch.setattr(session_presence, "session_org", lambda row: "autonomy")
+    dashboard_db.insert_session(tmux_name="auto-vm", session_type="container",
+                                project="autonomy-developer", state="ACTIVE")
+    dashboard_db.set_session_placement("auto-vm", backend="microvm", host="SJC-3",
+                                       host_machine_pub=H3, grant_id="g-vm")
+
+    status, _h, out = asyncio.run(_remote_loopback().http(test_app, "GET", "/api/session/auto-vm"))
+    body = json.loads(out)
+    assert status == 200, body
+    assert {k: body.get(k) for k in ("backend", "host", "host_machine_pub", "host_label")} == {
+        "backend": "microvm", "host": "SJC-3", "host_machine_pub": H3, "host_label": "Rack-7"}
+    assert "machine" not in body
+
+
+def _remote_loopback():
+    from tools.dashboard.tests import remote_loopback
+
+    return remote_loopback
