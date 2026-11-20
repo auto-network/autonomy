@@ -7,6 +7,11 @@ bearer's right to claim membership:
 
     {v, org, invite_ref, channel_token, channel_pub, claim_token}
 
+A key-bound invitation (the invite event names the invitee's own public key,
+``invite_pub``) has no bearer: its ``claim_token`` is ``null``, and the proof
+of the right to claim is the claim's signature by that key. A host service is
+invited this way (graph://d8214670-eb6).
+
 ``channel_pub`` is the anchor that keeps the relay a dumb transport: the
 joining node verifies the serving endpoint against the one-time public key
 carried in the URL fragment. ``channel_token`` is the registry-minted transport credential from the
@@ -70,7 +75,8 @@ class Invitation:
     invite_ref: str  # 64-hex invite event id
     channel_token: str = field(repr=False)  # relay-visible transport credential
     channel_pub: str  # fragment public key authenticating the serving endpoint
-    claim_token: str = field(repr=False)  # E2E-only ledger bearer
+    #: E2E-only ledger bearer; None for a key-bound invitation.
+    claim_token: str | None = field(repr=False)
 
     def __repr__(self) -> str:  # pragma: no cover - trivial
         return (
@@ -82,8 +88,15 @@ class Invitation:
     __str__ = __repr__
 
     @property
+    def key_bound(self) -> bool:
+        """Whether the invite names the invitee's key and carries no bearer."""
+        return self.claim_token is None
+
+    @property
     def token_hash(self) -> str:
         """SHA-256 of the bearer — what the invite event committed to."""
+        if self.claim_token is None:
+            raise InvitationError("a key-bound invitation has no bearer")
         return hashlib.sha256(self.claim_token.encode("utf-8")).hexdigest()
 
 
@@ -115,7 +128,7 @@ def _require_hex64(value, what: str) -> str:
     return value
 
 
-def _require_tokens(channel_token, claim_token) -> tuple[str, str]:
+def _require_tokens(channel_token, claim_token) -> tuple[str, str | None]:
     if (
         not isinstance(channel_token, str)
         or not _CHANNEL_TOKEN.fullmatch(channel_token)
@@ -123,6 +136,8 @@ def _require_tokens(channel_token, claim_token) -> tuple[str, str]:
         raise InvitationError(
             "invitation channel_token must be 32 lowercase hex chars"
         )
+    if claim_token is None:
+        return channel_token, None      # key-bound: no bearer
     if not isinstance(claim_token, str) or not claim_token:
         raise InvitationError("invitation claim_token must be a non-empty string")
     if len(claim_token) > 128:
