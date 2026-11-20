@@ -192,14 +192,12 @@ def build_bundle(proj, launch: dict, choice: dict, where: dict):
 BUNDLE_PIECE_BYTES = 1024 * 1024
 
 
-def multipart(launch_doc: dict, bundle, boundary: str | None = None, on_piece=None):
+def multipart(launch_doc: dict, bundle, boundary: str | None = None):
     """``(content type, pieces)`` of the create body (note v11 §10.1): a
     multipart form whose ``launch`` part is the create JSON (with the grant
     and ``bundle_sha256``) and whose ``bundle`` part is the tar, streamed as
     it is, never base64. *bundle* is bytes or a seekable binary file, read
-    from its start in pieces each time ``pieces()`` is iterated. *on_piece*,
-    an async callable, is awaited after each bundle piece is handed on: the
-    upload's progress (auto-typ0k)."""
+    from its start in pieces each time ``pieces()`` is iterated."""
     boundary = boundary or f"autonomy-launch-{secrets.token_hex(12)}"
     head = (f"--{boundary}\r\n"
             'Content-Disposition: form-data; name="launch"\r\n'
@@ -223,26 +221,21 @@ def multipart(launch_doc: dict, bundle, boundary: str | None = None, on_piece=No
         if isinstance(bundle, (bytes, bytearray)):
             for at in range(0, len(bundle), BUNDLE_PIECE_BYTES):
                 yield bundle[at:at + BUNDLE_PIECE_BYTES]
-                if on_piece is not None:
-                    await on_piece()
         else:
             await asyncio.to_thread(bundle.seek, 0)
             while piece := await asyncio.to_thread(bundle.read, BUNDLE_PIECE_BYTES):
                 yield piece
-                if on_piece is not None:
-                    await on_piece()
         yield tail
 
     return f"multipart/form-data; boundary={boundary}", pieces
 
 
-async def _create(target, launch_doc: dict, bundle, *, on_piece=None):
+async def _create(target, launch_doc: dict, bundle):
     """``POST /api/session/create`` on the host with the multipart body:
-    ``(status, data, record)`` as ``remote_api.call_json`` shapes it.
-    *on_piece* is the upload's progress callback (multipart)."""
+    ``(status, data, record)`` as ``remote_api.call_json`` shapes it."""
     from tools.dashboard import remote_api
 
-    content_type, pieces = multipart(launch_doc, bundle, on_piece=on_piece)
+    content_type, pieces = multipart(launch_doc, bundle)
     record, reply = await remote_api.call(
         target, "POST", "/api/session/create", body=pieces(),
         headers={"content-type": content_type})
@@ -418,17 +411,12 @@ async def launch_on_host(request, launch: dict, host: dict, size: dict):
         target = (remote_api.ORG, {k: host[k] for k in ("org", "persona_pub", "machine_pub")})
         started = time.monotonic()
         # The create call IS the upload (auto-typ0k): the row is in the upload
-        # phase while it is sent, stamped as its pieces go out, so the reaper
-        # counts a stall and not the transfer; preparing_workspace begins at
-        # the host's 2xx.
+        # phase until the host answers, and preparing_workspace begins at the
+        # host's 2xx. The call is the clock: the upload has no reaper budget.
         from tools.dashboard import microvm_lifecycle
 
         await asyncio.to_thread(microvm_lifecycle.upload_started, name)
-
-        async def progressed():
-            await asyncio.to_thread(microvm_lifecycle.upload_progress, name)
-
-        status, data, record = await _create(target, body, bundle, on_piece=progressed)
+        status, data, record = await _create(target, body, bundle)
         if status is None and record.get("refusal") in NOT_DELIVERED:
             # Asked again once, and only when the first request provably is
             # not running on (a reply-timeout's may still be uploading). Asked
@@ -439,8 +427,7 @@ async def launch_on_host(request, launch: dict, host: dict, size: dict):
             status, data, record = await _create(target, {**body, "repeat": True}, None)
             if status == 409 and isinstance(data, dict) \
                     and data.get("refusal") == OPERATION_UNKNOWN:
-                status, data, record = await _create(target, body, bundle,
-                                                     on_piece=progressed)
+                status, data, record = await _create(target, body, bundle)
         if status is not None and 200 <= status < 300:
             await asyncio.to_thread(microvm_lifecycle.upload_accepted, name)
         logger.info("microvm launch %s on %s: %s in %.1fs", name, host_machine_pub[:12],

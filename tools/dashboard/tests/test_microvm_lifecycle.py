@@ -556,26 +556,18 @@ def _backdate(name: str, seconds: float) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_flowing_upload_is_never_reaped_and_the_hosts_allocated_waits_for_the_202(
-        db, monitor):
-    from tools.dashboard.session_lifecycle_worker import REAPER_BELT_MARGIN_S, STEP_TIMEOUTS_S
-
+async def test_an_upload_is_never_reaped_and_the_hosts_allocated_waits_for_the_202(db, monitor):
+    """The upload has no reaper budget: Home cannot see the host receive (its
+    connector buffers the body in seconds), so the create call is the clock.
+    A row 10,000 s into its upload is not reaped, and the host's ALLOCATED,
+    sent as the upload began, does not move it."""
     _vm("auto-up", phase="requesting")
     microvm_lifecycle.upload_started("auto-up")
-    # The host allocates while it is still receiving: the row stays uploading.
     microvm_lifecycle.apply_event(HOST, "vm.state", {"s": "auto-up", "state": "ALLOCATED"})
     assert _state("auto-up") == ("LAUNCHING", "uploading_workspace")
-    # 187 s in, bytes still flowing: the latest stamp is what the reaper counts.
-    _backdate("auto-up", 187)
-    assert microvm_lifecycle.upload_progress("auto-up", now=time.monotonic() + 187)
+    _backdate("auto-up", 10_000)
     await monitor._sweep_tmux_liveness([dashboard_db.get_session("auto-up")], time.time())
     assert _state("auto-up") == ("LAUNCHING", "uploading_workspace")
-    # A stall is reaped at its own budget, from the last stamp.
-    stall = STEP_TIMEOUTS_S["uploading_workspace"] + REAPER_BELT_MARGIN_S + 1
-    _backdate("auto-up", stall)
-    await monitor._sweep_tmux_liveness([dashboard_db.get_session("auto-up")], time.time())
-    assert _state("auto-up")[0] == "FAILED"
-    assert _detail("auto-up")["failed_phase"] == "uploading_workspace"
 
 
 @pytest.mark.asyncio
@@ -596,16 +588,18 @@ async def test_preparing_workspace_counts_from_the_hosts_202(db, monitor):
     assert _state("auto-up")[0] == "FAILED"
 
 
-def test_progress_is_stamped_at_most_every_five_seconds_and_only_while_uploading(db):
+def test_a_restart_fails_a_launch_left_in_its_upload_and_nothing_else(db):
+    """With no budget on the upload, a launch whose create call died with the
+    dashboard would never end: at startup it is failed with a named reason,
+    once. A launch past its upload (preparing) is left alone."""
     _vm("auto-up", phase="requesting")
     microvm_lifecycle.upload_started("auto-up")
-    t0 = time.monotonic()
-    assert not microvm_lifecycle.upload_progress("auto-up", now=t0 + 1)
-    assert microvm_lifecycle.upload_progress("auto-up", now=t0 + 6)
-    assert not microvm_lifecycle.upload_progress("auto-up", now=t0 + 8)
-    microvm_lifecycle.upload_accepted("auto-up")
-    assert not microvm_lifecycle.upload_progress("auto-up", now=t0 + 60)
-    assert _state("auto-up") == ("LAUNCHING", "preparing_workspace")
+    _vm("auto-prep", phase="preparing_workspace")
+    assert microvm_lifecycle.fail_interrupted_uploads() == ["auto-up"]
+    assert _state("auto-up")[0] == "FAILED"
+    assert _detail("auto-up")["reason"] == microvm_lifecycle.UPLOAD_INTERRUPTED
+    assert _detail("auto-up")["failed_phase"] == "uploading_workspace"
+    assert _state("auto-prep") == ("LAUNCHING", "preparing_workspace")
 
 
 def test_a_later_host_chip_still_advances_a_row_whose_202_never_arrived(db):

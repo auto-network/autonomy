@@ -453,20 +453,33 @@ def test_an_organization_shared_account_is_chosen_and_opened_from_that_organizat
     assert env.held[SESSION]["claude.json"] == b"sealed-later"
 
 
-def test_the_create_is_the_upload_phase_and_preparing_begins_at_the_hosts_202(env, monkeypatch):
+def test_the_create_is_the_upload_phase_until_the_hosts_202_however_long_delivery_takes(
+        env, monkeypatch):
     """auto-typ0k (relaunch #2, 2026-11-20 19:13:29Z): Home's reaper failed
     auto-1120-141008 for "no transition for 187s in phase
-    preparing_workspace" while SJC-4 was still receiving its bundle. The host
-    reported ALLOCATED as the upload began, and the upload made no
-    transition. Through launch_on_host with a body read piece by piece: the
-    row is in uploading_workspace for the whole send, its progress is
-    stamped as pieces go out (here 6 s apart, past the 5 s throttle), the
-    host's ALLOCATED mid-upload does not move it, and the host's 202 puts it
-    in preparing_workspace."""
+    preparing_workspace" while SJC-4 was still receiving its ≥389 MB bundle.
+    The host reported ALLOCATED as the upload began.
+
+    Through launch_on_host and the real multipart body, over a transport
+    shaped like Home's: the local connector takes the whole body at once
+    into an unbounded queue (so nothing on Home sees the host receive), the
+    bytes reach the host at ~1.7 MiB/s, and the host answers 202 after
+    delivery. Throughout delivery (here 389 MB, ~218 s) the row stays in
+    uploading_workspace and the reaper never fails it, though the host's
+    ALLOCATED arrives at once; the 202 moves it to preparing_workspace."""
+    from unittest.mock import AsyncMock
+
     from tools.dashboard import microvm_lifecycle, remote_api, server
+    from tools.dashboard import resource_monitor as rm
+    from tools.dashboard import session_monitor as sm
     from tools.dashboard.session_lifecycle_worker import STATE_AUTHORITY
 
     monkeypatch.setattr(STATE_AUTHORITY, "_on_transition", None)
+    monitor = sm.SessionMonitor()
+    monitor._event_bus = AsyncMock()
+    monitor._final_graph_catchup = AsyncMock()
+    monkeypatch.setattr(rm.resource_monitor, "on_session_dead", AsyncMock())
+    monkeypatch.setattr(sm, "cleanup_session_worktrees", lambda name, **kw: None)
 
     async def register_pending(name, *, session_type, project, harness):
         # As the real one seeds a launch: LAUNCHING at requesting.
@@ -475,32 +488,32 @@ def test_the_create_is_the_upload_phase_and_preparing_begins_at_the_hosts_202(en
         STATE_AUTHORITY.transition(name, "LAUNCHING", phase="requesting", cause="test")
 
     monkeypatch.setattr(server.session_monitor, "register_pending", register_pending)
-    data = b"x" * (microvm_launch.BUNDLE_PIECE_BYTES * 2 + 7)          # three bundle pieces
+    data = b"x" * (microvm_launch.BUNDLE_PIECE_BYTES * 3 + 7)
 
     def build_bundle(proj_, launch, choice, where):
         return io.BytesIO(data), hashlib.sha256(data).hexdigest(), SimpleNamespace(
             credential_env=[], vault_payloads={}, env=[])
 
     monkeypatch.setattr(microvm_launch, "build_bundle", build_bundle)
-    clock = SimpleNamespace(t=1000.0)
-    monkeypatch.setattr(microvm_lifecycle, "time",
-                        SimpleNamespace(monotonic=lambda: clock.t, time=time.time))
-    seen, stamps = [], []
+    delivered_bytes = 389 * 1024 * 1024                  # what the host must receive
+    rate = 1.7 * 1024 * 1024                             # bytes per second
+    seen = []
 
     async def call(target, method, path, *, body=None, headers=None, **kw):
-        async for _piece in body:                                    # the host reads slowly
+        queued = [piece async for piece in body]         # the connector takes it all, now
+        assert queued
+        await asyncio.to_thread(microvm_lifecycle.apply_event, HOST, "vm.state",
+                                {"s": SESSION, "state": "ALLOCATED"})
+        start = time.time()
+        for t in range(0, int(delivered_bytes / rate) + 1, 20):     # delivery, simulated
+            await monitor._sweep_tmux_liveness([env.db.get_session(SESSION)], start + t)
             row = env.db.get_session(SESSION)
-            seen.append(row["startup_state"])
-            stamps.append(row["last_activity"])
-            clock.t += 6.0
-            await asyncio.to_thread(microvm_lifecycle.apply_event, HOST, "vm.state",
-                                    {"s": SESSION, "state": "ALLOCATED"})
+            seen.append((row["state"], row["startup_state"]))
         return ({"v": 1, "ok": True, "result": {"status": 202, "headers": {}}},
                 _Reply(json.dumps({"session": SESSION, "vm_state": "ALLOCATED"}).encode()))
 
     monkeypatch.setattr(remote_api, "call", call)
     status, _data, _record = _launch()
     assert status == 202
-    assert set(seen) == {"uploading_workspace"}                       # the whole send
-    assert len(set(stamps)) > 1                                        # progress was stamped
+    assert len(seen) > 10 and set(seen) == {("LAUNCHING", "uploading_workspace")}
     assert env.db.get_session(SESSION)["startup_state"] == "preparing_workspace"

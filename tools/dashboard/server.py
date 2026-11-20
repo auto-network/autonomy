@@ -11645,6 +11645,15 @@ async def _recover_stuck_lifecycle_rows() -> None:
 
     setup_failed rows are skipped: sticky, already operator-visible.
     """
+    # A microVM launch left in its upload: the create call was this process's
+    # and the upload phase has no budget of its own (the call is its clock),
+    # so it is failed here, once (auto-typ0k).
+    from tools.dashboard import microvm_lifecycle
+
+    interrupted = await asyncio.to_thread(microvm_lifecycle.fail_interrupted_uploads)
+    if interrupted:
+        logger.warning("startup_recovery: %s: %s", microvm_lifecycle.UPLOAD_INTERRUPTED,
+                       ", ".join(interrupted))
     try:
         rows = await asyncio.to_thread(dashboard_db.get_live_sessions)
     except Exception:

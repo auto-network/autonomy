@@ -5034,6 +5034,10 @@ class SessionMonitor:
                 continue
             if state == "LAUNCHING":
                 phase = row.get("startup_state") or "requesting"
+                if phase == "uploading_workspace":
+                    # A microVM launch's upload has no budget: its create call
+                    # is the clock (microvm_lifecycle.UPLOADING, auto-typ0k).
+                    continue
                 budget = STEP_TIMEOUTS_S.get(phase, max(STEP_TIMEOUTS_S.values()))
                 anchor = row.get("last_activity") or row.get("created_at") or 0
                 if (now - anchor) <= budget + REAPER_BELT_MARGIN_S:

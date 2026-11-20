@@ -26,7 +26,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import time
 
 logger = logging.getLogger(__name__)
 
@@ -40,7 +39,10 @@ def _launch_order() -> tuple:
     from tools.dashboard.session_lifecycle_worker import STEP_TIMEOUTS_S
 
     chips = tuple(STEP_TIMEOUTS_S)
-    return chips[:chips.index("stopping")]
+    chips = chips[:chips.index("stopping")]
+    # The upload has no budget, so no table entry: it comes after requesting.
+    at = chips.index("requesting") + 1
+    return chips[:at] + ("uploading_workspace",) + chips[at:]
 
 
 LAUNCH_ORDER = _launch_order()
@@ -172,45 +174,28 @@ def _exit_code(code) -> int | None:
 
 
 #: The phase a launch is in while Home is still sending its create call:
-#: the call IS the upload of the bundle (auto-typ0k).
+#: the call IS the upload of the bundle (auto-typ0k). It has no reaper
+#: budget: Home cannot see the host receive (its local connector buffers the
+#: body in seconds), so the create call is the clock. It ends on the host's
+#: 2xx (upload_accepted), a typed refusal, or a lost reply; the host bounds
+#: its own side.
 UPLOADING = "uploading_workspace"
-#: The most often an upload in progress stamps the row (its stall budget,
-#: STEP_TIMEOUTS_S[UPLOADING], counts from the last stamp).
-UPLOAD_PROGRESS_STAMP_S = 5.0
-#: Session -> monotonic time of its last progress stamp.
-_upload_stamped: dict[str, float] = {}
+#: The reason a launch left in the upload by a dashboard restart fails with.
+UPLOAD_INTERRUPTED = "upload interrupted by a restart"
 
 
 def upload_started(name: str) -> bool:
     """Home began sending *name*'s create call: its phase is the upload, and
-    the host's own launch chips wait for the host's 202."""
-    _upload_stamped[name] = time.monotonic()
+    the host's ALLOCATED/PREPARING wait for the host's 2xx."""
     return _authority().transition(name, "LAUNCHING", phase=UPLOADING,
                                    cause="microvm:upload-started", only_from=("LAUNCHING",))
 
 
-def upload_progress(name: str, *, now: float | None = None) -> bool:
-    """Bytes of *name*'s upload are flowing: stamp the row, at most every
-    UPLOAD_PROGRESS_STAMP_S, so the reaper counts a stall, not the
-    transfer. Only while the row is still uploading."""
-    current = time.monotonic() if now is None else now
-    last = _upload_stamped.get(name)
-    if last is not None and current - last < UPLOAD_PROGRESS_STAMP_S:
-        return False
-    row = _row(name)
-    if row is None or row.get("state") != "LAUNCHING" or row.get("startup_state") != UPLOADING:
-        return False
-    _upload_stamped[name] = current
-    return _authority().transition(name, "LAUNCHING", phase=UPLOADING,
-                                   cause="microvm:upload-progress", only_from=("LAUNCHING",))
-
-
 def upload_accepted(name: str) -> bool:
-    """The host answered the create (202): the upload is over, and
+    """The host answered the create (2xx): the upload is over, and
     preparing_workspace's budget starts now. Home's own transition: the
     host's ALLOCATED/PREPARING, sent while it was still receiving, never
     moved the row (_advance)."""
-    _upload_stamped.pop(name, None)
     row = _row(name)
     if row is None or row.get("state") != "LAUNCHING" or row.get("startup_state") != UPLOADING:
         return False
@@ -218,10 +203,22 @@ def upload_accepted(name: str) -> bool:
                                    cause="microvm:create-accepted", only_from=("LAUNCHING",))
 
 
-def _row(name: str) -> dict | None:
+def fail_interrupted_uploads() -> list[str]:
+    """At dashboard start: a microVM launch left in the upload has no create
+    call any more (the call was the previous process's), and the upload
+    phase has no budget of its own, so nothing else would ever end it. Each
+    is failed, retryable, with UPLOAD_INTERRUPTED. Run once at startup,
+    nothing periodic."""
     from tools.dashboard.dao import dashboard_db
 
-    return dashboard_db.get_session(name)
+    failed = []
+    for listed in dashboard_db.get_live_sessions():
+        row = _row(listed.get("tmux_name") or "")
+        if (row and row.get("backend") == dashboard_db.BACKEND_MICROVM
+                and row.get("state") == "LAUNCHING" and row.get("startup_state") == UPLOADING
+                and _fail(row, "microvm:upload-interrupted", UPLOAD_INTERRUPTED, UPLOADING)):
+            failed.append(row["tmux_name"])
+    return failed
 
 
 def _advance(row: dict, chip: str, cause: str) -> bool:
