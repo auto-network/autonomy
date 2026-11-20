@@ -8,6 +8,9 @@ const vm = require('vm');
 
 const REPO_ROOT = process.env.REPO_ROOT || path.resolve(__dirname, '../../..');
 const SESSIONS_JS = path.join(REPO_ROOT, 'tools/dashboard/static/js/pages/sessions.js');
+// Loaded before sessions.js, as base.html loads it: the page reads
+// window.Autonomy.lifecycle (machineTitle's unreachableText, the inline actions).
+const LIFECYCLE_JS = path.join(REPO_ROOT, 'tools/dashboard/static/js/lib/lifecycle.js');
 const SESSIONS_HTML = path.join(REPO_ROOT, 'tools/dashboard/templates/pages/sessions.html');
 
 function makeLocalStorage() {
@@ -51,6 +54,7 @@ function makeSessionsPage(overrides) {
   }, overrides);
   window.localStorage = localStorage;
   vm.createContext(sandbox);
+  vm.runInContext(fs.readFileSync(LIFECYCLE_JS, 'utf8'), sandbox, { filename: LIFECYCLE_JS });
   vm.runInContext(fs.readFileSync(SESSIONS_JS, 'utf8'), sandbox, { filename: SESSIONS_JS });
   (listeners['alpine:init'] || []).forEach((callback) => callback());
   const page = components.sessionsPage();
