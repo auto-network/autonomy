@@ -14,9 +14,12 @@ import {
   describeStepFailure,
 } from '../step-report.js';
 
+// Each entry is {step, org, reason, message} (auto-2msul): the message is
+// what the shell renders.
 function storedMessages(storage) {
   const raw = storage.getItem(STEP_FAILURES_STORAGE_KEY);
-  return raw ? JSON.parse(raw) : {};
+  const failures = raw ? JSON.parse(raw) : {};
+  return Object.fromEntries(Object.entries(failures).map(([entry, value]) => [entry, value.message]));
 }
 
 const ROOT_SEED = Uint8Array.from(Buffer.from(
