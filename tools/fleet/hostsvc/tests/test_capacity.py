@@ -14,7 +14,7 @@ from tools.dashboard import remote_api
 from tools.fleet.hostsvc import capacity as cap
 from tools.fleet.hostsvc import session_api
 from tools.fleet.hostsvc.tests.test_session_api import (  # noqa: F401 - fixture
-    HOME, HOST, SESSION, FakeLife, FakeMeasures, _call, _create, _grant, _launch, keys,
+    HOME, HOST, MEMBERS, SESSION, _caller, FakeLife, FakeMeasures, _call, _create, _grant, _launch, keys,
 )
 
 GIB = 1024
@@ -168,7 +168,7 @@ def test_the_history_survives_a_restart(rule, tmp_path):
 def host(tmp_path, rule):
     capacity, measures, _clock = rule
     life = FakeLife()
-    service = session_api.SessionService(life, host_machine_pub=HOST,
+    service = session_api.SessionService(life, host_machine_pub=HOST, members=MEMBERS,
                                          state_dir=str(tmp_path / "state"), capacity=capacity)
     return service, life, measures, session_api.make_app(service)
 
@@ -212,7 +212,7 @@ def test_the_status_admits_a_named_workspace_by_its_own_history(keys, host):
 async def _status(app, query):
     reply = await remote_api.dispatch(app, {"method": "GET", "path": "/api/machine/status",
                                             "query": query, "headers": {}},
-                                      remote_api.RemoteCaller(remote_api.FLEET, machine_pub=HOME),
+                                      _caller(),
                                       None)
     messages = [m async for m in reply]
     return json.loads(b"".join(messages[1:]))

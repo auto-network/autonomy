@@ -293,6 +293,9 @@ class RemoteEvents:
         #: up or goes down (the dashboard re-sends its session registry).
         self.on_live_change = None
         self._names: dict[str, str] = {}
+        #: The microvm hosts among the wanted machines, each with one live
+        #: session on it, whose organization the host is called in (wanted()).
+        self._hosts: dict[str, str] = {}
         #: The latest session rows each machine sent. Every remote-rows
         #: broadcast carries ALL of them: the bus keeps only a topic's last
         #: event for a page that opens later, and one machine's rows must not
@@ -358,6 +361,11 @@ class RemoteEvents:
         self._names = {pub: fleet_machines._label(pub, roster, names) for pub in roster}
         here = local.machine_pub if local else None
         hosts = {pub for pub in dashboard_db.live_microvm_hosts() if pub != here}
+        # A host is reached in its organization by its serving key there, a
+        # presence machine over the personal fleet (auto-yhsbs.7). A serving
+        # key is a host's in one organization: any live session on it names
+        # that organization.
+        self._hosts = {pub: (dashboard_db.live_microvm_sessions(pub) or [""])[0] for pub in hosts}
         return hosts | {row["machine_pub"] for row in session_presence.read_presence()
                         if not row.get("local") and row.get("machine_pub") not in (None, here)}
 
@@ -397,8 +405,10 @@ class RemoteEvents:
         """One stream of *pub*'s events; True when it was open."""
         from tools.dashboard import remote_api
 
+        target = (await remote_api.host_target(pub, self._hosts[pub]) if pub in self._hosts
+                  else (remote_api.FLEET, pub))
         record, pieces = await remote_api.call(
-            (remote_api.FLEET, pub), "GET", "/api/events",
+            target, "GET", "/api/events",
             headers={"accept": "text/event-stream"})
         if not (record.get("ok") and pieces is not None):
             logger.info("remote sessions: no event stream from %s: %s %s",

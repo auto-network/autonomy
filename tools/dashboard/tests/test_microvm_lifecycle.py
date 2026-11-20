@@ -24,6 +24,20 @@ from tools.dashboard.session_lifecycle_worker import STATE_AUTHORITY
 
 HOME_PUB = "a0" * 32
 HOST = "f3" * 32
+
+
+#: The session's host as its organization's fold lists it (auto-yhsbs.7):
+#: every call to it is in the organization's scope, never the fleet.
+ORG_HOST = {"org": "autonomy", "persona_pub": "d3" * 32, "machine_pub": HOST}
+
+
+@pytest.fixture(autouse=True)
+def _org_host(monkeypatch):
+    from tools.dashboard import fleet_machines
+
+    monkeypatch.setattr(fleet_machines, "org_hosts", lambda orgs=None: [
+        {**ORG_HOST, "machine_id": "e3" * 32},
+        {**ORG_HOST, "persona_pub": "d4" * 32, "machine_pub": OTHER_HOST, "machine_id": "e4" * 32}])
 OTHER_HOST = "f4" * 32
 
 
@@ -277,7 +291,7 @@ class VmRoute:
         monkeypatch.setattr(remote_api, "call_json", self._call)
 
     async def _call(self, target, method, path, body=None, **kw):
-        self.asked.append((target[1], method, path))
+        self.asked.append((target[1]["machine_pub"], method, path))
         name = path.split("/")[3]
         answer = self.answers.get(name)
         if answer is None:
@@ -388,7 +402,7 @@ async def test_the_reaper_stops_the_vm_of_an_orphaned_launch(db, monitor, monkey
         await asyncio.sleep(0.01)
     await asyncio.sleep(0.05)
     assert _state("auto-vm")[0] == "FAILED" and _state("auto-c")[0] == "FAILED"
-    assert sent == [((remote_api.FLEET, HOST), "POST", "/api/terminal/auto-vm/kill")]
+    assert sent == [((remote_api.ORG, ORG_HOST), "POST", "/api/terminal/auto-vm/kill")]
 
 
 @pytest.mark.asyncio

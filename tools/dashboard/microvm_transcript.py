@@ -185,7 +185,7 @@ async def follow_once(name: str, host: str, root: Path, connected=None, *,
     lengths = await asyncio.to_thread(local_lengths, root)
     held = sum(lengths.values())
     record, pieces = await remote_api.call(
-        (remote_api.FLEET, host), "GET", f"/api/session/{name}/transcript",
+        await remote_api.host_target(host, name), "GET", f"/api/session/{name}/transcript",
         query=urlencode({"from": json.dumps(lengths, sort_keys=True)}),
         headers={"accept": "text/event-stream"})
     if not record.get("ok") or pieces is None:

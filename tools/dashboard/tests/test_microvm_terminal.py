@@ -28,6 +28,19 @@ from tools.dashboard.session_lifecycle_worker import STATE_AUTHORITY
 
 HOME = "a0" * 32
 HOST = "f3" * 32
+
+
+#: The session's host as its organization's fold lists it (auto-yhsbs.7):
+#: every call to it is in the organization's scope, never the fleet.
+ORG_HOST = {"org": "autonomy", "persona_pub": "d3" * 32, "machine_pub": HOST}
+
+
+@pytest.fixture(autouse=True)
+def _org_host(monkeypatch):
+    from tools.dashboard import fleet_machines
+
+    monkeypatch.setattr(fleet_machines, "org_hosts",
+                        lambda orgs=None: [{**ORG_HOST, "machine_id": "e3" * 32}])
 VM = "auto-vm"
 SNAPSHOTS = Path(__file__).parent / "fixtures" / "harness_pane_snapshots"
 
@@ -43,7 +56,7 @@ class Host:
         monkeypatch.setattr(remote_api, "call_json", self._call)
 
     async def _call(self, target, method, path, body=None, **kw):
-        assert target == (remote_api.FLEET, HOST)
+        assert target == (remote_api.ORG, ORG_HOST)
         if (method, path) == ("GET", f"/api/session/{VM}/screen"):
             return 200, {"text": self.screen, "rows": 50, "cols": 200,
                          "captured_at": "2026-11-06T23:40:00Z"}, {}

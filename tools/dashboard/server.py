@@ -8155,7 +8155,7 @@ async def _send_on_host(request, host: str) -> JSONResponse:
                                  "status": "in_flight"})
         pending_outbound.record_send(tmux_session, client_id, message)
     status, data, record = await remote_api.call_json(
-        (remote_api.FLEET, host), "POST", "/api/session/send", body)
+        await remote_api.host_target(host, tmux_session), "POST", "/api/session/send", body)
     if status is None or status >= 400:
         pending_outbound.discard(tmux_session, client_id)
     if status is None:
@@ -8629,7 +8629,7 @@ async def _pull_vm_output(tmux_name: str, host: str, rel_path: str):
     except ValueError:
         return 400, {"error": "invalid path"}
     record, pieces = await remote_api.call(
-        (remote_api.FLEET, host), "GET",
+        await remote_api.host_target(host, tmux_name), "GET",
         f"/api/session/{tmux_name}/output/{quote(rel_path)}")
     if not record.get("ok") or pieces is None:
         if pieces is not None:
@@ -8722,9 +8722,7 @@ async def _vm_output(request, host):
         mime, _ = mimetypes.guess_type(local.name)
         return FileResponse(local, media_type=mime or "application/octet-stream",
                             headers={"Cache-Control": "public, max-age=31536000, immutable"})
-    target = (remote_api.FLEET, host)
-    return await remote_api.forward(request, target,
-                                    acting_org=remote_api.acting_org_for(request, target))
+    return await remote_api.forward(request, await remote_api.host_target(host, tmux_name))
 
 
 @remote_api.remote("fleet", "org", session_field="tmux_name", org_scoped=True, runtime=True,
@@ -13683,7 +13681,7 @@ async def _deliver_file(tmux_session: str, host_path: str,
 async def _post_multipart(host: str, tmux_session: str, boundary: str, body: bytes):
     """``(status, data, record)`` of a multipart POST to the host's upload route."""
     record, pieces = await remote_api.call(
-        (remote_api.FLEET, host), "POST", f"/api/session/{tmux_session}/upload",
+        await remote_api.host_target(host, tmux_session), "POST", f"/api/session/{tmux_session}/upload",
         body=body, headers={"content-type": f"multipart/form-data; boundary={boundary}"})
     if not record.get("ok") or pieces is None:
         if pieces is not None:
@@ -14017,8 +14015,7 @@ async def _terminal_stream_on_host(request, host: str):
     if refused is not None:
         return refused
     return await remote_api.forward(
-        request, (remote_api.FLEET, host),
-        acting_org=remote_api.runtime_acting_org(request, host),
+        request, await remote_api.host_target(host, request.path_params["tmux_name"]),
         extra_query={"read_only": "1"} if _terminal_read_only(request) else None)
 
 
@@ -14031,8 +14028,7 @@ async def _terminal_input_on_host(request, host: str):
     if _terminal_read_only(request):
         return JSONResponse({"error": "this terminal is read-only"}, status_code=403)
     return await remote_api.forward(
-        request, (remote_api.FLEET, host),
-        acting_org=remote_api.runtime_acting_org(request, host))
+        request, await remote_api.host_target(host, request.path_params["tmux_name"]))
 
 
 @remote_api.remote("fleet", "org", session_field="tmux_name", runtime=True,

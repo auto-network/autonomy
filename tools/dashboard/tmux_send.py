@@ -66,7 +66,7 @@ async def _forward_send(host: str, target: str, text: str) -> None:
 
     name = str(target).split(":", 1)[0]
     status, data, record = await remote_api.call_json(
-        (remote_api.FLEET, host), "POST", "/api/session/send",
+        await remote_api.host_target(host, name), "POST", "/api/session/send",
         {"tmux_session": name, "message": text})
     if status is None or status >= 300:
         detail = (data or {}).get("error") if isinstance(data, dict) else None
@@ -459,7 +459,7 @@ async def _keys_on_host(host: str, target: str, keystrokes: list[dict]) -> None:
         return
     name = str(target).split(":", 1)[0]
     status, data, record = await remote_api.call_json(
-        (remote_api.FLEET, host), "POST", f"/api/session/{name}/keys", {"keys": names})
+        await remote_api.host_target(host, name), "POST", f"/api/session/{name}/keys", {"keys": names})
     if status is None or status >= 300:
         logger.warning("tmux_send: keys for %s refused: %s", target,
                        record.get("refusal") if status is None else status)
@@ -513,7 +513,7 @@ async def _screen_on_host(host: str, target: str, timeout: float) -> str:
     name = str(target).split(":", 1)[0]
     try:
         status, data, record = await asyncio.wait_for(remote_api.call_json(
-            (remote_api.FLEET, host), "GET", f"/api/session/{name}/screen",
+            await remote_api.host_target(host, name), "GET", f"/api/session/{name}/screen",
             timeout=timeout), timeout)
     except TimeoutError:
         raise ScreenUnavailable(f"screen of {target}: no answer within {timeout:g} s") from None

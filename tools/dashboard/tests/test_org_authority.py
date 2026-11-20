@@ -219,3 +219,29 @@ class TestIsHost:
     def test_a_missing_ledger_fails_closed(self):
         with pytest.raises(Exception):
             org_authority.is_host("no-such-org", "ab" * 32)
+
+
+class TestHostAfterRekey:
+    """A host is called, and admitted, by the key its hello proves: its
+    member's CURRENT key (fold.members is keyed by the original claim's
+    persona id). Review of the cutover, 2026-11-20."""
+
+    def _rekeyed_host(self):
+        from tools.network.ledger.tests.conftest import Sim
+
+        sim = Sim()
+        sim.role_define(sim.root, "host", ["host:serve"])
+        old, new = KeyPair.generate(), KeyPair.generate()
+        sim.claim(sim.invite(sim.root, "host", invite_key=old), old, old,
+                  profile={"kind": "host", "machine_id": "aa" * 32, "serving_pub": "bb" * 32})
+        sim.rekey(old, old, old, new)
+        return sim.fold(), old.public_hex, new.public_hex
+
+    def test_a_rekeyed_host_is_a_host_by_its_new_key_only(self):
+        state, old, new = self._rekeyed_host()
+        assert org_authority._holds_host(state, new) is True
+        assert org_authority._holds_host(state, old) is False
+
+    def test_a_rekeyed_host_is_listed_by_its_new_key(self):
+        state, _old, new = self._rekeyed_host()
+        assert [v.current_key for v in org_authority.hosts_of(state)] == [new]

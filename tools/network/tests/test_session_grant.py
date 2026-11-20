@@ -16,7 +16,6 @@ from tools.network.idkit import KeyPair, Subject, issue_cert
 ORG = "genesis-" + "ab" * 28
 OTHER_ORG = "genesis-" + "cd" * 28
 HOST = "a3" * 32
-HOME = "b0" * 32     # the dashboard's machine, where relays go
 SIZE = {"vcpu": 16, "mem_mib": 16384}
 DISK = {"session_gib": 16, "session_disk_id": "0b0c6a52-6a0e-4f43-9c4f-2f0c1e9b0a01", "scratch_gib": 64}
 
@@ -37,7 +36,6 @@ def _grant(keys, **kw):
     persona, serving = keys
     cert = kw.pop("cert", None) or _cert(persona, serving)
     fields = {"session": "auto-1106-200000", "host_machine_pub": HOST,
-              "dashboard_machine_pub": HOME,
               "workspace": "autonomy-developer", "image": "autonomy/autonomy-developer",
               "size": SIZE, "disk": DISK, **kw}
     return sg.build(serving, cert, **fields)
@@ -53,11 +51,11 @@ def test_a_grant_the_dashboard_signed_verifies_on_the_host_it_names(keys):
     persona, serving = keys
     grant = _grant(keys)
     assert sg.verify(grant, host_machine_pub=HOST, check_expiry=True) is grant
-    # dashboard_machine_pub names the dashboard's machine (where relays go,
-    # §3.4), not the serving key that signed it.
+    # The grant names the dashboard by its serving key in the organization,
+    # the key that signed it and where relays go (auto-yhsbs.6): no
+    # personal-fleet machine key appears in a grant.
     assert (grant["persona_pub"], grant["org"], grant["dashboard_machine_pub"]) == (
-        persona.public_hex, ORG, HOME)
-    assert grant["dashboard_machine_pub"] != serving.public_hex
+        persona.public_hex, ORG, serving.public_hex)
     assert grant["not_after"] - grant["not_before"] == sg.LIFETIME_S
     assert (grant["network_profile"], grant["repos"], grant["resume_of"]) == ("internet", [], None)
     # Two grants for the same launch are distinct records.
@@ -139,3 +137,44 @@ def test_a_lapsed_certificate_stops_a_start_but_not_a_running_session(keys):
     assert _refusal(other_org, check_expiry=False) == sg.GRANT_INVALID
     narrow = _grant(keys, cert=_cert(persona, serving, scope=("fleet:other",)))
     assert _refusal(narrow, check_expiry=False) == sg.GRANT_INVALID
+
+
+# -- the dashboard named by its serving key, the caller's own grant (auto-yhsbs.6) --
+
+
+def test_a_grant_naming_the_dashboard_by_another_key_is_refused(keys):
+    _refused_for(_resigned(keys, lambda g: g.update(dashboard_machine_pub="b0" * 32)),
+                 "names the dashboard by another key")
+
+
+def test_build_refuses_a_certificate_for_another_serving_key(keys):
+    persona, serving = keys
+    with pytest.raises(sg.GrantRefused):
+        sg.build(serving, _cert(persona, KeyPair.generate()), session="auto-1106-200000",
+                 host_machine_pub=HOST, workspace="w", image="autonomy/autonomy-developer",
+                 size=SIZE, disk=DISK)
+
+
+def _members(*personas):
+    return lambda org, persona: (org, persona) in {(ORG, p) for p in personas}
+
+
+def test_the_callers_own_grant_from_a_current_member_is_accepted(keys):
+    persona, _serving = keys
+    grant = sg.verify(_grant(keys), host_machine_pub=HOST, check_expiry=True)
+    sg.check_caller(grant, persona=persona.public_hex, is_member=_members(persona.public_hex))
+
+
+def test_a_grant_whose_persona_is_not_the_callers_is_refused(keys):
+    grant = sg.verify(_grant(keys), host_machine_pub=HOST, check_expiry=True)
+    with pytest.raises(sg.GrantRefused) as exc:
+        sg.check_caller(grant, persona="c9" * 32)
+    assert exc.value.code == sg.GRANT_INVALID and "not the caller" in exc.value.detail
+
+
+def test_a_grant_whose_persona_is_not_a_current_member_is_refused(keys):
+    persona, _serving = keys
+    grant = sg.verify(_grant(keys), host_machine_pub=HOST, check_expiry=True)
+    with pytest.raises(sg.GrantRefused) as exc:
+        sg.check_caller(grant, persona=persona.public_hex, is_member=_members())
+    assert exc.value.code == sg.GRANT_INVALID and "current member" in exc.value.detail

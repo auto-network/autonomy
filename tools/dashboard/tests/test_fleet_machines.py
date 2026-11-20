@@ -24,7 +24,9 @@ NAMES = {"a2" * 32: "home", "b2" * 32: "sjc-2"}
 
 
 @pytest.fixture(autouse=True)
-def _fresh_cache():
+def _fresh_cache(monkeypatch):
+    # No organization host unless a test names one (auto-yhsbs.7).
+    monkeypatch.setattr(fleet_machines, "org_hosts", lambda orgs=None: [])
     fleet_machines._cache.clear()
     fleet_machines._inflight.clear()
     yield
@@ -165,7 +167,7 @@ def home(monkeypatch):
 
     state = SimpleNamespace(calls=[], replies={})
 
-    async def fake_status(machine, *, timeout=15.0):
+    async def fake_status(machine, *, timeout=15.0, target=None):
         state.calls.append((machine, "status"))
         return state.replies["status"]
 

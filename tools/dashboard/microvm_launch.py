@@ -279,7 +279,7 @@ def discard_launch_secrets(name: str) -> None:
 
 
 async def _record(name: str, proj, harness: str, choice: dict, where: dict,
-                  host_machine_pub: str, grant: dict, operation_id: str,
+                  host: dict, grant: dict, operation_id: str,
                   credential_env: list) -> None:
     from tools.dashboard import server
     from tools.dashboard.dao import dashboard_db
@@ -296,12 +296,14 @@ async def _record(name: str, proj, harness: str, choice: dict, where: dict,
     await asyncio.to_thread(dashboard_db.set_account_selection, name, selection)
     await asyncio.to_thread(
         dashboard_db.set_session_placement, name, backend=dashboard_db.BACKEND_MICROVM,
-        host=where["machine"], host_machine_pub=host_machine_pub,
-        grant_id=grant["grant_id"])
+        host=where["machine"], host_machine_pub=host["machine_pub"],
+        host_persona_pub=host["persona_pub"], grant_id=grant["grant_id"])
 
 
-async def launch_on_host(request, launch: dict, host_machine_pub: str, size: dict):
-    """One launch attempt on *host_machine_pub*: ``(status, data, record)``
+async def launch_on_host(request, launch: dict, host: dict, size: dict):
+    """One launch attempt on the organization host *host* (``{org,
+    persona_pub, machine_pub}``, fleet_machines.org_hosts; *machine_pub* its
+    serving key), called in its organization: ``(status, data, record)``
     as ``remote_api.call_json`` returns it, or a refusal made here
     (``status`` set, ``data.refusal``) before anything reached the host.
 
@@ -313,6 +315,7 @@ async def launch_on_host(request, launch: dict, host_machine_pub: str, size: dic
     from tools.network import session_grant
 
     name = launch["session"]
+    host_machine_pub = host["machine_pub"]
     operation_id = launch.get("operation_id") or secrets.token_hex(16)
     try:
         proj = await asyncio.to_thread(workspace_settings.get_workspace, launch["project"])
@@ -354,7 +357,6 @@ async def launch_on_host(request, launch: dict, host_machine_pub: str, size: dic
         bundle, sha, prep = await asyncio.to_thread(build_bundle, proj, launch, choice, where)
         grant = session_grant.build(
             channel.machine_key, channel.persona_cert, session=name,
-            dashboard_machine_pub=where["home_machine_pub"],
             host_machine_pub=host_machine_pub, workspace=proj.id, image=proj.image,
             size=size, disk={"session_gib": SESSION_GIB, "session_disk_id": str(uuid.uuid4()),
                              "scratch_gib": SCRATCH_GIB})
@@ -388,9 +390,9 @@ async def launch_on_host(request, launch: dict, host_machine_pub: str, size: dic
         # the relay accepts only the grant the record holds. A host that then
         # refuses leaves a placement no VM holds; the next host's attempt
         # overwrites it, and a launch no host takes is failed by the caller.
-        await _record(name, proj, harness, choice, where, host_machine_pub, grant, operation_id,
+        await _record(name, proj, harness, choice, where, host, grant, operation_id,
                       prep.credential_env if prep is not None else [])
-        target = (remote_api.FLEET, host_machine_pub)
+        target = (remote_api.ORG, {k: host[k] for k in ("org", "persona_pub", "machine_pub")})
         started = time.monotonic()
         status, data, record = await _create(target, body, bundle)
         if status is None and record.get("refusal") in LOST_REPLY:

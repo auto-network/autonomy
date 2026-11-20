@@ -3,13 +3,19 @@
 
 A session running in a microVM holds no session bearer. Its calls to this
 dashboard reach the host service over the VM's own vsock socket, and the host
-forwards each one here as the session-control/1 ``api`` op, with
+forwards each one here, in the session's organization's scope, as the
+member-message ``api`` op (``remote_api.org_op``), with
 ``relayed_session: {grant_id}`` in the op envelope, a field the guest cannot
 write. This module accepts that envelope and runs the request as the session
 the grant names, exactly as that session's bearer would run it:
 
-* only from the host the grant names: the caller the session:control
-  handshake proved is the session record's ``host_machine_pub``;
+* only from the host the session's record names: a host caller (the org
+  hello proved it, the fold holds it a host) whose serving key and persona
+  are the record's ``host_machine_pub`` and ``host_persona_pub``, in the
+  session's organization (auto-yhsbs.5). The personal fleet's ``api`` op
+  refuses the envelope (``remote_api.fleet_op``). The record pins the
+  host's persona key at launch, so a host rekey cuts the relays of its
+  running sessions until they are relaunched;
 * only for a live grant this dashboard issued: a session record holds that
   ``grant_id`` and is not ended (milestone 1 has no revocation; that arrives
   with ``POST /api/host/grants/revoke``, milestone 2);
@@ -65,31 +71,6 @@ class RelayedSession:
 
 def _live_ended(row: dict) -> bool:
     return row.get("state") in ("ENDED", "FAILED")
-
-
-def accept(envelope, peer: str) -> tuple[RelayedSession | None, tuple[str, str] | None]:
-    """The relayed session an ``api`` op envelope names, as forwarded by the
-    fleet machine *peer*: ``(RelayedSession, None)``, or ``(None, (refusal,
-    detail))``."""
-    from tools.dashboard import session_presence
-    from tools.dashboard.dao import dashboard_db
-
-    grant_id = envelope.get("grant_id") if isinstance(envelope, dict) else None
-    if not isinstance(grant_id, str) or not grant_id:
-        return None, (MALFORMED, f"{ENVELOPE_FIELD} must be {{grant_id}}")
-    row = dashboard_db.get_session_by_grant(grant_id)
-    if row is None:
-        return None, (GRANT_UNKNOWN, "no session here holds that grant")
-    if _live_ended(row):
-        return None, (SESSION_ENDED, f"{row.get('tmux_name')} has ended")
-    host = row.get("host_machine_pub")
-    if not host or host != peer:
-        return None, (WRONG_HOST, "the grant names another host")
-    org = session_presence.session_org(row)
-    if not org:
-        return None, (NO_ORG, f"{row.get('tmux_name')} belongs to no known organization")
-    return RelayedSession(session=row["tmux_name"], org=org, grant_id=grant_id,
-                          host_machine_pub=host), None
 
 
 def from_scope(scope) -> RelayedSession | None:
@@ -177,18 +158,4 @@ async def relay_org_op(app, body: dict, caller, request_body=None):
         logger.info("session relay refused from %s in %s: %s (%s)", caller.machine_pub[:12],
                     caller.org, *refusal)
         return mmc.refusal(*refusal)
-    return await dispatch(app, body, relayed, request_body)
-
-
-async def relay_op(app, body: dict, peer: str, request_body=None):
-    """The session-control ``api`` op for an envelope carrying
-    ``relayed_session``, from the fleet machine *peer*."""
-    from tools.dashboard import remote_api
-    from tools.dashboard import session_control_client as scc
-
-    relayed, refusal = await asyncio.to_thread(accept, body.get(ENVELOPE_FIELD), peer)
-    if refusal is not None:
-        remote_api._discard(request_body)
-        logger.info("session relay refused from %s: %s (%s)", peer[:12], *refusal)
-        return scc.refusal(*refusal)
     return await dispatch(app, body, relayed, request_body)

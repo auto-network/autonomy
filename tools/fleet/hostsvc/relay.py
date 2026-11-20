@@ -13,9 +13,11 @@ For each HTTP request on that connection the host service:
 2. keeps only the headers a remote API call carries
    (``remote_api.REQUEST_HEADERS``: content type, accept, range), so the
    guest's Authorization, Cookie and X-Autonomy-* go nowhere;
-3. forwards it to the grant's ``dashboard_machine_pub`` as the
-   session-control ``api`` op with ``relayed_session {grant_id}`` in the
-   envelope, which the member's dashboard accepts (D3, session_relay);
+3. forwards it, in the session's organization's scope, to the member the
+   grant names at the dashboard it names (its serving key there) as the
+   ``api`` op with ``relayed_session {grant_id}`` in the envelope, which the
+   member's dashboard accepts only from this host (auto-yhsbs.5,
+   session_relay);
 4. streams the reply back as HTTP/1.1 chunked, so long polls work.
 
 With the dashboard unreachable the transport refuses at once, and the VM
@@ -40,7 +42,6 @@ import asyncio
 import http.client
 import json
 import logging
-import math
 import os
 import time
 from urllib.parse import unquote
@@ -83,23 +84,29 @@ def _transport_refusal(record: dict) -> bool:
         "unreachable", "timeout")
 
 
-async def default_forward(machine_pub: str, payload: dict, request_body=None):
-    """The dashboard's own session-control client: ``(record, rest)``."""
-    from tools.dashboard import session_control_client
+#: The forward's refusal when no organization channel reaches the session's
+#: dashboard: a transport refusal (remote_view's "unreachable"), so the VM
+#: gets its 503 dashboard-unreachable at once (§3.3, P8).
+NO_CHANNEL = "connector-refused-request"
 
-    # No bound: a relayed call is the session's own call, and a local
-    # session's call to its dashboard has none; §3.3 requires the ?wait=55
-    # commit-sign poll and long vault waits to work unchanged, and §6.4
-    # exempts streams from call deadlines. The transport's own refusals
-    # still come back at once (the 503).
-    return await session_control_client.request_streamed(
-        machine_pub, "api", payload, timeout=math.inf, request_body=request_body)
+
+async def no_channel(grant: dict, payload: dict, request_body=None):
+    """The forward of a host service that serves no organization channel:
+    every relayed call is refused as unreachable. There is no personal-fleet
+    path to a dashboard (auto-yhsbs.5)."""
+    from tools.network import session_control as sc
+
+    return sc.refusal(NO_CHANNEL, "this host has no channel to the session's organization",
+                      at="local"), None
 
 
 class Relay:
     """Every session VM's relay listener, and the requests on them."""
 
-    def __init__(self, service, connector, *, forward=default_forward):
+    def __init__(self, service, connector, *, forward=no_channel):
+        #: ``forward(grant, payload, request_body) -> (record, rest)``: the
+        #: call to the grant's member's dashboard in its organization's
+        #: scope (org_serving.HostOrgServing.forward when served).
         self.service = service
         self.connector = connector
         self.forward = forward
@@ -235,7 +242,7 @@ class Relay:
         }
         started = time.monotonic()
         body = await _body(conn, reader)
-        reply, rest = await self.forward(dashboard, payload, body)
+        reply, rest = await self.forward(grant, payload, body)
         if not reply.get("ok") or rest is None:
             if rest is not None:
                 await rest.cancel()

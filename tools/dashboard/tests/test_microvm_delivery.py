@@ -26,6 +26,19 @@ from tools.dashboard.tests import remote_loopback
 
 HOME_PUB = "a0" * 32
 HOST_PUB = "f3" * 32
+
+
+#: The host as its organization's fold lists it (auto-yhsbs.7): every call
+#: to it is in the organization's scope.
+ORG_HOST = {"org": "autonomy", "persona_pub": "d3" * 32, "machine_pub": HOST_PUB}
+
+
+@pytest.fixture(autouse=True)
+def _org_host(monkeypatch):
+    from tools.dashboard import fleet_machines
+
+    monkeypatch.setattr(fleet_machines, "org_hosts",
+                        lambda orgs=None: [{**ORG_HOST, "machine_id": "e3" * 32}])
 VM = "auto-test-designer"       # seeded by conftest.test_db
 SENDER = "auto-sender"
 
@@ -44,10 +57,14 @@ class Host:
         self.sends: list[dict] = []
         self.in_flight_at_forward: list[bool] = []
         self.status, self.refusal = status, refusal
-        monkeypatch.setattr(scc, "request_streamed", self._request)
+        # The host is reached in its organization (auto-yhsbs.7): the
+        # member-message transport, at its organization target.
+        from tools.dashboard import member_message_client as mmc
+
+        monkeypatch.setattr(mmc, "request_streamed", self._request)
 
     async def _request(self, machine, op, body=None, *, timeout=15.0, request_body=None):
-        assert (machine, op) == (HOST_PUB, "api")
+        assert (machine, op) == (ORG_HOST, "api")
         raw = bytearray()
         if isinstance(request_body, (bytes, bytearray)):
             raw += request_body

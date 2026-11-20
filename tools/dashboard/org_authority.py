@@ -68,8 +68,9 @@ HOST_SCOPE = "host:serve"
 
 
 def is_host(org: str, persona_pub: str, at_head=None) -> bool:
-    """True iff a role *persona_pub* holds names ``host:serve`` itself in its
-    scope set, at the head (decision note graph://d8214670-eb6, T8: "is a
+    """True iff *persona_pub* -- the key a hello proves: a member's current
+    key -- holds a role that names ``host:serve`` itself in its scope set,
+    at the head (decision note graph://d8214670-eb6, T8: "is a
     host" is read from the fold at each point of use).
 
     Deliberately NOT :func:`authorize`: its covering order lets an owner's
@@ -78,9 +79,37 @@ def is_host(org: str, persona_pub: str, at_head=None) -> bool:
     host is holding the host role, never being allowed what it allows.
     Fails closed as :func:`authorize` does (a missing ledger raises).
     """
-    state = _fold_at(org, at_head)
-    for role in state.roles(persona_pub):
+    return _holds_host(_fold_at(org, at_head), persona_pub)
+
+
+def _holds_host(state, key: str) -> bool:
+    """Whether *key* is a host's key in *state*: a member's CURRENT key (a
+    key it rekeyed away from, or a removed member's, is no host's), or a key
+    holding a bare role grant, whose roles name ``host:serve``."""
+    persona = state.persona_for_key(key)
+    if persona is not None:
+        member = state.members.get(persona)
+        if member is None or member.current_key != key:
+            return False
+        roles = member.roles
+    else:
+        roles = state.roles(key)
+    for role in roles:
         view = state.role_defs.get(role)
         if view is not None and HOST_SCOPE in view.scope_set:
             return True
     return False
+
+
+def hosts_of(state) -> list:
+    """The current members of the folded *state* that are hosts, as the
+    fold's ``MemberView`` rows (claim ``profile`` included), by current
+    key; a host is called by its ``current_key``."""
+    return sorted((view for view in state.members.values()
+                   if _holds_host(state, view.current_key)), key=lambda v: v.current_key)
+
+
+def hosts(org: str, at_head=None) -> list:
+    """:func:`hosts_of` *org* at the head. A removed member is in none of
+    them. Fails closed as :func:`is_host` does."""
+    return hosts_of(_fold_at(org, at_head))

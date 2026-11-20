@@ -251,6 +251,45 @@ def test_a_lost_or_refused_stream_reconnects_with_backoff(monkeypatch):
     assert delays == [2.0, 4.0, 8.0, 16.0, 32.0, 60.0, 60.0]
 
 
+def test_a_microvm_hosts_stream_is_held_in_its_organization(monkeypatch):
+    """auto-yhsbs.7: the event stream to the host of a live microvm session
+    is opened at the host's organization target; a machine presence shows
+    stays on the personal fleet."""
+    from types import SimpleNamespace
+
+    from tools.dashboard import fleet_machines, remote_api, session_presence
+    from tools.dashboard.dao import dashboard_db
+
+    host = {"org": "autonomy", "persona_pub": "d1" * 32, "machine_pub": OTHER}
+    monkeypatch.setattr(fleet_machines, "org_hosts", lambda orgs=None: [{**host, "machine_id": "e1" * 32}])
+    monkeypatch.setattr(fleet_machines, "_context", lambda: (
+        SimpleNamespace(machine_pub="a0" * 32), {}, {}, {}))
+    monkeypatch.setattr(dashboard_db, "live_microvm_hosts", lambda: {OTHER})
+    # A live session on the host, in the organization the host is listed in.
+    monkeypatch.setattr(dashboard_db, "live_microvm_sessions",
+                        lambda pub: ["auto-vm"] if pub == OTHER else [])
+    monkeypatch.setattr(dashboard_db, "get_session", lambda name: (
+        {"tmux_name": name, "project": "autonomy"} if name == "auto-vm" else None))
+    monkeypatch.setattr(session_presence, "read_presence",
+                        lambda: [{"machine_pub": SJC, "local": False}])
+    calls = []
+
+    async def refused(target, method, path, **_kw):
+        calls.append(target)
+        return {"v": 1, "ok": False, "refusal": "destination-slot-absent"}, None
+
+    monkeypatch.setattr(remote_api, "call", refused)
+
+    async def run():
+        events = remote_sessions.RemoteEvents(EventBus())
+        assert events.wanted() == {OTHER, SJC}
+        await events._attempt(OTHER)
+        await events._attempt(SJC)
+
+    asyncio.run(run())
+    assert calls == [(remote_api.ORG, host), (remote_api.FLEET, SJC)]
+
+
 def test_presence_rows_are_keyed_by_machine_pub(monkeypatch):
     from tools.dashboard import fleet_machines, session_presence
 

@@ -120,11 +120,20 @@ async def place(request, launch: dict, size: dict) -> tuple[int, dict]:
     """Launch *launch* (``{project, harness?, model?, account?, primer?,
     primer_text?}``) at machine type *size* on a Firecracker host:
     ``(http status, body)``."""
+    from agents import workspace_settings
     from tools.dashboard import fleet_machines
 
-    # §6.3: every Firecracker host is in one pool, this machine too.
+    try:
+        proj = await asyncio.to_thread(workspace_settings.get_workspace, launch["project"])
+    except KeyError:
+        return 400, {"error": f"unknown project {launch['project']!r}",
+                     "refusal": "unknown-project", "size": size, "refusals": []}
+    # §6.3: every Firecracker host of the workspace's organization is in one
+    # pool: the members its ledger admits as hosts (auto-yhsbs.7). A grant
+    # is for that organization, so a host of another would refuse it.
     targets = [t for t in await fleet_machines.launch_targets()
-               if t.get("reachable") and t.get("firecracker")]
+               if t.get("reachable") and t.get("firecracker")
+               and t.get("org") == proj.graph_project]
     if not targets:
         return 409, {"error": "no Firecracker host is reachable",
                      "refusal": NO_FIRECRACKER_HOST, "size": size, "refusals": []}
@@ -148,14 +157,8 @@ async def place(request, launch: dict, size: dict) -> tuple[int, dict]:
     order = admitting[start:] + admitting[:start]
     _next[_type(size)] = start + 1
 
-    from agents import workspace_settings
     from tools.dashboard.session_monitor import session_monitor
 
-    try:
-        proj = await asyncio.to_thread(workspace_settings.get_workspace, launch["project"])
-    except KeyError:
-        return 400, {"error": f"unknown project {launch['project']!r}",
-                     "refusal": "unknown-project", "size": size, "refusals": []}
     name = launch.get("session") or await asyncio.to_thread(_session_name)
     # The row first, before any work, as a container create writes it: the
     # next create's name check then sees this one (two in one second).
@@ -167,7 +170,7 @@ async def place(request, launch: dict, size: dict) -> tuple[int, dict]:
     for target in order:
         attempt = {**launch, "session": name, "operation_id": secrets.token_hex(16)}
         status, data, record = await microvm_launch.launch_on_host(
-            request, attempt, target["machine_pub"], size)
+            request, attempt, target["host"], size)
         if status is not None and 200 <= status < 300:
             data = data if isinstance(data, dict) else {}
             from tools.dashboard import microvm_lifecycle

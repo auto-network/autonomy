@@ -40,14 +40,19 @@ def _fc(admits_small=True, admits_large=True, check="memory"):
             "usage": {}}
 
 
+def _host(pub, org="autonomy"):
+    """An organization host's target as fleet_machines.org_hosts gives it."""
+    return {"org": org, "persona_pub": "d" + pub[1:], "machine_pub": pub}
+
+
 def _targets(h3=None, h4=None):
     return [
         {"machine_pub": HOME, "label": "Home", "local": True, "reachable": True},
         {"machine_pub": SJC2, "label": "SJC-2", "local": False, "reachable": True},
         {"machine_pub": H3, "label": "SJC-3", "local": False, "reachable": True,
-         "firecracker": h3 or _fc()},
+         "org": "autonomy", "host": _host(H3), "firecracker": h3 or _fc()},
         {"machine_pub": H4, "label": "SJC-4", "local": False, "reachable": True,
-         "firecracker": h4 or _fc(admits_large=False)},
+         "org": "autonomy", "host": _host(H4), "firecracker": h4 or _fc(admits_large=False)},
     ]
 
 
@@ -68,8 +73,9 @@ class Hosts:
         import tools.dashboard as pkg
         monkeypatch.setattr(pkg, "microvm_launch", module, raising=False)
 
-    async def launch_on_host(self, request, launch, host, size):
-        self.attempts.append({"host": host, **launch, "size": size})
+    async def launch_on_host(self, request, launch, target, size):
+        host = target["machine_pub"]
+        self.attempts.append({"host": host, "target": target, **launch, "size": size})
         if dashboard_db.get_session(launch["session"]) is None:
             dashboard_db.insert_session(tmux_name=launch["session"], session_type="container",
                                         project=launch["project"], state="LAUNCHING")
@@ -99,7 +105,8 @@ def db(tmp_path, monkeypatch):
     from tools.dashboard import session_monitor as sm
 
     workspaces = {"autonomy-developer": SimpleNamespace(id="autonomy-developer",
-                                                        harness="claude")}
+                                                        harness="claude",
+                                                        graph_project="autonomy")}
 
     def get_workspace(name):
         return workspaces[name]
@@ -302,13 +309,20 @@ def test_a_first_create_is_not_marked_repeated(db, monkeypatch):
     assert status == 202 and "repeated" not in body
 
 
-def test_this_machine_is_in_the_pool_when_it_is_a_firecracker_host(db, monkeypatch):
+def test_only_a_host_of_the_workspaces_organization_is_placed_on(db, monkeypatch):
+    """auto-yhsbs.7: the pool is the hosts the workspace's organization's
+    ledger admits. A roster machine that reports a Firecracker block, and a
+    host of another organization (whose grant check would refuse), are not
+    in it; the organization's own host is, called by its target."""
     targets = _targets()
-    targets[0]["firecracker"] = _fc()                      # Home serves VMs too
-    _status(monkeypatch, [targets[0]])
+    roster = {**targets[1], "firecracker": _fc()}             # no host role
+    other = {**targets[3], "org": "elsewhere", "host": _host(H4, org="elsewhere")}
+    _status(monkeypatch, [roster, other])
     hosts = Hosts(monkeypatch)
-    status, body = _place(SMALL)
-    assert status == 202 and [a["host"] for a in hosts.attempts] == [HOME]
+    assert _place(SMALL)[1]["refusal"] == "no-firecracker-host" and hosts.attempts == []
+    _status(monkeypatch, [roster, other, targets[2]])
+    status, _body = _place(SMALL)
+    assert status == 202 and [a["target"] for a in hosts.attempts] == [_host(H3)]
 
 
 def test_no_firecracker_host_and_an_unknown_type(db, monkeypatch):
@@ -319,25 +333,75 @@ def test_no_firecracker_host_and_an_unknown_type(db, monkeypatch):
     assert status == 400 and body["refusal"] == "unknown-machine-type"
 
 
-def test_a_firecracker_hosts_status_reaches_the_chooser(monkeypatch):
+class _Ledger:
+    """One organization's ledger, folded by the real fold: a host admitted
+    with its claim profile (hostsvc join.profile), revocable."""
+
+    def __init__(self, monkeypatch):
+        from tools.dashboard import org_authority, org_sync_channels
+        from tools.fleet.hostsvc import join
+        from tools.network.idkit import KeyPair
+        from tools.network.ledger.tests.conftest import Sim
+
+        self.sim = Sim()
+        self.sim.role_define(self.sim.root, "host", ["host:serve"])
+        self.host = KeyPair.generate()
+        self.claim = self.sim.claim(self.sim.invite(self.sim.root, "host", invite_key=self.host),
+                                    self.host, self.host, profile=join.profile("e3" * 32, H3))
+        monkeypatch.setattr(org_authority, "_fold_at",
+                            lambda org, at_head: self.sim.fold() if org == "autonomy" else 1 / 0)
+        monkeypatch.setattr(org_sync_channels, "provider", lambda: lambda: {"autonomy": object()})
+
+    def revoke(self):
+        self.sim.revoke_event(self.sim.root, self.claim)
+
+
+def _chooser(monkeypatch):
+    """launch_targets with every status answered, and the targets asked."""
     from types import SimpleNamespace
 
     from tools.dashboard import machine_resources
 
     monkeypatch.setattr(fleet_machines, "_context", lambda: (
-        SimpleNamespace(machine_pub=HOME), {HOME: "m-home", H3: "m-3"},
-        {"m-home": "Home", "m-3": "SJC-3"}, {}))
+        SimpleNamespace(machine_pub=HOME), {HOME: "m-home", SJC2: "m-2"},
+        {"m-home": "Home", "m-2": "SJC-2"}, {}))
     monkeypatch.setattr(dashboard_db, "get_live_sessions", lambda: [])
     monkeypatch.setattr(machine_resources, "sample", lambda: {})
+    asked = {}
 
-    async def ask(pub, **kw):
+    async def ask(pub, *, target=None, **kw):
+        asked[pub] = target
         return {"ok": True, "result": {"live_sessions": 0, "resources": {},
                                        "firecracker": _fc()}}
 
     monkeypatch.setattr(fleet_machines, "_ask", ask)
+    return asked
+
+
+def test_an_organization_host_is_listed_from_the_ledger_and_asked_in_its_organization(
+        monkeypatch):
+    """auto-yhsbs.7: the chooser's Firecracker hosts are the members holding
+    host:serve, each asked for status at the target its claim names; a
+    roster machine answering with a Firecracker block is not one."""
+    from tools.dashboard import remote_api
+
+    ledger = _Ledger(monkeypatch)
+    asked = _chooser(monkeypatch)
     targets = asyncio.run(fleet_machines.launch_targets())
-    assert targets[1]["firecracker"]["machine_types"] == TYPES
-    assert "firecracker" not in targets[0]
+    by_pub = {t["machine_pub"]: t for t in targets}
+    host = {"org": "autonomy", "persona_pub": ledger.host.public_hex, "machine_pub": H3}
+    assert by_pub[H3]["host"] == host and by_pub[H3]["firecracker"]["machine_types"] == TYPES
+    assert asked[H3] == (remote_api.ORG, host)
+    assert asked[SJC2] is None and "firecracker" not in by_pub[SJC2]
+
+
+def test_a_revoked_host_is_no_longer_listed(monkeypatch):
+    ledger = _Ledger(monkeypatch)
+    _chooser(monkeypatch)
+    assert H3 in {t["machine_pub"] for t in asyncio.run(fleet_machines.launch_targets())}
+    ledger.revoke()
+    assert H3 not in {t["machine_pub"] for t in asyncio.run(fleet_machines.launch_targets())}
+    assert fleet_machines.host_target("autonomy", H3) == ("unknown", H3)
 
 
 # ── the route ──────────────────────────────────────────────────────────────

@@ -98,7 +98,7 @@ def stop_given_up(name: str) -> bool:
     the session disk is kept, §7). Call from a worker thread, after FAILED
     is recorded. Returns whether the host accepted the kill; a refusal or an
     unreachable host is logged, and kill on the failed card still works."""
-    from tools.dashboard import remote_api, tmux_route
+    from tools.dashboard import fleet_machines, remote_api, tmux_route
     from tools.dashboard.tmux_send import run_on_loop
 
     try:
@@ -114,7 +114,7 @@ def stop_given_up(name: str) -> bool:
         # this route uses (remote_api.call's default): nothing shorter, which
         # could give up inside the host's shutdown deadline and teardown.
         status, _data, record = run_on_loop(remote_api.call_json(
-            (remote_api.FLEET, host), "POST", f"/api/terminal/{name}/kill", {}), None)
+            fleet_machines.session_host_target(name, host), "POST", f"/api/terminal/{name}/kill", {}), None)
     except Exception as exc:
         logger.warning("microvm lifecycle: kill of %s on %s not sent: %s", name, host[:12], exc)
         return False
@@ -397,7 +397,7 @@ async def reconcile(name: str) -> bool:
             or row.get("state") not in _LIVE:
         return False
     status, data, _record = await remote_api.call_json(
-        (remote_api.FLEET, host), "GET", f"/api/session/{name}/vm")
+        await remote_api.host_target(host, name), "GET", f"/api/session/{name}/vm")
     changed = await asyncio.to_thread(apply_vm, row, status, data)
     if status == 200 and isinstance(data, dict) and data.get("vm_state") in _GUEST_UP:
         # A guest.ready this stream missed is made up here (§10.1: on every

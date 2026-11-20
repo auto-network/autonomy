@@ -22,7 +22,22 @@ from tools.network.idkit import KeyPair, Subject, issue_cert
 
 ORG = "genesis-" + "ab" * 28
 HOST = "a3" * 32
-HOME = "b0" * 32
+#: The member's dashboard: its organization persona and the serving key it
+#: certifies, the key the org channel's hello proves (auto-yhsbs.6).
+PERSONA_KEY = KeyPair.from_private_hex("11" * 32)
+SERVING_KEY = KeyPair.from_private_hex("22" * 32)
+PERSONA = PERSONA_KEY.public_hex
+HOME = SERVING_KEY.public_hex
+
+
+def MEMBERS(org, persona):
+    """The host's fold of ORG's ledger: the one member."""
+    return (org, persona) == (ORG, PERSONA)
+
+
+def _caller(pub=HOME, persona=PERSONA, org=ORG):
+    """A member's dashboard as the org channel's hello proved it."""
+    return remote_api.RemoteCaller(remote_api.ORG, machine_pub=pub, persona=persona, org=org)
 SIZE = {"vcpu": 16, "mem_mib": 16384}
 DISK = {"session_gib": 16, "session_disk_id": "0b0c6a52-6a0e-4f43-9c4f-2f0c1e9b0a01",
         "scratch_gib": 64}
@@ -112,7 +127,7 @@ def capacity_for(tmp, measures=None):
 
 @pytest.fixture
 def keys():
-    persona, serving = KeyPair.generate(), KeyPair.generate()
+    persona, serving = PERSONA_KEY, SERVING_KEY
     now = int(time.time())
     cert = issue_cert(persona, serving.public_hex, scope=("fleet:sync",), org=ORG,
                       subject=Subject("persona", persona.public_hex),
@@ -123,15 +138,14 @@ def keys():
 @pytest.fixture
 def svc(tmp_path):
     life = FakeLife()
-    service = session_api.SessionService(life, host_machine_pub=HOST, state_dir=str(tmp_path),
+    service = session_api.SessionService(life, host_machine_pub=HOST, members=MEMBERS, state_dir=str(tmp_path),
                                          capacity=capacity_for(tmp_path))
     return service, life, session_api.make_app(service)
 
 
 def _grant(keys, **kw):
     serving, cert = keys
-    fields = {"session": SESSION, "host_machine_pub": HOST, "dashboard_machine_pub": HOME,
-              "workspace": "autonomy-developer",
+    fields = {"session": SESSION, "host_machine_pub": HOST, "workspace": "autonomy-developer",
               "image": "autonomy/autonomy-developer", "size": SIZE, "disk": DISK, **kw}
     return session_grant.build(serving, cert, **fields)
 
@@ -153,8 +167,7 @@ def _call(app, method, path, *, caller=HOME, launch=None, bundle=BUNDLE):
     payload = {"method": method, "path": path, "query": "", "headers": headers}
 
     async def run():
-        reply = await remote_api.dispatch(app, payload, remote_api.RemoteCaller(
-            remote_api.FLEET, machine_pub=caller), body)
+        reply = await remote_api.dispatch(app, payload, _caller(caller), body)
         if isinstance(reply, dict):
             return reply
         messages = [m async for m in reply]
@@ -269,7 +282,7 @@ def timed(tmp_path):
     """A SessionService on a fake clock that sleeps advance."""
     life, now = FakeLife(), [1000.0]
     service = session_api.SessionService(
-        life, host_machine_pub=HOST, state_dir=str(tmp_path), capacity=capacity_for(tmp_path),
+        life, host_machine_pub=HOST, members=MEMBERS, state_dir=str(tmp_path), capacity=capacity_for(tmp_path),
         clock=lambda: now[0], sleep=lambda s: now.__setitem__(0, now[0] + s))
     life.vms[SESSION] = {"session": SESSION, "vmid": "fcs-0", "golden": "g"}
     return service, life, now
@@ -493,8 +506,7 @@ def test_an_organization_caller_acts_only_in_its_grants_organization(keys, svc):
                    "headers": {}}
 
         async def run():
-            reply = await remote_api.dispatch(app, payload, remote_api.RemoteCaller(
-                remote_api.ORG, machine_pub=HOME, persona="c1" * 32, org=org))
+            reply = await remote_api.dispatch(app, payload, _caller(org=org))
             if isinstance(reply, dict):
                 return reply
             messages = [m async for m in reply]
@@ -515,8 +527,7 @@ def test_a_create_that_is_not_multipart_is_refused(svc):
                "headers": {"content-type": "application/json"}}
 
     async def run():
-        reply = await remote_api.dispatch(app, payload, remote_api.RemoteCaller(
-            remote_api.FLEET, machine_pub=HOME), None)
+        reply = await remote_api.dispatch(app, payload, _caller(), None)
         messages = [m async for m in reply]
         return json.loads(messages[0])["result"]["status"], json.loads(b"".join(messages[1:]))
 
@@ -622,7 +633,7 @@ def test_the_session_is_allocated_from_the_grant_before_the_bundle_arrives(keys,
     content_type, first, rest = _pieces_paused(_launch(_grant(keys)))
     payload = {"method": "POST", "path": "/api/session/create", "query": "",
                "headers": {"content-type": content_type}}
-    caller = remote_api.RemoteCaller(remote_api.FLEET, machine_pub=HOME)
+    caller = _caller()
 
     async def vm():
         reply = await remote_api.dispatch(app, {"method": "GET", "query": "", "headers": {},
@@ -664,7 +675,7 @@ def test_admission_runs_on_a_create_after_a_kill(keys, tmp_path):
     """L8 (§10.2): a create under the same grant after a kill is a new VM,
     admitted by the capacity rule like any other."""
     measures = FakeMeasures()
-    service = session_api.SessionService(FakeLife(), host_machine_pub=HOST,
+    service = session_api.SessionService(FakeLife(), host_machine_pub=HOST, members=MEMBERS,
                                          state_dir=str(tmp_path),
                                          capacity=capacity_for(tmp_path, measures))
     app = session_api.make_app(service)
@@ -714,7 +725,7 @@ def test_a_repeated_create_opens_the_watch_the_first_handler_never_reached(keys,
         def watch(self, name):
             self.watched.append(name)
 
-    service = session_api.SessionService(FakeLife(), host_machine_pub=HOST,
+    service = session_api.SessionService(FakeLife(), host_machine_pub=HOST, members=MEMBERS,
                                          state_dir=str(tmp_path), capacity=capacity_for(tmp_path))
     guests = Guests()
     app = session_api.make_app(service)
@@ -731,7 +742,7 @@ def test_a_running_session_outlives_its_persona_certificate(svc, monkeypatch):
     """S4 (§3.4): the certificate's dates stop a start, not a running VM:
     kill and /vm still answer after the certificate lapses."""
     service, life, app = svc
-    persona, serving = KeyPair.generate(), KeyPair.generate()
+    persona, serving = PERSONA_KEY, SERVING_KEY   # the caller's own
     now = int(time.time())
     cert = issue_cert(persona, serving.public_hex, scope=("fleet:sync",), org=ORG,
                       subject=Subject("persona", persona.public_hex),
@@ -759,3 +770,113 @@ def test_status_names_the_calling_organizations_key(tmp_path):
     assert service.status(org="aa" * 32)["machine_pub"] == "a1" * 32
     assert service.status(org="bb" * 32)["machine_pub"] == "b1" * 32
     assert service.status(org="cc" * 32)["machine_pub"] is None
+
+
+
+# ---- the organization's member, only (auto-yhsbs.5/.6) --------------------
+
+def _chain(persona_hex, serving_hex):
+    """A persona and the serving key it certifies, as a dashboard holds them."""
+    persona, serving = KeyPair.from_private_hex(persona_hex), KeyPair.from_private_hex(serving_hex)
+    now = int(time.time())
+    cert = issue_cert(persona, serving.public_hex, scope=("fleet:sync",), org=ORG,
+                      subject=Subject("persona", persona.public_hex),
+                      not_before=now - 60, not_after=now + 86_400)
+    return persona, (serving, cert)
+
+
+def _service(tmp_path, members=MEMBERS):
+    life = FakeLife()
+    service = session_api.SessionService(life, host_machine_pub=HOST, state_dir=str(tmp_path),
+                                         capacity=capacity_for(tmp_path), members=members)
+    return life, session_api.make_app(service)
+
+
+def test_no_host_route_accepts_a_fleet_caller(tmp_path):
+    """The cutover: every route the host service serves takes the
+    organization caller and no other kind -- no personal-fleet path, not
+    even the operator's own machine (auto-yhsbs.5)."""
+    from tools.fleet.hostsvc.guest_link import UnixDirConnector
+
+    app = session_api.build(FakeLife(), host_machine_pub=HOST, members=MEMBERS,
+                            connector=UnixDirConnector({}), state_dir=str(tmp_path),
+                            measures=FakeMeasures())
+    rules = {route.path: remote_api.rule_of(getattr(route, "endpoint", None))
+             for route in app.routes}
+    declared = {path: rule.kinds for path, rule in rules.items() if rule is not None}
+    # The session routes and the runtime routes, all of them declared.
+    assert {"/api/session/create", "/api/session/{session}/vm", "/api/events",
+            "/api/machine/status"} <= set(declared)
+    assert {path: kinds for path, kinds in declared.items() if kinds != (remote_api.ORG,)} == {}
+    assert [path for path, rule in rules.items() if rule is None
+            and path.startswith("/api/")] == []
+
+    # The same request: the organization's member is answered, a fleet
+    # caller is refused by the kind check before any route runs.
+    assert _call(app, "GET", "/api/machine/status")[0] == 200
+
+    async def as_fleet():
+        return await remote_api.dispatch(app, {
+            "method": "GET", "path": "/api/machine/status", "query": "", "headers": {}},
+            remote_api.RemoteCaller(remote_api.FLEET, machine_pub=HOME), None)
+
+    assert asyncio.run(as_fleet())["refusal"] == remote_api.SCOPE_REFUSED
+
+
+def test_a_grant_of_another_persona_than_the_callers_is_refused(keys, tmp_path):
+    """The grant's persona is the caller's own, the one the org hello
+    proved: a member's dashboard cannot start a session under another
+    member's grant, nor act on one (auto-yhsbs.6)."""
+    # Another member's persona certifying the very serving key the hello
+    # proved, so the grant names this dashboard; both are current members:
+    # only the persona check can refuse.
+    other, other_keys = _chain("33" * 32, "22" * 32)
+    assert other_keys[0].public_hex == HOME
+    life, app = _service(tmp_path, members=lambda org, persona: persona in (
+        PERSONA, other.public_hex))
+    status, body = _create(app, _launch(_grant(other_keys)))
+    assert (status, body["refusal"]) == (403, session_grant.GRANT_INVALID)
+    assert "not the caller's" in body["error"] and life.starts == []
+    # Our member's own session: the other persona, even from our dashboard's
+    # key, is not its caller.
+    assert _create(app, _launch(_grant(keys)))[0] == 202
+    status, body = asyncio.run(_dispatch_as(app, "GET", f"/api/session/{SESSION}/vm",
+                                            _caller(persona=other.public_hex)))
+    assert (status, body["refusal"]) == (403, session_grant.GRANT_INVALID)
+    assert "not the caller's" in body["error"]
+
+
+def _dispatch_as(app, method, path, caller):
+    async def run():
+        reply = await remote_api.dispatch(app, {"method": method, "path": path, "query": "",
+                                                "headers": {}}, caller, None)
+        messages = [m async for m in reply]
+        return json.loads(messages[0])["result"]["status"], json.loads(b"".join(messages[1:]))
+
+    return run()
+
+
+def test_a_persona_that_is_not_a_current_member_is_refused_at_start(keys, tmp_path):
+    life, app = _service(tmp_path, members=lambda org, persona: False)
+    status, body = _create(app, _launch(_grant(keys)))
+    assert (status, body["refusal"]) == (403, session_grant.GRANT_INVALID)
+    assert "member" in body["error"] and life.starts == []
+
+
+def test_without_a_fold_of_the_organization_no_grant_is_taken(keys, tmp_path):
+    """A service given no membership (no ledger) refuses every grant."""
+    life, app = _service(tmp_path, members=None)
+    status, body = _create(app, _launch(_grant(keys)))
+    assert (status, body["refusal"]) == (403, session_grant.GRANT_INVALID)
+    assert life.starts == []
+
+
+def test_a_member_removed_keeps_its_running_session(keys, tmp_path):
+    """R-NOSTOP: membership gates a start, not the running session's
+    requests."""
+    member = {"now": True}
+    life, app = _service(tmp_path, members=lambda org, persona: member["now"])
+    assert _create(app, _launch(_grant(keys)))[0] == 202
+    member["now"] = False
+    assert _call(app, "GET", f"/api/session/{SESSION}/vm")[0] == 200
+    assert _call(app, "POST", f"/api/terminal/{SESSION}/kill")[0] == 200

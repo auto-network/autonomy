@@ -2,10 +2,10 @@
 inside the "VM" calls the real guest agent's 127.0.0.1:8080; the guest
 forwards the connection unread to the host service's relay socket; the
 relay forwards the request to the grant's dashboard as the api op with
-relayed_session, and the dashboard is D3's real receiver
-(remote_api.fleet_op -> session_relay -> the identity middleware and
-server.authenticate_session_request). Only the session-control transport
-between host and dashboard is faked. Needs tmux (the guest agent)."""
+relayed_session, in the organization's scope, and the dashboard is D3's real
+receiver (remote_api.org_op -> session_relay -> the identity middleware and
+server.authenticate_session_request). Only the organization channel between
+host and dashboard is faked (auto-yhsbs.5). Needs tmux (the guest agent)."""
 
 from __future__ import annotations
 
@@ -21,8 +21,24 @@ from tools.dashboard import api_auth, microvm_launch, remote_api
 from tools.fleet.hostsvc import guest_link, relay as host_relay, session_api
 from tools.fleet.hostsvc.tests.test_runtime_api import guest  # noqa: F401 - fixture
 from tools.fleet.hostsvc.tests.test_session_api import (  # noqa: F401 - fixture
-    BUNDLE, HOME, HOST, SESSION, FakeLife, FakeMeasures, _grant, _launch, keys,
+    BUNDLE, HOME, HOST, MEMBERS, ORG, PERSONA, _caller, SESSION, FakeLife, FakeMeasures, _grant, _launch, keys,
 )
+
+
+#: The host's persona in the organization: with HOST (its serving key there),
+#: what the org hello proves of it to the member's dashboard.
+HOST_PERSONA = "a4" * 32
+#: Every host the organization's fold admits: this one, and another.
+OTHER_HOST_PERSONA = "a5" * 32
+HOSTS = (HOST_PERSONA, OTHER_HOST_PERSONA)
+SLUG = "autonomy"
+
+
+def _as_host(home, payload, body, persona=HOST_PERSONA, machine=HOST):
+    """The member's dashboard's org op (remote_api.org_op), called as the
+    org channel delivers a call from *machine*/*persona* in ORG."""
+    return remote_api.org_op(home)(
+        payload, {"org": ORG, "persona_pub": persona, "peer_machine_pub": machine}, body)
 
 
 def _home_app():
@@ -87,23 +103,25 @@ def stack(keys, guest, tmp_path, monkeypatch):
     home = _home_app()
     state = {"down": False, "calls": []}
 
-    async def forward(machine_pub, payload, body):
-        state["calls"].append((machine_pub, payload))
+    async def forward(grant, payload, body):
+        state["calls"].append((grant["dashboard_machine_pub"], payload))
         if state["down"]:
             return {"v": 1, "ok": False, "refusal": "connector-call-failed", "at": "local"}, None
-        assert machine_pub == HOME          # the grant's dashboard, Home's machine
+        # The grant's member, at its dashboard's serving key, in its org.
+        assert (grant["org"], grant["persona_pub"], grant["dashboard_machine_pub"]) == (
+            ORG, PERSONA, HOME)
 
         # The body arrives streamed (an async iterator), never held whole.
         assert body is None or hasattr(body, "__aiter__")
         state["bodies"] = state.get("bodies", 0) + (body is not None)
-        reply = await remote_api.fleet_op(home)(payload, HOST, body)
+        reply = await _as_host(home, payload, body)
         if isinstance(reply, dict):
             return reply, None
         pieces = reply.__aiter__()
         first = json.loads(await anext(pieces))
         return first, _Rest(reply, pieces)
 
-    app = session_api.build(FakeLife(), host_machine_pub=HOST, measures=FakeMeasures(),
+    app = session_api.build(FakeLife(), host_machine_pub=HOST, members=MEMBERS, measures=FakeMeasures(),
                             connector=guest_link.UnixDirConnector({SESSION: guest["vsock"]}),
                             state_dir=str(tmp_path / "state"), forward=forward)
     service = app.state.service
@@ -113,10 +131,18 @@ def stack(keys, guest, tmp_path, monkeypatch):
         if record is None or record["grant"]["grant_id"] != grant_id:
             return None
         return {"tmux_name": SESSION, "state": "ACTIVE", "backend": "microvm",
-                "host_machine_pub": HOST, "grant_id": grant_id, "project": "autonomy"}
+                "host_machine_pub": HOST, "host_persona_pub": HOST_PERSONA,
+                "grant_id": grant_id, "project": "autonomy"}
 
     monkeypatch.setattr(dashboard_db, "get_session_by_grant", by_grant)
-    monkeypatch.setattr(session_presence, "session_org", lambda row: "autonomy")
+    monkeypatch.setattr(session_presence, "session_org", lambda row: SLUG)
+    # The dashboard's store of ORG, and its fold: HOST_PERSONA holds the host role.
+    from tools.dashboard import member_message_client, org_authority
+
+    monkeypatch.setattr(member_message_client, "slug_of",
+                        lambda genesis: SLUG if genesis == ORG else None)
+    monkeypatch.setattr(org_authority, "is_host",
+                        lambda slug, persona, at_head=None: slug == SLUG and persona in HOSTS)
     tokens = {hashlib.sha256(b"stolen").hexdigest(): ("auto-victim", "autonomy")}
     monkeypatch.setattr(auth_db, "resolve_token", lambda h: tokens.get(h))
     return app, service, state, guest
@@ -143,7 +169,7 @@ def _run(stack, keys, steps):
         reply = await remote_api.dispatch(app, {
             "method": "POST", "path": "/api/session/create", "query": "",
             "headers": {"content-type": content_type}},
-            remote_api.RemoteCaller(remote_api.FLEET, machine_pub=HOME), pieces())
+            _caller(), pieces())
         assert json.loads([m async for m in reply][0])["result"]["status"] == 202
         return await asyncio.get_running_loop().run_in_executor(None, steps)
 
@@ -238,7 +264,7 @@ def test_a_restarted_host_service_reopens_a_running_sessions_relay(stack, keys, 
         reply = await remote_api.dispatch(app, {
             "method": "POST", "path": "/api/session/create", "query": "",
             "headers": {"content-type": content_type}},
-            remote_api.RemoteCaller(remote_api.FLEET, machine_pub=HOME), pieces())
+            _caller(), pieces())
         assert json.loads([m async for m in reply][0])["result"]["status"] == 202
         loop = asyncio.get_running_loop()
         assert (await loop.run_in_executor(None, _from_vm, port, "GET", "/api/whoami"))[0] == 200
@@ -248,7 +274,7 @@ def test_a_restarted_host_service_reopens_a_running_sessions_relay(stack, keys, 
             ctl.sock.close()
         gone = await loop.run_in_executor(None, _from_vm, port, "GET", "/api/whoami")
         # A new one over the same records and VM, as serve() builds it.
-        again = session_api.build(service.life, host_machine_pub=HOST, measures=FakeMeasures(),
+        again = session_api.build(service.life, host_machine_pub=HOST, members=MEMBERS, measures=FakeMeasures(),
                                   connector=app.state.relay.connector,
                                   state_dir=service.state_dir,
                                   forward=app.state.relay.forward)
@@ -265,37 +291,86 @@ def test_a_restarted_host_service_reopens_a_running_sessions_relay(stack, keys, 
     assert (back[0], back[1]["identity"]) == (200, [SESSION, "autonomy"])
 
 
-def test_a_reply_that_starts_late_comes_back_whole_through_the_default_transport(
+def test_a_reply_that_starts_late_comes_back_whole_through_the_org_channel(
         stack, keys, monkeypatch):
-    """The relay's own transport call (default_forward) puts no bound on the
-    reply's start: a reply starting after remote_api's dispatch timeout
-    (patched short) comes back whole. The faked session-control transport
-    enforces the timeout it is given on the first record, as the real one
-    does (connector_link.stream)."""
+    """The relay's own transport call (org_serving.HostOrgServing.forward)
+    puts no bound on the reply's start: a reply starting after remote_api's
+    dispatch timeout (patched short) comes back whole. It is the request to
+    the grant's member in the grant's organization over that organization's
+    connector; the faked channel enforces the timeout it is given on the
+    first record, as the real one does."""
     import math
+    import types
 
-    from tools.dashboard import session_control_client
+    from tools.fleet.hostsvc import org_serving
+    from tools.network import session_control as sc
 
     monkeypatch.setattr(remote_api, "DISPATCH_TIMEOUT_S", 0.05)
     app, _service, state, guest = stack
     home = _home_app()
     seen = {}
+    connector = object()
 
-    async def request_streamed(machine, op, body=None, *, timeout=15.0, request_body=None):
-        seen["timeout"] = timeout
-        reply = await remote_api.fleet_op(home)(body, HOST, None)
+    async def request(conn, runtime, *, machine_pub, op, body, timeout, scope, persona_pub,
+                      request_body=None):
+        seen.update(connector=conn, machine_pub=machine_pub, op=op, timeout=timeout,
+                    scope=scope, persona_pub=persona_pub)
+        reply = await _as_host(home, body, request_body)
         if isinstance(reply, dict):
-            return reply, None
+            return reply
         pieces = reply.__aiter__()
         first = await asyncio.wait_for(anext(pieces), timeout)
-        return json.loads(first), _Rest(reply, pieces)
+        return sc.StreamedReply(json.loads(first), _Rest(reply, pieces))
 
-    monkeypatch.setattr(session_control_client, "request_streamed", request_streamed)
-    app.state.relay.forward = host_relay.default_forward
+    monkeypatch.setattr(sc, "request", request)
+    serving = org_serving.HostOrgServing(app, None)
+    serving.served[ORG] = types.SimpleNamespace(connector=connector)
+    app.state.relay.forward = serving.forward
     port = guest["relay_port"]
     status, body, took = _run(stack, keys, lambda: _from_vm(port, "GET", "/api/approvals/slow"))
     assert (status, body) == (200, {"waited": True}) and took >= 1.4
     assert seen["timeout"] == math.inf
+    assert (seen["connector"], seen["machine_pub"], seen["persona_pub"], seen["op"]) == (
+        connector, HOME, PERSONA, "api")
+    assert seen["scope"].genesis == ORG
+
+
+def test_with_no_channel_to_the_organization_the_vm_gets_503_at_once(stack, keys):
+    """A host that does not serve the session's organization has no path to
+    its dashboard -- no personal-fleet fallback: the VM's call is refused as
+    the dashboard unreachable (P8)."""
+    from tools.fleet.hostsvc import org_serving
+
+    app, _service, _state, guest = stack
+    app.state.relay.forward = org_serving.HostOrgServing(app, None).forward
+    port = guest["relay_port"]
+    status, body, _took = _run(stack, keys, lambda: _from_vm(port, "GET", "/api/whoami"))
+    assert (status, body["refusal"]) == (503, host_relay.UNREACHABLE)
+
+
+def test_a_relayed_call_is_refused_from_anyone_but_the_sessions_host(stack, keys):
+    """The member's dashboard accepts a relayed session call only from the
+    host its record names, by serving key and persona (auto-yhsbs.5)."""
+    from tools.dashboard import session_relay
+
+    app, service, _state, _guest = stack
+    _run(stack, keys, lambda: None)
+    grant_id = service.session(SESSION)["grant"]["grant_id"]
+    payload = {"method": "GET", "path": "/api/whoami", "query": "", "headers": {},
+               session_relay.ENVELOPE_FIELD: {"grant_id": grant_id}}
+    home = _home_app()
+
+    async def ask(**who):
+        reply = await _as_host(home, payload, None, **who)
+        if isinstance(reply, dict):
+            return reply
+        return json.loads([m async for m in reply][0])
+
+    # Its host is answered; another of the organization's hosts, or its own
+    # persona at another key, is not.
+    assert asyncio.run(ask())["result"]["status"] == 200
+    for who in ({"persona": OTHER_HOST_PERSONA}, {"machine": "a6" * 32}):
+        assert asyncio.run(ask(**who))["refusal"] == session_relay.WRONG_HOST, who
 
 
 # ---- review items of 2026-11-20 (auto-6mvel: S2, S3) -------------------------
@@ -460,7 +535,7 @@ def test_a_failed_stop_keeps_the_relay_of_a_vm_that_may_still_run(keys, tmp_path
             self.closed.append(name)
 
     life = FakeLife()
-    service = session_api.SessionService(life, host_machine_pub=HOST, state_dir=str(tmp_path),
+    service = session_api.SessionService(life, host_machine_pub=HOST, members=MEMBERS, state_dir=str(tmp_path),
                                          capacity=capacity_for(tmp_path))
     relay = Relay()
     app = session_api.make_app(service, relay=relay)

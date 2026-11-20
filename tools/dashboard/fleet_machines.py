@@ -32,14 +32,16 @@ _cache: dict[tuple[str, str], tuple[float, dict]] = {}
 _inflight: dict[tuple[str, str], asyncio.Future] = {}
 
 
-async def remote_status(pub: str, *, timeout: float = STATUS_TIMEOUT_S) -> dict:
+async def remote_status(pub: str, *, timeout: float = STATUS_TIMEOUT_S,
+                        target: tuple | None = None) -> dict:
     """Machine *pub*'s ``GET /api/machine/status`` through the remote API
     (graph://9642ab99-bae T5a), as a reply record: ``{ok: true, result}`` or
-    a typed refusal."""
+    a typed refusal. *target* is the call target, the fleet machine *pub*
+    unless given (an organization's host is called in its organization)."""
     from tools.dashboard import remote_api, session_control_client as scc
 
     status, data, record = await remote_api.call_json(
-        (remote_api.FLEET, pub), "GET", "/api/machine/status", timeout=timeout)
+        target or (remote_api.FLEET, pub), "GET", "/api/machine/status", timeout=timeout)
     if status is None:
         return record
     if status != 200 or not isinstance(data, dict):
@@ -49,7 +51,7 @@ async def remote_status(pub: str, *, timeout: float = STATUS_TIMEOUT_S) -> dict:
     return scc.ok(data)
 
 
-async def _ask(pub: str, *, now=None) -> dict:
+async def _ask(pub: str, *, now=None, target: tuple | None = None) -> dict:
     """Machine *pub*'s status, cached for CACHE_TTL_S, single-flight."""
     import time
 
@@ -64,7 +66,7 @@ async def _ask(pub: str, *, now=None) -> dict:
     future = asyncio.get_running_loop().create_future()
     _inflight[key] = future
     try:
-        reply = await remote_status(pub)
+        reply = await remote_status(pub, target=target)
         _cache[key] = (time.monotonic(), reply)
         future.set_result(reply)
         return reply
@@ -111,8 +113,79 @@ def _label(pub: str, roster: dict, names: dict) -> str:
     return names.get(roster.get(pub, "")) or pub[:12]
 
 
+def _hex64(value) -> bool:
+    return (isinstance(value, str) and len(value) == 64
+            and all(c in "0123456789abcdef" for c in value))
+
+
+def org_hosts(orgs=None) -> list[dict]:
+    """Every organization host this dashboard can call: for each
+    organization it serves, the members holding ``host:serve`` in its fold
+    (``org_authority.hosts``), each with the call target its claim's profile
+    names -- ``{org, persona_pub, machine_pub, machine_id}``, *machine_pub*
+    the host's serving key there (decision note graph://d8214670-eb6 §10,
+    auto-yhsbs.7). A host removed from the ledger is no longer one. A host
+    whose profile is not a host's is not listed; an organization whose
+    ledger cannot be read lists none, and says so. *orgs* limits it to
+    those organization slugs (each one's own ledger only)."""
+    from tools.dashboard import org_authority, org_sync_channels
+    from tools.fleet.hostsvc import join
+
+    out = []
+    for slug in sorted(org_sync_channels.provider()()):
+        if orgs is not None and slug not in orgs:
+            continue
+        try:
+            members = org_authority.hosts(slug)
+        except Exception:
+            logger.warning("fleet machines: the ledger of %s could not be read; its hosts "
+                           "are not listed", slug, exc_info=True)
+            continue
+        for member in members:
+            profile = member.profile or {}
+            if (profile.get("kind") != join.PROFILE_KIND or not _hex64(profile.get("serving_pub"))
+                    or not _hex64(profile.get("machine_id"))):
+                logger.warning("fleet machines: host %s in %s has no host profile; not listed",
+                               member.current_key[:12], slug)
+                continue
+            # Called by its current key, the one its hello proves.
+            out.append({"org": slug, "persona_pub": member.current_key,
+                        "machine_pub": profile["serving_pub"],
+                        "machine_id": profile["machine_id"]})
+    return out
+
+
+def host_target(org: str | None, machine_pub: str) -> tuple:
+    """The call target of organization *org*'s host whose serving key is
+    *machine_pub*: ``("org", {org, persona_pub, machine_pub})`` while that
+    organization's fold lists it (:func:`org_hosts`, its ledger only), else
+    ``("unknown", machine_pub)``, which the remote API refuses. Read at each
+    call: a revoked host is not called. A serving key is a host's in ONE
+    organization, and a profile is self-asserted, so it is looked up only
+    in the organization it is called for."""
+    from tools.dashboard import remote_api
+
+    if org:
+        for host in org_hosts([org]):
+            if host["machine_pub"] == machine_pub:
+                return remote_api.ORG, {k: host[k] for k in ("org", "persona_pub", "machine_pub")}
+    return "unknown", machine_pub
+
+
+def session_host_target(session: str, machine_pub: str) -> tuple:
+    """:func:`host_target` for the microvm session *session* (a tmux name or
+    target) on the host *machine_pub*: in the session's organization."""
+    from tools.dashboard import session_presence, tmux_route
+    from tools.dashboard.dao import dashboard_db
+
+    row = dashboard_db.get_session(tmux_route._session_name(session))
+    return host_target(session_presence.session_org(row) if row else None, machine_pub)
+
+
 async def launch_targets() -> list[dict]:
-    """This machine, then every other active roster machine, with figures."""
+    """This machine, then every other active roster machine, with figures,
+    then every organization host (:func:`org_hosts`): the only Firecracker
+    hosts."""
     from tools.dashboard import machine_resources
     from tools.dashboard.dao import dashboard_db
 
@@ -141,13 +214,32 @@ async def launch_targets() -> list[dict]:
                   "unreachable_since": None,
                   "live_sessions": result.get("live_sessions", result.get("active")),
                   **(result.get("resources") or {})}
+        return target
+
+    async def ask_host(host: dict) -> dict:
+        from tools.dashboard import remote_api
+
+        pub = host["machine_pub"]
+        call = {k: host[k] for k in ("org", "persona_pub", "machine_pub")}
+        reply = await _ask(pub, target=(remote_api.ORG, call))
+        base = {"machine_pub": pub, "label": pub[:12], "local": False, "org": host["org"],
+                "host": call}
+        if not reply.get("ok"):
+            return {**base, **machine_state(reply), "refusal": reply.get("refusal"),
+                    "unreachable_since": None}
+        result = reply.get("result") or {}
+        target = {**base, "reachable": True, "state": "reachable", "unreachable_since": None,
+                  "live_sessions": result.get("live_sessions", result.get("active")),
+                  **(result.get("resources") or {})}
         if isinstance(result.get("firecracker"), dict):
-            # A Firecracker host: its machine types and what it admits now
-            # (graph://11b8d0f1-4b0 §10.2), for placement (microvm_placement).
+            # Its machine types and what it admits now (graph://11b8d0f1-4b0
+            # §10.2), for placement (microvm_placement).
             target["firecracker"] = result["firecracker"]
         return target
 
-    targets.extend(await asyncio.gather(*(ask(pub) for pub in others)))
+    hosts = await asyncio.to_thread(org_hosts)
+    targets.extend(await asyncio.gather(*(ask(pub) for pub in others),
+                                        *(ask_host(h) for h in hosts)))
     return targets
 
 

@@ -310,3 +310,21 @@ def test_a_rider_that_cannot_be_built_refuses_the_tunnel_visibly(organization, m
     named = [r.getMessage() for r in caplog.records
              if "membership-proof-unavailable" in r.getMessage()]
     assert named and "registry membership endpoint unreachable" in named[0]
+
+
+def test_a_rekeyed_member_is_a_member_by_its_current_key_only():
+    """A grant carries the member's current key (the one its hello proves):
+    after member.rekey that key is admitted and the one it rotated away
+    from is not. fold.members is keyed by the original claim's persona id.
+    Review of the cutover, 2026-11-20."""
+    from tools.network.idkit import KeyPair
+    from tools.network.ledger.tests.conftest import Sim
+
+    sim = Sim()
+    sim.role_define(sim.root, "member", ["link:publish"])
+    old, new = KeyPair.generate(), KeyPair.generate()
+    sim.claim(sim.invite(sim.root, "member", invite_key=old), old, old)
+    sim.rekey(old, old, old, new)
+    state = sim.fold()
+    assert org_serving.is_current_member(state, new.public_hex) is True
+    assert org_serving.is_current_member(state, old.public_hex) is False

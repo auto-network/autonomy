@@ -20,6 +20,9 @@ from tools.network.idkit import KeyPair, Subject, issue_cert
 
 ORG = "genesis-" + "ab" * 28
 HOST = "a3" * 32
+HOST_PERSONA = "d3" * 32
+#: The organization host as fleet_machines.org_hosts gives it (auto-yhsbs.7).
+HOST_TARGET = {"org": "autonomy", "persona_pub": HOST_PERSONA, "machine_pub": HOST}
 SIZE = {"vcpu": 16, "mem_mib": 16384}
 SESSION = "auto-1106-230000"
 OP = "0f" * 16
@@ -150,7 +153,7 @@ def _parts(content_type: str, raw: bytes):
 
 def _launch(**kw):
     launch = {"session": SESSION, "project": "autonomy-developer", "operation_id": OP, **kw}
-    return asyncio.run(microvm_launch.launch_on_host(None, launch, HOST, SIZE))
+    return asyncio.run(microvm_launch.launch_on_host(None, launch, HOST_TARGET, SIZE))
 
 
 def test_a_launch_sends_a_grant_for_that_host_and_records_the_placement(env):
@@ -160,19 +163,21 @@ def test_a_launch_sends_a_grant_for_that_host_and_records_the_placement(env):
     (call,) = env.calls
     body = call["body"]
     assert (call["target"], call["method"], call["path"]) == (
-        ("fleet", HOST), "POST", "/api/session/create")
+        ("org", HOST_TARGET), "POST", "/api/session/create")
     assert (body["session"], body["operation_id"], body["size"]) == (SESSION, OP, SIZE)
     grant = session_grant.verify(body["grant"], host_machine_pub=HOST, check_expiry=True)
     assert (grant["session"], grant["workspace"], grant["size"]) == (SESSION, "autonomy-developer", SIZE)
-    # The grant names this dashboard's machine, where the VM's relays go.
-    assert grant["dashboard_machine_pub"] == "b0" * 32
+    # The grant names this dashboard by its serving key in the organization,
+    # where the VM's relays go (auto-yhsbs.6).
+    assert grant["dashboard_machine_pub"] == env.channels["autonomy"].machine_key.public_hex
     assert "bundle_b64" not in body
     assert call["bundle"] == b"bundle-for-" + SESSION.encode()
     assert hashlib.sha256(call["bundle"]).hexdigest() == body["bundle_sha256"]
     # The record was written before the host was asked, with this grant.
     assert call["recorded"]["grant_id"] == grant["grant_id"]
     row = env.db.get_session_by_grant(grant["grant_id"])
-    assert (row["tmux_name"], row["backend"], row["host_machine_pub"]) == (SESSION, "microvm", HOST)
+    assert (row["tmux_name"], row["backend"], row["host_machine_pub"],
+            row["host_persona_pub"]) == (SESSION, "microvm", HOST, HOST_PERSONA)
     # The selection carries the resolved credential env names for D4.
     import json
 
@@ -237,7 +242,7 @@ def test_another_host_gets_a_new_grant_and_the_record_follows_it(env):
     other = "a4" * 32
     asyncio.run(microvm_launch.launch_on_host(None, {
         "session": SESSION, "project": "autonomy-developer", "operation_id": "1f" * 16},
-        other, SIZE))
+        {**HOST_TARGET, "machine_pub": other}, SIZE))
     first, second = (c["body"]["grant"] for c in env.calls)
     assert first["grant_id"] != second["grant_id"] and second["host_machine_pub"] == other
     assert env.db.get_session_by_grant(first["grant_id"]) is None

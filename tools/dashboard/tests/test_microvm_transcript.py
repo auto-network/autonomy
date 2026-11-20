@@ -27,6 +27,23 @@ from tools.dashboard.session_lifecycle_worker import STATE_AUTHORITY
 
 HOME = "a0" * 32
 HOST = "f3" * 32
+
+
+#: The session's host as its organization's fold lists it (auto-yhsbs.7):
+#: every call to it is in the organization's scope, never the fleet.
+ORG_HOST = {"org": "autonomy", "persona_pub": "d3" * 32, "machine_pub": HOST}
+
+
+@pytest.fixture(autouse=True)
+def _org_host(monkeypatch):
+    from tools.dashboard import fleet_machines
+
+    monkeypatch.setattr(fleet_machines, "org_hosts",
+                        lambda orgs=None: [{**ORG_HOST, "machine_id": "e3" * 32}])
+    # Most of these follow VM with no session row: its organization is
+    # ORG_HOST's, and the host is looked up in it (fleet_machines.host_target).
+    monkeypatch.setattr(fleet_machines, "session_host_target",
+                        lambda session, pub: fleet_machines.host_target("autonomy", pub))
 VM = "auto-vm"
 FILE = "-workspace-repo/0b1c-uuid.jsonl"
 SUB = "-workspace-repo/0b1c-uuid/subagents/agent-1.jsonl"
@@ -64,7 +81,7 @@ class Guest:
         self.grew.set()
 
     async def _call(self, target, method, path, *, query="", headers=None, **kw):
-        assert target == (remote_api.FLEET, HOST)
+        assert target == (remote_api.ORG, ORG_HOST)
         assert (method, path) == ("GET", f"/api/session/{VM}/transcript")
         start = json.loads(parse_qs(query)["from"][0])
         self.asked.append(dict(start))

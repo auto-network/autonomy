@@ -2,9 +2,10 @@
 design graph://11b8d0f1-4b0 §3.4, §5.1, §10.1, §10.4, register §11 P3 P7 P9).
 
 The host service answers the dashboard's own session routes at the same
-paths (R-API). The member's dashboard reaches them over session-control/1 as
-the remote API's ``api`` op, so each route is ``@remote("fleet")`` and the
-caller is the machine the handshake proved (``remote_api.SCOPE_KEY``).
+paths (R-API). The member's dashboard reaches them over its organization's
+member channel as the remote API's ``api`` op, so each route is
+``@remote(*HOST_CALLERS)`` (the organization caller only) and the caller is
+the member and serving key the org hello proved (``remote_api.SCOPE_KEY``).
 This module is the route layer only: VM start and stop are the skeleton's
 ``Lifecycle`` (lane 1), used as they are.
 
@@ -91,10 +92,10 @@ _SESSION_RE = session_grant.SESSION_RE
 
 #: Who reaches the host's routes (auto-yhsbs.3): a member's dashboard in an
 #: organization the host joined, as an ``org`` caller over that organization's
-#: member channel (each route authorizes it against its own records:
-#: ``self_authorizing``); and, until the A4 cutover commit removes it in the
-#: same landing batch, the operator's own ``fleet`` machine.
-HOST_CALLERS = ("fleet", "org")
+#: member channel, each route authorizing it against its own records
+#: (``self_authorizing``). The personal fleet reaches no host (auto-yhsbs
+#: cutover: no route accepts a ``fleet`` caller).
+HOST_CALLERS = ("org",)
 WRONG_ORG = "grant-other-organization"
 _OP_RE = re.compile(r"^[0-9a-f]{32}$")
 
@@ -118,8 +119,12 @@ class SessionService:
 
     def __init__(self, life, *, host_machine_pub, state_dir: str = STATE_DIR,
                  capacity, golden_for=golden_for_image, clock=time.time, sleep=time.sleep,
-                 host_key_for=None):
+                 host_key_for=None, members=None):
         self.life = life
+        #: ``members(org, persona) -> bool``: whether *persona* is a current
+        #: member in this host's fold of *org*'s ledger (auto-yhsbs.6). None
+        #: is no ledger: no grant is taken.
+        self.members = members
         #: The capacity rule (capacity.Capacity), always: admission (§6.3).
         self.capacity = capacity
         #: The key a grant names this host by: one key, or a callable giving
@@ -260,9 +265,17 @@ class SessionService:
                                  check_expiry=False)
         except session_grant.GrantRefused as exc:
             return None, _refuse(exc.code, 403, exc.detail)
+        try:
+            # The grant is the caller's own: its persona is the one the
+            # organization hello proved. Membership is checked at start and
+            # resume only: removing a member does not stop its sessions
+            # (R-NOSTOP).
+            session_grant.check_caller(record["grant"], persona=getattr(caller, "persona", None))
+        except session_grant.GrantRefused as exc:
+            return None, _refuse(exc.code, 403, exc.detail)
         if caller is None or caller.machine_pub != record["caller"]:
             return None, _refuse(NOT_OWNER, 403, "only the dashboard that created this session")
-        if caller.kind == remote_api.ORG and caller.org != record["grant"].get("org"):
+        if caller.org != record["grant"].get("org"):
             # An organization caller acts only in the organization the
             # session's grant names (the org hello proved its organization).
             return None, _refuse(WRONG_ORG, 403, "this session belongs to another organization")
@@ -283,10 +296,18 @@ class SessionService:
                                          check_expiry=True, now=int(self.clock()))
         except session_grant.GrantRefused as exc:
             return 403, {"refusal": exc.code, "error": exc.detail}
+        try:
+            # The caller's own grant, from a current member of the
+            # organization in this host's fold (auto-yhsbs.6, Q9, T7).
+            session_grant.check_caller(
+                grant, persona=getattr(caller, "persona", None),
+                is_member=self.members or (lambda org, persona: False))
+        except session_grant.GrantRefused as exc:
+            return 403, {"refusal": exc.code, "error": exc.detail}
         if caller is None or caller.machine_pub != grant["dashboard_machine_pub"]:
             # The grant names the dashboard its relays go to: the creator.
             return 403, {"refusal": NOT_OWNER, "error": "the grant names another dashboard"}
-        if caller.kind == remote_api.ORG and caller.org != grant.get("org"):
+        if caller.org != grant.get("org"):
             return 403, {"refusal": WRONG_ORG,
                          "error": "the grant is for another organization than the caller's"}
         answered = self._answered(grant["grant_id"], operation_id)
@@ -599,11 +620,11 @@ class CreateBody(MultipartStream):
 
 def build(life, *, host_machine_pub, connector, state_dir: str = STATE_DIR,
           guest_bundle: str | None = None, forward=None, measures=None,
-          host_key_for=None, guest_output: str | None = None) -> Starlette:
+          host_key_for=None, guest_output: str | None = None, members=None) -> Starlette:
     """The host service's whole session app, wired: the routes, the guest
     links (*connector*: ``guest_link.VsockConnector(life)`` on a host), the
     event hub, the start sequence on each guest's hello, and the session
-    relay (*forward*: the transport to a dashboard, ``relay.default_forward``
+    relay (*forward*: the call to a member's dashboard, ``relay.no_channel``
     unless given), and admission (``capacity.Capacity`` over *measures*:
     the live ``capacity.Measures`` unless given). When the app is served, its
     lifespan reopens every running session's relay and guest watch
@@ -618,7 +639,7 @@ def build(life, *, host_machine_pub, connector, state_dir: str = STATE_DIR,
         measures or host_capacity.Measures(life.run, cgroup_parent=life.cgroup_parent),
         state_dir=os.path.join(state_dir, "capacity"))
     service = SessionService(life, host_machine_pub=host_machine_pub, state_dir=state_dir,
-                             capacity=capacity, host_key_for=host_key_for)
+                             capacity=capacity, host_key_for=host_key_for, members=members)
     hub = host_events.EventHub(service)
     handlers: list = []
 
@@ -628,7 +649,7 @@ def build(life, *, host_machine_pub, connector, state_dir: str = STATE_DIR,
             handler.on_event(session, name, body)
 
     guests = guest_link.GuestLinks(connector, on_event=on_event)
-    relay = host_relay.Relay(service, connector, forward=forward or host_relay.default_forward)
+    relay = host_relay.Relay(service, connector, forward=forward or host_relay.no_channel)
     flow = runtime_api.TranscriptFlow()
     supervisor = supervise.Supervisor(service, guests, hub, relay, flow=flow)
     handlers += [start_sequence.StartSequence(

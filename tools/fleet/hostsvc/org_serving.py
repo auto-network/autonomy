@@ -167,6 +167,15 @@ def registry_state(registry_url: str, org_uuid: str) -> dict:
         return json.loads(response.read().decode("utf-8"))
 
 
+def is_current_member(state, persona_pub: str) -> bool:
+    """Whether *persona_pub* is a live member's CURRENT key in the folded
+    *state* -- the key its hello and its grants carry -- not a key it
+    rekeyed away from (membership_commitment.member_pubs)."""
+    from tools.network.ledger import membership_commitment
+
+    return persona_pub in membership_commitment.member_pubs(state)
+
+
 class HostOrgServing:
     """Every organization the host joined, served (see the module)."""
 
@@ -183,6 +192,54 @@ class HostOrgServing:
         self.link = AppLink(app, lambda: set(self.served))
         self._connector_factory = connector_factory
         self._registry_state_for = registry_state_for
+
+    # ---- calls out, and membership (auto-yhsbs.5, .6) ----------------------
+    async def request(self, genesis_id: str, *, machine_pub: str, persona_pub: str, op: str,
+                      body: dict, timeout: float, request_body=None):
+        """One request to the member *persona_pub*'s machine *machine_pub*
+        (its serving key) in the organization *genesis_id*, over that
+        organization's armed connector -- the call a dashboard's connector
+        makes for member_message_client: ``(record, rest)``, *rest* the
+        streamed remainder or None. A typed transport refusal when the host
+        has not joined or armed that organization."""
+        from tools.network import session_control as sc
+        from tools.network.member_message import OrgScope
+
+        org = self.served.get(genesis_id)
+        if org is None or org.connector is None:
+            return sc.refusal("connector-refused-request",
+                              "this host does not serve that organization", at="local"), None
+        reply = await sc.request(org.connector, self.runtime, machine_pub=machine_pub, op=op,
+                                 body=body, timeout=timeout, scope=OrgScope(genesis_id),
+                                 persona_pub=persona_pub, request_body=request_body)
+        if isinstance(reply, sc.StreamedReply):
+            return reply.record, reply.rest
+        return reply, None
+
+    async def forward(self, grant: dict, payload: dict, request_body=None):
+        """The session relay's forward (relay.Relay): a hosted session's call
+        to its member's dashboard in its organization's scope, the target
+        the grant names -- the organization, the member's persona, and the
+        dashboard by its serving key there. No bound: a relayed long poll
+        waits as a local one does (§3.3)."""
+        import math
+
+        return await self.request(grant["org"], machine_pub=grant["dashboard_machine_pub"],
+                                  persona_pub=grant["persona_pub"], op="api", body=payload,
+                                  timeout=math.inf, request_body=request_body)
+
+    def is_member(self, genesis_id: str, persona_pub: str) -> bool:
+        """Whether *persona_pub* is a current member in this host's fold of
+        the organization's ledger (the one its join verified): what a launch
+        grant needs (auto-yhsbs.6). An organization not served is no member."""
+        org = self.served.get(genesis_id)
+        if org is None:
+            return False
+        store = org.source.open_ledger()
+        try:
+            return is_current_member(store.fold(), persona_pub)
+        finally:
+            store.close()
 
     # ---- arming --------------------------------------------------------------
     def load(self) -> list[str]:

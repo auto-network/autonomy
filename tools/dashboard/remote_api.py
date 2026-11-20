@@ -322,6 +322,13 @@ async def call(target: tuple[str, object], method: str, path: str, *, query: str
     from tools.dashboard import member_message_client, session_control_client
 
     kind, where = target
+    if kind == "unknown":
+        # resolve()'s, or a host the fold no longer lists
+        # (fleet_machines.host_target): nothing is sent.
+        _discard(body)
+        return {"v": 1, "ok": False, "refusal": "unknown-machine", "at": "local",
+                "detail": f"{where!r} is neither a machine of this fleet nor an "
+                          "organization's runner or host"}, None
     payload = {"method": method, "path": path, "query": query,
                "headers": {k: v for k, v in (headers or {}).items() if k in REQUEST_HEADERS}}
     if acting_org and kind == FLEET:
@@ -530,7 +537,9 @@ def remote(*kinds: str, session_field: str | None = None,
                     return _refuse(PLACEMENT_UNKNOWN, 503,
                                    "where this session runs could not be read")
                 if host is not None:
-                    target = (FLEET, host)
+                    # The session's host, in its organization (auto-yhsbs.7).
+                    target = await host_target(
+                        host, await _session_name(request, rule.session_field))
                     refused = (_forward_guarded(rule, request) or
                                authorize_forward(request, target,
                                                  org_bound=rule.org_bound_forward, rule=rule))
@@ -554,8 +563,8 @@ def remote(*kinds: str, session_field: str | None = None,
                 # as this machine, limited as the caller was.
                 if rule.runtime_forward is not None:
                     return await rule.runtime_forward(request, host)
-                return await forward(request, (FLEET, host),
-                                     acting_org=caller.org if caller.kind == FLEET else None)
+                return await forward(request, await host_target(
+                    host, await _session_name(request, rule.session_field)))
             return await fn(request)
 
         endpoint.__remote__ = rule
@@ -564,14 +573,13 @@ def remote(*kinds: str, session_field: str | None = None,
     return decorate
 
 
-def runtime_acting_org(request: Request, host: str) -> str | None:
-    """The organization a runtime forward to *host* is limited to, as the
-    decorator limits it: a remote fleet caller's own, else the local
-    caller's (:func:`acting_org_for`). For a ``runtime_forward`` hook."""
-    caller = (getattr(request, "scope", None) or {}).get(SCOPE_KEY)
-    if caller is not None:
-        return caller.org if caller.kind == FLEET else None
-    return acting_org_for(request, (FLEET, host))
+async def host_target(host: str, session: str) -> tuple:
+    """The call target of the microvm host *host* (its serving key) for the
+    session *session*: in the session's organization
+    (fleet_machines.session_host_target), never the personal fleet."""
+    from tools.dashboard import fleet_machines
+
+    return await asyncio.to_thread(fleet_machines.session_host_target, session, host)
 
 
 async def _runtime_host(rule: RemoteRule, request: Request) -> str | None:
@@ -926,9 +934,14 @@ def fleet_op(app):
         from tools.dashboard import session_relay
 
         if isinstance(body, dict) and session_relay.ENVELOPE_FIELD in body:
-            # A call a host service relayed from one of its VM sessions: run
-            # as that session, never as the machine (graph://11b8d0f1-4b0 §10.5).
-            return await session_relay.relay_op(app, body, peer, request_body)
+            # A hosted session's call is accepted only from its host in its
+            # organization's scope (org_op), never over the personal fleet:
+            # refused, and never run as this machine either (auto-yhsbs.5, Q10).
+            from tools.dashboard import session_control_client as scc
+
+            _discard(request_body)
+            return scc.refusal(session_relay.WRONG_HOST, "a relayed session call is "
+                               "accepted only from its host in its organization's scope")
         acting = body.get("acting_org") if isinstance(body, dict) else None
         org = acting if isinstance(acting, str) and acting else None
         return await dispatch(app, body, RemoteCaller(FLEET, machine_pub=peer, org=org),

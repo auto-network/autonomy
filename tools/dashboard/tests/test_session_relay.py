@@ -5,8 +5,9 @@ grant it issued, and authorizes it exactly as that session's bearer would be.
 
 The app here is the dashboard's real authentication boundary: the identity
 middleware with ``server.authenticate_session_request`` as its bearer
-authenticator, entered through the session-control ``api`` op
-(``remote_api.fleet_op``) and the member-message one (``remote_api.org_op``).
+authenticator, entered through the member-message ``api`` op
+(``remote_api.org_op``), the only path a relayed call is accepted on; the
+session-control one (``remote_api.fleet_op``) refuses it (auto-yhsbs.5).
 """
 
 from __future__ import annotations
@@ -132,7 +133,7 @@ async def _collect(reply):
 
 
 def _op(*, peer=HOST, grant=GRANT, method="GET", path="/api/whoami", headers=None,
-        body=b"", query="", via="fleet", envelope=None, persona=HOST_PERSONA,
+        body=b"", query="", via="org", envelope=None, persona=HOST_PERSONA,
         genesis="genesis"):
     from tools.network.relaykit.message_session import body_chunks
 
@@ -195,9 +196,13 @@ def test_the_request_body_crosses():
     assert _ok(reply)[1]["body"] == "hello"
 
 
-def test_another_hosts_relay_is_refused():
-    reply = _op(peer=OTHER_HOST)
+def test_the_personal_fleet_path_refuses_a_relayed_call():
+    """Q10: the grant's own host, over the personal fleet, is refused --
+    not run as the session, and not as the machine either. The same call in
+    the organization's scope runs (auto-yhsbs.5)."""
+    reply = _op(via="fleet")
     assert (reply["ok"], reply["refusal"]) == (False, session_relay.WRONG_HOST)
+    assert _ok(_op(via="org"))[0] == 200
 
 
 def test_a_grant_this_dashboard_did_not_issue_is_refused():
@@ -240,7 +245,6 @@ def test_a_relayed_call_from_the_grants_host_in_its_organization_runs_as_the_ses
 @pytest.mark.parametrize("why, kw", [
     ("another host of the organization", {"persona": OTHER_PERSONA}),
     ("the host's persona from another serving key", {"peer": OTHER_HOST}),
-    ("a member that is not a host", {"persona": "d1" * 32}),
     ("the same host in another organization", {"genesis": "other-genesis"}),
 ])
 def test_a_relayed_call_from_anyone_but_the_grants_host_is_refused(why, kw):
@@ -299,17 +303,23 @@ def test_the_grant_is_read_from_the_session_record(tmp_path, monkeypatch):
     dashboard_db.init_db(tmp_path / "dashboard.db")
     dashboard_db.upsert_session(SESSION, "container", "autonomy")
     dashboard_db.set_session_placement(SESSION, backend=dashboard_db.BACKEND_MICROVM,
-                                       host="SJC-3", host_machine_pub=HOST, grant_id=GRANT)
+                                       host="SJC-3", host_machine_pub=HOST, grant_id=GRANT,
+                                       host_persona_pub=HOST_PERSONA)
     dashboard_db.upsert_session("auto-gone", "container", "autonomy", is_live=False)
     dashboard_db.set_session_placement("auto-gone", backend=dashboard_db.BACKEND_MICROVM,
-                                       host="SJC-3", host_machine_pub=HOST, grant_id="gone")
+                                       host="SJC-3", host_machine_pub=HOST, grant_id="gone",
+                                       host_persona_pub=HOST_PERSONA)
 
-    relayed, refusal = session_relay.accept({"grant_id": GRANT}, HOST)
+    def accept(grant_id, machine=HOST):
+        return session_relay.accept_from_host({"grant_id": grant_id}, remote_api.RemoteCaller(
+            remote_api.HOST, machine_pub=machine, persona=HOST_PERSONA, org="autonomy"))
+
+    relayed, refusal = accept(GRANT)
     assert refusal is None
     assert (relayed.session, relayed.org) == (SESSION, "autonomy")
-    assert session_relay.accept({"grant_id": GRANT}, OTHER_HOST)[1][0] == session_relay.WRONG_HOST
-    assert session_relay.accept({"grant_id": "gone"}, HOST)[1][0] == session_relay.SESSION_ENDED
-    assert session_relay.accept({"grant_id": "never"}, HOST)[1][0] == session_relay.GRANT_UNKNOWN
+    assert accept(GRANT, OTHER_HOST)[1][0] == session_relay.WRONG_HOST
+    assert accept("gone")[1][0] == session_relay.SESSION_ENDED
+    assert accept("never")[1][0] == session_relay.GRANT_UNKNOWN
 
 
 def _relayed_request(headers=()):

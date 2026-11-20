@@ -23,6 +23,8 @@ from tools.dashboard.tests import remote_loopback
 
 HOME_PUB = "a0" * 32
 HOST_PUB = "f3" * 32            # SJC-3's host service
+#: The host's organization target, as fleet_machines.org_hosts names it.
+ORG_HOST = {"org": "autonomy", "persona_pub": "d3" * 32, "machine_pub": HOST_PUB}
 VM = "auto-test-designer"       # seeded by conftest.test_db, with a transcript
 PROJECT = "autonomy"
 GRANT = "grant-0001"
@@ -158,11 +160,24 @@ class Host:
     answers with what it was asked."""
 
     def __init__(self, monkeypatch):
-        self.calls: list[tuple] = []
-        monkeypatch.setattr(scc, "request_streamed", self._request)
+        from tools.dashboard import fleet_machines
+        from tools.dashboard import member_message_client as mmc
 
-    async def _request(self, machine, op, body=None, *, timeout=15.0, request_body=None):
-        assert op == "api"
+        self.calls: list[tuple] = []
+        # The host as its organization's fold lists it: every runtime call
+        # to it is a member-message call at that target, and a personal-
+        # fleet call fails the test (auto-yhsbs.7).
+        monkeypatch.setattr(fleet_machines, "org_hosts",
+                            lambda orgs=None: [{**ORG_HOST, "machine_id": "e3" * 32}])
+        monkeypatch.setattr(mmc, "request_streamed", self._request)
+        monkeypatch.setattr(scc, "request_streamed", self._no_fleet)
+
+    async def _no_fleet(self, machine, op, body=None, **_kw):
+        raise AssertionError(f"a fleet call for a microvm session: {(body or {}).get('path')}")
+
+    async def _request(self, target, op, body=None, *, timeout=15.0, request_body=None):
+        assert op == "api" and target == ORG_HOST, (op, target)
+        machine = target["machine_pub"]
         size = 0
         if isinstance(request_body, (bytes, bytearray)):
             size = len(request_body)

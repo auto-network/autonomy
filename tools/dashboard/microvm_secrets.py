@@ -60,7 +60,7 @@ async def _guest_pub(host: str, name: str) -> str:
     from tools.dashboard import remote_api
 
     status, data, record = await remote_api.call_json(
-        (remote_api.FLEET, host), "GET", f"/api/session/{name}/vm")
+        await remote_api.host_target(host, name), "GET", f"/api/session/{name}/vm")
     if status != 200 or not isinstance(data, dict):
         raise SecretDeliveryError(
             f"the guest key of {name} could not be read",
@@ -94,7 +94,7 @@ async def _post(host: str, name: str, records: list[dict]):
     from tools.dashboard import remote_api
 
     return await remote_api.call_json(
-        (remote_api.FLEET, host), "POST", f"/api/session/{name}/secrets",
+        await remote_api.host_target(host, name), "POST", f"/api/session/{name}/secrets",
         {"records": records})
 
 

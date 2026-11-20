@@ -76,15 +76,18 @@ def _signing_input(grant: dict[str, Any]) -> bytes:
 
 
 def build(serving_key: KeyPair, persona_cert: DelegationCert, *, session: str,
-          dashboard_machine_pub: str, host_machine_pub: str, workspace: str, image: str,
+          host_machine_pub: str, workspace: str, image: str,
           size: dict,
           disk: dict, network_profile: str = "internet", resume_of: str | None = None,
           grant_id: str | None = None, now: int | None = None) -> dict[str, Any]:
     """A grant for *session* on *host_machine_pub*, signed by *serving_key*
     (this dashboard's serving key in the organization *persona_cert* is
-    for, the certificate's leaf). *dashboard_machine_pub* is this
-    dashboard's machine, where the session's relays go (§3.4). Raises
+    for, the certificate's leaf). The grant names the dashboard by that
+    key, where the session's relays go in the organization's scope (§3.4,
+    auto-yhsbs.6): no personal-fleet machine key appears in a grant. Raises
     :class:`GrantRefused` on a shape the host would refuse."""
+    if persona_cert.child_pub != serving_key.public_hex:
+        raise _invalid("the persona's certificate is not for this serving key")
     at = int(time.time() if now is None else now)
     grant = {
         "v": VERSION,
@@ -92,7 +95,7 @@ def build(serving_key: KeyPair, persona_cert: DelegationCert, *, session: str,
         "session": session,
         "persona_pub": str(persona_cert.subject.id),
         "org": str(persona_cert.org),
-        "dashboard_machine_pub": dashboard_machine_pub,
+        "dashboard_machine_pub": serving_key.public_hex,
         "host_machine_pub": host_machine_pub,
         "workspace": workspace,
         "image": image,
@@ -169,9 +172,8 @@ def verify(grant: Any, *, host_machine_pub: str, check_expiry: bool,
     not stop a running VM), which then checks neither the grant's dates nor
     those of its certificate chain.
 
-    Organization membership is not checked here: in milestone 1 the host
-    takes a grant only from one of the operator's own fleet machines, and
-    the ledger check arrives with a second member's dashboard (v12 §10.4)."""
+    Who may present it -- the persona the organization hello proved, a
+    current member of the organization -- is :func:`check_caller`'s."""
     _check_shape(grant)
     at = int(time.time() if now is None else now)
     if grant["host_machine_pub"] != host_machine_pub:
@@ -197,11 +199,28 @@ def verify(grant: Any, *, host_machine_pub: str, check_expiry: bool,
             if SCOPE not in leaf.scope:
                 raise ScopeError(f"leaf scope {sorted(leaf.scope)} does not include {SCOPE!r}")
             leaf_pub = leaf.child_pub
-        # The signer is the certificate's leaf, the dashboard's serving key;
-        # dashboard_machine_pub names the dashboard's machine, not that key.
+        # The signer is the certificate's leaf, the dashboard's serving key
+        # in the organization, which is also how the grant names the
+        # dashboard (auto-yhsbs.6).
         verify_signature(leaf_pub, grant["sig"], _signing_input(grant))
     except IdkitError as exc:
         raise _invalid(f"signature or certificate: {type(exc).__name__}") from None
+    if grant["dashboard_machine_pub"] != leaf_pub:
+        raise _invalid("the grant names the dashboard by another key than the one that signed it")
     if check_expiry and not (grant["not_before"] <= at < grant["not_after"]):
         raise GrantRefused(GRANT_EXPIRED, "the grant is outside its validity window")
     return grant
+
+
+def check_caller(grant: dict[str, Any], *, persona: str, is_member=None) -> None:
+    """Refuse *grant* (``grant-invalid``) unless it is the caller's own: its
+    persona is the *persona* the organization hello proved, and -- when
+    *is_member* (``is_member(org, persona) -> bool`` over the host's fold of
+    the organization's ledger) is given -- a current member there
+    (auto-yhsbs.6, decision note graph://d8214670-eb6 T7, Q9). A key that
+    certifies itself is no member, so its grant is refused. Runs after
+    :func:`verify`."""
+    if not isinstance(persona, str) or grant.get("persona_pub") != persona:
+        raise _invalid("the grant's persona is not the caller's")
+    if is_member is not None and not is_member(grant["org"], grant["persona_pub"]):
+        raise _invalid("the grant's persona is not a current member of the organization")

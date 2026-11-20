@@ -24,7 +24,7 @@ import pytest
 from tools.dashboard import microvm_launch, remote_api
 from tools.fleet.hostsvc import guest_link, session_api
 from tools.fleet.hostsvc.tests.test_session_api import (  # noqa: F401 - fixture
-    BUNDLE, HOME, HOST, SESSION, FakeLife, FakeMeasures, _grant, _launch, capacity_for, keys,
+    BUNDLE, HOME, HOST, MEMBERS, _caller, SESSION, FakeLife, FakeMeasures, _grant, _launch, capacity_for, keys,
 )
 
 REPO = Path(__file__).resolve().parents[4]
@@ -75,7 +75,7 @@ def guest(tmp_path):
 @pytest.fixture
 def host(keys, guest, tmp_path):
     life = FakeLife()
-    service = session_api.SessionService(life, host_machine_pub=HOST,
+    service = session_api.SessionService(life, host_machine_pub=HOST, members=MEMBERS,
                                          state_dir=str(tmp_path / "state"),
                                          capacity=capacity_for(tmp_path))
     links = guest_link.GuestLinks(guest_link.UnixDirConnector({SESSION: guest["vsock"]}))
@@ -91,8 +91,6 @@ def _payload(method, path, query="", headers=None):
     return {"method": method, "path": path, "query": query, "headers": headers or {}}
 
 
-def _caller(pub=HOME):
-    return remote_api.RemoteCaller(remote_api.FLEET, machine_pub=pub)
 
 
 def _call(app, method, path, *, json_body=None, launch=None, query="", caller=HOME):
@@ -293,7 +291,7 @@ def test_the_event_stream_and_vm_follow_the_vm_from_boot_to_stop(keys, guest, tm
     from tools.fleet.hostsvc import events as host_events
 
     life = FakeLife()
-    service = session_api.SessionService(life, host_machine_pub=HOST,
+    service = session_api.SessionService(life, host_machine_pub=HOST, members=MEMBERS,
                                          state_dir=str(tmp_path / "state"),
                                          capacity=capacity_for(tmp_path))
     hub = host_events.EventHub(service)
@@ -391,7 +389,7 @@ def test_the_host_drives_the_start_sequence_on_the_guests_hello(keys, guest, tmp
                                "env": {"GRAPH_API": "http://127.0.0.1:8080"}}}
     tar = _bundle_tar({".autonomy/launch.json": json.dumps(launch_json).encode(),
                        "home/agent/.claude/CLAUDE.md": b"# primer\n"})
-    app = session_api.build(FakeLife(), host_machine_pub=HOST, measures=FakeMeasures(),
+    app = session_api.build(FakeLife(), host_machine_pub=HOST, members=MEMBERS, measures=FakeMeasures(),
                             connector=guest_link.UnixDirConnector({SESSION: guest["vsock"]}),
                             state_dir=str(tmp_path / "state"),
                             guest_bundle=str(output / ".uploads" / "launch-bundle.tar"))
@@ -432,7 +430,7 @@ def test_a_failed_start_step_is_reported_as_failed(keys, guest, tmp_path):
     from tools.fleet.hostsvc import events as host_events
     from tools.fleet.hostsvc import start_sequence
 
-    service = session_api.SessionService(FakeLife(), host_machine_pub=HOST,
+    service = session_api.SessionService(FakeLife(), host_machine_pub=HOST, members=MEMBERS,
                                          state_dir=str(tmp_path / "state"),
                                          capacity=capacity_for(tmp_path))
     published = []
@@ -460,7 +458,7 @@ def _built(keys, guest, tmp_path, launch_json, life=None):
     a create carrying *launch_json*; the app once the create is answered."""
     output = Path(guest["transcripts"]).parent / "output"
     tar = _bundle_tar({".autonomy/launch.json": json.dumps(launch_json).encode()})
-    app = session_api.build(life or FakeLife(), host_machine_pub=HOST, measures=FakeMeasures(),
+    app = session_api.build(life or FakeLife(), host_machine_pub=HOST, members=MEMBERS, measures=FakeMeasures(),
                             connector=guest_link.UnixDirConnector({SESSION: guest["vsock"]}),
                             state_dir=str(tmp_path / "state"),
                             guest_bundle=str(output / ".uploads" / "launch-bundle.tar"))
@@ -602,7 +600,7 @@ def test_a_restarted_host_service_recovers_the_sessions_state_from_the_guest(
     _wait_vm(app, lambda v: v["vm_state"] == "RUNNING" and v["setup"] is not None)
     started = app.state.service.session(SESSION)["started_boot_id"]
     app.state.guests.forget(SESSION)               # the old host service goes
-    again = session_api.build(life, host_machine_pub=HOST, measures=FakeMeasures(),
+    again = session_api.build(life, host_machine_pub=HOST, members=MEMBERS, measures=FakeMeasures(),
                               connector=guest_link.UnixDirConnector({SESSION: guest["vsock"]}),
                               state_dir=str(tmp_path / "state"))
     assert asyncio.run(session_api.reopen_sessions(again)) == [SESSION]
@@ -622,7 +620,7 @@ def test_a_sequence_interrupted_after_setup_resumes_with_the_harness_only(
 
     output = Path(guest["transcripts"]).parent / "output"
     life = FakeLife()
-    service = session_api.SessionService(life, host_machine_pub=HOST,
+    service = session_api.SessionService(life, host_machine_pub=HOST, members=MEMBERS,
                                          state_dir=str(tmp_path / "state"),
                                          capacity=capacity_for(tmp_path))
     links = guest_link.GuestLinks(guest_link.UnixDirConnector({SESSION: guest["vsock"]}))
@@ -695,7 +693,7 @@ def test_missed_heartbeats_and_a_dead_vm_are_reported(keys, guest, tmp_path):
     from tools.fleet.hostsvc import supervise
 
     life = FakeLife()
-    service = session_api.SessionService(life, host_machine_pub=HOST,
+    service = session_api.SessionService(life, host_machine_pub=HOST, members=MEMBERS,
                                          state_dir=str(tmp_path / "state"),
                                          capacity=capacity_for(tmp_path))
     links = guest_link.GuestLinks(guest_link.UnixDirConnector({SESSION: guest["vsock"]}),
@@ -784,7 +782,7 @@ def test_the_session_starts_in_a_working_checkout_of_its_repository(keys, guest,
         info.size = len(doc)
         tar.addfile(info, io.BytesIO(doc))
     data = buf.getvalue()
-    app = session_api.build(FakeLife(), host_machine_pub=HOST, measures=FakeMeasures(),
+    app = session_api.build(FakeLife(), host_machine_pub=HOST, members=MEMBERS, measures=FakeMeasures(),
                             connector=guest_link.UnixDirConnector({SESSION: guest["vsock"]}),
                             state_dir=str(tmp_path / "state"),
                             guest_bundle=str(output / ".uploads" / "launch-bundle.tar"))
@@ -923,7 +921,7 @@ def test_a_malformed_secrets_body_is_bad_request(host, payload):
 def files_host(keys, guest, tmp_path):
     """The session app with the guest's output directory where the guest
     agent keeps it in this test."""
-    service = session_api.SessionService(FakeLife(), host_machine_pub=HOST,
+    service = session_api.SessionService(FakeLife(), host_machine_pub=HOST, members=MEMBERS,
                                          state_dir=str(tmp_path / "state"),
                                          capacity=capacity_for(tmp_path))
     links = guest_link.GuestLinks(guest_link.UnixDirConnector({SESSION: guest["vsock"]}))

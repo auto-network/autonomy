@@ -19,7 +19,9 @@ import pytest
 
 from tools.dashboard.tests import microvm_harness as mh
 from tools.dashboard.tests import remote_loopback
-from tools.fleet.hostsvc.tests.test_session_api import FakeMeasures, keys  # noqa: F401
+from tools.fleet.hostsvc.tests.test_session_api import (  # noqa: F401 - fixture
+    MEMBERS, ORG, PERSONA, FakeMeasures, keys,
+)
 
 pytestmark = pytest.mark.skipif(not mh.can_mount_ramfs(),
                                 reason="the guest mounts its secrets ramfs: needs root or "
@@ -81,12 +83,13 @@ def world(test_app, keys, monkeypatch, tmp_path):  # noqa: F811
     vm = life.guest(NAME)
     vm.prepare()
     host_app = session_api.build(
-        life, host_machine_pub=mh.HOST_PUB, connector=connector,
+        life, host_machine_pub=mh.HOST_PUB, connector=connector, members=MEMBERS,
         state_dir=str(tmp_path / "hoststate"), measures=FakeMeasures(),
         guest_bundle=str(vm.dirs["output"] / ".uploads" / "launch-bundle.tar"),
         guest_output=str(vm.dirs["output"]))
     calls: list = []
-    mh.install_wire(monkeypatch, test_app, host_app, calls)
+    mh.install_wire(monkeypatch, test_app, host_app, calls, genesis=ORG,
+                    home_persona=PERSONA, home_serving=serving.public_hex)
 
     # ── the workspace: a repository, a Claude account, a harness probe ───────
     managed = tmp_path / "managed"
@@ -166,7 +169,8 @@ def test_a_launch_reaches_a_signed_in_harness_in_its_checkout(world):
     async def run():
         status, data, record = await microvm_launch.launch_on_host(
             None, {"session": NAME, "project": "autonomy-developer",
-                   "operation_id": "0f" * 16}, mh.HOST_PUB, SIZE)
+                   "operation_id": "0f" * 16},
+            {"org": mh.SLUG, "persona_pub": mh.HOST_PERSONA, "machine_pub": mh.HOST_PUB}, SIZE)
         assert status == 202, (status, data, record)
         # Home's own lifecycle: each reconcile reads /vm (guest_pub included)
         # and, once the guest is up, seals and delivers the held sign-in.
@@ -197,6 +201,7 @@ def test_a_launch_reaches_a_signed_in_harness_in_its_checkout(world):
     assert status == 200 and out == world.probe.read_bytes()
     row = dashboard_db.get_session(NAME)
     assert row["backend"] == "microvm" and row["host_machine_pub"] == mh.HOST_PUB
+    assert dashboard_db.get_session_placement(NAME)["host_persona_pub"] == mh.HOST_PERSONA
     assert row["state"] == "LAUNCHING" and row["startup_state"] == "harness_starting"
     paths = {p for _m, _meth, p in world.calls}
     for route in ("/api/session/create", f"/api/session/{NAME}/vm",

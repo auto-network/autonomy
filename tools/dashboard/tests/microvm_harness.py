@@ -10,10 +10,13 @@ whatever the real code does. Only what a test machine lacks is stood in for:
   test double, §10.3) and its session disk, ramfs and bundle root as
   directories (``FC_OUTPUT_DIR`` ...). The host reaches it through
   ``guest_link.UnixDirConnector``, as the host service's own tests do.
-* **The wire.** Every fleet call either side makes (Home's runtime routes and
-  launch to the host; the host's session relay back to Home) runs through the
-  real ``remote_api.dispatch`` of the other app, in bounded chunks, exactly as
-  ``remote_loopback`` does for two dashboards.
+* **The wire.** Every call either side makes (Home's runtime routes and
+  launch to the host; the host's session relay back to Home) runs in the
+  organization's scope through the other app's real entry (the host's
+  ``remote_api.dispatch`` as Home's member persona; Home's ``remote_api.
+  org_op`` as the host), in bounded chunks, as ``remote_loopback`` does for
+  two dashboards. The organization's channel and fold are what is stood in
+  for; a personal-fleet call fails the test.
 * **The host's measurements**, injectable for admission
   (``FakeMeasures``, the capacity rule's own test stand-in).
 
@@ -154,17 +157,56 @@ def guest_life(base: Path, connector):
     return GuestLife()
 
 
-def install_wire(monkeypatch, home_app, host_app, calls: list) -> None:
-    """Every fleet call routed to the other app's real dispatch: Home's to
-    the host (as Home), the host's relay to Home (as the host)."""
-    apps = {HOST_PUB: (host_app, HOME_PUB), HOME_PUB: (home_app, HOST_PUB)}
+#: The host's persona in the organization (its claim's; its fold role host).
+HOST_PERSONA = "a4" * 32
+#: The organization's slug on Home.
+SLUG = "autonomy"
 
-    async def fleet(machine, op, body=None, *, timeout=15.0, request_body=None):
+
+def install_wire(monkeypatch, home_app, host_app, calls: list, *, genesis: str,
+                 home_persona: str, home_serving: str) -> None:
+    """Every call between Home and the host in the organization's scope, each
+    through the other app's real dispatch (auto-yhsbs.5/.7):
+
+    * Home's calls to the host are member-message calls at the host's
+      organization target (fleet_machines.org_hosts lists it, as the fold
+      would from its claim's profile); the host sees Home's member persona on
+      its serving key, as the org hello proves them;
+    * the host's relay forwards to Home's real org op as the host caller
+      (the fold holds HOST_PERSONA a host);
+    * the personal-fleet transport fails the test: no microvm call uses it.
+    """
+    from tools.dashboard import fleet_machines, org_authority
+    from tools.dashboard import member_message_client as mmc
+
+    monkeypatch.setattr(fleet_machines, "org_hosts", lambda orgs=None: [{
+        "org": SLUG, "persona_pub": HOST_PERSONA, "machine_pub": HOST_PUB,
+        "machine_id": "e3" * 32}])
+    monkeypatch.setattr(mmc, "slug_of", lambda g: SLUG if g == genesis else None)
+    monkeypatch.setattr(org_authority, "is_host",
+                        lambda slug, persona, at_head=None: (slug, persona) == (SLUG, HOST_PERSONA))
+
+    async def to_host(target, op, body=None, *, timeout=15.0, request_body=None):
         assert op == "api", op
-        app, caller_pub = apps[machine]
-        calls.append((machine, body["method"], body["path"]))
-        caller = remote_api.RemoteCaller(remote_api.FLEET, machine_pub=caller_pub)
+        assert target == {"org": SLUG, "persona_pub": HOST_PERSONA, "machine_pub": HOST_PUB}
+        calls.append((HOST_PUB, body["method"], body["path"]))
+        caller = remote_api.RemoteCaller(remote_api.ORG, machine_pub=home_serving,
+                                         persona=home_persona, org=genesis)
         return await remote_loopback.as_relayed(await remote_api.dispatch(
-            app, body, caller, remote_loopback._chunks(request_body)))
+            host_app, body, caller, remote_loopback._chunks(request_body)))
 
-    monkeypatch.setattr(scc, "request_streamed", fleet)
+    async def to_home(grant, payload, request_body=None):
+        assert (grant["org"], grant["persona_pub"], grant["dashboard_machine_pub"]) == (
+            genesis, home_persona, home_serving)
+        calls.append((home_serving, payload["method"], payload["path"]))
+        return await remote_loopback.as_relayed(await remote_api.org_op(home_app)(
+            payload, {"org": genesis, "persona_pub": HOST_PERSONA,
+                      "peer_machine_pub": HOST_PUB},
+            remote_loopback._chunks(request_body)))
+
+    async def no_fleet(machine, op, body=None, **_kw):
+        raise AssertionError(f"a fleet call to {machine[:12]}: {(body or {}).get('path')}")
+
+    monkeypatch.setattr(mmc, "request_streamed", to_host)
+    monkeypatch.setattr(scc, "request_streamed", no_fleet)
+    host_app.state.relay.forward = to_home
