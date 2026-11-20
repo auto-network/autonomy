@@ -23,7 +23,7 @@ def _disk_step() -> str:
 
 def run_step(disk: Path) -> subprocess.CompletedProcess:
     script = ('log() { echo "LOG $*"; }\n'
-              'fail() { echo "FAIL $*"; exit 3; }\n'
+              'fc_fail() { echo "FAIL $*"; exit 3; }\n'
               + _disk_step().replace("/dev/vdb", str(disk)))
     env = {**os.environ, "PATH": f"/usr/sbin:/sbin:{os.environ['PATH']}"}
     return subprocess.run(["sh", "-c", script], capture_output=True, text=True, env=env)

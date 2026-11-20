@@ -1,52 +1,19 @@
 #!/bin/bash
-# fc-golden-session <image> [name]: build a session golden zvol + @base snapshot
-# from a workspace's session image already in this host's Docker (e.g.
-# autonomy/autonomy-developer). The default name is the image reference's last
-# path component, untagged (autonomy-developer): the name the host service
-# looks a grant's image up by (design §10.4). Run as root.
+# fc-golden-session <recipe-file> <image-ref> [name]: build a workspace's
+# session golden inside a VM from its recipe (the workspace's Dockerfile, the
+# dockerfile field of autonomy.workspace.provision); the host's own Docker
+# never runs the recipe (design §6.7, register P17). Run as root.
 #
-# The root filesystem is the image plus guest/Dockerfile's session target (the
-# shared guest stage, fc-init-session as /sbin/fc-init, no identity), written
-# by lib/golden.sh, with the workspace image's user, working directory and
-# environment recorded in /etc/autonomy-fc/session-user.json for the agent. A golden is rebuilt whenever its workspace image changes:
-# the image id is recorded as the zvol's autonomy:image-id (and in
-# /etc/autonomy-golden-image), and a golden whose recorded id differs from the
-# image's is replaced when no VM is cloned from it.
+# The host service does the build (tools/fleet/hostsvc/golden_build.py): it
+# boots a VM from the newest session builder golden (fc-golden-builder), whose
+# own Docker builds the recipe with itself alone as context and writes the
+# root filesystem to a new disk, which becomes data/fc/golden/<name>@base with
+# the image id as its autonomy:image-id. The default name is the image
+# reference's last path component, untagged (autonomy/autonomy-developer ->
+# autonomy-developer), the name the host service looks a grant's image up by
+# (§10.4). A failed build prints its last lines and leaves no golden.
 set -euo pipefail
-FCDIR=/opt/firecracker; IMG=${1:?usage: fc-golden-session <image> [name]}
-. "$(dirname "$(readlink -f "$0")")/../lib/golden.sh"
-DEF=${IMG##*/}; DEF=${DEF%%@*}; DEF=${DEF%%:*}
-NAME=${2:-$DEF}; VOL=data/fc/golden/$NAME
-exec 9>"$FCDIR/golden.lock"; flock 9
-ID=$(docker image inspect --format '{{.Id}}' "$IMG" 2>/dev/null) \
-  || { echo "image $IMG is not on this host; build the workspace image first" >&2; exit 2; }
-if zfs list -H "$VOL@base" >/dev/null 2>&1; then
-  have=$(zfs get -H -o value autonomy:image-id "$VOL")
-  [ "$have" = "$ID" ] && { echo "exists: $VOL@base ($IMG $ID)"; exit 0; }
-  clones=$(zfs get -H -o value clones "$VOL@base")
-  [ "$clones" = - ] || { echo "$VOL@base is from $have, $IMG is now $ID, and VMs are cloned from it ($clones)" >&2; exit 2; }
-  zfs destroy -r "$VOL"; echo "replacing $VOL: $IMG changed ($have -> $ID)"
-fi
-T0=$(date +%s.%N); lap() { printf '%-28s %6.1f s\n' "$1" "$(echo "$(date +%s.%N) - $T0" | bc)"; }
-
-G=autonomy-fc-session:$NAME
-docker build -q -t "$G" --build-arg BASE_IMAGE="$IMG" --target session "$FCDIR/guest" >/dev/null
-lap "session guest image built"
-fill() {
-  # docker export leaves the container's own /etc/hosts and /etc/resolv.conf.
-  printf '127.0.0.1 localhost\n::1 localhost\n' > "$1/etc/hosts"; : > "$1/etc/resolv.conf"; : > "$1/etc/hostname"
-  echo "$IMG $ID" > "$1/etc/autonomy-golden-image"
-  # The workspace image's user, working directory and environment, which docker
-  # export drops: the guest agent runs setup and the harness with them (§10.3).
-  mkdir -p "$1/etc/autonomy-fc"
-  docker image inspect --format '{{json .Config}}' "$IMG" | python3 -c 'import json, sys
-c = json.load(sys.stdin)
-json.dump({"user": c.get("User") or "root", "working_dir": c.get("WorkingDir") or "",
-           "env": c.get("Env") or []}, sys.stdout, indent=1)' > "$1/etc/autonomy-fc/session-user.json"
-  echo "root filesystem: $(du -sh "$1" | cut -f1)"
-}
-golden_rootfs "$VOL" 32G "$G" fill
-zfs set autonomy:image-id="$ID" "$VOL"
-docker rmi "$G" >/dev/null
-lap "root filesystem written"
-echo "golden: $VOL@base from $IMG ($ID)"
+RECIPE=${1:?usage: fc-golden-session <recipe-file> <image-ref> [name]}
+REF=${2:?usage: fc-golden-session <recipe-file> <image-ref> [name]}
+exec docker exec -i autonomy-hostsvc python3 -m tools.fleet.hostsvc golden \
+  --image-ref "$REF" ${3:+--name "$3"} < "$RECIPE"

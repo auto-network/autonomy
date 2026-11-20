@@ -1,0 +1,25 @@
+#!/bin/sh
+# PID 1 of the golden builder VM (guest/Dockerfile's builder target), which
+# builds a workspace's session golden from the workspace's recipe inside its
+# own VM, never on the host (design §6.7, register P17). Two modes:
+#   bake   (/etc/autonomy-fc/bake exists, set by fc-golden-builder on the stage
+#          disk): load the base session images into this VM's Docker, on the
+#          root disk, so the builder golden holds them; power off.
+#   build  (every boot after; the host service starts it as a session-shaped
+#          VM): /tmp on the scratch disk (vdc); /build in memory, the only
+#          place the guest agent's files.put may write; the agent and dockerd.
+#          The host then puts the recipe in /build and runs fc-build-golden
+#          through setup.run. The output disk (vdb) is not mounted here.
+# The shared bootstrap is fc-init-common.
+. /usr/local/lib/fc-init/common.sh
+fc_boot
+if [ -e /etc/autonomy-fc/bake ]; then
+  mount -t tmpfs tmpfs /tmp
+  fc_start_dockerd
+  fc_bake
+fi
+fc_mount_scratch
+{ mount -t tmpfs tmpfs /build && mkdir -p /build/out; } || fc_fail "cannot make /build"
+fc_start_agent FC_RELAY_BIND= FC_WRITABLE_ROOTS=/build FC_OUTPUT_DIR=/build/out
+fc_start_dockerd
+while true; do sleep 3600; done

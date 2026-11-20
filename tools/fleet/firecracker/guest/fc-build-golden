@@ -1,0 +1,41 @@
+#!/bin/sh
+# fc-build-golden: build a workspace's session golden inside the builder VM
+# (fc-init-builder's build mode; design §6.7, register P17). Run by the host
+# service through setup.run, so this output is the setup log, whose last lines
+# the host prints when the build fails.
+#
+# Inputs, put by the host in /build: recipe.Dockerfile (the workspace's
+# recipe) and image (the workspace's image reference, for the record).
+# Output: the session root filesystem on /dev/vdb, the disk the host
+# snapshots as the golden without mounting it, and /build/out/result.json
+# {"image_id"}. The recipe is built with itself alone as the context, as a
+# dashboard builds it (agents/image_builder.py).
+set -eu
+REF=$(cat /build/image)
+echo "== recipe build ($REF)"
+docker build -t autonomy-fc-workspace - < /build/recipe.Dockerfile
+ID=$(docker image inspect --format '{{.Id}}' autonomy-fc-workspace)
+echo "== session layer on $ID"
+# guest/Dockerfile's session target, from the copy this builder carries.
+docker build -q -t autonomy-fc-golden --target session \
+  --build-arg BASE_IMAGE=autonomy-fc-workspace /usr/local/share/fc-guest >/dev/null
+echo "== root filesystem on the output disk"
+mkfs.ext4 -q -F -L fcroot /dev/vdb
+M=/mnt/golden; mkdir -p "$M"; mount /dev/vdb "$M"
+cid=$(docker create --entrypoint /bin/true autonomy-fc-golden)
+docker export "$cid" | tar -x -C "$M"
+docker rm "$cid" >/dev/null
+# docker export leaves the build container's own /etc/hosts and resolv.conf.
+printf '127.0.0.1 localhost\n::1 localhost\n' > "$M/etc/hosts"; : > "$M/etc/resolv.conf"; : > "$M/etc/hostname"
+echo "$REF $ID" > "$M/etc/autonomy-golden-image"
+# The workspace image's user, working directory and environment, which docker
+# export drops: the guest agent runs setup and the harness with them (§10.3).
+mkdir -p "$M/etc/autonomy-fc"
+docker image inspect --format '{{json .Config}}' autonomy-fc-workspace | python3 -c 'import json, sys
+c = json.load(sys.stdin)
+json.dump({"user": c.get("User") or "root", "working_dir": c.get("WorkingDir") or "",
+           "env": c.get("Env") or []}, sys.stdout, indent=1)' > "$M/etc/autonomy-fc/session-user.json"
+echo "root filesystem: $(du -sh "$M" | cut -f1)"
+umount "$M"; sync
+printf '{"image_id": "%s"}\n' "$ID" > /build/out/result.json
+echo "== built $ID"

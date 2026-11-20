@@ -5,7 +5,11 @@
 #            the guest runs the node's Compose stack. Built by bin/fc-golden-docker.
 #   session  a session VM (BASE_IMAGE: a workspace's session image, e.g.
 #            autonomy/autonomy-developer), whose init mounts the session and
-#            scratch disks. Built by bin/fc-golden-session.
+#            scratch disks. Built inside a builder VM (fc-build-golden).
+#   builder  the VM that builds a session golden from a workspace's recipe
+#            (BASE_IMAGE: autonomy-session-platform). Built by bin/fc-golden-builder.
+# The session target comes right after guest: a builder without buildx (the
+# static engine's) builds every stage before --target, in file order.
 ARG BASE_IMAGE
 
 FROM ${BASE_IMAGE} AS guest
@@ -24,24 +28,6 @@ COPY idkit /usr/local/lib/fc-guest-agent/idkit
 COPY fc-init-common /usr/local/lib/fc-init/common.sh
 RUN chmod 0755 /usr/local/sbin/fc-guest-agent
 
-FROM guest AS node
-# Static Docker engine (dockerd, containerd, runc), checksum-pinned. The node
-# image already ships the docker CLI and the Compose plugin.
-ARG DOCKER_VERSION=29.9.2
-ARG DOCKER_SHA256=9ac225999fd5e863f7694c728ef23d480616b1e5639328fa309befd4243d69eb
-RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates curl \
- && rm -rf /var/lib/apt/lists/* \
- && curl -fsSL -o /tmp/docker.tgz "https://download.docker.com/linux/static/stable/x86_64/docker-${DOCKER_VERSION}.tgz" \
- && echo "${DOCKER_SHA256}  /tmp/docker.tgz" | sha256sum -c - \
- && tar -xzf /tmp/docker.tgz -C /tmp \
- && cd /tmp/docker \
- && install -m 0755 dockerd containerd containerd-shim-runc-v2 runc docker-init docker-proxy ctr /usr/local/bin/ \
- && rm -rf /tmp/docker /tmp/docker.tgz
-COPY fc-init-docker /sbin/fc-init
-RUN chmod 0755 /sbin/fc-init \
- && mkdir -p /app/data /app/orgs /app/attachments /etc/autonomy-fc /opt/autonomy
-
 FROM guest AS session
 # e2fsprogs formats the disks at boot. Docker comes from the workspace image.
 RUN command -v mkfs.ext4 >/dev/null || { apt-get update \
@@ -54,3 +40,39 @@ RUN chmod 0755 /sbin/fc-init \
  && rm -f /etc/ssh/ssh_host_* /var/lib/dbus/machine-id \
  && : > /etc/machine-id && : > /etc/hostname \
  && mkdir -p /workspace/output /workspace/repo /scratch /session
+
+FROM guest AS engine
+# Static Docker engine (dockerd, containerd, runc), checksum-pinned, for the
+# guests whose base image has none: node and builder.
+ARG DOCKER_VERSION=29.9.2
+ARG DOCKER_SHA256=9ac225999fd5e863f7694c728ef23d480616b1e5639328fa309befd4243d69eb
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates curl \
+ && rm -rf /var/lib/apt/lists/* \
+ && curl -fsSL -o /tmp/docker.tgz "https://download.docker.com/linux/static/stable/x86_64/docker-${DOCKER_VERSION}.tgz" \
+ && echo "${DOCKER_SHA256}  /tmp/docker.tgz" | sha256sum -c - \
+ && tar -xzf /tmp/docker.tgz -C /tmp \
+ && cd /tmp/docker \
+ && install -m 0755 dockerd containerd containerd-shim-runc-v2 runc docker-init docker-proxy ctr /usr/local/bin/ \
+ && rm -rf /tmp/docker /tmp/docker.tgz
+
+FROM engine AS node
+# The node image already ships the docker CLI and the Compose plugin.
+COPY fc-init-docker /sbin/fc-init
+RUN chmod 0755 /sbin/fc-init \
+ && mkdir -p /app/data /app/orgs /app/attachments /etc/autonomy-fc /opt/autonomy
+
+FROM engine AS builder
+# Builds a workspace's session golden inside its own VM (design §6.7, register
+# P17): its Docker holds the base session images (loaded at its bake boot) and
+# builds the recipe; fc-build-golden writes the session root filesystem to the
+# VM's second disk. The session target is built from this very file, copied in.
+RUN command -v mkfs.ext4 >/dev/null || { apt-get update \
+      && apt-get install -y --no-install-recommends e2fsprogs && rm -rf /var/lib/apt/lists/*; } \
+ && command -v docker >/dev/null
+COPY fc-init-builder /sbin/fc-init
+COPY fc-build-golden /usr/local/sbin/fc-build-golden
+COPY Dockerfile fc-guest-agent fc-init-common fc-init-session /usr/local/share/fc-guest/
+COPY idkit /usr/local/share/fc-guest/idkit
+RUN chmod 0755 /sbin/fc-init /usr/local/sbin/fc-build-golden \
+ && mkdir -p /etc/autonomy-fc /build

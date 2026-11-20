@@ -46,14 +46,8 @@ else
   done
   NAME=${2:-node-docker-$TAG}
 fi
-VOL=data/fc/golden/$NAME; STAGE=$VOL-stage
-B=250; BVOL=data/fc/vm/vm$B
-if zfs list -H "$VOL@base" >/dev/null 2>&1; then echo "exists: $VOL@base"; exit 0; fi
-for v in "$VOL" "$STAGE" "$BVOL"; do
-  zfs list -H "$v" >/dev/null 2>&1 && { echo "leftover $v from an earlier run: zfs destroy -r $v" >&2; exit 2; }
-done
-systemctl is-active --quiet "fc-vm$B" && { echo "vm$B is running" >&2; exit 2; }
-T0=$(date +%s.%N); lap() { printf '%-28s %6.1f s\n' "$1" "$(echo "$(date +%s.%N) - $T0" | bc)"; }
+VOL=data/fc/golden/$NAME
+golden_bake_ready "$VOL"
 
 if [ -n "$SHA" ]; then
   W=$FCDIR/build/$SHA; rm -rf "$W"; mkdir -p "$W"
@@ -97,24 +91,5 @@ E
   fi
   touch "$M/etc/autonomy-fc/bake"
 }
-golden_rootfs "$STAGE" 32G "$IMG" fill
-lap "stage disk written"
-
-fc-vm up "$B" --golden "$NAME-stage" --vcpu 4 --mem 4096 >/dev/null
-for _ in $(seq 1 1200); do systemctl is-active --quiet "fc-vm$B" || break; sleep 1; done
-systemctl is-active --quiet "fc-vm$B" && { fc-vm down "$B" >/dev/null; echo "bake VM did not power off in 20 min" >&2; exit 1; }
-fc-vm down "$B" >/dev/null
-lap "bake boot finished"
-
-M=$(mktemp -d); mount -o ro,noload "/dev/zvol/$BVOL" "$M"
-grep FCINIT "$M/var/log/fc-init.log" | sed "s/^/  guest: /" || true
-baked=1; [ -e "$M/etc/autonomy-fc/bake" ] && baked=0
-umount "$M"; rmdir "$M"
-[ $baked = 1 ] || { echo "bake failed: the guest left its bake marker; disk kept at $BVOL" >&2; exit 1; }
-
-zfs snapshot "$BVOL@baked"
-zfs send "$BVOL@baked" | zfs recv "$VOL"
-zfs rename "$VOL@baked" "$VOL@base"
-zfs destroy -r "$BVOL"; zfs destroy -r "$STAGE"
-lap "golden snapshotted"
+golden_bake "$VOL" "$IMG" fill
 echo "golden: $VOL@base from $TAG (node $NODE, session $SESSION)${SHA:+ commit $SHA}"

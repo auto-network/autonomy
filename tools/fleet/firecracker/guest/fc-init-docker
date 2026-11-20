@@ -18,24 +18,7 @@ mount -t tmpfs tmpfs /tmp
 # the agent runs without its session relay listener (FC_RELAY_BIND empty).
 fc_start_agent FC_RELAY_BIND=
 fc_start_dockerd
-. /etc/autonomy-fc/images.env
-if [ -e /etc/autonomy-fc/bake ]; then
-  ok=1
-  if [ -e /var/lib/autonomy-fc/images.tar ]; then
-    docker load -q -i /var/lib/autonomy-fc/images.tar >> /var/log/fc-init.log 2>&1 && rm -f /var/lib/autonomy-fc/images.tar || ok=0
-  else
-    for ref in "$AUTONOMY_NODE_IMAGE" "$AUTONOMY_SESSION_IMAGE"; do
-      docker pull -q "$ref" >> /var/log/fc-init.log 2>&1 || ok=0
-    done
-  fi
-  # The session launcher starts sessions from this local name.
-  [ "$AUTONOMY_SESSION_IMAGE" = autonomy-session ] || docker tag "$AUTONOMY_SESSION_IMAGE" autonomy-session || ok=0
-  if [ $ok = 1 ]; then rm -f /etc/autonomy-fc/bake; log bake-done; else log bake-failed; fi
-  kill $DOCKERD; i=0; while kill -0 $DOCKERD 2>/dev/null && [ $i -lt 30 ]; do i=$((i+1)); sleep 1; done
-  sync; mount -o remount,ro / 2>/dev/null; sync
-  # Firecracker ends the VM on a guest reboot (boot arg reboot=k).
-  python3 -c 'import ctypes; ctypes.CDLL(None).reboot(0x01234567)'
-fi
+[ -e /etc/autonomy-fc/bake ] && fc_bake
 # On a fresh disk two services seed the empty autonomy-code volume from the
 # image at once, and the second can fail "mkdir .../data/uploads: file exists"
 # (seen on SJC-3, 2026-10-26). The volume is seeded by then: retry.

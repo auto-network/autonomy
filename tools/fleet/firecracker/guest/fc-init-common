@@ -9,6 +9,13 @@
 #                            variables set (e.g. FC_RELAY_BIND=)
 #   fc_start_dockerd         the guest's dockerd in the background ($DOCKERD is
 #                            its pid), waiting up to 60 s for it to answer
+#   fc_fail <reason>         log "start-failed: <reason>" and power the VM off
+#   fc_mount_scratch [dirs]  format the scratch disk (vdc, new at every start),
+#                            mount it at /scratch and bind /tmp and each of
+#                            /var/lib/<dir> onto it
+#   fc_bake                  the bake boot (a golden's first): load the images
+#                            the golden builder saved (or pull a lock's), tag the
+#                            session image, remove the marker, power off
 # Progress lines go to the console and /var/log/fc-init.log (read it with fc-exec).
 
 fc_boot() {
@@ -39,4 +46,45 @@ fc_start_dockerd() {
     _i=$((_i+1)); [ $_i -gt 60 ] && { log dockerd-failed; tail -20 /var/log/dockerd.log > /dev/console; return 1; }; sleep 1
   done
   log dockerd-up
+}
+
+fc_power_off() {
+  sync; mount -o remount,ro / 2>/dev/null; sync
+  # Firecracker ends the VM on a guest reboot (boot arg reboot=k).
+  python3 -c 'import ctypes; ctypes.CDLL(None).reboot(0x01234567)'
+  while true; do sleep 3600; done
+}
+
+fc_fail() {
+  log "start-failed: $*"
+  fc_power_off
+}
+
+fc_mount_scratch() {
+  mkfs.ext4 -q -F -L fcscratch -E lazy_itable_init=1,lazy_journal_init=1 /dev/vdc || fc_fail "cannot format the scratch disk"
+  mkdir -p /scratch && mount -o noatime /dev/vdc /scratch || fc_fail "cannot mount the scratch disk"
+  mkdir -p /scratch/tmp && chmod 1777 /scratch/tmp
+  mount --bind /scratch/tmp /tmp || fc_fail "cannot bind /tmp to the scratch disk"
+  for _d in "$@"; do
+    mkdir -p "/scratch/$_d" "/var/lib/$_d"
+    mount --bind "/scratch/$_d" "/var/lib/$_d" || fc_fail "cannot bind /var/lib/$_d to the scratch disk"
+  done
+  log scratch-mounted
+}
+
+fc_bake() {
+  . /etc/autonomy-fc/images.env
+  _ok=1
+  if [ -e /var/lib/autonomy-fc/images.tar ]; then
+    docker load -q -i /var/lib/autonomy-fc/images.tar >> /var/log/fc-init.log 2>&1 && rm -f /var/lib/autonomy-fc/images.tar || _ok=0
+  else
+    for _ref in $AUTONOMY_NODE_IMAGE "$AUTONOMY_SESSION_IMAGE"; do
+      docker pull -q "$_ref" >> /var/log/fc-init.log 2>&1 || _ok=0
+    done
+  fi
+  # Sessions start from this local name.
+  [ "$AUTONOMY_SESSION_IMAGE" = autonomy-session ] || docker tag "$AUTONOMY_SESSION_IMAGE" autonomy-session || _ok=0
+  if [ $_ok = 1 ]; then rm -f /etc/autonomy-fc/bake; log bake-done; else log bake-failed; fi
+  kill $DOCKERD; _i=0; while kill -0 $DOCKERD 2>/dev/null && [ $_i -lt 30 ]; do _i=$((_i+1)); sleep 1; done
+  fc_power_off
 }

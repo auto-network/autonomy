@@ -1,0 +1,39 @@
+#!/bin/bash
+# fc-golden-builder [name]: build the session builder golden, the VM image in
+# which the host service builds workspaces' session goldens (design §6.7,
+# register P17). Run as root.
+#
+# Only the repository's own images are built here, on the host's Docker:
+# guest/Dockerfile's builder target on autonomy-session-platform, the base
+# session image this host built from its deployed commit (agents/build.sh).
+# The bake boot (lib/golden.sh) loads the platform's base session images,
+# autonomy-session, autonomy-session-platform and autonomy-session-dind, into
+# the builder VM's own Docker, so a workspace recipe FROM any of them builds
+# inside the VM. Default name: session-builder-<12 hex of the three base
+# images' ids>, so a change of any base image gets a new builder.
+set -euo pipefail
+FCDIR=/opt/firecracker; export PATH=$FCDIR/bin:$PATH
+. "$(dirname "$(readlink -f "$0")")/../lib/golden.sh"
+exec 9>"$FCDIR/golden.lock"; flock 9
+BASES="autonomy-session autonomy-session-platform autonomy-session-dind"
+for i in $BASES; do
+  docker image inspect "$i" >/dev/null 2>&1 || { echo "$i is not on this host: agents/build.sh --core-only first" >&2; exit 2; }
+done
+IDS=$(for i in $BASES; do docker image inspect --format "$i {{.Id}}" "$i"; done)
+ID=$(printf '%s\n' "$IDS" | sha256sum | cut -c1-12)
+NAME=${1:-session-builder-$ID}; VOL=data/fc/golden/$NAME
+golden_bake_ready "$VOL"
+IMG=autonomy-fc-builder:$ID
+docker build -q -t "$IMG" --build-arg BASE_IMAGE=autonomy-session-platform --target builder "$FCDIR/guest" >/dev/null
+lap "builder image built"
+fill() {
+  printf 'AUTONOMY_SESSION_IMAGE=autonomy-session\n' > "$1/etc/autonomy-fc/images.env"
+  mkdir -p "$1/var/lib/autonomy-fc"
+  docker save -o "$1/var/lib/autonomy-fc/images.tar" $BASES
+  printf '%s\n' "$IDS" > "$1/etc/autonomy-golden-image"
+  touch "$1/etc/autonomy-fc/bake"
+}
+# Room for the three base images, their saved tar, and the builds made on it.
+golden_bake "$VOL" "$IMG" fill 64G
+docker rmi "$IMG" >/dev/null
+echo "golden: $VOL@base, the session builder for:"; printf '  %s\n' "$IDS"

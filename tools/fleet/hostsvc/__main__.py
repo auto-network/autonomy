@@ -5,6 +5,8 @@
                                          [--vcpu N] [--mem-mib M] [--session-gib G] [--scratch-gib G]
     python3 -m tools.fleet.hostsvc stop --session S
     python3 -m tools.fleet.hostsvc list
+    python3 -m tools.fleet.hostsvc golden --image-ref REF [--name N] [--builder B] < recipe
+                                         build a workspace's session golden inside a builder VM
 
 start/stop/list print one JSON object; a refusal prints {"ok": false, "refusal", "detail"}
 and exits 1. The session API (work breakdown C1) calls the same Lifecycle.
@@ -57,6 +59,10 @@ def main(argv=None) -> int:
     t = sub.add_parser("stop")
     t.add_argument("--session", required=True)
     sub.add_parser("list")
+    g = sub.add_parser("golden", help="build a workspace's session golden in a VM; the recipe on stdin")
+    g.add_argument("--image-ref", required=True, help="the workspace's image reference, e.g. autonomy/autonomy-developer")
+    g.add_argument("--name", help="the golden's name (default: the reference's last path component)")
+    g.add_argument("--builder", help="the session builder golden (default: the newest)")
     a = p.parse_args(argv)
     life = Lifecycle()
     try:
@@ -71,6 +77,18 @@ def main(argv=None) -> int:
             _print({"ok": True, **life.stop(a.session)})
         elif a.cmd == "list":
             _print({"ok": True, "vms": life.status()})
+        elif a.cmd == "golden":
+            from tools.fleet.hostsvc import golden_build
+            recipe = sys.stdin.buffer.read()
+            try:
+                _print({"ok": True, **golden_build.build(
+                    life, recipe, a.image_ref, name=a.name, builder=a.builder,
+                    say=lambda m: print(f"hostsvc: {m}", file=sys.stderr, flush=True))})
+            except golden_build.BuildFailed as e:
+                if e.log_tail:
+                    print(f"hostsvc: the build's last lines:\n{e.log_tail}", file=sys.stderr, flush=True)
+                _print({"ok": False, "refusal": "golden-build-failed", "detail": e.detail})
+                return 1
     except HostError as e:
         _print({"ok": False, "refusal": e.code, "detail": e.detail})
         return 1
