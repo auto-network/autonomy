@@ -14,7 +14,7 @@ const review = {title: 'Invite a host', requester_label: 'auto-1120-031500 · Ho
   org: 'ember', org_name: 'Ember Network', role: 'host', label: 'SJC-3',
   expiry_days: 7, org_uuid: 'org-uuid-1', genesis_id: '11'.repeat(32), invitee_pub: HOST_PUB};
 const item = (actions = ['granted', 'declined'], extra = {}) => ({id: 'C', actions, safeReview: {...review, ...extra}});
-let dom, order, ceremony, roles;
+let dom, order, ceremony, roles, members, result;
 const q = s => document.querySelector('[data-testid=approval-dialog]')?.shadowRoot.querySelector(s);
 const tick = () => new Promise(r => setTimeout(r, 10));
 async function until(fn) { for (let n = 0; n < 250 && !fn(); n++) await tick(); assert.ok(fn(), q('#error')?.textContent); }
@@ -26,15 +26,17 @@ test.beforeEach(() => {
   window.Element.prototype.getAnimations = () => []; window.Element.prototype.animate = () => ({cancel() {}});
   order = [];
   roles = [];
+  members = [];
+  result = null;
   global.fetch = async (url, options) => {
     const reply = body => ({ok: true, status: 200, json: async () => body});
-    if (String(url) === '/api/orgs/ember/membership') return reply({role_defs: roles});
+    if (String(url) === '/api/orgs/ember/membership') return reply({role_defs: roles, members});
     if (String(url).startsWith('/api/session/')) return reply({project: 'autonomy-developer', session_id: 'auto-1120-031500'});
     if (options?.method === 'POST') {
       const b = JSON.parse(options.body); order.push('decision:' + b.outcome);
       return reply({resolution: {outcome: b.outcome}});
     }
-    return reply({review: {application_result: null}});
+    return reply({review: {application_result: result}});
   };
   ceremony = {
     mintOrgInvite: async () => { throw new Error('the shared invite mints, not the dialog'); },
@@ -125,4 +127,25 @@ test('a decline records the decline and mints nothing', async () => {
   q('#secondary').click(); q('#primary').click();
   await until(() => q('#result-title').textContent === 'Request declined');
   assert.deepEqual(order, ['decision:declined']);
+});
+
+// auto-f7brg, live 2026-11-20 17:30: two SJC-3 approvals from the day before
+// were never recorded granted, popped again after SJC-3 had joined, and were
+// approved; the dialog minted a second, unusable invitation for each.
+test('an approval reopened after its host has joined says so, mints nothing, and can be declined', async () => {
+  result = {state: 'joined'};
+  await openOrgInviteCentralApproval(item(), {ceremony});
+  assert.equal(q('#primary').disabled, true);
+  assert.match(q('#review-unavailable').textContent, /Already a host here/);
+  q('#secondary').click(); q('#primary').click();
+  await until(() => q('#result-title').textContent === 'Request declined');
+  assert.deepEqual(order, ['decision:declined'], 'nothing is minted');
+});
+
+test('a host that joins while the review is open is not invited again', async () => {
+  await openOrgInviteCentralApproval(item(), {ceremony});
+  members = [{persona: HOST_PUB, current_key: HOST_PUB}];   // joined meanwhile
+  q('#primary').click();
+  await until(() => /Already a host here/.test(q('#result-copy')?.textContent || ''));
+  assert.deepEqual(order, ['openRoot'], 'no mint, no publish, no decision');
 });

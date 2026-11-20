@@ -72,6 +72,8 @@ _HEX64 = re.compile(r"^[0-9a-f]{64}$")
 #: Operator-facing states (review.application_result.state).
 AWAITING = "awaiting"
 PUBLISHED = "published"
+#: Undecided, and the host's key is already a member: nothing to invite.
+JOINED = "joined"
 
 
 def _org_facts(slug: str) -> dict:
@@ -104,8 +106,10 @@ def _org_facts(slug: str) -> dict:
     with LedgerStore(path) as store:
         genesis = store.get(store.ledger.genesis_id)
         state = store.fold(now=int(time.time() * 1000))
+        member_keys = set(state.members) | {m.current_key for m in state.members.values()}
         return {"org_uuid": genesis.payload["org"], "registry_org_uuid": registry_org_uuid,
-                "genesis_id": genesis.event_id, "roles": set(state.role_defs)}
+                "genesis_id": genesis.event_id, "roles": set(state.role_defs),
+                "member_keys": member_keys}
 
 
 def _org_name(slug: str) -> str:
@@ -139,6 +143,12 @@ def build_request_planner(*, org_facts: Callable[[str], dict] = _org_facts):
                 "invitee_pub must be the host's persona public key in that organization "
                 "(64 lowercase hex, `hostsvc identity --org`)")
         facts = org_facts(slug)
+        # A key that is already a member has joined: a second invitation
+        # could admit no one and would only show as open (auto-f7brg).
+        if invitee in facts.get("member_keys", ()):
+            raise ApprovalRequestRefused(
+                f"that host is already a member of {slug!r} (already a host here); "
+                "there is nothing to invite")
         # An organization with no host role gets it defined in the same
         # ceremony, from the one fixed definition (ceremony/org-role.js
         # HOST_ROLE_DEFINITION), before the invitation is minted.
@@ -200,21 +210,39 @@ def inbox_text(status: ApprovalStatus) -> tuple[str, str | None]:
 
 
 def _invites_for(slug: str, invitee_pub: str, role: str, since_ms: int) -> list[str]:
-    """Live invitations in *slug*'s ledger to *role* bound to *invitee_pub*,
-    minted at or after *since_ms*, newest first."""
+    """Invitations in *slug*'s ledger to *role* bound to *invitee_pub*,
+    minted at or after *since_ms*, still live or claimed, oldest first.
+
+    Oldest first, and claimed counts: the answer is the invitation this
+    approval minted, and it stays that one after the host joins through it.
+    A later mint for the same key (a stray re-approval) never replaces it
+    (auto-f7brg: the results of both SJC-3 approvals moved to a second,
+    unusable invitation)."""
     from tools.network.ledger import LedgerStore, org_ledger_db_path
-    from tools.network.ledger.fold import INVITE_LIVE
+    from tools.network.ledger.fold import INVITE_CLAIMED, INVITE_LIVE
 
     path = org_ledger_db_path(slug)
     if not path.exists():
         return []
     with LedgerStore(path) as store:
-        live = store.fold(now=int(time.time() * 1000)).invites
+        statuses = store.fold(now=int(time.time() * 1000)).invites
         found = [(event.hlc.ts, event.event_id) for event in store.events()
                  if event.type == "invite" and event.payload.get("invite_pub") == invitee_pub
                  and event.payload.get("granted_role") == role and event.hlc.ts >= since_ms
-                 and live.get(event.event_id) == INVITE_LIVE]
-    return [event_id for _ts, event_id in sorted(found, reverse=True)]
+                 and statuses.get(event.event_id) in (INVITE_LIVE, INVITE_CLAIMED)]
+    return [event_id for _ts, event_id in sorted(found)]
+
+
+def _is_member(slug: str, key: str) -> bool:
+    """Whether *key* is a member of *slug* now (its persona or current key)."""
+    from tools.network.ledger import LedgerStore, org_ledger_db_path
+
+    path = org_ledger_db_path(slug)
+    if not path.exists():
+        return False
+    with LedgerStore(path) as store:
+        members = store.fold(now=int(time.time() * 1000)).members
+    return key in members or any(m.current_key == key for m in members.values())
 
 
 def _join_links(slug: str) -> dict:
@@ -232,11 +260,13 @@ class OrgInviteDesk:
     def __init__(self, *, approvals: Any = None,
                  invites_for: Callable[..., list] = _invites_for,
                  join_links: Callable[[str], dict] = _join_links,
-                 registry_org: Callable[[str], str | None] | None = None) -> None:
+                 registry_org: Callable[[str], str | None] | None = None,
+                 is_member: Callable[[str, str], bool] = _is_member) -> None:
         self.approvals = approvals
         self._invites_for = invites_for
         self._join_links = join_links
         self._registry_org = registry_org
+        self._is_member = is_member
 
     def invitation(self, status: ApprovalStatus) -> dict | None:
         """``{invite_id, invitation}`` once the granted invitation is minted
@@ -276,7 +306,14 @@ class OrgInviteDesk:
 
     def operator_result(self, status: ApprovalStatus) -> dict | None:
         resolution = status.resolution
-        if resolution is None or resolution.payload.get("outcome") != "granted":
+        if resolution is None:
+            # Still undecided, but the host has joined since it was asked
+            # (through another approval): the dialog must not mint again.
+            request = status.request.payload.get("request") or {}
+            if self._is_member(request.get("slug"), request.get("invitee_pub")):
+                return {"state": JOINED}
+            return None
+        if resolution.payload.get("outcome") != "granted":
             return None
         return {"state": PUBLISHED if self.invitation(status) is not None else AWAITING}
 
@@ -308,7 +345,7 @@ def build_http_adapter(desk: OrgInviteDesk) -> ApprovalHttpKindAdapter:
 
 
 __all__ = [
-    "APPLICATION_SCOPE", "AWAITING", "CONSUMER_ID", "EXPIRY_DAYS", "HOST_ROLE", "KIND",
+    "APPLICATION_SCOPE", "AWAITING", "CONSUMER_ID", "EXPIRY_DAYS", "HOST_ROLE", "JOINED", "KIND",
     "OrgInviteDesk", "PUBLISHED", "RENDERER_ID", "build_approval_runtime",
     "build_http_adapter", "inbox_text",
 ]

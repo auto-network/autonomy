@@ -56,7 +56,8 @@ BARE_REGISTRY_UUID = "00000000-0000-4000-8000-000000000a11"
 #: A third organization, founded here but never registered on auto.network.
 LOOSE = "loose"
 LOOSE_UUID = "019c0000-0000-7000-8000-000000000a12"
-HOST_PUB = KeyPair.generate().public_hex
+HOST = KeyPair.generate()
+HOST_PUB = HOST.public_hex
 SESSION = api_auth.ApiPrincipal(api_auth.ApiPrincipalKind.LOCAL_SESSION, subject="auto-1")
 #: An agent session scoped to ORG.
 ORG_SESSION = api_auth.ApiPrincipal(api_auth.ApiPrincipalKind.ORG_SESSION, subject="auto-2", org=ORG)
@@ -144,9 +145,17 @@ def env(tmp_path, monkeypatch):
             "issued_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         }, org=ORG)
 
+    def join(invite_ref):
+        """The host's own claim of *invite_ref*, signed by its persona key."""
+        with LedgerStore(org_ledger_db_path(ORG)) as store:
+            clock.ts = max(clock.ts, int(time.time() * 1000)) + 1
+            return store.append(make_event(HOST, {
+                "type": "member.claim", "invite_ref": invite_ref, "persona_pub": HOST_PUB,
+                "profile": {}, "approvals": []}, sorted(store.heads()), HLC(clock.ts)))
+
     with TestClient(app) as client:
         yield SimpleNamespace(client=client, approvals=approvals, invite=invite, publish=publish,
-                              principal=principal)
+                              principal=principal, join=join, desk=desk)
     GraphDB.close_all_pooled()
 
 
@@ -280,3 +289,46 @@ def test_a_request_filed_before_the_binding_uuid_was_frozen_reads_it_from_the_bi
     env.publish(env.invite())
     code = decode_invitation(_result(env, approval)["execution"]["invitation"])
     assert code.org == ORG_REGISTRY_UUID
+
+
+def test_a_key_that_is_already_a_member_is_not_invited_again(env):
+    """auto-f7brg: a second invitation to a host that had already joined
+    folded live, and Membership listed it as open. A request for a key that
+    is a member is refused; a new host's key is queued."""
+    with LedgerStore(org_ledger_db_path(ORG)) as store:
+        member = next(iter(store.fold(now=int(time.time() * 1000)).members))
+    refused = _queue(env, invitee_pub=member)
+    assert refused.status_code != 200 and "already a member" in refused.text, refused.text
+    assert _queue(env).status_code == 200
+
+
+def test_the_answer_stays_the_invitation_the_host_joined_through(env):
+    """auto-f7brg, live: both SJC-3 approvals' results moved to a second
+    invitation minted after SJC-3 had joined. The read-back took only live
+    invitations, newest first: the claimed one dropped out and the stray one
+    took its place. The answer is the approval's own invitation, and it stays
+    that one after the host joins and after any later mint for the same key."""
+    approval = _queue(env).json()["id"]
+    _grant(env, approval)
+    first = env.invite()
+    env.publish(first)
+    env.join(first)
+    with LedgerStore(org_ledger_db_path(ORG)) as store:
+        assert HOST_PUB in store.fold(now=int(time.time() * 1000)).members
+    assert _result(env, approval)["execution"]["invite_id"] == first
+    env.publish(env.invite(), grant="5e" * 16)                 # a stray second mint
+    assert _result(env, approval)["execution"]["invite_id"] == first
+
+
+def test_an_undecided_approval_whose_host_has_joined_reads_joined(env):
+    """auto-f7brg: an approval left undecided pops again after its host
+    joined through another one. Its operator result says the host has
+    joined, so the dialog mints nothing. An undecided one whose host has
+    not joined reads nothing."""
+    waiting, reopened = _queue(env).json()["id"], _queue(env).json()["id"]
+    assert env.desk.operator_result(env.approvals.status(reopened)) is None
+    _grant(env, waiting)
+    invite_id = env.invite()
+    env.publish(invite_id)
+    env.join(invite_id)
+    assert env.desk.operator_result(env.approvals.status(reopened)) == {"state": "joined"}

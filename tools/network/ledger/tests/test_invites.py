@@ -55,6 +55,25 @@ class TestLifecycle:
         assert state.invites[invite] == INVITE_CLAIMED
         assert state.holds(persona.public_hex, "link:publish")
 
+    def test_a_second_invite_to_a_key_that_has_joined_is_not_open(self):
+        """auto-f7brg (found live): an operator approval that timed out was
+        raised again, minting a second invitation bound to the same host
+        key. The host joined through the first, and the second folded
+        'live' for good. Membership listed it as an open invitation, so the
+        operator concluded the host had not accepted. It can admit no one:
+        members_at keeps one membership per key. It folds 'claimed'. A
+        second key-bound invite to a key that has NOT joined stays live."""
+        sim, sponsor = org_with_member_role()
+        persona, other = KeyPair.generate(), KeyPair.generate()
+        first = sim.invite(sponsor, "member", invite_key=persona)
+        second = sim.invite(sponsor, "member", invite_key=persona)
+        unjoined = sim.invite(sponsor, "member", invite_key=other)
+        sim.claim(first, persona, persona)
+        state = fold(sim.ledger)
+        assert persona.public_hex in state.members
+        assert (state.invites[first], state.invites[second], state.invites[unjoined]) == (
+            INVITE_CLAIMED, INVITE_CLAIMED, INVITE_LIVE)
+
     def test_token_invite_flow(self):
         """Bearer safety (auto-g6q9d, register B6): a token-bound claim
         never self-completes — the old immediate-admit behavior of this

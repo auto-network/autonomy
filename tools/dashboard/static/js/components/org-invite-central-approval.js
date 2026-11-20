@@ -23,16 +23,30 @@ async function readJson(url, init) {
   return data;
 }
 
+function membership(org) {
+  return readJson('/api/orgs/' + encodeURIComponent(org) + '/membership');
+}
+
 /* Whether the organization defines the Host role now (the Membership
  * view's role_defs, read from its fold). */
-async function hostRoleExists(org) {
-  const view = await readJson('/api/orgs/' + encodeURIComponent(org) + '/membership');
+function hostRoleExists(view) {
   return (view.role_defs || []).some(role => role && role.name === 'host');
 }
+
+/* Whether *key* is a member now: it has joined, so there is nothing to
+ * invite (auto-f7brg). */
+function alreadyMember(view, key) {
+  return (view.members || []).some(member => member && (member.persona === key || member.current_key === key));
+}
+
+const ALREADY_A_HOST = 'Already a host here.';
 
 /* What the review says for the request's state; '' means it can proceed. */
 export function orgInviteReviewState(result, actions, resolution) {
   if (result?.state === 'published') return {state: 'published', unavailable: 'Invited.'};
+  // Undecided, but the host joined since (through another approval): never
+  // mint again; Decline clears it.
+  if (result?.state === 'joined') return {state: 'joined', unavailable: ALREADY_A_HOST};
   // Granted, the invitation not published yet (one that failed after the
   // Grant): Authorize runs the invite again.
   if (result?.state === 'awaiting') return {state: 'awaiting', unavailable: ''};
@@ -97,13 +111,16 @@ export async function openOrgInviteCentralApproval(item, {onResolved = () => {},
       if (!opened) throw new Error('Approval cancelled.');
       try {
         options.onAuthenticated?.();
+        // Read again now: the host may have joined while this was open.
+        const view = await membership(review.org);
+        if (alreadyMember(view, review.invitee_pub)) throw new Error(ALREADY_A_HOST);
         // An organization without the Host role gets it first, from the one
         // fixed definition, signed with its root opened by the same unlock.
         // The request was filed earlier and never expires, so whether the
         // role exists is read again NOW, and the definition is pinned to
         // version 1: one defined (or edited) since is left untouched, and a
         // race fails rather than overwrites.
-        if (review.define_host_role && !(await hostRoleExists(review.org))) {
+        if (review.define_host_role && !hostRoleExists(view)) {
           await defineRole({fetchImpl: (route, init) => fetch(route, init), org: review.org,
             personalRootSeed: opened.seed, name: hostRole.name, scopeSet: [...hostRole.scopeSet],
             claimRequires: hostRole.claimRequires, contentGranting: hostRole.contentGranting,
@@ -134,7 +151,7 @@ export async function openOrgInviteCentralApproval(item, {onResolved = () => {},
       onResolved();
       return {approved: true, execution: {ok: true}};
     },
-    decline: view.state === 'pending' && (item.actions || []).includes('declined')
+    decline: (view.state === 'pending' || view.state === 'joined') && (item.actions || []).includes('declined')
       ? async () => { await decide('declined'); onResolved(); } : null,
     result: {working: 'Publishing the invitation…', success: 'Host invited', copy: '',
       fact: {name: '', byline: '', href: requester.href, linkLabel: 'View requesting session'}},

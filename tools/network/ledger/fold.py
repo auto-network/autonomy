@@ -1888,6 +1888,8 @@ class _Folder:
         used_by_invite: Dict[str, int] = {}
         for rec in members.values():
             used_by_invite[rec[1].id] = used_by_invite.get(rec[1].id, 0) + 1
+        # Every key that is a member now: its persona key and its current key.
+        member_keys = set(members) | {rec[2] for rec in members.values()}
         statuses: Dict[str, str] = {}
         for iid, invite in self.invites.items():
             if iid not in ctx or not self.valid[iid]:
@@ -1899,6 +1901,15 @@ class _Folder:
                 statuses[iid] = (
                     INVITE_CLAIMED if invite.max_uses == 1 else INVITE_EXHAUSTED
                 )
+                continue
+            # A key-bound invite whose key is already a member is spent, even
+            # if this invite was not the one claimed: members_at admits one
+            # membership per key, so a claim through it could admit no one.
+            # The bound key has joined, so the invitation is no longer open
+            # (auto-f7brg: a second invitation to a host that had already
+            # joined showed as live on Membership's Invitations).
+            if invite.invite_pub is not None and invite.invite_pub in member_keys:
+                statuses[iid] = INVITE_CLAIMED
                 continue
             directly_revoked = any(
                 r.target_event == iid
