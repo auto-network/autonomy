@@ -482,13 +482,10 @@ class SessionService:
             self.abandon(launch)
             return 400, {"refusal": BUNDLE_MISMATCH, "error": "the bundle is not the one named"}
         existing = self.session(name) or {}
-        if existing.get("stopped") or (
-                launch.get("allocation") and existing.get("phase") == "allocated"
-                and existing.get("allocation") != launch["allocation"]) or (
-                launch.get("allocation") and not existing):
-            # Stopped (or reallocated) while this bundle arrived: no VM for it
-            # (auto-q3p11: SJC-4 built one for a killed session and overwrote
-            # its STOPPED record).
+        if existing.get("stopped"):
+            # Stopped while this bundle arrived: no VM for it (auto-q3p11:
+            # SJC-4 built one for a killed session and overwrote its STOPPED
+            # record).
             _unlink(upload)
             return 409, {"refusal": SESSION_STOPPED,
                          "error": f"{name} was stopped while its bundle arrived"}

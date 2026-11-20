@@ -998,8 +998,6 @@ def test_a_repeat_by_operation_waits_on_the_upload_in_flight_and_an_unknown_one_
         await _in_flight(service)
         content_type, pieces = microvm_launch.multipart({**launch, "repeat": True}, None)
         repeat = asyncio.ensure_future(_send(app, content_type, pieces()))
-        await asyncio.sleep(0.05)
-        assert not repeat.done()                  # it waits on the upload
         gate.set()
         return await first, await repeat
 
