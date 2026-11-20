@@ -27,7 +27,8 @@ class _Channel:
     machine_pub = "my-serving-key"
 
     def is_member(self, persona):
-        return {"member": True, "host": True, "member-2": True, "host-2": True}.get(persona)
+        return {"member": True, "host": True, "member-2": True, "host-2": True,
+                "member-3": True, "host-3": True}.get(persona)
 
     def admitted_addresses(self):
         return {}
@@ -46,7 +47,8 @@ def _offered(pairs):
 def test_a_host_is_never_a_sync_peer_a_member_is(monkeypatch):
     monkeypatch.setattr(reach, "co_member_addresses",
                         _offered([("m2", "member-2"), ("h2", "host-2")]))
-    monkeypatch.setattr(reach, "seeded_co_member_addresses", _offered([]))
+    monkeypatch.setattr(reach, "seeded_co_member_addresses",
+                        _offered([("m3", "member-3"), ("h3", "host-3")]))
     scheduler = fss.FleetSyncScheduler.__new__(fss.FleetSyncScheduler)
     scheduler.config = SimpleNamespace(
         org_peer_addresses=None,
@@ -60,4 +62,6 @@ def test_a_host_is_never_a_sync_peer_a_member_is(monkeypatch):
         {"persona_pub": "not-yet-known", "machine": "u1"},
     ]}
     candidates = scheduler._org_peer_candidates({"acme": _Channel()})
-    assert sorted(candidates["acme"]) == ["m1", "m2", "u1"]
+    # One member and one host from each source: rows (m2/h2), the install
+    # seed (m3/h3), the relay's slots (m1/h1); u1's membership is unknown.
+    assert sorted(candidates["acme"]) == ["m1", "m2", "m3", "u1"]
