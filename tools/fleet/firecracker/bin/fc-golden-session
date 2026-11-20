@@ -7,7 +7,8 @@
 #
 # The root filesystem is the image plus guest/Dockerfile's session target (the
 # shared guest stage, fc-init-session as /sbin/fc-init, no identity), written
-# by lib/golden.sh. A golden is rebuilt whenever its workspace image changes:
+# by lib/golden.sh, with the workspace image's user, working directory and
+# environment recorded in /etc/autonomy-fc/session-user.json for the agent. A golden is rebuilt whenever its workspace image changes:
 # the image id is recorded as the zvol's autonomy:image-id (and in
 # /etc/autonomy-golden-image), and a golden whose recorded id differs from the
 # image's is replaced when no VM is cloned from it.
@@ -35,6 +36,13 @@ fill() {
   # docker export leaves the container's own /etc/hosts and /etc/resolv.conf.
   printf '127.0.0.1 localhost\n::1 localhost\n' > "$1/etc/hosts"; : > "$1/etc/resolv.conf"; : > "$1/etc/hostname"
   echo "$IMG $ID" > "$1/etc/autonomy-golden-image"
+  # The workspace image's user, working directory and environment, which docker
+  # export drops: the guest agent runs setup and the harness with them (§10.3).
+  mkdir -p "$1/etc/autonomy-fc"
+  docker image inspect --format '{{json .Config}}' "$IMG" | python3 -c 'import json, sys
+c = json.load(sys.stdin)
+json.dump({"user": c.get("User") or "root", "working_dir": c.get("WorkingDir") or "",
+           "env": c.get("Env") or []}, sys.stdout, indent=1)' > "$1/etc/autonomy-fc/session-user.json"
   echo "root filesystem: $(du -sh "$1" | cut -f1)"
 }
 golden_rootfs "$VOL" 32G "$G" fill

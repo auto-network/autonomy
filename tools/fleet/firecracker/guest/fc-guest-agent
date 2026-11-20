@@ -36,8 +36,10 @@ import fcntl
 import hashlib
 import importlib
 import json
+import grp
 import os
 import pty
+import pwd
 import re
 import secrets as _secrets
 import select
@@ -111,6 +113,9 @@ RAMFS_MAGIC = 0x858458F6
 SESSION_SECRET_UID = 1000
 # The launch bundle's member names are in-guest paths relative to this root.
 BUNDLE_ROOT = ENV.get("FC_BUNDLE_ROOT", "/")
+#: The workspace image's user, working directory and environment, recorded by
+#: fc-golden-session from the image's config (docker export drops them).
+SESSION_USER_FILE = ENV.get("FC_SESSION_USER_FILE", "/etc/autonomy-fc/session-user.json")
 
 
 class Refusal(Exception):
@@ -299,8 +304,53 @@ def _int(v, what, lo, hi):
     return v
 
 
+def _parents(path, root):
+    """The directories between *root* (exclusive) and *path* (exclusive)."""
+    out, d, root = [], os.path.dirname(path), os.path.normpath(root)
+    while os.path.normpath(d) != root and d not in ("/", ""):
+        out.append(d)
+        d = os.path.dirname(d)
+    return out
+
+
+class SessionUser:
+    """Who setup.run, harness.start (tmux) and term.attach run as: the
+    workspace image's user with the image's environment, as in a container
+    (design §10.3, R-AGENT). Without a recorded file (a node golden), the
+    agent's own user and environment."""
+
+    def __init__(self, path=SESSION_USER_FILE):
+        try:
+            with open(path) as f:
+                rec = json.load(f)
+        except FileNotFoundError:
+            self.recorded = False
+            self.uid, self.gid, self.groups = os.getuid(), os.getgid(), None
+            self.env, self.working_dir = dict(os.environ), None
+            return
+        self.recorded = True
+        name, _, group = str(rec.get("user") or "root").partition(":")
+        pw = pwd.getpwuid(int(name)) if name.isdigit() else pwd.getpwnam(name)
+        self.uid = pw.pw_uid
+        self.gid = (int(group) if group.isdigit() else grp.getgrnam(group).gr_gid) if group else pw.pw_gid
+        self.groups = os.getgrouplist(pw.pw_name, self.gid)
+        env = dict(e.split("=", 1) for e in rec.get("env") or [] if "=" in e)
+        env.update(HOME=pw.pw_dir, USER=pw.pw_name, LOGNAME=pw.pw_name, SHELL=pw.pw_shell or "/bin/sh")
+        self.env, self.working_dir = env, rec.get("working_dir") or None
+
+    def popen_kw(self, env=None):
+        """subprocess keyword arguments that run as this user."""
+        kw = {"env": {**self.env, **(env or {})}}
+        if (self.uid, self.gid) != (os.getuid(), os.getgid()):
+            kw.update(user=self.uid, group=self.gid)
+        if self.groups is not None and os.geteuid() == 0:
+            kw["extra_groups"] = self.groups
+        return kw
+
+
 class Agent:
     def __init__(self):
+        self.user = SessionUser()
         self.boot_id = uuid.uuid4().hex
         # The boot key: generated here, held only in this process's memory.
         self.seal_priv, self.guest_pub = sealing.derive_encapsulation_keypair(
@@ -396,7 +446,7 @@ class Agent:
 
     def tmux(self, *args, input=None, check=True):
         p = subprocess.run(["tmux", "-S", TMUX_SOCKET, *args], input=input,
-                           capture_output=True)
+                           capture_output=True, **self.user.popen_kw())
         if check and p.returncode != 0:
             raise Refusal("tmux-failed", f"tmux {args[0]}: rc={p.returncode} "
                           f"{p.stderr.decode(errors='replace').strip()}")
@@ -416,8 +466,10 @@ class Agent:
             if self.harness_running:
                 raise Refusal("harness-running", "the harness is already running")
             os.makedirs(os.path.dirname(TMUX_SOCKET), mode=0o700, exist_ok=True)
+            os.chown(os.path.dirname(TMUX_SOCKET), self.user.uid, self.user.gid)  # the user's tmux server
             envargs = [a for k, v in env.items() for a in ("-e", f"{k}={v}")]
             # remain-on-exit keeps the dead pane so its exit status is readable.
+            cwd = cwd or self.user.working_dir
             cwdargs = ["-c", cwd] if cwd else []
             self.tmux("new-session", "-d", "-s", TMUX_SESSION, "-x", "120", "-y", "40",
                       *cwdargs, *envargs, "--", *argv, ";",
@@ -513,10 +565,18 @@ class Agent:
             try:
                 with tarfile.open(fileobj=f, mode="r:") as tar:
                     names = tar.getnames()
+                    paths = [os.path.join(BUNDLE_ROOT, n.lstrip("/")) for n in names]
+                    # Directories the extraction will create along the way.
+                    made = {d for p in paths for d in _parents(p, BUNDLE_ROOT) if not os.path.lexists(d)}
                     # The "tar" filter: no device files, no setuid bits, leading
-                    # "/" stripped; ownership kept so the harness user owns its
-                    # files, as when the launcher writes them today.
+                    # "/" stripped.
                     tar.extractall(BUNDLE_ROOT, filter="tar", numeric_owner=True)
+                # The session user owns what the bundle brought, as a container's
+                # user reads its mounts. Without a recorded user (a node golden)
+                # the tar's own ownership stands.
+                if self.user.recorded:
+                    for p in sorted(made) + paths:
+                        os.lchown(p, self.user.uid, self.user.gid)
             except (tarfile.TarError, OSError) as e:
                 raise Refusal("bundle-invalid", str(e))
         cloned = self._clone_repos()
@@ -608,8 +668,8 @@ class Agent:
             try:
                 proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=log,
                                         stderr=subprocess.STDOUT,
-                                        env={**os.environ, **env}, cwd=cwd,
-                                        start_new_session=True)
+                                        cwd=cwd or self.user.working_dir,
+                                        start_new_session=True, **self.user.popen_kw(env))
             except OSError as e:
                 log.close()
                 raise Refusal("setup-failed", str(e))
@@ -720,8 +780,8 @@ class Agent:
             argv.append("-r")
         proc = subprocess.Popen(
             argv, stdin=slave, stdout=slave, stderr=slave, close_fds=True,
-            env={**os.environ, "TERM": "xterm-256color"},
-            preexec_fn=lambda: (os.setsid(), fcntl.ioctl(0, termios.TIOCSCTTY, 0)))
+            preexec_fn=lambda: (os.setsid(), fcntl.ioctl(0, termios.TIOCSCTTY, 0)),
+            **self.user.popen_kw({"TERM": "xterm-256color"}))
         os.close(slave)
         conn.send(reply_ok(rid, {"rows": rows, "cols": cols}, end=False))
 

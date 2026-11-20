@@ -16,6 +16,8 @@ import io
 import tarfile
 import json
 import os
+import pwd
+import tempfile
 import shutil
 import socket
 import stat
@@ -72,7 +74,8 @@ def free_port():
 class Guest:
     """One running agent, with a control connection already open."""
 
-    def __init__(self, tmp: Path, *, wrap_tmux_log: Path | None = None):
+    def __init__(self, tmp: Path, *, wrap_tmux_log: Path | None = None,
+                 session_user: dict | None = None, tmux_dir: Path | None = None):
         self.tmp = tmp
         self.vsock = tmp / "vsock"
         self.vsock.mkdir()
@@ -91,7 +94,7 @@ class Guest:
         env = {
             **os.environ,
             "FC_GUEST_VSOCK_DIR": str(self.vsock),
-            "FC_TMUX_SOCKET": str(tmp / "tmux" / "tmux.sock"),
+            "FC_TMUX_SOCKET": str((tmux_dir or tmp / "tmux") / "tmux.sock"),
             "FC_OUTPUT_DIR": str(self.output),
             "FC_TRANSCRIPT_ROOT": str(self.transcripts),
             "FC_TRANSCRIPT_ROOT_CODEX": str(self.codex),
@@ -105,6 +108,9 @@ class Guest:
             "FC_HEARTBEAT_S": "0.3",
             "FC_BUNDLE_ROOT": str(tmp / "root"),
         }
+        if session_user is not None:
+            (tmp / "session-user.json").write_text(json.dumps(session_user))
+        env["FC_SESSION_USER_FILE"] = str(tmp / "session-user.json")   # absent: the agent's own user
         if wrap_tmux_log is not None:
             bindir = tmp / "bin"
             bindir.mkdir()
@@ -760,6 +766,63 @@ def test_the_clone_is_owned_as_the_bundles_files_are(guest, clone):
     owners = {os.lstat(os.path.join(root, n)).st_uid
               for root, dirs, files in os.walk(mount) for n in [*dirs, *files]}
     assert owners == {1234} and mount.stat().st_uid == 1234
+
+
+# ── the session user (auto-2uxol.2) ───────────────────────────────────────
+
+def _recorded_user():
+    """A non-root user when the tests run as root (a throwaway container):
+    nobody; otherwise this user, the only one a non-root agent can become."""
+    return pwd.getpwnam("nobody") if os.geteuid() == 0 else pwd.getpwuid(os.getuid())
+
+
+def test_setup_harness_and_attach_run_as_the_recorded_user_with_its_environment(tmp_path):
+    pw = _recorded_user()
+    # The user must reach the tmux socket and the working directory.
+    shared = Path(tempfile.mkdtemp(prefix="fc-agent-user-")); shared.chmod(0o755)
+    work = shared / "work"; work.mkdir(); os.chown(work, pw.pw_uid, pw.pw_gid)
+    g = Guest(tmp_path, tmux_dir=shared / "tmux", session_user={
+        "user": pw.pw_name, "working_dir": str(work),
+        "env": ["PATH=/usr/local/bin:/usr/bin:/bin", "IMAGE_VAR=from-image", "OVER=image", "HOME=/wrong"]})
+    try:
+        show = 'echo "uid=$(id -u) home=$HOME img=$IMAGE_VAR over=$OVER at=$(pwd) path=$PATH"'
+        r = g.call("setup.run", {"argv": ["sh", "-c", show], "env": {"OVER": "request"}})
+        assert r["ok"], r
+        want = (f"uid={pw.pw_uid} home={pw.pw_dir} img=from-image over=request at={work} "
+                f"path=/usr/local/bin:/usr/bin:/bin")
+        assert g.wait_event("setup.exited")["body"]["log_tail"].strip() == want
+        r = g.call("harness.start", {"argv": ["sh", "-c", show + "; exec cat"], "env": {"OVER": "request"}})
+        assert r["ok"], r
+        g.wait_screen(lambda t: want in t.replace("\n", ""))   # the line wraps at 120 columns
+        assert pwd.getpwuid(os.stat(shared / "tmux" / "tmux.sock").st_uid).pw_name == pw.pw_name
+        pane = int(r["result"]["pid"])
+        assert os.stat(f"/proc/{pane}").st_uid == pw.pw_uid
+        # The terminal attach is a tmux client of that user's server.
+        s = g.connect(5001)
+        send(s, {"v": 1, "id": "a1", "op": "term.attach", "body": {"rows": 24, "cols": 80}})
+        assert recv(s)["ok"]
+        s.close()
+    finally:
+        g.close()
+        shutil.rmtree(shared, ignore_errors=True)
+
+
+def test_bundle_files_and_the_directories_it_creates_belong_to_the_recorded_user(tmp_path):
+    pw = _recorded_user()
+    g = Guest(tmp_path, session_user={"user": pw.pw_name, "env": []})
+    try:
+        tar = _bundle([("home/agent/.claude/CLAUDE.md", b"# primer", 0o644),
+                       (".autonomy/launch.json", b"{}", 0o644)])   # members are uid 0
+        path = g.output / ".uploads" / "launch-bundle.tar"
+        assert _put(g, path, [tar])["ok"]
+        r = g.call("bundle.apply", {"path": str(path), "sha256": hashlib.sha256(tar).hexdigest()})
+        assert r["ok"], r
+        for p in ("home", "home/agent", "home/agent/.claude", "home/agent/.claude/CLAUDE.md",
+                  ".autonomy", ".autonomy/launch.json"):
+            st = os.lstat(g.root / p)
+            assert (st.st_uid, st.st_gid) == (pw.pw_uid, pw.pw_gid), p
+    finally:
+        g.close()
 
 
 def test_bundle_apply_refuses_a_non_tar(guest):
