@@ -265,39 +265,47 @@ def cmd_org_rename(args) -> None:
 
 
 def cmd_org_remove(args) -> None:
+    """Forget an organization on this node, through the dashboard's
+    DELETE /api/orgs/<slug> (auto-epr2e): only the dashboard knows whether
+    the org's sync channel is armed, so the refusal and the removal are one
+    rule there. Prints the backup and every row outside the org's file that
+    exists only for it — removed with ``--everywhere``, else left."""
+    import urllib.error
+    import urllib.parse
+
+    from .link_cmd import _api_request, _dash_base
+
+    query = urllib.parse.urlencode(
+        {k: "1" for k, on in (("force", args.force), ("everywhere", args.everywhere)) if on})
+    path = f"/api/orgs/{urllib.parse.quote(args.slug, safe='')}" + (f"?{query}" if query else "")
     try:
-        report = org_ops.remove_org(args.slug, force=bool(args.force))
-    except OrgNotFoundError as e:
-        print(f"Error: {e}", file=sys.stderr)
-        sys.exit(1)
-    except OrgReferencedError as e:
-        print(
-            f"Error: cannot remove {e.slug}: "
-            f"{len(e.references)} cross-DB reference(s)",
-            file=sys.stderr,
-        )
-        for ref in e.references:
-            print(
-                f"  {ref.org}/{ref.set_id} key={ref.key} reason={ref.reason}",
-                file=sys.stderr,
-            )
-        print("Re-run with --force to delete anyway.", file=sys.stderr)
-        sys.exit(1)
-    except OrgError as e:
-        print(f"Error: {e}", file=sys.stderr)
+        report = _api_request("DELETE", path)
+    except urllib.error.HTTPError as exc:
+        try:
+            body = json.loads(exc.read() or b"{}")
+        except ValueError:
+            body = {}
+        print(f"Error: {body.get('error') or f'HTTP {exc.code}'}", file=sys.stderr)
+        for ref in body.get("references") or []:
+            print(f"  {ref['org']}/{ref['set_id']} key={ref['key']} reason={ref['reason']}",
+                  file=sys.stderr)
+        if exc.code == 409:
+            print("Re-run with --force to delete anyway.", file=sys.stderr)
+        sys.exit(1 if exc.code in (404, 409) else 2)
+    except urllib.error.URLError as exc:
+        print(f"Error: cannot reach the dashboard at {_dash_base()}: {exc.reason}",
+              file=sys.stderr)
         sys.exit(2)
-    if report.references:
-        print(
-            f"  ✓ Removed: {report.slug}  "
-            f"({len(report.references)} reference(s) orphaned)"
-        )
-        for ref in report.references:
-            print(
-                f"    orphaned: {ref.org}/{ref.set_id} key={ref.key} "
-                f"reason={ref.reason}"
-            )
-    else:
-        print(f"  ✓ Removed: {report.slug}")
+    references = report.get("references") or []
+    print(f"  ✓ Removed: {report['slug']}"
+          + (f"  ({len(references)} reference(s) orphaned)" if references else ""))
+    for ref in references:
+        print(f"    orphaned: {ref['org']}/{ref['set_id']} key={ref['key']} "
+              f"reason={ref['reason']}")
+    print(f"    backup: {report['backup']}")
+    for row in report.get("leftovers") or []:
+        state = "removed" if row["removed"] else "left (pass --everywhere to remove)"
+        print(f"    {state}: {row['store']}/{row['set_id']} key={row['key']}")
 
 
 # ── argparse setup ──────────────────────────────────────────
@@ -370,6 +378,13 @@ def attach_org_subparser(sub) -> None:
     p_remove.add_argument("slug")
     p_remove.add_argument(
         "--force", action="store_true",
-        help="Delete even when peer-org Settings reference the slug",
+        help="Delete even when peer-org Settings reference the slug, or the "
+             "org's sync channel is armed in the dashboard",
+    )
+    p_remove.add_argument(
+        "--everywhere", action="store_true",
+        help="Also remove the org's rows outside its file (storage delegate and "
+             "its vault key, which fleet sync removes on every machine; this "
+             "machine's serving credential)",
     )
     p_remove.set_defaults(func=cmd_org_remove)

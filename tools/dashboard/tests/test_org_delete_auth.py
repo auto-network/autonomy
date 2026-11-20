@@ -37,8 +37,8 @@ def _verify_cookie(value):
 def delete_client(monkeypatch):
     calls = []
 
-    def remove_org(slug, *, force=False):
-        calls.append((slug, force))
+    def remove_org(slug, *, force=False, everywhere=False):
+        calls.append((slug, force) + (("everywhere",) if everywhere else ()))
         return SimpleNamespace(to_dict=lambda: {"deleted": slug, "force": force})
 
     monkeypatch.setattr(org_ops, "remove_org", remove_org)
@@ -128,3 +128,26 @@ def test_global_callers_preserve_organization_deletion(
     assert response.status_code == 200
     assert response.json() == {"deleted": "test-org", "force": True}
     assert calls == [("test-org", True)]
+
+
+def test_forget_refuses_while_the_orgs_channel_is_armed_unless_forced(delete_client, monkeypatch):
+    """auto-epr2e: removing an org whose sync channel this dashboard holds
+    leaves the channel running on a deleted organization. Only the dashboard
+    knows, so the refusal is here, typed; force overrides it, and
+    ``everywhere`` reaches remove_org."""
+    from tools.dashboard import org_sync_channels
+
+    client, calls = delete_client
+    monkeypatch.setattr(org_sync_channels, "armed", lambda slug: slug == "boatlore", raising=False)
+    local = {"Authorization": "Bearer local"}
+
+    refused = client.delete("/api/orgs/boatlore", headers=local)
+    assert refused.status_code == 409
+    assert refused.json()["refusal"] == "org-channel-armed"
+    assert calls == []
+
+    assert client.delete("/api/orgs/acme-peer", headers=local,
+                         params={"everywhere": "1"}).status_code == 200
+    assert client.delete("/api/orgs/boatlore", headers=local,
+                         params={"force": "1"}).status_code == 200
+    assert calls == [("acme-peer", False, "everywhere"), ("boatlore", True)]

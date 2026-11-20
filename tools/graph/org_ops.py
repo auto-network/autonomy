@@ -108,16 +108,37 @@ class CrossRef:
 
 
 @dataclass
+class Leftover:
+    """A row outside the org's own file that exists only for that org
+    (auto-epr2e): removing the file leaves it behind unless it is removed
+    too. ``store`` is the local store it lives in (``personal``, which
+    fleet sync replicates to every machine of the operator, or
+    ``machine``)."""
+    store: str
+    set_id: str
+    key: str
+    setting_id: str
+    removed: bool = False
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+@dataclass
 class RemovalReport:
     slug: str
     removed: bool
     references: list[CrossRef] = field(default_factory=list)
+    backup: str | None = None
+    leftovers: list[Leftover] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return {
             "slug": self.slug,
             "removed": self.removed,
             "references": [r.to_dict() for r in self.references],
+            "backup": self.backup,
+            "leftovers": [r.to_dict() for r in self.leftovers],
         }
 
 
@@ -1330,18 +1351,94 @@ def _seed_identity_setting(
     return sid
 
 
+def _org_identity(path: Path) -> tuple[str | None, list[str]]:
+    """(genesis id, registry org uuids) of the org whose file is *path*,
+    read from that file before it is removed."""
+    from tools.network.ledger.store import LedgerStore
+    from .schemas.network_identity import NETWORK_BINDING_SET_ID
+
+    with LedgerStore(path) as store:
+        genesis = store.ledger.genesis_id
+    conn = sqlite3.connect(str(path))
+    try:
+        rows = conn.execute(
+            "SELECT payload FROM settings WHERE set_id = ?", (NETWORK_BINDING_SET_ID,),
+        ).fetchall()
+    finally:
+        conn.close()
+    uuids = sorted({json.loads(payload).get("org_uuid") for (payload,) in rows} - {None})
+    return genesis, uuids
+
+
+def _org_leftovers(genesis: str | None, org_uuids: list[str]) -> list[Leftover]:
+    """The rows outside the org's file that exist only for it: the
+    storage-delegate index keyed by its genesis and the audited-vault key
+    that index names (personal store), and per registry org uuid this
+    machine's serve-cert row and the machine-vault serving keys
+    (``serving-key.<org_uuid>.*``)."""
+    from . import settings_ops
+    from .schemas.machine_serve_cert import MACHINE_SERVE_CERT_SET_ID
+    from .schemas.machine_vault import MACHINE_VAULT_AUDITED_SET_ID
+    from .schemas.network_identity import NETWORK_STORAGE_DELEGATE_SET_ID
+    from .schemas.vault_credential import VAULT_AUDITED_SET_ID
+
+    found: list[Leftover] = []
+    if genesis:
+        index = settings_ops.read_set_key(NETWORK_STORAGE_DELEGATE_SET_ID, genesis, org=None)
+        if index is not None:
+            found.append(Leftover("personal", NETWORK_STORAGE_DELEGATE_SET_ID, genesis, index["id"]))
+            reference = (index.get("payload") or {}).get("key_reference")
+            secret = (settings_ops.read_set_key(VAULT_AUDITED_SET_ID, reference, org=None)
+                      if reference else None)
+            if secret is not None:
+                found.append(Leftover("personal", VAULT_AUDITED_SET_ID, reference, secret["id"]))
+    for org_uuid in org_uuids:
+        cert = settings_ops.read_set_key(MACHINE_SERVE_CERT_SET_ID, org_uuid, org="machine")
+        if cert is not None:
+            found.append(Leftover("machine", MACHINE_SERVE_CERT_SET_ID, org_uuid, cert["id"]))
+        for member in settings_ops.read_set(
+            MACHINE_VAULT_AUDITED_SET_ID, org="machine", key_prefix=f"serving-key.{org_uuid}.",
+        ):
+            found.append(Leftover("machine", MACHINE_VAULT_AUDITED_SET_ID, member.key, member.id))
+    return found
+
+
+def _backup_org_db(path: Path) -> Path:
+    """A consistent copy of *path* beside it, ``<slug>.db.forgotten-<UTC>``
+    (outside the ``*.db`` glob, so it is never listed as an org)."""
+    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+    backup = path.parent / f"{path.name}.forgotten-{stamp}"
+    source = sqlite3.connect(str(path))
+    try:
+        target = sqlite3.connect(str(backup))
+        try:
+            source.backup(target)
+        finally:
+            target.close()
+    finally:
+        source.close()
+    return backup
+
+
 def remove_org(
     slug: str,
     *,
     force: bool = False,
+    everywhere: bool = False,
     root: Path | str | None = None,
 ) -> RemovalReport:
-    """Delete the org's DB file (and WAL/SHM siblings).
+    """Forget an org on this node: back its file up beside it, then delete
+    the file (and WAL/SHM siblings).
 
     Refuses with :class:`OrgReferencedError` when peer-org Settings
     reference the slug, unless ``force=True``. The exception carries the
-    list of references for the operator. Returns a :class:`RemovalReport`
-    describing what happened.
+    list of references for the operator.
+
+    The rows outside the file that exist only for this org (auto-epr2e,
+    :func:`_org_leftovers`) are reported, and removed only when
+    ``everywhere=True``: the personal-store rows replicate through fleet
+    sync, so removing them here removes them on every machine of the
+    operator. Returns a :class:`RemovalReport` describing what happened.
     """
     from .db import LOCAL_STORE_SLUGS
 
@@ -1361,11 +1458,23 @@ def remove_org(
     if refs and not force:
         raise OrgReferencedError(slug, refs)
     path = Path(org.db_path)
+    backup = _backup_org_db(path)
+    genesis, org_uuids = _org_identity(path)
+    leftovers = _org_leftovers(genesis, org_uuids)
     for suffix in ("", "-wal", "-shm"):
         sibling = path.parent / f"{path.name}{suffix}"
         if sibling.exists():
             sibling.unlink()
-    return RemovalReport(slug=slug, removed=True, references=refs)
+    if everywhere:
+        from . import settings_ops
+
+        for leftover in leftovers:
+            settings_ops.remove_setting(
+                leftover.setting_id, org=None if leftover.store == "personal" else "machine",
+            )
+            leftover.removed = True
+    return RemovalReport(slug=slug, removed=True, references=refs,
+                         backup=str(backup), leftovers=leftovers)
 
 
 def rename_org(

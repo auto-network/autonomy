@@ -277,6 +277,14 @@ def _build(slug: str, cert_dict: dict, machine_key, advertised) -> Any | None:
         return None
 
 
+def armed(slug: str) -> bool:
+    """Whether this process holds *slug*'s sync certificate over its key:
+    what :func:`provider` builds the org's channel from (auto-epr2e: Forget
+    refuses while it does)."""
+    with _lock:
+        return slug in _certs and slug in _keys
+
+
 def report() -> dict[str, dict]:
     """What this process holds per org slug, for the status surfaces
     (auto-mmwgu observability): the fleet:sync certificate's child key, the

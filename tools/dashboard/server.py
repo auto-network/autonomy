@@ -23785,16 +23785,32 @@ async def api_orgs_create(request):
 
 
 async def api_orgs_delete(request):
-    """DELETE /api/orgs/<slug>?force=1 — refuses on cross-DB references."""
+    """DELETE /api/orgs/<slug>?force=1&everywhere=1 — Forget an org on this
+    node (org_ops.remove_org: backup, then delete). Refuses on cross-DB
+    references, and while this dashboard has the org's sync channel armed
+    (auto-epr2e), unless forced. ``everywhere`` also removes the org's rows
+    outside its file, including personal-store rows fleet sync replicates."""
     auth_error = api_auth.require_global_api_authority(request)
     if auth_error is not None:
         return auth_error
 
+    from tools.dashboard import org_sync_channels
     from tools.graph import org_ops
     slug = request.path_params["slug"]
     force = request.query_params.get("force", "").lower() in ("1", "true", "yes")
+    everywhere = request.query_params.get("everywhere", "").lower() in ("1", "true", "yes")
+    if not force and org_sync_channels.armed(slug):
+        return JSONResponse(
+            {
+                "error": f"{slug}'s sync channel is armed in this dashboard; "
+                         "forgetting it now would leave the channel running on a "
+                         "deleted organization. Re-run with force to delete anyway.",
+                "refusal": "org-channel-armed",
+            },
+            status_code=409,
+        )
     try:
-        report = org_ops.remove_org(slug, force=force)
+        report = org_ops.remove_org(slug, force=force, everywhere=everywhere)
     except org_ops.OrgNotFoundError as e:
         return JSONResponse({"error": str(e)}, status_code=404)
     except org_ops.OrgReferencedError as e:
