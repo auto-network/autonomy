@@ -39,6 +39,7 @@ class Host:
         self.screen = screen
         self.keys: list[list[str]] = []
         self.sends: list[dict] = []
+        self.kills: list[str] = []
         monkeypatch.setattr(remote_api, "call_json", self._call)
 
     async def _call(self, target, method, path, body=None, **kw):
@@ -49,6 +50,9 @@ class Host:
         if (method, path) == ("POST", f"/api/session/{VM}/keys"):
             self.keys.append(body["keys"])
             return 200, {"ok": True}, {}
+        if (method, path) == ("POST", f"/api/terminal/{VM}/kill"):
+            self.kills.append(VM)
+            return 200, {"session": VM, "vm_state": "STOPPED"}, {}
         if (method, path) == ("POST", "/api/session/send"):
             self.sends.append(body)
             return 200, {"ok": True}, {}
@@ -137,6 +141,27 @@ def test_a_microvm_screen_comes_from_its_host(db, monkeypatch, no_local_tmux, da
     assert server._run_tmux_capture(VM) == "❯ \n"
 
 
+def test_a_slow_host_s_screen_is_bounded_by_the_caller_s_timeout(
+        db, monkeypatch, no_local_tmux):
+    """The pane poller asks with timeout=5 and is one loop over every
+    session: a host that does not answer is ScreenUnavailable within that
+    bound, never the peer call's own 35 s (auto-wn013 review item 3)."""
+    import time
+
+    asked = {}
+
+    async def hangs(target, method, path, body=None, *, timeout=None, **kw):
+        asked["timeout"] = timeout
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr(remote_api, "call_json", hangs)
+    started = time.monotonic()
+    with pytest.raises(ts.ScreenUnavailable, match="no answer within 0.2 s"):
+        asyncio.run(ts.capture_screen_async(VM, timeout=0.2))
+    assert time.monotonic() - started < 5
+    assert asked["timeout"] == 0.2
+
+
 # ── keys ───────────────────────────────────────────────────────────────────
 
 
@@ -220,8 +245,11 @@ def test_harness_started_enqueues_the_start_job_once_with_the_primer(db, monkeyp
                               "primer_url": "graph://abc"})]
 
 
-def test_a_full_lifecycle_queue_fails_the_launch_and_leaves_it_unstarted(db, monkeypatch):
+def test_a_full_lifecycle_queue_fails_the_launch_and_leaves_it_unstarted(
+        db, monkeypatch, dashboard_loop):
     from tools.dashboard import server
+
+    host = Host(monkeypatch)
 
     monkeypatch.setattr(server._SESSION_LIFECYCLE_WORKER, "try_enqueue", lambda job: False)
     monkeypatch.setattr(microvm_lifecycle, "_start_hook", server._enqueue_microvm_start)
@@ -232,6 +260,32 @@ def test_a_full_lifecycle_queue_fails_the_launch_and_leaves_it_unstarted(db, mon
     detail = json.loads(row["lifecycle_detail"])
     assert detail["reason"] == "session lifecycle queue is full" and detail["retryable"]
     assert VM not in microvm_lifecycle._started
+    # Home gave up on it, so its VM is stopped, as a failed container launch
+    # is torn down (auto-wn013 review item 1).
+    assert host.kills == [VM]
+
+
+def test_enqueueing_the_start_job_arms_the_pane_poller(db, monkeypatch, dashboard_loop):
+    """After a Home restart the poller's armed set is empty; the start job
+    waits for the composer only the poller reports, so the enqueue arms it
+    (auto-wn013 review item 2)."""
+    import time
+
+    from tools.dashboard import server
+    from tools.dashboard import session_monitor as sm
+
+    fresh = sm.SessionMonitor()
+    monkeypatch.setattr(server, "session_monitor", fresh)
+    monkeypatch.setattr(server._SESSION_LIFECYCLE_WORKER, "try_enqueue", lambda job: True)
+    assert VM not in fresh._screen_poll_armed
+    assert server._enqueue_microvm_start(VM, {"project": "p", "harness": "claude"})
+    deadline = time.monotonic() + 2
+    while VM not in fresh._screen_poll_armed and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert VM in fresh._screen_poll_armed
+    # Arming an armed session changes nothing.
+    fresh.arm_screen_poll(VM)
+    assert VM in fresh._screen_poll_armed
 
 
 def test_the_start_job_finishes_the_launch_through_the_host(db, monkeypatch, dashboard_loop,
@@ -248,11 +302,15 @@ def test_the_start_job_finishes_the_launch_through_the_host(db, monkeypatch, das
     assert [s["message"] for s in host.sends] == ["Read graph://plan and start."]
     assert host.sends[0]["tmux_session"] == VM
     assert dashboard_db.get_session(VM)["state"] == "ACTIVE"
+    assert host.kills == []
 
 
-def test_a_start_job_that_never_sees_the_composer_fails_with_its_phase(db, monkeypatch):
+def test_a_start_job_that_never_sees_the_composer_fails_with_its_phase(
+        db, monkeypatch, dashboard_loop):
     from tools.dashboard import server
     from tools.dashboard.session_lifecycle_worker import LifecycleJob
+
+    host = Host(monkeypatch)
 
     monkeypatch.setattr(server, "_LIFECYCLE_WAITING_READY_TIMEOUT_S", 0.2)
     server._run_microvm_session_start(
@@ -261,3 +319,24 @@ def test_a_start_job_that_never_sees_the_composer_fails_with_its_phase(db, monke
     row = dashboard_db.get_session(VM)
     assert row["state"] == "FAILED"
     assert json.loads(row["lifecycle_detail"])["failed_phase"] == "waiting_ready"
+    # FAILED first, then the VM Home gave up on is stopped (auto-wn013 item 1).
+    assert host.kills == [VM]
+
+
+def test_a_given_up_vm_whose_host_refuses_the_kill_stays_failed(
+        db, monkeypatch, dashboard_loop):
+    async def refuses(target, method, path, body=None, **kw):
+        return None, None, {"ok": False, "refusal": "peer-unreachable"}
+
+    monkeypatch.setattr(remote_api, "call_json", refuses)
+    STATE_AUTHORITY.transition(VM, "FAILED", phase="waiting_ready", cause="t")
+    assert microvm_lifecycle.stop_given_up(VM) is False
+    assert dashboard_db.get_session(VM)["state"] == "FAILED"
+
+
+def test_a_container_session_is_never_sent_a_vm_kill(db, monkeypatch):
+    dashboard_db.set_session_placement(VM, backend="container", host_machine_pub=None,
+                                       grant_id=None)
+    monkeypatch.setattr(remote_api, "call_json",
+                        lambda *a, **k: pytest.fail("no host call for a container"))
+    assert microvm_lifecycle.stop_given_up(VM) is False

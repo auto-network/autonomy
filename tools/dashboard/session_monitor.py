@@ -1506,6 +1506,13 @@ class SessionMonitor:
         )
         await self._broadcast_registry()
 
+    def arm_screen_poll(self, tmux_name: str) -> None:
+        """Have the pane poller read *tmux_name* (composer detection for its
+        launch) without entering LAUNCHING again: for a microvm session's
+        start job, whose arming at create a Home restart lost. Arming an
+        armed session changes nothing."""
+        self._screen_poll_armed.add(tmux_name)
+
     async def arm_startup_state(self, tmux_name: str, state: str) -> bool:
         """Explicit FSM entry: put a session INTO the LAUNCHING state.
 

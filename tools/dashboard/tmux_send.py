@@ -474,7 +474,7 @@ def capture_screen(target: str, *, scrollback: int = 0, join_wrapped: bool = Fal
     host = tmux_route.runtime_host(target)
     if host is not None:
         try:
-            return run_on_loop(_screen_on_host(host, target), timeout)
+            return run_on_loop(_screen_on_host(host, target, timeout), timeout)
         except ScreenUnavailable:
             raise
         except Exception as exc:
@@ -492,19 +492,30 @@ def capture_screen(target: str, *, scrollback: int = 0, join_wrapped: bool = Fal
 
 
 async def capture_screen_async(target: str, **kwargs) -> str:
-    """:func:`capture_screen` from the event loop."""
+    """:func:`capture_screen` from the event loop, within the same *timeout*
+    (5 s unless given) for a microvm session as for a local pane: the pane
+    poller is one loop over every session, so one slow host must not hold
+    it for the peer call's own 35 s bound (design §6.4)."""
     host = await asyncio.to_thread(tmux_route.runtime_host, target)
     if host is not None:
-        return await _screen_on_host(host, target)
+        return await _screen_on_host(host, target, kwargs.get("timeout", SCREEN_TIMEOUT_S))
     return await asyncio.to_thread(capture_screen, target, **kwargs)
 
 
-async def _screen_on_host(host: str, target: str) -> str:
+#: :func:`capture_screen`'s default bound, for a local pane and a VM's alike.
+SCREEN_TIMEOUT_S = 5.0
+
+
+async def _screen_on_host(host: str, target: str, timeout: float) -> str:
     from tools.dashboard import remote_api
 
     name = str(target).split(":", 1)[0]
-    status, data, record = await remote_api.call_json(
-        (remote_api.FLEET, host), "GET", f"/api/session/{name}/screen")
+    try:
+        status, data, record = await asyncio.wait_for(remote_api.call_json(
+            (remote_api.FLEET, host), "GET", f"/api/session/{name}/screen",
+            timeout=timeout), timeout)
+    except TimeoutError:
+        raise ScreenUnavailable(f"screen of {target}: no answer within {timeout:g} s") from None
     if status != 200 or not isinstance(data, dict) or not isinstance(data.get("text"), str):
         raise ScreenUnavailable(
             f"screen of {target}: {record.get('refusal') if status is None else status}")

@@ -10452,8 +10452,9 @@ def _run_microvm_session_start(job: LifecycleJob, writer: SessionLifecycleStateW
     started in the VM (microvm_lifecycle): the container start job's own
     last steps, with the screen read through /screen, keystrokes through
     /keys and the first message through the forwarded send (auto-wn013).
-    A failure is recorded FAILED with its phase; the VM is the host's to
-    stop."""
+    A failure is recorded FAILED with its phase and the VM is stopped
+    through the forwarded kill, as a failed container launch is torn down
+    (auto-wn013 review item 1)."""
     tmux_name = job.tmux_name
     cfg = job.config
     progress: dict = {"phase": "waiting_ready"}
@@ -10471,9 +10472,16 @@ def _run_microvm_session_start(job: LifecycleJob, writer: SessionLifecycleStateW
     except TimeoutError as exc:
         writer.fail(tmux_name, phase=(str(exc).split() or [progress["phase"]])[0],
                     reason=str(exc), attempt=int(cfg.get("attempt") or 1))
+        _stop_given_up_vm(tmux_name)
     except Exception as exc:
         writer.fail(tmux_name, phase=progress["phase"],
                     reason=f"{type(exc).__name__}: {exc}", attempt=int(cfg.get("attempt") or 1))
+        _stop_given_up_vm(tmux_name)
+
+
+def _stop_given_up_vm(tmux_name: str) -> None:
+    from tools.dashboard import microvm_lifecycle
+    microvm_lifecycle.stop_given_up(tmux_name)
 
 
 def _run_project_session_start(job: LifecycleJob, writer: SessionLifecycleStateWriter) -> None:
@@ -11420,7 +11428,16 @@ def _enqueue_microvm_start(name: str, config: dict) -> bool:
             reason="session lifecycle queue is full",
             retryable=True,
         )
+        _stop_given_up_vm(name)
         return False
+    # The job waits for the composer the pane poller reports, and the poller
+    # reads only armed sessions. A launch armed it at create; after a Home
+    # restart the armed set is empty, so arm it here, as boot recovery
+    # adopts a container that outlived the restart (auto-wn013 item 2).
+    if loop is not None and loop.is_running():
+        loop.call_soon_threadsafe(session_monitor.arm_screen_poll, name)
+    else:
+        session_monitor.arm_screen_poll(name)
     return True
 
 

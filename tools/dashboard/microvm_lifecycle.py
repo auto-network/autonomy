@@ -90,6 +90,43 @@ def _start(row: dict) -> None:
         _started.add(name)
 
 
+#: How long Home waits for its host to answer the kill of a VM it gave up on.
+GIVE_UP_KILL_TIMEOUT_S = 15.0
+
+
+def stop_given_up(name: str) -> bool:
+    """Home gave up on *name*'s launch (its start job failed or could not be
+    enqueued, the reaper failed it): stop its VM through the forwarded kill,
+    as the lifecycle worker tears down a failed container launch (parity;
+    the session disk is kept, §7). Call from a worker thread, after FAILED
+    is recorded. Returns whether the host accepted the kill; a refusal or an
+    unreachable host is logged, and kill on the failed card still works."""
+    from tools.dashboard import remote_api, tmux_route
+    from tools.dashboard.tmux_send import run_on_loop
+
+    try:
+        host = tmux_route.runtime_host(name)
+    except Exception:
+        logger.warning("microvm lifecycle: placement of %s unreadable; its VM is not stopped",
+                       name, exc_info=True)
+        return False
+    if host is None:
+        return False
+    try:
+        status, _data, record = run_on_loop(remote_api.call_json(
+            (remote_api.FLEET, host), "POST", f"/api/terminal/{name}/kill", {},
+            timeout=GIVE_UP_KILL_TIMEOUT_S), GIVE_UP_KILL_TIMEOUT_S + 5)
+    except Exception as exc:
+        logger.warning("microvm lifecycle: kill of %s on %s not sent: %s", name, host[:12], exc)
+        return False
+    if status is None or status >= 300:
+        logger.warning("microvm lifecycle: kill of %s on %s refused: %s", name, host[:12],
+                       record.get("refusal") if status is None else status)
+        return False
+    logger.info("microvm lifecycle: %s failed at launch; its VM was stopped", name)
+    return True
+
+
 def _authority():
     from tools.dashboard.session_lifecycle_worker import STATE_AUTHORITY
 
