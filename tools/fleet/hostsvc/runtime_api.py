@@ -21,7 +21,8 @@ answered by calling the session's guest agent over Contract V.
   data_b64}`` per record, following until the caller closes (note v5).
 * ``POST /api/session/{s}/secrets`` ``{records: [{name, sealed_b64, uid,
   mode} or {name, destroy: true}]}`` -> ``secrets.write`` /
-  ``secrets.destroy``, in order; ``{ok, written, destroyed}``, or the
+  ``secrets.destroy``, in order; ``{ok, written}`` naming every record
+  processed (an empty list is a no-op), or the
   guest's typed refusal (``guest-key-changed``). The host carries the sealed
   records as they came: it never opens one and never logs a body (P4).
 
@@ -345,24 +346,23 @@ def routes(service, runtime: Runtime) -> list[Route]:
         except ValueError:
             body = None
         records = body.get("records") if isinstance(body, dict) else None
-        if not isinstance(records, list) or not records or not all(
+        if not isinstance(records, list) or not all(
                 isinstance(r, dict) and isinstance(r.get("name"), str) for r in records):
-            return JSONResponse({"error": "records is a non-empty list of {name, ...}",
+            return JSONResponse({"error": "records is a list of {name, ...}",
                                  "refusal": "bad-request"}, status_code=400)
-        written, destroyed = [], []
+        written = []
         for rec in records:
             # Carried as ciphertext: never opened, never logged (§11 P4).
             if rec.get("destroy") is True:
-                op, out = "secrets.destroy", destroyed
-                fields = {"name": rec["name"]}
+                op, fields = "secrets.destroy", {"name": rec["name"]}
             else:
-                op, out = "secrets.write", written
+                op = "secrets.write"
                 fields = {k: rec[k] for k in ("name", "sealed_b64", "uid", "mode") if k in rec}
             _result, refused = await guest(name, op, fields)
             if refused is not None:
                 return refused
-            out.append(rec["name"])
-        return JSONResponse({"ok": True, "written": written, "destroyed": destroyed})
+            written.append(rec["name"])
+        return JSONResponse({"ok": True, "written": written})
 
     return [
         Route("/api/session/send", send, methods=["POST"]),

@@ -545,14 +545,13 @@ def test_a_sealed_record_lands_in_the_guests_ramfs_and_a_destroy_removes_it(host
                                            {"claude-credentials.json": secret},
                                            uid=1234, mode=0o640)
     status, body = _secrets(app, records)
-    assert (status, body) == (200, {"ok": True, "written": ["claude-credentials.json"],
-                                    "destroyed": []})
+    assert (status, body) == (200, {"ok": True, "written": ["claude-credentials.json"]})
     path = guest["secrets"] / "claude-credentials.json"
     st = path.stat()
     assert path.read_bytes() == secret
     assert (st.st_uid, st.st_mode & 0o777) == (1234, 0o640)
     status, body = _secrets(app, [{"name": "claude-credentials.json", "destroy": True}])
-    assert (status, body["destroyed"]) == (200, ["claude-credentials.json"])
+    assert (status, body["written"]) == (200, ["claude-credentials.json"])
     assert not path.exists()
     logged = "\n".join(r.getMessage() for r in caplog.records)
     assert records[0]["sealed_b64"] not in logged and "xyzzy" not in logged
@@ -588,7 +587,12 @@ def test_secrets_are_refused_to_a_caller_that_did_not_create_the_session(host):
     assert (status, body["refusal"]) == (404, session_api.NO_SUCH_SESSION)
 
 
-@pytest.mark.parametrize("payload", [{}, {"records": []}, {"records": [{"sealed_b64": "x"}]},
+def test_an_empty_records_list_is_a_no_op(host):
+    app, _links, _guest = host
+    assert _secrets(app, []) == (200, {"ok": True, "written": []})
+
+
+@pytest.mark.parametrize("payload", [{}, {"records": [{"sealed_b64": "x"}]},
                                      {"records": "x"}])
 def test_a_malformed_secrets_body_is_bad_request(host, payload):
     app, _links, _guest = host
