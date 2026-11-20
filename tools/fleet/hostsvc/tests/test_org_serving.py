@@ -386,6 +386,47 @@ def test_a_registry_root_that_the_fold_at_its_own_head_contradicts_is_still_cont
     assert not any("behind this node's fold" in line for line in lines)
 
 
+def test_a_proof_accepted_after_refusals_is_logged_once_with_its_seq(organization, caplog):
+    """SJC-3, 2026-11-20 (auto-e1s5u): membership-proof-unavailable repeated
+    every ~2 s while the registry lagged, then stopped with no line saying the
+    proof was accepted, or at which seq. Refused hellos, then an accepted one:
+    one 'membership proved at seq 0' line, after the refusals."""
+    import logging
+
+    caplog.set_level(logging.INFO, logger=org_serving.__name__)
+    registry, genesis, _home_id, host_id, tmp_path = organization
+    real = registry.membership_state()
+    asked = []
+
+    def lagging_then_current(url, org):
+        asked.append(1)
+        return dict(real, members_root="ee" * 32) if len(asked) <= 2 else real
+
+    host = org_serving.HostOrgServing(_host_app(host_id, genesis, tmp_path), host_id,
+                                      orgs_dir=str(tmp_path / "host" / "orgs"),
+                                      registry_state_for=lagging_then_current)
+
+    def proved_lines():
+        return [r.getMessage() for r in caplog.records if "membership proved" in r.getMessage()]
+
+    async def scenario():
+        await host.start()
+        try:
+            deadline = time.monotonic() + 30
+            while not proved_lines():
+                assert time.monotonic() < deadline, [r.getMessage() for r in caplog.records][-5:]
+                await asyncio.sleep(0.05)
+        finally:
+            await host.stop()
+
+    asyncio.run(scenario())
+    lines = [r.getMessage() for r in caplog.records]
+    proved = proved_lines()
+    assert len(proved) == 1 and "seq 0" in proved[0] and registry.org in proved[0], proved
+    refused = [i for i, line in enumerate(lines) if "membership-proof-unavailable" in line]
+    assert len(refused) >= 2 and refused[-1] < lines.index(proved[0])
+
+
 def test_a_rekeyed_member_is_a_member_by_its_current_key_only():
     """A grant carries the member's current key (the one its hello proves):
     after member.rekey that key is admitted and the one it rotated away

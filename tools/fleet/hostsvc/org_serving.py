@@ -152,6 +152,11 @@ class ServedOrg:
     connector: object = None
     task: object = None
     refusal_logged: bool = False
+    #: The registry seq the last rider was built at, and the event a refused
+    #: hello sets (auto-e1s5u: one "membership proved" line per transition).
+    proof_seq: object = None
+    refused: object = None
+    watch: object = None
     extra: dict = field(default_factory=dict)
 
     @property
@@ -284,32 +289,38 @@ class HostOrgServing:
         persona_pub = str(org.fleet_sync.subject.id)
         broker = session_control.InboundBroker("member-message", link=self.link)
 
-        async def rider():
+        async def rider(*, hello=True):
             """The v3 hello's rider at the registry's adopted checkpoint, from
             this host's own fold. A failure is logged with its cause, named,
             and raised: the connector then refuses the tunnel ("refusing
             organization tunnel without membership proof") and retries; the
-            host never dials a v2 hello in its place."""
+            host never dials a v2 hello in its place. A hello's refusal is
+            noted for the proved line (_watch_proof); a re-prove's is not, as
+            its tunnel is still up."""
             try:
                 state = await asyncio.to_thread(
                     self._registry_state_for, org.record["registry_url"], org.record["org"])
                 members = await asyncio.to_thread(
                     lambda: org_member_channel.members_at(org.source, {}))
                 head = state.get("ledger_head")
-                return await asyncio.to_thread(
+                proof = await asyncio.to_thread(
                     membership_plane.build_rider, persona_pub, state["seq"],
                     state["members_root"], members, registry_ledger_head=head,
                     members_at_registry_head=(
                         (lambda: org_member_channel.members_at(org.source, state))
                         if org_member_channel.is_head(head) else None))
+                org.proof_seq = state["seq"]
+                return proof
             except Exception as exc:
+                if hello and org.refused is not None:
+                    org.refused.set()
                 logger.error("hostsvc: membership-proof-unavailable org=%s: the tunnel is "
                              "refused until it can be proved: %s: %s", org.record["org"],
                              type(exc).__name__, exc)
                 raise
 
         async def rider_for_seq(_seq):
-            return await rider()
+            return await rider(hello=False)
 
         factory = self._connector_factory or TunnelConnector
         return factory(
@@ -329,16 +340,38 @@ class HostOrgServing:
     def _launch(self, org: ServedOrg) -> None:
         org.connector = self.connector_for(org)
         org.refusal_logged = False
-        org.task = asyncio.get_running_loop().create_task(org.connector.run())
+        org.refused = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        org.task = loop.create_task(org.connector.run())
+        org.watch = loop.create_task(self._watch_proof(org))
         logger.info("hostsvc: serving organization %s (genesis %s…) as persona %s…",
                     org.record["org"], org.genesis_id[:12], str(org.fleet_sync.subject.id)[:12])
 
+    async def _watch_proof(self, org: ServedOrg) -> None:
+        """One line when the registry accepts this host's membership proof
+        (the connector's tunnel is up after a hello carrying the rider): at
+        the first tunnel, and again only after a refused hello. Nothing
+        periodic (auto-e1s5u)."""
+        connector = org.connector
+        while True:
+            await connector.connected.wait()
+            logger.info("hostsvc: membership proved at seq %s org=%s: the tunnel is up",
+                        org.proof_seq, org.record["org"])
+            org.refused.clear()
+            await org.refused.wait()       # a hello refused: the tunnel is down
+
+    @staticmethod
+    def _tasks(org: ServedOrg) -> list:
+        return [t for t in (org.task, org.watch) if t is not None]
+
+    async def _halt(self, orgs) -> None:
+        tasks = [t for org in orgs for t in self._tasks(org)]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
     async def stop(self) -> None:
-        for org in self.served.values():
-            if org.task is not None:
-                org.task.cancel()
-        await asyncio.gather(*(o.task for o in self.served.values() if o.task is not None),
-                             return_exceptions=True)
+        await self._halt(self.served.values())
 
     async def renew_due(self, *, now: int | None = None) -> list[str]:
         """Re-mint and reconnect every organization whose certificates are
@@ -347,9 +380,7 @@ class HostOrgServing:
         for org in self.served.values():
             if not self.due(org, now=now):
                 continue
-            if org.task is not None:
-                org.task.cancel()
-                await asyncio.gather(org.task, return_exceptions=True)
+            await self._halt([org])
             self.arm(org, now=now)
             self._launch(org)
             renewed.append(org.genesis_id)
