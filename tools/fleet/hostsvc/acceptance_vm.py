@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import base64
 import json
+import logging
 import sys
 import tempfile
 import time
@@ -91,6 +92,8 @@ def main(argv=None) -> int:
     p.add_argument("--vcpu", type=int, default=16)
     p.add_argument("--mem-mib", type=int, default=16384)
     a = p.parse_args(argv)
+    # The host service's own log lines (the kill's guest shutdown among them).
+    logging.basicConfig(level=logging.INFO, stream=sys.stdout, format="   log: %(name)s: %(message)s")
     startup = sys.stdin.buffer.read()
     life = Lifecycle()
     links = guest_link.GuestLinks(guest_link.VsockConnector(life))
@@ -126,7 +129,7 @@ def main(argv=None) -> int:
         mark = uuid.uuid4().hex
         exec_out(links, session, f"echo {mark} > /workspace/output/before-kill")   # no sync
         time.sleep(1)
-        status, body = service.kill(session, links)
+        status, body = service.kill(session, guests=links)
         links.forget(session)
         print(f"   kill: {status} {body}", flush=True)
         (ok if status == 200 else bad)("kill answered 200")

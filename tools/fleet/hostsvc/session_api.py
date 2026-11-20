@@ -373,7 +373,7 @@ class SessionService:
             _unlink(path)
 
     # ---- kill, vm ----------------------------------------------------------
-    def kill(self, name: str, reason: str = "stopped", guests=None) -> tuple[int, dict]:
+    def kill(self, name: str, *, reason: str = "stopped", guests=None) -> tuple[int, dict]:
         """Stop the VM, keeping its session disk. The record stays, STOPPED
         (resume needs it), and a repeated kill returns the same answer: the
         shape of the dashboard's own kill when it has stopped a session
@@ -409,7 +409,8 @@ class SessionService:
         """Ask the guest to shut down and wait for its VM to end, all within
         one deadline, SHUTDOWN_GRACE_S from now; False when the guest did not
         answer or the VM did not end by then (the caller forces the stop)."""
-        deadline = self.clock() + SHUTDOWN_GRACE_S
+        asked = self.clock()
+        deadline = asked + SHUTDOWN_GRACE_S
         try:
             guests.request(name, "shutdown", {"grace_s": SHUTDOWN_GRACE_S}, timeout=SHUTDOWN_GRACE_S)
         except (GuestRefused, OSError) as exc:
@@ -421,6 +422,8 @@ class SessionService:
                             name, SHUTDOWN_GRACE_S)
                 return False
             self.sleep(0.2)
+        logger.info("hostsvc kill %s: the guest shut down (harness stopped, disks synced) in %.1fs",
+                    name, self.clock() - asked)
         return True
 
     def vm(self, name: str, control=None, silent_since: float | None = None) -> dict:
