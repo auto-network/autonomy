@@ -86,6 +86,9 @@ class JoinOutcome:
     have: Optional[int] = None
     need: Optional[int] = None
     detail: str = ""
+    #: The organization's report of the checkpoint its admission published
+    #: (the submit reply's ``checkpoint``: action, reason), as it said it.
+    checkpoint: Optional[dict] = None
 
 
 class JoinTransport(Protocol):
@@ -273,10 +276,12 @@ def _outcome_from_submit(
 ) -> JoinOutcome:
     status = reply.get("status")
     if status == "admitted":
+        checkpoint = reply.get("checkpoint")
         return JoinOutcome(
             state=ADMITTED, org=invitation.org, invite_ref=invitation.invite_ref,
             persona_pub=persona_pub, genesis_id=genesis_id, granted_role=role,
             detail=f"admitted to {invitation.org} as {role}",
+            checkpoint=dict(checkpoint) if isinstance(checkpoint, dict) else None,
         )
     if status == "pending":
         return JoinOutcome(

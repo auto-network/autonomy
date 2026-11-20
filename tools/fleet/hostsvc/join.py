@@ -268,7 +268,10 @@ def record(outcome: node_join.JoinOutcome, verified, reply: dict, *, serving_pub
            "registry_url": verified.registry_url, "persona_pub": outcome.persona_pub,
            "serving_pub": serving_pub, "machine_id": machine_id,
            "invite_ref": outcome.invite_ref, "role": outcome.granted_role,
-           "checkpoint": reply.get("checkpoint")}
+           "checkpoint": reply.get("checkpoint"),
+           # What the organization said of the checkpoint its admission of
+           # this host published (the submit reply), kept for diagnosis.
+           "submit_checkpoint": outcome.checkpoint}
     path = os.path.join(home, RECORD_FILE)
     tmp = f"{path}.{os.getpid()}.tmp"
     with open(tmp, "w") as fh:
@@ -338,4 +341,5 @@ def run(code: str, *, transport_for=node_join.production_transport,
     return 0, {"ok": True, "org": row["org"], "genesis_id": row["genesis_id"],
                "persona_pub": row["persona_pub"], "serving_pub": row["serving_pub"],
                "machine_id": row["machine_id"], "role": row["role"],
-               "registry_url": row["registry_url"]}
+               "registry_url": row["registry_url"],
+               "submit_checkpoint": row["submit_checkpoint"]}

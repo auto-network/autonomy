@@ -365,7 +365,7 @@ def test_the_join_command_claims_records_and_prints_the_identity(org, host, tmp_
         "registry_url": "https://registry.example",
         "persona_pub": host.persona(org.genesis_id).public_hex,
         "serving_pub": host.serving_pub(org.genesis_id),
-        "machine_id": host.identity.machine_id}
+        "machine_id": host.identity.machine_id, "submit_checkpoint": None}
     assert [r["org"] for r in host_join.joined(orgs)] == [org.org_id]
     fold, _types = org.fold()
     assert set(fold.members[out["persona_pub"]].roles) == {"host"}
@@ -612,3 +612,22 @@ def test_an_invitation_another_host_claimed_is_refused_and_nothing_is_stored(
                             identity_dir=host.directory, orgs_dir=str(tmp_path / "orgs"))
     assert rc == 1 and out["refusal"] == host_join.CLAIMED_BY_ANOTHER, out
     assert host_join.joined(str(tmp_path / "orgs")) == []
+
+
+def test_the_organizations_report_of_its_admission_checkpoint_is_kept_and_printed(
+        org, host, tmp_path, monkeypatch):
+    """2026-11-20: the submit reply's checkpoint {action, reason} was dropped
+    (node_join kept only the outcome), and with it the root cause of a lagging
+    checkpoint. It is printed in the join's output and kept in org.json."""
+    from tools.dashboard import membership_checkpoint
+
+    said = {"action": "skipped", "reason": "no-organization-delegate"}
+    monkeypatch.setattr(membership_checkpoint, "publish_after_membership_change",
+                        lambda slug: dict(said))
+    orgs = str(tmp_path / "orgs")
+    rc, out = host_join.run(
+        encode_invitation(org.invite(invite_pub=host.persona(org.genesis_id).public_hex)),
+        transport_for=lambda inv: Channel(org, inv), identity_dir=host.directory,
+        orgs_dir=orgs)
+    assert rc == 0 and out["submit_checkpoint"] == said
+    assert host_join.joined(orgs)[0]["submit_checkpoint"] == said
