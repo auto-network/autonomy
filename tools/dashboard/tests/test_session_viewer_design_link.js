@@ -461,3 +461,78 @@ describe('the notch inset on a phone (auto-wlez9)', () => {
     assert.doesNotMatch(block('.design-viewer-root'), /safe-area-inset-top/);
   });
 });
+
+describe('opening a design by its id (auto-kp5tq, auto-jg1ud)', () => {
+  // A design's id is its first revision's id (agents/design_db.py). The
+  // server answers /full for the design id with the NEWEST revision
+  // (design_db.get_design_for_id); the page must show the revision it was
+  // answered with, counter included.
+  const REVISIONS = ['design-1', 'revision-2', 'revision-3'];
+
+  function harness() {
+    const h = makeLinkedDesignHarness('');
+    h.sandbox.fetch = async (url) => {
+      const m = String(url).match(/^\/api\/design\/([^/]+)\/full$/);
+      if (m) {
+        const id = m[1] === 'design-1' ? 'revision-3' : m[1];
+        return {ok: true, json: async () => ({
+          id, design_id: 'design-1', org: 'autonomy', title: 'A design',
+          revisions: REVISIONS, latest_revision_id: 'revision-3',
+          is_latest: id === 'revision-3', variants: [],
+        })};
+      }
+      if (String(url).startsWith('/api/design-studio/designs/')) {
+        return {ok: true, json: async () => ({
+          design_id: 'design-1', share: {shared: false, grants: []},
+          revisions: REVISIONS.map((id) => ({id, creator_session_id: 'auto-x', created_at: '2026-11-20 10:00:00'})),
+        })};
+      }
+      return {ok: true, json: async () => ({})};
+    };
+    // The chat picker is not this test's: library entry lists chat sessions.
+    h.page._loadChatSessions = () => {};
+    return h;
+  }
+
+  // Wait on the condition, bounded: the page ready, showing *id* at *index*.
+  async function showing(h, id, index, ms = 2000) {
+    const deadline = Date.now() + ms;
+    while (!(h.page.state === 'ready' && h.page.design && h.page.design.id === id
+             && h.page.iterIndex === index)) {
+      if (Date.now() > deadline) {
+        assert.fail(`not showing ${id} as v${index + 1} within ${ms}ms: state ${h.page.state}, ` +
+                    `showing ${h.page.design && h.page.design.id} as v${h.page.iterIndex + 1}`);
+      }
+      await new Promise((r) => setImmediate(r));
+    }
+  }
+
+  async function open(id) {
+    const h = harness();
+    h.page.revisionId = id;
+    h.page._destroyed = false;
+    h.page._loadGen = 0;
+    await h.page._load();
+    return h;
+  }
+
+  it('counts the newest revision from the design id, and a revision from its own id', async () => {
+    await showing(await open('design-1'), 'revision-3', 2);
+    await showing(await open('revision-2'), 'revision-2', 1);
+  });
+
+  it('back/forward onto the design id shows the newest revision, onto a revision that one', async () => {
+    const h = harness();
+    const listeners = {};
+    h.sandbox.addEventListener = (name, callback) => { listeners[name] = callback; };
+    h.sandbox.location.pathname = '/design/revision-2';
+    h.page.init();
+    await showing(h, 'revision-2', 1);
+    h.sandbox.location.pathname = '/design/design-1';
+    listeners.popstate();
+    await showing(h, 'revision-3', 2);
+    h.sandbox.location.pathname = '/design/revision-2';
+    listeners.popstate();
+    await showing(h, 'revision-2', 1);
+  });
+});

@@ -406,7 +406,31 @@ def _designs() -> list[dict]:
 
 
 def get_design(rev_id: str) -> dict | None:
-    return next((e for e in _designs() if e["id"] == rev_id), None)
+    design = next((e for e in _designs() if e["id"] == rev_id), None)
+    if design is not None:
+        revisions = design.get("revisions") or [rev_id]
+        design["latest_revision_id"] = revisions[-1]
+        design["is_latest"] = revisions[-1] == rev_id
+    return design
+
+
+def latest_revision_id(any_id: str) -> str | None:
+    """agents.design_db.latest_revision_id over the fixture's designs."""
+    rows = _designs()
+    named = next((d for d in rows if d["id"] == any_id), None)
+    did = named["design_id"] if named else any_id
+    same = sorted((d for d in rows if d["design_id"] == did),
+                  key=lambda d: int(d.get("revision_seq") or 0))
+    return same[-1]["id"] if same else None
+
+
+def get_design_for_id(any_id: str) -> dict | None:
+    """agents.design_db.get_design_for_id over the fixture's designs."""
+    design = get_design(any_id)
+    if design is None or (design.get("design_id") == any_id and not design["is_latest"]):
+        latest = latest_revision_id(any_id)
+        design = get_design(latest) if latest else design
+    return design
 
 
 def list_pending_designs() -> list[dict]:

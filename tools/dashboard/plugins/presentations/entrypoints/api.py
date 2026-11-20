@@ -174,38 +174,14 @@ def _upsert_deck(key: str, payload: dict, org: str) -> None:
 
 
 def _get_design_by_revision_or_design_id(raw_id: str) -> dict | None:
+    """The deck's newest revision, for a revision id or the stable design
+    id: the store's resolution (design_db.latest_revision_id, auto-jg1ud)."""
     if os.environ.get("DASHBOARD_MOCK"):
-        from tools.dashboard.dao import mock as dao_mock
-        design = dao_mock.get_design(raw_id)
-        if design:
-            return design
-        matches = [d for d in dao_mock._designs() if (d.get("design_id") or d.get("id")) == raw_id]
-        if not matches:
-            return None
-        return sorted(matches, key=lambda d: int(d.get("revision_seq") or 0))[-1]
-
-    from agents.design_db import get_design, _get_conn
-    design = get_design(raw_id)
-    if design:
-        # If the caller passed the stable design id and it points at an
-        # older revision, return the latest sibling for presentation.
-        revisions = design.get("revisions") or []
-        if (design.get("design_id") == raw_id or design.get("id") == raw_id) and revisions:
-            latest = revisions[-1]
-            if latest != design.get("id"):
-                return get_design(latest) or design
-        return design
-    conn = _get_conn()
-    try:
-        row = conn.execute(
-            "SELECT id FROM designs WHERE design_id = ? ORDER BY revision_seq DESC LIMIT 1",
-            (raw_id,),
-        ).fetchone()
-    finally:
-        conn.close()
-    if not row:
-        return None
-    return get_design(row["id"])
+        from tools.dashboard.dao import mock as store
+    else:
+        from agents import design_db as store
+    latest = store.latest_revision_id(raw_id)
+    return store.get_design(latest) if latest else None
 
 
 def _deck_payload(design: dict, *, last_shown_at: str | None = None) -> dict:

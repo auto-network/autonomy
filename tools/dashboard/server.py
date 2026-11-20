@@ -115,13 +115,13 @@ from agents.workspace_manager import (
 from agents.design_db import DuplicateDesignTitleError
 if os.environ.get("DASHBOARD_MOCK"):
     from tools.dashboard.dao.mock import (
-        create_design, get_design, submit_results,
+        create_design, get_design, get_design_for_id, submit_results,
         list_pending_designs, dismiss_design, resolve_design_prefix,
     )
 else:
     from agents.design_db import (
-        create_design, get_design, submit_results, list_pending as list_pending_designs,
-        dismiss_design, resolve_design_prefix,
+        create_design, get_design, get_design_for_id, submit_results,
+        list_pending as list_pending_designs, dismiss_design, resolve_design_prefix,
     )
 # Log channels (tools/dashboard/log_channels.py): INFO catch-all in
 # <log dir>/dashboard.log, routed buckets for http / stalls / monitors / fleet
@@ -14616,11 +14616,13 @@ async def api_design_poll(request):
 # (decision graph://ed11c7dc-c52): the handler hides other organizations'.
 @remote_api.remote("fleet", "org", org_scoped=True)
 async def api_design_get(request):
-    """Get full design revision data for gallery rendering."""
+    """Get full design revision data for gallery rendering: the design's
+    newest revision for its design id, that revision for a revision id, each
+    with latest_revision_id and is_latest (design_db.get_design_for_id)."""
     rev_id, err = _resolve_design_id_or_error(request.path_params["id"])
     if err:
         return err
-    design = await asyncio.to_thread(get_design, rev_id)
+    design = await asyncio.to_thread(get_design_for_id, rev_id)
     # Org-scope (invariant 1): a cross-org — or unattributable — design is the
     # same 404 a nonexistent one returns, so existence never leaks across orgs.
     if not design or api_auth.caller_org_scope_hides(request, design.get("org")):

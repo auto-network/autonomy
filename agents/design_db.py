@@ -348,6 +348,10 @@ def get_design(rev_id: str) -> dict | None:
             (did,),
         ).fetchall()
         exp["revisions"] = [s["id"] for s in siblings]
+        # Whether this is the design's newest revision, and which one is:
+        # a caller holding an older revision can see it is stale (auto-jg1ud).
+        exp["latest_revision_id"] = exp["revisions"][-1] if exp["revisions"] else rev_id
+        exp["is_latest"] = exp["latest_revision_id"] == rev_id
         # linked_session: the session currently working this design — the most
         # recent revision's creator (what `graph ui-design`/the watch stamps on
         # every push). The design chat uses it as the default linked session.
@@ -360,6 +364,37 @@ def get_design(rev_id: str) -> dict | None:
         return exp
     finally:
         conn.close()
+
+
+def latest_revision_id(any_id: str) -> str | None:
+    """The newest revision of the design *any_id* names: a revision's id,
+    or the stable design id (which is its first revision's id). None when
+    no design has it."""
+    conn = _get_conn()
+    try:
+        row = conn.execute(
+            "SELECT id FROM designs WHERE design_id = COALESCE("
+            "(SELECT design_id FROM designs WHERE id = ?), ?) "
+            "ORDER BY revision_seq DESC LIMIT 1",
+            (any_id, any_id),
+        ).fetchone()
+        return row["id"] if row else None
+    finally:
+        conn.close()
+
+
+def get_design_for_id(any_id: str) -> dict | None:
+    """The revision a link naming *any_id* shows (GET /api/design/{id}/full):
+    the design's NEWEST revision when *any_id* is the design's id -- which is
+    also its first revision's id, so revision 1 is reached by position in
+    ``revisions``, not by its id -- and exactly that revision for any other
+    revision id (auto-jg1ud). Carries ``latest_revision_id`` and ``is_latest``
+    like :func:`get_design`."""
+    design = get_design(any_id)
+    if design is None or (design.get("design_id") == any_id and not design["is_latest"]):
+        latest = latest_revision_id(any_id)
+        design = get_design(latest) if latest else design
+    return design
 
 
 def submit_results(rev_id: str, selections: list[dict]) -> bool:

@@ -255,29 +255,13 @@ def _variant_html(design: dict) -> str:
 
 def _latest_design(target_uuid: str) -> dict | None:
     """The newest revision of the design a revision id or stable design id
-    names — the resolution the Present plugin and the Design Studio viewer
-    both perform, so a link never shows an older state than the dashboard."""
-    from agents.design_db import _get_conn, get_design
+    names — the store's resolution (design_db.latest_revision_id), which the
+    Present plugin and the Design Studio viewer use too, so a link never
+    shows an older state than the dashboard."""
+    from agents.design_db import get_design, latest_revision_id
 
-    design = get_design(target_uuid)
-    if design:
-        revisions = design.get("revisions") or []
-        if revisions and revisions[-1] != design.get("id"):
-            design = get_design(revisions[-1]) or design
-    else:
-        # A stable design id that is not itself a revision id: newest
-        # revision wins (same fallback the Present plugin performs).
-        conn = _get_conn()
-        try:
-            row = conn.execute(
-                "SELECT id FROM designs WHERE design_id = ? "
-                "ORDER BY revision_seq DESC LIMIT 1",
-                (target_uuid,),
-            ).fetchone()
-        finally:
-            conn.close()
-        design = get_design(row["id"]) if row else None
-    return design or None
+    latest = latest_revision_id(target_uuid)
+    return (get_design(latest) if latest else None) or None
 
 
 def _resolve_present(target_uuid: str):

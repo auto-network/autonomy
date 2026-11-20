@@ -306,6 +306,9 @@
               return;
             }
             this.design = data;
+            // The revision shown is the one the server answered with: a
+            // design id is answered with the design's newest (auto-jg1ud).
+            this.revisionId = data.id || this.revisionId;
             this.designId = data.design_id || this.revisionId;
             var revisions = data.revisions || [];
             this.iterCount = revisions.length || 1;
@@ -578,7 +581,7 @@
             if (this._destroyed || gen !== this._loadGen) return;
             if (data.error) return;
 
-            this.revisionId = newRevisionId;
+            this.revisionId = data.id || newRevisionId;
             this.design = data;
             // Keep the design identity in sync with the body so the title bar
             // can never lag behind the revision shown; if the swap crossed into a
@@ -595,7 +598,7 @@
             }
             var revisions = data.revisions || [];
             this.iterCount = revisions.length || 1;
-            this.iterIndex = revisions.indexOf(newRevisionId);
+            this.iterIndex = revisions.indexOf(this.revisionId);
             if (this.iterIndex < 0) this.iterIndex = revisions.length - 1;
 
             // Re-inject iframe with new content. Guard at EXECUTION time —
