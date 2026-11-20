@@ -26,6 +26,7 @@ UNREACHABLE_REFUSALS = frozenset({
     "peer-closed-in-handshake",
     "personal-connector-unavailable", "connector-call-failed",
     "connector-refused-request", "session-control-failed",
+    "own-tunnel-down",
 })
 #: Refusals that mean ONE request ran out of time: the machine may answer
 #: the next. The viewer says so, keeps what it shows and retries; it never

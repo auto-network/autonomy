@@ -98,6 +98,9 @@ INBOUND_QUEUE_LIMIT = 64
 #
 # This machine, before any pair is opened:
 NOT_NEGOTIATED = "session-control-not-negotiated"   # relay offered no session-control/1
+#: This machine's own tunnel for the scope is down, so nothing can be opened
+#: through it; the detail is the connector's last disconnect (auto-bgab4).
+TUNNEL_DOWN = "own-tunnel-down"
 UNARMED = "session-control-unarmed"                 # no fleet runtime armed here
 NOT_GRANTED = "session-control-not-granted"         # our delegation lacks session:control
 NOT_IN_ROSTER = "peer-not-in-roster"
@@ -737,8 +740,17 @@ async def _open_channel_steps(connector, runtime, machine_pub: str, timeout: flo
                               resolve_slot, done, scope: "Scope", persona_pub: Optional[str]):
     adapter = getattr(connector, scope.adapter, None)
     if adapter is None:
-        # The relay did not negotiate the scope's capability on this tunnel,
-        # which is what a relay that predates it looks like.
+        connected = getattr(connector, "connected", None)
+        if connected is not None and not connected.is_set():
+            # The adapter is None between tunnels too: this machine's own
+            # tunnel is down, which says nothing about the relay or the
+            # target (auto-bgab4). Name why it went down.
+            last = (getattr(connector, "_tunnel_state", None) or {}).get("last_disconnect") or {}
+            why = last.get("error") or last.get("reason") or "it has not come up yet"
+            raise SessionControlError(
+                TUNNEL_DOWN, f"this node's {scope.inbound} tunnel is down: {why}")
+        # Up, and the relay did not negotiate the scope's capability on this
+        # tunnel, which is what a relay that predates it looks like.
         raise SessionControlError(
             scope.not_negotiated, f"the relay did not negotiate {scope.inbound}/1")
     authenticator = scope.authenticator(runtime)

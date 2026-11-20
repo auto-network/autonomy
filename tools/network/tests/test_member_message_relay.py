@@ -248,6 +248,37 @@ def test_a_connector_without_the_capability_is_refused_by_name():
     assert (reply["refusal"], reply["at"]) == (member_message.NOT_NEGOTIATED, "local")
 
 
+def test_a_down_tunnel_is_named_as_down_and_not_as_an_unnegotiated_relay():
+    """auto-bgab4 (Home, 2026-11-20 17:51Z): the picker said 'the relay did not
+    negotiate member-message/1' while the host's tunnel was up with it; the
+    caller's OWN org tunnel was down (it refused itself without a membership
+    proof). A down tunnel is named as down, with why; an up tunnel whose ack
+    lacked the capability keeps the not-negotiated refusal."""
+    alice = KeyPair.generate()
+    node = Node(alice, [alice.public_hex])
+    runtime = Runtime(node, KeyPair.generate(), ())
+
+    def connector(up):
+        connected = asyncio.Event()
+        if up:
+            connected.set()
+        state = {"last_disconnect": {"error": "ConnectionError: refusing organization "
+                                              "tunnel without membership proof"}}
+        return type("C", (), {"member_streams": None, "connected": connected,
+                              "_tunnel_state": state})()
+
+    async def ask(up):
+        return await _request(connector(up), runtime, genesis=GENESIS,
+                              persona_pub=alice.public_hex, machine="aa" * 32, op="send",
+                              body={})
+
+    down = asyncio.run(ask(False))
+    assert (down["refusal"], down["at"]) == (session_control.TUNNEL_DOWN, "local"), down
+    assert "tunnel is down" in down["detail"] and "without membership proof" in down["detail"]
+    up = asyncio.run(ask(True))
+    assert (up["refusal"], up["at"]) == (member_message.NOT_NEGOTIATED, "local"), up
+
+
 def test_the_dashboards_op_refuses_a_malformed_organization_request():
     async def scenario():
         connector, runtime = object(), object()
