@@ -17,9 +17,11 @@ reservation. A measurement that cannot be taken (``/proc``, the cgroup or
 ``zpool`` unreadable) refuses the create ``capacity-unmeasurable`` naming
 the check, never an untyped error (register P7). The 15-minute window's
 samples are kept in *state_dir* beside the usage history, so a host-service
-restart keeps them; until 15 minutes of samples exist (a first start, or a
-samples file that does not read, which the next sample rewrites) the minimum
-is over the samples there are, the current reading included. The constants
+restart keeps them; until 15 minutes of samples exist (a first start) the
+minimum is over the samples there are, the current reading included. A
+samples file that exists and does not read is never taken as empty nor
+rewritten: the memory check refuses ``capacity-unmeasurable`` naming it
+until it reads again, as an unreadable usage history refuses. The constants
 below change only by a commit. Every measurement
 comes from a :class:`Measures`, so the rule is tested with fakes; the live
 one reads /proc/meminfo (machine_resources), the load average, each VM's
@@ -133,24 +135,40 @@ class Capacity:
         self.state_dir = state_dir
         self.clock = clock
         self.lock = threading.Lock()
-        self.mem_samples: deque = deque(self._load_samples())
+        self.mem_samples: deque = deque()
+        #: Why the kept samples do not read (None when they do).
+        self.samples_unreadable: str | None = None
+        self._reload_samples()
 
     def _samples_path(self) -> str:
         return os.path.join(self.state_dir, "mem-samples.json")
 
-    def _load_samples(self) -> list:
-        """The window's samples a previous run kept, inside the window."""
+    def _reload_samples(self) -> None:
+        """The window's samples a previous run kept, inside the window; an
+        unreadable file is kept in :attr:`samples_unreadable`."""
+        path = self._samples_path()
         try:
-            with open(self._samples_path()) as f:
+            with open(path) as f:
                 doc = json.load(f)
             since = self.clock() - MEM_WINDOW_S
-            return [(float(t), int(v)) for t, v in doc if float(t) >= since]
+            samples = [(float(t), int(v)) for t, v in doc if float(t) >= since]
         except FileNotFoundError:
-            return []
+            samples = []
         except (OSError, ValueError, TypeError) as exc:
-            logger.error("capacity: %s does not read (%s); the window restarts from "
-                         "the next sample", self._samples_path(), exc)
-            return []
+            if self.samples_unreadable is None:
+                logger.error("capacity: the 15-minute samples %s do not read: %s", path, exc)
+            self.samples_unreadable = f"{path}: {exc}"
+            return
+        self.samples_unreadable = None
+        self.mem_samples = deque(samples)
+
+    def _samples_readable(self) -> None:
+        """Raise OSError while the kept samples do not read (looked at again
+        each time, so a fixed or removed file is taken up)."""
+        if self.samples_unreadable is not None:
+            self._reload_samples()
+        if self.samples_unreadable is not None:
+            raise OSError(f"the 15-minute samples {self.samples_unreadable}")
 
     def _save_samples(self) -> None:
         os.makedirs(self.state_dir, exist_ok=True)
@@ -190,6 +208,7 @@ class Capacity:
         VM (*vms*: ``{session, vmid, workspace}``) into its session's peak."""
         now = self.clock()
         with self.lock:
+            self._samples_readable()
             self.mem_samples.append((now, self.measures.mem_available_mib()))
             while self.mem_samples and self.mem_samples[0][0] < now - MEM_WINDOW_S:
                 self.mem_samples.popleft()
@@ -220,6 +239,7 @@ class Capacity:
         """The lowest MemAvailable in the window, now's reading included."""
         now_value = self.measures.mem_available_mib()
         with self.lock:
+            self._samples_readable()
             window = [v for t, v in self.mem_samples if t >= self.clock() - MEM_WINDOW_S]
         return min([now_value, *window])
 

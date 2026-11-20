@@ -249,20 +249,31 @@ def test_the_15_minute_window_survives_a_restart(rule):
     assert later.mem_available_min_15m_mib() == 60 * GIB
 
 
-def test_an_unreadable_samples_file_restarts_the_window_and_is_rewritten(rule, caplog):
+def test_an_unreadable_samples_file_refuses_and_is_never_rewritten(keys, host):
+    """A corrupt window is not taken as empty (trace ruling on 83965547a):
+    the memory check refuses capacity-unmeasurable naming the file, sampling
+    leaves it as it is, and once it reads again the rule admits."""
     import os
 
-    capacity, measures, clock = rule
+    service, life, measures, app = host
+    capacity = service.capacity
     os.makedirs(capacity.state_dir, exist_ok=True)
     with open(capacity._samples_path(), "w") as f:
         f.write("garbage")
-    again = cap.Capacity(measures, state_dir=capacity.state_dir, clock=clock)
-    assert "mem-samples.json does not read" in caplog.text
-    measures.mem = 30 * GIB
-    assert again.mem_available_min_15m_mib() == 30 * GIB       # the current reading
-    again.sample([])
-    with open(capacity._samples_path()) as f:
-        assert json.load(f) == [[clock.t, 30 * GIB]]
+    again = cap.Capacity(measures, state_dir=capacity.state_dir, clock=capacity.clock)
+    refusal = again.check("autonomy-developer")
+    assert (refusal["refusal"], refusal["check"]) == (cap.UNMEASURABLE, "memory")
+    assert again._samples_path() in refusal["error"]
+    with pytest.raises(OSError):
+        again.sample([])
+    with open(again._samples_path()) as f:
+        assert f.read() == "garbage"
+    service.capacity = again
+    status, body = _create(app, _launch(_grant(keys)))
+    assert (status, body["refusal"], body["check"]) == (500, cap.UNMEASURABLE, "memory")
+    os.unlink(again._samples_path())
+    assert again.check("autonomy-developer") is None
+    assert _create(app, _launch(_grant(keys)))[0] == 202
 
 
 @pytest.mark.parametrize("which,check,exc", [
