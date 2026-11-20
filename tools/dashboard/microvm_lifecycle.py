@@ -90,10 +90,6 @@ def _start(row: dict) -> None:
         _started.add(name)
 
 
-#: How long Home waits for its host to answer the kill of a VM it gave up on.
-GIVE_UP_KILL_TIMEOUT_S = 15.0
-
-
 def stop_given_up(name: str) -> bool:
     """Home gave up on *name*'s launch (its start job failed or could not be
     enqueued, the reaper failed it): stop its VM through the forwarded kill,
@@ -113,9 +109,11 @@ def stop_given_up(name: str) -> bool:
     if host is None:
         return False
     try:
+        # The forwarded kill's own bound, the one Home's @remote forward of
+        # this route uses (remote_api.call's default): nothing shorter, which
+        # could give up inside the host's shutdown deadline and teardown.
         status, _data, record = run_on_loop(remote_api.call_json(
-            (remote_api.FLEET, host), "POST", f"/api/terminal/{name}/kill", {},
-            timeout=GIVE_UP_KILL_TIMEOUT_S), GIVE_UP_KILL_TIMEOUT_S + 5)
+            (remote_api.FLEET, host), "POST", f"/api/terminal/{name}/kill", {}), None)
     except Exception as exc:
         logger.warning("microvm lifecycle: kill of %s on %s not sent: %s", name, host[:12], exc)
         return False

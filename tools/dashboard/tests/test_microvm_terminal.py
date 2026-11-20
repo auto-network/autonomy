@@ -340,3 +340,17 @@ def test_a_container_session_is_never_sent_a_vm_kill(db, monkeypatch):
     monkeypatch.setattr(remote_api, "call_json",
                         lambda *a, **k: pytest.fail("no host call for a container"))
     assert microvm_lifecycle.stop_given_up(VM) is False
+
+
+def test_the_given_up_kill_uses_the_forwarded_kill_s_own_bound(db, monkeypatch, dashboard_loop):
+    """No timeout of its own: the call's default, which Home's @remote
+    forward of POST /api/terminal/{s}/kill also uses (remote_api.call)."""
+    seen = {}
+
+    async def kill(target, method, path, body=None, **kw):
+        seen.update(path=path, kw=kw)
+        return 200, {"vm_state": "STOPPED"}, {}
+
+    monkeypatch.setattr(remote_api, "call_json", kill)
+    assert microvm_lifecycle.stop_given_up(VM) is True
+    assert seen == {"path": f"/api/terminal/{VM}/kill", "kw": {}}

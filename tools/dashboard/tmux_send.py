@@ -41,10 +41,11 @@ def bind_loop(loop: asyncio.AbstractEventLoop) -> None:
     _loop = loop
 
 
-def run_on_loop(coro, timeout: float):
+def run_on_loop(coro, timeout: float | None):
     """Run *coro* on the dashboard's loop from a worker thread and return its
     result (a call to another machine needs the peer connection, which lives
-    there). Raises RuntimeError when there is no loop to run it on."""
+    there); *timeout* None waits for *coro*'s own bound. Raises RuntimeError
+    when there is no loop to run it on."""
     if _loop is None or not _loop.is_running():
         coro.close()
         raise RuntimeError("the dashboard's event loop is not bound")
