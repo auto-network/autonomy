@@ -28,19 +28,17 @@ from __future__ import annotations
 
 import time
 
-from tools.network.clock import FLEET_RUNTIME_DELEGATION_TTL_SECONDS
+from tools.network.clock import (
+    FLEET_RUNTIME_DELEGATION_TTL_SECONDS,
+    ORG_FLEET_SYNC_CERT_SKEW_S,
+    ORG_TUNNEL_SERVE_CERT_SKEW_S,
+    ORG_TUNNEL_SERVE_CERT_TTL_S,
+)
 from tools.network.idkit import DelegationCert, KeyPair, issue_cert
 from tools.network.idkit.certs import Subject
 
 FLEET_SYNC_SCOPE = "fleet:sync"
 TUNNEL_SERVE_SCOPE = "tunnel:serve"
-#: fleet-enrollment.js: ``not_before: Math.max(0, now - 30)``.
-FLEET_SYNC_SKEW_S = 30
-#: network-signon.mjs ``NOT_BEFORE_SKEW_S``.
-TUNNEL_SERVE_SKEW_S = 60
-#: network-signon.mjs ``MAX_TTL_S``: the serving credential's 30 days, which
-#: the fleet delegation is matched to (clock.py).
-TUNNEL_SERVE_TTL_S = 30 * 24 * 3600
 
 #: Renew BEFORE it dies, not after. A credential is replaced once fewer than
 #: this many days remain -- half the 30-day lifetime, wide enough that an
@@ -61,7 +59,7 @@ def mint_fleet_sync(persona: KeyPair, serving_pub: str, genesis_id: str, *,
     at = _now(now)
     return issue_cert(persona, serving_pub, scope=[FLEET_SYNC_SCOPE], org=genesis_id,
                       subject=Subject("persona", persona.public_hex),
-                      not_before=max(0, at - FLEET_SYNC_SKEW_S),
+                      not_before=max(0, at - ORG_FLEET_SYNC_CERT_SKEW_S),
                       not_after=at + FLEET_RUNTIME_DELEGATION_TTL_SECONDS)
 
 
@@ -75,8 +73,8 @@ def mint_tunnel_serve(persona: KeyPair, org_uuid: str, *,
     delegate = KeyPair.generate()
     cert = issue_cert(persona, delegate.public_hex, scope=[TUNNEL_SERVE_SCOPE], org=org_uuid,
                       subject=Subject("persona", persona.public_hex),
-                      not_before=at - TUNNEL_SERVE_SKEW_S,
-                      not_after=at + TUNNEL_SERVE_TTL_S)
+                      not_before=at - ORG_TUNNEL_SERVE_CERT_SKEW_S,
+                      not_after=at + ORG_TUNNEL_SERVE_CERT_TTL_S)
     return delegate, cert
 
 

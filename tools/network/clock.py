@@ -177,6 +177,15 @@ TURN_CREDENTIAL_TTL_SECONDS = 15 * 60
 #: instead of demanding a fresh unlock).
 FLEET_RUNTIME_DELEGATION_TTL_SECONDS = 30 * 24 * 60 * 60
 
+#: An organization member's serving certificates minted in Python
+#: (tools/network/org_serving_certs, auto-yhsbs.3), in the browser's shapes:
+#: ``fleet:sync`` backdated as fleet-enrollment.js does (``now - 30``), and
+#: ``tunnel:serve`` backdated and lived as network-signon.mjs does
+#: (``NOT_BEFORE_SKEW_S``, ``MAX_TTL_S``).
+ORG_FLEET_SYNC_CERT_SKEW_S = 30
+ORG_TUNNEL_SERVE_CERT_SKEW_S = 60
+ORG_TUNNEL_SERVE_CERT_TTL_S = 30 * 24 * 3600
+
 #: Default lifetime of a storage delegate grant, milliseconds (the
 #: key-control plane is HLC/millisecond-based).
 DEFAULT_DELEGATE_TTL_MS = 12 * 60 * 60 * 1000
