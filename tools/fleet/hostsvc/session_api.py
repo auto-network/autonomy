@@ -74,6 +74,16 @@ NO_SUCH_SESSION = "no-such-session"
 NOT_OWNER = "not-owner"
 SESSION_MISMATCH = "grant-session-mismatch"
 IMAGE_UNAVAILABLE = "image-unavailable"
+RECORD_UNREADABLE = "session-record-unreadable"
+
+
+class RecordUnreadable(Exception):
+    """A session or operation record that does not parse: only its own
+    session is affected (auto-2uxol.9)."""
+
+    def __init__(self, path: str, error):
+        super().__init__(f"unreadable record {path}: {error}")
+        self.path = path
 
 #: The grant's own session-name rule, so every name a verified grant can
 #: carry has a record here (and can be killed).
@@ -116,17 +126,24 @@ class SessionService:
 
     def _write_json(self, path: str, doc: dict) -> None:
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        tmp = f"{path}.tmp"
+        tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"   # one per writer
         with open(tmp, "w") as f:
             json.dump(doc, f, sort_keys=True)
         os.replace(tmp, path)
 
     def _read_json(self, path: str) -> dict | None:
+        """The record at *path*, None when there is none; RecordUnreadable
+        when it does not parse."""
         try:
             with open(path) as f:
-                return json.load(f)
+                doc = json.load(f)
         except FileNotFoundError:
             return None
+        except (OSError, ValueError) as exc:
+            raise RecordUnreadable(path, exc) from None
+        if not isinstance(doc, dict):
+            raise RecordUnreadable(path, "not an object")
+        return doc
 
     def session(self, name: str) -> dict | None:
         return self._read_json(self._path("session", f"{name}.json")) \
@@ -138,7 +155,10 @@ class SessionService:
         for vm in self.life.status():
             if not vm.get("running"):
                 continue
-            record = self.session(vm["session"]) or {}
+            try:
+                record = self.session(vm["session"]) or {}
+            except RecordUnreadable:
+                record = {}
             out.append({"session": vm["session"], "vmid": vm.get("vmid"),
                         "workspace": (record.get("grant") or {}).get("workspace")})
         return out
@@ -171,7 +191,11 @@ class SessionService:
         return self._path("ops", f"{key}.json")
 
     def _answered(self, grant_id: str, operation_id: str) -> dict | None:
-        doc = self._read_json(self._op_path(grant_id, operation_id))
+        try:
+            doc = self._read_json(self._op_path(grant_id, operation_id))
+        except RecordUnreadable as exc:
+            logger.warning("hostsvc: %s; answering the operation afresh", exc)
+            return None
         if doc is None or self.clock() - doc.get("at", 0) > OP_TTL_S:
             return None
         return doc
@@ -189,7 +213,11 @@ class SessionService:
     def authorize(self, name: str, caller) -> tuple[dict | None, JSONResponse | None]:
         """The session's record, when *caller* may act on it: the stored
         grant still verifies for this host and the caller created it."""
-        record = self.session(name)
+        try:
+            record = self.session(name)
+        except RecordUnreadable as exc:
+            logger.warning("hostsvc: %s", exc)
+            return None, _refuse(RECORD_UNREADABLE, 500, str(exc))
         if record is None:
             return None, _refuse(NO_SUCH_SESSION, 404, name or "no session named")
         try:
@@ -230,7 +258,11 @@ class SessionService:
         refusal = None
         if launch.get("session") not in (None, name):
             refusal = 400, {"refusal": SESSION_MISMATCH, "error": "the grant names another session"}
-        existing = self.session(name)
+        try:
+            existing = self.session(name)
+        except RecordUnreadable as exc:
+            logger.warning("hostsvc: %s", exc)
+            return 500, {"refusal": RECORD_UNREADABLE, "error": str(exc)}
         # A stopped session's kept record does not hold its name (what it is
         # kept for, resume, is milestone 2).
         live = existing is not None and not existing.get("stopped")
@@ -267,7 +299,11 @@ class SessionService:
         """A create whose bundle never arrived whole: its allocation, if it
         is still this create's, is forgotten (nothing started under it)."""
         name = (launch.get("grant") or {}).get("session")
-        record = self.session(name) if isinstance(name, str) else None
+        try:
+            record = self.session(name) if isinstance(name, str) else None
+        except RecordUnreadable as exc:
+            logger.error("hostsvc: not abandoning %s: %s", name, exc)
+            return
         if record is not None and record.get("phase") == "allocated" \
                 and launch.get("allocation") and record.get("allocation") == launch["allocation"]:
             self._forget(name)
@@ -597,7 +633,11 @@ async def reopen_sessions(app) -> list[str]:
     running = {v["session"] for v in service.life.status() if v.get("running")}
     reopened = []
     for name in service.sessions():
-        record = service.session(name)
+        try:
+            record = service.session(name)
+        except RecordUnreadable as exc:
+            logger.warning("hostsvc: not reopening %s: %s", name, exc)
+            continue
         if record is None or record.get("stopped") or name not in running:
             continue
         guests.watch(name)

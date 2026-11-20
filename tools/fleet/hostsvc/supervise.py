@@ -32,6 +32,8 @@ import logging
 import threading
 import time
 
+from tools.fleet.hostsvc.session_api import RecordUnreadable
+
 logger = logging.getLogger(__name__)
 
 TICK_S = 2.0
@@ -66,7 +68,11 @@ class Supervisor:
                              name=f"harness-exit-{session}", daemon=True).start()
 
     def harness_exited(self, session: str, code) -> None:
-        record = self.service.session(session)
+        try:
+            record = self.service.session(session)
+        except RecordUnreadable as exc:
+            logger.error("hostsvc %s: harness exited with %s; not stopped: %s", session, code, exc)
+            return
         if record is None or record.get("stopped"):
             return
         self.drain(session)
@@ -111,7 +117,11 @@ class Supervisor:
 
         vms = {v["session"]: v for v in self.service.life.status()}
         for name in self.service.sessions():
-            record = self.service.session(name)
+            try:
+                record = self.service.session(name)
+            except RecordUnreadable as exc:
+                logger.error("hostsvc: not supervising %s: %s", name, exc)   # only this session
+                continue
             if record is None or record.get("stopped") or record.get("failed") \
                     or record.get("phase", "started") != "started":
                 continue

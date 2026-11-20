@@ -28,6 +28,7 @@ from starlette.responses import StreamingResponse
 from starlette.routing import Route
 
 from tools.dashboard import remote_api
+from tools.fleet.hostsvc.session_api import RecordUnreadable
 
 KEEPALIVE_S = 15.0
 class _Subscriber:
@@ -64,7 +65,10 @@ class EventHub:
         """Send *topic* about *session* to its owner's streams. *owner*: the
         creating machine, when the session's record is already gone."""
         if owner is None:
-            record = self.service.session(session)
+            try:
+                record = self.service.session(session)
+            except RecordUnreadable:
+                record = None           # no owner known: nothing is sent
             owner = record["caller"] if record else None
         if owner is None:
             return

@@ -300,7 +300,7 @@ def test_one_deadline_covers_the_guest_answer_and_the_vm_exit(timed):
     service, life, now = timed
     slow = FakeGuests(life, vm_ends=False,
                       answer_after=(8.0, lambda sec: now.__setitem__(0, now[0] + sec)))
-    status, _ = service.kill(SESSION, slow)
+    status, _ = service.kill(SESSION, guests=slow)
     assert status == 200 and life.log[-1] == "stop"
     # The forced stop comes SHUTDOWN_GRACE_S after the request, not 8 s plus a fresh period.
     assert session_api.SHUTDOWN_GRACE_S <= now[0] - 1000.0 < session_api.SHUTDOWN_GRACE_S + 1

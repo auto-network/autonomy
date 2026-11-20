@@ -29,8 +29,10 @@ from __future__ import annotations
 import fcntl
 import ipaddress
 import json
+import logging
 import os
 import subprocess
+import threading
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -44,6 +46,7 @@ RUN_ROOT = f"{POOL_ROOT}/run"
 GOLDEN_ROOT = "data/fc/golden"
 STATE_DIR = "/var/lib/autonomy-hostsvc/vms"
 LOCK_FILE = "/var/lib/autonomy-hostsvc/lock"
+logger = logging.getLogger(__name__)
 HOST = ["nsenter", "--target", "1", "--mount", "--"]  # host systemd, outside our cgroup
 
 SESSION_NET = ipaddress.IPv4Network("10.201.0.0/16")
@@ -131,18 +134,35 @@ class Lifecycle:
     def _state_path(self, vmid):
         return os.path.join(self.state_dir, f"{vmid}.json")
 
-    def records(self) -> list[dict]:
-        out = []
+    def _load(self) -> tuple[list[dict], list[dict]]:
+        """(records, unreadable): a state file that does not parse is set
+        aside, logged and reported as its own VM's failure, never everyone's."""
+        good, bad = [], []
         if os.path.isdir(self.state_dir):
             for name in sorted(os.listdir(self.state_dir)):
-                if name.endswith(".json"):
-                    with open(os.path.join(self.state_dir, name)) as f:
-                        out.append(json.load(f))
-        return out
+                if not name.endswith(".json"):
+                    continue
+                path = os.path.join(self.state_dir, name)
+                try:
+                    with open(path) as f:
+                        rec = json.load(f)
+                    if not isinstance(rec, dict):
+                        raise ValueError("not an object")
+                    good.append(rec)
+                except FileNotFoundError:
+                    continue                # removed meanwhile
+                except (OSError, ValueError) as exc:
+                    logger.warning("hostsvc: unreadable VM state file %s: %s", path, exc)
+                    bad.append({"vmid": name[:-5], "session": None, "running": False,
+                                "failed": "state-file-unreadable", "reason": f"{path}: {exc}"})
+        return good, bad
+
+    def records(self) -> list[dict]:
+        return self._load()[0]
 
     def _write_state(self, rec):
         os.makedirs(self.state_dir, exist_ok=True)
-        tmp = self._state_path(rec["vmid"]) + ".tmp"
+        tmp = f"{self._state_path(rec['vmid'])}.{os.getpid()}.{threading.get_ident()}.tmp"
         with open(tmp, "w") as f:
             json.dump(rec, f, indent=1, sort_keys=True)
         os.replace(tmp, self._state_path(rec["vmid"]))
@@ -322,9 +342,12 @@ class Lifecycle:
 
     # ---- inventory -----------------------------------------------------------
     def status(self) -> list[dict]:
+        """Every VM with a state file; one whose file is unreadable is listed
+        as failed (state-file-unreadable) with the file in its reason."""
         out = []
-        for r in self.records():
+        good, bad = self._load()
+        for r in good:
             slot = Slot(r["slot"])
             out.append({**r, "running": self.unit_active(slot),
                         "firecracker_pid": self.fc.firecracker_pid(slot.vmid)})
-        return out
+        return out + bad

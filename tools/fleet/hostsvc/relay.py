@@ -49,6 +49,7 @@ import h11
 
 from tools.dashboard import remote_api
 from tools.network import session_grant
+from tools.fleet.hostsvc.session_api import RecordUnreadable
 
 logger = logging.getLogger(__name__)
 
@@ -202,7 +203,11 @@ class Relay:
         headers = {name.decode("latin-1").lower(): value.decode("latin-1")
                    for name, value in request.headers}
         keep = (headers.get("connection") or "").lower() != "close"
-        record = self.service.session(session)
+        try:
+            record = self.service.session(session)
+        except RecordUnreadable as exc:
+            await _write_json(conn, writer, 500, {"refusal": "session-record-unreadable", "error": str(exc)})
+            return keep
         refusal = None
         if record is None:
             refusal = 403, {"refusal": NO_GRANT, "error": "this VM has no session grant here"}

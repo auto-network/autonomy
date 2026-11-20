@@ -37,6 +37,7 @@ import tarfile
 import threading
 
 from tools.fleet.hostsvc.guest_link import GuestRefused
+from tools.fleet.hostsvc.session_api import RecordUnreadable
 
 logger = logging.getLogger(__name__)
 
@@ -87,6 +88,8 @@ class StartSequence:
                 return
             self._steps(session, boot_id)
             self._mark(session, "started_boot_id", boot_id, clear_failed=True)
+        except RecordUnreadable as exc:
+            logger.warning("hostsvc start %s: %s", session, exc)   # only this session stops here
         except (GuestRefused, OSError, ValueError, tarfile.TarError) as exc:
             code = getattr(exc, "code", None) or "start-sequence-failed"
             self._failed(session, boot_id, self.phase.get(session, "preparing"),
