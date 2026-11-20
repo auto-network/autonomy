@@ -175,6 +175,23 @@
       .catch(function () { return "Retry failed"; });
   }
 
+  // A VM session's condition line (design §7, auto-2uxol.7): its host
+  // unreachable from this dashboard ("SJC-3 unreachable since 03:21"),
+  // else its guest not answering ("VM not responding since 03:21"); ""
+  // when neither holds.
+  function _hhmm(epoch) {
+    return new Date(epoch * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  }
+  function vmStatus(s) {
+    if (!s || s.backend !== "microvm") return "";
+    if (s.machine_reachable === false) {
+      return (s.vm_host || "Its host") + " unreachable"
+        + (s.machine_unreachable_since ? " since " + _hhmm(s.machine_unreachable_since) : "");
+    }
+    if (s.vm_unresponsive_since) return "VM not responding since " + _hhmm(s.vm_unresponsive_since);
+    return "";
+  }
+
   // Message-line tone helper. The template applies the returned class
   // additively to .sc-message; empty string means "no tone change".
   function messageTone(s) {
@@ -232,6 +249,7 @@
       startupVisible: startupVisible,
       inlineAction: inlineAction,
       retry: retry,
+      vmStatus: vmStatus,
       messageTone: messageTone,
       // [lc] instrumentation — callers own the memo + emit decision.
       emit: _emit,

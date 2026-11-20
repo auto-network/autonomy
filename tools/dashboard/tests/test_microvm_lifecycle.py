@@ -452,3 +452,77 @@ async def test_vm_events_change_the_record_here_and_never_cross_the_bus(db, monk
     await asyncio.sleep(0)
     assert connected == [HOST]
     assert _state("auto-a") == ("LAUNCHING", "harness_starting")
+
+
+# ── an unresponsive VM, an unreachable host (auto-2uxol.7) ─────────────────
+
+
+def _harness(name: str) -> dict:
+    return json.loads(dashboard_db.get_session(name)["harness_state"] or "{}")
+
+
+def test_an_unresponsive_guest_is_recorded_and_cleared_without_a_state_change(db):
+    _vm("auto-vm")
+    assert microvm_lifecycle.apply_event(HOST, "vm.state", {
+        "s": "auto-vm", "state": "RUNNING", "responsive": False, "since": 1763600000})
+    assert _harness("auto-vm")["vm_unresponsive_since"] == 1763600000
+    assert _state("auto-vm") == ("ACTIVE", None)
+    # Repeated: no change.
+    assert not microvm_lifecycle.apply_event(HOST, "vm.state", {
+        "s": "auto-vm", "state": "RUNNING", "responsive": False, "since": 1763600099})
+    assert microvm_lifecycle.apply_event(HOST, "vm.state", {
+        "s": "auto-vm", "state": "RUNNING", "responsive": True})
+    assert "vm_unresponsive_since" not in _harness("auto-vm")
+    assert _state("auto-vm") == ("ACTIVE", None)
+
+
+@pytest.mark.asyncio
+async def test_a_reconcile_carries_the_guest_s_answering_state(db, monkeypatch):
+    _vm("auto-vm")
+    answer = {"vm_state": "RUNNING", "reason": None, "boot_id": "b", "setup": None,
+              "responsive": False, "since": 1763600000}
+    VmRoute(monkeypatch, {"auto-vm": (200, answer, {})})
+    assert await microvm_lifecycle.reconcile("auto-vm") is True
+    assert _harness("auto-vm")["vm_unresponsive_since"] == 1763600000
+    VmRoute(monkeypatch, {"auto-vm": (200, {**answer, "responsive": True}, {})})
+    assert await microvm_lifecycle.reconcile("auto-vm") is True
+    assert "vm_unresponsive_since" not in _harness("auto-vm")
+    assert _state("auto-vm")[0] == "ACTIVE"
+
+
+def test_a_lost_host_stream_is_unreachable_since_it_was_lost():
+    from tools.dashboard import remote_sessions as rs
+
+    events = rs.RemoteEvents(MagicMock())
+    changes = []
+    events.on_live_change = lambda pub, live: changes.append((pub, live))
+    assert events.unreachable_since(HOST) is None            # never up: no time to name
+    events._set_live(HOST, True)
+    assert events.connected(HOST) and events.unreachable_since(HOST) is None
+    before = time.time()
+    events._set_live(HOST, False)
+    assert before <= events.unreachable_since(HOST) <= time.time()
+    events._set_live(HOST, True)
+    assert events.unreachable_since(HOST) is None
+    assert changes == [(HOST, True), (HOST, False), (HOST, True)]
+
+
+def test_the_registry_shows_a_vm_session_s_host_and_guest_condition(db, monkeypatch):
+    """Never live while its host cannot be reached (7eb29bc8 S6): the card
+    reads machine_reachable as remote rows carry it."""
+    from tools.dashboard import session_monitor as sm
+    from tools.dashboard import tmux_route
+
+    _vm("auto-vm")
+    down = {HOST: 1763600000.0}
+    monkeypatch.setattr(tmux_route, "_host_connected", lambda pub: pub not in down)
+    monkeypatch.setattr(tmux_route, "_host_unreachable_since", lambda pub: down.get(pub))
+    row = dashboard_db.get_session("auto-vm")
+    fields = sm._vm_card_fields(row)
+    assert fields["vm_host"] == "SJC-3" and fields["machine_reachable"] is False
+    assert fields["machine_unreachable_since"] == 1763600000.0
+    down.clear()
+    dashboard_db.patch_harness_state("auto-vm", {"vm_unresponsive_since": 1763600100})
+    fields = sm._vm_card_fields(dashboard_db.get_session("auto-vm"))
+    assert fields["machine_reachable"] is True and fields["machine_unreachable_since"] is None
+    assert fields["vm_unresponsive_since"] == 1763600100

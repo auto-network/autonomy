@@ -285,6 +285,13 @@ class RemoteEvents:
                                  interval=interval, on_drop=self._dropped,
                                  what="remote sessions")
         self._live: set[str] = set()
+        #: When each machine's stream was lost (epoch), while it stays down:
+        #: a VM session there is shown "<host> unreachable since t", never
+        #: live (design §7; auto-2uxol.7).
+        self._lost_at: dict[str, float] = {}
+        #: ``on_live_change(machine_pub, live)``, called when a stream comes
+        #: up or goes down (the dashboard re-sends its session registry).
+        self.on_live_change = None
         self._names: dict[str, str] = {}
         #: The latest session rows each machine sent. Every remote-rows
         #: broadcast carries ALL of them: the bus keeps only a topic's last
@@ -303,6 +310,11 @@ class RemoteEvents:
 
     def connected(self, machine_pub: str | None) -> bool:
         return machine_pub in self._live
+
+    def unreachable_since(self, machine_pub: str | None) -> float | None:
+        """When *machine_pub*'s stream was lost, while it is down; None when
+        it is up or was never up here."""
+        return None if machine_pub in self._live else self._lost_at.get(machine_pub)
 
     def all_rows(self) -> list:
         """Every machine's latest session rows, as one list.
@@ -363,10 +375,18 @@ class RemoteEvents:
             return
         if live:
             self._live.add(pub)
+            self._lost_at.pop(pub, None)
         else:
             self._live.discard(pub)
+            self._lost_at[pub] = time.time()
         self._bus.broadcast_sync(REMOTE_MACHINES_TOPIC,
                                  {p: p in self._live for p in {*self._streams, pub}})
+        if self.on_live_change is not None:
+            try:
+                self.on_live_change(pub, live)
+            except Exception:
+                logger.warning("remote sessions: live-change hook failed for %s", pub[:12],
+                               exc_info=True)
 
     async def _hold(self, pub: str) -> None:
         """Stream machine *pub*'s events until cancelled, reopening with

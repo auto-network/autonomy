@@ -2118,8 +2118,14 @@
             // A session on another fleet machine: presence + its forwarded events.
             machine: s.machine || undefined,
             machine_pub: s.machinePub || undefined,
-            machine_reachable: s.machine ? s.machineReachable !== false : undefined,
+            machine_reachable: (s.machine || s.backend === 'microvm')
+              ? s.machineReachable !== false : undefined,
             machine_state: s.machine ? (s.machineReachable === false ? 'unreachable' : 'reachable') : undefined,
+            // A microvm session's host and VM condition (auto-2uxol.7).
+            backend: s.backend || undefined,
+            vm_host: s.vmHost || undefined,
+            vm_unresponsive_since: s.vmUnresponsiveSince || undefined,
+            machine_unreachable_since: s.machineUnreachableSince || undefined,
           });
         }
         if (all.length > 0 || !this.loading) {

@@ -24,7 +24,9 @@ is lost. A launch chip only moves forward; the screen poll's chips
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+import time
 
 logger = logging.getLogger(__name__)
 
@@ -213,6 +215,35 @@ def _exited(row: dict, reason: str, cause: str) -> bool:
     return _end(row, cause, reason)
 
 
+def _responsiveness(row: dict, answer: dict) -> bool:
+    """Record the host's word on whether the guest answers (``responsive``,
+    ``since`` on vm.state and /vm; auto-2uxol.7): three missed heartbeats
+    set ``vm_unresponsive_since`` in harness_state, recovery clears it. The
+    lifecycle state is not touched. Returns whether the record changed."""
+    from tools.dashboard.dao import dashboard_db
+
+    responsive = answer.get("responsive")
+    if not isinstance(responsive, bool):
+        return False
+    try:
+        current = (json.loads(row.get("harness_state") or "{}") or {}).get(
+            "vm_unresponsive_since")
+    except (TypeError, ValueError):
+        current = None
+    if responsive:
+        if current is None:
+            return False
+        dashboard_db.patch_harness_state(row["tmux_name"], {"vm_unresponsive_since": None})
+        return True
+    since = answer.get("since")
+    if not isinstance(since, (int, float)) or isinstance(since, bool):
+        since = time.time()
+    if current is not None:
+        return False
+    dashboard_db.patch_harness_state(row["tmux_name"], {"vm_unresponsive_since": since})
+    return True
+
+
 def _apply_vm_state(row: dict, vm_state, reason, cause: str) -> bool:
     if vm_state == "GUEST_READY" and reason:
         # The host gives GUEST_READY a reason only once the harness has
@@ -260,7 +291,8 @@ def apply_event(host: str, topic: str, data: dict) -> bool:
         return False
     cause = f"host:{topic}"
     if topic == "vm.state":
-        return _apply_vm_state(row, data.get("state"), data.get("reason"), cause)
+        noticed = _responsiveness(row, data)
+        return _apply_vm_state(row, data.get("state"), data.get("reason"), cause) or noticed
     if topic == "guest.ready":
         return _advance(row, "setup_running", cause)
     if topic == "setup.exited":
@@ -282,8 +314,17 @@ _GUEST_UP = ("GUEST_READY", "RUNNING")
 _delivering: set[str] = set()
 
 
+async def _send_registry() -> None:
+    """The card reads the VM's answering state from the registry."""
+    from tools.dashboard.session_monitor import session_monitor
+
+    await session_monitor._broadcast_registry()
+
+
 async def on_event(host: str, topic: str, data: dict) -> bool:
     changed = await asyncio.to_thread(apply_event, host, topic, data)
+    if changed and topic == "vm.state" and isinstance(data.get("responsive"), bool):
+        await _send_registry()
     if topic == "guest.ready":
         row = await asyncio.to_thread(_owned, host, data.get("s"))
         if row is not None:
@@ -341,7 +382,8 @@ def apply_vm(row: dict, status: int | None, vm) -> bool:
         return _fail(row, cause, f"the host refused: {refusal}" + (f" ({detail})" if detail
                                                                    and detail != refusal
                                                                    else ""))
-    changed = _apply_vm_state(row, vm.get("vm_state"), vm.get("reason"), cause)
+    noticed = _responsiveness(row, vm)
+    changed = _apply_vm_state(row, vm.get("vm_state"), vm.get("reason"), cause) or noticed
     setup = vm.get("setup") if isinstance(vm.get("setup"), dict) else {}
     fresh = _row(row["tmux_name"]) or row
     return _setup_exited(fresh, setup.get("exit_code"), setup.get("log_tail"), cause) or changed

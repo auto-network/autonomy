@@ -110,6 +110,18 @@ window.compactSessionModel = function(model) {
   }).join('-');
 };
 
+// A microvm session (auto-2uxol.7): the host it runs on, whether this
+// dashboard can reach it, and since when its VM has not answered. From the
+// first snapshot and every registry row alike (file scope: both use it).
+function _applySessionVmFields(store, s) {
+  if (!s || s.backend !== 'microvm') return;
+  store.backend = 'microvm';
+  store.vmHost = s.vm_host || null;
+  store.machineReachable = s.machine_reachable !== false;
+  store.machineUnreachableSince = s.machine_unreachable_since || null;
+  store.vmUnresponsiveSince = s.vm_unresponsive_since || null;
+}
+
 document.addEventListener('alpine:init', function() {
   Alpine.store('sessions', {});
 
@@ -148,6 +160,7 @@ document.addEventListener('alpine:init', function() {
         if (s.nag_message !== undefined) store.nagMessage = s.nag_message;
         if (s.dispatch_nag_enabled !== undefined) store.dispatchNagEnabled = !!s.dispatch_nag_enabled;
         if (s.resolved !== undefined) store.resolved = !!s.resolved;
+        _applySessionVmFields(store, s);
         if (s.org) store.org = s.org;
         // auto-ngis4: surface harness + model into the per-session store
         // so the canonical session-card partial can paint the icon-rail
@@ -1154,6 +1167,7 @@ window.ensureSessionMessages = function() {
       store.machinePub = s.machine_pub || null;
       store.machineReachable = s.machine_reachable !== false;
     }
+    _applySessionVmFields(store, s);
     store.project = s.project || '';
     store.graphSourceId = s.graph_source_id || '';
     store.sessionType = s.type || '';

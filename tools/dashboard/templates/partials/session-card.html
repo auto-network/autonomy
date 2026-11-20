@@ -113,6 +113,9 @@
             :style="{ '--machine': window.machineColor(s.machine) }"
             :title="typeof machineTitle === 'function' ? machineTitle(s) : s.machine"
             data-testid="sc-machine"><svg class="sc-machine-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="2.5" width="11" height="4.5" rx="1.2"></rect><rect x="2.5" y="9" width="11" height="4.5" rx="1.2"></rect><path d="M5 4.75h.01M5 11.25h.01"></path></svg><span x-text="s.machine"></span></span>
+      <span class="sc-vm-status" x-show="window.Autonomy && window.Autonomy.lifecycle && window.Autonomy.lifecycle.vmStatus(s)" x-cloak
+            data-testid="sc-vm-status" style="color:#fca5a5;font-size:0.75rem;margin-left:6px"
+            x-text="window.Autonomy && window.Autonomy.lifecycle ? window.Autonomy.lifecycle.vmStatus(s) : ''"></span>
       <span class="sc-session-contributions"
             x-show="!(window.Autonomy && window.Autonomy.lifecycle && window.Autonomy.lifecycle.startupVisible(s))">
         {% include 'partials/session-contributions.html' %}
@@ -245,6 +248,9 @@
             :style="{ '--machine': window.machineColor(s.machine) }"
             :title="typeof machineTitle === 'function' ? machineTitle(s) : s.machine"
             data-testid="sc-machine"><svg class="sc-machine-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="2.5" width="11" height="4.5" rx="1.2"></rect><rect x="2.5" y="9" width="11" height="4.5" rx="1.2"></rect><path d="M5 4.75h.01M5 11.25h.01"></path></svg><span x-text="s.machine"></span></span>
+      <span class="sc-vm-status" x-show="window.Autonomy && window.Autonomy.lifecycle && window.Autonomy.lifecycle.vmStatus(s)" x-cloak
+            data-testid="sc-vm-status" style="color:#fca5a5;font-size:0.75rem;margin-left:6px"
+            x-text="window.Autonomy && window.Autonomy.lifecycle ? window.Autonomy.lifecycle.vmStatus(s) : ''"></span>
       <span class="sc-session-contributions"
             x-show="!(window.Autonomy && window.Autonomy.lifecycle && window.Autonomy.lifecycle.startupVisible(s))">
         {% include 'partials/session-contributions.html' %}

@@ -26109,7 +26109,16 @@ async def _activate_worker(reason: str) -> None:
             _remote_subscriptions.start()
             # A send to a microvm session is deliverable only while its
             # host's stream is up (auto-q92rg).
-            tmux_route.set_host_connected(_remote_subscriptions.connected)
+            tmux_route.set_host_connected(_remote_subscriptions.connected,
+                                          _remote_subscriptions.unreachable_since)
+
+            def _host_live_changed(_pub, _live):
+                # A VM session's card shows its host unreachable, or not,
+                # from the registry (auto-2uxol.7): send it again.
+                asyncio.get_running_loop().create_task(
+                    session_monitor._broadcast_registry())
+
+            _remote_subscriptions.on_live_change = _host_live_changed
         except Exception:
             logger.exception("session-control inbound ops failed to install")
         try:

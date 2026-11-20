@@ -167,9 +167,26 @@ def runtime_host(target: str) -> str | None:
 _host_connected = None
 
 
-def set_host_connected(fn) -> None:
-    global _host_connected
+#: ``host_unreachable_since(machine_pub) -> float | None``: when that host's
+#: stream was lost (``RemoteEvents.unreachable_since``), installed with it.
+_host_unreachable_since = None
+
+
+def set_host_connected(fn, unreachable_since=None) -> None:
+    global _host_connected, _host_unreachable_since
     _host_connected = fn
+    _host_unreachable_since = unreachable_since
+
+
+def host_reachability(machine_pub: str) -> tuple[bool | None, float | None]:
+    """``(reachable, unreachable since)`` for a microvm host, as this
+    dashboard's stream of it says; ``(None, None)`` where no streams run."""
+    if _host_connected is None:
+        return None, None
+    if _host_connected(machine_pub):
+        return True, None
+    since = _host_unreachable_since(machine_pub) if _host_unreachable_since else None
+    return False, since
 
 
 def deliverable(target: str, *, has_session=None) -> bool:
