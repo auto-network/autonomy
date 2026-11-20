@@ -723,6 +723,86 @@ keys:
       Binding both organization and machine avoids presenting the same
       machine public key across organizations.
 
+  host_seed:
+    group: host-service
+    kind: seed
+    custody:
+      class: disk
+      forced_by: >-
+        The host service runs on a shared machine with no person present
+        ("You're going to start the service. We get an identity from it");
+        its identity cannot wait for a ceremony, and it holds no personal
+        root (R-HOSTID).
+    derivation: null
+    descriptor:
+      reaches: >-
+        Every per-organization persona and serving key of this host, and
+        through them the host role of each organization that admitted it.
+      snapshot: >-
+        This host's authority in every organization it serves. No person's
+        identity and no member's secret.
+      live: "No."
+      revoke: >-
+        Removal of the host from each organization's ledger. A new seed is a
+        new host, invited afresh.
+      bound: This host machine; the host role in each organization's fold.
+    code:
+      - tools/fleet/hostsvc/identity.py:ensure
+    crib: ["§2", "§10"]
+    notes: >-
+      32 random bytes written once (0600, in a 0700 directory) under the host
+      service's state directory, never replaced; a durable machine id beside
+      it. Decision note draft for auto-yhsbs §10 "Keys", register T1 and T2.
+
+  host_persona_signing_key:
+    group: host-service
+    kind: signing
+    custody:
+      class: memory
+      forced_by: Derived from the host seed when the host service needs it; not stored.
+    derivation:
+      parent: host_seed
+      fn: derive_persona
+      inputs: [genesis_id]
+    descriptor:
+      reaches: >-
+        The host's membership in one organization: it is the key an
+        administrator invites, and it signs the host's member.claim. The
+        genesis_id input keeps a host's keys unlinkable across organizations.
+      snapshot: Authority to act as the host member until it is removed.
+      live: "Yes — its records must reach honest nodes."
+      revoke: Removal of the host from the organization's ledger.
+      bound: The host role's scopes in the organization's fold.
+    code:
+      - tools/fleet/hostsvc/identity.py:persona
+      - tools/network/idkit/persona.py:derive_persona
+    crib: ["§2"]
+
+  host_serving_signing_key:
+    group: host-service
+    kind: signing
+    custody:
+      class: memory
+      forced_by: Derived from the host seed when the host service serves; not stored.
+    derivation:
+      parent: host_seed
+      fn: derive_serving_machine_key
+      inputs: [genesis_id, machine_id]
+      purpose: autonomy.identity.serving-machine.v1
+    descriptor:
+      reaches: Authentication of the host to the relay when it serves one organization.
+      snapshot: No content decryption; this is an Ed25519 signing key.
+      live: "Yes — authentication signatures must reach a verifier."
+      revoke: Follows the host's membership and its serving certificates.
+      bound: The organization and the host's machine id bound into the derivation.
+    code:
+      - tools/fleet/hostsvc/identity.py:serving
+      - tools/network/idkit/persona.py:derive_serving_machine_key
+    crib: ["§10"]
+    notes: >-
+      The same derivation a member's machine uses for its per-organization
+      serving key (serving_machine_signing_key), from the host's own seed.
+
   delegate_audited_recipient:
     group: vault-classes
     kind: kem

@@ -20,6 +20,9 @@ counts, not a percentage of system security proved. See [MODEL.md](../../storage
 | fleet_operating_signing_key | key | **GAP** |
 | fleet_process_signing_key | key | **GAP** |
 | generation_secret | key | VaultRekeyMarker: exclusion_forward<br>VaultConcurrentRekey: concurrent_grant_secret |
+| host_persona_signing_key | key | **GAP** |
+| host_seed | key | **GAP** |
+| host_serving_signing_key | key | **GAP** |
 | k_index_k_meta | key | **GAP** |
 | link_channel_signing_key | key | **GAP** |
 | member_recovery_key | key | VaultRecoveryRace: recovery_key_secret<br>VaultRecoveryRace: recovery_beats_thief<br>RecoveryUnlink: Observational_equivalence |
@@ -123,4 +126,4 @@ counts, not a percentage of system security proved. See [MODEL.md](../../storage
 | vault.mint_secured_layer | mutation | VaultOrgPolicyClass: member_root_reaches_every_generation<br>VaultOrgPolicyClass: subset_non_member_excluded |
 | vault.revoke_class_factor | mutation | VaultPolicyClass: revoked_factor_excluded_forward<br>VaultPolicyClass: revoked_factor_keeps_old |
 
-44 of 112 entries carry at least one model reference; 68 gaps.
+44 of 115 entries carry at least one model reference; 71 gaps.

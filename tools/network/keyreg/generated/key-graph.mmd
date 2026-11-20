@@ -73,6 +73,12 @@ graph LR
         per_machine_key["per machine key ⋄"]:::memory
         serving_machine_signing_key["serving machine signing key"]:::memory
     end
+    subgraph host_service["host-service"]
+        direction TB
+        host_persona_signing_key["host persona signing key"]:::memory
+        host_seed["host seed"]:::disk
+        host_serving_signing_key["host serving signing key"]:::memory
+    end
     subgraph share_links["share-links"]
         direction TB
         link_channel_signing_key["link channel signing key"]:::disk
@@ -81,6 +87,8 @@ graph LR
     factor_seed -->|importFactorAccessSigningKey| factor_access_signing_key
     factor_seed -->|derive_encapsulation_keypair| factor_recipient
     personal_root_seed -->|derive_machine_key| fleet_operating_signing_key
+    host_seed -->|derive_persona| host_persona_signing_key
+    host_seed -->|derive_serving_machine_key| host_serving_signing_key
     sealed_index -->|HKDF| k_index_k_meta
     recovery_code -->|HKDF| member_recovery_key
     generation_secret -->|HKDF| object_wrap_key

@@ -7,6 +7,10 @@
     python3 -m tools.fleet.hostsvc list
     python3 -m tools.fleet.hostsvc golden --image-ref REF [--name N] [--builder B] < recipe
                                          build a workspace's session golden inside a builder VM
+    python3 -m tools.fleet.hostsvc identity --org <genesis id>
+                                         the host's identity in that organization (the key an
+                                         administrator invites, and its serving key); the seed
+                                         is made on first use (identity.py)
 
 start/stop/list print one JSON object; a refusal prints {"ok": false, "refusal", "detail"}
 and exits 1. The session API (work breakdown C1) calls the same Lifecycle.
@@ -26,6 +30,15 @@ def _print(obj):
 
 
 def serve(life: Lifecycle) -> int:
+    # The host's own identity, made at first start (auto-yhsbs, A4).
+    from tools.fleet.hostsvc import identity
+
+    try:
+        host = identity.ensure()
+    except identity.IdentityError as e:
+        print(f"hostsvc: identity {e.code}: {e.detail}", flush=True)
+        return 1
+    print(f"hostsvc: identity machine_id={host.machine_id}", flush=True)
     r = subprocess.run(["fc-net-up"], capture_output=True, text=True)
     print(f"hostsvc: fc-net-up rc={r.returncode} {r.stdout.strip()} {r.stderr.strip()}", flush=True)
     if r.returncode != 0:
@@ -63,7 +76,18 @@ def main(argv=None) -> int:
     g.add_argument("--image-ref", required=True, help="the workspace's image reference, e.g. autonomy/autonomy-developer")
     g.add_argument("--name", help="the golden's name (default: the reference's last path component)")
     g.add_argument("--builder", help="the session builder golden (default: the newest)")
+    i = sub.add_parser("identity")
+    i.add_argument("--org", required=True, help="the organization's 64-hex genesis id")
     a = p.parse_args(argv)
+    if a.cmd == "identity":
+        from tools.fleet.hostsvc import identity
+
+        try:
+            _print({"ok": True, **identity.ensure().for_org(a.org).as_dict()})
+        except identity.IdentityError as e:
+            _print({"ok": False, "refusal": e.code, "detail": e.detail})
+            return 1
+        return 0
     life = Lifecycle()
     try:
         if a.cmd == "serve":

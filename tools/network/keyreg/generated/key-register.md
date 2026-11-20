@@ -22,6 +22,9 @@ Custody describes intended storage; read each snapshot's stated conditions separ
 | [fleet_operating_signing_key](#key-fleet_operating_signing_key) | fleet | signing | memory | built |
 | [fleet_process_signing_key](#key-fleet_process_signing_key) | fleet | signing | memory | built |
 | [generation_secret](#key-generation_secret) | domain-storage | symmetric | memory | built |
+| [host_persona_signing_key](#key-host_persona_signing_key) | host-service | signing | memory | built |
+| [host_seed](#key-host_seed) | host-service | seed | disk | built |
+| [host_serving_signing_key](#key-host_serving_signing_key) | host-service | signing | memory | built |
 | [k_index_k_meta](#key-k_index_k_meta) | sealed-stores | derived-secret | cold | built |
 | [link_channel_signing_key](#key-link_channel_signing_key) | share-links | signing | disk | built |
 | [member_recovery_key](#key-member_recovery_key) | recovery | signing | cold | built |
@@ -350,6 +353,32 @@ Custody describes intended storage; read each snapshot's stated conditions separ
 - **code** `tools/network/storagekit/state.py:generate`
 - **crib** §6, §9
 
+<a id="key-host_persona_signing_key"></a>
+### host_persona_signing_key — signing, memory (Derived from the host seed when the host service needs it; not stored.)
+
+- **derived** from `host_seed` via derive_persona(genesis_id)
+- **reaches** The host's membership in one organization: it is the key an administrator invites, and it signs the host's member.claim. The genesis_id input keeps a host's keys unlinkable across organizations.
+- **snapshot** Authority to act as the host member until it is removed.
+- **live?** Yes — its records must reach honest nodes.
+- **revoke** Removal of the host from the organization's ledger.
+- **bound** The host role's scopes in the organization's fold.
+- **code** `tools/fleet/hostsvc/identity.py:persona` · `tools/network/idkit/persona.py:derive_persona`
+- **crib** §2
+
+<a id="key-host_serving_signing_key"></a>
+### host_serving_signing_key — signing, memory (Derived from the host seed when the host service serves; not stored.)
+
+- **derived** from `host_seed` via derive_serving_machine_key(genesis_id, machine_id)
+- **derivation purpose** `autonomy.identity.serving-machine.v1`
+- **reaches** Authentication of the host to the relay when it serves one organization.
+- **snapshot** No content decryption; this is an Ed25519 signing key.
+- **live?** Yes — authentication signatures must reach a verifier.
+- **revoke** Follows the host's membership and its serving certificates.
+- **bound** The organization and the host's machine id bound into the derivation.
+- **code** `tools/fleet/hostsvc/identity.py:serving` · `tools/network/idkit/persona.py:derive_serving_machine_key`
+- **crib** §10
+- **notes** The same derivation a member's machine uses for its per-organization serving key (serving_machine_signing_key), from the host's own seed.
+
 <a id="key-object_cek"></a>
 ### object_cek — symmetric, memory (Unique per immutable revision and encrypts nothing else, so releasing it equals releasing that one plaintext — it is the unit allowed across the release boundary.)
 
@@ -526,6 +555,19 @@ Custody describes intended storage; read each snapshot's stated conditions separ
 - **code** `tools/dashboard/static/js/network-signon.mjs:signRegistryRequest` · `tools/dashboard/static/js/network-signon.mjs:_installSession` · `tools/network/registry/signing.py`
 - **crib** §2, §9
 - **notes** Minted per browser during the sign-on ceremony, after the user proves root authority by satisfying the armor's factor policy; routine operations then sign with crypto.subtle.sign and never see a factor again during the certificate's validity. Distinct from the per-operation vault authorize ceremony, which costs one user-verified assertion per class open and involves no session key.
+
+<a id="key-host_seed"></a>
+### host_seed — seed, disk (The host service runs on a shared machine with no person present ("You're going to start the service. We get an identity from it"); its identity cannot wait for a ceremony, and it holds no personal root (R-HOSTID).)
+
+- **minted** at random
+- **reaches** Every per-organization persona and serving key of this host, and through them the host role of each organization that admitted it.
+- **snapshot** This host's authority in every organization it serves. No person's identity and no member's secret.
+- **live?** No.
+- **revoke** Removal of the host from each organization's ledger. A new seed is a new host, invited afresh.
+- **bound** This host machine; the host role in each organization's fold.
+- **code** `tools/fleet/hostsvc/identity.py:ensure`
+- **crib** §2, §10
+- **notes** 32 random bytes written once (0600, in a 0700 directory) under the host service's state directory, never replaced; a durable machine id beside it. Decision note draft for auto-yhsbs §10 "Keys", register T1 and T2.
 
 <a id="key-link_channel_signing_key"></a>
 ### link_channel_signing_key — signing, disk (Encrypted organization-homed audited Setting replicated with organization content.)
