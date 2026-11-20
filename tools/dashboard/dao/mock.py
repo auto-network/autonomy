@@ -97,7 +97,7 @@ SESSION_DEFAULTS: dict[str, Any] = {
     "last_activity": None,
     "last_input_at": None,
     "last_message": "",
-    "topics": "[]",
+    "topics": [],
     "todos": [],
     "nag_enabled": False,
     "nag_interval": None,
