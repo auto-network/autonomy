@@ -1378,6 +1378,7 @@ def _org_leftovers(genesis: str | None, org_uuids: list[str]) -> list[Leftover]:
     (``serving-key.<org_uuid>.*``)."""
     from . import settings_ops
     from .schemas.machine_serve_cert import MACHINE_SERVE_CERT_SET_ID
+    from .schemas import machine_vault
     from .schemas.machine_vault import MACHINE_VAULT_AUDITED_SET_ID
     from .schemas.network_identity import NETWORK_STORAGE_DELEGATE_SET_ID
     from .schemas.vault_credential import VAULT_AUDITED_SET_ID
@@ -1397,26 +1398,21 @@ def _org_leftovers(genesis: str | None, org_uuids: list[str]) -> list[Leftover]:
         if cert is not None:
             found.append(Leftover("machine", MACHINE_SERVE_CERT_SET_ID, org_uuid, cert["id"]))
         for member in settings_ops.read_set(
-            MACHINE_VAULT_AUDITED_SET_ID, org="machine", key_prefix=f"serving-key.{org_uuid}.",
+            MACHINE_VAULT_AUDITED_SET_ID, org="machine",
+            key_prefix=f"{machine_vault.SERVING_KEY_PREFIX}{org_uuid}.",
         ):
             found.append(Leftover("machine", MACHINE_VAULT_AUDITED_SET_ID, member.key, member.id))
     return found
 
 
 def _backup_org_db(path: Path) -> Path:
-    """A consistent copy of *path* beside it, ``<slug>.db.forgotten-<UTC>``
+    """A verified copy of *path* beside it, ``<slug>.db.forgotten-<UTC>``
     (outside the ``*.db`` glob, so it is never listed as an org)."""
+    from tools.sqlite_snapshot import snapshot
+
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
     backup = path.parent / f"{path.name}.forgotten-{stamp}"
-    source = sqlite3.connect(str(path))
-    try:
-        target = sqlite3.connect(str(backup))
-        try:
-            source.backup(target)
-        finally:
-            target.close()
-    finally:
-        source.close()
+    snapshot(path, backup)
     return backup
 
 

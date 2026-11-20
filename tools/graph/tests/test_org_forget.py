@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -153,3 +154,25 @@ def test_the_orgs_identity_is_read_from_its_own_file(orgs_root):
     finally:
         conn.close()
     assert org_ops._org_identity(path) == (None, [ORG_UUID])   # never founded: no genesis
+
+
+def test_the_backup_is_the_shared_verified_snapshot_and_keeps_the_files_mode(orgs_root, monkeypatch, stores):
+    """The copy is tools/sqlite_snapshot's: verified, and as private as the
+    store it copies (an org file may be 0600)."""
+    path = _boatlore(orgs_root, monkeypatch)
+    path.chmod(0o600)
+    report = org_ops.remove_org("boatlore")
+    assert (Path(report.backup).stat().st_mode & 0o777) == 0o600
+
+
+def test_serving_keys_are_found_by_the_schemas_prefix(orgs_root, monkeypatch, stores):
+    """The machine-vault row names come from the schema
+    (machine_vault.SERVING_KEY_PREFIX), not a copy of it."""
+    from tools.graph.schemas import machine_vault
+
+    _boatlore(orgs_root, monkeypatch)
+    monkeypatch.setattr(machine_vault, "SERVING_KEY_PREFIX", "sk.")
+    stores.put("machine", MACHINE_VAULT_AUDITED_SET_ID, f"sk.{ORG_UUID}.{'cd' * 32}")
+    report = org_ops.remove_org("boatlore")
+    assert [r.key for r in report.leftovers if r.set_id == MACHINE_VAULT_AUDITED_SET_ID] == \
+        [f"sk.{ORG_UUID}.{'cd' * 32}"]

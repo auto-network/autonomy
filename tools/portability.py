@@ -24,6 +24,7 @@ from pathlib import Path, PurePosixPath
 from typing import Iterator
 from urllib.parse import quote
 
+from tools import sqlite_snapshot
 from tools.data_paths import (
     REFUSE_REAL_DATA_FALLBACK_ENV,
     STORE_MANIFEST,
@@ -82,25 +83,10 @@ def _assert_no_symlink(path: Path, *, root: Path) -> None:
 
 
 def _sqlite_backup(source: Path, target: Path) -> None:
-    target.parent.mkdir(parents=True, exist_ok=True)
-    source_uri = f"file:{quote(str(source), safe='/')}?mode=ro"
     try:
-        source_conn = sqlite3.connect(source_uri, uri=True, timeout=5)
-        target_conn = sqlite3.connect(str(target))
-        try:
-            source_conn.backup(target_conn)
-            result = target_conn.execute("PRAGMA integrity_check").fetchone()
-            if result is None or result[0] != "ok":
-                raise PortabilityError(
-                    f"SQLite integrity check failed for {source}: "
-                    f"{result[0] if result else 'no result'}"
-                )
-        finally:
-            target_conn.close()
-            source_conn.close()
-    except sqlite3.Error as exc:
-        raise PortabilityError(f"could not snapshot SQLite store {source}: {exc}") from exc
-    shutil.copymode(source, target)
+        sqlite_snapshot.snapshot(source, target)
+    except sqlite_snapshot.SnapshotError as exc:
+        raise PortabilityError(str(exc)) from exc
 
 
 def _copy_regular(source: Path, target: Path, *, root: Path) -> None:
