@@ -677,6 +677,59 @@ def test_missed_heartbeats_and_a_dead_vm_are_reported(keys, guest, tmp_path):
     assert published[-1][0] == "FAILED" and len(published) == 3
 
 
+def test_the_session_starts_in_a_working_checkout_of_its_repository(keys, guest, tmp_path):
+    """E1 (auto-s99lk, §10.3): Home's repository bundle (microvm_launch_repo,
+    as Home writes it) is cloned by the start sequence's bundle.apply onto
+    the session's mount, and the harness starts there on its session
+    branch."""
+    import io
+    import subprocess
+    import tarfile
+
+    from tools.dashboard import microvm_launch_repo
+
+    def git(cwd, *args):
+        return subprocess.run(["git", "-c", f"safe.directory={cwd}", *args], cwd=cwd,
+                              check=True, capture_output=True, text=True).stdout.strip()
+
+    clone = tmp_path / "managed"
+    clone.mkdir()
+    git(clone, "init", "-q", "-b", "master")
+    git(clone, "-c", "user.email=t@e", "-c", "user.name=t", "commit", "-q",
+        "--allow-empty", "-m", "base")
+    root = Path(guest["transcripts"]).parent / "root"
+    output = Path(guest["transcripts"]).parent / "output"
+    mount = root / "workspace" / "repo"
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tar:
+        entry = microvm_launch_repo.bundle_repo(clone, tar, "repos/autonomy.bundle")
+        entry.update(mount=str(mount), writable=True, session_branch=f"session/{SESSION}")
+        doc = json.dumps({"v": 1, "working_dir": str(mount), "repos": [entry], "harness": {
+            "argv": ["sh", "-c", 'echo "on-$(git -c safe.directory=$PWD rev-parse '
+                     '--abbrev-ref HEAD)"; exec sh'], "env": {}}}).encode()
+        info = tarfile.TarInfo(".autonomy/launch.json")
+        info.size = len(doc)
+        tar.addfile(info, io.BytesIO(doc))
+    data = buf.getvalue()
+    app = session_api.build(FakeLife(), host_machine_pub=HOST, measures=FakeMeasures(),
+                            connector=guest_link.UnixDirConnector({SESSION: guest["vsock"]}),
+                            state_dir=str(tmp_path / "state"),
+                            guest_bundle=str(output / ".uploads" / "launch-bundle.tar"))
+    launch = {**_launch(_grant(keys)), "bundle_sha256": hashlib.sha256(data).hexdigest()}
+    content_type, pieces = microvm_launch.multipart(launch, data)
+
+    async def create():
+        reply = await remote_api.dispatch(app, _payload(
+            "POST", "/api/session/create", headers={"content-type": content_type}),
+            _caller(), pieces())
+        return json.loads([m async for m in reply][0])["result"]["status"]
+
+    assert asyncio.run(create()) == 202
+    _wait_vm(app, lambda v: v["vm_state"] == "RUNNING")
+    _wait_screen(app, lambda t: f"on-session/{SESSION}" in t)
+    assert git(mount, "rev-parse", "HEAD") == entry["base_commit"]
+
+
 def test_a_read_only_attach_is_read_only_as_today(host):
     """An organization member's terminal is tmux attach -r (terminal_stream);
     the dashboard forwards that mode, and the attachment takes no input."""

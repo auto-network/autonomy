@@ -501,11 +501,117 @@ def test_bundle_apply_checks_hash_then_untars_into_guest_paths(guest):
     assert not (guest.root / "home").exists()
     r = guest.call("bundle.apply", {"path": str(path),
                                     "sha256": hashlib.sha256(tar).hexdigest()})
-    assert r["ok"] and r["result"] == {"files": 3}, r
+    assert r["ok"] and r["result"] == {"files": 3, "repos": []}, r
     assert (guest.root / "home/agent/.claude/CLAUDE.md").read_bytes() == b"# primer"
     assert (guest.root / "workspace/output/.prompt.md").read_bytes() == b"hello"
     shim = guest.root / "opt/autonomy/bin/shim"
     assert stat.S_IMODE(shim.stat().st_mode) == 0o755      # setuid stripped
+
+
+def _git(cwd, *args):
+    return subprocess.run(["git", "-c", f"safe.directory={cwd}", *args], cwd=cwd, check=True,
+                          capture_output=True, text=True).stdout.strip()
+
+
+@pytest.fixture
+def clone(tmp_path):
+    """A managed clone as Home has it: master with history, and work on a
+    side branch that is not the base."""
+    repo = tmp_path / "managed" / "autonomy.git"
+    repo.mkdir(parents=True)
+    _git(repo, "init", "-q", "-b", "master")
+    _git(repo, "config", "user.email", "t@example.com")
+    _git(repo, "config", "user.name", "t")
+    for i in range(3):
+        (repo / "file.txt").write_text(f"v{i}\n")
+        _git(repo, "add", "file.txt")
+        _git(repo, "commit", "-q", "-m", f"commit {i}")
+    _git(repo, "checkout", "-q", "-b", "side")
+    (repo / "side.txt").write_text("not on the base\n")
+    _git(repo, "add", "side.txt")
+    _git(repo, "commit", "-q", "-m", "side work")
+    _git(repo, "checkout", "-q", "master")
+    return repo
+
+
+def _launch_with_repo(clone, mount, *, writable=True, owner=None, sha_wrong=False):
+    """A launch bundle as Home builds one: launch.json naming the repo, and
+    the git bundle Home's own microvm_launch_repo.bundle_repo writes."""
+    from tools.dashboard import microvm_launch_repo
+
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tar:
+        entry = microvm_launch_repo.bundle_repo(clone, tar, "repos/autonomy.bundle")
+        entry.update(mount=str(mount), writable=writable,
+                     session_branch="session/auto-vm-1" if writable else None)
+        if sha_wrong:
+            entry["sha256"] = "0" * 64
+        doc = json.dumps({"v": 1, "repos": [entry]}).encode()
+        info = tarfile.TarInfo(".autonomy/launch.json")
+        info.size, info.mode = len(doc), 0o644
+        if owner is not None:
+            info.uid = info.gid = owner
+        tar.addfile(info, io.BytesIO(doc))
+    return buf.getvalue(), entry
+
+
+def _apply(guest, tar):
+    path = guest.output / ".uploads" / "launch-bundle.tar"
+    assert _put(guest, path, [tar])["ok"]
+    return guest.call("bundle.apply", {"path": str(path),
+                                       "sha256": hashlib.sha256(tar).hexdigest()})
+
+
+def test_bundle_apply_clones_each_repository_onto_its_session_branch(guest, clone):
+    """E1 (§10.3): after the untar, each launch.json repo's git bundle is
+    cloned at its mount, on its session branch at the base commit, with its
+    history and only the base; a second apply leaves the checkout as is."""
+    mount = guest.worktree / "repo"
+    tar, entry = _launch_with_repo(clone, mount)
+    r = _apply(guest, tar)
+    assert r["ok"], r
+    assert r["result"]["repos"] == [{"mount": str(mount), "cloned": True,
+                                     "head": "session/auto-vm-1"}]
+    assert _git(mount, "rev-parse", "--abbrev-ref", "HEAD") == "session/auto-vm-1"
+    assert _git(mount, "rev-parse", "HEAD") == entry["base_commit"] == _git(clone, "rev-parse",
+                                                                             "master")
+    assert (mount / "file.txt").read_text() == "v2\n" and not (mount / "side.txt").exists()
+    assert _git(mount, "rev-list", "--count", "HEAD") == "3"
+    assert _git(mount, "status", "--porcelain") == ""
+    (mount / "work.txt").write_text("the session's own work\n")
+    again = _apply(guest, tar)
+    assert again["result"]["repos"] == [{"mount": str(mount), "cloned": False}]
+    assert (mount / "work.txt").exists()
+
+
+def test_a_read_only_repository_is_detached_at_the_base(guest, clone):
+    mount = guest.worktree / "docs"
+    tar, entry = _launch_with_repo(clone, mount, writable=False)
+    assert _apply(guest, tar)["ok"]
+    assert _git(mount, "rev-parse", "--abbrev-ref", "HEAD") == "HEAD"
+    assert _git(mount, "rev-parse", "HEAD") == entry["base_commit"]
+
+
+def test_a_repository_bundle_that_is_not_the_one_named_or_mounted_outside_is_refused(
+        guest, clone, tmp_path):
+    mount = guest.worktree / "repo"
+    r = _apply(guest, _launch_with_repo(clone, mount, sha_wrong=True)[0])
+    assert (r["ok"], r["refusal"]) == (False, "bundle-invalid") and not (mount / ".git").exists()
+    r = _apply(guest, _launch_with_repo(clone, tmp_path / "elsewhere")[0])
+    assert (r["ok"], r["refusal"]) == (False, "path-refused")
+    assert not (tmp_path / "elsewhere").exists()
+
+
+@pytest.mark.skipif(os.geteuid() != 0, reason="chown needs root")
+def test_the_clone_is_owned_as_the_bundles_files_are(guest, clone):
+    """§10.3: the bundle's files are owned by the session user; so is the
+    clone (its owner is launch.json's, as the tar gave it)."""
+    mount = guest.worktree / "repo"
+    tar, _entry = _launch_with_repo(clone, mount, owner=1234)
+    assert _apply(guest, tar)["ok"]
+    owners = {os.lstat(os.path.join(root, n)).st_uid
+              for root, dirs, files in os.walk(mount) for n in [*dirs, *files]}
+    assert owners == {1234} and mount.stat().st_uid == 1234
 
 
 def test_bundle_apply_refuses_a_non_tar(guest):
