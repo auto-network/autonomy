@@ -176,8 +176,9 @@ async def place(request, launch: dict, size: dict) -> tuple[int, dict]:
                          "backend": "microvm", "pending": True, "size": size,
                          "machine_pub": target["machine_pub"],
                          "operation_id": attempt["operation_id"],
-                         # The host's field for a repeated create (P9).
-                         **({"repeated": True} if data.get("already_running") else {})}
+                         # The host marks a repeated create "repeated" (P9), the
+                         # dashboard's own create's word (host lane 579feffcc).
+                         **({"repeated": True} if data.get("repeated") else {})}
         if _lost(status, record):
             # Not a refusal: the VM may be running there, so no other host is
             # tried. The row stays on this host, whose events, reconcile and

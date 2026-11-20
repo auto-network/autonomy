@@ -285,11 +285,21 @@ def test_an_unknown_workspace_writes_no_row(db, monkeypatch):
 
 
 def test_a_repeated_create_is_read_from_the_hosts_own_field(db, monkeypatch):
+    """The host's 202 for a repeated (grant, operation) or an already
+    running VM, as session_api.SessionService.create shapes it."""
     _status(monkeypatch, _targets())
-    Hosts(monkeypatch, {H3: (202, {"session": "x", "vm_state": "RUNNING",
-                                   "already_running": True}, {"ok": True})})
+    Hosts(monkeypatch, {H3: (202, {"session": "x", "vm_state": "RUNNING", "vmid": "v1",
+                                   "repeated": True}, {"ok": True})})
     status, body = _place(LARGE)
     assert status == 202 and body["repeated"] is True
+
+
+def test_a_first_create_is_not_marked_repeated(db, monkeypatch):
+    _status(monkeypatch, _targets())
+    Hosts(monkeypatch, {H3: (202, {"session": "x", "vm_state": "BOOTING", "vmid": "v1"},
+                             {"ok": True})})
+    status, body = _place(LARGE)
+    assert status == 202 and "repeated" not in body
 
 
 def test_this_machine_is_in_the_pool_when_it_is_a_firecracker_host(db, monkeypatch):
