@@ -368,6 +368,55 @@ def test_the_join_command_claims_records_and_prints_the_identity(org, host, tmp_
     assert set(fold.members[out["persona_pub"]].roles) == {"host"}
 
 
+def test_the_code_an_org_invite_returns_admits_the_host_with_no_second_approval(
+        org, host, tmp_path):
+    """auto-yhsbs.11 with A4.10: the agent asks org_invite {org_slug, label,
+    invitee_pub} for the persona ``hostsvc identity`` printed; once the
+    operator's one approval has minted the invitation and published its join
+    link, the session's wait answers with OrgInviteDesk.requester_result, and
+    the agent hands execution.invitation to ``hostsvc join`` over SSH."""
+    from types import SimpleNamespace
+
+    from tools.dashboard import org_invite_central as central
+    from tools.graph import settings_ops
+    from tools.graph.schemas.network_identity import (
+        NETWORK_LINK_GRANT_REVISION, NETWORK_LINK_GRANT_SET_ID)
+
+    persona_pub = host.identity.for_org(org.genesis_id).persona_pub
+    with _org_root(org.root, org.slug):
+        plan = central.build_request_planner()(
+            SimpleNamespace(requester_ref={"label": "installer"},
+                            requester_principal_kind="org_session", requester_org=org.slug),
+            {"org_slug": org.slug, "label": "SJC-3", "invitee_pub": persona_pub})
+    asked_at = org._ts / 1000                       # the request precedes the mint
+    minted = org.invite(invite_pub=persona_pub)     # the dialog's key-bound invite
+    with _org_root(org.root, org.slug):             # ... and its published join link
+        settings_ops.add_setting(
+            NETWORK_LINK_GRANT_SET_ID, NETWORK_LINK_GRANT_REVISION, minted.channel_token, {
+                "token": minted.channel_token,
+                "url": f"https://registry.example/l/{minted.channel_token}",
+                "target_uuid": org.org_id, "target_type": "org:join",
+                "invite_ref": minted.invite_ref, "channel_pub": minted.channel_pub,
+                "meta": {"label": "SJC-3"}, "subject": {"kind": "operator", "id": "op-1"},
+                "issued_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            }, org=org.slug)
+        status = SimpleNamespace(
+            request=SimpleNamespace(payload={"request": plan.request, "created_at": asked_at}),
+            resolution=SimpleNamespace(payload={"outcome": "granted"}))
+        result = central.OrgInviteDesk().requester_result(status)
+    assert result is not None and result["execution"]["invite_id"] == minted.invite_ref
+
+    orgs = str(tmp_path / "orgs")
+    rc, out = host_join.run(result["execution"]["invitation"],
+                            transport_for=lambda inv: Channel(org, inv),
+                            identity_dir=host.directory, orgs_dir=orgs)
+    assert rc == 0 and out["persona_pub"] == persona_pub and out["role"] == "host"
+    fold, types = org.fold()
+    assert set(fold.members[persona_pub].roles) == {"host"}
+    assert "member.admission" not in types           # no second approval
+    assert [r["invite_ref"] for r in host_join.joined(orgs)] == [minted.invite_ref]
+
+
 def test_the_join_command_types_every_refusal_and_never_echoes_the_code(org, host, tmp_path):
     run = lambda code, inv_org=org: host_join.run(  # noqa: E731
         code, transport_for=lambda inv: Channel(inv_org, inv),
