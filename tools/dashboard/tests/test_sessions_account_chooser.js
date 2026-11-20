@@ -34,6 +34,7 @@ function page(accounts, targets) {
   const p = makeSessionsPage({ CustomEvent });
   p.__window.addEventListener('create-terminal', (e) => launched.push(e.detail));
   p.launchTargetsState = 'ready';
+  p.launchTargetsOrg = 'autonomy';     // read for the workspace's organization (auto-q8gyj)
   p.launchTargets = targets || [HOME];
   p.launchAccounts = { claude: accounts };
   p.launchAccountsState = { claude: 'ready' };
@@ -117,6 +118,7 @@ describe('account chooser', () => {
     p.__window.addEventListener('create-terminal', (e) => launched.push(e.detail));
     p.__window.addEventListener('launch-menu-close', () => closes.push(true));
     p.launchTargetsState = 'ready';
+    p.launchTargetsOrg = 'autonomy';
     p.launchTargets = [HOME];
     const pending = p._fetchAccountsFor('claude');
     assert.equal(p.pickWorkspace(OPUS), false);
@@ -142,6 +144,7 @@ describe('account chooser', () => {
     p.__window.addEventListener('launch-menu-close', () => closes.push(true));
     p.launchAccountsTimeoutMs = 20;
     p.launchTargetsState = 'ready';
+    p.launchTargetsOrg = 'autonomy';
     p.launchTargets = [HOME];
     const pending = p._fetchAccountsFor('claude');
     assert.equal(p.pickWorkspace(OPUS), false);

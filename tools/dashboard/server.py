@@ -16583,7 +16583,9 @@ async def api_fleet_launch_targets(request):
         return refused
     from tools.dashboard import fleet_machines
 
-    return JSONResponse({"targets": await fleet_machines.launch_targets()})
+    # The workspace's organization: its hosts only (auto-q8gyj).
+    org = (request.query_params.get("org") or "").strip() or None
+    return JSONResponse({"targets": await fleet_machines.launch_targets(org)})
 
 
 async def api_sessions_presence(request):

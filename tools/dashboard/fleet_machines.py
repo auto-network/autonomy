@@ -151,8 +151,19 @@ def org_hosts(orgs=None) -> list[dict]:
             # Called by its current key, the one its hello proves.
             out.append({"org": slug, "persona_pub": member.current_key,
                         "machine_pub": profile["serving_pub"],
-                        "machine_id": profile["machine_id"]})
+                        "machine_id": profile["machine_id"],
+                        "invite_id": member.invite_id})
     return out
+
+
+def host_labels(org: str) -> dict:
+    """invite_id -> the label the organization gave that invitation (its
+    org:join link's label, the word Membership's Invitations shows), for
+    *org*. A failure to read them is raised, never read as "no labels"."""
+    from tools.dashboard.org_membership_routes import _link_grants
+
+    return {ref: g["label"] for ref, g in _link_grants(org).items()
+            if isinstance(g, dict) and isinstance(g.get("label"), str) and g["label"].strip()}
 
 
 def host_target(org: str | None, machine_pub: str) -> tuple:
@@ -182,10 +193,17 @@ def session_host_target(session: str, machine_pub: str) -> tuple:
     return host_target(session_presence.session_org(row) if row else None, machine_pub)
 
 
-async def launch_targets() -> list[dict]:
+async def launch_targets(org: str | None = None) -> list[dict]:
     """This machine, then every other active roster machine, with figures,
-    then every organization host (:func:`org_hosts`): the only Firecracker
-    hosts."""
+    then the hosts of organization *org* (:func:`org_hosts`): the only
+    Firecracker hosts.
+
+    The launch picker is for one workspace, so one organization (the
+    operator's ruling, auto-q8gyj): only *org*'s hosts are listed, none
+    without it, never another organization's identity of the same machine.
+    Each is named by the label its invitation was given, never its key, and
+    a host is listed only while it is serving: one that does not answer its
+    organization's status call is not offered as a place to launch."""
     from tools.dashboard import machine_resources
     from tools.dashboard.dao import dashboard_db
 
@@ -222,11 +240,10 @@ async def launch_targets() -> list[dict]:
         pub = host["machine_pub"]
         call = {k: host[k] for k in ("org", "persona_pub", "machine_pub")}
         reply = await _ask(pub, target=(remote_api.ORG, call))
-        base = {"machine_pub": pub, "label": pub[:12], "local": False, "org": host["org"],
-                "host": call}
+        base = {"machine_pub": pub, "label": labels[host["invite_id"]],
+                "local": False, "org": host["org"], "host": call}
         if not reply.get("ok"):
-            return {**base, **machine_state(reply), "refusal": reply.get("refusal"),
-                    "unreachable_since": None}
+            return None                                  # not serving: not offered
         result = reply.get("result") or {}
         target = {**base, "reachable": True, "state": "reachable", "unreachable_since": None,
                   "live_sessions": result.get("live_sessions", result.get("active")),
@@ -237,9 +254,22 @@ async def launch_targets() -> list[dict]:
             target["firecracker"] = result["firecracker"]
         return target
 
-    hosts = await asyncio.to_thread(org_hosts)
-    targets.extend(await asyncio.gather(*(ask(pub) for pub in others),
-                                        *(ask_host(h) for h in hosts)))
+    hosts = await asyncio.to_thread(org_hosts, [org]) if org else []
+    labels = await asyncio.to_thread(host_labels, org) if hosts else {}
+    named = []
+    for host in hosts:
+        if host.get("invite_id") in labels:
+            named.append(host)
+        else:
+            # A defect to surface, never a row to invent: org_invite always
+            # labels a host's invitation.
+            logger.warning("fleet machines: host %s in %s has no invitation label "
+                           "(invite %s); not listed", host["machine_pub"][:12], org,
+                           host.get("invite_id"))
+    hosts = named
+    answers = await asyncio.gather(*(ask(pub) for pub in others),
+                                   *(ask_host(h) for h in hosts))
+    targets.extend(t for t in answers if t is not None)
     return targets
 
 

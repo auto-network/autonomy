@@ -242,3 +242,21 @@ describe('machine list never fetched', () => {
     assert.equal(created.length, 0);
   });
 });
+
+// auto-q8gyj (operator, 2026-11-20): the picker is for one workspace, so one
+// organization. It asks for that organization's targets, and asks again for
+// another workspace's organization; the machines read with no organization
+// (or for another one) are never the list shown.
+describe('a workspace picker reads its own organization', () => {
+  it("asks for the workspace's organization, and again for another's", () => {
+    const fetched = [];
+    const p = makeSessionsPage({ CustomEvent, fetch: (u) => { fetched.push(u); return new Promise(() => {}); } });
+    p.launchTargetsState = 'ready';            // the page's own fetch, no organization
+    p.launchTargets = [HOME, SJC];
+    assert.equal(p.pickWorkspace({ id: 'autonomy-developer', name: 'Developer', graph_project: 'autonomy' }), false);
+    assert.equal(p.launchTargetsState, 'loading', 'the no-organization list is not shown');
+    assert.equal(p.pickWorkspace({ id: 'anchore-dev', name: 'Dev', org: { slug: 'anchore' } }), false);
+    assert.deepEqual(Array.from(fetched), ['/api/fleet/launch-targets?org=autonomy',
+                                           '/api/fleet/launch-targets?org=anchore']);
+  });
+});

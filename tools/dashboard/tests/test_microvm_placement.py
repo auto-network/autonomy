@@ -122,7 +122,7 @@ def db(tmp_path, monkeypatch):
 
 
 def _status(monkeypatch, targets):
-    async def launch_targets():
+    async def launch_targets(org=None):
         return targets
     monkeypatch.setattr(fleet_machines, "launch_targets", launch_targets)
 
@@ -346,11 +346,22 @@ class _Ledger:
         self.sim = Sim()
         self.sim.role_define(self.sim.root, "host", ["host:serve"])
         self.host = KeyPair.generate()
-        self.claim = self.sim.claim(self.sim.invite(self.sim.root, "host", invite_key=self.host),
-                                    self.host, self.host, profile=join.profile("e3" * 32, H3))
-        monkeypatch.setattr(org_authority, "_fold_at",
-                            lambda org, at_head: self.sim.fold() if org == "autonomy" else 1 / 0)
-        monkeypatch.setattr(org_sync_channels, "provider", lambda: lambda: {"autonomy": object()})
+        self.invite = self.sim.invite(self.sim.root, "host", invite_key=self.host)
+        self.claim = self.sim.claim(self.invite, self.host, self.host,
+                                    profile=join.profile("e3" * 32, H3))
+        # The same machine (machine id e3...) is also a host of a second
+        # organization, under its serving key there (H4): one machine, two
+        # organization identities.
+        self.other = Sim()
+        self.other.role_define(self.other.root, "host", ["host:serve"])
+        other_host = KeyPair.generate()
+        self.other_invite = self.other.invite(self.other.root, "host", invite_key=other_host)
+        self.other.claim(self.other_invite, other_host, other_host,
+                         profile=join.profile("e3" * 32, H4))
+        folds = {"autonomy": self.sim.fold, "anchore": self.other.fold}
+        monkeypatch.setattr(org_authority, "_fold_at", lambda org, at_head: folds[org]())
+        monkeypatch.setattr(org_sync_channels, "provider",
+                            lambda: lambda: {"autonomy": object(), "anchore": object()})
 
     def revoke(self):
         self.sim.revoke_event(self.sim.root, self.claim)
@@ -386,8 +397,9 @@ def test_an_organization_host_is_listed_from_the_ledger_and_asked_in_its_organiz
     from tools.dashboard import remote_api
 
     ledger = _Ledger(monkeypatch)
+    _labels(monkeypatch, ledger)
     asked = _chooser(monkeypatch)
-    targets = asyncio.run(fleet_machines.launch_targets())
+    targets = asyncio.run(fleet_machines.launch_targets("autonomy"))
     by_pub = {t["machine_pub"]: t for t in targets}
     host = {"org": "autonomy", "persona_pub": ledger.host.public_hex, "machine_pub": H3}
     assert by_pub[H3]["host"] == host and by_pub[H3]["firecracker"]["machine_types"] == TYPES
@@ -397,11 +409,84 @@ def test_an_organization_host_is_listed_from_the_ledger_and_asked_in_its_organiz
 
 def test_a_revoked_host_is_no_longer_listed(monkeypatch):
     ledger = _Ledger(monkeypatch)
+    _labels(monkeypatch, ledger)
     _chooser(monkeypatch)
-    assert H3 in {t["machine_pub"] for t in asyncio.run(fleet_machines.launch_targets())}
+    assert H3 in {t["machine_pub"] for t in asyncio.run(fleet_machines.launch_targets("autonomy"))}
     ledger.revoke()
-    assert H3 not in {t["machine_pub"] for t in asyncio.run(fleet_machines.launch_targets())}
+    assert H3 not in {t["machine_pub"] for t in asyncio.run(fleet_machines.launch_targets("autonomy"))}
     assert fleet_machines.host_target("autonomy", H3) == ("unknown", H3)
+
+
+def _labels(monkeypatch, ledger):
+    """The organizations' org:join link rows, as Membership reads them: each
+    host's invitation was labelled SJC-3 in both."""
+    from tools.dashboard import org_membership_routes
+
+    rows = {"autonomy": {ledger.invite: {"label": "SJC-3"}},
+            "anchore": {ledger.other_invite: {"label": "SJC-3"}}}
+    monkeypatch.setattr(org_membership_routes, "_link_grants", lambda org: rows[org])
+
+
+def _hosts(targets):
+    return [(t["machine_pub"], t["label"]) for t in targets if not t["local"] and "host" in t]
+
+
+def test_a_workspaces_picker_lists_its_organizations_hosts_once_by_their_invitation_label(
+        monkeypatch):
+    """auto-q8gyj (operator, 2026-11-20): the picker listed SJC-3 twice, by
+    its serving keys in both organizations ("246934f6fef8", "Ec634a407d72").
+    The picker is for one workspace, so one organization: only that
+    organization's hosts, once, named by the label its invitation was given.
+    Without an organization, no host is listed."""
+    ledger = _Ledger(monkeypatch)
+    _labels(monkeypatch, ledger)
+    _chooser(monkeypatch)
+    assert _hosts(asyncio.run(fleet_machines.launch_targets("autonomy"))) == [(H3, "SJC-3")]
+    assert _hosts(asyncio.run(fleet_machines.launch_targets("anchore"))) == [(H4, "SJC-3")]
+    assert _hosts(asyncio.run(fleet_machines.launch_targets())) == []
+
+
+def test_a_host_that_is_not_serving_is_not_offered(monkeypatch):
+    """auto-q8gyj: a joined host whose membership proof is still pending
+    cannot answer its organization's status call, and was offered as an
+    'unreachable' place to launch. It is not listed. A roster machine that
+    does not answer is still listed as unreachable (its own state)."""
+    ledger = _Ledger(monkeypatch)
+    _labels(monkeypatch, ledger)
+    _chooser(monkeypatch)
+
+    async def ask(pub, *, target=None, **kw):
+        return {"ok": False, "refusal": "timeout"}
+
+    monkeypatch.setattr(fleet_machines, "_ask", ask)
+    targets = asyncio.run(fleet_machines.launch_targets("autonomy"))
+    assert _hosts(targets) == []
+    assert [t["machine_pub"] for t in targets if not t["local"]] == [SJC2]
+
+
+def test_a_host_whose_invitation_label_cannot_be_read_is_surfaced_not_invented(
+        monkeypatch, caplog):
+    """Trace on 5fb81f19f: a host whose invitation carries no label was
+    listed as "Unnamed host", and a failure to read the labels was swallowed
+    into "no labels". A host with no label is logged with its invite id and
+    not listed, while a labelled one is; a failed read raises."""
+    from tools.dashboard import org_membership_routes
+
+    ledger = _Ledger(monkeypatch)
+    _chooser(monkeypatch)
+    monkeypatch.setattr(org_membership_routes, "_link_grants", lambda org: {
+        "anchore": {ledger.other_invite: {"label": "SJC-3"}}}.get(org, {}))
+    with caplog.at_level("WARNING", logger="tools.dashboard.fleet_machines"):
+        assert _hosts(asyncio.run(fleet_machines.launch_targets("autonomy"))) == []
+    assert ledger.invite in caplog.text and "no invitation label" in caplog.text
+    assert _hosts(asyncio.run(fleet_machines.launch_targets("anchore"))) == [(H4, "SJC-3")]
+
+    def unreadable(org):
+        raise RuntimeError("link grants unreadable")
+
+    monkeypatch.setattr(org_membership_routes, "_link_grants", unreadable)
+    with pytest.raises(RuntimeError, match="link grants unreadable"):
+        asyncio.run(fleet_machines.launch_targets("autonomy"))
 
 
 # ── the route ──────────────────────────────────────────────────────────────

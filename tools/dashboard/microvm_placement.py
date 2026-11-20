@@ -131,7 +131,7 @@ async def place(request, launch: dict, size: dict) -> tuple[int, dict]:
     # §6.3: every Firecracker host of the workspace's organization is in one
     # pool: the members its ledger admits as hosts (auto-yhsbs.7). A grant
     # is for that organization, so a host of another would refuse it.
-    targets = [t for t in await fleet_machines.launch_targets()
+    targets = [t for t in await fleet_machines.launch_targets(proj.graph_project)
                if t.get("reachable") and t.get("firecracker")
                and t.get("org") == proj.graph_project]
     if not targets:

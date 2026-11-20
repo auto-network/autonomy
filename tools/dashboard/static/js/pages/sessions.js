@@ -367,6 +367,10 @@
       //: 'idle' | 'loading' | 'ready' | 'failed' -- the machine list's state
       launchTargetsState: 'idle',
       launchTargetsError: '',
+      // The organization the targets were read for: a workspace's picker
+      // lists only its own organization's hosts (auto-q8gyj); '' is the
+      // fleet machines alone.
+      launchTargetsOrg: '',
       launchPanel: 'workspaces',
       launchWorkspace: null,
       // The account step (auto-k784w, design eb841687): each harness's
@@ -1639,24 +1643,34 @@
         return this.launchTargets.filter(function(t) { return !t.local; });
       },
 
-      async _fetchLaunchTargets() {
+      async _fetchLaunchTargets(org) {
         // The machine step must know whether other machines exist BEFORE a
         // workspace is picked; while this is loading or has failed, picking
         // a workspace opens the chooser in that state instead of launching
-        // here unasked.
+        // here unasked. With *org*, the targets are that organization's: its
+        // serving hosts, by their invitation labels, and no other's
+        // (auto-q8gyj). The page's All-Orgs filter does not widen it.
+        org = org || '';
+        this.launchTargetsOrg = org;
         this.launchTargetsState = 'loading';
         this.launchTargetsError = '';
         try {
-          var res = await fetch('/api/fleet/launch-targets');
+          var res = await fetch('/api/fleet/launch-targets' + (org ? '?org=' + encodeURIComponent(org) : ''));
           var data = await res.json().catch(function() { return {}; });
           if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+          if (this.launchTargetsOrg !== org) return;     // a later pick asked for another
           this.launchTargets = Array.isArray(data.targets) ? data.targets : [];
           this.launchTargetsState = 'ready';
         } catch (e) {
+          if (this.launchTargetsOrg !== org) return;
           this.launchTargets = [];
           this.launchTargetsState = 'failed';
           this.launchTargetsError = String((e && e.message) || e);
         }
+      },
+
+      _workspaceOrg(w) {
+        return (w && (w.graph_project || (w.org && w.org.slug))) || '';
       },
 
       // Launch the chosen workspace on this machine, from the chooser.
@@ -1926,7 +1940,8 @@
       // else to launch; otherwise it opens the machine chooser. Returns true
       // when the menu should close.
       pickWorkspace(p) {
-        if (this.launchTargetsState === 'idle') this._fetchLaunchTargets();
+        var org = this._workspaceOrg(p);
+        if (this.launchTargetsState === 'idle' || this.launchTargetsOrg !== org) this._fetchLaunchTargets(org);
         if (this.launchTargetsState !== 'ready') {
           this.launchWorkspace = p;
           this.launchPanel = 'machines';
