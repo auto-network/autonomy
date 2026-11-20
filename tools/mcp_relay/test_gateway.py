@@ -234,6 +234,21 @@ def test_hello_dashboard_reports_pending_upgrade_without_rehello_loop():
     assert "do not call hello again" in res["text"].lower()
 
 
+def test_hello_dashboard_never_returns_the_peer_bearer_to_the_client():
+    # The resolve answer carries the chat's org-scoped dashboard API token for
+    # the relay's own use; hello must not pass it on to the MCP client.
+    res = gateway_mod.hello_dashboard(
+        _TRUSTED, {"intent": "read notes", "access": "read"},
+        poster=_poster({"status": "approved", "autonomy_org": "autonomy",
+                        "level": "read", "expires_at": 1.5e9,
+                        "bearer": "peer-bearer-secret", "handle": "ChatGPT-x"}),
+    )
+    assert res["is_error"] is False
+    assert res["structured"] == {"status": "approved", "autonomy_org": "autonomy",
+                                 "level": "read", "expires_at": 1.5e9}
+    assert "peer-bearer-secret" not in json.dumps(res)
+
+
 def test_hello_dashboard_untrusted_is_error():
     res = gateway_mod.hello_dashboard({"openai_session": None}, {},
                                       poster=_poster({"status": "pending"}))

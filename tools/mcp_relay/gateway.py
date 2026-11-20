@@ -243,8 +243,18 @@ def hello_dashboard(identity: dict, args: dict, *, poster=dashboard_post) -> dic
         text = "This chat's access request was declined by the operator."
     else:
         text = f"Session status: {status}."
-    return {"structured": resolved, "text": text,
+    # The dashboard's resolve answer is addressed to the RELAY: while approved it
+    # carries `bearer`, the chat's org-scoped dashboard API token, which the relay
+    # keeps for its own graph calls. Returning the answer whole handed that token
+    # to the MCP client. Only these fields are the chat's to see.
+    shown = {k: resolved[k] for k in _HELLO_CLIENT_FIELDS if k in resolved}
+    return {"structured": shown, "text": text,
             "is_error": status not in ("approved", "pending")}
+
+
+#: The parts of the dashboard's resolve answer an MCP client may see. An
+#: allowlist, so a field the dashboard adds later stays relay-side by default.
+_HELLO_CLIENT_FIELDS = ("status", "request_status", "autonomy_org", "level", "expires_at")
 
 
 def authz_denial_text(tool: str, authz: dict) -> str:
