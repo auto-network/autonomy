@@ -78,10 +78,14 @@ def launch_env(prep, *, session_type: str, name: str, graph_tags=None) -> dict[s
     tracker's SQL credentials, a Claude token credential) and less every
     value that came from the vault, with ``GRAPH_API`` the relay endpoint."""
     from agents.session_launcher import GROK_HOME
+    from tools.dashboard.dao.dashboard_db import BACKEND_MICROVM
 
     env = {
         "BD_ACTOR": f"{session_type}:{name}",
         "AUTONOMY_SESSION": name,
+        # The session's backend, as its record holds it: the graph CLI sends
+        # no session token from a VM session (auto-2uxol.4, contract R).
+        "AUTONOMY_SESSION_BACKEND": BACKEND_MICROVM,
         "BD_READONLY": "0",
         "GRAPH_API": VM_GRAPH_API,
         "CODEX_HOME": "/home/agent/.codex",

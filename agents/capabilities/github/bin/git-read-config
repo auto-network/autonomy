@@ -12,14 +12,17 @@ import os, socket, sys
 from urllib.parse import urlsplit
 
 api, token = os.environ.get("GRAPH_API"), os.environ.get("CROSSTALK_TOKEN")
-if len(sys.argv) < 3 or not api or not token:
+# A microVM session holds no token: its relay is the identity (auto-2uxol.4).
+vm_session = os.environ.get("AUTONOMY_SESSION_BACKEND") == "microvm"
+if len(sys.argv) < 3 or not api or not (token or vm_session):
     sys.exit(__doc__.split("\n\n")[0] + "\n(run it in a session: needs GRAPH_API and CROSSTALK_TOKEN)")
 host, port = urlsplit(api).hostname, urlsplit(api).port or 443
 ip = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)[0][4][0]
 addr = f"[{ip}]" if ":" in ip else ip      # curl's form for an IPv6 address
 base = f"https://{host}:{port}/api/git/"
-conf = (f'[http "{base}"]\n\textraHeader = Authorization: Bearer {token}\n\tsslVerify = false\n'
-        f"\tcurloptResolve = {host}:{port}:{addr}\n")
+conf = (f'[http "{base}"]\n'
+        + (f"\textraHeader = Authorization: Bearer {token}\n" if token else "")
+        + f"\tsslVerify = false\n\tcurloptResolve = {host}:{port}:{addr}\n")
 for owner in sys.argv[2:]:
     conf += (f'[url "{base}github.com/{owner}/"]\n\tinsteadOf = https://github.com/{owner}/\n'
              f"\tinsteadOf = git@github.com:{owner}/\n")

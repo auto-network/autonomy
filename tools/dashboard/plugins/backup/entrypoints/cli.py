@@ -23,7 +23,7 @@ STATUS_MARKS = {"ok": "✓", "stale": "⚠", "failing": "✗"}
 
 
 def _api():
-    from tools.graph.cli import _resolve_crosstalk_token
+    from tools.graph.cli import _bearer, _resolve_crosstalk_token
     base = os.environ.get("GRAPH_API", "https://localhost:8080")
     token = _resolve_crosstalk_token()
     ctx = ssl.create_default_context()
@@ -36,7 +36,7 @@ def _api():
             data=None if body is None else json.dumps(body).encode(),
             method=method,
             headers={"Content-Type": "application/json",
-                     "Authorization": f"Bearer {token}"},
+                     **_bearer(token)},
         )
         try:
             return json.loads(urllib.request.urlopen(

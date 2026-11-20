@@ -2485,11 +2485,29 @@ def cmd_set_nag(args):
         print(f"  \u2713 Nag enabled (every {args.interval}m)")
 
 
+#: The harness environment's marker of a session that runs in a microVM
+#: (agents/launch_bundle.py sets it to dashboard_db.BACKEND_MICROVM).
+SESSION_BACKEND_ENV = "AUTONOMY_SESSION_BACKEND"
+
+
+def _in_vm_session() -> bool:
+    """Whether this process runs in a microVM session (auto-2uxol.4)."""
+    return os.environ.get(SESSION_BACKEND_ENV) == "microvm"
+
+
+def _bearer(token: str) -> dict:
+    """The Authorization header for *token*; none for a VM session's empty
+    token (:func:`_resolve_crosstalk_token`)."""
+    return {"Authorization": f"Bearer {token}"} if token else {}
+
+
 def _resolve_crosstalk_token() -> str:
     """Resolve a CrossTalk auth token.
 
     Lookup order:
       1. $CROSSTALK_TOKEN env var — container agents' path, unchanged.
+      1a. A microVM session (``AUTONOMY_SESSION_BACKEND=microvm``): no token,
+         returned as "" (callers send no Authorization header).
       2. Tmux session-environment cache — survives across CLI invocations in the
          same tmux session without writing to disk.
       3. Auto-provision for host sessions — insert a token row in auth.db,
@@ -2506,6 +2524,13 @@ def _resolve_crosstalk_token() -> str:
     token = os.environ.get("CROSSTALK_TOKEN")
     if token:
         return token
+
+    if _in_vm_session():
+        # A VM session holds no token by design (§3.3, §10.5 contract R): its
+        # dashboard calls go through the guest's relay, where the channel is
+        # the identity and any bearer is dropped. Callers send none
+        # (_bearer), as tools/graph/client.py does without a token.
+        return ""
 
     if not os.environ.get("TMUX"):
         print("Error: not inside tmux and $CROSSTALK_TOKEN not set.", file=sys.stderr)
@@ -2595,7 +2620,7 @@ def cmd_crosstalk_send(args):
         method="POST",
         headers={
             "Content-Type": "application/json",
-            "Authorization": f"Bearer {token}",
+            **_bearer(token),
         },
     )
     try:
@@ -2635,7 +2660,7 @@ def _dashboard_json(method: str, path: str, payload: dict | None = None, *,
         data=json.dumps(payload).encode() if payload is not None else None,
         method=method,
         headers={"Content-Type": "application/json",
-                 "Authorization": f"Bearer {_resolve_crosstalk_token()}"},
+                 **_bearer(_resolve_crosstalk_token())},
     )
     try:
         with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
@@ -2793,7 +2818,7 @@ def _session_put(endpoint_suffix: str, payload: dict):
         method="PUT",
         headers={
             "Content-Type": "application/json",
-            "Authorization": f"Bearer {_resolve_crosstalk_token()}",
+            **_bearer(_resolve_crosstalk_token()),
         },
     )
     try:
@@ -2829,7 +2854,7 @@ def _session_delete(endpoint_suffix: str):
     req = urllib.request.Request(
         url,
         method="DELETE",
-        headers={"Authorization": f"Bearer {_resolve_crosstalk_token()}"},
+        headers={**_bearer(_resolve_crosstalk_token())},
     )
     try:
         resp = urllib.request.urlopen(req, timeout=10, context=ctx)
@@ -4622,7 +4647,7 @@ def cmd_ui_design(args):
     def _get(endpoint):
         req = urllib.request.Request(
             f"{api_base}{endpoint}",
-            headers={"Authorization": f"Bearer {token}"},
+            headers={**_bearer(token)},
             method="GET",
         )
         resp = urllib.request.urlopen(req, context=ctx, timeout=30)
@@ -4635,7 +4660,7 @@ def cmd_ui_design(args):
             data=body,
             headers={
                 "Content-Type": "application/json",
-                "Authorization": f"Bearer {token}",
+                **_bearer(token),
             },
             method="POST",
         )
@@ -4756,7 +4781,7 @@ def cmd_ui_design(args):
             req = urllib.request.Request(
                 f"{api_base}{endpoint}",
                 method=method,
-                headers={"Authorization": f"Bearer {token}"},
+                headers={**_bearer(token)},
             )
             urllib.request.urlopen(req, context=ctx, timeout=10).read()
 
@@ -5608,7 +5633,7 @@ def cmd_crosstalk_broadcast(args):
     req = urllib.request.Request(
         url,
         method="GET",
-        headers={"Authorization": f"Bearer {token}"},
+        headers={**_bearer(token)},
     )
     try:
         resp = urllib.request.urlopen(req, timeout=30, context=ctx)
@@ -5647,7 +5672,7 @@ def cmd_crosstalk_broadcast(args):
             url, data=body, method="POST",
             headers={
                 "Content-Type": "application/json",
-                "Authorization": f"Bearer {token}",
+                **_bearer(token),
             },
         )
         try:
@@ -5692,7 +5717,7 @@ def cmd_crosstalk(args):
         req = urllib.request.Request(
             url,
             method="GET",
-            headers={"Authorization": f"Bearer {token}"},
+            headers={**_bearer(token)},
         )
         try:
             resp = urllib.request.urlopen(req, timeout=30, context=ctx)
@@ -5831,7 +5856,7 @@ def cmd_turn_correction_suggest(args):
         method="POST",
         headers={
             "Content-Type": "application/json",
-            "Authorization": f"Bearer {token}",
+            **_bearer(token),
         },
     )
     try:
@@ -5903,7 +5928,7 @@ def cmd_session_auth(args):
             method="GET" if body is None else "POST",
             headers={
                 "Content-Type": "application/json",
-                "Authorization": f"Bearer {token}",
+                **_bearer(token),
             },
         )
         resp = urllib.request.urlopen(req, timeout=90, context=ctx)
@@ -5948,7 +5973,7 @@ def cmd_session_auth(args):
     if jar_cookie:
         req = urllib.request.Request(
             f"{api_base}/api/identity/session",
-            headers={"Authorization": f"Bearer {token}",
+            headers={**_bearer(token),
                      "Cookie": f"{_SESSION_AUTH_COOKIE}={jar_cookie}"},
         )
         try:
@@ -6200,7 +6225,7 @@ def cmd_share(args):
         f"{api_base}/api/session/share",
         data=json.dumps(payload).encode(), method="POST",
         headers={"Content-Type": "application/json",
-                 "Authorization": f"Bearer {token}"},
+                 **_bearer(token)},
     )
     try:
         with urllib.request.urlopen(req, timeout=30, context=ctx) as resp:

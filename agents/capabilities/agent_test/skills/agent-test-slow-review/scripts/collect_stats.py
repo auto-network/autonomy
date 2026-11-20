@@ -29,7 +29,9 @@ def main() -> int:
         f"{args.dashboard.rstrip('/')}/api/plugins/testing/summary?{query}",
         headers={
             "Accept": "application/json",
-            "Authorization": f"Bearer {os.environ['CROSSTALK_TOKEN']}",
+            # None in a microVM session, whose relay is the identity.
+            **({"Authorization": f"Bearer {os.environ['CROSSTALK_TOKEN']}"}
+               if os.environ.get("CROSSTALK_TOKEN") else {}),
         },
     )
     with urllib.request.urlopen(request, context=ssl._create_unverified_context(), timeout=10) as response:

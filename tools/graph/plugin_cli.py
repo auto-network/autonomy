@@ -119,8 +119,12 @@ def _http_enabled_ids() -> dict[str, dict] | None:
     # The container's own bearer, read directly: the CLI's resolver exits
     # the process when it finds none (a SystemExit the except below cannot
     # catch), and a host caller without one reads the Setting, not this.
+    # A microVM session holds no bearer by design (auto-2uxol.4): its call
+    # goes out with none, and the relay's channel is its identity.
+    from tools.graph.cli import _bearer, _in_vm_session
+
     token = os.environ.get("CROSSTALK_TOKEN")
-    if not token:
+    if not token and not _in_vm_session():
         return None
     try:
         import ssl
@@ -131,7 +135,7 @@ def _http_enabled_ids() -> dict[str, dict] | None:
         ctx.verify_mode = ssl.CERT_NONE
         req = urllib.request.Request(
             base + "/api/plugins",
-            headers={"Authorization": "Bearer " + token})
+            headers=_bearer(token or ""))
         data = _json.loads(urllib.request.urlopen(
             req, timeout=10, context=ctx).read())
         out = {p["id"]: {"enabled": True} for p in data.get("plugins", [])}

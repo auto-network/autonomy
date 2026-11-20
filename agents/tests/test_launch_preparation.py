@@ -199,6 +199,8 @@ def test_the_bundle_carries_no_secret_and_names_the_commands(case, pinned, monke
     assert doc["v"] == 1 and doc["working_dir"] == "/workspace/repo"
     assert env["GRAPH_API"] == "http://127.0.0.1:8080"
     assert env["AUTONOMY_SESSION"] == f"auto-1106-{case}" and env["LITERAL"] == "plain"
+    # auto-2uxol.4: the graph CLI in the VM sends no session token.
+    assert env["AUTONOMY_SESSION_BACKEND"] == "microvm"
     assert env["GRAPH_TAGS"] == "microvm,m1" and "SECRET" not in env
     assert doc["setup"] == {"argv": ["/startup.sh"], "env": env}
     # The credential binding arrives sealed as env.SECRET; the argv prefix

@@ -673,7 +673,8 @@ def remote_backfill(base_url: str, token: str, *, limit: int = 0, only: str = ""
         data = json.dumps(body).encode("utf-8") if body is not None else None
         req = urllib.request.Request(
             base + path, data=data, method=method,
-            headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"},
+            headers={**({"Authorization": "Bearer " + token} if token else {}),
+                     "Content-Type": "application/json"},
         )
         with urllib.request.urlopen(req, context=ctx, timeout=120) as resp:
             return json.loads(resp.read().decode("utf-8") or "{}")

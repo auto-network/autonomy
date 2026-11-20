@@ -19,7 +19,7 @@ import urllib.request
 
 
 def _get(path: str, params: dict) -> dict:
-    from tools.graph.cli import _resolve_crosstalk_token
+    from tools.graph.cli import _bearer, _resolve_crosstalk_token
     base = os.environ.get("GRAPH_API", "https://localhost:8080")
     ctx = ssl.create_default_context()
     ctx.check_hostname = False
@@ -27,7 +27,7 @@ def _get(path: str, params: dict) -> dict:
     query = urllib.parse.urlencode({k: v for k, v in params.items() if v})
     req = urllib.request.Request(
         f"{base}{path}?{query}",
-        headers={"Authorization": f"Bearer {_resolve_crosstalk_token()}"})
+        headers=_bearer(_resolve_crosstalk_token()))
     try:
         return json.loads(urllib.request.urlopen(req, timeout=60, context=ctx).read())
     except urllib.error.HTTPError as exc:
