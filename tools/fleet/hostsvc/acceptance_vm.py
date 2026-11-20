@@ -70,7 +70,7 @@ def exec_out(links, session, script, timeout=120) -> tuple[int, str]:
 
 
 def put(links, session, path, data: bytes):
-    stream = links.stream(session, "files.put", {"path": path, "mode": 0o755})
+    stream = links.stream(session, "files.put", {"path": path, "mode": 0o755, "size": len(data)})
     try:
         stream.send({"data_b64": base64.b64encode(data).decode()})
         stream.send({"end": True})

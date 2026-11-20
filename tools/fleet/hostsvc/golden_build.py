@@ -50,7 +50,7 @@ def newest_builder(run) -> str:
 
 
 def _put(links, session: str, path: str, data: bytes) -> None:
-    stream = links.stream(session, "files.put", {"path": path, "mode": 0o600})
+    stream = links.stream(session, "files.put", {"path": path, "mode": 0o600, "size": len(data)})
     try:
         stream.send({"data_b64": base64.b64encode(data).decode("ascii")})
         stream.send({"end": True})
@@ -105,8 +105,11 @@ def build(life, recipe: bytes, image_ref: str, *, name: str | None = None, build
                 if clock() > deadline:
                     raise BuildFailed("the builder VM's guest agent did not answer in 120 s")
                 sleep(1)
-        _put(links, session, "/build/recipe.Dockerfile", recipe)
-        _put(links, session, "/build/image", image_ref.encode())
+        try:
+            _put(links, session, "/build/recipe.Dockerfile", recipe)
+            _put(links, session, "/build/image", image_ref.encode())
+        except guest_link.GuestRefused as exc:
+            raise BuildFailed(f"the builder's guest agent refused an input: {exc}") from None
         seen = control.order.get("setup.exited", 0)
         links.request(session, "setup.run", {"argv": ["/usr/local/sbin/fc-build-golden"]})
         deadline = clock() + BUILD_TIMEOUT_S

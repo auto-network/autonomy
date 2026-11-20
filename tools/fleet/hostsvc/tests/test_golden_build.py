@@ -68,6 +68,10 @@ class FakeControl:
 
 class FakeStream:
     def __init__(self, links, op, body):
+        if op == "files.put":
+            # The guest agent's contract: files.put declares its size, an integer.
+            if links.refuse_put or not isinstance(body.get("size"), int) or isinstance(body.get("size"), bool):
+                raise golden_build.guest_link.GuestRefused("bad-request", "size must be an integer")
         self.links, self.op, self.body, self.data = links, op, body, b""
         payload = links.files.get(body["path"], b"") if op == "files.get" else b""
         self.result = {"size": len(payload)} if op == "files.get" else {}
@@ -77,6 +81,7 @@ class FakeStream:
         if "data_b64" in rec:
             self.data += base64.b64decode(rec["data_b64"])
         if rec.get("end"):
+            assert len(self.data) == self.body["size"], "the declared size is not what was sent"
             self.links.put[self.body["path"]] = self.data
             self.out = [{"ok": True, "end": True}]
 
@@ -93,6 +98,7 @@ class FakeLinks:
     def __init__(self, life, code=0, result=None):
         self.life, self.code, self.ctl = life, code, FakeControl()
         self.put: dict[str, bytes] = {}
+        self.refuse_put = False
         self.files = {"/build/out/result.json": json.dumps(result or {"image_id": IMAGE_ID}).encode()}
 
     def control(self, session):
@@ -133,6 +139,15 @@ def test_the_recipe_builds_in_a_vm_and_its_disk_becomes_the_golden():
     assert "data/fc/golden/autonomy-developer@base" in run.datasets
     assert ["zfs", "set", f"autonomy:image-id={IMAGE_ID}", "data/fc/golden/autonomy-developer"] in run.calls
     assert not any(c[:2] == ["mount"] or "mount" in c for c in run.calls)   # the disk is never mounted
+
+
+def test_a_guest_refusal_is_a_typed_build_failure_with_nothing_left():
+    life = FakeLife()
+    links = FakeLinks(life)
+    links.refuse_put = True
+    with pytest.raises(golden_build.BuildFailed, match="bad-request"):
+        build(life, links)
+    assert life.log[-1] == "stop" and life.disk not in life.run.datasets
 
 
 def test_a_failed_build_reports_its_last_lines_and_leaves_no_golden():
