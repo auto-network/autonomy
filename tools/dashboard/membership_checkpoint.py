@@ -25,6 +25,13 @@ from tools.graph.schemas.network_identity import (
 from tools.network.ledger import LedgerStore, org_ledger_db_path
 from tools.network.ledger import membership_commitment as mc
 
+import logging as _logging
+import os as _os
+import sys as _sys
+import threading as _threading
+
+logger = _logging.getLogger(__name__)
+
 #: What the browser must sign an assembled record with.
 SIGN_WITH_ROOT = "root"        # seq-0 seed / reset
 SIGN_WITH_PERSONA = "persona"  # every advancing checkpoint
@@ -341,7 +348,67 @@ def _delegate_signer(org: str):
     return (key, grant.to_json().decode("utf-8")), None
 
 
+#: org -> the last non-published outcome logged here, so a repeated
+#: identical skip (the worker's catch-up tick) is logged once, and every
+#: change of outcome, including recovery, is logged.
+#: org -> (action, reason, ledger heads) of the last outcome logged that was
+#: not 'published' or 'up-to-date'. Keyed on the heads, so each new change
+#: (a second admission with the same skip reason) is logged; only the same
+#: outcome on the same ledger is not repeated.
+_LAST_OUTCOME: dict[str, tuple] = {}
+_LAST_OUTCOME_LOCK = _threading.Lock()
+
+
+def _process_name() -> str:
+    """Which process ran the publish: the dashboard worker and the serving
+    connector subprocess (python -m tools.dashboard.link_serving) differ in
+    whether this node's vault is warm (auto-qltqc)."""
+    return f"{_os.path.basename(_sys.argv[0] or 'python') or 'python'}[{_os.getpid()}]"
+
+
+def _ledger_heads(org: str) -> tuple:
+    with LedgerStore(org_ledger_db_path(org)) as store:
+        return tuple(sorted(store.heads()))
+
+
+def _log_outcome(org: str, out: dict) -> None:
+    """Every outcome that is not 'published' or 'up-to-date' at WARNING,
+    with its reason and the process (auto-qltqc: four admissions were
+    skipped on Home and nothing recorded why)."""
+    action = out.get("action")
+    current = action in ("published", "up-to-date")
+    key = None if current else (action, out.get("reason"), _ledger_heads(org))
+    with _LAST_OUTCOME_LOCK:
+        previous = _LAST_OUTCOME.get(org)
+        if current:
+            _LAST_OUTCOME.pop(org, None)
+        else:
+            _LAST_OUTCOME[org] = key
+    if current:
+        # The recovery, whichever way it came (a publish here, or a
+        # checkpoint adopted from elsewhere that made this one current).
+        if previous is not None:
+            seq = f" (seq {out.get('seq')})" if out.get("seq") is not None else ""
+            logger.warning("membership checkpoint for %s %s%s in %s, after %s: %s",
+                           org, action, seq, _process_name(), previous[0], previous[1])
+        return
+    if previous != key:
+        logger.warning("membership checkpoint for %s %s in %s: %s",
+                       org, action, _process_name(), out.get("reason"))
+
+
 def publish_after_membership_change(
+    org: str, *, signer=None, post=None, adopt_registry=None, now: Optional[int] = None,
+) -> dict:
+    """:func:`_publish_after_membership_change`, its outcome logged
+    (:func:`_log_outcome`)."""
+    out = _publish_after_membership_change(
+        org, signer=signer, post=post, adopt_registry=adopt_registry, now=now)
+    _log_outcome(org, out)
+    return out
+
+
+def _publish_after_membership_change(
     org: str, *, signer=None, post=None, adopt_registry=None, now: Optional[int] = None,
 ) -> dict:
     """The step that admits (or removes) also publishes the checkpoint that
@@ -430,3 +497,39 @@ def publish_after_membership_change(
         return {"action": "refused", "reason": last}
     except Exception as exc:  # noqa: BLE001 — the admission stands regardless
         return {"action": "refused", "reason": f"{type(exc).__name__}: {exc}"}
+
+
+#: org -> (heads, adopted seq) at its last catch-up whose outcome a retry
+#: on the same ledger could not change ('up-to-date', 'skipped').
+_CATCH_UP_SEEN: dict[str, tuple] = {}
+
+
+def catch_up(org: str, *, publish=None) -> Optional[dict]:
+    """The worker's catch-up for *org* (auto-qltqc): publish the checkpoint
+    an append left behind, from THIS process, whose vault is warm.
+
+    A membership change made in the serving connector subprocess (a host's
+    claim over the join channel) runs publish_after_membership_change
+    there, where the vault is cold, so it is skipped ("no organization
+    delegate on this node"). The worker's serving watchdog calls this every
+    tick. Steady state does not fold: the ledger's heads (one read) are
+    compared with the adopted checkpoint's ledger_head and with the heads of
+    the last check that ended up to date or skipped; only a ledger that
+    moved since is checked, and published when behind. None when nothing
+    was checked. A ledger that cannot be read raises, to the watchdog's own
+    failure report; only a registry refusal is retried on the same ledger."""
+    if not org_ledger_db_path(org).exists():
+        raise FileNotFoundError(f"{org!r} is served here but has no authority ledger")
+    heads = _ledger_heads(org)
+    cached = _cached_adopted(org)
+    if cached is not None and heads == (cached.get("ledger_head"),):
+        return None
+    marker = (heads, (cached or {}).get("seq"))
+    if _CATCH_UP_SEEN.get(org) == marker:
+        return None
+    out = (publish or publish_after_membership_change)(org)
+    if out.get("action") in ("up-to-date", "skipped"):
+        _CATCH_UP_SEEN[org] = marker
+    else:
+        _CATCH_UP_SEEN.pop(org, None)
+    return out

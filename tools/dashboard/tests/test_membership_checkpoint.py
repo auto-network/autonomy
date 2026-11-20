@@ -745,3 +745,119 @@ def test_admission_offers_the_persona_form_checkpoint_when_no_delegate_can_publi
     assert work["record"]["signer"] == founder.public_hex
     assert work["record"]["members_root"] == mc.members_root(sim.fold())
     assert claim_service._persona_checkpoint_work(ORG, member.public_hex, sim.genesis_id) is None
+
+
+def test_a_change_made_where_the_vault_is_cold_is_published_by_the_workers_tick(
+        monkeypatch, caplog):
+    """auto-qltqc, live 2026-11-20 on Home: four host admissions were made
+    over the join channel, i.e. in the serving connector subprocess, whose
+    vault is cold. Each publish was 'skipped' ("no organization delegate on
+    this node") and nothing logged it, so the registry stayed behind until
+    another worker-side append happened to publish.
+    - The connector's skip is logged at WARNING with org, reason and process.
+    - The worker's serving-watchdog tick, where the delegate is warm,
+      publishes the advance with no operator action: seq + 1 at a registry
+      that adopts by the real rule.
+    - A second tick on the unchanged ledger does not fold."""
+    from tools.dashboard import link_serving_supervisor, org_storage_delegate
+
+    sim, founder, child, grant = _org_with_delegate()
+    org_uuid = _binding_row(monkeypatch)
+    seed = _seed_for(sim, org_uuid)
+    registry = _Registry(sim.root.public_hex, now=TS)
+    registry.records.append(seed)
+    _install_org(sim)
+    cp.record_adopted(ORG, seed)
+    add_member(sim)                                   # the admission ...
+    _install_org(sim)
+    monkeypatch.setattr(cp, "_post_checkpoint_to_registry", registry.post)
+
+    # ... made in the connector, whose vault is cold.
+    monkeypatch.setattr(org_storage_delegate, "signing_key", lambda org: None)
+    with caplog.at_level("WARNING", logger="tools.dashboard.membership_checkpoint"):
+        out = cp.publish_after_membership_change(ORG)
+    assert out == {"action": "skipped", "reason": "no organization delegate on this node"}
+    assert f"membership checkpoint for {ORG} skipped in " in caplog.text
+    assert "no organization delegate on this node" in caplog.text
+    assert registry.current()["seq"] == 0
+
+    # The worker's tick: its vault holds the checkpoint-scoped delegate.
+    from tools.network.ledger.events import Event
+
+    grant_id = Event.from_json(grant.encode()).event_id
+    monkeypatch.setattr(org_storage_delegate, "signing_key", lambda org: child)
+    monkeypatch.setattr(org_storage_delegate, "prepare",
+                        lambda org: {"delegate_metadata": {"grant_event_id": grant_id}})
+    supervisor = link_serving_supervisor.ServingSupervisor(spawn=lambda *a, **k: None)
+    supervisor._managed.add(ORG)
+    import time as _time
+
+    registry.now = int(_time.time())                  # the tick signs at the real time
+    supervisor.catch_up_checkpoints()
+    assert registry.current()["seq"] == 1
+    assert cp._cached_adopted(ORG)["seq"] == 1
+
+    # Steady state reads the heads only: no fold on the next tick.
+    def no_fold(*_a, **_k):
+        raise AssertionError("steady state folded")
+
+    monkeypatch.setattr(cp, "_fold_state", no_fold)
+    supervisor.catch_up_checkpoints()
+    assert registry.current()["seq"] == 1
+
+
+def test_each_change_that_is_not_published_is_logged_and_so_is_the_recovery(monkeypatch, caplog):
+    """Trace on 8d0acd750:
+    - the suppression keyed on (action, reason) hid a second admission with
+      the same skip reason;
+    - a later up-to-date cleared a skip silently.
+    Each change to the ledger that is not published is logged; the same
+    outcome on the same ledger is not; the recovery is logged."""
+    from tools.dashboard import org_storage_delegate
+
+    sim, _founder, _child, _grant = _org_with_delegate()
+    org_uuid = _binding_row(monkeypatch)
+    seed = _seed_for(sim, org_uuid)
+    _install_org(sim)
+    cp.record_adopted(ORG, seed)
+    monkeypatch.setattr(cp, "_LAST_OUTCOME", {})
+    monkeypatch.setattr(org_storage_delegate, "signing_key", lambda org: None)
+    reason = "no organization delegate on this node"
+
+    def skips():
+        return caplog.text.count(f"membership checkpoint for {ORG} skipped in ")
+
+    with caplog.at_level("WARNING", logger="tools.dashboard.membership_checkpoint"):
+        add_member(sim)
+        _install_org(sim)
+        cp.publish_after_membership_change(ORG)
+        cp.publish_after_membership_change(ORG)              # same ledger: not repeated
+        assert skips() == 1
+        add_member(sim)                                      # a second admission
+        _install_org(sim)
+        cp.publish_after_membership_change(ORG)
+        assert skips() == 2
+        cp.record_adopted(ORG, {**_state_of(sim, 1), "chain_record": None})   # adopted elsewhere
+        assert cp.publish_after_membership_change(ORG)["action"] == "up-to-date"
+    assert f"membership checkpoint for {ORG} up-to-date (seq 1) in " in caplog.text
+    assert f"after skipped: {reason}" in caplog.text
+
+
+def test_a_catch_up_failure_reaches_the_watchdogs_report(monkeypatch, caplog, tmp_path):
+    """Trace on 8d0acd750: the catch-up hid failures, a missing ledger
+    returning None and a broad catch logging per tick. A served organization
+    without a ledger raises; the watchdog reports the failure once per
+    distinct error, and reports its recovery."""
+    from tools.dashboard import link_serving_supervisor
+
+    with pytest.raises(FileNotFoundError):
+        cp.catch_up("nowhere")
+    supervisor = link_serving_supervisor.ServingSupervisor(spawn=lambda *a, **k: None)
+    supervisor._managed.add("nowhere")
+    with caplog.at_level("WARNING", logger="tools.dashboard.link_serving_supervisor"):
+        supervisor.catch_up_checkpoints()
+        supervisor.catch_up_checkpoints()
+        assert caplog.text.count("reconcile failed for nowhere membership checkpoint") == 1
+        monkeypatch.setattr(cp, "catch_up", lambda org: None)
+        supervisor.catch_up_checkpoints()
+    assert "nowhere membership checkpoint reconciles again" in caplog.text

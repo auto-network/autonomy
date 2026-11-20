@@ -1283,6 +1283,29 @@ class ServingSupervisor:
                     # never comes back.
                     self._report_failure(org, exc)
 
+    def catch_up_checkpoints(self) -> None:
+        """Publish, from this worker process (its vault warm), any managed
+        organization's membership checkpoint that a change made elsewhere
+        left behind: a host admitted over the join channel is admitted in the
+        connector subprocess, where the vault is cold and the publish is
+        skipped (auto-qltqc). Outside the supervisor lock: a publish is a
+        registry round trip. membership_checkpoint.catch_up reads only the
+        ledger heads in steady state."""
+        from tools.dashboard import membership_checkpoint
+
+        with self._lock:
+            orgs = [org for org in self._managed if org and org not in ("personal", "machine")]
+        for org in orgs:
+            # The watchdog's own failure report: logged once per distinct
+            # error, and its recovery once (_report_failure).
+            report = f"{org} membership checkpoint"
+            try:
+                membership_checkpoint.catch_up(org)
+            except Exception as exc:
+                self._report_failure(report, exc)
+                continue
+            self._report_failure(report, None)
+
     def _report_failure(self, org: str, exc: BaseException | None) -> None:
         """Log a reconcile failure for *org* once per distinct error, and its
         recovery once, so the 20 s watchdog neither hides nor floods it."""
@@ -2058,6 +2081,7 @@ class ServingSupervisor:
         def loop():
             while not self._stop.wait(interval):
                 self.ensure_all()
+                self.catch_up_checkpoints()
 
         self._watchdog = threading.Thread(
             target=loop, name="serving-supervisor", daemon=True)
