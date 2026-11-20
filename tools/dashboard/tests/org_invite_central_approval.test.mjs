@@ -57,8 +57,8 @@ test('authorize records the Grant, then one unlock mints the key-bound invitatio
   assert.match(shown, /Ember Network/); assert.match(shown, /Host/); assert.match(shown, /SJC-3/);
   assert.deepEqual(order, [], 'opening the review decides and mints nothing');
   q('#primary').click();
-  await until(() => order.includes('publish'));
-  assert.deepEqual(order, ['openRoot', 'decision:granted', 'prepare', 'publish']);
+  await until(() => order.includes('decision:granted'));
+  assert.deepEqual(order, ['openRoot', 'prepare', 'publish', 'decision:granted']);
   const a = ceremony.args;
   assert.equal(a.invitePub, HOST_PUB); assert.equal(a.role, 'host'); assert.equal(a.org, 'ember');
   assert.equal(a.orgUuid, 'org-uuid-1'); assert.equal(a.genesisId, '11'.repeat(32));
@@ -70,8 +70,8 @@ test('an organization without the Host role gets the fixed definition first, in 
   await openOrgInviteCentralApproval(item(undefined, {define_host_role: true}), {ceremony});
   assert.match(q('#fields').textContent, /Host role\s*Defined by this approval/);
   q('#primary').click();
-  await until(() => order.includes('publish'));
-  assert.deepEqual(order, ['openRoot', 'decision:granted', 'define', 'prepare', 'publish']);
+  await until(() => order.includes('decision:granted'));
+  assert.deepEqual(order, ['openRoot', 'define', 'prepare', 'publish', 'decision:granted']);
   const d = ceremony.defined;
   assert.deepEqual([d.org, d.name, d.scopeSet, d.claimRequires, d.contentGranting],
     ['ember', 'host', ['host:serve', 'settings:sign:autonomy.org.host-usage'], 'self', false]);
@@ -85,8 +85,8 @@ test('a Host role defined since the request was filed is left untouched', async 
   roles = [{name: 'host', version: 2, scope_set: ['host:serve']}];
   await openOrgInviteCentralApproval(item(undefined, {define_host_role: true}), {ceremony});
   q('#primary').click();
-  await until(() => order.includes('publish'));
-  assert.deepEqual(order, ['openRoot', 'decision:granted', 'prepare', 'publish']);
+  await until(() => order.includes('decision:granted'));
+  assert.deepEqual(order, ['openRoot', 'prepare', 'publish', 'decision:granted']);
   assert.equal(ceremony.defined, undefined);
 });
 
@@ -106,9 +106,18 @@ test('an unlock cancelled after Approve records nothing: the approval stays pend
   ceremony.openRoot = async () => { order.push('openRoot'); return null; };
   await openOrgInviteCentralApproval(item(), {ceremony});
   q('#primary').click();
-  await until(() => order.includes('openRoot'));
-  for (let n = 0; n < 20; n++) await tick();          // let any follow-on step run
+  // Settled: the unlock was attempted and the dialog is back at Approve.
+  await until(() => order.includes('openRoot') && q('#primary').textContent.trim() === 'Approve');
   assert.deepEqual(order, ['openRoot'], 'no decision is posted and nothing is minted');
+});
+
+test('a mint or publish that fails is not granted: the approval stays pending', async () => {
+  // The operator's rule: a ceremony that does not complete is not granted.
+  ceremony.inviteLink.publishInviteLink = async () => { order.push('publish-failed'); throw new Error('registry unreachable'); };
+  await openOrgInviteCentralApproval(item(), {ceremony});
+  q('#primary').click();
+  await until(() => /registry unreachable/.test(q('#result-copy')?.textContent || ''));
+  assert.deepEqual(order, ['openRoot', 'prepare', 'publish-failed']);
 });
 
 test('a decline records the decline and mints nothing', async () => {

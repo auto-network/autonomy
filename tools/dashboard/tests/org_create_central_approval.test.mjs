@@ -50,7 +50,7 @@ test('authorize records the Grant first, then runs the one creation path with th
   await openOrgCreateCentralApproval(item(),{ceremony});q('#primary').click();
   await until(()=>!q('#result').hidden&&!q('.result-mark').classList.contains('working'));
   assert.equal(q('.result-mark').classList.contains('failed'),false);
-  assert.deepEqual(order,['decision:granted','create','openRoot']);
+  assert.deepEqual(order,['openRoot','decision:granted','create']);
   assert.deepEqual(posts(),[{outcome:'granted',decision:{}}]);
   const a=ceremony.args;
   assert.equal(a.slug,'ember');assert.equal(a.type,'shared');assert.equal(a.orgId,ORG_ID);
@@ -62,15 +62,27 @@ test('a creation that fails after the Grant is shown to the operator',async()=>{
   let fail=true;const create=ceremony.createOrganization;
   ceremony.createOrganization=async(args)=>{if(fail){order.push('create-failed');throw new Error('registry unreachable');}return create(args);};
   await openOrgCreateCentralApproval(item(),{ceremony});q('#primary').click();
-  await until(()=>/registry unreachable/.test(q('#error')?.textContent||''));
-  assert.deepEqual(order,['decision:granted','create-failed']);
+  await until(()=>/registry unreachable/.test(q('#result-copy')?.textContent||''));
+  assert.deepEqual(order,['openRoot','decision:granted','create-failed']);
 });
 
 test('a Grant recorded first on another machine creates nothing here',async()=>{
   afterGrant={state:'elsewhere'};
   await openOrgCreateCentralApproval(item(),{ceremony});q('#primary').click();
-  await until(()=>/another machine/.test(q('#error')?.textContent||''));
-  assert.deepEqual(order,['decision:granted']);
+  await until(()=>/another machine/.test(q('#result-copy')?.textContent||''));
+  assert.deepEqual(order,['openRoot','decision:granted']);
+});
+
+// Live, 2026-11-20 (the org_invite dialog, whose order this one shares): a
+// Grant recorded before an unlock the operator closed left a resolved
+// approval with nothing done. The unlock now comes first.
+test('an unlock cancelled after Approve records nothing and creates nothing',async()=>{
+  ceremony.openRoot=async()=>{order.push('openRoot');return null;};
+  await openOrgCreateCentralApproval(item(),{ceremony});q('#primary').click();
+  // Settled: the unlock was attempted and the dialog is back at its primary label.
+  await until(()=>order.includes('openRoot')&&q('#primary').textContent.trim()==='Approve');
+  assert.deepEqual(order,['openRoot']);
+  assert.deepEqual(posts(),[]);
 });
 
 test('an approval granted elsewhere offers nothing to authorize',async()=>{

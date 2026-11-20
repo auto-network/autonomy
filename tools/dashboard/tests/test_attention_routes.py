@@ -281,6 +281,27 @@ class TestAttentionOperatorAPI:
         assert refused.headers["cache-control"] == "no-store"
         assert refused.json() == {"error": "unavailable"}
 
+    def test_a_grant_whose_work_is_not_done_is_shown_as_needing_attention(
+        self, route_client, monkeypatch,
+    ):
+        """The operator's rule (2026-11-20): an approval whose ceremony has not
+        completed is not shown as resolved. For a kind whose Grant precedes its
+        work (org_create, org_invite), a granted item whose operator result
+        still reads "awaiting" stays in front of the operator, counted; once
+        the work is done it is resolved."""
+        client, runtime = route_client
+        monkeypatch.setattr(attention_routes, "_AWAITING_UNTIL_DONE", frozenset({"test_kind"}))
+        state = {"value": "awaiting"}
+        runtime.operator_result_projectors = {"test_kind": lambda _status: {"state": state["value"]}}
+        assert _decide(client, "granted").status_code == 200
+        body = client.get("/api/attention/items").json()
+        assert body["items"][0]["attention_state"] == "needs_attention"
+        assert body["counts"]["total_needs_attention"] == 1
+        state["value"] = "founded"
+        body = client.get("/api/attention/items").json()
+        assert body["items"][0]["attention_state"] == "resolved"
+        assert body["counts"]["total_needs_attention"] == 0
+
     def test_human_methods_selectors_and_principal_matrix(
         self, route_client, monkeypatch,
     ):

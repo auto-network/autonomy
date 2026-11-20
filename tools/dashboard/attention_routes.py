@@ -681,6 +681,32 @@ def _exact_item(approval_id: str) -> InboxItem | None:
     return _inbox_item(status)
 
 
+#: Kinds whose Grant can be recorded before their work is done on this
+#: machine (org_create: the store founds only for a granted approval;
+#: org_invite: an approval granted before 2026-11-20's reorder). The
+#: operator's rule: until the work completes, such an approval is not shown
+#: as resolved. Their operator result reports {"state": "awaiting"} while
+#: the Grant stands and the work is not done here.
+_AWAITING_UNTIL_DONE = frozenset({"org_create", "org_invite"})
+
+
+def _needs_attention(item: InboxItem) -> bool:
+    """Undecided, or granted with its work still to be done on this machine."""
+    if item.status.resolution is None:
+        return True
+    kind = item.registration.kind
+    if kind not in _AWAITING_UNTIL_DONE \
+            or item.status.resolution.payload.get("outcome") != "granted":
+        return False
+    projector = (_runtime.operator_result_projectors or {}).get(kind) if _runtime else None
+    if projector is None:
+        return False
+    # An unreadable result is an error, raised as one, never read as proof
+    # that the work is incomplete.
+    projected = projector(item.status)
+    return isinstance(projected, Mapping) and projected.get("state") == "awaiting"
+
+
 def _safe_item(item: InboxItem) -> dict[str, Any]:
     scope = item.status.request.payload["application_scope"]
     label, icon_ref = APPLICATIONS.get(scope, (scope, ""))
@@ -689,7 +715,7 @@ def _safe_item(item: InboxItem) -> dict[str, Any]:
         "application": {"scope": scope, "label": label, "icon_ref": icon_ref},
         "category": "approvals",
         "participant_role": "recipient",
-        "attention_state": "resolved" if item.status.resolution is not None else "needs_attention",
+        "attention_state": "needs_attention" if _needs_attention(item) else "resolved",
         "title": item.title,
         "summary": item.summary,
         "counterparty_ref": None,
@@ -717,14 +743,15 @@ async def api_attention_items(request: Request):
         return _no_store({"error": "unavailable"}, status_code=503)
     applications: dict[str, dict[str, int]] = {}
     waiting = 0
-    for item in items:
+    safe = await asyncio.to_thread(lambda: [_safe_item(item) for item in items])
+    for item, shown in zip(items, safe):
         scope = item.status.request.payload["application_scope"]
         counts = applications.setdefault(scope, {"needs_attention": 0, "waiting": 0})
-        if item.status.resolution is None:
+        if shown["attention_state"] == "needs_attention":
             counts["needs_attention"] += 1
             waiting += 1
     return _no_store({
-        "items": [_safe_item(item) for item in items],
+        "items": safe,
         "counts": {
             "total_needs_attention": waiting,
             "categories": {"apps": 0, "comms": 0, "approvals": waiting},
@@ -780,7 +807,7 @@ async def api_attention_item(request: Request):
                 ApprovalHttpBridge._json_mapping(projected, code="unavailable"))
         except Exception:
             return _no_store({"error": "unavailable"}, status_code=503)
-    return _no_store({"item": _safe_item(item), "review": review})
+    return _no_store({"item": await asyncio.to_thread(_safe_item, item), "review": review})
 
 
 async def api_attention_decision(request: Request):

@@ -2,8 +2,9 @@
  *
  * A session asked to create an organization (`graph org create`). The
  * operator sees the name, the short name and that they become its founding
- * owner. Authorize records the Grant FIRST -- a decline that won elsewhere
- * leaves nothing created -- and then runs the one creation path,
+ * owner. Authorize unlocks FIRST (a cancelled unlock records nothing), then
+ * records the Grant -- which the store requires before it founds -- and then
+ * runs the one creation path,
  * createOrganization (ceremony/founding.js), the same function onboarding
  * calls, with the slug, type, identity and id frozen in the request. */
 import {openApprovalDialog, requestingSession} from './approval-dialog.js';
@@ -80,8 +81,16 @@ export async function openOrgCreateCentralApproval(item, {onResolved = () => {},
     },
     async authorize(options) {
       const {createOrganization, openRoot} = await modules();
-      // The Grant first; a replay of the same Grant is accepted, so a retry
-      // after a failed creation records nothing new.
+      // The unlock FIRST: a cancelled unlock records nothing. The Grant must
+      // come before the creation (POST /api/orgs founds under the frozen id
+      // only for a granted approval, OrgCreateDesk.authorize_founding), so a
+      // creation that fails after it leaves the approval awaiting -- shown in
+      // Central as still needing attention -- and Authorize runs it again.
+      const opened = await openRoot({...options, title: 'Create a new organization'});
+      if (!opened) throw new Error('Approval cancelled.');
+      options.onAuthenticated?.();
+      // A replay of the same Grant is accepted, so a retry after a failed
+      // creation records nothing new.
       await decide('granted');
       onResolved();
       // The Grant names the one machine that founds. If it was recorded
@@ -93,11 +102,8 @@ export async function openOrgCreateCentralApproval(item, {onResolved = () => {},
       created = await createOrganization({
         slug: review.slug, type: review.type || 'shared', identity: review.identity,
         orgId: review.org_id, approvalId: item.id,
-        openRoot: async (args) => {
-          const opened = await openRoot({...options, ...args, title: 'Create a new organization'});
-          if (opened) options.onAuthenticated?.();
-          return opened;
-        },
+        // The creation's one unlock is the one the operator already gave.
+        openRoot: async () => opened,
         transport: {fetch: (route, init) => fetch(route, init)},
       });
       return {};
