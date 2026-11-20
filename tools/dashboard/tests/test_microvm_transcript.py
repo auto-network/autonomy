@@ -386,3 +386,110 @@ async def test_a_session_with_no_run_directory_is_not_followed(db, tmp_path, mon
         assert not list(runs.iterdir())
     finally:
         await receiver.stop()
+
+
+@pytest.mark.asyncio
+async def test_an_ended_session_s_last_bytes_are_copied_before_its_end_steps(
+        db, root, monkeypatch):
+    """The row ends while the stream is open; the guest writes its last
+    bytes after that and only then closes the stream (the host stops the VM
+    once it drained). The follower keeps the stream to its close, then runs
+    the container path's end steps once (auto-aqp3g L5)."""
+    guest = Guest(monkeypatch, {FILE: b'{"n":1}\n'})
+    guest.live = True
+    finished = []
+
+    async def finish(name, row):
+        finished.append((name, row.get("state"), (root / FILE).read_bytes()))
+
+    receiver = mt.TranscriptReceiver(root.parent.parent, finish=finish, poll_s=0.02)
+    receiver.start()
+    try:
+        assert await _until(lambda: (root / FILE).exists())
+        STATE_AUTHORITY.transition(VM, "ACTIVE", cause="t")
+        STATE_AUTHORITY.transition(VM, "ENDED", cause="t")
+        await asyncio.sleep(0.1)                      # several supervisor passes
+        assert VM in receiver._tasks and not finished  # still following
+        guest.append(FILE, b'{"n":2,"last":true}\n')
+        assert await _until(lambda: (root / FILE).read_bytes().endswith(b'"last":true}\n'))
+        guest.live = False
+        guest.grew.set()                              # the host closes the stream
+        assert await _until(lambda: bool(finished))
+        assert finished == [(VM, "ENDED", b'{"n":1}\n{"n":2,"last":true}\n')]
+        assert await _until(lambda: not receiver._tasks)
+        await asyncio.sleep(0.1)
+        assert len(finished) == 1                     # never followed again
+    finally:
+        await receiver.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_lost_connection_after_the_end_is_reopened_not_taken_as_drained(
+        db, root, monkeypatch):
+    guest = Guest(monkeypatch, {FILE: b'{"n":1}\n'})
+    STATE_AUTHORITY.transition(VM, "ENDED", cause="t")
+    assert not mt._drained("refused: unreachable")
+    assert not mt._drained("lost: reply-timeout")
+    assert mt._drained("ended") and mt._drained("status 404")
+    # Any other status from the host is not "drained": reopened with backoff.
+    assert not mt._drained("status 500") and not mt._drained("status 503")
+
+
+def test_reconnecting_ends_when_an_attempt_says_done():
+    from tools.dashboard import keyed_supervisor as ks
+
+    calls = []
+
+    async def attempt():
+        calls.append(1)
+        return ks.DONE if len(calls) == 3 else True
+
+    ks_initial = ks.RECONNECT_INITIAL_S
+    try:
+        ks.RECONNECT_INITIAL_S = 0.001
+        asyncio.run(asyncio.wait_for(ks.reconnecting(attempt), 5))
+    finally:
+        ks.RECONNECT_INITIAL_S = ks_initial
+    assert len(calls) == 3
+
+
+def test_the_end_steps_are_a_container_death_s_minus_the_death(monkeypatch, tmp_path):
+    """finish_remote_session on a real SessionMonitor: watches removed, no
+    running tools, the final catch-up reads the transcript's trailing bytes
+    into the session's graph appender, the tail state dropped."""
+    from tools.dashboard import session_monitor as sm
+
+    m = sm.SessionMonitor()
+    removed = []
+    real_remove = m._remove_watches
+    monkeypatch.setattr(m, "_remove_watches",
+                        lambda name: (removed.append(name), real_remove(name)))
+    transcript = tmp_path / "s.jsonl"
+    transcript.write_bytes(b'{"n":1}\n{"n":2}\n{"n":3,"last":true}\n')
+
+    class Appender:
+        """The session's GraphAppender, as the catch-up reads into it."""
+        source_id = "src-1"
+        file_path = transcript
+        graph_ingest_offset = len(b'{"n":1}\n')
+        fed: list = []
+
+        def feed_lines(self, lines, *, new_byte_offset):
+            self.fed.append((list(lines), new_byte_offset))
+
+        def reset(self):
+            raise AssertionError("not truncated")
+
+    appender = Appender()
+    m._graph_appenders[VM] = appender
+
+    class Tail:
+        pending_tool_ids = {"t1"}
+
+    tail = Tail()
+    m._tail_states[VM] = tail
+    asyncio.run(m.finish_remote_session(VM, {"jsonl_path": str(transcript)}))
+    assert removed == [VM] and tail.pending_tool_ids == set()
+    # The catch-up read the bytes past the appender's offset, to the end.
+    assert appender.fed == [([b'{"n":2}', b'{"n":3,"last":true}'], transcript.stat().st_size)]
+    assert VM not in m._graph_appenders and VM not in m._tail_states

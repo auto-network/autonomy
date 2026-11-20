@@ -19,14 +19,23 @@ RECONNECT_INITIAL_S = 2.0
 RECONNECT_MAX_S = 60.0
 
 
+#: What an attempt returns when there is nothing left to reconnect for (a
+#: followed stream the far side closed for good): :func:`reconnecting` ends.
+DONE = "done"
+
+
 async def reconnecting(attempt) -> None:
-    """Run ``await attempt()`` until cancelled. It returns when its
-    connection ends, True when that connection was up (the next wait starts
-    over from :data:`RECONNECT_INITIAL_S`). Each wait doubles, to at most
+    """Run ``await attempt()`` until cancelled, or until it returns
+    :data:`DONE`. It returns when its connection ends, True when that
+    connection was up (the next wait starts over from
+    :data:`RECONNECT_INITIAL_S`). Each wait doubles, to at most
     :data:`RECONNECT_MAX_S`."""
     delay = RECONNECT_INITIAL_S
     while True:
-        if await attempt():
+        result = await attempt()
+        if result == DONE:
+            return
+        if result:
             delay = RECONNECT_INITIAL_S
         await asyncio.sleep(delay)
         delay = min(delay * 2, RECONNECT_MAX_S)

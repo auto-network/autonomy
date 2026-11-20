@@ -170,13 +170,23 @@ class TranscriptReceiver:
     """One follower task per live microvm session whose record is here
     (keyed_supervisor.KeyedTasks), each reopening with the shared backoff."""
 
-    def __init__(self, agent_runs: Path, register=None, *, poll_s: float = POLL_S):
+    def __init__(self, agent_runs: Path, register=None, *, finish=None,
+                 poll_s: float = POLL_S):
         #: ``register(name, sessions_dir, row)``: the session monitor's tail
         #: of the copy, set up once per session, as a container launch does.
+        #: ``finish(name, row)``: what a container's death runs once its
+        #: transcript is complete (final graph catch-up, watch removal),
+        #: awaited when an ended session's stream has drained.
         from tools.dashboard.keyed_supervisor import KeyedTasks
 
         self._agent_runs = agent_runs
         self._register = register
+        self._finish = finish
+        #: The host of each session being followed, so an ended one keeps
+        #: its stream until the host closes it (auto-aqp3g L5).
+        self._hosts: dict[str, str] = {}
+        #: Ended sessions whose stream drained: followed no more.
+        self._drained: set[str] = set()
         #: Sessions with no run directory: reported once, never followed.
         self._no_run_dir: set[str] = set()
         self._keyed = KeyedTasks(self._wanted, self._follow, interval=poll_s,
@@ -207,11 +217,20 @@ class TranscriptReceiver:
     def _wanted(self) -> dict[str, str]:
         live = self.live()
         self._no_run_dir &= set(live)
-        return {name: host for name, host in live.items() if name not in self._no_run_dir}
+        wanted = {name: host for name, host in live.items() if name not in self._no_run_dir}
+        # A session that ended while followed keeps its stream until the host
+        # closes it: the last bytes are written after the harness exits, and
+        # the host stops the VM only once they drained (L5).
+        for name, task in list(self._keyed.tasks.items()):
+            if name not in wanted and name not in self._drained and not task.done() \
+                    and name in self._hosts:
+                wanted[name] = self._hosts[name]
+        self._drained -= set(live)
+        return wanted
 
     async def _follow(self, name: str, host: str) -> None:
         from tools.dashboard.dao import dashboard_db
-        from tools.dashboard.keyed_supervisor import reconnecting
+        from tools.dashboard.keyed_supervisor import DONE, reconnecting
 
         run_dir = await asyncio.to_thread(run_dir_for, name, self._agent_runs)
         if run_dir is None:
@@ -229,7 +248,9 @@ class TranscriptReceiver:
                 logger.warning("microvm transcript: %s not registered for tailing", name,
                                exc_info=True)
 
-        async def attempt() -> bool:
+        self._hosts[name] = host
+
+        async def attempt():
             opened = []
             try:
                 why = await follow_once(name, host, root, connected=lambda: opened.append(1))
@@ -237,8 +258,33 @@ class TranscriptReceiver:
                 raise
             except Exception as exc:
                 why = f"lost: {getattr(exc, 'refusal', None) or type(exc).__name__}"
+            row = await asyncio.to_thread(dashboard_db.get_session, name)
+            if (row or {}).get("state") in ("ENDED", "FAILED") and _drained(why):
+                # The host closed the ended session's stream, or has no such
+                # session: the copy is complete.
+                logger.info("microvm transcript: %s ended and its stream %s; the copy is "
+                            "complete", name, why)
+                await self._finished(name, row or {})
+                return DONE
             logger.info("microvm transcript: %s stream %s; resuming from local lengths",
                         name, why)
             return bool(opened)
 
         await reconnecting(attempt)
+
+    async def _finished(self, name: str, row: dict) -> None:
+        self._drained.add(name)
+        self._hosts.pop(name, None)
+        if self._finish is not None:
+            try:
+                await self._finish(name, row)
+            except Exception:
+                logger.warning("microvm transcript: %s end steps failed", name, exc_info=True)
+
+
+def _drained(why: str) -> bool:
+    """Whether a stream that ended with *why* left nothing more to copy: the
+    host closed it, or answered 404 (the session is gone). Any other status,
+    a transport refusal or a lost connection is reopened from the local
+    lengths with the shared backoff (P11)."""
+    return why in ("ended", "status 404")

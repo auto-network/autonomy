@@ -1527,6 +1527,31 @@ class SessionMonitor:
         )
         await self._broadcast_registry()
 
+    async def _finalize_session_end(self, tmux_name: str, jsonl_path: str | None, *,
+                                    mark_dead=None) -> None:
+        """A session's end steps, once: its watches removed, no running
+        tools (cleared before it is marked dead: dead sessions cannot have
+        running tools), *mark_dead* when the caller records the death, the
+        final graph catch-up (W3: in-process, replacing the blocking
+        ``graph ingest-session`` subprocess), and its tail state dropped.
+        The container sweep and a microvm session's drained transcript
+        (:meth:`finish_remote_session`) both end through it."""
+        self._remove_watches(tmux_name)
+        ts = self._tail_states.get(tmux_name)
+        if ts:
+            ts.pending_tool_ids.clear()
+        if mark_dead is not None:
+            mark_dead(tmux_name)
+        if jsonl_path:
+            await self._final_graph_catchup(tmux_name, jsonl_path)
+        self._tail_states.pop(tmux_name, None)
+
+    async def finish_remote_session(self, tmux_name: str, row: dict) -> None:
+        """A microvm session's end steps, once its transcript copy is
+        complete (microvm_transcript, auto-aqp3g L5): the container's,
+        minus the death itself, which its host reported."""
+        await self._finalize_session_end(tmux_name, (row or {}).get("jsonl_path"))
+
     def arm_screen_poll(self, tmux_name: str) -> None:
         """Have the pane poller read *tmux_name* (composer detection for its
         launch) without entering LAUNCHING again: for a microvm session's
@@ -5050,21 +5075,8 @@ class SessionMonitor:
                 )
                 continue
             self._liveness_misses.pop(tmux_name, None)
-            self._remove_watches(tmux_name)
-            # Clear pending_tool_ids before marking dead —
-            # dead sessions cannot have running tools
-            ts = self._tail_states.get(tmux_name)
-            if ts:
-                ts.pending_tool_ids.clear()
-            mark_dead(tmux_name)
-            # W3: final in-process graph catch-up (final state) —
-            # replaces the blocking `graph ingest-session`
-            # subprocess (up to 30s on the event loop thread)
-            # this used to be.
-            jsonl_path = row.get("jsonl_path")
-            if jsonl_path:
-                await self._final_graph_catchup(tmux_name, jsonl_path)
-            self._tail_states.pop(tmux_name, None)
+            await self._finalize_session_end(tmux_name, row.get("jsonl_path"),
+                                             mark_dead=mark_dead)
             # Deliberately NO worktree cleanup here: ending a session is a
             # state transition, never destruction. The tombstoned worktree
             # GC removes eligible dirs hours later (WORKTREE_GC_HORIZON_S)

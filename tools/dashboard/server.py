@@ -26127,7 +26127,8 @@ async def _activate_worker(reason: str) -> None:
             from tools.dashboard import microvm_transcript
             global _microvm_transcripts
             _microvm_transcripts = microvm_transcript.TranscriptReceiver(
-                DATA_ROOT / "agent-runs", register=_register_microvm_transcript)
+                DATA_ROOT / "agent-runs", register=_register_microvm_transcript,
+                finish=session_monitor.finish_remote_session)
             _microvm_transcripts.start()
         except Exception:
             logger.exception("microvm transcript receiver failed to start")
