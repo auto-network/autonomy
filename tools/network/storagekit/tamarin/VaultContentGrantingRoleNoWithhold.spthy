@@ -1,0 +1,175 @@
+/*
+  VaultContentGrantingRoleNoWithhold — model 18 CALIBRATION: Provision
+  ignores the role definition (version one: every role grants). Expected:
+  non_granting_member_never_obtains_vault_key and the other host lemmas
+  falsified; executable and one_granting_role_suffices verified.
+
+  The green model: a role may withhold the
+  organization's vault (bead auto-yhsbs.8; operator's option A,
+  2026-11-20; contract graph://bb971a32-ed1 §4 "content-granting role";
+  decision graph://d8214670-eb6 §7.4).
+
+  The rule under test: role.define carries content_granting (absent =
+  true); a member is a reader of the organization's storage domain only
+  if AT LEAST ONE role it holds grants. Code:
+  - storagekit.credentials.domain_member_keys: the current keys of
+    members holding a role outside the withheld set;
+  - ledger fold _member_keys_at: the same reader set, which grant
+    provisioning, credential acceptance and the commit threshold read.
+
+  Every earlier model treats every organization member as a reader; none
+  of their lemmas names a role, so they are unchanged by this rule. This
+  model proves the one new claim: a member holding only non-granting
+  roles never obtains the vault key.
+
+  Principals and roles (the fold, GIVEN):
+  - roles: 'member' grants; 'host' withholds (content_granting: false);
+  - A holds {member}: a reader, and the provisioner;
+  - H holds {host} only: a member, never a reader (a host service);
+  - M holds {host, member}: one granting role is enough, so a reader.
+
+  Code facts each rule abstracts:
+  - Provision: grant provisioning seals the domain generation secret G
+    (HPKE -> aenc) to the KEM credential of every member in
+    domain_member_keys. The rule fires once per (member, held role whose
+    definition grants): that is the "any held role grants" predicate.
+  - Read: a reader opens its grant with its KEM key and a content row
+    sealed under G (the storage layer's CEK abstraction, model 1).
+  - Write: a reader seals a fresh content row under G.
+
+  Attacker: Dolev-Yao over a public store (every grant and row is Out).
+  Reveal_Kem gives a member's KEM private key: a compromised host is
+  exactly the adversary the rule exists for. H publishes a KEM
+  credential (conservative: production need not accept one for a
+  non-reader, and a key nobody seals to only weakens the attacker).
+
+  Abstraction register:
+  1. HPKE -> aenc; G stands for every storage generation (the re-key is
+     model 1's subject, not this one's).
+  2. The role definitions and held roles are fixed (one fold head). A
+     role version that turns content_granting off is a loss head (a
+     contraction, re-keyed as a removed scope is); that is fold logic,
+     tested in the ledger suite, not modelled here.
+  3. Signatures, delegate chains and credential acceptance are model
+     10's subject; the provisioner is honest unless its key is revealed.
+
+  Calibration: VaultContentGrantingRoleNoWithhold.spthy provisions to a
+  member for ANY held role (version one: every role grants) ->
+  non_granting_member_never_obtains_vault_key falsified.
+*/
+
+theory VaultContentGrantingRoleNoWithhold
+begin
+
+builtins: asymmetric-encryption, symmetric-encryption
+
+/* The fold, given: two role definitions and three members' held roles. */
+rule Fold:
+  [ ]
+  --[ OnceFold()
+    , RoleGrants('member'), RoleWithholds('host') ]->
+  [ !RoleDef('member', 'grants'), !RoleDef('host', 'withholds')
+  , !HoldsRole('A', 'member')
+  , !HoldsRole('H', 'host')
+  , !HoldsRole('M', 'host'), !HoldsRole('M', 'member')
+  ]
+
+restriction once_fold:
+  "All #i #j. OnceFold()@i & OnceFold()@j ==> #i = #j"
+
+/* A member's PersonaKemCredential (public half published). */
+rule Member:
+  [ Fr(~kem) ]
+  --[ MemberMade($X), OnceMember($X) ]->
+  [ !Kem($X, ~kem), !KemPub($X, pk(~kem)), Out(pk(~kem)) ]
+
+restriction once_member:
+  "All x #i #j. OnceMember(x)@i & OnceMember(x)@j ==> #i = #j"
+
+restriction members_are_the_fold:
+  "All x #i. MemberMade(x)@i ==> x = 'A' | x = 'H' | x = 'M'"
+
+/* The organization's storage generation secret, held by the provisioner. */
+rule Generation:
+  [ Fr(~G) ]
+  --[ Generation(~G), OnceGeneration() ]->
+  [ !Gen(~G) ]
+
+restriction once_generation:
+  "All #i #j. OnceGeneration()@i & OnceGeneration()@j ==> #i = #j"
+
+/* Grant provisioning: one grant per member that holds a role whose
+   definition grants (domain_member_keys). */
+rule Provision:
+  /* CALIBRATION: any held role, its definition unread */
+  [ !Gen(G), !HoldsRole(X, r), !KemPub(X, kp) ]
+  --[ Provisioned(X, G) ]->
+  [ Out(aenc(<'grant', G>, kp)) ]
+
+/* A member opens its grant: it now holds the vault key. */
+rule Open_Grant:
+  [ !Kem(X, ~kem), In(aenc(<'grant', G>, pk(~kem))) ]
+  --[ Opened(X, G) ]->
+  [ !Holds(X, G) ]
+
+/* A reader writes a content row under the generation. */
+rule Write:
+  [ !Holds(X, G), Fr(~m) ]
+  --[ Wrote(X, G, ~m) ]->
+  [ Out(senc(<'content', ~m>, G)) ]
+
+/* A reader reads a content row. */
+rule Read:
+  [ !Holds(X, G), In(senc(<'content', m>, G)) ]
+  --[ Read(X, m) ]->
+  [ ]
+
+/* Compromise: a member's KEM private key (its machine, D-006). */
+rule Reveal_Kem:
+  [ !Kem(X, ~kem) ]
+  --[ KemRevealed(X) ]->
+  [ Out(~kem) ]
+
+/* ── Lemmas ── */
+
+/* Executability: with no key revealed, both readers (A by its one
+   granting role, M by its granting role beside a withholding one) open
+   the vault and read a row the other wrote. */
+lemma executable:
+  exists-trace
+  "Ex G m n #i #j #k #l.
+     Read('A', m)@i & Wrote('M', G, m)@j & Read('M', n)@k & Wrote('A', G, n)@l
+   & not (Ex X #r. KemRevealed(X)@r)"
+
+/* MAIN (derived, Dolev-Yao): the host's own KEM key, and everything in
+   the store, never yields the vault key unless a READER's key fell. */
+lemma non_granting_member_never_obtains_vault_key:
+  "All G #i #j. Generation(G)@i & K(G)@j ==>
+     (Ex #r. KemRevealed('A')@r) | (Ex #r. KemRevealed('M')@r)"
+
+/* The same for content: no row written under the organization's
+   generation reaches the host. (A row under a key the attacker made
+   itself is not the vault's: grant authenticity is model 10's subject.) */
+lemma non_granting_member_reads_no_content:
+  "All X G m #g #i #j. Generation(G)@g & Wrote(X, G, m)@i & K(m)@j ==>
+     (Ex #r. KemRevealed('A')@r) | (Ex #r. KemRevealed('M')@r)"
+
+/* The host is never provisioned. Nor does it ever open a grant of the
+   organization's generation, unless a reader's key fell (whoever holds
+   G may seal it to any public key). */
+lemma non_granting_member_never_provisioned:
+  "All G #i. Provisioned('H', G)@i ==> F"
+
+lemma non_granting_member_opens_nothing:
+  "All G #g #i. Generation(G)@g & Opened('H', G)@i ==>
+     (Ex #r. KemRevealed('A')@r) | (Ex #r. KemRevealed('M')@r)"
+
+/* Vacuity guard for MAIN: the host's key IS revealable, and the vault
+   key still falls to M's key alone — one granting role is enough. */
+lemma one_granting_role_suffices:
+  exists-trace
+  "Ex G #i #j #h #r.
+     Generation(G)@i & K(G)@j & KemRevealed('H')@h & KemRevealed('M')@r
+   & not (Ex #a. KemRevealed('A')@a)"
+
+end

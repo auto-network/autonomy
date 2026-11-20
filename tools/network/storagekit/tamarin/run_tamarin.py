@@ -248,6 +248,25 @@ EXPECTATIONS = {
         "stolen_delegate_witness": "verified",
         "compromised_checkpointer_witness": "verified",
     },
+    # Model 18 (auto-yhsbs.8): a member holding only non-content-granting
+    # roles (a host) never obtains the vault key; the calibration
+    # provisions for any held role (version one) and must lose all four.
+    "VaultContentGrantingRole.spthy": {
+        "executable": "verified",
+        "non_granting_member_never_obtains_vault_key": "verified",
+        "non_granting_member_reads_no_content": "verified",
+        "non_granting_member_never_provisioned": "verified",
+        "non_granting_member_opens_nothing": "verified",
+        "one_granting_role_suffices": "verified",
+    },
+    "VaultContentGrantingRoleNoWithhold.spthy": {
+        "executable": "verified",
+        "non_granting_member_never_obtains_vault_key": "falsified",
+        "non_granting_member_reads_no_content": "falsified",
+        "non_granting_member_never_provisioned": "falsified",
+        "non_granting_member_opens_nothing": "falsified",
+        "one_granting_role_suffices": "verified",
+    },
     "VaultD006Window.spthy": {
         "executable_halt": "verified",
         "executable_continue": "verified",

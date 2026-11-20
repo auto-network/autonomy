@@ -69,6 +69,8 @@ against.
 | `VaultDeniabilityPlainAddr.spthy` | privacy pair B calibration: **deterministic plaintext row addresses** | equivalence falsified |
 | `DelegateCheckpoint.spthy` | model 13 green: delegate-signed advancing checkpoint, attributed through the grant (bead auto-qrmlg.5) | all lemmas verified |
 | `DelegateCheckpointNoPoP.spthy` | model 13 calibration: **grant proof of possession deleted from verification** | `checkpoint_attributable` falsified, rest verified |
+| `VaultContentGrantingRole.spthy` | model 18 green: a role may withhold the vault; a member reads only if a held role grants (auto-yhsbs.8) | all lemmas verified |
+| `VaultContentGrantingRoleNoWithhold.spthy` | model 18 calibration: **provisioning ignores the role definition** (every role grants) | the four host lemmas falsified; `executable`, `one_granting_role_suffices` verified |
 | `run_tamarin.py` | harness enforcing every expectation above | exit 0 iff all hold |
 
 The pairing is the point: a green proof is only trusted because the
@@ -1461,4 +1463,62 @@ the content row's mechanism and are not modelled separately; grants and
 bridges carry no lock in models 16 and 17. Content validity after the
 rewrite (a copy keeps its chain entry because its digest is unchanged) is
 graph://bcb3e06d-a57's rule, not modelled here.
+
+## Model 18 — content-granting roles (`VaultContentGrantingRole.spthy`)
+
+Bead auto-yhsbs.8; operator's option A (2026-11-20); contract
+graph://bb971a32-ed1 §4 "content-granting role"; decision
+graph://d8214670-eb6 §7.4. `role.define` carries `content_granting`
+(absent = true). A member is a reader of the organization's storage
+domain only if at least one role it holds grants
+(`storagekit.credentials.domain_member_keys`, the fold's
+`_member_keys_at`). Grant provisioning, credential acceptance and the
+commit threshold read that set.
+
+No earlier model names a role: each treats every organization member as
+a reader. The new rule only removes members from the reader set, and no
+earlier lemma depends on it, so every one of them stands unchanged; this
+model proves the new claim on its own.
+
+Scenario (the fold, given): role `member` grants, role `host` withholds.
+A holds {member} and provisions. H holds {host} only (a host service).
+M holds {host, member}. Every grant and content row is Out, and
+`Reveal_Kem` gives any member's KEM private key. H publishes a KEM
+credential, which is conservative: the attacker gets a key nobody should
+seal to.
+
+Proved (green, 6/6):
+- **`non_granting_member_never_obtains_vault_key`** (MAIN, derived
+  Dolev-Yao): the vault generation secret is never known to the
+  attacker, H's key revealed included, unless a reader's (A's or M's)
+  key fell.
+- **`non_granting_member_reads_no_content`**: no row written under the
+  organization's generation reaches the attacker under the same
+  condition.
+- **`non_granting_member_never_provisioned`**: provisioning never seals
+  a grant to H.
+- **`non_granting_member_opens_nothing`**: H never opens a grant of the
+  organization's generation unless a reader's key fell (whoever holds G
+  can seal it to any public key).
+- **`executable`** (exists-trace): A and M each read a row the other
+  wrote, with no reveals.
+- **`one_granting_role_suffices`** (exists-trace; the vacuity guard for
+  MAIN): with H's and M's keys revealed and A's not, the attacker learns
+  G through M. M holds the withholding role too, and is still a reader.
+
+Calibration `VaultContentGrantingRoleNoWithhold.spthy` (Provision reads
+no role definition, version one) falsifies all four host lemmas; the
+exists-trace lemmas stay verified.
+
+Abstraction register:
+1. **HPKE → `aenc`**. G stands for every storage generation; the re-key
+   is model 1's subject.
+2. **One fold head.** Role definitions and held roles are fixed. A role
+   version that turns `content_granting` off is a loss head (a
+   contraction, re-keyed as a removed scope is); that is fold logic,
+   tested in the ledger suite and not modelled here.
+3. **Grant authenticity is not modelled.** The attacker can seal a grant
+   of its OWN key to H's public key. The content and open lemmas
+   therefore quantify over the organization's generation only. Signer
+   resolution is model 10's subject.
 

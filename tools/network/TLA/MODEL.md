@@ -459,6 +459,36 @@ parented at the current position only.
 are clean with an approval role (538 states) and with a self-admitting role
 (521 states), two joiners, with removals.
 
+### A member that is not a reader (bead auto-yhsbs.8)
+
+Operator's option A (2026-11-20): a role may be non-content-granting, and
+a member reads the storage domain only if a role it holds grants
+(`storagekit.credentials.domain_member_keys`, the fold's `_member_keys_at`).
+`OrgAdmission.tla` adds three definitions, overridden by a model module:
+- `NonReaders`: joiners holding only non-granting roles (a host service).
+  They are members: they sync, prove and verify as any member does.
+- `ProvisionGrants`: generation grants are provisioned to readers and
+  delivered on an admitted pull under every `PathRule`, not only Δ modes.
+- `GrantToNonReaders`: the calibration that ignores the role property.
+
+Their defaults (`{}`, `FALSE`, `FALSE`) leave every earlier
+configuration's state space unchanged. `Entitled` and the join bundle's
+grant now require `Reader(n)`.
+
+`OrgAdmissionReaders.tla` runs the final rules (self-admitting role, as the
+host role is; two joiners, removals) with j2 a non-reader:
+
+| Configuration | Result |
+|---|---|
+| `OrgAdmissionReadersFinal` | clean: every final-rules invariant, `NonReaderHoldsNoGrant`, `EveryAdmittedMemberPulls` (the non-reader stays in sync as a member) and `ReadersHoldCurrentGrant` (671 states) |
+| `calibration/ReadersGrantToNonReaders` (role property ignored) | `NonReaderHoldsNoGrant` violated (29 states) |
+| `calibration/ReadersNoProvision` (no provisioning) | `ReadersHoldCurrentGrant` violated: the reader liveness is not vacuous (521 states) |
+
+Not covered, and a consequence for D1/D2: Δ is encrypted under a storage
+generation, so a non-reader cannot rebuild a member set from the Δ
+journal. The final rules use no Δ, so they are unaffected. A design that
+returns to D1/D2 has to give non-reader members another carrier.
+
 ## Private slot sync (`PrivateSlotSync.tla`)
 
 One secret of a private group, updated concurrently by members on different

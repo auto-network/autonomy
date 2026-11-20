@@ -57,6 +57,9 @@ GREEN = [
     ("OrgAdmissionEventNoRedeemedCheck.cfg", "OrgAdmissionEvent"),
     ("OrgAdmissionFinalApproval.cfg", "OrgAdmission"),
     ("OrgAdmissionFinalSelfAdmit.cfg", "OrgAdmission"),
+    # auto-yhsbs.8: a member holding only non-granting roles syncs as a
+    # member and never holds a generation grant; every reader gets it.
+    ("OrgAdmissionReadersFinal.cfg", "OrgAdmissionReaders"),
     # auto-qrmlg.3 review: bundle_adopt with the registry bound, adversarial
     # sponsor (OrgAdmissionBundleBound.tla).
     ("OrgAdmissionBundleBoundHonest.cfg", "OrgAdmissionBundleBound"),
@@ -164,6 +167,11 @@ CALIBRATION = [
     ("calibration/EventNoFloor.cfg", "OrgAdmissionEvent", "AdmissionRespectsRemoval"),
     ("calibration/EventNoRedeemedNoFloor.cfg", "OrgAdmissionEvent", "NoDoubleAdmission"),
     ("calibration/EventApprovalAdmits.cfg", "OrgAdmissionEvent", "NoApprovalAdmits"),
+    # auto-yhsbs.8: provisioning that ignores the role property hands the
+    # non-reader the vault key.
+    ("calibration/ReadersGrantToNonReaders.cfg", "OrgAdmissionReaders", "NonReaderHoldsNoGrant"),
+    # Without provisioning no reader gets the grant: the liveness has teeth.
+    ("calibration/ReadersNoProvision.cfg", "OrgAdmissionReaders", "ReadersHoldCurrentGrant"),
     # Private slot sync: the three required calibrations, two findings that
     # fix design rules, one option, and two reachability probes.
     ("calibration/SlotDeleteBeforeStore.cfg", "PrivateSlotSync", "HonestDeletesOnlySuperseded"),

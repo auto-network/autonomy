@@ -96,6 +96,17 @@
 (*                head accepts a proof under its previous record when the  *)
 (*                prover is in its NEWEST member set, which it folds       *)
 (*                itself; no time bound                                    *)
+(*                                                                         *)
+(* Readers (auto-yhsbs.8; contract graph://bb971a32-ed1 §4): a member is   *)
+(* a reader of the storage domain only if a role it holds grants content  *)
+(* (role.define content_granting; storagekit.credentials.                 *)
+(* domain_member_keys, the fold's _member_keys_at).  NonReaders are       *)
+(* joiners holding only non-granting roles (a host service): members that *)
+(* sync, never addressed a generation grant.  ProvisionGrants delivers    *)
+(* grants to readers on a pull under every PathRule, not only Δ modes;    *)
+(* GrantToNonReaders is the calibration that ignores the role property.   *)
+(* All three are definitions a model module overrides; their defaults     *)
+(* leave every earlier configuration's state space unchanged.             *)
 (***************************************************************************)
 EXTENDS Naturals, Sequences, FiniteSets
 
@@ -169,6 +180,16 @@ Scripted(ev) ==
     \/ Script = << >>
     \/ Len(fLedger) < Len(Script) /\ Script[Len(fLedger) + 1] = ev
 
+\* Joiners holding only non-content-granting roles; {} = every member reads.
+NonReaders == {}
+\* Generation grants are provisioned to readers and delivered on a pull in
+\* every PathRule (FALSE: only the Δ modes carry grants, as before).
+ProvisionGrants == FALSE
+\* Calibration: provisioning ignores the role property (every member reads).
+GrantToNonReaders == FALSE
+\* A member is a reader unless every role it holds withholds content.
+Reader(n) == n = F \/ n \notin NonReaders \/ GrantToNonReaders
+
 \* C9: the prover can fold at record s's head.
 Foldable(n, s) == s > 0 /\ Pos(cps[s].head) \subseteq Has(n)
 
@@ -179,8 +200,10 @@ DeltaMode  == PathRule \in DeltaModes
 Gen(k) == Cardinality({i \in Pos(cps[k].head) : fLedger[i].kind = "remove"})
 KeyGen(k) == IF DeltaKey = "prev" THEN Gen(k - 1) ELSE Gen(k)
 HoldsGen(n, g) == IF n = F THEN TRUE ELSE g \in gens[n]
-\* A generation's grant is addressed only to members of a record in it.
-Entitled(n, g) == \E k \in 1..Len(cps) : cps[k].auth /\ Gen(k) = g /\ n \in cps[k].members
+\* A generation's grant is addressed only to READERS among the members of a
+\* record in it (auto-yhsbs.8).
+Entitled(n, g) == /\ Reader(n)
+                  /\ \E k \in 1..Len(cps) : cps[k].auth /\ Gen(k) = g /\ n \in cps[k].members
 GensOf(n) == IF n = F THEN 0..Len(fLedger) ELSE gens[n]
 
 \* n holds the member set of record k: it can fold at its head, or rebuilt
@@ -273,7 +296,7 @@ Bootstrap(j) ==
               /\ prevAd' = [prevAd EXCEPT ![j] = adopted[j]]
               /\ adoptedAt' = [adoptedAt EXCEPT ![j] = now]
          ELSE UNCHANGED <<adopted, prevAd, adoptedAt>>
-    /\ gens' = IF DeltaMode /\ GrantInBundle
+    /\ gens' = IF DeltaMode /\ GrantInBundle /\ Reader(j)
                 THEN [gens EXCEPT ![j] = @ \cup
                         {Cardinality({i \in Pos(Len(fLedger)) : fLedger[i].kind = "remove"})}]
                 ELSE gens
@@ -394,7 +417,7 @@ Pull(a, b) ==
              inwin == (b \in Nodes /\ sa # adopted[b]) \/ (a \in Nodes /\ sb # adopted[a])
              incl  == /\ cps[sa].auth /\ a \in cps[sa].members
                       /\ cps[sb].auth /\ b \in cps[sb].members
-             newGens == IF DeltaMode /\ a \in Joiners /\ b \in Nodes
+             newGens == IF (DeltaMode \/ ProvisionGrants) /\ a \in Joiners /\ b \in Nodes
                           THEN {g \in GensOf(b) : Entitled(a, g)} \ gens[a] ELSE {}
              np == [from |-> IF a \in Joiners /\ b = F THEN pulls.from \cup {a} ELSE pulls.from,
                     by   |-> IF a = F /\ b \in Joiners THEN pulls.by \cup {b} ELSE pulls.by,
@@ -515,6 +538,10 @@ ReconstructedIsCommitted == \A j \in Joiners : badRecon[j] = {}
 \* A replayed record cannot regress a member's adopted seq.
 NoRegression == [][\A j \in Joiners : adopted'[j] >= adopted[j]]_vars
 
+\* auto-yhsbs.8: a member holding only non-granting roles never holds a
+\* generation grant (the vault key).
+NonReaderHoldsNoGrant == \A j \in NonReaders : gens[j] = {}
+
 AdoptedIsAuthentic == \A n \in Nodes : adopted[n] > 0 => cps[adopted[n]].auth
 
 AdmittedWereApproved == Approval => Admitted \subseteq approved
@@ -536,6 +563,12 @@ InSync(j) ==
     /\ j \in pulls.by
 
 EveryAdmittedMemberPulls == <>[](\A j \in CurJoiners : InSync(j))
+
+(* auto-yhsbs.8: eventually, for good, every current READER holds the      *)
+(* current generation's grant (the non-vacuity of NonReaderHoldsNoGrant). *)
+CurGen == Cardinality({i \in Pos(Len(fLedger)) : fLedger[i].kind = "remove"})
+ReadersHoldCurrentGrant ==
+    <>[](\A j \in CurJoiners : Reader(j) => CurGen \in gens[j])
 
 (* Admission does not wait on a second joiner ceremony. *)
 ApprovedIsAdmitted == \A j \in Joiners : j \in approved ~> j \in Admitted
