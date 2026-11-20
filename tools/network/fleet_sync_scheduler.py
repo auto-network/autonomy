@@ -2886,6 +2886,28 @@ class FleetSyncScheduler:
                     "to the org reachability set", scope, len(addresses),
                 )
 
+    def _co_member(self, channel: "OrgFleetAuthenticator", persona: str, *,
+                   unknown: bool = False) -> bool:
+        """Whether *persona* is a co-member to pull *channel*'s organization
+        from: a member, never this machine's own persona, and not a host.
+        *unknown* is the answer while membership cannot be told (is_member
+        None); every source admits it, as before (the org hello proves who
+        on connect). A host offers
+        member-message/1 only and is not a fleet-sync peer; dialling it every
+        round failed capability negotiation for each host in each
+        organization (auto-bbfl1). "Is a host" is the fold's
+        (config.is_host); a host still syncs FROM here, served
+        Projection.HOST (auto-yhsbs.4)."""
+        if persona == channel.persona_pub:
+            return False
+        member = channel.is_member(persona)
+        if member is None:
+            member = unknown
+        if not member:
+            return False
+        is_host = self.config.is_host
+        return not (is_host is not None and is_host(channel.org, persona))
+
     def _org_peer_candidates(
         self, channels: Mapping[str, "OrgFleetAuthenticator"],
     ) -> dict[str, dict[str, tuple[str, ...]]]:
@@ -2921,9 +2943,7 @@ class FleetSyncScheduler:
                 rows = co_member_addresses(
                     paths[scope], org=channel.org,
                     own_machine_pub=channel.machine_pub,
-                    is_member=lambda persona, _ch=channel: (
-                        False if persona == _ch.persona_pub else _ch.is_member(persona)
-                    ),
+                    is_member=lambda persona, _ch=channel: self._co_member(_ch, persona, unknown=True),
                 )
             except Exception:
                 logger.warning(
@@ -2938,9 +2958,7 @@ class FleetSyncScheduler:
                 seeded = seeded_co_member_addresses(
                     scope, org=channel.org,
                     own_machine_pub=channel.machine_pub,
-                    is_member=lambda persona, _ch=channel: (
-                        False if persona == _ch.persona_pub else _ch.is_member(persona)
-                    ),
+                    is_member=lambda persona, _ch=channel: self._co_member(_ch, persona, unknown=True),
                 )
             except Exception:
                 logger.warning(
@@ -2967,7 +2985,9 @@ class FleetSyncScheduler:
                 if not persona or not machine or persona == channel.persona_pub \
                         or machine == channel.machine_pub:
                     continue  # my own persona's machines are my fleet's
-                if channel.is_member(persona) is False:
+                # An unknown member is dialled, as before: the org hello
+                # proves who on connect. A host never is (auto-bbfl1).
+                if not self._co_member(channel, persona, unknown=True):
                     continue
                 locators[str(machine)] = (str(persona), str(machine))
                 bucket.setdefault(str(machine), [])
