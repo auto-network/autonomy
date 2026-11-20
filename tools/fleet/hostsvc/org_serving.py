@@ -566,7 +566,10 @@ class HostOrgServing:
         return factory(
             registry_to_relay_ws(org.record["registry_url"]), org.record["org"], delegate,
             tunnel_cert, handler=_no_viewers, machine_key=self.identity.serving(org.genesis_id),
-            caps=("member-message/1",), membership_proof_for=rider, on_reprove=rider_for_seq,
+            # A host serves no links: the marker keeps the relay from offering
+            # it a link's viewers (auto-nskts).
+            caps=("member-message/1", "serves-no-links/1"), membership_proof_for=rider,
+            on_reprove=rider_for_seq,
             channel_authorization_for=_serves_no_links,
             member_message_offer=session_control.session_control_offer_handler(
                 self.runtime, broker, scope=member_message.ORG_SERVING))

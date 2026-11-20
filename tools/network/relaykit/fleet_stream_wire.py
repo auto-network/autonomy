@@ -70,6 +70,12 @@ SESSION_CONTROL_KIND = "session-control"
 #: who; the relay forwards ciphertext.
 CAP_MEMBER_MESSAGE = "member-message/1"
 MEMBER_MESSAGE_KIND = "member-message"
+#: A marker, not a stream: this tunnel serves no link viewers (a host
+#: service's organization tunnel, which carries member messages only). The
+#: relay leaves a tunnel offering it out of a link's viewer candidates
+#: (registry/relay.py _route_candidates; auto-nskts). A relay that predates it
+#: drops the unknown cap, and the host refuses a viewer as not served.
+CAP_SERVES_NO_LINKS = "serves-no-links/1"
 #: The source's control op for each directed capability.
 OPEN_OP_FOR_CAPABILITY = {
     CAP_FLEET_DIRECTED_STREAM: "fleet-open",

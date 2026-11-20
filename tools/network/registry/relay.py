@@ -65,6 +65,7 @@ from tools.network.relaykit.stream_wire import (
 from tools.network.relaykit.fleet_stream_wire import (
     CAP_FLEET_DIRECTED_STREAM,
     CAP_MEMBER_MESSAGE,
+    CAP_SERVES_NO_LINKS,
     CAP_SESSION_CONTROL,
 )
 from tools.network.relaykit.hello import (
@@ -1066,7 +1067,7 @@ CAP_DNS01 = "dns-01/1"
 #: intersection with what the connector offered.
 REGISTRY_CAPS = frozenset({
     CAP_HOST_LEASE, CAP_TLS_STREAM, CAP_DNS01, CAP_FLEET_DIRECTED_STREAM,
-    CAP_SESSION_CONTROL, CAP_MEMBER_MESSAGE,
+    CAP_SESSION_CONTROL, CAP_MEMBER_MESSAGE, CAP_SERVES_NO_LINKS,
 })
 
 #: serve:dns-01 op signature domain (auto-bhs3c).
@@ -2701,6 +2702,12 @@ def _pool_size(hub, org_uuid: str) -> int:
     return len(list(tunnels_for(org_uuid))) if tunnels_for is not None else 0
 
 
+def _serving_links(tunnels) -> list:
+    """The tunnels that serve link viewers: all but those marked
+    serves-no-links/1 (CAP_SERVES_NO_LINKS)."""
+    return [t for t in tunnels if CAP_SERVES_NO_LINKS not in (getattr(t, "caps", None) or ())]
+
+
 def _route_candidates(link, hub: TunnelHub, token: str, now: float) -> list:
     """The ordered tunnels a viewer of *link* may be routed to.
 
@@ -2716,11 +2723,20 @@ def _route_candidates(link, hub: TunnelHub, token: str, now: float) -> list:
     pool = list(tunnels_for(link.org_uuid)) if tunnels_for is not None else []
     serving_machine = getattr(link, "serving_machine", None)
     if serving_machine is not None:
-        return [t for t in pool if t.machine == serving_machine][:1]
+        return [t for t in _serving_links(pool) if t.machine == serving_machine][:1]
     # The hub's own rule picks the first candidate (least-loaded with
     # capacity, the pool decision graph://cd304e9e-c3b); the rest of the pool
     # follows by load so a refusal has somewhere to go.
     first = hub.get(link.org_uuid)
+    if tunnels_for is None and first is not None:
+        pool = [first]                      # a hub that only answers get()
+    # A tunnel that serves no links (a host service's: auto-nskts) is never a
+    # viewer's candidate: when the hub's pick is one, the least-loaded of the
+    # rest goes first; an org whose only live tunnels are such has no tunnel
+    # for its links.
+    pool = _serving_links(pool)
+    if first is not None and first not in pool:
+        first = min(pool, key=lambda t: len(t.channels)) if pool else None
     if first is None:
         return []
     ordered = [first] + [

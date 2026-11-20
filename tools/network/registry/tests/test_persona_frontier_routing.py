@@ -206,3 +206,32 @@ def test_a_plain_create_link_pins_its_publisher_so_a_fresh_link_routes(app, clie
         link = app.state.store.get_link(made["token"])
         candidates = relay_mod._route_candidates(link, hub, made["token"], now)
         assert [t.machine for t in candidates] == [machine]
+
+
+def _host_marked(tunnel):
+    from tools.network.relaykit.fleet_stream_wire import CAP_MEMBER_MESSAGE, CAP_SERVES_NO_LINKS
+
+    tunnel.caps = (CAP_MEMBER_MESSAGE, CAP_SERVES_NO_LINKS)
+    return tunnel
+
+
+def test_a_tunnel_that_serves_no_links_is_never_a_viewer_candidate(monkeypatch):
+    """auto-nskts (SJC-3, 2026-11-20 17:53:57Z, close 4503 twice): the relay
+    offered an organization's link viewers to a host's tunnel, which serves
+    no links. A tunnel marked serves-no-links/1 is never a candidate, even
+    as the least-loaded; with only such tunnels live the org has no tunnel
+    for the link (CLOSE_NO_TUNNEL), never a host refusal."""
+    from tools.network.relaykit.close_codes import CLOSE_NO_TUNNEL
+
+    hub, (a, a_sock), (b, b_sock) = _pool()
+    _host_marked(a)                            # least-loaded, and a host
+    b.channels[b"x" * 16] = object()
+    monkeypatch.setattr(relay_mod, "_resolve_live_link", lambda s, t, n: _link({}))
+    _dial(hub, "e" * 32)
+    assert _opened(b_sock) and not _opened(a_sock)
+
+    only_hosts = TunnelHub()
+    host_sock = _TunnelSocket()
+    only_hosts.register(_host_marked(Tunnel(host_sock, ORG, persona_pub=P1, machine=MACHINE_A)))
+    ws = _dial(only_hosts, "f" * 32)
+    assert ws.close_codes == [CLOSE_NO_TUNNEL] and not _opened(host_sock)
