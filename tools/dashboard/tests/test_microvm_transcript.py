@@ -514,7 +514,30 @@ def test_a_file_outside_the_harness_layout_is_never_written(root, bad):
     assert not any(p.is_file() for p in root.rglob("*"))
 
 
-def test_codex_and_grok_files_wait_for_their_own_bead(root):
+CODEX_FILE = "2026/11/20/rollout-2026-11-20T03-00-00-0199aa00-0000-7000-8000-000000000001.jsonl"
+GROK_DIR = "%2Fworkspace%2Frepo/0199bb2c-0d1e-7f00-9a00-000000000001"
+
+
+@pytest.mark.parametrize("harness, ok, refused", [
+    ("codex", [CODEX_FILE, "2026/11/20/rollout-2026-11-20T03-05-00-0199ab.jsonl"],
+     [FILE, "2026/11/20/notes.jsonl", "2026/11/rollout-x.jsonl",
+      "2026/11/20/.session_meta.json", ".session_meta.json"]),
+    ("grok", [f"{GROK_DIR}/updates.jsonl", f"{GROK_DIR}/summary.json"],
+     [f"{GROK_DIR}/chat_history.jsonl", f"{GROK_DIR}/events.jsonl",
+      "%2Fworkspace%2Frepo/prompt_history.jsonl", FILE,
+      f"{GROK_DIR}/.session_meta.json"]),
+])
+def test_codex_and_grok_write_exactly_their_harness_layout(tmp_path, harness, ok, refused):
+    """The layouts agreed with the guest's transcript.follow (auto-2uxol.5):
+    a container's sessions/ for that harness, nothing else."""
+    for i, file in enumerate(ok + refused):
+        root = tmp_path / str(i)
+        root.mkdir()
+        wrote = mt.write_record(root, _rec(file, 0, b"{}\n"), harness=harness)
+        assert wrote == (3 if file in ok else 0), file
+
+
+def test_claude_files_are_not_written_for_another_harness(root):
     assert mt.write_record(root, _rec(FILE, 0, b"x\n"), harness="codex") == 0
 
 

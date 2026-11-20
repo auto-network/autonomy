@@ -74,16 +74,27 @@ def local_lengths(root: Path) -> dict[str, int]:
 
 
 #: The files each harness writes under its transcript root, as the guest
-#: names them (relative paths). Claude: one ``<project dir>/<session>.jsonl``
-#: per session, and its subagents' ``<project dir>/<session>/subagents/
-#: <agent>.jsonl`` with their ``.meta.json``. No segment may start with a
-#: dot, so a ``.session_meta.json`` (which graph ingest reads) is refused at
-#: any depth (auto-2uxol.10, design §11 P18). Codex and Grok are followed by
-#: their own bead; until then nothing of theirs is written.
+#: names them (relative to that root, as a container's run directory
+#: ``sessions/`` holds them; agreed with the guest's transcript.follow,
+#: auto-2uxol.5). No segment may start with a dot, so a ``.session_meta.json``
+#: (which graph ingest reads) is refused at any depth (auto-2uxol.10, §11 P18).
+#: Claude: ``<project dir>/<session>.jsonl``, and its subagents'
+#: ``<project dir>/<session>/subagents/<agent>.jsonl`` with their
+#: ``.meta.json``. Codex: ``YYYY/MM/DD/rollout-<ts>-<uuid>.jsonl`` (a forked
+#: subagent is a sibling rollout). Grok: ``<url-encoded cwd>/<session>/
+#: updates.jsonl`` and the ``summary.json`` beside it, which the reader needs
+#: to tell a main session from a subagent; its other sidecars and
+#: ``prompt_history.jsonl`` are not read here and are not written.
 TRANSCRIPT_LAYOUTS = {
     "claude": (
         re.compile(r"[^/.][^/]*/[^/.][^/]*\.jsonl"),
         re.compile(r"[^/.][^/]*/[^/.][^/]*/subagents/[^/.][^/]*\.(?:jsonl|meta\.json)"),
+    ),
+    "codex": (
+        re.compile(r"\d{4}/\d{2}/\d{2}/rollout-[^/]+\.jsonl"),
+    ),
+    "grok": (
+        re.compile(r"[^/.][^/]*/[^/.][^/]*/(?:updates\.jsonl|summary\.json)"),
     ),
 }
 
