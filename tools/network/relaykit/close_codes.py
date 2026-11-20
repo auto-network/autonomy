@@ -85,6 +85,14 @@ CONNECTOR_CODE_RANGE = range(4500, 4600)
 MAX_REASON_BYTES = 200
 
 
+class ChannelNotServed(Exception):
+    """This connector serves no viewer channel at all (a host service's
+    organization tunnel: it carries member messages, never a link). Mapped to
+    CLOSE_CHANNEL_NOT_SERVED, a failover code, with the error's own words, so
+    the relay moves the viewer on and nothing tells it to restart a connector
+    that is working as designed."""
+
+
 class FollowRefused(Exception):
     """A member-local refusal the link server raises for a follow (org:follow)
     dial BEFORE serving a byte, so the relay fails the dial over to another
@@ -338,6 +346,8 @@ def classify_connector_error(exc: BaseException) -> tuple[int, str]:
         return CLOSE_FOLLOW_NO_FRONTIER, text
     if isinstance(exc, FollowBehind):
         return CLOSE_FOLLOW_BEHIND, text
+    if isinstance(exc, ChannelNotServed):
+        return CLOSE_CHANNEL_NOT_SERVED, text
     if isinstance(exc, PermissionError):
         if "credential unavailable" in text:
             return CLOSE_CONNECTOR_UNARMED, text

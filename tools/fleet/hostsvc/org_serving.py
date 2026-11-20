@@ -567,6 +567,7 @@ class HostOrgServing:
             registry_to_relay_ws(org.record["registry_url"]), org.record["org"], delegate,
             tunnel_cert, handler=_no_viewers, machine_key=self.identity.serving(org.genesis_id),
             caps=("member-message/1",), membership_proof_for=rider, on_reprove=rider_for_seq,
+            channel_authorization_for=_serves_no_links,
             member_message_offer=session_control.session_control_offer_handler(
                 self.runtime, broker, scope=member_message.ORG_SERVING))
 
@@ -654,6 +655,16 @@ class HostOrgServing:
                     await self.renew_due()
                 except Exception:
                     logger.warning("hostsvc: certificate renewal failed", exc_info=True)
+
+
+def _serves_no_links(token, grant=None):
+    """A link viewer the relay offered to this host's tunnel (auto-nskts: the
+    relay puts host tunnels in an organization's viewer pool): refused as not
+    served, a failover code, with why. A host serves no links."""
+    from tools.network.relaykit.close_codes import ChannelNotServed
+
+    raise ChannelNotServed("this tunnel serves no links: it is a host service's, which "
+                           "carries its organization's member messages only")
 
 
 async def _no_viewers(token: str, message: bytes) -> bytes:

@@ -836,3 +836,31 @@ def test_a_malformed_kept_invitation_raises_each_time_and_is_never_kept_as_gone(
         with pytest.raises(InvitationError):
             asyncio.run(host.catch_up_over_link(org))
     assert org.link_refusal is None
+
+
+def test_a_link_viewer_offered_to_a_host_is_refused_as_not_served_with_why(organization):
+    """auto-nskts interim (SJC-3, 17:53:57Z, twice): the relay offers an
+    organization's link viewers to host tunnels too, and the host closed them
+    4503 'channel authorization unavailable', whose meaning tells the viewer
+    to restart the connector. A host serves no links: the channel is refused
+    4505 (not served, a failover code) saying so."""
+    from tools.network.relaykit import connector as connector_module
+    from tools.network.relaykit.close_codes import decode_close_payload
+
+    _registry, genesis, _home_id, host_id, tmp_path = organization
+    host = org_serving.HostOrgServing(_host_app(host_id, genesis, tmp_path), host_id,
+                                      orgs_dir=str(tmp_path / "host" / "orgs"))
+    host.load()
+    org = host.served[genesis]
+    host.arm(org)
+    connector = host.connector_for(org)
+    sent = []
+
+    async def send_frame(kind, channel_id, data=b""):
+        sent.append((kind, channel_id, data))
+
+    asyncio.run(connector._serve_channel(b"\x01", "ab" * 16, asyncio.Queue(), send_frame,
+                                         lambda channel_id: None))
+    [(_kind, _channel, payload)] = [f for f in sent if f[0] == connector_module.FRAME_CLOSE]
+    code, reason = decode_close_payload(payload)
+    assert code == 4505 and "serves no links" in reason, (code, reason)
