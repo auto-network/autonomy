@@ -16,7 +16,9 @@
 # and INPUT at every restart and auto-update, and ts-forward accepts anything
 # routed to tailscale0, ts-input UDP 41641 on any interface. So, for traffic
 # arriving from any guest interface:
-#   raw    FC-RAW     drops every private destination that is not this host
+#   raw    FC-RAW     drops a packet whose source does not route back out the
+#                     guest interface it came in on (rpfilter: forged sources,
+#                     another VM's address), and every private destination that is not this host
 #                     (other guests, the LAN, RFC1918, the tailnet including
 #                     100.100.100.100) before routing; Tailscale uses no raw rules.
 #   mangle FC-LOCAL   drops traffic to this host's own addresses unless it
@@ -63,6 +65,9 @@ rn() { iptables -t nat -C "$@" 2>/dev/null || iptables -t nat -A "$@"; }
   echo "*raw"
   echo ":FC-RAW - [0:0]"
   for T in $BR fctn+ fcs+; do
+    # A guest's source must route back out the interface it came in on (the
+    # kernel's strict reverse-path check): no forged sources, no other VM's.
+    echo "-A FC-RAW -i $T -m rpfilter --invert -j DROP"
     for d in $PRIVATE; do echo "-A FC-RAW -i $T -d $d -m addrtype ! --dst-type LOCAL -j DROP"; done
   done
   echo "COMMIT"

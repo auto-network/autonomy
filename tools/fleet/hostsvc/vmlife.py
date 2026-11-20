@@ -215,6 +215,7 @@ class Lifecycle:
                  ("filter", "FC-FWD", ["-i", "fcs+", "-j", "DROP"]),
                  # Where Tailscale's chains cannot come first (fc-net-up).
                  ("raw", "PREROUTING", ["-j", "FC-RAW"]),
+                 ("raw", "FC-RAW", ["-i", "fcs+", "-m", "rpfilter", "--invert", "-j", "DROP"]),
                  ("mangle", "PREROUTING", ["-j", "FC-LOCAL"]),
                  ("mangle", "FC-LOCAL", ["-i", "fcs+", "-m", "addrtype", "--dst-type", "LOCAL", "-m", "conntrack",
                                          "!", "--ctstate", "RELATED,ESTABLISHED", "-j", "DROP"])]

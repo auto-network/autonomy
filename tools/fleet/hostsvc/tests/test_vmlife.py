@@ -394,6 +394,14 @@ def test_concurrent_state_writes_leave_a_parseable_file(life):
         assert json.load(f)["session"] == "s-x"
 
 
+def test_no_start_without_the_source_address_check(life, host):
+    host.missing_ranges.add(("raw", "rpfilter"))       # the rule fc-net-up adds per guest interface
+    with pytest.raises(HostError) as e:
+        start(life)
+    assert e.value.code == "network-rules-missing" and "rpfilter" in e.value.detail
+    assert not host.taps and not any("systemd-run" in c for c in host.calls)
+
+
 def test_stop_unknown_session(life):
     with pytest.raises(HostError) as e:
         life.stop("nobody")
