@@ -64,9 +64,15 @@ _REQUEST_FIELDS = {"label", "invitee_pub"}
 #: The one role this kind invites to (tools/fleet/hostsvc/join.py): a host,
 #: whose key-bound claim admits with no second approval. Not a request field.
 HOST_ROLE = "host"
-#: The invitation's lifetime from the moment it is minted: the Membership
-#: screen's default.
-EXPIRY_DAYS = 7
+#: The invitation's lifetime from the moment it is minted (auto-d5rtw): a
+#: year, not the Membership screen's 7-day member default. Its org:join link
+#: expires with it (link_approvals pins the link to the invitation), and that
+#: link is how an admitted host that restarts catches up on the ledger
+#: (auto-jydk0); at 7 days every later restart needed a new approval. A host
+#: invitation is one use and claimable only by the named key, so the long
+#: life exposes nothing before the claim; after it, the link serves only that
+#: host's persona-signed bootstrap. Re-inviting renews it.
+EXPIRY_DAYS = 365
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
 
 #: Operator-facing states (review.application_result.state).

@@ -12,7 +12,7 @@ const {JSDOM} = createRequire(import.meta.url)('jsdom');
 const HOST_PUB = 'ab'.repeat(32);
 const review = {title: 'Invite a host', requester_label: 'auto-1120-031500 · Host setup',
   org: 'ember', org_name: 'Ember Network', role: 'host', label: 'SJC-3',
-  expiry_days: 7, org_uuid: 'org-uuid-1', genesis_id: '11'.repeat(32), invitee_pub: HOST_PUB};
+  expiry_days: 365, org_uuid: 'org-uuid-1', genesis_id: '11'.repeat(32), invitee_pub: HOST_PUB};
 const item = (actions = ['granted', 'declined'], extra = {}) => ({id: 'C', actions, safeReview: {...review, ...extra}});
 let dom, order, ceremony, roles, members, result;
 const q = s => document.querySelector('[data-testid=approval-dialog]')?.shadowRoot.querySelector(s);
@@ -64,6 +64,8 @@ test('authorize records the Grant, then one unlock mints the key-bound invitatio
   const a = ceremony.args;
   assert.equal(a.invitePub, HOST_PUB); assert.equal(a.role, 'host'); assert.equal(a.org, 'ember');
   assert.equal(a.orgUuid, 'org-uuid-1'); assert.equal(a.genesisId, '11'.repeat(32));
+  // auto-d5rtw: the review's 365 days reach the mint (and its link with it).
+  assert.ok(Math.abs(a.expiry - (Date.now() + 365 * 86400000)) < 60000, String(a.expiry));
   assert.equal(a.opened.seed.every(byte => byte === 0), true, 'the opened root is zeroed');
   assert.equal(ceremony.defined, undefined, 'an organization with the Host role defines nothing');
 });

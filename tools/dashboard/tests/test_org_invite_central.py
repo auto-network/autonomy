@@ -375,3 +375,16 @@ def test_a_granted_invitation_the_host_joined_through_leaves_needs_me(env, monke
             assert env.desk.operator_result(env.approvals.status(approval)) == {"state": "published"}
     finally:
         attention_routes.configure_runtime(previous)
+
+
+def test_a_host_invitation_is_minted_to_last_a_year(env):
+    """auto-d5rtw: host invitations were minted for 7 days, and their join
+    link (pinned to the invitation's expiry) with them. So after a week a
+    host restarting after a membership change could no longer catch up over
+    it and needed a new approval. The request freezes a 365-day life and
+    the review carries it to the dialog's mint."""
+    queued = _queue(env)
+    assert queued.status_code == 200, queued.text
+    status = env.approvals.status(queued.json()["id"])
+    assert status.request.payload["request"]["expiry_days"] == 365
+    assert status.request.payload["safe_review"]["expiry_days"] == 365

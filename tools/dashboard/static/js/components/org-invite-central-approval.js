@@ -130,7 +130,7 @@ export async function openOrgInviteCentralApproval(item, {onResolved = () => {},
         prepared = await inviteLink.prepareInviteLink({
           fetchImpl: (route, init) => fetch(route, init), mintOrgInvite, linkSigning, opened,
           org: review.org, orgUuid: review.org_uuid, genesisId: review.genesis_id,
-          role: review.role, expiry: Date.now() + (review.expiry_days || 7) * 86400000,
+          role: review.role, expiry: Date.now() + review.expiry_days * 86400000,
           invitePub: review.invitee_pub, label: review.label || '',
         });
       } finally {
