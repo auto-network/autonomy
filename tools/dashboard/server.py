@@ -11770,9 +11770,9 @@ async def _create_microvm_session(request, body: dict):
     # A host chosen in the launch picker (its serving key, auto-1sbir): the
     # launch goes there or is refused by name. "machine" stays refused above:
     # that is a fleet machine, never a Firecracker host.
+    # Any other value is no serving host's key: placement refuses it as
+    # host-not-serving.
     host = body.get("host")
-    if host is not None and not (isinstance(host, str) and host):
-        return JSONResponse({"error": "host must be a host's serving key"}, status_code=400)
     status, payload = await microvm_placement.place(
         request, launch, {"vcpu": size["vcpu"], "mem_mib": size["mem_mib"]}, host=host)
     return JSONResponse(payload, status_code=status)

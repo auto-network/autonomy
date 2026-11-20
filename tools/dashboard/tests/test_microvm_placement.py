@@ -553,6 +553,8 @@ def test_a_host_chosen_in_the_picker_is_the_host_launched_on(test_app, operator,
 
     for host, size, code, refusal in (
             ("e5" * 32, SMALL, 409, "host-not-serving"),          # not this org's serving host
+            ("", SMALL, 409, "host-not-serving"),                 # not a key at all
+            (7, SMALL, 409, "host-not-serving"),
             (H4, {"vcpu": 8, "mem_mib": 8192}, 400, "unknown-machine-type"),
             (H4, LARGE, 409, "host-at-capacity")):                # SJC-4 does not admit LARGE now
         status, body = _create(test_app, {**launch, "size": size, "host": host})
