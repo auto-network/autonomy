@@ -10,11 +10,12 @@ graph://11b8d0f1-4b0 v19 §5.2, §7, §10.3; bead auto-is2mz, C1's host side).
   (§7 "VM process dies"), kept in its record so ``/vm`` reports it, and
   published as ``vm.state FAILED``.
 * **The guest stops answering** (three missed heartbeats, §10.3): published
-  as ``vm.state`` in the session's current state with the reason
-  ``guest-unresponsive: no heartbeat since <t>`` (§7 "Guest stops
-  answering"), and again with no reason when it answers once more. Its
-  runtime calls are refused ``guest-unreachable`` meanwhile
-  (``GuestLinks.request``).
+  as ``vm.state`` in the session's current state (its state does not
+  change) with ``responsive: false``, ``since`` (epoch seconds it was last
+  heard) and the reason ``guest-unresponsive: no heartbeat since <t>`` (§7
+  "Guest stops answering"); and with ``responsive: true`` and no reason when
+  it answers once more (auto-2uxol.7). Its runtime calls are refused
+  ``guest-unreachable`` meanwhile (``GuestLinks.request``).
 
 One :meth:`Supervisor.tick` looks at every session once; the app runs it
 every :data:`TICK_S` while served.
@@ -69,7 +70,7 @@ class Supervisor:
 
     # ---- the VM and its guest -------------------------------------------------
     def tick(self) -> None:
-        from tools.fleet.hostsvc.session_api import unresponsive_reason, vm_state
+        from tools.fleet.hostsvc.session_api import unresponsive_reason, vm_state, wall_clock
 
         vms = {v["session"]: v for v in self.service.life.status()}
         for name in self.service.sessions():
@@ -94,8 +95,11 @@ class Supervisor:
                 continue
             state = vm_state(vm, self.guests.peek(name))
             if self.hub is not None:
-                self.hub.vm_state(name, state, reason=None if silent is None
-                                  else unresponsive_reason(silent))
+                if silent is None:
+                    self.hub.vm_state(name, state, responsive=True, since=None)
+                else:
+                    self.hub.vm_state(name, state, reason=unresponsive_reason(silent),
+                                      responsive=False, since=round(wall_clock(silent), 3))
 
     def _vm_exited(self, name: str, record: dict) -> None:
         detail = "the VM's unit is not active"

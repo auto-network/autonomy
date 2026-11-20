@@ -638,11 +638,13 @@ def test_missed_heartbeats_and_a_dead_vm_are_reported(keys, guest, tmp_path):
                                          capacity=capacity_for(tmp_path))
     links = guest_link.GuestLinks(guest_link.UnixDirConnector({SESSION: guest["vsock"]}),
                                   heartbeat_s=0.3)
-    published = []
+    published, liveness = [], []
 
     class Hub:
         def vm_state(self, session, state, **kw):
             published.append((state, kw.get("reason")))
+            if "responsive" in kw:
+                liveness.append((state, kw["responsive"], kw["since"]))
 
     supervisor = supervise.Supervisor(service, links, Hub())
     app = session_api.make_app(service, links)
@@ -655,7 +657,13 @@ def test_missed_heartbeats_and_a_dead_vm_are_reported(keys, guest, tmp_path):
     supervisor.tick()
     ((state, reason),) = published
     assert state == "GUEST_READY" and reason.startswith("guest-unresponsive: no heartbeat since ")
-    assert _call(app, "GET", f"/api/session/{SESSION}/vm")[1]["reason"] == reason
+    # auto-2uxol.7: the state stays, with responsive false since the last
+    # heartbeat (epoch seconds); /vm carries the same.
+    ((l_state, responsive, since),) = liveness
+    assert (l_state, responsive) == ("GUEST_READY", False) and 0 < time.time() - since < 5
+    vm = _call(app, "GET", f"/api/session/{SESSION}/vm")[1]
+    assert (vm["reason"], vm["responsive"], vm["vm_state"]) == (reason, False, "GUEST_READY")
+    assert abs(vm["since"] - since) < 0.5
     status, body = _call(app, "GET", f"/api/session/{SESSION}/screen")
     assert (status, body["refusal"]) == (503, guest_link.GUEST_UNREACHABLE)
     supervisor.tick()
@@ -667,6 +675,9 @@ def test_missed_heartbeats_and_a_dead_vm_are_reported(keys, guest, tmp_path):
         time.sleep(0.05)
     supervisor.tick()
     assert published[-1] == ("GUEST_READY", None)
+    assert liveness[-1] == ("GUEST_READY", True, None)
+    vm = _call(app, "GET", f"/api/session/{SESSION}/vm")[1]
+    assert (vm["responsive"], vm["since"]) == (True, None)
     life.down.add(SESSION)
     supervisor.tick()
     state, reason = published[-1]

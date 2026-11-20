@@ -75,9 +75,11 @@ class EventHub:
             sub.loop.call_soon_threadsafe(sub.offer, item)
 
     def vm_state(self, session: str, state: str, *, reason=None, boot_id=None,
-                 owner: str | None = None) -> None:
+                 owner: str | None = None, **liveness) -> None:
+        """``vm.state``; *liveness* adds the guest's ``responsive`` and
+        ``since`` (auto-2uxol.7) when the supervisor reports them."""
         self.publish(session, "vm.state", {"state": state, "reason": reason,
-                                           "boot_id": boot_id}, owner=owner)
+                                           "boot_id": boot_id, **liveness}, owner=owner)
 
     def guest_event(self, session: str, name: str, body: dict) -> None:
         """A guest agent's event (guest_link's on_event), as host events."""

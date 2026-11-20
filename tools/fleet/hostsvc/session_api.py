@@ -360,7 +360,9 @@ class SessionService:
         ``guest_link.Control``; never opened here). *silent_since*: when an
         unresponsive guest was last heard (``GuestLinks.silent_since``)."""
         record = self.session(name) or {}
-        none = {"boot_id": None, "guest_pub": None, "setup": None}
+        # No guest to answer heartbeats yet (or any more): not unresponsive.
+        none = {"boot_id": None, "guest_pub": None, "setup": None,
+                "responsive": True, "since": None}
         if record.get("stopped"):
             return {"vm_state": "STOPPED", "reason": record.get("stopped_reason") or "stopped",
                     **none}
@@ -389,14 +391,23 @@ class SessionService:
             state, reason = "FAILED", f"{failed['phase']}: {failed['reason']}"
         hello = events.get("hello") or {}
         return {"vm_state": state, "reason": reason, "boot_id": hello.get("boot_id"),
-                "guest_pub": hello.get("guest_pub"), "setup": setup}
+                "guest_pub": hello.get("guest_pub"), "setup": setup,
+                # auto-2uxol.7: whether the guest answers its heartbeats, and
+                # since when (epoch seconds) it has not.
+                "responsive": silent_since is None,
+                "since": None if silent_since is None else round(wall_clock(silent_since), 3)}
+
+
+def wall_clock(monotonic_at: float) -> float:
+    """The epoch time of a ``time.monotonic()`` instant."""
+    return time.time() - (time.monotonic() - monotonic_at)
 
 
 def unresponsive_reason(silent_since: float) -> str:
     """§7 "Guest stops answering": the reason /vm and vm.state carry, with
     the wall-clock time the guest was last heard (*silent_since* is
     ``time.monotonic()``)."""
-    at = time.time() - (time.monotonic() - silent_since)
+    at = wall_clock(silent_since)
     return ("guest-unresponsive: no heartbeat since "
             + time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(at)))
 
