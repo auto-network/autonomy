@@ -29,7 +29,7 @@ from starlette.responses import StreamingResponse
 from starlette.routing import Route
 
 from tools.dashboard import remote_api
-from tools.fleet.hostsvc.session_api import RecordUnreadable
+from tools.fleet.hostsvc.session_api import HOST_CALLERS, RecordUnreadable
 
 logger = logging.getLogger(__name__)
 
@@ -111,7 +111,7 @@ def _sse(topic: str, data: dict) -> bytes:
 
 
 def routes(hub: EventHub) -> list[Route]:
-    @remote_api.remote("fleet")
+    @remote_api.remote(*HOST_CALLERS, self_authorizing=True)
     async def events(request: Request):
         caller = request.scope.get(remote_api.SCOPE_KEY)
         sub = hub.subscribe(caller.machine_pub)

@@ -1,0 +1,323 @@
+"""The host service serves each organization it joined, over that
+organization's member channel (auto-yhsbs.3; decision note graph://d8214670-eb6
+§10 "Channel" and "Calls"; scenario Q1).
+
+For each organization ``join.joined()`` lists, the host:
+
+* derives its persona and serving key (``identity``), and mints its own
+  ``fleet:sync`` (persona -> serving key) and ``tunnel:serve`` (persona -> a
+  fresh delegate held in memory only) certificates
+  (``tools/network/org_serving_certs``), renewing them by the dashboard's own
+  rule (``needs_renewal``), checked at start and daily;
+* arms the organization hello from those and its own ledger
+  (``tools/network/org_member_channel``: the membership logic every
+  dashboard uses, over :class:`LedgerSource`), with no personal-fleet runtime;
+* runs a relay connector on the organization's registry relay offering
+  ``member-message/1`` only, and answers each request's ``api`` op by
+  dispatching it into the host's own session app in-process
+  (:class:`AppLink`): no listener, port or relay capability is added.
+
+A member's dashboard reaching the host this way is an ``org`` caller of that
+organization (``remote_api.RemoteCaller``); the host's routes take it and
+check it against their own records (``session_api.HOST_CALLERS``).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import time
+import urllib.request
+from dataclasses import dataclass, field
+
+logger = logging.getLogger(__name__)
+
+#: How often the certificates are checked for renewal after start.
+RENEW_CHECK_S = 24 * 3600
+#: How often a connector's last disconnect is read for the relay's refusal.
+REFUSAL_CHECK_S = 5.0
+#: The relay's own words for a serving key outside the organization's
+#: registered set (registry/relay.py _verify_tunnel_hello).
+SERVING_KEY_REFUSED = "serving machine key not registered for this org"
+
+
+class LedgerSource:
+    """An organization's membership facts on this host
+    (org_member_channel.MembershipSource): the LedgerStore its join verified
+    and stored, and the adopted checkpoint records it holds, each retained
+    only when this host's own fold at the record's ledger head has the
+    record's members root (a served record is a hint, never trusted)."""
+
+    def __init__(self, genesis_id: str, ledger_path: str, records=()):
+        self.key = f"host:{genesis_id}"
+        self.ledger_path = ledger_path
+        self._records: dict[int, dict] = {}
+        for record in records:
+            self.offer(record)
+
+    def open_ledger(self):
+        from tools.network.ledger import LedgerStore
+
+        return LedgerStore(self.ledger_path)
+
+    def offer(self, record) -> bool:
+        """Retain *record* if this host's own fold agrees with it."""
+        from tools.network import org_member_channel
+        from tools.network.ledger import membership_commitment as mc
+
+        if not isinstance(record, dict) or not isinstance(record.get("seq"), int) \
+                or not isinstance(record.get("members_root"), str):
+            return False
+        try:
+            members = org_member_channel.members_at(self, record)
+        except Exception:
+            return False            # its head is not held here
+        if mc.compute_root(members) != record["members_root"]:
+            logger.warning("hostsvc: a served checkpoint (seq %s) disagrees with this "
+                           "host's ledger; not retained", record.get("seq"))
+            return False
+        self._records[int(record["seq"])] = record
+        return True
+
+    def history(self) -> dict[int, dict]:
+        return dict(self._records)
+
+
+class AppLink:
+    """The inbound broker's link for a process that is its own dashboard:
+    each request is dispatched into *app* in-process as the ``org`` caller
+    the organization hello proved (``remote_api.dispatch``), and its reply
+    streamed back (``session_control.StreamedReply``). A request from an
+    organization this host has not joined is refused here, before any route
+    runs. Only the ``api`` op is answered."""
+
+    def __init__(self, app, joined_orgs):
+        self.app = app
+        #: Genesis ids of the organizations this host joined.
+        self.joined_orgs = joined_orgs
+
+    async def call(self, capability: str, item: dict, timeout, timing=None,
+                   request_body=None):
+        from tools.dashboard import remote_api
+        from tools.network import session_control as sc
+
+        started = time.monotonic()
+        if timing is not None:
+            timing["wait_ms"] = 0.0
+        org = str(item.get("org") or "")
+        if org not in self.joined_orgs():
+            return sc.refusal("unknown-organization", "this host has not joined that organization")
+        if item.get("op") != "api":
+            return sc.refusal("unknown-op", f"{item.get('op')!r} is not served by a host")
+        caller = remote_api.RemoteCaller(
+            remote_api.ORG, machine_pub=str(item.get("peer_machine_pub") or ""),
+            persona=str(item.get("persona_pub") or ""), org=org)
+        reply = await remote_api.dispatch(self.app, item.get("body") or {}, caller, request_body)
+        if timing is not None:
+            timing["run_ms"] = (time.monotonic() - started) * 1000
+        if isinstance(reply, dict):
+            return reply
+        pieces = reply.__aiter__()
+        record = json.loads(await pieces.__anext__())
+        return sc.StreamedReply(record, _Rest(reply, pieces))
+
+
+class _Rest:
+    """A dispatched response's remaining pieces, as a peer session's reply
+    rest: ``(chunk, end)`` in order, and ``cancel()`` stopping the app."""
+
+    def __init__(self, reply, pieces):
+        self._reply, self._pieces = reply, pieces
+
+    def __aiter__(self):
+        return self._chunks()
+
+    async def _chunks(self):
+        async for piece in self._pieces:
+            yield piece, False
+
+    async def cancel(self):
+        await self._reply._stop()
+
+
+@dataclass
+class ServedOrg:
+    """One organization this host serves, and its live connector."""
+
+    record: dict
+    source: LedgerSource
+    fleet_sync: object = None
+    tunnel_serve: object = None
+    connector: object = None
+    task: object = None
+    refusal_logged: bool = False
+    extra: dict = field(default_factory=dict)
+
+    @property
+    def genesis_id(self) -> str:
+        return self.record["genesis_id"]
+
+
+def registry_state(registry_url: str, org_uuid: str) -> dict:
+    """The registry's adopted checkpoint for the organization:
+    ``{seq, members_root}`` (its GET /v1/orgs/{org}/membership)."""
+    url = f"{registry_url.rstrip('/')}/v1/orgs/{org_uuid}/membership"
+    with urllib.request.urlopen(url, timeout=10) as response:
+        return json.loads(response.read().decode("utf-8"))
+
+
+class HostOrgServing:
+    """Every organization the host joined, served (see the module)."""
+
+    def __init__(self, app, host_identity, *, orgs_dir: str | None = None,
+                 connector_factory=None, registry_state_for=registry_state):
+        from tools.fleet.hostsvc import join
+        from tools.network.org_member_channel import OrgOnlyRuntime
+
+        self.app = app
+        self.identity = host_identity
+        self.orgs_dir = orgs_dir or join.ORGS_DIR
+        self.runtime = OrgOnlyRuntime()
+        self.served: dict[str, ServedOrg] = {}
+        self.link = AppLink(app, lambda: set(self.served))
+        self._connector_factory = connector_factory
+        self._registry_state_for = registry_state_for
+
+    # ---- arming --------------------------------------------------------------
+    def load(self) -> list[str]:
+        """Read the organizations the host joined; returns their genesis ids."""
+        from tools.fleet.hostsvc import join
+
+        for record in join.joined(self.orgs_dir):
+            genesis = record["genesis_id"]
+            if genesis not in self.served:
+                source = LedgerSource(genesis, join.ledger_path(genesis, self.orgs_dir),
+                                      [record.get("checkpoint")])
+                self.served[genesis] = ServedOrg(record=record, source=source)
+        return sorted(self.served)
+
+    def arm(self, org: ServedOrg, *, now: int | None = None) -> None:
+        """Mint (or renew) the organization's certificates and arm its hello."""
+        from tools.network import org_member_channel, org_serving_certs as certs
+
+        persona = self.identity.persona(org.genesis_id)
+        serving = self.identity.serving(org.genesis_id)
+        org.fleet_sync = certs.mint_fleet_sync(persona, serving.public_hex, org.genesis_id,
+                                               now=now)
+        org.tunnel_serve = certs.mint_tunnel_serve(persona, org.record["org"], now=now)
+        self.runtime.channels[org.genesis_id] = org_member_channel.authenticator(
+            serving, org.fleet_sync, org.source)
+
+    def due(self, org: ServedOrg, *, now: int | None = None) -> bool:
+        from tools.network import org_serving_certs as certs
+
+        return org.fleet_sync is None or certs.needs_renewal(org.fleet_sync, now=now) \
+            or certs.needs_renewal(org.tunnel_serve[1], now=now)
+
+    def connector_for(self, org: ServedOrg):
+        """The organization's relay connector: member-message/1 only, its
+        requests answered by :attr:`link`."""
+        from tools.dashboard import membership_plane
+        from tools.dashboard.link_probe import registry_to_relay_ws
+        from tools.network import member_message, org_member_channel, session_control
+        from tools.network.relaykit.connector import TunnelConnector
+
+        delegate, tunnel_cert = org.tunnel_serve
+        persona_pub = str(org.fleet_sync.subject.id)
+        broker = session_control.InboundBroker("member-message", link=self.link)
+
+        async def rider():
+            """The v3 hello's rider at the registry's adopted checkpoint, from
+            this host's own fold. A failure raises: the connector then refuses
+            the tunnel with the cause chained (ConnectionError "refusing
+            organization tunnel without membership proof") and retries; the
+            host never dials without the proof."""
+            state = await asyncio.to_thread(
+                self._registry_state_for, org.record["registry_url"], org.record["org"])
+            members = await asyncio.to_thread(
+                lambda: org_member_channel.members_at(org.source, {}))
+            return membership_plane.build_rider(
+                persona_pub, state["seq"], state["members_root"], members)
+
+        async def rider_for_seq(_seq):
+            return await rider()
+
+        factory = self._connector_factory or TunnelConnector
+        return factory(
+            registry_to_relay_ws(org.record["registry_url"]), org.record["org"], delegate,
+            tunnel_cert, handler=_no_viewers, machine_key=self.identity.serving(org.genesis_id),
+            caps=("member-message/1",), membership_proof_for=rider, on_reprove=rider_for_seq,
+            member_message_offer=session_control.session_control_offer_handler(
+                self.runtime, broker, scope=member_message.ORG_SERVING))
+
+    # ---- running --------------------------------------------------------------
+    async def start(self) -> None:
+        for genesis in self.load():
+            org = self.served[genesis]
+            self.arm(org)
+            self._launch(org)
+
+    def _launch(self, org: ServedOrg) -> None:
+        org.connector = self.connector_for(org)
+        org.refusal_logged = False
+        org.task = asyncio.get_running_loop().create_task(org.connector.run())
+        logger.info("hostsvc: serving organization %s (genesis %s…) as persona %s…",
+                    org.record["org"], org.genesis_id[:12], str(org.fleet_sync.subject.id)[:12])
+
+    async def stop(self) -> None:
+        for org in self.served.values():
+            if org.task is not None:
+                org.task.cancel()
+        await asyncio.gather(*(o.task for o in self.served.values() if o.task is not None),
+                             return_exceptions=True)
+
+    async def renew_due(self, *, now: int | None = None) -> list[str]:
+        """Re-mint and reconnect every organization whose certificates are
+        due (needs_renewal); returns their genesis ids."""
+        renewed = []
+        for org in self.served.values():
+            if not self.due(org, now=now):
+                continue
+            if org.task is not None:
+                org.task.cancel()
+                await asyncio.gather(org.task, return_exceptions=True)
+            self.arm(org, now=now)
+            self._launch(org)
+            renewed.append(org.genesis_id)
+        return renewed
+
+    def log_refusals(self) -> None:
+        """Name the relay's refusal of an unregistered serving key in the
+        log, with its remedy, once per connector (the coordinator's ruling:
+        the operator then registers the key with backfill_serving_keys)."""
+        for org in self.served.values():
+            state = getattr(org.connector, "_tunnel_state", None) or {}
+            last = state.get("last_disconnect") or {}
+            text = f"{last.get('reason') or ''} {last.get('error') or ''}"
+            if SERVING_KEY_REFUSED in text and not org.refusal_logged:
+                org.refusal_logged = True
+                logger.error(
+                    "hostsvc: serving-key-not-registered org=%s: the relay refuses this "
+                    "host's serving key %s; register it for that organization with "
+                    "tools/network/registry/backfill_serving_keys.py (keyed by org uuid)",
+                    org.record["org"], self.identity.serving(org.genesis_id).public_hex)
+
+    async def run_forever(self) -> None:
+        await self.start()
+        renew_at = time.monotonic() + RENEW_CHECK_S
+        while True:
+            await asyncio.sleep(REFUSAL_CHECK_S)
+            self.log_refusals()
+            if time.monotonic() >= renew_at:
+                renew_at = time.monotonic() + RENEW_CHECK_S
+                try:
+                    await self.renew_due()
+                except Exception:
+                    logger.warning("hostsvc: certificate renewal failed", exc_info=True)
+
+
+async def _no_viewers(token: str, message: bytes) -> bytes:
+    """A host serves no link viewers: a viewer channel on its tunnel is
+    refused."""
+    raise ConnectionError("a host service serves no link viewers")

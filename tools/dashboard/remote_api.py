@@ -127,6 +127,12 @@ class RemoteRule:
     #: goes to its host when it also keeps something in the record here (a
     #: send's client_id). None forwards the request as it is.
     runtime_forward: object = None
+    #: The route authorizes an ``org`` caller itself, against records its
+    #: own process holds (a host service's session grants, auto-yhsbs.3), so
+    #: :func:`enforce` applies only the kind check to it: no runner,
+    #: session-record or owner lookup in a dashboard's database, which a
+    #: host service does not have.
+    self_authorizing: bool = False
 
 
 @dataclass(frozen=True)
@@ -471,7 +477,7 @@ def remote(*kinds: str, session_field: str | None = None,
            check_is_runner: bool = False, check_is_owner: bool = False, present=None,
            org_bound_forward: bool = True, org_scoped: bool = False, forward_guard=None,
            max_body: int | None = MAX_BODY_BYTES, runtime: bool = False,
-           runtime_forward=None):
+           runtime_forward=None, self_authorizing: bool = False):
     if not kinds or any(k not in (FLEET, ORG) for k in kinds):
         raise ValueError("remote() takes 'fleet' and/or 'org'")
     if check_is_owner and not session_field:
@@ -482,9 +488,11 @@ def remote(*kinds: str, session_field: str | None = None,
         raise ValueError("runtime needs session_field")
     if runtime_forward is not None and not runtime:
         raise ValueError("runtime_forward needs runtime")
+    if self_authorizing and (ORG not in kinds or check_is_runner or check_is_owner):
+        raise ValueError("self_authorizing needs the 'org' kind and no dashboard checks")
     rule = RemoteRule(tuple(kinds), session_field, check_is_runner, check_is_owner, present,
                       org_bound_forward, org_scoped, forward_guard, max_body, runtime,
-                      runtime_forward)
+                      runtime_forward, self_authorizing)
 
     def decorate(fn):
         @functools.wraps(fn)
@@ -641,6 +649,8 @@ async def enforce(rule: RemoteRule, request: Request, caller: RemoteCaller) -> R
     """The one enforcement point, before the handler runs."""
     if caller.kind not in rule.kinds:
         return _refuse(SCOPE_REFUSED, 403, "this route is not open to this caller")
+    if caller.kind == ORG and rule.self_authorizing:
+        return None             # the route checks the caller against its own records
     if caller.kind == FLEET and caller.org is None:
         return None
     if caller.kind == FLEET:

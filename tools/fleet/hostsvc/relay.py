@@ -216,7 +216,7 @@ class Relay:
         else:
             try:
                 grant = session_grant.verify(record["grant"],
-                                             host_machine_pub=self.service.host_machine_pub,
+                                             host_machine_pub=self.service.host_for(record["grant"]),
                                              check_expiry=False)
             except session_grant.GrantRefused as exc:
                 refusal = 403, {"refusal": exc.code, "error": exc.detail}

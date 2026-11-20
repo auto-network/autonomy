@@ -185,198 +185,57 @@ def _history(slug: str) -> dict[int, dict]:
     return {seq: rec for seq, rec in cp.adopted_history(slug).items() if "seq" in rec}
 
 
+#: The own-fold memo, shared with org_member_channel (the same dict).
+from tools.network.org_member_channel import _own_fold_cache  # noqa: E402,F401
+
+
+class _SlugSource:
+    """This dashboard's membership facts for one organization slug: the
+    Settings checkpoint cache's adopted history and the slug's LedgerStore
+    (org_member_channel.MembershipSource)."""
+
+    def __init__(self, slug: str):
+        self.slug = slug
+        self.key = slug
+
+    def history(self) -> dict[int, dict]:
+        return _history(self.slug)
+
+    def open_ledger(self):
+        from tools.network.ledger.store import LedgerStore, org_ledger_db_path
+
+        return LedgerStore(org_ledger_db_path(self.slug))
+
+
 def _members_at(slug: str, record: dict) -> tuple[str, ...]:
-    from tools.dashboard import membership_checkpoint as cp
-    from tools.network.ledger import membership_commitment as mc
+    from tools.network import org_member_channel
 
-    head = record.get("ledger_head")
-    state = cp._fold_at(slug, [head]) if cp._is_head(head) else cp._fold_state(slug)[0]
-    return tuple(mc.member_pubs(state))
-
-
-#: Event types that can change the member set; a fold at any other event
-#: as head reproduces the root of the nearest such ancestor. The same set
-#: triggers a checkpoint at admission, so every checkpointed root is a
-#: candidate here.
-from tools.network.ledger.membership_commitment import MEMBER_SET_EVENT_TYPES as _LEAF_CHANGING
-
-#: (slug, persona, heads) -> own-fold candidates. The list changes only
-#: when events arrive (the heads change), so a hello never re-folds.
-_own_fold_cache: dict[tuple[str, str, tuple[str, ...]], list] = {}
+    return org_member_channel.members_at(_SlugSource(slug), record)
 
 
 def _own_fold_roots(slug: str, persona_pub: str) -> list[tuple[str, tuple[str, ...]]]:
-    """(members_root, members) of this node's OWN fold at heads it holds,
-    newest first and distinct by root: the current fold, then the fold at
-    each LEAF-CHANGING event as a head in reverse HLC order, back to and
-    including this persona's admission claim (OrgAdmissionBundleBound.tla
-    ProveOwnFold / Rotate, master ac114f59: a prover with no usable retained
-    record still reaches a checkpointed root, since every member-set event
-    is checkpointed and the claim's head is the floor). Other events cannot
-    change the root (membership_commitment.MEMBER_SET_EVENT_TYPES), so they
-    are not folded. Only folds whose set includes this persona are
-    candidates. Memoized per head set."""
-    from tools.network.ledger import membership_commitment as mc
-    from tools.network.ledger.store import LedgerStore, org_ledger_db_path
+    """(members_root, members) of this node's own fold
+    (org_member_channel.own_fold_roots)."""
+    from tools.network import org_member_channel
 
-    store = LedgerStore(org_ledger_db_path(slug))
-    try:
-        heads = tuple(store.heads())
-        key = (slug, persona_pub, heads)
-        cached = _own_fold_cache.get(key)
-        if cached is not None:
-            return list(cached)
-        out: list[tuple[str, tuple[str, ...]]] = []
-        seen: set[str] = set()
-        current = store.fold()
-        claim_id = None
-        for member in current.members.values():
-            if member.current_key == persona_pub:
-                claim_id = str(member.claim_id)
-        events = sorted(
-            (e for e in store.events() if e.type in _LEAF_CHANGING),
-            key=lambda e: (e.hlc.ts, e.hlc.count), reverse=True,
-        )
-        head_sets: list[list[str]] = [list(heads)] + [[e.event_id] for e in events]
-        for index, hs in enumerate(head_sets):
-            try:
-                state = current if index == 0 else store.fold(heads=hs)
-                members = tuple(mc.member_pubs(state))
-            except Exception:
-                continue
-            root = mc.compute_root(members)
-            if root not in seen and persona_pub in members:
-                seen.add(root)
-                out.append((root, members))
-            if claim_id is not None and hs and hs[0] == claim_id:
-                break
-        if len(_own_fold_cache) > 256:
-            _own_fold_cache.clear()
-        _own_fold_cache[key] = list(out)
-        return out
-    finally:
-        store.close()
+    return org_member_channel.own_fold_roots(_SlugSource(slug), persona_pub)
 
 
 def _claim_id_at(slug: str, record: dict | None, persona_pub: str) -> str | None:
-    """The claim event that admits the member whose CURRENT key is
-    *persona_pub* in the fold at *record*'s ledger_head (None: not a member
-    there, or that head is not held). The newest fold (record None) gives
-    the persona's current admission; a persona re-admitted after a removal
-    carries a new claim id, and a rekey keeps its claim id."""
-    from tools.dashboard import membership_checkpoint as cp
+    """The claim that admits *persona_pub* at *record*'s head
+    (org_member_channel.claim_id_at)."""
+    from tools.network import org_member_channel
 
-    try:
-        if record is None:
-            state = cp._fold_state(slug)[0]
-        else:
-            head = record.get("ledger_head")
-            state = cp._fold_at(slug, [head]) if cp._is_head(head) else cp._fold_state(slug)[0]
-    except Exception:
-        return None
-    for member in state.members.values():
-        if member.current_key == persona_pub:
-            return str(member.claim_id)
-    return None
+    return org_member_channel.claim_id_at(_SlugSource(slug), record, persona_pub)
 
 
 def _callables(slug: str, persona_pub: str) -> dict[str, Callable]:
-    from tools.network.ledger import membership_commitment as mc
+    """The organization hello's membership callables for this dashboard's
+    *slug*: the shared logic (org_member_channel.callables) over its
+    Settings checkpoint history and LedgerStore."""
+    from tools.network import org_member_channel
 
-    def newest_adopted_seq():
-        history = _history(slug)
-        return max(history) if history else None
-
-    def adopted_checkpoint_for(seq):
-        return _history(slug).get(int(seq))
-
-    def adopted_members_for(seq):
-        record = adopted_checkpoint_for(seq)
-        return _members_at(slug, record) if record is not None else None
-
-    def retained_checkpoints():
-        return list(_history(slug).values())
-
-    member_sets: dict[tuple[int, str], tuple[str, ...]] = {}
-
-    def members_for(record):
-        key = (int(record["seq"]), str(record.get("ledger_head")))
-        if key not in member_sets:
-            member_sets[key] = _members_at(slug, record)
-        return member_sets[key]
-
-    def rider_under(label, members):
-        index, path = mc.inclusion_proof(members, persona_pub)
-        return {"v": 1, "checkpoint_seq": int(label), "index": index, "path": path}
-
-    def membership_proof_for(under=None, root=None, attempt=0):
-        """This machine's rider.
-
-        *root* given (the server proving back at a client's level): under the
-        retained record whose root that is, labelled *under*.
-
-        Else the *attempt*-th candidate root, recomputed per call and
-        rotated modulo the list (OrgAdmissionBundleBound.tla Rotate, master
-        ac114f59): retained records whose head is held and whose set
-        includes this persona, newest first; then this node's own fold at
-        heads it holds, newest first, back to its admission claim. The
-        label of an own-fold candidate is the newest retained seq, or 0; the
-        verifier matches by root and reads the label as a hint only.
-        Never raises: with nothing to prove under, the rider is empty and
-        the peer refuses it."""
-        history = _history(slug)
-        if root is not None:
-            for record in history.values():
-                if record.get("members_root") != root:
-                    continue
-                try:
-                    return rider_under(under if under is not None else record["seq"], members_for(record))
-                except Exception:
-                    break
-        candidates: list[tuple[int, tuple[str, ...]]] = []
-        for record in (history[k] for k in sorted(history, reverse=True)):
-            try:
-                members = members_for(record)
-            except Exception:
-                continue  # head not held yet
-            if persona_pub in members:
-                candidates.append((int(record["seq"]), members))
-        newest_label = max(history) if history else 0
-        retained_roots = {mc.compute_root(m) for _s, m in candidates}
-        try:
-            own = _own_fold_roots(slug, persona_pub)
-        except Exception:
-            own = []
-        candidates += [(newest_label, m) for r, m in own if r not in retained_roots]
-        if not candidates:
-            return {"v": 1, "checkpoint_seq": int(newest_label), "index": 0, "path": []}
-        label, members = candidates[int(attempt) % len(candidates)]
-        return rider_under(label, members)
-
-    def admission_ok_for(seq, peer_persona):
-        """E-any-adm's floor: the record *seq* is at or after *peer_persona*'s
-        current admission, i.e. the persona's claim in the fold at that
-        record's head is the same claim that admits it in the newest fold.
-        None when this node cannot tell (head not held, no record)."""
-        record = _history(slug).get(int(seq))
-        if record is None:
-            return None
-        at_record = _claim_id_at(slug, record, peer_persona)
-        if at_record is None:
-            return False
-        current = _claim_id_at(slug, None, peer_persona)
-        if current is None:
-            return False
-        return at_record == current
-
-    return {
-        "newest_adopted_seq": newest_adopted_seq,
-        "adopted_checkpoint_for": adopted_checkpoint_for,
-        "adopted_members_for": adopted_members_for,
-        "retained_checkpoints": retained_checkpoints,
-        "membership_proof_for": membership_proof_for,
-        "admission_ok_for": admission_ok_for,
-    }
+    return org_member_channel.callables(_SlugSource(slug), persona_pub)
 
 
 def _build(slug: str, cert_dict: dict, machine_key, advertised) -> Any | None:

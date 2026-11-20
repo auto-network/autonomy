@@ -61,6 +61,7 @@ from starlette.routing import Route
 from tools.dashboard import remote_api
 from tools.dashboard.upload_names import unique_name, upload_name
 from tools.fleet.hostsvc.guest_link import GUEST_TIMEOUT, GUEST_UNREACHABLE, GuestRefused
+from tools.fleet.hostsvc.session_api import HOST_CALLERS
 from tools.fleet.hostsvc.multipart import MultipartStream
 
 #: Seconds between keepalive comments on a quiet stream (terminal_stream's).
@@ -289,7 +290,7 @@ def routes(service, runtime: Runtime) -> list[Route]:
         except GuestRefused as exc:
             return None, _guest_refusal(exc)
 
-    @remote_api.remote("fleet", session_field="tmux_session")
+    @remote_api.remote(*HOST_CALLERS, self_authorizing=True, session_field="tmux_session")
     async def send(request: Request):
         try:
             body = await request.json()
@@ -319,7 +320,7 @@ def routes(service, runtime: Runtime) -> list[Route]:
         return JSONResponse(resp)
 
     def keys_route(fixed: list[str] | None):
-        @remote_api.remote("fleet", session_field="session")
+        @remote_api.remote(*HOST_CALLERS, self_authorizing=True, session_field="session")
         async def handler(request: Request):
             name = request.path_params["session"]
             _record, refused = await authorized(request, name)
@@ -344,7 +345,7 @@ def routes(service, runtime: Runtime) -> list[Route]:
 
         return handler
 
-    @remote_api.remote("fleet", session_field="session")
+    @remote_api.remote(*HOST_CALLERS, self_authorizing=True, session_field="session")
     async def screen(request: Request):
         name = request.path_params["session"]
         _record, refused = await authorized(request, name)
@@ -356,7 +357,7 @@ def routes(service, runtime: Runtime) -> list[Route]:
         return JSONResponse({"text": result.get("text", ""), "rows": result.get("rows"),
                              "cols": result.get("cols"), "captured_at": time.time()})
 
-    @remote_api.remote("fleet", session_field="session")
+    @remote_api.remote(*HOST_CALLERS, self_authorizing=True, session_field="session")
     async def terminal_stream(request: Request):
         name = request.path_params["session"]
         _record, refused = await authorized(request, name)
@@ -392,7 +393,7 @@ def routes(service, runtime: Runtime) -> list[Route]:
         return StreamingResponse(events(), media_type="text/event-stream",
                                  headers={"cache-control": "no-store"})
 
-    @remote_api.remote("fleet", session_field="session")
+    @remote_api.remote(*HOST_CALLERS, self_authorizing=True, session_field="session")
     async def terminal_input(request: Request):
         name = request.path_params["session"]
         _record, refused = await authorized(request, name)
@@ -430,7 +431,7 @@ def routes(service, runtime: Runtime) -> list[Route]:
             return JSONResponse({"error": f"terminal input failed: {exc}"}, status_code=409)
         return JSONResponse({"ok": True, "input": outcome, "next_seq": att.next_seq})
 
-    @remote_api.remote("fleet", session_field="session")
+    @remote_api.remote(*HOST_CALLERS, self_authorizing=True, session_field="session")
     async def transcript(request: Request):
         name = request.path_params["session"]
         _record, refused = await authorized(request, name)
@@ -468,7 +469,7 @@ def routes(service, runtime: Runtime) -> list[Route]:
         return StreamingResponse(follow(), media_type="text/event-stream",
                                  headers={"cache-control": "no-store"})
 
-    @remote_api.remote("fleet", session_field="session")
+    @remote_api.remote(*HOST_CALLERS, self_authorizing=True, session_field="session")
     async def output(request: Request):
         name, rel = request.path_params["session"], request.path_params["path"]
         _record, refused = await authorized(request, name)
@@ -506,7 +507,7 @@ def routes(service, runtime: Runtime) -> list[Route]:
                                  headers={"Cache-Control": "public, max-age=31536000, immutable",
                                           "content-length": str(size)})
 
-    @remote_api.remote("fleet", session_field="session", max_body=None)
+    @remote_api.remote(*HOST_CALLERS, self_authorizing=True, session_field="session", max_body=None)
     async def upload(request: Request):
         name = request.path_params["session"]
         _record, refused = await authorized(request, name)
@@ -553,7 +554,7 @@ def routes(service, runtime: Runtime) -> list[Route]:
         return JSONResponse({"ok": True, "files": results, "path": first["path"],
                              "host_path": first["host_path"], "filename": first["filename"]})
 
-    @remote_api.remote("fleet", session_field="session")
+    @remote_api.remote(*HOST_CALLERS, self_authorizing=True, session_field="session")
     async def secrets_route(request: Request):
         name = request.path_params["session"]
         _record, refused = await authorized(request, name)

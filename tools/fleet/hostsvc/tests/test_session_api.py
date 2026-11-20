@@ -480,12 +480,33 @@ def test_an_expired_grant_still_serves_a_running_session(keys, svc, monkeypatch)
     assert _call(app, "GET", f"/api/session/{SESSION}/vm")[0] == 200
 
 
-def test_a_member_caller_cannot_reach_the_routes(keys, svc):
+def test_an_organization_caller_acts_only_in_its_grants_organization(keys, svc):
+    """auto-yhsbs.3: the host's routes take the org caller (the member's
+    dashboard over the organization's member channel); a session route admits
+    it only in the organization the session's grant names."""
     _service, _life, app = svc
-    payload = {"method": "GET", "path": f"/api/session/{SESSION}/vm", "query": "", "headers": {}}
-    reply = asyncio.run(remote_api.dispatch(app, payload, remote_api.RemoteCaller(
-        remote_api.ORG, machine_pub=HOME, persona="c1" * 32, org="autonomy")))
-    assert reply["refusal"] == remote_api.SCOPE_REFUSED
+    grant = _grant(keys)
+    assert _create(app, _launch(grant))[0] == 202
+
+    def as_org(org):
+        payload = {"method": "GET", "path": f"/api/session/{SESSION}/vm", "query": "",
+                   "headers": {}}
+
+        async def run():
+            reply = await remote_api.dispatch(app, payload, remote_api.RemoteCaller(
+                remote_api.ORG, machine_pub=HOME, persona="c1" * 32, org=org))
+            if isinstance(reply, dict):
+                return reply
+            messages = [m async for m in reply]
+            return (json.loads(messages[0])["result"]["status"],
+                    json.loads(b"".join(messages[1:])))
+
+        return asyncio.run(run())
+
+    status, body = as_org("genesis-" + "cd" * 28)
+    assert (status, body["refusal"]) == (403, session_api.WRONG_ORG)
+    status, body = as_org(grant["org"])
+    assert status == 200 and body["vm_state"] == "BOOTING"
 
 
 def test_a_create_that_is_not_multipart_is_refused(svc):
@@ -726,3 +747,15 @@ def test_a_running_session_outlives_its_persona_certificate(svc, monkeypatch):
     status, body = _create(app, _launch(_grant((serving, cert)), op="4f" * 16))
     assert status == 403 and body["refusal"] in (session_grant.GRANT_INVALID,
                                                  session_grant.GRANT_EXPIRED)
+
+
+def test_status_names_the_calling_organizations_key(tmp_path):
+    """Trace item 2 on 686718476: an organization's caller is answered with
+    the host's serving key in that organization, never another's."""
+    keys_by_org = {"aa" * 32: "a1" * 32, "bb" * 32: "b1" * 32}
+    service = session_api.SessionService(
+        FakeLife(), host_machine_pub=lambda: set(keys_by_org.values()),
+        host_key_for=keys_by_org.get, state_dir=str(tmp_path), capacity=capacity_for(tmp_path))
+    assert service.status(org="aa" * 32)["machine_pub"] == "a1" * 32
+    assert service.status(org="bb" * 32)["machine_pub"] == "b1" * 32
+    assert service.status(org="cc" * 32)["machine_pub"] is None

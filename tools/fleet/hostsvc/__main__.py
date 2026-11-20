@@ -1,6 +1,7 @@
 """The host service's entry point (milestone 1: one process in a root container).
 
-    python3 -m tools.fleet.hostsvc serve      container main: network rules, report VMs found, stay up
+    python3 -m tools.fleet.hostsvc serve      container main: identity, network rules, the session app
+                                         served to each organization joined (org_serving)
     python3 -m tools.fleet.hostsvc start --session S --golden G --session-disk-id UUID
                                          [--vcpu N] [--mem-mib M] [--session-gib G] [--scratch-gib G]
     python3 -m tools.fleet.hostsvc stop --session S
@@ -20,11 +21,11 @@ start/stop/list print one JSON object; a refusal prints {"ok": false, "refusal",
 and exits 1. The session API (work breakdown C1) calls the same Lifecycle.
 """
 import argparse
+import asyncio
 import json
 import signal
 import subprocess
 import sys
-import time
 
 from tools.fleet.hostsvc.vmlife import HostError, Lifecycle
 
@@ -50,12 +51,46 @@ def serve(life: Lifecycle) -> int:
     for v in life.status():
         print(f"hostsvc: found {v['vmid']} session={v['session']} running={v['running']} "
               f"pid={v['firecracker_pid']}", flush=True)
-    stop = []
-    signal.signal(signal.SIGTERM, lambda *_: stop.append(1))
-    signal.signal(signal.SIGINT, lambda *_: stop.append(1))
-    print("hostsvc: ready", flush=True)
-    while not stop:
-        time.sleep(1)
+    return asyncio.run(serve_organizations(life, host))
+
+
+async def serve_organizations(life: Lifecycle, host, *, orgs_dir=None, connector_factory=None,
+                              stop: "asyncio.Event | None" = None, measures=None,
+                              state_dir: str | None = None) -> int:
+    """The session app (session_api.build), its lifespan run here, answering
+    each organization the host joined over that organization's member channel
+    (org_serving): no listener and no port (auto-yhsbs.3)."""
+    from tools.fleet.hostsvc import guest_link, org_serving, session_api
+
+    serving = None
+
+    def host_pubs():
+        # The key each joined organization's grants name this host by.
+        return {host.serving(g).public_hex for g in serving.served} if serving else set()
+
+    def host_key_for(genesis):
+        # This host's key in the calling organization, only if it joined it.
+        return host.serving(genesis).public_hex if serving and genesis in serving.served else None
+
+    app = session_api.build(life, host_machine_pub=host_pubs, host_key_for=host_key_for,
+                            connector=guest_link.VsockConnector(life), measures=measures,
+                            **({"state_dir": state_dir} if state_dir else {}))
+    serving = org_serving.HostOrgServing(app, host, orgs_dir=orgs_dir,
+                                         connector_factory=connector_factory)
+    if stop is None:
+        stop = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            loop.add_signal_handler(sig, stop.set)
+    async with app.router.lifespan_context(app):
+        task = asyncio.get_running_loop().create_task(serving.run_forever())
+        await asyncio.sleep(0)
+        print(f"hostsvc: ready; organizations: {', '.join(serving.load()) or 'none joined'}",
+              flush=True)
+        await stop.wait()
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        await serving.stop()
     # VMs are deliberately left running: they are not ours to stop on an update.
     print("hostsvc: exiting; VMs keep running", flush=True)
     return 0

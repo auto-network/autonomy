@@ -88,6 +88,14 @@ class RecordUnreadable(Exception):
 #: The grant's own session-name rule, so every name a verified grant can
 #: carry has a record here (and can be killed).
 _SESSION_RE = session_grant.SESSION_RE
+
+#: Who reaches the host's routes (auto-yhsbs.3): a member's dashboard in an
+#: organization the host joined, as an ``org`` caller over that organization's
+#: member channel (each route authorizes it against its own records:
+#: ``self_authorizing``); and, until the A4 cutover commit removes it in the
+#: same landing batch, the operator's own ``fleet`` machine.
+HOST_CALLERS = ("fleet", "org")
+WRONG_ORG = "grant-other-organization"
 _OP_RE = re.compile(r"^[0-9a-f]{32}$")
 
 
@@ -108,17 +116,35 @@ class SessionService:
     creator, its bundle) and the operation ids already answered, kept as
     files under *state_dir* so a host-service restart keeps them."""
 
-    def __init__(self, life, *, host_machine_pub: str, state_dir: str = STATE_DIR,
-                 capacity, golden_for=golden_for_image, clock=time.time, sleep=time.sleep):
+    def __init__(self, life, *, host_machine_pub, state_dir: str = STATE_DIR,
+                 capacity, golden_for=golden_for_image, clock=time.time, sleep=time.sleep,
+                 host_key_for=None):
         self.life = life
         #: The capacity rule (capacity.Capacity), always: admission (§6.3).
         self.capacity = capacity
+        #: The key a grant names this host by: one key, or a callable giving
+        #: the current set (a host's serving key in each organization it
+        #: joined, auto-yhsbs.3).
         self.host_machine_pub = host_machine_pub
+        #: ``host_key_for(genesis_id) -> str | None``: this host's serving key
+        #: in that organization (status answers an organization's caller with
+        #: its own key, never another organization's).
+        self.host_key_for = host_key_for
         self.state_dir = state_dir
         self.golden_for = golden_for
         self.clock = clock
         self.sleep = sleep
         self._lock = threading.Lock()
+
+    def host_pubs(self) -> set[str]:
+        hp = self.host_machine_pub
+        return set(hp()) if callable(hp) else {hp}
+
+    def host_for(self, grant) -> str:
+        """The host key to verify *grant* against: the one it names when that
+        is one of this host's, else none (the grant then names another host)."""
+        named = grant.get("host_machine_pub") if isinstance(grant, dict) else None
+        return named if isinstance(named, str) and named in self.host_pubs() else ""
 
     # ---- records ---------------------------------------------------------
     def _path(self, *parts) -> str:
@@ -163,14 +189,22 @@ class SessionService:
                         "workspace": (record.get("grant") or {}).get("workspace")})
         return out
 
-    def status(self, workspace: str | None = None) -> dict:
+    def status(self, workspace: str | None = None, org: str | None = None) -> dict:
         """``GET /api/machine/status`` as the host service answers it: the
         dashboard route's fields that a host has, and §10.2's
-        ``firecracker`` block."""
+        ``firecracker`` block. ``machine_pub`` is the key the caller knows
+        this host by: for an organization's caller (*org*, the hello's
+        organization) the host's serving key in that organization; for the
+        fleet caller the one host key."""
         from tools.dashboard import machine_resources
 
         vms = self.running_vms()
-        return {"machine_pub": self.host_machine_pub, "active": len(vms),
+        if org is not None and self.host_key_for is not None:
+            machine_pub = self.host_key_for(org)
+        else:
+            machine_pub = self.host_machine_pub if isinstance(self.host_machine_pub, str) else None
+        return {"machine_pub": machine_pub,
+                "active": len(vms),
                 "live_sessions": len(vms), "resources": machine_resources.sample("/"),
                 "firecracker": self.capacity.firecracker_status(len(vms), workspace)}
 
@@ -222,12 +256,16 @@ class SessionService:
         if record is None:
             return None, _refuse(NO_SUCH_SESSION, 404, name or "no session named")
         try:
-            session_grant.verify(record["grant"], host_machine_pub=self.host_machine_pub,
+            session_grant.verify(record["grant"], host_machine_pub=self.host_for(record["grant"]),
                                  check_expiry=False)
         except session_grant.GrantRefused as exc:
             return None, _refuse(exc.code, 403, exc.detail)
         if caller is None or caller.machine_pub != record["caller"]:
             return None, _refuse(NOT_OWNER, 403, "only the dashboard that created this session")
+        if caller.kind == remote_api.ORG and caller.org != record["grant"].get("org"):
+            # An organization caller acts only in the organization the
+            # session's grant names (the org hello proved its organization).
+            return None, _refuse(WRONG_ORG, 403, "this session belongs to another organization")
         return record, None
 
     # ---- create ----------------------------------------------------------
@@ -240,13 +278,17 @@ class SessionService:
         if not isinstance(operation_id, str) or not _OP_RE.fullmatch(operation_id):
             return 400, {"refusal": BAD_REQUEST, "error": "operation_id must be 32 lowercase hex"}
         try:
-            grant = session_grant.verify(launch.get("grant"), host_machine_pub=self.host_machine_pub,
+            grant = session_grant.verify(launch.get("grant"),
+                                         host_machine_pub=self.host_for(launch.get("grant")),
                                          check_expiry=True, now=int(self.clock()))
         except session_grant.GrantRefused as exc:
             return 403, {"refusal": exc.code, "error": exc.detail}
         if caller is None or caller.machine_pub != grant["dashboard_machine_pub"]:
             # The grant names the dashboard its relays go to: the creator.
             return 403, {"refusal": NOT_OWNER, "error": "the grant names another dashboard"}
+        if caller.kind == remote_api.ORG and caller.org != grant.get("org"):
+            return 403, {"refusal": WRONG_ORG,
+                         "error": "the grant is for another organization than the caller's"}
         answered = self._answered(grant["grant_id"], operation_id)
         if answered is not None:
             body = answered["body"]
@@ -555,8 +597,9 @@ class CreateBody(MultipartStream):
             raise ValueError("create needs a launch part and a bundle part")
 
 
-def build(life, *, host_machine_pub: str, connector, state_dir: str = STATE_DIR,
-          guest_bundle: str | None = None, forward=None, measures=None) -> Starlette:
+def build(life, *, host_machine_pub, connector, state_dir: str = STATE_DIR,
+          guest_bundle: str | None = None, forward=None, measures=None,
+          host_key_for=None) -> Starlette:
     """The host service's whole session app, wired: the routes, the guest
     links (*connector*: ``guest_link.VsockConnector(life)`` on a host), the
     event hub, the start sequence on each guest's hello, and the session
@@ -575,7 +618,7 @@ def build(life, *, host_machine_pub: str, connector, state_dir: str = STATE_DIR,
         measures or host_capacity.Measures(life.run, cgroup_parent=life.cgroup_parent),
         state_dir=os.path.join(state_dir, "capacity"))
     service = SessionService(life, host_machine_pub=host_machine_pub, state_dir=state_dir,
-                             capacity=capacity)
+                             capacity=capacity, host_key_for=host_key_for)
     hub = host_events.EventHub(service)
     handlers: list = []
 
@@ -661,7 +704,7 @@ def make_app(service: SessionService, guests=None, hub=None, relay=None,
     from tools.fleet.hostsvc import events as host_events
     from tools.fleet.hostsvc import runtime_api
 
-    @remote_api.remote("fleet", max_body=None)
+    @remote_api.remote(*HOST_CALLERS, self_authorizing=True, max_body=None)
     async def create(request: Request):
         caller = _caller(request)
         try:
@@ -717,7 +760,7 @@ def make_app(service: SessionService, guests=None, hub=None, relay=None,
         if relay is not None:
             await relay.open(name)
 
-    @remote_api.remote("fleet", session_field="session")
+    @remote_api.remote(*HOST_CALLERS, self_authorizing=True, session_field="session")
     async def kill(request: Request):
         name = request.path_params["session"]
         record, refused = await asyncio.to_thread(service.authorize, name, _caller(request))
@@ -735,7 +778,7 @@ def make_app(service: SessionService, guests=None, hub=None, relay=None,
                 hub.vm_state(name, "STOPPED", reason="stopped", owner=record["caller"])
         return JSONResponse(body, status_code=status)
 
-    @remote_api.remote("fleet", session_field="session")
+    @remote_api.remote(*HOST_CALLERS, self_authorizing=True, session_field="session")
     async def vm(request: Request):
         name = request.path_params["session"]
         _record, refused = await asyncio.to_thread(service.authorize, name, _caller(request))
@@ -765,10 +808,12 @@ def make_app(service: SessionService, guests=None, hub=None, relay=None,
             for task in tasks:
                 task.cancel()
 
-    @remote_api.remote("fleet")
+    @remote_api.remote(*HOST_CALLERS, self_authorizing=True)
     async def machine_status(request: Request):
         workspace = request.query_params.get("workspace") or None
-        return JSONResponse(await asyncio.to_thread(service.status, workspace))
+        caller = _caller(request)
+        org = caller.org if caller is not None and caller.kind == remote_api.ORG else None
+        return JSONResponse(await asyncio.to_thread(service.status, workspace, org))
 
     return Starlette(lifespan=lifespan, routes=[
         Route("/api/machine/status", machine_status, methods=["GET"]),
