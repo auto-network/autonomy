@@ -446,3 +446,18 @@ describe('linked Design Studio viewer mode', () => {
     assert.match(css, /flex: 1 1 0%/);
   });
 });
+describe('the notch inset on a phone (auto-wlez9)', () => {
+  // No CI browser has a safe-area inset (env() is 0 there), so this is the
+  // static control: of the nested pair (.design-toolbar inside
+  // .design-viewer-root, page.html), exactly the toolbar pads the inset.
+  it('pads env(safe-area-inset-top) once: on the toolbar, not its root as well', () => {
+    const css = fs.readFileSync(DESIGN_PAGE_CSS, 'utf8');
+    const block = (selector) => {
+      const m = css.match(new RegExp('(^|\\n)' + selector.replace('.', '\\.') + ' \\{([^}]*)\\}'));
+      assert.ok(m, `${selector} rule`);
+      return m[2];
+    };
+    assert.match(block('.design-toolbar'), /padding-top: env\(safe-area-inset-top/);
+    assert.doesNotMatch(block('.design-viewer-root'), /safe-area-inset-top/);
+  });
+});

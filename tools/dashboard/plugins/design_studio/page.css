@@ -538,9 +538,10 @@
   min-height: 100dvh;
 }
 
+/* The notch inset is padded once, by .design-toolbar, which this root
+   contains: padding both put the inset on the page twice (auto-wlez9). */
 .design-viewer-root {
   box-sizing: border-box;
-  padding-top: env(safe-area-inset-top, 0px);
 }
 
 /* A design opened from its linked session is a focused inspection surface.
