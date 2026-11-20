@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import logging
 import threading
-from typing import Dict, Iterable, Optional
+from typing import Callable, Dict, Iterable, Optional
 
 from tools.network.ledger import LedgerStore, org_ledger_db_path
 from tools.network.ledger.membership_commitment import (
@@ -43,6 +43,13 @@ _alarms: Dict[str, str] = {}
 class MembershipPlaneError(Exception):
     """A rider that cannot be built or a registry state that cannot be
     trusted; the message is operator-facing."""
+
+
+class RegistryBehind(MembershipPlaneError):
+    """The registry's adopted checkpoint is this node's own fold at the
+    checkpoint's ledger head: the registry lags the fold (a member admitted
+    since, with no checkpoint signed yet), it does not contradict it. No
+    proof is possible under it, and nothing was forged (auto-ec87p)."""
 
 
 def record_alarm(org: str, text: str) -> None:
@@ -90,17 +97,33 @@ def build_rider(
     local_members: Iterable[str],
     *,
     org: str = "",
+    registry_ledger_head: Optional[str] = None,
+    members_at_registry_head: Optional[Callable[[], Iterable[str]]] = None,
 ) -> dict:
     """The membership-proof rider for *persona_pub* at the registry's
     current checkpoint.
 
-    Refuses — and records the operator alarm — when the registry's adopted
-    ``members_root`` contradicts the root computed from this node's own
-    fold: proving under a contested root would ratify a forged checkpoint.
+    Refuses whenever the registry's adopted ``members_root`` differs from
+    the root of this node's own fold. Which refusal depends on the fold at
+    the checkpoint's own ``ledger_head`` (*members_at_registry_head*, read
+    only on a mismatch): when its root IS the registry's, the registry is
+    behind the fold (:class:`RegistryBehind`, logged, no alarm); otherwise
+    the registry contradicts the fold, and proving under it would ratify a
+    forged checkpoint, so the operator alarm is recorded as before. A head
+    this node cannot fold (absent, unknown) is a contradiction.
     """
     members = sorted(set(local_members))
     local_root = compute_root(members)
     if registry_members_root != local_root:
+        if members_at_registry_head is not None and _root_or_none(
+                members_at_registry_head) == registry_members_root:
+            behind = (
+                "registry checkpoint behind this node's fold (seq "
+                f"{registry_seq} at head {str(registry_ledger_head)[:16]}…); "
+                "waiting for the next checkpoint"
+            )
+            logger.warning("membership org=%s: %s", org, behind)
+            raise RegistryBehind(behind)
         alarm = (
             "membership chain contested: the registry's adopted checkpoint "
             f"(seq {registry_seq}, members_root {registry_members_root[:16]}…) "
@@ -121,16 +144,30 @@ def build_rider(
             "path": path}
 
 
+def _root_or_none(members_at: Callable[[], Iterable[str]]) -> Optional[str]:
+    try:
+        return compute_root(sorted(set(members_at())))
+    except Exception:  # a head this node does not hold: not provably a lag
+        logger.warning("membership: the registry's ledger head could not be folded here",
+                       exc_info=True)
+        return None
+
+
 def rider_for_org(org: str, persona_pub: str, registry_state: dict) -> dict:
     """Rider from the live fold against the registry's GET /membership
-    response (``{"seq": ..., "members_root": ...}``)."""
+    response (``{"seq", "members_root", "ledger_head", ...}``)."""
     commitment = commitment_for_org(org)
+    head = registry_state.get("ledger_head")
     return build_rider(
         persona_pub,
         registry_state["seq"],
         registry_state["members_root"],
         commitment["members"],
         org=org,
+        registry_ledger_head=head,
+        members_at_registry_head=(
+            (lambda: commitment_for_org(org, at_head=[head])["members"])
+            if isinstance(head, str) and len(head) == 64 else None),
     )
 
 

@@ -52,9 +52,11 @@ def _install(orgs_dir, sim, record: dict) -> None:
         json.dump(record, fh)
 
 
-@pytest.fixture
-def organization(tmp_path):
-    """The registry, the organization, and both members' disks."""
+def _organization(tmp_path, *, admitted_after_checkpoint=False):
+    """The registry, the organization, and both members' disks. With
+    *admitted_after_checkpoint*, one more member is admitted after the
+    registry's checkpoint and no checkpoint follows: the registry lags the
+    fold, as on SJC-3 after a relay join (auto-ec87p)."""
     h = _harness()
     registry = h.Registry(tmp_path)
     try:
@@ -68,6 +70,9 @@ def organization(tmp_path):
             org.claim(org.invite(role, invite_key=persona), persona, persona)
         registry.register(org.sim.root)
         checkpoint = registry.commit_checkpoint(org.sim, seq=0)
+        if admitted_after_checkpoint:
+            late = identity.ensure(str(tmp_path / "late" / "identity")).persona(genesis)
+            org.claim(org.invite("owner", invite_key=late), late, late)
         for name, who in (("home", home_id), ("host", host_id)):
             mine = who.for_org(genesis)
             _install(tmp_path / name / "orgs", org.sim, {
@@ -77,6 +82,16 @@ def organization(tmp_path):
         yield registry, genesis, home_id, host_id, tmp_path
     finally:
         registry.stop()
+
+
+@pytest.fixture
+def organization(tmp_path):
+    yield from _organization(tmp_path)
+
+
+@pytest.fixture
+def lagging_registry(tmp_path):
+    yield from _organization(tmp_path, admitted_after_checkpoint=True)
 
 
 def _host_app(host_id, genesis, tmp_path):
@@ -310,6 +325,65 @@ def test_a_rider_that_cannot_be_built_refuses_the_tunnel_visibly(organization, m
     named = [r.getMessage() for r in caplog.records
              if "membership-proof-unavailable" in r.getMessage()]
     assert named and "registry membership endpoint unreachable" in named[0]
+
+
+def _rider_refusal(organization, caplog, registry_state_for=None):
+    """Start the host's serving with *registry_state_for* (the registry's own
+    answer when None) until the connector records its membership-proof
+    refusal; the host's log lines from that attempt."""
+    _registry, genesis, _home_id, host_id, tmp_path = organization
+    host = org_serving.HostOrgServing(
+        _host_app(host_id, genesis, tmp_path), host_id,
+        orgs_dir=str(tmp_path / "host" / "orgs"),
+        **({"registry_state_for": registry_state_for} if registry_state_for else {}))
+
+    async def scenario():
+        await host.start()
+        try:
+            org = host.served[genesis]
+            deadline = time.monotonic() + 15
+            while "membership proof" not in str(
+                    (org.connector._tunnel_state.get("last_disconnect") or {}).get("error")):
+                assert time.monotonic() < deadline, org.connector._tunnel_state
+                await asyncio.sleep(0.05)
+            return org.connector.connected.is_set()
+        finally:
+            await host.stop()
+
+    connected = asyncio.run(scenario())
+    return connected, [r.getMessage() for r in caplog.records]
+
+
+def test_a_registry_checkpoint_older_than_the_fold_is_reported_as_behind_not_contested(
+        lagging_registry, caplog):
+    """SJC-3, 2026-11-20 (auto-ec87p): a member admitted after the registry's
+    checkpoint, and no checkpoint since. The registry's root is this host's
+    own fold at the checkpoint's ledger head, so the registry is behind, not
+    forged: the tunnel still waits (no proof is possible), the log says so
+    with the registry's seq, and nothing names a contested chain or a forger."""
+    registry = lagging_registry[0]
+    assert registry.membership_state()["seq"] == 0
+    connected, lines = _rider_refusal(lagging_registry, caplog)
+    assert connected is False
+    assert any("registry checkpoint behind this node's fold (seq 0 at head" in line
+               for line in lines), lines[-10:]
+    assert not any("contested" in line or "forger" in line for line in lines)
+
+
+def test_a_registry_root_that_the_fold_at_its_own_head_contradicts_is_still_contested(
+        organization, caplog):
+    """The forged case is unchanged: a members_root that differs from this
+    host's fold at the registry's own ledger head is refused as contested,
+    with the forger recovery, and never reported as a lag."""
+    registry = organization[0]
+    real = registry.membership_state()
+    forged = dict(real, members_root="ee" * 32)
+    connected, lines = _rider_refusal(organization, caplog,
+                                      registry_state_for=lambda _url, _org: forged)
+    assert connected is False
+    assert any("membership chain contested" in line and "remove the forger" in line
+               for line in lines), lines[-10:]
+    assert not any("behind this node's fold" in line for line in lines)
 
 
 def test_a_rekeyed_member_is_a_member_by_its_current_key_only():

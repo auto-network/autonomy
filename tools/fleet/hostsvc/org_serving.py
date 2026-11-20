@@ -295,8 +295,13 @@ class HostOrgServing:
                     self._registry_state_for, org.record["registry_url"], org.record["org"])
                 members = await asyncio.to_thread(
                     lambda: org_member_channel.members_at(org.source, {}))
-                return membership_plane.build_rider(
-                    persona_pub, state["seq"], state["members_root"], members)
+                head = state.get("ledger_head")
+                return await asyncio.to_thread(
+                    membership_plane.build_rider, persona_pub, state["seq"],
+                    state["members_root"], members, registry_ledger_head=head,
+                    members_at_registry_head=(
+                        (lambda: org_member_channel.members_at(org.source, state))
+                        if org_member_channel.is_head(head) else None))
             except Exception as exc:
                 logger.error("hostsvc: membership-proof-unavailable org=%s: the tunnel is "
                              "refused until it can be proved: %s: %s", org.record["org"],

@@ -87,3 +87,18 @@ def test_reprove_sends_rider_when_consistent(monkeypatch):
     assert sent["args"]["checkpoint_seq"] == 3
     verify_inclusion(compute_root([A, B]), A,
                      sent["args"]["index"], sent["args"]["path"])
+
+
+def test_a_registry_behind_the_fold_is_not_an_alarm_on_home_either(monkeypatch):
+    """auto-ec87p on the dashboard's own serving path: a member (C) admitted
+    after the registry's checkpoint. The fold at the checkpoint's ledger head
+    is the registry's root, so rider_for_org reports the registry behind and
+    records no contested alarm."""
+    head = "ab" * 32
+    monkeypatch.setattr(
+        mp, "commitment_for_org",
+        lambda org, at_head=None: {"members": (A, B) if at_head == [head] else (A, B, C)})
+    registry_state = {"seq": 1, "members_root": compute_root([A, B]), "ledger_head": head}
+    with pytest.raises(mp.RegistryBehind, match="seq 1 at head abab"):
+        mp.rider_for_org(ORG, A, registry_state)
+    assert mp.membership_alarm(ORG) is None
