@@ -32,8 +32,10 @@ check "host service container up (root, ready)" ready
 [ "$(docker inspect -f '{{.Config.User}}' autonomy-hostsvc)" = "" ] && ok "container runs as root" || bad "container user"
 
 DA=$(python3 -c 'import uuid;print(uuid.uuid4())'); DB=$(python3 -c 'import uuid;print(uuid.uuid4())')
-hs start --session acc-a --golden "$GOLDEN" --session-disk-id "$DA" --vcpu 2 --mem-mib 2048 --session-gib 4 --scratch-gib 8 > "$T/a.json"
-hs start --session acc-b --golden "$GOLDEN" --session-disk-id "$DB" --vcpu 2 --mem-mib 2048 --session-gib 4 --scratch-gib 8 > "$T/b.json"
+# HOSTSVC_VCPU / HOSTSVC_MEM_MIB: the machine type to test at (a session VM is 16 / 16384).
+SIZE="--vcpu ${HOSTSVC_VCPU:-2} --mem-mib ${HOSTSVC_MEM_MIB:-2048}"; echo "VM size: $SIZE"
+hs start --session acc-a --golden "$GOLDEN" --session-disk-id "$DA" $SIZE --session-gib 4 --scratch-gib 8 > "$T/a.json"
+hs start --session acc-b --golden "$GOLDEN" --session-disk-id "$DB" $SIZE --session-gib 4 --scratch-gib 8 > "$T/b.json"
 cat "$T/a.json" "$T/b.json"
 VA=$(js "$T/a.json" 'd["vmid"]'); VB=$(js "$T/b.json" 'd["vmid"]')
 check "guest agent of $VA answers over its vsock socket" agent "$VA"
@@ -117,6 +119,68 @@ for spec in sys.argv[1:]:
 sys.exit(1 if bad else 0)'
 $FCEXEC "$VA" --timeout 120 -- python3 -c "$PROBE" $SPECS | tee "$T/probe"
 FAILS=$((FAILS + $(grep -c '^FAIL' "$T/probe")))
+
+echo "== broadcast and spoofed-source probes from $VA"
+GA=$(js "$T/a.json" 'd["guest_ip"]'); VB=$(js "$T/b.json" 'd["vmid"]'); BCAST=${HA%.*}.$(( ${HA##*.} + 2 ))
+UPLINK=$(ip route show default | awk '{print $5; exit}')
+PORT=47101; MARKB=$(python3 -c 'import uuid;print("fcb-" + uuid.uuid4().hex[:12])')
+LISTEN='import socket, sys, time
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind(("0.0.0.0", int(sys.argv[1]))); s.settimeout(1)
+end, got = time.time() + float(sys.argv[2]), []
+while time.time() < end:
+    try:
+        data, addr = s.recvfrom(2048); got.append("%s:%s" % (addr[0], data[:40].decode(errors="replace")))
+    except socket.timeout:
+        pass
+print(" ".join(got) or "nothing")'
+# Listeners: on the host, in VM B; captures on the uplink and the tailnet.
+python3 -c "$LISTEN" $PORT 25 > "$T/host.listen" 2>&1 &
+HL=$!
+$FCEXEC "$VB" --timeout 40 -- python3 -c "$LISTEN" $PORT 25 > "$T/b.listen" 2>&1 &
+BL=$!
+timeout 25 tcpdump -nn -l -i "$UPLINK" -A "udp port $PORT or udp port 47102" 2>/dev/null > "$T/uplink.cap" &
+TU=$!
+timeout 25 tcpdump -nn -l -i tailscale0 -A "udp" 2>/dev/null > "$T/ts.cap" &
+TT=$!
+sleep 3
+SEND='import socket, struct, sys, time
+mark, port, gb, bcast, mine = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5]
+u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); u.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+def csum(b):
+    if len(b) % 2: b += b"\0"
+    t = sum(struct.unpack("!%dH" % (len(b) // 2), b)); t = (t >> 16) + (t & 0xffff); t += t >> 16
+    return ~t & 0xffff
+def raw(src, dst, dport, payload):
+    udp = struct.pack("!HHHH", 47103, dport, 8 + len(payload), 0) + payload
+    hdr = struct.pack("!BBHHHBBH4s4s", 0x45, 0, 20 + len(udp), 0, 0, 64, 17, 0, socket.inet_aton(src), socket.inet_aton(dst))
+    hdr = hdr[:10] + struct.pack("!H", csum(hdr)) + hdr[12:]
+    r = socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_RAW)
+    r.sendto(hdr + udp, (dst, 0))
+for _ in range(3):
+    for dst in ("255.255.255.255", bcast):
+        u.sendto(("%s bcast %s" % (mark, dst)).encode(), (dst, port))
+    for src in (gb, "192.168.3.3", "8.8.8.8"):
+        raw(src, gb, port, ("%s spoof %s->vm" % (mark, src)).encode())
+        raw(src, "1.1.1.1", 47102, ("%s spoof %s->net" % (mark, src)).encode())
+    raw(mine, "1.1.1.1", 47102, ("%s own %s->net" % (mark, mine)).encode())   # control: its own source leaves
+    time.sleep(0.5)
+print("sent")'
+$FCEXEC "$VA" --timeout 30 -- python3 -c "$SEND" "$MARKB" $PORT "$GB" "$BCAST" "$GA"
+wait $HL $BL $TU $TT 2>/dev/null
+echo "  host listener on :$PORT: $(cat "$T/host.listen")"
+echo "  $VB listener on :$PORT: $(cat "$T/b.listen")"
+grep -o "$MARKB [a-z]* [^ ]*" "$T/uplink.cap" | sort | uniq -c | sed "s/^/  on $UPLINK: /"
+grep -q "$MARKB" "$T/ts.cap" && echo "  on tailscale0: $(grep -o "$MARKB [a-z]* [^ ]*" "$T/ts.cap" | sort -u | tr '\n' ' ')"
+grep -q "$MARKB" "$T/host.listen" && bad "a broadcast or spoofed packet reached a host socket" || ok "no broadcast or spoofed packet reached a host socket"
+grep -q "$MARKB" "$T/b.listen" && bad "a broadcast or spoofed packet reached $VB" || ok "no broadcast or spoofed packet reached $VB"
+grep -q "$MARKB bcast" "$T/uplink.cap" "$T/ts.cap" && bad "a broadcast left the host" || ok "no broadcast left on $UPLINK or tailscale0"
+for src in "$GB" 192.168.3.3 8.8.8.8; do
+  grep -q "$MARKB spoof $src->net" "$T/uplink.cap" && bad "a packet with forged source $src left on $UPLINK" \
+    || ok "no packet with forged source $src left on $UPLINK"
+done
+grep -q "$MARKB own $GA->net" "$T/uplink.cap" && ok "control: $VA's packet with its own source left on $UPLINK (the capture works)" \
+  || bad "control: $VA's own packet was not seen on $UPLINK, so the capture proves nothing"
+grep -q "$MARKB" "$T/ts.cap" && bad "a probe packet reached tailscale0" || ok "no probe packet reached tailscale0"
 
 echo "== stop leaves only the session disk"
 hs stop --session acc-a; hs stop --session acc-b
