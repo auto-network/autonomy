@@ -163,6 +163,11 @@ class Lifecycle:
     def unit_active(self, slot: Slot) -> bool:
         return self.fc.active(slot.vmid)
 
+    def running(self, session) -> bool:
+        """Whether *session*'s Firecracker unit is active."""
+        rec = self.find(session)
+        return rec is not None and self.unit_active(Slot(rec["slot"]))
+
     def leftovers(self, slot: Slot) -> list[str]:
         """Everything a stopped VM must not leave behind; empty means clean."""
         found = self.fc.leftovers(slot.spec())

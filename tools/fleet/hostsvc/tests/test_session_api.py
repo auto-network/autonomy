@@ -15,6 +15,7 @@ import pytest
 
 from tools.dashboard import microvm_launch, remote_api
 from tools.fleet.hostsvc import session_api
+from tools.fleet.hostsvc import guest_link
 from tools.fleet.hostsvc.vmlife import HostError
 from tools.network import session_grant
 from tools.network.idkit import KeyPair, Subject, issue_cert
@@ -39,6 +40,8 @@ class FakeLife:
         #: Sessions whose VM process has died (their unit not active).
         self.down: set[str] = set()
         self.stops: list[str] = []
+        self.ended: set[str] = set()      # VMs whose Firecracker has exited
+        self.log: list[str] = []
 
     def start(self, **kw):
         self.starts.append(kw)
@@ -50,9 +53,13 @@ class FakeLife:
         self.vms[kw["session"]] = rec
         return rec
 
+    def running(self, session):
+        return session in self.vms and session not in self.ended and session not in self.down
+
     def stop(self, session):
         self.stops.append(session)
         self.down.discard(session)
+        self.log.append("stop")
         if session not in self.vms:
             raise HostError("no-such-session", session)
         self.vms.pop(session)
@@ -231,6 +238,61 @@ def test_a_start_refusal_is_typed_and_leaves_no_session(keys, svc):
     assert (status, body["refusal"]) == (409, "image-unavailable")
     assert service.session(SESSION) is None
     assert _call(app, "GET", f"/api/session/{SESSION}/vm")[1]["refusal"] == session_api.NO_SUCH_SESSION
+
+
+class FakeGuests:
+    """GuestLinks as kill uses it: the guest answers shutdown (and its VM
+    ends) unless told otherwise."""
+
+    def __init__(self, life, answers=True, vm_ends=True):
+        self.life, self.answers, self.vm_ends = life, answers, vm_ends
+
+    def request(self, session, op, body, timeout=10):
+        self.life.log.append(f"{op} grace_s={body.get('grace_s')}")
+        if not self.answers:
+            raise guest_link.GuestRefused(guest_link.GUEST_TIMEOUT, f"{op} not answered")
+        if self.vm_ends:
+            self.life.ended.add(session)
+        return {"synced": True}
+
+
+@pytest.fixture
+def timed(tmp_path):
+    """A SessionService on a fake clock that sleeps advance."""
+    life, now = FakeLife(), [1000.0]
+    service = session_api.SessionService(
+        life, host_machine_pub=HOST, state_dir=str(tmp_path), capacity=capacity_for(tmp_path),
+        clock=lambda: now[0], sleep=lambda s: now.__setitem__(0, now[0] + s))
+    life.vms[SESSION] = {"session": SESSION, "vmid": "fcs-0", "golden": "g"}
+    return service, life, now
+
+
+def test_kill_asks_the_guest_to_shut_down_before_the_teardown(timed):
+    service, life, now = timed
+    status, body = service.kill(SESSION, guests=FakeGuests(life))
+    assert status == 200 and body["vm_state"] == "STOPPED"
+    assert life.log == [f"shutdown grace_s={session_api.SHUTDOWN_GRACE_S}", "stop"]
+    assert now[0] == 1000.0                       # the VM had ended: no wait
+
+
+def test_kill_forces_the_stop_when_the_guest_does_not_answer(timed):
+    service, life, now = timed
+    status, _ = service.kill(SESSION, guests=FakeGuests(life, answers=False))
+    assert status == 200 and life.log[-1] == "stop" and now[0] == 1000.0
+
+
+def test_kill_forces_the_stop_when_the_vm_outlives_the_grace_period(timed):
+    service, life, now = timed
+    status, _ = service.kill(SESSION, guests=FakeGuests(life, vm_ends=False))
+    assert status == 200 and life.log[-1] == "stop"
+    assert now[0] - 1000.0 >= session_api.SHUTDOWN_GRACE_S
+
+
+def test_kill_of_a_vm_that_is_not_running_does_not_ask_the_guest(timed):
+    service, life, _ = timed
+    life.ended.add(SESSION)
+    service.kill(SESSION, guests=FakeGuests(life))
+    assert life.log == ["stop"]
 
 
 def test_kill_stops_the_vm_keeping_the_session_disk_and_the_record(keys, svc):

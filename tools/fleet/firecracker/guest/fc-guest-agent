@@ -304,6 +304,23 @@ def _int(v, what, lo, hi):
     return v
 
 
+def _power_off():
+    """End the VM: sync again and reboot, which Firecracker treats as the end
+    of the VM (boot arg reboot=k). Only inside a guest, whose PID 1 is the
+    guest init (fc-init); anywhere else (the agent's tests) the agent exits."""
+    time.sleep(0.2)                  # let the shutdown reply leave first
+    os.sync()
+    try:
+        with open("/proc/1/cmdline", "rb") as f:
+            in_guest = b"fc-init" in f.read()
+    except OSError:
+        in_guest = False
+    if in_guest:
+        import ctypes
+        ctypes.CDLL(None, use_errno=True).reboot(0x01234567)   # LINUX_REBOOT_CMD_RESTART
+    os._exit(0)
+
+
 def _parents(path, root):
     """The directories between *root* (exclusive) and *path* (exclusive)."""
     out, d, root = [], os.path.dirname(path), os.path.normpath(root)
@@ -727,7 +744,25 @@ class Agent:
         except FileNotFoundError:
             return {"name": name, "removed": False}
 
+    # shutdown -------------------------------------------------------------
+
+    def op_shutdown(self, body):
+        """Contract V's shutdown (used by stop and kill): end the harness's
+        tmux session, give it up to *grace_s* to exit, sync the disks, and
+        power the VM off just after the reply is sent."""
+        grace = _int(body.get("grace_s", 10), "grace_s", 1, 120)
+        pane = self.tmux("display-message", "-p", "-t", TMUX_SESSION, "#{pane_pid}", check=False)
+        pid = pane.stdout.decode().strip() if pane.returncode == 0 else ""
+        self.tmux("kill-session", "-t", TMUX_SESSION, check=False)
+        deadline = time.monotonic() + grace
+        while pid.isdigit() and os.path.exists(f"/proc/{pid}") and time.monotonic() < deadline:
+            time.sleep(0.1)
+        os.sync()
+        threading.Thread(target=_power_off, daemon=True).start()
+        return {"synced": True}
+
     CONTROL_OPS = {
+        "shutdown": op_shutdown,
         "bundle.apply": op_bundle_apply,
         "harness.start": op_harness_start,
         "term.send_text": op_term_send_text,

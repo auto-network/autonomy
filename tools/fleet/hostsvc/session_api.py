@@ -54,6 +54,7 @@ from starlette.routing import Route
 
 from tools.dashboard import remote_api
 from tools.fleet.hostsvc.multipart import MultipartStream
+from tools.fleet.hostsvc.guest_link import GuestRefused
 from tools.fleet.hostsvc.vmlife import HostError
 from tools.network import session_grant
 
@@ -62,6 +63,9 @@ logger = logging.getLogger(__name__)
 STATE_DIR = "/var/lib/autonomy-hostsvc/sessions"
 #: How long a repeated operation id returns its first answer (§3.1).
 OP_TTL_S = 24 * 3600
+#: How long kill waits for the guest's shutdown (harness stopped, disks
+#: synced, VM off) before the forced stop.
+SHUTDOWN_GRACE_S = 10
 
 BAD_REQUEST = "create-malformed"
 BUNDLE_MISMATCH = "bundle-sha256-mismatch"
@@ -94,7 +98,7 @@ class SessionService:
     files under *state_dir* so a host-service restart keeps them."""
 
     def __init__(self, life, *, host_machine_pub: str, state_dir: str = STATE_DIR,
-                 capacity, golden_for=golden_for_image, clock=time.time):
+                 capacity, golden_for=golden_for_image, clock=time.time, sleep=time.sleep):
         self.life = life
         #: The capacity rule (capacity.Capacity), always: admission (§6.3).
         self.capacity = capacity
@@ -102,6 +106,7 @@ class SessionService:
         self.state_dir = state_dir
         self.golden_for = golden_for
         self.clock = clock
+        self.sleep = sleep
         self._lock = threading.Lock()
 
     # ---- records ---------------------------------------------------------
@@ -330,15 +335,23 @@ class SessionService:
             _unlink(path)
 
     # ---- kill, vm ----------------------------------------------------------
-    def kill(self, name: str, reason: str = "stopped") -> tuple[int, dict]:
+    def kill(self, name: str, reason: str = "stopped", guests=None) -> tuple[int, dict]:
         """Stop the VM, keeping its session disk. The record stays, STOPPED
         (resume needs it), and a repeated kill returns the same answer: the
         shape of the dashboard's own kill when it has stopped a session
         (``{status: "killed", id}``), with the VM's state and kept disk.
-        *reason* is what ``/vm`` reports for the stop."""
+        *reason* is what ``/vm`` reports for the stop.
+
+        The guest is asked to shut down first (Contract V's shutdown: the
+        harness stopped, the disks synced), through *guests*
+        (``guest_link.GuestLinks``); the teardown follows once Firecracker
+        has exited, or at once when the guest does not answer or the grace
+        period passes (the forced stop)."""
         record = self.session(name)
         if record is not None and record.get("stopped"):
             return 200, record["stopped"]
+        if guests is not None and self.life.running(name):
+            self._shutdown_guest(name, guests)
         try:
             out = self.life.stop(name)
         except HostError as exc:
@@ -353,6 +366,23 @@ class SessionService:
             self.save_session(name, {**record, "bundle": None, "stopped": answer,
                                      "stopped_reason": reason})
         return 200, answer
+
+    def _shutdown_guest(self, name: str, guests) -> bool:
+        """Ask the guest to shut down and wait for its VM to end; False when
+        it did not answer or did not end within SHUTDOWN_GRACE_S."""
+        try:
+            guests.request(name, "shutdown", {"grace_s": SHUTDOWN_GRACE_S}, timeout=SHUTDOWN_GRACE_S + 5)
+        except (GuestRefused, OSError) as exc:
+            logger.info("hostsvc kill %s: guest did not shut down (%s); forced stop", name, exc)
+            return False
+        deadline = self.clock() + SHUTDOWN_GRACE_S
+        while self.life.running(name):
+            if self.clock() >= deadline:
+                logger.info("hostsvc kill %s: VM still running %ss after shutdown; forced stop",
+                            name, SHUTDOWN_GRACE_S)
+                return False
+            self.sleep(0.2)
+        return True
 
     def vm(self, name: str, control=None, silent_since: float | None = None) -> dict:
         """``{vm_state, reason, boot_id, guest_pub, setup}`` (contract S):
@@ -647,7 +677,7 @@ def make_app(service: SessionService, guests=None, hub=None, relay=None,
         record, refused = await asyncio.to_thread(service.authorize, name, _caller(request))
         if refused is not None:
             return refused
-        status, body = await asyncio.to_thread(service.kill, name)
+        status, body = await asyncio.to_thread(service.kill, name, guests=guests)
         if status == 200:
             # A stop that failed leaves a VM that may still run: its watch
             # and relay stay.

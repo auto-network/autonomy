@@ -768,6 +768,25 @@ def test_the_clone_is_owned_as_the_bundles_files_are(guest, clone):
     assert owners == {1234} and mount.stat().st_uid == 1234
 
 
+# ── shutdown (auto-2uxol.3) ─────────────────────────────────────────────────
+
+def test_shutdown_stops_the_harness_syncs_and_ends_the_agent(guest):
+    start_cat(guest)
+    r = guest.call("shutdown", {"grace_s": 2})
+    assert r["ok"] and r["result"] == {"synced": True}, r
+    guest.proc.wait(timeout=5)                   # outside a VM the agent exits instead of rebooting
+    assert guest.proc.returncode == 0
+    tmux = subprocess.run(["tmux", "-S", str(guest.tmp / "tmux" / "tmux.sock"), "has-session", "-t", "main"],
+                          capture_output=True)
+    assert tmux.returncode != 0                  # the harness's session is gone
+
+
+def test_shutdown_grace_is_bounded(guest):
+    for bad in (0, 121, "5", True):
+        assert guest.call("shutdown", {"grace_s": bad})["refusal"] == "bad-request"
+    assert guest.proc.poll() is None
+
+
 # ── the session user (auto-2uxol.2) ───────────────────────────────────────
 
 def _recorded_user():
