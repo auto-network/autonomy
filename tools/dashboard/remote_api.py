@@ -352,8 +352,12 @@ async def call(target: tuple[str, object], method: str, path: str, *, query: str
     # A body that streams in (a launch bundle): the far side cannot answer
     # before it has it, so *timeout* is not a bound on the whole call
     # (auto-cmenl). The layers below wait without one, and this call
-    # enforces: *timeout* until the body is first pulled and again after its
-    # last piece, and BODY_STALL_S for each piece while it is being pulled.
+    # enforces *timeout* until the body is first pulled and BODY_STALL_S for
+    # each piece while it is being pulled. After its last piece it sets no
+    # deadline of its own (auto-rmwim): that moment is when the body reached
+    # this machine's connector, which buffers it, not when the far side had
+    # it. The far side bounds its own work and each piece's arrival with
+    # typed replies (_StreamedResponse), and a lost connection is reply-lost.
     progress = _BodyProgress(body)
     task = asyncio.ensure_future(send(where, "api", payload, timeout=math.inf,
                                       request_body=progress.chunks()))
@@ -397,16 +401,16 @@ class _BodyProgress:
                             f"the request body stopped: no piece taken for {BODY_STALL_S:.0f}s "
                             f"({self.sent} bytes sent in {now - self.began:.1f}s)",
                             at="local"), None
+                elif self.done_at is not None:
+                    # Handed off whole: the far side's replies bound it now.
+                    return await task
                 else:
-                    anchor = self.done_at if self.done_at is not None else self.began
-                    left = timeout - (now - anchor)
+                    left = timeout - (now - self.began)
                     if left <= 0:
                         task.cancel()
                         return scc.refusal(
-                            REPLY_TIMEOUT,
-                            f"no reply within {timeout:.0f}s "
-                            + ("of the body's end" if self.done_at is not None
-                               else "before the body was taken"), at="local"), None
+                            REPLY_TIMEOUT, f"no reply within {timeout:.0f}s before the body "
+                            "was taken", at="local"), None
                 self._changed.clear()
                 changed = asyncio.ensure_future(self._changed.wait())
                 try:

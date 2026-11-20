@@ -532,3 +532,38 @@ def test_a_call_whose_body_keeps_being_taken_waits_and_one_whose_body_stops_is_r
                                                timeout=0.3))
     assert (record["refusal"], record["at"], rest) == (remote_api.BODY_STALLED, "local", None)
     assert f"{2 * PIECE} bytes sent" in record["detail"]
+
+
+def test_a_body_buffered_at_once_and_delivered_slowly_is_waited_for_until_the_far_side_answers(
+        monkeypatch):
+    """auto-rmwim, the shape that broke live (relaunch #2): this machine's
+    connector takes the whole body at once into an unbounded buffer, the
+    relay delivers it at ~1.7 MiB/s, and the host answers only after delivery
+    (143 MiB took 86.5 s; Home gave up 35 s after its own handoff). Scaled
+    1:100 (timeouts 0.3 s): handed off at once, delivered over 0.8 s, then
+    answered. call() waits for the answer and is not refused reply-timeout."""
+    from tools.dashboard import member_message_client
+
+    monkeypatch.setattr(remote_api, "DISPATCH_TIMEOUT_S", 0.3)
+    monkeypatch.setattr(remote_api, "BODY_STALL_S", 0.3)
+    total = 32 * PIECE                         # 2 MiB, delivered over 0.8 s:
+    rate = total / 0.8                         # the live 1.7 MiB/s x 86 s, scaled down
+
+    async def connector(target, op, payload, *, timeout, request_body=None):
+        buffered = [piece async for piece in request_body]   # unbounded, at once
+        delivered = 0
+        for piece in buffered:                               # the relay's pace
+            await asyncio.sleep(len(piece) / rate)
+            delivered += len(piece)
+        return {"v": 1, "ok": True, "result": {"status": 202, "delivered": delivered}}, None
+
+    monkeypatch.setattr(member_message_client, "request_streamed", connector)
+
+    async def body():
+        for _ in range(total // PIECE):
+            yield b"x" * PIECE
+
+    target = (remote_api.ORG, {"org": "o", "persona_pub": "p", "machine_pub": "m"})
+    record, _rest = asyncio.run(remote_api.call(target, "POST", "/api/x", body=body(),
+                                                timeout=0.3))
+    assert record.get("ok") and record["result"]["delivered"] == total, record

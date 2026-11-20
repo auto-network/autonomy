@@ -286,3 +286,40 @@ def test_the_body_of_a_request_the_stream_refuses_is_dropped_not_held(monkeypatc
         assert rest._items.qsize() == 0
 
     asyncio.run(scenario())
+
+
+def test_a_caller_that_gives_up_cancels_its_request_at_the_connector(monkeypatch):
+    """auto-rmwim: call() gave up on a create and cancelled its wait, but the
+    request behind it (the bundle's upload) ran on at the connector with
+    nobody waiting for it. Cancelling the waiter cancels the reply."""
+    import contextlib
+
+    cancelled = []
+
+    class Reply:
+        async def next(self, timeout):
+            await asyncio.Event().wait()           # the far side has not answered
+
+        async def cancel(self):
+            cancelled.append(True)
+
+    class Stream:
+        async def stream(self, record, body=None):
+            return Reply()
+
+    class Link:
+        async def ensure(self):
+            return Stream()
+
+    monkeypatch.setattr(connector_link, "_link", lambda scope: Link())
+
+    async def give_up():
+        task = asyncio.ensure_future(connector_link.stream("o", "op", {}, timeout=60))
+        for _ in range(3):                         # let it reach reply.next
+            await asyncio.sleep(0)
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+
+    asyncio.run(give_up())
+    assert cancelled == [True]

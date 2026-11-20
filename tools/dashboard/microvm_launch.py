@@ -49,6 +49,14 @@ SCRATCH_GIB = 64
 #: Refusals after which the far side may have acted and only the reply was
 #: lost: asked once more with the same operation id and grant.
 LOST_REPLY = ("reply-timeout", "handshake-timeout", "reply-lost")
+#: The lost replies after which a create is sent again: the pair never
+#: opened (handshake-timeout), or the connection carrying it was lost
+#: (reply-lost), so the first request is not still running. A reply-timeout
+#: is not one of them: its request may still be uploading (auto-rmwim).
+NOT_DELIVERED = ("handshake-timeout", "reply-lost")
+#: The host's answer to a bodiless repeat for an operation it never had
+#: (tools/fleet/hostsvc/session_api.OPERATION_UNKNOWN).
+OPERATION_UNKNOWN = "operation-unknown"
 
 NOT_SERVING = "org-not-serving"
 SIGNIN_UNAVAILABLE = "signin-unavailable"
@@ -195,6 +203,14 @@ def multipart(launch_doc: dict, bundle, boundary: str | None = None):
             'Content-Disposition: form-data; name="launch"\r\n'
             "Content-Type: application/json\r\n\r\n").encode()
     head += json.dumps(launch_doc).encode() + b"\r\n"
+    if bundle is None:
+        # A repeat asks by operation only (auto-rmwim): the launch part, no bundle.
+        only = head + f"--{boundary}--\r\n".encode()
+
+        async def launch_only():
+            yield only
+
+        return f"multipart/form-data; boundary={boundary}", launch_only
     head += (f"--{boundary}\r\n"
              'Content-Disposition: form-data; name="bundle"; filename="launch-bundle.tar"\r\n'
              "Content-Type: application/x-tar\r\n\r\n").encode()
@@ -395,9 +411,17 @@ async def launch_on_host(request, launch: dict, host: dict, size: dict):
         target = (remote_api.ORG, {k: host[k] for k in ("org", "persona_pub", "machine_pub")})
         started = time.monotonic()
         status, data, record = await _create(target, body, bundle)
-        if status is None and record.get("refusal") in LOST_REPLY:
-            # Same operation id, same grant: the host returns the VM it started.
-            status, data, record = await _create(target, body, bundle)
+        if status is None and record.get("refusal") in NOT_DELIVERED:
+            # Asked again once, and only when the first request provably is
+            # not running on (a reply-timeout's may still be uploading). Asked
+            # by operation, with no bundle (auto-rmwim): the host answers what
+            # it remembers for (grant, operation), or the in-flight upload's
+            # answer when it waits on one. Only when it never had the
+            # operation is the bundle sent again, once.
+            status, data, record = await _create(target, {**body, "repeat": True}, None)
+            if status == 409 and isinstance(data, dict) \
+                    and data.get("refusal") == OPERATION_UNKNOWN:
+                status, data, record = await _create(target, body, bundle)
         logger.info("microvm launch %s on %s: %s in %.1fs", name, host_machine_pub[:12],
                     status if status is not None else record.get("refusal"),
                     time.monotonic() - started)

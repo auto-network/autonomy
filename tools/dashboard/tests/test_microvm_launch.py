@@ -140,7 +140,8 @@ def _parts(content_type: str, raw: bytes):
         request = Request({"type": "http", "method": "POST", "path": "/api/session/create",
                            "headers": [(b"content-type", content_type.encode())]}, receive)
         form = await server._parse_form_data(request)
-        return json.loads(form["launch"]), await form["bundle"].read()
+        bundle = form.get("bundle")              # a repeat carries none
+        return json.loads(form["launch"]), (await bundle.read() if bundle is not None else None)
 
     out = {}
     # Called from inside the test's event loop (the stubbed call): parse on
@@ -200,16 +201,43 @@ def test_a_launch_sends_a_grant_for_that_host_and_records_the_placement(env):
                                    "selection": {"account_id": "acct-1", "method": "test"}}
 
 
-def test_a_lost_reply_is_asked_again_with_the_same_grant_and_operation(env):
+def test_a_lost_reply_is_asked_again_by_operation_with_no_bundle(env):
+    """auto-rmwim: after a lost connection (the first request provably not
+    running on) the create is asked again with the same grant and operation,
+    launch.repeat set and NO bundle: the host answers what it remembers, or
+    the in-flight upload's answer. The bundle is never streamed twice here."""
     env.replies += [(None, None, {"ok": False, "refusal": "reply-lost"}),
                     (202, {"session": SESSION}, {"ok": True})]
     assert _launch()[0] == 202
     first, second = env.calls
-    assert first["body"] == second["body"]
-    # The streamed bundle is read from its start for the second call too.
-    assert first["bundle"] == second["bundle"] == b"bundle-for-" + SESSION.encode()
+    assert second["body"] == {**first["body"], "repeat": True}
+    assert first["bundle"] == b"bundle-for-" + SESSION.encode() and not second["bundle"]
     grant_id = first["body"]["grant"]["grant_id"]
     assert env.db.get_session_by_grant(grant_id)["tmux_name"] == SESSION
+
+
+def test_an_operation_the_host_never_had_is_sent_whole_once(env):
+    """The repeat's 409 operation-unknown means the first create never reached
+    the host: only then is the bundle sent again, once."""
+    env.replies += [(None, None, {"ok": False, "refusal": "handshake-timeout"}),
+                    (409, {"refusal": "operation-unknown"}, {"ok": True}),
+                    (202, {"session": SESSION}, {"ok": True})]
+    assert _launch()[0] == 202
+    first, repeat, again = env.calls
+    assert repeat["body"].get("repeat") is True and not repeat["bundle"]
+    assert again["body"] == first["body"] and again["bundle"] == first["bundle"]
+
+
+def test_a_reply_timeout_is_not_asked_again(env):
+    """auto-rmwim (relaunch #2, 2026-11-20 19:09:33Z): a create whose reply
+    timed out may still be uploading its bundle to the host; sending it again
+    streamed a second copy that interleaved with the first there. A
+    reply-timeout is the launch's answer, never asked again."""
+    env.replies += [(None, None, {"ok": False, "refusal": "reply-timeout"}),
+                    (202, {"session": SESSION}, {"ok": True})]
+    status, _data, record = _launch()
+    assert (status, record["refusal"]) == (None, "reply-timeout")
+    assert len(env.calls) == 1
 
 
 def test_a_capability_secret_file_refuses_the_launch_by_name(env):

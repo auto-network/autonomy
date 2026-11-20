@@ -176,7 +176,13 @@ async def stream(scope: str, op: str, args: dict, *, timeout: float, request_bod
     stream_ = await _link(scope).ensure()
     reply = await stream_.stream(json.dumps({"op": op, "args": args}).encode("utf-8"),
                                  request_body)
-    first, end = await reply.next(timeout)
+    try:
+        first, end = await reply.next(timeout)
+    except asyncio.CancelledError:
+        # The caller gave up (auto-rmwim): stop the request at the connector
+        # too, or it runs on (a create's upload) with nobody waiting for it.
+        await reply.cancel()
+        raise
     try:
         record = json.loads(first)
     except ValueError as exc:
