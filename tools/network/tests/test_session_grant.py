@@ -120,3 +120,22 @@ def test_the_session_rule_is_the_dashboards_tmux_name_rule():
 @pytest.mark.parametrize("junk", [None, "grant", [], {"v": 1}])
 def test_junk_is_refused(junk):
     assert _refusal(junk) == sg.GRANT_INVALID
+
+
+def test_a_lapsed_certificate_stops_a_start_but_not_a_running_session(keys):
+    """§3.4 (S4): with check_expiry False the grant's and its certificate's
+    dates are not checked; its signatures, organization and scope still
+    are."""
+    persona, serving = keys
+    grant = _grant(keys)
+    later = int(time.time()) + 30 * 86_400            # past the 7-day certificate
+    assert sg.verify(grant, host_machine_pub=HOST, check_expiry=False, now=later) is grant
+    assert _refusal(grant, now=later) == sg.GRANT_INVALID
+    tampered = copy.deepcopy(grant)
+    tampered["workspace"] = "other"
+    assert _refusal(tampered, check_expiry=False, now=later) == sg.GRANT_INVALID
+    other_org = _grant(keys, cert=_cert(persona, serving, org=OTHER_ORG))
+    other_org["org"] = ORG
+    assert _refusal(other_org, check_expiry=False) == sg.GRANT_INVALID
+    narrow = _grant(keys, cert=_cert(persona, serving, scope=("fleet:other",)))
+    assert _refusal(narrow, check_expiry=False) == sg.GRANT_INVALID

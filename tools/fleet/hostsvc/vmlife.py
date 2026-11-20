@@ -291,6 +291,22 @@ class Lifecycle:
         except FileNotFoundError:
             pass
 
+    def exit_detail(self, session) -> str:
+        """Why *session*'s VM is no longer running, for §7's "VM process
+        dies" row: its unit's exit status and result, and the last lines
+        of its journal (Firecracker's serial console is its stdout)."""
+        rec = self.find(session)
+        if rec is None:
+            return "no VM record"
+        unit = rec["unit"]
+        shown = self.run(HOST + ["systemctl", "show", "-p", "ExecMainStatus", "-p", "Result",
+                                 unit], check=False).stdout or ""
+        props = dict(line.split("=", 1) for line in shown.splitlines() if "=" in line)
+        tail = self.run(HOST + ["journalctl", "-u", unit, "-n", "20", "--no-pager", "-o", "cat"],
+                        check=False).stdout or ""
+        return (f"exit status {props.get('ExecMainStatus', '?')} ({props.get('Result', '?')})"
+                + (f"; console: {tail.strip()[-800:]}" if tail.strip() else ""))
+
     # ---- inventory -----------------------------------------------------------
     def status(self) -> list[dict]:
         out = []

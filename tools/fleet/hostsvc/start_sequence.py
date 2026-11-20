@@ -1,22 +1,30 @@
 """The session's start sequence, driven by the host service on the guest's
-hello (design graph://11b8d0f1-4b0 v13 §10.3 "Start sequence"; bead
+hello (design graph://11b8d0f1-4b0 v19 §10.3 "Start sequence"; bead
 auto-is2mz, C1's host side):
 
 1. ``files.put`` the launch bundle the create carried to
    ``/workspace/output/.uploads/launch-bundle.tar``;
 2. ``bundle.apply {path, sha256}``: the guest checks the hash and untars it;
-3. ``setup.run`` with ``launch.json``'s setup (when it names one), and
-   its ``setup.exited``: the harness starts only when setup exits 0 (§5.2);
-4. ``harness.start`` with ``launch.json``'s harness;
+3. ``setup.run`` with ``launch.json``'s setup (when it names one) and
+   ``harness.start`` with its harness, sent together: the harness does not
+   wait for setup (R-BGSTART, §5.2), as a container's entrypoint
+   backgrounds its setup and execs the harness at once;
 both in ``launch.json``'s ``working_dir`` (``cwd``, note v14).
 
 Nothing waits for secrets: Home delivers them on guest.ready in parallel, and
 the harness argv's prefix waits for its /run/secrets files exactly as in a
-container. Progress is the guest's own events (setup.exited,
-harness.started). A step that fails is kept in the session's record (so
-``GET /api/session/{s}/vm`` reports FAILED and why, which Home's reconcile
-reads) and reported as ``vm.state FAILED``, with its phase and reason. The sequence runs once per boot: a control connection
-that reconnects to the same boot (same boot_id) does not start it again.
+container. A setup that exits non-zero does not fail the session: its
+``setup.exited`` reaches Home, which records it as a container's setup
+failure is recorded (§7). Progress is the guest's own events. A step that
+fails is kept in the session's record (so ``GET /api/session/{s}/vm``
+reports FAILED and why, which Home's reconcile reads) and reported as
+``vm.state FAILED``, with its phase and reason.
+
+The sequence runs once per boot (P10). Each step is marked in the session's
+record with the boot it ran for, so a host service restarted part-way
+through resumes after the last step it marked; a step the guest already did
+(``setup-running``, ``harness-running``, or a ``harness.started`` the
+guest replayed after its hello) is not done again.
 """
 
 from __future__ import annotations
@@ -26,7 +34,6 @@ import json
 import logging
 import tarfile
 import threading
-import time
 
 from tools.fleet.hostsvc.guest_link import GuestRefused
 
@@ -37,16 +44,6 @@ LAUNCH_JSON = ".autonomy/launch.json"
 #: Raw bytes per files.put record (the guest's own CHUNK: 64 KiB encoded).
 PUT_CHUNK = 48 * 1024
 APPLY_TIMEOUT_S = 300.0
-#: How often the wait for setup.exited looks again.
-SETUP_POLL_S = 0.2
-
-
-class StepFailed(Exception):
-    """A step of the sequence failed: *phase* (§5.2) and a typed reason."""
-
-    def __init__(self, phase: str, code: str, detail: str):
-        super().__init__(f"{code}: {detail}" if detail else code)
-        self.phase, self.code, self.detail = phase, code, detail
 
 
 def launch_doc(bundle_path: str) -> dict:
@@ -84,16 +81,11 @@ class StartSequence:
             self.running.add(session)
         try:
             record = self.service.session(session)
-            if record is None or (boot_id and record.get("started_boot_id") == boot_id):
+            if record is None or record.get("stopped") \
+                    or (boot_id and record.get("started_boot_id") == boot_id):
                 return
-            self._steps(session, record)
-            record = self.service.session(session)
-            if record is not None:
-                record["started_boot_id"] = boot_id
-                record.pop("failed", None)
-                self.service.save_session(session, record)
-        except StepFailed as exc:
-            self._failed(session, boot_id, exc.phase, str(exc))
+            self._steps(session, boot_id)
+            self._mark(session, "started_boot_id", boot_id, clear_failed=True)
         except (GuestRefused, OSError, ValueError, tarfile.TarError) as exc:
             code = getattr(exc, "code", None) or "start-sequence-failed"
             self._failed(session, boot_id, self.phase.get(session, "preparing"),
@@ -101,6 +93,14 @@ class StartSequence:
         finally:
             with self.lock:
                 self.running.discard(session)
+
+    def _mark(self, session: str, key: str, boot_id, *, clear_failed: bool = False) -> None:
+        record = self.service.session(session)
+        if record is not None:
+            record[key] = boot_id
+            if clear_failed:
+                record.pop("failed", None)
+            self.service.save_session(session, record)
 
     def _failed(self, session: str, boot_id, phase: str, reason: str) -> None:
         """FAILED, kept in the session's record so /vm reports it (Home's
@@ -115,9 +115,45 @@ class StartSequence:
             self.hub.vm_state(session, "FAILED", reason=f"{phase}: {reason}"[:300],
                               boot_id=boot_id)
 
-    def _steps(self, session: str, record: dict) -> None:
+    def _done(self, session: str, key: str, boot_id) -> bool:
+        """Whether *key*'s step already ran for this boot (its mark)."""
+        return bool(boot_id) and (self.service.session(session) or {}).get(key) == boot_id
+
+    def _steps(self, session: str, boot_id) -> None:
         self.phase[session] = "preparing"
+        record = self.service.session(session)
         doc = launch_doc(record["bundle"])
+        if not self._done(session, "applied_boot_id", boot_id):
+            self._put_and_apply(session, record)
+            self._mark(session, "applied_boot_id", boot_id)
+        # Both run in launch.json's working_dir (note v14 §10.3), as the
+        # container's -w puts them; the harness does not wait for setup.
+        cwd = {"cwd": doc["working_dir"]} if doc.get("working_dir") else {}
+        setup = doc.get("setup") or {}
+        if setup.get("argv") and not self._done(session, "setup_boot_id", boot_id):
+            self.phase[session] = "setup_running"
+            self._once(session, "setup.run", "setup-running",
+                       {"argv": setup["argv"], "env": setup.get("env") or {}, **cwd})
+            self._mark(session, "setup_boot_id", boot_id)
+        self.phase[session] = "harness_starting"
+        control = self.guests.peek(session)
+        if control is not None and "harness.started" in control.events:
+            return          # replayed after the hello: it started this boot
+        harness = doc.get("harness") or {}
+        self._once(session, "harness.start", "harness-running",
+                   {"argv": harness.get("argv") or [], "env": harness.get("env") or {}, **cwd})
+        logger.info("hostsvc start %s: bundle applied, setup %s, harness started",
+                    session, "started" if setup.get("argv") else "none")
+
+    def _once(self, session: str, op: str, already: str, body: dict) -> None:
+        """*op*, where the guest's *already* refusal means it is done."""
+        try:
+            self.guests.request(session, op, body)
+        except GuestRefused as exc:
+            if exc.code != already:
+                raise
+
+    def _put_and_apply(self, session: str, record: dict) -> None:
         stream = self.guests.stream(session, "files.put",
                                     {"path": self.guest_bundle, "mode": 0o600})
         try:
@@ -134,33 +170,3 @@ class StartSequence:
         self.guests.request(session, "bundle.apply",
                             {"path": self.guest_bundle, "sha256": record["bundle_sha256"]},
                             timeout=APPLY_TIMEOUT_S)
-        # Both run in launch.json's working_dir (note v14 §10.3), as the
-        # container's -w puts them.
-        cwd = {"cwd": doc["working_dir"]} if doc.get("working_dir") else {}
-        setup = doc.get("setup") or {}
-        if setup.get("argv"):
-            # The harness starts only after setup exits 0 (§5.2); a non-zero
-            # exit fails the launch at setup_running with the log tail (§7).
-            self.phase[session] = "setup_running"
-            control = self.guests.control(session)
-            seen = control.order.get("setup.exited", 0)
-            self.guests.request(session, "setup.run",
-                                {"argv": setup["argv"], "env": setup.get("env") or {}, **cwd})
-            while control.order.get("setup.exited", 0) <= seen:
-                if control.closed.is_set():
-                    raise GuestRefused("guest-unreachable", "the guest went away during setup")
-                time.sleep(SETUP_POLL_S)
-            exited = control.events["setup.exited"]
-            if exited.get("code") != 0:
-                tail = exited.get("log_tail") or ""
-                raise StepFailed("setup_running", "setup-failed",
-                                 f"setup exited {exited.get('code')}"
-                                 + (f": {tail[-1000:]}" if tail else ""))
-        self.phase[session] = "harness_starting"
-        harness = doc.get("harness") or {}
-        self.guests.request(session, "harness.start",
-                            {"argv": harness.get("argv") or [], "env": harness.get("env") or {},
-                             **cwd})
-        logger.info("hostsvc start %s: bundle applied, setup %s, harness started",
-                    session, "run" if setup.get("argv") else "none")
-

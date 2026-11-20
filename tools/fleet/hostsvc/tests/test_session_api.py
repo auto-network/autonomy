@@ -36,6 +36,9 @@ class FakeLife:
         self.vms: dict[str, dict] = {}
         self.starts: list[dict] = []
         self.fail: HostError | None = None
+        #: Sessions whose VM process has died (their unit not active).
+        self.down: set[str] = set()
+        self.stops: list[str] = []
 
     def start(self, **kw):
         self.starts.append(kw)
@@ -48,13 +51,18 @@ class FakeLife:
         return rec
 
     def stop(self, session):
+        self.stops.append(session)
+        self.down.discard(session)
         if session not in self.vms:
             raise HostError("no-such-session", session)
         self.vms.pop(session)
         return {"session": session, "stopped": True, "kept": f"disk/{DISK['session_disk_id']}"}
 
     def status(self):
-        return [{**v, "running": True} for v in self.vms.values()]
+        return [{**v, "running": v["session"] not in self.down} for v in self.vms.values()]
+
+    def exit_detail(self, session):
+        return "exit status 137 (signal); console: Kernel panic"
 
 
 class FakeMeasures:
@@ -161,18 +169,21 @@ def test_a_valid_grant_starts_the_vm_and_its_state_is_reported(keys, svc):
     with open(service.session(SESSION)["bundle"], "rb") as f:
         assert f.read() == BUNDLE
     assert _call(app, "GET", f"/api/session/{SESSION}/vm") == (
-        200, {"vm_state": "BOOTING", "reason": None, "boot_id": None, "setup": None})
+        200, {"vm_state": "BOOTING", "reason": None, "boot_id": None, "guest_pub": None,
+              "setup": None})
 
 
 def test_a_repeated_operation_returns_the_same_vm(keys, svc):
     _service, life, app = svc
     launch = _launch(_grant(keys))
     first = _create(app, launch)
-    assert _create(app, launch) == first
+    assert "repeated" not in first[1]
+    # The dashboard's own create marks a repeat "repeated" (server.py).
+    assert _create(app, launch) == (first[0], {**first[1], "repeated": True})
     assert len(life.starts) == 1   # answered from the operation record
     # Another operation id under the same grant: the VM that grant started.
     status, body = _create(app, {**launch, "operation_id": "1f" * 16})
-    assert (status, body["vmid"], body["already_running"]) == (202, first[1]["vmid"], True)
+    assert (status, body["vmid"], body["repeated"]) == (202, first[1]["vmid"], True)
     assert len(life.vms) == 1
 
 
@@ -210,6 +221,7 @@ def test_a_bundle_that_is_not_the_one_named_is_refused(keys, svc):
     status, body = _create(app, _launch(_grant(keys)), bundle=b"other")
     assert (status, body["refusal"]) == (400, session_api.BUNDLE_MISMATCH)
     assert life.starts == []
+    assert _service.session(SESSION) is None      # its allocation went with it
 
 
 def test_a_start_refusal_is_typed_and_leaves_no_session(keys, svc):
@@ -226,13 +238,16 @@ def test_kill_stops_the_vm_keeping_the_session_disk_and_the_record(keys, svc):
     _create(app, _launch(_grant(keys)))
     first = _call(app, "POST", f"/api/terminal/{SESSION}/kill")
     status, body = first
-    assert (status, body["vm_state"], body["kept"]) == (200, "STOPPED", f"disk/{DISK['session_disk_id']}")
+    # The dashboard's own kill's shape when it has stopped a session.
+    assert (status, body["status"], body["id"]) == (200, "killed", SESSION)
+    assert (body["vm_state"], body["kept"]) == ("STOPPED", f"disk/{DISK['session_disk_id']}")
     assert life.vms == {}
     # The record stays, STOPPED (the session disk is kept for resume), and a
     # repeated kill returns the same answer: kill is idempotent.
     assert service.session(SESSION)["stopped"] == body
     assert _call(app, "POST", f"/api/terminal/{SESSION}/kill") == first
-    assert _call(app, "GET", f"/api/session/{SESSION}/vm")[1]["vm_state"] == "STOPPED"
+    vm = _call(app, "GET", f"/api/session/{SESSION}/vm")[1]
+    assert (vm["vm_state"], vm["reason"]) == ("STOPPED", "stopped")
 
 
 def test_every_later_request_is_checked_against_the_sessions_grant(keys, svc):
@@ -359,3 +374,153 @@ def test_a_create_body_out_of_order_or_unfinished_is_refused():
     assert not body.finished and body.launch is None
     with pytest.raises(ValueError):
         session_api.CreateBody("application/json")
+
+
+# ---- review items of 2026-11-20 (auto-is2mz) --------------------------------
+
+def _pieces_paused(launch, bundle=BUNDLE):
+    """The create's multipart body in two halves: the launch part (and the
+    bundle part's headers), then the bundle's bytes and the end."""
+    content_type, pieces = microvm_launch.multipart(launch, bundle)
+
+    async def collect():
+        return b"".join([p async for p in pieces()])
+
+    raw = asyncio.run(collect())
+    # After the bundle part's headers: the launch part is then complete.
+    cut = raw.index(b"\r\n\r\n", raw.index(b'name="bundle"')) + 4
+    return content_type, raw[:cut], raw[cut:]
+
+
+def test_the_session_is_allocated_from_the_grant_before_the_bundle_arrives(keys, svc):
+    """I9 (§5.1, §10.1): a reconcile during the upload finds the session
+    ALLOCATED, not no-such-session; an upload that never completes leaves
+    nothing behind."""
+    service, life, app = svc
+    content_type, first, rest = _pieces_paused(_launch(_grant(keys)))
+    payload = {"method": "POST", "path": "/api/session/create", "query": "",
+               "headers": {"content-type": content_type}}
+    caller = remote_api.RemoteCaller(remote_api.FLEET, machine_pub=HOME)
+
+    async def vm():
+        reply = await remote_api.dispatch(app, {"method": "GET", "query": "", "headers": {},
+                                                "path": f"/api/session/{SESSION}/vm"}, caller)
+        messages = [m async for m in reply]
+        return (json.loads(messages[0])["result"]["status"],
+                json.loads(b"".join(messages[1:])))
+
+    async def run(complete):
+        seen = {}
+
+        async def body():
+            yield first
+            for _ in range(200):
+                if service.session(SESSION) is not None:
+                    break
+                await asyncio.sleep(0.01)
+            seen["during"] = await vm()
+            if complete:
+                yield rest
+
+        reply = await remote_api.dispatch(app, payload, caller, body())
+        messages = [m async for m in reply]
+        return seen, json.loads(messages[0])["result"]["status"]
+
+    seen, status = asyncio.run(run(False))
+    assert seen["during"] == (200, {"vm_state": "ALLOCATED", "reason": None, "boot_id": None,
+                                    "guest_pub": None, "setup": None})
+    assert status == 400 and life.starts == []
+    assert service.session(SESSION) is None
+    assert _call(app, "GET", f"/api/session/{SESSION}/vm")[0] == 404
+    seen, status = asyncio.run(run(True))
+    assert seen["during"][1]["vm_state"] == "ALLOCATED" and status == 202
+    assert _call(app, "GET", f"/api/session/{SESSION}/vm")[1]["vm_state"] == "BOOTING"
+
+
+def test_admission_runs_on_a_create_after_a_kill(keys, tmp_path):
+    """L8 (§10.2): a create under the same grant after a kill is a new VM,
+    admitted by the capacity rule like any other."""
+    measures = FakeMeasures()
+    service = session_api.SessionService(FakeLife(), host_machine_pub=HOST,
+                                         state_dir=str(tmp_path),
+                                         capacity=capacity_for(tmp_path, measures))
+    app = session_api.make_app(service)
+    launch = _launch(_grant(keys))
+    assert _create(app, launch)[0] == 202
+    assert _call(app, "POST", f"/api/terminal/{SESSION}/kill")[0] == 200
+    measures.mem = 1024                          # no room now
+    status, body = _create(app, {**launch, "operation_id": "2f" * 16})
+    assert (status, body["refusal"]) == (409, "host-at-capacity")
+    # The capacity refusal carries the measured values once (contract H).
+    assert "measured" not in (body.get("measured") or {})
+
+
+def test_a_killed_sessions_record_does_not_hold_its_name_against_a_new_grant(keys, svc):
+    """L8: the kept record is for resume (milestone 2); a new grant for the
+    name creates a new session."""
+    service, life, app = svc
+    assert _create(app, _launch(_grant(keys)))[0] == 202
+    assert _call(app, "POST", f"/api/terminal/{SESSION}/kill")[0] == 200
+    again = _grant(keys)
+    status, body = _create(app, _launch(again, op="3f" * 16))
+    assert (status, body["session"]) == (202, SESSION)
+    assert service.session(SESSION)["grant"]["grant_id"] == again["grant_id"]
+    assert _call(app, "GET", f"/api/session/{SESSION}/vm")[1]["vm_state"] == "BOOTING"
+
+
+def test_a_name_the_grant_accepts_is_one_the_host_can_kill(keys, svc):
+    """The host's session-name rule is the grant's (session_grant.SESSION_RE):
+    a name one accepts the other does not refuse."""
+    service, life, app = svc
+    name = "Auto_1106.230000-x"
+    assert session_grant.SESSION_RE.match(name)
+    grant = _grant(keys, session=name)
+    assert _create(app, _launch(grant))[0] == 202
+    status, body = _call(app, "POST", f"/api/terminal/{name}/kill")
+    assert (status, body["status"]) == (200, "killed") and life.vms == {}
+
+
+def test_a_repeated_create_opens_the_watch_the_first_handler_never_reached(keys, tmp_path):
+    """L9 (P9): the first create's handler died after the VM started (its
+    reply lost) and before it watched the guest; the retry, answered from
+    the operation record, watches it."""
+    class Guests:
+        def __init__(self):
+            self.watched = []
+
+        def watch(self, name):
+            self.watched.append(name)
+
+    service = session_api.SessionService(FakeLife(), host_machine_pub=HOST,
+                                         state_dir=str(tmp_path), capacity=capacity_for(tmp_path))
+    guests = Guests()
+    app = session_api.make_app(service)
+    app_watched = session_api.make_app(service, guests)
+    launch = _launch(_grant(keys))
+    assert _create(app, launch)[0] == 202            # no guests: nothing watched
+    assert guests.watched == []
+    status, body = _create(app_watched, launch)
+    assert (status, body["repeated"]) == (202, True)
+    assert guests.watched == [SESSION]
+
+
+def test_a_running_session_outlives_its_persona_certificate(svc, monkeypatch):
+    """S4 (§3.4): the certificate's dates stop a start, not a running VM:
+    kill and /vm still answer after the certificate lapses."""
+    service, life, app = svc
+    persona, serving = KeyPair.generate(), KeyPair.generate()
+    now = int(time.time())
+    cert = issue_cert(persona, serving.public_hex, scope=("fleet:sync",), org=ORG,
+                      subject=Subject("persona", persona.public_hex),
+                      not_before=now - 60, not_after=now + 600)
+    grant = _grant((serving, cert))
+    assert _create(app, _launch(grant))[0] == 202
+    later = now + 30 * 86_400
+    monkeypatch.setattr(session_grant.time, "time", lambda: later)
+    assert _call(app, "GET", f"/api/session/{SESSION}/vm")[0] == 200
+    assert _call(app, "POST", f"/api/terminal/{SESSION}/kill")[1]["status"] == "killed"
+    # A start under it is refused.
+    monkeypatch.setattr(service, "clock", lambda: later)
+    status, body = _create(app, _launch(_grant((serving, cert)), op="4f" * 16))
+    assert status == 403 and body["refusal"] in (session_grant.GRANT_INVALID,
+                                                 session_grant.GRANT_EXPIRED)

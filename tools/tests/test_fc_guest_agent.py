@@ -239,6 +239,44 @@ def test_harness_start_runs_argv_in_tmux_and_reports_exit(guest):
     assert guest.call("term.capture")["refusal"] == "harness-not-running"
 
 
+def test_a_later_control_connection_replays_the_latest_setup_and_harness_events(guest):
+    """§10.3 (P10): on a control connection after the first of a boot, the
+    hello is followed by the latest setup.exited, harness.started and
+    harness.exited, in the order they happened, and nothing else."""
+    assert guest.call("setup.run", {"argv": ["sh", "-c", "exit 2"]})["ok"]
+    guest.wait_event("setup.exited")
+    assert guest.call("harness.start", {"argv": ["sh", "-c", "sleep 0.5; exit 5"]})["ok"]
+    guest.wait_event("harness.exited")
+    assert guest.call("harness.start", {"argv": ["sh"]})["ok"]
+    with guest.cv:
+        assert guest.cv.wait_for(lambda: len(
+            [e for e in guest.events if e["event"] == "harness.started"]) == 2, 10)
+    started = [e for e in guest.events if e["event"] == "harness.started"]
+    again = guest.connect(5000)
+    hello = recv(again)
+    assert hello["event"] == "hello" and hello["body"]["boot_id"] == guest.hello["body"]["boot_id"]
+    replayed = [recv(again) for _ in range(3)]
+    assert [r["event"] for r in replayed] == ["setup.exited", "harness.exited", "harness.started"]
+    assert replayed[0]["body"]["code"] == 2 and replayed[1]["body"] == {"code": 5}
+    assert replayed[2] == started[-1]                 # the latest, as it was sent
+    again.settimeout(0.5)
+    nxt = recv(again)                                 # only heartbeats after them
+    assert nxt is None or nxt["event"] == "heartbeat"
+    again.close()
+
+
+def test_the_first_control_connection_of_a_boot_replays_nothing(tmp_path):
+    g = Guest(tmp_path)
+    try:
+        g.ctl.settimeout(0.5)
+        assert g.hello["event"] == "hello"
+        time.sleep(0.4)
+        with g.cv:
+            assert all(e["event"] == "heartbeat" for e in g.events)
+    finally:
+        g.close()
+
+
 def test_send_text_uses_tmux_send_sequence_and_dedups_send_id(tmp_path):
     log = tmp_path / "tmux.log"
     g = Guest(tmp_path, wrap_tmux_log=log)

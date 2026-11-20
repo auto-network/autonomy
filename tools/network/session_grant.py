@@ -27,7 +27,8 @@ from typing import Any
 
 from tools.network.idkit import DelegationCert, IdkitError, KeyPair, canonical_json
 from tools.network.idkit.keys import verify_signature
-from tools.network.idkit.verify import verify_chain
+from tools.network.idkit.errors import ScopeError
+from tools.network.idkit.verify import verify_chain, walk_chain
 
 DOMAIN = b"autonomy.network.session-grant.v1\n"
 VERSION = 1
@@ -165,7 +166,8 @@ def verify(grant: Any, *, host_machine_pub: str, check_expiry: bool,
 
     *check_expiry*: True for start and resume, which an expired grant may not
     do; False for every other request to a running session (§3.4: expiry does
-    not stop a running VM).
+    not stop a running VM), which then checks neither the grant's dates nor
+    those of its certificate chain.
 
     Organization membership is not checked here: in milestone 1 the host
     takes a grant only from one of the operator's own fleet machines, and
@@ -182,11 +184,22 @@ def verify(grant: Any, *, host_machine_pub: str, check_expiry: bool,
             or str(cert.org) != grant["org"]:
         raise _invalid("the certificate is not the named persona's in the named organization")
     try:
-        chain = verify_chain(cert, grant["persona_pub"], org=grant["org"], now=at,
-                             required_scope=SCOPE)
+        if check_expiry:
+            leaf_pub = verify_chain(cert, grant["persona_pub"], org=grant["org"], now=at,
+                                    required_scope=SCOPE).leaf_pub
+        else:
+            # §3.4: the dates stop a start or a resume, never a running VM,
+            # so a request to a running session checks every hop's
+            # signature, organization, narrowing and scope, not its dates
+            # (the 30-day persona certificate may lapse while it runs).
+            leaf = walk_chain(cert, grant["persona_pub"], org=grant["org"],
+                              check_time=False)[-1]
+            if SCOPE not in leaf.scope:
+                raise ScopeError(f"leaf scope {sorted(leaf.scope)} does not include {SCOPE!r}")
+            leaf_pub = leaf.child_pub
         # The signer is the certificate's leaf, the dashboard's serving key;
         # dashboard_machine_pub names the dashboard's machine, not that key.
-        verify_signature(chain.leaf_pub, grant["sig"], _signing_input(grant))
+        verify_signature(leaf_pub, grant["sig"], _signing_input(grant))
     except IdkitError as exc:
         raise _invalid(f"signature or certificate: {type(exc).__name__}") from None
     if check_expiry and not (grant["not_before"] <= at < grant["not_after"]):

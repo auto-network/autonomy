@@ -60,6 +60,8 @@ CHUNK = 48 * 1024            # raw bytes per data_b64 record (64 KiB encoded)
 HEARTBEAT_S = float(os.environ.get("FC_HEARTBEAT_S", "5"))
 SEND_ID_TTL_S = 600.0        # term.send_text deduplication window
 SEAL_PURPOSE = "autonomy.session-vm.secret.v1"
+#: The events a later control connection of the same boot replays (§10.3).
+REPLAYED = ("setup.exited", "harness.started", "harness.exited")
 HOST_CID = 2
 
 PORT_CONTROL, PORT_STREAM, PORT_RELAY, PORT_EXEC = 5000, 5001, 6000, 5005
@@ -282,6 +284,9 @@ class Agent:
         self.control_lock = threading.Lock()
         self.seq = 0
         self.seq_lock = threading.Lock()
+        # The latest of each REPLAYED event, sent again after the hello on a
+        # later control connection of this boot (§10.3, P10).
+        self.latest = {}
         self.send_lock = threading.Lock()    # one paste sequence at a time
         self.sent = collections.OrderedDict()  # send_id -> (time, result)
         self.harness_lock = threading.Lock()
@@ -295,7 +300,9 @@ class Agent:
         with self.seq_lock:
             self.seq += 1
             rec = {"v": 1, "event": name, "seq": self.seq, "body": body}
-        conn = self.control
+            if name in REPLAYED:
+                self.latest[name] = rec
+            conn = self.control
         if conn is None:
             return
         try:
@@ -312,10 +319,17 @@ class Agent:
 
     def handle_control(self, sock):
         conn = Conn(sock)
-        conn.send({"v": 1, "event": "hello", "seq": 0, "body": {
-            "boot_id": self.boot_id, "agent_version": AGENT_VERSION,
-            "guest_pub": self.guest_pub}})
-        with self.control_lock:
+        with self.control_lock, self.seq_lock:
+            # hello, then (on a reconnect within this boot) the latest
+            # setup.exited, harness.started and harness.exited in the order
+            # they happened, so a restarted host service recovers the
+            # session's state and does not run the start sequence again
+            # (§10.3, P10). Under seq_lock: no event slips between them.
+            conn.send({"v": 1, "event": "hello", "seq": 0, "body": {
+                "boot_id": self.boot_id, "agent_version": AGENT_VERSION,
+                "guest_pub": self.guest_pub}})
+            for rec in sorted(self.latest.values(), key=lambda r: r["seq"]):
+                conn.send(rec)
             old, self.control = self.control, conn   # a reconnect replaces it
         if old is not None:
             old.close()

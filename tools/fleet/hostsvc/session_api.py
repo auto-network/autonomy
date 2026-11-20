@@ -1,5 +1,5 @@
 """The host service's session routes (bead auto-is2mz, C1's host side;
-design graph://11b8d0f1-4b0 §3.4, §10.1, §10.4, register §11 P3 P7 P9).
+design graph://11b8d0f1-4b0 §3.4, §5.1, §10.1, §10.4, register §11 P3 P7 P9).
 
 The host service answers the dashboard's own session routes at the same
 paths (R-API). The member's dashboard reaches them over session-control/1 as
@@ -13,18 +13,26 @@ This module is the route layer only: VM start and stop are the skeleton's
   ``bundle`` the launch tar, streamed to a file as it arrives. The grant
   must verify for this host and be in date (``session_grant.verify``,
   ``check_expiry``), and name the calling dashboard as the one its relays go
-  to. Idempotent (P9): a repeated (grant_id, operation id) returns its first
-  answer, the grant verified first, and a second create under the same
-  grant returns the VM that grant started.
-* ``POST /api/terminal/{s}/kill``: stops the VM, keeping its session disk;
-  the session's record stays, STOPPED, and a repeated kill returns the same
-  answer.
-* ``GET /api/session/{s}/vm``: the VM's state.
+  to. Every create of a new VM is admitted by the capacity rule (§10.2).
+  The session is recorded ALLOCATED as soon as the grant is accepted,
+  before the bundle arrives, PREPARING while its disks and tap are made,
+  then started (§5.1). Idempotent (P9): a repeated (grant_id, operation id)
+  returns its first answer, the grant verified first, and a second create
+  under the same grant returns the VM that grant started; either is
+  marked ``repeated``, as the dashboard's own create marks it, and makes
+  sure the session's guest watch and relay are open.
+* ``POST /api/terminal/{s}/kill``: stops the VM, keeping its session disk,
+  and answers ``{status: "killed", id, vm_state, kept}``; the session's
+  record stays, STOPPED, and a repeated kill returns the same answer. A
+  stopped record does not hold the name against a new grant.
+* ``GET /api/session/{s}/vm``: ``{vm_state, reason, boot_id, guest_pub,
+  setup}``.
 
 Every request to an existing session is checked against the grant it was
 created under (P3): the stored grant must still verify for this host, and
-the caller must be the machine that created the session. Expiry is not
-checked after create (§3.4: a running VM keeps working).
+the caller must be the machine that created the session. Neither the
+grant's dates nor its certificate's are checked after create (§3.4: a
+running VM keeps working).
 """
 
 from __future__ import annotations
@@ -35,6 +43,7 @@ import json
 import logging
 import os
 import re
+import secrets
 import threading
 import time
 
@@ -60,7 +69,9 @@ NOT_OWNER = "not-owner"
 SESSION_MISMATCH = "grant-session-mismatch"
 IMAGE_UNAVAILABLE = "image-unavailable"
 
-_SESSION_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
+#: The grant's own session-name rule, so every name a verified grant can
+#: carry has a record here (and can be killed).
+_SESSION_RE = session_grant.SESSION_RE
 _OP_RE = re.compile(r"^[0-9a-f]{32}$")
 
 
@@ -202,28 +213,57 @@ class SessionService:
             return 403, {"refusal": NOT_OWNER, "error": "the grant names another dashboard"}
         answered = self._answered(grant["grant_id"], operation_id)
         if answered is not None:
-            return answered["status"], answered["body"]
+            body = answered["body"]
+            if answered["status"] == 202:
+                # The session the first answer started (P9), in the shape
+                # the dashboard's own repeated create has.
+                body = {**body, "repeated": True}
+            return answered["status"], body
         name = grant["session"]
         refusal = None
         if launch.get("session") not in (None, name):
             refusal = 400, {"refusal": SESSION_MISMATCH, "error": "the grant names another session"}
         existing = self.session(name)
-        if refusal is None and existing is not None \
-                and existing["grant"]["grant_id"] != grant["grant_id"]:
+        # A stopped session's kept record does not hold its name (what it is
+        # kept for, resume, is milestone 2).
+        live = existing is not None and not existing.get("stopped")
+        if refusal is None and live and existing["grant"]["grant_id"] != grant["grant_id"]:
             refusal = 409, {"refusal": "session-exists",
                             "error": f"{name} runs here under another grant"}
         if refusal is None and not self.golden_for(grant["image"]):
             refusal = 409, {"refusal": IMAGE_UNAVAILABLE,
                             "error": f"no golden disk for {grant['image']}"}
-        if refusal is None and existing is None:
-            # Admission by the capacity rule (§6.3), for a new VM only: a
-            # second create under the same grant is the VM already running.
+        # A second create under the same grant while its VM starts or runs is
+        # that VM (P9); every other create is a new VM and is admitted by the
+        # capacity rule (§6.3, §10.2), a create after a kill included.
+        same_vm = live and existing["grant"]["grant_id"] == grant["grant_id"] \
+            and existing.get("phase", "started") in ("preparing", "started")
+        if refusal is None and not same_vm:
             full = self.capacity.check(grant["workspace"])
             if full is not None:
                 refusal = (409 if full["refusal"] == "host-at-capacity" else 500), full
         if refusal is not None:
             self._remember(grant["grant_id"], operation_id, *refusal)
-        return refusal
+            return refusal
+        if not same_vm:
+            # ALLOCATED (§5.1, §10.1): the host knows the session from the
+            # moment it accepts the grant, before the bundle arrives, so a
+            # reconcile during the upload finds it (I9). The token lets only
+            # this create abandon it.
+            launch["allocation"] = secrets.token_hex(8)
+            self.save_session(name, {"grant": grant, "caller": caller.machine_pub,
+                                     "phase": "allocated", "allocation": launch["allocation"],
+                                     "created_at": self.clock()})
+        return None
+
+    def abandon(self, launch: dict) -> None:
+        """A create whose bundle never arrived whole: its allocation, if it
+        is still this create's, is forgotten (nothing started under it)."""
+        name = (launch.get("grant") or {}).get("session")
+        record = self.session(name) if isinstance(name, str) else None
+        if record is not None and record.get("phase") == "allocated" \
+                and launch.get("allocation") and record.get("allocation") == launch["allocation"]:
+            self._forget(name)
 
     def bundle_upload(self, launch: dict) -> str:
         """Where the bundle of an accepted create is written as it arrives."""
@@ -251,13 +291,18 @@ class SessionService:
         name = grant["session"]
         if sha256 != launch.get("bundle_sha256"):
             _unlink(upload)
+            self.abandon(launch)
             return 400, {"refusal": BUNDLE_MISMATCH, "error": "the bundle is not the one named"}
-        existing = self.session(name)
+        existing = self.session(name) or {}
         bundle_path = self._path("bundle", f"{name}.tar")
         os.replace(upload, bundle_path)
-        self._write_json(self._path("session", f"{name}.json"), {
-            "grant": grant, "caller": caller.machine_pub, "bundle": bundle_path,
-            "bundle_sha256": sha256, "created_at": self.clock()})
+        record = {"grant": grant, "caller": caller.machine_pub, "bundle": bundle_path,
+                  "bundle_sha256": sha256, "created_at": existing.get("created_at", self.clock()),
+                  "phase": "preparing"}
+        if existing.get("phase", "started") == "started" and not existing.get("stopped"):
+            # The VM this grant started: its start-sequence marks stay.
+            record = {**existing, **record, "phase": "started"}
+        self.save_session(name, record)
         try:
             vm = self.life.start(
                 session=name, golden=self.golden_for(grant["image"]), vcpu=grant["size"]["vcpu"],
@@ -265,24 +310,31 @@ class SessionService:
                 session_disk_id=grant["disk"]["session_disk_id"],
                 scratch_gib=grant["disk"]["scratch_gib"])
         except HostError as exc:
-            if existing is None:
+            if record["phase"] == "preparing":
                 # Nothing runs under this grant: no record of a session (P7:
                 # the refusal is typed and goes back to the dashboard).
                 self._forget(name)
             status = 409 if exc.code in (IMAGE_UNAVAILABLE, "session-disk-in-use") else 500
             return status, {"refusal": exc.code, "error": exc.detail}
+        if record["phase"] == "preparing":
+            self.save_session(name, {**record, "phase": "started"})
         logger.info("hostsvc create %s grant=%s vm=%s", name, grant["grant_id"], vm.get("vmid"))
+        # "repeated" is the dashboard's own create's word for "this is the
+        # session an earlier create started" (server.api_session_create).
         return 202, {"session": name, "vm_state": vm_state(vm), "vmid": vm.get("vmid"),
-                     **({"already_running": True} if vm.get("already_running") else {})}
+                     **({"repeated": True} if vm.get("already_running") else {})}
 
     def _forget(self, name: str) -> None:
         for path in (self._path("session", f"{name}.json"), self._path("bundle", f"{name}.tar")):
             _unlink(path)
 
     # ---- kill, vm ----------------------------------------------------------
-    def kill(self, name: str) -> tuple[int, dict]:
+    def kill(self, name: str, reason: str = "stopped") -> tuple[int, dict]:
         """Stop the VM, keeping its session disk. The record stays, STOPPED
-        (resume needs it), and a repeated kill returns the same answer."""
+        (resume needs it), and a repeated kill returns the same answer: the
+        shape of the dashboard's own kill when it has stopped a session
+        (``{status: "killed", id}``), with the VM's state and kept disk.
+        *reason* is what ``/vm`` reports for the stop."""
         record = self.session(name)
         if record is not None and record.get("stopped"):
             return 200, record["stopped"]
@@ -293,23 +345,35 @@ class SessionService:
                 out = {"session": name, "stopped": True}     # nothing was running
             else:
                 return 500, {"refusal": exc.code, "error": exc.detail}
-        answer = {"ok": True, "session": name, "vm_state": "STOPPED",
+        answer = {"status": "killed", "id": name, "vm_state": "STOPPED",
                   **({"kept": out["kept"]} if out.get("kept") else {})}
         if record is not None:
             _unlink(record.get("bundle") or "")
-            self.save_session(name, {**record, "bundle": None, "stopped": answer})
+            self.save_session(name, {**record, "bundle": None, "stopped": answer,
+                                     "stopped_reason": reason})
         return 200, answer
 
-    def vm(self, name: str, control=None) -> dict:
-        """``{vm_state, reason, boot_id, setup}``: from the skeleton's record
-        and, once the guest has said hello, its control connection
-        (*control*, ``guest_link.Control``; never opened here)."""
+    def vm(self, name: str, control=None, silent_since: float | None = None) -> dict:
+        """``{vm_state, reason, boot_id, guest_pub, setup}`` (contract S):
+        from the session's record, the skeleton's record and, once the guest
+        has said hello, its control connection (*control*,
+        ``guest_link.Control``; never opened here). *silent_since*: when an
+        unresponsive guest was last heard (``GuestLinks.silent_since``)."""
+        record = self.session(name) or {}
+        none = {"boot_id": None, "guest_pub": None, "setup": None}
+        if record.get("stopped"):
+            return {"vm_state": "STOPPED", "reason": record.get("stopped_reason") or "stopped",
+                    **none}
+        if record.get("phase") in ("allocated", "preparing"):
+            # §5.1: grant accepted, the bundle arriving (ALLOCATED); the
+            # disks, tap and jail being made (PREPARING).
+            return {"vm_state": record["phase"].upper(), "reason": None, **none}
         found = next((v for v in self.life.status() if v.get("session") == name), None)
         if found is None:
-            return {"vm_state": "STOPPED", "reason": "no VM", "boot_id": None, "setup": None}
+            return {"vm_state": "STOPPED", "reason": "no VM", **none}
         state = vm_state(found, control)
         events = control.events if control is not None else {}
-        failed = (self.session(name) or {}).get("failed")
+        failed = record.get("failed")
         setup = None
         if "setup.exited" in events:
             setup = {"phase": "exited", "exit_code": events["setup.exited"].get("code"),
@@ -317,12 +381,24 @@ class SessionService:
         reason = None
         if control is not None and "harness.exited" in events and state != "RUNNING":
             reason = f"harness exited with {events['harness.exited'].get('code')}"
+        if silent_since is not None:
+            reason = unresponsive_reason(silent_since)
         if failed:
             # The start sequence failed (start_sequence): persisted, so a
             # dashboard that reconnects reads it here.
             state, reason = "FAILED", f"{failed['phase']}: {failed['reason']}"
-        return {"vm_state": state, "reason": reason,
-                "boot_id": (events.get("hello") or {}).get("boot_id"), "setup": setup}
+        hello = events.get("hello") or {}
+        return {"vm_state": state, "reason": reason, "boot_id": hello.get("boot_id"),
+                "guest_pub": hello.get("guest_pub"), "setup": setup}
+
+
+def unresponsive_reason(silent_since: float) -> str:
+    """§7 "Guest stops answering": the reason /vm and vm.state carry, with
+    the wall-clock time the guest was last heard (*silent_since* is
+    ``time.monotonic()``)."""
+    at = time.time() - (time.monotonic() - silent_since)
+    return ("guest-unresponsive: no heartbeat since "
+            + time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(at)))
 
 
 def vm_state(vm: dict, control=None) -> str:
@@ -448,7 +524,7 @@ def build(life, *, host_machine_pub: str, connector, state_dir: str = STATE_DIR,
     lifespan reopens every running session's relay and guest watch
     (:func:`reopen_sessions`) and samples the host for the capacity rule."""
     from tools.fleet.hostsvc import events as host_events
-    from tools.fleet.hostsvc import guest_link, relay as host_relay, start_sequence
+    from tools.fleet.hostsvc import guest_link, relay as host_relay, start_sequence, supervise
 
     from tools.fleet.hostsvc import capacity as host_capacity
 
@@ -458,21 +534,38 @@ def build(life, *, host_machine_pub: str, connector, state_dir: str = STATE_DIR,
     service = SessionService(life, host_machine_pub=host_machine_pub, state_dir=state_dir,
                              capacity=capacity)
     hub = host_events.EventHub(service)
-    starts: list = []
+    handlers: list = []
 
     def on_event(session, name, body):
         hub.guest_event(session, name, body)
-        for seq in starts:
-            seq.on_event(session, name, body)
+        for handler in handlers:
+            handler.on_event(session, name, body)
 
     guests = guest_link.GuestLinks(connector, on_event=on_event)
-    starts.append(start_sequence.StartSequence(
-        service, guests, hub, **({"guest_bundle": guest_bundle} if guest_bundle else {})))
     relay = host_relay.Relay(service, connector, forward=forward or host_relay.default_forward)
-    app = make_app(service, guests, hub, relay)
+    supervisor = supervise.Supervisor(service, guests, hub, relay)
+    handlers += [start_sequence.StartSequence(
+        service, guests, hub, **({"guest_bundle": guest_bundle} if guest_bundle else {})),
+        supervisor]
+    app = make_app(service, guests, hub, relay, supervisor)
     app.state.service, app.state.guests, app.state.hub = service, guests, hub
-    app.state.relay = relay
+    app.state.relay, app.state.supervisor = relay, supervisor
     return app
+
+
+async def _supervise_forever(supervisor) -> None:
+    """The supervisor's ticks (supervise.Supervisor.tick) while the app is
+    served."""
+    import asyncio
+
+    from tools.fleet.hostsvc import supervise
+
+    while True:
+        try:
+            await asyncio.to_thread(supervisor.tick)
+        except Exception:
+            logger.warning("hostsvc supervision tick failed", exc_info=True)
+        await asyncio.sleep(supervise.TICK_S)
 
 
 async def _sample_forever(service) -> None:
@@ -509,7 +602,8 @@ async def reopen_sessions(app) -> list[str]:
     return reopened
 
 
-def make_app(service: SessionService, guests=None, hub=None, relay=None) -> Starlette:
+def make_app(service: SessionService, guests=None, hub=None, relay=None,
+             supervisor=None) -> Starlette:
     """The host service's session app: create, kill and vm (C1); with
     *guests* (``guest_link.GuestLinks``), the runtime routes that call the
     guest agent (C2, C3: ``runtime_api``); with *hub* (``events.EventHub``,
@@ -533,6 +627,10 @@ def make_app(service: SessionService, guests=None, hub=None, relay=None) -> Star
                 if body.launch is not None and body.sink is None:
                     answer = await asyncio.to_thread(service.begin, body.launch, caller)
                     if answer is not None:
+                        if answer[0] == 202:
+                            # A repeat of a create that started its VM: the
+                            # watch and relay it may not have reached (P9, L9).
+                            await started(answer[1]["session"])
                         # Nothing more of the body is read: the channel drops it.
                         return JSONResponse(answer[1], status_code=answer[0])
                     upload = service.bundle_upload(body.launch)
@@ -543,23 +641,33 @@ def make_app(service: SessionService, guests=None, hub=None, relay=None) -> Star
                     break
             if not body.finished:
                 raise ValueError("the body ended before its closing delimiter")
-        except (ValueError, UnicodeDecodeError) as exc:
+        except BaseException as exc:
+            # A broken body, or the caller gone mid-upload (cancelled): the
+            # partial bundle and this create's allocation go.
             if out is not None:
                 out.close()
                 _unlink(upload)
-            return _refuse(BAD_REQUEST, 400, str(exc))
+            if body.launch is not None:
+                await asyncio.to_thread(service.abandon, body.launch)
+            if isinstance(exc, (ValueError, UnicodeDecodeError)):
+                return _refuse(BAD_REQUEST, 400, str(exc))
+            raise
         out.close()
         status, reply = await asyncio.to_thread(service.finish, body.launch, caller, upload,
                                                 body.sha.hexdigest())
         if status == 202:
-            name = reply["session"]
-            if hub is not None and not reply.get("already_running"):
-                hub.vm_state(name, reply["vm_state"])
-            if guests is not None:
-                guests.watch(name)
-            if relay is not None:
-                await relay.open(name)
+            if hub is not None and not reply.get("repeated"):
+                hub.vm_state(reply["session"], reply["vm_state"])
+            await started(reply["session"])
         return JSONResponse(reply, status_code=status)
+
+    async def started(name: str) -> None:
+        """A session whose VM runs here: its guest watched (hello, events,
+        the start sequence) and its relay listening. Both idempotent."""
+        if guests is not None:
+            guests.watch(name)
+        if relay is not None:
+            await relay.open(name)
 
     @remote_api.remote("fleet", session_field="session")
     async def kill(request: Request):
@@ -583,7 +691,8 @@ def make_app(service: SessionService, guests=None, hub=None, relay=None) -> Star
         if refused is not None:
             return refused
         control = guests.peek(name) if guests is not None else None
-        return JSONResponse(await asyncio.to_thread(service.vm, name, control))
+        silent = guests.silent_since(name) if guests is not None else None
+        return JSONResponse(await asyncio.to_thread(service.vm, name, control, silent))
 
     runtime = [] if guests is None else runtime_api.routes(
         service, runtime_api.Runtime(service, guests))
@@ -594,11 +703,15 @@ def make_app(service: SessionService, guests=None, hub=None, relay=None) -> Star
     async def lifespan(app):
         if relay is not None and guests is not None:
             await reopen_sessions(app)
-        sampler = asyncio.get_running_loop().create_task(_sample_forever(service))
+        loop = asyncio.get_running_loop()
+        tasks = [loop.create_task(_sample_forever(service))]
+        if supervisor is not None:
+            tasks.append(loop.create_task(_supervise_forever(supervisor)))
         try:
             yield
         finally:
-            sampler.cancel()
+            for task in tasks:
+                task.cancel()
 
     @remote_api.remote("fleet")
     async def machine_status(request: Request):

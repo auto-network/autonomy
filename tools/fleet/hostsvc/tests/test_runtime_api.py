@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -63,7 +64,8 @@ def guest(tmp_path):
         assert time.time() < deadline, "agent did not become ready"
         time.sleep(0.02)
     yield {"vsock": str(vsock), "transcripts": dirs["transcripts"], "relay_port": relay_port,
-           "secrets": dirs["secrets"]}
+           "secrets": dirs["secrets"], "proc": proc}
+    os.kill(proc.pid, signal.SIGCONT)        # a test may have stopped it
     proc.terminate()
     proc.wait(5)
     subprocess.run(["tmux", "-S", str(tmp_path / "tmux" / "tmux.sock"), "kill-server"],
@@ -336,6 +338,8 @@ def test_the_event_stream_and_vm_follow_the_vm_from_boot_to_stop(keys, guest, tm
                                         "boot_id": boot_id})
         vm = (await blocking(lambda: _call(app, "GET", f"/api/session/{SESSION}/vm")))[1]
         assert (vm["vm_state"], vm["boot_id"]) == ("GUEST_READY", boot_id)
+        # Contract S: /vm carries the key Home seals to (I2).
+        assert vm["guest_pub"] == seen[1][1]["guest_pub"]
 
         await blocking(lambda: links.request(SESSION, "harness.start",
                                              {"argv": ["sh", "-c", "sleep 1; exit 3"], "env": {}}))
@@ -451,15 +455,12 @@ def test_a_failed_start_step_is_reported_as_failed(keys, guest, tmp_path):
     assert host_events  # imported for the real hub's contract above
 
 
-def test_a_setup_that_fails_never_starts_the_harness(keys, guest, tmp_path):
-    """§5.2: the harness starts only after setup.exited code 0; a non-zero
-    exit is FAILED at setup_running with the log tail (§7), on /vm too."""
+def _built(keys, guest, tmp_path, launch_json, life=None):
+    """The whole host service (session_api.build) over the real guest, and
+    a create carrying *launch_json*; the app once the create is answered."""
     output = Path(guest["transcripts"]).parent / "output"
-    launch_json = {"v": 1, "working_dir": str(output),
-                   "setup": {"argv": ["sh", "-c", "echo apt-get broke; exit 3"], "env": {}},
-                   "harness": {"argv": ["sh", "-c", "echo SHOULD-NOT-RUN; exec sh"], "env": {}}}
     tar = _bundle_tar({".autonomy/launch.json": json.dumps(launch_json).encode()})
-    app = session_api.build(FakeLife(), host_machine_pub=HOST, measures=FakeMeasures(),
+    app = session_api.build(life or FakeLife(), host_machine_pub=HOST, measures=FakeMeasures(),
                             connector=guest_link.UnixDirConnector({SESSION: guest["vsock"]}),
                             state_dir=str(tmp_path / "state"),
                             guest_bundle=str(output / ".uploads" / "launch-bundle.tar"))
@@ -473,17 +474,207 @@ def test_a_setup_that_fails_never_starts_the_harness(keys, guest, tmp_path):
         return json.loads([m async for m in reply][0])["result"]["status"]
 
     assert asyncio.run(create()) == 202
-    deadline = time.time() + 15
-    while (vm := _call(app, "GET", f"/api/session/{SESSION}/vm")[1])["vm_state"] != "FAILED":
-        assert vm["vm_state"] != "RUNNING", "the harness started after a failed setup"
+    return app
+
+
+def _wait_vm(app, pred, timeout=15):
+    deadline = time.time() + timeout
+    while True:
+        vm = _call(app, "GET", f"/api/session/{SESSION}/vm")[1]
+        if pred(vm):
+            return vm
         assert time.time() < deadline, vm
         time.sleep(0.1)
-    assert vm["reason"].startswith("setup_running: setup-failed: setup exited 3")
-    assert "apt-get broke" in vm["reason"]
-    assert (vm["setup"]["exit_code"], "apt-get broke" in vm["setup"]["log_tail"]) == (3, True)
-    time.sleep(0.6)
+
+
+def test_the_harness_starts_with_setup_and_a_failed_setup_leaves_it_running(
+        keys, guest, tmp_path):
+    """I16 (§10.3, §5.2, R-BGSTART): setup.run and harness.start are sent
+    together, the harness not waiting for setup; a setup that exits
+    non-zero is reported (setup.exited, /vm setup) and the session stays
+    up, as a container's does (§7)."""
+    output = Path(guest["transcripts"]).parent / "output"
+    app = _built(keys, guest, tmp_path, {
+        "v": 1, "working_dir": str(output),
+        "setup": {"argv": ["sh", "-c", "sleep 2; echo apt-get broke; exit 3"], "env": {}},
+        "harness": {"argv": ["sh", "-c", "echo harness-up; exec sh"], "env": {}}})
+    vm = _wait_vm(app, lambda v: v["vm_state"] == "RUNNING")
+    assert vm["setup"] is None                    # running before setup has exited
+    _wait_screen(app, lambda t: "harness-up" in t)
+    vm = _wait_vm(app, lambda v: v["setup"] is not None)
+    assert (vm["vm_state"], vm["setup"]["exit_code"]) == ("RUNNING", 3)
+    assert "apt-get broke" in vm["setup"]["log_tail"]
+    assert "failed" not in app.state.service.session(SESSION)
+
+
+def test_the_host_stops_the_vm_when_its_harness_exits(keys, guest, tmp_path):
+    """L2 (§5.2): a container is removed when its harness exits; the host
+    service stops the VM, and /vm and vm.state report it STOPPED."""
+    life = FakeLife()
+    app = _built(keys, guest, tmp_path, {
+        "v": 1, "harness": {"argv": ["sh", "-c", "sleep 1; exit 4"], "env": {}}}, life=life)
+    published = []
+    hub = app.state.hub
+    real = hub.vm_state
+    hub.vm_state = lambda s, state, **kw: (published.append((state, kw.get("reason"))),
+                                           real(s, state, **kw))
+    vm = _wait_vm(app, lambda v: v["vm_state"] == "STOPPED")
+    assert vm["reason"] == "harness exited with 4"
+    assert life.stops == [SESSION] and life.vms == {}
+    assert ("STOPPED", "harness exited with 4") in published
+    assert app.state.service.session(SESSION)["stopped"]["status"] == "killed"
+
+
+def test_a_restarted_host_service_recovers_the_sessions_state_from_the_guest(
+        keys, guest, tmp_path):
+    """L6 (§10.3, P10): after a host-service restart the guest replays its
+    latest setup.exited and harness.started after the hello; /vm reports
+    RUNNING with the setup's exit, and nothing is started again."""
+    output = Path(guest["transcripts"]).parent / "output"
+    life = FakeLife()
+    app = _built(keys, guest, tmp_path, {
+        "v": 1, "working_dir": str(output),
+        "setup": {"argv": ["sh", "-c", "echo ran >> \"$OUT/setup-runs\""],
+                  "env": {"OUT": str(output)}},
+        "harness": {"argv": ["sh"], "env": {}}}, life=life)
+    _wait_vm(app, lambda v: v["vm_state"] == "RUNNING" and v["setup"] is not None)
+    started = app.state.service.session(SESSION)["started_boot_id"]
+    app.state.guests.forget(SESSION)               # the old host service goes
+    again = session_api.build(life, host_machine_pub=HOST, measures=FakeMeasures(),
+                              connector=guest_link.UnixDirConnector({SESSION: guest["vsock"]}),
+                              state_dir=str(tmp_path / "state"))
+    assert asyncio.run(session_api.reopen_sessions(again)) == [SESSION]
+    vm = _wait_vm(again, lambda v: v["vm_state"] == "RUNNING")
+    assert (vm["boot_id"], vm["setup"]["exit_code"]) == (started, 0)
+    time.sleep(0.5)
+    assert (output / "setup-runs").read_text() == "ran\n"
+    assert again.state.guests.peek(SESSION).events["harness.started"]
+    assert "failed" not in again.state.service.session(SESSION)
+
+
+def test_a_sequence_interrupted_after_setup_resumes_with_the_harness_only(
+        keys, guest, tmp_path):
+    """L6: a host service that stopped after sending setup.run (its marks
+    say so) sends only harness.start when the same boot says hello."""
+    from tools.fleet.hostsvc import start_sequence
+
+    output = Path(guest["transcripts"]).parent / "output"
+    life = FakeLife()
+    service = session_api.SessionService(life, host_machine_pub=HOST,
+                                         state_dir=str(tmp_path / "state"),
+                                         capacity=capacity_for(tmp_path))
+    links = guest_link.GuestLinks(guest_link.UnixDirConnector({SESSION: guest["vsock"]}))
+    tar = _bundle_tar({".autonomy/launch.json": json.dumps({
+        "v": 1, "setup": {"argv": ["sh", "-c", f"echo ran >> {output}/setup-runs"], "env": {}},
+        "harness": {"argv": ["sh"], "env": {}}}).encode()})
+    app = session_api.make_app(service, links)
+    launch = {**_launch(_grant(keys)), "bundle_sha256": hashlib.sha256(tar).hexdigest()}
+    content_type, pieces = microvm_launch.multipart(launch, tar)
+
+    async def create():
+        reply = await remote_api.dispatch(app, _payload(
+            "POST", "/api/session/create", headers={"content-type": content_type}),
+            _caller(), pieces())
+        return json.loads([m async for m in reply][0])["result"]["status"]
+
+    assert asyncio.run(create()) == 202
+    boot_id = links.control(SESSION).events["hello"]["boot_id"]
+    record = service.session(SESSION)
+    service.save_session(SESSION, {**record, "applied_boot_id": boot_id,
+                                   "setup_boot_id": boot_id})
+    start_sequence.StartSequence(service, links,
+                                 guest_bundle=str(output / ".uploads/b.tar")).run(SESSION, boot_id)
+    assert service.session(SESSION)["started_boot_id"] == boot_id
+    assert "harness.started" in links.peek(SESSION).events
+    assert not (output / "setup-runs").exists()          # setup was not sent again
+    assert not (output / ".uploads/b.tar").exists()      # nor the bundle
+
+
+def test_a_silent_guest_delays_only_its_own_session(keys, guest, tmp_path, monkeypatch):
+    """S1 (§6.4, P6): a guest that accepts its control connection and never
+    says hello is given up on in bounded time, and holds nothing another
+    session needs."""
+    monkeypatch.setattr(guest_link, "HELLO_TIMEOUT_S", 2.0)
+    silent = tmp_path / "silent"
+    silent.mkdir()
+    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    server.bind(str(silent / "5000.sock"))
+    server.listen(4)
+    links = guest_link.GuestLinks(guest_link.UnixDirConnector(
+        {SESSION: guest["vsock"], "auto-silent": str(silent)}))
+    outcome = {}
+
+    def wait_silent():
+        t0 = time.monotonic()
+        try:
+            links.control("auto-silent")
+        except guest_link.GuestRefused as exc:
+            outcome["silent"] = (exc.code, time.monotonic() - t0)
+
+    import threading
+    waiting = threading.Thread(target=wait_silent, daemon=True)
+    waiting.start()
+    time.sleep(0.2)
+    t0 = time.monotonic()
+    assert links.control(SESSION).events["hello"]["boot_id"]
+    assert time.monotonic() - t0 < 1.0               # not behind the silent one
+    waiting.join(10)
+    assert "silent" in outcome, "the wait for a silent guest's hello is unbounded"
+    code, took = outcome["silent"]
+    assert code == guest_link.GUEST_UNREACHABLE and 1.5 < took < 5
+    server.close()
+
+
+def test_missed_heartbeats_and_a_dead_vm_are_reported(keys, guest, tmp_path):
+    """L7 (§10.3, §7): three missed heartbeats publish the guest
+    unresponsive (vm.state with the reason, /vm too) and refuse its calls
+    guest-unreachable; heartbeats again clear it. A VM process that dies is
+    FAILED with vm-exited, its exit status and console tail."""
+    from tools.fleet.hostsvc import supervise
+
+    life = FakeLife()
+    service = session_api.SessionService(life, host_machine_pub=HOST,
+                                         state_dir=str(tmp_path / "state"),
+                                         capacity=capacity_for(tmp_path))
+    links = guest_link.GuestLinks(guest_link.UnixDirConnector({SESSION: guest["vsock"]}),
+                                  heartbeat_s=0.3)
+    published = []
+
+    class Hub:
+        def vm_state(self, session, state, **kw):
+            published.append((state, kw.get("reason")))
+
+    supervisor = supervise.Supervisor(service, links, Hub())
+    app = session_api.make_app(service, links)
+    assert _call(app, "POST", "/api/session/create", launch=_launch(_grant(keys)))[0] == 202
+    links.control(SESSION)
+    supervisor.tick()
+    assert published == []
+    os.kill(guest["proc"].pid, signal.SIGSTOP)
+    time.sleep(1.4)
+    supervisor.tick()
+    ((state, reason),) = published
+    assert state == "GUEST_READY" and reason.startswith("guest-unresponsive: no heartbeat since ")
+    assert _call(app, "GET", f"/api/session/{SESSION}/vm")[1]["reason"] == reason
     status, body = _call(app, "GET", f"/api/session/{SESSION}/screen")
-    assert (status, body["refusal"]) == (409, "harness-not-running")
+    assert (status, body["refusal"]) == (503, guest_link.GUEST_UNREACHABLE)
+    supervisor.tick()
+    assert len(published) == 1                        # once, not every tick
+    os.kill(guest["proc"].pid, signal.SIGCONT)
+    deadline = time.time() + 5
+    while links.silent_since(SESSION) is not None:
+        assert time.time() < deadline
+        time.sleep(0.05)
+    supervisor.tick()
+    assert published[-1] == ("GUEST_READY", None)
+    life.down.add(SESSION)
+    supervisor.tick()
+    state, reason = published[-1]
+    assert state == "FAILED" and reason.startswith("vm-exited: exit status 137")
+    vm = _call(app, "GET", f"/api/session/{SESSION}/vm")[1]
+    assert vm["vm_state"] == "FAILED" and "vm-exited: exit status 137" in vm["reason"]
+    supervisor.tick()
+    assert published[-1][0] == "FAILED" and len(published) == 3
 
 
 def test_a_read_only_attach_is_read_only_as_today(host):

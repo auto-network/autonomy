@@ -27,6 +27,7 @@ import os
 import socket
 import struct
 import threading
+import time
 import uuid
 
 from tools.network.idkit.canonical import canonical_json
@@ -38,6 +39,12 @@ CONTROL_PORT, STREAM_PORT = 5000, 5001
 #: How long the host waits to reach a guest, and for a control op's reply.
 CONNECT_TIMEOUT_S = 3.0
 OP_TIMEOUT_S = 10.0
+#: How long the host waits for a guest's hello on a new control connection
+#: (§6.4: each vsock call 10 s; §10.3: waiting for hello is bounded).
+HELLO_TIMEOUT_S = OP_TIMEOUT_S
+#: The guest's heartbeat period; three missed mark it unresponsive (§10.3, §7).
+HEARTBEAT_S = 5.0
+MISSED_HEARTBEATS = 3
 
 GUEST_UNREACHABLE = "guest-unreachable"
 GUEST_TIMEOUT = "guest-timeout"
@@ -157,7 +164,8 @@ class Control:
     """One VM's control connection: requests by id, events kept by name with
     the order they arrived in (``order``), and each passed to *on_event*."""
 
-    def __init__(self, sock: socket.socket, on_event=None):
+    def __init__(self, sock: socket.socket, on_event=None,
+                 hello_timeout: float | None = None):
         self.sock = sock
         self.lock = threading.Lock()
         self.waiting: dict[str, list] = {}
@@ -166,10 +174,18 @@ class Control:
         self._n = 0
         self.on_event = on_event
         self.closed = threading.Event()
-        hello = read(sock)
+        #: When anything last arrived from the guest (time.monotonic()).
+        self.last_heard = time.monotonic()
+        sock.settimeout(HELLO_TIMEOUT_S if hello_timeout is None else hello_timeout)
+        try:
+            hello = read(sock)
+        except OSError:          # socket.timeout included: a silent guest
+            hello = None
         if not hello or hello.get("event") != "hello":
             sock.close()
             raise GuestRefused(GUEST_UNREACHABLE, "the guest did not say hello")
+        sock.settimeout(None)
+        self.last_heard = time.monotonic()
         self._event("hello", hello.get("body") or {})
         threading.Thread(target=self._read, name="guest-control", daemon=True).start()
 
@@ -192,6 +208,7 @@ class Control:
                 rec = read(self.sock)
                 if rec is None:
                     break
+                self.last_heard = time.monotonic()
                 if "event" in rec:
                     self._event(str(rec["event"]), rec.get("body") or {})
                     continue
@@ -282,22 +299,48 @@ class GuestLinks:
     and a new hello). *on_event(session, name, body)* receives each guest
     event but heartbeats."""
 
-    def __init__(self, connector, on_event=None):
+    def __init__(self, connector, on_event=None, *, heartbeat_s: float = HEARTBEAT_S):
         self.connector = connector
         self.on_event = on_event
+        #: Guards the dictionaries only; never held across guest I/O (§6.4).
         self.lock = threading.Lock()
+        #: One lock per session for opening its control connection, so one
+        #: silent guest delays only its own session's calls (S1, P6).
+        self.opening: dict[str, threading.Lock] = {}
         self.controls: dict[str, Control] = {}
         self.watched: dict[str, threading.Event] = {}
+        #: Bumped by forget(): a connection opened before it is not kept.
+        self.generation: dict[str, int] = {}
+        self.silent_after = heartbeat_s * MISSED_HEARTBEATS
 
     def control(self, session: str) -> Control:
         with self.lock:
+            opening = self.opening.setdefault(session, threading.Lock())
+            generation = self.generation.get(session, 0)
+        with opening:
             ctl = self.controls.get(session)
             if ctl is None or ctl.closed.is_set():
                 handler = None if self.on_event is None else (
                     lambda name, body, _s=session: self.on_event(_s, name, body))
                 ctl = Control(self.connector.connect(session, CONTROL_PORT), handler)
-                self.controls[session] = ctl
+                with self.lock:
+                    forgotten = self.generation.get(session, 0) != generation
+                    if not forgotten:
+                        self.controls[session] = ctl
+                if forgotten:
+                    # forget() ran while this hello was awaited.
+                    ctl.sock.close()
+                    raise GuestRefused(GUEST_UNREACHABLE, f"{session} was forgotten")
             return ctl
+
+    def silent_since(self, session: str) -> float | None:
+        """When an open control connection last heard from its guest, if
+        that was three heartbeats ago or more (the guest is unresponsive,
+        §10.3); None while it answers, or when no connection is open."""
+        ctl = self.peek(session)
+        if ctl is None or time.monotonic() - ctl.last_heard < self.silent_after:
+            return None
+        return ctl.last_heard
 
     def peek(self, session: str) -> Control | None:
         """The VM's control connection if one is open; never connects."""
@@ -326,6 +369,10 @@ class GuestLinks:
         threading.Thread(target=loop, name=f"guest-watch-{session}", daemon=True).start()
 
     def request(self, session: str, op: str, body: dict, timeout: float = OP_TIMEOUT_S) -> dict:
+        if self.silent_since(session) is not None:
+            # §7 "Guest stops answering": input refused with guest-unreachable.
+            raise GuestRefused(GUEST_UNREACHABLE, f"{session}'s guest has missed "
+                               f"{MISSED_HEARTBEATS} heartbeats")
         return self.control(session).request(op, body, timeout)
 
     def stream(self, session: str, op: str, body: dict) -> Stream:
@@ -335,6 +382,7 @@ class GuestLinks:
         with self.lock:
             stop = self.watched.pop(session, None)
             ctl = self.controls.pop(session, None)
+            self.generation[session] = self.generation.get(session, 0) + 1
         if stop is not None:
             stop.set()
         if ctl is not None:

@@ -100,6 +100,18 @@ class Relay:
             server.close()
             await server.wait_closed()
 
+    def close_soon(self, session: str) -> None:
+        """:meth:`close` from a thread (a guest event's handler): on the
+        loop the listener runs on."""
+        server = self.servers.get(session)
+        if server is None:
+            return
+        loop = server.get_loop()
+        if loop.is_closed():
+            self.servers.pop(session, None)
+            return
+        asyncio.run_coroutine_threadsafe(self.close(session), loop)
+
     # ---- one connection, one or more requests ------------------------------
     async def _connection(self, session: str, reader, writer) -> None:
         try:
