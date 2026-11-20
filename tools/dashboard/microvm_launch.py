@@ -139,7 +139,7 @@ def build_bundle(proj, launch: dict, choice: dict, where: dict):
     extra_env.update(server._machine_env(where))
     run_dir = _run_dir(name)
     primer_path = run_dir / ".claude_md"
-    primer_path.write_text(render_workspace_primer(proj, where=where))
+    primer_path.write_text(render_workspace_primer(proj, where=where, microvm=True))
     startup_script = workspace_settings.materialize_startup_script(proj, run_dir)
     launch_message = None
     if server._first_message_at_launch(harness):

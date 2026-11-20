@@ -288,7 +288,7 @@ def test_the_bundle_is_the_workspace_launch_prepared_for_the_host(tmp_path, monk
     (snapshot / "data" / "uploads").mkdir(parents=True)
     monkeypatch.setattr(session_launcher, "_ensure_platform_snapshot", lambda: str(snapshot))
     monkeypatch.setattr(primer_renderer, "render_workspace_primer",
-                        lambda proj, where=None: f"# primer on {where['machine']}\n")
+                        lambda proj, where=None, microvm=False: f"# primer on {where['machine']}\n")
     monkeypatch.setattr(workspace_settings, "materialize_startup_script",
                         lambda proj, run_dir: None)
     # The repository hook (E1, lane 4) has its own tests; here it adds nothing.

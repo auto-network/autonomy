@@ -20,6 +20,12 @@
 
 set -u
 
+# A session VM has no bead tracker until milestone 6 (auto-2uxol.8).
+if [ "${AUTONOMY_SESSION_BACKEND:-}" = "microvm" ]; then
+    echo "bd: not available in a VM session yet (milestone 6)" >&2
+    exit 69
+fi
+
 _real_bd() {
     # The first `bd` on PATH that is not this script.
     local self cand

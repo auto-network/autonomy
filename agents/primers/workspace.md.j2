@@ -79,6 +79,7 @@ NFS cannot provide — and concurrent writers to one database remain a bad idea.
 - Push to remotes only when the user explicitly asks
 - **Do not use local `~/.claude/` for memory** — it is container-local and wiped on exit.
 
+{% if not microvm %}
 ### Pulling fresh `{{ target_branch_default | default('master') }}` from host
 Your worktree fetches from a managed clone (`data/repos/.../<repo>.git`) that the host owns. When other beads merge to host master, the managed clone does **not** auto-update — it lags until either you push to GitHub origin (we don't, on every merge) or the host runs a sync. If your fetch can't see commits the host says are merged, the clone is stale.
 
@@ -90,6 +91,7 @@ graph worktree sync [PATH]
 ```
 
 If the worktree is dirty and needs a rebase, sync refuses and tells you to commit or stash first.
+{% endif %}
 {% endif %}
 {% endif %}
 
@@ -172,6 +174,15 @@ These environment variables are already exported — **do not create a
 {% endfor %}
 {% endif %}
 {% endif %}
+{% if microvm %}
+
+## Not available in a VM session yet
+This session runs in a VM, which does not have these container features yet. Each comes with a later milestone; until then its command, where it has one, prints one line saying so.
+
+{% for row in vm_unavailable %}
+- {{ row.what }}{{ ' (milestone ' ~ row.milestone ~ ')' if row.milestone else '' }}
+{% endfor %}
+{% endif %}
 {% if org_primer %}
 
 ## Org Conventions ({{ org }})
@@ -232,9 +243,11 @@ graph set-label "title"               # set session working title
 graph set-topics "Line 1" "Line 2"    # set card status lines
 graph set-role researcher             # set session role
 graph set-nag --interval 10           # enable idle nag (--off to disable)
+{% if not microvm %}
 graph worktree status [PATH]          # current base-sync and merge readiness
 graph worktree sync [PATH]            # refresh base and safely rebase when needed
 graph worktree merge [PATH]           # one command: sync, rebase, fast-forward merge
+{% endif %}
 graph share <file> --alt "..." --caption "..."  # render a file as an inline tile in the session viewer
 graph session-auth [--browser]        # mint an operator-approved dashboard UI session (cookie jar; --browser injects into agent-browser)
 graph mission status <surface> [-v]   # structured Mission Control: report, items, add/update/state/retire, style — see `graph mission --help`
@@ -302,6 +315,7 @@ Canonical how-to with examples + security model: `graph read 3570406f-29a`.
 2. `graph wait <bead-id>` — block until dispatched bead completes
 3. `graph dispatch status` — check overall queue at any time
 
+{% if not microvm %}
 ### bd — Beads Issue Tracker
 Work tracking. Dolt-backed, read-write in this session.
 
@@ -312,6 +326,7 @@ bd dep tree <id>             # dependency tree
 bd close <id> --reason "…"   # close a completed bead
 ```
 Run `bd --help` for full reference.
+{% endif %}
 
 ### “What NOW?” — fast reorientation
 

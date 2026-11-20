@@ -570,8 +570,40 @@ def render_host_terminal_primer() -> str:
     return render_workspace_primer(host_terminal_workspace(), host_terminal=True)
 
 
+#: The capability contract whose GitHub tools a VM session lacks until
+#: milestone 3 (graph://0af8c0a3-112).
+VM_UNAVAILABLE_CONTRACTS = ("source_control",)
+
+
+def _vm_unavailable(capability_blocks: list[dict], org_mounts: list) -> tuple[list, list]:
+    """``(kept capability blocks, not-yet-available rows)`` for a microvm
+    launch (auto-2uxol.8): the GitHub tools, and each capability whose
+    host_install output (Mermaid's node_modules) the launch bundle does not
+    carry, are listed as not available instead of described."""
+    from tools.graph.capability_host_install import discover_impls
+
+    host_installed = {impl["name"] for impl in discover_impls(REPO_ROOT)}
+    kept, missing = [], []
+    for block in capability_blocks:
+        if block["contract"] in VM_UNAVAILABLE_CONTRACTS:
+            missing.append({"what": f"GitHub tools ({block['implementation']}: gh, "
+                                    "push-signed, fetch-origin)", "milestone": 3})
+        elif block["implementation"] in host_installed:
+            missing.append({"what": f"{block['implementation']} — its host-installed "
+                                    "runtime is not in a VM session", "milestone": None})
+        else:
+            kept.append(block)
+    rows = [{"what": "Organization shared folders"
+                     + (" (" + ", ".join(f"`{m['path']}`" for m in org_mounts) + ")"
+                        if org_mounts else ""), "milestone": 4},
+            {"what": "`bd`, the beads tracker", "milestone": 6},
+            {"what": "`graph worktree` (status, sync, merge)", "milestone": 3},
+            *missing]
+    return kept, rows
+
+
 def render_workspace_primer(config: WorkspaceV1, *, host_terminal: bool = False,
-                            where: dict | None = None) -> str:
+                            where: dict | None = None, microvm: bool = False) -> str:
     """Render the workspace runtime primer for a given project config.
 
     Args:
@@ -585,6 +617,10 @@ def render_workspace_primer(config: WorkspaceV1, *, host_terminal: bool = False,
             (``{machine, machine_pub, home_machine, launched_by, remote}``,
             graph://7eb29bc8-31a §9.7), rendered as "Where this session
             runs". None omits the section.
+        microvm: Render for a session VM (auto-2uxol.8): the sections on
+            shared folders, bd, the worktree commands and the GitHub tools,
+            and each host-installed capability, become one "Not available
+            in a VM session yet" section. A container primer is unchanged.
 
     Returns:
         The rendered markdown primer as a string.
@@ -636,6 +672,10 @@ def render_workspace_primer(config: WorkspaceV1, *, host_terminal: bool = False,
         org="machine",
     )
     capability_blocks = _capability_primer_blocks(config)
+    vm_unavailable: list = []
+    if microvm:
+        capability_blocks, vm_unavailable = _vm_unavailable(capability_blocks, org_mounts)
+        org_mounts = []
     plugin_blocks = _plugin_skill_blocks(config)
     agent_page_blocks = _agent_page_blocks(config)
     turn_correction = _turn_correction_block(config)
@@ -672,6 +712,8 @@ def render_workspace_primer(config: WorkspaceV1, *, host_terminal: bool = False,
         org=org,
         onboarding=onboarding,
         capability_blocks=capability_blocks,
+        microvm=microvm,
+        vm_unavailable=vm_unavailable,
         plugin_blocks=plugin_blocks,
         agent_page_blocks=agent_page_blocks,
         turn_correction=turn_correction,
