@@ -22,22 +22,30 @@ With the dashboard unreachable the transport refuses at once, and the VM
 gets 503 ``{"refusal": "dashboard-unreachable", "since": ...}`` (§3.3, P8);
 a long poll's own wait is not bounded.
 
-The host's part is transport, not interpretation: the request line and
-headers are read with the standard library's HTTP header parser
-(``http.client.parse_headers``, P1), the body by its Content-Length or
-chunked framing, and nothing else of the request is looked at.
+The host's part is transport, not interpretation. The whole request, its
+line, headers and body framing (Content-Length or chunked), is read by an
+established HTTP/1.1 parser, h11 (register P1), and the reply written
+through it; nothing of the request is parsed here. The body is streamed to
+the dashboard as it arrives, never held whole (§10.1 large bodies), and
+what a guest can make the host hold is bounded (§6.4, P6): at most
+:data:`MAX_CONNECTIONS` connections per VM, a request head of at most
+:data:`MAX_HEAD` bytes (plus one read), and :data:`IDLE_S` seconds of silence while a
+request is awaited or read. The path reaches the dashboard percent-decoded,
+as a local request's ``scope["path"]`` does.
 """
 
 from __future__ import annotations
 
 import asyncio
 import http.client
-import io
 import json
 import logging
 import math
 import os
 import time
+from urllib.parse import unquote
+
+import h11
 
 from tools.dashboard import remote_api
 from tools.network import session_grant
@@ -47,6 +55,23 @@ logger = logging.getLogger(__name__)
 UNREACHABLE = "dashboard-unreachable"
 NO_GRANT = "relay-no-grant"
 STOPPED = "relay-session-stopped"
+
+#: Connections one VM may hold open at once: the dashboard's own bound on
+#: calls in flight through its connector (session_control's InboundBroker,
+#: 64), so one VM cannot hold more than its dashboard would take.
+MAX_CONNECTIONS = 64
+#: The largest request head (line and headers): asyncio's stream limit,
+#: what the relay accepted before.
+MAX_HEAD = 64 * 1024
+#: Silence while a request is awaited or its body read, before the
+#: connection is closed: a fleet call's default deadline (§6.4, 30 s).
+IDLE_S = 30.0
+#: Bytes read from the socket at once: well under MAX_HEAD, since h11
+#: measures only a head still incomplete (so a head is refused within one
+#: read of MAX_HEAD).
+READ_CHUNK = 16 * 1024
+
+
 def _transport_refusal(record: dict) -> bool:
     """Whether a refusal says the dashboard could not be reached, as the
     remote view classifies session-control failures (its ``unreachable``
@@ -78,14 +103,31 @@ class Relay:
         self.connector = connector
         self.forward = forward
         self.servers: dict[str, asyncio.AbstractServer] = {}
+        #: The socket each listener was bound to: (path, inode).
+        self.bound: dict[str, tuple[str, int]] = {}
+        #: Open connections per session.
+        self.connections: dict[str, int] = {}
         #: Since when each dashboard's transport has refused (for "since").
         self.unreachable_since: dict[str, float] = {}
 
     # ---- listeners ---------------------------------------------------------
+    def _current(self, session: str) -> bool:
+        """Whether *session*'s listener still owns the socket its VM's
+        jail has: a VM re-created without a kill has a new jail."""
+        path, inode = self.bound.get(session, ("", -1))
+        try:
+            return os.stat(path).st_ino == inode \
+                and path == self.connector.relay_path(session)
+        except Exception:          # no VM, or no socket: not current
+            return False
+
     async def open(self, session: str) -> None:
-        """Listen on *session*'s VM relay socket (until :meth:`close`)."""
+        """Listen on *session*'s VM relay socket (until :meth:`close`),
+        connectable by the VM's Firecracker process (its jail's uid)."""
         if session in self.servers:
-            return
+            if self._current(session):
+                return
+            await self.close(session)
         path = self.connector.relay_path(session)
         try:
             os.unlink(path)
@@ -93,9 +135,16 @@ class Relay:
             pass
         self.servers[session] = await asyncio.start_unix_server(
             lambda r, w: self._connection(session, r, w), path=path)
+        owner = getattr(self.connector, "relay_owner", lambda s: None)(session)
+        if owner is not None:
+            # Firecracker, jailed as uid 30000+slot, connects to it (I10).
+            os.chown(path, owner, owner)
+            os.chmod(path, 0o600)
+        self.bound[session] = (path, os.stat(path).st_ino)
 
     async def close(self, session: str) -> None:
         server = self.servers.pop(session, None)
+        self.bound.pop(session, None)
         if server is not None:
             server.close()
             await server.wait_closed()
@@ -109,135 +158,160 @@ class Relay:
         loop = server.get_loop()
         if loop.is_closed():
             self.servers.pop(session, None)
+            self.bound.pop(session, None)
             return
         asyncio.run_coroutine_threadsafe(self.close(session), loop)
 
     # ---- one connection, one or more requests ------------------------------
     async def _connection(self, session: str, reader, writer) -> None:
+        if self.connections.get(session, 0) >= MAX_CONNECTIONS:
+            logger.warning("relay %s: %d connections open; one more refused", session,
+                           MAX_CONNECTIONS)
+            writer.close()
+            return
+        self.connections[session] = self.connections.get(session, 0) + 1
+        conn = h11.Connection(h11.SERVER, max_incomplete_event_size=MAX_HEAD)
         try:
             while True:
-                request = await _read_request(reader)
-                if request is None:
+                event = await _next_event(conn, reader)
+                if not isinstance(event, h11.Request):
+                    break                   # the guest closed (ConnectionClosed)
+                keep = await self._request(session, conn, event, reader, writer)
+                if not keep or conn.our_state is not h11.DONE \
+                        or conn.their_state is not h11.DONE:
                     break
-                keep = await self._request(session, request, writer)
-                if not keep:
-                    break
-        except (asyncio.IncompleteReadError, ConnectionError, ValueError) as exc:
+                conn.start_next_cycle()
+        except h11.RemoteProtocolError as exc:
+            logger.debug("relay %s: not HTTP/1.1: %s", session, exc)
+            # As h11's own server example does: a 4xx while one can be sent.
+            if conn.our_state in (h11.IDLE, h11.SEND_RESPONSE):
+                status = exc.error_status_hint
+                try:
+                    await _write_json(conn, writer, status, {
+                        "refusal": "bad-request", "error": str(exc)[:300]})
+                except (ConnectionError, h11.LocalProtocolError):
+                    pass
+        except (asyncio.TimeoutError, ConnectionError, h11.LocalProtocolError) as exc:
             logger.debug("relay %s: connection ended: %s", session, exc)
         finally:
+            self.connections[session] -= 1
             writer.close()
 
-    async def _request(self, session: str, request: dict, writer) -> bool:
-        keep = request["keep_alive"]
+    async def _request(self, session: str, conn, request, reader, writer) -> bool:
+        """Answer one request; whether the connection may carry another."""
+        headers = {name.decode("latin-1").lower(): value.decode("latin-1")
+                   for name, value in request.headers}
+        keep = (headers.get("connection") or "").lower() != "close"
         record = self.service.session(session)
+        refusal = None
         if record is None:
-            await _write_json(writer, 403, {"refusal": NO_GRANT,
-                                            "error": "this VM has no session grant here"}, keep)
+            refusal = 403, {"refusal": NO_GRANT, "error": "this VM has no session grant here"}
+        elif record.get("stopped"):
+            refusal = 409, {"refusal": STOPPED, "error": f"{session} is stopped"}
+        else:
+            try:
+                grant = session_grant.verify(record["grant"],
+                                             host_machine_pub=self.service.host_machine_pub,
+                                             check_expiry=False)
+            except session_grant.GrantRefused as exc:
+                refusal = 403, {"refusal": exc.code, "error": exc.detail}
+        if refusal is not None:
+            await _write_json(conn, writer, *refusal)
             return keep
-        if record.get("stopped"):
-            await _write_json(writer, 409, {"refusal": STOPPED,
-                                            "error": f"{session} is stopped"}, keep)
-            return keep
-        try:
-            grant = session_grant.verify(record["grant"],
-                                         host_machine_pub=self.service.host_machine_pub,
-                                         check_expiry=False)
-        except session_grant.GrantRefused as exc:
-            await _write_json(writer, 403, {"refusal": exc.code, "error": exc.detail}, keep)
-            return keep
+        target = request.target.decode("latin-1")
+        path, _, query = target.partition("?")
         dashboard = grant["dashboard_machine_pub"]
         payload = {
-            "method": request["method"], "path": request["path"], "query": request["query"],
-            "headers": {k: v for k, v in request["headers"].items()
-                        if k.lower() in remote_api.REQUEST_HEADERS},
+            # Percent-decoded, as a local request's scope["path"] is.
+            "method": request.method.decode("latin-1").upper(), "path": unquote(path),
+            "query": query,
+            "headers": {k: v for k, v in headers.items() if k in remote_api.REQUEST_HEADERS},
             "relayed_session": {"grant_id": grant["grant_id"]},
         }
         started = time.monotonic()
-        reply, rest = await self.forward(dashboard, payload, request["body"] or None)
+        body = await _body(conn, reader)
+        reply, rest = await self.forward(dashboard, payload, body)
         if not reply.get("ok") or rest is None:
             if rest is not None:
                 await rest.cancel()
             if _transport_refusal(reply):
                 self.unreachable_since.setdefault(dashboard, time.time())
-                await self._unreachable(writer, dashboard, keep)
+                await self._unreachable(conn, writer, dashboard)
             else:
                 # The dashboard's own refusal of the relayed call (D3).
-                await _write_json(writer, 502 if reply.get("refusal") else 500, {
-                    "refusal": reply.get("refusal"), "error": reply.get("detail") or ""}, keep)
+                await _write_json(conn, writer, 502 if reply.get("refusal") else 500, {
+                    "refusal": reply.get("refusal"), "error": reply.get("detail") or ""})
             return keep
         self.unreachable_since.pop(dashboard, None)
         result = reply.get("result") or {}
         status = int(result.get("status") or 502)
-        head = [f"HTTP/1.1 {status} {http.client.responses.get(status, 'Status')}"]
-        for name, value in (result.get("headers") or {}).items():
-            if name.lower() in remote_api.RESPONSE_HEADERS:
-                head.append(f"{name}: {value}")
-        head += ["Transfer-Encoding: chunked",
-                 f"Connection: {'keep-alive' if keep else 'close'}", "", ""]
-        writer.write("\r\n".join(head).encode("latin-1"))
+        out = [(name, str(value)) for name, value in (result.get("headers") or {}).items()
+               if name.lower() in remote_api.RESPONSE_HEADERS]
+        if not keep:
+            out.append(("connection", "close"))
+        # No length is known: h11 frames it chunked (HTTP/1.1) or by close.
+        writer.write(conn.send(h11.Response(status_code=status, headers=out,
+                                            reason=http.client.responses.get(status, ""))))
         try:
             async for piece, _end in rest:
                 if piece:
-                    writer.write(b"%x\r\n%s\r\n" % (len(piece), piece))
+                    writer.write(conn.send(h11.Data(data=piece)))
                     await writer.drain()
         except (ConnectionError, asyncio.CancelledError):
             await rest.cancel()
             raise
-        writer.write(b"0\r\n\r\n")
+        writer.write(conn.send(h11.EndOfMessage()))
         await writer.drain()
-        logger.info("relay %s %s %s -> %s in %.2fs", session, request["method"], request["path"],
+        logger.info("relay %s %s %s -> %s in %.2fs", session, payload["method"], payload["path"],
                     status, time.monotonic() - started)
         return keep
 
-    async def _unreachable(self, writer, dashboard: str, keep: bool) -> None:
+    async def _unreachable(self, conn, writer, dashboard: str) -> None:
         since = self.unreachable_since.get(dashboard, time.time())
-        await _write_json(writer, 503, {
+        await _write_json(conn, writer, 503, {
             "refusal": UNREACHABLE, "error": "the session's dashboard is not answering",
-            "since": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(since))}, keep)
+            "since": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(since))})
 
 
-async def _read_request(reader) -> dict | None:
-    """One HTTP/1.1 request, or None at a clean end of the connection."""
-    try:
-        head = await reader.readuntil(b"\r\n\r\n")
-    except asyncio.IncompleteReadError as exc:
-        if not exc.partial.strip():
-            return None
-        raise
-    line, _, rest = head.partition(b"\r\n")
-    parts = line.decode("latin-1").split()
-    if len(parts) != 3 or not parts[2].startswith("HTTP/1."):
-        raise ValueError("not an HTTP/1 request line")
-    method, target, version = parts
-    headers = http.client.parse_headers(io.BytesIO(rest))
-    path, _, query = target.partition("?")
-    if not path.startswith("/"):
-        raise ValueError("the request target is not a path")
-    if "chunked" in (headers.get("transfer-encoding") or "").lower():
-        body = bytearray()
-        while True:
-            size_line = await reader.readuntil(b"\r\n")
-            size = int(size_line.split(b";", 1)[0].strip() or b"0", 16)
-            if size == 0:
-                await reader.readuntil(b"\r\n")     # (no trailers are sent)
-                break
-            body += await reader.readexactly(size)
-            await reader.readexactly(2)
-        body = bytes(body)
-    else:
-        body = await reader.readexactly(int(headers.get("content-length") or 0))
-    connection = (headers.get("connection") or "").lower()
-    keep_alive = connection != "close" and (version == "HTTP/1.1" or connection == "keep-alive")
-    return {"method": method.upper(), "path": path, "query": query,
-            "headers": {k.lower(): v for k, v in headers.items()},
-            "body": body, "keep_alive": keep_alive}
+async def _next_event(conn, reader):
+    """h11's next event, reading from the guest as it needs (each read
+    bounded by :data:`IDLE_S`)."""
+    while True:
+        event = conn.next_event()
+        if event is not h11.NEED_DATA:
+            return event
+        data = await asyncio.wait_for(reader.read(READ_CHUNK), IDLE_S)
+        conn.receive_data(data)          # b"" is the guest's end of stream
 
 
-async def _write_json(writer, status: int, body: dict, keep: bool) -> None:
+async def _body(conn, reader):
+    """The request's body as an async iterator of its bytes, streamed as
+    they arrive; None when it has none."""
+    first = await _next_event(conn, reader)
+    if isinstance(first, h11.EndOfMessage):
+        return None
+    if not isinstance(first, h11.Data):
+        raise h11.RemoteProtocolError("the request body ended early")
+
+    async def pieces():
+        event = first
+        while not isinstance(event, h11.EndOfMessage):
+            if not isinstance(event, h11.Data):
+                raise h11.RemoteProtocolError("the request body ended early")
+            if event.data:
+                yield bytes(event.data)
+            event = await _next_event(conn, reader)
+
+    return pieces()
+
+
+async def _write_json(conn, writer, status: int, body: dict) -> None:
+    """A JSON reply through h11. A request whose body is still unread
+    leaves the connection to close (h11 will not start another cycle)."""
     data = json.dumps(body).encode()
-    writer.write((f"HTTP/1.1 {status} {http.client.responses.get(status, 'Status')}\r\n"
-                  "Content-Type: application/json\r\n"
-                  f"Content-Length: {len(data)}\r\n"
-                  f"Connection: {'keep-alive' if keep else 'close'}\r\n\r\n").encode("latin-1")
-                 + data)
+    writer.write(conn.send(h11.Response(
+        status_code=status, reason=http.client.responses.get(status, ""),
+        headers=[("content-type", "application/json"), ("content-length", str(len(data)))])))
+    writer.write(conn.send(h11.Data(data=data)))
+    writer.write(conn.send(h11.EndOfMessage()))
     await writer.drain()

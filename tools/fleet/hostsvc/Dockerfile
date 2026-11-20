@@ -12,11 +12,11 @@ RUN apt-get update \
         iptables util-linux procps \
  && rm -rf /var/lib/apt/lists/*
 # The Python the session routes import (starlette for the routes, cryptography
-# for idkit's grant and sealing), at exactly the dashboard image's pins: they
+# for idkit's grant and sealing, h11 for the session relay), at exactly the dashboard image's pins: they
 # are read from deploy/requirements.txt, the one place those pins live.
 COPY deploy/requirements.txt /tmp/dashboard-requirements.txt
-RUN grep -E '^(starlette|cryptography)==' /tmp/dashboard-requirements.txt > /tmp/hostsvc-requirements.txt \
- && test "$(wc -l < /tmp/hostsvc-requirements.txt)" -eq 2 \
+RUN grep -E '^(starlette|cryptography|h11)==' /tmp/dashboard-requirements.txt > /tmp/hostsvc-requirements.txt \
+ && test "$(wc -l < /tmp/hostsvc-requirements.txt)" -eq 3 \
  && pip3 install --no-cache-dir -r /tmp/hostsvc-requirements.txt \
  && rm -f /tmp/*-requirements.txt
 # The tools packages the host service imports: its own (tools/fleet), the

@@ -676,12 +676,15 @@ def make_app(service: SessionService, guests=None, hub=None, relay=None,
         if refused is not None:
             return refused
         status, body = await asyncio.to_thread(service.kill, name)
-        if guests is not None:
-            guests.forget(name)
-        if relay is not None:
-            await relay.close(name)
-        if hub is not None and status == 200:
-            hub.vm_state(name, "STOPPED", reason="stopped", owner=record["caller"])
+        if status == 200:
+            # A stop that failed leaves a VM that may still run: its watch
+            # and relay stay.
+            if guests is not None:
+                guests.forget(name)
+            if relay is not None:
+                await relay.close(name)
+            if hub is not None:
+                hub.vm_state(name, "STOPPED", reason="stopped", owner=record["caller"])
         return JSONResponse(body, status_code=status)
 
     @remote_api.remote("fleet", session_field="session")

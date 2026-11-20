@@ -47,6 +47,9 @@ HEARTBEAT_S = 5.0
 MISSED_HEARTBEATS = 3
 
 GUEST_UNREACHABLE = "guest-unreachable"
+#: The events a guest sends (contract V); any other name is not kept, so a
+#: guest cannot grow the host's memory by inventing names (S2, P6).
+EVENTS = ("hello", "heartbeat", "setup.exited", "harness.started", "harness.exited")
 GUEST_TIMEOUT = "guest-timeout"
 
 
@@ -109,6 +112,12 @@ class VsockConnector:
         if rec is None:
             raise GuestRefused(GUEST_UNREACHABLE, f"no VM for {session}")
         return f"{rec['vsock']}_6000"
+
+    def relay_owner(self, session: str) -> int | None:
+        """The uid the VM's Firecracker runs as (30000+slot), which must be
+        able to connect to its relay socket."""
+        rec = self.life.find(session)
+        return None if rec is None else rec.get("uid")
 
     def connect(self, session: str, port: int) -> socket.socket:
         rec = self.life.find(session)
@@ -210,7 +219,8 @@ class Control:
                     break
                 self.last_heard = time.monotonic()
                 if "event" in rec:
-                    self._event(str(rec["event"]), rec.get("body") or {})
+                    if rec["event"] in EVENTS and isinstance(rec.get("body") or {}, dict):
+                        self._event(rec["event"], rec.get("body") or {})
                     continue
                 slot = self.waiting.get(str(rec.get("id")))
                 if slot is not None:
@@ -365,6 +375,9 @@ class GuestLinks:
                     continue
                 while not stop.is_set() and not ctl.closed.wait(WATCH_RETRY_S):
                     pass
+                # A guest that says hello and closes is not reconnected at
+                # once: one connection (and reader thread) per retry period.
+                stop.wait(WATCH_RETRY_S)
 
         threading.Thread(target=loop, name=f"guest-watch-{session}", daemon=True).start()
 

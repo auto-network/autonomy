@@ -93,10 +93,10 @@ def stack(keys, guest, tmp_path, monkeypatch):
             return {"v": 1, "ok": False, "refusal": "connector-call-failed", "at": "local"}, None
         assert machine_pub == HOME          # the grant's dashboard, Home's machine
 
-        async def chunks():
-            yield body
-
-        reply = await remote_api.fleet_op(home)(payload, HOST, chunks() if body else None)
+        # The body arrives streamed (an async iterator), never held whole.
+        assert body is None or hasattr(body, "__aiter__")
+        state["bodies"] = state.get("bodies", 0) + (body is not None)
+        reply = await remote_api.fleet_op(home)(payload, HOST, body)
         if isinstance(reply, dict):
             return reply, None
         pieces = reply.__aiter__()
@@ -296,3 +296,200 @@ def test_a_reply_that_starts_late_comes_back_whole_through_the_default_transport
     status, body, took = _run(stack, keys, lambda: _from_vm(port, "GET", "/api/approvals/slow"))
     assert (status, body) == (200, {"waited": True}) and took >= 1.4
     assert seen["timeout"] == math.inf
+
+
+# ---- review items of 2026-11-20 (auto-6mvel: S2, S3) -------------------------
+
+def _raw(port, data: bytes, *, timeout=20):
+    """Bytes from inside the VM to GRAPH_API, and the reply as http.client
+    reads it: (status, body) or None when the connection was closed with
+    no reply."""
+    import socket
+
+    sock = socket.create_connection(("127.0.0.1", port), timeout=timeout)
+    try:
+        sock.sendall(data)
+        resp = http.client.HTTPResponse(sock)
+        try:
+            resp.begin()
+        except (http.client.RemoteDisconnected, ConnectionError):
+            return None
+        return resp.status, resp.read()
+    finally:
+        sock.close()
+
+
+def test_a_chunked_body_and_an_encoded_path_reach_home_as_a_local_request_would(stack, keys):
+    """P1: h11 reads the framing; §10.1: the body is streamed; the path is
+    percent-decoded, as a local request's scope path is."""
+    port = stack[3]["relay_port"]
+    raw = (b"POST /api/who%61mi HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n"
+           b"Content-Type: text/plain\r\n\r\n5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n")
+    status, body = _run(stack, keys, lambda: _raw(port, raw))
+    assert status == 200 and json.loads(body)["body"] == "hello world"
+    _machine, payload = stack[2]["calls"][-1]
+    assert payload["path"] == "/api/whoami"
+
+
+def test_a_large_body_is_streamed_not_held(stack, keys):
+    port = stack[3]["relay_port"]
+    big = b"a" * (4 * 1024 * 1024)
+    status, body, _t = _run(stack, keys, lambda: _from_vm(
+        port, "POST", "/api/whoami", body=big, headers={"Content-Type": "text/plain"}))
+    assert status == 200 and len(body["body"]) == len(big)
+    assert stack[2]["bodies"] == 1                  # forwarded as an iterator
+
+
+def test_a_request_that_is_not_http_or_has_an_oversized_head_is_refused(stack, keys):
+    port = stack[3]["relay_port"]
+
+    def steps():
+        garbage = _raw(port, b"GARBAGE\r\n\r\n")
+        huge = _raw(port, b"GET /api/whoami HTTP/1.1\r\nHost: x\r\nX-Pad: "
+                    + b"p" * (host_relay.MAX_HEAD + 2 * host_relay.READ_CHUNK)
+                    + b"\r\n\r\n")
+        return garbage, huge
+
+    garbage, huge = _run(stack, keys, steps)
+    assert garbage[0] == 400 and json.loads(garbage[1])["refusal"] == "bad-request"
+    assert huge[0] == 431
+    assert not any(p["path"] != "/api/session/create" for _m, p in stack[2]["calls"])
+
+
+def test_an_idle_connection_is_closed(stack, keys, monkeypatch):
+    monkeypatch.setattr(host_relay, "IDLE_S", 0.5)
+    port = stack[3]["relay_port"]
+
+    def steps():
+        t0 = time.monotonic()
+        reply = _raw(port, b"GET /api/whoami HTTP/1.1\r\n")      # and then nothing
+        return reply, time.monotonic() - t0
+
+    reply, took = _run(stack, keys, steps)
+    assert reply is None and took < 5
+
+
+def test_a_vm_holds_at_most_max_connections(stack, keys, monkeypatch):
+    import socket
+
+    monkeypatch.setattr(host_relay, "MAX_CONNECTIONS", 2)
+    port = stack[3]["relay_port"]
+
+    def steps():
+        held = []
+        for _ in range(2):
+            s = socket.create_connection(("127.0.0.1", port), timeout=10)
+            s.sendall(b"GET /api/whoami HTTP/1.1\r\n")
+            held.append(s)
+        time.sleep(0.5)
+        third = _raw(port, b"GET /api/whoami HTTP/1.1\r\nHost: x\r\n\r\n", timeout=5)
+        for s in held:
+            s.close()
+        time.sleep(0.5)
+        after = _raw(port, b"GET /api/whoami HTTP/1.1\r\nHost: x\r\n\r\n")
+        return third, after
+
+    third, after = _run(stack, keys, steps)
+    assert third is None and after[0] == 200
+
+
+class _DirConnector:
+    def __init__(self, path, owner=None):
+        self.path, self.owner = path, owner
+
+    def relay_path(self, session):
+        return self.path
+
+    def relay_owner(self, session):
+        return self.owner
+
+
+def test_a_recreated_vm_gets_a_fresh_listener(tmp_path):
+    """Item 7: a VM re-created without a kill has a new jail, so a new
+    relay socket; the listener on the old one is replaced."""
+    import os
+
+    path = str(tmp_path / "v.sock_6000")
+    relay = host_relay.Relay(None, _DirConnector(path))
+
+    async def run():
+        await relay.open(SESSION)
+        first = relay.servers[SESSION]
+        await relay.open(SESSION)
+        same = relay.servers[SESSION] is first
+        os.unlink(path)                    # the old jail is gone
+        open(path, "w").close()            # a new VM's file in its place
+        os.unlink(path)
+        await relay.open(SESSION)
+        fresh = relay.servers[SESSION] is not first and os.path.exists(path)
+        await relay.close(SESSION)
+        return same, fresh
+
+    assert asyncio.run(run()) == (True, True)
+
+
+@pytest.mark.skipif(__import__("os").geteuid() != 0, reason="chown needs root")
+def test_the_relay_socket_belongs_to_the_vms_uid(tmp_path):
+    """I10: Firecracker, jailed as uid 30000+slot, can connect to it."""
+    import os
+
+    path = str(tmp_path / "v.sock_6000")
+    relay = host_relay.Relay(None, _DirConnector(path, owner=30007))
+
+    async def run():
+        await relay.open(SESSION)
+        st = os.stat(path)
+        await relay.close(SESSION)
+        return st.st_uid, st.st_mode & 0o777
+
+    assert asyncio.run(run()) == (30007, 0o600)
+
+
+def test_a_failed_stop_keeps_the_relay_of_a_vm_that_may_still_run(keys, tmp_path):
+    from tools.fleet.hostsvc.tests.test_session_api import _call, capacity_for
+    from tools.fleet.hostsvc.vmlife import HostError
+
+    class Relay:
+        def __init__(self):
+            self.opened, self.closed = [], []
+
+        async def open(self, name):
+            self.opened.append(name)
+
+        async def close(self, name):
+            self.closed.append(name)
+
+    life = FakeLife()
+    service = session_api.SessionService(life, host_machine_pub=HOST, state_dir=str(tmp_path),
+                                         capacity=capacity_for(tmp_path))
+    relay = Relay()
+    app = session_api.make_app(service, relay=relay)
+    assert _call(app, "POST", "/api/session/create", launch=_launch(_grant(keys)))[0] == 202
+    real = life.stop
+    life.stop = lambda s: (_ for _ in ()).throw(HostError("stop-incomplete", "unit active"))
+    status, body = _call(app, "POST", f"/api/terminal/{SESSION}/kill")
+    assert (status, body["refusal"]) == (500, "stop-incomplete") and relay.closed == []
+    life.stop = real
+    assert _call(app, "POST", f"/api/terminal/{SESSION}/kill")[0] == 200
+    assert relay.closed == [SESSION]
+
+
+def test_a_guest_cannot_grow_the_hosts_event_table_with_invented_names():
+    """S2 (P6): only contract V's event names are kept."""
+    import socket
+
+    host_end, guest_end = socket.socketpair()
+    guest_end.sendall(guest_link.encode({"v": 1, "event": "hello", "seq": 0,
+                                         "body": {"boot_id": "b"}}))
+    for n in range(200):
+        guest_end.sendall(guest_link.encode({"v": 1, "event": f"made-up-{n}", "seq": n + 1,
+                                             "body": {}}))
+    guest_end.sendall(guest_link.encode({"v": 1, "event": "harness.started", "seq": 999,
+                                         "body": {}}))
+    ctl = guest_link.Control(host_end)
+    deadline = time.time() + 5
+    while "harness.started" not in ctl.events:
+        assert time.time() < deadline
+        time.sleep(0.02)
+    assert set(ctl.events) == {"hello", "harness.started"}
+    guest_end.close()
