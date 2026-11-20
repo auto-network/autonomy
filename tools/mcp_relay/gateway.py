@@ -717,7 +717,7 @@ TOOL_DEFS = [
     {
         "name": "search",
         "description": (
-            "Full-text search over Jeremy's Autonomy knowledge graph (100K+ thoughts: "
+            "Full-text search over the operator's Autonomy knowledge graph (100K+ thoughts: "
             "sessions, notes, beads, documents). Use when prior research, conversations "
             "or decisions may be relevant. Single high-signal terms work best."
         ),
@@ -952,7 +952,7 @@ def handle_message(state: RelayState, msg: dict, headers) -> dict | None:
             "ttlMs": 300000,
             "instructions": (
                 "Autonomy knowledge-graph relay. Use it to search and read "
-                "Jeremy's Autonomy graph, tail live agent sessions, send "
+                "the operator's Autonomy graph, tail live agent sessions, send "
                 "CrossTalk messages to sessions, and write notes."
             ),
         })
