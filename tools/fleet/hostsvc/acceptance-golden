@@ -85,6 +85,19 @@ gx 'iptables -t raw -S >/dev/null' && ok "the guest's iptables has the raw table
 gx 'test "$(hostname)" = "$(cat /etc/hostname)"' && echo "guest hostname: $(gx hostname)"
 gx "hostname" | grep -qx "$VM" && ok "the hostname is the VM id, made at boot" || bad "hostname"
 
+echo "== the session disk is kept: a second start on it finds the file (never reformatted)"
+MARK=$(python3 -c 'import uuid;print(uuid.uuid4())')
+gx "echo $MARK > /workspace/output/a2-kept && sync"
+hs stop --session "$SESSION" >/dev/null || bad "stop"
+hs start --session "$SESSION" --golden "$GOLDEN" --session-disk-id "$DISK" --vcpu 2 --mem-mib 2048 \
+   --session-gib 4 --scratch-gib 8 > "$T/vm2.json" || bad "second start"
+VM=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["vmid"])' "$T/vm2.json")
+for _ in $(seq 1 100); do gx true >/dev/null 2>&1 && break; sleep 0.2; done
+[ "$(gx 'cat /workspace/output/a2-kept')" = "$MARK" ] && ok "the file written before the stop is on the session disk after the next start" \
+  || bad "the session disk lost the file"
+gx 'grep -c session-disk-formatted /var/log/fc-init.log' | grep -qx 0 && ok "the second start did not format the session disk" \
+  || bad "the second start formatted the session disk"
+
 echo "== the golden holds no identity"
 zfs clone -o readonly=on "data/fc/golden/$GOLDEN@base" "$SCAN"; udevadm settle
 mkdir -p "$T/m"; mount -o ro,noload "/dev/zvol/$SCAN" "$T/m"

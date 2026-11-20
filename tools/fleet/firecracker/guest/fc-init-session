@@ -3,8 +3,8 @@
 # graph://11b8d0f1-4b0 §4, §10.3). Disks, from the host service (vmlife):
 #   /dev/vda  root: a clone of the golden image
 #   /dev/vdb  session disk, kept across stop and resume: /workspace/output, the
-#             harness transcripts and the worktree. Formatted only when it holds
-#             no filesystem yet (a new session).
+#             harness transcripts and the worktree. Formatted only when it is
+#             new (reads as zeros); a disk that cannot be mounted fails the start.
 #   /dev/vdc  scratch disk, new at every start: /tmp, /var/lib/docker and
 #             /var/lib/containerd. Formatted at every boot.
 # Then the guest agent (fc-guest-agent; it says hello to the host over vsock)
@@ -18,24 +18,40 @@ hostname > /etc/hostname
 systemd-machine-id-setup >/dev/null 2>&1 || cat /proc/sys/kernel/random/uuid | tr -d - > /etc/machine-id
 U=1000   # the session user, agent (the workspace image's)
 
+# A disk that cannot be prepared fails the start: the VM powers off rather
+# than put the session's files on the root clone, which a stop discards.
+fail() {
+  log "start-failed: $*"; sync
+  python3 -c 'import ctypes; ctypes.CDLL(None).reboot(0x01234567)'
+  while true; do sleep 3600; done
+}
+
 # Scratch: new at every start.
-mkfs.ext4 -q -F -L fcscratch -E lazy_itable_init=1,lazy_journal_init=1 /dev/vdc
-mkdir -p /scratch && mount -o noatime /dev/vdc /scratch
+mkfs.ext4 -q -F -L fcscratch -E lazy_itable_init=1,lazy_journal_init=1 /dev/vdc || fail "cannot format the scratch disk"
+mkdir -p /scratch && mount -o noatime /dev/vdc /scratch || fail "cannot mount the scratch disk"
 for d in tmp docker containerd; do mkdir -p /scratch/$d; done
 chmod 1777 /scratch/tmp
-mount --bind /scratch/tmp /tmp
 mkdir -p /var/lib/docker /var/lib/containerd
-mount --bind /scratch/docker /var/lib/docker
-mount --bind /scratch/containerd /var/lib/containerd
+mount --bind /scratch/tmp /tmp && mount --bind /scratch/docker /var/lib/docker \
+  && mount --bind /scratch/containerd /var/lib/containerd || fail "cannot bind the scratch directories"
 log scratch-mounted
 
-# Session disk: formatted once, kept after.
-blkid /dev/vdb >/dev/null 2>&1 || { mkfs.ext4 -q -L fcsession /dev/vdb; log session-disk-formatted; }
-mkdir -p /session && mount -o noatime /dev/vdb /session
+# Session disk: kept across stops, so it is formatted only when it is new. A
+# new zvol reads as zeros; any other disk without a readable filesystem is
+# refused, never reformatted.
+if blkid -p /dev/vdb >/dev/null 2>&1; then
+  :
+elif [ -z "$(dd if=/dev/vdb bs=1M count=1 2>/dev/null | od -An -v -tx1 | tr -d ' 0\n')" ]; then
+  mkfs.ext4 -q -L fcsession /dev/vdb || fail "cannot format the new session disk"
+  log session-disk-formatted
+else
+  fail "the session disk holds data but no filesystem blkid can read"
+fi
+mkdir -p /session && mount -o noatime /dev/vdb /session || fail "cannot mount the session disk"
 while read -r sub target; do
   mkdir -p "/session/$sub" "$target"
   [ "$(stat -c %u "/session/$sub")" = $U ] || chown $U:$U "/session/$sub"
-  mount --bind "/session/$sub" "$target"
+  mount --bind "/session/$sub" "$target" || fail "cannot bind /session/$sub to $target"
 done <<EOF
 output /workspace/output
 repo /workspace/repo
