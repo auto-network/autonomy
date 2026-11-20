@@ -516,6 +516,13 @@
                 onResolved: () => { this._sharedApprovalItem = null; this.refresh().catch(() => {}); },
                 onClose: () => { this._sharedApprovalItem = null; this._sharedApprovalDialog = null; this.popNextApproval(); },
               });
+            } else if (item.rendererId === 'approval.org_invite.review') {
+              const { openOrgInviteCentralApproval } = await import('./org-invite-central-approval.js');
+              this._sharedApprovalItem = item;
+              this._sharedApprovalDialog = await openOrgInviteCentralApproval(item, {
+                onResolved: () => { this._sharedApprovalItem = null; this.refresh().catch(() => {}); },
+                onClose: () => { this._sharedApprovalItem = null; this._sharedApprovalDialog = null; this.popNextApproval(); },
+              });
             } else if (item.rendererId === 'approval.mcp_crosstalk.review') {
               const { openCrosstalkCentralApproval } = await import('./crosstalk-central-approval.js');
               this._sharedApprovalItem = item;

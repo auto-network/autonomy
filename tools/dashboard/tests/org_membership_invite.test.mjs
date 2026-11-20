@@ -6,6 +6,9 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 const { JSDOM } = createRequire(import.meta.url)('jsdom');
+// The real shared invite (mint, then sign and publish its join link), which
+// the screen and Central's org_invite review both call.
+import * as inviteLink from '../static/js/ceremony/org-invite-link.js';
 
 const SOURCE = readFileSync(new URL('../static/js/org-membership.js', import.meta.url), 'utf8');
 const URL_SOURCE = readFileSync(new URL('../static/js/invitation-url.js', import.meta.url), 'utf8');
@@ -18,7 +21,7 @@ const VIEW = {
 };
 const PAYLOAD = {
   org: 'org-uuid-1', target_uuid: 'org-uuid-1', target_type: 'org:join',
-  invite_ref: 'invite-1', expires_at: 1234, meta: { label: "Dean's invite" },
+  invite_ref: 'invite-1', expires_at: 1234, meta: { label: "Rowan's invite" },
 };
 
 let window, page, events, dialog, replies;
@@ -57,6 +60,7 @@ async function setup(t, overrides = {}) {
       },
     },
     approvalDialog: { openApprovalDialog: options => { dialog = options; return {}; } },
+    inviteLink,
   };
   window.fetch = async (url, options = {}) => {
     const method = options.method || 'GET';
@@ -76,7 +80,7 @@ async function setup(t, overrides = {}) {
   root.querySelector('[data-tab="invites"]').click();
   root.querySelector('[data-action="open-mint"]').click();
   const label = root.querySelector('[data-mint-label]');
-  label.value = "Dean's invite";
+  label.value = "Rowan's invite";
   label.dispatchEvent(new window.Event('input'));
   root.querySelector('[data-action="mint"]').click();
   for (let i = 0; i < 100 && !dialog; i++) await new Promise(resolve => setTimeout(resolve, 5));
@@ -92,7 +96,7 @@ test('the dialog explains both halves and nothing is signed before Approve', asy
   assert.match(dialog.review.intro, /signs the invitation/);
   assert.match(dialog.review.intro, /publishes the link/);
   assert.deepEqual(plain(dialog.review.facts.map(([label]) => label)), ['Joins as', 'Link expires', 'Can be used by', 'Join link']);
-  assert.equal(dialog.review.target.name, "Dean's invite");
+  assert.equal(dialog.review.target.name, "Rowan's invite");
   assert.equal(dialog.result.success, 'Invitation published');
   assert.ok(!names().some(name => name === 'unlock' || name === 'mint' || name.startsWith('POST /api/links')));
 });
@@ -112,7 +116,7 @@ test('one unlock signs the invitation and its link, then Done shows the link', a
   assert.deepEqual(plain(prepared), {
     op: 'publish',
     request: { org: 'boatlore', target_uuid: 'org-uuid-1', target_type: 'org:join',
-      invite_ref: 'invite-1', expires_at: 1234, meta: { label: "Dean's invite" } },
+      invite_ref: 'invite-1', expires_at: 1234, meta: { label: "Rowan's invite" } },
   });
 
   const outcome = await dialog.execute(signed);

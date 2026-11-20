@@ -61,6 +61,7 @@ EXPECTED_KINDS = {
     "serve_publish",
     "github_write",
     "org_create",
+    "org_invite",
     "passkey_gate_enrollment",
 }
 
@@ -102,6 +103,7 @@ def test_production_catalog_field_map_is_exact():
         "serve_publish": ("links", "session_principal", "operator_session", "never"),
         "github_write": ("github", "session_principal", "operator_session", "never"),
         "org_create": ("organizations", "session_principal", "personal_root", "never"),
+        "org_invite": ("organizations", "session_principal", "personal_root", "never"),
         "passkey_gate_enrollment": ("remote_access", "internal_producer", "operator_session", "fixed"),
     }
     actual = {}

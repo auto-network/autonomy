@@ -74,6 +74,17 @@ function requireKeyHex(value, what) {
 }
 
 /** The `role.define` payload, validated the way events.py validates it. */
+/* The Host role, fixed in code (auto-yhsbs.10; decision note
+ * graph://d8214670-eb6 §7.2): a host serves sessions and signs its usage
+ * rows, claims its own key-bound invitation directly, and is granted no
+ * organization content. Defined from here, never typed by anyone. */
+export const HOST_ROLE_DEFINITION = Object.freeze({
+  name: 'host',
+  scopeSet: Object.freeze(['host:serve', 'settings:sign:autonomy.org.host-usage']),
+  claimRequires: 'self',
+  contentGranting: false,
+});
+
 export function buildRoleDefinition({
   name,
   scopeSet = [],

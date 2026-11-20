@@ -1,0 +1,244 @@
+"""org_invite as a Central approval (tools/dashboard/org_invite_central.py,
+auto-yhsbs.10): a session asks the operator to invite a host by its persona
+key; the operator's dialog mints the key-bound invitation and publishes its
+join link; the session's held GET answers with the invite event id and the
+code ``hostsvc join --invitation`` takes.
+
+Against the real ApprovalService (in-memory store), the real bridge and the
+real approvals HTTP routes, over a real founded organization ledger and its
+real link-grant rows. The browser ceremony's two writes -- the signed invite
+event and the published org:join grant row -- are made here as the browser
+and the link executor make them.
+"""
+
+from __future__ import annotations
+
+import time
+from types import SimpleNamespace
+
+import pytest
+from starlette.applications import Starlette
+from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.testclient import TestClient
+
+from tools.dashboard import api_auth, approvals_routes, attention_routes
+from tools.dashboard import org_invite_central as central
+from tools.dashboard.approval_http_bridge import ApprovalHttpBridge, ApprovalHttpRegistry
+from tools.dashboard.approval_kind_registry import build_production_registry
+from tools.dashboard.approval_service import (
+    ApprovalService,
+    HumanApprovalActor,
+    InMemoryApprovalStore,
+)
+from tools.graph import settings_ops
+from tools.graph.db import GraphDB
+from tools.graph.schemas.network_identity import (
+    NETWORK_LINK_GRANT_REVISION,
+    NETWORK_LINK_GRANT_SET_ID,
+)
+from tools.network.idkit import KeyPair
+from tools.network.invitation import decode_invitation
+from tools.network.ledger import HLC, LedgerStore, make_event, org_ledger_db_path
+from tools.network.ledger.found import found_org_ledger
+
+DECIDER = "a" * 64
+ORG = "ember"
+ORG_UUID = "019c0000-0000-7000-8000-000000000a10"
+#: A second organization on this node, founded with no host role.
+BARE = "anchore"
+BARE_UUID = "019c0000-0000-7000-8000-000000000a11"
+HOST_PUB = KeyPair.generate().public_hex
+SESSION = api_auth.ApiPrincipal(api_auth.ApiPrincipalKind.LOCAL_SESSION, subject="auto-1")
+#: An agent session scoped to ORG.
+ORG_SESSION = api_auth.ApiPrincipal(api_auth.ApiPrincipalKind.ORG_SESSION, subject="auto-2", org=ORG)
+GRANT = "c0ffee00" * 4
+CHANNEL_PUB = "9a" * 32
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    GraphDB.close_all_pooled()
+    orgs = tmp_path / "orgs"
+    orgs.mkdir()
+    monkeypatch.setenv("AUTONOMY_ORGS_DIR", str(orgs))
+    monkeypatch.setenv("AUTONOMY_DATA_ROOT", str(tmp_path))
+    monkeypatch.delenv("GRAPH_DB", raising=False)
+    monkeypatch.delenv("DASHBOARD_MOCK", raising=False)
+    GraphDB.create_org_db(ORG, root=orgs, org_id=ORG_UUID).close()
+    GraphDB.create_org_db(BARE, root=orgs, org_id=BARE_UUID).close()
+    root_key = KeyPair.generate()
+    clock = SimpleNamespace(ts=int(time.time() * 1000) - 120_000)
+
+    def emit(store, payload):
+        clock.ts += 1_000
+        return store.append(make_event(root_key, payload, sorted(store.heads()), HLC(clock.ts)))
+
+    with LedgerStore(org_ledger_db_path(ORG)) as store:
+        found_org_ledger(store, org_id=ORG_UUID, org_root=root_key,
+                         personal_root_seed=bytes(range(32)), now=clock.ts)
+        emit(store, {"type": "role.define", "name": "host", "scope_set": ["host:serve"],
+                     "claim_requires": "self", "version": 1})
+    with LedgerStore(org_ledger_db_path(BARE)) as store:
+        found_org_ledger(store, org_id=BARE_UUID, org_root=KeyPair.generate(),
+                         personal_root_seed=bytes(range(32, 64)), now=clock.ts)
+
+    registry = build_production_registry(runtimes={central.KIND: central.build_approval_runtime()})
+    approvals = ApprovalService(
+        registry=registry, store=InMemoryApprovalStore(),
+        personal_root_resolver=lambda: DECIDER,
+        session_label_resolver=lambda s: f"{s} · Host setup")
+    desk = central.OrgInviteDesk(approvals=approvals)
+    bridge = ApprovalHttpBridge(approvals=approvals, registry=ApprovalHttpRegistry(
+        approvals=registry, adapters={central.KIND: central.build_http_adapter(desk)}))
+
+    principal = SimpleNamespace(value=SESSION)
+
+    async def stamp(request, call_next):
+        request.state.api_principal = principal.value
+        return await call_next(request)
+
+    app = Starlette(routes=approvals_routes.ROUTES)
+    app.add_middleware(BaseHTTPMiddleware, dispatch=stamp)
+    monkeypatch.setattr(approvals_routes, "_approval_http_bridge", lambda: bridge)
+
+    def invite(invitee=HOST_PUB, role="host", at=None, binding=None):
+        """The signed key-bound invite the dialog's mintOrgInvite appends,
+        stamped at *at* (ms; now when omitted). *binding* replaces the
+        invite_pub binding (a bearer's token_hash, or nothing)."""
+        with LedgerStore(org_ledger_db_path(ORG)) as store:
+            clock.ts = at if at is not None else max(clock.ts, int(time.time() * 1000)) + 1
+            return store.append(make_event(root_key, {
+                "type": "invite", "granted_role": role,
+                "expiry": int(time.time() * 1000) + 7 * 86_400_000,
+                "sponsor": root_key.public_hex,
+                **({"invite_pub": invitee} if binding is None else binding),
+            }, sorted(store.heads()), HLC(clock.ts)))
+
+    def publish(invite_ref, grant=GRANT):
+        """The org:join grant row the link executor writes on publish."""
+        settings_ops.add_setting(NETWORK_LINK_GRANT_SET_ID, NETWORK_LINK_GRANT_REVISION, grant, {
+            "token": grant, "url": f"https://relay.auto.network/l/{grant}",
+            "target_uuid": ORG_UUID, "target_type": "org:join", "invite_ref": invite_ref,
+            "channel_pub": CHANNEL_PUB, "meta": {"label": "SJC-3"},
+            "subject": {"kind": "operator", "id": "op-1"},
+            "issued_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        }, org=ORG)
+
+    with TestClient(app) as client:
+        yield SimpleNamespace(client=client, approvals=approvals, invite=invite, publish=publish,
+                              principal=principal)
+    GraphDB.close_all_pooled()
+
+
+def _queue(env, **request):
+    body = {"org_slug": ORG, "label": "SJC-3", "invitee_pub": HOST_PUB, **request}
+    body = {k: v for k, v in body.items() if v is not None}
+    return env.client.post("/api/approvals", json={"kind": "org_invite", "request": body})
+
+
+def _result(env, approval_id):
+    response = env.client.get(f"/api/approvals/{approval_id}?wait=0")
+    assert response.status_code == 200, response.text
+    return response.json()["result"]
+
+
+def _grant(env, approval_id):
+    env.approvals.decide(approval_id, HumanApprovalActor._verified(DECIDER),
+                         outcome="granted", decision={})
+
+
+def test_the_grant_answers_with_the_invitation_once_minted_and_published(env):
+    """The session's wait: nothing on the Grant alone, nothing while the
+    invitation has no published link, then the invite id and the key-bound
+    code hostsvc join takes."""
+    queued = _queue(env)
+    assert queued.status_code == 200, queued.text
+    approval = queued.json()["id"]
+    _grant(env, approval)
+    assert _result(env, approval) is None
+    invite_id = env.invite()
+    assert _result(env, approval) is None              # minted, link not published
+    env.publish(invite_id)
+    result = _result(env, approval)
+    assert result["approved"] is True and result["execution"]["invite_id"] == invite_id
+    code = decode_invitation(result["execution"]["invitation"])
+    assert (code.key_bound, code.org, code.invite_ref, code.channel_token, code.channel_pub) == (
+        True, ORG_UUID, invite_id, GRANT, CHANNEL_PUB)
+
+
+def test_an_invitation_minted_before_the_request_is_never_its_answer(env):
+    """An earlier invitation to the same host is not this approval's: a
+    Grant must wait for the invitation its own dialog mints."""
+    earlier = env.invite(at=int(time.time() * 1000) - 60_000)
+    env.publish(earlier, grant="0a1d" * 8)
+    approval = _queue(env).json()["id"]
+    _grant(env, approval)
+    assert _result(env, approval) is None
+
+
+@pytest.mark.parametrize("change, reason", [
+    ({"invitee_pub": "ab" * 31}, "invitee_pub"),
+    ({"org_slug": "nowhere"}, "no founded authority ledger"),
+])
+def test_only_a_persona_key_in_a_founded_organization_is_queued(env, change, reason):
+    """The invitation is bound to the key the request names, in an
+    organization this machine holds the ledger of; the valid request is
+    queued."""
+    queued = _queue(env)
+    assert queued.status_code == 200, queued.text
+    refused = _queue(env, **change)
+    assert refused.status_code != 200 and reason in refused.text, refused.text
+
+
+def test_production_composition_claims_the_kind():
+    runtime = attention_routes.approval_runtime()
+    assert runtime.approval_http.migrated_kind(central.KIND)
+    assert central.KIND in runtime.inbox_texts
+    assert central.KIND in runtime.operator_result_projectors
+
+
+def test_a_join_link_is_published_for_a_bearer_or_a_key_bound_invitation_never_an_unbound_one(env):
+    """The publish check (link_approvals._org_join_request) was relaxed from
+    bearer-only so the dialog can publish a host's key-bound invitation. A
+    bearer invitation and a key-bound one are accepted; an invitation bound
+    to neither is refused -- by the ledger's own schema, before it can exist
+    to be published."""
+    import hashlib
+
+    from tools.dashboard import link_approvals
+    from tools.network.ledger.errors import SchemaError
+
+    def publish_check(invite_id):
+        with LedgerStore(org_ledger_db_path(ORG)) as store:
+            expiry = store.get(invite_id).payload["expiry"]
+        return link_approvals._org_join_request({
+            "org": ORG, "target_uuid": ORG_UUID, "target_type": "org:join",
+            "invite_ref": invite_id, "expires_at": expiry, "meta": {"label": "SJC-3"}})
+
+    assert publish_check(env.invite())["org_uuid"] == ORG_UUID                      # key-bound
+    assert publish_check(env.invite(binding={
+        "token_hash": hashlib.sha256(b"bearer").hexdigest()}))["org_uuid"] == ORG_UUID  # bearer
+    with pytest.raises(SchemaError):
+        env.invite(binding={})                                                      # neither
+
+
+def test_an_organization_session_invites_only_into_its_own_organization(env):
+    """approval_org.settle_org: a session scoped to one organization cannot
+    ask for a host in another; in its own (named or omitted) it can."""
+    env.principal.value = ORG_SESSION
+    refused = _queue(env, org_slug=BARE)
+    assert refused.status_code != 200 and "its own organization" in refused.text, refused.text
+    assert _queue(env).status_code == 200
+    assert _queue(env, org_slug=None).status_code == 200
+
+
+def test_an_organization_without_the_host_role_has_it_defined_by_the_approval(env):
+    """The approval defines the host role first where the organization has
+    none: the request freezes that, and only there."""
+    def frozen(slug):
+        queued = _queue(env, org_slug=slug)
+        assert queued.status_code == 200, queued.text
+        status = env.approvals.status(queued.json()["id"])
+        return status.request.payload["request"]["define_host_role"]
+
+    assert (frozen(BARE), frozen(ORG)) == (True, False)

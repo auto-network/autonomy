@@ -288,6 +288,7 @@ def build_production_runtime() -> AttentionRouteRuntime:
     from tools.dashboard import commit_sign_central as commit_sign
     from tools.dashboard import serve_publish_central as serve_publish
     from tools.dashboard import org_create_central as org_create
+    from tools.dashboard import org_invite_central as org_invite
     from tools.dashboard import passkey_gate_central as passkey_gate
     dashboard_approval_runtime = dashboard_access_central.build_approval_runtime()
     approval_registry = build_production_registry(runtimes={
@@ -304,6 +305,7 @@ def build_production_runtime() -> AttentionRouteRuntime:
         commit_sign.KIND: commit_sign.build_approval_runtime(),
         serve_publish.KIND: serve_publish.build_approval_runtime(),
         org_create.KIND: org_create.build_approval_runtime(),
+        org_invite.KIND: org_invite.build_approval_runtime(),
         passkey_gate.KIND: passkey_gate.build_approval_runtime(),
         **{kind: link_approval_central.build_approval_runtime(kind) for kind in link_approval_central.KINDS},
     })
@@ -353,6 +355,9 @@ def build_production_runtime() -> AttentionRouteRuntime:
     # Nothing to perform: the operator's dialog runs the creation path; the
     # result is the organization, read back here.
     org_create_desk = org_create.OrgCreateDesk(approvals=approvals)
+    # Nothing to perform: the operator's dialog mints the invitation and
+    # publishes its link; the result is read back here.
+    org_invite_desk = org_invite.OrgInviteDesk(approvals=approvals)
     passkey_gate_desk = passkey_gate.PasskeyGateDesk(approvals=approvals)
     passkey_gate_coordinator = passkey_gate.PasskeyGateCoordinator(
         desk=passkey_gate_desk, approvals=approvals)
@@ -386,6 +391,7 @@ def build_production_runtime() -> AttentionRouteRuntime:
                     serve_publish_desk, reconcile=serve_publish_coordinator.reconcile_exact,
                 ),
                 org_create.KIND: org_create.build_http_adapter(org_create_desk),
+                org_invite.KIND: org_invite.build_http_adapter(org_invite_desk),
                 vault_open_central.KIND: vault_open_central.build_http_adapter(
                     vault_delivery, reconcile=vault_coordinator.reconcile_exact,
                 ),
@@ -412,6 +418,7 @@ def build_production_runtime() -> AttentionRouteRuntime:
             commit_sign.KIND: commit_sign.inbox_text,
             serve_publish.KIND: serve_publish.inbox_text,
             org_create.KIND: org_create.inbox_text,
+            org_invite.KIND: org_invite.inbox_text,
             passkey_gate.KIND: passkey_gate.inbox_text,
             **{kind: link_approval_central.inbox_text for kind in link_approval_central.KINDS},
         },
@@ -430,6 +437,7 @@ def build_production_runtime() -> AttentionRouteRuntime:
                                     commit_sign.KIND: commit_sign_desk.operator_result,
                                     serve_publish.KIND: serve_publish_desk.operator_result,
                                     org_create.KIND: org_create_desk.operator_result,
+                                    org_invite.KIND: org_invite_desk.operator_result,
                                     passkey_gate.KIND: passkey_gate_desk.operator_result,
                                     **{kind: link_desk.operator_result
                                        for kind in link_approval_central.KINDS}},

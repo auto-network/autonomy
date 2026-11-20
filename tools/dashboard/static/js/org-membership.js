@@ -869,6 +869,10 @@
     if (hooks().approvalDialog) return Promise.resolve(hooks().approvalDialog);
     return import('/static/js/components/approval-dialog.js');
   };
+  Controller.prototype.loadInviteLink = function () {
+    if (hooks().inviteLink) return Promise.resolve(hooks().inviteLink);
+    return import('/static/js/ceremony/org-invite-link.js');
+  };
   Controller.prototype.loadInviteCeremony = function () {
     if (hooks().inviteCeremony) return Promise.resolve(hooks().inviteCeremony);
     return import('/static/js/ceremony/org-invite.js');
@@ -900,20 +904,6 @@
       return { name: payload.name || slug, image: payload.favicon || '' };
     }).catch(function () { return { name: slug, image: '' }; });
   };
-  // A link operation's refusal carries its reason in `detail`.
-  function linkOperation(url, body) {
-    return fetch(url, {
-      method: 'POST', credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: JSON.stringify(body),
-    }).then(function (res) {
-      return res.json().catch(function () { return {}; }).then(function (data) {
-        if (!res.ok) throw new Error(data.detail || data.error || ('HTTP ' + res.status));
-        return data;
-      });
-    });
-  }
-
   // Inviting is one approval (auto-xvqxz): the dialog explains both halves,
   // and its single unlock signs the invitation (persona) and then signs on
   // and publishes its join link (organization session) in the same window.
@@ -937,78 +927,65 @@
 
     var opened = null;
     var minted = null;
-    var operationId = null;
     var unpublished = 'The invitation link was not published. The signed invitation stays active '
       + 'without a link; deactivate it if that was unintended.';
 
+    var prepared = null;
     var authorize = function (org, options) {
       return self.openRootIn('Invite someone to ' + org.name,
         'Unlock your personal identity to sign the invitation and publish its link.', options || {}).then(function (root) {
         opened = root;
         if (!opened) throw new Error('Approval cancelled.');
         if (options && options.onAuthenticated) options.onAuthenticated();
-        return Promise.all([self.loadInviteCeremony(), self.loadLinkSigning()]);
+        return Promise.all([self.loadInviteCeremony(), self.loadLinkSigning(), self.loadInviteLink()]);
       }).then(function (loaded) {
-        return loaded[0].mintOrgInvite({
+        // The shared invite (ceremony/org-invite-link.js): mint, then sign
+        // its join link's publish with the same opened root.
+        return loaded[2].prepareInviteLink({
           fetchImpl: window.fetch.bind(window),
+          mintOrgInvite: loaded[0].mintOrgInvite,
+          linkSigning: loaded[1],
+          opened: opened,
           org: self.slug,
+          orgUuid: self.view.org_uuid,
           genesisId: self.view.genesis_id,
-          personalRootSeed: opened.seed,
           role: role,
           expiry: Date.now() + days * 86400000,
           maxUses: maxUses,
+          label: label,
         }).then(function (result) {
-          minted = result;
-          return linkOperation('/api/links/operations', {
-            op: 'publish',
-            request: {
-              org: self.slug,
-              target_uuid: self.view.org_uuid,
-              target_type: 'org:join',
-              invite_ref: minted.inviteId,
-              expires_at: minted.expiry,
-              meta: label ? { label: label } : {},
-            },
-          });
-        }).then(function (prepared) {
-          operationId = prepared.operation_id;
-          var signing = prepared.signing || {};
-          var blocking = signing.blocking_error
-            || (signing.binding_drift ? 'This organization changed after the request was prepared. Close it and ask again.' : '')
-            || (!signing.registry_request ? 'This request is missing its auto.network details. Close it and try again.' : '');
-          if (blocking) throw new Error(blocking);
-          var req = {
-            op: 'publish', orgSlug: self.slug, orgUuid: signing.org_uuid || null,
-            fixedExpiry: true, registryRequest: signing.registry_request,
-          };
-          req.allowSessionApprovals = loaded[1]._matchingApprovalAuthority(req);
-          return loaded[1].signLinkWithOpenRoot(req, opened);
+          prepared = result;
+          minted = result.minted;
+          return result.signed;
         });
       }).catch(function (error) {
         var message = (error && error.message) || String(error);
-        throw new Error(minted ? message + ' ' + unpublished : message);
+        throw new Error(error && error.minted ? message + ' ' + unpublished : message);
       }).finally(function () { zero(opened); });
     };
 
-    var execute = function (signed) {
-      return linkOperation('/api/links/operations/' + encodeURIComponent(operationId), { envelope: signed.envelope })
-        .then(function (response) {
-          var execution = response.execution || {};
-          if (execution.ok !== true) throw new Error((execution.error || 'The link could not be published.') + ' ' + unpublished);
-          // The executor returns the canonical url and the channel public key
-          // separately; the complete link is built with the locally minted
-          // bearer by the shared serializer (graph://4f9e881c-a9 §3).
-          self.mintResult = { url: execution.url, channel_pub: execution.channel_pub, bearer: minted.bearer };
-          // Retain the bearer on the link's grant row so Invitations can hand
-          // the link out again (graph://e75ebdde-6df).
-          return request('/api/network/ledger/invite/bearer', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ org: self.slug, invite_ref: minted.inviteId, token: minted.bearer }),
-          }).catch(function () { /* the link shown next still works */ })
-            .then(function () { return { approved: true, execution: execution }; });
-        })
-        .finally(function () { signed.envelope = null; });
+    var execute = function () {
+      return self.loadInviteLink().then(function (inviteLink) {
+        return inviteLink.publishInviteLink({ fetchImpl: window.fetch.bind(window), prepared: prepared });
+      }).catch(function (error) {
+        // The executor's own refusal says the link was not published; a
+        // transport failure passes through as it is.
+        if (!(error && error.minted)) throw error;
+        throw new Error(error.message + ' ' + unpublished);
+      }).then(function (execution) {
+        // The executor returns the canonical url and the channel public key
+        // separately; the complete link is built with the locally minted
+        // bearer by the shared serializer (graph://4f9e881c-a9 §3).
+        self.mintResult = { url: execution.url, channel_pub: execution.channel_pub, bearer: minted.bearer };
+        // Retain the bearer on the link's grant row so Invitations can hand
+        // the link out again (graph://e75ebdde-6df).
+        return request('/api/network/ledger/invite/bearer', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ org: self.slug, invite_ref: minted.inviteId, token: minted.bearer }),
+        }).catch(function () { /* the link shown next still works */ })
+          .then(function () { return { approved: true, execution: execution }; });
+      });
     };
 
     Promise.all([this.loadApprovalDialog(), this.orgIdentity()]).then(function (loaded) {

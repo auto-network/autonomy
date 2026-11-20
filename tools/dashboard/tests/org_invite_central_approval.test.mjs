@@ -1,0 +1,94 @@
+// auto-yhsbs.10: org_invite's review in Central. Authorize records the Grant
+// first and then runs the Membership screen's own invite (mint bound to the
+// host key, publish its join link); a decline mints nothing.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createRequire} from 'node:module';
+import {openOrgInviteCentralApproval} from '../static/js/components/org-invite-central-approval.js';
+import {setCachedConfirmDelayForTest} from '../static/js/components/approval-experiment.js';
+import {HOST_ROLE_DEFINITION} from '../static/js/ceremony/org-role.js';
+setCachedConfirmDelayForTest(1);
+const {JSDOM} = createRequire(import.meta.url)('jsdom');
+const HOST_PUB = 'ab'.repeat(32);
+const review = {title: 'Invite a host', requester_label: 'auto-1120-031500 · Host setup',
+  org: 'ember', org_name: 'Ember Network', role: 'host', label: 'SJC-3',
+  expiry_days: 7, org_uuid: 'org-uuid-1', genesis_id: '11'.repeat(32), invitee_pub: HOST_PUB};
+const item = (actions = ['granted', 'declined'], extra = {}) => ({id: 'C', actions, safeReview: {...review, ...extra}});
+let dom, order, ceremony;
+const q = s => document.querySelector('[data-testid=approval-dialog]')?.shadowRoot.querySelector(s);
+const tick = () => new Promise(r => setTimeout(r, 10));
+async function until(fn) { for (let n = 0; n < 250 && !fn(); n++) await tick(); assert.ok(fn(), q('#error')?.textContent); }
+
+test.beforeEach(() => {
+  dom = new JSDOM('<body></body>', {url: 'https://example.test'});
+  global.window = dom.window; global.document = dom.window.document;
+  window.matchMedia = () => ({matches: false});
+  window.Element.prototype.getAnimations = () => []; window.Element.prototype.animate = () => ({cancel() {}});
+  order = [];
+  global.fetch = async (url, options) => {
+    const reply = body => ({ok: true, status: 200, json: async () => body});
+    if (String(url).startsWith('/api/session/')) return reply({project: 'autonomy-developer', session_id: 'auto-1120-031500'});
+    if (options?.method === 'POST') {
+      const b = JSON.parse(options.body); order.push('decision:' + b.outcome);
+      return reply({resolution: {outcome: b.outcome}});
+    }
+    return reply({review: {application_result: null}});
+  };
+  ceremony = {
+    mintOrgInvite: async () => { throw new Error('the shared invite mints, not the dialog'); },
+    linkSigning: {},
+    openRoot: async () => { order.push('openRoot'); return {seed: new Uint8Array(32).fill(5)}; },
+    defineRole: async args => { order.push('define'); ceremony.defined = args; return {}; },
+    hostRole: HOST_ROLE_DEFINITION,
+    inviteLink: {
+      prepareInviteLink: async args => { order.push('prepare'); ceremony.args = args; return {signed: {envelope: {}}, minted: {}}; },
+      publishInviteLink: async () => { order.push('publish'); return {ok: true}; },
+    },
+  };
+});
+test.afterEach(() => { document.querySelector('[data-testid=approval-dialog]')?.remove(); dom.window.close(); });
+
+test('authorize records the Grant, then one unlock mints the key-bound invitation and publishes its link', async () => {
+  await openOrgInviteCentralApproval(item(), {ceremony});
+  const shown = q('#fields').textContent;
+  // The organization by its display name; the slug is only the ceremony's.
+  assert.match(shown, /Ember Network/); assert.match(shown, /Host/); assert.match(shown, /SJC-3/);
+  assert.deepEqual(order, [], 'opening the review decides and mints nothing');
+  q('#primary').click();
+  await until(() => order.includes('publish'));
+  assert.deepEqual(order, ['decision:granted', 'openRoot', 'prepare', 'publish']);
+  const a = ceremony.args;
+  assert.equal(a.invitePub, HOST_PUB); assert.equal(a.role, 'host'); assert.equal(a.org, 'ember');
+  assert.equal(a.orgUuid, 'org-uuid-1'); assert.equal(a.genesisId, '11'.repeat(32));
+  assert.equal(a.opened.seed.every(byte => byte === 0), true, 'the opened root is zeroed');
+  assert.equal(ceremony.defined, undefined, 'an organization with the Host role defines nothing');
+});
+
+test('an organization without the Host role gets the fixed definition first, in the same unlock', async () => {
+  await openOrgInviteCentralApproval(item(undefined, {define_host_role: true}), {ceremony});
+  assert.match(q('#fields').textContent, /Host role\s*Defined by this approval/);
+  q('#primary').click();
+  await until(() => order.includes('publish'));
+  assert.deepEqual(order, ['decision:granted', 'openRoot', 'define', 'prepare', 'publish']);
+  const d = ceremony.defined;
+  assert.deepEqual([d.org, d.name, d.scopeSet, d.claimRequires, d.contentGranting],
+    ['ember', 'host', ['host:serve', 'settings:sign:autonomy.org.host-usage'], 'self', false]);
+  assert.equal(d.personalRootSeed, ceremony.args.opened.seed, 'the one unlock signs both');
+});
+
+test('the review shows no form of the host key: neither the key nor its 8-character prefix', async () => {
+  // The operator approves 'invite SJC-3 as a host'; the key is data the
+  // session read, and no one can verify it by eye (the no-key ruling).
+  await openOrgInviteCentralApproval(item(), {ceremony});
+  const shown = document.querySelector('[data-testid=approval-dialog]').shadowRoot.textContent;
+  assert.match(shown, /SJC-3/);
+  assert.equal(shown.includes(HOST_PUB), false);
+  assert.equal(shown.includes(HOST_PUB.slice(0, 8)), false);
+});
+
+test('a decline records the decline and mints nothing', async () => {
+  await openOrgInviteCentralApproval(item(), {ceremony});
+  q('#secondary').click(); q('#primary').click();
+  await until(() => q('#result-title').textContent === 'Request declined');
+  assert.deepEqual(order, ['decision:declined']);
+});

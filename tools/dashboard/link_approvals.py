@@ -215,8 +215,10 @@ def _org_join_request(request: dict) -> dict:
                 raise ValueError(
                     "org:join expires_at must equal the invitation expiry"
                 )
-            if "token_hash" not in invite.payload:
-                raise ValueError("org:join links require a bearer invitation")
+            if "token_hash" not in invite.payload and "invite_pub" not in invite.payload:
+                # A bearer invitation, or one bound to its invitee's key
+                # (whose code carries no bearer, auto-yhsbs.10).
+                raise ValueError("org:join links require a bearer or key-bound invitation")
             return {
                 "title": f"Invitation to {invite.payload['granted_role']}",
                 "expiry": expires_at,

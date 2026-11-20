@@ -343,6 +343,30 @@ def invitation_from_join_url(
     return decode_invitation(encode_invitation(invitation))
 
 
+def key_bound_invitation_code(
+    org_uuid: str, invite_ref: str, grant_url: str, channel_pub: str,
+) -> str:
+    """The code a key-bound invitee is handed (``hostsvc join --invitation``):
+    the organization's uuid, the invite event id, the transport grant from
+    the published ``org:join`` link's ``/l/<grant>`` path, and that link's
+    channel public key (64 hex), with no bearer -- the claim's signature by
+    the invited key is the proof (auto-yhsbs.10). Never a URL: a key-bound
+    invitation has no ``t=`` fragment to carry."""
+    if not isinstance(grant_url, str):
+        raise InvitationError("the published join link has no URL")
+    parts = urllib.parse.urlsplit(grant_url).path.rstrip("/").split("/")
+    if len(parts) < 3 or parts[-2] != "l":
+        raise InvitationError("the published join link has no registry grant path")
+    channel_token, _ = _require_tokens(parts[-1], None)
+    invitation = Invitation(org=org_uuid, invite_ref=_require_hex64(invite_ref, "invite_ref"),
+                            channel_token=channel_token,
+                            channel_pub=_require_hex64(channel_pub, "channel_pub"),
+                            claim_token=None)
+    code = encode_invitation(invitation)
+    decode_invitation(code)        # the full decoder's validation, as every code gets
+    return code
+
+
 def decode_invitation(code: str) -> Invitation:
     """Decode and fully validate an invitation code.
 

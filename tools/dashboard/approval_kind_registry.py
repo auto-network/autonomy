@@ -393,6 +393,12 @@ _PRODUCTION_ROWS = (
     # expires: the session waits until the operator gets to it.
     ("org_create", "organizations", RequesterPolicy.SESSION_PRINCIPAL,
      AuthorityRequirement.PERSONAL_ROOT, ApprovalExpiryPolicy(ExpiryMode.NEVER)),
+    # A session asks to invite a host into an organization by its persona
+    # key; the operator's approval runs the Membership screen's invite
+    # (mint, publish its join link), whose persona-root ceremony signs it
+    # (tools/dashboard/org_invite_central.py). NEVER expires, as org_create.
+    ("org_invite", "organizations", RequesterPolicy.SESSION_PRINCIPAL,
+     AuthorityRequirement.PERSONAL_ROOT, ApprovalExpiryPolicy(ExpiryMode.NEVER)),
     # A device registered a first-use passkey at a Personal service's sign-in
     # page; the operator trusts it or not (tools/dashboard/passkey_gate_central.py).
     # FIXED one hour: the pending passkey is forgotten after that anyway.
