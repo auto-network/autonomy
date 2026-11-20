@@ -32,7 +32,7 @@ from .codec import CanonicalValue, Mutation, encode_value
 from .compaction import AuthoredMutation
 from .delta import MAX_DELTA_FRAME_BYTES, encode_authored_frame
 from .policies import PolicyKind, TABLE_POLICIES, audit_schema
-from .projection import Projection, public_predicate_sql
+from .projection import Projection, predicate_sql
 from .snapshot import _logical_address, _logical_values
 from .streaming import (
     BASE_TABLE_ORDER,
@@ -211,15 +211,15 @@ def read_live_authored_page(
             if start_table is not None and ranks[table] < ranks[start_table]:
                 continue
             policy = TABLE_POLICIES[table]
-            if projection is Projection.PUBLIC:
-                predicate = public_predicate_sql(table)
+            if projection is not Projection.FULL:
+                predicate = predicate_sql(projection, table)
                 if predicate is None:
-                    # An excluded table: never swept under PUBLIC.
+                    # An excluded table: never swept under PUBLIC or HOST.
                     continue
             expressions = _key_expressions(policy)
             where = ""
             params: tuple[Any, ...] = ()
-            if projection is Projection.PUBLIC:
+            if projection is not Projection.FULL:
                 where = f" WHERE ({predicate})"
             if table == "settings":
                 # Matches the existing snapshot rule: a logical setting has one

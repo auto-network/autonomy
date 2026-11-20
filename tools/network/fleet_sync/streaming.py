@@ -16,7 +16,7 @@ from typing import Iterator
 
 from .codec import Mutation
 from .policies import PolicyKind, TABLE_POLICIES, TablePolicy, audit_schema
-from .projection import Projection, public_predicate_sql
+from .projection import Projection, predicate_sql
 from .snapshot import _logical_address, _logical_values, _row_timestamp
 
 
@@ -173,10 +173,10 @@ def iter_indexed_snapshot_mutations(
         expressions = _key_expressions(policy)
         where = ""
         params: tuple[object, ...] = ()
-        if projection is Projection.PUBLIC:
-            predicate = public_predicate_sql(table)
+        if projection is not Projection.FULL:
+            predicate = predicate_sql(projection, table)
             if predicate is None:
-                # An excluded table: never emitted under PUBLIC.
+                # An excluded table: never emitted under PUBLIC or HOST.
                 continue
             where = f" WHERE ({predicate})"
         if table == "settings":

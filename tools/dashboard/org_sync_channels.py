@@ -189,6 +189,20 @@ def _history(slug: str) -> dict[int, dict]:
 from tools.network.org_member_channel import _own_fold_cache  # noqa: E402,F401
 
 
+def is_host(genesis: str, persona_pub: str) -> bool:
+    """The sync scheduler's host check (FleetSyncRuntimeConfig.is_host,
+    auto-yhsbs.4): whether *persona_pub* holds the host role in the fold of
+    the organization whose genesis is *genesis*, read now
+    (org_authority.is_host). An organization this process holds no store for
+    raises, and the scheduler then serves the narrower projection."""
+    from tools.dashboard import member_message_client, org_authority
+
+    slug = member_message_client.slug_of(genesis)
+    if slug is None:
+        raise LookupError(f"no local store for the organization {genesis[:12]}")
+    return org_authority.is_host(slug, persona_pub)
+
+
 class _SlugSource:
     """This dashboard's membership facts for one organization slug: the
     Settings checkpoint cache's adopted history and the slug's LedgerStore

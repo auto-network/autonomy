@@ -38,6 +38,7 @@ from .projection import (
     SOURCE_LINKED_SATELLITE_TABLES,
     Projection,
     SATELLITE_TABLES,
+    host_address_admitted,
     settings_row_is_public,
     source_row_is_public,
 )
@@ -1890,6 +1891,53 @@ class MutationCatalog:
         else:
             yield Mutation(table, address, timestamp, True, ())
 
+    @classmethod
+    def _projected_host_mutations(
+        cls,
+        conn: sqlite3.Connection,
+        table: str,
+        address: tuple[object, ...],
+        timestamp: int,
+        catalog_tombstone: bool,
+    ) -> Iterator[Mutation]:
+        """The HOST projection of one catalog entry (auto-yhsbs.4): a
+        ``settings`` entry of the ledger-event or membership-checkpoint set,
+        live or tombstone, as it is; anything else, tombstones included,
+        nothing (decided on the address: a settings address leads with its
+        set_id)."""
+        if not host_address_admitted(table, address):
+            return
+        if catalog_tombstone:
+            yield Mutation(table, address, timestamp, True, ())
+            return
+        row = cls._live_row(conn, table, address)
+        yield Mutation(table, address, timestamp, False,
+                       _logical_values(TABLE_POLICIES[table], row))
+
+    @classmethod
+    def _projected_mutations(
+        cls,
+        conn: sqlite3.Connection,
+        projection: Projection,
+        table: str,
+        address: tuple[object, ...],
+        timestamp: int,
+        catalog_tombstone: bool,
+    ) -> Iterator[Mutation]:
+        """One catalog entry under a filtering projection (PUBLIC or HOST)."""
+        if projection is Projection.HOST:
+            return cls._projected_host_mutations(conn, table, address, timestamp,
+                                                 catalog_tombstone)
+        return cls._projected_public_mutations(conn, table, address, timestamp,
+                                               catalog_tombstone)
+
+    @staticmethod
+    def _parked_admitted(projection: Projection, mutation: Mutation) -> bool:
+        """Whether a parked mutation may enter a filtering projection."""
+        if projection is Projection.HOST:
+            return host_address_admitted(mutation.table, mutation.address)
+        return mutation.table in PROJECTED_TABLES
+
     def iter_mutations(
         self, cut: FrozenCatalogCut | None = None,
         *, projection: Projection = Projection.FULL,
@@ -1915,17 +1963,17 @@ class MutationCatalog:
             "t.transaction_id,c.operation_index,c.address",
             (watermark,),
         )
-        if projection is Projection.PUBLIC:
-            # Materialize before the nested per-source satellite queries run on
-            # the same connection.
+        if projection is not Projection.FULL:
+            # Materialize before the nested per-entry queries run on the same
+            # connection.
             rows = rows.fetchall()
         for raw in rows:
             table, address = self._decode_address(bytes(raw[0]))
             timestamp = int(raw[1])
             tombstone = bool(raw[2])
-            if projection is Projection.PUBLIC:
-                for k, mutation in enumerate(self._projected_public_mutations(
-                    conn, table, address, timestamp, tombstone
+            if projection is not Projection.FULL:
+                for k, mutation in enumerate(self._projected_mutations(
+                    conn, projection, table, address, timestamp, tombstone
                 )):
                     yield AuthoredMutation(
                         str(raw[3]), str(raw[4]),
@@ -2274,16 +2322,16 @@ class MutationCatalog:
             ).fetchall():
                 parked = decode_mutation_frame(bytes(frame))
                 if (
-                    projection is Projection.PUBLIC
-                    and parked.table not in PROJECTED_TABLES
+                    projection is not Projection.FULL
+                    and not self._parked_admitted(projection, parked)
                 ):
-                    # A parked mutation of an excluded table never enters the
-                    # public surface.
+                    # A parked mutation outside the projection's surface never
+                    # enters it.
                     continue
                 items.append(AuthoredMutation(
                     incarnation, transaction_id,
                     projected_operation_index(int(operation), 0)
-                    if projection is Projection.PUBLIC else int(operation),
+                    if projection is not Projection.FULL else int(operation),
                     parked,
                 ))
         # One row past the slice decides ``more``. Judging it by "the slice
@@ -2306,10 +2354,10 @@ class MutationCatalog:
             table, address = self._decode_address(bytes(raw[0]))
             if not self._serveable(table, address, transaction_id):
                 continue
-            if projection is Projection.PUBLIC:
+            if projection is not Projection.FULL:
                 try:
-                    projected = list(self._projected_public_mutations(
-                        self.conn, table, address, int(raw[1]), bool(raw[2]),
+                    projected = list(self._projected_mutations(
+                        self.conn, projection, table, address, int(raw[1]), bool(raw[2]),
                     ))
                 except WatermarkError as exc:
                     if table == "settings" and str(address[4]) == "base":

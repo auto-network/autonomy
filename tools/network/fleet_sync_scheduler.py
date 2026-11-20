@@ -355,6 +355,12 @@ class FleetSyncRuntimeConfig:
     org_channels: Callable[
         [], Mapping[str, "OrgFleetAuthenticator"]
     ] | None = None
+    #: ``is_host(genesis_id, persona_pub) -> bool``: whether the persona an
+    #: org hello admitted holds the host role in that organization's fold at
+    #: the time of the request (auto-yhsbs.4; org_authority.is_host). A host
+    #: admission is served Projection.HOST: the ledger and nothing else.
+    #: None: no admission is a host, every org peer is served FULL as before.
+    is_host: Callable[[str, str], bool] | None = None
     #: What this process holds toward each org channel, for the persona
     #: seal's decline line: scope slug -> {certificate, key_held, channel}
     #: (tools.dashboard.org_sync_channels.report). Read, never inferred:
@@ -3007,6 +3013,38 @@ class FleetSyncScheduler:
             except Exception:
                 logger.warning("fleet roster refresh failed", exc_info=True)
 
+    def _projection_for(self, follow_admission: bool, admitted_org: str | None,
+                        peer_pub: str) -> Projection:
+        """The surface this request is served. A follow admission: the public
+        projection (design of record graph://5f2f5a49-00d §10.2). An org peer
+        whose proved persona holds the host role in the fold now: the HOST
+        projection, the ledger and nothing else (auto-yhsbs.4, T4), chosen
+        here and never asked for. Every other fleet or org peer: the full
+        replicated surface, byte-identical to before."""
+        if follow_admission:
+            return Projection.PUBLIC
+        if admitted_org is not None and self._host_admission(admitted_org, peer_pub):
+            return Projection.HOST
+        return Projection.FULL
+
+    def _host_admission(self, genesis: str, peer_pub: str) -> bool:
+        """Whether the org peer *peer_pub* (its serving key) was admitted as
+        a host: its proved persona holds the host role in the fold now. A
+        check that cannot answer serves HOST, the narrower surface."""
+        check = self.config.is_host
+        if check is None:
+            return False
+        channel = self._org_channel_for_genesis(genesis)
+        admitted = channel.admitted(peer_pub) if channel is not None else None
+        if admitted is None:
+            return False
+        try:
+            return bool(check(genesis, admitted.persona_pub))
+        except Exception:
+            logger.warning("fleet sync: host check for %s failed; serving the host "
+                           "projection", admitted.persona_pub[:12], exc_info=True)
+            return True
+
     async def _handle(
         self,
         _token: str,
@@ -3040,18 +3078,16 @@ class FleetSyncScheduler:
         from tools.network.fleet_sync.blob_transport import peek_request_op
 
         follow_admission = getattr(admission, "kind", None) == "follow"
-        # A follow admission serves only the public projection; every fleet or
-        # org peer serves the full replicated surface, byte-identical to before
-        # (design of record graph://5f2f5a49-00d §10.2).
-        projection = Projection.PUBLIC if follow_admission else Projection.FULL
         if admission is not None and admitted_org is None:
             admitted_org = getattr(admission, "org", None)
+        projection = self._projection_for(follow_admission, admitted_org, peer_pub)
+        host_admission = projection is Projection.HOST
         if follow_admission:
             authorize = lambda _pub: None  # noqa: E731 — link auth, not peer
         if authorize is None:
             authorize = self.authenticator.authorize
         if peek_request_op(message) == "blob":
-            if follow_admission:
+            if follow_admission or host_admission:
                 # A follow admission serves attachment METADATA only; blob
                 # BODIES are deferred to a later version (design of record
                 # graph://5f2f5a49-00d §10.3). Answer any blob request with an

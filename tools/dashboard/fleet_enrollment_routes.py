@@ -941,6 +941,8 @@ def _activate_runtime(
             # for its reachability row, and first-contact peers learned over
             # the join channel until their rows have replicated.
             org_channels=org_sync_channels.provider(_fleet_advertise_addrs),
+            # A host's admission is served the ledger only (auto-yhsbs.4).
+            is_host=org_sync_channels.is_host,
             org_channel_report=org_sync_channels.report,
             advertised_addresses=_fleet_advertise_addrs,
             org_relay_slots=org_sync_channels.relay_slots_provider(),

@@ -370,6 +370,8 @@ class ConnectorFleetRuntime:
             # process); outward org pulls and the reachability row are the
             # dashboard scheduler's, so no peer or address providers here.
             org_channels=org_sync_channels.provider(),
+            # A host's admission is served the ledger only (auto-yhsbs.4).
+            is_host=org_sync_channels.is_host,
         )
         scheduler = FleetSyncScheduler(config)
         scheduler._roster_snapshot = entries

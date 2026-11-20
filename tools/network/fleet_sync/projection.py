@@ -8,6 +8,13 @@ changes; a projection is a filter, not a new surface).
   peer receives. Every predicate here admits every row, so a FULL serve is
   byte-identical to the engine before this module existed.
 
+- :attr:`Projection.HOST` is the surface a host service's admission receives
+  (auto-yhsbs.4; decision note graph://d8214670-eb6 Q7, T4): the
+  organization's ledger events and adopted membership checkpoints -- the
+  ``settings`` rows of :data:`HOST_SET_IDS` -- and no other table or set.
+  The server chooses it when the admitted persona holds the host role in the
+  fold (``org_authority.is_host``); the peer cannot ask for it or avoid it.
+
 - :attr:`Projection.PUBLIC` is the surface an ``org:follow`` admission
   receives (design of record graph://5f2f5a49-00d §10.2): an organization's
   **published and canonical** ``sources``, the ``thoughts``/``derivations``/
@@ -46,6 +53,7 @@ class Projection(enum.Enum):
 
     FULL = "full"
     PUBLIC = "public"
+    HOST = "host"
 
 
 #: The dependent tables whose rows belong to the public surface only through a
@@ -103,6 +111,50 @@ def settings_row_is_public(row: Mapping[str, object]) -> bool:
         and row.get("publication_state") in PEER_VISIBLE_STATES
         and not row.get("deprecated")
     )
+
+
+#: The settings sets a host admission receives: the organization's ledger
+#: events and its adopted membership checkpoints (the bead's "the ledger and
+#: nothing else"). Nothing else crosses to a host.
+HOST_SET_IDS: frozenset[str] = frozenset({
+    "autonomy.org.ledger-event",
+    "autonomy.network.membership-checkpoint",
+})
+
+#: ``HOST_SET_IDS`` as a SQL value list.
+HOST_SET_IDS_SQL = ", ".join(f"'{set_id}'" for set_id in sorted(HOST_SET_IDS))
+
+#: Every table the HOST projection can emit.
+HOST_TABLES = ("settings",)
+
+
+def host_predicate_sql(table: str) -> str | None:
+    """The SQL admittance expression for *table* under HOST, or None when the
+    table is excluded entirely."""
+    if table == "settings":
+        return f"set_id IN ({HOST_SET_IDS_SQL})"
+    return None
+
+
+def host_address_admitted(table: str, address: tuple) -> bool:
+    """Whether a catalog address belongs to the HOST surface: a ``settings``
+    row (whose address leads with its ``set_id``) of :data:`HOST_SET_IDS`.
+    Decided on the address alone, so a tombstone of any other set is never
+    sent to a host either."""
+    return table == "settings" and bool(address) and address[0] in HOST_SET_IDS
+
+
+def predicate_sql(projection: "Projection", table: str) -> str | None:
+    """The admittance expression for *table* under a filtering projection
+    (PUBLIC or HOST), or None when the table is excluded."""
+    if projection is Projection.HOST:
+        return host_predicate_sql(table)
+    return public_predicate_sql(table)
+
+
+def projected_tables(projection: "Projection") -> tuple[str, ...]:
+    """The tables a filtering projection can emit."""
+    return HOST_TABLES if projection is Projection.HOST else PROJECTED_TABLES
 
 
 def public_predicate_sql(table: str) -> str | None:
