@@ -458,3 +458,33 @@ def test_the_body_of_a_refused_or_unread_request_is_dropped():
     assert body._items.qsize() == 0
     body._put(b"x" * PIECE, False)
     assert body._items.qsize() == 0
+
+
+# ── a long upload, and a stalled one (auto-cmenl) ──────────────────────────
+
+
+def _paced(pieces: int, gap: float, stall_at: int | None = None, stall: float = 0.0):
+    """A body of *pieces* pieces arriving *gap* apart (the far side's pace),
+    with one silence of *stall* before piece *stall_at*."""
+    async def chunks():
+        for n in range(pieces):
+            await asyncio.sleep(stall if n == stall_at else gap)
+            yield b"x" * PIECE
+
+    return chunks()
+
+
+def test_an_upload_that_keeps_arriving_is_served_and_one_that_stops_is_refused_as_stalled(
+        monkeypatch):
+    """auto-cmenl (the demo, 2026-11-20 18:40Z: SJC-4 refused Home's create
+    'remote-dispatch-timeout: no response within 30s' while the launch
+    bundle was still arriving). Scaled 1:100 (30 s -> 0.3 s): a body arriving
+    over 0.35 s, a piece every 0.05 s, then finishing, is served; a body silent
+    for 0.31 s is refused remote-body-stalled, naming what arrived."""
+    monkeypatch.setattr(remote_api, "DISPATCH_TIMEOUT_S", 0.3)
+    monkeypatch.setattr(remote_api, "BODY_STALL_S", 0.3)
+    assert _result(_dispatch("POST", "/api/sink", MEMBER, body=_paced(7, 0.05))) == (
+        200, {"size": 7 * PIECE})
+    reply = _dispatch("POST", "/api/sink", MEMBER, body=_paced(4, 0.01, stall_at=2, stall=0.31))
+    assert reply["refusal"] == remote_api.BODY_STALLED, reply
+    assert f"{2 * PIECE} bytes received" in reply["detail"]

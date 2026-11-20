@@ -32,6 +32,7 @@ import functools
 import json
 import re
 import logging
+import time
 from dataclasses import dataclass
 from urllib.parse import parse_qsl, urlencode
 
@@ -63,6 +64,11 @@ CAPTURED_HEADERS = RESPONSE_HEADERS + ("x-autonomy-dropbox-id", "x-autonomy-sha2
 #: then streams for as long as the response lasts (a server-sent event
 #: stream has no end of its own).
 DISPATCH_TIMEOUT_S = 30.0
+#: How long an app may wait for the NEXT piece of a request body that is
+#: still arriving (auto-cmenl). The same budget as DISPATCH_TIMEOUT_S, applied
+#: per wait: a long body that keeps arriving is never cut off; one that stops
+#: for this long is refused (BODY_STALLED).
+BODY_STALL_S = DISPATCH_TIMEOUT_S
 #: The largest piece of a response body one reply message carries (below the
 #: peer connection's 256 KiB record bound), and how many pieces wait for the
 #: connection before the app is held back.
@@ -85,6 +91,9 @@ NOT_OWNER = "not-owner"
 BAD_REQUEST = "remote-request-malformed"
 BODY_TOO_LARGE = "remote-body-too-large"
 DISPATCH_TIMEOUT = "remote-dispatch-timeout"
+#: The app waited for the next request-body piece longer than BODY_STALL_S
+#: (auto-cmenl): the body stopped arriving.
+BODY_STALLED = "remote-body-stalled"
 DISPATCH_FAILED = "remote-dispatch-failed"
 #: The far machine answered with one message, not a streamed response: it
 #: predates streamed api replies (graph://9642ab99-bae T4).
@@ -797,6 +806,15 @@ class _StreamedResponse:
         self._pieces: asyncio.Queue = asyncio.Queue(maxsize=BODY_QUEUE_PIECES)
         self._gone = asyncio.Event()
         self._task: asyncio.Task | None = None
+        #: The start deadline's clock (auto-cmenl): DISPATCH_TIMEOUT_S counts
+        #: only the time the app is NOT waiting for a body piece; a wait for
+        #: one counts against BODY_STALL_S instead. So an upload that keeps
+        #: arriving is never cut off, and the app's own work is still bounded.
+        self._busy = 0.0
+        self._busy_since = 0.0
+        self._waiting_since: float | None = None
+        self._changed = asyncio.Event()
+        self._received = 0
         self.status = 500
         self.headers: dict = {}
 
@@ -806,12 +824,14 @@ class _StreamedResponse:
         from tools.dashboard import session_control_client as scc
 
         self._started = asyncio.get_running_loop().create_future()
+        began = self._busy_since = time.monotonic()
         self._task = asyncio.get_running_loop().create_task(self._run())
         try:
-            await asyncio.wait_for(asyncio.shield(self._started), self._start_timeout)
-        except asyncio.TimeoutError:
-            await self._stop()
-            return scc.refusal(DISPATCH_TIMEOUT, f"no response within {self._start_timeout:.0f}s")
+            refused = await self._until_started(began)
+            if refused is not None:
+                await self._stop()
+                return refused
+            self._started.result()          # raises what the app's run raised
         except asyncio.CancelledError:
             # The caller went away before the response started (with no
             # deadline, the only way out of a long poll that never answers).
@@ -826,6 +846,48 @@ class _StreamedResponse:
             return scc.refusal(DISPATCH_FAILED, type(exc).__name__)
         return None
 
+    async def _until_started(self, began: float) -> dict | None:
+        """Wait for the response to start: None when it has (or failed:
+        its result says so), a refusal when a deadline ran out first."""
+        from tools.dashboard import session_control_client as scc
+
+        if self._start_timeout is None:
+            await asyncio.shield(self._started)
+            return None
+        while not self._started.done():
+            now = time.monotonic()
+            if self._waiting_since is not None:
+                left = BODY_STALL_S - (now - self._waiting_since)
+                if left <= 0:
+                    return scc.refusal(
+                        BODY_STALLED,
+                        f"no request-body piece for {BODY_STALL_S:.0f}s "
+                        f"({self._received} bytes received in {now - began:.1f}s)")
+            else:
+                left = self._start_timeout - (self._busy + now - self._busy_since)
+                if left <= 0:
+                    return scc.refusal(DISPATCH_TIMEOUT,
+                                       f"no response within {self._start_timeout:.0f}s")
+            self._changed.clear()
+            changed = asyncio.ensure_future(self._changed.wait())
+            try:
+                await asyncio.wait({asyncio.shield(self._started), changed}, timeout=left,
+                                   return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                changed.cancel()
+        return None
+
+    def _waiting(self, waiting: bool) -> None:
+        """The app starts or stops waiting for a body piece."""
+        now = time.monotonic()
+        if waiting:
+            self._busy += now - self._busy_since
+            self._waiting_since = now
+        else:
+            self._waiting_since = None
+            self._busy_since = now
+        self._changed.set()
+
     async def _run(self) -> None:
         chunks = aiter(self._body) if self._body is not None else None
         delivered = False
@@ -834,12 +896,19 @@ class _StreamedResponse:
         async def receive():
             nonlocal delivered, chunks, received
             if chunks is not None:
+                self._waiting(True)
                 try:
                     chunk = await anext(chunks)
                 except StopAsyncIteration:
                     chunks = None
+                    self._waiting(False)
+                except BaseException:
+                    self._waiting(False)
+                    raise
                 else:
+                    self._waiting(False)
                     received += len(chunk)
+                    self._received = received
                     if self._max_body is not None and received > self._max_body:
                         # Nothing past the cap is pulled from the stream;
                         # what is still arriving is dropped at the channel.

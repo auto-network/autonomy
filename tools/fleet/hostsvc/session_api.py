@@ -736,8 +736,10 @@ def make_app(service: SessionService, guests=None, hub=None, relay=None,
         except ValueError as exc:
             return _refuse(BAD_REQUEST, 400, str(exc))
         upload, out = None, None
+        began, received = time.monotonic(), 0
         try:
             async for chunk in request.stream():
+                received += len(chunk)
                 await asyncio.to_thread(body.feed, chunk)
                 if body.launch is not None and body.sink is None:
                     answer = await asyncio.to_thread(service.begin, body.launch, caller)
@@ -763,11 +765,18 @@ def make_app(service: SessionService, guests=None, hub=None, relay=None,
                 out.close()
                 _unlink(upload)
             if body.launch is not None:
+                logger.warning("hostsvc create %s abandoned: %s after %.1f MiB in %.1fs",
+                               body.launch.get("grant", {}).get("session"),
+                               type(exc).__name__, received / 2**20, time.monotonic() - began)
                 await asyncio.to_thread(service.abandon, body.launch)
             if isinstance(exc, (ValueError, UnicodeDecodeError)):
                 return _refuse(BAD_REQUEST, 400, str(exc))
             raise
         out.close()
+        took = time.monotonic() - began
+        logger.info("hostsvc create %s: bundle %.1f MiB in %.1fs (%.2f MiB/s)",
+                    body.launch.get("grant", {}).get("session"), received / 2**20, took,
+                    received / 2**20 / took if took > 0 else 0.0)
         status, reply = await asyncio.to_thread(service.finish, body.launch, caller, upload,
                                                 body.sha.hexdigest())
         if status == 202:
