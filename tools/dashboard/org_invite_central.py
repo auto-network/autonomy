@@ -11,9 +11,7 @@ bearer anywhere. Mirrors org_create_central.py:
 - The request is {org_slug, label, invitee_pub}: hosts only, so the role
   (host) is the kind's, never the requester's. The organization is settled by
   approval_org.settle_org: an organization session invites only into its own.
-  It freezes the organization (slug, its genesis uuid -- the join link's
-  publish target --, its auto.network binding's org_uuid -- the code's org,
-  as the relay's handshake names it --, genesis id), that role, the host's
+  It freezes the organization (slug, uuid, genesis id), that role, the host's
   label, its persona key, and whether the organization still needs the host
   role defined (the dialog then defines it first, in the same ceremony, from
   the one fixed definition). Nothing is signed before the Grant.
@@ -75,37 +73,18 @@ PUBLISHED = "published"
 
 
 def _org_facts(slug: str) -> dict:
-    """``{org_uuid, registry_org_uuid, genesis_id, roles}``, or
-    ApprovalRequestRefused.
-
-    Two uuids, read from two places, because two checks need different ones:
-
-    - ``org_uuid`` is the genesis event's org (the organization's local
-      stable id). The join link's publish target must be this one:
-      link_approvals._org_join_request compares it with the ledger, and the
-      Membership screen publishes to it too.
-    - ``registry_org_uuid`` is the org_uuid of the organization's
-      auto.network binding. The invitation code carries this one, because
-      the relay connector signs the link handshake with it
-      (link_serving_supervisor._binding_org_uuid) and hostsvc join verifies
-      the server hello and the bootstrap's binding against the code's org.
-      A code carrying the genesis id fails SERVER_HELLO (A4.10, found live).
-    """
-    from tools.dashboard.link_serving_supervisor import _binding_org_uuid
+    """``{org_uuid, genesis_id, roles}`` from the organization's own ledger,
+    or ApprovalRequestRefused."""
     from tools.network.ledger import LedgerStore, org_ledger_db_path
 
     path = org_ledger_db_path(slug)
     if not path.exists():
         raise ApprovalRequestRefused(f"{slug!r} has no founded authority ledger on this machine")
-    registry_org_uuid = _binding_org_uuid(slug)
-    if not registry_org_uuid:
-        raise ApprovalRequestRefused(
-            f"{slug!r} is not registered on auto.network yet, so a host cannot join it by a link")
     with LedgerStore(path) as store:
         genesis = store.get(store.ledger.genesis_id)
         state = store.fold(now=int(time.time() * 1000))
-        return {"org_uuid": genesis.payload["org"], "registry_org_uuid": registry_org_uuid,
-                "genesis_id": genesis.event_id, "roles": set(state.role_defs)}
+        return {"org_uuid": genesis.payload["org"], "genesis_id": genesis.event_id,
+                "roles": set(state.role_defs)}
 
 
 def _org_name(slug: str) -> str:
@@ -143,8 +122,7 @@ def build_request_planner(*, org_facts: Callable[[str], dict] = _org_facts):
         # ceremony, from the one fixed definition (ceremony/org-role.js
         # HOST_ROLE_DEFINITION), before the invitation is minted.
         define_host_role = role not in facts["roles"]
-        frozen = {"slug": slug, "org_uuid": facts["org_uuid"],
-                  "registry_org_uuid": facts["registry_org_uuid"], "genesis_id": facts["genesis_id"],
+        frozen = {"slug": slug, "org_uuid": facts["org_uuid"], "genesis_id": facts["genesis_id"],
                   "role": role, "label": label.strip(), "invitee_pub": invitee,
                   "expiry_days": EXPIRY_DAYS, "define_host_role": define_host_role}
         requester = context.requester_ref.get("label") or "A session"
@@ -231,12 +209,10 @@ class OrgInviteDesk:
 
     def __init__(self, *, approvals: Any = None,
                  invites_for: Callable[..., list] = _invites_for,
-                 join_links: Callable[[str], dict] = _join_links,
-                 registry_org: Callable[[str], str | None] | None = None) -> None:
+                 join_links: Callable[[str], dict] = _join_links) -> None:
         self.approvals = approvals
         self._invites_for = invites_for
         self._join_links = join_links
-        self._registry_org = registry_org
 
     def invitation(self, status: ApprovalStatus) -> dict | None:
         """``{invite_id, invitation}`` once the granted invitation is minted
@@ -252,27 +228,13 @@ class OrgInviteDesk:
                                     request.get("role"), since_ms)
         if not invites:
             return None
-        # Frozen at request time; a request filed before it was frozen reads
-        # the binding now, as the connector does.
-        registry_org_uuid = request.get("registry_org_uuid") or self._binding_org(request.get("slug"))
-        if not registry_org_uuid:
-            return None
         links = self._join_links(request.get("slug"))
         for invite_id in invites:
             link = links.get(invite_id)
             if link and link.get("url") and link.get("channel_pub"):
-                # The code names the organization as the relay's handshake
-                # does: by its registry uuid, never the genesis id.
                 return {"invite_id": invite_id, "invitation": key_bound_invitation_code(
-                    registry_org_uuid, invite_id, link["url"], link["channel_pub"])}
+                    request["org_uuid"], invite_id, link["url"], link["channel_pub"])}
         return None
-
-    def _binding_org(self, slug: str | None) -> str | None:
-        if self._registry_org is not None:
-            return self._registry_org(slug)
-        from tools.dashboard.link_serving_supervisor import _binding_org_uuid
-
-        return _binding_org_uuid(slug)
 
     def operator_result(self, status: ApprovalStatus) -> dict | None:
         resolution = status.resolution
