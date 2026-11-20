@@ -34,7 +34,18 @@ def _print(obj):
     print(json.dumps(obj, sort_keys=True), flush=True)
 
 
+def configure_logging() -> None:
+    """INFO and above to stderr, the container's log (auto-byylv): the
+    serving, proof and connector lines are info, and with no configuration
+    only warnings printed."""
+    import logging
+
+    logging.basicConfig(level=logging.INFO, stream=sys.stderr,
+                        format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+
+
 def serve(life: Lifecycle) -> int:
+    configure_logging()
     # The host's own identity, made at first start (auto-yhsbs, A4).
     from tools.fleet.hostsvc import identity
 
