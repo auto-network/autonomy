@@ -102,8 +102,8 @@ def launch_env(prep, *, session_type: str, name: str, graph_tags=None) -> dict[s
 
 def launch_json(prep, *, session_type: str, name: str, graph_tags=None,
                 repos=None) -> dict:
-    """``/.autonomy/launch.json``: ``{v, harness: {argv, env}, setup: {argv,
-    env}, working_dir}``. The harness argv is the one the container's
+    """``/.autonomy/launch.json``: ``{v, harness: {name, argv, env}, setup:
+    {argv, env}, working_dir}``. The harness argv is the one the container's
     entrypoint execs, behind the same sign-in wait (the sign-ins arrive in
     ``/run/secrets`` through the secrets route); setup is ``/startup.sh``
     when the workspace has one. The harness waits for every sign-in and
@@ -119,8 +119,10 @@ def launch_json(prep, *, session_type: str, name: str, graph_tags=None,
     argv = [*signin_argv_prefix(awaited, prep.vault_dests), *prep.command]
     setup = ({"argv": ["/startup.sh"], "env": env} if prep.startup_script is not None
              else {"argv": [], "env": env})
-    doc = {"v": 1, "harness": {"argv": argv, "env": env}, "setup": setup,
-           "working_dir": prep.working_dir}
+    # The harness's name: the guest follows that harness's transcript
+    # directory (auto-2uxol.5).
+    doc = {"v": 1, "harness": {"name": prep.harness, "argv": argv, "env": env},
+           "setup": setup, "working_dir": prep.working_dir}
     if repos is not None:
         # The repositories the bundle carries (E1), as the hook described
         # them: the guest clones each at its mount.

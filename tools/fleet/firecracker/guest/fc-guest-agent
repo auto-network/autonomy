@@ -73,10 +73,19 @@ TMUX_SOCKET = ENV.get("FC_TMUX_SOCKET", "/run/fc-guest-agent/tmux.sock")
 TMUX_SESSION = "main"
 OUTPUT_DIR = ENV.get("FC_OUTPUT_DIR", "/workspace/output")
 SECRETS_DIR = ENV.get("FC_SECRETS_DIR", "/run/secrets")
-TRANSCRIPT_ROOT = ENV.get("FC_TRANSCRIPT_ROOT", "/home/agent/.claude/projects")
+# Each harness's transcript directory, as the launcher mounts the session's
+# transcript there in a container (session_launcher.transcript_dir); the
+# session disk holds all three (fc-init-session). FC_TRANSCRIPT_ROOT[_<H>]
+# point the tests elsewhere.
+TRANSCRIPT_ROOTS = {
+    "claude": ENV.get("FC_TRANSCRIPT_ROOT", "/home/agent/.claude/projects"),
+    "codex": ENV.get("FC_TRANSCRIPT_ROOT_CODEX", "/home/agent/.codex/sessions"),
+    "grok": ENV.get("FC_TRANSCRIPT_ROOT_GROK", "/home/agent/.grok/sessions"),
+}
+TRANSCRIPT_ROOT = TRANSCRIPT_ROOTS["claude"]
 WRITABLE_ROOTS = [p for p in ENV.get(
     "FC_WRITABLE_ROOTS",
-    ":".join([OUTPUT_DIR, TRANSCRIPT_ROOT, "/home/agent/.codex/sessions",
+    ":".join([OUTPUT_DIR, *TRANSCRIPT_ROOTS.values(),
               "/workspace/repo", SECRETS_DIR])).split(":") if p]
 # Loopback, and the default Docker bridge gateway for the guest's own containers.
 RELAY_BIND = [a for a in ENV.get("FC_RELAY_BIND", "127.0.0.1,172.17.0.1").split(",") if a]
@@ -752,8 +761,9 @@ class Agent:
         offsets = {}
         for rel, off in start.items():
             offsets[_safe_rel(rel)] = off
-        root = os.path.realpath(TRANSCRIPT_ROOT)
-        conn.send(reply_ok(rid, {"root": TRANSCRIPT_ROOT}, end=False))
+        named = transcript_root()
+        root = os.path.realpath(named)
+        conn.send(reply_ok(rid, {"root": named}, end=False))
         gone = threading.Event()
         threading.Thread(target=lambda: (_drain(conn), gone.set()), daemon=True).start()
         while not gone.is_set():
@@ -845,6 +855,18 @@ class Agent:
 
 
 # ── helpers ──────────────────────────────────────────────────────────────────
+
+def transcript_root():
+    """The transcript root of the session's harness, named in launch.json
+    (``harness.name``); Claude Code's when it names none (§10.3)."""
+    try:
+        with open(os.path.join(BUNDLE_ROOT, ".autonomy", "launch.json")) as f:
+            doc = json.load(f)
+        name = (doc.get("harness") or {}).get("name")
+    except (OSError, ValueError, AttributeError):
+        name = None
+    return TRANSCRIPT_ROOTS.get(name, TRANSCRIPT_ROOTS["claude"])
+
 
 def _log_tail(path, lines=20, limit=1000):
     """The last *lines* lines of *path*, at most *limit* characters (the

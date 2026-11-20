@@ -41,6 +41,7 @@ output /workspace/output
 repo /workspace/repo
 claude-projects /home/agent/.claude/projects
 codex-sessions /home/agent/.codex/sessions
+grok-sessions /home/agent/.grok/sessions
 EOF
 log session-mounted
 

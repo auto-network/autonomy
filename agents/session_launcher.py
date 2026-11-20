@@ -1546,6 +1546,17 @@ def _signin_payloads(claude_account: str | None,
     return payloads
 
 
+def transcript_dir(harness: str | None) -> str:
+    """Where *harness* writes its transcripts inside a session, the path a
+    container mounts its run directory's ``sessions/`` at. A microVM's guest
+    agent follows the same path for the harness launch.json names
+    (fc-guest-agent TRANSCRIPT_ROOTS, auto-2uxol.5)."""
+    return {
+        "codex": "/home/agent/.codex/sessions",
+        "grok": f"{GROK_HOME}/sessions",
+    }.get(harness, "/home/agent/.claude/projects")
+
+
 def choose_launch_signins(harness: str, account_id: str | None = None,
                           account_org: str | None = None
                           ) -> tuple[str | None, list[str], dict | None] | str:
@@ -2246,10 +2257,7 @@ def build_mount_plan(
     """
     from agents.mount_plan import MountPlan, mount_spec
 
-    transcript_mount = {
-        "codex": "/home/agent/.codex/sessions",
-        "grok": f"{GROK_HOME}/sessions",
-    }.get(harness, "/home/agent/.claude/projects")
+    transcript_mount = transcript_dir(harness)
     plan = MountPlan(allow_docker_socket=allow_docker_socket)
     # Beads state comes from the STATE volume, not the code volume. It is
     # Dolt-backed accumulated state — the same category as worktrees and

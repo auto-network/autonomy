@@ -81,7 +81,11 @@ class Guest:
         self.secrets = tmp / "secrets"
         self.worktree = tmp / "worktree"
         self.root = tmp / "root"
-        for d in (self.output, self.transcripts, self.worktree, self.root):
+        # Codex's and Grok's transcript roots (auto-2uxol.5).
+        self.codex = tmp / "codex-sessions"
+        self.grok = tmp / "grok-sessions"
+        for d in (self.output, self.transcripts, self.worktree, self.root, self.codex,
+                  self.grok):
             d.mkdir()
         self.relay_port = free_port()
         env = {
@@ -90,6 +94,8 @@ class Guest:
             "FC_TMUX_SOCKET": str(tmp / "tmux" / "tmux.sock"),
             "FC_OUTPUT_DIR": str(self.output),
             "FC_TRANSCRIPT_ROOT": str(self.transcripts),
+            "FC_TRANSCRIPT_ROOT_CODEX": str(self.codex),
+            "FC_TRANSCRIPT_ROOT_GROK": str(self.grok),
             "FC_SECRETS_DIR": str(self.secrets),
             "FC_WRITABLE_ROOTS": ":".join(map(str, (
                 self.output, self.transcripts, self.worktree, self.secrets))),
@@ -391,6 +397,60 @@ def test_transcript_follow_streams_appends_and_new_files(guest):
     assert starts["-workspace-repo/a.jsonl"] == 8
     assert bytes(got["-workspace-repo/sub/b.jsonl"]) == b"x" * 100_000
     s.close()
+
+
+def _name_harness(guest, name):
+    """launch.json as bundle.apply leaves it, naming the session's harness."""
+    doc = guest.root / ".autonomy" / "launch.json"
+    doc.parent.mkdir(parents=True, exist_ok=True)
+    doc.write_text(json.dumps({"v": 1, "harness": {"name": name, "argv": ["sh"], "env": {}}}))
+
+
+@pytest.mark.parametrize("harness,rel", [
+    ("codex", "2026/11/20/rollout-2026-11-20T03-00-00-0199aa.jsonl"),
+    ("grok", "%2Fworkspace%2Frepo/0199bb2c-0d1e-7f00-9a00-000000000001/updates.jsonl"),
+])
+def test_transcript_follow_streams_the_named_harnesss_root(guest, harness, rel):
+    """auto-2uxol.5: launch.json names codex or grok and transcript.follow
+    streams that harness's transcript directory, paths relative to it, as
+    a container mounts the run directory's sessions/ there."""
+    _name_harness(guest, harness)
+    root = {"codex": guest.codex, "grok": guest.grok}[harness]
+    path = root / rel
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b'{"type":"session_meta"}\n')
+    (guest.transcripts / "claude-only.jsonl").write_bytes(b"not this harness\n")
+    s, start = guest.stream("transcript.follow", {"from": {}})
+    assert start["ok"] and start["result"]["root"] == str(root)
+    got, _ = _collect(s, 24)
+    assert got == {rel: bytearray(b'{"type":"session_meta"}\n')}
+    s.close()
+
+
+def test_the_guests_transcript_roots_are_the_launchers_transcript_mounts():
+    """One mapping in two places (the guest image carries no agents/
+    package): the guest's per-harness roots are where a container mounts
+    each harness's transcript (session_launcher.transcript_dir)."""
+    import re as _re
+
+    from agents.session_launcher import transcript_dir
+
+    src = AGENT.read_text()
+    table = src[src.index("TRANSCRIPT_ROOTS = {"):src.index("}", src.index("TRANSCRIPT_ROOTS = {"))]
+    roots = dict(_re.findall(r'"(\w+)": ENV\.get\("[A-Z_]+", "([^"]+)"\)', table))
+    assert roots == {h: transcript_dir(h) for h in ("claude", "codex", "grok")}
+
+
+def test_a_claude_session_or_one_naming_no_harness_follows_claudes_root(guest):
+    (guest.transcripts / "p").mkdir()
+    (guest.transcripts / "p" / "s.jsonl").write_bytes(b"{}\n")
+    for name in (None, "claude"):
+        if name:
+            _name_harness(guest, name)
+        s, start = guest.stream("transcript.follow", {"from": {}})
+        assert start["result"]["root"] == str(guest.transcripts)
+        assert _collect(s, 3)[0] == {"p/s.jsonl": bytearray(b"{}\n")}
+        s.close()
 
 
 def test_transcript_follow_from_any_offset_is_identical(guest):

@@ -201,6 +201,8 @@ def test_the_bundle_carries_no_secret_and_names_the_commands(case, pinned, monke
     assert env["AUTONOMY_SESSION"] == f"auto-1106-{case}" and env["LITERAL"] == "plain"
     # auto-2uxol.4: the graph CLI in the VM sends no session token.
     assert env["AUTONOMY_SESSION_BACKEND"] == "microvm"
+    # auto-2uxol.5: the guest follows the named harness's transcripts.
+    assert doc["harness"]["name"] == case
     assert env["GRAPH_TAGS"] == "microvm,m1" and "SECRET" not in env
     assert doc["setup"] == {"argv": ["/startup.sh"], "env": env}
     # The credential binding arrives sealed as env.SECRET; the argv prefix

@@ -132,6 +132,45 @@ def test_the_copy_is_byte_identical_after_drops(root, monkeypatch):
     assert len(guest.asked) > 2
 
 
+CODEX_ROLLOUT = "2026/11/20/rollout-2026-11-20T03-00-00-0199aa00-0000-7000-8000-000000000001.jsonl"
+GROK_UPDATES = "%2Fworkspace%2Frepo/0199bb2c-0d1e-7f00-9a00-000000000001/updates.jsonl"
+
+
+@pytest.mark.parametrize("rel,body,harness", [
+    (CODEX_ROLLOUT,
+     b'{"timestamp":"2026-11-20T03:00:00Z","type":"session_meta","payload":{"id":'
+     b'"0199aa00-0000-7000-8000-000000000001","originator":"codex-tui","cwd":"/workspace/repo"}}\n'
+     b'{"timestamp":"2026-11-20T03:00:01Z","type":"response_item","payload":{"type":"message",'
+     b'"role":"user","content":[{"type":"input_text","text":"hello"}]}}\n', "codex"),
+    (GROK_UPDATES,
+     b'{"method":"session/update","params":{"sessionId":"0199bb2c","update":'
+     b'{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"hello"}}}}\n',
+     "grok"),
+])
+def test_a_codex_or_grok_transcript_is_copied_where_its_reader_finds_it(
+        root, monkeypatch, rel, body, harness):
+    """auto-2uxol.5: the guest streams the named harness's directory, paths
+    relative to it; Home's copy under the run directory's sessions/ (where
+    a container mounts it) is byte-identical, is the session monitor's
+    primary transcript, and reads as that harness's."""
+    from tools.dashboard import session_harness, session_monitor
+
+    files = {rel: body}
+    if harness == "grok":
+        # Grok writes its index beside the transcript; the guest streams every
+        # file of the root, as a container's mount shows them all.
+        files[rel.rsplit("/", 1)[0] + "/summary.json"] = b'{"title":"t","model":"grok-4.6"}\n'
+    guest = Guest(monkeypatch, files)
+    for _ in range(20):
+        asyncio.run(mt.follow_once(VM, HOST, root))
+        if _local(root) == files:
+            break
+    assert _local(root) == files
+    assert session_monitor._find_primary_jsonls(root) == [root / rel]
+    assert session_harness._detect_harness_for_path(root / rel).name == harness
+    assert guest.asked[0] == {}
+
+
 def test_a_crlf_framed_stream_is_read(root, monkeypatch):
     """SSE lines may end CRLF; a record boundary is still a boundary."""
     guest = Guest(monkeypatch, {FILE: b'{"n":1}\n{"n":2}\n'})
