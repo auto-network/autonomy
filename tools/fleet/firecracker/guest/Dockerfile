@@ -43,7 +43,8 @@ RUN chmod 0755 /sbin/fc-init \
 
 FROM guest AS engine
 # Static Docker engine (dockerd, containerd, runc), checksum-pinned, for the
-# guests whose base image has none: node and builder.
+# guests whose base image has none: node and builder; and its docker CLI when
+# the base image has none (the node image ships its own, with Compose).
 ARG DOCKER_VERSION=29.9.2
 ARG DOCKER_SHA256=9ac225999fd5e863f7694c728ef23d480616b1e5639328fa309befd4243d69eb
 RUN apt-get update \
@@ -54,6 +55,7 @@ RUN apt-get update \
  && tar -xzf /tmp/docker.tgz -C /tmp \
  && cd /tmp/docker \
  && install -m 0755 dockerd containerd containerd-shim-runc-v2 runc docker-init docker-proxy ctr /usr/local/bin/ \
+ && { command -v docker >/dev/null || install -m 0755 docker /usr/local/bin/; } \
  && rm -rf /tmp/docker /tmp/docker.tgz
 
 FROM engine AS node
