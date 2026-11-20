@@ -5006,7 +5006,7 @@ class SessionMonitor:
             misses = self._liveness_misses.get(tmux_name, 0) + 1
             self._liveness_misses[tmux_name] = misses
             if misses < self._LIVENESS_MISS_THRESHOLD:
-                logger.info(
+                logger.warning(
                     "session_monitor: tmux missing for %s (miss %d/%d) — "
                     "awaiting confirmation",
                     tmux_name, misses, self._LIVENESS_MISS_THRESHOLD,
@@ -5042,7 +5042,7 @@ class SessionMonitor:
                 resource_monitor.on_session_dead(tmux_name, row),
             )
             changed = True
-            logger.info(
+            logger.warning(
                 "session_monitor: tmux dead  %s (type=%s, confirmed %d probes)",
                 tmux_name, row["type"], self._LIVENESS_MISS_THRESHOLD,
             )
