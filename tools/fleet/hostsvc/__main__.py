@@ -11,7 +11,7 @@
                                          the host's identity in that organization (the key an
                                          administrator invites, and its serving key); the seed
                                          is made on first use (identity.py)
-    python3 -m tools.fleet.hostsvc join --invitation <code> [--registry <url>]
+    python3 -m tools.fleet.hostsvc join --invitation <code>
                                          claim an administrator's key-bound invite to the host
                                          role with that identity, and record the organization
                                          (join.py)
@@ -85,13 +85,11 @@ def main(argv=None) -> int:
     j = sub.add_parser("join")
     j.add_argument("--invitation", required=True,
                    help="the invitation code the administrator's invite screen shows")
-    j.add_argument("--registry", help="the registry whose relay carries the join channel "
-                                     "(default: AUTONOMY_NETWORK_REGISTRY_URL)")
     a = p.parse_args(argv)
     if a.cmd == "join":
         from tools.fleet.hostsvc import join
 
-        rc, out = join.run(a.invitation, registry=a.registry)
+        rc, out = join.run(a.invitation)
         _print(out)
         return rc
     if a.cmd == "identity":

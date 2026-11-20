@@ -46,6 +46,9 @@ import uuid as uuid_mod
 from dataclasses import dataclass, field
 
 INVITE_VERSION = 2
+#: The registry whose relay carries a join channel when
+#: ``AUTONOMY_NETWORK_REGISTRY_URL`` names none.
+DEFAULT_REGISTRY_URL = "https://registry.auto.network"
 #: Guards a truncated or mis-pasted code — a short checksum over the body.
 _CHECKSUM_CHARS = 8
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")

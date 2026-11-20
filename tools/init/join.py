@@ -588,7 +588,7 @@ class ViewerJoinTransport:
 
 def production_transport(invitation: Invitation) -> ViewerJoinTransport:
     from tools.dashboard.link_probe import registry_to_relay_ws
-    from tools.dashboard.network_routes import DEFAULT_REGISTRY_URL
+    from tools.network.invitation import DEFAULT_REGISTRY_URL
 
     registry = (
         os.environ.get("AUTONOMY_NETWORK_REGISTRY_URL")

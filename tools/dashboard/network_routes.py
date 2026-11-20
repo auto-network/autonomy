@@ -81,7 +81,7 @@ from tools.graph.schemas.network_identity import (  # noqa: F401
 )
 from tools.graph.schemas.personal_identity import PERSONAL_IDENTITY_SET_ID
 
-DEFAULT_REGISTRY_URL = "https://registry.auto.network"
+from tools.network.invitation import DEFAULT_REGISTRY_URL  # noqa: E402,F401
 _PERSONA_PUB_RE = re.compile(r"^[0-9a-f]{64}\Z")
 _BINDING_GENERATION_RE = re.compile(r"^[0-9a-f]{64}\Z")
 _BINDING_OUTCOMES = frozenset({"claimed", "already_bound_self", "reclaimed_expired"})
