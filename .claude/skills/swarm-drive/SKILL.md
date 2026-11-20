@@ -124,6 +124,7 @@ verbatim refusal text and the `functional_check.sh` pipeline path.
 25. CrossTalk to a session on another machine needs `@<machine>` (for example `host-1016-223939@Home`). Without it the send fails with "target session not found", which does not mean the session is dead.
 26. A session in another org can't read your run dir (the output API answers 404). Copy the file into the target's own run dir (`data/agent-runs/<session>-*/`) and tell it the path.
 27. Ruling alone on a new protection is the operator's call (see "No imagined protections"). Even for a demonstrated hole fixed with an existing mechanism, say so to the operator when ruling, and accept that they may want to have seen it first.
+28. A Design Studio link opens the revision named in its URL, and a design's id is its FIRST revision's id (design_studio/page.js: iterIndex = revisions.indexOf(revisionId)). A link to the design id therefore shows the oldest, usually rejected, draft. Hand the operator the LATEST revision's URL (/design/<revision id>), and before sending it, open that exact URL yourself with your own bearer and look: a revision that renders under the builder's driver can be blank through the viewer (doc.write script timing). On 2026-11-20 the operator was sent design-id links twice and saw the rejected mock both times; the real redesign was blank.
 
 ## Proof this works
 
