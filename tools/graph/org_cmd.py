@@ -270,6 +270,10 @@ def cmd_org_remove(args) -> None:
     the org's sync channel is armed, so the refusal and the removal are one
     rule there. Prints the backup and every row outside the org's file that
     exists only for it — removed with ``--everywhere``, else left."""
+    _forget(args)
+
+
+def _forget(args) -> None:
     import urllib.error
     import urllib.parse
 
@@ -306,6 +310,49 @@ def cmd_org_remove(args) -> None:
     for row in report.get("leftovers") or []:
         state = "removed" if row["removed"] else "left (pass --everywhere to remove)"
         print(f"    {state}: {row['store']}/{row['set_id']} key={row['key']}")
+
+
+def cmd_org_retire(args) -> None:
+    """Retire an organization this node founded (auto-epr2e): the registry
+    binding is never deleted (the registry has no such route); it lapses
+    unless renewed, and the only renewal is the sign-on step that runs for
+    every org a node holds with its sealed root key. So retire checks this
+    node holds that root, states when the binding lapses, and Forgets the
+    org here, which ends this node's renewal."""
+    import urllib.error
+    import urllib.parse
+
+    from .link_cmd import _api_request, _dash_base
+
+    org = urllib.parse.quote(args.slug, safe="")
+    try:
+        binding = _api_request("GET", f"/api/network/binding?org={org}")
+        key = _api_request("GET", f"/api/network/org-key?org={org}")
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            print(f"Error: {args.slug} is not a registered organization this node "
+                  f"founded ({_refusal(exc)}). To forget it here: graph org remove "
+                  f"{args.slug}", file=sys.stderr)
+            sys.exit(1)
+        print(f"Error: the dashboard refused: {_refusal(exc)}", file=sys.stderr)
+        sys.exit(2)
+    except urllib.error.URLError as exc:
+        print(f"Error: cannot reach the dashboard at {_dash_base()}: {exc.reason}",
+              file=sys.stderr)
+        sys.exit(2)
+    if not key.get("sealed_root_key") or key.get("root_pub") != binding.get("root_pub"):
+        print(f"Error: this node does not hold {args.slug}'s sealed org root "
+              f"(the binding's root {binding.get('root_pub')}); only its founder "
+              f"retires it. To forget it here: graph org remove {args.slug}",
+              file=sys.stderr)
+        sys.exit(1)
+    print(f"  Retiring {args.slug}: registry {binding['registry_url']}, "
+          f"org {binding['org_uuid']}")
+    print(f"    The binding lapses on {binding['binding_expires_at']}; "
+          "the name is reclaimable after.")
+    print(f"    Any other machine that holds {args.slug}'s file and root renews it "
+          f"at its own sign-on: run `graph org retire {args.slug}` there too.")
+    _forget(args)
 
 
 # ── argparse setup ──────────────────────────────────────────
@@ -388,3 +435,19 @@ def attach_org_subparser(sub) -> None:
              "machine's serving credential)",
     )
     p_remove.set_defaults(func=cmd_org_remove)
+
+    # retire
+    p_retire = org_sub.add_parser(
+        "retire", help="Founder: let the registry binding lapse, then forget the org here",
+    )
+    p_retire.add_argument("slug")
+    p_retire.add_argument(
+        "--force", action="store_true",
+        help="Forget even when peer-org Settings reference the slug, or the "
+             "org's sync channel is armed in the dashboard",
+    )
+    p_retire.add_argument(
+        "--everywhere", action="store_true",
+        help="Also remove the org's rows outside its file (as graph org remove)",
+    )
+    p_retire.set_defaults(func=cmd_org_retire)
