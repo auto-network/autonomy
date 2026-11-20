@@ -507,9 +507,13 @@ def test_the_harness_starts_with_setup_and_a_failed_setup_leaves_it_running(
     assert "failed" not in app.state.service.session(SESSION)
 
 
-def test_the_host_stops_the_vm_when_its_harness_exits(keys, guest, tmp_path):
+def test_the_host_stops_the_vm_when_its_harness_exits(keys, guest, tmp_path, monkeypatch):
     """L2 (§5.2): a container is removed when its harness exits; the host
-    service stops the VM, and /vm and vm.state report it STOPPED."""
+    service stops the VM, and /vm and vm.state report it STOPPED. With no
+    transcript stream open it waits DRAIN_NO_STREAM_S first (L5)."""
+    from tools.fleet.hostsvc import supervise
+
+    monkeypatch.setattr(supervise, "DRAIN_NO_STREAM_S", 1.0)
     life = FakeLife()
     app = _built(keys, guest, tmp_path, {
         "v": 1, "harness": {"argv": ["sh", "-c", "sleep 1; exit 4"], "env": {}}}, life=life)
@@ -523,6 +527,64 @@ def test_the_host_stops_the_vm_when_its_harness_exits(keys, guest, tmp_path):
     assert life.stops == [SESSION] and life.vms == {}
     assert ("STOPPED", "harness exited with 4") in published
     assert app.state.service.session(SESSION)["stopped"]["status"] == "killed"
+
+
+def test_the_stop_after_a_harness_exit_waits_for_the_transcript_to_drain(
+        keys, guest, tmp_path):
+    """L5 (auto-aqp3g ruling): the harness writes its last transcript bytes
+    and exits; the VM stops only after the open transcript stream has
+    carried them and gone quiet, so the follower's copy is whole."""
+    from tools.fleet.hostsvc import supervise
+
+    transcripts = Path(guest["transcripts"])
+    (transcripts / "proj").mkdir()
+    life = FakeLife()
+    app = _built(keys, guest, tmp_path, {
+        "v": 1, "harness": {"argv": ["sh", "-c", f"sleep 1; i=0; while [ $i -lt 20 ]; do "
+                                     f"echo line-$i >> {transcripts}/proj/s.jsonl; "
+                                     f"i=$((i+1)); sleep 0.05; done; exit 0"], "env": {}}},
+        life=life)
+    stopped_at = []
+    real_stop = life.stop
+    life.stop = lambda s: (stopped_at.append(time.monotonic()), real_stop(s))[1]
+    last_record = []
+
+    async def follow():
+        reply = await remote_api.dispatch(app, _payload(
+            "GET", f"/api/session/{SESSION}/transcript", urlencode({"from": "{}"})),
+            _caller(), None)
+        pieces = reply.__aiter__()
+        assert json.loads(await anext(pieces))["result"]["status"] == 200
+        got, buffer = b"", b""
+        stopped_while_short = False
+        while True:
+            try:
+                buffer += await asyncio.wait_for(anext(pieces), 15)
+            except (StopAsyncIteration, asyncio.TimeoutError):
+                break
+            while b"\n\n" in buffer:
+                event, buffer = buffer.split(b"\n\n", 1)
+                if event.startswith(b"data: "):
+                    got += base64.b64decode(json.loads(event[6:])["data_b64"])
+                    last_record[:] = [time.monotonic()]
+            if life.stops and got.count(b"\n") < 20:
+                stopped_while_short = True
+            if life.stops:
+                break
+        await reply._stop()
+        return got, stopped_while_short
+
+    got, stopped_while_short = asyncio.run(follow())
+    assert not stopped_while_short
+    assert got == b"".join(f"line-{i}\n".encode() for i in range(20))
+    assert got == (transcripts / "proj" / "s.jsonl").read_bytes()
+    deadline = time.time() + 10
+    while not life.stops:
+        assert time.time() < deadline
+        time.sleep(0.1)
+    # The stop came once the stream had been quiet DRAIN_QUIET_S, not at
+    # the exit.
+    assert stopped_at[0] - last_record[0] >= supervise.DRAIN_QUIET_S - 0.3
 
 
 def test_a_restarted_host_service_recovers_the_sessions_state_from_the_guest(

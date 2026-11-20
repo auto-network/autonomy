@@ -69,6 +69,35 @@ def _guest_refusal(exc: GuestRefused) -> JSONResponse:
                         status_code=status)
 
 
+class TranscriptFlow:
+    """What the transcript route has relayed, per session: how many streams
+    are open and when one last carried a record (``time.monotonic()``), so
+    a stop after the harness exits waits for the transcript to drain
+    (auto-aqp3g, L5)."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.open: dict[str, int] = {}
+        self.last: dict[str, float] = {}
+
+    def opened(self, session: str) -> None:
+        with self.lock:
+            self.open[session] = self.open.get(session, 0) + 1
+
+    def closed(self, session: str) -> None:
+        with self.lock:
+            self.open[session] = max(0, self.open.get(session, 0) - 1)
+
+    def carried(self, session: str) -> None:
+        with self.lock:
+            self.last[session] = time.monotonic()
+
+    def state(self, session: str) -> tuple[int, float | None]:
+        """``(open streams, when one last carried a record)``."""
+        with self.lock:
+            return self.open.get(session, 0), self.last.get(session)
+
+
 @dataclass
 class Attachment:
     """One viewer's term.attach stream."""
@@ -86,10 +115,11 @@ class Attachment:
 class Runtime:
     """The runtime routes' state: the guest links and the open attachments."""
 
-    def __init__(self, service, guests):
+    def __init__(self, service, guests, flow: TranscriptFlow | None = None):
         self.service = service
         self.guests = guests
         self.attachments: dict[str, Attachment] = {}
+        self.flow = flow or TranscriptFlow()
 
     def call(self, name: str, op: str, body: dict) -> dict:
         return self.guests.request(name, op, body)
@@ -329,10 +359,19 @@ def routes(service, runtime: Runtime) -> list[Route]:
         def render(rec):
             if rec is None or rec.get("end") or "file" not in rec:
                 return None
+            runtime.flow.carried(name)
             return _sse(None, json.dumps({"file": rec["file"], "offset": rec["offset"],
                                           "data_b64": rec["data_b64"]}, sort_keys=True))
 
-        return StreamingResponse(_relay_stream(stream, render), media_type="text/event-stream",
+        async def follow():
+            runtime.flow.opened(name)
+            try:
+                async for piece in _relay_stream(stream, render):
+                    yield piece
+            finally:
+                runtime.flow.closed(name)
+
+        return StreamingResponse(follow(), media_type="text/event-stream",
                                  headers={"cache-control": "no-store"})
 
     @remote_api.remote("fleet", session_field="session")

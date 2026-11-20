@@ -535,7 +535,8 @@ def build(life, *, host_machine_pub: str, connector, state_dir: str = STATE_DIR,
     lifespan reopens every running session's relay and guest watch
     (:func:`reopen_sessions`) and samples the host for the capacity rule."""
     from tools.fleet.hostsvc import events as host_events
-    from tools.fleet.hostsvc import guest_link, relay as host_relay, start_sequence, supervise
+    from tools.fleet.hostsvc import guest_link, relay as host_relay, runtime_api, start_sequence
+    from tools.fleet.hostsvc import supervise
 
     from tools.fleet.hostsvc import capacity as host_capacity
 
@@ -554,11 +555,12 @@ def build(life, *, host_machine_pub: str, connector, state_dir: str = STATE_DIR,
 
     guests = guest_link.GuestLinks(connector, on_event=on_event)
     relay = host_relay.Relay(service, connector, forward=forward or host_relay.default_forward)
-    supervisor = supervise.Supervisor(service, guests, hub, relay)
+    flow = runtime_api.TranscriptFlow()
+    supervisor = supervise.Supervisor(service, guests, hub, relay, flow=flow)
     handlers += [start_sequence.StartSequence(
         service, guests, hub, **({"guest_bundle": guest_bundle} if guest_bundle else {})),
         supervisor]
-    app = make_app(service, guests, hub, relay, supervisor)
+    app = make_app(service, guests, hub, relay, supervisor, flow)
     app.state.service, app.state.guests, app.state.hub = service, guests, hub
     app.state.relay, app.state.supervisor = relay, supervisor
     return app
@@ -614,7 +616,7 @@ async def reopen_sessions(app) -> list[str]:
 
 
 def make_app(service: SessionService, guests=None, hub=None, relay=None,
-             supervisor=None) -> Starlette:
+             supervisor=None, flow=None) -> Starlette:
     """The host service's session app: create, kill and vm (C1); with
     *guests* (``guest_link.GuestLinks``), the runtime routes that call the
     guest agent (C2, C3: ``runtime_api``); with *hub* (``events.EventHub``,
@@ -709,7 +711,7 @@ def make_app(service: SessionService, guests=None, hub=None, relay=None,
         return JSONResponse(await asyncio.to_thread(service.vm, name, control, silent))
 
     runtime = [] if guests is None else runtime_api.routes(
-        service, runtime_api.Runtime(service, guests))
+        service, runtime_api.Runtime(service, guests, flow))
     if hub is not None:
         runtime += host_events.routes(hub)
 

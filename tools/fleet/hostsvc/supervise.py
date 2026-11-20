@@ -5,6 +5,11 @@ graph://11b8d0f1-4b0 v19 §5.2, §7, §10.3; bead auto-is2mz, C1's host side).
   as a container is removed when its harness exits (§5.2 ENDED), and
   publishes ``vm.state STOPPED`` with the exit as its reason. A replayed
   ``harness.exited`` after a host-service restart stops it the same way.
+  The stop waits for the transcript to drain to the member's dashboard,
+  as a container's is read to its end (auto-aqp3g, L5): it happens once a
+  transcript stream of the session is open and has carried nothing for
+  :data:`DRAIN_QUIET_S`, or once :data:`DRAIN_NO_STREAM_S` have passed
+  with none open (the dashboard unreachable).
 * **The VM process dies** (its unit is no longer active): the session is
   FAILED with ``reason=vm-exited``, the exit status and the console's tail
   (§7 "VM process dies"), kept in its record so ``/vm`` reports it, and
@@ -25,15 +30,26 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 
 logger = logging.getLogger(__name__)
 
 TICK_S = 2.0
+#: A transcript stream quiet this long has carried all the guest wrote (its
+#: follow sends new bytes within its own poll period).
+DRAIN_QUIET_S = 2.0
+#: How long a stop waits for a transcript stream when none is open.
+DRAIN_NO_STREAM_S = 60.0
+DRAIN_POLL_S = 0.2
 
 
 class Supervisor:
-    def __init__(self, service, guests, hub=None, relay=None):
+    def __init__(self, service, guests, hub=None, relay=None, *, flow=None,
+                 sleep=time.sleep, clock=time.monotonic):
         self.service = service
+        #: runtime_api.TranscriptFlow: what the transcript route relayed.
+        self.flow = flow
+        self.sleep, self.clock = sleep, clock
         self.guests = guests
         self.hub = hub
         self.relay = relay
@@ -53,6 +69,10 @@ class Supervisor:
         record = self.service.session(session)
         if record is None or record.get("stopped"):
             return
+        self.drain(session)
+        record = self.service.session(session)
+        if record is None or record.get("stopped"):
+            return                      # stopped meanwhile (a kill)
         reason = f"harness exited with {code}"
         status, body = self.service.kill(session, reason=reason)
         if status != 200:
@@ -67,6 +87,23 @@ class Supervisor:
             self.silent.pop(session, None)
         if self.hub is not None:
             self.hub.vm_state(session, "STOPPED", reason=reason, owner=record["caller"])
+
+    def drain(self, session: str) -> str:
+        """Wait until *session*'s transcript has drained (see the module):
+        ``"quiet"`` or ``"no-stream"``."""
+        if self.flow is None:
+            return "no-stream"
+        exited = self.clock()
+        while True:
+            open_, last = self.flow.state(session)
+            now = self.clock()
+            if open_ > 0 and now - max(last or exited, exited) >= DRAIN_QUIET_S:
+                return "quiet"
+            if open_ == 0 and now - exited >= DRAIN_NO_STREAM_S:
+                logger.warning("hostsvc %s: no transcript stream in %.0fs after the harness "
+                               "exited; stopping", session, DRAIN_NO_STREAM_S)
+                return "no-stream"
+            self.sleep(DRAIN_POLL_S)
 
     # ---- the VM and its guest -------------------------------------------------
     def tick(self) -> None:
