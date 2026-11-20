@@ -79,9 +79,12 @@ def kem_purpose(genesis_id: str) -> str:
 
 def domain_member_keys(fold) -> frozenset:
     """The contract §4 domain principal set: current keys of claimed
-    members currently holding a content-granting role (version one treats
-    every role as content-granting). The root signing key is never here."""
-    return frozenset(m.current_key for m in fold.members.values() if m.roles)
+    members currently holding a content-granting role. A role grants unless
+    its definition says ``content_granting: false``; a member holding any
+    granting role is a reader. The root signing key is never here."""
+    withheld = {name for name, d in fold.role_defs.items() if not d.content_granting}
+    return frozenset(m.current_key for m in fold.members.values()
+                     if set(m.roles) - withheld)
 
 
 @dataclass(frozen=True)

@@ -54,6 +54,7 @@ def _fold(members, groups=None, past=()):
     return SimpleNamespace(
         genesis_id=GENESIS,
         members=now,
+        role_defs={},      # a fold always has role definitions; none here withholds
         claimed_personas=frozenset(m.persona for m in (*members, *past)),
         persona_for_key=lambda key: key,
         loss_heads=(),

@@ -222,6 +222,8 @@ class _RoleDef:
     claim_requires: str
     #: Resolved static approver count (D16 tagged value; v1 = static only).
     approver_threshold: int = 1
+    #: Whether holding the role makes a member a content reader (contract §4).
+    content_granting: bool = True
 
 
 @dataclass(frozen=True)
@@ -297,6 +299,7 @@ class RoleDefView:
     claim_requires: str
     event_id: str
     approver_threshold: int = 1
+    content_granting: bool = True
 
 
 @dataclass(frozen=True)
@@ -361,6 +364,7 @@ class FoldState:
                 claim_requires=d.claim_requires,
                 event_id=d.id,
                 approver_threshold=d.approver_threshold,
+                content_granting=d.content_granting,
             )
             for name, d in folder.role_defs_at(ctx).items()
         }
@@ -847,6 +851,7 @@ class _Folder:
                 approver_threshold=p.get(
                     "approver_threshold", {"kind": "static", "count": 1}
                 )["count"],
+                content_granting=p.get("content_granting", True),
             )
         )
         return None
@@ -1343,10 +1348,14 @@ class _Folder:
     # own causal ancestry, and (for a charter) that every admin is one.
 
     def _member_keys_at(self, ctx: frozenset, extra: frozenset = frozenset()) -> frozenset:
-        """``domain_member_keys`` at *ctx*: current keys of role-holding members."""
+        """``domain_member_keys`` at *ctx*: current keys of the members holding
+        at least one content-granting role
+        (``storagekit.credentials.domain_member_keys`` is the same rule)."""
         members, persona_roles = self.members_at(ctx, extra)
+        withheld = {name for name, d in self.role_defs_at(ctx).items() if not d.content_granting}
         return frozenset(
-            current for pid, (_c, _i, current) in members.items() if persona_roles.get(pid)
+            current for pid, (_c, _i, current) in members.items()
+            if persona_roles.get(pid, frozenset()) - withheld
         )
 
     def _h_group_charter(self, event, ctx) -> Optional[str]:
@@ -1954,7 +1963,9 @@ class _Folder:
         effective at a merge (concurrent branches, equal-version
         tie-breaks) is still a contraction. Scope removal is decided by
         the coverage order (``attenuates``), not raw set difference, so a
-        redefinition to a covering pattern is not a contraction.
+        redefinition to a covering pattern is not a contraction. A
+        definition that stops granting content (``content_granting`` true
+        to false) is a contraction on the same terms.
         Deliberately over-inclusive in the safe direction (§6). These are
         the organization domain's loss heads, and every secret group's
         include them (:meth:`groups_at`).
@@ -1971,7 +1982,10 @@ class _Folder:
                 p.name == d.name
                 and p.id != d.id
                 and (p.version, _neg_id(p.id)) < d_rank
-                and not attenuates(p.scope_set, d.scope_set)
+                and (not attenuates(p.scope_set, d.scope_set)
+                     # A version that stops granting content removes its
+                     # holders from the reader set, as a removed scope does.
+                     or (p.content_granting and not d.content_granting))
                 for p in defs_in_ctx
             ):
                 candidates.add(d.id)

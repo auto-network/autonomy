@@ -116,3 +116,19 @@ def test_org_key_owner_is_surfaced_for_the_browser_to_compare(founded, monkeypat
     )
     body = _client().get("/api/orgs/testorg/membership").json()
     assert body["org_key_owner_kem_pub"] == "ab" * 32
+
+
+def test_role_defs_say_whether_the_role_reads_the_vault(founded):
+    # Defect (auto-yhsbs.8): the Membership page cannot tell a role that
+    # withholds the vault from one that grants it.
+    # Red: without the field in the projection, the key is missing.
+    store, _record, _founder, root = founded
+    _define(store, root, "member", tick=1000)
+    store.append(make_event(
+        root, {"type": "role.define", "name": "host", "scope_set": ["host:serve"],
+               "claim_requires": "self", "version": 1, "content_granting": False},
+        list(store.heads()), HLC(NOW_MS + 2000, 0),
+    ))
+    roles = _roles(_client().get("/api/orgs/testorg/membership").json())
+    assert roles["host"]["content_granting"] is False
+    assert roles["member"]["content_granting"] is True

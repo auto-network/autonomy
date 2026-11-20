@@ -207,6 +207,7 @@ def test_a_newcomer_opens_a_secret_sealed_under_a_generation_that_wrapped_a_depa
                                kem_credential={"org_persona_class_recipient": holder.recipient})
     now = SimpleNamespace(genesis_id=CLASS, loss_heads=(), groups={},
                           members={h.persona: view(h) for h in (stayer, newcomer)},
+                          role_defs={},
                           claimed_personas=frozenset(h.persona for h in (stayer, departed, newcomer)))
     assert org_secured_layer.generation_valid(rewrapped, stayer.persona, lambda heads: now)
 

@@ -418,3 +418,24 @@ class TestApproverThreshold:
                     ],
                 }
             )
+
+
+class TestContentGranting:
+    """role.define content_granting: whether holding the role makes a member a
+    reader of the organization's content (auto-yhsbs.8)."""
+
+    def _role(self, **over):
+        payload = {"type": "role.define", "name": "host", "scope_set": ["host:serve"],
+                   "claim_requires": "self", "version": 1}
+        payload.update(over)
+        return payload
+
+    def test_only_a_boolean_is_accepted(self):
+        # Defect: a value such as 0 or "false" is accepted, and the fold
+        # (truthiness) and a reader comparing to false disagree on who reads.
+        # Red: without the type check, none of the four raises.
+        validate_payload(self._role(content_granting=False))
+        validate_payload(self._role(content_granting=True))
+        for bad in (0, 1, "false", None):
+            with pytest.raises(SchemaError):
+                validate_payload(self._role(content_granting=bad))

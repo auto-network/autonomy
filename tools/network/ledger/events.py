@@ -365,9 +365,15 @@ def _v_role_define(p: dict) -> None:
         p,
         "role.define",
         frozenset({"name", "scope_set", "claim_requires", "version"}),
-        frozenset({"approver_threshold"}),
+        frozenset({"approver_threshold", "content_granting"}),
     )
     _require_role_name(p["name"], "role.define.name")
+    # Whether holding this role makes a member a reader of the organization's
+    # content (contract graph://bb971a32-ed1 §4, "content-granting role").
+    # Absent means true: every role defined before the field existed grants,
+    # and its event is byte-identical to what it was.
+    if "content_granting" in p and type(p["content_granting"]) is not bool:
+        raise SchemaError("role.define.content_granting must be a boolean")
     validate_scope_list(p["scope_set"], "role.define.scope_set", allow_empty=True)
     if p["claim_requires"] not in CLAIM_REQUIRES:
         raise SchemaError(f"role.define.claim_requires must be one of {list(CLAIM_REQUIRES)}")

@@ -169,3 +169,27 @@ def test_browser_role_module_defines_grants_and_revokes_on_a_live_ledger(
             e.type != "role.grant" or e.author_key == founder.public_hex
             for e in store.ledger.events()
         )
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not on PATH")
+def test_the_browser_writes_a_withheld_vault_the_way_the_ledger_reads_it():
+    # Defect (auto-yhsbs.8): the role form turns the vault off and the signed
+    # definition still grants it (field dropped or misnamed), or a granting
+    # role's event changes shape.
+    # Red: without the contentGranting branch in buildRoleDefinition, the
+    # first payload has no content_granting.
+    from tools.network.ledger import validate_payload
+
+    script = (
+        "const { buildRoleDefinition: b } = await import("
+        "'./tools/dashboard/static/js/ceremony/org-role.js');"
+        "const base = { name: 'host', scopeSet: ['host:serve'], claimRequires: 'self', version: 1 };"
+        "console.log(JSON.stringify([b({ ...base, contentGranting: false }), b(base)]));"
+    )
+    proc = subprocess.run(["node", "--input-type=module", "-e", script], cwd=REPO_ROOT,
+                          capture_output=True, text=True, timeout=60)
+    assert proc.returncode == 0, proc.stderr
+    withheld, granting = json.loads(proc.stdout)
+    validate_payload(withheld)
+    assert withheld["content_granting"] is False
+    assert "content_granting" not in granting

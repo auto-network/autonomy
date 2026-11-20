@@ -80,6 +80,7 @@ export function buildRoleDefinition({
   claimRequires = 'admin-ack',
   version,
   approverThreshold = null,
+  contentGranting = true,
 }) {
   requireName(name, 'name');
   if (!Array.isArray(scopeSet)) throw new Error('scopeSet must be an array of scopes');
@@ -109,6 +110,11 @@ export function buildRoleDefinition({
     }
     payload.approver_threshold = { kind: 'static', count: approverThreshold };
   }
+  if (typeof contentGranting !== 'boolean') {
+    throw new Error('contentGranting must be true or false');
+  }
+  // Written only when false: a role that grants is the event it always was.
+  if (!contentGranting) payload.content_granting = false;
   return payload;
 }
 
@@ -176,6 +182,7 @@ export async function defineRole({
   claimRequires = 'admin-ack',
   version = null,
   approverThreshold = null,
+  contentGranting = true,
   attempts = 3,
 }) {
   requireFetch(fetchImpl);
@@ -200,6 +207,7 @@ export async function defineRole({
     for (let round = 0; round < attempts; round += 1) {
       const payload = buildRoleDefinition({
         name, scopeSet, claimRequires, version: attemptVersion, approverThreshold,
+        contentGranting,
       });
       try {
         const posted = await postSignedRoleEvent({

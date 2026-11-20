@@ -264,6 +264,34 @@ class TestRoster:
         assert member.public_hex not in keys
         assert founder.public_hex in keys
 
+    def _host(self, sim):
+        """A member admitted to a role that withholds content."""
+        sim.role_define(sim.root, "host", scope_set=["host:serve"], content_granting=False)
+        host = KeyPair.generate()
+        sim.claim(sim.invite(sim.root, "host", invite_key=host), host, host)
+        return host
+
+    def test_a_member_whose_only_role_withholds_content_is_not_a_reader(self):
+        # Defect (auto-yhsbs.8): a host admitted to the organization is handed
+        # the vault and content keys like any member.
+        # Red: with the roster rule "any role", the host's key is in the set.
+        sim, founder, member, _ = _member_sim()
+        host = self._host(sim)
+        state = sim.fold()
+        assert host.public_hex in state.members        # admitted
+        assert domain_member_keys(state) == frozenset(
+            {founder.public_hex, member.public_hex}
+        )
+
+    def test_one_granting_role_is_enough(self):
+        # Defect: a member who also holds a withholding role loses the content
+        # an ordinary role gives them (contract bb971a32 §4: any one suffices).
+        # Red: with the rule "no withholding role held", the key is missing.
+        sim, founder, member, _ = _member_sim()
+        host = self._host(sim)
+        sim.role_grant(sim.root, host, "member")
+        assert host.public_hex in domain_member_keys(sim.fold())
+
     def test_order_independent(self):
         sim, founder, member, _ = _member_sim()
         reference = sorted(domain_member_keys(sim.fold()))

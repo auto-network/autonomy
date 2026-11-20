@@ -330,3 +330,25 @@ def test_build_loss_heads_projection(sim):
     assert isinstance(projection_bytes(proj), bytes)
     # The dashboard read-model schema is unaffected.
     assert PROJECTION_NAMES == ("live-keys", "roles", "roster")
+
+
+# -- role.define: content granting ------------------------------------------------
+
+
+def test_a_role_version_that_stops_granting_content_is_a_loss_head(sim):
+    # Defect (auto-yhsbs.8): holders drop out of the reader set with no loss
+    # head, so content keys they hold are never rotated away from them.
+    # Red: without the content clause in loss_heads_at, loss_heads is ().
+    sim.role_define(sim.root, "member", scope_set=["link:publish"], version=1)
+    v2 = sim.role_define(sim.root, "member", scope_set=["link:publish"], version=2,
+                         content_granting=False)
+    assert sim.fold().loss_heads == (v2,)
+
+
+def test_a_role_version_that_starts_granting_content_is_not_a_loss_head(sim):
+    # Defect: any change of the property forces a rotation. Red: with the
+    # clause written as "the property differs", loss_heads is (v2,).
+    sim.role_define(sim.root, "host", scope_set=["host:serve"], version=1,
+                    content_granting=False)
+    sim.role_define(sim.root, "host", scope_set=["host:serve"], version=2)
+    assert sim.fold().loss_heads == ()

@@ -222,6 +222,8 @@ def _membership_view(slug: str) -> dict:
                 "claim_requires": role.claim_requires,
                 "approver_threshold": role.approver_threshold,
                 "scope_set": list(role.scope_set),
+                # Whether holding the role makes a member a vault reader.
+                "content_granting": role.content_granting,
                 # Personas holding the role (members), and any bare keys a
                 # role.grant named that never claimed membership.
                 "holders": sorted(holders_by_role.get(name, [])),

@@ -268,6 +268,36 @@ def test_an_outsiders_charter_is_invalid():
     assert charter.group_id not in fold.groups
 
 
+def _withheld_member(world: World) -> KeyPair:
+    world.sim.role_define(world.sim.root, "host", scope_set=["host:serve"],
+                          content_granting=False)
+    host = KeyPair.generate()
+    world.sim.claim(world.sim.invite(world.sim.root, "host", invite_key=host), host, host)
+    return host
+
+
+def test_a_member_whose_role_withholds_content_cannot_charter_a_group():
+    # Defect (auto-yhsbs.8): the fold's own reader set still counts a host, so
+    # the ledger accepts group records that storage's roster refuses.
+    # Red: with the fold's rule "any role", the charter is valid.
+    world = World(member_count=1)
+    host = _withheld_member(world)
+    charter, event_id = _charter(world, host, [host.public_hex], [_pub(world, 0)])
+    fold = world.fold()
+    assert fold.reasons[event_id] == "group-author-not-member"
+    assert charter.group_id not in fold.groups
+
+
+def test_a_member_who_also_holds_a_granting_role_can_charter_a_group():
+    # Defect: the fold excludes anyone holding a withholding role, even with
+    # an ordinary role beside it. Red: with that rule the charter is refused.
+    world = World(member_count=1)
+    host = _withheld_member(world)
+    world.sim.role_grant(world.sim.root, host, "member")
+    charter, _ = _charter(world, host, [host.public_hex], [_pub(world, 0)])
+    assert charter.group_id in world.fold().groups
+
+
 def test_a_charter_naming_a_non_member_admin_is_invalid():
     world = World(member_count=2)
     alice = _pub(world, 0)

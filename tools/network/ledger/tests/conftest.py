@@ -109,7 +109,7 @@ class Sim:
 
     def role_define(
         self, author, name, scope_set=(), requires="self", version=1, parents=None,
-        approver_threshold=None,
+        approver_threshold=None, content_granting=True,
     ):
         payload = {
             "type": "role.define",
@@ -122,6 +122,8 @@ class Sim:
             payload["approver_threshold"] = {
                 "kind": "static", "count": approver_threshold,
             }
+        if not content_granting:
+            payload["content_granting"] = False
         return self.emit(author, payload, parents=parents)
 
     def role_grant(self, author, persona, role, parents=None):
