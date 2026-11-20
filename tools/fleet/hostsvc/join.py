@@ -46,6 +46,13 @@ PROFILE_KIND = "host"
 ORGS_DIR = "/var/lib/autonomy-hostsvc/orgs"
 LEDGER_FILE = "ledger.db"
 RECORD_FILE = "org.json"
+#: The invitation code this host joined with (key-bound: no bearer), kept
+#: 0600 and used for one thing only: catching up with the organization's
+#: ledger over that join link when the host has no tunnel to pull through
+#: (org_serving.HostOrgServing.catch_up_over_link; auto-jydk0). The link
+#: answers bootstrap to this host's admitted persona for as long as it lives,
+#: which is until its invitation's expiry.
+LINK_FILE = "link.json"
 
 NOT_KEY_BOUND = "invite-not-key-bound"
 NOT_HOST_ROLE = "invite-not-host-role"
@@ -206,18 +213,51 @@ def ledger_path(genesis_id: str, directory: str = ORGS_DIR) -> str:
     return os.path.join(org_dir(genesis_id, directory), LEDGER_FILE)
 
 
-def record(outcome: node_join.JoinOutcome, verified, reply: dict, *, serving_pub: str,
-           machine_id: str, directory: str = ORGS_DIR) -> dict:
-    """Store the verified ledger and the organization's record; returns the record."""
+def store_events(verified, path: str) -> int:
+    """Append the verified events the LedgerStore at *path* lacks; returns
+    how many."""
     from tools.network.ledger import LedgerStore
 
+    with LedgerStore(path) as store:
+        known = {event.event_id for event in store.events()}
+        new = [e for e in verified.events if e.event_id not in known]
+        if new:
+            store.append_bundle(new)
+            store.refresh_projections(now=max(e.hlc.ts for e in verified.events))
+        return len(new)
+
+
+def write_link(genesis_id: str, code: str, directory: str = ORGS_DIR) -> None:
+    """Keep the join's invitation code (0600; see :data:`LINK_FILE`)."""
+    path = os.path.join(org_dir(genesis_id, directory), LINK_FILE)
+    tmp = f"{path}.{os.getpid()}.tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as fh:
+        json.dump({"invitation": code}, fh)
+    os.replace(tmp, path)
+
+
+def read_link(genesis_id: str, directory: str = ORGS_DIR) -> str | None:
+    """The kept invitation code, or None (a host joined before it was kept)."""
+    try:
+        with open(os.path.join(org_dir(genesis_id, directory), LINK_FILE)) as fh:
+            code = json.load(fh).get("invitation")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return code if isinstance(code, str) else None
+
+
+def record(outcome: node_join.JoinOutcome, verified, reply: dict, *, serving_pub: str,
+           machine_id: str, directory: str = ORGS_DIR,
+           invitation_code: str | None = None) -> dict:
+    """Store the verified ledger, the join link's code when given, and the
+    organization's record; returns the record."""
     home = org_dir(outcome.genesis_id, directory)
     os.makedirs(home, mode=0o700, exist_ok=True)
     os.chmod(directory, 0o700)
-    with LedgerStore(ledger_path(outcome.genesis_id, directory)) as store:
-        known = {event.event_id for event in store.events()}
-        store.append_bundle([e for e in verified.events if e.event_id not in known])
-        store.refresh_projections(now=max(e.hlc.ts for e in verified.events))
+    store_events(verified, ledger_path(outcome.genesis_id, directory))
+    if invitation_code is not None:
+        write_link(outcome.genesis_id, invitation_code, directory)
     row = {"org": outcome.org, "stable_id": verified.stable_id,
            "genesis_id": outcome.genesis_id, "root_pub": verified.root_pub,
            "registry_url": verified.registry_url, "persona_pub": outcome.persona_pub,
@@ -274,7 +314,7 @@ def run(code: str, *, transport_for=node_join.production_transport,
                                     persona=host.persona(outcome.genesis_id),
                                     genesis_id=outcome.genesis_id)
         row = record(outcome, verified, reply, serving_pub=serving_pub,
-                     machine_id=host.machine_id, directory=orgs_dir)
+                     machine_id=host.machine_id, directory=orgs_dir, invitation_code=code)
     except identity.IdentityError as e:
         return 1, {"ok": False, "refusal": e.code, "detail": e.detail}
     except HostJoinRefused as e:

@@ -101,6 +101,11 @@ class LedgerSource:
             store.close()
 
 
+class LinkCatchUpRefused(Exception):
+    """The join link cannot serve this host's catch-up; the message names
+    why and the remedy (a rejoin)."""
+
+
 class LedgerPullRefused(Exception):
     """A pulled ledger failed the join's verification; nothing was stored."""
 
@@ -208,6 +213,9 @@ class ServedOrg:
     connector: object = None
     task: object = None
     refusal_logged: bool = False
+    #: Why this host cannot catch up over its join link, once found: kept
+    #: until restart, so a refused link is not dialled again on every hello.
+    link_refusal: object = None
     #: The registry seq the last rider was built at, and the event a refused
     #: hello sets (auto-e1s5u: one "membership proved" line per transition).
     proof_seq: object = None
@@ -241,9 +249,15 @@ class HostOrgServing:
     """Every organization the host joined, served (see the module)."""
 
     def __init__(self, app, host_identity, *, orgs_dir: str | None = None,
-                 connector_factory=None, registry_state_for=registry_state):
+                 connector_factory=None, registry_state_for=registry_state,
+                 link_transport_for=None):
         from tools.fleet.hostsvc import join
+        from tools.init import join as node_join
         from tools.network.org_member_channel import OrgOnlyRuntime
+
+        #: The join channel's transport for an invitation (the join link):
+        #: node_join.production_transport unless given.
+        self._link_transport_for = link_transport_for or node_join.production_transport
 
         self.app = app
         self.identity = host_identity
@@ -325,6 +339,72 @@ class HostOrgServing:
         logger.info("hostsvc: ledger pulled org=%s: %d event(s) added from %s…",
                     org.record["org"], added, str(peer["persona_pub"])[:12])
         return added
+
+    async def catch_up_over_link(self, org: ServedOrg) -> int:
+        """Catch up with the organization's ledger over this host's JOIN
+        LINK, when it has no tunnel to pull through (auto-jydk0): the join's
+        own ``bootstrap`` request (a consumed invitation's link still serves
+        it to the persona it admitted: claim_service.bootstrap checks the
+        persona's signed proof and the fold, not the invitation), verified
+        by join.bootstrap (install.verify_bootstrap and the host-only role),
+        and the events this host lacks appended. Refused, with the reason and
+        the remedy, when the link is gone; the refusal is kept, so the link
+        is not dialled again on every hello."""
+        import datetime
+
+        from tools.fleet.hostsvc import join
+        from tools.init import join as node_join
+        from tools.network.invitation import InvitationError, decode_invitation
+
+        if org.link_refusal is not None:
+            raise LinkCatchUpRefused(org.link_refusal)
+
+        def refuse(why: str):
+            org.link_refusal = (
+                f"this host cannot catch up with the organization's ledger over its join "
+                f"link: {why}. A join link lives only until its invitation's expiry, "
+                f"or until it is deactivated; rejoin this host with a new invitation "
+                f"(hostsvc join --invitation <code>)")
+            logger.error("hostsvc: join-link-catch-up-refused org=%s: %s", org.record["org"],
+                         org.link_refusal)
+            raise LinkCatchUpRefused(org.link_refusal)
+
+        code = join.read_link(org.genesis_id, self.orgs_dir)
+        if code is None:
+            refuse("no join link is kept for it (it joined before links were kept)")
+        try:
+            invitation = decode_invitation(code)
+        except InvitationError as exc:
+            refuse(f"the kept invitation does not decode ({exc})")
+        expiry = await asyncio.to_thread(self._invite_expiry, org, invitation.invite_ref)
+        if expiry is not None and expiry <= int(time.time() * 1000):
+            at = datetime.datetime.fromtimestamp(expiry / 1000, datetime.timezone.utc)
+            refuse(f"its invitation expired at {at:%Y-%m-%d %H:%M}Z")
+        persona = self.identity.persona(org.genesis_id)
+        try:
+            transport = self._link_transport_for(invitation)
+            verified, _reply = await asyncio.to_thread(
+                join.bootstrap, invitation, transport, persona=persona,
+                genesis_id=org.genesis_id)
+        except join.HostJoinRefused as exc:
+            refuse(f"the organization refused it ({exc.code}: {exc.detail})")
+        except node_join.JoinError as exc:
+            refuse(f"the link did not answer ({exc})")
+        added = await asyncio.to_thread(
+            join.store_events, verified, join.ledger_path(org.genesis_id, self.orgs_dir))
+        logger.info("hostsvc: ledger caught up over the join link org=%s: %d event(s) added",
+                    org.record["org"], added)
+        return added
+
+    @staticmethod
+    def _invite_expiry(org: ServedOrg, invite_ref: str):
+        store = org.source.open_ledger()
+        try:
+            return int(store.get(invite_ref).payload["expiry"])
+        except Exception:
+            return None
+        finally:
+            store.close()
 
     async def _ledger_wires(self, org: ServedOrg, persona_pub: str, machine_pub: str,
                             deadline: float) -> list:
@@ -426,8 +506,14 @@ class HostOrgServing:
                 if org_member_channel.is_head(head) and not await asyncio.to_thread(
                         org.source.holds, head):
                     # The registry checkpointed events this host has not got
-                    # (a member admitted since its join): fetch them first.
-                    await self.pull_ledger(org)
+                    # (a member admitted since its join): fetch them first, over
+                    # the tunnel when it is up (a re-prove), else over the join
+                    # link (a hello: a restart, or a tunnel closed across the
+                    # checkpoint).
+                    if org.connector is not None and org.connector.connected.is_set():
+                        await self.pull_ledger(org)
+                    else:
+                        await self.catch_up_over_link(org)
                 members = await asyncio.to_thread(
                     lambda: org_member_channel.members_at(org.source, {}))
                 proof = await asyncio.to_thread(

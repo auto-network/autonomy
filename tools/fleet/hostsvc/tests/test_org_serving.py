@@ -611,3 +611,147 @@ def test_a_pulled_ledger_that_does_not_verify_is_refused_and_nothing_is_stored(o
 
     assert org_serving.append_verified(pulled, record, persona, wires) == 1
     assert pulled.holds(mine[0].event_id)
+
+
+class _JoinLink:
+    """The host's join link, in process: the join channel's 'bootstrap' op
+    answered by the real claim_service over Home's ledger, as link_serving
+    answers it, with the organization's registry binding."""
+
+    def __init__(self, slug, binding):
+        self.slug, self.binding, self.ops = slug, binding, []
+
+    def __call__(self, invitation):
+        self.invitation = invitation
+        return self
+
+    def request(self, payload):
+        from tools.dashboard import claim_service
+
+        self.ops.append(payload["op"])
+        assert payload["op"] == "bootstrap", payload
+        reply = claim_service.bootstrap(
+            self.slug, self.invitation.invite_ref, payload["persona_pub"],
+            after=payload["after"], proof=payload.get("proof"))
+        if reply.get("status") == "ok":
+            reply = {**reply, "binding": dict(self.binding)}
+        return {"v": 1, **reply}
+
+
+def _host_link(organization, monkeypatch):
+    """Home's dashboard ledger (the org:join link serves from it), the host's
+    kept join link, and a recorder of what the host dialled."""
+    from tools.network.invitation import Invitation, encode_invitation
+    from tools.network.ledger import LedgerStore, org_ledger_db_path
+
+    registry, genesis, _home_id, host_id, tmp_path = organization[:5]
+    slug = "hosted"
+    monkeypatch.setenv("AUTONOMY_ORGS_DIR", str(tmp_path / "dashboard-orgs"))
+    (tmp_path / "dashboard-orgs").mkdir(exist_ok=True)
+    orgs = str(tmp_path / "host" / "orgs")
+    record = join.joined(orgs)[0]
+    with LedgerStore(join.ledger_path(genesis, orgs)) as store:
+        persona = host_id.persona(genesis).public_hex
+        invite_ref = next(e.payload["invite_ref"] for e in store.events()
+                          if e.type == "member.claim" and e.payload["persona_pub"] == persona)
+    join.write_link(genesis, encode_invitation(Invitation(
+        org=record["org"], invite_ref=invite_ref, channel_token="12" * 16,
+        channel_pub="9a" * 32, claim_token=None)), orgs)
+
+    def to_home(events):
+        ordered = sorted(events, key=lambda e: (e.type != "genesis", e.hlc.ts, e.hlc.count))
+        with LedgerStore(org_ledger_db_path(slug)) as store:
+            known = {e.event_id for e in store.events()}
+            store.append_bundle([e for e in ordered if e.event_id not in known])
+
+    link = _JoinLink(slug, {"org_uuid": record["org"], "root_pub": record["root_pub"],
+                            "registry_url": record["registry_url"]})
+    return link, to_home, orgs
+
+
+def test_a_host_restarted_across_a_checkpoint_catches_up_over_its_join_link(two_hosts,
+                                                                           monkeypatch):
+    """auto-jydk0, the disconnected host (observed: SJC-3 closed 4417 at
+    17:59:39Z and refused at every hello since; and every hostsvc restart
+    after an admission). The host is stopped, a member is admitted and
+    checkpointed (seq 1), and the host starts again: no tunnel to pull
+    through, so its hello catches up over its kept join link (the join's
+    bootstrap, verified), then proves at seq 1. No rejoin."""
+    from tools.network.ledger import LedgerStore
+
+    registry, genesis, _home_id, host_id, tmp_path, org, _host2 = two_hosts
+    link, to_home, orgs = _host_link(two_hosts, monkeypatch)
+    to_home(org.sim.ledger.events())
+    late = identity.ensure(str(tmp_path / "late" / "identity")).persona(genesis)
+
+    def serving():
+        return org_serving.HostOrgServing(_host_app(host_id, genesis, tmp_path), host_id,
+                                          orgs_dir=orgs, link_transport_for=link)
+
+    async def run(host, until):
+        await host.start()
+        try:
+            deadline = time.monotonic() + 30
+            while not until(host.served[genesis]):
+                assert time.monotonic() < deadline, host.served[genesis].connector._tunnel_state
+                await asyncio.sleep(0.05)
+        finally:
+            await host.stop()
+
+    asyncio.run(run(serving(), lambda o: o.connector.connected.is_set()))   # before
+    org.claim(org.invite("owner", invite_key=late), late, late)
+    to_home(org.sim.ledger.events())
+    registry.commit_checkpoint(org.sim, seq=1)
+    asyncio.run(run(serving(), lambda o: o.proof_seq == 1 and o.connector.connected.is_set()))
+
+    assert link.ops and set(link.ops) == {"bootstrap"}
+    with LedgerStore(join.ledger_path(genesis, orgs)) as store:
+        assert late.public_hex in {e.payload.get("persona_pub") for e in store.events()
+                                   if e.type == "member.claim"}
+
+
+@pytest.mark.parametrize("gone", ["deactivated", "expired"])
+def test_a_join_link_that_is_gone_is_refused_once_with_the_rejoin_named(
+        two_hosts, monkeypatch, caplog, gone):
+    """The catch-up's limit: a join link lives until its invitation's expiry
+    (or its deactivation). Then the hello is refused with that reason and the
+    remedy, and the link is not dialled again on the next hellos."""
+    from tools.init import join as node_join
+
+    registry, genesis, _home_id, host_id, tmp_path, org, _host2 = two_hosts
+    link, _to_home, orgs = _host_link(two_hosts, monkeypatch)
+    dialled = []
+
+    def dead_link(invitation):
+        dialled.append(invitation.invite_ref)
+        raise node_join.ChannelFailed("connect", "InvalidStatus")
+
+    if gone == "expired":
+        monkeypatch.setattr(org_serving.HostOrgServing, "_invite_expiry",
+                            staticmethod(lambda _org, _ref: int(time.time() * 1000) - 1))
+    late = identity.ensure(str(tmp_path / "late" / "identity")).persona(genesis)
+    org.claim(org.invite("owner", invite_key=late), late, late)
+    registry.commit_checkpoint(org.sim, seq=1)
+    host = org_serving.HostOrgServing(_host_app(host_id, genesis, tmp_path), host_id,
+                                      orgs_dir=orgs, link_transport_for=dead_link)
+
+    def refusals():
+        return [r.getMessage() for r in caplog.records
+                if "membership-proof-unavailable" in r.getMessage()]
+
+    async def scenario():
+        await host.start()
+        try:
+            deadline = time.monotonic() + 30
+            while len(refusals()) < 3:                     # three hellos refused
+                assert time.monotonic() < deadline, refusals()
+                await asyncio.sleep(0.05)
+        finally:
+            await host.stop()
+
+    asyncio.run(scenario())
+    assert dialled == ([] if gone == "expired" else [dialled[0]])
+    named = [r.getMessage() for r in caplog.records if "join-link-catch-up-refused" in r.getMessage()]
+    assert len(named) == 1, named
+    assert "invitation's expiry" in named[0] and "rejoin" in named[0]
+    assert ("expired at" in named[0]) == (gone == "expired")
