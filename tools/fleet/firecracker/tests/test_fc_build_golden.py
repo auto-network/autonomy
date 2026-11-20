@@ -33,10 +33,14 @@ def run(tmp_path, up_at):
     build = tmp_path / "build"; build.mkdir()
     (build / "image").write_text("autonomy/autonomy-developer")
     (build / "recipe.Dockerfile").write_text("FROM autonomy-session-platform\n")
+    # The init library with its 60 s bound cut to 6 s, so the never-answers
+    # case does not cost a minute; the defect observed is the order, not the bound.
+    common = tmp_path / "common.sh"
+    common.write_text(COMMON.read_text().replace("[ $_i -gt 60 ]", "[ $_i -gt 6 ]"))
     script = (SCRIPT.read_text().replace("/build/", f"{build}/")
-              .replace("/usr/local/lib/fc-init/common.sh", str(COMMON)))
+              .replace("/usr/local/lib/fc-init/common.sh", str(common)))
     env = {**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}", "STATE": str(state),
-           "UP_AT": str(up_at), "FC_DOCKERD_WAIT_S": "6"}
+           "UP_AT": str(up_at)}
     r = subprocess.run(["sh", "-c", script], capture_output=True, text=True, env=env, timeout=60)
     log = (state / "log").read_text().split() if (state / "log").exists() else []
     return r, log

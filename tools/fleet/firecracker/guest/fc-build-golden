@@ -15,7 +15,7 @@ set -eu
 REF=$(cat /build/image)
 # The host starts this on the guest agent's hello, which fc-init-builder
 # sends before the VM's dockerd answers.
-fc_wait_dockerd || { echo "the builder VM's dockerd did not answer in ${FC_DOCKERD_WAIT_S:-60} s"; exit 1; }
+fc_wait_dockerd || { echo "the builder VM's dockerd did not answer in 60 s"; exit 1; }
 echo "== recipe build ($REF)"
 docker build -t autonomy-fc-workspace - < /build/recipe.Dockerfile
 ID=$(docker image inspect --format '{{.Id}}' autonomy-fc-workspace)

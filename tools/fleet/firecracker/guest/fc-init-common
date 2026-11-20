@@ -9,8 +9,7 @@
 #                            variables set (e.g. FC_RELAY_BIND=)
 #   fc_start_dockerd         the guest's dockerd in the background ($DOCKERD is
 #                            its pid), waiting for it to answer (fc_wait_dockerd)
-#   fc_wait_dockerd          return 0 once `docker info` answers, 1 after
-#                            FC_DOCKERD_WAIT_S seconds (default 60)
+#   fc_wait_dockerd          return 0 once `docker info` answers, 1 after 60 s
 #   fc_fail <reason>         log "start-failed: <reason>" and power the VM off
 #   fc_mount_scratch [dirs]  format the scratch disk (vdc, new at every start),
 #                            mount it at /scratch and bind /tmp and each of
@@ -50,7 +49,7 @@ fc_start_dockerd() {
 
 fc_wait_dockerd() {
   _i=0; until docker info >/dev/null 2>&1; do
-    _i=$((_i+1)); [ $_i -gt "${FC_DOCKERD_WAIT_S:-60}" ] && return 1; sleep 1
+    _i=$((_i+1)); [ $_i -gt 60 ] && return 1; sleep 1
   done
 }
 
