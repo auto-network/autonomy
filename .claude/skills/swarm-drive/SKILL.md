@@ -139,6 +139,10 @@ verbatim refusal text and the `functional_check.sh` pipeline path.
 39. A container session cannot write another session's run dir; the host terminal relays files (a builder asked to write into lane 1's dir and could not, 17:35). Plan handoffs through /workspace/output of the producer plus a copy by the host terminal, and say so in the assignment.
 40. An operator approval with a short expiry is raised only when the operator is known to be watching, and announced in the same minute: the SJC key request expired unanswered (17:47) because it went out while the operator was reading something else; the re-raise on their word was answered.
 
+41. Evidence from the wrong process is not evidence. "No organization delegate on this node" came from a docker-exec python process where the audited vault is cold; the dashboard worker had the delegate all along (17:55). Before concluding from a one-off script, ask whether the thing it reads is only warm inside the service; prefer the service's own log, route, or a fixture that reproduces the worker's conditions.
+42. Never attribute an event to the operator without the record. The 17:29 checkpoint advances were credited to "your sign-on"; Home's [unlock-maintenance] log showed no unlock that day — the worker's delegate had published on an invite append. A claim about what the operator did is checked against the artifact that action leaves (the ceremony report, the approval decision, the POST), never inferred from timing.
+43. A fix's own "not covered" line is a prediction to test against the live system before gating. The ledger-pull commit excluded "a host disconnected when a checkpoint lands"; SJC-3 had been disconnected for an hour and every rebuild restarts from a hello (18:02). Read each exclusion against the current state of the machines the change is for; an exclusion that describes them is a finding.
+
 ## Proof this works
 
 First live run, both beads cross-model validated (Opus built → Codex validated):
