@@ -260,3 +260,56 @@ describe('a workspace picker reads its own organization', () => {
                                            '/api/fleet/launch-targets?org=anchore']);
   });
 });
+
+// auto-1sbir: a host row (an organization's Firecracker host, by its
+// invitation label) was offered as a place to launch, but choosing it posted
+// `machine`, which never reaches a host. It launches a microVM pinned to
+// that host, at the first machine type the host admits now; a host that
+// admits none is disabled and says so.
+describe('a host row launches a microVM on that host', () => {
+  const SMALL = { vcpu: 16, mem_mib: 16384 };
+  const LARGE = { vcpu: 32, mem_mib: 32768 };
+  const host = (admitsSmall) => ({
+    machine_pub: 'c4', label: 'SJC-4', local: false, reachable: true, state: 'reachable',
+    org: 'autonomy', host: { org: 'autonomy', persona_pub: 'd4', machine_pub: 'c4' },
+    live_sessions: 0, cpus: 64, load_1m: 0,
+    firecracker: { machine_types: [SMALL, LARGE],
+      admits: [{ ...SMALL, ok: admitsSmall }, { ...LARGE, ok: true }] },
+  });
+  function chooser(row) {
+    const p = makeSessionsPage({ CustomEvent });
+    const created = [];
+    p.__window.addEventListener('create-terminal', (e) => created.push(e.detail));
+    p.launchTargetsState = 'ready';
+    p.launchTargetsOrg = 'autonomy';
+    p.launchTargets = [HOME, row];
+    p.pickWorkspace({ id: 'autonomy-developer', name: 'Developer', graph_project: 'autonomy' });
+    return { p, created };
+  }
+
+  it('posts a microVM launch pinned to the host, never a machine', () => {
+    const { p, created } = chooser(host(true));
+    assert.equal(p.launchOn(p.launchTargets[1]), true);
+    assert.equal(created.length, 1);
+    const d = created[0];
+    assert.equal(d.machine, undefined);
+    assert.deepEqual({ backend: d.backend, host: d.host, size: { ...d.size } },
+      { backend: 'microvm', host: 'c4', size: SMALL });
+  });
+
+  it('takes the first advertised type the host admits now', () => {
+    const { p, created } = chooser(host(false));            // SMALL full, LARGE free
+    p.launchOn(p.launchTargets[1]);
+    assert.deepEqual({ ...created[0].size }, LARGE);
+  });
+
+  it('a host that admits no type is disabled and says At capacity', () => {
+    const full = host(false);
+    full.firecracker.admits[1].ok = false;
+    const { p, created } = chooser(full);
+    assert.equal(p.launchTargetDisabled(full), true);
+    assert.equal(p.launchTargetStats(full), 'At capacity');
+    assert.equal(p.launchOn(full), false);
+    assert.equal(created.length, 0);
+  });
+});

@@ -155,7 +155,7 @@
             <div class="launch-machine-tiles">
             <template x-for="t in launchTargets" :key="t.machine_pub">
               <button type="button" @click="if (launchOn(t)) open = false"
-                      :disabled="!t.reachable"
+                      :disabled="launchTargetDisabled(t)"
                       class="launch-machine-tile"
                       :data-testid="'launch-machine-' + t.label">
                 <div class="lmt-head">
@@ -180,7 +180,7 @@
                     </template>
                   </div>
                 </template>
-                <div class="lmt-reason" x-show="!t.reachable" x-text="launchTargetStats(t)" :title="t.detail || ''"></div>
+                <div class="lmt-reason" x-show="launchTargetDisabled(t)" x-text="launchTargetStats(t)" :title="t.detail || ''"></div>
               </button>
             </template>
             </div>

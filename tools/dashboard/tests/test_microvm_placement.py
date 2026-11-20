@@ -510,8 +510,9 @@ def _create(app, body):
 def test_the_create_route_places_a_microvm_launch(test_app, operator, monkeypatch):
     seen = []
 
-    async def place(request, launch, size):
+    async def place(request, launch, size, host=None):
         seen.append((launch, size))
+        assert host is None
         return 202, {"tmux_name": "auto-x", "backend": "microvm"}
 
     monkeypatch.setattr(microvm_placement, "place", place)
@@ -533,3 +534,27 @@ def test_the_create_route_refuses_a_malformed_microvm_launch(test_app, operator,
                         lambda *a: pytest.fail("placed a malformed launch"))
     status, _body = _create(test_app, body)
     assert status == 400
+
+
+def test_a_host_chosen_in_the_picker_is_the_host_launched_on(test_app, operator, db, monkeypatch):
+    """auto-1sbir: the launch picker lists hosts as places to launch, but a
+    host row could not launch there. The machine path never reaches a host,
+    and the microvm path ignored any host and round-robined. A launch naming
+    a host (its serving key) goes to that host only. Here round-robin would
+    have picked SJC-3 first. A host that cannot take it is refused by name;
+    no other host is tried."""
+    monkeypatch.setattr(microvm_placement, "_next", {})
+    _status(monkeypatch, _targets())
+    hosts = Hosts(monkeypatch)
+    launch = {"project": "autonomy-developer", "backend": "microvm"}
+    status, body = _create(test_app, {**launch, "size": SMALL, "host": H4})
+    assert status == 202, body
+    assert [a["host"] for a in hosts.attempts] == [H4] and body["machine_pub"] == H4
+
+    for host, size, code, refusal in (
+            ("e5" * 32, SMALL, 409, "host-not-serving"),          # not this org's serving host
+            (H4, {"vcpu": 8, "mem_mib": 8192}, 400, "unknown-machine-type"),
+            (H4, LARGE, 409, "host-at-capacity")):                # SJC-4 does not admit LARGE now
+        status, body = _create(test_app, {**launch, "size": size, "host": host})
+        assert (status, body["refusal"]) == (code, refusal), body
+    assert [a["host"] for a in hosts.attempts] == [H4]            # no fallback, ever

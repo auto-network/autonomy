@@ -24,6 +24,10 @@ logger = logging.getLogger(__name__)
 NO_HOST_HAS_ROOM = "no-host-has-room"
 NO_FIRECRACKER_HOST = "no-firecracker-host"
 UNKNOWN_MACHINE_TYPE = "unknown-machine-type"
+#: The operator chose a host (the launch picker's host row, auto-1sbir) and
+#: it cannot take this launch. No other host is tried: the choice was theirs.
+HOST_NOT_SERVING = "host-not-serving"
+HOST_AT_CAPACITY = "host-at-capacity"
 
 #: Round-robin position, per machine type: the next launch starts one host on.
 _next: dict[tuple, int] = {}
@@ -116,10 +120,16 @@ def _type_text(size: dict) -> str:
     return f"{int(size['vcpu'])} vCPU / {int(size['mem_mib']) // 1024} GB"
 
 
-async def place(request, launch: dict, size: dict) -> tuple[int, dict]:
+async def place(request, launch: dict, size: dict, host: str | None = None) -> tuple[int, dict]:
     """Launch *launch* (``{project, harness?, model?, account?, primer?,
     primer_text?}``) at machine type *size* on a Firecracker host:
-    ``(http status, body)``."""
+    ``(http status, body)``.
+
+    *host*, a host's serving key, pins the launch to that host (the operator
+    chose its row in the launch picker, auto-1sbir): only it is tried, never
+    another, and a host that cannot take it is refused by name
+    (HOST_NOT_SERVING, UNKNOWN_MACHINE_TYPE, HOST_AT_CAPACITY). Without one,
+    placement round-robins over the organization's hosts that admit *size*."""
     from agents import workspace_settings
     from tools.dashboard import fleet_machines
 
@@ -134,6 +144,24 @@ async def place(request, launch: dict, size: dict) -> tuple[int, dict]:
     targets = [t for t in await fleet_machines.launch_targets(proj.graph_project)
                if t.get("reachable") and t.get("firecracker")
                and t.get("org") == proj.graph_project]
+    if host is not None:
+        chosen = next((t for t in targets if t["machine_pub"] == host), None)
+        if chosen is None:
+            return 409, {"error": "that host is not serving this workspace's organization",
+                         "refusal": HOST_NOT_SERVING, "size": size, "refusals": [],
+                         "machine_pub": host}
+        if not _offers(chosen, size):
+            return 400, {"error": f"{chosen.get('label') or 'that host'} does not offer "
+                                  f"{_type_text(size)}",
+                         "refusal": UNKNOWN_MACHINE_TYPE, "size": size, "refusals": [],
+                         "machine_pub": host}
+        admit = _admit(chosen, size)
+        if not (admit and admit.get("ok")):
+            return 409, {"error": f"{chosen.get('label') or 'that host'} has no room for "
+                                  f"{_type_text(size)} now",
+                         "refusal": HOST_AT_CAPACITY, "check": (admit or {}).get("check"),
+                         "size": size, "refusals": [], "machine_pub": host}
+        targets = [chosen]
     if not targets:
         return 409, {"error": "no Firecracker host is reachable",
                      "refusal": NO_FIRECRACKER_HOST, "size": size, "refusals": []}
@@ -155,7 +183,8 @@ async def place(request, launch: dict, size: dict) -> tuple[int, dict]:
                              "detail": "its status does not admit this machine type"})
     start = _next.get(_type(size), 0) % len(admitting) if admitting else 0
     order = admitting[start:] + admitting[:start]
-    _next[_type(size)] = start + 1
+    if host is None:                  # a chosen host is not a turn of the rotation
+        _next[_type(size)] = start + 1
 
     from tools.dashboard.session_monitor import session_monitor
 

@@ -1594,6 +1594,10 @@
             // Launch on another fleet machine (auto-mje3g): the dashboard
             // sends it there over session-control.
             if (detail.machine) body.machine = detail.machine;
+            // A host chosen in the picker: a microVM launch pinned to it (auto-1sbir).
+            if (detail.backend === 'microvm') {
+              body.backend = 'microvm'; body.host = detail.host; body.size = detail.size;
+            }
             // The account picked in the chooser: strict on the server, never
             // substituted (auto-k784w). Absent, the launcher picks one.
             if (detail.account) body.account = detail.account;
@@ -1790,7 +1794,14 @@
         if (a && (a.exhausted || !a.launchable)) return false;
         var detail = {project: this.launchWorkspace.id};
         var t = this.launchTarget;
-        if (t) { detail.machine = t.machine_pub; detail.machineLabel = t.label; }
+        if (t && t.host) {
+          // A Firecracker host's row (auto-1sbir): a microVM launch pinned to
+          // that host, at the first machine type it admits now.
+          var size = this.hostSize(t);
+          if (!size) return false;
+          detail.backend = 'microvm'; detail.host = t.machine_pub; detail.size = size;
+          detail.machineLabel = t.label;
+        } else if (t) { detail.machine = t.machine_pub; detail.machineLabel = t.label; }
         if (a) {
           detail.account = a.account_id;
           if (a.source && a.source !== 'personal') detail.accountOrg = a.source;
@@ -1891,6 +1902,7 @@
 
       launchTargetStats(t) {
         if (t.state === 'not_enabled') return this._refusalText(t.reason, t.at, t.label);
+        if (t.reachable && t.host && !this.hostSize(t)) return 'At capacity';
         if (!t.reachable) {
           return t.unreachable_since
             ? 'unreachable since ' + new Date(t.unreachable_since * 1000).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'})
@@ -1953,8 +1965,27 @@
         return false;
       },
 
+      // The size a host row launches at (auto-1sbir): the first machine type
+      // the host advertises whose live admits entry is ok; null when none is.
+      hostSize(t) {
+        var fc = (t && t.firecracker) || {};
+        var admits = Array.isArray(fc.admits) ? fc.admits : [];
+        var types = Array.isArray(fc.machine_types) ? fc.machine_types : [];
+        for (var i = 0; i < types.length; i++) {
+          var type = types[i];
+          var ok = admits.some(function(a) { return a && a.ok && a.vcpu === type.vcpu && a.mem_mib === type.mem_mib; });
+          if (ok) return {vcpu: type.vcpu, mem_mib: type.mem_mib};
+        }
+        return null;
+      },
+
+      launchTargetDisabled(t) {
+        return !t.reachable || (!!t.host && !this.hostSize(t));
+      },
+
       launchOn(t) {
         if (!t.reachable || t.state === 'not_enabled' || !this.launchWorkspace) return false;
+        if (t.host && !this.hostSize(t)) return false;
         return this._chooseAccount(t);
       },
 
