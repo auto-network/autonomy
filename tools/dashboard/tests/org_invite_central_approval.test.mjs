@@ -14,7 +14,7 @@ const review = {title: 'Invite a host', requester_label: 'auto-1120-031500 · Ho
   org: 'ember', org_name: 'Ember Network', role: 'host', label: 'SJC-3',
   expiry_days: 7, org_uuid: 'org-uuid-1', genesis_id: '11'.repeat(32), invitee_pub: HOST_PUB};
 const item = (actions = ['granted', 'declined'], extra = {}) => ({id: 'C', actions, safeReview: {...review, ...extra}});
-let dom, order, ceremony;
+let dom, order, ceremony, roles;
 const q = s => document.querySelector('[data-testid=approval-dialog]')?.shadowRoot.querySelector(s);
 const tick = () => new Promise(r => setTimeout(r, 10));
 async function until(fn) { for (let n = 0; n < 250 && !fn(); n++) await tick(); assert.ok(fn(), q('#error')?.textContent); }
@@ -25,8 +25,10 @@ test.beforeEach(() => {
   window.matchMedia = () => ({matches: false});
   window.Element.prototype.getAnimations = () => []; window.Element.prototype.animate = () => ({cancel() {}});
   order = [];
+  roles = [];
   global.fetch = async (url, options) => {
     const reply = body => ({ok: true, status: 200, json: async () => body});
+    if (String(url) === '/api/orgs/ember/membership') return reply({role_defs: roles});
     if (String(url).startsWith('/api/session/')) return reply({project: 'autonomy-developer', session_id: 'auto-1120-031500'});
     if (options?.method === 'POST') {
       const b = JSON.parse(options.body); order.push('decision:' + b.outcome);
@@ -74,6 +76,18 @@ test('an organization without the Host role gets the fixed definition first, in 
   assert.deepEqual([d.org, d.name, d.scopeSet, d.claimRequires, d.contentGranting],
     ['ember', 'host', ['host:serve', 'settings:sign:autonomy.org.host-usage'], 'self', false]);
   assert.equal(d.personalRootSeed, ceremony.args.opened.seed, 'the one unlock signs both');
+  assert.equal(d.version, 1, 'pinned: a role defined meanwhile fails it, never overwritten');
+});
+
+test('a Host role defined since the request was filed is left untouched', async () => {
+  // The request froze define_host_role; the operator defined (or edited) the
+  // role before approving. Approving defines nothing and still invites.
+  roles = [{name: 'host', version: 2, scope_set: ['host:serve']}];
+  await openOrgInviteCentralApproval(item(undefined, {define_host_role: true}), {ceremony});
+  q('#primary').click();
+  await until(() => order.includes('publish'));
+  assert.deepEqual(order, ['decision:granted', 'openRoot', 'prepare', 'publish']);
+  assert.equal(ceremony.defined, undefined);
 });
 
 test('the review shows no form of the host key: neither the key nor its 8-character prefix', async () => {

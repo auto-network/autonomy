@@ -22,6 +22,13 @@ async function readJson(url, init) {
   return data;
 }
 
+/* Whether the organization defines the Host role now (the Membership
+ * view's role_defs, read from its fold). */
+async function hostRoleExists(org) {
+  const view = await readJson('/api/orgs/' + encodeURIComponent(org) + '/membership');
+  return (view.role_defs || []).some(role => role && role.name === 'host');
+}
+
 /* What the review says for the request's state; '' means it can proceed. */
 export function orgInviteReviewState(result, actions, resolution) {
   if (result?.state === 'published') return {state: 'published', unavailable: 'Invited.'};
@@ -91,10 +98,15 @@ export async function openOrgInviteCentralApproval(item, {onResolved = () => {},
       try {
         // An organization without the Host role gets it first, from the one
         // fixed definition, signed with its root opened by the same unlock.
-        if (review.define_host_role) {
+        // The request was filed earlier and never expires, so whether the
+        // role exists is read again NOW, and the definition is pinned to
+        // version 1: one defined (or edited) since is left untouched, and a
+        // race fails rather than overwrites.
+        if (review.define_host_role && !(await hostRoleExists(review.org))) {
           await defineRole({fetchImpl: (route, init) => fetch(route, init), org: review.org,
             personalRootSeed: opened.seed, name: hostRole.name, scopeSet: [...hostRole.scopeSet],
-            claimRequires: hostRole.claimRequires, contentGranting: hostRole.contentGranting});
+            claimRequires: hostRole.claimRequires, contentGranting: hostRole.contentGranting,
+            version: 1});
         }
         prepared = await inviteLink.prepareInviteLink({
           fetchImpl: (route, init) => fetch(route, init), mintOrgInvite, linkSigning, opened,
