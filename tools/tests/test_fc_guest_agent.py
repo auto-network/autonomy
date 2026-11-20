@@ -389,13 +389,13 @@ def test_transcript_follow_streams_appends_and_new_files(guest):
     assert got == {"-workspace-repo/a.jsonl": bytearray(b'{"n":1}\n')}
     with a.open("ab") as f:
         f.write(b'{"n":2}\n')
-    b = guest.transcripts / "-workspace-repo" / "sub" / "b.jsonl"
-    b.parent.mkdir()
+    b = guest.transcripts / "-workspace-repo" / "abc" / "subagents" / "b.jsonl"
+    b.parent.mkdir(parents=True)
     b.write_bytes(b"x" * 100_000)            # crosses the chunk size
     got, starts = _collect(s, 8 + 100_000)
     assert got["-workspace-repo/a.jsonl"] == b'{"n":2}\n'
     assert starts["-workspace-repo/a.jsonl"] == 8
-    assert bytes(got["-workspace-repo/sub/b.jsonl"]) == b"x" * 100_000
+    assert bytes(got["-workspace-repo/abc/subagents/b.jsonl"]) == b"x" * 100_000
     s.close()
 
 
@@ -441,6 +441,50 @@ def test_the_guests_transcript_roots_are_the_launchers_transcript_mounts():
     assert roots == {h: transcript_dir(h) for h in ("claude", "codex", "grok")}
 
 
+def test_only_the_harnesss_transcript_files_are_streamed(guest):
+    """What the member's dashboard refuses never travels (its
+    TRANSCRIPT_LAYOUTS): Grok's sidecars and prompt history stay in the
+    guest; its updates.jsonl and summary.json are streamed."""
+    _name_harness(guest, "grok")
+    session = guest.grok / "%2Fworkspace%2Frepo" / "0199bb2c"
+    session.mkdir(parents=True)
+    (session / "updates.jsonl").write_bytes(b"u\n")
+    (session / "summary.json").write_bytes(b"{}")
+    for side in ("chat_history.jsonl", "events.jsonl", "rewind_points.jsonl", "feedback.jsonl"):
+        (session / side).write_bytes(b"sidecar\n")
+    (session.parent / "prompt_history.jsonl").write_bytes(b"prompts\n")
+    s, _start = guest.stream("transcript.follow", {"from": {}})
+    got, _ = _collect(s, 4)
+    s.settimeout(1.0)
+    try:
+        more = recv(s)                        # nothing else arrives
+    except (TimeoutError, socket.timeout):
+        more = None
+    s.close()
+    assert set(got) == {"%2Fworkspace%2Frepo/0199bb2c/updates.jsonl",
+                        "%2Fworkspace%2Frepo/0199bb2c/summary.json"}
+    assert more is None, more
+
+
+def test_the_guests_layouts_are_the_dashboards():
+    """The guest streams exactly what Home's copy accepts: one set of
+    patterns in two places (the guest image carries no tools.dashboard)."""
+    from tools.dashboard import microvm_transcript
+
+    home = getattr(microvm_transcript, "TRANSCRIPT_LAYOUTS", None)
+    if home is None:
+        pytest.skip("Home's TRANSCRIPT_LAYOUTS lands with auto-2uxol.10")
+    import ast
+    import re as _re
+
+    tree = ast.parse(AGENT.read_text())
+    node = next(n.value for n in tree.body if isinstance(n, ast.Assign)
+                and any(getattr(t, "id", None) == "TRANSCRIPT_LAYOUTS" for t in n.targets))
+    guest = eval(compile(ast.Expression(node), "fc-guest-agent", "eval"), {"re": _re})
+    assert {h: [p.pattern for p in ps] for h, ps in guest.items()} == \
+        {h: [p.pattern for p in ps] for h, ps in home.items()}
+
+
 def test_a_claude_session_or_one_naming_no_harness_follows_claudes_root(guest):
     (guest.transcripts / "p").mkdir()
     (guest.transcripts / "p" / "s.jsonl").write_bytes(b"{}\n")
@@ -455,13 +499,14 @@ def test_a_claude_session_or_one_naming_no_harness_follows_claudes_root(guest):
 
 def test_transcript_follow_from_any_offset_is_identical(guest):
     data = bytes(range(256)) * 600               # 153600 bytes, several chunks
-    (guest.transcripts / "t.jsonl").write_bytes(data)
+    (guest.transcripts / "p").mkdir()
+    (guest.transcripts / "p" / "t.jsonl").write_bytes(data)
     for off in (0, 1, 49151, 49152, 100_000, len(data) - 1, len(data)):
-        s, start = guest.stream("transcript.follow", {"from": {"t.jsonl": off}})
+        s, start = guest.stream("transcript.follow", {"from": {"p/t.jsonl": off}})
         assert start["ok"]
         if off < len(data):
             got, starts = _collect(s, len(data) - off)
-            assert starts["t.jsonl"] == off and bytes(got["t.jsonl"]) == data[off:]
+            assert starts["p/t.jsonl"] == off and bytes(got["p/t.jsonl"]) == data[off:]
         s.close()
 
 

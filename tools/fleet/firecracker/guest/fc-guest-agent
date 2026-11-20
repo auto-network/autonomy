@@ -83,6 +83,22 @@ TRANSCRIPT_ROOTS = {
     "grok": ENV.get("FC_TRANSCRIPT_ROOT_GROK", "/home/agent/.grok/sessions"),
 }
 TRANSCRIPT_ROOT = TRANSCRIPT_ROOTS["claude"]
+# The files of each root that are the harness's transcript, the ones the
+# member's dashboard accepts into its copy (microvm_transcript.
+# TRANSCRIPT_LAYOUTS, the same patterns): only these are streamed, so Grok's
+# sidecars and prompt history never travel to be refused.
+TRANSCRIPT_LAYOUTS = {
+    "claude": (
+        re.compile(r"[^/.][^/]*/[^/.][^/]*\.jsonl"),
+        re.compile(r"[^/.][^/]*/[^/.][^/]*/subagents/[^/.][^/]*\.(?:jsonl|meta\.json)"),
+    ),
+    "codex": (
+        re.compile(r"\d{4}/\d{2}/\d{2}/rollout-[^/]+\.jsonl"),
+    ),
+    "grok": (
+        re.compile(r"[^/.][^/]*/[^/.][^/]*/(?:updates\.jsonl|summary\.json)"),
+    ),
+}
 WRITABLE_ROOTS = [p for p in ENV.get(
     "FC_WRITABLE_ROOTS",
     ":".join([OUTPUT_DIR, *TRANSCRIPT_ROOTS.values(),
@@ -761,7 +777,9 @@ class Agent:
         offsets = {}
         for rel, off in start.items():
             offsets[_safe_rel(rel)] = off
-        named = transcript_root()
+        harness = launch_harness()
+        named = TRANSCRIPT_ROOTS[harness]
+        layout = TRANSCRIPT_LAYOUTS[harness]
         root = os.path.realpath(named)
         conn.send(reply_ok(rid, {"root": named}, end=False))
         gone = threading.Event()
@@ -769,6 +787,8 @@ class Agent:
         while not gone.is_set():
             sent = False
             for rel in _walk_files(root):
+                if not any(p.fullmatch(rel) for p in layout):
+                    continue               # not this harness's transcript
                 off = offsets.get(rel, 0)
                 path = os.path.join(root, rel)
                 try:
@@ -877,16 +897,21 @@ class Agent:
 
 # ── helpers ──────────────────────────────────────────────────────────────────
 
-def transcript_root():
-    """The transcript root of the session's harness, named in launch.json
-    (``harness.name``); Claude Code's when it names none (§10.3)."""
+def launch_harness():
+    """The session's harness, named in launch.json (``harness.name``);
+    Claude Code when it names none or another (§10.3)."""
     try:
         with open(os.path.join(BUNDLE_ROOT, ".autonomy", "launch.json")) as f:
             doc = json.load(f)
         name = (doc.get("harness") or {}).get("name")
     except (OSError, ValueError, AttributeError):
         name = None
-    return TRANSCRIPT_ROOTS.get(name, TRANSCRIPT_ROOTS["claude"])
+    return name if name in TRANSCRIPT_ROOTS else "claude"
+
+
+def transcript_root():
+    """The transcript root of the session's harness."""
+    return TRANSCRIPT_ROOTS[launch_harness()]
 
 
 def _log_tail(path, lines=20, limit=1000):
