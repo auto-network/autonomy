@@ -147,6 +147,8 @@ verbatim refusal text and the `functional_check.sh` pipeline path.
 
 45. Run the real user path once, unwitnessed, before the witnessed demonstration. The first real microVM launches from Home hit three defects nobody's suite could show — a grant check with no clock tolerance against a WSL2 clock, a 30 s start deadline that covered a whole bundle upload, a channel record out of sequence — all in the first minute of the demo (18:39). A dry run of the exact calls on the real hosts, with logs read on both sides, costs minutes; finding the same in front of the operator costs the demonstration. Measure what the path moves (bundle bytes, rates, clocks) and log it before claiming the path exists.
 
+46. A deadline measured at a local handoff is not a deadline on the peer. The upload-deadline fix timed "35 s after the body's end" from the moment the dashboard handed its last piece to its own connector process, whose queue is unbounded; the host was still receiving for another 50 s, Home gave up, retried the same operation and corrupted the upload (19:10). Gated with a transport fake that delivered synchronously. When a change bounds time across a process or network boundary, the test's transport must buffer and lag like the real one, and the validator asks where the clock is read relative to the bytes the peer has actually received.
+
 ## Proof this works
 
 First live run, both beads cross-model validated (Opus built → Codex validated):
