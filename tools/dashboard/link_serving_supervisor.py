@@ -495,11 +495,12 @@ def serve_cert_ok(org: str | None, *, now: float | None = None) -> bool:
     return serve_cert_state(org, now=now)["status"] == "ok"
 
 
-#: Renew BEFORE it dies, not after. A credential is replaced once fewer than
-#: this many days remain — half the 30-day lifetime, wide enough that an
-#: ordinary irregular unlock falls inside the window, so a renewal never has
-#: to begin with an outage.
-SERVE_CERT_RENEW_BELOW_DAYS = 20
+#: Renew BEFORE it dies, not after: the one rule, shared with a host that
+#: renews its own (tools/network/org_serving_certs, auto-yhsbs.3).
+from tools.network.org_serving_certs import (  # noqa: E402
+    SERVE_CERT_RENEW_BELOW_DAYS,
+    renewal_due,
+)
 
 
 def serve_cert_requirement(org: str | None, *, now: float | None = None) -> dict:
@@ -534,7 +535,7 @@ def serve_cert_requirement(org: str | None, *, now: float | None = None) -> dict
     not_after = row.get("not_after")
     if isinstance(not_after, int):
         days_remaining = (not_after - int(now)) / 86400.0
-        if days_remaining < SERVE_CERT_RENEW_BELOW_DAYS:
+        if renewal_due(not_after, now=now):
             required = True
     if state.get("remint_required"):
         # auto-8sdrr: a personal delegate that names the root serves fleet
