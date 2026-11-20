@@ -264,11 +264,20 @@ def test_the_relays_refusal_of_an_unregistered_serving_key_is_named_in_the_log(
     assert host_id.serving(genesis).public_hex in lines[0] and registry.org in lines[0]
 
 
-def test_a_rider_that_cannot_be_built_refuses_the_tunnel_visibly(organization):
-    """No fallback from the v3 checkpoint proof: with the registry's state
-    unreadable the connector does not connect, and its last disconnect names
-    the missing membership proof."""
+def test_a_rider_that_cannot_be_built_refuses_the_tunnel_visibly(organization, monkeypatch,
+                                                                 caplog):
+    """No fallback from the v3 checkpoint proof (trace item 3 on 686718476,
+    validator on ea927c55e): with the registry's state unreadable no v2 (or
+    v3) tunnel hello is ever built, the connector does not connect, and the
+    host's log names the membership-proof failure with its cause."""
+    from tools.network.relaykit import connector as relay_connector
+
     _registry, genesis, _home_id, host_id, tmp_path = organization
+    built = []
+    for name in ("build_tunnel_hello_v2", "build_tunnel_hello_v3"):
+        real = getattr(relay_connector, name)
+        monkeypatch.setattr(relay_connector, name,
+                            lambda *a, _n=name, _r=real, **k: (built.append(_n), _r(*a, **k))[1])
 
     def unreadable(_url, _org):
         raise OSError("registry membership endpoint unreachable")
@@ -287,6 +296,8 @@ def test_a_rider_that_cannot_be_built_refuses_the_tunnel_visibly(organization):
             await host.stop()
 
     connected, state = asyncio.run(scenario())
-    assert connected is False
-    last = state.get("last_disconnect") or {}
-    assert "membership proof" in f"{last.get('error')} {last.get('reason')}", state
+    assert connected is False and built == []          # nothing went out in its place
+    assert "membership proof" in str((state.get("last_disconnect") or {}).get("error"))
+    named = [r.getMessage() for r in caplog.records
+             if "membership-proof-unavailable" in r.getMessage()]
+    assert named and "registry membership endpoint unreachable" in named[0]

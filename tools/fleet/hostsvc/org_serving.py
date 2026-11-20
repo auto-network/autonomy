@@ -229,16 +229,22 @@ class HostOrgServing:
 
         async def rider():
             """The v3 hello's rider at the registry's adopted checkpoint, from
-            this host's own fold. A failure raises: the connector then refuses
-            the tunnel with the cause chained (ConnectionError "refusing
+            this host's own fold. A failure is logged with its cause, named,
+            and raised: the connector then refuses the tunnel ("refusing
             organization tunnel without membership proof") and retries; the
-            host never dials without the proof."""
-            state = await asyncio.to_thread(
-                self._registry_state_for, org.record["registry_url"], org.record["org"])
-            members = await asyncio.to_thread(
-                lambda: org_member_channel.members_at(org.source, {}))
-            return membership_plane.build_rider(
-                persona_pub, state["seq"], state["members_root"], members)
+            host never dials a v2 hello in its place."""
+            try:
+                state = await asyncio.to_thread(
+                    self._registry_state_for, org.record["registry_url"], org.record["org"])
+                members = await asyncio.to_thread(
+                    lambda: org_member_channel.members_at(org.source, {}))
+                return membership_plane.build_rider(
+                    persona_pub, state["seq"], state["members_root"], members)
+            except Exception as exc:
+                logger.error("hostsvc: membership-proof-unavailable org=%s: the tunnel is "
+                             "refused until it can be proved: %s: %s", org.record["org"],
+                             type(exc).__name__, exc)
+                raise
 
         async def rider_for_seq(_seq):
             return await rider()
