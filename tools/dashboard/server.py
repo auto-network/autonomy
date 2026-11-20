@@ -161,6 +161,7 @@ from tools.dashboard import approvals_routes
 from tools.dashboard import attention_routes
 from tools.dashboard import mcp_relay_routes
 from tools.dashboard import dropbox_routes
+from tools.dashboard import host_ledger_routes
 from tools.dashboard import voice_commit_routes, voice_service_config
 from tools.dashboard import jira_routes
 from tools.dashboard import mailbox_routes
@@ -24896,6 +24897,9 @@ routes = [
     # On-demand approval rendezvous (requester <-> operator browser),
     # e.g. commit signing
     *approvals_routes.ROUTES,
+
+    # An organization's ledger events, served to its hosts (auto-jydk0)
+    *host_ledger_routes.ROUTES,
 
     # Settings-native Central Attention operator projection and its private
     # wake/refetch stream.  The legacy Knowledge Graph GET /api/attention

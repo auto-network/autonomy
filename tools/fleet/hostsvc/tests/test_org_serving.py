@@ -52,7 +52,7 @@ def _install(orgs_dir, sim, record: dict) -> None:
         json.dump(record, fh)
 
 
-def _organization(tmp_path, *, admitted_after_checkpoint=False):
+def _organization(tmp_path, *, admitted_after_checkpoint=False, second_host=False):
     """The registry, the organization, and both members' disks. With
     *admitted_after_checkpoint*, one more member is admitted after the
     registry's checkpoint and no checkpoint follows: the registry lags the
@@ -65,7 +65,10 @@ def _organization(tmp_path, *, admitted_after_checkpoint=False):
         genesis = org.sim.genesis_id
         home_id = identity.ensure(str(tmp_path / "home" / "identity"))
         host_id = identity.ensure(str(tmp_path / "host" / "identity"))
-        for role, who in (("owner", home_id), ("host", host_id)):
+        joined = [("owner", "home", home_id), ("host", "host", host_id)]
+        if second_host:
+            joined.append(("host", "host2", identity.ensure(str(tmp_path / "host2" / "identity"))))
+        for role, _name, who in joined:
             persona = who.persona(genesis)
             org.claim(org.invite(role, invite_key=persona), persona, persona)
         registry.register(org.sim.root)
@@ -73,13 +76,16 @@ def _organization(tmp_path, *, admitted_after_checkpoint=False):
         if admitted_after_checkpoint:
             late = identity.ensure(str(tmp_path / "late" / "identity")).persona(genesis)
             org.claim(org.invite("owner", invite_key=late), late, late)
-        for name, who in (("home", home_id), ("host", host_id)):
+        for _role, name, who in joined:
             mine = who.for_org(genesis)
             _install(tmp_path / name / "orgs", org.sim, {
                 "org": registry.org, "genesis_id": genesis, "registry_url": registry.http,
                 "persona_pub": mine.persona_pub, "serving_pub": mine.serving_pub,
                 "machine_id": mine.machine_id, "checkpoint": checkpoint})
-        yield registry, genesis, home_id, host_id, tmp_path
+        if second_host:
+            yield registry, genesis, home_id, host_id, tmp_path, org, joined[2][2]
+        else:
+            yield registry, genesis, home_id, host_id, tmp_path
     finally:
         registry.stop()
 
@@ -87,6 +93,11 @@ def _organization(tmp_path, *, admitted_after_checkpoint=False):
 @pytest.fixture
 def organization(tmp_path):
     yield from _organization(tmp_path)
+
+
+@pytest.fixture
+def two_hosts(tmp_path):
+    yield from _organization(tmp_path, second_host=True)
 
 
 @pytest.fixture
@@ -443,3 +454,136 @@ def test_a_rekeyed_member_is_a_member_by_its_current_key_only():
     state = sim.fold()
     assert org_serving.is_current_member(state, new.public_hex) is True
     assert org_serving.is_current_member(state, old.public_hex) is False
+
+
+class _DashboardLink(org_serving.AppLink):
+    """Home answering as a dashboard does: each request through
+    remote_api.org_op (the caller's kind read from Home's own fold, so a
+    host is the host caller), into an app holding the dashboard's
+    host-ledger route."""
+
+    def __init__(self, app, joined_orgs):
+        from tools.dashboard import remote_api
+
+        super().__init__(app, joined_orgs)
+        self.op = remote_api.org_op(app)
+
+    async def call(self, capability, item, timeout, timing=None, request_body=None):
+        from tools.network import session_control as sc
+
+        reply = await self.op(item.get("body") or {}, {
+            "org": item.get("org"), "persona_pub": item.get("persona_pub"),
+            "peer_machine_pub": item.get("peer_machine_pub")}, request_body)
+        if isinstance(reply, dict):
+            return reply
+        pieces = reply.__aiter__()
+        record = json.loads(await pieces.__anext__())
+        return sc.StreamedReply(record, org_serving._Rest(reply, pieces))
+
+
+def test_both_hosts_prove_at_the_new_checkpoint_after_a_member_is_admitted_without_rejoining(
+        two_hosts, monkeypatch, caplog):
+    """auto-jydk0: two hosts joined; a third member is admitted on Home and
+    the registry checkpoints it (seq 1). The checkpoint's ledger head is an
+    event neither host holds; each pulls Home's ledger over the member channel
+    (Home's GET /api/org/host-ledger, served to hosts only), verifies it as
+    its join did, and proves at seq 1, with no rejoin and no restart."""
+    import logging
+
+    from starlette.applications import Starlette
+
+    from tools.dashboard import host_ledger_routes, member_message_client
+    from tools.network.ledger import LedgerStore, org_ledger_db_path
+
+    caplog.set_level(logging.INFO, logger=org_serving.__name__)
+    registry, genesis, home_id, host_id, tmp_path, org, host2_id = two_hosts
+    slug = "hosted"
+    monkeypatch.setenv("AUTONOMY_ORGS_DIR", str(tmp_path / "dashboard-orgs"))
+    (tmp_path / "dashboard-orgs").mkdir()
+    monkeypatch.setattr(member_message_client, "slug_of",
+                        lambda g: slug if g == genesis else None)
+
+    def to_home(events):
+        """Home's two copies: the dashboard's org ledger, and the disk its
+        own serving proves from."""
+        ordered = sorted(events, key=lambda e: (e.type != "genesis", e.hlc.ts, e.hlc.count))
+        for path in (org_ledger_db_path(slug),
+                     join.ledger_path(genesis, str(tmp_path / "home" / "orgs"))):
+            with LedgerStore(path) as store:
+                known = {e.event_id for e in store.events()}
+                store.append_bundle([e for e in ordered if e.event_id not in known])
+
+    to_home(org.sim.ledger.events())
+    hosts = [org_serving.HostOrgServing(_host_app(who, genesis, tmp_path / name), who,
+                                        orgs_dir=str(tmp_path / name / "orgs"))
+             for name, who in (("host", host_id), ("host2", host2_id))]
+    home = org_serving.HostOrgServing(Starlette(), home_id,
+                                      orgs_dir=str(tmp_path / "home" / "orgs"))
+    home.link = _DashboardLink(Starlette(routes=host_ledger_routes.ROUTES),
+                               lambda: set(home.served))
+
+    def late_claim_held(serving):
+        with LedgerStore(join.ledger_path(genesis, str(serving.orgs_dir))) as store:
+            return late.public_hex in {e.payload.get("persona_pub") for e in store.events()
+                            if e.type == "member.claim"}
+
+    async def scenario():
+        for serving in (home, *hosts):
+            await serving.start()
+        try:
+            for serving in (home, *hosts):
+                await _connected(serving)
+            assert [h.served[genesis].proof_seq for h in hosts] == [0, 0]
+            org.claim(org.invite("owner", invite_key=late), late, late)
+            to_home(org.sim.ledger.events())
+            registry.commit_checkpoint(org.sim, seq=1)
+            deadline = time.monotonic() + 30
+            while [h.served[genesis].proof_seq for h in hosts] != [1, 1]:
+                assert time.monotonic() < deadline, (
+                    [h.served[genesis].proof_seq for h in hosts],
+                    [r.getMessage() for r in caplog.records][-6:])
+                await asyncio.sleep(0.05)
+            return [late_claim_held(h) for h in hosts], [
+                h.served[genesis].connector.connected.is_set() for h in hosts]
+        finally:
+            for serving in (*hosts, home):
+                await serving.stop()
+
+    late = identity.ensure(str(tmp_path / "late" / "identity")).persona(genesis)
+    held, connected = asyncio.run(scenario())
+    assert held == [True, True] and connected == [True, True]
+    assert len([r for r in caplog.records if "ledger pulled" in r.getMessage()]) == 2
+
+
+def test_a_pulled_ledger_that_does_not_verify_is_refused_and_nothing_is_stored(organization):
+    """auto-jydk0, the join's verification on the pull: an event whose bytes
+    were altered in transit is refused before anything reaches the host's
+    ledger; the untouched events are appended."""
+    from tools.network.ledger import LedgerStore
+
+    _registry, genesis, _home_id, host_id, tmp_path = organization
+    path = join.ledger_path(genesis, str(tmp_path / "host" / "orgs"))
+    source = org_serving.LedgerSource(genesis, path)
+    with LedgerStore(path) as store:
+        events = list(store.events())
+    persona = host_id.persona(genesis).public_hex
+    held = [e for e in events if e.type != "member.claim" or e.payload.get("persona_pub") != persona]
+    mine = [e for e in events if e not in held]
+    # The host's own claim, dropped from a fresh copy, then pulled back.
+    fresh = tmp_path / "fresh.db"
+    with LedgerStore(str(fresh)) as store:
+        store.append_bundle(held)
+    pulled = org_serving.LedgerSource(genesis, str(fresh))
+    wire = mine[0].to_json().decode("utf-8")
+    tampered = wire.replace('"host"', '"hosT"', 1) if '"host"' in wire else wire[:-2] + ' }'
+
+    try:
+        org_serving.append_verified(pulled, genesis, persona, [tampered])
+        raise AssertionError("a tampered event was accepted")
+    except org_serving.LedgerPullRefused:
+        pass
+    with LedgerStore(str(fresh)) as store:
+        assert {e.event_id for e in store.events()} == {e.event_id for e in held}
+
+    assert org_serving.append_verified(pulled, genesis, persona, [wire]) == 1
+    assert source.holds(mine[0].event_id) and pulled.holds(mine[0].event_id)
