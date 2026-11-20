@@ -41,11 +41,10 @@ class WorktreeTarget:
 def _api_request(method: str, path: str) -> object:
     """Call the authenticated dashboard API from a session container."""
     base = os.environ.get("GRAPH_API", "https://localhost:8080").rstrip("/")
+    from tools.graph.cli import _bearer
+
     token = os.environ.get("CROSSTALK_TOKEN", "").strip()
-    # A microVM session holds no token by design: its calls are identified
-    # by the relay's channel (contract R; auto-2uxol.4).
-    vm_session = os.environ.get("AUTONOMY_SESSION_BACKEND") == "microvm"
-    if not token and not vm_session:
+    if not token:
         raise WorktreeCommandError(
             "worktree status/sync/merge require this session's CROSSTALK_TOKEN"
         )
@@ -53,7 +52,7 @@ def _api_request(method: str, path: str) -> object:
         f"{base}{path}",
         data=b"{}" if method != "GET" else None,
         headers={
-            **({"Authorization": f"Bearer {token}"} if token else {}),
+            **_bearer(token),
             "Content-Type": "application/json",
         },
         method=method,

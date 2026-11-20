@@ -15,10 +15,13 @@ import urllib.request
 
 
 def _request(path: str, token: str):
+    from tools.graph.cli import _bearer
+
     base = os.environ.get("GRAPH_API", "https://localhost:8080").rstrip("/")
     request = urllib.request.Request(
         base + path,
-        headers={"Authorization": f"Bearer {token}"},
+        # No header for a VM session's empty token (auto-2uxol.4).
+        headers=_bearer(token),
     )
     context = ssl.create_default_context()
     context.check_hostname = False

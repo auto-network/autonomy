@@ -22,7 +22,7 @@ import pytest
 REPO = Path(__file__).resolve().parents[3]
 
 COMMANDS = ["crosstalk send", "set-label", "set-topics", "set-role", "share", "ui-design",
-            "mission", "turn-correction"]
+            "mission", "turn-correction", "dropbox"]
 
 
 class _Recorder(http.server.BaseHTTPRequestHandler):
@@ -71,6 +71,7 @@ def _argv(command: str, tmp: Path, api: str) -> list[str]:
         "ui-design": ["ui-design", "A design", str(design), "--api", api, "--once"],
         "mission": ["mission", "list"],
         "turn-correction": ["turn-correction", "suggest", "the corrected text"],
+        "dropbox": ["dropbox", "list"],
     }[command]
 
 
