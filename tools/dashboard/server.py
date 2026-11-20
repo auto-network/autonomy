@@ -8582,9 +8582,17 @@ async def api_session_uploads_record(request):
             })
     except (ValueError, TypeError, KeyError):
         return JSONResponse({"error": "invalid uploads payload"}, status_code=400)
-    missing = [r["rel_path"] for r in rows
-               if await asyncio.to_thread(_resolve_session_output, tmux_name, r["rel_path"])
-               is None]
+    host = await asyncio.to_thread(tmux_route.runtime_host, tmux_name)
+    missing = []
+    for r in rows:
+        if await asyncio.to_thread(_resolve_session_output, tmux_name, r["rel_path"]):
+            continue
+        # A VM session's upload went to its guest's .uploads (the forwarded
+        # upload route): pulled here so the tile outlives the VM (auto-hcddq).
+        if host is not None and isinstance(
+                await _pull_vm_output(tmux_name, host, r["rel_path"]), Path):
+            continue
+        missing.append(r["rel_path"])
     if missing:
         return JSONResponse({"error": "no such file in the session's run directory",
                              "missing": missing}, status_code=404)
@@ -8599,6 +8607,56 @@ async def api_session_uploads_record(request):
     except SchemaValidationError as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
     return JSONResponse({"ok": True, "ids": ids}, status_code=201)
+
+
+async def _pull_vm_output(tmux_name: str, host: str, rel_path: str):
+    """Copy *rel_path* of microvm session *tmux_name*'s output from its host
+    (``GET /api/session/{s}/output/{path}``, the host's own 64 MiB bound)
+    into the session's run directory here, so a tile outlives the VM
+    (design §2 row 9; auto-hcddq). Streamed to a temporary file and renamed
+    into place. Returns the local path, or ``(status, body)`` of the
+    host's refusal."""
+    from urllib.parse import quote
+
+    from tools.dashboard.session_monitor import current_run_dir
+
+    run_dir = await asyncio.to_thread(current_run_dir, AGENT_RUNS_DIR, tmux_name)
+    if run_dir is None:
+        return 404, {"error": "session run dir not found"}
+    dest = (run_dir / rel_path).resolve()
+    try:
+        dest.relative_to(run_dir.resolve())
+    except ValueError:
+        return 400, {"error": "invalid path"}
+    record, pieces = await remote_api.call(
+        (remote_api.FLEET, host), "GET",
+        f"/api/session/{tmux_name}/output/{quote(rel_path)}")
+    if not record.get("ok") or pieces is None:
+        if pieces is not None:
+            await pieces.cancel()
+        return 502, {"error": record.get("detail") or record.get("refusal"),
+                     "refusal": record.get("refusal")}
+    status = int((record.get("result") or {}).get("status") or 502)
+    if status != 200:
+        body = bytearray()
+        async for piece, _end in pieces:
+            body += piece
+        try:
+            data = json.loads(body) if body else {}
+        except ValueError:
+            data = {}
+        return status, data if isinstance(data, dict) else {}
+    await asyncio.to_thread(dest.parent.mkdir, parents=True, exist_ok=True)
+    tmp = dest.with_name(f".{dest.name}.{uuid.uuid4().hex}.part")
+    try:
+        with open(tmp, "wb") as out:
+            async for piece, _end in pieces:
+                await asyncio.to_thread(out.write, piece)
+        await asyncio.to_thread(os.replace, tmp, dest)
+    finally:
+        if tmp.exists():
+            tmp.unlink()
+    return dest
 
 
 async def api_session_share(request):
@@ -8624,6 +8682,17 @@ async def api_session_share(request):
         )
     except (ValueError, TypeError, KeyError):
         return JSONResponse({"error": "invalid share payload"}, status_code=400)
+    host = await asyncio.to_thread(tmux_route.runtime_host, tmux_name)
+    if host is not None:
+        # A VM session's file is on its session disk: Home pulls it into the
+        # run directory here, so the tile outlives the VM (§2 row 9).
+        rel_path = str(payload["rel_path"])
+        if not rel_path or rel_path.startswith("/") or ".." in Path(rel_path).parts:
+            return JSONResponse({"error": "invalid rel_path"}, status_code=400)
+        pulled = await _pull_vm_output(tmux_name, host, rel_path)
+        if not isinstance(pulled, Path):
+            status, body = pulled
+            return JSONResponse(body, status_code=status)
     from tools.graph.schemas import SchemaValidationError
     try:
         sid = graph_ops.add_setting(
@@ -8636,7 +8705,30 @@ async def api_session_share(request):
     return JSONResponse({"ok": True, "id": sid}, status_code=201)
 
 
-@remote_api.remote("fleet", "org", session_field="tmux_name", org_scoped=True, runtime=True)
+async def _vm_output(request, host):
+    """The output route's runtime forward for a microvm session: the copy
+    Home pulled (a shared or uploaded file, so its tile outlives the VM),
+    else the host's file, read on demand (§2 row 9; auto-hcddq)."""
+    tmux_name = request.path_params["tmux_name"]
+    rel_path = request.path_params["path"]
+    if not _TMUX_NAME_RE.match(tmux_name):
+        return JSONResponse({"error": "invalid session name"}, status_code=400)
+    if not rel_path or rel_path.startswith("/") or ".." in Path(rel_path).parts:
+        return JSONResponse({"error": "invalid path"}, status_code=400)
+    if _session_hidden_cross_org(request, dashboard_db.get_session(tmux_name)):
+        return JSONResponse({"error": "session run dir not found"}, status_code=404)
+    local = await asyncio.to_thread(_resolve_session_output, tmux_name, rel_path)
+    if local is not None:
+        mime, _ = mimetypes.guess_type(local.name)
+        return FileResponse(local, media_type=mime or "application/octet-stream",
+                            headers={"Cache-Control": "public, max-age=31536000, immutable"})
+    target = (remote_api.FLEET, host)
+    return await remote_api.forward(request, target,
+                                    acting_org=remote_api.acting_org_for(request, target))
+
+
+@remote_api.remote("fleet", "org", session_field="tmux_name", org_scoped=True, runtime=True,
+                   runtime_forward=_vm_output)
 async def api_session_output(request):
     """GET /api/session/{tmux_name}/output/{path:path}
 
@@ -13560,6 +13652,53 @@ async def _resume_session(request, body: dict):
     }, status_code=202)
 
 
+async def _deliver_file(tmux_session: str, host_path: str,
+                        container_dest: str | None = None) -> str:
+    """:func:`_deliver_file_to_session`, with a microvm session's branch:
+    the file is pushed into its guest's ``.uploads`` through the host's
+    upload route (the forwarded ``POST /api/session/{s}/upload``, Home's
+    own reply shape), replacing docker cp, and the in-guest path the host
+    answers is the one the agent reads (auto-hcddq). A refused push leaves
+    *host_path*, as a failed docker cp does."""
+    host = (await asyncio.to_thread(tmux_route.runtime_host, tmux_session)
+            if tmux_session else None)
+    if host is None:
+        return await asyncio.to_thread(_deliver_file_to_session, tmux_session, host_path,
+                                       container_dest)
+    boundary = f"autonomy-upload-{uuid.uuid4().hex}"
+    name = Path(container_dest or host_path).name
+    data = await asyncio.to_thread(Path(host_path).read_bytes)
+    body = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; "
+            f"filename=\"{name}\"\r\nContent-Type: application/octet-stream\r\n\r\n"
+            ).encode() + data + f"\r\n--{boundary}--\r\n".encode()
+    status, reply, record = await _post_multipart(host, tmux_session, boundary, body)
+    files = (reply or {}).get("files") if isinstance(reply, dict) else None
+    if status == 200 and files and isinstance(files[0].get("path"), str):
+        return files[0]["path"]
+    logger.warning("[deliver] upload into VM session %s refused: %s", tmux_session,
+                   record.get("refusal") if status is None else status)
+    return host_path
+
+
+async def _post_multipart(host: str, tmux_session: str, boundary: str, body: bytes):
+    """``(status, data, record)`` of a multipart POST to the host's upload route."""
+    record, pieces = await remote_api.call(
+        (remote_api.FLEET, host), "POST", f"/api/session/{tmux_session}/upload",
+        body=body, headers={"content-type": f"multipart/form-data; boundary={boundary}"})
+    if not record.get("ok") or pieces is None:
+        if pieces is not None:
+            await pieces.cancel()
+        return None, None, record
+    out = bytearray()
+    async for piece, _end in pieces:
+        out += piece
+    try:
+        data = json.loads(out) if out else None
+    except ValueError:
+        data = None
+    return int((record.get("result") or {}).get("status") or 502), data, record
+
+
 def _deliver_file_to_session(tmux_session: str, host_path: str, container_dest: str | None = None) -> str:
     """Return the path *tmux_session*'s agent should read for a host file.
 
@@ -13685,7 +13824,7 @@ async def _store_uploads(uploads, *, target_dir_param: str, tmux_session: str):
         dest.write_bytes(contents)
 
         host_path = str(dest)
-        agent_path = _deliver_file_to_session(tmux_session, host_path) if tmux_session else host_path
+        agent_path = await _deliver_file(tmux_session, host_path) if tmux_session else host_path
 
         rel_path = ""
         if tmux_session and AGENT_RUNS_DIR in dest.parents:
@@ -14571,10 +14710,10 @@ async def api_design_screenshot(request):
     # Two-send image injection when tmux_session is provided
     tmux_session = request.query_params.get("tmux_session", "").strip()
     injected = False
-    if tmux_session and _tmux_session_exists(tmux_session):
+    if tmux_session and _deliverable(tmux_session):
         # Same delivery path as a normal image upload: host sessions read the
         # host path, container sessions get it docker-cp'd in (auto-resolved).
-        image_path = _deliver_file_to_session(tmux_session, abs_path, "/tmp/screenshot.png")
+        image_path = await _deliver_file(tmux_session, abs_path, "/tmp/screenshot.png")
         # First send: bare image path (triggers isMeta=True image injection)
         await tmux_send(tmux_session, image_path)
         # Second send: follow-up text so agent sees the image and acts
