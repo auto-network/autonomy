@@ -110,7 +110,12 @@ def test_image_references_verify(keys, image):
     assert grant["image"] == image
 
 
-def test_the_session_rule_is_the_dashboards_tmux_name_rule():
+def test_the_session_rule_is_the_dashboards_tmux_name_rule(monkeypatch, tmp_path):
+    # Importing the dashboard's server configures its log channels
+    # (log_channels.configure at import): without this, the file handlers
+    # write data/logs/*.log in the data root, which on a host terminal is
+    # production (validator, 2026-11-20).
+    monkeypatch.setenv("DASHBOARD_LOG_DIR", str(tmp_path))
     from tools.dashboard import server
     assert sg.SESSION_RE.pattern == server._TMUX_NAME_RE.pattern
 

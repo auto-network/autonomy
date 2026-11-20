@@ -75,17 +75,22 @@ def test_a_reply_cancelled_mid_send_does_not_desequence_the_pair():
     async def run():
         pair = _Pair(free=1)
         big, small = new_request_id(False), new_request_id(False)
+        calls = []
 
         async def handler(_token, body):
+            calls.append(bytes(body))
             return b"z" * (3 * SEND_CHUNK_SIZE) if body == b"big" else b"ok"
 
         served = asyncio.create_task(serve_established_channel(
             pair.server, token="t", recv=pair.recv, send=pair.send, handler=handler))
         pair.request(tag_message(big, b"big"))
         await _until(lambda: len(pair.sent) == 1)        # its first record is out ...
-        pair.request(tag_cancel(big))                     # ... and the peer cancels it
-        await _until(pair.inbound.empty)                  # the loop has read the cancel
+        # ... and the peer cancels it. The loop handles records in order, so
+        # once the next request's handler runs, the cancel has been applied
+        # to the reply blocked on the backed-up socket.
+        pair.request(tag_cancel(big))
         pair.request(tag_message(small, b"small"))
+        await _until(lambda: b"small" in calls)
         pair.released.set()
         await _until(lambda: b"ok" in pair.opened() if pair.sent else False)
         pair.inbound.put_nowait(None)
