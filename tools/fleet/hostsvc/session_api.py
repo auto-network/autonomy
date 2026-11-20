@@ -301,6 +301,7 @@ class SessionService:
             session_grant.verify(record["grant"], host_machine_pub=self.host_for(record["grant"]),
                                  check_expiry=False)
         except session_grant.GrantRefused as exc:
+            logger.warning("hostsvc %s refused: %s: %s", name, exc.code, exc.detail)
             return None, _refuse(exc.code, 403, exc.detail)
         try:
             # The grant is the caller's own: its persona is the one the
@@ -309,6 +310,7 @@ class SessionService:
             # (R-NOSTOP).
             session_grant.check_caller(record["grant"], persona=getattr(caller, "persona", None))
         except session_grant.GrantRefused as exc:
+            logger.warning("hostsvc %s refused: %s: %s", name, exc.code, exc.detail)
             return None, _refuse(exc.code, 403, exc.detail)
         if caller is None or caller.machine_pub != record["caller"]:
             return None, _refuse(NOT_OWNER, 403, "only the dashboard that created this session")
@@ -332,9 +334,10 @@ class SessionService:
                                          host_machine_pub=self.host_for(launch.get("grant")),
                                          check_expiry=True, now=int(self.clock()))
         except session_grant.GrantRefused as exc:
-            if exc.code == session_grant.GRANT_EXPIRED:
-                # The window and this host's time, for the operator (auto-9dgsv).
-                logger.warning("hostsvc create refused: %s", exc.detail)
+            # Every refusal, for the operator: its code and reason (an
+            # expired one names the window and this host's time,
+            # auto-9dgsv), never the grant (auto-1r48d).
+            logger.warning("hostsvc create refused: %s: %s", exc.code, exc.detail)
             return 403, {"refusal": exc.code, "error": exc.detail}
         try:
             # The caller's own grant, from a current member of the
@@ -343,6 +346,7 @@ class SessionService:
                 grant, persona=getattr(caller, "persona", None),
                 is_member=self.members or (lambda org, persona: False))
         except session_grant.GrantRefused as exc:
+            logger.warning("hostsvc create refused: %s: %s", exc.code, exc.detail)
             return 403, {"refusal": exc.code, "error": exc.detail}
         if caller is None or caller.machine_pub != grant["dashboard_machine_pub"]:
             # The grant names the dashboard its relays go to: the creator.

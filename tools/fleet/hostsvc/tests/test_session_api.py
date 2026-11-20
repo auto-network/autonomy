@@ -264,6 +264,72 @@ def test_a_dashboard_clock_ahead_within_the_tolerated_skew_is_accepted_and_beyon
     assert len(life.starts) == 1
 
 
+def test_every_grant_refusal_is_logged_once_with_its_code_and_reason(keys, svc, monkeypatch,
+                                                                    caplog):
+    """auto-1r48d (lane 1's A4.6 witness preparation, 2026-11-20: a grant
+    refused as invalid left only the 403 line on the host). Each refusal,
+    at create and on a later request, is one WARNING naming its code and
+    reason, never the grant's signature or certificate chain; an accepted
+    grant logs no refusal."""
+    service, _life, app = svc
+
+    seen = []
+
+    def refusals():
+        seen.extend(r.getMessage() for r in caplog.records)
+        found = [r for r in caplog.records if "refused" in r.getMessage()]
+        caplog.clear()
+        return found
+
+    caplog.set_level("WARNING", logger=session_api.logger.name)
+    secrets = []
+
+    def refused(grant):
+        secrets.append(grant["sig"])
+        secrets.extend(cert.get("signature") or cert["sig"] for cert in grant["cert_chain"])
+        return grant
+
+    # Accepted: no refusal.
+    good = refused(_grant(keys))
+    assert _create(app, _launch(good))[0] == 202
+    assert refusals() == []
+
+    # grant-invalid: another host's grant.
+    other = refused(_grant(keys, session="auto-other", host_machine_pub="a4" * 32))
+    status, body = _create(app, _launch(other, op="1a" * 16))
+    assert (status, body["refusal"]) == (403, session_grant.GRANT_INVALID)
+    [record] = refusals()
+    assert record.levelname == "WARNING"
+    assert f"hostsvc create refused: {session_grant.GRANT_INVALID}: {body['error']}" \
+        in record.getMessage()
+
+    # grant-expired.
+    late = refused(_grant(keys, session="auto-late"))
+    monkeypatch.setattr(service, "clock", lambda: late["not_after"] + 1)
+    status, body = _create(app, _launch(late, op="2a" * 16))
+    assert (status, body["refusal"]) == (403, session_grant.GRANT_EXPIRED)
+    [record] = refusals()
+    assert record.levelname == "WARNING"
+    assert f"hostsvc create refused: {session_grant.GRANT_EXPIRED}: {body['error']}" \
+        in record.getMessage()
+
+    # A later request whose stored grant no longer verifies; an accepted one logs none.
+    assert _call(app, "GET", f"/api/session/{SESSION}/vm")[0] == 200
+    assert refusals() == []
+    stored = service.session(SESSION)
+    stored["grant"]["workspace"] = "tampered"
+    service._write_json(service._path("session", f"{SESSION}.json"), stored)
+    status, body = _call(app, "GET", f"/api/session/{SESSION}/vm")
+    assert (status, body["refusal"]) == (403, session_grant.GRANT_INVALID)
+    [record] = refusals()
+    assert record.levelname == "WARNING"
+    assert f"hostsvc {SESSION} refused: {session_grant.GRANT_INVALID}: {body['error']}" \
+        in record.getMessage()
+
+    assert len(seen) == 3 and len(secrets) == 6
+    assert not any(secret in message for secret in secrets for message in seen)
+
+
 def test_an_expired_grant_is_refused(keys, svc, monkeypatch):
     service, life, app = svc
     grant = _grant(keys)
