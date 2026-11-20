@@ -78,6 +78,12 @@ STEP_TIMEOUTS_S: dict[str, float] = {
     # Queue wait before a lane picks the job up. Generous: sessions share
     # eight lanes, so a job can still queue behind a slow launch on its lane.
     "requesting": 900.0,
+    # A microVM launch's create call, which IS the upload of its bundle to
+    # the host (auto-typ0k: a 389 MB bundle at ~1.6 MiB/s took minutes). A
+    # STALL budget, not a total: the upload stamps progress at most every
+    # UPLOAD_PROGRESS_STAMP_S while bytes flow, and the reaper counts from
+    # the last stamp. preparing_workspace starts at the host's 202.
+    "uploading_workspace": 60.0,
     "preparing_workspace": 120.0,
     # A docker build of the workspace's Settings-sourced image, entered
     # ONLY when the resolved dockerfile is stale or the image is absent —

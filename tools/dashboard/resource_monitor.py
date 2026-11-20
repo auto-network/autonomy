@@ -97,7 +97,7 @@ _NESTED_DU_TIMEOUT_S = 900.0
 # resolving them would burn a docker-inspect for nothing. Mirrors
 # SessionMonitor._STARTUP_BOOTING_STATES.
 _BOOTING_STATES = frozenset({
-    "requesting", "preparing_workspace", "launching_container",
+    "requesting", "uploading_workspace", "preparing_workspace", "launching_container",
     "harness_starting",
 })
 

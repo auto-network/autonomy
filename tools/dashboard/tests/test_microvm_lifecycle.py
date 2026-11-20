@@ -540,3 +540,79 @@ def test_the_registry_shows_a_vm_session_s_host_and_guest_condition(db, monkeypa
     fields = sm._vm_card_fields(dashboard_db.get_session("auto-vm"))
     assert fields["machine_reachable"] is True and fields["machine_unreachable_since"] is None
     assert fields["vm_unresponsive_since"] == 1763600100
+
+
+# ── the upload phase (auto-typ0k) ─────────────────────────────────────────
+# Relaunch #2, 2026-11-20 19:13:29Z: Home's reaper failed auto-1120-141008
+# ("no transition for 187s in phase preparing_workspace (budget 120s +
+# belt)") while SJC-4 was still receiving its ≥389 MB bundle. The host
+# reported ALLOCATED as the upload began; the upload made no transition.
+
+
+def _backdate(name: str, seconds: float) -> None:
+    dashboard_db.get_conn().execute(
+        "UPDATE tmux_sessions SET last_activity = ? WHERE tmux_name = ?",
+        (time.time() - seconds, name))
+
+
+@pytest.mark.asyncio
+async def test_a_flowing_upload_is_never_reaped_and_the_hosts_allocated_waits_for_the_202(
+        db, monitor):
+    from tools.dashboard.session_lifecycle_worker import REAPER_BELT_MARGIN_S, STEP_TIMEOUTS_S
+
+    _vm("auto-up", phase="requesting")
+    microvm_lifecycle.upload_started("auto-up")
+    # The host allocates while it is still receiving: the row stays uploading.
+    microvm_lifecycle.apply_event(HOST, "vm.state", {"s": "auto-up", "state": "ALLOCATED"})
+    assert _state("auto-up") == ("LAUNCHING", "uploading_workspace")
+    # 187 s in, bytes still flowing: the latest stamp is what the reaper counts.
+    _backdate("auto-up", 187)
+    assert microvm_lifecycle.upload_progress("auto-up", now=time.monotonic() + 187)
+    await monitor._sweep_tmux_liveness([dashboard_db.get_session("auto-up")], time.time())
+    assert _state("auto-up") == ("LAUNCHING", "uploading_workspace")
+    # A stall is reaped at its own budget, from the last stamp.
+    stall = STEP_TIMEOUTS_S["uploading_workspace"] + REAPER_BELT_MARGIN_S + 1
+    _backdate("auto-up", stall)
+    await monitor._sweep_tmux_liveness([dashboard_db.get_session("auto-up")], time.time())
+    assert _state("auto-up")[0] == "FAILED"
+    assert _detail("auto-up")["failed_phase"] == "uploading_workspace"
+
+
+@pytest.mark.asyncio
+async def test_preparing_workspace_counts_from_the_hosts_202(db, monitor):
+    from tools.dashboard.session_lifecycle_worker import REAPER_BELT_MARGIN_S, STEP_TIMEOUTS_S
+
+    budget = STEP_TIMEOUTS_S["preparing_workspace"] + REAPER_BELT_MARGIN_S
+    _vm("auto-up", phase="requesting")
+    microvm_lifecycle.upload_started("auto-up")
+    _backdate("auto-up", 300)                              # a long upload ...
+    assert microvm_lifecycle.upload_accepted("auto-up")    # ... then the host's 202
+    assert _state("auto-up") == ("LAUNCHING", "preparing_workspace")
+    await monitor._sweep_tmux_liveness([dashboard_db.get_session("auto-up")],
+                                       time.time() + budget - 5)
+    assert _state("auto-up")[0] == "LAUNCHING"             # its budget began at the 202
+    await monitor._sweep_tmux_liveness([dashboard_db.get_session("auto-up")],
+                                       time.time() + budget + 5)
+    assert _state("auto-up")[0] == "FAILED"
+
+
+def test_progress_is_stamped_at_most_every_five_seconds_and_only_while_uploading(db):
+    _vm("auto-up", phase="requesting")
+    microvm_lifecycle.upload_started("auto-up")
+    t0 = time.monotonic()
+    assert not microvm_lifecycle.upload_progress("auto-up", now=t0 + 1)
+    assert microvm_lifecycle.upload_progress("auto-up", now=t0 + 6)
+    assert not microvm_lifecycle.upload_progress("auto-up", now=t0 + 8)
+    microvm_lifecycle.upload_accepted("auto-up")
+    assert not microvm_lifecycle.upload_progress("auto-up", now=t0 + 60)
+    assert _state("auto-up") == ("LAUNCHING", "preparing_workspace")
+
+
+def test_a_later_host_chip_still_advances_a_row_whose_202_never_arrived(db):
+    """Only ALLOCATED/PREPARING wait for the 202: BOOTING proves the host has
+    the bundle, so a launch whose create reply was lost is not left in the
+    upload phase to be reaped with its VM running."""
+    _vm("auto-up", phase="requesting")
+    microvm_lifecycle.upload_started("auto-up")
+    microvm_lifecycle.apply_event(HOST, "vm.state", {"s": "auto-up", "state": "BOOTING"})
+    assert _state("auto-up") == ("LAUNCHING", "launching_container")

@@ -84,6 +84,7 @@
   var _STATE_CHIP_LABEL = {
     pending: "",
     requesting: "Queued",
+    uploading_workspace: "Uploading workspace",  // a microVM launch's bundle on its way to the host
     preparing_workspace: "Preparing workspace",  // augmented in phaseChip() with N/M
     building_image: "Rebuilding image",
     launching_container: "Starting container",

@@ -451,3 +451,56 @@ def test_an_organization_shared_account_is_chosen_and_opened_from_that_organizat
     assert env.choices["calls"][-1] == ("claude", "acct-1", "widgets-ng")
     assert env.opens["calls"][-1] == ("claude", "acct-1", "widgets-ng")
     assert env.held[SESSION]["claude.json"] == b"sealed-later"
+
+
+def test_the_create_is_the_upload_phase_and_preparing_begins_at_the_hosts_202(env, monkeypatch):
+    """auto-typ0k (relaunch #2, 2026-11-20 19:13:29Z): Home's reaper failed
+    auto-1120-141008 for "no transition for 187s in phase
+    preparing_workspace" while SJC-4 was still receiving its bundle. The host
+    reported ALLOCATED as the upload began, and the upload made no
+    transition. Through launch_on_host with a body read piece by piece: the
+    row is in uploading_workspace for the whole send, its progress is
+    stamped as pieces go out (here 6 s apart, past the 5 s throttle), the
+    host's ALLOCATED mid-upload does not move it, and the host's 202 puts it
+    in preparing_workspace."""
+    from tools.dashboard import microvm_lifecycle, remote_api, server
+    from tools.dashboard.session_lifecycle_worker import STATE_AUTHORITY
+
+    monkeypatch.setattr(STATE_AUTHORITY, "_on_transition", None)
+
+    async def register_pending(name, *, session_type, project, harness):
+        # As the real one seeds a launch: LAUNCHING at requesting.
+        env.db.insert_session(tmux_name=name, session_type=session_type, project=project,
+                              state="LAUNCHING")
+        STATE_AUTHORITY.transition(name, "LAUNCHING", phase="requesting", cause="test")
+
+    monkeypatch.setattr(server.session_monitor, "register_pending", register_pending)
+    data = b"x" * (microvm_launch.BUNDLE_PIECE_BYTES * 2 + 7)          # three bundle pieces
+
+    def build_bundle(proj_, launch, choice, where):
+        return io.BytesIO(data), hashlib.sha256(data).hexdigest(), SimpleNamespace(
+            credential_env=[], vault_payloads={}, env=[])
+
+    monkeypatch.setattr(microvm_launch, "build_bundle", build_bundle)
+    clock = SimpleNamespace(t=1000.0)
+    monkeypatch.setattr(microvm_lifecycle, "time",
+                        SimpleNamespace(monotonic=lambda: clock.t, time=time.time))
+    seen, stamps = [], []
+
+    async def call(target, method, path, *, body=None, headers=None, **kw):
+        async for _piece in body:                                    # the host reads slowly
+            row = env.db.get_session(SESSION)
+            seen.append(row["startup_state"])
+            stamps.append(row["last_activity"])
+            clock.t += 6.0
+            await asyncio.to_thread(microvm_lifecycle.apply_event, HOST, "vm.state",
+                                    {"s": SESSION, "state": "ALLOCATED"})
+        return ({"v": 1, "ok": True, "result": {"status": 202, "headers": {}}},
+                _Reply(json.dumps({"session": SESSION, "vm_state": "ALLOCATED"}).encode()))
+
+    monkeypatch.setattr(remote_api, "call", call)
+    status, _data, _record = _launch()
+    assert status == 202
+    assert set(seen) == {"uploading_workspace"}                       # the whole send
+    assert len(set(stamps)) > 1                                        # progress was stamped
+    assert env.db.get_session(SESSION)["startup_state"] == "preparing_workspace"

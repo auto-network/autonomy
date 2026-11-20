@@ -26,6 +26,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 
 logger = logging.getLogger(__name__)
 
@@ -170,11 +171,72 @@ def _exit_code(code) -> int | None:
     return code if isinstance(code, int) and not isinstance(code, bool) else None
 
 
+#: The phase a launch is in while Home is still sending its create call:
+#: the call IS the upload of the bundle (auto-typ0k).
+UPLOADING = "uploading_workspace"
+#: The most often an upload in progress stamps the row (its stall budget,
+#: STEP_TIMEOUTS_S[UPLOADING], counts from the last stamp).
+UPLOAD_PROGRESS_STAMP_S = 5.0
+#: Session -> monotonic time of its last progress stamp.
+_upload_stamped: dict[str, float] = {}
+
+
+def upload_started(name: str) -> bool:
+    """Home began sending *name*'s create call: its phase is the upload, and
+    the host's own launch chips wait for the host's 202."""
+    _upload_stamped[name] = time.monotonic()
+    return _authority().transition(name, "LAUNCHING", phase=UPLOADING,
+                                   cause="microvm:upload-started", only_from=("LAUNCHING",))
+
+
+def upload_progress(name: str, *, now: float | None = None) -> bool:
+    """Bytes of *name*'s upload are flowing: stamp the row, at most every
+    UPLOAD_PROGRESS_STAMP_S, so the reaper counts a stall, not the
+    transfer. Only while the row is still uploading."""
+    current = time.monotonic() if now is None else now
+    last = _upload_stamped.get(name)
+    if last is not None and current - last < UPLOAD_PROGRESS_STAMP_S:
+        return False
+    row = _row(name)
+    if row is None or row.get("state") != "LAUNCHING" or row.get("startup_state") != UPLOADING:
+        return False
+    _upload_stamped[name] = current
+    return _authority().transition(name, "LAUNCHING", phase=UPLOADING,
+                                   cause="microvm:upload-progress", only_from=("LAUNCHING",))
+
+
+def upload_accepted(name: str) -> bool:
+    """The host answered the create (202): the upload is over, and
+    preparing_workspace's budget starts now. Home's own transition: the
+    host's ALLOCATED/PREPARING, sent while it was still receiving, never
+    moved the row (_advance)."""
+    _upload_stamped.pop(name, None)
+    row = _row(name)
+    if row is None or row.get("state") != "LAUNCHING" or row.get("startup_state") != UPLOADING:
+        return False
+    return _authority().transition(name, "LAUNCHING", phase="preparing_workspace",
+                                   cause="microvm:create-accepted", only_from=("LAUNCHING",))
+
+
+def _row(name: str) -> dict | None:
+    from tools.dashboard.dao import dashboard_db
+
+    return dashboard_db.get_session(name)
+
+
 def _advance(row: dict, chip: str, cause: str) -> bool:
     """Move a LAUNCHING row forward to *chip*; never back, never out of
     LAUNCHING (ACTIVE is the dashboard's: the first response), and never
-    into LAUNCHING from a row that has since become FAILED or ENDED."""
+    into LAUNCHING from a row that has since become FAILED or ENDED. A row
+    still uploading is not moved to preparing_workspace by the host's
+    ALLOCATED/PREPARING: the host reports them while it is still receiving
+    the bundle, which started that phase's budget minutes early
+    (auto-typ0k); Home's upload_accepted moves it on the host's 202. A
+    later chip (BOOTING onward) proves the host has the bundle, so it still
+    advances a row whose 202 never arrived."""
     if row.get("state") != "LAUNCHING":
+        return False
+    if row.get("startup_state") == UPLOADING and chip == "preparing_workspace":
         return False
     if _rank(row.get("startup_state") or "requesting") >= _rank(chip):
         return False
