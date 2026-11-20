@@ -116,7 +116,7 @@ window.compactSessionModel = function(model) {
 function _applySessionVmFields(store, s) {
   if (!s || s.backend !== 'microvm') return;
   store.backend = 'microvm';
-  store.vmHost = s.vm_host || null;
+  store.host = s.host || null;
   store.machineReachable = s.machine_reachable !== false;
   store.machineUnreachableSince = s.machine_unreachable_since || null;
   store.vmUnresponsiveSince = s.vm_unresponsive_since || null;

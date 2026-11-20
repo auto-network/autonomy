@@ -1950,9 +1950,7 @@
             + (s.machine_refusal_detail ? ' \u2014 ' + s.machine_refusal_detail : '');
         }
         if (s.machine_reachable === false) {
-          return s.machine + ' unreachable' + (s.machine_unreachable_since
-            ? ' since ' + new Date(s.machine_unreachable_since * 1000).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'})
-            : '');
+          return window.Autonomy.lifecycle.unreachableText(s.machine, s.machine_unreachable_since);
         }
         return 'Runs on ' + s.machine;
       },
@@ -2123,7 +2121,7 @@
             machine_state: s.machine ? (s.machineReachable === false ? 'unreachable' : 'reachable') : undefined,
             // A microvm session's host and VM condition (auto-2uxol.7).
             backend: s.backend || undefined,
-            vm_host: s.vmHost || undefined,
+            host: s.host || undefined,
             vm_unresponsive_since: s.vmUnresponsiveSince || undefined,
             machine_unreachable_since: s.machineUnreachableSince || undefined,
           });

@@ -519,7 +519,7 @@ def test_the_registry_shows_a_vm_session_s_host_and_guest_condition(db, monkeypa
     monkeypatch.setattr(tmux_route, "_host_unreachable_since", lambda pub: down.get(pub))
     row = dashboard_db.get_session("auto-vm")
     fields = sm._vm_card_fields(row)
-    assert fields["vm_host"] == "SJC-3" and fields["machine_reachable"] is False
+    assert fields["host"] == "SJC-3" and fields["machine_reachable"] is False
     assert fields["machine_unreachable_since"] == 1763600000.0
     down.clear()
     dashboard_db.patch_harness_state("auto-vm", {"vm_unresponsive_since": 1763600100})

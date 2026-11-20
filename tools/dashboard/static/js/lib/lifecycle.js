@@ -175,18 +175,23 @@
       .catch(function () { return "Retry failed"; });
   }
 
-  // A VM session's condition line (design §7, auto-2uxol.7): its host
-  // unreachable from this dashboard ("SJC-3 unreachable since 03:21"),
-  // else its guest not answering ("VM not responding since 03:21"); ""
-  // when neither holds.
   function _hhmm(epoch) {
     return new Date(epoch * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   }
+  // "<name> unreachable since HH:MM" (or without the time when it is not
+  // known): the one formatter for a machine this dashboard cannot reach,
+  // a remote session's dashboard (sessions.js machineTitle) and a VM
+  // session's host alike (design §7, 7eb29bc8 S6).
+  function unreachableText(name, since) {
+    return name + " unreachable" + (since ? " since " + _hhmm(since) : "");
+  }
+  // A VM session's condition line (auto-2uxol.7): its host unreachable
+  // from this dashboard, else its guest not answering ("VM not responding
+  // since 03:21"); "" when neither holds.
   function vmStatus(s) {
     if (!s || s.backend !== "microvm") return "";
     if (s.machine_reachable === false) {
-      return (s.vm_host || "Its host") + " unreachable"
-        + (s.machine_unreachable_since ? " since " + _hhmm(s.machine_unreachable_since) : "");
+      return unreachableText(s.host || "Its host", s.machine_unreachable_since);
     }
     if (s.vm_unresponsive_since) return "VM not responding since " + _hhmm(s.vm_unresponsive_since);
     return "";
@@ -250,6 +255,7 @@
       inlineAction: inlineAction,
       retry: retry,
       vmStatus: vmStatus,
+      unreachableText: unreachableText,
       messageTone: messageTone,
       // [lc] instrumentation — callers own the memo + emit decision.
       emit: _emit,

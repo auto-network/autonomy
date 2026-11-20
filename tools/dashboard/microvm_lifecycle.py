@@ -26,7 +26,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import time
 
 logger = logging.getLogger(__name__)
 
@@ -235,12 +234,11 @@ def _responsiveness(row: dict, answer: dict) -> bool:
             return False
         dashboard_db.patch_harness_state(row["tmux_name"], {"vm_unresponsive_since": None})
         return True
-    since = answer.get("since")
-    if not isinstance(since, (int, float)) or isinstance(since, bool):
-        since = time.time()
     if current is not None:
         return False
-    dashboard_db.patch_harness_state(row["tmux_name"], {"vm_unresponsive_since": since})
+    # The host always sends since (the ruled shape): stored as it is.
+    dashboard_db.patch_harness_state(row["tmux_name"],
+                                     {"vm_unresponsive_since": answer.get("since")})
     return True
 
 

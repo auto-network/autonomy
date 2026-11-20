@@ -1239,7 +1239,8 @@ def _read_harness_token_from_meta(
 
 def _vm_card_fields(row: dict) -> dict:
     """What a microvm session's card shows of its VM and host (design §7,
-    auto-2uxol.7): the host it runs on; whether this dashboard can reach
+    auto-2uxol.7): the host it runs on (``host``, the record's own column,
+    never ``machine``, which addresses another dashboard); whether this dashboard can reach
     it, as remote rows say it (``machine_reachable`` and
     ``machine_unreachable_since``, so the dot is never live while it
     cannot); and since when the VM has not answered, from harness_state."""
@@ -1249,7 +1250,7 @@ def _vm_card_fields(row: dict) -> dict:
         state = json.loads(row.get("harness_state") or "{}")
     except (TypeError, ValueError):
         state = {}
-    out = {"backend": "microvm", "vm_host": host,
+    out = {"backend": "microvm", "host": host,
            "vm_unresponsive_since": (state or {}).get("vm_unresponsive_since")}
     if reachable is not None:
         out["machine_reachable"] = reachable
