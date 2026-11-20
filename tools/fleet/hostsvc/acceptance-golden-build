@@ -1,0 +1,72 @@
+#!/bin/bash
+# acceptance-golden-build <recipe-file> <image-ref>: bead auto-2uxol.11's
+# acceptance on this host (root; the host service container running this
+# tree; a session builder golden from fc-golden-builder). Checks:
+#   1. fc-golden-session builds <image-ref>'s golden from <recipe-file>, and
+#      while it builds the host's Docker shows no container or image beyond
+#      those it had before (the recipe runs only inside the builder VM);
+#   2. a recipe whose RUN step writes a marker to / leaves the marker in its
+#      golden (read in a VM started from it) and nowhere on the host;
+#   3. a recipe that fails leaves no golden and prints the build's last lines.
+# The marker and failure goldens are removed at the end; <image-ref>'s stays.
+# Then run acceptance-golden on it.
+set -uo pipefail
+RECIPE=${1:?usage: acceptance-golden-build <recipe-file> <image-ref>}; REF=${2:?usage}
+TREE=$(cd "$(dirname "$0")/../../.." && pwd)
+export PATH=/opt/firecracker/bin:$PATH
+FAILS=0
+ok() { echo "PASS $*"; }
+bad() { echo "FAIL $*"; FAILS=$((FAILS + 1)); }
+hs() { (cd "$TREE" && python3 -m tools.fleet.hostsvc "$@"); }
+MARK=$(python3 -c 'import uuid;print(uuid.uuid4().hex[:16])')
+T=$(mktemp -d)
+NAME=${REF##*/}; NAME=${NAME%%@*}; NAME=${NAME%%:*}
+
+echo "== auto-2uxol.11 acceptance on $(hostname) $(date -u +%FT%TZ): $REF from $RECIPE"
+echo "builder: $(zfs list -H -o name -t snapshot -s creation -r data/fc/golden | grep session-builder- | tail -1)"
+docker images -q --no-trunc | sort -u > "$T/images.before"
+docker ps -aq --no-trunc | sort -u > "$T/ps.before"
+( while :; do docker ps -aq --no-trunc; docker images -q --no-trunc; sleep 1; done | sort -u > "$T/seen" ) &
+WATCH=$!
+echo "== 1. the golden builds in a VM"
+fc-golden-session "$RECIPE" "$REF" > "$T/build.json" 2> "$T/build.log"; rc=$?
+kill $WATCH 2>/dev/null; wait $WATCH 2>/dev/null
+sed 's/^/  /' "$T/build.log" | tail -8; cat "$T/build.json"
+[ $rc = 0 ] && ok "fc-golden-session built data/fc/golden/$NAME" || bad "fc-golden-session rc=$rc"
+NEW=$(sort -u "$T/images.before" "$T/ps.before" | comm -13 - "$T/seen")
+[ -z "$NEW" ] && ok "the host's Docker showed no new container or image during the build" \
+  || bad "new containers or images on the host during the build: $NEW"
+zfs get -H -o property,value volblocksize,primarycache,autonomy:image-id "data/fc/golden/$NAME" | tr '\t' ' ' | sed 's/^/  /'
+[ "$(zfs get -H -o value autonomy:image-id "data/fc/golden/$NAME")" = "$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("image_id",""))' "$T/build.json")" ] \
+  && ok "the golden records the image id the build reported" || bad "autonomy:image-id"
+
+echo "== 2. a recipe's RUN step writes into the golden, never onto the host"
+printf 'FROM autonomy-session-platform\nUSER root\nRUN echo %s > /fc-marker-%s\nUSER agent\n' "$MARK" "$MARK" > "$T/marker.Dockerfile"
+fc-golden-session "$T/marker.Dockerfile" "acceptance/acc-marker-$MARK" > /dev/null 2> "$T/marker.log" \
+  && ok "the marker recipe built" || { bad "the marker recipe did not build"; tail -5 "$T/marker.log"; }
+DISK=$(python3 -c 'import uuid;print(uuid.uuid4())')
+hs start --session "acc-marker-$MARK" --golden "acc-marker-$MARK" --session-disk-id "$DISK" --vcpu 2 --mem-mib 2048 \
+   --session-gib 2 --scratch-gib 2 > "$T/vm.json" || bad "start a VM from the marker golden"
+VM=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("vmid",""))' "$T/vm.json")
+for _ in $(seq 1 100); do python3 "$TREE/tools/fleet/firecracker/bin/fc-exec" "$VM" --timeout 3 -- true >/dev/null 2>&1 && break; sleep 0.3; done
+[ "$(python3 "$TREE/tools/fleet/firecracker/bin/fc-exec" "$VM" --timeout 10 -- cat "/fc-marker-$MARK" 2>/dev/null)" = "$MARK" ] \
+  && ok "the marker is in the golden" || bad "the marker is not in the golden"
+hs stop --session "acc-marker-$MARK" >/dev/null; zfs destroy "data/fc/session/disk/$DISK"
+HIT=$(find / -xdev \( -path /proc -o -path /sys \) -prune -o -name "fc-marker-$MARK" -print 2>/dev/null | head -3)
+[ -z "$HIT" ] && ok "the marker is nowhere on the host's root filesystem" || bad "marker on the host: $HIT"
+zfs destroy -r "data/fc/golden/acc-marker-$MARK"
+
+echo "== 3. a failing recipe leaves no golden and prints its last lines"
+printf 'FROM autonomy-session-platform\nRUN echo boom-%s && false\n' "$MARK" > "$T/fail.Dockerfile"
+zfs list -H -o name -r data/fc/session/disk | sort > "$T/disks.before"
+fc-golden-session "$T/fail.Dockerfile" "acceptance/acc-fail-$MARK" > "$T/fail.json" 2> "$T/fail.log"; rc=$?
+tail -4 "$T/fail.log" | sed 's/^/  /'
+[ $rc != 0 ] && ok "the failing recipe exits $rc" || bad "the failing recipe exited 0"
+grep -q "boom-$MARK" "$T/fail.log" && ok "its last lines are printed" || bad "the build's last lines are missing"
+! zfs list -H "data/fc/golden/acc-fail-$MARK" >/dev/null 2>&1 && ok "no golden was left" || bad "a golden was left"
+LEFT=$(zfs list -H -o name -r data/fc/session/disk | sort | comm -13 "$T/disks.before" -)
+[ -z "$LEFT" ] && ok "its build disk was not left" || bad "build disk left: $LEFT"
+
+rm -rf "$T"
+echo "== $( [ $FAILS = 0 ] && echo ALL PASS || echo "$FAILS FAILED" )"
+exit $(( FAILS > 0 ))
