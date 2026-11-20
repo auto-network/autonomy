@@ -62,7 +62,8 @@ def guest(tmp_path):
         assert proc.poll() is None, "agent exited at start"
         assert time.time() < deadline, "agent did not become ready"
         time.sleep(0.02)
-    yield {"vsock": str(vsock), "transcripts": dirs["transcripts"], "relay_port": relay_port}
+    yield {"vsock": str(vsock), "transcripts": dirs["transcripts"], "relay_port": relay_port,
+           "secrets": dirs["secrets"]}
     proc.terminate()
     proc.wait(5)
     subprocess.run(["tmux", "-S", str(tmp_path / "tmux" / "tmux.sock"), "kill-server"],
@@ -515,3 +516,81 @@ def test_a_read_only_attach_is_read_only_as_today(host):
     attached, typed, resized = asyncio.run(run())
     assert attached["read_only"] is True
     assert typed[0] == 403 and resized[0] == 200
+
+
+# ---- POST /api/session/{s}/secrets (auto-2uxol.1; §10.1, §10.3, P4) ------------
+
+def _guest_pub(links):
+    return links.control(SESSION).events["hello"]["guest_pub"]
+
+
+def _secrets(app, records, caller=HOME):
+    return _call(app, "POST", f"/api/session/{SESSION}/secrets",
+                 json_body={"records": records}, caller=caller)
+
+
+@pytest.mark.skipif(os.geteuid() != 0, reason="the guest mounts its ramfs: needs root")
+def test_a_sealed_record_lands_in_the_guests_ramfs_and_a_destroy_removes_it(host, caplog):
+    """Home's own sealing (microvm_secrets.seal_records) through the host's
+    route to the real guest agent: the file opens in /run/secrets with the
+    uid and mode named; destroy removes it; no body reaches a log."""
+    import logging
+
+    from tools.dashboard import microvm_secrets
+
+    caplog.set_level(logging.DEBUG)
+    app, links, guest = host
+    secret = b'{"claudeAiOauth": "token-xyzzy"}'
+    records = microvm_secrets.seal_records(_guest_pub(links),
+                                           {"claude-credentials.json": secret},
+                                           uid=1234, mode=0o640)
+    status, body = _secrets(app, records)
+    assert (status, body) == (200, {"ok": True, "written": ["claude-credentials.json"],
+                                    "destroyed": []})
+    path = guest["secrets"] / "claude-credentials.json"
+    st = path.stat()
+    assert path.read_bytes() == secret
+    assert (st.st_uid, st.st_mode & 0o777) == (1234, 0o640)
+    status, body = _secrets(app, [{"name": "claude-credentials.json", "destroy": True}])
+    assert (status, body["destroyed"]) == (200, ["claude-credentials.json"])
+    assert not path.exists()
+    logged = "\n".join(r.getMessage() for r in caplog.records)
+    assert records[0]["sealed_b64"] not in logged and "xyzzy" not in logged
+
+
+def test_a_record_sealed_to_another_key_is_refused_guest_key_changed(host, caplog):
+    import logging
+
+    from tools.dashboard import microvm_secrets
+    from tools.network.idkit import sealing
+
+    caplog.set_level(logging.DEBUG)
+    app, _links, guest = host
+    _priv, other_pub = sealing.derive_encapsulation_keypair(os.urandom(32),
+                                                           microvm_secrets.PURPOSE)
+    records = microvm_secrets.seal_records(other_pub, {"k": b"x"}, uid=1000)
+    status, body = _secrets(app, records)
+    assert (status, body["refusal"]) == (409, microvm_secrets.GUEST_KEY_CHANGED)
+    assert not (guest["secrets"] / "k").exists()
+    assert records[0]["sealed_b64"] not in "\n".join(r.getMessage() for r in caplog.records)
+
+
+def test_secrets_are_refused_to_a_caller_that_did_not_create_the_session(host):
+    from tools.dashboard import microvm_secrets
+
+    app, links, guest = host
+    records = microvm_secrets.seal_records(_guest_pub(links), {"k": b"x"}, uid=1000)
+    status, body = _secrets(app, records, caller="c0" * 32)
+    assert (status, body["refusal"]) == (403, session_api.NOT_OWNER)
+    assert not (guest["secrets"] / "k").exists()
+    status, body = _call(app, "POST", "/api/session/auto-other/secrets",
+                         json_body={"records": records})
+    assert (status, body["refusal"]) == (404, session_api.NO_SUCH_SESSION)
+
+
+@pytest.mark.parametrize("payload", [{}, {"records": []}, {"records": [{"sealed_b64": "x"}]},
+                                     {"records": "x"}])
+def test_a_malformed_secrets_body_is_bad_request(host, payload):
+    app, _links, _guest = host
+    status, body = _call(app, "POST", f"/api/session/{SESSION}/secrets", json_body=payload)
+    assert (status, body["refusal"]) == (400, "bad-request")
