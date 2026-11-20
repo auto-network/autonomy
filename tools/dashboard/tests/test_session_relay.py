@@ -258,9 +258,11 @@ def test_a_session_whose_record_names_no_host_persona_accepts_no_org_relay(recor
     assert _op(via="org")["refusal"] == session_relay.WRONG_HOST
 
 
-def test_a_host_caller_is_its_own_kind_and_no_remote_route_admits_it(test_app):
-    """Every @remote route on the dashboard refuses a host caller: none names
-    the host kind (T5, Q6)."""
+def test_a_host_caller_is_its_own_kind_and_only_the_host_ledger_route_admits_it(test_app):
+    """A host caller is its own kind (T5, Q6): exactly one @remote route on
+    the dashboard names it, GET /api/org/host-ledger (auto-jydk0: an
+    organization's ledger events, served to its hosts only), and no other
+    route admits it."""
     from starlette.routing import Mount
 
     def walk(routes):
@@ -274,7 +276,8 @@ def test_a_host_caller_is_its_own_kind_and_no_remote_route_admits_it(test_app):
     rules = [(r.path, remote_api.rule_of(r.endpoint)) for r in walk(test_app.router.routes)]
     rules = [(path, rule) for path, rule in rules if rule is not None]
     assert len(rules) > 20
-    assert [path for path, rule in rules if remote_api.HOST in rule.kinds] == []
+    assert [path for path, rule in rules if remote_api.HOST in rule.kinds] == [
+        "/api/org/host-ledger"]
 
 
 def test_a_long_poll_is_not_cut_off_by_the_remote_api_deadline(monkeypatch):
