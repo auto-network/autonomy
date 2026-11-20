@@ -286,7 +286,12 @@ def test_a_name_that_is_neither_a_machine_nor_a_runner_is_refused(monkeypatch):
 def test_the_org_op_runs_as_the_member_the_hello_proved(monkeypatch):
     from tools.dashboard import member_message_client as mmc
 
+    from tools.dashboard import org_authority
+
     monkeypatch.setattr(mmc, "slug_of", lambda genesis: "alpha" if genesis == "g" else None)
+    hosts = set()
+    monkeypatch.setattr(org_authority, "is_host",
+                        lambda org, persona, at_head=None: (org, persona) in hosts)
     _sessions(monkeypatch, {"auto-theirs": {"org": "alpha", "owner_persona": OTHER}})
     op = remote_api.org_op(APP)
     proved = {"org": "g", "persona_pub": PERSONA, "peer_machine_pub": MACHINE}
@@ -301,6 +306,18 @@ def test_the_org_op_runs_as_the_member_the_hello_proved(monkeypatch):
     reply = asyncio.run(run({**payload, "method": "GET", "path": "/api/limits"}, proved))
     assert reply["refusal"] == remote_api.SCOPE_REFUSED
     assert asyncio.run(run(payload, {**proved, "org": "unknown"}))["refusal"] == "unknown-organization"
+    # The same persona holding the host role is a host caller (auto-yhsbs.5):
+    # refused by the route a member reaches, since no route names the host kind.
+    hosts.add(("alpha", PERSONA))
+    reply = asyncio.run(run(payload, proved))
+    assert reply["refusal"] == remote_api.SCOPE_REFUSED
+    assert "host caller" in reply["detail"]
+    # "Is a host" comes from the ledger: unreadable, the call is refused.
+    def unreadable(org, persona, at_head=None):
+        raise OSError("no ledger")
+
+    monkeypatch.setattr(org_authority, "is_host", unreadable)
+    assert asyncio.run(run(payload, proved))["refusal"] == "ledger-unreadable"
 
 
 def _sessions(monkeypatch, rows):  # noqa: F811 -- same helper, visible above

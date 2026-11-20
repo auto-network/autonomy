@@ -51,9 +51,6 @@ WRONG_HOST = "relay-wrong-host"
 #: The session belongs to no organization this dashboard knows: a relayed
 #: session is never a local (org-less) caller, so it is refused.
 NO_ORG = "relay-session-org-unknown"
-#: A relay over a channel that does not carry one in milestone 1
-#: (member-message/1, another member's dashboard).
-SCOPE_REFUSED = "relay-scope-refused"
 
 @dataclass(frozen=True)
 class RelayedSession:
@@ -135,6 +132,52 @@ async def dispatch(app, payload: dict, relayed: RelayedSession, request_body=Non
         remote_api._discard(request_body)
         return refused
     return reply
+
+
+def accept_from_host(envelope, caller) -> tuple[RelayedSession | None, tuple[str, str] | None]:
+    """The relayed session an ``api`` op envelope names, as forwarded in an
+    organization's scope by *caller* (``remote_api.RemoteCaller``): accepted
+    only from a host caller that IS the session's host -- its serving key
+    and its persona as the record names them, in the session's organization
+    (auto-yhsbs.5, decision note d8214670-eb6 Q10)."""
+    from tools.dashboard import remote_api, session_presence
+    from tools.dashboard.dao import dashboard_db
+
+    grant_id = envelope.get("grant_id") if isinstance(envelope, dict) else None
+    if not isinstance(grant_id, str) or not grant_id:
+        return None, (MALFORMED, f"{ENVELOPE_FIELD} must be {{grant_id}}")
+    if caller.kind != remote_api.HOST:
+        return None, (WRONG_HOST, "a relayed session call is accepted only from its host")
+    row = dashboard_db.get_session_by_grant(grant_id)
+    if row is None:
+        return None, (GRANT_UNKNOWN, "no session here holds that grant")
+    if _live_ended(row):
+        return None, (SESSION_ENDED, f"{row.get('tmux_name')} has ended")
+    org = session_presence.session_org(row)
+    if not org:
+        return None, (NO_ORG, f"{row.get('tmux_name')} belongs to no known organization")
+    if (not row.get("host_machine_pub") or row.get("host_machine_pub") != caller.machine_pub
+            or not row.get("host_persona_pub") or row.get("host_persona_pub") != caller.persona
+            or org != caller.org):
+        return None, (WRONG_HOST, "the grant names another host")
+    return RelayedSession(session=row["tmux_name"], org=org, grant_id=grant_id,
+                          host_machine_pub=caller.machine_pub), None
+
+
+async def relay_org_op(app, body: dict, caller, request_body=None):
+    """The member-message ``api`` op for an envelope carrying
+    ``relayed_session``, from the organization *caller* the hello proved."""
+    from tools.dashboard import member_message_client as mmc
+    from tools.dashboard import remote_api
+
+    relayed, refusal = await asyncio.to_thread(accept_from_host, body.get(ENVELOPE_FIELD),
+                                               caller)
+    if refusal is not None:
+        remote_api._discard(request_body)
+        logger.info("session relay refused from %s in %s: %s (%s)", caller.machine_pub[:12],
+                    caller.org, *refusal)
+        return mmc.refusal(*refusal)
+    return await dispatch(app, body, relayed, request_body)
 
 
 async def relay_op(app, body: dict, peer: str, request_body=None):

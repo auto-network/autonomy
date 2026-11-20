@@ -575,8 +575,11 @@ def init_db(db_path: Path | None = None) -> None:
     # backend is 'container' or 'microvm' (NULL reads as container); a
     # microvm session's runtime routes go to host_machine_pub, its record
     # routes stay here. host is that machine's display name. grant_id names
-    # the launch grant (§10.4); relayed calls carry it (D3).
-    for column in ("backend", "host", "host_machine_pub", "grant_id"):
+    # the launch grant (§10.4); relayed calls carry it (D3). host_persona_pub
+    # is the host's persona in the session's organization: with
+    # host_machine_pub (its serving key there) it names the one host a
+    # relayed call is accepted from (auto-yhsbs.5).
+    for column in ("backend", "host", "host_machine_pub", "grant_id", "host_persona_pub"):
         try:
             _conn.execute(f"SELECT {column} FROM tmux_sessions LIMIT 0")
         except sqlite3.OperationalError:
@@ -588,14 +591,16 @@ def init_db(db_path: Path | None = None) -> None:
 #: The two backends a session runs on (§10.1). NULL in the column is CONTAINER.
 BACKEND_CONTAINER, BACKEND_MICROVM = "container", "microvm"
 BACKENDS = (BACKEND_CONTAINER, BACKEND_MICROVM)
-_PLACEMENT = ("backend", "host", "host_machine_pub", "grant_id")
+_PLACEMENT = ("backend", "host", "host_machine_pub", "grant_id", "host_persona_pub")
 
 
 def set_session_placement(
     tmux_name: str, *, backend: str, host: str | None = None,
     host_machine_pub: str | None = None, grant_id: str | None = None,
+    host_persona_pub: str | None = None,
 ) -> None:
-    """Record which backend runs *tmux_name*, on which host, under which grant."""
+    """Record which backend runs *tmux_name*, on which host (its serving key
+    and, in the session's organization, its persona), under which grant."""
     if backend not in BACKENDS:
         raise ValueError(f"backend must be one of {BACKENDS}, not {backend!r}")
     if backend == BACKEND_MICROVM and not host_machine_pub:
@@ -603,18 +608,18 @@ def set_session_placement(
     conn = get_conn()
     conn.execute(
         "UPDATE tmux_sessions SET backend = ?, host = ?, host_machine_pub = ?, "
-        "grant_id = ? WHERE tmux_name = ?",
-        (backend, host, host_machine_pub, grant_id, tmux_name),
+        "grant_id = ?, host_persona_pub = ? WHERE tmux_name = ?",
+        (backend, host, host_machine_pub, grant_id, host_persona_pub, tmux_name),
     )
     conn.commit()
 
 
 def get_session_placement(tmux_name: str) -> dict | None:
-    """``{backend, host, host_machine_pub, grant_id}`` for *tmux_name*, or
+    """``{backend, host, host_machine_pub, grant_id, host_persona_pub}`` for *tmux_name*, or
     None when there is no such session. A row that never recorded a backend
     reads as a container."""
     row = get_conn().execute(
-        "SELECT backend, host, host_machine_pub, grant_id FROM tmux_sessions "
+        "SELECT backend, host, host_machine_pub, grant_id, host_persona_pub FROM tmux_sessions "
         "WHERE tmux_name = ?", (tmux_name,),
     ).fetchone()
     if row is None:
@@ -649,15 +654,16 @@ def live_microvm_sessions(host_machine_pub: str) -> list[str]:
 
 def get_session_by_grant(grant_id: str) -> dict | None:
     """The session launched under *grant_id*, whatever its state:
-    ``{tmux_name, state, backend, host_machine_pub, grant_id, project}``,
-    or None. Relayed calls name only the grant (§10.5, D3)."""
+    ``{tmux_name, state, backend, host_machine_pub, host_persona_pub,
+    grant_id, project}``, or None. Relayed calls name only the grant (§10.5,
+    D3); the host's serving key and persona say who may relay them."""
     if not grant_id:
         return None
     row = get_conn().execute(
-        "SELECT tmux_name, state, backend, host_machine_pub, grant_id, project "
-        "FROM tmux_sessions WHERE grant_id = ?", (grant_id,),
+        "SELECT tmux_name, state, backend, host_machine_pub, host_persona_pub, grant_id, "
+        "project FROM tmux_sessions WHERE grant_id = ?", (grant_id,),
     ).fetchone()
-    return dict(zip(("tmux_name", "state", "backend", "host_machine_pub",
+    return dict(zip(("tmux_name", "state", "backend", "host_machine_pub", "host_persona_pub",
                      "grant_id", "project"), tuple(row))) if row else None
 
 

@@ -46,6 +46,10 @@ SCOPE_KEY = "autonomy.remote_caller"
 TARGET_HEADER = "x-autonomy-machine"
 TARGET_PARAM = "_machine"
 FLEET, ORG = "fleet", "org"
+#: A host admitted to an organization (it holds the host role there:
+#: org_authority.is_host). Its own kind of caller: every route refuses it
+#: unless the route names it (auto-yhsbs.5, decision note d8214670-eb6 T5).
+HOST = "host"
 #: Request headers that cross; everything else stays on the caller.
 REQUEST_HEADERS = ("content-type", "accept", "range")
 #: Response headers that come back.
@@ -478,8 +482,8 @@ def remote(*kinds: str, session_field: str | None = None,
            org_bound_forward: bool = True, org_scoped: bool = False, forward_guard=None,
            max_body: int | None = MAX_BODY_BYTES, runtime: bool = False,
            runtime_forward=None, self_authorizing: bool = False):
-    if not kinds or any(k not in (FLEET, ORG) for k in kinds):
-        raise ValueError("remote() takes 'fleet' and/or 'org'")
+    if not kinds or any(k not in (FLEET, ORG, HOST) for k in kinds):
+        raise ValueError("remote() takes 'fleet', 'org' and/or 'host'")
     if check_is_owner and not session_field:
         raise ValueError("check_is_owner needs session_field")
     if org_scoped and ORG not in kinds:
@@ -939,20 +943,28 @@ def org_op(app):
     from tools.dashboard import member_message_client as mmc
 
     async def op(body: dict, proved: dict, request_body=None) -> dict:
-        from tools.dashboard import session_relay
+        from tools.dashboard import org_authority, session_relay
 
-        if isinstance(body, dict) and session_relay.ENVELOPE_FIELD in body:
-            # Another member's host relaying a VM session is a later
-            # milestone; until then it is refused, never run as a member call.
-            _discard(request_body)
-            return mmc.refusal(session_relay.SCOPE_REFUSED,
-                               "a relayed session call is accepted only from a fleet host")
         slug = await asyncio.to_thread(mmc.slug_of, proved["org"])
         if slug is None:
+            _discard(request_body)
             return mmc.refusal("unknown-organization", "no local store for that organization")
-        return await dispatch(app, body, RemoteCaller(
-            ORG, machine_pub=proved["peer_machine_pub"],
-            persona=proved["persona_pub"], org=slug), request_body)
+        # A host is its own kind of caller, read from the fold at each call
+        # (T8): never an ordinary member on this dashboard.
+        try:
+            host = await asyncio.to_thread(org_authority.is_host, slug, proved["persona_pub"])
+        except Exception:
+            logger.warning("remote api: the ledger of %s could not be read", slug,
+                           exc_info=True)
+            _discard(request_body)
+            return mmc.refusal("ledger-unreadable", f"the ledger of {slug} could not be read")
+        caller = RemoteCaller(HOST if host else ORG, machine_pub=proved["peer_machine_pub"],
+                              persona=proved["persona_pub"], org=slug)
+        if isinstance(body, dict) and session_relay.ENVELOPE_FIELD in body:
+            # A hosted session's own call, relayed by the host the session's
+            # record names, in its organization's scope.
+            return await session_relay.relay_org_op(app, body, caller, request_body)
+        return await dispatch(app, body, caller, request_body)
 
     return op
 

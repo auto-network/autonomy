@@ -25,6 +25,8 @@ from tools.dashboard import api_auth, remote_api, session_relay
 
 HOST = "a3" * 32          # the host the grant names (SJC-3)
 OTHER_HOST = "a4" * 32    # another of the operator's fleet machines
+HOST_PERSONA = "c1" * 32  # the host's persona in the session's organization
+OTHER_PERSONA = "c2" * 32
 GRANT = "11111111-2222-4333-8444-555555555555"
 SESSION = "auto-1106-200000"
 
@@ -32,7 +34,8 @@ SESSION = "auto-1106-200000"
 def _rows():
     return {
         GRANT: {"tmux_name": SESSION, "state": "ACTIVE", "backend": "microvm",
-                "host_machine_pub": HOST, "grant_id": GRANT, "org": "autonomy"},
+                "host_machine_pub": HOST, "grant_id": GRANT, "org": "autonomy",
+                "host_persona_pub": HOST_PERSONA},
         "ended-grant": {"tmux_name": "auto-ended", "state": "ENDED", "backend": "microvm",
                         "host_machine_pub": HOST, "grant_id": "ended-grant", "org": "autonomy"},
         "failed-grant": {"tmux_name": "auto-failed", "state": "FAILED", "backend": "microvm",
@@ -55,6 +58,15 @@ def records(monkeypatch):
     monkeypatch.setattr(dashboard_db, "get_session_by_grant",
                         lambda grant_id: rows.get(grant_id))
     monkeypatch.setattr(session_presence, "session_org", lambda row: row.get("org"))
+    # The organization scope: its store, and the fold's host role holders.
+    from tools.dashboard import member_message_client as mmc
+    from tools.dashboard import org_authority
+
+    monkeypatch.setattr(mmc, "slug_of", lambda genesis: {"genesis": "autonomy",
+                                                          "other-genesis": "other"}.get(genesis))
+    hosts = {("autonomy", HOST_PERSONA), ("autonomy", OTHER_PERSONA), ("other", HOST_PERSONA)}
+    monkeypatch.setattr(org_authority, "is_host", lambda org, persona, at_head=None:
+                        (org, persona) in hosts)
     # A token store that knows one real bearer, so a forged one is visibly
     # not what decided the identity.
     tokens = {}
@@ -120,7 +132,8 @@ async def _collect(reply):
 
 
 def _op(*, peer=HOST, grant=GRANT, method="GET", path="/api/whoami", headers=None,
-        body=b"", query="", via="fleet", envelope=None):
+        body=b"", query="", via="fleet", envelope=None, persona=HOST_PERSONA,
+        genesis="genesis"):
     from tools.network.relaykit.message_session import body_chunks
 
     app = _app()
@@ -133,7 +146,7 @@ def _op(*, peer=HOST, grant=GRANT, method="GET", path="/api/whoami", headers=Non
             reply = await remote_api.fleet_op(app)(payload, peer, chunks)
         else:
             reply = await remote_api.org_op(app)(payload, {
-                "org": "genesis", "peer_machine_pub": peer, "persona_pub": "c1" * 32}, chunks)
+                "org": genesis, "peer_machine_pub": peer, "persona_pub": persona}, chunks)
         return await _collect(reply)
 
     return asyncio.run(run())
@@ -215,9 +228,49 @@ def test_a_non_api_path_is_refused():
     assert _op(path="/session/x")["refusal"] == session_relay.MALFORMED
 
 
-def test_a_relay_over_member_message_is_refused_not_run_as_a_member():
-    reply = _op(via="org")
-    assert (reply["ok"], reply["refusal"]) == (False, session_relay.SCOPE_REFUSED)
+# ── in the organization's scope (auto-yhsbs.5, decision note d8214670-eb6) ──
+
+
+def test_a_relayed_call_from_the_grants_host_in_its_organization_runs_as_the_session():
+    status, seen = _ok(_op(via="org"))
+    assert status == 200
+    assert seen["identity"] == [SESSION, "autonomy"]
+
+
+@pytest.mark.parametrize("why, kw", [
+    ("another host of the organization", {"persona": OTHER_PERSONA}),
+    ("the host's persona from another serving key", {"peer": OTHER_HOST}),
+    ("a member that is not a host", {"persona": "d1" * 32}),
+    ("the same host in another organization", {"genesis": "other-genesis"}),
+])
+def test_a_relayed_call_from_anyone_but_the_grants_host_is_refused(why, kw):
+    reply = _op(via="org", **kw)
+    assert (reply["ok"], reply["refusal"]) == (False, session_relay.WRONG_HOST), why
+
+
+def test_a_session_whose_record_names_no_host_persona_accepts_no_org_relay(records):
+    rows, _tokens = records
+    rows[GRANT] = {**rows[GRANT], "host_persona_pub": None}
+    assert _op(via="org")["refusal"] == session_relay.WRONG_HOST
+
+
+def test_a_host_caller_is_its_own_kind_and_no_remote_route_admits_it(test_app):
+    """Every @remote route on the dashboard refuses a host caller: none names
+    the host kind (T5, Q6)."""
+    from starlette.routing import Mount
+
+    def walk(routes):
+        for route in routes:
+            inner = getattr(route, "routes", None)
+            if isinstance(route, Mount) and inner is not None:
+                yield from walk(inner)
+            elif getattr(route, "endpoint", None) is not None:
+                yield route
+
+    rules = [(r.path, remote_api.rule_of(r.endpoint)) for r in walk(test_app.router.routes)]
+    rules = [(path, rule) for path, rule in rules if rule is not None]
+    assert len(rules) > 20
+    assert [path for path, rule in rules if remote_api.HOST in rule.kinds] == []
 
 
 def test_a_long_poll_is_not_cut_off_by_the_remote_api_deadline(monkeypatch):

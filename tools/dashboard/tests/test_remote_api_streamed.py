@@ -357,6 +357,11 @@ def test_a_large_body_and_an_sse_stream_arrive_streamed_in_the_org_scope(monkeyp
 
 async def _org(root, port, monkeypatch, relay):
     _register(port, root)
+    # Neither member is a host: org_op reads that from the fold at each call
+    # (T8), and this organization has no ledger here.
+    from tools.dashboard import org_authority
+
+    monkeypatch.setattr(org_authority, "is_host", lambda org, persona, at_head=None: False)
     alice, bob = KeyPair.generate(), KeyPair.generate()
     members = [alice.public_hex, bob.public_hex]
     node_a, node_b = Node(alice, members), Node(bob, members)
