@@ -40,6 +40,10 @@ logger = logging.getLogger(__name__)
 
 #: How often the certificates are checked for renewal after start.
 RENEW_CHECK_S = 24 * 3600
+#: The whole ledger pull's time: inside the relay's re-prove budget
+#: (registry/relay.py MEMBERSHIP_REPROVE_DEADLINE_S, 5 s: a tunnel that has
+#: not re-proven by then is closed), leaving a second for the re-prove itself.
+PULL_BUDGET_S = 4.0
 #: How often a connector's last disconnect is read for the relay's refusal.
 REFUSAL_CHECK_S = 5.0
 #: The relay's own words for a serving key outside the organization's
@@ -101,46 +105,36 @@ class LedgerPullRefused(Exception):
     """A pulled ledger failed the join's verification; nothing was stored."""
 
 
-def append_verified(source: LedgerSource, genesis_id: str, persona_pub: str, wires) -> int:
-    """Add the events in *wires* this host lacks to its ledger, verified as the
-    join verifies its bootstrap (ledger/install.verify_bootstrap): each parsed
-    from its canonical wire, no genesis but the pinned one, every event
-    admitted by the ledger's own checks (signature, parents present, HLC
-    causality) in an isolated store first, and the result still admitting
-    this host's persona with the host role only. Then appended to the real
-    store; returns how many. Raises :class:`LedgerPullRefused` (nothing is
-    stored) otherwise."""
-    from tools.network.ledger import LedgerError, LedgerStore
-    from tools.network.ledger.events import Event
-    from tools.network.ledger.membership_commitment import member_pubs
+def append_verified(source: LedgerSource, record: dict, persona_pub: str, wires) -> int:
+    """Add the events in *wires* (the organization's whole ledger, as a
+    member's dashboard serves it) that this host lacks to its ledger,
+    verified by the join's own verifier (ledger/install.verify_bootstrap)
+    against the facts this host's join pinned in *record* (org.json: the
+    organization's uuid, genesis id, root key and registry url), and then
+    the join's host-only role check (join.bootstrap). Returns how many were
+    appended; raises :class:`LedgerPullRefused` (nothing is stored)."""
+    from tools.fleet.hostsvc import join
+    from tools.network.ledger import LedgerError
+    from tools.network.ledger.install import verify_bootstrap
 
     try:
-        events = [Event.from_json(wire.encode("utf-8")) for wire in wires]
-    except Exception as exc:
-        raise LedgerPullRefused(f"an event does not parse: {type(exc).__name__}") from None
+        verified = verify_bootstrap(
+            list(wires), org_uuid=record["org"], genesis_id=record["genesis_id"],
+            persona_pub=persona_pub,
+            binding={"org_uuid": record["org"], "root_pub": record["root_pub"],
+                     "registry_url": record["registry_url"]})
+    except (LedgerError, ValueError, TypeError, KeyError) as exc:
+        raise LedgerPullRefused(f"the pulled ledger does not verify: {exc}") from None
+    member = verified.state.members.get(persona_pub)
+    if member is None or set(member.roles) != {join.HOST_ROLE}:
+        raise LedgerPullRefused("the pulled ledger gives this host another role")
     store = source.open_ledger()
     try:
-        held = list(store.events())
-        known = {event.event_id for event in held}
-        new = [event for event in events if event.event_id not in known]
-        if any(event.type == "genesis" for event in new):
-            raise LedgerPullRefused("the pulled events carry a genesis other than this ledger's")
-        if not new:
-            return 0
-        if store.ledger.genesis_id != genesis_id:
-            raise LedgerPullRefused("this host's ledger is not the organization's")
-        try:
-            with LedgerStore() as candidate:
-                candidate.append_bundle(held + new)
-                state = candidate.fold(now=int(time.time() * 1000))
-        except (LedgerError, ValueError, KeyError) as exc:
-            raise LedgerPullRefused(f"the pulled events do not verify: {exc}") from None
-        member = state.members.get(persona_pub)
-        if persona_pub not in member_pubs(state) or member is None \
-                or set(member.roles) != {"host"}:
-            raise LedgerPullRefused("the pulled ledger does not admit this host as a host")
-        store.append_bundle(new)
-        store.refresh_projections(now=max(event.hlc.ts for event in new))
+        known = {event.event_id for event in store.events()}
+        new = [event for event in verified.events if event.event_id not in known]
+        if new:
+            store.append_bundle(new)
+            store.refresh_projections(now=max(event.hlc.ts for event in new))
         return len(new)
     finally:
         store.close()
@@ -299,14 +293,17 @@ class HostOrgServing:
         """Fetch the organization's ledger from a live member's dashboard over
         the member channel (its ``GET /api/org/host-ledger``, served to hosts
         only) and append what this host lacks, verified
-        (:func:`append_verified`). The member is one the relay lists live for
-        this organization with member-message/1, a current member in this
-        host's own fold that is not a host. Returns how many events were
-        added; raises when no member could serve a ledger that verifies."""
+        (:func:`append_verified`). The member is the first slot the relay
+        lists live for this organization with member-message/1 that is a
+        current member in this host's own fold and not a host. One peer, no
+        retry on another: a failure, verification above all, propagates.
+        The whole pull fits the relay's re-prove budget
+        (:data:`PULL_BUDGET_S`). Returns how many events were added."""
         from tools.dashboard import org_authority
         from tools.network.fleet_relay_carrier import list_org_slots
         from tools.network.ledger.membership_commitment import member_pubs
 
+        deadline = time.monotonic() + PULL_BUDGET_S
         persona_pub = str(org.fleet_sync.subject.id)
         store = org.source.open_ledger()
         try:
@@ -315,34 +312,33 @@ class HostOrgServing:
             store.close()
         members = set(member_pubs(state))
         hosts = {view.current_key for view in org_authority.hosts_of(state)}
-        slots = await list_org_slots(org.connector)
-        last = None
-        for slot in slots:
-            peer = slot.get("persona_pub")
-            if (peer == persona_pub or peer not in members or peer in hosts
-                    or "member-message/1" not in (slot.get("caps") or ())):
-                continue
-            try:
-                wires = await self._ledger_wires(org, peer, slot.get("machine"))
-                added = await asyncio.to_thread(
-                    append_verified, org.source, org.genesis_id, persona_pub, wires)
-            except Exception as exc:
-                last = exc
-                logger.warning("hostsvc: ledger pull from %s… failed org=%s: %s: %s",
-                               str(peer)[:12], org.record["org"], type(exc).__name__, exc)
-                continue
-            logger.info("hostsvc: ledger pulled org=%s: %d event(s) added from %s…",
-                        org.record["org"], added, str(peer)[:12])
-            return added
-        raise LookupError(f"no member could serve this organization's ledger: {last}")
+        slots = await list_org_slots(org.connector, timeout=PULL_BUDGET_S)
+        peer = next((slot for slot in slots
+                     if slot.get("persona_pub") != persona_pub
+                     and slot.get("persona_pub") in members
+                     and slot.get("persona_pub") not in hosts
+                     and "member-message/1" in (slot.get("caps") or ())), None)
+        if peer is None:
+            raise LookupError("no member dashboard of this organization is live on the relay")
+        wires = await self._ledger_wires(org, peer["persona_pub"], peer.get("machine"), deadline)
+        added = await asyncio.to_thread(append_verified, org.source, org.record, persona_pub, wires)
+        logger.info("hostsvc: ledger pulled org=%s: %d event(s) added from %s…",
+                    org.record["org"], added, str(peer["persona_pub"])[:12])
+        return added
 
-    async def _ledger_wires(self, org: ServedOrg, persona_pub: str, machine_pub: str) -> list:
+    async def _ledger_wires(self, org: ServedOrg, persona_pub: str, machine_pub: str,
+                            deadline: float) -> list:
+        """Every page of the member's ledger, as the join's bootstrap pages
+        it: a page that says ``more`` but carries no events is refused."""
         wires: list = []
         while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("the ledger pull overran the re-prove budget")
             record, rest = await self.request(
                 org.genesis_id, machine_pub=machine_pub, persona_pub=persona_pub, op="api",
                 body={"method": "GET", "path": "/api/org/host-ledger",
-                      "query": f"after={len(wires)}", "headers": {}}, timeout=30.0)
+                      "query": f"after={len(wires)}", "headers": {}}, timeout=remaining)
             body = b""
             if rest is not None:
                 async for chunk, _end in rest:
@@ -353,8 +349,10 @@ class HostOrgServing:
             page = json.loads(body)
             if not isinstance(page.get("events"), list):
                 raise ValueError("the member's answer carries no events")
+            if page.get("more") and not page["events"]:
+                raise ValueError("the member served an empty page that says there is more")
             wires += page["events"]
-            if not page.get("more") or not page["events"]:
+            if not page.get("more"):
                 return wires
 
     def is_member(self, genesis_id: str, persona_pub: str) -> bool:
@@ -439,6 +437,12 @@ class HostOrgServing:
                         (lambda: org_member_channel.members_at(org.source, state))
                         if org_member_channel.is_head(head) else None))
                 org.proof_seq = state["seq"]
+                # Adopt the record proved at, so this host's org hello admits
+                # members proving under it (fleet_org_channel _match_retained);
+                # offer() keeps it only if this host's fold at its head agrees.
+                await asyncio.to_thread(org.source.offer, {
+                    "seq": state["seq"], "members_root": state["members_root"],
+                    "ledger_head": head})
                 return proof
             except Exception as exc:
                 if hello and org.refused is not None:

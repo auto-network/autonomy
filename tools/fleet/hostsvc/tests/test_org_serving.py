@@ -80,6 +80,7 @@ def _organization(tmp_path, *, admitted_after_checkpoint=False, second_host=Fals
             mine = who.for_org(genesis)
             _install(tmp_path / name / "orgs", org.sim, {
                 "org": registry.org, "genesis_id": genesis, "registry_url": registry.http,
+                "root_pub": org.sim.root.public_hex,
                 "persona_pub": mine.persona_pub, "serving_pub": mine.serving_pub,
                 "machine_id": mine.machine_id, "checkpoint": checkpoint})
         if second_host:
@@ -543,47 +544,70 @@ def test_both_hosts_prove_at_the_new_checkpoint_after_a_member_is_admitted_witho
                     [h.served[genesis].proof_seq for h in hosts],
                     [r.getMessage() for r in caplog.records][-6:])
                 await asyncio.sleep(0.05)
+            # Home adopts the new checkpoint (as a dashboard does at its
+            # sign-on) and calls each host proving under it: a host's org hello
+            # must hold the record it proved at (LedgerSource.offer).
+            assert home.served[genesis].source.offer(registry.membership_state())
+            statuses = []
+            for who in (host_id, host2_id):
+                reply = await session_control.request(
+                    home.served[genesis].connector, home.runtime,
+                    machine_pub=who.serving(genesis).public_hex, op="api",
+                    body={"method": "GET", "path": "/api/machine/status", "query": "",
+                          "headers": {}},
+                    scope=member_message.OrgScope(genesis),
+                    persona_pub=who.persona(genesis).public_hex, timeout=15)
+                record = reply.record if isinstance(reply, session_control.StreamedReply) else reply
+                if isinstance(reply, session_control.StreamedReply):
+                    async for _chunk, _end in reply.rest:
+                        pass
+                statuses.append((record.get("result") or {}).get("status") or record.get("refusal"))
             return [late_claim_held(h) for h in hosts], [
-                h.served[genesis].connector.connected.is_set() for h in hosts]
+                h.served[genesis].connector.connected.is_set() for h in hosts], statuses
         finally:
             for serving in (*hosts, home):
                 await serving.stop()
 
     late = identity.ensure(str(tmp_path / "late" / "identity")).persona(genesis)
-    held, connected = asyncio.run(scenario())
+    held, connected, statuses = asyncio.run(scenario())
     assert held == [True, True] and connected == [True, True]
+    assert statuses == [200, 200], statuses
     assert len([r for r in caplog.records if "ledger pulled" in r.getMessage()]) == 2
 
 
 def test_a_pulled_ledger_that_does_not_verify_is_refused_and_nothing_is_stored(organization):
-    """auto-jydk0, the join's verification on the pull: an event whose bytes
-    were altered in transit is refused before anything reaches the host's
-    ledger; the untouched events are appended."""
+    """auto-jydk0, the join's verification on the pull (install.verify_bootstrap
+    against the facts the join pinned in org.json): a ledger with one event
+    altered in transit is refused before anything reaches the host's ledger;
+    the untouched ledger is appended."""
     from tools.network.ledger import LedgerStore
 
     _registry, genesis, _home_id, host_id, tmp_path = organization
-    path = join.ledger_path(genesis, str(tmp_path / "host" / "orgs"))
-    source = org_serving.LedgerSource(genesis, path)
-    with LedgerStore(path) as store:
+    orgs = str(tmp_path / "host" / "orgs")
+    record = join.joined(orgs)[0]
+    with LedgerStore(join.ledger_path(genesis, orgs)) as store:
         events = list(store.events())
     persona = host_id.persona(genesis).public_hex
-    held = [e for e in events if e.type != "member.claim" or e.payload.get("persona_pub") != persona]
-    mine = [e for e in events if e not in held]
-    # The host's own claim, dropped from a fresh copy, then pulled back.
+    mine = [e for e in events if e.type == "member.claim" and e.payload.get("persona_pub") == persona]
+    held = [e for e in events if e not in mine]
+    # A copy of the host's ledger without its own claim, which the pull returns.
     fresh = tmp_path / "fresh.db"
     with LedgerStore(str(fresh)) as store:
         store.append_bundle(held)
     pulled = org_serving.LedgerSource(genesis, str(fresh))
-    wire = mine[0].to_json().decode("utf-8")
-    tampered = wire.replace('"host"', '"hosT"', 1) if '"host"' in wire else wire[:-2] + ' }'
+    wires = [e.to_json().decode("utf-8") for e in events]
+    claim = mine[0].to_json().decode("utf-8")
+    tampered = [w if w != claim else w.replace('"profile":{', '"profile":{"x":1,', 1)
+                for w in wires]
+    assert tampered != wires
 
     try:
-        org_serving.append_verified(pulled, genesis, persona, [tampered])
+        org_serving.append_verified(pulled, record, persona, tampered)
         raise AssertionError("a tampered event was accepted")
     except org_serving.LedgerPullRefused:
         pass
     with LedgerStore(str(fresh)) as store:
         assert {e.event_id for e in store.events()} == {e.event_id for e in held}
 
-    assert org_serving.append_verified(pulled, genesis, persona, [wire]) == 1
-    assert source.holds(mine[0].event_id) and pulled.holds(mine[0].event_id)
+    assert org_serving.append_verified(pulled, record, persona, wires) == 1
+    assert pulled.holds(mine[0].event_id)
