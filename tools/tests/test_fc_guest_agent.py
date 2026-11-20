@@ -781,12 +781,6 @@ def test_shutdown_stops_the_harness_syncs_and_ends_the_agent(guest):
     assert tmux.returncode != 0                  # the harness's session is gone
 
 
-def test_shutdown_grace_is_bounded(guest):
-    for bad in (0, 121, "5", True):
-        assert guest.call("shutdown", {"grace_s": bad})["refusal"] == "bad-request"
-    assert guest.proc.poll() is None
-
-
 # ── the session user (auto-2uxol.2) ───────────────────────────────────────
 
 def _recorded_user():

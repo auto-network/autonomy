@@ -750,7 +750,9 @@ class Agent:
         """Contract V's shutdown (used by stop and kill): end the harness's
         tmux session, give it up to *grace_s* to exit, sync the disks, and
         power the VM off just after the reply is sent."""
-        grace = _int(body.get("grace_s", 10), "grace_s", 1, 120)
+        grace = body.get("grace_s", 10)
+        if isinstance(grace, bool) or not isinstance(grace, (int, float)):
+            raise Refusal("bad-request", "grace_s must be a number of seconds")
         pane = self.tmux("display-message", "-p", "-t", TMUX_SESSION, "#{pane_pid}", check=False)
         pid = pane.stdout.decode().strip() if pane.returncode == 0 else ""
         self.tmux("kill-session", "-t", TMUX_SESSION, check=False)

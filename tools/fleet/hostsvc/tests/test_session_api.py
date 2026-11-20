@@ -244,11 +244,15 @@ class FakeGuests:
     """GuestLinks as kill uses it: the guest answers shutdown (and its VM
     ends) unless told otherwise."""
 
-    def __init__(self, life, answers=True, vm_ends=True):
+    def __init__(self, life, answers=True, vm_ends=True, answer_after=None):
         self.life, self.answers, self.vm_ends = life, answers, vm_ends
+        self.answer_after = answer_after      # (seconds, advance) the answer takes on the fake clock
 
     def request(self, session, op, body, timeout=10):
         self.life.log.append(f"{op} grace_s={body.get('grace_s')}")
+        if self.answer_after:
+            seconds, advance = self.answer_after
+            advance(seconds)
         if not self.answers:
             raise guest_link.GuestRefused(guest_link.GUEST_TIMEOUT, f"{op} not answered")
         if self.vm_ends:
@@ -286,6 +290,16 @@ def test_kill_forces_the_stop_when_the_vm_outlives_the_grace_period(timed):
     status, _ = service.kill(SESSION, guests=FakeGuests(life, vm_ends=False))
     assert status == 200 and life.log[-1] == "stop"
     assert now[0] - 1000.0 >= session_api.SHUTDOWN_GRACE_S
+
+
+def test_one_deadline_covers_the_guest_answer_and_the_vm_exit(timed):
+    service, life, now = timed
+    slow = FakeGuests(life, vm_ends=False,
+                      answer_after=(8.0, lambda sec: now.__setitem__(0, now[0] + sec)))
+    status, _ = service.kill(SESSION, slow)
+    assert status == 200 and life.log[-1] == "stop"
+    # The forced stop comes SHUTDOWN_GRACE_S after the request, not 8 s plus a fresh period.
+    assert session_api.SHUTDOWN_GRACE_S <= now[0] - 1000.0 < session_api.SHUTDOWN_GRACE_S + 1
 
 
 def test_kill_of_a_vm_that_is_not_running_does_not_ask_the_guest(timed):

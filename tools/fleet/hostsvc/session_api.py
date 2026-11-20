@@ -63,8 +63,9 @@ logger = logging.getLogger(__name__)
 STATE_DIR = "/var/lib/autonomy-hostsvc/sessions"
 #: How long a repeated operation id returns its first answer (§3.1).
 OP_TTL_S = 24 * 3600
-#: How long kill waits for the guest's shutdown (harness stopped, disks
-#: synced, VM off) before the forced stop.
+#: The one deadline for kill's guest shutdown, the guest's answer and the
+#: VM's exit together (harness stopped, disks synced, VM off), before the
+#: forced stop.
 SHUTDOWN_GRACE_S = 10
 
 BAD_REQUEST = "create-malformed"
@@ -368,17 +369,18 @@ class SessionService:
         return 200, answer
 
     def _shutdown_guest(self, name: str, guests) -> bool:
-        """Ask the guest to shut down and wait for its VM to end; False when
-        it did not answer or did not end within SHUTDOWN_GRACE_S."""
+        """Ask the guest to shut down and wait for its VM to end, all within
+        one deadline, SHUTDOWN_GRACE_S from now; False when the guest did not
+        answer or the VM did not end by then (the caller forces the stop)."""
+        deadline = self.clock() + SHUTDOWN_GRACE_S
         try:
-            guests.request(name, "shutdown", {"grace_s": SHUTDOWN_GRACE_S}, timeout=SHUTDOWN_GRACE_S + 5)
+            guests.request(name, "shutdown", {"grace_s": SHUTDOWN_GRACE_S}, timeout=SHUTDOWN_GRACE_S)
         except (GuestRefused, OSError) as exc:
             logger.info("hostsvc kill %s: guest did not shut down (%s); forced stop", name, exc)
             return False
-        deadline = self.clock() + SHUTDOWN_GRACE_S
         while self.life.running(name):
             if self.clock() >= deadline:
-                logger.info("hostsvc kill %s: VM still running %ss after shutdown; forced stop",
+                logger.info("hostsvc kill %s: VM still running %ss after the shutdown request; forced stop",
                             name, SHUTDOWN_GRACE_S)
                 return False
             self.sleep(0.2)
