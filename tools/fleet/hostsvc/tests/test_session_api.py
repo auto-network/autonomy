@@ -231,6 +231,39 @@ def test_a_grant_for_another_host_is_refused(keys, svc):
     assert life.starts == []
 
 
+def test_a_dashboard_clock_ahead_within_the_tolerated_skew_is_accepted_and_beyond_it_refused(
+        keys, svc, monkeypatch, caplog):
+    """auto-9dgsv (the demo, 2026-11-20 18:40Z: 'grant-expired: the grant is
+    outside its validity window' from SJC-3 on Home's create, Home's
+    not_before ahead of the host's clock). A grant whose not_before is up to
+    clock.MAX_CLOCK_SKEW ahead of this host's time starts; beyond it, the
+    refusal names the window and this host's time, and is logged."""
+    from tools.network.clock import MAX_CLOCK_SKEW
+
+    service, life, app = svc
+    grant = _grant(keys)
+    monkeypatch.setattr(service, "clock", lambda: grant["not_before"] - 10)
+    status, _body = _create(app, _launch(grant))
+    assert status == 202 and len(life.starts) == 1
+
+    # A persona certificate from an earlier sign-on (backdated an hour), so the
+    # chain is valid at the host's time and the grant's own window decides.
+    persona, serving = PERSONA_KEY, SERVING_KEY
+    now = int(time.time())
+    older = issue_cert(persona, serving.public_hex, scope=("fleet:sync",), org=ORG,
+                       subject=Subject("persona", persona.public_hex),
+                       not_before=now - 3600, not_after=now + 7 * 86_400)
+    late = _grant((serving, older))
+    host_now = late["not_before"] - MAX_CLOCK_SKEW - 10
+    monkeypatch.setattr(service, "clock", lambda: host_now)
+    status, body = _create(app, _launch(late, op="5a" * 16))
+    assert (status, body["refusal"]) == (403, session_grant.GRANT_EXPIRED)
+    assert f"not_before {late['not_before']}" in body["error"]
+    assert f"this host's time {host_now}" in body["error"]
+    assert any("hostsvc create refused" in r.getMessage() for r in caplog.records)
+    assert len(life.starts) == 1
+
+
 def test_an_expired_grant_is_refused(keys, svc, monkeypatch):
     service, life, app = svc
     grant = _grant(keys)

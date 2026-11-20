@@ -295,6 +295,9 @@ class SessionService:
                                          host_machine_pub=self.host_for(launch.get("grant")),
                                          check_expiry=True, now=int(self.clock()))
         except session_grant.GrantRefused as exc:
+            if exc.code == session_grant.GRANT_EXPIRED:
+                # The window and this host's time, for the operator (auto-9dgsv).
+                logger.warning("hostsvc create refused: %s", exc.detail)
             return 403, {"refusal": exc.code, "error": exc.detail}
         try:
             # The caller's own grant, from a current member of the

@@ -207,8 +207,18 @@ def verify(grant: Any, *, host_machine_pub: str, check_expiry: bool,
         raise _invalid(f"signature or certificate: {type(exc).__name__}") from None
     if grant["dashboard_machine_pub"] != leaf_pub:
         raise _invalid("the grant names the dashboard by another key than the one that signed it")
-    if check_expiry and not (grant["not_before"] <= at < grant["not_after"]):
-        raise GrantRefused(GRANT_EXPIRED, "the grant is outside its validity window")
+    # Two clocks meet here: the dashboard's stamped not_before and this host's
+    # *at*. A dashboard clock ahead of the host's by up to MAX_CLOCK_SKEW is
+    # tolerated on the start side, as the organization hellos tolerate it
+    # (auto-9dgsv); not_after is never extended.
+    from tools.network.clock import MAX_CLOCK_SKEW
+
+    if check_expiry and not (grant["not_before"] - MAX_CLOCK_SKEW <= at < grant["not_after"]):
+        raise GrantRefused(
+            GRANT_EXPIRED,
+            f"the grant is outside its validity window (not_before {grant['not_before']}, "
+            f"not_after {grant['not_after']}, this host's time {at}, tolerated skew "
+            f"{MAX_CLOCK_SKEW}s)")
     return grant
 
 
