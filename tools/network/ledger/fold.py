@@ -42,7 +42,7 @@ from __future__ import annotations
 import hashlib
 import heapq
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import Dict, FrozenSet, List, Optional, Tuple
 
@@ -265,6 +265,9 @@ class _Claim:
     #: The member's enrolled recovery key (auto-c3yl1), or None under policy
     #: "none". Authorises the third door on member.rekey.
     recovery_pub: Optional[str] = None
+    #: The claim's open ``profile`` object as signed ({} when it carried
+    #: none). The fold does not interpret it (auto-yhsbs.2).
+    profile: Optional[dict] = None
 
 
 @dataclass(frozen=True)
@@ -307,6 +310,12 @@ class MemberView:
     #: The claim-carried KEM credential; None when absent or implicitly
     #: retired by a rekey (validity follows the current signing key, §5).
     kem_credential: Optional[dict] = None
+    #: The member's claim's ``profile``, a copy ({} when it carried none):
+    #: open data the claimant wrote, never authority. A host's names its
+    #: address in the organization ({kind, machine_id, serving_pub},
+    #: auto-yhsbs.2); being a host is the role, never this field. Not in
+    #: :meth:`FoldState.fingerprint`: ``claim_id`` there already fixes it.
+    profile: dict = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -368,6 +377,7 @@ class FoldState:
                 invite_id=invite.id,
                 kem_credential=(folder.credential_at(claim, ctx)
                                 if current_key == pid else None),
+                profile=dict(claim.profile or {}),
             )
         self._bare_roles = {
             pid: tuple(sorted(roles))
@@ -1033,6 +1043,7 @@ class _Folder:
             hlc_ts=event.hlc.ts,
             kem_credential=credential,
             recovery_pub=recovery_pub,
+            profile=dict(p.get("profile") or {}),
         )
         return None
 

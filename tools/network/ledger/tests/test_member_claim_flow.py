@@ -656,3 +656,38 @@ def test_position_survives_reopen(tmp_path):
         assert record["parents"] == sorted(claim.parents)
         assert record["hlc_count"] == claim.hlc.count
         assert record["staged_at"] is not None
+
+
+# -- the claim's profile in the fold (auto-yhsbs.2, for .7) -----------------------------
+
+HOST_PROFILE = {"kind": "host", "machine_id": "ab" * 32, "serving_pub": "cd" * 32}
+
+
+def test_the_fold_carries_the_claims_profile_uninterpreted():
+    """A host's claim names its address in the organization; the fold keeps
+    the profile as signed, on the member, without reading anything into it."""
+    org = Org(requires="self", token=False)
+    org.store.append(org.mint_claim(profile=HOST_PROFILE))
+    member = org.store.fold().members[org.persona.public_hex]
+    assert member.profile == HOST_PROFILE
+    # Open data, never authority: the profile grants no role.
+    assert member.roles == ("member",)
+
+
+def test_a_claim_without_a_profile_reads_as_an_empty_one():
+    org = Org(requires="self", token=False)
+    org.store.append(org.mint_claim())
+    assert org.store.fold().members[org.persona.public_hex].profile == {}
+
+
+def test_the_view_is_a_copy_and_the_fingerprint_is_unchanged_by_it():
+    """A reader cannot change the fold through the view, and the fingerprint
+    (L1) does not render the profile: the claim id it carries fixes it."""
+    org = Org(requires="self", token=False)
+    org.store.append(org.mint_claim(profile=HOST_PROFILE))
+    state = org.store.fold()
+    before = state.fingerprint()
+    state.members[org.persona.public_hex].profile["serving_pub"] = "ee" * 32
+    again = org.store.fold()
+    assert again.members[org.persona.public_hex].profile == HOST_PROFILE
+    assert again.fingerprint() == before
