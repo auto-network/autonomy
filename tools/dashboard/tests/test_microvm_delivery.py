@@ -18,7 +18,7 @@ import threading
 
 import pytest
 
-from tools.dashboard import pending_outbound, server, session_presence
+from tools.dashboard import pending_outbound, server, session_presence, tmux_route
 from tools.dashboard import session_control_client as scc
 from tools.dashboard import tmux_send as tmux_send_mod
 from tools.dashboard.dao import dashboard_db
@@ -103,13 +103,17 @@ def vm(test_app, monkeypatch):
     pending_outbound.clear_session(VM)
     dashboard_db.set_session_placement(VM, backend="microvm", host="SJC-3",
                                        host_machine_pub=HOST_PUB, grant_id="grant-1")
-    yield SimpleVM(Host(monkeypatch), Panes(monkeypatch))
+    # The host's event stream is up (RemoteEvents.connected), unless a test
+    # takes it down.
+    reachable = {HOST_PUB}
+    monkeypatch.setattr(tmux_route, "_host_connected", lambda pub: pub in reachable)
+    yield SimpleVM(Host(monkeypatch), Panes(monkeypatch), reachable)
     pending_outbound.clear_session(VM)
 
 
 class SimpleVM:
-    def __init__(self, host, panes):
-        self.host, self.panes = host, panes
+    def __init__(self, host, panes, reachable):
+        self.host, self.panes, self.reachable = host, panes, reachable
 
 
 async def _settled(host: Host, count: int = 1, seen=None) -> None:
@@ -139,6 +143,29 @@ async def test_a_crosstalk_to_a_microvm_session_is_one_forwarded_send(vm, test_a
     assert sent["message"].startswith(f'<crosstalk from="{SENDER}"')
     assert "ping from a peer" in sent["message"]
     assert vm.panes.pasted == []
+
+
+@sync
+async def test_a_crosstalk_to_a_vm_whose_host_is_unreachable_is_not_delivered(vm, test_app):
+    """§7: an unreachable host is never shown live, so a send to its session
+    is not reported delivered (auto-q92rg review item); nothing is sent."""
+    vm.reachable.clear()
+    status, _h, out = await _http(test_app, "POST", "/api/crosstalk/send",
+                                  {"target": VM, "message": "ping from a peer"})
+    assert status == 404, out[:300]
+    assert b'"delivered": true' not in out and b'"delivered":true' not in out
+    await _settled(vm.host)
+    assert vm.host.sends == [] and vm.panes.pasted == []
+    assert not tmux_route.deliverable(VM)
+    vm.reachable.add(HOST_PUB)
+    assert tmux_route.deliverable(VM)
+
+
+def test_with_no_event_streams_a_placed_vm_stays_deliverable(vm, monkeypatch):
+    """Outside a dashboard that runs the streams (a CLI, a test), the
+    answer is the placement alone, as before."""
+    monkeypatch.setattr(tmux_route, "_host_connected", None)
+    assert tmux_route.deliverable(VM)
 
 
 @sync

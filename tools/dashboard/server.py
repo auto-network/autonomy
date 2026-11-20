@@ -26070,6 +26070,9 @@ async def _activate_worker(reason: str) -> None:
             # live session there.
             _remote_subscriptions = remote_sessions.RemoteEvents(event_bus)
             _remote_subscriptions.start()
+            # A send to a microvm session is deliverable only while its
+            # host's stream is up (auto-q92rg).
+            tmux_route.set_host_connected(_remote_subscriptions.connected)
         except Exception:
             logger.exception("session-control inbound ops failed to install")
         try:

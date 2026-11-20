@@ -161,12 +161,26 @@ def runtime_host(target: str) -> str | None:
     return host
 
 
+#: ``host_connected(machine_pub) -> bool``: whether this dashboard holds a
+#: live event stream from that host (``RemoteEvents.connected``), installed
+#: by the dashboard when it starts the streams. None where no streams run.
+_host_connected = None
+
+
+def set_host_connected(fn) -> None:
+    global _host_connected
+    _host_connected = fn
+
+
 def deliverable(target: str, *, has_session=None) -> bool:
     """Whether text can be delivered into *target*'s session: a microvm
-    session whose host takes it through the forwarded send, or a pane on a
-    tmux server here (*has_session*, default ``tmux has-session``)."""
-    if runtime_host(target) is not None:
-        return True
+    session whose host takes it through the forwarded send and is reachable
+    now (its event stream is up: an unreachable host is never "delivered",
+    §7), or a pane on a tmux server here (*has_session*, default
+    ``tmux has-session``)."""
+    host = runtime_host(target)
+    if host is not None:
+        return _host_connected is None or bool(_host_connected(host))
     if has_session is not None:
         return bool(has_session(target))
     name = _session_name(target)
