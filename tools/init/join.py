@@ -61,9 +61,10 @@ class ChannelFailed(JoinError):
     timeout names the step it interrupted). The exception's own text is never
     kept: a websocket error can carry the token-bearing URL."""
 
-    def __init__(self, step: str, cause: str):
-        super().__init__(f"the encrypted join channel failed at {step}: {cause}")
-        self.step, self.cause = step, cause
+    def __init__(self, step: str, cause: str, close_code: int | None = None):
+        closed = f" (close {close_code})" if close_code is not None else ""
+        super().__init__(f"the encrypted join channel failed at {step}: {cause}{closed}")
+        self.step, self.cause, self.close_code = step, cause, close_code
 
 
 class TransportMissing(JoinError):
@@ -611,8 +612,11 @@ class ViewerJoinTransport:
             # Which step, and the exception's class only: its text may include
             # the token-bearing URL. Suppress the chain so logs never recover
             # the bearer.
-            raise ChannelFailed(steps[-1] if steps else "connect",
-                                type(exc).__name__) from None
+            # The WebSocket close code the far end sent, when it sent one: the
+            # relay names a revoked or expired link that way (4423, 4422).
+            code = getattr(getattr(exc, "rcvd", None), "code", None)
+            raise ChannelFailed(steps[-1] if steps else "connect", type(exc).__name__,
+                                code if isinstance(code, int) else None) from None
 
 
 def production_transport(invitation: Invitation) -> ViewerJoinTransport:

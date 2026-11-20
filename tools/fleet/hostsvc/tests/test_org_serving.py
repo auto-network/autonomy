@@ -724,7 +724,9 @@ def test_a_join_link_that_is_gone_is_refused_once_with_the_rejoin_named(
 
     def dead_link(invitation):
         dialled.append(invitation.invite_ref)
-        raise node_join.ChannelFailed("connect", "InvalidStatus")
+        # What the relay sends a dial to a revoked link (registry/relay.py
+        # _link_refusal: CLOSE_LINK_REVOKED).
+        raise node_join.ChannelFailed("connect", "ConnectionClosedError", 4423)
 
     if gone == "expired":
         monkeypatch.setattr(org_serving.HostOrgServing, "_invite_expiry",
@@ -755,3 +757,82 @@ def test_a_join_link_that_is_gone_is_refused_once_with_the_rejoin_named(
     assert len(named) == 1, named
     assert "invitation's expiry" in named[0] and "rejoin" in named[0]
     assert ("expired at" in named[0]) == (gone == "expired")
+
+
+
+def test_a_transient_link_failure_is_retried_and_never_kept_as_gone(two_hosts, monkeypatch,
+                                                                   caplog):
+    """jydk0 trace (4): only the link's gone answers (expired, revoked) are
+    terminal. A timeout is not: each hello dials the link again, and no
+    'rejoin' refusal is recorded."""
+    from tools.init import join as node_join
+
+    registry, genesis, _home_id, host_id, tmp_path, org, _host2 = two_hosts
+    _link, _to_home, orgs = _host_link(two_hosts, monkeypatch)
+    dialled = []
+
+    def flaky_link(invitation):
+        dialled.append(1)
+        raise node_join.ChannelFailed("recv", "TimeoutError")
+
+    late = identity.ensure(str(tmp_path / "late" / "identity")).persona(genesis)
+    org.claim(org.invite("owner", invite_key=late), late, late)
+    registry.commit_checkpoint(org.sim, seq=1)
+    host = org_serving.HostOrgServing(_host_app(host_id, genesis, tmp_path), host_id,
+                                      orgs_dir=orgs, link_transport_for=flaky_link)
+
+    async def scenario():
+        await host.start()
+        try:
+            deadline = time.monotonic() + 30
+            while len(dialled) < 3:
+                assert time.monotonic() < deadline, dialled
+                await asyncio.sleep(0.05)
+            return host.served[genesis].link_refusal
+        finally:
+            await host.stop()
+
+    assert asyncio.run(scenario()) is None
+    assert not [r for r in caplog.records if "join-link-catch-up-refused" in r.getMessage()]
+
+
+def test_an_unreadable_link_or_expiry_raises_and_only_a_missing_link_is_absent(organization):
+    """jydk0 trace (1)-(3): a link file that is not there is absent; one that
+    cannot be read, or that names no invitation, raises; so does an
+    invitation expiry the host's own ledger cannot give."""
+    _registry, genesis, _home_id, _host_id, tmp_path = organization
+    orgs = str(tmp_path / "host" / "orgs")
+    assert join.read_link(genesis, orgs) is None                   # absent
+    path = os.path.join(join.org_dir(genesis, orgs), join.LINK_FILE)
+    with open(path, "w") as fh:
+        fh.write("{not json")
+    with pytest.raises(ValueError):
+        join.read_link(genesis, orgs)
+    with open(path, "w") as fh:
+        json.dump({"invitation": 7}, fh)
+    with pytest.raises(ValueError):
+        join.read_link(genesis, orgs)
+    served = org_serving.ServedOrg(record={"org": "o", "genesis_id": genesis},
+                                   source=org_serving.LedgerSource(
+                                       genesis, join.ledger_path(genesis, orgs)))
+    with pytest.raises(Exception):
+        org_serving.HostOrgServing._invite_expiry(served, "ff" * 32)
+
+
+def test_a_malformed_kept_invitation_raises_each_time_and_is_never_kept_as_gone(organization):
+    """jydk0 trace (2): a malformed invitation in the link file is an error
+    that raises on every attempt, not a permanent 'gone' state."""
+    from tools.network.invitation import InvitationError
+
+    _registry, genesis, _home_id, host_id, tmp_path = organization
+    orgs = str(tmp_path / "host" / "orgs")
+    with open(os.path.join(join.org_dir(genesis, orgs), join.LINK_FILE), "w") as fh:
+        json.dump({"invitation": "not-a-code"}, fh)
+    host = org_serving.HostOrgServing(_host_app(host_id, genesis, tmp_path), host_id,
+                                      orgs_dir=orgs, link_transport_for=lambda inv: None)
+    host.load()
+    org = host.served[genesis]
+    for _attempt in range(2):
+        with pytest.raises(InvitationError):
+            asyncio.run(host.catch_up_over_link(org))
+    assert org.link_refusal is None

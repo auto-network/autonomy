@@ -101,6 +101,17 @@ class LedgerSource:
             store.close()
 
 
+def _link_gone() -> dict:
+    from tools.network.relaykit.close_codes import CLOSE_LINK_EXPIRED, CLOSE_LINK_REVOKED
+
+    return {CLOSE_LINK_EXPIRED: "an expired link", CLOSE_LINK_REVOKED: "a revoked link"}
+
+
+#: The relay's close codes for a join link that is gone for good
+#: (relaykit/close_codes.py; registry/relay.py _link_refusal).
+LINK_GONE = _link_gone()
+
+
 class LinkCatchUpRefused(Exception):
     """The join link cannot serve this host's catch-up; the message names
     why and the remedy (a rejoin)."""
@@ -347,14 +358,22 @@ class HostOrgServing:
         it to the persona it admitted: claim_service.bootstrap checks the
         persona's signed proof and the fold, not the invitation), verified
         by join.bootstrap (install.verify_bootstrap and the host-only role),
-        and the events this host lacks appended. Refused, with the reason and
-        the remedy, when the link is gone; the refusal is kept, so the link
-        is not dialled again on every hello."""
+        and the events this host lacks appended.
+
+        Terminal, refused with the reason and the remedy and kept until
+        restart (so the link is not dialled again on every hello), are only
+        the link's two gone answers: its invitation expired (read from this
+        host's own ledger, no dial) and the relay closing the dial as an
+        expired or revoked link (4422, 4423). No kept link file is refused
+        each time without a dial. Everything else (an unreadable or
+        malformed link file, an unreadable expiry, a transient failure, the
+        organization's own refusal) raises as it is, to the connector's
+        normal retry."""
         import datetime
 
         from tools.fleet.hostsvc import join
         from tools.init import join as node_join
-        from tools.network.invitation import InvitationError, decode_invitation
+        from tools.network.invitation import decode_invitation
 
         if org.link_refusal is not None:
             raise LinkCatchUpRefused(org.link_refusal)
@@ -371,13 +390,13 @@ class HostOrgServing:
 
         code = join.read_link(org.genesis_id, self.orgs_dir)
         if code is None:
-            refuse("no join link is kept for it (it joined before links were kept)")
-        try:
-            invitation = decode_invitation(code)
-        except InvitationError as exc:
-            refuse(f"the kept invitation does not decode ({exc})")
+            raise LinkCatchUpRefused(
+                "this host cannot catch up with the organization's ledger: no join link is "
+                "kept for it (it joined before links were kept); place its invitation code "
+                f"in {join.LINK_FILE} or rejoin it (hostsvc join --invitation <code>)")
+        invitation = decode_invitation(code)        # a malformed code raises
         expiry = await asyncio.to_thread(self._invite_expiry, org, invitation.invite_ref)
-        if expiry is not None and expiry <= int(time.time() * 1000):
+        if expiry <= int(time.time() * 1000):
             at = datetime.datetime.fromtimestamp(expiry / 1000, datetime.timezone.utc)
             refuse(f"its invitation expired at {at:%Y-%m-%d %H:%M}Z")
         persona = self.identity.persona(org.genesis_id)
@@ -386,10 +405,11 @@ class HostOrgServing:
             verified, _reply = await asyncio.to_thread(
                 join.bootstrap, invitation, transport, persona=persona,
                 genesis_id=org.genesis_id)
-        except join.HostJoinRefused as exc:
-            refuse(f"the organization refused it ({exc.code}: {exc.detail})")
-        except node_join.JoinError as exc:
-            refuse(f"the link did not answer ({exc})")
+        except node_join.ChannelFailed as exc:
+            if exc.close_code in LINK_GONE:
+                refuse(f"the relay closed it as {LINK_GONE[exc.close_code]} "
+                       f"(close {exc.close_code})")
+            raise
         added = await asyncio.to_thread(
             join.store_events, verified, join.ledger_path(org.genesis_id, self.orgs_dir))
         logger.info("hostsvc: ledger caught up over the join link org=%s: %d event(s) added",
@@ -397,12 +417,13 @@ class HostOrgServing:
         return added
 
     @staticmethod
-    def _invite_expiry(org: ServedOrg, invite_ref: str):
+    def _invite_expiry(org: ServedOrg, invite_ref: str) -> int:
+        """The invitation's expiry (ms) from this host's own ledger; raises
+        when it cannot be read (the host's own claim names this invite, so
+        its ledger holds it)."""
         store = org.source.open_ledger()
         try:
             return int(store.get(invite_ref).payload["expiry"])
-        except Exception:
-            return None
         finally:
             store.close()
 

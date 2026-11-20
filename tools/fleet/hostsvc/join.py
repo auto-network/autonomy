@@ -238,13 +238,18 @@ def write_link(genesis_id: str, code: str, directory: str = ORGS_DIR) -> None:
 
 
 def read_link(genesis_id: str, directory: str = ORGS_DIR) -> str | None:
-    """The kept invitation code, or None (a host joined before it was kept)."""
+    """The kept invitation code, or None when no link file exists (a host
+    joined before links were kept). Any other failure to read it raises:
+    an unreadable or malformed file is not an absent one."""
     try:
         with open(os.path.join(org_dir(genesis_id, directory), LINK_FILE)) as fh:
-            code = json.load(fh).get("invitation")
-    except (OSError, ValueError, AttributeError):
+            data = json.load(fh)
+    except FileNotFoundError:
         return None
-    return code if isinstance(code, str) else None
+    code = data.get("invitation") if isinstance(data, dict) else None
+    if not isinstance(code, str):
+        raise ValueError(f"{LINK_FILE} carries no invitation code")
+    return code
 
 
 def record(outcome: node_join.JoinOutcome, verified, reply: dict, *, serving_pub: str,
