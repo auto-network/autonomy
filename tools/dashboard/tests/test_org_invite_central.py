@@ -33,6 +33,8 @@ from tools.dashboard.approval_service import (
 from tools.graph import settings_ops
 from tools.graph.db import GraphDB
 from tools.graph.schemas.network_identity import (
+    NETWORK_BINDING_REVISION,
+    NETWORK_BINDING_SET_ID,
     NETWORK_LINK_GRANT_REVISION,
     NETWORK_LINK_GRANT_SET_ID,
 )
@@ -47,6 +49,13 @@ ORG_UUID = "019c0000-0000-7000-8000-000000000a10"
 #: A second organization on this node, founded with no host role.
 BARE = "anchore"
 BARE_UUID = "019c0000-0000-7000-8000-000000000a11"
+#: The org_uuid of each organization's auto.network binding: what the relay
+#: connector signs the link handshake with. Not the genesis uuid (A4.10).
+ORG_REGISTRY_UUID = "2d4b90cb-0000-4000-8000-000000000a10"
+BARE_REGISTRY_UUID = "00000000-0000-4000-8000-000000000a11"
+#: A third organization, founded here but never registered on auto.network.
+LOOSE = "loose"
+LOOSE_UUID = "019c0000-0000-7000-8000-000000000a12"
 HOST_PUB = KeyPair.generate().public_hex
 SESSION = api_auth.ApiPrincipal(api_auth.ApiPrincipalKind.LOCAL_SESSION, subject="auto-1")
 #: An agent session scoped to ORG.
@@ -66,6 +75,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.delenv("DASHBOARD_MOCK", raising=False)
     GraphDB.create_org_db(ORG, root=orgs, org_id=ORG_UUID).close()
     GraphDB.create_org_db(BARE, root=orgs, org_id=BARE_UUID).close()
+    GraphDB.create_org_db(LOOSE, root=orgs, org_id=LOOSE_UUID).close()
     root_key = KeyPair.generate()
     clock = SimpleNamespace(ts=int(time.time() * 1000) - 120_000)
 
@@ -81,6 +91,16 @@ def env(tmp_path, monkeypatch):
     with LedgerStore(org_ledger_db_path(BARE)) as store:
         found_org_ledger(store, org_id=BARE_UUID, org_root=KeyPair.generate(),
                          personal_root_seed=bytes(range(32, 64)), now=clock.ts)
+    with LedgerStore(org_ledger_db_path(LOOSE)) as store:
+        found_org_ledger(store, org_id=LOOSE_UUID, org_root=KeyPair.generate(),
+                         personal_root_seed=bytes(range(64, 96)), now=clock.ts)
+    for slug, registry_uuid in ((ORG, ORG_REGISTRY_UUID), (BARE, BARE_REGISTRY_UUID)):
+        settings_ops.add_setting(NETWORK_BINDING_SET_ID, NETWORK_BINDING_REVISION, "auto.network", {
+            "org_uuid": registry_uuid, "root_pub": root_key.public_hex,
+            "registry_url": "https://auto.network", "recovery_policy": {"mode": "none"},
+            "binding_expires_at": time.strftime("%Y-%m-%dT%H:%M:%SZ",
+                                                time.gmtime(time.time() + 86_400)),
+        }, org=slug)
 
     registry = build_production_registry(runtimes={central.KIND: central.build_approval_runtime()})
     approvals = ApprovalService(
@@ -150,7 +170,9 @@ def _grant(env, approval_id):
 def test_the_grant_answers_with_the_invitation_once_minted_and_published(env):
     """The session's wait: nothing on the Grant alone, nothing while the
     invitation has no published link, then the invite id and the key-bound
-    code hostsvc join takes."""
+    code hostsvc join takes. The code names the organization by its
+    auto.network binding's org_uuid, which the relay signs the handshake
+    with, never by the genesis uuid (A4.10: hostsvc join failed SERVER_HELLO)."""
     queued = _queue(env)
     assert queued.status_code == 200, queued.text
     approval = queued.json()["id"]
@@ -163,7 +185,8 @@ def test_the_grant_answers_with_the_invitation_once_minted_and_published(env):
     assert result["approved"] is True and result["execution"]["invite_id"] == invite_id
     code = decode_invitation(result["execution"]["invitation"])
     assert (code.key_bound, code.org, code.invite_ref, code.channel_token, code.channel_pub) == (
-        True, ORG_UUID, invite_id, GRANT, CHANNEL_PUB)
+        True, ORG_REGISTRY_UUID, invite_id, GRANT, CHANNEL_PUB)
+    assert code.org != ORG_UUID
 
 
 def test_an_invitation_minted_before_the_request_is_never_its_answer(env):
@@ -179,11 +202,13 @@ def test_an_invitation_minted_before_the_request_is_never_its_answer(env):
 @pytest.mark.parametrize("change, reason", [
     ({"invitee_pub": "ab" * 31}, "invitee_pub"),
     ({"org_slug": "nowhere"}, "no founded authority ledger"),
+    ({"org_slug": LOOSE}, "not registered on auto.network"),
 ])
 def test_only_a_persona_key_in_a_founded_organization_is_queued(env, change, reason):
     """The invitation is bound to the key the request names, in an
-    organization this machine holds the ledger of; the valid request is
-    queued."""
+    organization this machine holds the ledger of and that is registered on
+    auto.network (its join link and code need the binding); the valid
+    request is queued."""
     queued = _queue(env)
     assert queued.status_code == 200, queued.text
     refused = _queue(env, **change)
@@ -242,3 +267,16 @@ def test_an_organization_without_the_host_role_has_it_defined_by_the_approval(en
         return status.request.payload["request"]["define_host_role"]
 
     assert (frozen(BARE), frozen(ORG)) == (True, False)
+
+
+def test_a_request_filed_before_the_binding_uuid_was_frozen_reads_it_from_the_binding(env):
+    """A request queued before A4.10 froze no registry_org_uuid. Its code
+    still names the organization by its binding's org_uuid, read now, and
+    never falls back to the genesis uuid."""
+    approval = _queue(env).json()["id"]
+    request = env.approvals.store._requests[approval].payload["request"]
+    assert request.pop("registry_org_uuid") == ORG_REGISTRY_UUID     # frozen by this version
+    _grant(env, approval)
+    env.publish(env.invite())
+    code = decode_invitation(_result(env, approval)["execution"]["invitation"])
+    assert code.org == ORG_REGISTRY_UUID

@@ -383,10 +383,23 @@ def test_the_code_an_org_invite_returns_admits_the_host_with_no_second_approval(
     from tools.dashboard import org_invite_central as central
     from tools.graph import settings_ops
     from tools.graph.schemas.network_identity import (
+        NETWORK_BINDING_REVISION, NETWORK_BINDING_SET_ID,
         NETWORK_LINK_GRANT_REVISION, NETWORK_LINK_GRANT_SET_ID)
 
     persona_pub = host.identity.for_org(org.genesis_id).persona_pub
+    # The organization is registered on auto.network: org_invite refuses one
+    # that is not, and its code names the organization by the binding's
+    # org_uuid -- distinct from the genesis uuid, as on a real node (A4.10).
+    # claim_service.bootstrap serves this row, so the join checks the code
+    # against it.
+    registry_uuid = str(uuid4())
     with _org_root(org.root, org.slug):
+        settings_ops.add_setting(NETWORK_BINDING_SET_ID, NETWORK_BINDING_REVISION, "auto.network", {
+            "org_uuid": registry_uuid, "root_pub": org.root_key.public_hex,
+            "registry_url": "https://registry.example", "recovery_policy": {"mode": "none"},
+            "binding_expires_at": time.strftime("%Y-%m-%dT%H:%M:%SZ",
+                                                time.gmtime(time.time() + 86_400)),
+        }, org=org.slug)
         plan = central.build_request_planner()(
             SimpleNamespace(requester_ref={"label": "installer"},
                             requester_principal_kind="org_session", requester_org=org.slug),
@@ -408,12 +421,23 @@ def test_the_code_an_org_invite_returns_admits_the_host_with_no_second_approval(
             resolution=SimpleNamespace(payload={"outcome": "granted"}))
         result = central.OrgInviteDesk().requester_result(status)
     assert result is not None and result["execution"]["invite_id"] == minted.invite_ref
+    assert decode_invitation(result["execution"]["invitation"]).org == registry_uuid != org.org_id
+
+    class RegisteredChannel(Channel):
+        """The relay names a registered organization by its binding's
+        org_uuid, as link_serving_supervisor signs the handshake with."""
+
+        def request(self, payload: dict) -> dict:
+            reply = super().request(payload)
+            if payload["op"] == "context" and reply.get("status") == "ok":
+                reply = {**reply, "org": registry_uuid}
+            return reply
 
     orgs = str(tmp_path / "orgs")
     rc, out = host_join.run(result["execution"]["invitation"],
-                            transport_for=lambda inv: Channel(org, inv),
+                            transport_for=lambda inv: RegisteredChannel(org, inv),
                             identity_dir=host.directory, orgs_dir=orgs)
-    assert rc == 0 and out["persona_pub"] == persona_pub and out["role"] == "host"
+    assert rc == 0 and out["persona_pub"] == persona_pub and out["role"] == "host", out
     fold, types = org.fold()
     assert set(fold.members[persona_pub].roles) == {"host"}
     assert "member.admission" not in types           # no second approval
