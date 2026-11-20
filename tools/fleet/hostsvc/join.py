@@ -59,6 +59,24 @@ TRANSPORT_MISSING = "join-transport-missing"
 #: A step of the join channel failed (node_join.ChannelFailed: the step and
 #: the exception's class).
 CHANNEL_FAILED = "join-channel-failed"
+#: The invitation was consumed, and not by this host's persona.
+CLAIMED_BY_ANOTHER = "invite-claimed-by-another"
+#: A module this host image does not carry (the image's build should have
+#: failed instead; the smoke check is meant to catch it).
+MODULE_MISSING = "host-module-missing"
+#: claim_service.context's reason for an invitation already consumed.
+_ALREADY_CLAIMED = "invite-already-claimed"
+
+
+class _Answered:
+    """A transport that has already answered: hands *reply* to code that
+    asks for it (node_join._context), so the context is requested once."""
+
+    def __init__(self, reply):
+        self.reply = reply
+
+    def request(self, _payload: dict) -> dict:
+        return self.reply
 
 
 class HostJoinRefused(Exception):
@@ -90,7 +108,11 @@ def join(invitation: Invitation, transport: node_join.JoinTransport, *,
 
     if not invitation.key_bound:
         raise HostJoinRefused(NOT_KEY_BOUND, "a host claims only a key-bound invitation")
-    context = node_join._context(transport, invitation)
+    first = transport.request({"v": 1, "op": "context"})
+    if (isinstance(first, dict) and first.get("status") == "gone"
+            and first.get("reason") == _ALREADY_CLAIMED):
+        return _resume(invitation, transport, first, persona_for=persona_for)
+    context = node_join._context(_Answered(first), invitation)
     node_join.verify_anchor(context, invitation)
     if context["binding"] != "key":
         raise HostJoinRefused(NOT_KEY_BOUND, "the invite event carries a bearer, not a key")
@@ -113,6 +135,29 @@ def join(invitation: Invitation, transport: node_join.JoinTransport, *,
     if outcome.state != node_join.ADMITTED:
         raise HostJoinRefused(NOT_ADMITTED, outcome.detail)
     return outcome
+
+
+def _resume(invitation: Invitation, transport: node_join.JoinTransport, gone: dict, *,
+            persona_for) -> node_join.JoinOutcome:
+    """An invitation already claimed: this host's own claim when the
+    organization says this persona is admitted (an earlier run admitted it
+    and stopped before recording, as the third join on SJC-3 did), so the
+    join finishes with bootstrap and record. Anyone else's claim is refused.
+    The genesis id comes from the consumed invitation's context."""
+    genesis_id = gone.get("genesis_id")
+    if not isinstance(genesis_id, str):
+        raise HostJoinRefused(CLAIMED_BY_ANOTHER, "the invitation was already claimed")
+    persona = persona_for(genesis_id)
+    status = transport.request({"v": 1, "op": "status", "persona_pub": persona.public_hex})
+    if not isinstance(status, dict) or status.get("status") != "admitted":
+        raise HostJoinRefused(CLAIMED_BY_ANOTHER,
+                              "the invitation was already claimed, and not by this host")
+    # The role is checked where it is proved: bootstrap refuses a ledger that
+    # gives this persona anything but the host role.
+    return node_join.JoinOutcome(
+        state=node_join.ADMITTED, org=invitation.org, invite_ref=invitation.invite_ref,
+        persona_pub=persona.public_hex, genesis_id=genesis_id, granted_role=HOST_ROLE,
+        detail=f"already admitted to {invitation.org}; finishing the install")
 
 
 def bootstrap(invitation: Invitation, transport: node_join.JoinTransport, *, persona,
@@ -241,6 +286,10 @@ def run(code: str, *, transport_for=node_join.production_transport,
         return 1, {"ok": False, "refusal": TRANSPORT_MISSING, "detail": str(e)}
     except node_join.JoinError as e:
         return 1, {"ok": False, "refusal": "join-failed", "detail": str(e)}
+    except ImportError as e:
+        # Never a raw traceback: the module this image lacks, by name.
+        return 1, {"ok": False, "refusal": MODULE_MISSING,
+                   "detail": f"this host image has no module {e.name!r}"}
     return 0, {"ok": True, "org": row["org"], "genesis_id": row["genesis_id"],
                "persona_pub": row["persona_pub"], "serving_pub": row["serving_pub"],
                "machine_id": row["machine_id"], "role": row["role"],

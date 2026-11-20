@@ -5,7 +5,9 @@ image runs Ubuntu 22.04's Python 3.10 (its ZFS userland must match the
 hosts'), so this is what fails the build when shared tools/ code stops
 importing there. It also imports the relay connections the host opens (the
 join channel's viewer, each organization's connector), so a third-party
-module missing from the image fails the build, not the first join.
+module missing from the image fails the build, not the first join. And it
+founds a ledger in a temporary store, so every module an append writes
+through (the graph database) is in the image too.
 
     python3 -m tools.fleet.hostsvc.smoke
 """
@@ -41,10 +43,26 @@ def main() -> int:
             return json.loads(messages[0])["result"]["status"], json.loads(b"".join(messages[1:]))
 
         status, body = asyncio.run(ask())
+
+        # hostsvc join's install appends the organization's events:
+        # LedgerStore -> settings_bridge -> tools.graph.db.
+        import os
+        import time
+        import uuid
+
+        from tools.network.idkit import KeyPair
+        from tools.network.ledger import LedgerStore
+        from tools.network.ledger.found import found_org_ledger
+
+        with LedgerStore(f"{tmp}/ledger.db") as store:
+            found_org_ledger(store, org_id=str(uuid.uuid4()), org_root=KeyPair.generate(),
+                             personal_root_seed=os.urandom(32), now=int(time.time() * 1000))
+            events = len(list(store.events()))
     if (status, body.get("refusal")) != (404, "no-such-session"):
         print(f"hostsvc smoke: unexpected answer {status} {body}", file=sys.stderr)
         return 1
-    print(f"hostsvc smoke: Python {sys.version.split()[0]}, {len(routes)} routes, dispatch answers")
+    print(f"hostsvc smoke: Python {sys.version.split()[0]}, {len(routes)} routes, dispatch answers, "
+          f"ledger appends ({events} events)")
     return 0
 
 

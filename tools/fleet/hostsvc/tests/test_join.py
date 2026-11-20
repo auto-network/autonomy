@@ -116,6 +116,9 @@ class Channel:
                     reply = {**reply, "org": self.org.org_id}
             elif payload["op"] == "submit":
                 reply = claim_service.submit(self.org.slug, payload["event"])
+            elif payload["op"] == "status":
+                reply = claim_service.status(self.org.slug, self.invitation.invite_ref,
+                                             payload["persona_pub"])
             elif payload["op"] == "bootstrap":
                 reply = claim_service.bootstrap(
                     self.org.slug, self.invitation.invite_ref, payload["persona_pub"],
@@ -538,3 +541,50 @@ def test_each_step_of_the_join_channel_is_refused_by_name_and_never_echoes_the_u
     assert rc == 1 and out["refusal"] == host_join.CHANNEL_FAILED, out
     assert (out["step"], out["cause"]) == (fail_at, cause)
     assert invitation.channel_token not in str(out) and "relay.example" not in str(out)
+
+
+def test_a_join_admitted_but_not_recorded_finishes_when_run_again_with_the_same_code(
+        org, host, tmp_path, monkeypatch):
+    """The third join on SJC-3: the claim was admitted, then the install died
+    (the image had no tools/graph, which every ledger append writes through).
+    That failure is a refusal naming the module, not a traceback, and running
+    the same code again on a fixed image finishes: status says this persona
+    is admitted, so bootstrap and record, with no second claim."""
+    from tools.network.ledger import settings_bridge
+
+    code = encode_invitation(org.invite(invite_pub=host.persona(org.genesis_id).public_hex))
+    orgs = str(tmp_path / "orgs")
+    run = lambda: host_join.run(code, transport_for=lambda inv: Channel(org, inv),  # noqa: E731
+                                identity_dir=host.directory, orgs_dir=orgs)
+    written = settings_bridge.write_event
+
+    def host_image_without_graph(path, event_id, wire):
+        if os.environ.get("GRAPH_ORG") != org.slug:      # the host's own writes only
+            raise ModuleNotFoundError("No module named 'tools.graph'", name="tools.graph")
+        return written(path, event_id, wire)
+
+    monkeypatch.setattr(settings_bridge, "write_event", host_image_without_graph)
+    rc, out = run()
+    assert rc == 1 and out["refusal"] == host_join.MODULE_MISSING, out
+    assert "tools.graph" in out["detail"] and host_join.joined(orgs) == []
+    fold, _types = org.fold()
+    assert set(fold.members[host.persona(org.genesis_id).public_hex].roles) == {"host"}
+
+    monkeypatch.setattr(settings_bridge, "write_event", written)   # the rebuilt image
+    rc, out = run()
+    assert rc == 0 and out["persona_pub"] == host.persona(org.genesis_id).public_hex, out
+    assert [r["org"] for r in host_join.joined(orgs)] == [org.org_id]
+    _fold, types = org.fold()
+    assert types.count("member.claim") == 2          # the founder's and the host's, once
+
+
+def test_an_invitation_another_host_claimed_is_refused_and_nothing_is_stored(
+        org, host, tmp_path):
+    other = Host(tmp_path / "other")
+    invitation = org.invite(invite_pub=other.persona(org.genesis_id).public_hex)
+    other.join(invitation, Channel(org, invitation))
+    rc, out = host_join.run(encode_invitation(invitation),
+                            transport_for=lambda inv: Channel(org, inv),
+                            identity_dir=host.directory, orgs_dir=str(tmp_path / "orgs"))
+    assert rc == 1 and out["refusal"] == host_join.CLAIMED_BY_ANOTHER, out
+    assert host_join.joined(str(tmp_path / "orgs")) == []

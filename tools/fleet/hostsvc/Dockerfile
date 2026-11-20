@@ -14,11 +14,12 @@ RUN apt-get update \
 # The Python the host service imports (starlette for the routes, cryptography
 # for idkit's grant and sealing, h11 for the session relay, websockets for the
 # relay connections: the join channel's viewer and each organization's
-# connector), at exactly the dashboard image's pins: they are read from
+# connector, pydantic for the graph database's Settings schemas every ledger
+# append imports), at exactly the dashboard image's pins: they are read from
 # deploy/requirements.txt, the one place those pins live.
 COPY deploy/requirements.txt /tmp/dashboard-requirements.txt
-RUN grep -E '^(starlette|cryptography|h11|websockets)==' /tmp/dashboard-requirements.txt > /tmp/hostsvc-requirements.txt \
- && test "$(wc -l < /tmp/hostsvc-requirements.txt)" -eq 4 \
+RUN grep -E '^(starlette|cryptography|h11|websockets|pydantic)==' /tmp/dashboard-requirements.txt > /tmp/hostsvc-requirements.txt \
+ && test "$(wc -l < /tmp/hostsvc-requirements.txt)" -eq 5 \
  && pip3 install --no-cache-dir -r /tmp/hostsvc-requirements.txt \
  && rm -f /tmp/*-requirements.txt
 # The tools packages the host service imports: its own (tools/fleet), the
@@ -28,8 +29,11 @@ COPY tools/fleet /app/tools/fleet
 COPY tools/dashboard /app/tools/dashboard
 COPY tools/network /app/tools/network
 # What 'hostsvc join' needs beyond those: the join channel's transport
-# (tools/init/join.py) and the path helpers the ledger store imports.
+# (tools/init/join.py), the graph database every ledger event is written
+# through (LedgerStore -> settings_bridge -> tools.graph.db), and the path
+# helpers the ledger store imports.
 COPY tools/init /app/tools/init
+COPY tools/graph /app/tools/graph
 COPY tools/data_paths.py /app/tools/data_paths.py
 COPY tools/fleet/firecracker/bin/fc-net-up /usr/local/sbin/fc-net-up
 COPY tools/fleet/firecracker/lib/private-ranges /usr/local/lib/private-ranges
