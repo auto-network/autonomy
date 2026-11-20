@@ -2536,6 +2536,11 @@ class LaunchPreparation:
     #: one is dropped, as the container launch drops it). A microVM receives
     #: each sealed as ``env.<NAME>`` in /run/secrets, and waits for no other.
     credential_env: list = field(default_factory=list)
+    #: The workspace env as this launch resolved it, including the harness
+    #: default a first-party Grok session receives (``credential:grok.api-key``
+    #: when the workspace names no ``XAI_API_KEY``): the env whose
+    #: ``credential:`` keys the launch preflight checks against a cold vault.
+    extra_env: dict | None = None
 
 
 def prepare_launch(
@@ -3142,6 +3147,7 @@ def prepare_launch(
         vault_dests=vault_dests, vault_entrypoint=vault_entrypoint, env=env,
         command=command, startup_script=startup_script,
         credential_env=[k for k, _value, secret in env if secret],
+        extra_env=extra_env,
     )
 
 
@@ -3364,7 +3370,7 @@ def launch_session(
         image=image, runtime_args=runtime_args, plan=plan, topo=_topo,
         credential_keys=(set() if carried is not None else
                          (_declared_credential_keys(capabilities)
-                          | _credential_keys_in_env(extra_env))),
+                          | _credential_keys_in_env(prep.extra_env))),
     )
     if _problems:
         print(

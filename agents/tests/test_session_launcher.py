@@ -570,6 +570,29 @@ def test_grok_first_party_key_defaults_from_the_vault(
     assert "credential:grok.api-key" not in joined
 
 
+def test_grok_vault_default_key_is_in_the_cold_vault_preflight(
+    tmp_path, fake_crosstalk, captured_run, monkeypatch,
+):
+    """A local first-party Grok launch whose workspace names no XAI_API_KEY
+    preflights grok.api-key against a cold vault, as on master (auto-tyscf
+    review item 1): the preflight reads the env prepare_launch resolved."""
+    from agents import launch_preflight
+
+    monkeypatch.setattr(session_launcher, "_resolve_credentials", lambda: None)
+    monkeypatch.setattr(session_launcher, "_grok_vault_key_available", lambda: True)
+    monkeypatch.setattr(session_launcher, "_resolve_credential", lambda key, **_: "xai-secret")
+    seen = []
+    real = launch_preflight.preflight
+
+    def spy(**kw):
+        seen.append(set(kw["credential_keys"]))
+        return real(**kw)
+
+    monkeypatch.setattr(launch_preflight, "preflight", spy)
+    _run(output_dir=str(tmp_path / "run"), harness="grok")
+    assert seen == [{"grok.api-key"}]
+
+
 def test_grok_workspace_key_wins_over_the_vault_default(
     tmp_path, fake_crosstalk, captured_run, monkeypatch,
 ):
