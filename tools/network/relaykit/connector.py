@@ -55,6 +55,7 @@ from .channel import (
     build_certificate_server_hello,
     build_link_server_hello,
     parse_client_hello,
+    send_committed,
 )
 from .frames import (
     CHANNEL_ID_LEN,
@@ -255,11 +256,12 @@ async def _serve_channel_records(
     send_lock = asyncio.Lock()
 
     async def send_message(response_message: bytes, stream_final: bool) -> None:
-        async with send_lock:
-            for out in crypto.iter_seal_message(
-                response_message, stream_final=stream_final
-            ):
-                await send(out)
+        # Committed once the lock is held, one rule with the viewer side: a
+        # reply task cancelled mid-message (its request cancelled) would
+        # otherwise spend a sealed record's sequence number unsent
+        # (channel.send_committed, auto-s12yf).
+        await send_committed(send_lock, crypto, send, response_message,
+                             stream_final=stream_final)
 
     # Peer pairs default to MAX_REQUESTS_IN_FLIGHT (read at call time, so a
     # test can shrink it); a caller serving public viewers passes its own.

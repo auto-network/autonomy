@@ -404,6 +404,13 @@ def test_a_body_arriving_for_a_refused_request_is_dropped_not_held():
             await serving.accept(tag_message(refused, b"y" * 65536), final=False)
         assert serving.incoming[refused]._items.qsize() == 0
         await serving.accept(tag_message(refused, b""), final=True)
+        # The held request's handler runs on its own task; this fake carrier
+        # never yields, so wait for it, bounded (it no longer rides the extra
+        # hops a shielded refusal send used to add, auto-s12yf).
+        for _ in range(100):
+            if calls:
+                break
+            await asyncio.sleep(0)
         assert refused not in serving.incoming and calls == [b"hold"]
         hold.set()
         for _ in range(100):

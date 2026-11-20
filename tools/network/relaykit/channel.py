@@ -62,6 +62,8 @@ by the relay is detected, not tolerated.
 
 from __future__ import annotations
 
+import asyncio
+
 import hashlib
 import os
 import json
@@ -519,3 +521,40 @@ def open_stream_frame(stream_key: bytes, sealed: bytes) -> Optional[bytes]:
         return AESGCM(bytes(stream_key)).decrypt(nonce, ciphertext, STREAM_FRAME_DOMAIN)
     except InvalidTag:
         return None
+
+
+async def send_committed(lock: "asyncio.Lock", crypto: ChannelCrypto, send,
+                         message: bytes, *, stream_final: bool = True) -> None:
+    """Send one whole *message* on a channel with *crypto*, one rule for
+    every sender on a pair (auto-s12yf).
+
+    Every sealed record takes the channel's next sequence number, and the
+    receiver opens records strictly in order. A message is committed once
+    the sender holds *lock*: from then on its records are sealed one at a
+    time and sent to the end even if the caller is cancelled, and *lock* is
+    released when the last one is out. A message abandoned part way (a
+    caller's timeout, or a reply cancelled while its body was still being
+    sent) used to spend sequence numbers it never sent, and the peer's next
+    record failed "record out of sequence" and tore the pair down (SJC-3,
+    2026-11-20 18:40:50Z). A caller cancelled while waiting for *lock* sends
+    nothing. A send that fails raises to a caller still waiting; for one
+    already cancelled the failure is the pair's (its reader fails)."""
+    await lock.acquire()                         # cancelled here: nothing sealed
+    try:
+        sending = asyncio.ensure_future(_send_records(crypto, send, message, stream_final))
+    except BaseException:
+        lock.release()
+        raise
+
+    def done(task: "asyncio.Future") -> None:
+        lock.release()
+        if not task.cancelled():
+            task.exception()                     # retrieved: never a stray warning
+
+    sending.add_done_callback(done)
+    await asyncio.shield(sending)
+
+
+async def _send_records(crypto: ChannelCrypto, send, message: bytes, stream_final: bool) -> None:
+    for record in crypto.iter_seal_message(message, stream_final=stream_final):
+        await send(record)

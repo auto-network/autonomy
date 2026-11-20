@@ -21,6 +21,7 @@ from .channel import (
     ChannelCrypto,
     HandshakeError,
     build_client_hello,
+    send_committed,
     verify_certificate_server_hello,
     verify_link_server_hello,
 )
@@ -198,10 +199,10 @@ class ViewerChannel:
 
     async def send_message(self, data: bytes, stream_final: bool = True) -> None:
         """Send one message; *stream_final* False leaves its exchange open
-        (a request whose body follows)."""
-        async with self._send_lock:
-            for record in self._crypto.seal_message(data, stream_final=stream_final):
-                await self._ws.send(record)
+        (a request whose body follows). Committed once the send lock is held
+        (channel.send_committed, auto-s12yf)."""
+        await send_committed(self._send_lock, self._crypto, self._ws.send, data,
+                             stream_final=stream_final)
 
     async def recv_message_with_final(self) -> tuple[bytes, bool]:
         """One whole message and whether it ends its reply (``STREAM_FINAL``):

@@ -268,9 +268,12 @@ class TaggedRequests:
                     await self._send_message(message, end)
                 else:
                     # A tagged reply can be cancelled by its requester: the
-                    # message under way is still sent whole.
-                    await uninterrupted(self._send_message(
-                        tag_message(request_id, message), end))
+                    # message under way is still sent whole, and one still
+                    # waiting for the channel is not sent at all. The carrier's
+                    # send commits a message once it holds the send lock
+                    # (channel.send_committed, auto-s12yf), one rule for both
+                    # ends of a pair.
+                    await self._send_message(tag_message(request_id, message), end)
         finally:
             await messages.aclose()
         if request_id is not None and live:
