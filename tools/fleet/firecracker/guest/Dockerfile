@@ -29,10 +29,10 @@ COPY fc-init-common /usr/local/lib/fc-init/common.sh
 RUN chmod 0755 /usr/local/sbin/fc-guest-agent
 
 FROM guest AS session
-# e2fsprogs formats the disks at boot. Docker comes from the workspace image.
+# e2fsprogs formats the disks at boot. Docker, when the workspace has it,
+# comes from the workspace image.
 RUN command -v mkfs.ext4 >/dev/null || { apt-get update \
-      && apt-get install -y --no-install-recommends e2fsprogs && rm -rf /var/lib/apt/lists/*; } \
- && command -v dockerd >/dev/null
+      && apt-get install -y --no-install-recommends e2fsprogs && rm -rf /var/lib/apt/lists/*; }
 COPY fc-init-session /sbin/fc-init
 # No identity in the golden (design §11 P12): the hostname and the machine id
 # are made at boot, and no host keys or session keys are carried over.

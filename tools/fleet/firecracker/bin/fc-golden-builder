@@ -10,7 +10,8 @@
 # autonomy-session, autonomy-session-platform and autonomy-session-dind, into
 # the builder VM's own Docker, so a workspace recipe FROM any of them builds
 # inside the VM. Default name: session-builder-<12 hex of the three base
-# images' ids>, so a change of any base image gets a new builder.
+# images' ids and the guest build context>, so a change of either gets a new
+# builder.
 set -euo pipefail
 FCDIR=/opt/firecracker; export PATH=$FCDIR/bin:$PATH
 . "$(dirname "$(readlink -f "$0")")/../lib/golden.sh"
@@ -19,7 +20,10 @@ BASES="autonomy-session autonomy-session-platform autonomy-session-dind"
 for i in $BASES; do
   docker image inspect "$i" >/dev/null 2>&1 || { echo "$i is not on this host: agents/build.sh --core-only first" >&2; exit 2; }
 done
-IDS=$(for i in $BASES; do docker image inspect --format "$i {{.Id}}" "$i"; done)
+# The builder's inputs: the base images, and the guest build context it
+# carries (the session target, agent, idkit and inits; design §6.7).
+IDS=$(for i in $BASES; do docker image inspect --format "$i {{.Id}}" "$i"; done
+      echo "guest $(cd "$FCDIR/guest" && find . -type f | LC_ALL=C sort | xargs sha256sum | sha256sum | cut -c1-64)")
 ID=$(printf '%s\n' "$IDS" | sha256sum | cut -c1-12)
 NAME=${1:-session-builder-$ID}; VOL=data/fc/golden/$NAME
 golden_bake_ready "$VOL"

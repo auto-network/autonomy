@@ -49,5 +49,7 @@ EOF
 log session-mounted
 
 fc_start_agent
-fc_start_dockerd
+# The guest's own Docker, when the workspace image has one (as a container
+# session has Docker only when its workspace does).
+if command -v dockerd >/dev/null; then fc_start_dockerd; fi
 while true; do sleep 3600; done
