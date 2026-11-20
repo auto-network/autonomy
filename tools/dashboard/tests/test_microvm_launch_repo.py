@@ -146,7 +146,20 @@ def test_a_workspace_without_the_platform_gets_it_read_only_and_one_with_it_gets
 
     from agents import session_launcher, workspace_settings
 
-    platform = Path(__file__).resolve().parents[3]          # this checkout, as the snapshot
+    # The snapshot: a git repository whose tip carries a tools.graph that
+    # runs (built here, so no .git of this checkout is needed).
+    platform = tmp_path / "platform"
+    (platform / "tools" / "graph").mkdir(parents=True)
+    (platform / "tools" / "graph" / "__init__.py").write_text("")
+    (platform / "tools" / "graph" / "cli.py").write_text(
+        "def main():\n    print('usage: graph <command>')\n")
+    (platform / "tools" / "graph" / "__main__.py").write_text(
+        "from .cli import main\nmain()\n")
+    _git(platform, "init", "-q", "-b", "master")
+    _git(platform, "config", "user.email", "t@example.com")
+    _git(platform, "config", "user.name", "t")
+    _git(platform, "add", "-A")
+    _git(platform, "commit", "-q", "-m", "platform tip")
     tip = _git(platform, "rev-parse", "HEAD")
     asked = []
     monkeypatch.setattr(session_launcher, "_ensure_platform_snapshot",
@@ -174,7 +187,7 @@ def test_a_workspace_without_the_platform_gets_it_read_only_and_one_with_it_gets
     done = subprocess.run([sys.executable, "-m", "tools.graph", "--help"], cwd=mounted,
                           capture_output=True, text=True, timeout=120,
                           env={**os.environ, "PYTHONPATH": str(mounted)})
-    assert done.returncode == 0, done.stderr[-1500:]
+    assert done.returncode == 0 and "usage: graph" in done.stdout, done.stderr[-1500:]
     where = subprocess.run([sys.executable, "-c", "import tools.graph; print(tools.graph.__file__)"],
                            cwd=mounted, capture_output=True, text=True, timeout=60,
                            env={**os.environ, "PYTHONPATH": str(mounted)})
