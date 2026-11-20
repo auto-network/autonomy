@@ -56,6 +56,9 @@ BOOTSTRAP_REJECTED = "bootstrap-rejected"
 #: The join channel's code does not import on this machine (an image built
 #: without one of its modules): not a network failure, and no retry fixes it.
 TRANSPORT_MISSING = "join-transport-missing"
+#: A step of the join channel failed (node_join.ChannelFailed: the step and
+#: the exception's class).
+CHANNEL_FAILED = "join-channel-failed"
 
 
 class HostJoinRefused(Exception):
@@ -231,6 +234,9 @@ def run(code: str, *, transport_for=node_join.production_transport,
         return 1, {"ok": False, "refusal": e.code, "detail": e.detail}
     except HostJoinRefused as e:
         return 1, {"ok": False, "refusal": e.code, "detail": e.detail}
+    except node_join.ChannelFailed as e:
+        return 1, {"ok": False, "refusal": CHANNEL_FAILED, "step": e.step, "cause": e.cause,
+                   "detail": str(e)}
     except node_join.TransportMissing as e:
         return 1, {"ok": False, "refusal": TRANSPORT_MISSING, "detail": str(e)}
     except node_join.JoinError as e:

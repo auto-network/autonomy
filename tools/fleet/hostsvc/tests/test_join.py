@@ -483,3 +483,58 @@ def test_a_join_channel_that_cannot_load_is_refused_as_such_not_as_unavailable(
                             identity_dir=host.directory, orgs_dir=str(tmp_path / "orgs"))
     assert rc == 1 and out["refusal"] == host_join.TRANSPORT_MISSING, out
     assert "tools.network.relaykit.viewer" in out["detail"] and code not in str(out)
+
+
+class _Unreachable(OSError):
+    pass
+
+
+@pytest.mark.parametrize("fail_at, cause", [
+    ("connect", "_Unreachable"), ("send", "_Unreachable"), ("recv", "_Unreachable"),
+    ("recv", "TimeoutError")])
+def test_each_step_of_the_join_channel_is_refused_by_name_and_never_echoes_the_url(
+        org, host, tmp_path, monkeypatch, fail_at, cause):
+    """The second join on SJC-3 still read 'the encrypted join channel is
+    unavailable' (sjc3-join-autonomy-2.txt): the step that failed, and how,
+    is the diagnosis. The exception's own text (here the token-bearing URL)
+    never reaches the refusal."""
+    import asyncio
+
+    from tools.network.relaykit import viewer
+
+    invitation = org.invite(invite_pub=host.persona(org.genesis_id).public_hex)
+    url = f"wss://relay.example/l/{invitation.channel_token}"
+
+    def boom():
+        raise _Unreachable(f"cannot reach {url}")
+
+    class FakeChannel:
+        @classmethod
+        async def connect(cls, *args, **kwargs):
+            if fail_at == "connect":
+                boom()
+            return cls()
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def send_message(self, _raw):
+            if fail_at == "send":
+                boom()
+
+        async def recv_message(self):
+            if cause == "TimeoutError":
+                await asyncio.Event().wait()      # never answers: the bound fires
+            boom()
+
+    monkeypatch.setattr(viewer, "ViewerChannel", FakeChannel)
+    transport = node_join.ViewerJoinTransport(invitation, relay_url="wss://relay.example",
+                                              timeout=0.2)
+    rc, out = host_join.run(encode_invitation(invitation), transport_for=lambda inv: transport,
+                            identity_dir=host.directory, orgs_dir=str(tmp_path / "orgs"))
+    assert rc == 1 and out["refusal"] == host_join.CHANNEL_FAILED, out
+    assert (out["step"], out["cause"]) == (fail_at, cause)
+    assert invitation.channel_token not in str(out) and "relay.example" not in str(out)

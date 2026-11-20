@@ -55,6 +55,17 @@ class AnchorMismatch(JoinError):
     """The org on the channel is not the org the invitation names."""
 
 
+class ChannelFailed(JoinError):
+    """One step of the encrypted join channel failed: ``step`` is connect,
+    send, recv, close or decode, ``cause`` the exception's class name (a
+    timeout names the step it interrupted). The exception's own text is never
+    kept: a websocket error can carry the token-bearing URL."""
+
+    def __init__(self, step: str, cause: str):
+        super().__init__(f"the encrypted join channel failed at {step}: {cause}")
+        self.step, self.cause = step, cause
+
+
 class TransportMissing(JoinError):
     """The join channel's code could not be imported here: a missing module,
     which no retry on the network fixes. Names the module, never the URL."""
@@ -559,10 +570,11 @@ class ViewerJoinTransport:
             "claim_token=<redacted>)"
         )
 
-    async def _request(self, payload: dict) -> dict:
+    async def _request(self, payload: dict, steps: list) -> dict:
         from tools.network.idkit import canonical_json
         from tools.network.relaykit.viewer import ViewerChannel
 
+        steps.append("connect")
         channel = await ViewerChannel.connect(
             self._relay_url,
             self._invitation.channel_token,
@@ -571,17 +583,22 @@ class ViewerJoinTransport:
             open_timeout=self._timeout,
         )
         async with channel:
+            steps.append("send")
             await channel.send_message(canonical_json(payload))
+            steps.append("recv")
             raw = await channel.recv_message()
+            steps.append("close")
+        steps.append("decode")
         reply = json.loads(raw)
         if not isinstance(reply, dict) or reply.get("v") != 1:
             raise JoinError("join channel returned a malformed response")
         return reply
 
     def request(self, payload: dict) -> dict:
+        steps: list = []
         try:
             return asyncio.run(
-                asyncio.wait_for(self._request(payload), timeout=self._timeout)
+                asyncio.wait_for(self._request(payload, steps), timeout=self._timeout)
             )
         except JoinError:
             raise
@@ -590,10 +607,12 @@ class ViewerJoinTransport:
             # image without websockets reported "unavailable" for this).
             raise TransportMissing(
                 f"the join channel cannot load here: missing module {exc.name!r}") from None
-        except Exception:
-            # The underlying websocket exception may include the token-bearing
-            # URL. Suppress the chain so logs never recover the bearer.
-            raise JoinError("the encrypted join channel is unavailable") from None
+        except Exception as exc:
+            # Which step, and the exception's class only: its text may include
+            # the token-bearing URL. Suppress the chain so logs never recover
+            # the bearer.
+            raise ChannelFailed(steps[-1] if steps else "connect",
+                                type(exc).__name__) from None
 
 
 def production_transport(invitation: Invitation) -> ViewerJoinTransport:
