@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 import hashlib
+import io
 import time
 from types import SimpleNamespace
 
@@ -66,7 +67,7 @@ def env(tmp_path, monkeypatch):
     def build_bundle(proj_, launch, choice, where):
         built.update(launch=launch, choice=choice, where=where)
         data = b"bundle-for-" + launch["session"].encode()
-        return data, hashlib.sha256(data).hexdigest(), SimpleNamespace(
+        return io.BytesIO(data), hashlib.sha256(data).hexdigest(), SimpleNamespace(
             credential_env=["OPENROUTER_API_KEY"],
             env=[("LITERAL", "x", False), ("OPENROUTER_API_KEY", "sk-or-1", True)])
 
@@ -196,8 +197,24 @@ def test_a_lost_reply_is_asked_again_with_the_same_grant_and_operation(env):
     assert _launch()[0] == 202
     first, second = env.calls
     assert first["body"] == second["body"]
+    # The streamed bundle is read from its start for the second call too.
+    assert first["bundle"] == second["bundle"] == b"bundle-for-" + SESSION.encode()
     grant_id = first["body"]["grant"]["grant_id"]
     assert env.db.get_session_by_grant(grant_id)["tmux_name"] == SESSION
+
+
+def test_a_capability_secret_file_refuses_the_launch_by_name(env):
+    """Its plaintext would travel in the bundle (register P4): refused before
+    anything is opened, as a carried launch refuses it."""
+    from agents import workspace_settings
+
+    proj = workspace_settings.get_workspace("autonomy-developer")
+    proj.capabilities = [SimpleNamespace(implementation="acme/jira",
+                                         secret_file_bindings={"/etc/jira/token": "/srv/t"})]
+    status, data, _ = _launch()
+    assert (status, data["refusal"]) == (409, microvm_launch.LAUNCH_REFUSED)
+    assert "capability acme/jira: mounts secret files from" in data["error"]
+    assert env.calls == [] and env.built == {} and env.opens["calls"] == []
 
 
 def test_a_host_refusal_comes_back_unchanged(env):
@@ -278,18 +295,22 @@ def test_the_bundle_is_the_workspace_launch_prepared_for_the_host(tmp_path, monk
 
     monkeypatch.setattr(session_launcher, "_signin_payloads", opened)
     monkeypatch.setattr(session_launcher, "_resolve_credentials", opened)
+    monkeypatch.setenv("HOST_PASSTHROUGH", "host-plaintext")
     proj = SimpleNamespace(
         id="autonomy-developer", graph_project="autonomy", harness="claude",
         image="autonomy/autonomy-developer", default_tags=(), env={"LITERAL": "x"},
-        env_from_host=(), model=None, needs_nested_docker=False, session_runtime=None,
+        env_from_host=("HOST_PASSTHROUGH",), model=None, needs_nested_docker=False, session_runtime=None,
         working_dir="/workspace/repo", capabilities=(), vault_links=(), audience=None,
         repos=())
     where = {"machine": "SJC-3", "machine_pub": HOST, "home_machine": "Home",
              "home_machine_pub": "b0" * 32, "launched_by": "local", "remote": True}
     signin = session_launcher.CLAUDE_BUNDLE_FILENAME
     choice = {"account_id": "acct-1", "signins": [signin], "selection": None}
-    bundle, sha, prep = microvm_launch.build_bundle(
+    bundle_file, sha, prep = microvm_launch.build_bundle(
         proj, {"session": SESSION}, choice, where)
+    with bundle_file:
+        bundle_file.seek(0)
+        bundle = bundle_file.read()
     assert hashlib.sha256(bundle).hexdigest() == sha
     members = {m.name: m for m in tarfile.open(fileobj=io.BytesIO(bundle)).getmembers()}
     tar = tarfile.open(fileobj=io.BytesIO(bundle))
@@ -298,7 +319,11 @@ def test_the_bundle_is_the_workspace_launch_prepared_for_the_host(tmp_path, monk
     env = doc["harness"]["env"]
     assert (env["AUTONOMY_MACHINE"], env["AUTONOMY_MACHINE_PUB"]) == ("SJC-3", HOST)
     assert env["GRAPH_API"] == "http://127.0.0.1:8080" and env["LITERAL"] == "x"
-    assert doc["harness"]["argv"][:-len(prep.command)] == session_launcher.signin_argv_prefix([signin])
+    # The env_from_host value travels sealed as env.HOST_PASSTHROUGH, not here.
+    assert "HOST_PASSTHROUGH" not in env and b"host-plaintext" not in bundle
+    assert prep.credential_env == ["HOST_PASSTHROUGH"]
+    assert doc["harness"]["argv"][:-len(prep.command)] == session_launcher.signin_argv_prefix(
+        [signin, "env.HOST_PASSTHROUGH"])
     assert doc["harness"]["argv"][-len(prep.command):] == prep.command
     assert "startup.sh" not in members and doc["setup"]["argv"] == []
     # The session's run directory here (its transcript copy) is the one

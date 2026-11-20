@@ -35,6 +35,7 @@ import asyncio
 import json
 import logging
 import secrets
+import tempfile
 import threading
 import time
 import uuid
@@ -118,7 +119,8 @@ def _add_repository(project: str, *, session: str, org: str | None):
 
 
 def build_bundle(proj, launch: dict, choice: dict, where: dict):
-    """``(bundle bytes, sha256, prep)`` for *launch* of workspace *proj*,
+    """``(bundle file, sha256, prep)`` for *launch* of workspace *proj*
+    (the bundle in an anonymous temporary file, which the caller closes),
     from the workspace inputs the lifecycle worker's start passes to
     launch_session (server._run_project_session_start), less what a VM
     gets otherwise (the worktree: E1's bundle). Blocking."""
@@ -158,14 +160,21 @@ def build_bundle(proj, launch: dict, choice: dict, where: dict):
         github_repos=session_launcher.fetch_origin_repos(
             getattr(proj, "repos", ()), getattr(proj, "graph_project", None)),
         signin_choice=choice,
+        host_env_names=frozenset(n for n in (proj.env_from_host or ())
+                                 if n in extra_env),
     )
     if prep is None:
         raise RuntimeError(f"the launch of {proj.id} could not be prepared")
-    data, sha = launch_bundle.build(prep, session_type="terminal", name=name,
-                                    graph_tags=meta.get("graph_tags"),
-                                    add_repository=_add_repository(
-                                        proj.id, session=name, org=proj.graph_project))
-    return data, sha, prep
+    bundle = tempfile.TemporaryFile(prefix="microvm-launch-")
+    try:
+        sha = launch_bundle.build(prep, bundle, session_type="terminal", name=name,
+                                  graph_tags=meta.get("graph_tags"),
+                                  add_repository=_add_repository(
+                                      proj.id, session=name, org=proj.graph_project))
+    except BaseException:
+        bundle.close()
+        raise
+    return bundle, sha, prep
 
 
 #: The bundle crosses in pieces of this size (the peer layer bounds each
@@ -173,11 +182,12 @@ def build_bundle(proj, launch: dict, choice: dict, where: dict):
 BUNDLE_PIECE_BYTES = 1024 * 1024
 
 
-def multipart(launch_doc: dict, bundle: bytes, boundary: str | None = None):
+def multipart(launch_doc: dict, bundle, boundary: str | None = None):
     """``(content type, pieces)`` of the create body (note v11 §10.1): a
     multipart form whose ``launch`` part is the create JSON (with the grant
     and ``bundle_sha256``) and whose ``bundle`` part is the tar, streamed as
-    it is, never base64."""
+    it is, never base64. *bundle* is bytes or a seekable binary file, read
+    from its start in pieces each time ``pieces()`` is iterated."""
     boundary = boundary or f"autonomy-launch-{secrets.token_hex(12)}"
     head = (f"--{boundary}\r\n"
             'Content-Disposition: form-data; name="launch"\r\n'
@@ -190,14 +200,19 @@ def multipart(launch_doc: dict, bundle: bytes, boundary: str | None = None):
 
     async def pieces():
         yield head
-        for at in range(0, len(bundle), BUNDLE_PIECE_BYTES):
-            yield bundle[at:at + BUNDLE_PIECE_BYTES]
+        if isinstance(bundle, (bytes, bytearray)):
+            for at in range(0, len(bundle), BUNDLE_PIECE_BYTES):
+                yield bundle[at:at + BUNDLE_PIECE_BYTES]
+        else:
+            await asyncio.to_thread(bundle.seek, 0)
+            while piece := await asyncio.to_thread(bundle.read, BUNDLE_PIECE_BYTES):
+                yield piece
         yield tail
 
     return f"multipart/form-data; boundary={boundary}", pieces
 
 
-async def _create(target, launch_doc: dict, bundle: bytes):
+async def _create(target, launch_doc: dict, bundle):
     """``POST /api/session/create`` on the host with the multipart body:
     ``(status, data, record)`` as ``remote_api.call_json`` shapes it."""
     from tools.dashboard import remote_api
@@ -302,6 +317,12 @@ async def launch_on_host(request, launch: dict, host_machine_pub: str, size: dic
     except KeyError:
         return _refused(400, UNKNOWN_PROJECT, f"unknown project {launch['project']!r}")
     harness = launch.get("harness") or proj.harness or "claude"
+    # A capability secret file would travel in the bundle's plaintext
+    # (register P4): refused by name, as a carried launch refuses it.
+    refusals = session_launcher.secret_file_refusals(
+        getattr(proj, "capabilities", ()), where="this dashboard into a VM bundle")
+    if refusals:
+        return _refused(409, LAUNCH_REFUSED, "; ".join(refusals))
     channel = await asyncio.to_thread(lambda: org_sync_channels.provider()().get(proj.graph_project))
     if channel is None:
         return _refused(503, NOT_SERVING,
@@ -326,6 +347,7 @@ async def launch_on_host(request, launch: dict, host_machine_pub: str, size: dic
             return _refused(409, SIGNIN_UNAVAILABLE, opened)
         payloads = opened
     where = await asyncio.to_thread(_where, host_machine_pub)
+    bundle = None
     try:
         bundle, sha, prep = await asyncio.to_thread(build_bundle, proj, launch, choice, where)
         grant = session_grant.build(
@@ -335,37 +357,43 @@ async def launch_on_host(request, launch: dict, host_machine_pub: str, size: dic
             size=size, disk={"session_gib": SESSION_GIB, "session_disk_id": str(uuid.uuid4()),
                              "scratch_gib": SCRATCH_GIB})
     except session_grant.GrantRefused as exc:
+        bundle.close()
         return _refused(400, exc.code, exc.detail)
     except RepoRefused as exc:
         return _refused(409, REPO_REFUSED, str(exc))
     except Exception as exc:
+        if bundle is not None:
+            bundle.close()
         logger.warning("microvm launch %s: not prepared", name, exc_info=True)
         # A typed preparation refusal (launch_bundle.BundleError) keeps its code.
         return _refused(500, getattr(exc, "code", None) or LAUNCH_REFUSED,
                         str(exc) or type(exc).__name__)
-    body = {"session": name, "project": proj.id, "harness": harness,
-            "model": launch.get("model"), "operation_id": operation_id, "size": size,
-            "grant": grant, "bundle_sha256": sha}
-    # The opened sign-ins, and each resolved credential env value as its
-    # env.<NAME> file, go to D4's guest.ready delivery in memory: nothing is
-    # opened or resolved again.
     from agents.session_launcher import _carried_env_files
 
-    credentials = {k: v for k, v, secret in (prep.env if prep is not None else []) if secret}
-    _hold(name, {**payloads, **_carried_env_files(credentials)})
-    # The record first: the VM may call the relay as soon as it boots, and
-    # the relay accepts only the grant the record holds. A host that then
-    # refuses leaves a placement no VM holds; the next host's attempt
-    # overwrites it, and a launch no host takes is failed by the caller.
-    await _record(name, proj, harness, choice, where, host_machine_pub, grant, operation_id,
-                  prep.credential_env if prep is not None else [])
-    target = (remote_api.FLEET, host_machine_pub)
-    started = time.monotonic()
-    status, data, record = await _create(target, body, bundle)
-    if status is None and record.get("refusal") in LOST_REPLY:
-        # Same operation id, same grant: the host returns the VM it started.
+    try:
+        body = {"session": name, "project": proj.id, "harness": harness,
+                "model": launch.get("model"), "operation_id": operation_id, "size": size,
+                "grant": grant, "bundle_sha256": sha}
+        # The opened sign-ins, and each resolved credential env value as its
+        # env.<NAME> file, go to D4's guest.ready delivery in memory: nothing is
+        # opened or resolved again.
+        credentials = {k: v for k, v, secret in (prep.env if prep is not None else []) if secret}
+        _hold(name, {**payloads, **_carried_env_files(credentials)})
+        # The record first: the VM may call the relay as soon as it boots, and
+        # the relay accepts only the grant the record holds. A host that then
+        # refuses leaves a placement no VM holds; the next host's attempt
+        # overwrites it, and a launch no host takes is failed by the caller.
+        await _record(name, proj, harness, choice, where, host_machine_pub, grant, operation_id,
+                      prep.credential_env if prep is not None else [])
+        target = (remote_api.FLEET, host_machine_pub)
+        started = time.monotonic()
         status, data, record = await _create(target, body, bundle)
-    logger.info("microvm launch %s on %s: %s in %.1fs", name, host_machine_pub[:12],
-                status if status is not None else record.get("refusal"),
-                time.monotonic() - started)
-    return status, data, record
+        if status is None and record.get("refusal") in LOST_REPLY:
+            # Same operation id, same grant: the host returns the VM it started.
+            status, data, record = await _create(target, body, bundle)
+        logger.info("microvm launch %s on %s: %s in %.1fs", name, host_machine_pub[:12],
+                    status if status is not None else record.get("refusal"),
+                    time.monotonic() - started)
+        return status, data, record
+    finally:
+        bundle.close()

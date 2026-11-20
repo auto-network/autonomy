@@ -144,6 +144,18 @@ def _capability_mounts(capabilities) -> dict[str, str]:
     return mounts
 
 
+def capability_package_sources(capabilities) -> tuple[str, ...]:
+    """The host directories :func:`_capability_mounts` mounts from this
+    platform checkout for *capabilities*: each package root and each
+    ``tool_target`` source (never a secret file binding)."""
+    out: list[str] = []
+    for cap in capabilities or ():
+        out.append(str(REPO_ROOT / cap.package_root))
+        if cap.tool_target is not None:
+            out.append(str(REPO_ROOT / cap.tool_target.source))
+    return tuple(out)
+
+
 #: Session tools copied from the GitHub capability into every session's cap-bin.
 GITHUB_SESSION_TOOLS = ("push-signed", "fetch-origin", "git-remote-autonomy-dashboard",
                         "git-read-config")
@@ -1405,9 +1417,17 @@ def carried_requirements(env, env_from_host, capabilities) -> tuple[set, list, l
                     refusals.append(
                         f"capability {slug}: {env_name} is read from the runner's "
                         f"own {'environment' if kind == 'host' else 'files'}")
-        if getattr(cap, "secret_file_bindings", None):
-            refusals.append(f"capability {slug}: mounts secret files from the runner")
+    refusals += secret_file_refusals(capabilities, where="the runner")
     return keys, list(env_from_host or ()), refusals
+
+
+def secret_file_refusals(capabilities, *, where: str) -> list[str]:
+    """A refusal by name for each capability that mounts secret files from
+    *where*: a carried launch's runner, or a microVM launch, whose bundle
+    would carry the file's plaintext (register P4)."""
+    return [f"capability {getattr(cap, 'implementation', None) or getattr(cap, 'slug', None) or '?'}"
+            f": mounts secret files from {where}"
+            for cap in capabilities or () if getattr(cap, "secret_file_bindings", None)]
 
 
 def _carried_env_files(env_values: dict[str, str]) -> dict[str, bytes]:
@@ -2561,6 +2581,11 @@ class LaunchPreparation:
     #: when the workspace names no ``XAI_API_KEY``): the env whose
     #: ``credential:`` keys the launch preflight checks against a cold vault.
     extra_env: dict | None = None
+    #: Host directories of the capability packages the plan mounts (each
+    #: package root and ``tool_target`` source, all in this platform
+    #: checkout). A microVM bundle carries only their git-tracked files: a
+    #: ``host_install`` output such as Mermaid's ``node_modules`` stays out.
+    capability_sources: tuple = ()
 
 
 def prepare_launch(
@@ -2596,6 +2621,7 @@ def prepare_launch(
     validate_plan=None,
     lap=None,
     signin_choice: dict | None = None,
+    host_env_names=(),
 ) -> "LaunchPreparation | None":
     """Prepare a session without starting anything (auto-tyscf): the
     account, the run directory and its meta file, the mount plan, the
@@ -2612,6 +2638,12 @@ def prepare_launch(
     signin_choice: ``{account_id, signins, selection}`` from
         :func:`choose_launch_signins`, made by the caller: nothing is opened
         here, and the sign-ins named are delivered by the dashboard.
+    host_env_names: the ``extra_env`` names whose values the caller copied
+        from its own process environment (a workspace's ``env_from_host``,
+        the legacy credential passthrough). Each is a secret entry of
+        ``env``, as a capability binding read from this machine or the vault
+        is: a container takes it as an env var unchanged, a microVM receives
+        it sealed as ``env.<NAME>`` and never in its bundle (register P4).
 
     Returns None, having printed why, when the launch is refused.
     """
@@ -3026,14 +3058,18 @@ def prepare_launch(
                     continue
                 env.append((k, resolved, True))
             else:
-                env.append((k, v, False))
+                env.append((k, v, k in host_env_names))
 
     # Capability env bindings: non-secret env vars declared by org installs.
     # Secret values stay file-mounted (see _capability_mounts) and never
     # land here per graph://86e04207-a25 § Runtime materialization.
     if carried is None:
+        # A value read from this machine (host:, file:) or the vault
+        # (credential:) is a secret entry; only a literal is not.
+        kinds = {k: parse_capability_env_source(source).kind
+                 for cap in capabilities for k, source in cap.env_bindings.items()}
         for k, v in _capability_env(capabilities).items():
-            env.append((k, v, False))
+            env.append((k, v, kinds.get(k) != "literal"))
     else:
         # Literal bindings only; host and file sources were refused above.
         for cap in capabilities:
@@ -3168,6 +3204,7 @@ def prepare_launch(
         command=command, startup_script=startup_script,
         credential_env=[k for k, _value, secret in env if secret],
         extra_env=extra_env,
+        capability_sources=capability_package_sources(capabilities),
     )
 
 

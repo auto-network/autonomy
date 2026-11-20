@@ -151,8 +151,10 @@ def _bundle(case, pinned, monkeypatch):
         **CASES[case],
     )
     assert prep is not None
-    data, sha = launch_bundle.build(prep, session_type="container", name=f"auto-1106-{case}",
-                                    graph_tags=["microvm", "m1"])
+    out = io.BytesIO()
+    sha = launch_bundle.build(prep, out, session_type="container", name=f"auto-1106-{case}",
+                              graph_tags=["microvm", "m1"])
+    data = out.getvalue()
     tar = tarfile.open(fileobj=io.BytesIO(data))
     members = {m.name: tar.extractfile(m).read() for m in tar.getmembers()}
     return prep, data, sha, members
@@ -264,8 +266,10 @@ def test_the_repositories_the_hook_adds_are_named_in_launch_json(pinned, monkeyp
         launch_bundle._add(tar, "repos/repo.bundle", b"pack", 0o644)
         return {"repos": repos}
 
-    data, _ = launch_bundle.build(prep, session_type="container", name="auto-1106-repo",
-                                  add_repository=add)
+    out = io.BytesIO()
+    launch_bundle.build(prep, out, session_type="container", name="auto-1106-repo",
+                        add_repository=add)
+    data = out.getvalue()
     tar = tarfile.open(fileobj=io.BytesIO(data))
     assert tar.extractfile("repos/repo.bundle").read() == b"pack"
     assert json.loads(tar.extractfile(".autonomy/launch.json").read())["repos"] == repos
@@ -296,3 +300,160 @@ def test_a_mount_the_bundle_cannot_carry_is_a_typed_refusal(pinned, tmp_path):
         assert "/home/agent/odd.sock" in str(exc.value)
     finally:
         server.close()
+
+
+# ── no plaintext credential and no untracked package file in the bundle ──
+# (auto-tyscf review items 2 and 3; register P4; R-MID)
+
+
+def _package_checkout(tmp: Path) -> Path:
+    """A git checkout with a capability package: tracked files, and an
+    untracked host_install output beside them."""
+    import subprocess
+
+    root = tmp / "checkout"
+    pkg = root / "agents" / "capabilities" / "diagram"
+    (pkg / "tools").mkdir(parents=True)
+    (pkg / "SKILL.md").write_text("# skill\n")
+    (pkg / "render.mjs").write_text("// render\n")
+    (pkg / "tools" / "diagram-render").write_text("#!/bin/sh\n")
+    (pkg / "tools" / "diagram-render").chmod(0o755)
+    (pkg / ".gitignore").write_text("node_modules/\n")
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    subprocess.run(["git", "-C", str(root), "add", "-A"], check=True)
+    (pkg / "node_modules" / "puppeteer").mkdir(parents=True)
+    (pkg / "node_modules" / "puppeteer" / "index.js").write_text("big\n")
+    return root
+
+
+def _diagram_capability(**kw):
+    from agents.workspace_settings import CapabilityToolTarget, MaterializedCapability
+
+    return MaterializedCapability(
+        contract="diagram", contract_version=1, implementation="autonomy/diagram",
+        implementation_version=1, delivery_mode="mounted_tools",
+        package_root="agents/capabilities/diagram",
+        mount_target="/opt/autonomy/capabilities/autonomy-diagram",
+        tool_paths=("agents/capabilities/diagram/tools",),
+        tool_target=CapabilityToolTarget(
+            source="agents/capabilities/diagram/tools", target="/opt/diagram-tools",
+            expose_commands=("diagram-render",)),
+        **kw)
+
+
+def _vm_bundle(prep):
+    import io
+    import tarfile
+
+    from agents import launch_bundle
+
+    out = io.BytesIO()
+    launch_bundle.build(prep, out, session_type="terminal", name=prep.run_dir.name)
+    data = out.getvalue()
+    tar = tarfile.open(fileobj=io.BytesIO(data))
+    doc = json.loads(tar.extractfile(".autonomy/launch.json").read())
+    return data, {m.name for m in tar.getmembers()}, doc
+
+
+def test_host_env_and_machine_read_capability_values_travel_sealed(pinned, monkeypatch):
+    """env_from_host values and capability bindings read from this machine
+    or the vault are secret entries: out of launch.json and the tar, named
+    in credential_env (delivered sealed as env.<NAME>). A literal is not."""
+    tmp, primer, _startup = pinned
+    monkeypatch.setattr(session_launcher, "REPO_ROOT", _package_checkout(tmp))
+    monkeypatch.setenv("CAP_HOST_VALUE", "cap-host-plaintext")
+    cap = _diagram_capability(env_bindings={
+        "CAP_FROM_HOST": "host:CAP_HOST_VALUE", "CAP_FROM_VAULT": "credential:autonomy:cap.key",
+        "CAP_LITERAL": "plain-literal"})
+    monkeypatch.setattr(session_launcher, "_resolve_env_source",
+                        lambda name, source: {"host:CAP_HOST_VALUE": "cap-host-plaintext",
+                                              "credential:autonomy:cap.key": "cap-vault-plaintext"
+                                              }.get(source, source))
+    prep = session_launcher.prepare_launch(
+        session_type="terminal", name="auto-1120-sealed", prompt=None, detach=False,
+        image="autonomy/autonomy-developer", metadata={"org": "autonomy"},
+        output_dir=str(tmp / "vm-sealed"), global_claude_md=primer, harness="claude",
+        extra_env={"HOST_TOKEN": "host-plaintext", "LITERAL": "plain"},
+        host_env_names=frozenset({"HOST_TOKEN"}), capabilities=[cap])
+    assert prep is not None
+    assert set(prep.credential_env) == {"HOST_TOKEN", "CAP_FROM_HOST", "CAP_FROM_VAULT"}
+    data, _names, doc = _vm_bundle(prep)
+    for plaintext in (b"host-plaintext", b"cap-host-plaintext", b"cap-vault-plaintext"):
+        assert plaintext not in data
+    env = doc["harness"]["env"]
+    assert (env["LITERAL"], env["CAP_LITERAL"]) == ("plain", "plain-literal")
+    assert not {"HOST_TOKEN", "CAP_FROM_HOST", "CAP_FROM_VAULT"} & set(env)
+    # The argv prefix waits for each as its sealed env.<NAME> file.
+    joined = " ".join(doc["harness"]["argv"])
+    for name in ("HOST_TOKEN", "CAP_FROM_HOST", "CAP_FROM_VAULT"):
+        assert f"env.{name}" in joined
+
+
+def test_a_capability_package_contributes_only_its_tracked_files(pinned, monkeypatch):
+    tmp, primer, _startup = pinned
+    monkeypatch.setattr(session_launcher, "REPO_ROOT", _package_checkout(tmp))
+    prep = session_launcher.prepare_launch(
+        session_type="terminal", name="auto-1120-pkg", prompt=None, detach=False,
+        image="autonomy/autonomy-developer", metadata={"org": "autonomy"},
+        output_dir=str(tmp / "vm-pkg"), global_claude_md=primer, harness="claude",
+        capabilities=[_diagram_capability()])
+    assert prep is not None
+    _data, names, _doc = _vm_bundle(prep)
+    root = "opt/autonomy/capabilities/autonomy-diagram"
+    assert {n for n in names if n.startswith(root + "/")} == {
+        f"{root}/.gitignore", f"{root}/SKILL.md", f"{root}/render.mjs",
+        f"{root}/tools/diagram-render"}
+    assert "opt/diagram-tools/diagram-render" in names
+    assert not any("node_modules" in n for n in names)
+    # The shim the launcher writes for the exposed command still travels.
+    assert any(n.endswith("/diagram-render") and not n.startswith(("opt/",)) for n in names)
+
+
+def test_a_package_git_cannot_list_refuses_the_bundle(pinned, monkeypatch):
+    from agents import launch_bundle
+
+    tmp, primer, _startup = pinned
+    checkout = _package_checkout(tmp)
+    import shutil
+
+    shutil.rmtree(checkout / ".git")
+    monkeypatch.setattr(session_launcher, "REPO_ROOT", checkout)
+    prep = session_launcher.prepare_launch(
+        session_type="terminal", name="auto-1120-nogit", prompt=None, detach=False,
+        image="autonomy/autonomy-developer", metadata={"org": "autonomy"},
+        output_dir=str(tmp / "vm-nogit"), global_claude_md=primer, harness="claude",
+        capabilities=[_diagram_capability()])
+    with pytest.raises(launch_bundle.BundleError):
+        launch_bundle.bundle_files(prep)
+
+
+def test_the_bundle_is_written_to_its_file_as_it_is_built(pinned, monkeypatch):
+    """Streamed, not assembled in memory: build writes into the file it is
+    given, in pieces, and never reads a mounted file whole."""
+    import hashlib
+    from pathlib import Path as _Path
+
+    from agents import launch_bundle
+
+    tmp, primer, _startup = pinned
+    prep = session_launcher.prepare_launch(
+        session_type="terminal", name="auto-1120-stream", prompt=None, detach=False,
+        image="autonomy/autonomy-developer", metadata={"org": "autonomy"},
+        output_dir=str(tmp / "vm-stream"), global_claude_md=primer, harness="claude")
+    monkeypatch.setattr(_Path, "read_bytes",
+                        lambda self: (_ for _ in ()).throw(AssertionError("read whole")))
+    writes = []
+
+    class Sink:
+        def __init__(self):
+            self.data = bytearray()
+
+        def write(self, b):
+            writes.append(len(b))
+            self.data += b
+            return len(b)
+
+    sink = Sink()
+    sha = launch_bundle.build(prep, sink, session_type="terminal", name="auto-1120-stream")
+    assert sha == hashlib.sha256(bytes(sink.data)).hexdigest()
+    assert len(writes) > 1 and max(writes) <= 64 * 1024

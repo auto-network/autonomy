@@ -17,7 +17,14 @@ Left out of the tar, because a VM gets them another way or not at all:
   git bundle, work breakdown E1) and the ``data/uploads`` view under it;
 * every secret: no session token is minted for a VM (§3.3), sign-ins and
   vault links arrive sealed through ``POST /api/session/{s}/secrets``, and a
-  workspace env value that came from the vault is not written.
+  secret env value (from the vault, the dashboard's own environment, or a
+  file on it) travels sealed as ``env.<NAME>`` instead (register P4);
+* a capability package's untracked files: its directory contributes only
+  what git tracks in the platform checkout, so a ``host_install`` output
+  (Mermaid's 199 MB ``node_modules``) is not shipped per launch.
+
+The tar is written into a file object as it is built, never assembled in
+memory; the SHA-256 is computed on the way.
 """
 
 from __future__ import annotations
@@ -25,6 +32,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import subprocess
 import tarfile
 from pathlib import Path, PurePosixPath
 
@@ -48,12 +56,29 @@ def _excluded(dest: str, source: str, transcript_source: str) -> bool:
     return any(dest == root or dest.startswith(root + "/") for root in EXCLUDED_DESTS)
 
 
+def _tracked_files(directory: Path) -> list[Path]:
+    """The files git tracks under *directory* in its checkout. A directory
+    git cannot list is a refusal: carrying all of it, or none, would not be
+    what the session uses."""
+    try:
+        listed = subprocess.run(["git", "-C", str(directory), "ls-files", "-z"],
+                                capture_output=True, check=True, timeout=60).stdout
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise BundleError(f"the capability package at {directory} is not listed by git "
+                          f"({type(exc).__name__})") from exc
+    paths = (directory / name for name in listed.decode().split("\0") if name)
+    # A tracked file deleted from the checkout is not in a container's mount either.
+    return sorted(p for p in paths if p.is_file())
+
+
 def bundle_files(prep) -> dict[str, Path]:
     """In-guest absolute path -> local file, for every file the launch
     mounts that the bundle carries (a mounted directory contributes each
-    file under it)."""
+    file under it; a capability package directory only its git-tracked
+    files)."""
     out: dict[str, Path] = {}
     transcript = str(prep.sessions_dir)
+    packages = {str(Path(p)) for p in getattr(prep, "capability_sources", ())}
     for spec in prep.plan.specs():
         dest = spec.dest.rstrip("/") or "/"
         if _excluded(dest, str(spec.source), transcript):
@@ -62,7 +87,9 @@ def bundle_files(prep) -> dict[str, Path]:
         if source.is_file():
             out[dest] = source
         elif source.is_dir():
-            for path in sorted(p for p in source.rglob("*") if p.is_file()):
+            files = (_tracked_files(source) if str(source) in packages
+                     else sorted(p for p in source.rglob("*") if p.is_file()))
+            for path in files:
                 out[str(PurePosixPath(dest) / path.relative_to(source).as_posix())] = path
         else:
             # "Exactly the mounted files": a mount it cannot carry is a
@@ -137,22 +164,43 @@ def _add(tar: tarfile.TarFile, path: str, data: bytes, mode: int) -> None:
     tar.addfile(info, io.BytesIO(data))
 
 
-def build(prep, *, session_type: str, name: str, graph_tags=None,
-          add_repository=None) -> tuple[bytes, str]:
-    """The launch bundle for *prep* and its SHA-256 (hex).
+def _add_file(tar: tarfile.TarFile, path: str, source: Path) -> None:
+    """*source* at *path*, copied into the tar in pieces, never read whole."""
+    stat = source.stat()
+    info = tarfile.TarInfo(path.lstrip("/"))
+    info.size, info.mode, info.mtime = stat.st_size, stat.st_mode & 0o777, 0
+    info.uid = info.gid = 0
+    with source.open("rb") as handle:
+        tar.addfile(info, handle)
+
+
+class _Hashing:
+    """A write-only file that hashes what it passes to *out*."""
+
+    def __init__(self, out):
+        self.out, self.sha = out, hashlib.sha256()
+
+    def write(self, data) -> int:
+        self.sha.update(data)
+        return self.out.write(data)
+
+
+def build(prep, out, *, session_type: str, name: str, graph_tags=None,
+          add_repository=None) -> str:
+    """Write the launch bundle for *prep* into the binary file *out* as it is
+    built, and return its SHA-256 (hex).
 
     *add_repository*: ``add_repository(tar) -> {"repos": [...]}``, called
     while the tar is open, to add the repositories' git bundles (E1's hook);
     its ``repos`` list goes into launch.json as it is."""
-    buffer = io.BytesIO()
-    with tarfile.open(fileobj=buffer, mode="w", format=tarfile.PAX_FORMAT) as tar:
+    sink = _Hashing(out)
+    with tarfile.open(fileobj=sink, mode="w|", format=tarfile.PAX_FORMAT) as tar:
         for dest, source in sorted(bundle_files(prep).items()):
-            _add(tar, dest, source.read_bytes(), source.stat().st_mode & 0o777)
+            _add_file(tar, dest, source)
         repos = None
         if add_repository is not None:
             repos = (add_repository(tar) or {}).get("repos")
         doc = launch_json(prep, session_type=session_type, name=name, graph_tags=graph_tags,
                           repos=repos)
         _add(tar, LAUNCH_JSON, (json.dumps(doc, indent=2, sort_keys=True) + "\n").encode(), 0o644)
-    data = buffer.getvalue()
-    return data, hashlib.sha256(data).hexdigest()
+    return sink.sha.hexdigest()
