@@ -149,6 +149,8 @@ verbatim refusal text and the `functional_check.sh` pipeline path.
 
 46. A deadline measured at a local handoff is not a deadline on the peer. The upload-deadline fix timed "35 s after the body's end" from the moment the dashboard handed its last piece to its own connector process, whose queue is unbounded; the host was still receiving for another 50 s, Home gave up, retried the same operation and corrupted the upload (19:10). Gated with a transport fake that delivered synchronously. When a change bounds time across a process or network boundary, the test's transport must buffer and lag like the real one, and the validator asks where the clock is read relative to the bytes the peer has actually received.
 
+47. The dry run and the demonstration use a workspace that is NOT the platform itself. The first microVM session (autonomy-developer) could call the platform because its repository IS the platform; the second (widgets-ng) could not — its /workspace/repo was empty, which no earlier run could show (20:01). A path proven only with the platform's own workspace is proven for one workspace. Pick the demonstration's second case from another organization with another repository layout, and read what the guest actually has (ls, env) before calling it a session.
+
 ## Proof this works
 
 First live run, both beads cross-model validated (Opus built → Codex validated):
