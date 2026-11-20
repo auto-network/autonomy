@@ -360,6 +360,40 @@ def test_halt_ends_the_vm_through_its_cgroup_never_a_pid_from_the_jail(life, hos
         bystander.wait()
 
 
+def test_one_unreadable_state_file_fails_only_its_own_vm(life, host):
+    a, b = start(life, session="s-a", disk=DISK_A), start(life, session="s-b", disk=DISK_B)
+    c = start(life, session="s-c", disk="0b0c6a52-6a0e-4f43-9c4f-2f0c1e9b0a03")
+    bad = os.path.join(life.state_dir, f"{c['vmid']}.json")
+    with open(bad, "w") as f:
+        f.write('{"session": "s-c", "vmid": ')         # torn
+    st = {v["vmid"]: v for v in life.status()}
+    assert {st[a["vmid"]]["session"], st[b["vmid"]]["session"]} == {"s-a", "s-b"}
+    assert st[c["vmid"]]["failed"] == "state-file-unreadable" and bad in st[c["vmid"]]["reason"]
+    assert life.stop("s-a")["stopped"] and life.stop("s-b")["stopped"]
+    d = start(life, session="s-d", disk=DISK_A)
+    assert d["vmid"] != c["vmid"]                      # the unreadable VM's slot stays held
+
+
+def test_concurrent_state_writes_leave_a_parseable_file(life):
+    import threading
+    rec = {"vmid": "fcs-9", "session": "s-x", "slot": 9, "pad": "x" * 4096}
+    errors = []
+
+    def writer(n):
+        try:
+            for i in range(40):
+                life._write_state({**rec, "n": n, "i": i})
+        except Exception as exc:      # noqa: BLE001 - any failure is the finding
+            errors.append(exc)
+
+    threads = [threading.Thread(target=writer, args=(n,)) for n in range(6)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert errors == []
+    with open(os.path.join(life.state_dir, "fcs-9.json")) as f:
+        assert json.load(f)["session"] == "s-x"
+
+
 def test_stop_unknown_session(life):
     with pytest.raises(HostError) as e:
         life.stop("nobody")

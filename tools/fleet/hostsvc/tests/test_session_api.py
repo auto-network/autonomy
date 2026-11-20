@@ -323,6 +323,77 @@ def test_kill_of_a_vm_that_is_not_running_does_not_ask_the_guest(timed):
     assert life.log == ["stop"]
 
 
+def test_one_unreadable_session_record_affects_only_its_session(keys, svc, tmp_path):
+    service, life, app = svc
+    good, other = _grant(keys), _grant(keys, session="auto-1106-230001",
+                                       disk={**DISK, "session_disk_id": "0b0c6a52-6a0e-4f43-9c4f-2f0c1e9b0a02"})
+    assert _create(app, _launch(good))[0] == 202
+    assert _create(app, _launch(other, op="1f" * 16))[0] == 202
+    with open(tmp_path / "session" / "auto-1106-230001.json", "w") as f:
+        f.write("{not json")
+    # The host service still starts: its reopen serves the readable session only.
+    class Guests:
+        def __init__(self):
+            self.watched = []
+
+        def watch(self, name):
+            self.watched.append(name)
+
+    class Relay:
+        def __init__(self):
+            self.opened = []
+
+        async def open(self, name):
+            self.opened.append(name)
+
+    app.state.service, app.state.guests, app.state.relay = service, Guests(), Relay()
+    assert asyncio.run(session_api.reopen_sessions(app)) == [SESSION]
+    status, body = _call(app, "POST", "/api/terminal/auto-1106-230001/kill")
+    assert status == 500 and body["refusal"] == session_api.RECORD_UNREADABLE
+    assert "auto-1106-230001.json" in body["error"]
+    assert _call(app, "POST", f"/api/terminal/{SESSION}/kill")[0] == 200
+
+
+def test_an_unreadable_operation_record_refuses_the_repeat(keys, svc, tmp_path):
+    service, life, app = svc
+    launch = _launch(_grant(keys))
+    assert _create(app, launch)[0] == 202
+    (op_file,) = (tmp_path / "ops").iterdir()
+    op_file.write_text("{torn")
+    status, body = _create(app, launch)                     # the same operation again
+    assert status == 500 and body["refusal"] == session_api.RECORD_UNREADABLE
+    assert op_file.name in body["error"]
+    assert len(life.starts) == 1                            # never run a second time
+
+
+def test_an_event_for_an_unreadable_record_is_logged_not_lost_silently(keys, svc, tmp_path, caplog):
+    from tools.fleet.hostsvc import events as host_events
+    service, _, app = svc
+    assert _create(app, _launch(_grant(keys)))[0] == 202
+    (tmp_path / "session" / f"{SESSION}.json").write_text("{torn")
+    with caplog.at_level("ERROR"):
+        host_events.EventHub(service).publish(SESSION, "vm.state", {"state": "ACTIVE"})
+    assert any(f"{SESSION}.json" in r.getMessage() and "not sent" in r.getMessage() for r in caplog.records)
+
+
+def test_concurrent_record_writes_leave_a_parseable_file(svc):
+    import threading
+    service, _, _ = svc
+    errors = []
+
+    def writer(n):
+        try:
+            for i in range(40):
+                service.save_session(SESSION, {"n": n, "i": i, "pad": "x" * 4096})
+        except Exception as exc:      # noqa: BLE001
+            errors.append(exc)
+
+    threads = [threading.Thread(target=writer, args=(n,)) for n in range(6)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert errors == [] and "pad" in service.session(SESSION)
+
+
 def test_kill_stops_the_vm_keeping_the_session_disk_and_the_record(keys, svc):
     service, life, app = svc
     _create(app, _launch(_grant(keys)))
