@@ -181,20 +181,64 @@ def test_show_org_returns_the_resolvers_row_not_the_newest(orgs_root, stub_org_s
 # ── remove ────────────────────────────────────────────────
 
 
-def test_remove_unreferenced(orgs_root, stub_org_schema):
+@pytest.fixture
+def dashboard(monkeypatch):
+    """`graph org remove` is the dashboard's DELETE /api/orgs/<slug>
+    (auto-epr2e): only the dashboard knows whether the org's channel is
+    armed. The CLI's transport (link_cmd._api_request) is pointed at the real
+    route in-process, which runs the real org_ops on this test's tree; the
+    caller is a global (host-local) bearer."""
+    import urllib.error
+
+    from starlette.applications import Starlette
+    from starlette.middleware import Middleware
+    from starlette.responses import JSONResponse
+    from starlette.routing import Route
+    from starlette.testclient import TestClient
+
+    from tools.dashboard import api_auth, server, unlock_routes
+    from tools.graph import link_cmd
+
+    def authenticate(request):
+        if request.headers.get("authorization") == "Bearer local":
+            return ("host-local", None), None
+        return None, JSONResponse({"error": "invalid bearer"}, status_code=401)
+
+    monkeypatch.setattr(unlock_routes, "gate_enforced", lambda: True)
+    app = Starlette(
+        routes=[Route("/api/orgs/{slug}", server.api_orgs_delete, methods=["DELETE"])],
+        middleware=[Middleware(api_auth.ApiIdentityMiddleware, authenticate_bearer=authenticate,
+                               verify_cookie=lambda _v: None, cookie_name="unused")],
+    )
+    calls = []
+    with TestClient(app) as client:
+        def transport(method, path, **_):
+            calls.append((method, path))
+            response = client.request(method, path, headers={"Authorization": "Bearer local"})
+            if response.status_code >= 400:
+                raise urllib.error.HTTPError(path, response.status_code, "refused", {},
+                                             io.BytesIO(response.content))
+            return response.json()
+
+        monkeypatch.setattr(link_cmd, "_api_request", transport)
+        yield calls
+
+
+def test_remove_unreferenced(orgs_root, stub_org_schema, dashboard):
     _make("anchore")
     rc, out, err = _run_cli(["org", "remove", "anchore"])
     assert rc == 0, err
     assert not (orgs_root / "anchore.db").exists()
+    assert dashboard == [("DELETE", "/api/orgs/anchore")]
 
 
-def test_remove_missing_errors(orgs_root):
+def test_remove_missing_errors(orgs_root, dashboard):
     rc, _, err = _run_cli(["org", "remove", "ghost"])
     assert rc != 0
     assert "not found" in err.lower()
 
 
-def test_remove_refuses_when_referenced(orgs_root, stub_org_schema):
+def test_remove_refuses_when_referenced(orgs_root, stub_org_schema, dashboard):
     """Settings keyed by the org's slug in a peer DB block removal."""
     _make("anchore")
     # Insert a Setting in personal.db keyed by 'anchore' to simulate
@@ -216,7 +260,7 @@ def test_remove_refuses_when_referenced(orgs_root, stub_org_schema):
     assert (orgs_root / "anchore.db").exists()
 
 
-def test_remove_force_overrides_references(orgs_root, stub_org_schema):
+def test_remove_force_overrides_references(orgs_root, stub_org_schema, dashboard):
     _make("anchore")
     import sqlite3
     conn = sqlite3.connect(str(orgs_root.parent / "personal.db"))
@@ -231,6 +275,7 @@ def test_remove_force_overrides_references(orgs_root, stub_org_schema):
     rc, out, err = _run_cli(["org", "remove", "anchore", "--force"])
     assert rc == 0, err
     assert not (orgs_root / "anchore.db").exists()
+    assert dashboard == [("DELETE", "/api/orgs/anchore?force=1")]
 
 
 # ── rename ────────────────────────────────────────────────
