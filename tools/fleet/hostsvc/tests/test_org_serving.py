@@ -192,16 +192,18 @@ def test_serve_binds_no_listener(organization, monkeypatch):
     monkeypatch.setattr(socket.socket, "listen",
                         lambda self, *a: (listened.append(self.family), real_listen(self, *a))[1])
 
+    stop_holder = {}
+
     class Connector:
         def __init__(self, *args, **kwargs):
             self.connected = asyncio.Event()
 
         async def run(self):
+            stop_holder["stop"].set()          # serving reached its connector: stop
             await asyncio.Event().wait()
 
     async def scenario():
-        stop = asyncio.Event()
-        asyncio.get_running_loop().call_later(1.0, stop.set)
+        stop = stop_holder["stop"] = asyncio.Event()
         return await hostsvc_main.serve_organizations(
             FakeLife(), host_id, orgs_dir=str(tmp_path / "host" / "orgs"),
             connector_factory=Connector, stop=stop, measures=FakeMeasures(),
@@ -286,11 +288,18 @@ def test_a_rider_that_cannot_be_built_refuses_the_tunnel_visibly(organization, m
                                       orgs_dir=str(tmp_path / "host" / "orgs"),
                                       registry_state_for=unreadable)
 
+    def refused(org):
+        last = org.connector._tunnel_state.get("last_disconnect") or {}
+        return "membership proof" in str(last.get("error"))
+
     async def scenario():
         await host.start()
         try:
-            await asyncio.sleep(2.0)
             org = host.served[genesis]
+            deadline = time.monotonic() + 15
+            while not refused(org):                # the refusal being recorded
+                assert time.monotonic() < deadline, org.connector._tunnel_state
+                await asyncio.sleep(0.05)
             return org.connector.connected.is_set(), org.connector._tunnel_state
         finally:
             await host.stop()
