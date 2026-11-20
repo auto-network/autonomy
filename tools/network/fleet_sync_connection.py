@@ -118,8 +118,7 @@ class FleetSyncConnection(sqlite3.Connection):
         hook = self._hook()
         rollback_on_error = hook.before_statement(sql) if hook is not None else False
         try:
-            # The C cursor executemany, as raw_execute: no hook re-entry on 3.10.
-            return sqlite3.Cursor.executemany(self.cursor(), sql, seq_of_parameters)
+            return super().executemany(sql, seq_of_parameters)
         except Exception:
             if rollback_on_error:
                 super().rollback()
