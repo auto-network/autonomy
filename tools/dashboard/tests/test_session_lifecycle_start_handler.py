@@ -501,7 +501,7 @@ def test_resume_start_handler_host_kind_runs_to_running(monkeypatch, tmp_path):
     spawn_cmd = calls["tmux"][0][0]
     assert spawn_cmd == [
         "tmux", "new-session", "-d", "-s", "host-life", "-x", "120", "-y", "40",
-        "docker run host-terminal",
+        server._record_exit("docker run host-terminal", run_dir),
         # Keep the pane if docker run dies at once, so its error is captured.
         ";", "set-option", "-t", "host-life", "remain-on-exit", "on",
     ]
@@ -1195,3 +1195,15 @@ def test_codex_project_start_passes_the_first_message_at_launch_and_never_pastes
     row = dashboard_db.get_session("auto-life")
     assert row["state"] == "ACTIVE"
     assert row["lifecycle_detail"] is None
+
+
+def test_pane_command_records_the_sessions_exit_code_in_its_run_dir(tmp_path):
+    """The container runs --rm and the pane closes with it: the exit code
+    and time are the only record of how a session that ended on its own
+    ended."""
+    from tools.dashboard import server
+
+    cmd = server._record_exit("sh -c 'exit 3'", tmp_path)
+    assert subprocess.run(["sh", "-c", cmd]).returncode == 3
+    code, at = (tmp_path / ".exit").read_text().split()
+    assert code == "3" and at.endswith("Z")

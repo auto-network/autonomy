@@ -9635,6 +9635,18 @@ def _pane_tail(tmux_name: str, lines: int = 15) -> str:
     return "\n".join(stripped[-lines:])
 
 
+def _record_exit(cmd_str: str, run_dir) -> str:
+    """Wrap the pane command so the session's exit code and time land in
+    its run dir as ``.exit``. The container runs with ``--rm`` and the pane
+    closes with it, so without this a session that ends on its own leaves
+    no record of how it ended."""
+    if run_dir is None:
+        return cmd_str
+    target = shlex.quote(str(Path(run_dir) / ".exit"))
+    return (f"{cmd_str}; rc=$?; "
+            f"echo \"$rc $(date -u +%Y-%m-%dT%H:%M:%SZ)\" >> {target}; exit $rc")
+
+
 def _launch_keep_pane(tmux_name: str) -> list[str]:
     """Chained after ``new-session`` in the same tmux invocation: keep the
     pane if its command exits, so a ``docker run`` that fails in the first
@@ -10645,7 +10657,7 @@ def _run_project_session_start(job: LifecycleJob, writer: SessionLifecycleStateW
 
         tmux_cmd = [
             "tmux", "new-session", "-d", "-s", tmux_name, "-x", "120",
-            "-y", "40", cmd_str, *_launch_keep_pane(tmux_name),
+            "-y", "40", _record_exit(cmd_str, run_dir), *_launch_keep_pane(tmux_name),
         ]
         result = subprocess.run(
             tmux_cmd,
@@ -10981,7 +10993,7 @@ def _run_session_resume_start(job: LifecycleJob, writer: SessionLifecycleStateWr
 
         tmux_cmd = [
             "tmux", "new-session", "-d", "-s", tmux_name, "-x", "120", "-y", "40",
-            cmd_str, *_launch_keep_pane(tmux_name),
+            _record_exit(cmd_str, run_dir), *_launch_keep_pane(tmux_name),
         ]
         result = subprocess.run(
             tmux_cmd,
@@ -11137,7 +11149,7 @@ def _run_simple_session_start(job: LifecycleJob, writer: SessionLifecycleStateWr
 
         tmux_cmd = [
             "tmux", "new-session", "-d", "-s", tmux_name, "-x", "120", "-y", "40",
-            cmd_str, *_launch_keep_pane(tmux_name),
+            _record_exit(cmd_str, run_dir), *_launch_keep_pane(tmux_name),
         ]
         result = subprocess.run(
             tmux_cmd,
