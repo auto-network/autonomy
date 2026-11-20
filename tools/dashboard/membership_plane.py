@@ -109,14 +109,15 @@ def build_rider(
     only on a mismatch): when its root IS the registry's, the registry is
     behind the fold (:class:`RegistryBehind`, logged, no alarm); otherwise
     the registry contradicts the fold, and proving under it would ratify a
-    forged checkpoint, so the operator alarm is recorded as before. A head
-    this node cannot fold (absent, unknown) is a contradiction.
+    forged checkpoint, so the operator alarm is recorded as before. A fold
+    at the head that fails raises as it is: no failure of this node's own is
+    reported as a forgery.
     """
     members = sorted(set(local_members))
     local_root = compute_root(members)
     if registry_members_root != local_root:
-        if members_at_registry_head is not None and _root_or_none(
-                members_at_registry_head) == registry_members_root:
+        if members_at_registry_head is not None and compute_root(
+                sorted(set(members_at_registry_head()))) == registry_members_root:
             behind = (
                 "registry checkpoint behind this node's fold (seq "
                 f"{registry_seq} at head {str(registry_ledger_head)[:16]}…); "
@@ -142,15 +143,6 @@ def build_rider(
         ) from exc
     return {"v": 1, "checkpoint_seq": registry_seq, "index": index,
             "path": path}
-
-
-def _root_or_none(members_at: Callable[[], Iterable[str]]) -> Optional[str]:
-    try:
-        return compute_root(sorted(set(members_at())))
-    except Exception:  # a head this node does not hold: not provably a lag
-        logger.warning("membership: the registry's ledger head could not be folded here",
-                       exc_info=True)
-        return None
 
 
 def rider_for_org(org: str, persona_pub: str, registry_state: dict) -> dict:
