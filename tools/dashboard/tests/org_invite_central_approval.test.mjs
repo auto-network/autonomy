@@ -58,7 +58,7 @@ test('authorize records the Grant, then one unlock mints the key-bound invitatio
   assert.deepEqual(order, [], 'opening the review decides and mints nothing');
   q('#primary').click();
   await until(() => order.includes('publish'));
-  assert.deepEqual(order, ['decision:granted', 'openRoot', 'prepare', 'publish']);
+  assert.deepEqual(order, ['openRoot', 'decision:granted', 'prepare', 'publish']);
   const a = ceremony.args;
   assert.equal(a.invitePub, HOST_PUB); assert.equal(a.role, 'host'); assert.equal(a.org, 'ember');
   assert.equal(a.orgUuid, 'org-uuid-1'); assert.equal(a.genesisId, '11'.repeat(32));
@@ -71,7 +71,7 @@ test('an organization without the Host role gets the fixed definition first, in 
   assert.match(q('#fields').textContent, /Host role\s*Defined by this approval/);
   q('#primary').click();
   await until(() => order.includes('publish'));
-  assert.deepEqual(order, ['decision:granted', 'openRoot', 'define', 'prepare', 'publish']);
+  assert.deepEqual(order, ['openRoot', 'decision:granted', 'define', 'prepare', 'publish']);
   const d = ceremony.defined;
   assert.deepEqual([d.org, d.name, d.scopeSet, d.claimRequires, d.contentGranting],
     ['ember', 'host', ['host:serve', 'settings:sign:autonomy.org.host-usage'], 'self', false]);
@@ -86,7 +86,7 @@ test('a Host role defined since the request was filed is left untouched', async 
   await openOrgInviteCentralApproval(item(undefined, {define_host_role: true}), {ceremony});
   q('#primary').click();
   await until(() => order.includes('publish'));
-  assert.deepEqual(order, ['decision:granted', 'openRoot', 'prepare', 'publish']);
+  assert.deepEqual(order, ['openRoot', 'decision:granted', 'prepare', 'publish']);
   assert.equal(ceremony.defined, undefined);
 });
 
@@ -98,6 +98,17 @@ test('the review shows no form of the host key: neither the key nor its 8-charac
   assert.match(shown, /SJC-3/);
   assert.equal(shown.includes(HOST_PUB), false);
   assert.equal(shown.includes(HOST_PUB.slice(0, 8)), false);
+});
+
+test('an unlock cancelled after Approve records nothing: the approval stays pending', async () => {
+  // Live, 2026-11-20 16:01: the operator closed the unlock, and a Grant
+  // recorded before it left a resolved approval with no invitation.
+  ceremony.openRoot = async () => { order.push('openRoot'); return null; };
+  await openOrgInviteCentralApproval(item(), {ceremony});
+  q('#primary').click();
+  await until(() => order.includes('openRoot'));
+  for (let n = 0; n < 20; n++) await tick();          // let any follow-on step run
+  assert.deepEqual(order, ['openRoot'], 'no decision is posted and nothing is minted');
 });
 
 test('a decline records the decline and mints nothing', async () => {

@@ -3,10 +3,12 @@
  * A session asked to invite a host into an organization by the host's own
  * persona key (auto-yhsbs.10). The operator sees the organization, that it
  * joins as Host, the host's name, and who asked -- no form of the key: it is
- * data the session read, which no one can verify by eye. Authorize records the Grant FIRST -- a decline that won
- * elsewhere leaves nothing minted -- and then runs the Membership screen's
- * own invite (ceremony/org-invite-link.js): one unlock mints the invitation
- * bound to that key and publishes its join link. The session reads the
+ * data the session read, which no one can verify by eye. Authorize unlocks
+ * FIRST (a cancelled unlock records nothing), then records the Grant (a
+ * decline that won elsewhere leaves nothing minted), then runs the
+ * Membership screen's own invite (ceremony/org-invite-link.js) with that one
+ * unlock: it mints the invitation bound to that key and publishes its join
+ * link. The session reads the
  * result back (org_invite_central.py); nothing is shown to copy here. */
 import {openApprovalDialog, requestingSession} from './approval-dialog.js';
 
@@ -87,15 +89,20 @@ export async function openOrgInviteCentralApproval(item, {onResolved = () => {},
     },
     async authorize(options) {
       const {mintOrgInvite, inviteLink, linkSigning, openRoot, defineRole, hostRole} = await modules();
-      // The Grant first; a replay of the same Grant is accepted, so a retry
-      // after a failed invite records nothing new.
-      await decide('granted');
-      onResolved();
+      // The unlock FIRST: an unlock the operator cancels or that fails
+      // records nothing, and the approval stays pending (live defect,
+      // 2026-11-20 16:01: a Grant recorded before an unlock that never
+      // completed left a resolved approval and no invitation).
       const opened = await openRoot({...options, title: 'Invite a host',
         detail: 'Unlock your personal identity to sign the invitation and publish its link.'});
       if (!opened) throw new Error('Approval cancelled.');
-      options.onAuthenticated?.();
       try {
+        options.onAuthenticated?.();
+        // Then the Grant, before anything is signed: a decline that won
+        // elsewhere leaves nothing minted. A replay of the same Grant is
+        // accepted, so a retry after a failed invite records nothing new.
+        await decide('granted');
+        onResolved();
         // An organization without the Host role gets it first, from the one
         // fixed definition, signed with its root opened by the same unlock.
         // The request was filed earlier and never expires, so whether the
