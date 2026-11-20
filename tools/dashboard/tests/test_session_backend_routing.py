@@ -120,8 +120,8 @@ FORWARDED = [
     ("kill", "POST", "/api/terminal/{s}/kill", {}),
     ("output", "GET", "/api/session/{s}/output/share.txt", None),
     ("resources refresh (m2)", "POST", "/api/resources/{s}/refresh", {}),
-    ("restart (m2)", "POST", "/api/session/{s}/restart", {}),
-    ("resume (m2)", "POST", "/api/session/{s}/resume", {}),
+    # restart and resume are refused here for a VM session until milestone
+    # 2, never forwarded (auto-2uxol.6, test_microvm_relaunch_refused).
     ("worktree changes (m3)", "GET", "/api/worktrees/{s}/autonomy/changes", None),
     ("worktree merge (m3)", "POST", "/api/worktrees/{s}/autonomy/merge", {}),
     ("worktree cleanup (m3)", "POST", "/api/worktrees/{s}/cleanup", {}),

@@ -159,6 +159,22 @@
     return null;
   }
 
+  // Retry from the card: POST the lifecycle worker's retry endpoint.
+  // Resolves to "" when the retry was queued, else the server's own
+  // error text (a VM session's retry is refused until milestone 2,
+  // auto-2uxol.6), which the card shows beside the button.
+  function retry(s) {
+    var name = (s && (s.tmux_name || s.session_id || s.id)) || "";
+    return fetch("/api/session/" + encodeURIComponent(name) + "/retry", { method: "POST" })
+      .then(function (res) {
+        if (res.ok) return "";
+        return res.json().catch(function () { return {}; }).then(function (body) {
+          return (body && body.error) || "Retry failed";
+        });
+      })
+      .catch(function () { return "Retry failed"; });
+  }
+
   // Message-line tone helper. The template applies the returned class
   // additively to .sc-message; empty string means "no tone change".
   function messageTone(s) {
@@ -215,6 +231,7 @@
       phaseTone: phaseTone,
       startupVisible: startupVisible,
       inlineAction: inlineAction,
+      retry: retry,
       messageTone: messageTone,
       // [lc] instrumentation — callers own the memo + emit decision.
       emit: _emit,

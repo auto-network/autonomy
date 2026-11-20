@@ -436,12 +436,16 @@
            attempt's leftovers and re-runs the launch, and the card
            follows along via the registry broadcasts. -->
       <template x-if="!s.machine && window.Autonomy && window.Autonomy.lifecycle && window.Autonomy.lifecycle.inlineAction(s) && window.Autonomy.lifecycle.inlineAction(s).kind !== 'resume'">
-        <button class="sc-action-inline"
-                :class="window.Autonomy.lifecycle.inlineAction(s).kind"
-                @click.prevent.stop="(window.Autonomy.lifecycle.inlineAction(s).kind === 'resume' && typeof resumeSession === 'function') ? resumeSession(s, $event) : (window.Autonomy.lifecycle.inlineAction(s).kind === 'retry' ? fetch('/api/session/' + encodeURIComponent(s.tmux_name || s.session_id || s.id) + '/retry', {method: 'POST'}) : null)"
-                data-testid="sc-action-inline"
-                x-text="window.Autonomy.lifecycle.inlineAction(s).label">
-        </button>
+        <span class="sc-action-inline-wrap" x-data="{ retryError: '' }" style="margin-left:auto;display:inline-flex;flex-wrap:wrap;justify-content:flex-end;align-items:center;gap:6px;min-width:0;max-width:100%">
+          <span x-show="retryError" x-cloak data-testid="sc-retry-error"
+                class="px-3 py-1 bg-red-900 text-red-300 text-sm rounded" style="white-space:normal;min-width:0;overflow-wrap:anywhere" x-text="retryError"></span>
+          <button class="sc-action-inline"
+                  :class="window.Autonomy.lifecycle.inlineAction(s).kind"
+                  @click.prevent.stop="(window.Autonomy.lifecycle.inlineAction(s).kind === 'resume' && typeof resumeSession === 'function') ? resumeSession(s, $event) : (window.Autonomy.lifecycle.inlineAction(s).kind === 'retry' ? window.Autonomy.lifecycle.retry(s).then(function (msg) { retryError = msg; }) : null)"
+                  data-testid="sc-action-inline"
+                  x-text="window.Autonomy.lifecycle.inlineAction(s).label">
+          </button>
+        </span>
       </template>
     </div>
 
