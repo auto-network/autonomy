@@ -69,6 +69,7 @@ def env(tmp_path, monkeypatch):
         data = b"bundle-for-" + launch["session"].encode()
         return io.BytesIO(data), hashlib.sha256(data).hexdigest(), SimpleNamespace(
             credential_env=["OPENROUTER_API_KEY"],
+            vault_payloads={"vault.docker-config": b"{\"auths\": {}}"},
             env=[("LITERAL", "x", False), ("OPENROUTER_API_KEY", "sk-or-1", True)])
 
     monkeypatch.setattr(microvm_launch, "build_bundle", build_bundle)
@@ -181,7 +182,10 @@ def test_a_launch_sends_a_grant_for_that_host_and_records_the_placement(env):
     # The chosen account's sign-ins were opened here and handed to D4 in
     # memory before the host was asked.
     assert env.opens["calls"] == [("claude", "acct-1", None)]
+    # ... with the vault links the preparation opened: every file the
+    # argv prefix waits for (auto-81ddf, container parity).
     assert call["held"] == {SESSION: {"claude.json": b"sealed-later",
+                                      "vault.docker-config": b'{"auths": {}}',
                                       "env.OPENROUTER_API_KEY": b"sk-or-1"}}
     # Taken once, by D4 at guest.ready.
     assert microvm_launch.take_launch_secrets(SESSION) == call["held"][SESSION]
@@ -397,7 +401,7 @@ def test_a_launch_with_no_sign_in_opens_nothing(env):
     env.replies.append((202, {"session": SESSION}, {"ok": True}))
     assert _launch()[0] == 202
     assert env.opens["calls"] == [] and env.held == {SESSION: {
-        "env.OPENROUTER_API_KEY": b"sk-or-1"}}
+        "vault.docker-config": b'{"auths": {}}', "env.OPENROUTER_API_KEY": b"sk-or-1"}}
     # A launch no host took: discarded; discarding again (or what was never
     # held) does nothing.
     microvm_launch.discard_launch_secrets(SESSION)

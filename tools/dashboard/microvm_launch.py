@@ -374,11 +374,14 @@ async def launch_on_host(request, launch: dict, host_machine_pub: str, size: dic
         body = {"session": name, "project": proj.id, "harness": harness,
                 "model": launch.get("model"), "operation_id": operation_id, "size": size,
                 "grant": grant, "bundle_sha256": sha}
-        # The opened sign-ins, and each resolved credential env value as its
-        # env.<NAME> file, go to D4's guest.ready delivery in memory: nothing is
+        # The opened sign-ins, the workspace's vault links (vault.<entry>,
+        # opened by the preparation), and each resolved credential env value
+        # as its env.<NAME> file go to D4's guest.ready delivery in memory:
+        # exactly the files launch.json's argv prefix waits for, nothing
         # opened or resolved again.
         credentials = {k: v for k, v, secret in (prep.env if prep is not None else []) if secret}
-        _hold(name, {**payloads, **_carried_env_files(credentials)})
+        _hold(name, {**payloads, **(getattr(prep, "vault_payloads", None) or {}),
+                     **_carried_env_files(credentials)})
         # The record first: the VM may call the relay as soon as it boots, and
         # the relay accepts only the grant the record holds. A host that then
         # refuses leaves a placement no VM holds; the next host's attempt
