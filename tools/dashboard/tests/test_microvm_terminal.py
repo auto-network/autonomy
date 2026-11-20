@@ -352,5 +352,15 @@ def test_the_given_up_kill_uses_the_forwarded_kill_s_own_bound(db, monkeypatch, 
         return 200, {"vm_state": "STOPPED"}, {}
 
     monkeypatch.setattr(remote_api, "call_json", kill)
+    bounds = []
+    real = ts.run_on_loop
+
+    def spy(coro, timeout):
+        bounds.append(timeout)
+        return real(coro, timeout)
+
+    monkeypatch.setattr(ts, "run_on_loop", spy)
     assert microvm_lifecycle.stop_given_up(VM) is True
     assert seen == {"path": f"/api/terminal/{VM}/kill", "kw": {}}
+    # ... and no bound of its own on the loop either: the call's bound is it.
+    assert bounds == [None]
