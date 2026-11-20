@@ -11,12 +11,14 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends python3 python3-pip zfsutils-linux iproute2 \
         iptables util-linux procps \
  && rm -rf /var/lib/apt/lists/*
-# The Python the session routes import (starlette for the routes, cryptography
-# for idkit's grant and sealing, h11 for the session relay), at exactly the dashboard image's pins: they
-# are read from deploy/requirements.txt, the one place those pins live.
+# The Python the host service imports (starlette for the routes, cryptography
+# for idkit's grant and sealing, h11 for the session relay, websockets for the
+# relay connections: the join channel's viewer and each organization's
+# connector), at exactly the dashboard image's pins: they are read from
+# deploy/requirements.txt, the one place those pins live.
 COPY deploy/requirements.txt /tmp/dashboard-requirements.txt
-RUN grep -E '^(starlette|cryptography|h11)==' /tmp/dashboard-requirements.txt > /tmp/hostsvc-requirements.txt \
- && test "$(wc -l < /tmp/hostsvc-requirements.txt)" -eq 3 \
+RUN grep -E '^(starlette|cryptography|h11|websockets)==' /tmp/dashboard-requirements.txt > /tmp/hostsvc-requirements.txt \
+ && test "$(wc -l < /tmp/hostsvc-requirements.txt)" -eq 4 \
  && pip3 install --no-cache-dir -r /tmp/hostsvc-requirements.txt \
  && rm -f /tmp/*-requirements.txt
 # The tools packages the host service imports: its own (tools/fleet), the

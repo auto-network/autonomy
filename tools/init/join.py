@@ -55,6 +55,11 @@ class AnchorMismatch(JoinError):
     """The org on the channel is not the org the invitation names."""
 
 
+class TransportMissing(JoinError):
+    """The join channel's code could not be imported here: a missing module,
+    which no retry on the network fixes. Names the module, never the URL."""
+
+
 @dataclass(frozen=True)
 class JoinOutcome:
     state: str
@@ -580,6 +585,11 @@ class ViewerJoinTransport:
             )
         except JoinError:
             raise
+        except ImportError as exc:
+            # Not the network: this machine lacks the channel's code (a host
+            # image without websockets reported "unavailable" for this).
+            raise TransportMissing(
+                f"the join channel cannot load here: missing module {exc.name!r}") from None
         except Exception:
             # The underlying websocket exception may include the token-bearing
             # URL. Suppress the chain so logs never recover the bearer.

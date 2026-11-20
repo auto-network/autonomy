@@ -3,7 +3,9 @@ session app wires with the real VM layer and vsock connector, and a request
 dispatched through the remote API as an organization member answers. The
 image runs Ubuntu 22.04's Python 3.10 (its ZFS userland must match the
 hosts'), so this is what fails the build when shared tools/ code stops
-importing there.
+importing there. It also imports the relay connections the host opens (the
+join channel's viewer, each organization's connector), so a third-party
+module missing from the image fails the build, not the first join.
 
     python3 -m tools.fleet.hostsvc.smoke
 """
@@ -17,6 +19,9 @@ import tempfile
 def main() -> int:
     from tools.dashboard import remote_api
     from tools.fleet.hostsvc import guest_link, session_api, vmlife
+    # hostsvc join's transport and serve's organization channel (websockets).
+    import tools.network.relaykit.connector  # noqa: F401
+    import tools.network.relaykit.viewer  # noqa: F401
 
     with tempfile.TemporaryDirectory() as tmp:
         life = vmlife.Lifecycle(state_dir=f"{tmp}/vms", lock_file=f"{tmp}/lock")

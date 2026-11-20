@@ -467,3 +467,19 @@ def test_the_join_code_imports_from_exactly_what_the_host_image_copies(tmp_path)
                           capture_output=True, text=True, cwd=str(tmp_path),
                           env={"PATH": os.environ.get("PATH", "")})
     assert done.returncode == 0 and "imported" in done.stdout, done.stderr[-2000:]
+
+
+def test_a_join_channel_that_cannot_load_is_refused_as_such_not_as_unavailable(
+        org, host, tmp_path, monkeypatch):
+    """The first join on SJC-3: the image lacked websockets, and the bare
+    except in ViewerJoinTransport.request reported it as 'the encrypted join
+    channel is unavailable', a network failure. A missing module is its own
+    refusal, naming the module."""
+    import sys
+
+    monkeypatch.setitem(sys.modules, "tools.network.relaykit.viewer", None)
+    code = encode_invitation(org.invite(invite_pub=host.persona(org.genesis_id).public_hex))
+    rc, out = host_join.run(code, transport_for=node_join.production_transport,
+                            identity_dir=host.directory, orgs_dir=str(tmp_path / "orgs"))
+    assert rc == 1 and out["refusal"] == host_join.TRANSPORT_MISSING, out
+    assert "tools.network.relaykit.viewer" in out["detail"] and code not in str(out)

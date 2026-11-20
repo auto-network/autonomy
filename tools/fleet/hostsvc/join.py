@@ -53,6 +53,9 @@ WRONG_KEY = "invite-names-another-key"
 NOT_ADMITTED = "claim-not-admitted"
 BOOTSTRAP_REFUSED = "bootstrap-refused"
 BOOTSTRAP_REJECTED = "bootstrap-rejected"
+#: The join channel's code does not import on this machine (an image built
+#: without one of its modules): not a network failure, and no retry fixes it.
+TRANSPORT_MISSING = "join-transport-missing"
 
 
 class HostJoinRefused(Exception):
@@ -228,6 +231,8 @@ def run(code: str, *, transport_for=node_join.production_transport,
         return 1, {"ok": False, "refusal": e.code, "detail": e.detail}
     except HostJoinRefused as e:
         return 1, {"ok": False, "refusal": e.code, "detail": e.detail}
+    except node_join.TransportMissing as e:
+        return 1, {"ok": False, "refusal": TRANSPORT_MISSING, "detail": str(e)}
     except node_join.JoinError as e:
         return 1, {"ok": False, "refusal": "join-failed", "detail": str(e)}
     return 0, {"ok": True, "org": row["org"], "genesis_id": row["genesis_id"],
