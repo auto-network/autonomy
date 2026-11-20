@@ -143,6 +143,8 @@ verbatim refusal text and the `functional_check.sh` pipeline path.
 42. Never attribute an event to the operator without the record. The 17:29 checkpoint advances were credited to "your sign-on"; Home's [unlock-maintenance] log showed no unlock that day — the worker's delegate had published on an invite append. A claim about what the operator did is checked against the artifact that action leaves (the ceremony report, the approval decision, the POST), never inferred from timing.
 43. A fix's own "not covered" line is a prediction to test against the live system before gating. The ledger-pull commit excluded "a host disconnected when a checkpoint lands"; SJC-3 had been disconnected for an hour and every rebuild restarts from a hello (18:02). Read each exclusion against the current state of the machines the change is for; an exclusion that describes them is a finding.
 
+44. A new or changed route runs the route-table invariant tests before its gate. The ledger-pull route passed its named suites and "route walkers" and was blocked at Home's full suite by test_session_relay, which pins which caller kinds any remote route admits (18:33). Validators run every test that quantifies over the route table (session relay kinds, auth middleware, ingress) whenever a Route is added or changed; the builder then amends such a test to state the new rule explicitly, never deletes it (pitfall 34).
+
 ## Proof this works
 
 First live run, both beads cross-model validated (Opus built → Codex validated):
