@@ -18,17 +18,16 @@ import pytest
 
 from tools.dashboard import claim_service
 from tools.data_paths import REFUSE_REAL_DATA_FALLBACK_ENV
+from tools.fleet.hostsvc import identity
 from tools.fleet.hostsvc import join as host_join
 from tools.init import join as node_join
-from tools.network.idkit import KeyPair, derive_persona, generate_token
-from tools.network.idkit.persona import derive_serving_machine_key
+from tools.network.idkit import KeyPair, generate_token
 from tools.network.invitation import (
     Invitation, InvitationError, decode_invitation, encode_invitation)
 from tools.network.ledger import HLC, LedgerStore, make_event, org_ledger_db_path
 from tools.network.ledger.found import found_org_ledger
 
 HOST_SCOPES = ["host:serve", "settings:sign:autonomy.org.host-usage"]
-MACHINE_ID = "5c" * 32
 
 
 @contextmanager
@@ -121,20 +120,27 @@ class Channel:
 
 
 class Host:
-    """A host's keys, derived from its own seed as bead .1's identity does."""
+    """A host with bead .1's identity, in a temporary directory."""
 
-    def __init__(self):
-        self.seed = os.urandom(32)
+    def __init__(self, directory):
+        self.directory = str(directory)
+        self.identity = identity.ensure(self.directory)
 
     def persona(self, genesis_id: str) -> KeyPair:
-        return derive_persona(self.seed, genesis_id)
+        return self.identity.persona(genesis_id)
 
     def serving_pub(self, genesis_id: str) -> str:
-        return derive_serving_machine_key(self.seed, genesis_id, MACHINE_ID).public_hex
+        return self.identity.serving(genesis_id).public_hex
 
     def join(self, invitation, channel):
         return host_join.join(invitation, channel, persona_for=self.persona,
-                              serving_pub_for=self.serving_pub, machine_id=MACHINE_ID)
+                              serving_pub_for=self.serving_pub,
+                              machine_id=self.identity.machine_id)
+
+
+@pytest.fixture
+def host(tmp_path):
+    return Host(tmp_path / "identity")
 
 
 @pytest.fixture
@@ -149,8 +155,7 @@ def org(tmp_path, monkeypatch):
     return Org(tmp_path)
 
 
-def test_a_key_bound_host_invite_admits_the_host_with_no_second_approval(org):
-    host = Host()
+def test_a_key_bound_host_invite_admits_the_host_with_no_second_approval(org, host):
     persona = host.persona(org.genesis_id)
     invitation = org.invite(invite_pub=persona.public_hex)
     outcome = host.join(invitation, Channel(org, invitation))
@@ -164,39 +169,37 @@ def test_a_key_bound_host_invite_admits_the_host_with_no_second_approval(org):
     assert types.count("member.claim") == 2          # the founder's and the host's
 
 
-def test_the_claim_carries_the_call_target_and_no_kem_credential(org):
-    host = Host()
+def test_the_claim_carries_the_call_target_and_no_kem_credential(org, host):
     invitation = org.invite(invite_pub=host.persona(org.genesis_id).public_hex)
     host.join(invitation, Channel(org, invitation))
     with _org_root(org.root, org.slug), LedgerStore(org_ledger_db_path(org.slug)) as s:
         claim = [e for e in s.events() if e.type == "member.claim"][-1]
     assert claim.payload["profile"] == {
-        "kind": "host", "machine_id": MACHINE_ID,
+        "kind": "host", "machine_id": host.identity.machine_id,
         "serving_pub": host.serving_pub(org.genesis_id)}
     assert "kem_credential" not in claim.payload and "token" not in claim.payload
 
 
-def test_a_bearer_invitation_is_refused_before_anything_is_sent(org):
+def test_a_bearer_invitation_is_refused_before_anything_is_sent(org, host):
     invitation = org.invite()                         # bearer
     channel = Channel(org, invitation)
     with pytest.raises(host_join.HostJoinRefused) as refused:
-        Host().join(invitation, channel)
+        host.join(invitation, channel)
     assert refused.value.code == host_join.NOT_KEY_BOUND and channel.ops == []
 
 
-def test_a_keyless_code_for_a_bearer_invite_is_refused_without_a_claim(org):
+def test_a_keyless_code_for_a_bearer_invite_is_refused_without_a_claim(org, host):
     bearer = org.invite()
     keyless = Invitation(org=bearer.org, invite_ref=bearer.invite_ref,
                          channel_token=bearer.channel_token,
                          channel_pub=bearer.channel_pub, claim_token=None)
     channel = Channel(org, keyless)
     with pytest.raises(host_join.HostJoinRefused) as refused:
-        Host().join(keyless, channel)
+        host.join(keyless, channel)
     assert refused.value.code == host_join.NOT_KEY_BOUND and channel.ops == ["context"]
 
 
-def test_an_invite_to_any_other_role_is_refused_without_a_claim(org):
-    host = Host()
+def test_an_invite_to_any_other_role_is_refused_without_a_claim(org, host):
     invitation = org.invite(invite_pub=host.persona(org.genesis_id).public_hex, role="member")
     channel = Channel(org, invitation)
     with pytest.raises(host_join.HostJoinRefused) as refused:
@@ -206,8 +209,8 @@ def test_an_invite_to_any_other_role_is_refused_without_a_claim(org):
     assert host.persona(org.genesis_id).public_hex not in fold.members
 
 
-def test_an_invite_naming_another_key_does_not_admit_this_host(org):
-    host, other = Host(), Host()
+def test_an_invite_naming_another_key_does_not_admit_this_host(org, host, tmp_path):
+    other = Host(tmp_path / "other")
     invitation = org.invite(invite_pub=other.persona(org.genesis_id).public_hex)
     with pytest.raises(host_join.HostJoinRefused) as refused:
         host.join(invitation, Channel(org, invitation))
@@ -216,16 +219,14 @@ def test_an_invite_naming_another_key_does_not_admit_this_host(org):
     assert host.persona(org.genesis_id).public_hex not in fold.members
 
 
-def test_the_host_presents_unrelated_keys_to_two_organizations(tmp_path, org):
-    host = Host()
+def test_the_host_presents_unrelated_keys_to_two_organizations(tmp_path, org, host):
     second = Org(tmp_path / "second", slug="second")
     keys = {host.persona(org.genesis_id).public_hex, host.serving_pub(org.genesis_id),
             host.persona(second.genesis_id).public_hex, host.serving_pub(second.genesis_id)}
     assert len(keys) == 4
 
 
-def test_the_joined_organization_is_recorded_and_listed(org, tmp_path):
-    host = Host()
+def test_the_joined_organization_is_recorded_and_listed(org, host, tmp_path):
     invitation = org.invite(invite_pub=host.persona(org.genesis_id).public_hex)
     outcome = host.join(invitation, Channel(org, invitation))
     directory = str(tmp_path / "orgs")
@@ -248,3 +249,35 @@ def test_a_key_bound_invitation_code_round_trips_and_has_no_bearer(org):
         decoded.token_hash
     bearer = org.invite()
     assert decode_invitation(encode_invitation(bearer)) == bearer and not bearer.key_bound
+
+
+def test_the_join_command_claims_records_and_prints_the_identity(org, host, tmp_path, capsys):
+    invitation = org.invite(invite_pub=host.persona(org.genesis_id).public_hex)
+    orgs = str(tmp_path / "orgs")
+    rc, out = host_join.run(encode_invitation(invitation),
+                            transport_for=lambda inv: Channel(org, inv),
+                            identity_dir=host.directory, orgs_dir=orgs)
+    assert rc == 0 and out == {
+        "ok": True, "org": org.org_id, "genesis_id": org.genesis_id, "role": "host",
+        "persona_pub": host.persona(org.genesis_id).public_hex,
+        "serving_pub": host.serving_pub(org.genesis_id),
+        "machine_id": host.identity.machine_id}
+    assert [r["org"] for r in host_join.joined(orgs)] == [org.org_id]
+    fold, _types = org.fold()
+    assert set(fold.members[out["persona_pub"]].roles) == {"host"}
+
+
+def test_the_join_command_types_every_refusal_and_never_echoes_the_code(org, host, tmp_path):
+    run = lambda code, inv_org=org: host_join.run(  # noqa: E731
+        code, transport_for=lambda inv: Channel(inv_org, inv),
+        identity_dir=host.directory, orgs_dir=str(tmp_path / "orgs"))
+    rc, out = run("not-a-code")
+    assert rc == 1 and out["refusal"] == "invitation-invalid" and "not-a-code" not in str(out)
+    bearer = encode_invitation(org.invite())
+    rc, out = run(bearer)
+    assert rc == 1 and out["refusal"] == host_join.NOT_KEY_BOUND and bearer not in str(out)
+    member = encode_invitation(org.invite(
+        invite_pub=host.persona(org.genesis_id).public_hex, role="member"))
+    rc, out = run(member)
+    assert rc == 1 and out["refusal"] == host_join.NOT_HOST_ROLE
+    assert host_join.joined(str(tmp_path / "orgs")) == []

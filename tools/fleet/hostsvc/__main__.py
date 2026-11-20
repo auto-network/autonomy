@@ -11,6 +11,10 @@
                                          the host's identity in that organization (the key an
                                          administrator invites, and its serving key); the seed
                                          is made on first use (identity.py)
+    python3 -m tools.fleet.hostsvc join --invitation <code>
+                                         claim an administrator's key-bound invite to the host
+                                         role with that identity, and record the organization
+                                         (join.py)
 
 start/stop/list print one JSON object; a refusal prints {"ok": false, "refusal", "detail"}
 and exits 1. The session API (work breakdown C1) calls the same Lifecycle.
@@ -78,7 +82,16 @@ def main(argv=None) -> int:
     g.add_argument("--builder", help="the session builder golden (default: the newest)")
     i = sub.add_parser("identity")
     i.add_argument("--org", required=True, help="the organization's 64-hex genesis id")
+    j = sub.add_parser("join")
+    j.add_argument("--invitation", required=True,
+                   help="the invitation code the administrator's invite screen shows")
     a = p.parse_args(argv)
+    if a.cmd == "join":
+        from tools.fleet.hostsvc import join
+
+        rc, out = join.run(a.invitation)
+        _print(out)
+        return rc
     if a.cmd == "identity":
         from tools.fleet.hostsvc import identity
 

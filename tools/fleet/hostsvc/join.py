@@ -120,3 +120,36 @@ def joined(directory: str = ORGS_DIR) -> list[dict]:
         with open(os.path.join(directory, name)) as fh:
             out.append(json.load(fh))
     return out
+
+
+def run(code: str, *, transport_for=node_join.production_transport,
+        identity_dir: str | None = None, orgs_dir: str = ORGS_DIR) -> tuple[int, dict]:
+    """``hostsvc join --invitation CODE``: ``(exit code, the object to print)``.
+
+    Decodes the invitation, claims it as this host's identity
+    (``identity.ensure``), and records the joined organization. Every refusal
+    is typed; the invitation code is never echoed.
+    """
+    from tools.fleet.hostsvc import identity
+    from tools.network.invitation import InvitationError, decode_invitation
+
+    try:
+        invitation = decode_invitation(code)
+    except InvitationError as e:
+        return 1, {"ok": False, "refusal": "invitation-invalid", "detail": str(e)}
+    try:
+        host = identity.ensure(identity_dir)
+        outcome = join(invitation, transport_for(invitation), persona_for=host.persona,
+                       serving_pub_for=lambda g: host.serving(g).public_hex,
+                       machine_id=host.machine_id)
+    except identity.IdentityError as e:
+        return 1, {"ok": False, "refusal": e.code, "detail": e.detail}
+    except HostJoinRefused as e:
+        return 1, {"ok": False, "refusal": e.code, "detail": e.detail}
+    except node_join.JoinError as e:
+        return 1, {"ok": False, "refusal": "join-failed", "detail": str(e)}
+    serving_pub = host.serving(outcome.genesis_id).public_hex
+    record(outcome, serving_pub=serving_pub, directory=orgs_dir)
+    return 0, {"ok": True, "org": outcome.org, "genesis_id": outcome.genesis_id,
+               "persona_pub": outcome.persona_pub, "serving_pub": serving_pub,
+               "machine_id": host.machine_id, "role": outcome.granted_role}
