@@ -101,15 +101,12 @@ def add_base_bundle(tar: tarfile.TarFile, project: str, *, session: str,
         logger.info("microvm launch %s: %s bundled at %s (%d bytes)",
                     session, name, entry["base_commit"][:12], entry["size"])
         repos.append(entry)
-    out = {"repos": repos}
     if not any(r.mount == PLATFORM_MOUNT for r in workspace.repos):
-        platform = add_platform(tar, session=session)
-        if platform is not None:
-            out["platform"] = platform
-    return out
+        add_platform(tar, session=session)
+    return {"repos": repos}
 
 
-def add_platform(tar: tarfile.TarFile, *, session: str) -> dict | None:
+def add_platform(tar: tarfile.TarFile, *, session: str) -> None:
     """The platform's files at /workspace/repo, read-only, as a container
     session gets them (auto-lb9wv): the tip of the SAME read-only snapshot
     the container launcher mounts there (session_launcher's
@@ -119,15 +116,15 @@ def add_platform(tar: tarfile.TarFile, *, session: str) -> dict | None:
     Every member loses its write bits, so the guest's untar (at '/') leaves
     them read-only; ``.platform-commit`` names the commit.
 
-    None, logged, when there is no snapshot: the session launches without
-    the platform, as a container does then (never the live root)."""
+    Nothing added, logged, when there is no snapshot: the session launches
+    without the platform, as a container does then (never the live root)."""
     from agents.session_launcher import _ensure_platform_snapshot
 
     snapshot = _ensure_platform_snapshot()
     if snapshot is None:
         logger.warning("microvm launch %s: no platform snapshot; launching without "
                        "%s", session, PLATFORM_MOUNT)
-        return None
+        return
     commit = _git(Path(snapshot), "rev-parse", "--verify", "HEAD^{commit}")
     root = PLATFORM_MOUNT.lstrip("/")
     with tempfile.TemporaryFile(prefix="microvm-platform-") as archive:
@@ -153,4 +150,3 @@ def add_platform(tar: tarfile.TarFile, *, session: str) -> dict | None:
     tar.addfile(info, io.BytesIO(marker))
     logger.info("microvm launch %s: the platform at %s, %d files, at %s",
                 session, PLATFORM_MOUNT, files, commit[:12])
-    return {"mount": PLATFORM_MOUNT, "commit": commit, "files": files}

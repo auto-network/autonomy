@@ -166,8 +166,8 @@ def test_a_workspace_without_the_platform_gets_it_read_only_and_one_with_it_gets
                         lambda: asked.append(1) or str(platform))
 
     # autonomy-developer: its repository claims /workspace/repo.
-    manifest, buf = _launch_tar()
-    assert "platform" not in manifest and asked == []
+    _, buf = _launch_tar()
+    assert asked == []
     assert not any(n.startswith("workspace/repo/") for n in tarfile.open(fileobj=buf).getnames())
 
     # widgets-ng: its repositories sit elsewhere.
@@ -175,8 +175,8 @@ def test_a_workspace_without_the_platform_gets_it_read_only_and_one_with_it_gets
         url="git@github-autonomy:anchore/widgets.git", mount="/workspace/widgets",
         writable=True),), graph_project="anchore")
     monkeypatch.setattr(workspace_settings, "get_workspace", lambda wid, org=None: elsewhere)
-    manifest, buf = _launch_tar(project="widgets-ng")
-    assert manifest["platform"]["commit"] == tip and asked == [1]
+    _, buf = _launch_tar(project="widgets-ng")
+    assert asked == [1]
 
     root = tmp_path / "guest"                                  # the guest's untar at '/'
     with tarfile.open(fileobj=buf) as tar:
