@@ -194,7 +194,7 @@ def is_host(genesis: str, persona_pub: str) -> bool:
     auto-yhsbs.4): whether *persona_pub* holds the host role in the fold of
     the organization whose genesis is *genesis*, read now
     (org_authority.is_host). An organization this process holds no store for
-    raises, and the scheduler then serves the narrower projection."""
+    raises, and that peer's sync fails."""
     from tools.dashboard import member_message_client, org_authority
 
     slug = member_message_client.slug_of(genesis)

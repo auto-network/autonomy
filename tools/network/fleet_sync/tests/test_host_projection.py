@@ -92,12 +92,3 @@ def test_the_server_chooses_host_from_the_fold_never_from_the_request():
     assert s._projection_for(True, "G", "host-machine") is Projection.PUBLIC   # a follow
     hosts.clear()                                     # the role revoked at the head
     assert s._projection_for(False, "G", "host-machine") is Projection.FULL
-
-
-def test_a_host_check_that_cannot_answer_serves_the_narrower_surface():
-    def broken(genesis, persona):
-        raise LookupError("no local store")
-
-    assert _scheduler(broken)._projection_for(False, "G", "home-machine") is Projection.HOST
-    # No check configured (a process that serves no hosts): FULL as before.
-    assert _scheduler(None)._projection_for(False, "G", "host-machine") is Projection.FULL

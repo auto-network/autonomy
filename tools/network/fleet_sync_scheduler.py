@@ -3030,7 +3030,7 @@ class FleetSyncScheduler:
     def _host_admission(self, genesis: str, peer_pub: str) -> bool:
         """Whether the org peer *peer_pub* (its serving key) was admitted as
         a host: its proved persona holds the host role in the fold now. A
-        check that cannot answer serves HOST, the narrower surface."""
+        check that cannot answer raises, and that peer's sync fails."""
         check = self.config.is_host
         if check is None:
             return False
@@ -3038,12 +3038,7 @@ class FleetSyncScheduler:
         admitted = channel.admitted(peer_pub) if channel is not None else None
         if admitted is None:
             return False
-        try:
-            return bool(check(genesis, admitted.persona_pub))
-        except Exception:
-            logger.warning("fleet sync: host check for %s failed; serving the host "
-                           "projection", admitted.persona_pub[:12], exc_info=True)
-            return True
+        return bool(check(genesis, admitted.persona_pub))
 
     async def _handle(
         self,
