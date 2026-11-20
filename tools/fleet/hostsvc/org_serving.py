@@ -327,6 +327,7 @@ class HostOrgServing:
         from tools.dashboard import org_authority
         from tools.network.fleet_relay_carrier import list_org_slots
         from tools.network.ledger.membership_commitment import member_pubs
+        from tools.network.relaykit.fleet_stream_wire import CAP_MEMBER_MESSAGE
 
         deadline = time.monotonic() + PULL_BUDGET_S
         persona_pub = str(org.fleet_sync.subject.id)
@@ -342,7 +343,7 @@ class HostOrgServing:
                      if slot.get("persona_pub") != persona_pub
                      and slot.get("persona_pub") in members
                      and slot.get("persona_pub") not in hosts
-                     and "member-message/1" in (slot.get("caps") or ())), None)
+                     and CAP_MEMBER_MESSAGE in (slot.get("caps") or ())), None)
         if peer is None:
             raise LookupError("no member dashboard of this organization is live on the relay")
         wires = await self._ledger_wires(org, peer["persona_pub"], peer.get("machine"), deadline)
@@ -562,13 +563,16 @@ class HostOrgServing:
         async def rider_for_seq(_seq):
             return await rider(hello=False)
 
+        from tools.network.relaykit.fleet_stream_wire import (
+            CAP_MEMBER_MESSAGE, CAP_SERVES_NO_LINKS)
+
         factory = self._connector_factory or TunnelConnector
         return factory(
             registry_to_relay_ws(org.record["registry_url"]), org.record["org"], delegate,
             tunnel_cert, handler=_no_viewers, machine_key=self.identity.serving(org.genesis_id),
             # A host serves no links: the marker keeps the relay from offering
             # it a link's viewers (auto-nskts).
-            caps=("member-message/1", "serves-no-links/1"), membership_proof_for=rider,
+            caps=(CAP_MEMBER_MESSAGE, CAP_SERVES_NO_LINKS), membership_proof_for=rider,
             on_reprove=rider_for_seq,
             channel_authorization_for=_serves_no_links,
             member_message_offer=session_control.session_control_offer_handler(
