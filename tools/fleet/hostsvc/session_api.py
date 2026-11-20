@@ -599,7 +599,7 @@ class CreateBody(MultipartStream):
 
 def build(life, *, host_machine_pub, connector, state_dir: str = STATE_DIR,
           guest_bundle: str | None = None, forward=None, measures=None,
-          host_key_for=None) -> Starlette:
+          host_key_for=None, guest_output: str | None = None) -> Starlette:
     """The host service's whole session app, wired: the routes, the guest
     links (*connector*: ``guest_link.VsockConnector(life)`` on a host), the
     event hub, the start sequence on each guest's hello, and the session
@@ -634,7 +634,7 @@ def build(life, *, host_machine_pub, connector, state_dir: str = STATE_DIR,
     handlers += [start_sequence.StartSequence(
         service, guests, hub, **({"guest_bundle": guest_bundle} if guest_bundle else {})),
         supervisor]
-    app = make_app(service, guests, hub, relay, supervisor, flow)
+    app = make_app(service, guests, hub, relay, supervisor, flow, guest_output=guest_output)
     app.state.service, app.state.guests, app.state.hub = service, guests, hub
     app.state.relay, app.state.supervisor = relay, supervisor
     return app
