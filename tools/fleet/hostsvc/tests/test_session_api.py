@@ -41,6 +41,7 @@ class FakeLife:
         self.down: set[str] = set()
         self.stops: list[str] = []
         self.ended: set[str] = set()      # VMs whose Firecracker has exited
+        self.incomplete_stops = 0         # stops that leave disks behind (stop-incomplete)
         self.log: list[str] = []
 
     def start(self, **kw):
@@ -60,6 +61,9 @@ class FakeLife:
         self.stops.append(session)
         self.down.discard(session)
         self.log.append("stop")
+        if self.incomplete_stops and session in self.vms:
+            self.incomplete_stops -= 1
+            raise HostError("stop-incomplete", "dataset data/fc/session/run/fcs-0")
         if session not in self.vms:
             raise HostError("no-such-session", session)
         self.vms.pop(session)
@@ -300,6 +304,16 @@ def test_one_deadline_covers_the_guest_answer_and_the_vm_exit(timed):
     assert status == 200 and life.log[-1] == "stop"
     # The forced stop comes SHUTDOWN_GRACE_S after the request, not 8 s plus a fresh period.
     assert session_api.SHUTDOWN_GRACE_S <= now[0] - 1000.0 < session_api.SHUTDOWN_GRACE_S + 1
+
+
+def test_an_incomplete_stop_is_not_stopped_and_the_next_kill_finishes_it(timed):
+    service, life, _ = timed
+    life.ended.add(SESSION)
+    life.incomplete_stops = 1
+    status, body = service.kill(SESSION)
+    assert status == 500 and body["refusal"] == "stop-incomplete"
+    status, body = service.kill(SESSION)
+    assert status == 200 and body["vm_state"] == "STOPPED" and SESSION not in life.vms
 
 
 def test_kill_of_a_vm_that_is_not_running_does_not_ask_the_guest(timed):

@@ -215,7 +215,9 @@ class Lifecycle:
             if existing:
                 if self.unit_active(Slot(existing["slot"])):
                     return {**existing, "already_running": True}
-                self._teardown(Slot(existing["slot"]), existing)  # a VM that died: clear it, start fresh
+                # A VM that died: clear it, start fresh.
+                if not self._teardown(Slot(existing["slot"]), existing):
+                    raise HostError("start-failed", "the previous VM's root clone or scratch disk could not be destroyed")
             for r in self.records():
                 if r["session_disk_id"] == session_disk_id:
                     raise HostError("session-disk-in-use", f"{session_disk_id} is attached to {r['session']}")
@@ -281,8 +283,11 @@ class Lifecycle:
             return {"session": session, "vmid": slot.vmid, "stopped": True,
                     "kept": rec["disks"]["session"]}
 
-    def _teardown(self, slot: Slot, rec=None):
-        """Remove everything but the session disk. Tolerates any part being absent."""
+    def _teardown(self, slot: Slot, rec=None) -> bool:
+        """Remove everything but the session disk. Tolerates any part being
+        absent. The VM's state record goes only once its root clone and
+        scratch disk are gone: while they remain, the record keeps the slot
+        and a repeated stop tries again (register P13)."""
         self.fc.halt(slot.spec(rec))
         run_ds = f"{RUN_ROOT}/{slot.vmid}"
         for _ in range(20):  # the zvols can stay busy for a moment after Firecracker exits
@@ -291,10 +296,13 @@ class Lifecycle:
             if self.run(["zfs", "destroy", "-r", run_ds], check=False).returncode == 0:
                 break
             self.sleep(0.25)
+        if self._exists(run_ds):
+            return False
         try:
             os.unlink(self._state_path(slot.vmid))
         except FileNotFoundError:
             pass
+        return True
 
     def exit_detail(self, session) -> str:
         """Why *session*'s VM is no longer running, for §7's "VM process

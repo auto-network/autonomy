@@ -60,7 +60,7 @@ echo "guest block devices: $($FCEXEC "$VA" -- sh -c 'cat /proc/partitions | awk 
 check "guest sees vda vdb vdc" sh -c "$FCEXEC $VA -- sh -c 'grep -q vdc /proc/partitions && grep -q vdb /proc/partitions'"
 
 echo "== Firecracker outside the container"
-PA=$(cat "/srv/jailer/firecracker/$VA/root/firecracker.pid"); PB=$(cat "/srv/jailer/firecracker/$VB/root/firecracker.pid")
+PA=$(head -1 "/sys/fs/cgroup/firecracker/$VA/cgroup.procs"); PB=$(head -1 "/sys/fs/cgroup/firecracker/$VB/cgroup.procs")
 CID=$(docker inspect -f '{{.Id}}' autonomy-hostsvc); CPID=$(docker inspect -f '{{.State.Pid}}' autonomy-hostsvc)
 echo "firecracker $VA pid=$PA cgroup=$(cat /proc/$PA/cgroup) sid=$(ps -o sid= -p $PA | tr -d ' ')"
 echo "container pid=$CPID cgroup=$(cat /proc/$CPID/cgroup) sid=$(ps -o sid= -p $CPID | tr -d ' ')"

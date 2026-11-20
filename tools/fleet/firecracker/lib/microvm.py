@@ -29,7 +29,6 @@ from __future__ import annotations
 import json
 import os
 import shutil
-import signal
 import stat
 import subprocess
 import time
@@ -154,12 +153,18 @@ class Host:
     def tap_exists(self, tap) -> bool:
         return self.run(["ip", "link", "show", tap], check=False).returncode == 0
 
+    def cgroup_dir(self, jail_id) -> str:
+        return os.path.join(self.cgroup_parent, jail_id)
+
     def firecracker_pid(self, jail_id) -> int | None:
+        """Firecracker's pid, from the VM's cgroup (root's), never from the
+        jail's firecracker.pid, which the jailed uid can rewrite."""
         try:
-            with open(os.path.join(self.jail_dir(jail_id), "root", "firecracker.pid")) as f:
-                return int(f.read().strip())
+            with open(os.path.join(self.cgroup_dir(jail_id), "cgroup.procs")) as f:
+                pids = [int(p) for p in f.read().split()]
         except (OSError, ValueError):
             return None
+        return pids[0] if pids else None
 
     def leftovers(self, spec: Spec) -> list:
         """What a halted VM must not leave behind; empty means clean."""
@@ -198,15 +203,6 @@ class Host:
             json.dump(cfg, f)
         os.chown(path, uid, uid)
 
-    def _alive(self, pid) -> bool:
-        try:
-            os.kill(pid, 0)
-            return True
-        except ProcessLookupError:
-            return False
-        except PermissionError:
-            return True
-
     # ---- boot and halt ---------------------------------------------------------
     def boot(self, spec: Spec):
         """Tap, jail and unit for *spec*, whose disks already exist. Raises
@@ -237,21 +233,21 @@ class Host:
     def halt(self, spec: Spec):
         """Stop the VM and remove its tap, jail and cgroup; its disks are the
         caller's. Tolerates any part being absent."""
-        pid = self.firecracker_pid(spec.jail_id)
         self.run(self.host + ["systemctl", "stop", f"{spec.unit}.service"], check=False)
-        if pid:
-            # The jailer moves Firecracker into its own cgroup; make sure it is gone.
-            for sig in (signal.SIGTERM, signal.SIGKILL):
-                if not self._alive(pid):
+        # The jailer moves Firecracker into the VM's own cgroup, outside the
+        # unit's: end every process in it (cgroup v2's cgroup.kill), then wait
+        # for it to empty. No pid is taken from inside the jail.
+        cg = self.cgroup_dir(spec.jail_id)
+        if os.path.isdir(cg):
+            try:
+                with open(os.path.join(cg, "cgroup.kill"), "w") as f:
+                    f.write("1")
+            except OSError:
+                pass       # leftovers() reports a cgroup that stays busy
+            for _ in range(50):
+                if self.firecracker_pid(spec.jail_id) is None:
                     break
-                try:
-                    os.kill(pid, sig)
-                except ProcessLookupError:
-                    break
-                for _ in range(50):
-                    if not self._alive(pid):
-                        break
-                    self.sleep(0.1)
+                self.sleep(0.1)
         self.run(self.host + ["systemctl", "reset-failed", f"{spec.unit}.service"], check=False)
         if self.tap_exists(spec.net.tap):
             self.run(["ip", "link", "del", spec.net.tap], check=False)

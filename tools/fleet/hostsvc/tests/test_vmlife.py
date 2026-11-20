@@ -326,6 +326,40 @@ def test_the_ranges_are_one_list_with_fc_net_up():
     assert not any(cidr in net_up for cidr in microvm.PRIVATE_RANGES)   # no second copy
 
 
+def test_a_failed_destroy_keeps_the_record_and_a_second_stop_finishes(life, host):
+    rec = start(life)
+    run_ds = f"data/fc/session/run/{rec['vmid']}"
+    host.fail_on = lambda a: a[:2] == ["zfs", "destroy"] and a[-1] == run_ds
+    with pytest.raises(HostError) as e:
+        life.stop("s-a")
+    assert e.value.code == "stop-incomplete" and run_ds in e.value.detail
+    assert [r["session"] for r in life.records()] == ["s-a"]       # the slot stays held
+    host.fail_on = None
+    out = life.stop("s-a")                                          # a repeated stop tries again
+    assert out["stopped"] and life.records() == [] and run_ds not in host.datasets
+
+
+def test_halt_ends_the_vm_through_its_cgroup_never_a_pid_from_the_jail(life, host):
+    rec = start(life)
+    cg = os.path.join(life.cgroup_parent, rec["vmid"])
+    os.makedirs(cg)
+    bystander = subprocess.Popen(["sleep", "30"])
+    try:
+        # The jailed uid can write the jail: a pid it plants there is never signalled.
+        jail_root = os.path.join(life.jail_base, "firecracker", rec["vmid"], "root")
+        with open(os.path.join(jail_root, "firecracker.pid"), "w") as f:
+            f.write(str(bystander.pid))
+        # A real cgroup directory is removable with its control files in it;
+        # this stand-in holds a plain cgroup.kill file, so it is reported left.
+        with pytest.raises(HostError, match="cgroup"):
+            life.stop("s-a")
+        assert open(os.path.join(cg, "cgroup.kill")).read() == "1"
+        assert bystander.poll() is None
+    finally:
+        bystander.kill()
+        bystander.wait()
+
+
 def test_stop_unknown_session(life):
     with pytest.raises(HostError) as e:
         life.stop("nobody")
