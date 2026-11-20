@@ -194,8 +194,9 @@ class SessionService:
         try:
             doc = self._read_json(self._op_path(grant_id, operation_id))
         except RecordUnreadable as exc:
-            logger.warning("hostsvc: %s; answering the operation afresh", exc)
-            return None
+            # Never run the operation again: a repeat could boot a second VM (P9).
+            logger.error("hostsvc: %s; refusing the repeated operation", exc)
+            return {"status": 500, "body": {"refusal": RECORD_UNREADABLE, "error": str(exc)}}
         if doc is None or self.clock() - doc.get("at", 0) > OP_TTL_S:
             return None
         return doc

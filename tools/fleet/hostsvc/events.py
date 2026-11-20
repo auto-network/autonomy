@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import threading
 
 from starlette.requests import Request
@@ -29,6 +30,8 @@ from starlette.routing import Route
 
 from tools.dashboard import remote_api
 from tools.fleet.hostsvc.session_api import RecordUnreadable
+
+logger = logging.getLogger(__name__)
 
 KEEPALIVE_S = 15.0
 class _Subscriber:
@@ -67,8 +70,9 @@ class EventHub:
         if owner is None:
             try:
                 record = self.service.session(session)
-            except RecordUnreadable:
-                record = None           # no owner known: nothing is sent
+            except RecordUnreadable as exc:
+                logger.error("hostsvc: %s event for %s not sent: %s", topic, session, exc)
+                record = None
             owner = record["caller"] if record else None
         if owner is None:
             return
