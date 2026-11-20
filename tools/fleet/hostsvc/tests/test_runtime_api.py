@@ -426,6 +426,61 @@ def test_the_host_drives_the_start_sequence_on_the_guests_hello(keys, guest, tmp
     assert ctl.order.get("harness.started") == seq_events.get("harness.started")
 
 
+def test_a_stored_bundle_that_is_not_the_one_named_is_never_handed_to_the_guest(
+        keys, guest, tmp_path):
+    """auto-q3p11 (relaunch #2, SJC-3): the guest refused the bundle,
+    'bundle-hash-mismatch', after the host had copied an interleaved file to
+    it. The host now checks the stored file against the create's sha256
+    before files.put: the step fails, bundle-corrupt-on-host, and nothing is
+    put to the guest."""
+    from tools.fleet.hostsvc import start_sequence
+
+    service = session_api.SessionService(FakeLife(), host_machine_pub=HOST, members=MEMBERS,
+                                         state_dir=str(tmp_path / "state"),
+                                         capacity=capacity_for(tmp_path))
+    published = []
+
+    class Hub:
+        def vm_state(self, session, state, **kw):
+            published.append((session, state, kw))
+
+    put = []
+
+    class Links:
+        def stream(self, session, op, body):
+            put.append(op)
+            raise AssertionError("files.put must not be reached")
+
+        def request(self, session, op, body, **kw):
+            put.append(op)
+            return {}
+
+    tar = _bundle_tar({".autonomy/launch.json": json.dumps({"v": 1}).encode()})
+    app = session_api.make_app(service, guest_link.GuestLinks(
+        guest_link.UnixDirConnector({SESSION: guest["vsock"]})))
+    launch = {**_launch(_grant(keys)), "bundle_sha256": hashlib.sha256(tar).hexdigest()}
+    content_type, pieces = microvm_launch.multipart(launch, tar)
+
+    async def create():
+        reply = await remote_api.dispatch(app, _payload(
+            "POST", "/api/session/create", headers={"content-type": content_type}),
+            _caller(), pieces())
+        messages = [m async for m in reply]
+        return json.loads(messages[0])["result"]["status"]
+
+    assert asyncio.run(create()) == 202
+    stored = service.session(SESSION)["bundle"]
+    with open(stored, "r+b") as f:                 # differs from what was named, in the
+        f.seek(len(tar) - 64)                      # tar's end padding: it still parses
+        f.write(b"interleaved")
+    start_sequence.StartSequence(service, Links(), Hub()).run(SESSION, "boot-1")
+    assert put == []
+    ((session, state, kw),) = published
+    assert (session, state) == (SESSION, "FAILED") and kw["boot_id"] == "boot-1"
+    vm = _call(app, "GET", f"/api/session/{SESSION}/vm")[1]
+    assert start_sequence.BUNDLE_CORRUPT in vm["reason"]
+
+
 def test_a_failed_start_step_is_reported_as_failed(keys, guest, tmp_path):
     from tools.fleet.hostsvc import events as host_events
     from tools.fleet.hostsvc import start_sequence

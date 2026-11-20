@@ -913,3 +913,119 @@ def test_a_member_removed_keeps_its_running_session(keys, tmp_path):
     member["now"] = False
     assert _call(app, "GET", f"/api/session/{SESSION}/vm")[0] == 200
     assert _call(app, "POST", f"/api/terminal/{SESSION}/kill")[0] == 200
+
+
+# ── two requests of one operation, and a kill, while the bundle arrives (auto-q3p11) ──
+
+
+def _gated(launch, gate, bundle=BUNDLE):
+    """The create's body as the dashboard streams it, held after the launch
+    part until *gate* opens: the bundle is still arriving."""
+    content_type, pieces = microvm_launch.multipart(launch, bundle)
+
+    async def body():
+        first = True
+        async for piece in pieces():
+            yield piece
+            if first:
+                first = False
+                await gate.wait()
+
+    return content_type, body()
+
+
+async def _send(app, content_type, body, path="/api/session/create", method="POST"):
+    payload = {"method": method, "path": path, "query": "",
+               "headers": {"content-type": content_type} if content_type else {}}
+    reply = await remote_api.dispatch(app, payload, _caller(HOME), body)
+    if isinstance(reply, dict):
+        return reply
+    messages = [m async for m in reply]
+    return json.loads(messages[0])["result"]["status"], json.loads(b"".join(messages[1:]))
+
+
+async def _in_flight(service):
+    """Until the first create was accepted (its session allocated) and is
+    waiting for its bundle."""
+    deadline = time.monotonic() + 5
+    while (service.session(SESSION) or {}).get("phase") != "allocated":
+        assert time.monotonic() < deadline, "the first create never began"
+        await asyncio.sleep(0.01)
+
+
+def test_a_second_upload_of_an_operation_in_flight_is_refused_and_the_first_is_kept_whole(
+        keys, svc):
+    """auto-q3p11 (relaunch #2, SJC-3): Home sent the same operation again
+    while its bundle was still arriving; both requests wrote one
+    <session>.<operation>.part and the guest got an interleaved bundle. Now
+    each request writes its own file, and a second full create of an
+    operation in flight is refused operation-in-flight, its body unread."""
+    service, life, app = svc
+    launch = _launch(_grant(keys))
+
+    async def scenario():
+        gate = asyncio.Event()
+        first = asyncio.ensure_future(_send(app, *_gated(launch, gate)))
+        await _in_flight(service)
+        content_type, pieces = microvm_launch.multipart(launch, BUNDLE)
+        second = await _send(app, content_type, pieces())
+        gate.set()
+        return await first, second
+
+    (status, body), (second_status, second_body) = asyncio.run(scenario())
+    assert (second_status, second_body["refusal"]) == (409, session_api.OPERATION_IN_FLIGHT)
+    assert status == 202 and len(life.starts) == 1
+    with open(service.session(SESSION)["bundle"], "rb") as f:
+        assert f.read() == BUNDLE
+
+
+def test_a_repeat_by_operation_waits_on_the_upload_in_flight_and_an_unknown_one_is_refused(
+        keys, svc):
+    """The bodiless repeat (auto-rmwim): for an operation in flight it is
+    that upload's answer; for one this host never had, 409
+    operation-unknown, with nothing allocated."""
+    service, life, app = svc
+    grant = _grant(keys)
+    launch = _launch(grant)
+
+    unknown = _create(app, {**_launch(grant, op="9e" * 16), "repeat": True}, bundle=None)
+    assert (unknown[0], unknown[1]["refusal"]) == (409, session_api.OPERATION_UNKNOWN)
+    assert service.session(SESSION) is None and life.starts == []
+
+    async def scenario():
+        gate = asyncio.Event()
+        first = asyncio.ensure_future(_send(app, *_gated(launch, gate)))
+        await _in_flight(service)
+        content_type, pieces = microvm_launch.multipart({**launch, "repeat": True}, None)
+        repeat = asyncio.ensure_future(_send(app, content_type, pieces()))
+        await asyncio.sleep(0.05)
+        assert not repeat.done()                  # it waits on the upload
+        gate.set()
+        return await first, await repeat
+
+    (status, body), (repeat_status, repeat_body) = asyncio.run(scenario())
+    assert status == 202 and repeat_status == 202 and repeat_body["repeated"] is True
+    assert repeat_body["session"] == body["session"] and len(life.starts) == 1
+
+
+def test_a_kill_while_the_bundle_arrives_aborts_the_upload_and_no_vm_is_built(keys, svc):
+    """auto-q3p11 (relaunch #2, SJC-4, 19:13:29Z): the kill did not stop the
+    upload; 6 min later finish() built a VM for the killed session and
+    overwrote its STOPPED record. Now the kill aborts the upload, finish
+    refuses a stopped session, and the record stays stopped."""
+    service, life, app = svc
+    launch = _launch(_grant(keys))
+
+    async def scenario():
+        gate = asyncio.Event()
+        first = asyncio.ensure_future(_send(app, *_gated(launch, gate)))
+        await _in_flight(service)
+        killed = await _send(app, None, None, path=f"/api/terminal/{SESSION}/kill")
+        gate.set()
+        return await first, killed
+
+    (status, body), (kill_status, _kill) = asyncio.run(scenario())
+    assert kill_status == 200
+    assert (status, body["refusal"]) == (409, session_api.SESSION_STOPPED)
+    assert life.starts == []
+    assert service.session(SESSION)["stopped"]["vm_state"] == "STOPPED"

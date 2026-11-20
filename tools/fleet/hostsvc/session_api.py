@@ -76,6 +76,12 @@ NOT_OWNER = "not-owner"
 SESSION_MISMATCH = "grant-session-mismatch"
 IMAGE_UNAVAILABLE = "image-unavailable"
 RECORD_UNREADABLE = "session-record-unreadable"
+#: auto-q3p11: a repeat (launch.repeat, no bundle) for an operation this host
+#: never had; a second full create of an operation whose upload is still
+#: arriving; a create whose session was stopped while its bundle arrived.
+OPERATION_UNKNOWN = "operation-unknown"
+OPERATION_IN_FLIGHT = "operation-in-flight"
+SESSION_STOPPED = "session-stopped"
 
 
 class RecordUnreadable(Exception):
@@ -112,6 +118,33 @@ def _refuse(code: str, status: int, detail: str = "") -> JSONResponse:
     return JSONResponse({"error": detail or code, "refusal": code}, status_code=status)
 
 
+#: begin()'s answer for a repeat that waits on the in-flight upload.
+JOIN = "join"
+
+
+class _Aborted(Exception):
+    """A create's upload aborted because its session was killed."""
+
+
+class _Upload:
+    """A create whose bundle is still arriving (auto-q3p11)."""
+
+    def __init__(self, session: str):
+        self.session = session
+        self.done = threading.Event()        # its answer is remembered (or none will be)
+        self.aborted = threading.Event()     # its session was killed
+
+
+def _file_sha256(path: str) -> str:
+    import hashlib
+
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
 class SessionService:
     """The session routes' state: one record per session (its grant, its
     creator, its bundle) and the operation ids already answered, kept as
@@ -140,6 +173,10 @@ class SessionService:
         self.clock = clock
         self.sleep = sleep
         self._lock = threading.Lock()
+        #: (grant_id, operation_id) -> _Upload: the creates whose bundle is
+        #: still arriving (auto-q3p11), so a repeat waits on one, a second
+        #: upload of it is refused, and a kill aborts it.
+        self._inflight: dict[tuple[str, str], _Upload] = {}
 
     def host_pubs(self) -> set[str]:
         hp = self.host_machine_pub
@@ -321,6 +358,21 @@ class SessionService:
                 # the dashboard's own repeated create has.
                 body = {**body, "repeated": True}
             return answered["status"], body
+        key = (grant["grant_id"], operation_id)
+        with self._lock:
+            upload = self._inflight.get(key)
+        if upload is not None:
+            if launch.get("repeat") is True:
+                # Asked again by operation while its bundle still arrives: the
+                # answer is that upload's (auto-q3p11).
+                return JOIN, upload
+            return 409, {"refusal": OPERATION_IN_FLIGHT,
+                         "error": "this operation's bundle is still arriving"}
+        if launch.get("repeat") is True:
+            # Asked by operation only, and this host never had it: nothing is
+            # allocated; the caller sends the bundle (auto-rmwim).
+            return 409, {"refusal": OPERATION_UNKNOWN,
+                         "error": "this host has no record of that operation"}
         name = grant["session"]
         refusal = None
         if launch.get("session") not in (None, name):
@@ -360,7 +412,27 @@ class SessionService:
             self.save_session(name, {"grant": grant, "caller": caller.machine_pub,
                                      "phase": "allocated", "allocation": launch["allocation"],
                                      "created_at": self.clock()})
+        with self._lock:
+            self._inflight[key] = _Upload(name)
         return None
+
+    def upload_done(self, launch: dict) -> None:
+        """The create's upload ended (finished, refused or abandoned): a
+        repeat waiting on it reads the remembered answer."""
+        key = (launch["grant"]["grant_id"], launch["operation_id"])
+        with self._lock:
+            upload = self._inflight.pop(key, None)
+        if upload is not None:
+            upload.done.set()
+
+    def abort_uploads(self, name: str) -> int:
+        """Abort every create whose bundle is still arriving for session
+        *name* (a kill: auto-q3p11); returns how many."""
+        with self._lock:
+            uploads = [u for u in self._inflight.values() if u.session == name]
+        for upload in uploads:
+            upload.aborted.set()
+        return len(uploads)
 
     def abandon(self, launch: dict) -> None:
         """A create whose bundle never arrived whole: its allocation, if it
@@ -372,13 +444,17 @@ class SessionService:
             logger.error("hostsvc: not abandoning %s: %s", name, exc)
             return
         if record is not None and record.get("phase") == "allocated" \
+                and not record.get("stopped") \
                 and launch.get("allocation") and record.get("allocation") == launch["allocation"]:
+            # A session killed during its upload keeps its STOPPED record.
             self._forget(name)
 
     def bundle_upload(self, launch: dict) -> str:
-        """Where the bundle of an accepted create is written as it arrives."""
+        """Where the bundle of an accepted create is written as it arrives:
+        one file per request, so two requests never write the same file
+        (auto-q3p11: two uploads of one operation interleaved in one)."""
         name = launch["grant"]["session"]
-        path = self._path("bundle", f"{name}.{launch['operation_id']}.part")
+        path = self._path("bundle", f"{name}.{launch['operation_id']}.{secrets.token_hex(6)}.part")
         os.makedirs(os.path.dirname(path), exist_ok=True)
         return path
 
@@ -399,11 +475,23 @@ class SessionService:
     def _finish(self, launch: dict, caller, upload: str, sha256: str) -> tuple[int, dict]:
         grant = launch["grant"]
         name = grant["session"]
-        if sha256 != launch.get("bundle_sha256"):
+        if sha256 != launch.get("bundle_sha256") or _file_sha256(upload) != sha256:
+            # The stream's hash, and the stored file's own: the file is what
+            # the guest gets (auto-q3p11).
             _unlink(upload)
             self.abandon(launch)
             return 400, {"refusal": BUNDLE_MISMATCH, "error": "the bundle is not the one named"}
         existing = self.session(name) or {}
+        if existing.get("stopped") or (
+                launch.get("allocation") and existing.get("phase") == "allocated"
+                and existing.get("allocation") != launch["allocation"]) or (
+                launch.get("allocation") and not existing):
+            # Stopped (or reallocated) while this bundle arrived: no VM for it
+            # (auto-q3p11: SJC-4 built one for a killed session and overwrote
+            # its STOPPED record).
+            _unlink(upload)
+            return 409, {"refusal": SESSION_STOPPED,
+                         "error": f"{name} was stopped while its bundle arrived"}
         bundle_path = self._path("bundle", f"{name}.tar")
         os.replace(upload, bundle_path)
         record = {"grant": grant, "caller": caller.machine_pub, "bundle": bundle_path,
@@ -451,6 +539,9 @@ class SessionService:
         (``guest_link.GuestLinks``); the teardown follows once Firecracker
         has exited, or at once when the guest does not answer or the grace
         period passes (the forced stop)."""
+        aborted = self.abort_uploads(name)
+        if aborted:
+            logger.info("hostsvc kill %s: aborted %d bundle upload(s) in flight", name, aborted)
         record = self.session(name)
         if record is not None and record.get("stopped"):
             return 200, record["stopped"]
@@ -617,6 +708,8 @@ class CreateBody(MultipartStream):
             self.launch = doc
 
     def at_end(self) -> None:
+        if self.launch is not None and self.sink is None and self.launch.get("repeat") is True:
+            return      # a repeat asks by operation only: no bundle (auto-rmwim)
         if self.launch is None or self.sink is None:
             raise ValueError("create needs a launch part and a bundle part")
 
@@ -735,14 +828,21 @@ def make_app(service: SessionService, guests=None, hub=None, relay=None,
             body = CreateBody(request.headers.get("content-type", ""))
         except ValueError as exc:
             return _refuse(BAD_REQUEST, 400, str(exc))
-        upload, out = None, None
+        upload, out, mine = None, None, None
         began, received = time.monotonic(), 0
         try:
             async for chunk in request.stream():
                 received += len(chunk)
+                if mine is not None and mine.aborted.is_set():
+                    raise _Aborted()
                 await asyncio.to_thread(body.feed, chunk)
                 if body.launch is not None and body.sink is None:
                     answer = await asyncio.to_thread(service.begin, body.launch, caller)
+                    if answer is not None and answer[0] == JOIN:
+                        # A repeat while this operation's bundle still arrives
+                        # on another request: its answer (auto-q3p11).
+                        await asyncio.to_thread(answer[1].done.wait)
+                        answer = await asyncio.to_thread(service.begin, body.launch, caller)
                     if answer is not None:
                         if answer[0] == 202:
                             # A repeat of a create that started its VM: the
@@ -750,6 +850,8 @@ def make_app(service: SessionService, guests=None, hub=None, relay=None,
                             await started(answer[1]["session"])
                         # Nothing more of the body is read: the channel drops it.
                         return JSONResponse(answer[1], status_code=answer[0])
+                    key = (body.launch["grant"]["grant_id"], body.launch["operation_id"])
+                    mine = service._inflight.get(key)
                     upload = service.bundle_upload(body.launch)
                     out = open(upload, "wb")
                     body.sink = out.write
@@ -764,11 +866,15 @@ def make_app(service: SessionService, guests=None, hub=None, relay=None,
             if out is not None:
                 out.close()
                 _unlink(upload)
-            if body.launch is not None:
+            if body.launch is not None and mine is not None:
                 logger.warning("hostsvc create %s abandoned: %s after %.1f MiB in %.1fs",
                                body.launch.get("grant", {}).get("session"),
                                type(exc).__name__, received / 2**20, time.monotonic() - began)
                 await asyncio.to_thread(service.abandon, body.launch)
+                service.upload_done(body.launch)
+            if isinstance(exc, _Aborted):
+                return _refuse(SESSION_STOPPED, 409, "the session was stopped while its "
+                               "bundle arrived")
             if isinstance(exc, (ValueError, UnicodeDecodeError)):
                 return _refuse(BAD_REQUEST, 400, str(exc))
             raise
@@ -777,8 +883,11 @@ def make_app(service: SessionService, guests=None, hub=None, relay=None,
         logger.info("hostsvc create %s: bundle %.1f MiB in %.1fs (%.2f MiB/s)",
                     body.launch.get("grant", {}).get("session"), received / 2**20, took,
                     received / 2**20 / took if took > 0 else 0.0)
-        status, reply = await asyncio.to_thread(service.finish, body.launch, caller, upload,
-                                                body.sha.hexdigest())
+        try:
+            status, reply = await asyncio.to_thread(service.finish, body.launch, caller, upload,
+                                                    body.sha.hexdigest())
+        finally:
+            service.upload_done(body.launch)
         if status == 202:
             if hub is not None and not reply.get("repeated"):
                 hub.vm_state(reply["session"], reply["vm_state"])

@@ -46,6 +46,8 @@ LAUNCH_JSON = ".autonomy/launch.json"
 #: Raw bytes per files.put record (the guest's own CHUNK: 64 KiB encoded).
 PUT_CHUNK = 48 * 1024
 APPLY_TIMEOUT_S = 300.0
+#: The stored bundle is not the one the create named: never handed to the guest.
+BUNDLE_CORRUPT = "bundle-corrupt-on-host"
 
 
 def launch_doc(bundle_path: str) -> dict:
@@ -158,6 +160,15 @@ class StartSequence:
                 raise
 
     def _put_and_apply(self, session: str, record: dict) -> None:
+        from tools.fleet.hostsvc.session_api import _file_sha256
+
+        # The file the guest gets is the bundle the create named (auto-q3p11:
+        # two uploads of one operation interleaved in one file, and the guest
+        # found out only after the copy). A wrong file fails the step here.
+        held = _file_sha256(record["bundle"])
+        if held != record["bundle_sha256"]:
+            raise GuestRefused(BUNDLE_CORRUPT, f"the stored bundle's sha256 is {held}, the "
+                               f"create named {record['bundle_sha256']}")
         stream = self.guests.stream(session, "files.put",
                                     {"path": self.guest_bundle, "mode": 0o600,
                                      "size": os.path.getsize(record["bundle"])})
