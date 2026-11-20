@@ -3014,3 +3014,30 @@ def test_a_landing_on_the_live_checkout_is_the_next_launch_base(tmp_path, monkey
     # Not the platform: its base stays its origin's.
     assert _rev(other_clone, wm._repo_integration_base_ref(other_clone)) == other_base
     assert _rev(other_clone, "main") == _rev(other_upstream, "main")
+
+
+def test_a_detached_live_checkout_gives_a_launch_nothing_to_sync(tmp_path, monkeypatch, caplog):
+    """auto-kdipb: SJC-2 deploys its live checkout as a detached reset, with
+    no local main/master (peer-update.sh moves that clone itself). Its
+    origin/HEAD still names a default branch, but there is no local head to
+    sync from: a launch there neither syncs nor fails."""
+    upstream = _make_upstream(tmp_path)
+    repos_dir = tmp_path / "repos"
+    monkeypatch.setattr(
+        wm, "managed_clone_path",
+        lambda u, *, repos_dir=repos_dir: repos_dir / "local" / "upstream.git",
+    )
+    live = _make_host_checkout(tmp_path, upstream, "live-detached")
+    subprocess.run(["git", "-C", str(live), "checkout", "-q", "--detach"], check=True)
+    subprocess.run(["git", "-C", str(live), "branch", "-q", "-D", "main"], check=True)
+    assert wm._repo_default_branch(live) == "main"          # named by origin/HEAD only
+    monkeypatch.setattr(wm, "REPO_ROOT", live)
+
+    clone = wm.ensure_managed_clone(str(upstream), repos_dir=repos_dir)
+    before = _rev(clone, "main")
+    with caplog.at_level("INFO", logger=wm.logger.name):
+        wm.ensure_managed_clone(str(upstream), repos_dir=repos_dir)
+
+    assert _rev(clone, "main") == before == _rev(upstream, "main")
+    assert wm._managed_clone_synced_source_head(clone, "main") is None
+    assert "moved to the live checkout's" not in caplog.text
