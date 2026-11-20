@@ -104,7 +104,7 @@ TRANSCRIPT_LAYOUTS = {
 WRITABLE_ROOTS = [p for p in ENV.get(
     "FC_WRITABLE_ROOTS",
     ":".join([OUTPUT_DIR, *TRANSCRIPT_ROOTS.values(),
-              "/workspace/repo", SECRETS_DIR])).split(":") if p]
+              "/workspace", SECRETS_DIR])).split(":") if p]
 # Loopback, and the default Docker bridge gateway for the guest's own containers.
 RELAY_BIND = [a for a in ENV.get("FC_RELAY_BIND", "127.0.0.1,172.17.0.1").split(",") if a]
 RELAY_TCP_PORT = int(ENV.get("FC_RELAY_PORT", RELAY_PORT_TCP))

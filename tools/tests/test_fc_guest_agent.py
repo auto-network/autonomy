@@ -746,6 +746,29 @@ def test_a_read_only_repository_is_detached_at_the_base(guest, clone):
     assert _git(mount, "rev-parse", "HEAD") == entry["base_commit"]
 
 
+def test_the_default_roots_admit_any_workspace_checkout_and_still_refuse_the_system(monkeypatch):
+    """auto-q8xz1: a session VM runs the agent with its DEFAULT roots
+    (fc-init-session sets no FC_WRITABLE_ROOTS), and a workspace's checkout
+    is cloned at its declared mount, /workspace/<name> as in the container:
+    widgets-ng's /workspace/widgets was refused, only /workspace/repo
+    passed. The default is read from the agent itself with the override
+    unset; the harness above always sets it, so it never saw the default."""
+    import importlib.machinery
+    import importlib.util
+    monkeypatch.delenv("FC_WRITABLE_ROOTS", raising=False)
+    monkeypatch.setenv("FC_IDKIT_DIR", str(REPO / "tools/network/idkit"))
+    loader = importlib.machinery.SourceFileLoader("fc_guest_agent_defaults", str(AGENT))
+    agent = importlib.util.module_from_spec(
+        importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(agent)
+    for mount in ("/workspace/widgets", "/workspace/widgets_ng", "/workspace/repo"):
+        agent._check_under_roots(os.path.realpath(mount))
+    for outside in ("/etc/x", "/usr/local/bin/x", "/root/x", "/workspacex/y"):
+        with pytest.raises(agent.Refusal) as refused:
+            agent._check_under_roots(os.path.realpath(outside))
+        assert "outside the writable roots" in str(refused.value), outside
+
+
 def test_a_repository_bundle_that_is_not_the_one_named_or_mounted_outside_is_refused(
         guest, clone, tmp_path):
     mount = guest.worktree / "repo"
