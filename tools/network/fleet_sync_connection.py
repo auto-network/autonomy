@@ -37,6 +37,18 @@ class AuthoredTransactionHook(Protocol):
         """Forget in-memory transaction state after commit or rollback."""
 
 
+def raw_execute(conn: sqlite3.Connection, sql, parameters=()):
+    """Run *sql* on *conn* with no hook, on every Python this code runs on.
+
+    The C cursor execute on one of *conn*'s cursors. Not
+    ``sqlite3.Connection.execute(conn, ...)``: on Python 3.10 (the host
+    service's Ubuntu 22.04 image) that calls back into ``conn.cursor()`` and
+    the cursor's own Python ``execute``, so a hooked connection re-enters
+    its hook without end; from 3.11 it stays in C. This is what 3.11+ does,
+    on both."""
+    return sqlite3.Cursor.execute(conn.cursor(), sql, parameters)
+
+
 class FleetSyncCursor(sqlite3.Cursor):
     """Cursor variant that preserves the same authored boundary as connection DML."""
 
@@ -95,7 +107,7 @@ class FleetSyncConnection(sqlite3.Connection):
             return self.cursor()
         rollback_on_error = hook.before_statement(sql) if hook is not None else False
         try:
-            return super().execute(sql, parameters)
+            return raw_execute(self, sql, parameters)
         except Exception:
             if rollback_on_error:
                 super().rollback()
@@ -106,7 +118,8 @@ class FleetSyncConnection(sqlite3.Connection):
         hook = self._hook()
         rollback_on_error = hook.before_statement(sql) if hook is not None else False
         try:
-            return super().executemany(sql, seq_of_parameters)
+            # The C cursor executemany, as raw_execute: no hook re-entry on 3.10.
+            return sqlite3.Cursor.executemany(self.cursor(), sql, seq_of_parameters)
         except Exception:
             if rollback_on_error:
                 super().rollback()

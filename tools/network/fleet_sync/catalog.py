@@ -3370,15 +3370,16 @@ class ActivationWatch:
             return False
         if self.conn.in_transaction or self._owned_by_a_catalog():
             return False
-        raw = sqlite3.Connection.execute
-        raw(self.conn, sql)
+        from tools.network.fleet_sync_connection import raw_execute
+
+        raw_execute(self.conn, sql)
         if not _capture_triggers_installed(self.conn):
             return True
         sqlite3.Connection.rollback(self.conn)
         catalog = attach_active_production_catalog(self.conn)
         if catalog is None:
             raise WatermarkError("fleet-sync catalog attach found no triggers after seeing them")
-        raw(self.conn, sql)
+        raw_execute(self.conn, sql)
         return True
 
     def before_statement(self, sql: object) -> bool:
