@@ -1,8 +1,9 @@
 """The host-service image's build check (run by its Dockerfile): the whole
 session app wires with the real VM layer and vsock connector, and a request
-dispatched through the remote API answers. The image runs Ubuntu 22.04's
-Python 3.10 (its ZFS userland must match the hosts'), so this is what fails
-the build when shared tools/ code stops importing there.
+dispatched through the remote API as an organization member answers. The
+image runs Ubuntu 22.04's Python 3.10 (its ZFS userland must match the
+hosts'), so this is what fails the build when shared tools/ code stops
+importing there.
 
     python3 -m tools.fleet.hostsvc.smoke
 """
@@ -27,7 +28,10 @@ def main() -> int:
             reply = await remote_api.dispatch(
                 app, {"method": "GET", "path": "/api/session/auto-smoke/vm", "query": "",
                       "headers": {}},
-                remote_api.RemoteCaller(remote_api.FLEET, machine_pub="11" * 32), None)
+                # The session routes take an organization member only
+                # (session_api.HOST_CALLERS); stand-in keys and organization.
+                remote_api.RemoteCaller(remote_api.ORG, machine_pub="11" * 32,
+                                        persona="22" * 32, org="33" * 32), None)
             messages = [m async for m in reply]
             return json.loads(messages[0])["result"]["status"], json.loads(b"".join(messages[1:]))
 
