@@ -13621,17 +13621,11 @@ async def _store_uploads(uploads, *, target_dir_param: str, tmux_session: str):
 
     results = []
     for upload in uploads:
-        filename = Path(upload.filename).name if upload.filename else "upload"
-        filename = re.sub(r"[^\w.\-]", "_", filename)[:200] or "upload"
+        # The one naming rule, shared with a VM session's upload (auto-hcddq).
+        from tools.dashboard.upload_names import unique_name, upload_name
 
-        dest = target_dir / filename
-        if dest.exists():
-            stem = dest.stem
-            suffix = dest.suffix
-            counter = 1
-            while dest.exists():
-                dest = target_dir / f"{stem}_{counter}{suffix}"
-                counter += 1
+        dest = target_dir / unique_name(upload_name(upload.filename),
+                                        lambda n: (target_dir / n).exists())
 
         contents = await upload.read()
         dest.write_bytes(contents)

@@ -19,6 +19,16 @@ answered by calling the session's guest agent over Contract V.
 * ``GET /api/session/{s}/transcript?from=<JSON map file -> offset>`` ->
   ``transcript.follow`` as server-sent events, one ``data: {file, offset,
   data_b64}`` per record, following until the caller closes (note v5).
+* ``GET /api/session/{s}/output/{path}`` -> ``files.get`` of the guest's
+  ``/workspace/output/<path>``, as the dashboard's own output route serves
+  the run directory: the bytes, streamed; 404 ``file not found``; over
+  64 MiB 413 ``too-large`` with the ``size`` (§10.1), decided before any
+  byte is sent (auto-hcddq).
+* ``POST /api/session/{s}/upload`` (one or more ``file`` parts, the body
+  the dashboard's own upload route takes) -> each file spooled here, then
+  ``files.put`` with its size into the guest's
+  ``/workspace/output/.uploads/<name>``; the dashboard's own upload
+  answer, ``path`` the in-guest path and ``rel_path`` ``.uploads/<name>``.
 * ``POST /api/session/{s}/secrets`` ``{records: [{name, sealed_b64, uid,
   mode} or {name, destroy: true}]}`` -> ``secrets.write`` /
   ``secrets.destroy``, in order; ``{ok, written}`` naming every record
@@ -35,17 +45,23 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import mimetypes
+import os
 import secrets
+import tempfile
 import threading
 import time
 from dataclasses import dataclass, field
+from pathlib import PurePosixPath
 
 from starlette.requests import Request
 from starlette.responses import JSONResponse, StreamingResponse
 from starlette.routing import Route
 
 from tools.dashboard import remote_api
+from tools.dashboard.upload_names import unique_name, upload_name
 from tools.fleet.hostsvc.guest_link import GUEST_TIMEOUT, GUEST_UNREACHABLE, GuestRefused
+from tools.fleet.hostsvc.multipart import MultipartStream
 
 #: Seconds between keepalive comments on a quiet stream (terminal_stream's).
 KEEPALIVE_S = 15.0
@@ -53,6 +69,13 @@ MAX_INPUT_BYTES = 256 * 1024
 MIN_DIM, MAX_DIM = 2, 1000
 
 NO_SUCH_ATTACHMENT = "no-such-attachment"
+#: The guest's output directory, the run directory a container shares.
+GUEST_OUTPUT = "/workspace/output"
+#: The output route's limit (§10.1: share tiles, decision.json; 64 MiB).
+OUTPUT_MAX_BYTES = 64 * 1024 * 1024
+TOO_LARGE = "too-large"
+#: Raw bytes per files.put record (start_sequence's PUT_CHUNK).
+PUT_CHUNK = 48 * 1024
 
 
 def clamp(value, default: int) -> int:
@@ -115,14 +138,48 @@ class Attachment:
 class Runtime:
     """The runtime routes' state: the guest links and the open attachments."""
 
-    def __init__(self, service, guests, flow: TranscriptFlow | None = None):
+    def __init__(self, service, guests, flow: TranscriptFlow | None = None, *,
+                 guest_output: str = GUEST_OUTPUT):
         self.service = service
         self.guests = guests
         self.attachments: dict[str, Attachment] = {}
         self.flow = flow or TranscriptFlow()
+        self.guest_output = guest_output.rstrip("/")
 
     def call(self, name: str, op: str, body: dict) -> dict:
         return self.guests.request(name, op, body)
+
+    # ---- files into and out of the guest (auto-hcddq) -----------------------
+    def guest_exists(self, name: str, path: str) -> bool:
+        """Whether *path* is a file in the guest's output directory."""
+        try:
+            stream = self.guests.stream(name, "files.get", {"path": path})
+        except GuestRefused as exc:
+            if exc.code in ("not-found", "path-refused"):
+                return False
+            raise
+        stream.close()
+        return True
+
+    def put(self, name: str, local: str, path: str) -> int:
+        """``files.put`` the file *local* at the guest's *path*, declaring
+        its size; the size written."""
+        size = os.path.getsize(local)
+        stream = self.guests.stream(name, "files.put", {"path": path, "mode": 0o644,
+                                                        "size": size})
+        try:
+            with open(local, "rb") as f:
+                for chunk in iter(lambda: f.read(PUT_CHUNK), b""):
+                    stream.send({"data_b64": base64.b64encode(chunk).decode("ascii")})
+            stream.send({"end": True})
+            done = stream.recv()
+        finally:
+            stream.close()
+        if not done or not done.get("ok"):
+            raise GuestRefused(str((done or {}).get("refusal") or "put-failed"),
+                               str((done or {}).get("detail") or ""))
+        return int((done.get("result") or {}).get("size", size))
+
 
     # numbered terminal input ------------------------------------------------
     def _write(self, att: Attachment, data: bytes) -> None:
@@ -136,6 +193,43 @@ class Runtime:
 
         return await terminal_stream.write_numbered(
             att, seq, data, write_fn=lambda chunk: asyncio.to_thread(self._write, att, chunk))
+
+class UploadBody(MultipartStream):
+    """The upload route's body: each ``file`` part spooled to a file under
+    *spool* as it arrives (the guest's put declares its size); other parts
+    are ignored, as the dashboard's route reads only ``file``."""
+
+    def __init__(self, content_type: str, spool: str):
+        super().__init__(content_type, "an upload")
+        self.spool = spool
+        self.files: list[tuple[str | None, str]] = []
+        self._out = None
+
+    def start_part(self, name, filename, headers) -> None:
+        if name == "file":
+            fd, path = tempfile.mkstemp(dir=self.spool, prefix="upload-")
+            self._out = os.fdopen(fd, "wb")
+            self.files.append((filename, path))
+
+    def take(self, data: bytes) -> None:
+        if self._out is not None:
+            self._out.write(data)
+
+    def end_part(self) -> None:
+        if self._out is not None:
+            self._out.close()
+            self._out = None
+
+    def discard(self) -> None:
+        if self._out is not None:
+            self._out.close()
+        for _name, path in self.files:
+            try:
+                os.unlink(path)
+            except FileNotFoundError:
+                pass
+
+
 
 def _read_only(request: Request) -> bool:
     """Whether this attachment is read-only (note v16 §10.1): the member's
@@ -375,6 +469,91 @@ def routes(service, runtime: Runtime) -> list[Route]:
                                  headers={"cache-control": "no-store"})
 
     @remote_api.remote("fleet", session_field="session")
+    async def output(request: Request):
+        name, rel = request.path_params["session"], request.path_params["path"]
+        _record, refused = await authorized(request, name)
+        if refused is not None:
+            return refused
+        if not rel or rel.startswith("/") or ".." in PurePosixPath(rel).parts:
+            return JSONResponse({"error": "invalid path"}, status_code=400)
+        try:
+            stream = await asyncio.to_thread(runtime.guests.stream, name, "files.get",
+                                             {"path": f"{runtime.guest_output}/{rel}"})
+        except GuestRefused as exc:
+            if exc.code in ("not-found", "path-refused"):
+                return JSONResponse({"error": "file not found"}, status_code=404)
+            return _guest_refusal(exc)
+        size = int(stream.result.get("size") or 0)
+        if size > OUTPUT_MAX_BYTES:
+            await asyncio.to_thread(stream.close)
+            return JSONResponse({"error": f"{rel} is {size} bytes, over the "
+                                          f"{OUTPUT_MAX_BYTES}-byte output limit",
+                                 "refusal": TOO_LARGE, "size": size}, status_code=413)
+
+        async def body():
+            try:
+                while True:
+                    rec = await asyncio.to_thread(stream.recv)
+                    if rec is None or rec.get("end"):
+                        return
+                    if isinstance(rec.get("data_b64"), str):
+                        yield base64.b64decode(rec["data_b64"])
+            finally:
+                await asyncio.to_thread(stream.close)
+
+        mime, _ = mimetypes.guess_type(PurePosixPath(rel).name)
+        return StreamingResponse(body(), media_type=mime or "application/octet-stream",
+                                 headers={"Cache-Control": "public, max-age=31536000, immutable",
+                                          "content-length": str(size)})
+
+    @remote_api.remote("fleet", session_field="session", max_body=None)
+    async def upload(request: Request):
+        name = request.path_params["session"]
+        _record, refused = await authorized(request, name)
+        if refused is not None:
+            return refused
+        spool = os.path.join(service.state_dir, "upload-spool")
+        os.makedirs(spool, exist_ok=True)
+        try:
+            body = UploadBody(request.headers.get("content-type", ""), spool)
+        except ValueError:
+            return JSONResponse({"error": "invalid multipart form"}, status_code=400)
+        try:
+            try:
+                async for chunk in request.stream():
+                    await asyncio.to_thread(body.feed, chunk)
+                    if body.finished:
+                        break
+                if not body.finished:
+                    raise ValueError("the body ended before its closing delimiter")
+            except ValueError:
+                return JSONResponse({"error": "invalid multipart form"}, status_code=400)
+            if not body.files:
+                return JSONResponse({"error": "file field is required"}, status_code=400)
+            results = []
+            for filename, local in body.files:
+                # The dashboard's own naming rule (tools/dashboard/upload_names),
+                # a name already in the guest's .uploads getting _1, _2, ...
+                candidate = await asyncio.to_thread(
+                    unique_name, upload_name(filename),
+                    lambda n: runtime.guest_exists(
+                        name, f"{runtime.guest_output}/.uploads/{n}"))
+                guest_path = f"{runtime.guest_output}/.uploads/{candidate}"
+                try:
+                    size = await asyncio.to_thread(runtime.put, name, local, guest_path)
+                except GuestRefused as exc:
+                    return _guest_refusal(exc)
+                results.append({"path": guest_path, "host_path": guest_path,
+                                "filename": candidate, "rel_path": f".uploads/{candidate}",
+                                "mime": mimetypes.guess_type(candidate)[0]
+                                or "application/octet-stream", "size": size})
+        finally:
+            body.discard()
+        first = results[0]
+        return JSONResponse({"ok": True, "files": results, "path": first["path"],
+                             "host_path": first["host_path"], "filename": first["filename"]})
+
+    @remote_api.remote("fleet", session_field="session")
     async def secrets_route(request: Request):
         name = request.path_params["session"]
         _record, refused = await authorized(request, name)
@@ -413,4 +592,6 @@ def routes(service, runtime: Runtime) -> list[Route]:
         Route("/api/terminal/{session}/input", terminal_input, methods=["POST"]),
         Route("/api/session/{session}/transcript", transcript, methods=["GET"]),
         Route("/api/session/{session}/secrets", secrets_route, methods=["POST"]),
+        Route("/api/session/{session}/output/{path:path}", output, methods=["GET"]),
+        Route("/api/session/{session}/upload", upload, methods=["POST"]),
     ]

@@ -32,6 +32,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import os
 import tarfile
 import threading
 
@@ -155,7 +156,8 @@ class StartSequence:
 
     def _put_and_apply(self, session: str, record: dict) -> None:
         stream = self.guests.stream(session, "files.put",
-                                    {"path": self.guest_bundle, "mode": 0o600})
+                                    {"path": self.guest_bundle, "mode": 0o600,
+                                     "size": os.path.getsize(record["bundle"])})
         try:
             with open(record["bundle"], "rb") as f:
                 for chunk in iter(lambda: f.read(PUT_CHUNK), b""):

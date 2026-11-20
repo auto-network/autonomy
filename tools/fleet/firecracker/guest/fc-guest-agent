@@ -791,9 +791,16 @@ class Agent:
                 gone.wait(0.25)
 
     def st_files_get(self, conn, rid, body):
+        """A file of the session's output directory, as the dashboard's own
+        output route serves only the run directory (auto-hcddq). Opened
+        non-blocking, so a FIFO is refused and never waited on."""
         path = _abs_path(body.get("path"))
+        real = os.path.realpath(path)
+        out = os.path.realpath(OUTPUT_DIR)
+        if not (real == out or real.startswith(out.rstrip("/") + "/")):
+            raise Refusal("path-refused", f"{path} is outside {OUTPUT_DIR}")
         try:
-            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+            fd = os.open(real, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         except FileNotFoundError:
             raise Refusal("not-found", path)
         except OSError as e:
@@ -802,6 +809,7 @@ class Agent:
             st = os.fstat(fd)
             if not stat.S_ISREG(st.st_mode):
                 raise Refusal("path-refused", f"{path} is not a regular file")
+            os.set_blocking(fd, True)
             conn.send(reply_ok(rid, {"size": st.st_size, "mode": st.st_mode & 0o7777},
                                end=False))
             while True:
@@ -814,9 +822,19 @@ class Agent:
             os.close(fd)
 
     def st_files_put(self, conn, rid, body):
+        """Write a file under the writable roots, never into the secrets
+        ramfs (secrets.write's alone), with at most the bytes the host
+        declared (``size``): a put that sends more is refused too-large and
+        leaves nothing (auto-hcddq; the session disk is the ceiling, as for a
+        container's upload)."""
         path = _writable_path(body.get("path"))
         mode = _int(body.get("mode", 0o644), "mode", 0, 0o777)
+        declared = _int(body.get("size"), "size", 0, 2**62)
         directory = os.path.dirname(path)
+        secrets_dir = os.path.realpath(SECRETS_DIR)
+        for p in (os.path.realpath(directory), os.path.realpath(path)):
+            if p == secrets_dir or p.startswith(secrets_dir.rstrip("/") + "/"):
+                raise Refusal("path-refused", f"{path} is in {SECRETS_DIR}")
         os.makedirs(directory, exist_ok=True)
         _check_under_roots(os.path.realpath(directory))
         fd, tmp = tempfile.mkstemp(dir=directory, prefix=".put-", suffix=".tmp")
@@ -831,6 +849,9 @@ class Agent:
                     done = True
                     break
                 data = base64.b64decode(rec.get("data_b64") or "", validate=True)
+                if size + len(data) > declared:
+                    raise Refusal("too-large", f"{path}: more than the {declared} bytes "
+                                  "declared")
                 while data:
                     n = os.write(fd, data)
                     size += n

@@ -53,6 +53,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from tools.dashboard import remote_api
+from tools.fleet.hostsvc.multipart import MultipartStream
 from tools.fleet.hostsvc.vmlife import HostError
 from tools.network import session_grant
 
@@ -439,89 +440,47 @@ def _unlink(path: str) -> None:
         pass
 
 
-class CreateBody:
-    """The create's multipart body (note v11 §10.1), parsed as it streams.
-    Its own parser because the dashboard's form path either needs a new
-    dependency (request.form, python-multipart) or holds the body in memory
-    (server._parse_form_data's fallback); the caller is Home, a trusted
-    fleet peer. Parsed:
-    the ``launch`` part first, held whole (it is the create JSON); then the
-    ``bundle`` part, passed to ``sink`` as it arrives, never held. Parsing
-    pauses after the launch part until the caller sets ``sink``, so a create
-    can be answered (a refused grant, a repeated operation) before any
-    bundle byte is taken."""
+class CreateBody(MultipartStream):
+    """The create's multipart body (note v11 §10.1), parsed as it streams
+    (multipart.MultipartStream): the ``launch`` part first, held whole (it
+    is the create JSON); then the ``bundle`` part, passed to ``sink`` as it
+    arrives, never held. Parsing pauses after the launch part until the
+    caller sets ``sink``, so a create can be answered (a refused grant, a
+    repeated operation) before any bundle byte is taken."""
 
     def __init__(self, content_type: str):
-        found = re.search(r'boundary="?([^";]+)"?', content_type or "")
-        if "multipart/form-data" not in (content_type or "") or not found:
-            raise ValueError("create is a multipart body")
-        self.delim = b"\r\n--" + found.group(1).encode("latin-1")
-        self.buf = bytearray(b"\r\n")      # the first delimiter reads like the rest
-        self.state = "delim"
-        self.name: str | None = None
+        super().__init__(content_type, "create")
         self.launch: dict | None = None
         self.sink = None
         self.sha = hashlib.sha256()
-        self.finished = False
         self._launch_raw = bytearray()
 
-    def feed(self, data: bytes) -> None:
-        self.buf += data
-        while not self.finished:
-            if self.state == "delim":
-                need = len(self.delim) + 2
-                if len(self.buf) < need:
-                    return
-                if not self.buf.startswith(self.delim):
-                    raise ValueError("the body is not the multipart it names")
-                tail = bytes(self.buf[len(self.delim):need])
-                if tail == b"--":
-                    if self.launch is None or self.sink is None:
-                        raise ValueError("create needs a launch part and a bundle part")
-                    self.finished = True
-                    return
-                if tail != b"\r\n":
-                    raise ValueError("a malformed part delimiter")
-                del self.buf[:need]
-                self.state = "headers"
-            elif self.state == "headers":
-                end = self.buf.find(b"\r\n\r\n")
-                if end < 0:
-                    return
-                headers = bytes(self.buf[:end]).decode("latin-1")
-                del self.buf[:end + 4]
-                found = re.search(r'name="([^"]*)"', headers)
-                self.name = found.group(1) if found else None
-                first_launch = self.name == "launch" and self.launch is None
-                then_bundle = self.name == "bundle" and self.launch is not None
-                if not (first_launch or then_bundle):
-                    raise ValueError("create is one launch part, then one bundle part")
-                self.state = "body"
-            elif self.state == "body":
-                if self.name == "bundle" and self.sink is None:
-                    return                       # paused: the caller decides first
-                end = self.buf.find(self.delim)
-                if end < 0:
-                    n = len(self.buf) - (len(self.delim) - 1)
-                    if n > 0:
-                        self._take(bytes(self.buf[:n]))
-                        del self.buf[:n]
-                    return
-                self._take(bytes(self.buf[:end]))
-                del self.buf[:end]
-                self.state = "delim"
-                if self.name == "launch":
-                    doc = json.loads(bytes(self._launch_raw))
-                    if not isinstance(doc, dict):
-                        raise ValueError("the launch part is a JSON object")
-                    self.launch = doc
+    def start_part(self, name, filename, headers) -> None:
+        first_launch = name == "launch" and self.launch is None
+        then_bundle = name == "bundle" and self.launch is not None
+        if not (first_launch or then_bundle):
+            raise ValueError("create is one launch part, then one bundle part")
 
-    def _take(self, data: bytes) -> None:
+    def paused(self) -> bool:
+        return self.name == "bundle" and self.sink is None
+
+    def take(self, data: bytes) -> None:
         if self.name == "launch":
             self._launch_raw += data
         else:
             self.sha.update(data)
             self.sink(data)
+
+    def end_part(self) -> None:
+        if self.name == "launch":
+            doc = json.loads(bytes(self._launch_raw))
+            if not isinstance(doc, dict):
+                raise ValueError("the launch part is a JSON object")
+            self.launch = doc
+
+    def at_end(self) -> None:
+        if self.launch is None or self.sink is None:
+            raise ValueError("create needs a launch part and a bundle part")
 
 
 def build(life, *, host_machine_pub: str, connector, state_dir: str = STATE_DIR,
@@ -616,7 +575,7 @@ async def reopen_sessions(app) -> list[str]:
 
 
 def make_app(service: SessionService, guests=None, hub=None, relay=None,
-             supervisor=None, flow=None) -> Starlette:
+             supervisor=None, flow=None, guest_output: str | None = None) -> Starlette:
     """The host service's session app: create, kill and vm (C1); with
     *guests* (``guest_link.GuestLinks``), the runtime routes that call the
     guest agent (C2, C3: ``runtime_api``); with *hub* (``events.EventHub``,
@@ -711,7 +670,8 @@ def make_app(service: SessionService, guests=None, hub=None, relay=None,
         return JSONResponse(await asyncio.to_thread(service.vm, name, control, silent))
 
     runtime = [] if guests is None else runtime_api.routes(
-        service, runtime_api.Runtime(service, guests, flow))
+        service, runtime_api.Runtime(service, guests, flow,
+                                     **({"guest_output": guest_output} if guest_output else {})))
     if hub is not None:
         runtime += host_events.routes(hub)
 

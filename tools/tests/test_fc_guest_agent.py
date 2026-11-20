@@ -470,8 +470,9 @@ def test_transcript_follow_refuses_escaping_paths(guest):
     assert start["ok"] is False and start["refusal"] == "path-refused"
 
 
-def _put(guest, path, chunks, end=True, mode=None):
-    body = {"path": str(path)}
+def _put(guest, path, chunks, end=True, mode=None, size=None):
+    body = {"path": str(path),
+            "size": sum(len(c) for c in chunks) if size is None else size}
     if mode is not None:
         body["mode"] = mode
     s, start = guest.stream("files.put", body)
@@ -490,7 +491,8 @@ def _put(guest, path, chunks, end=True, mode=None):
 
 def test_files_put_is_atomic_and_get_reads_back(guest):
     target = guest.output / "deep" / "share.png"
-    s, start = guest.stream("files.put", {"path": str(target), "mode": 0o640})
+    s, start = guest.stream("files.put", {"path": str(target), "mode": 0o640,
+                                          "size": 70_010})
     assert start["ok"] and start["end"] is False
     send(s, {"data_b64": base64.b64encode(b"A" * 70_000).decode()})
     time.sleep(0.3)
@@ -533,6 +535,47 @@ def test_files_put_refused_outside_writable_roots(guest, tmp_path):
         assert r["ok"] is False and r["refusal"] == "path-refused", (path, r)
     assert not (outside / "x").exists()
     assert _put(guest, "relative/path", [b"x"])["refusal"] == "bad-request"
+
+
+def test_files_get_reads_only_the_output_directory(guest, tmp_path):
+    """auto-hcddq: files.get serves the session's output directory, as the
+    dashboard's output route serves only the run directory."""
+    outside = tmp_path / "elsewhere.txt"
+    outside.write_text("not shared")
+    (guest.output / "out-link").symlink_to(outside)
+    (guest.transcripts / "t.jsonl").write_text("{}")
+    for path in ("/etc/passwd", outside, guest.output / "out-link",
+                 guest.output / ".." / "elsewhere.txt", guest.transcripts / "t.jsonl"):
+        _, start = guest.stream("files.get", {"path": str(path)})
+        assert start["ok"] is False and start["refusal"] == "path-refused", (path, start)
+
+
+def test_files_get_refuses_a_fifo_without_waiting_on_it(guest):
+    fifo = guest.output / "pipe"
+    os.mkfifo(fifo)
+    t0 = time.monotonic()
+    _, start = guest.stream("files.get", {"path": str(fifo)})
+    assert start["refusal"] == "path-refused" and time.monotonic() - t0 < 2
+
+
+def test_files_put_never_writes_the_secrets_ramfs(guest):
+    guest.secrets.mkdir(exist_ok=True)
+    r = _put(guest, guest.secrets / "claude-credentials.json", [b"x"])
+    assert (r["ok"], r["refusal"]) == (False, "path-refused")
+    assert not (guest.secrets / "claude-credentials.json").exists()
+
+
+def test_files_put_takes_at_most_the_declared_size(guest):
+    """The host declares the size; more bytes than that are refused
+    too-large and nothing lands (the session disk is the ceiling)."""
+    target = guest.output / ".uploads" / "big.bin"
+    r = _put(guest, target, [b"a" * 1000, b"b" * 1000], size=1500)
+    assert (r["ok"], r["refusal"]) == (False, "too-large")
+    time.sleep(0.2)
+    assert not target.exists() and not list((guest.output / ".uploads").glob(".put-*"))
+    _, start = guest.stream("files.put", {"path": str(target)})
+    assert (start["ok"], start["refusal"]) == (False, "bad-request")    # size is required
+    assert _put(guest, target, [b"a" * 1500], size=1500)["result"] == {"size": 1500}
 
 
 def test_files_get_missing(guest):

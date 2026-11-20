@@ -915,3 +915,112 @@ def test_a_malformed_secrets_body_is_bad_request(host, payload):
     app, _links, _guest = host
     status, body = _call(app, "POST", f"/api/session/{SESSION}/secrets", json_body=payload)
     assert (status, body["refusal"]) == (400, "bad-request")
+
+
+# ---- output and upload (auto-hcddq; §10.1, shapes agreed with Home) ----------
+
+@pytest.fixture
+def files_host(keys, guest, tmp_path):
+    """The session app with the guest's output directory where the guest
+    agent keeps it in this test."""
+    service = session_api.SessionService(FakeLife(), host_machine_pub=HOST,
+                                         state_dir=str(tmp_path / "state"),
+                                         capacity=capacity_for(tmp_path))
+    links = guest_link.GuestLinks(guest_link.UnixDirConnector({SESSION: guest["vsock"]}))
+    app = session_api.make_app(service, links, guest_output=str(tmp_path / "output"))
+    assert _call(app, "POST", "/api/session/create", launch=_launch(_grant(keys)))[0] == 202
+    yield app, tmp_path / "output"
+    for ctl in list(links.controls.values()):
+        ctl.sock.close()
+
+
+def _raw(app, method, path, *, headers=None, body=None, caller=HOME):
+    """(status, headers, bytes) of a route, as the dashboard's call reads it."""
+    async def run():
+        async def one():
+            yield body
+
+        reply = await remote_api.dispatch(app, _payload(method, path, "", headers or {}),
+                                          _caller(caller), one() if body is not None else None)
+        if isinstance(reply, dict):
+            return None, reply, b""
+        messages = [m async for m in reply]
+        result = json.loads(messages[0])["result"]
+        return result["status"], result.get("headers") or {}, b"".join(messages[1:])
+
+    return asyncio.run(run())
+
+
+def test_a_shared_file_opens_from_the_guests_output(files_host):
+    app, output = files_host
+    (output / "shots").mkdir()
+    data = os.urandom(300_000)                      # several files.get chunks
+    (output / "shots" / "a.png").write_bytes(data)
+    status, headers, body = _raw(app, "GET", f"/api/session/{SESSION}/output/shots/a.png")
+    assert (status, body) == (200, data)
+    assert {k.lower(): v for k, v in headers.items()}.get("content-type") == "image/png"
+    status, _h, body = _raw(app, "GET", f"/api/session/{SESSION}/output/shots/none.png")
+    assert (status, json.loads(body)) == (404, {"error": "file not found"})
+    status, _h, body = _raw(app, "GET", f"/api/session/{SESSION}/output/../secrets/x")
+    assert status == 400
+    status, _h, body = _raw(app, "GET", f"/api/session/{SESSION}/output/shots/a.png",
+                            caller="c0" * 32)
+    assert (status, json.loads(body)["refusal"]) == (403, session_api.NOT_OWNER)
+
+
+def test_a_file_over_64_mib_is_refused_too_large(files_host):
+    from tools.fleet.hostsvc import runtime_api
+
+    app, output = files_host
+    big = output / "big.bin"
+    with big.open("wb") as f:
+        f.truncate(runtime_api.OUTPUT_MAX_BYTES + 1)
+    status, _h, body = _raw(app, "GET", f"/api/session/{SESSION}/output/big.bin")
+    reply = json.loads(body)
+    assert (status, reply["refusal"], reply["size"]) == (
+        413, "too-large", runtime_api.OUTPUT_MAX_BYTES + 1)
+
+
+def _multipart(files: list[tuple[str, bytes]], boundary="b0undary-x"):
+    out = b""
+    for name, data in files:
+        out += (f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; "
+                f"filename=\"{name}\"\r\nContent-Type: application/octet-stream\r\n\r\n"
+                ).encode() + data + b"\r\n"
+    out += f"--{boundary}--\r\n".encode()
+    return {"content-type": f"multipart/form-data; boundary={boundary}"}, out
+
+
+def test_an_upload_lands_in_the_guests_uploads_with_the_dashboards_answer(files_host):
+    app, output = files_host
+    headers, body = _multipart([("my shot.png", b"\x89PNG one"), ("notes.txt", b"two")])
+    status, _h, reply = _raw(app, "POST", f"/api/session/{SESSION}/upload",
+                             headers=headers, body=body)
+    reply = json.loads(reply)
+    assert status == 200 and reply["ok"] is True
+    first, second = reply["files"]
+    assert first == {"path": f"{output}/.uploads/my_shot.png",
+                     "host_path": f"{output}/.uploads/my_shot.png", "filename": "my_shot.png",
+                     "rel_path": ".uploads/my_shot.png", "mime": "image/png", "size": 8}
+    assert (reply["path"], reply["filename"]) == (first["path"], "my_shot.png")
+    assert (output / ".uploads" / "my_shot.png").read_bytes() == b"\x89PNG one"
+    assert (output / ".uploads" / "notes.txt").read_bytes() == b"two"
+    # The same name again gets _1, as the dashboard's upload does; the share
+    # route serves it at its rel_path.
+    headers, body = _multipart([("my shot.png", b"again")])
+    reply = json.loads(_raw(app, "POST", f"/api/session/{SESSION}/upload",
+                            headers=headers, body=body)[2])
+    assert reply["files"][0]["rel_path"] == ".uploads/my_shot_1.png"
+    assert _raw(app, "GET", f"/api/session/{SESSION}/output/.uploads/my_shot_1.png")[2] == b"again"
+
+
+def test_an_upload_with_no_file_or_not_multipart_is_refused(files_host, tmp_path):
+    app, _output = files_host
+    status, _h, body = _raw(app, "POST", f"/api/session/{SESSION}/upload",
+                            headers={"content-type": "application/json"}, body=b"{}")
+    assert (status, json.loads(body)) == (400, {"error": "invalid multipart form"})
+    headers, body = _multipart([])
+    status, _h, body = _raw(app, "POST", f"/api/session/{SESSION}/upload",
+                            headers=headers, body=body)
+    assert (status, json.loads(body)) == (400, {"error": "file field is required"})
+    assert list((tmp_path / "state" / "upload-spool").iterdir()) == []
