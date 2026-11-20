@@ -155,6 +155,75 @@ def workspace_fingerprint(repo: Path, selectors: list[str]) -> str:
     return digest.hexdigest()
 
 
+#: Branches that name the integration line, most preferred first.
+BASE_REF_CANDIDATES = ("master", "origin/master", "main", "origin/main")
+
+
+def _git_out(repo: Path, *args: str, timeout: float = 10) -> str | None:
+    try:
+        result = subprocess.run(
+            ["git", *args], cwd=repo, capture_output=True, text=True, timeout=timeout,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return result.stdout.strip() if result.returncode == 0 else None
+
+
+def is_ancestor(repo: Path, ancestor: str, descendant: str) -> bool | None:
+    """True/False when git can decide; None when a commit is not present."""
+    try:
+        result = subprocess.run(
+            ["git", "merge-base", "--is-ancestor", ancestor, descendant],
+            cwd=repo, capture_output=True, timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode in (0, 1):
+        return result.returncode == 0
+    return None
+
+
+def base_ref(repo: Path) -> tuple[str, str]:
+    """The integration branch and its tip: the newest of the candidates that
+    contains every other present candidate, else the most preferred one."""
+    present = []
+    for name in BASE_REF_CANDIDATES:
+        tip = _git_out(repo, "rev-parse", "--verify", "--quiet", f"{name}^{{commit}}")
+        if tip:
+            present.append((name, tip))
+    if not present:
+        return "", ""
+    for name, tip in present:
+        if all(other == tip or is_ancestor(repo, other, tip) for _n, other in present):
+            return name, tip
+    return present[0]
+
+
+def git_context(repo: Path) -> dict[str, Any]:
+    """The code a run judges: HEAD, its merge-base with the integration
+    branch, and whether the working tree differs from HEAD.
+
+    A run on a clean tree is evidence about exactly ``commit``; a dirty run
+    is evidence only about the session's uncommitted code. Untracked files
+    count as dirty only when they are Python, which tests can import.
+    """
+    commit = _git_out(repo, "rev-parse", "HEAD") or ""
+    if not commit:
+        return {"commit": "", "base_commit": "", "base_ref": "", "dirty": True}
+    tracked = _git_out(repo, "status", "--porcelain=v1", "--untracked-files=no")
+    untracked = _git_out(repo, "ls-files", "--others", "--exclude-standard", "--", "*.py")
+    dirty = tracked is None or bool(tracked) or bool(untracked)
+    name, tip = base_ref(repo)
+    base_commit = (_git_out(repo, "merge-base", "HEAD", tip) or "") if tip else ""
+    return {
+        "commit": commit,
+        "base_commit": base_commit,
+        "base_ref": name,
+        "base_tip": tip,
+        "dirty": dirty,
+    }
+
+
 def pytest_parallelism(repo: Path, profile: dict[str, Any]) -> int:
     """Infer actual pytest worker parallelism independently of slot weight."""
     path = repo / "pyproject.toml"

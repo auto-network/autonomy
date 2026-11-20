@@ -152,6 +152,15 @@ async def durations(request: Request) -> JSONResponse:
             repository,
             str(body.get("run_id") or ""),
             body.get("observations"),
+            body.get("context"),
+        ))
+    if action == "failure_history":
+        return _result(await asyncio.to_thread(
+            store.failure_history,
+            organization,
+            repository,
+            body.get("nodeids"),
+            exclude_run_id=str(body.get("exclude_run_id") or ""),
         ))
     if action == "history":
         return _result(await asyncio.to_thread(
@@ -177,7 +186,7 @@ async def durations(request: Request) -> JSONResponse:
             body.get("nodeids"),
             limit_samples=body.get("limit_samples", 10),
         ))
-    return JSONResponse({"error": "action must be record, history, estimate, or node_estimates"}, status_code=400)
+    return JSONResponse({"error": "action must be record, history, estimate, node_estimates, or failure_history"}, status_code=400)
 
 
 async def summary(request: Request) -> JSONResponse:

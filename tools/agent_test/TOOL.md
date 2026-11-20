@@ -69,6 +69,25 @@ evidence, edit the code, or use `rerun-failures` to run only failed nodes.
 Failures are labelled `new`, `known`, or `quarantined` from retained history
 and the configured quarantine baseline.
 
+Every run records the code it judged: HEAD, its merge-base with the
+integration branch (the newest of `master`, `origin/master`, `main`,
+`origin/main`), and whether the tree was dirty. Each test observation carries
+those and the session. When a run fails, the worker fetches each failing
+node's organization history (`failure_history`) and classifies it with local
+git ancestry (`verdicts.py`): `flaky` (the same commit passed and failed),
+`fails_on_master`, `yours` (passed on master code the branch contains),
+`behind` (passed on master the branch lacks: sync), `failing_elsewhere`,
+`last_passed`, or `no_history`. The notification and `failures` print the
+verdict, so no session needs to rebuild master to ask whether a failure is
+real. Beyond the newest ten observations per node, the store keeps that
+node's failures from the last seven days (up to ten) and its newest clean
+pass per commit (up to five), and a failure outlives the repository-wide
+observation cap for those seven days.
+
+A clone made from a local checkout follows its `origin` path to the same
+repository identity; a clone without a remote joins the session checkout's
+identity when their root commits match, else `root:<sha>`.
+
 Before pytest starts, the background worker acquires its declared resources
 from a machine-store lease ledger shared by every container. The default
 machine capacity is 16 test slots and 4 browser slots. Runs queue without

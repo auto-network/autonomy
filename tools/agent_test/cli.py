@@ -14,6 +14,7 @@ from typing import Any
 from . import __version__
 from .environment import (
     choose_python,
+    git_context,
     profiles,
     pytest_parallelism,
     requested_resources,
@@ -299,6 +300,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             "profile": args.profile,
             "mode": mode,
             "fingerprint": fingerprint,
+            "git": git_context(repo),
             "python": python,
             "notify": args.notify,
             "resources": resources,
@@ -659,10 +661,16 @@ def cmd_timings(args: argparse.Namespace) -> int:
             f"{format_estimate(maximum)} "
             f"· {len(item.get('observations') or [])} sample(s)"
         )
-        recent = ", ".join(
-            f"{format_estimate(float(observation['duration_seconds']))} {observation['outcome']}"
-            for observation in observations
-        )
+        def describe(observation: dict[str, Any]) -> str:
+            text = f"{format_estimate(float(observation['duration_seconds']))} {observation['outcome']}"
+            commit = str(observation.get("commit") or "")
+            if commit:
+                text += f" @{commit[:10]}{'+dirty' if observation.get('dirty', True) else ''}"
+            if observation.get("session"):
+                text += f" ({observation['session']})"
+            return text
+
+        recent = ", ".join(describe(observation) for observation in observations)
         print(f"  recent: {recent}")
     omitted = int(history.get("omitted_tests") or 0)
     if omitted:
@@ -833,6 +841,9 @@ def cmd_failures(args: argparse.Namespace) -> int:
             f"{failure.get('nodeid', '<unknown>')}"
         )
         print(f"   {str(failure.get('message') or 'pytest failure')[:500]}")
+        history = failure.get("history") or {}
+        if history.get("text"):
+            print(f"   history: {history['text']}")
     remaining = len(failures) - len(shown)
     if remaining:
         print(

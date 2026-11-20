@@ -60,6 +60,22 @@ def _non_negative_number(payload: dict, name: str, maximum: float) -> None:
         raise SchemaValidationError(f"{name} must be from 0 to {maximum:g}")
 
 
+_COMMIT_RE = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})?$")
+
+
+def _validate_code_state(payload: dict) -> None:
+    """``commit``/``base_commit`` are full hex object ids or empty; ``dirty``
+    is boolean. Absent fields keep their defaults (rows written before the
+    fields existed read as unknown commit, dirty)."""
+    for name in ("commit", "base_commit"):
+        if name in payload and (
+            not isinstance(payload[name], str) or not _COMMIT_RE.fullmatch(payload[name])
+        ):
+            raise SchemaValidationError(f"{name} must be a full commit id or empty")
+    if "dirty" in payload and not isinstance(payload["dirty"], bool):
+        raise SchemaValidationError("dirty must be boolean")
+
+
 @home("organization")
 @publication_band(max="raw")
 @append_only_log(key="run_id", strict=True)
@@ -103,6 +119,9 @@ class AgentTestRunV1(SettingSchema):
     hang_reason: str = field(default="", description="Bounded explanation for a recorded hang suspicion.")
     hang_elapsed_seconds: float = field(default=0.0, description="Elapsed execution time when hang suspicion was recorded.")
     hang_threshold_seconds: float = field(default=0.0, description="Adaptive threshold that triggered hang suspicion.")
+    commit: str = field(default="", description="HEAD commit the run tested; empty when unknown.")
+    base_commit: str = field(default="", description="Merge-base of HEAD with the integration branch.")
+    dirty: bool = field(default=True, description="Whether the working tree differed from HEAD, so the run judged uncommitted code.")
 
     @classmethod
     def validate(cls, payload: Any) -> None:
@@ -150,6 +169,7 @@ class AgentTestRunV1(SettingSchema):
         for name in ("hang_elapsed_seconds", "hang_threshold_seconds"):
             if name in payload:
                 _non_negative_number(payload, name, 7 * 24 * 3600)
+        _validate_code_state(payload)
         sampled_tests = payload.get("estimate_sampled_tests", 0)
         if isinstance(sampled_tests, bool) or not isinstance(sampled_tests, int) or sampled_tests < 0:
             raise SchemaValidationError("estimate_sampled_tests must be a non-negative integer")
@@ -185,12 +205,21 @@ class AgentTestObservationV1(SettingSchema):
     duration_seconds: float = field(required=True, description="Setup, call, and teardown time combined.")
     outcome: str = field(required=True, description="Terminal outcome for this test node.")
     recorded_at: float = field(required=True, description="Unix timestamp when the observation was recorded.")
+    session: str = field(default="", description="Agent session whose run produced this observation.")
+    commit: str = field(default="", description="HEAD commit the run tested; empty when unknown.")
+    base_commit: str = field(default="", description="Merge-base of HEAD with the integration branch.")
+    dirty: bool = field(default=True, description="Whether the run judged uncommitted code rather than exactly commit.")
 
     @classmethod
     def validate(cls, payload: Any) -> None:
         super().validate(payload)
         if not isinstance(payload, dict):
             return
+        _validate_code_state(payload)
+        if "session" in payload and (
+            not isinstance(payload["session"], str) or len(payload["session"]) > 200
+        ):
+            raise SchemaValidationError("session must be a bounded string")
         _required_text(payload, "repository", 1000)
         _required_text(payload, "run_id", 200)
         _required_text(payload, "nodeid", 4000)

@@ -15,7 +15,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-from .environment import project_config
+from .environment import is_ancestor, project_config
 from .lease_client import (
     dashboard_base,
     duration_request,
@@ -32,6 +32,7 @@ HANG_MULTIPLIER = 3.0
 HANG_UNKNOWN_SECONDS = 600.0
 from .store import atomic_write_json, read_json, update_manifest, utc_now
 from .timing import aggregate_test_durations
+from .verdicts import KNOWN_VERDICTS, classify_failures, summary_line
 
 
 _stop_requested = False
@@ -376,7 +377,91 @@ def _classify_failures(directory: Path, repo: Path, failures: list[dict[str, Any
     return counts
 
 
-def _notification_text(run_id: str, status: str, summary: dict[str, int], duration: float) -> str:
+MAX_HISTORY_NODES = 200
+MAX_NOTIFIED_VERDICTS = 5
+
+
+def _run_context(manifest: dict[str, Any]) -> dict[str, Any]:
+    git = manifest.get("git") if isinstance(manifest.get("git"), dict) else {}
+    return {
+        "session": os.environ.get("AUTONOMY_SESSION", "local")[:200],
+        "commit": str(git.get("commit") or ""),
+        "base_commit": str(git.get("base_commit") or ""),
+        "base_ref": str(git.get("base_ref") or ""),
+        "base_tip": str(git.get("base_tip") or ""),
+        "dirty": git.get("dirty") is not False,
+    }
+
+
+def _history_verdicts(
+    repo: Path,
+    manifest: dict[str, Any],
+    failures: list[dict[str, Any]],
+    summary: dict[str, int],
+) -> dict[str, Any]:
+    """Classify each failure against organization history (see verdicts.py)
+    and fold the verdicts into the new/known counts. Best effort: without
+    the dashboard the local classification stands."""
+    nodeids = list(dict.fromkeys(
+        str(failure.get("nodeid") or "") for failure in failures if failure.get("nodeid")
+    ))[:MAX_HISTORY_NODES]
+    if not nodeids:
+        return {"state": "no_failures"}
+    result = duration_request(
+        "failure_history",
+        repository=str(manifest.get("repository") or repo.name),
+        nodeids=nodeids,
+        exclude_run_id=str(manifest.get("run_id") or ""),
+    )
+    if not result.get("ok") or not isinstance(result.get("nodes"), dict):
+        return {"state": "unavailable", "detail": str(result.get("error") or "")[:500]}
+    counts = classify_failures(
+        failures,
+        result["nodes"],
+        _run_context(manifest),
+        lambda ancestor, descendant: is_ancestor(repo, ancestor, descendant),
+    )
+    for failure in failures:
+        verdict = (failure.get("history") or {}).get("verdict")
+        if failure.get("classification") == "new" and verdict in KNOWN_VERDICTS:
+            failure["classification"] = "known"
+            summary["new_failures"] -= 1
+            summary["known_failures"] += 1
+    return {"state": "classified", "verdicts": counts}
+
+
+def _verdict_lines(failures: list[dict[str, Any]]) -> str:
+    classified = [failure for failure in failures if failure.get("history")]
+    if not classified:
+        return ""
+    order = {"yours": 0, "behind": 1, "last_passed": 2, "no_history": 3,
+             "failing_elsewhere": 4, "flaky": 5, "fails_on_master": 6}
+    classified.sort(key=lambda failure: order.get(failure["history"]["verdict"], 9))
+    counts: dict[str, int] = {}
+    for failure in classified:
+        counts[failure["history"]["verdict"]] = counts.get(failure["history"]["verdict"], 0) + 1
+    lines = [f"History: {summary_line(counts)}."]
+    for failure in classified[:MAX_NOTIFIED_VERDICTS]:
+        nodeid = str(failure.get("nodeid") or "")
+        if len(nodeid) > 160:
+            nodeid = "…" + nodeid[-159:]
+        lines.append(f"- {nodeid}: {failure['history']['text']}")
+    if len(classified) > MAX_NOTIFIED_VERDICTS:
+        lines.append(f"- {len(classified) - MAX_NOTIFIED_VERDICTS} more in `agent-test failures`.")
+    lines.append(
+        "This history is the master check: do not re-run these on master or in a clone. "
+        "Fix every failure, known or not."
+    )
+    return "\n".join(lines)
+
+
+def _notification_text(
+    run_id: str,
+    status: str,
+    summary: dict[str, int],
+    duration: float,
+    failures: list[dict[str, Any]] | None = None,
+) -> str:
     if status == "collected":
         return (
             f"Agent Test {run_id} collected {summary['collected']} test nodes in {duration:.1f}s. "
@@ -389,11 +474,13 @@ def _notification_text(run_id: str, status: str, summary: dict[str, int], durati
         )
     if status == "failed":
         total = summary["failed"] + summary["errors"]
-        return (
+        text = (
             f"Agent Test {run_id} failed: {total} failure(s), {summary['passed']} passed "
             f"in {duration:.1f}s. Full traces are available temporarily. Next: "
             f"`agent-test failures {run_id}`. Do not rerun unchanged."
         )
+        verdicts = _verdict_lines(failures or [])
+        return f"{text}\n{verdicts}" if verdicts else text
     return (
         f"Agent Test {run_id} ended with status {status}; no passing result was recorded. "
         f"Inspect with `agent-test show {run_id}`."
@@ -713,6 +800,7 @@ def run(directory: Path) -> int:
     duration_observations = aggregate_test_durations(events) if mode != "collect" else []
     summary["collected"] = len(collection)
     summary.update(_classify_failures(directory, repo, failures))
+    failure_history = _history_verdicts(repo, manifest, failures, summary)
     atomic_write_json(directory / "failures.json", failures)
     atomic_write_json(directory / "summary.json", summary)
     atomic_write_json(directory / "collection.json", collection)
@@ -773,6 +861,10 @@ def run(directory: Path) -> int:
             "hang_reason": str((hang or {}).get("reason") or ""),
             "hang_elapsed_seconds": float((hang or {}).get("elapsed_seconds") or 0),
             "hang_threshold_seconds": float((hang or {}).get("threshold_seconds") or 0),
+            **{
+                key: value for key, value in _run_context(manifest).items()
+                if key in {"commit", "base_commit", "dirty"}
+            },
         },
     )
     run_history: dict[str, Any] = {
@@ -794,6 +886,10 @@ def run(directory: Path) -> int:
             repository=str(manifest.get("repository") or repo.name),
             run_id=run_id,
             observations=duration_observations,
+            context={
+                key: value for key, value in _run_context(manifest).items()
+                if key in {"session", "commit", "base_commit", "dirty"}
+            },
         )
         duration_history = {
             "state": "recorded" if duration_result.get("ok") else "unavailable",
@@ -828,10 +924,11 @@ def run(directory: Path) -> int:
             "coverage_path": str(directory / "coverage.json"),
             "duration_history": duration_history,
             "organization_history": run_history,
+            "failure_history": failure_history,
             "hang": hang,
         },
     )
-    text = _notification_text(run_id, status, summary, duration)
+    text = _notification_text(run_id, status, summary, duration, failures)
     _notify(directory, final, text)
     telemetry_request(event=f"run_{status}")
     return 0

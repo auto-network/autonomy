@@ -27,6 +27,15 @@ from tools.dashboard.dao import dashboard_db
 logger = logging.getLogger(__name__)
 
 MAX_OBSERVATIONS_PER_TEST = 10
+#: Beyond the newest ten, a node keeps the evidence that answers "is this
+#: failure known?": its recent failures, and passes on clean, committed code
+#: (one per commit). Without these a failure was pushed out by the next ten
+#: passes anywhere, and 96% of recorded failures were gone within a day.
+FAILURE_RETENTION_SECONDS = 7 * 24 * 3600
+MAX_RETAINED_FAILURES_PER_TEST = 10
+MAX_RETAINED_CLEAN_PASSES_PER_TEST = 5
+MAX_FAILURE_HISTORY_NODES = 200
+_FAILED_OUTCOMES = frozenset({"failed", "error"})
 MAX_RUNS_PER_REPOSITORY = 2_000
 #: Observations are kept only for a repository's newest runs, up to this many
 #: collected test executions. Without it the set grew to 108k rows, and every
@@ -108,6 +117,53 @@ def _prune_capped_log(set_id: str, org: str, cap: int) -> int:
     members = _members(set_id, org)
     members.sort(key=_log_order, reverse=True)
     return _prune([member.id for member in members[cap:]], org)
+
+
+def _is_retained_failure(member: Any, now: float) -> bool:
+    payload = member.payload
+    return (
+        payload.get("outcome") in _FAILED_OUTCOMES
+        and now - float(payload.get("recorded_at") or 0) <= FAILURE_RETENTION_SECONDS
+    )
+
+
+def _retained_ids(history: list[Any], now: float) -> set[str]:
+    """Ids one node keeps; *history* is sorted newest first."""
+    keep = {member.id for member in history[:MAX_OBSERVATIONS_PER_TEST]}
+    failures = [member for member in history if _is_retained_failure(member, now)]
+    keep.update(member.id for member in failures[:MAX_RETAINED_FAILURES_PER_TEST])
+    commits: set[str] = set()
+    for member in history:
+        if len(commits) >= MAX_RETAINED_CLEAN_PASSES_PER_TEST:
+            break
+        payload = member.payload
+        commit = str(payload.get("commit") or "")
+        if (
+            payload.get("outcome") == "passed"
+            and commit
+            and payload.get("dirty") is False
+            and commit not in commits
+        ):
+            commits.add(commit)
+            keep.add(member.id)
+    return keep
+
+
+def _code_state(context: Any) -> dict[str, Any]:
+    """The bounded code-state fields a caller may attach to observations."""
+    if not isinstance(context, dict):
+        return {}
+    state: dict[str, Any] = {}
+    session = context.get("session")
+    if isinstance(session, str) and session:
+        state["session"] = session[:200]
+    for name in ("commit", "base_commit"):
+        value = context.get(name)
+        if isinstance(value, str) and value:
+            state[name] = value
+    if isinstance(context.get("dirty"), bool):
+        state["dirty"] = context["dirty"]
+    return state
 
 
 def _chunks(values: list[str], size: int = _NODEID_QUERY_CHUNK):
@@ -489,11 +545,15 @@ def record_run(org: str, run_id: str, payload: dict[str, Any]) -> dict[str, Any]
             if executions > MAX_OBSERVATIONS_PER_REPOSITORY:
                 stale_run_ids.add(member.key)
         if stale_run_ids:
+            # A recent failure outlives its run's observations: it is the
+            # evidence later sessions consult instead of re-running on master.
+            now = time.time()
             stale.extend(
                 member.id for member in _members(
                     OBSERVATION_SET_ID, org,
                     where_payload={"run_id": list(stale_run_ids)},
                 )
+                if not _is_retained_failure(member, now)
             )
         pruned = _prune(stale, org)
     return {
@@ -510,8 +570,14 @@ def record_observations(
     repository: str,
     run_id: str,
     observations: list[dict[str, Any]],
+    context: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Append observations once and retain the latest ten per test node."""
+    """Append observations once; per node retain the latest ten plus the
+    failure and clean-pass evidence :func:`_retained_ids` describes.
+
+    *context* carries the run's session and code state (commit, merge-base,
+    dirty), stamped on every observation so a failure stays attributable
+    after its run record is capped away."""
 
     if not repository or len(repository) > 1000:
         return {"ok": False, "error": "valid repository is required"}
@@ -527,6 +593,7 @@ def record_observations(
         }
 
     recorded_at = time.time()
+    code_state = _code_state(context)
     prepared: list[dict[str, Any]] = []
     batch_seen: set[str] = set()
     duplicates = 0
@@ -545,6 +612,7 @@ def record_observations(
             "duration_seconds": raw.get("duration_seconds"),
             "outcome": raw.get("outcome"),
             "recorded_at": recorded_at,
+            **code_state,
         }
         try:
             AgentTestObservationV1.validate(payload)
@@ -592,9 +660,8 @@ def record_observations(
                 ),
                 reverse=True,
             )
-            stale_ids.extend(
-                member.id for member in history[MAX_OBSERVATIONS_PER_TEST:]
-            )
+            keep = _retained_ids(history, recorded_at)
+            stale_ids.extend(member.id for member in history if member.id not in keep)
         pruned = _prune(stale_ids, org)
     return {
         "ok": True,
@@ -666,6 +733,9 @@ def duration_history(
                     "duration_seconds": float(member.payload["duration_seconds"]),
                     "outcome": member.payload["outcome"],
                     "recorded_at": float(member.payload["recorded_at"]),
+                    "session": str(member.payload.get("session") or ""),
+                    "commit": str(member.payload.get("commit") or ""),
+                    "dirty": member.payload.get("dirty", True) is not False,
                 }
                 for member in history
             ],
@@ -679,6 +749,52 @@ def duration_history(
         "omitted_tests": max(0, len(by_node) - len(tests)),
         "history_limit": MAX_OBSERVATIONS_PER_TEST,
     }
+
+
+def failure_history(
+    org: str,
+    repository: str,
+    nodeids: list[str],
+    *,
+    exclude_run_id: str = "",
+) -> dict[str, Any]:
+    """Every retained observation of these nodes, newest first, with the
+    session and code state that produced it: the evidence a failing run
+    classifies itself against (``tools/agent_test/verdicts.py``)."""
+    if not repository or len(repository) > 1000:
+        return {"ok": False, "error": "valid repository is required"}
+    if not isinstance(nodeids, list) or not 1 <= len(nodeids) <= MAX_FAILURE_HISTORY_NODES:
+        return {
+            "ok": False,
+            "error": f"nodeids must contain 1 to {MAX_FAILURE_HISTORY_NODES} entries",
+        }
+    wanted = list(dict.fromkeys(str(value).strip() for value in nodeids if str(value).strip()))
+    if not wanted:
+        return {"ok": False, "error": "nodeids must contain non-empty strings"}
+    wanted_set = set(wanted)
+    by_node: dict[str, list[Any]] = {nodeid: [] for nodeid in wanted}
+    for member in _observations_for_nodes(org, repository, wanted):
+        payload = member.payload
+        nodeid = str(payload.get("nodeid") or "")
+        if nodeid in wanted_set and payload.get("run_id") != exclude_run_id:
+            by_node[nodeid].append(member)
+    nodes = {}
+    for nodeid, members in by_node.items():
+        members.sort(key=_log_order, reverse=True)
+        nodes[nodeid] = [
+            {
+                "run_id": str(member.payload.get("run_id") or ""),
+                "outcome": str(member.payload.get("outcome") or ""),
+                "recorded_at": float(member.payload.get("recorded_at") or 0),
+                "duration_seconds": float(member.payload.get("duration_seconds") or 0),
+                "session": str(member.payload.get("session") or ""),
+                "commit": str(member.payload.get("commit") or ""),
+                "base_commit": str(member.payload.get("base_commit") or ""),
+                "dirty": member.payload.get("dirty", True) is not False,
+            }
+            for member in members
+        ]
+    return {"ok": True, "repository": repository, "nodes": nodes}
 
 
 def node_estimates(
