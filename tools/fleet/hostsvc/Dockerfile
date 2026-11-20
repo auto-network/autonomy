@@ -25,6 +25,10 @@ RUN grep -E '^(starlette|cryptography|h11)==' /tmp/dashboard-requirements.txt > 
 COPY tools/fleet /app/tools/fleet
 COPY tools/dashboard /app/tools/dashboard
 COPY tools/network /app/tools/network
+# What 'hostsvc join' needs beyond those: the join channel's transport
+# (tools/init/join.py) and the path helpers the ledger store imports.
+COPY tools/init /app/tools/init
+COPY tools/data_paths.py /app/tools/data_paths.py
 COPY tools/fleet/firecracker/bin/fc-net-up /usr/local/sbin/fc-net-up
 COPY tools/fleet/firecracker/lib/private-ranges /usr/local/lib/private-ranges
 WORKDIR /app

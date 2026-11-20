@@ -16,8 +16,17 @@ Two refusals keep the host to its role (register T3 to T6): the invite must
 be key-bound, and it must grant ``host`` and nothing else. A bearer invite,
 or an invite to any other role, would admit the host as an ordinary member.
 
-What the host has joined is recorded as one file per organization under
-:data:`ORGS_DIR`: a fact about this machine, never replicated.
+Once admitted, the host asks the same channel for the organization's
+``bootstrap`` material (every ledger event, the registry binding, the
+sponsor's adopted checkpoint), verifies it exactly as a dashboard's install
+does (``tools.network.ledger.install.verify_bootstrap``), and keeps it. That
+is the host's first copy of the ledger, and where it learns the registry it
+connects to.
+
+What the host has joined is one directory per organization under
+:data:`ORGS_DIR`, named by the organization's registry uuid: ``ledger.db``
+(a ``LedgerStore`` of the verified events) and ``org.json`` (the record
+:func:`joined` returns). Facts about this machine, never replicated.
 """
 
 from __future__ import annotations
@@ -32,13 +41,19 @@ from tools.network.invitation import Invitation
 HOST_ROLE = "host"
 #: The ``profile.kind`` of a host's ``member.claim``.
 PROFILE_KIND = "host"
-#: One ``<org uuid>.json`` per organization this host has joined.
+#: One ``<org uuid>/`` per organization this host has joined.
 ORGS_DIR = "/var/lib/autonomy-hostsvc/orgs"
+LEDGER_FILE = "ledger.db"
+RECORD_FILE = "org.json"
 
 NOT_KEY_BOUND = "invite-not-key-bound"
 NOT_HOST_ROLE = "invite-not-host-role"
 WRONG_KEY = "invite-names-another-key"
 NOT_ADMITTED = "claim-not-admitted"
+REGISTRY_UNKNOWN = "registry-unknown"
+REGISTRY_ENV = "AUTONOMY_NETWORK_REGISTRY_URL"
+BOOTSTRAP_REFUSED = "bootstrap-refused"
+BOOTSTRAP_REJECTED = "bootstrap-rejected"
 
 
 class HostJoinRefused(Exception):
@@ -95,39 +110,116 @@ def join(invitation: Invitation, transport: node_join.JoinTransport, *,
     return outcome
 
 
-def record(outcome: node_join.JoinOutcome, *, serving_pub: str, directory: str = ORGS_DIR) -> str:
-    """Write the joined organization's record; returns its path."""
-    os.makedirs(directory, mode=0o700, exist_ok=True)
-    path = os.path.join(directory, f"{outcome.org}.json")
+def bootstrap(invitation: Invitation, transport: node_join.JoinTransport, *, persona,
+              genesis_id: str):
+    """The organization's verified install material for the admitted *persona*:
+    ``(VerifiedBootstrap, the last reply)``. The reply's ``checkpoint`` and
+    ``reachability_rows`` are hints the organization served, not verified here.
+    """
+    from tools.network.ledger import LedgerError
+    from tools.network.ledger.install import bootstrap_statement, verify_bootstrap
+
+    statement = bootstrap_statement(genesis_id, invitation.invite_ref, persona.public_hex)
+    proof = persona.sign_hex(statement)
+    wires: list[str] = []
+    while True:
+        reply = transport.request({"v": 1, "op": "bootstrap", "persona_pub": persona.public_hex,
+                                   "proof": proof, "after": len(wires)})
+        if reply.get("status") != "ok" or not isinstance(reply.get("events"), list):
+            raise HostJoinRefused(BOOTSTRAP_REFUSED,
+                                  f"the organization answered {reply.get('status')!r}")
+        wires += reply["events"]
+        if not reply.get("more"):
+            break
+        if not reply["events"]:
+            raise HostJoinRefused(BOOTSTRAP_REFUSED, "the organization served an empty page")
+    binding = reply.get("binding")
+    if not isinstance(binding, dict):
+        raise HostJoinRefused(BOOTSTRAP_REJECTED, "the organization served no registry binding")
+    try:
+        verified = verify_bootstrap(wires, org_uuid=invitation.org, genesis_id=genesis_id,
+                                    persona_pub=persona.public_hex, binding=binding)
+    except (LedgerError, ValueError, TypeError, KeyError) as e:
+        raise HostJoinRefused(BOOTSTRAP_REJECTED, str(e)) from None
+    if set(verified.state.members[persona.public_hex].roles) != {HOST_ROLE}:
+        raise HostJoinRefused(BOOTSTRAP_REJECTED, "the ledger gives this host another role")
+    return verified, reply
+
+
+def org_dir(org: str, directory: str = ORGS_DIR) -> str:
+    return os.path.join(directory, org)
+
+
+def ledger_path(org: str, directory: str = ORGS_DIR) -> str:
+    """The organization's ``LedgerStore`` on this host."""
+    return os.path.join(org_dir(org, directory), LEDGER_FILE)
+
+
+def record(outcome: node_join.JoinOutcome, verified, reply: dict, *, serving_pub: str,
+           machine_id: str, directory: str = ORGS_DIR) -> dict:
+    """Store the verified ledger and the organization's record; returns the record."""
+    from tools.network.ledger import LedgerStore
+
+    home = org_dir(outcome.org, directory)
+    os.makedirs(home, mode=0o700, exist_ok=True)
+    os.chmod(directory, 0o700)
+    with LedgerStore(ledger_path(outcome.org, directory)) as store:
+        known = {event.event_id for event in store.events()}
+        if known and verified.events[0].event_id not in known:
+            raise HostJoinRefused(BOOTSTRAP_REJECTED,
+                                  "a different ledger is already stored for this organization")
+        store.append_bundle([e for e in verified.events if e.event_id not in known])
+        store.refresh_projections(now=max(e.hlc.ts for e in verified.events))
+    row = {"org": outcome.org, "stable_id": verified.stable_id,
+           "genesis_id": outcome.genesis_id, "root_pub": verified.root_pub,
+           "registry_url": verified.registry_url, "persona_pub": outcome.persona_pub,
+           "serving_pub": serving_pub, "machine_id": machine_id,
+           "invite_ref": outcome.invite_ref, "role": outcome.granted_role,
+           "checkpoint": reply.get("checkpoint"),
+           "reachability": reply.get("reachability_rows") or []}
+    path = os.path.join(home, RECORD_FILE)
     tmp = f"{path}.{os.getpid()}.tmp"
     with open(tmp, "w") as fh:
-        json.dump({"org": outcome.org, "genesis_id": outcome.genesis_id,
-                   "persona_pub": outcome.persona_pub, "serving_pub": serving_pub,
-                   "invite_ref": outcome.invite_ref, "role": outcome.granted_role},
-                  fh, sort_keys=True)
+        json.dump(row, fh, sort_keys=True)
     os.replace(tmp, path)
-    return path
+    return row
 
 
 def joined(directory: str = ORGS_DIR) -> list[dict]:
-    """The organizations this host has joined, by organization id."""
+    """The record of each organization this host has joined, by organization id."""
     try:
-        names = sorted(n for n in os.listdir(directory) if n.endswith(".json"))
+        names = sorted(os.listdir(directory))
     except FileNotFoundError:
         return []
     out = []
     for name in names:
-        with open(os.path.join(directory, name)) as fh:
-            out.append(json.load(fh))
+        path = os.path.join(directory, name, RECORD_FILE)
+        if os.path.isfile(path):
+            with open(path) as fh:
+                out.append(json.load(fh))
     return out
 
 
-def run(code: str, *, transport_for=node_join.production_transport,
+def host_transport(invitation: Invitation, registry: str | None = None):
+    """The join channel to the organization, through the relay of *registry*
+    (or of ``AUTONOMY_NETWORK_REGISTRY_URL``). A host that has joined nothing
+    has no binding to read a registry from, so it is always named."""
+    from tools.dashboard.link_probe import registry_to_relay_ws
+
+    registry = registry or os.environ.get(REGISTRY_ENV)
+    if not registry:
+        raise HostJoinRefused(
+            REGISTRY_UNKNOWN, f"name the registry with --registry or {REGISTRY_ENV}")
+    return node_join.ViewerJoinTransport(invitation, relay_url=registry_to_relay_ws(registry))
+
+
+def run(code: str, *, registry: str | None = None, transport_for=None,
         identity_dir: str | None = None, orgs_dir: str = ORGS_DIR) -> tuple[int, dict]:
     """``hostsvc join --invitation CODE``: ``(exit code, the object to print)``.
 
     Decodes the invitation, claims it as this host's identity
-    (``identity.ensure``), and records the joined organization. Every refusal
+    (``identity.ensure``), fetches and verifies the organization's bootstrap
+    material, and stores the ledger and the organization's record. Every refusal
     is typed; the invitation code is never echoed.
     """
     from tools.fleet.hostsvc import identity
@@ -139,17 +231,24 @@ def run(code: str, *, transport_for=node_join.production_transport,
         return 1, {"ok": False, "refusal": "invitation-invalid", "detail": str(e)}
     try:
         host = identity.ensure(identity_dir)
-        outcome = join(invitation, transport_for(invitation), persona_for=host.persona,
+        transport = (transport_for(invitation) if transport_for is not None
+                     else host_transport(invitation, registry))
+        outcome = join(invitation, transport, persona_for=host.persona,
                        serving_pub_for=lambda g: host.serving(g).public_hex,
                        machine_id=host.machine_id)
+        serving_pub = host.serving(outcome.genesis_id).public_hex
+        verified, reply = bootstrap(invitation, transport,
+                                    persona=host.persona(outcome.genesis_id),
+                                    genesis_id=outcome.genesis_id)
+        row = record(outcome, verified, reply, serving_pub=serving_pub,
+                     machine_id=host.machine_id, directory=orgs_dir)
     except identity.IdentityError as e:
         return 1, {"ok": False, "refusal": e.code, "detail": e.detail}
     except HostJoinRefused as e:
         return 1, {"ok": False, "refusal": e.code, "detail": e.detail}
     except node_join.JoinError as e:
         return 1, {"ok": False, "refusal": "join-failed", "detail": str(e)}
-    serving_pub = host.serving(outcome.genesis_id).public_hex
-    record(outcome, serving_pub=serving_pub, directory=orgs_dir)
-    return 0, {"ok": True, "org": outcome.org, "genesis_id": outcome.genesis_id,
-               "persona_pub": outcome.persona_pub, "serving_pub": serving_pub,
-               "machine_id": host.machine_id, "role": outcome.granted_role}
+    return 0, {"ok": True, "org": row["org"], "genesis_id": row["genesis_id"],
+               "persona_pub": row["persona_pub"], "serving_pub": row["serving_pub"],
+               "machine_id": row["machine_id"], "role": row["role"],
+               "registry_url": row["registry_url"]}

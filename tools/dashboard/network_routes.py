@@ -1000,47 +1000,16 @@ async def post_join_outcome(request: Request) -> JSONResponse:
 
     from tools.graph import org_ops
     from tools.network.ledger import LedgerError
-    from tools.network.ledger.events import Event
     from tools.network.ledger.store import LedgerStore, org_ledger_db_path
 
     # Verify the material before touching disk: fold from genesis in isolation.
     # The ledger work runs in a worker thread, off the event loop (auto-kd6tl).
     def _verify_material():
-        events = [Event.from_json(wire.encode("utf-8")) for wire in wires]
-        # The org serves its events as a set; order them like a sync bundle
-        # (genesis first, then whatever's parents are present), never by
-        # trusting the wire order.
-        genesis_events = [e for e in events if e.type == "genesis" and not e.parents]
-        if len(genesis_events) != 1:
-            raise ValueError("the material must carry exactly one genesis")
-        events = genesis_events + [e for e in events if e is not genesis_events[0]]
-        # Two identifiers, deliberately distinct: the invitation and the
-        # registry binding name the org by its REGISTRY uuid; the genesis
-        # names it by its stable database id (the founder's org row). The
-        # binding is what links them — its uuid must be the invitation's and
-        # its root key must be the genesis root key.
-        stable_id = events[0].payload.get("org")
-        if not isinstance(stable_id, str) or not re.fullmatch(r"[0-9a-f-]{32,36}", stable_id):
-            raise ValueError("genesis carries no organization id")
-        root_pub = events[0].payload.get("root_pub")
-        if events[0].event_id != genesis_id:
-            raise ValueError("genesis does not match the invitation's genesis id")
-        if binding_in.get("org_uuid") != org_uuid:
-            raise ValueError("the registry binding names a different organization than the invitation")
-        if binding_in.get("root_pub") != root_pub:
-            raise ValueError("the registry binding's root key is not the genesis root key")
-        registry_url = binding_in.get("registry_url")
-        if not isinstance(registry_url, str) or not registry_url.startswith(("https://", "http://")):
-            raise ValueError("the registry binding carries no registry url")
-        with LedgerStore() as candidate:
-            candidate.append_bundle(events)
-            state = candidate.fold(now=int(time.time() * 1000))
-        member = state.members.get(persona_pub)
-        if member is None or state.valid.get(member.claim_id) is not True:
-            raise ValueError("the ledger does not admit this persona")
-        if state.genesis_id != genesis_id:
-            raise ValueError("fold genesis mismatch")
-        return events, stable_id, registry_url
+        from tools.network.ledger.install import verify_bootstrap
+
+        verified = verify_bootstrap(wires, org_uuid=org_uuid, genesis_id=genesis_id,
+                                    persona_pub=persona_pub, binding=binding_in)
+        return verified.events, verified.stable_id, verified.registry_url
 
     try:
         events, stable_id, registry_url = await asyncio.to_thread(_verify_material)

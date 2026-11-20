@@ -289,16 +289,7 @@ BOOTSTRAP_EVENT_PAGE = 4096
 
 
 #: Domain of the persona's bootstrap proof (ceremony/claim.js signBootstrapProof).
-BOOTSTRAP_DOMAIN = b"autonomy.org-join.bootstrap.v1\n"
-
-
-def bootstrap_statement(genesis_id: str, invite_ref: str, persona_pub: str) -> bytes:
-    """The bytes a persona signs to prove itself to the bootstrap op."""
-    from tools.network.idkit import canonical_json
-
-    return BOOTSTRAP_DOMAIN + canonical_json({
-        "genesis_id": genesis_id, "invite_ref": invite_ref, "persona_pub": persona_pub,
-    })
+from tools.network.ledger.install import BOOTSTRAP_DOMAIN, bootstrap_statement  # noqa: E402,F401
 
 
 def _bootstrap_proof_ok(genesis_id, invite_ref: str, persona_pub: str, proof) -> bool:

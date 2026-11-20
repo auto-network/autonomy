@@ -104,6 +104,8 @@ class Channel:
 
     def __init__(self, org: Org, invitation: Invitation):
         self.org, self.invitation, self.ops = org, invitation, []
+        self.binding = {"org_uuid": org.org_id, "root_pub": org.root_key.public_hex,
+                        "registry_url": "https://registry.example"}
 
     def request(self, payload: dict) -> dict:
         self.ops.append(payload["op"])
@@ -114,6 +116,14 @@ class Channel:
                     reply = {**reply, "org": self.org.org_id}
             elif payload["op"] == "submit":
                 reply = claim_service.submit(self.org.slug, payload["event"])
+            elif payload["op"] == "bootstrap":
+                reply = claim_service.bootstrap(
+                    self.org.slug, self.invitation.invite_ref, payload["persona_pub"],
+                    after=payload["after"], proof=payload.get("proof"))
+                if reply.get("status") == "ok" and reply.get("binding") is None:
+                    # A test organization has no registry binding row; the
+                    # channel serves the one a registered organization would.
+                    reply = {**reply, "binding": dict(self.binding)}
             else:
                 raise AssertionError(payload)
         return {"v": 1, **reply}
@@ -229,19 +239,80 @@ def test_the_host_presents_unrelated_keys_to_two_organizations(tmp_path, org, ho
     assert len(keys) == 4
 
 
-def test_the_joined_organization_is_recorded_and_listed(org, host, tmp_path):
+def _joined(org, host, tmp_path, channel=None):
     invitation = org.invite(invite_pub=host.persona(org.genesis_id).public_hex)
-    outcome = host.join(invitation, Channel(org, invitation))
+    channel = channel or Channel(org, invitation)
+    channel.invitation = invitation
+    outcome = host.join(invitation, channel)
+    verified, reply = host_join.bootstrap(invitation, channel,
+                                          persona=host.persona(org.genesis_id),
+                                          genesis_id=org.genesis_id)
+    return invitation, outcome, verified, reply
+
+
+def test_the_host_keeps_the_verified_ledger_and_the_organizations_record(org, host, tmp_path):
+    invitation, outcome, verified, reply = _joined(org, host, tmp_path)
     directory = str(tmp_path / "orgs")
-    path = host_join.record(outcome, serving_pub=host.serving_pub(org.genesis_id),
-                            directory=directory)
-    assert os.stat(os.path.dirname(path)).st_mode & 0o777 == 0o700
-    assert host_join.joined(directory) == [{
-        "org": org.org_id, "genesis_id": org.genesis_id,
-        "persona_pub": outcome.persona_pub, "role": "host",
-        "serving_pub": host.serving_pub(org.genesis_id),
-        "invite_ref": invitation.invite_ref}]
+    row = host_join.record(outcome, verified, reply, machine_id=host.identity.machine_id,
+                           serving_pub=host.serving_pub(org.genesis_id), directory=directory)
+    assert row == host_join.joined(directory)[0] and len(host_join.joined(directory)) == 1
+    assert {k: row[k] for k in ("org", "stable_id", "genesis_id", "root_pub", "registry_url",
+                                "persona_pub", "serving_pub", "machine_id", "role")} == {
+        "org": org.org_id, "stable_id": org.org_id, "genesis_id": org.genesis_id,
+        "root_pub": org.root_key.public_hex, "registry_url": "https://registry.example",
+        "persona_pub": outcome.persona_pub, "serving_pub": host.serving_pub(org.genesis_id),
+        "machine_id": host.identity.machine_id, "role": "host"}
+    assert os.stat(directory).st_mode & 0o777 == 0o700
+    # The stored ledger folds, by itself, to this host holding only the host role.
+    with LedgerStore(host_join.ledger_path(org.org_id, directory)) as stored:
+        fold = stored.fold(now=int(time.time() * 1000))
+        assert stored.ledger.genesis_id == org.genesis_id
+    assert set(fold.members[outcome.persona_pub].roles) == {"host"}
+    _theirs, types = org.fold()
+    with LedgerStore(host_join.ledger_path(org.org_id, directory)) as stored:
+        assert sorted(e.type for e in stored.events()) == sorted(types)
     assert host_join.joined(str(tmp_path / "none")) == []
+
+
+def test_bootstrap_is_refused_to_a_key_the_ledger_does_not_admit(org, host, tmp_path):
+    invitation = org.invite(invite_pub=host.persona(org.genesis_id).public_hex)
+    with pytest.raises(host_join.HostJoinRefused) as refused:    # never claimed
+        host_join.bootstrap(invitation, Channel(org, invitation),
+                            persona=host.persona(org.genesis_id), genesis_id=org.genesis_id)
+    assert refused.value.code == host_join.BOOTSTRAP_REFUSED
+
+
+@pytest.mark.parametrize("field, value, says", [
+    ("org_uuid", "018f6b2a-7c4d-7e11-8a3b-000000000000", "different organization"),
+    ("root_pub", "ab" * 32, "not the genesis root key"),
+    ("registry_url", "ftp://registry.example", "no registry url"),
+])
+def test_bootstrap_material_that_does_not_match_the_invitation_is_rejected(
+        org, host, tmp_path, field, value, says):
+    invitation = org.invite(invite_pub=host.persona(org.genesis_id).public_hex)
+    channel = Channel(org, invitation)
+    channel.binding[field] = value
+    host.join(invitation, channel)
+    with pytest.raises(host_join.HostJoinRefused) as refused:
+        host_join.bootstrap(invitation, channel, persona=host.persona(org.genesis_id),
+                            genesis_id=org.genesis_id)
+    assert refused.value.code == host_join.BOOTSTRAP_REJECTED and says in refused.value.detail
+
+
+def test_a_second_organizations_ledger_is_not_stored_over_the_first(org, host, tmp_path):
+    _inv, outcome, verified, reply = _joined(org, host, tmp_path)
+    directory = str(tmp_path / "orgs")
+    keys = dict(machine_id=host.identity.machine_id,
+                serving_pub=host.serving_pub(org.genesis_id), directory=directory)
+    host_join.record(outcome, verified, reply, **keys)
+    host_join.record(outcome, verified, reply, **keys)            # a repeat is harmless
+    other = Org(tmp_path / "other", slug="other")
+    other.org_id = org.org_id                                     # claims the same uuid
+    other_host = Host(tmp_path / "other-identity")
+    _inv2, outcome2, verified2, reply2 = _joined(other, other_host, tmp_path)
+    with pytest.raises(host_join.HostJoinRefused) as refused:
+        host_join.record(outcome2, verified2, reply2, **keys)
+    assert refused.value.code == host_join.BOOTSTRAP_REJECTED
 
 
 def test_a_key_bound_invitation_code_round_trips_and_has_no_bearer(org):
@@ -262,6 +333,7 @@ def test_the_join_command_claims_records_and_prints_the_identity(org, host, tmp_
                             identity_dir=host.directory, orgs_dir=orgs)
     assert rc == 0 and out == {
         "ok": True, "org": org.org_id, "genesis_id": org.genesis_id, "role": "host",
+        "registry_url": "https://registry.example",
         "persona_pub": host.persona(org.genesis_id).public_hex,
         "serving_pub": host.serving_pub(org.genesis_id),
         "machine_id": host.identity.machine_id}
@@ -284,3 +356,47 @@ def test_the_join_command_types_every_refusal_and_never_echoes_the_code(org, hos
     rc, out = run(member)
     assert rc == 1 and out["refusal"] == host_join.NOT_HOST_ROLE
     assert host_join.joined(str(tmp_path / "orgs")) == []
+
+
+def test_the_join_code_imports_from_exactly_what_the_host_image_copies(tmp_path):
+    """The host image holds only the paths its Dockerfile copies under /app/tools.
+    The join command, the ledger store and the identity module must import there."""
+    import re
+    import shutil
+    import subprocess
+    import sys
+
+    repo = Path(__file__).resolve().parents[4]
+    dockerfile = (repo / "tools/fleet/hostsvc/Dockerfile").read_text()
+    copied = re.findall(r"^COPY (tools/\S+) /app/(tools/\S+)$", dockerfile, re.M)
+    assert ("tools/init", "tools/init") in copied and \
+        ("tools/data_paths.py", "tools/data_paths.py") in copied
+    for source, target in copied:
+        destination = tmp_path / "app" / target
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        if (repo / source).is_dir():
+            shutil.copytree(repo / source, destination,
+                            ignore=shutil.ignore_patterns("__pycache__", "tests"))
+        else:
+            shutil.copy(repo / source, destination)
+    probe = ("import sys; sys.path[:] = [p for p in sys.path if 'site-packages' in p or "
+             "'lib/python' in p or p.endswith('.zip')] + [sys.argv[1]]; "
+             "import tools.fleet.hostsvc.join as j, tools.fleet.hostsvc.identity, "
+             "tools.network.ledger, tools.network.ledger.install, tools.init.join as n; "
+             "assert j.__file__.startswith(sys.argv[1]) and n.__file__.startswith(sys.argv[1]); "
+             "from tools.network.invitation import Invitation; "
+             "t = j.host_transport(Invitation(org='018f6b2a-7c4d-7e11-8a3b-9d5c1e2f4a6b', "
+             "invite_ref='cd'*32, channel_token='12'*16, channel_pub='9a'*32, "
+             "claim_token=None), 'https://registry.example'); "
+             "assert type(t).__name__ == 'ViewerJoinTransport'; print('imported')")
+    done = subprocess.run([sys.executable, "-c", probe, str(tmp_path / "app")],
+                          capture_output=True, text=True, cwd=str(tmp_path),
+                          env={"PATH": os.environ.get("PATH", "")})
+    assert done.returncode == 0 and "imported" in done.stdout, done.stderr[-2000:]
+
+
+def test_the_join_command_refuses_without_a_registry(org, host, tmp_path, monkeypatch):
+    monkeypatch.delenv(host_join.REGISTRY_ENV, raising=False)
+    code = encode_invitation(org.invite(invite_pub=host.persona(org.genesis_id).public_hex))
+    rc, out = host_join.run(code, identity_dir=host.directory, orgs_dir=str(tmp_path / "orgs"))
+    assert rc == 1 and out["refusal"] == host_join.REGISTRY_UNKNOWN
