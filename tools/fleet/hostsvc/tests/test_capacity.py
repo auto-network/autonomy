@@ -229,3 +229,73 @@ def test_create_with_a_corrupt_history_is_refused_naming_the_file(keys, host):
     assert (status, body["refusal"]) == (500, "capacity-history-unreadable")
     assert service.capacity._history_path() in body["error"]
     assert life.starts == []
+
+
+# ── review items of 2026-11-20 (auto-4w0fb: L15) ────────────────────────────
+
+def test_the_15_minute_window_survives_a_restart(rule):
+    """§6.3: the lowest MemAvailable of the last 15 minutes, a host-service
+    restart included; samples older than the window are not kept."""
+    capacity, measures, clock = rule
+    measures.mem = 20 * GIB
+    capacity.sample([])
+    clock.t += 600
+    measures.mem = 60 * GIB
+    capacity.sample([])
+    again = cap.Capacity(measures, state_dir=capacity.state_dir, clock=clock)
+    assert again.mem_available_min_15m_mib() == 20 * GIB
+    clock.t += 400                                    # the first sample is now 16 min old
+    later = cap.Capacity(measures, state_dir=capacity.state_dir, clock=clock)
+    assert later.mem_available_min_15m_mib() == 60 * GIB
+
+
+def test_an_unreadable_samples_file_restarts_the_window_and_is_rewritten(rule, caplog):
+    import os
+
+    capacity, measures, clock = rule
+    os.makedirs(capacity.state_dir, exist_ok=True)
+    with open(capacity._samples_path(), "w") as f:
+        f.write("garbage")
+    again = cap.Capacity(measures, state_dir=capacity.state_dir, clock=clock)
+    assert "mem-samples.json does not read" in caplog.text
+    measures.mem = 30 * GIB
+    assert again.mem_available_min_15m_mib() == 30 * GIB       # the current reading
+    again.sample([])
+    with open(capacity._samples_path()) as f:
+        assert json.load(f) == [[clock.t, 30 * GIB]]
+
+
+@pytest.mark.parametrize("which,check,exc", [
+    ("mem_available_mib", "memory", OSError("MemAvailable not in /proc/meminfo")),
+    ("load_15m", "cpu", OSError("no loadavg")),
+    ("pool_free_pct", "disk", __import__("subprocess").CalledProcessError(
+        1, ["zpool", "list"], stderr="cannot open 'data': no such pool")),
+    ("pool_free_pct", "disk", IndexError("list index out of range")),
+])
+def test_a_measurement_that_fails_is_a_typed_refusal_naming_its_check(
+        keys, host, which, check, exc):
+    """Register P7: /proc or zpool failing refuses capacity-unmeasurable
+    with the check, never an untyped 500; status shows it; a retry may
+    succeed once the host measures again."""
+    service, life, measures, app = host
+
+    def broken():
+        raise exc
+
+    setattr(measures, which, broken)
+    refusal = service.capacity.check("autonomy-developer")
+    assert (refusal["refusal"], refusal["check"]) == (cap.UNMEASURABLE, check)
+    launch = _launch(_grant(keys))
+    status, body = _create(app, launch)
+    assert (status, body["refusal"], body["check"]) == (500, cap.UNMEASURABLE, check)
+    assert type(exc).__name__ in body["error"] and life.starts == []
+    status, reply = _call(app, "GET", "/api/machine/status")
+    fc = reply["firecracker"]
+    assert status == 200
+    assert [(a["ok"], a["check"], a.get("refusal")) for a in fc["admits"]] == \
+        [(False, check, cap.UNMEASURABLE)] * 2
+    figure = {"memory": "mem_available_min_15m_mib", "cpu": "load_15m",
+              "disk": "pool_free_pct"}[check]
+    assert fc["usage"][figure] is None
+    delattr(measures, which)                          # the class's measurement again
+    assert _create(app, launch)[0] == 202

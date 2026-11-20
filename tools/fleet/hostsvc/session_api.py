@@ -171,10 +171,10 @@ class SessionService:
 
     def _remember(self, grant_id: str, operation_id: str, status: int, body: dict) -> None:
         # Refusals a retry could not change are remembered, so a repeat is
-        # answered the same; a start failure, a full host or an unreadable
-        # capacity history is not, so a retry may try again.
+        # answered the same; a start failure, a full host, an unreadable
+        # capacity history or measurement is not, so a retry may try again.
         if body.get("refusal") not in ("start-failed", "host-at-capacity",
-                                       "capacity-history-unreadable"):
+                                       "capacity-history-unreadable", "capacity-unmeasurable"):
             self._write_json(self._op_path(grant_id, operation_id),
                              {"status": status, "body": body, "at": self.clock()})
 

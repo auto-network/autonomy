@@ -13,7 +13,14 @@ values:
 3. **disk**: the pool's free space stays above 10% of the pool.
 
 A machine type's memory is only that VM's ceiling (its cgroup), never a
-reservation. The constants below change only by a commit. Every measurement
+reservation. A measurement that cannot be taken (``/proc``, the cgroup or
+``zpool`` unreadable) refuses the create ``capacity-unmeasurable`` naming
+the check, never an untyped error (register P7). The 15-minute window's
+samples are kept in *state_dir* beside the usage history, so a host-service
+restart keeps them; until 15 minutes of samples exist (a first start, or a
+samples file that does not read, which the next sample rewrites) the minimum
+is over the samples there are, the current reading included. The constants
+below change only by a commit. Every measurement
 comes from a :class:`Measures`, so the rule is tested with fakes; the live
 one reads /proc/meminfo (machine_resources), the load average, each VM's
 cgroup as the resource monitor reads a container's (cgroup_sample), and
@@ -26,6 +33,7 @@ import json
 import logging
 import math
 import os
+import subprocess
 import threading
 import time
 from collections import deque
@@ -44,6 +52,24 @@ POOL_FREE_MIN_PCT = 10.0
 
 HOST_AT_CAPACITY = "host-at-capacity"
 HISTORY_UNREADABLE = "capacity-history-unreadable"
+UNMEASURABLE = "capacity-unmeasurable"
+#: What a failed measurement raises.
+_MEASURE_ERRORS = (OSError, ValueError, IndexError, subprocess.CalledProcessError)
+
+
+class Unmeasurable(Exception):
+    """A measurement one check needs could not be taken."""
+
+    def __init__(self, check: str, exc: Exception):
+        super().__init__(f"{check}: {type(exc).__name__}: {exc}")
+        self.check, self.detail = check, f"{type(exc).__name__}: {exc}"
+
+
+def _measure(check: str, fn):
+    try:
+        return fn()
+    except _MEASURE_ERRORS as exc:
+        raise Unmeasurable(check, exc) from None
 
 
 class HistoryUnreadable(Exception):
@@ -99,15 +125,39 @@ def percentile(values: list[int], pct: int = PERCENTILE) -> int:
 
 class Capacity:
     """The capacity rule over this host's measurements. Usage history (each
-    session's peak memory, by workspace) is kept in *state_dir* so a restart
-    keeps the 7 days; the 15-minute MemAvailable window is in memory."""
+    session's peak memory, by workspace) and the 15-minute MemAvailable
+    window are kept in *state_dir*, so a restart keeps both."""
 
     def __init__(self, measures, *, state_dir: str, clock=time.time):
         self.measures = measures
         self.state_dir = state_dir
         self.clock = clock
         self.lock = threading.Lock()
-        self.mem_samples: deque = deque()
+        self.mem_samples: deque = deque(self._load_samples())
+
+    def _samples_path(self) -> str:
+        return os.path.join(self.state_dir, "mem-samples.json")
+
+    def _load_samples(self) -> list:
+        """The window's samples a previous run kept, inside the window."""
+        try:
+            with open(self._samples_path()) as f:
+                doc = json.load(f)
+            since = self.clock() - MEM_WINDOW_S
+            return [(float(t), int(v)) for t, v in doc if float(t) >= since]
+        except FileNotFoundError:
+            return []
+        except (OSError, ValueError, TypeError) as exc:
+            logger.error("capacity: %s does not read (%s); the window restarts from "
+                         "the next sample", self._samples_path(), exc)
+            return []
+
+    def _save_samples(self) -> None:
+        os.makedirs(self.state_dir, exist_ok=True)
+        tmp = self._samples_path() + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump([list(s) for s in self.mem_samples], f)
+        os.replace(tmp, self._samples_path())
 
     # ---- samples -----------------------------------------------------------
     def _history_path(self) -> str:
@@ -143,6 +193,7 @@ class Capacity:
             self.mem_samples.append((now, self.measures.mem_available_mib()))
             while self.mem_samples and self.mem_samples[0][0] < now - MEM_WINDOW_S:
                 self.mem_samples.popleft()
+            self._save_samples()
             history = self._history()
             for vm in vms:
                 if not vm.get("workspace"):
@@ -187,19 +238,37 @@ class Capacity:
 
     # ---- the rule ----------------------------------------------------------
     def usage(self, vms: int) -> dict:
-        """The figures of §10.2's ``firecracker.usage``."""
-        return {"mem_available_min_15m_mib": self.mem_available_min_15m_mib(),
+        """The figures of §10.2's ``firecracker.usage``; a figure that
+        cannot be measured is None (its check refuses, in ``admits``)."""
+        def figure(fn):
+            try:
+                return fn()
+            except _MEASURE_ERRORS:
+                return None
+
+        load = figure(self.measures.load_15m)
+        pool = figure(self.measures.pool_free_pct)
+        return {"mem_available_min_15m_mib": figure(self.mem_available_min_15m_mib),
                 "reserve_mib": RESERVE_MIB,
-                "load_15m": round(self.measures.load_15m(), 2),
-                "threads": self.measures.threads(),
-                "pool_free_pct": round(self.measures.pool_free_pct(), 1),
+                "load_15m": None if load is None else round(load, 2),
+                "threads": figure(self.measures.threads),
+                "pool_free_pct": None if pool is None else round(pool, 1),
                 "vms": vms}
 
     def check(self, workspace: str | None) -> dict | None:
         """None when a new session of *workspace* is admitted; else the
         refusal: ``{refusal, check, measured, error}``, the first check
-        that fails, in order memory, cpu, disk."""
-        mem_min = self.mem_available_min_15m_mib()
+        that fails, in order memory, cpu, disk; ``{refusal:
+        capacity-unmeasurable, check, error}`` when a check's measurement
+        cannot be taken."""
+        try:
+            return self._check(workspace)
+        except Unmeasurable as exc:
+            return {"refusal": UNMEASURABLE, "check": exc.check,
+                    "error": f"the {exc.check} check could not measure this host: {exc.detail}"}
+
+    def _check(self, workspace: str | None) -> dict | None:
+        mem_min = _measure("memory", self.mem_available_min_15m_mib)
         try:
             expected = self.expected_mib(workspace)
         except HistoryUnreadable as exc:
@@ -210,11 +279,12 @@ class Capacity:
                                        "reserve_mib": RESERVE_MIB, "expected_mib": expected},
                             f"{mem_min} MiB available at least (15 min) minus the "
                             f"{RESERVE_MIB} MiB reserve does not cover {expected} MiB")
-        load, threads = self.measures.load_15m(), self.measures.threads()
+        load = _measure("cpu", self.measures.load_15m)
+        threads = _measure("cpu", self.measures.threads)
         if not load < threads:
             return _refusal("cpu", {"load_15m": round(load, 2), "threads": threads},
                             f"15-minute load {load:.2f} is not below {threads} threads")
-        free = self.measures.pool_free_pct()
+        free = _measure("disk", self.measures.pool_free_pct)
         if not free > POOL_FREE_MIN_PCT:
             return _refusal("disk", {"pool_free_pct": round(free, 1),
                                      "min_pct": POOL_FREE_MIN_PCT},
