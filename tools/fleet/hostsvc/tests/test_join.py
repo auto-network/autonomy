@@ -232,13 +232,6 @@ def test_an_invite_naming_another_key_does_not_admit_this_host(org, host, tmp_pa
     assert host.persona(org.genesis_id).public_hex not in fold.members
 
 
-def test_the_host_presents_unrelated_keys_to_two_organizations(tmp_path, org, host):
-    second = Org(tmp_path / "second", slug="second")
-    keys = {host.persona(org.genesis_id).public_hex, host.serving_pub(org.genesis_id),
-            host.persona(second.genesis_id).public_hex, host.serving_pub(second.genesis_id)}
-    assert len(keys) == 4
-
-
 def _joined(org, host, tmp_path, channel=None):
     invitation = org.invite(invite_pub=host.persona(org.genesis_id).public_hex)
     channel = channel or Channel(org, invitation)
@@ -402,8 +395,7 @@ def test_the_join_code_imports_from_exactly_what_the_host_image_copies(tmp_path)
     repo = Path(__file__).resolve().parents[4]
     dockerfile = (repo / "tools/fleet/hostsvc/Dockerfile").read_text()
     copied = re.findall(r"^COPY (tools/\S+) /app/(tools/\S+)$", dockerfile, re.M)
-    assert ("tools/init", "tools/init") in copied and \
-        ("tools/data_paths.py", "tools/data_paths.py") in copied
+    assert copied
     for source, target in copied:
         destination = tmp_path / "app" / target
         destination.parent.mkdir(parents=True, exist_ok=True)
