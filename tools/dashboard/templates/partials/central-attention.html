@@ -208,42 +208,6 @@
         </div>
       </section>
 
-      <template x-if="selectedItem">
-        <div>
-          <div class="fixed inset-0 z-50 bg-black/70" @click="selectedItem=null"></div>
-          <section role="dialog" aria-modal="true" aria-labelledby="attention-item-title"
-                   data-testid="attention-item-sheet"
-                   class="fixed inset-x-0 bottom-0 z-[60] flex max-h-[calc(100dvh-2rem)] flex-col overflow-hidden rounded-t-2xl border-t border-gray-700 bg-gray-900 shadow-2xl md:inset-y-0 md:left-auto md:w-[30rem] md:rounded-none md:border-l md:border-t-0">
-            <header class="flex items-start gap-4 border-b border-gray-800 px-5 py-4 md:px-6 md:py-6">
-              <span class="flex h-12 w-12 shrink-0 items-center justify-center rounded-[0.9rem] text-base font-black text-white" :class="toneClasses(selectedItem.appTone)" x-text="selectedItem.glyph"></span>
-              <div class="min-w-0 flex-1"><p class="text-[10px] font-bold uppercase tracking-[0.16em] text-indigo-300" x-text="selectedItem.application"></p><h2 id="attention-item-title" class="mt-1 text-xl font-semibold text-white" x-text="selectedItem.title"></h2><p class="mt-1 text-xs text-gray-600" x-text="selectedItem.statusLabel"></p></div>
-              <button type="button" @click="selectedItem=null" aria-label="Close item" class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-2xl text-gray-500 hover:bg-gray-800 hover:text-white">×</button>
-            </header>
-            <div class="min-h-0 flex-1 overflow-y-auto px-5 py-5 md:px-6">
-              <div x-show="selectedItem.unavailable" role="status" class="mb-4 rounded-xl border border-amber-800 bg-amber-950/30 p-3 text-xs leading-5 text-amber-200">The destination application is temporarily unavailable. This item remains active and synchronized.</div>
-              <p class="text-sm leading-6 text-gray-300" x-text="selectedItem.detail"></p>
-              <dl class="mt-5 border-y border-gray-800 text-sm"><div class="grid grid-cols-[6rem_minmax(0,1fr)] gap-3 border-b border-gray-800 py-3"><dt class="text-gray-600">Application</dt><dd class="font-medium text-gray-100" x-text="selectedItem.application"></dd></div><div class="grid grid-cols-[6rem_minmax(0,1fr)] gap-3 py-3" :class="selectedItem.requester && selectedItem.requester.label ? 'border-b border-gray-800' : ''"><dt class="text-gray-600">Source</dt><dd class="text-xs text-gray-400" x-text="selectedItem.sourceLabel"></dd></div><template x-if="selectedItem.requester && selectedItem.requester.label"><div class="grid grid-cols-[6rem_minmax(0,1fr)] gap-3 py-3" data-testid="attention-item-requester"><dt class="text-gray-600">Requested by</dt><dd class="break-words text-sm font-medium text-gray-100" x-text="selectedItem.requester.label"></dd></div></template></dl>
-              <p x-show="selectedItem.decisionError" class="mt-4 rounded-xl border border-red-900 bg-red-950/30 p-3 text-xs leading-5 text-red-200" x-text="selectedItem.decisionError"></p>
-            </div>
-            <footer class="border-t border-gray-800 px-5 py-4 md:px-6" style="padding-bottom:calc(1rem + env(safe-area-inset-bottom,0px))">
-              <template x-if="selectedItem.type==='approval' && selectedItem.attentionState==='needs_attention' && !selectedItem.unavailable && selectedItem.actions.length">
-                <div class="grid grid-cols-2 gap-2"><button data-testid="central-attention-decline" type="button" @click="declineConfirm=true" :disabled="selectedItem.decisionBusy" class="h-11 rounded-xl border border-red-900 text-sm font-semibold text-red-300 disabled:opacity-50">Decline</button><button data-testid="central-attention-grant" type="button" @click="grant(selectedItem)" :disabled="selectedItem.decisionBusy" class="h-11 rounded-xl bg-indigo-600 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:bg-gray-700 disabled:text-gray-500" x-text="selectedItem.decisionBusy ? 'Working…' : 'Grant'"></button></div>
-              </template>
-              <template x-if="selectedItem.type!=='approval' || selectedItem.attentionState!=='needs_attention' || selectedItem.unavailable || !selectedItem.actions.length"><button type="button" @click="closeItem()" class="h-11 w-full rounded-xl bg-indigo-600 text-sm font-semibold text-white" x-text="selectedItem.actionLabel"></button></template>
-            </footer>
-          </section>
-        </div>
-      </template>
-
-      <template x-if="declineConfirm && selectedItem">
-        <div class="fixed inset-0 z-[70] flex items-end justify-center bg-black/75 md:items-center md:p-4">
-          <section role="alertdialog" aria-modal="true" class="w-full rounded-t-2xl border-t border-gray-700 bg-gray-900 p-5 shadow-2xl md:max-w-sm md:rounded-2xl md:border">
-            <h2 class="text-lg font-semibold text-white">Decline this approval?</h2><p class="mt-2 text-sm leading-6 text-gray-400">This sends an explicit negative answer to the requester. Closing this dialog does not answer it.</p>
-            <div class="mt-5 grid grid-cols-2 gap-2"><button data-testid="central-attention-keep-requested" @click="declineConfirm=false" class="h-11 rounded-xl border border-gray-700 text-sm font-semibold text-gray-300">Keep requested</button><button data-testid="central-attention-confirm-decline" @click="decline(selectedItem)" :disabled="selectedItem.decisionBusy" class="h-11 rounded-xl bg-red-700 text-sm font-semibold text-white disabled:opacity-50">Decline</button></div>
-          </section>
-        </div>
-      </template>
-
       <template x-if="settingsOpen">
         <div>
           <div class="fixed inset-0 z-50 bg-black/70" @click="settingsOpen=false"></div>

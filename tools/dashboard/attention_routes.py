@@ -710,18 +710,33 @@ def _needs_attention(item: InboxItem) -> bool:
 def _safe_item(item: InboxItem) -> dict[str, Any]:
     scope = item.status.request.payload["application_scope"]
     label, icon_ref = APPLICATIONS.get(scope, (scope, ""))
-    return {
+    # One item whose operator result cannot be read is that item's error,
+    # not the feed's (auto-jhf3a): it stays listed, in front of the operator
+    # and counted, marked review_unavailable -- the contract's per-item
+    # review_unavailable (graph://8472979e-24b) carried into the list. It is
+    # never read as "the work is incomplete" and never offers a decision.
+    review_unavailable = False
+    try:
+        needs = _needs_attention(item)
+    except Exception:
+        logger.warning("attention: the operator result of %s could not be read",
+                       item.approval_id, exc_info=True)
+        needs, review_unavailable = True, True
+    out = {
         "attention_id": item.approval_id,
         "application": {"scope": scope, "label": label, "icon_ref": icon_ref},
         "category": "approvals",
         "participant_role": "recipient",
-        "attention_state": "needs_attention" if _needs_attention(item) else "resolved",
+        "attention_state": "needs_attention" if needs else "resolved",
         "title": item.title,
         "summary": item.summary,
         "counterparty_ref": None,
         "occurred_at": item.occurred_at,
         "open": {"mode": "registered_renderer", "renderer_id": item.registration.renderer_id},
     }
+    if review_unavailable:
+        out["review_unavailable"] = True
+    return out
 
 
 def _safe_resolution(record: Any) -> dict[str, Any] | None:

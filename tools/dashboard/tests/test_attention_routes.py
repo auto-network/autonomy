@@ -302,6 +302,39 @@ class TestAttentionOperatorAPI:
         assert body["items"][0]["attention_state"] == "resolved"
         assert body["counts"]["total_needs_attention"] == 0
 
+    def test_one_unreadable_operator_result_does_not_fail_the_feed(
+        self, route_client, monkeypatch,
+    ):
+        """auto-jhf3a: with no catch around the projector, one approval whose
+        operator result raised failed the whole /api/attention/items list. The
+        list survives: that item is marked review_unavailable, needs
+        attention and is counted (never silently resolved); the other item is
+        read normally. A store failure is still 503 (test above)."""
+        client, runtime = route_client
+        runtime.approvals.create_from_principal(
+            "test_kind",
+            api_auth.ApiPrincipal(api_auth.ApiPrincipalKind.LOCAL_SESSION, "session-2"),
+            {},
+        )
+        monkeypatch.setattr(attention_routes, "_AWAITING_UNTIL_DONE", frozenset({"test_kind"}))
+
+        def project(status):
+            if status.request.approval_id == APPROVAL_ID:
+                raise RuntimeError("operator result unreadable")
+            return {"state": "founded"}
+
+        runtime.operator_result_projectors = {"test_kind": project}
+        assert _decide(client, "granted").status_code == 200
+        assert _decide(client, "granted", approval_id=OTHER_ID).status_code == 200
+        response = client.get("/api/attention/items")
+        assert response.status_code == 200, response.text
+        items = {item["attention_id"]: item for item in response.json()["items"]}
+        assert items[APPROVAL_ID]["review_unavailable"] is True
+        assert items[APPROVAL_ID]["attention_state"] == "needs_attention"
+        assert "review_unavailable" not in items[OTHER_ID]
+        assert items[OTHER_ID]["attention_state"] == "resolved"
+        assert response.json()["counts"]["total_needs_attention"] == 1
+
     def test_human_methods_selectors_and_principal_matrix(
         self, route_client, monkeypatch,
     ):

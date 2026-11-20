@@ -97,7 +97,9 @@
       title: source.title,
       summary: source.summary || '',
       statusLabel: source.category === 'comms' ?
-        (application.label || meta.label) : statusLabel(source),
+        (application.label || meta.label) :
+        (source.review_unavailable ? CANNOT_SHOW : statusLabel(source)),
+      reviewUnavailable: !!source.review_unavailable,
       actionLabel: source.category === 'approvals' ? 'Review approval' :
         ('Open ' + (application.label || meta.label)),
       detail: source.summary || '',
@@ -107,8 +109,6 @@
       counterpartyRef: source.counterparty_ref || null,
       rendererId: source.open && source.open.renderer_id,
       unavailable: false,
-      decisionBusy: false,
-      decisionError: '',
       safeReview: {},
       actions: [],
       authorityRequirement: null,
@@ -132,6 +132,14 @@
     'approval.serve_publish.review', 'approval.github_write.review', 'approval.org_create.review',
     'approval.org_invite.review', 'approval.passkey_gate_enrollment.review']);
   const COMMIT_SIGN_REVIEW = 'approval.commit_sign.review';
+  // An approval whose review is not registered here (SHARED_REVIEWS; the
+  // kind-catalog test keeps that from happening) or whose result the server
+  // could not read (review_unavailable): its tile says so, and nothing else
+  // opens -- never a half screen with Grant (auto-jhf3a).
+  const CANNOT_SHOW = "This approval can't be shown here";
+  function showable(rendererId) {
+    return SHARED_REVIEWS.has(rendererId) || rendererId === COMMIT_SIGN_REVIEW;
+  }
   const POPPED_KEY = 'central.poppedApprovals';
   function poppedApprovals() {
     try { return new Set(JSON.parse(window.sessionStorage.getItem(POPPED_KEY) || '[]')); }
@@ -166,8 +174,6 @@
       inboxOpen: false,
       fullInbox: false,
       settingsOpen: false,
-      selectedItem: null,
-      declineConfirm: false,
       view: 'needs',
       categoryFilter: 'all',
       categories: categoryGlyphs(),
@@ -237,13 +243,6 @@
             // Only a dialog still at its review: an Approve in progress changes
             // this same item, and its own sign step must not be cut off.
             this._sharedApprovalDialog?.closeIdle?.();
-          }
-          if (this.selectedItem) {
-            const current = this.items.find(item => item.id === this.selectedItem.id);
-            if (!sameItem(this.selectedItem, current)) {
-              this.selectedItem = null;
-              this.declineConfirm = false;
-            }
           }
           this.syncApplications();
           this.unavailable = false;
@@ -319,8 +318,6 @@
 
       toggleInbox() {
         this.settingsOpen = false;
-        this.selectedItem = null;
-        this.declineConfirm = false;
         if (this.fullInbox) {
           this.fullInbox = false;
           this.inboxOpen = false;
@@ -334,15 +331,11 @@
         this.inboxOpen = false;
         this.fullInbox = false;
         this.settingsOpen = false;
-        this.selectedItem = null;
-        this.declineConfirm = false;
         this.categoryFilter = 'all';
       },
 
       escape() {
-        if (this.declineConfirm) this.declineConfirm = false;
-        else if (this.selectedItem) this.selectedItem = null;
-        else if (this.settingsOpen) this.settingsOpen = false;
+        if (this.settingsOpen) this.settingsOpen = false;
         else if (this.fullInbox) this.closeInbox();
         else this.inboxOpen = false;
       },
@@ -397,7 +390,7 @@
         // (postmortem 2026-10-08: it never popped after moving to Central).
         const next = this.items.find(item => item.type === 'approval' &&
           item.attentionState === 'needs_attention' &&
-          (SHARED_REVIEWS.has(item.rendererId) || item.rendererId === COMMIT_SIGN_REVIEW) &&
+          showable(item.rendererId) && !item.reviewUnavailable &&
           !popped.has(item.id));
         if (!next) return;
         rememberPopped(next.id);
@@ -426,7 +419,10 @@
       async openItem(item, isCurrent = () => true) {
         if (!item) return;
         if (this._sharedApprovalItem && this._sharedApprovalItem.id === item.id) return true;
-        item.decisionError = '';
+        if (item.type === 'approval' && (item.reviewUnavailable || !showable(item.rendererId))) {
+          item.statusLabel = CANNOT_SHOW;
+          return false;
+        }
         // A commit signature is reviewed in the commit review layer that is
         // mounted on every page (the diff is the decision), where the
         // operator is: never by navigating away (auto-fkhq0.8; postmortem
@@ -435,7 +431,7 @@
         if (item.rendererId === COMMIT_SIGN_REVIEW) {
           const layer = window._worktreeReviewOverlay;
           if (!layer || typeof layer.openCentralCommitSign !== 'function') {
-            item.decisionError = 'The commit review is not available on this page. Reload and try again.';
+            item.statusLabel = 'The commit review is not available on this page. Reload and try again.';
             return false;
           }
           this.inboxOpen = false;
@@ -450,15 +446,12 @@
           }
           return true;
         }
-        // Migrated reviews never flash the legacy right-hand detail panel.
         const shared = SHARED_REVIEWS.has(item.rendererId);
-        this.selectedItem = shared ? null : item;
         try {
           const payload = await jsonRequest('/api/attention/items/' + encodeURIComponent(item.id));
-          if(this._destroyed || !isCurrent()) {this.selectedItem = null;return false;}
+          if(this._destroyed || !isCurrent()) return false;
           if (!sameItem(item, normalizeItem(payload.item))) {
             await this.refresh();
-            this.selectedItem = null;
             return;
           }
           const review = payload.review || {};
@@ -573,15 +566,21 @@
                 onResolved: () => { this._sharedApprovalItem = null; this.refresh().catch(() => {}); },
                 onClose: () => { this._sharedApprovalItem = null; this._sharedApprovalDialog = null; this.popNextApproval(); },
               });
-            } else await this.openDashboardApproval(item);
+            } else if (item.rendererId === 'approval.dashboard_access.review') {
+              await this.openDashboardApproval(item);
+            } else {
+              // Listed, but with no dialog of its own here: never another
+              // kind's dialog (auto-jhf3a).
+              item.statusLabel = CANNOT_SHOW;
+              return false;
+            }
           }
           return true;
         } catch (error) {
-          if (error && error.status === 409 && error.payload && error.payload.item) {
-            item.unavailable = true;
-          } else {
-            item.unavailable = true;
-          }
+          // The review could not be read (409 review_unavailable, or the
+          // store): the tile says so; nothing half-opens.
+          item.unavailable = true;
+          item.statusLabel = CANNOT_SHOW;
           return false;
         }
       },
@@ -643,61 +642,6 @@
           onClose: () => { this._sharedApprovalDialog = null; this._sharedApprovalItem = null; this.popNextApproval(); },
         });
         this._sharedApprovalItem = item;
-      },
-
-      async buildGrantDecision(item) {
-        if (item.rendererId === 'approval.dashboard_access.review') {
-          const { signDashboardAccessGrant } = await import(
-            '../ceremony/dashboard-access.js'
-          );
-          return signDashboardAccessGrant(item.safeReview.grant);
-        }
-        if (item.authorityRequirement === 'operator_session') return {};
-        throw new Error('This approval renderer is not active yet.');
-      },
-
-      async grant(item) {
-        if (!item || item.decisionBusy || !item.actions.includes('granted')) return;
-        item.decisionBusy = true;
-        item.decisionError = '';
-        try {
-          const decision = await this.buildGrantDecision(item);
-          await jsonRequest('/api/attention/items/' + encodeURIComponent(item.id) + '/approval-decision', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ outcome: 'granted', decision }),
-          });
-          this.selectedItem = null;
-          await this.refresh();
-        } catch (error) {
-          item.decisionError = error.message || 'This approval could not be granted.';
-        } finally {
-          item.decisionBusy = false;
-        }
-      },
-
-      async decline(item) {
-        if (!item || item.decisionBusy || !item.actions.includes('declined')) return;
-        item.decisionBusy = true;
-        item.decisionError = '';
-        try {
-          await jsonRequest('/api/attention/items/' + encodeURIComponent(item.id) + '/approval-decision', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ outcome: 'declined', decision: {} }),
-          });
-          this.declineConfirm = false;
-          this.selectedItem = null;
-          await this.refresh();
-        } catch (error) {
-          item.decisionError = error.message || 'This approval could not be declined.';
-        } finally {
-          item.decisionBusy = false;
-        }
-      },
-
-      closeItem() {
-        this.selectedItem = null;
       },
 
       async refreshPush() {

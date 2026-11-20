@@ -1683,7 +1683,7 @@ SWEEP_WORKTREE_ROWS = [
         "repo_name": "widgets_ng",
         "worktree_path": "/tmp/worktrees/auto-sweep-delta/widgets_ng",
         "managed_clone": "/tmp/repos/widgets_ng.git",
-        "branch": "jspilman/image_dedupe_flow",
+        "branch": "operator-gh/image_dedupe_flow",
         "target_branch": "main",
         "commits_ahead": 3,
         "is_dirty": False,
@@ -1850,14 +1850,14 @@ SWEEP_WORKTREE_REVIEW_BINDINGS = [
     },
     {
         "id": "mock-binding-delta-5008",
-        "key": "auto-sweep-delta:widgets_ng:jspilman/image_dedupe_flow:5008",
+        "key": "auto-sweep-delta:widgets_ng:operator-gh/image_dedupe_flow:5008",
         "payload": {
             "base_sha": "1234500bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
         },
     },
     {
         "id": "mock-binding-delta-5009",
-        "key": "auto-sweep-delta:widgets_ng:jspilman/image_dedupe_flow:5009",
+        "key": "auto-sweep-delta:widgets_ng:operator-gh/image_dedupe_flow:5009",
         "payload": {
             "base_sha": "4444444ddddddddddddddddddddddddddddddddd",
         },
@@ -15286,10 +15286,10 @@ CENTRAL_ATTENTION_DESKTOP_CHECKS = r"""(async () => {
         occurred_at: now - 120,
         source_version: version,
         presentation: {seen_at: null, last_opened_at: null, snoozed_until: null},
-        // Every item here opens the legacy review sheet. A real fleet
-        // admission opens the shared approval dialog since 2ed5f14a, tested
-        // in fleet_approval.test.mjs; the 'fleet-request' row stands for a
-        // generic approval so the sheet's own decision rules stay covered.
+        // A real fleet admission opens the shared approval dialog since
+        // 2ed5f14a, tested in fleet_approval.test.mjs; the 'fleet-request'
+        // row stands for an approval with no registered review, which Central
+        // refuses to open (auto-jhf3a).
         open: {mode: 'registered_renderer', renderer_id:
             scope === 'fleet' ? 'approval.application.review' :
             'attention.application.review'},
@@ -15372,6 +15372,7 @@ CENTRAL_ATTENTION_DESKTOP_CHECKS = r"""(async () => {
         });
         if (url.pathname === '/api/attention/items' && method === 'GET') return reply(fixture);
         if (url.pathname === '/api/attention/items/fleet-request' && method === 'GET') {
+            calls.push({kind: 'detail', path: url.pathname});
             return reply({item: fixture.items[0], review: {
                 type: 'approval',
                 renderer_id: 'approval.application.review',
@@ -15481,32 +15482,20 @@ CENTRAL_ATTENTION_DESKTOP_CHECKS = r"""(async () => {
         desktop.querySelector('[data-testid="central-attention-desktop-category-approvals"]').click();
         await tick();
         desktop.querySelector('[data-testid="central-attention-desktop-item-fleet-request"]').click();
-        await sleep(120); await tick();
-        result.fleet_detail_open = !!document.querySelector('[data-testid="attention-item-sheet"]');
-        result.grant_offered = !!document.querySelector('[data-testid="central-attention-grant"]');
-
-        const decisionsBeforeClose = calls.filter(call => call.kind === 'decision').length;
-        data.escape(); await tick();
-        result.escape_is_inert = !data.selectedItem &&
-            calls.filter(call => call.kind === 'decision').length === decisionsBeforeClose;
-
-        await data.openItem(data.items.find(candidate => candidate.id === 'fleet-request'));
+        // An approval whose review is not one of Central's registered
+        // dialogs opens nothing: its tile says so, no review is fetched,
+        // nothing is decided (auto-jhf3a; there is no generic panel). Wait,
+        // bounded, for the click's outcome to render: the tile's text, or
+        // (the defect) the sheet.
+        const fleetTile = desktop.querySelector('[data-testid="central-attention-desktop-item-fleet-request"]');
+        const clickSettled = () => (fleetTile?.textContent || '').includes("This approval can't be shown here") ||
+            !!document.querySelector('[data-testid="attention-item-sheet"]');
+        for (let n = 0; n < 60 && !clickSettled(); n++) await sleep(25);
         await tick();
-        document.querySelector('[data-testid="central-attention-decline"]').click();
-        await tick();
-        result.decline_requires_confirmation = !!document.querySelector('[role="alertdialog"]') &&
-            calls.filter(call => call.kind === 'decision').length === decisionsBeforeClose;
-        document.querySelector('[data-testid="central-attention-keep-requested"]').click();
-        await tick();
-        result.keep_requested_is_inert = !!data.selectedItem &&
-            calls.filter(call => call.kind === 'decision').length === decisionsBeforeClose;
-        document.querySelector('[data-testid="central-attention-decline"]').click();
-        await tick();
-        document.querySelector('[data-testid="central-attention-confirm-decline"]').click();
-        await sleep(120); await tick();
-        const decisions = calls.filter(call => call.kind === 'decision');
-        result.explicit_decline_only = decisions.length === 1 &&
-            decisions[0].body.outcome === 'declined';
+        result.unregistered_opens_nothing = !document.querySelector('[data-testid="attention-item-sheet"]') &&
+            !document.querySelector('[data-testid="central-attention-grant"]') &&
+            !calls.some(call => call.kind === 'detail' || call.kind === 'decision');
+        result.unregistered_tile_says_so = (fleetTile?.textContent || '').includes("This approval can't be shown here");
 
         const dashboardRow = item(
             'dashboard-request', 'sessions', 'Sessions', 'approvals', 'recipient',
@@ -15538,7 +15527,7 @@ CENTRAL_ATTENTION_DESKTOP_CHECKS = r"""(async () => {
         data.scheduleRefresh();
         await sleep(220); await tick();
         result.background_refetch_updates_badge = data.badgeCount === 6;
-        result.background_refetch_does_not_open = !data.inboxOpen && !data.fullInbox && !data.selectedItem;
+        result.background_refetch_does_not_open = !data.inboxOpen && !data.fullInbox;
 
         data.badgeCount = 100; await tick();
         result.badge_caps_at_99 = document.querySelector('[data-testid="central-attention-badge"]')?.textContent.trim() === '99+';
@@ -15569,7 +15558,6 @@ CENTRAL_ATTENTION_MOBILE_CHECKS = r"""(async () => {
     if (!data) return JSON.stringify({error: 'central attention root missing'});
     window.AutonomyShellChrome.setNavOpen(false);
     data.settingsOpen = false;
-    data.selectedItem = null;
     data.fullInbox = false;
     data.inboxOpen = false;
     data.categoryFilter = 'all';
@@ -15706,13 +15694,11 @@ class TestCentralAttentionSurface:
         assert c.get("message_tile_is_message_first") and c.get("message_tile_has_no_delivered"), c
         assert c.get("badge_caps_at_99"), c
 
-    def test_fleet_review_and_explicit_decision(self):
+    def test_an_unregistered_approval_opens_nothing_and_says_so(self):
         c = self.desktop
-        # The legacy sheet's own rules; a fleet admission's code and machine
-        # name are the shared dialog's (fleet_approval.test.mjs).
-        assert c.get("fleet_detail_open") and c.get("grant_offered"), c
-        assert c.get("escape_is_inert") and c.get("decline_requires_confirmation"), c
-        assert c.get("keep_requested_is_inert") and c.get("explicit_decline_only"), c
+        # There is no generic review panel (auto-jhf3a): a fleet admission's
+        # code and machine name are the shared dialog's (fleet_approval.test.mjs).
+        assert (c.get("unregistered_opens_nothing"), c.get("unregistered_tile_says_so")) == (True, True), c
 
     def test_background_invalidation_never_force_opens(self):
         c = self.desktop
