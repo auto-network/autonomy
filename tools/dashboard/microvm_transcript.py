@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import re
 import json
 import logging
 import os
@@ -72,8 +73,35 @@ def local_lengths(root: Path) -> dict[str, int]:
     return out
 
 
+#: The files each harness writes under its transcript root, as the guest
+#: names them (relative paths). Claude: one ``<project dir>/<session>.jsonl``
+#: per session, and its subagents' ``<project dir>/<session>/subagents/
+#: <agent>.jsonl`` with their ``.meta.json``. No segment may start with a
+#: dot, so a ``.session_meta.json`` (which graph ingest reads) is refused at
+#: any depth (auto-2uxol.10, design §11 P18). Codex and Grok are followed by
+#: their own bead; until then nothing of theirs is written.
+TRANSCRIPT_LAYOUTS = {
+    "claude": (
+        re.compile(r"[^/.][^/]*/[^/.][^/]*\.jsonl"),
+        re.compile(r"[^/.][^/]*/[^/.][^/]*/subagents/[^/.][^/]*\.(?:jsonl|meta\.json)"),
+    ),
+}
+
+
+def in_layout(file: str, harness: str | None) -> bool:
+    """Whether *file* is one the session's *harness* writes."""
+    return any(p.fullmatch(file) for p in TRANSCRIPT_LAYOUTS.get(harness or "claude", ()))
+
+
 class Gap(Exception):
     """A record starts past the local length: reopen from the local length."""
+
+
+class TooLarge(Exception):
+    """The copy would pass the session disk's size: the guest cannot have
+    written it, so the copy stops and the card says why."""
+
+    code = "transcript-copy-too-large"
 
 
 class Malformed(Exception):
@@ -82,13 +110,16 @@ class Malformed(Exception):
     stream is reopened from the local lengths, as for a gap."""
 
 
-def write_record(root: Path, record: dict) -> int:
+def write_record(root: Path, record: dict, *, harness: str | None = "claude",
+                 room: int | None = None) -> int:
     """Write one ``{file, offset, data_b64}`` record at its offset; returns
-    the bytes written (0 for a refused path). Rewriting bytes already held
-    is harmless (the guest's files only grow); a record past the local
-    length raises :class:`Gap`."""
+    the bytes written (0 for a refused path: not a plain relative path, or
+    not one the session's *harness* writes). The guest's files only grow,
+    so a record that rewrites bytes already held is :class:`Malformed`; a
+    record past the local length raises :class:`Gap`; one that would take
+    the copy past *room* more bytes raises :class:`TooLarge`."""
     path = safe_path(root, record.get("file"))
-    if path is None:
+    if path is None or not in_layout(record["file"], harness):
         logger.warning("microvm transcript: refused a record for %r", record.get("file"))
         return 0
     offset = record.get("offset")
@@ -100,11 +131,16 @@ def write_record(root: Path, record: dict) -> int:
         raise Malformed(f"{path.name}: offset {offset!r}")
     if offset > 0 and not path.exists():
         raise Gap(f"{path.name}: offset {offset} of a file not held here")
+    held = path.stat().st_size if path.exists() else 0
+    if offset > held:
+        raise Gap(f"{path.name}: offset {offset} past {held}")
+    if offset < held:
+        raise Malformed(f"{path.name}: offset {offset} rewrites bytes held to {held}")
+    if room is not None and len(data) > room:
+        raise TooLarge(f"{path.name}: {len(data)} more bytes, {room} left of the session disk")
     path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(path, os.O_WRONLY | os.O_CREAT, 0o644)
     try:
-        if offset > os.fstat(fd).st_size:
-            raise Gap(f"{path.name}: offset {offset} past {os.fstat(fd).st_size}")
         os.pwrite(fd, data, offset)
     finally:
         os.close(fd)
@@ -127,13 +163,16 @@ def _records(sse, chunk: bytes) -> list[dict]:
     return records
 
 
-async def follow_once(name: str, host: str, root: Path, connected=None) -> str:
+async def follow_once(name: str, host: str, root: Path, connected=None, *,
+                      harness: str | None = "claude", limit: int | None = None) -> str:
     """One stream: ask *host* for *name*'s transcript from the local lengths
     and write what arrives until it ends. Returns why it ended; calls
-    *connected()* once the stream is open."""
+    *connected()* once the stream is open. *limit* bounds the whole copy
+    (the session disk's size): passing it raises :class:`TooLarge`."""
     from tools.dashboard import remote_api
 
     lengths = await asyncio.to_thread(local_lengths, root)
+    held = sum(lengths.values())
     record, pieces = await remote_api.call(
         (remote_api.FLEET, host), "GET", f"/api/session/{name}/transcript",
         query=urlencode({"from": json.dumps(lengths, sort_keys=True)}),
@@ -154,7 +193,9 @@ async def follow_once(name: str, host: str, root: Path, connected=None) -> str:
     try:
         async for chunk, _end in pieces:
             for rec in _records(sse, chunk):
-                await asyncio.to_thread(write_record, root, rec)
+                room = None if limit is None else limit - held
+                held += await asyncio.to_thread(write_record, root, rec, harness=harness,
+                                                room=room)
     except Gap as exc:
         return f"gap: {exc}"
     except Malformed as exc:
@@ -249,13 +290,27 @@ class TranscriptReceiver:
                                exc_info=True)
 
         self._hosts[name] = host
+        from tools.dashboard.microvm_launch import SESSION_GIB
+
+        harness = ((await asyncio.to_thread(dashboard_db.get_session, name)) or {}).get(
+            "harness") or "claude"
+        # The copy can never be larger than the session disk the grant gave
+        # the VM (§11 P18).
+        limit = SESSION_GIB * 1024 ** 3
 
         async def attempt():
             opened = []
             try:
-                why = await follow_once(name, host, root, connected=lambda: opened.append(1))
+                why = await follow_once(name, host, root, connected=lambda: opened.append(1),
+                                        harness=harness, limit=limit)
             except asyncio.CancelledError:
                 raise
+            except TooLarge as exc:
+                logger.error("microvm transcript: %s: %s; the copy stops", name, exc)
+                await asyncio.to_thread(_fail_too_large, name, str(exc))
+                await self._finished(name, await asyncio.to_thread(
+                    dashboard_db.get_session, name) or {})
+                return DONE
             except Exception as exc:
                 why = f"lost: {getattr(exc, 'refusal', None) or type(exc).__name__}"
             row = await asyncio.to_thread(dashboard_db.get_session, name)
@@ -280,6 +335,16 @@ class TranscriptReceiver:
                 await self._finish(name, row)
             except Exception:
                 logger.warning("microvm transcript: %s end steps failed", name, exc_info=True)
+
+
+def _fail_too_large(name: str, detail: str) -> None:
+    """The card's typed failure for a copy that passed the session disk."""
+    from tools.dashboard.session_lifecycle_worker import STATE_AUTHORITY
+
+    STATE_AUTHORITY.transition(
+        name, "FAILED", cause="microvm-transcript",
+        reason=f"{TooLarge.code}: the transcript copy would pass the session disk ({detail})",
+        failed_phase="transcript", retryable=False)
 
 
 def _drained(why: str) -> bool:

@@ -157,12 +157,13 @@ def test_a_codex_or_grok_transcript_is_copied_where_its_reader_finds_it(
 
     files = {rel: body}
     if harness == "grok":
-        # Grok writes its index beside the transcript; the guest streams every
-        # file of the root, as a container's mount shows them all.
+        # Grok writes its index beside the transcript; Home's reader needs it
+        # (accepted by TRANSCRIPT_LAYOUTS, streamed by the guest).
         files[rel.rsplit("/", 1)[0] + "/summary.json"] = b'{"title":"t","model":"grok-4.6"}\n'
     guest = Guest(monkeypatch, files)
     for _ in range(20):
-        asyncio.run(mt.follow_once(VM, HOST, root))
+        # The follower names the session's harness, as _follow does from its row.
+        asyncio.run(mt.follow_once(VM, HOST, root, harness=harness))
         if _local(root) == files:
             break
     assert _local(root) == files
@@ -493,3 +494,76 @@ def test_the_end_steps_are_a_container_death_s_minus_the_death(monkeypatch, tmp_
     # The catch-up read the bytes past the appender's offset, to the end.
     assert appender.fed == [([b'{"n":2}', b'{"n":3,"last":true}'], transcript.stat().st_size)]
     assert VM not in m._graph_appenders and VM not in m._tail_states
+
+
+
+# ── what the guest may write (auto-2uxol.10, §11 P18) ──────────────────────
+
+
+def _rec(file, offset, data: bytes) -> dict:
+    return {"file": file, "offset": offset, "data_b64": base64.b64encode(data).decode()}
+
+
+@pytest.mark.parametrize("bad", [
+    ".session_meta.json", "-workspace-repo/.session_meta.json",
+    "-workspace-repo/0b1c-uuid/subagents/.session_meta.json",
+    "-workspace-repo/notes.txt", "top.jsonl", "-workspace-repo/memory/MEMORY.md",
+])
+def test_a_file_outside_the_harness_layout_is_never_written(root, bad):
+    assert mt.write_record(root, _rec(bad, 0, b'{"org":"other"}\n')) == 0
+    assert not any(p.is_file() for p in root.rglob("*"))
+
+
+def test_codex_and_grok_files_wait_for_their_own_bead(root):
+    assert mt.write_record(root, _rec(FILE, 0, b"x\n"), harness="codex") == 0
+
+
+def test_a_record_that_rewrites_held_bytes_is_refused(root):
+    assert mt.write_record(root, _rec(FILE, 0, b'{"n":1}\n')) == 8
+    with pytest.raises(mt.Malformed):
+        mt.write_record(root, _rec(FILE, 0, b'{"n":X}\n'))
+    assert (root / FILE).read_bytes() == b'{"n":1}\n'
+    assert mt.write_record(root, _rec(FILE, 8, b'{"n":2}\n')) == 8
+
+
+def test_a_copy_past_the_session_disk_stops(root):
+    with pytest.raises(mt.TooLarge):
+        mt.write_record(root, _rec(FILE, 0, b"x" * 10), room=9)
+    assert not (root / FILE).exists()
+
+
+@pytest.mark.asyncio
+async def test_a_stream_past_the_session_disk_fails_the_card_and_stops(db, root, monkeypatch):
+    from tools.dashboard import microvm_launch
+
+    guest = Guest(monkeypatch, {FILE: b"x" * 4096})
+    guest.live = True
+    monkeypatch.setattr(microvm_launch, "SESSION_GIB", 1 / (1024 ** 3) * 1000)  # 1000 bytes
+    finished = []
+
+    async def finish(name, row):
+        finished.append(name)
+
+    receiver = mt.TranscriptReceiver(root.parent.parent, finish=finish, poll_s=0.02)
+    receiver.start()
+    try:
+        assert await _until(lambda: dashboard_db.get_session(VM)["state"] == "FAILED")
+        detail = json.loads(dashboard_db.get_session(VM)["lifecycle_detail"])
+        assert detail["reason"].startswith("transcript-copy-too-large")
+        assert sum(p.stat().st_size for p in root.rglob("*") if p.is_file()) <= 1000
+        assert await _until(lambda: finished == [VM] and not receiver._tasks)
+    finally:
+        await receiver.stop()
+
+
+def test_the_run_directory_is_the_session_s_own_never_a_prefix_match(tmp_path):
+    from tools.dashboard.session_monitor import current_run_dir
+
+    runs = tmp_path / "agent-runs"
+    mine = runs / "auto-X-20261120-030000"
+    other = runs / "auto-X-58-20261120-040000"         # newer, and starts with auto-X-
+    for d in (mine, other):
+        d.mkdir(parents=True)
+    os.utime(other, (time.time() + 60, time.time() + 60))
+    assert current_run_dir(runs, "auto-X") == mine
+    assert current_run_dir(runs, "auto-X-58") == other

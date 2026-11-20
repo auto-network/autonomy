@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import os
 import hashlib
+import logging
 import re
 import subprocess
 from pathlib import Path
@@ -15,6 +16,8 @@ from pathlib import Path
 from .models import Source, Thought, Derivation, Entity, Edge, now_iso
 from .db import GraphDB, resolve_caller_db_path
 from tools.data_paths import DATA_ROOT, HOST_HOME_MOUNT
+
+logger = logging.getLogger(__name__)
 
 
 # ── Frontmatter Parser ───────────────────────────────────────
@@ -1061,13 +1064,55 @@ def _token_org_for_run(file_path: Path) -> str | None:
     return auth_db.org_for_session(name)
 
 
+#: What :func:`_microvm_org_for_run` answers for a transcript that is not a
+#: microvm session's (the resolution goes on).
+NOT_MICROVM = object()
+
+
+def _microvm_org_for_run(file_path: Path):
+    """For a transcript in a microvm session's
+    ``<data>/agent-runs/<session>-YYYYMMDD-HHMMSS/`` run dir: the org of
+    Home's own session record (its workspace's organization), or None when
+    the record names none -- and then the transcript is not ingested,
+    never filed by a meta file there, which the guest controls
+    (auto-2uxol.10, §11 P18). :data:`NOT_MICROVM` for any other file."""
+    try:
+        parts = file_path.relative_to(DATA_ROOT / "agent-runs").parts
+    except ValueError:
+        return NOT_MICROVM
+    if len(parts) < 2:
+        return NOT_MICROVM
+    match = re.fullmatch(r"(.+)-\d{8}-\d{6}", parts[0])
+    if match is None:
+        return NOT_MICROVM
+    from agents import workspace_settings
+    from tools.dashboard.dao import dashboard_db
+
+    name = match.group(1)
+    row = dashboard_db.get_session(name)
+    if not row or row.get("backend") != dashboard_db.BACKEND_MICROVM:
+        return NOT_MICROVM
+    try:
+        org = workspace_settings.get_workspace(row.get("project") or "").graph_project
+    except KeyError:
+        org = None
+    if not org:
+        logger.warning("ingest: microvm session %s has no organization on its record "
+                       "(workspace %r); its transcript is not ingested", name,
+                       row.get("project"))
+        return None
+    return org
+
+
 def session_target_org(file_path: Path | str, default: str | None = None) -> str | None:
     """Return the org slug a session file should land in, or ``None``.
 
     Resolution order:
 
     0. For a transcript in a launched session's run dir, the org its
-       session token was minted for (:func:`_token_org_for_run`).
+       session token was minted for (:func:`_token_org_for_run`); for a
+       microvm session's, which has no token, the org of Home's own
+       session record (:func:`_microvm_org_for_run`).
     1. ``.session_meta.json`` near *file_path* (container sessions) —
        returns ``org`` (canonical, auto-nuupw).
     2. Claude-Code host project dir lookup
@@ -1090,6 +1135,11 @@ def session_target_org(file_path: Path | str, default: str | None = None) -> str
     from_token = _token_org_for_run(file_path)
     if from_token:
         return from_token
+    from_record = _microvm_org_for_run(file_path)
+    if from_record is not NOT_MICROVM:
+        # A microvm session never falls through to a meta file: its
+        # record's org, or not ingested at all (None).
+        return from_record
     meta = _load_session_meta(file_path)
     from_meta = meta.get("org")
     if from_meta:

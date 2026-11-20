@@ -566,13 +566,23 @@ def _dind_volume_gc_pass() -> None:
         logger.exception("session_monitor: dind volume GC pass raised")
 
 
+#: A run directory's name: the session's name and the launch's UTC
+#: timestamp, ``<name>-YYYYMMDD-HHMMSS`` (every launch path names it so).
+_RUN_DIR_SUFFIX = r"-\d{8}-\d{6}"
+
+
 def current_run_dir(agent_runs: Path, tmux_name: str) -> Path | None:
-    """*tmux_name*'s current run directory: the newest ``<name>-*``
-    directory under *agent_runs* by modification time, or None. The one rule for it (startup
-    recovery here, the microvm transcript receiver)."""
+    """*tmux_name*'s current run directory: the newest
+    ``<name>-YYYYMMDD-HHMMSS`` directory under *agent_runs* by modification
+    time, or None. Only the session's own: ``auto-X`` never matches
+    ``auto-X-58``'s directory, which the ``<name>-*`` pattern did
+    (auto-2uxol.10). The one rule for it (startup recovery here, the
+    microvm launch and transcript receiver)."""
     if not agent_runs.exists():
         return None
-    run_dirs = sorted((p for p in agent_runs.glob(f"{tmux_name}-*") if p.is_dir()),
+    own = re.compile(re.escape(tmux_name) + _RUN_DIR_SUFFIX)
+    run_dirs = sorted((p for p in agent_runs.glob(f"{tmux_name}-*")
+                       if p.is_dir() and own.fullmatch(p.name)),
                       key=lambda p: p.stat().st_mtime, reverse=True)
     return run_dirs[0] if run_dirs else None
 

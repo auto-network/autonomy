@@ -85,10 +85,12 @@ def _run_dir(name: str):
     (C3): one per session, reused when a placement tries another host."""
     from tools.dashboard import server
 
+    from tools.dashboard.session_monitor import current_run_dir
+
     base = server.DATA_ROOT / "agent-runs"
-    existing = sorted(base.glob(f"{name}-*"))
-    if existing:
-        return existing[-1]
+    existing = current_run_dir(base, name)
+    if existing is not None:
+        return existing
     ts = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
     path = base / f"{name}-{ts}"
     path.mkdir(parents=True, exist_ok=True)
