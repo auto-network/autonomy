@@ -18,6 +18,7 @@ manifest is what lane 2's launch.json carries for the guest.
 from __future__ import annotations
 
 import hashlib
+import io
 import logging
 import subprocess
 import tarfile
@@ -28,6 +29,11 @@ logger = logging.getLogger(__name__)
 
 #: Where the bundles sit inside the launch tar.
 TAR_DIR = "repos"
+#: Where the platform's files land in the guest when no workspace repository
+#: claims it (the container's rule: session_launcher, the platform snapshot
+#: mounted read-only at /workspace/repo), and the marker naming its commit.
+PLATFORM_MOUNT = "/workspace/repo"
+PLATFORM_MARKER = ".platform-commit"
 BUNDLE_TIMEOUT_S = 600
 
 
@@ -95,4 +101,56 @@ def add_base_bundle(tar: tarfile.TarFile, project: str, *, session: str,
         logger.info("microvm launch %s: %s bundled at %s (%d bytes)",
                     session, name, entry["base_commit"][:12], entry["size"])
         repos.append(entry)
-    return {"repos": repos}
+    out = {"repos": repos}
+    if not any(r.mount == PLATFORM_MOUNT for r in workspace.repos):
+        platform = add_platform(tar, session=session)
+        if platform is not None:
+            out["platform"] = platform
+    return out
+
+
+def add_platform(tar: tarfile.TarFile, *, session: str) -> dict | None:
+    """The platform's files at /workspace/repo, read-only, as a container
+    session gets them (auto-lb9wv): the tip of the SAME read-only snapshot
+    the container launcher mounts there (session_launcher's
+    _ensure_platform_snapshot: the managed clone at its integration tip,
+    none of the live root's data/). Its files, not its history: a git
+    archive (11 MiB gzipped against a 173 MiB history pack, 2026-11-20).
+    Every member loses its write bits, so the guest's untar (at '/') leaves
+    them read-only; ``.platform-commit`` names the commit.
+
+    None, logged, when there is no snapshot: the session launches without
+    the platform, as a container does then (never the live root)."""
+    from agents.session_launcher import _ensure_platform_snapshot
+
+    snapshot = _ensure_platform_snapshot()
+    if snapshot is None:
+        logger.warning("microvm launch %s: no platform snapshot; launching without "
+                       "%s", session, PLATFORM_MOUNT)
+        return None
+    commit = _git(Path(snapshot), "rev-parse", "--verify", "HEAD^{commit}")
+    root = PLATFORM_MOUNT.lstrip("/")
+    with tempfile.TemporaryFile(prefix="microvm-platform-") as archive:
+        subprocess.run(["git", "-C", str(snapshot), "archive", "--format=tar", commit],
+                       stdout=archive, check=True, timeout=BUNDLE_TIMEOUT_S)
+        archive.seek(0)
+        files = 0
+        with tarfile.open(fileobj=archive, mode="r:") as source:
+            for member in source:
+                if member.isfile():
+                    data = source.extractfile(member)
+                elif member.isdir() or member.issym():
+                    data = None
+                else:
+                    continue
+                member.name = f"{root}/{member.name}"
+                member.mode &= ~0o222              # read-only, as the container's mount
+                tar.addfile(member, data)
+                files += member.isfile()
+    marker = (commit + "\n").encode()
+    info = tarfile.TarInfo(f"{root}/{PLATFORM_MARKER}")
+    info.size, info.mode = len(marker), 0o444
+    tar.addfile(info, io.BytesIO(marker))
+    logger.info("microvm launch %s: the platform at %s, %d files, at %s",
+                session, PLATFORM_MOUNT, files, commit[:12])
+    return {"mount": PLATFORM_MOUNT, "commit": commit, "files": files}

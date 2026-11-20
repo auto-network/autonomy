@@ -130,3 +130,52 @@ def test_an_unreadable_clone_is_a_bundle_error(workspace, monkeypatch, tmp_path)
     monkeypatch.setattr(workspace_manager, "ensure_managed_clone", lambda url, **kw: empty)
     with pytest.raises(microvm_launch_repo.RepoBundleError):
         _launch_tar()
+
+
+def test_a_workspace_without_the_platform_gets_it_read_only_and_one_with_it_gets_none(
+        workspace, clone, tmp_path, monkeypatch):
+    """auto-lb9wv (the demo, 2026-11-20 ~20:00Z: a widgets-ng VM had an
+    empty /workspace/repo, so graph and every platform CLI failed). A
+    container session gets the platform snapshot read-only at
+    /workspace/repo when no workspace repository claims it; a VM now gets
+    that snapshot's files there, read-only, with .platform-commit naming its
+    commit, and python3 -m tools.graph runs from them. autonomy-developer,
+    whose own repository is /workspace/repo, is unchanged: no archive."""
+    import os
+    import sys
+
+    from agents import session_launcher, workspace_settings
+
+    platform = Path(__file__).resolve().parents[3]          # this checkout, as the snapshot
+    tip = _git(platform, "rev-parse", "HEAD")
+    asked = []
+    monkeypatch.setattr(session_launcher, "_ensure_platform_snapshot",
+                        lambda: asked.append(1) or str(platform))
+
+    # autonomy-developer: its repository claims /workspace/repo.
+    manifest, buf = _launch_tar()
+    assert "platform" not in manifest and asked == []
+    assert not any(n.startswith("workspace/repo/") for n in tarfile.open(fileobj=buf).getnames())
+
+    # widgets-ng: its repositories sit elsewhere.
+    elsewhere = SimpleNamespace(repos=(SimpleNamespace(
+        url="git@github-autonomy:anchore/widgets.git", mount="/workspace/widgets",
+        writable=True),), graph_project="anchore")
+    monkeypatch.setattr(workspace_settings, "get_workspace", lambda wid, org=None: elsewhere)
+    manifest, buf = _launch_tar(project="widgets-ng")
+    assert manifest["platform"]["commit"] == tip and asked == [1]
+
+    root = tmp_path / "guest"                                  # the guest's untar at '/'
+    with tarfile.open(fileobj=buf) as tar:
+        tar.extractall(root, filter="tar", numeric_owner=True)
+    mounted = root / "workspace" / "repo"
+    assert (mounted / ".platform-commit").read_text().strip() == tip
+    assert not os.stat(mounted / "tools" / "graph" / "cli.py").st_mode & 0o222
+    done = subprocess.run([sys.executable, "-m", "tools.graph", "--help"], cwd=mounted,
+                          capture_output=True, text=True, timeout=120,
+                          env={**os.environ, "PYTHONPATH": str(mounted)})
+    assert done.returncode == 0, done.stderr[-1500:]
+    where = subprocess.run([sys.executable, "-c", "import tools.graph; print(tools.graph.__file__)"],
+                           cwd=mounted, capture_output=True, text=True, timeout=60,
+                           env={**os.environ, "PYTHONPATH": str(mounted)})
+    assert where.stdout.strip().startswith(str(mounted)), where.stdout
