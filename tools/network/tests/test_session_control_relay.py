@@ -288,6 +288,30 @@ def test_a_relay_that_did_not_negotiate_the_capability_is_refused_by_name():
                      "at": "local"}
 
 
+def test_the_personal_scope_names_a_down_tunnel_too_and_keeps_not_negotiated_for_an_up_one():
+    """bgab4's refusal is scope-independent (the caller's own tunnel being
+    down is the same fact on the personal tunnel): a down personal tunnel is
+    own-tunnel-down with its last disconnect; an up one whose ack lacked
+    session-control/1 keeps the not-negotiated refusal."""
+    def connector(up):
+        connected = asyncio.Event()
+        if up:
+            connected.set()
+        state = {"last_disconnect": {"error": "ConnectionError: hello rejected"}}
+        return type("C", (), {"session_streams": None, "connected": connected,
+                              "tunnel_state": state})()
+
+    down = asyncio.run(session_control.request(
+        connector(False), object(), machine_pub="bb" * 32, op="status", body={}))
+    assert (down["refusal"], down["at"]) == (session_control.TUNNEL_DOWN, "local"), down
+    assert down["detail"] == ("this node's session-control tunnel is down: "
+                              "ConnectionError: hello rejected")
+    up = asyncio.run(session_control.request(
+        connector(True), object(), machine_pub="bb" * 32, op="status", body={}))
+    assert (up["refusal"], up["detail"]) == (
+        session_control.NOT_NEGOTIATED, "the relay did not negotiate session-control/1")
+
+
 # ── the broker ──────────────────────────────────────────────────────────────
 
 
