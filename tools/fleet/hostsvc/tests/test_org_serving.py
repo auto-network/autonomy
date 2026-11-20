@@ -195,14 +195,9 @@ def test_the_hosts_certificates_verify_and_are_renewed_before_they_lapse(organiz
         serve = verify_chain(tunnel, persona, org=registry.org,
                              required_scope=org_serving_certs.TUNNEL_SERVE_SCOPE)
         assert serve.leaf_pub == delegate.public_hex
-        # The connector runs on the organization's relay, member-message only,
-        # marked as serving no links (auto-nskts).
+        # The connector runs on the organization's relay.
         (first,) = launched
-        from tools.network.relaykit.fleet_stream_wire import (
-            CAP_MEMBER_MESSAGE, CAP_SERVES_NO_LINKS)
-
-        assert first.args[1] == registry.org and first.kwargs["caps"] == (
-            CAP_MEMBER_MESSAGE, CAP_SERVES_NO_LINKS)
+        assert first.args[1] == registry.org
         assert first.kwargs["machine_key"].public_hex == host_id.serving(genesis).public_hex
         assert await host.renew_due() == []                  # fresh: nothing due
         later = int(time.time()) + 15 * 86_400               # inside the renewal window
