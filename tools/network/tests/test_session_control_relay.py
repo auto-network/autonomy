@@ -782,3 +782,32 @@ def test_a_request_no_dashboard_took_has_no_wait_or_run_time():
         assert untouched == {"wait_ms": None, "run_ms": None}
 
     asyncio.run(run())
+
+
+def test_a_relayed_session_call_is_not_cut_by_the_first_reply_bound():
+    """A session's call relayed from its VM (relayed_session in the api op)
+    waits as long as its route does, so a ?wait=55 long poll completes; any
+    other request keeps INBOUND_REPLY_TIMEOUT_S (auto-xnsqb ruling). The
+    bound is patched short; each reply starts after it."""
+    from tools.network.tests.dashboard_double import QueuedBroker
+
+    async def run(body):
+        broker = QueuedBroker(reply_timeout=0.2)
+
+        async def answer_late():
+            item = await broker.next(2.0)
+            await asyncio.sleep(0.5)
+            broker.reply(item["id"], {"v": 1, "ok": True, "result": {"status": 200}})
+
+        answering = asyncio.get_running_loop().create_task(answer_late())
+        reply = await broker.submit("api", body, peer_machine_pub="f3" * 32)
+        await answering
+        return reply
+
+    relayed = asyncio.run(run({"method": "GET", "path": "/api/approvals/a1",
+                               "query": "wait=55", "relayed_session": {"grant_id": "g-1"}}))
+    assert relayed.get("ok") is True and relayed["result"]["status"] == 200
+    plain = asyncio.run(run({"method": "GET", "path": "/api/approvals/a1",
+                             "query": "wait=55"}))
+    assert plain.get("ok") is False
+    assert plain["refusal"] == session_control.DASHBOARD_UNAVAILABLE

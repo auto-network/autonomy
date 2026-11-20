@@ -431,13 +431,19 @@ class InboundBroker:
         local stream) and ``run_ms`` (written until answered)."""
         if self._in_flight >= self._limit:
             return refusal(BUSY, "too many requests waiting for the dashboard")
+        # A session's call relayed from its VM (the host's relay puts
+        # ``relayed_session`` in the api op) waits as long as the route it
+        # calls does: a ?wait=55 long poll or a vault wait must work as it
+        # does from a container (design §3.3; auto-xnsqb ruling). Every other
+        # request keeps the first-reply bound.
+        relayed = op == "api" and isinstance(body, dict) and bool(body.get("relayed_session"))
         self._in_flight += 1
         try:
             return await (self._link or dashboard).call(capability or self.capability, {
                 "id": secrets.token_hex(16), "op": op, "body": body,
                 "peer_machine_pub": peer_machine_pub, "received_at": time.time(),
                 **proved,
-            }, self._reply_timeout, timing, request_body)
+            }, None if relayed else self._reply_timeout, timing, request_body)
         finally:
             self._in_flight -= 1
 
