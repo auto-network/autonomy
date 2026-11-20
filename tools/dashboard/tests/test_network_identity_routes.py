@@ -1476,6 +1476,9 @@ def test_persona_serve_cert_refused_until_membership_seeded(
     r = env.post("/api/network/serve-cert", json=body)
     assert r.status_code == 409
     assert "membership" in r.json()["error"]
+    # Typed, so the sign-on's step report groups every organization refused
+    # for this one cause into one notice (auto-2msul).
+    assert r.json()["refusal"] == "membership-seed-missing"
 
 
 def test_persona_serve_cert_stored_when_membership_ready(

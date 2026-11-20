@@ -305,3 +305,31 @@ test('the vault failure remains visible after navigation through the existing se
     else globalThis.sessionStorage = previous;
   }
 });
+
+// auto-2msul: the serve-cert handoff refused for one cause (no published seed
+// checkpoint) must reach the step report as that typed cause, not its text,
+// so two organizations refused for it group into one notice.
+test('a typed refusal is the failed step’s reason, and the report names it', async () => {
+  const store = new Map();
+  globalThis.sessionStorage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => store.set(k, String(v)),
+    removeItem: (k) => store.delete(k),
+  };
+  try {
+    const fetchImpl = fetchWhere([
+      ['/api/network/serve-cert', reply(409, { ok: false, refusal: 'membership-seed-missing',
+        error: 'the registry has no verified membership state for this org yet' })],
+    ]);
+    const report = await submitSignon(prepared([
+      { step: 'serve-cert', url: '/api/network/serve-cert', org: 'boatlore', body: {} },
+    ]), fetchImpl);
+    const failed = report.failed.find((f) => f.step === 'serve-cert');
+    assert.equal(failed.reason, 'membership-seed-missing');
+    const causes = JSON.parse(store.get('autonomy.unlock.step-causes'));
+    assert.deepEqual(causes['serve-cert@boatlore'],
+      { step: 'serve-cert', org: 'boatlore', reason: 'membership-seed-missing' });
+  } finally {
+    delete globalThis.sessionStorage;
+  }
+});

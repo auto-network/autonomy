@@ -2573,6 +2573,10 @@ def _delete_legacy_serving_key_files(org_uuid: str) -> None:
 #: replaces it well before it dies.
 logger = logging.getLogger(__name__)
 
+#: A serving credential refused because the registry holds no membership for
+#: the organization yet: its seed checkpoint was never published (auto-2msul).
+MEMBERSHIP_SEED_MISSING = "membership-seed-missing"
+
 #: The renewal window, and the rule that consumes it, live with
 #: serve_cert_state as link_serving_supervisor.serve_cert_requirement — one
 #: definition, so this route and the unlock plan cannot drift apart. (Imported
@@ -2653,7 +2657,9 @@ async def _post_serve_cert_v3(request: Request, body: dict) -> JSONResponse:
         except Exception:
             membership_ready = False
     if not membership_ready:
-        return JSONResponse({"ok": False, "error": (
+        # Typed, so the sign-on's step report groups every organization with
+        # this one cause into one notice (auto-2msul); the text is kept.
+        return JSONResponse({"ok": False, "refusal": MEMBERSHIP_SEED_MISSING, "error": (
             "the registry has no verified membership state for this org yet — "
             "a persona-signed serving credential cannot authenticate until the "
             "seed checkpoint is published (migration bead auto-tmers); the "

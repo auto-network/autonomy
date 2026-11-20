@@ -170,14 +170,22 @@ export async function submitSignon(prepared, fetchImpl = fetch) {
           method: 'POST', headers, body: JSON.stringify(post.body),
         });
         const body = await response.json();
-        if (!response.ok || body.ok === false) throw new Error(body.error || 'sign-in handoff failed');
+        if (!response.ok || body.ok === false) {
+          // A typed refusal is the step's reason: it names the cause the
+          // step report groups by (auto-2msul). The text stays the message.
+          const refused = new Error(body.error || 'sign-in handoff failed');
+          refused.refusal = typeof body.refusal === 'string' ? body.refusal : null;
+          throw refused;
+        }
         reportStepOutcome(post.step, { status: 'ran' }, { fetchImpl, org: post.org });
         if (post.step === 'serve-cert') report.repaired.push(post.org || 'personal');
         if (post.step === 'binding') report.bindings.push({ org: post.org || 'personal', action: 'renewed' });
         if (post.step === 'fleet') report.fleet_arming = { attempted: true, outcome: 'armed' };
       } catch (error) {
-        reportStepOutcome(post.step, { status: 'failed', reason: error.message }, { fetchImpl, org: post.org });
-        report.failed.push({ org: post.org || 'personal', step: post.step, error: error.message });
+        const reason = error.refusal || error.message;
+        reportStepOutcome(post.step, { status: 'failed', reason }, { fetchImpl, org: post.org });
+        report.failed.push({ org: post.org || 'personal', step: post.step, error: error.message,
+          ...(error.refusal ? { reason: error.refusal } : {}) });
         if (post.step === 'fleet') {
           report.fleet_arming = { attempted: true, outcome: 'mint-failed', error: error.message };
         }

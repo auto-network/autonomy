@@ -32,6 +32,36 @@
 //: literally (it loads as a classic script and cannot import) — keep the two
 //: in step if it ever changes.
 export const STEP_FAILURES_STORAGE_KEY = 'autonomy.unlock.step-failures';
+//: sessionStorage key holding {entry: {step, org, reason}}: the same entries,
+//: structured, which groupStepFailures reads to report one notice per CAUSE
+//: (auto-2msul). Kept beside the message map so the shell's current
+//: one-line-per-entry rendering is unchanged until it reads the grouping.
+export const STEP_CAUSES_STORAGE_KEY = 'autonomy.unlock.step-causes';
+
+//: One notice per cause (auto-2msul; operator, 2026-11-20: one common error
+//: across organizations must be reported once, properly). Keyed by the typed
+//: reason a step reports. Copy approved by the coordinator; the shape is the
+//: profile mock's (auto-334wu rev 27): the line renders
+//: "title: org, org — effects" (effectsOne for a single organization).
+export const CAUSES = {
+  'membership-seed-missing': {
+    severity: 'error',
+    title: 'No published membership (seed checkpoint)',
+    effects: 'serving certificates can’t renew; links stop when they expire.',
+    effectsOne: 'serving certificate can’t renew; links stop when it expires.',
+    remedy: 'Publish the seed as founder, or Forget the organization.',
+    tag: 'serve-cert/membership-seed-missing',
+    remedies: ['publish-seed', 'forget'],
+  },
+  'registry-checkpoint-behind': {
+    severity: 'error',
+    title: 'Organization link down',
+    effects: 'the relay refused this node’s membership proof (registry checkpoint behind).',
+    remedy: 'Sign on to publish the checkpoint.',
+    tag: 'tunnel/registry-checkpoint-behind',
+    remedies: ['sign-on'],
+  },
+};
 
 //: What each step was trying to do, in the operator's terms.
 const STEP_LABELS = {
@@ -115,6 +145,58 @@ function loadFailures(storage) {
   }
 }
 
+function loadCauses(storage) {
+  try {
+    const raw = storage.getItem(STEP_CAUSES_STORAGE_KEY);
+    const parsed = raw ? JSON.parse(raw) : null;
+    return (parsed && typeof parsed === 'object') ? parsed : {};
+  } catch (e) {
+    return {};
+  }
+}
+
+function saveCauses(storage, causes) {
+  if (Object.keys(causes).length) {
+    storage.setItem(STEP_CAUSES_STORAGE_KEY, JSON.stringify(causes));
+  } else {
+    storage.removeItem(STEP_CAUSES_STORAGE_KEY);
+  }
+}
+
+/**
+ * The stored step failures as notices, one per CAUSE (auto-2msul): every
+ * entry whose reason is a known cause (CAUSES) joins that cause's one
+ * notice, which lists each organization once. An entry with an unknown
+ * reason stays its own notice, as today: `{cause: null, step, org, reason}`.
+ *
+ * @param {object} causes {entry: {step, org, reason}} (STEP_CAUSES_STORAGE_KEY)
+ * @returns {Array} notices, known causes first, in a stable order.
+ */
+export function groupStepFailures(causes) {
+  const known = new Map();
+  const unknown = [];
+  for (const entry of Object.keys(causes || {}).sort()) {
+    const item = causes[entry];
+    if (!item || typeof item !== 'object') continue;
+    const cause = CAUSES[item.reason];
+    if (!cause) {
+      unknown.push({ cause: null, step: item.step, org: item.org || null, reason: item.reason });
+      continue;
+    }
+    let notice = known.get(item.reason);
+    if (!notice) {
+      const { remedies, ...copy } = cause;
+      notice = { cause: item.reason, ...copy, orgs: [] };
+      known.set(item.reason, notice);
+    }
+    const slug = item.org || 'personal';
+    if (!notice.orgs.some(org => org.slug === slug)) {
+      notice.orgs.push({ slug, name: slug, remedies: [...cause.remedies] });
+    }
+  }
+  return [...known.values(), ...unknown];
+}
+
 function saveFailures(storage, failures) {
   if (Object.keys(failures).length) {
     storage.setItem(STEP_FAILURES_STORAGE_KEY, JSON.stringify(failures));
@@ -166,6 +248,11 @@ export function reportStepOutcome(step, result, options = {}) {
           delete failures[entry];
           saveFailures(storage, failures);
         }
+        const causes = loadCauses(storage);
+        if (entry in causes) {
+          delete causes[entry];
+          saveCauses(storage, causes);
+        }
       }
       return verdict;
     }
@@ -178,6 +265,9 @@ export function reportStepOutcome(step, result, options = {}) {
       const failures = loadFailures(storage);
       failures[entry] = message;
       saveFailures(storage, failures);
+      const causes = loadCauses(storage);
+      causes[entry] = { step, org: org || null, reason: String(reason) };
+      saveCauses(storage, causes);
     }
     Promise.resolve(fetchImpl('/api/identity/ceremony-error', {
       method: 'POST',

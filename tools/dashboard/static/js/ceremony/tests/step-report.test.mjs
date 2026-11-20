@@ -10,8 +10,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
+  CAUSES,
+  STEP_CAUSES_STORAGE_KEY,
   STEP_FAILURES_STORAGE_KEY,
   classifyStepResult,
+  groupStepFailures,
   describeStepFailure,
   reportStepOutcome,
   stepEntryKey,
@@ -146,4 +149,54 @@ test('reporting never throws into the ceremony', () => {
 test('stepEntryKey distinguishes per-org steps from global ones', () => {
   assert.equal(stepEntryKey('vault-wake'), 'vault-wake');
   assert.equal(stepEntryKey('checkpoint', 'autonomy'), 'checkpoint@autonomy');
+});
+
+
+// auto-2msul (operator, 2026-11-20): two defunct organizations each failed
+// serve-cert for one cause (no published seed checkpoint), and the profile
+// stacked a line per step per organization. "One common error ... should be
+// reported once, properly." The failures are kept structured beside the
+// messages, and grouped by the cause their typed reason names.
+function causes(storage) {
+  const raw = storage.getItem(STEP_CAUSES_STORAGE_KEY);
+  return raw ? JSON.parse(raw) : {};
+}
+
+test('two organizations failing for one cause are one notice naming both', () => {
+  withStubbedShell(({ storage, fetchImpl }) => {
+    for (const org of ['boatlore', 'acme-peer']) {
+      reportStepOutcome('serve-cert', { status: 'failed', reason: 'membership-seed-missing' },
+        { fetchImpl, org });
+    }
+    const notices = groupStepFailures(causes(storage));
+    assert.equal(notices.length, 1);
+    const [notice] = notices;
+    assert.equal(notice.cause, 'membership-seed-missing');
+    assert.equal(notice.title, CAUSES['membership-seed-missing'].title);
+    assert.equal(notice.tag, 'serve-cert/membership-seed-missing');
+    assert.deepEqual(notice.orgs.map(org => org.slug).sort(), ['acme-peer', 'boatlore']);
+    assert.deepEqual(notice.orgs[0].remedies, ['publish-seed', 'forget']);
+    // The shell's current one-line-per-entry map is unchanged meanwhile.
+    assert.deepEqual(Object.keys(stored(storage)).sort(),
+      ['serve-cert@acme-peer', 'serve-cert@boatlore']);
+  });
+});
+
+test('different causes are separate notices; an unknown reason stays its own; a success clears its entry', () => {
+  withStubbedShell(({ storage, fetchImpl }) => {
+    reportStepOutcome('serve-cert', { status: 'failed', reason: 'membership-seed-missing' },
+      { fetchImpl, org: 'boatlore' });
+    reportStepOutcome('tunnel', { status: 'failed', reason: 'registry-checkpoint-behind' },
+      { fetchImpl, org: 'autonomy' });
+    reportStepOutcome('checkpoint', { status: 'failed', reason: 'heads-409' },
+      { fetchImpl, org: 'anchore' });
+    let notices = groupStepFailures(causes(storage));
+    assert.deepEqual(notices.map(n => n.cause),
+      ['membership-seed-missing', 'registry-checkpoint-behind', null]);
+    assert.deepEqual(notices[2], { cause: null, step: 'checkpoint', org: 'anchore', reason: 'heads-409' });
+
+    reportStepOutcome('serve-cert', { status: 'ran' }, { fetchImpl, org: 'boatlore' });
+    notices = groupStepFailures(causes(storage));
+    assert.deepEqual(notices.map(n => n.cause), ['registry-checkpoint-behind', null]);
+  });
 });
