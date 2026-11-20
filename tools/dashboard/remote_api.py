@@ -30,6 +30,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import json
+import math
 import re
 import logging
 import time
@@ -344,11 +345,79 @@ async def call(target: tuple[str, object], method: str, path: str, *, query: str
         payload["acting_org"] = acting_org
     if body == b"":
         body = None
-    if kind == FLEET:
-        return await session_control_client.request_streamed(
-            where, "api", payload, timeout=timeout, request_body=body)
-    return await member_message_client.request_streamed(
-        where, "api", payload, timeout=timeout, request_body=body)
+    send = (session_control_client.request_streamed if kind == FLEET
+            else member_message_client.request_streamed)
+    if body is None or isinstance(body, (bytes, bytearray, memoryview)):
+        return await send(where, "api", payload, timeout=timeout, request_body=body)
+    # A body that streams in (a launch bundle): the far side cannot answer
+    # before it has it, so *timeout* is not a bound on the whole call
+    # (auto-cmenl). The layers below wait without one, and this call
+    # enforces: *timeout* until the body is first pulled and again after its
+    # last piece, and BODY_STALL_S for each piece while it is being pulled.
+    progress = _BodyProgress(body)
+    task = asyncio.ensure_future(send(where, "api", payload, timeout=math.inf,
+                                      request_body=progress.chunks()))
+    return await progress.reply(task, timeout)
+
+
+class _BodyProgress:
+    """A streamed request body as the call sends it, and the call's
+    deadlines read from its progress (auto-cmenl)."""
+
+    def __init__(self, body):
+        self._body = body
+        self.began = time.monotonic()
+        self.last: float | None = None      # when a piece was last pulled
+        self.done_at: float | None = None   # when the body ended
+        self.sent = 0
+        self._changed = asyncio.Event()
+
+    async def chunks(self):
+        async for piece in self._body:
+            self.last = time.monotonic()
+            self.sent += len(piece)
+            self._changed.set()
+            yield piece
+        self.done_at = time.monotonic()
+        self._changed.set()
+
+    async def reply(self, task, timeout: float):
+        from tools.dashboard import session_control_client as scc
+        from tools.network.relaykit.message_session import REPLY_TIMEOUT
+
+        try:
+            while not task.done():
+                now = time.monotonic()
+                if self.last is not None and self.done_at is None:
+                    left = BODY_STALL_S - (now - self.last)
+                    if left <= 0:
+                        task.cancel()
+                        return scc.refusal(
+                            BODY_STALLED,
+                            f"the request body stopped: no piece taken for {BODY_STALL_S:.0f}s "
+                            f"({self.sent} bytes sent in {now - self.began:.1f}s)",
+                            at="local"), None
+                else:
+                    anchor = self.done_at if self.done_at is not None else self.began
+                    left = timeout - (now - anchor)
+                    if left <= 0:
+                        task.cancel()
+                        return scc.refusal(
+                            REPLY_TIMEOUT,
+                            f"no reply within {timeout:.0f}s "
+                            + ("of the body's end" if self.done_at is not None
+                               else "before the body was taken"), at="local"), None
+                self._changed.clear()
+                changed = asyncio.ensure_future(self._changed.wait())
+                try:
+                    await asyncio.wait({task, changed}, timeout=left,
+                                       return_when=asyncio.FIRST_COMPLETED)
+                finally:
+                    changed.cancel()
+            return task.result()
+        except asyncio.CancelledError:
+            task.cancel()
+            raise
 
 
 async def call_json(target: tuple[str, object], method: str, path: str,

@@ -5,6 +5,7 @@ and session rules before the handler runs."""
 from __future__ import annotations
 
 import asyncio
+import time
 import json
 
 from starlette.applications import Starlette
@@ -488,3 +489,46 @@ def test_an_upload_that_keeps_arriving_is_served_and_one_that_stops_is_refused_a
     reply = _dispatch("POST", "/api/sink", MEMBER, body=_paced(4, 0.01, stall_at=2, stall=0.31))
     assert reply["refusal"] == remote_api.BODY_STALLED, reply
     assert f"{2 * PIECE} bytes received" in reply["detail"]
+
+
+def test_a_call_whose_body_keeps_being_taken_waits_and_one_whose_body_stops_is_refused(
+        monkeypatch):
+    """auto-cmenl, Home's side: call() waited a flat DISPATCH_TIMEOUT_S + 5
+    (35 s) for the reply, counting the pair open and the whole upload. Now,
+    for a streamed body, it waits while the body keeps being taken and from
+    its end; one whose body stops being taken for BODY_STALL_S is refused
+    remote-body-stalled at local. Scaled 1:100, as the host-side test."""
+    from tools.dashboard import member_message_client
+
+    monkeypatch.setattr(remote_api, "DISPATCH_TIMEOUT_S", 0.3)
+    monkeypatch.setattr(remote_api, "BODY_STALL_S", 0.3)
+    paces = {"gap": 0.05, "stall_at": None}
+
+    async def far_side(target, op, payload, *, timeout, request_body=None):
+        # The far route takes the body at its own pace, then answers; the
+        # layer's own wait is *timeout* from the request, as reply.next is.
+        began, size, n = time.monotonic(), 0, 0
+        async for piece in request_body:
+            size += len(piece)
+            n += 1
+            await asyncio.sleep(0.31 if n == paces["stall_at"] else paces["gap"])
+        if time.monotonic() - began > timeout:
+            return {"v": 1, "ok": False, "refusal": "reply-timeout", "at": "local"}, None
+        return {"v": 1, "ok": True, "result": {"status": 200, "size": size}}, None
+
+    monkeypatch.setattr(member_message_client, "request_streamed", far_side)
+
+    async def body():
+        for _ in range(7):
+            yield b"x" * PIECE
+
+    target = (remote_api.ORG, {"org": "o", "persona_pub": "p", "machine_pub": "m"})
+    record, _rest = asyncio.run(remote_api.call(target, "POST", "/api/x", body=body(),
+                                                timeout=0.3))
+    assert record["ok"] and record["result"]["size"] == 7 * PIECE, record     # over 0.35 s
+
+    paces.update(gap=0.01, stall_at=2)
+    record, rest = asyncio.run(remote_api.call(target, "POST", "/api/x", body=body(),
+                                               timeout=0.3))
+    assert (record["refusal"], record["at"], rest) == (remote_api.BODY_STALLED, "local", None)
+    assert f"{2 * PIECE} bytes sent" in record["detail"]
