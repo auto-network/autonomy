@@ -22,21 +22,19 @@
  *                              is the one an operator actually sees without
  *                              opening DevTools.
  *
- * Storage holds a JSON object keyed by step (and org, when the step is
- * per-org) so several failures coexist and each clears on its own next
- * success. Reporting is best-effort throughout: diagnostics must never be
+ * Storage holds a JSON object of {step, org, reason, message}, keyed by
+ * step (and org, when the step is per-org), so several failures coexist and
+ * each clears on its own next success. Reporting is best-effort throughout: diagnostics must never be
  * the reason a ceremony fails.
  */
 
-//: sessionStorage key holding {entry: message}. The shell reads this string
-//: literally (it loads as a classic script and cannot import) — keep the two
-//: in step if it ever changes.
+//: sessionStorage key holding {entry: {step, org, reason, message}}: one
+//: entry per failed step (and org), each cleared by that step's next
+//: success. groupStepFailures reads it to report one notice per CAUSE
+//: (auto-2msul). A value stored before auto-2msul is the message string
+//: alone; it stays readable. The shell reads this key literally (it loads as
+//: a classic script and cannot import) — keep the two in step if it changes.
 export const STEP_FAILURES_STORAGE_KEY = 'autonomy.unlock.step-failures';
-//: sessionStorage key holding {entry: {step, org, reason}}: the same entries,
-//: structured, which groupStepFailures reads to report one notice per CAUSE
-//: (auto-2msul). Kept beside the message map so the shell's current
-//: one-line-per-entry rendering is unchanged until it reads the grouping.
-export const STEP_CAUSES_STORAGE_KEY = 'autonomy.unlock.step-causes';
 
 //: One notice per cause (auto-2msul; operator, 2026-11-20: one common error
 //: across organizations must be reported once, properly). Keyed by the typed
@@ -145,42 +143,50 @@ function loadFailures(storage) {
   }
 }
 
-function loadCauses(storage) {
-  try {
-    const raw = storage.getItem(STEP_CAUSES_STORAGE_KEY);
-    const parsed = raw ? JSON.parse(raw) : null;
-    return (parsed && typeof parsed === 'object') ? parsed : {};
-  } catch (e) {
-    return {};
-  }
-}
+//: The `[step/reason]` tag every message ends with (describeStepFailure).
+const MESSAGE_TAG = /\[([^/\]]+)\/([^\]]+)\]\s*$/;
 
-function saveCauses(storage, causes) {
-  if (Object.keys(causes).length) {
-    storage.setItem(STEP_CAUSES_STORAGE_KEY, JSON.stringify(causes));
-  } else {
-    storage.removeItem(STEP_CAUSES_STORAGE_KEY);
+/**
+ * One stored value as {step, org, reason, message}. A legacy value is the
+ * message string alone: its step and reason come from the message's
+ * `[step/reason]` tag and its org from the entry key (`step@org`).
+ */
+function storedFailure(entry, value) {
+  if (value && typeof value === 'object') {
+    return { step: value.step, org: value.org || null, reason: value.reason,
+      message: value.message };
   }
+  if (typeof value !== 'string' || !value) return null;
+  const at = entry.indexOf('@');
+  const tag = MESSAGE_TAG.exec(value);
+  return {
+    step: tag ? tag[1] : (at < 0 ? entry : entry.slice(0, at)),
+    org: at < 0 ? null : entry.slice(at + 1),
+    reason: tag ? tag[2] : null,
+    message: value,
+  };
 }
 
 /**
  * The stored step failures as notices, one per CAUSE (auto-2msul): every
  * entry whose reason is a known cause (CAUSES) joins that cause's one
  * notice, which lists each organization once. An entry with an unknown
- * reason stays its own notice, as today: `{cause: null, step, org, reason}`.
+ * reason stays its own notice, as today:
+ * `{cause: null, step, org, reason, message}`.
  *
- * @param {object} causes {entry: {step, org, reason}} (STEP_CAUSES_STORAGE_KEY)
+ * @param {object} failures the STEP_FAILURES_STORAGE_KEY map, structured or
+ *   legacy string values.
  * @returns {Array} notices, known causes first, in a stable order.
  */
-export function groupStepFailures(causes) {
+export function groupStepFailures(failures) {
   const known = new Map();
   const unknown = [];
-  for (const entry of Object.keys(causes || {}).sort()) {
-    const item = causes[entry];
-    if (!item || typeof item !== 'object') continue;
+  for (const entry of Object.keys(failures || {}).sort()) {
+    const item = storedFailure(entry, failures[entry]);
+    if (!item) continue;
     const cause = CAUSES[item.reason];
     if (!cause) {
-      unknown.push({ cause: null, step: item.step, org: item.org || null, reason: item.reason });
+      unknown.push({ cause: null, ...item });
       continue;
     }
     let notice = known.get(item.reason);
@@ -248,11 +254,6 @@ export function reportStepOutcome(step, result, options = {}) {
           delete failures[entry];
           saveFailures(storage, failures);
         }
-        const causes = loadCauses(storage);
-        if (entry in causes) {
-          delete causes[entry];
-          saveCauses(storage, causes);
-        }
       }
       return verdict;
     }
@@ -263,11 +264,8 @@ export function reportStepOutcome(step, result, options = {}) {
     }
     if (storage) {
       const failures = loadFailures(storage);
-      failures[entry] = message;
+      failures[entry] = { step, org: org || null, reason: String(reason), message };
       saveFailures(storage, failures);
-      const causes = loadCauses(storage);
-      causes[entry] = { step, org: org || null, reason: String(reason) };
-      saveCauses(storage, causes);
     }
     Promise.resolve(fetchImpl('/api/identity/ceremony-error', {
       method: 'POST',

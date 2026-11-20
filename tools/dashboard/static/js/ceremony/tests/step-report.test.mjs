@@ -11,7 +11,6 @@ import test from 'node:test';
 
 import {
   CAUSES,
-  STEP_CAUSES_STORAGE_KEY,
   STEP_FAILURES_STORAGE_KEY,
   classifyStepResult,
   groupStepFailures,
@@ -155,12 +154,25 @@ test('stepEntryKey distinguishes per-org steps from global ones', () => {
 // auto-2msul (operator, 2026-11-20): two defunct organizations each failed
 // serve-cert for one cause (no published seed checkpoint), and the profile
 // stacked a line per step per organization. "One common error ... should be
-// reported once, properly." The failures are kept structured beside the
-// messages, and grouped by the cause their typed reason names.
-function causes(storage) {
-  const raw = storage.getItem(STEP_CAUSES_STORAGE_KEY);
-  return raw ? JSON.parse(raw) : {};
-}
+// reported once, properly." Each failure is stored once, structured, and
+// grouped by the cause its typed reason names.
+
+test('a failure is one structured entry in the one store', () => {
+  withStubbedShell(({ storage, fetchImpl }) => {
+    const writes = [];
+    const setItem = storage.setItem;
+    storage.setItem = (k, v) => { writes.push(k); setItem(k, v); };
+    reportStepOutcome('serve-cert', { status: 'failed', reason: 'membership-seed-missing' },
+      { fetchImpl, org: 'boatlore' });
+    assert.deepEqual(writes, [STEP_FAILURES_STORAGE_KEY]);
+    assert.deepEqual(stored(storage)['serve-cert@boatlore'], {
+      step: 'serve-cert', org: 'boatlore', reason: 'membership-seed-missing',
+      message: describeStepFailure('serve-cert', 'membership-seed-missing', 'boatlore'),
+    });
+    reportStepOutcome('serve-cert', { status: 'ran' }, { fetchImpl, org: 'boatlore' });
+    assert.equal(storage.getItem(STEP_FAILURES_STORAGE_KEY), null);
+  });
+});
 
 test('two organizations failing for one cause are one notice naming both', () => {
   withStubbedShell(({ storage, fetchImpl }) => {
@@ -168,7 +180,7 @@ test('two organizations failing for one cause are one notice naming both', () =>
       reportStepOutcome('serve-cert', { status: 'failed', reason: 'membership-seed-missing' },
         { fetchImpl, org });
     }
-    const notices = groupStepFailures(causes(storage));
+    const notices = groupStepFailures(stored(storage));
     assert.equal(notices.length, 1);
     const [notice] = notices;
     assert.equal(notice.cause, 'membership-seed-missing');
@@ -176,9 +188,6 @@ test('two organizations failing for one cause are one notice naming both', () =>
     assert.equal(notice.tag, 'serve-cert/membership-seed-missing');
     assert.deepEqual(notice.orgs.map(org => org.slug).sort(), ['acme-peer', 'boatlore']);
     assert.deepEqual(notice.orgs[0].remedies, ['publish-seed', 'forget']);
-    // The shell's current one-line-per-entry map is unchanged meanwhile.
-    assert.deepEqual(Object.keys(stored(storage)).sort(),
-      ['serve-cert@acme-peer', 'serve-cert@boatlore']);
   });
 });
 
@@ -190,13 +199,32 @@ test('different causes are separate notices; an unknown reason stays its own; a 
       { fetchImpl, org: 'autonomy' });
     reportStepOutcome('checkpoint', { status: 'failed', reason: 'heads-409' },
       { fetchImpl, org: 'anchore' });
-    let notices = groupStepFailures(causes(storage));
+    let notices = groupStepFailures(stored(storage));
     assert.deepEqual(notices.map(n => n.cause),
       ['membership-seed-missing', 'registry-checkpoint-behind', null]);
-    assert.deepEqual(notices[2], { cause: null, step: 'checkpoint', org: 'anchore', reason: 'heads-409' });
+    assert.deepEqual(notices[2], { cause: null, step: 'checkpoint', org: 'anchore',
+      reason: 'heads-409', message: describeStepFailure('checkpoint', 'heads-409', 'anchore') });
 
     reportStepOutcome('serve-cert', { status: 'ran' }, { fetchImpl, org: 'boatlore' });
-    notices = groupStepFailures(causes(storage));
+    notices = groupStepFailures(stored(storage));
     assert.deepEqual(notices.map(n => n.cause), ['registry-checkpoint-behind', null]);
   });
+});
+
+test('a legacy message string groups by its [step/reason] tag', () => {
+  // Stored before auto-2msul: the sentence alone, under step@org.
+  const legacy = {
+    'serve-cert@boatlore': describeStepFailure('serve-cert', 'membership-seed-missing', 'boatlore'),
+    'checkpoint@anchore': describeStepFailure('checkpoint', 'heads-409', 'anchore'),
+    'vault-wake': describeStepFailure('vault-wake', 'vault-keys-503'),
+  };
+  const structured = { 'serve-cert@acme-peer': { step: 'serve-cert',
+    org: 'acme-peer', reason: 'membership-seed-missing', message: 'm' } };
+  const notices = groupStepFailures({ ...legacy, ...structured });
+  assert.deepEqual(notices.map(n => n.cause), ['membership-seed-missing', null, null]);
+  assert.deepEqual(notices[0].orgs.map(org => org.slug), ['acme-peer', 'boatlore']);
+  assert.deepEqual(notices[1], { cause: null, step: 'checkpoint', org: 'anchore',
+    reason: 'heads-409', message: legacy['checkpoint@anchore'] });
+  assert.deepEqual(notices[2], { cause: null, step: 'vault-wake', org: null,
+    reason: 'vault-keys-503', message: legacy['vault-wake'] });
 });

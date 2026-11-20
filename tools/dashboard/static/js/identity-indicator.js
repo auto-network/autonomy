@@ -916,16 +916,10 @@
       // This file loads as a classic script and cannot import, so the key is
       // literal — keep it in step with STEP_FAILURES_STORAGE_KEY.
       try {
-        var rawFailures = sessionStorage.getItem('autonomy.unlock.step-failures');
-        var failures = rawFailures ? JSON.parse(rawFailures) : null;
-        if (failures && typeof failures === 'object') {
-          Object.keys(failures).sort().forEach(function (entry) {
-            var message = failures[entry];
-            if (typeof message === 'string' && message) {
-              panel.appendChild(el('div', 'identity-panel-error', message));
-            }
+        stepFailureMessages(sessionStorage.getItem('autonomy.unlock.step-failures'))
+          .forEach(function (message) {
+            panel.appendChild(el('div', 'identity-panel-error', message));
           });
-        }
       } catch (e) { /* storage unavailable or unparseable — render nothing */ }
     }
 
@@ -1209,6 +1203,20 @@
     });
   }
 
+  // The stored step failures' messages, one per entry in key order. A value
+  // is {step, org, reason, message} (ceremony/step-report.js, auto-2msul) or,
+  // stored before it, the message string alone.
+  function stepFailureMessages(raw) {
+    var failures = raw ? JSON.parse(raw) : null;
+    if (!failures || typeof failures !== 'object') return [];
+    return Object.keys(failures).sort().map(function (entry) {
+      var value = failures[entry];
+      return (value && typeof value === 'object') ? value.message : value;
+    }).filter(function (message) {
+      return typeof message === 'string' && message;
+    });
+  }
+
   if (root && root.document) {
     if (root.document.readyState === 'loading') {
       root.document.addEventListener('DOMContentLoaded', init);
@@ -1227,6 +1235,7 @@
     methodLabel: methodLabel,
     statusLabel: statusLabel,
     identityMenuPlugins: identityMenuPlugins,
+    stepFailureMessages: stepFailureMessages,
     _state: function () {
       return { status: status, error: loadError, panelOpen: panelOpen, lockBusy: lockBusy };
     },

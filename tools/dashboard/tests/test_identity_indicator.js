@@ -87,3 +87,22 @@ describe('identity indicator state matrix', () => {
     ]);
   });
 });
+
+// auto-2msul: a step failure is stored as {step, org, reason, message}; one
+// stored before it is the message string. The panel renders each message,
+// one line per entry, whichever shape it was stored in.
+describe('identity panel step failures', () => {
+  it('renders the message of a structured entry and of a legacy string', () => {
+    const raw = JSON.stringify({
+      'serve-cert@boatlore': { step: 'serve-cert', org: 'boatlore',
+        reason: 'membership-seed-missing', message: 'Structured line. [serve-cert/membership-seed-missing]' },
+      'checkpoint@anchore': 'Legacy line. [checkpoint/heads-409]',
+      'vault-wake': { step: 'vault-wake', org: null, reason: 'x' },
+    });
+    assert.deepEqual(indicator.stepFailureMessages(raw), [
+      'Legacy line. [checkpoint/heads-409]',
+      'Structured line. [serve-cert/membership-seed-missing]',
+    ]);
+    assert.deepEqual(indicator.stepFailureMessages(null), []);
+  });
+});

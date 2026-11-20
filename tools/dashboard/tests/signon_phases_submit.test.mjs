@@ -296,7 +296,7 @@ test('the vault failure remains visible after navigation through the existing se
     ]);
     await submitSignon(prepared([]), fetchImpl);
     const failures = JSON.parse(values.get('autonomy.unlock.step-failures'));
-    assert.match(failures['vault-wake'], /vault handoff refused/);
+    assert.match(failures['vault-wake'].message, /vault handoff refused/);
     await submitSignon(prepared([]), fetchWhere([]));
     assert.equal(values.has('autonomy.unlock.step-failures'), false,
       'only a successful later handoff clears the failure');
@@ -326,9 +326,10 @@ test('a typed refusal is the failed step’s reason, and the report names it', a
     ]), fetchImpl);
     const failed = report.failed.find((f) => f.step === 'serve-cert');
     assert.equal(failed.reason, 'membership-seed-missing');
-    const causes = JSON.parse(store.get('autonomy.unlock.step-causes'));
-    assert.deepEqual(causes['serve-cert@boatlore'],
-      { step: 'serve-cert', org: 'boatlore', reason: 'membership-seed-missing' });
+    const failures = JSON.parse(store.get('autonomy.unlock.step-failures'));
+    const { message, ...entry } = failures['serve-cert@boatlore'];
+    assert.deepEqual(entry, { step: 'serve-cert', org: 'boatlore', reason: 'membership-seed-missing' });
+    assert.match(message, /\[serve-cert\/membership-seed-missing\]$/);
   } finally {
     delete globalThis.sessionStorage;
   }
