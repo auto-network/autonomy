@@ -68,11 +68,32 @@ def _refusal_entry(target: dict, data, record) -> dict:
              "refusal": data.get("refusal") or record.get("refusal") or "refused",
              "check": data.get("check"),
              "detail": data.get("error") or data.get("detail") or record.get("detail")}
-    measured = {k: v for k, v in data.items()
-                if k not in ("refusal", "check", "error", "detail", "at")}
-    if measured:
-        entry["measured"] = measured
+    # Contract H: the host's capacity refusal carries ``measured`` itself.
+    if isinstance(data.get("measured"), dict):
+        entry["measured"] = data["measured"]
     return entry
+
+
+def _lost(status, record) -> bool:
+    """The create's reply was lost twice (launch_on_host asked once more
+    with the same operation id): not a refusal, the host may have started
+    the VM (L9)."""
+    from tools.dashboard.microvm_launch import LOST_REPLY
+
+    return status is None and record.get("refusal") in LOST_REPLY
+
+
+def _refused_reason(size: dict, refusals: list[dict]) -> tuple[str, str]:
+    """``(refusal code, card reason)`` when no host took the launch. "No host
+    has room" only when every host said ``host-at-capacity``; otherwise each
+    host's own refusal reaches the card (§7, register P7), and the code is
+    the first that was not about room."""
+    if all(r["refusal"] == "host-at-capacity" for r in refusals):
+        return NO_HOST_HAS_ROOM, f"no Firecracker host has room for {_type_text(size)}"
+    code = next(r["refusal"] for r in refusals if r["refusal"] != "host-at-capacity")
+    parts = [f"{r.get('label') or r['machine_pub'][:12]}: {r['refusal']}"
+             + (f" ({r['detail']})" if r.get("detail") else "") for r in refusals]
+    return code, f"no Firecracker host took the launch of {_type_text(size)}: " + "; ".join(parts)
 
 
 def _local(data, record) -> bool:
@@ -127,7 +148,20 @@ async def place(request, launch: dict, size: dict) -> tuple[int, dict]:
     order = admitting[start:] + admitting[:start]
     _next[_type(size)] = start + 1
 
+    from agents import workspace_settings
+    from tools.dashboard.session_monitor import session_monitor
+
+    try:
+        proj = await asyncio.to_thread(workspace_settings.get_workspace, launch["project"])
+    except KeyError:
+        return 400, {"error": f"unknown project {launch['project']!r}",
+                     "refusal": "unknown-project", "size": size, "refusals": []}
     name = launch.get("session") or await asyncio.to_thread(_session_name)
+    # The row first, before any work, as a container create writes it: the
+    # next create's name check then sees this one (two in one second).
+    await session_monitor.register_pending(
+        name, session_type="container", project=proj.id,
+        harness=launch.get("harness") or proj.harness or "claude")
     if order:
         from tools.dashboard import microvm_launch     # lane 2, auto-is2mz
     for target in order:
@@ -142,7 +176,20 @@ async def place(request, launch: dict, size: dict) -> tuple[int, dict]:
                          "backend": "microvm", "pending": True, "size": size,
                          "machine_pub": target["machine_pub"],
                          "operation_id": attempt["operation_id"],
-                         **({"repeated": True} if data.get("repeated") else {})}
+                         # The host's field for a repeated create (P9).
+                         **({"repeated": True} if data.get("already_running") else {})}
+        if _lost(status, record):
+            # Not a refusal: the VM may be running there, so no other host is
+            # tried. The row stays on this host, whose events, reconcile and
+            # the reaper settle it; reported as the remote create reports it.
+            from tools.dashboard import microvm_lifecycle
+            microvm_lifecycle.remember_launch(name, launch)
+            logger.warning("microvm placement %s: the reply from %s was lost; not trying "
+                           "another host", name, target.get("label") or target["machine_pub"][:12])
+            return 502, {"error": record.get("detail") or record.get("refusal"),
+                         "refusal": record.get("refusal"), "at": record.get("at"),
+                         "tmux_name": name, "machine_pub": target["machine_pub"],
+                         "size": size}
         if _local(data, record):
             # Not the host's answer: every host would get the same.
             microvm_launch.discard_launch_secrets(name)
@@ -155,9 +202,9 @@ async def place(request, launch: dict, size: dict) -> tuple[int, dict]:
                     target.get("label") or target["machine_pub"][:12],
                     _type_text(size), refusals[-1]["refusal"])
 
-    reason = f"no Firecracker host has room for {_type_text(size)}"
+    code, reason = _refused_reason(size, refusals)
     if order:
         microvm_launch.discard_launch_secrets(name)
     await asyncio.to_thread(_fail, name, reason)
-    return 409, {"error": reason, "refusal": NO_HOST_HAS_ROOM, "size": size,
-                 "tmux_name": name if order else None, "refusals": refusals}
+    return 409, {"error": reason, "refusal": code, "size": size,
+                 "tmux_name": name, "refusals": refusals}

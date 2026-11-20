@@ -58,7 +58,10 @@ class Hosts:
         self.answers = answers or {}
         self.attempts: list[dict] = []
         self.discarded: list[str] = []
+        from tools.dashboard.microvm_launch import LOST_REPLY
+
         module = types.ModuleType("tools.dashboard.microvm_launch")
+        module.LOST_REPLY = LOST_REPLY          # the real one: what a lost reply is
         module.launch_on_host = self.launch_on_host
         module.discard_launch_secrets = self.discarded.append
         monkeypatch.setitem(sys.modules, "tools.dashboard.microvm_launch", module)
@@ -90,6 +93,21 @@ def db(tmp_path, monkeypatch):
     monkeypatch.setattr(microvm_placement, "_next", {})
     forgot = []
     monkeypatch.setattr(fleet_machines, "forget", lambda pub: forgot.append(pub))
+    from types import SimpleNamespace
+
+    from agents import workspace_settings
+    from tools.dashboard import session_monitor as sm
+
+    workspaces = {"autonomy-developer": SimpleNamespace(id="autonomy-developer",
+                                                        harness="claude")}
+
+    def get_workspace(name):
+        return workspaces[name]
+
+    monkeypatch.setattr(workspace_settings, "get_workspace", get_workspace)
+    monitor = sm.SessionMonitor()
+    monitor._event_bus = None
+    monkeypatch.setattr(sm, "session_monitor", monitor)
     yield forgot
     if dashboard_db._conn is not None:
         dashboard_db._conn.close()
@@ -108,8 +126,9 @@ def _place(size, **launch):
 
 
 def _at_capacity(check="memory", **measured):
+    """The host's capacity refusal, as contract H shapes it."""
     return 409, {"error": f"short of {check}", "refusal": "host-at-capacity", "check": check,
-                 **measured}, {"ok": True}
+                 "measured": measured}, {"ok": True}
 
 
 def test_a_launch_lands_on_a_host_that_admits_its_type(db, monkeypatch):
@@ -177,8 +196,10 @@ def test_when_status_admits_nowhere_nothing_is_attempted(db, monkeypatch):
     hosts = Hosts(monkeypatch)
     status, body = _place(LARGE)
     assert status == 409 and body["refusal"] == "no-host-has-room"
-    assert hosts.attempts == [] and body["tmux_name"] is None
+    assert hosts.attempts == []
     assert {r["check"] for r in body["refusals"]} == {"disk", "memory"}
+    # The row was written first, so the card shows the failure (P7).
+    assert dashboard_db.get_session(body["tmux_name"])["state"] == "FAILED"
 
 
 def test_a_refusal_made_before_any_host_stops_placement(db, monkeypatch):
@@ -202,6 +223,73 @@ def test_a_hosts_own_launch_refused_moves_to_the_next_host(db, monkeypatch):
     status, body = _place(SMALL)
     assert status == 202 and body["machine_pub"] == H4
     assert [a["host"] for a in hosts.attempts] == [H3, H4]
+
+
+def test_a_hosts_own_refusal_reaches_the_card_as_that_refusal(db, monkeypatch):
+    """§7, register P7: "no host has room" only when every host was at
+    capacity; an image or grant refusal is named (auto-4htph item 1)."""
+    _status(monkeypatch, _targets(h4=_fc()))
+    Hosts(monkeypatch, {
+        H3: (409, {"error": "no golden for this image", "refusal": "image-unavailable"},
+             {"ok": True}),
+        H4: (403, {"error": "grant expired", "refusal": "grant-expired"}, {"ok": True})})
+    status, body = _place(SMALL)
+    assert status == 409 and body["refusal"] == "image-unavailable"
+    reason = json.loads(dashboard_db.get_session(body["tmux_name"])["lifecycle_detail"])["reason"]
+    assert "SJC-3: image-unavailable (no golden for this image)" in reason
+    assert "SJC-4: grant-expired (grant expired)" in reason
+    assert "has room" not in reason
+
+
+def test_a_lost_reply_is_not_a_refusal_and_no_other_host_is_tried(db, monkeypatch):
+    """§6.3: only a refusal moves on. The first host may have started the VM,
+    so the row stays there for its events and reconcile (item 2, L9)."""
+    forgot = db
+    _status(monkeypatch, _targets(h4=_fc()))
+    hosts = Hosts(monkeypatch, {H3: (None, None, {"ok": False, "refusal": "reply-timeout",
+                                                  "at": "peer"})})
+    status, body = _place(SMALL)
+    assert status == 502 and body["refusal"] == "reply-timeout"
+    assert [a["host"] for a in hosts.attempts] == [H3]
+    assert body["machine_pub"] == H3
+    row = dashboard_db.get_session(body["tmux_name"])
+    assert row["state"] == "LAUNCHING" and row["host_machine_pub"] == H3
+    assert hosts.discarded == [] and forgot == []
+
+
+def test_the_row_is_written_before_any_work(db, monkeypatch):
+    """Two creates in one second do not take the same name: the first one's
+    row exists before its first host is asked (item 3)."""
+    _status(monkeypatch, _targets())
+    seen = {}
+
+    class Recording(Hosts):
+        async def launch_on_host(self, request, launch, host, size):
+            seen.setdefault(launch["session"], dashboard_db.get_session(launch["session"]))
+            return await super().launch_on_host(request, launch, host, size)
+
+    Recording(monkeypatch)
+    monkeypatch.setattr(microvm_placement.time, "strftime", lambda fmt: "1120-031600")
+    first = _place(SMALL)[1]["tmux_name"]
+    second = _place(SMALL)[1]["tmux_name"]
+    assert first != second
+    assert seen[first] is not None and seen[first]["state"] == "LAUNCHING"
+
+
+def test_an_unknown_workspace_writes_no_row(db, monkeypatch):
+    _status(monkeypatch, _targets())
+    hosts = Hosts(monkeypatch)
+    status, body = _place(SMALL, project="no-such-workspace")
+    assert status == 400 and body["refusal"] == "unknown-project"
+    assert hosts.attempts == []
+
+
+def test_a_repeated_create_is_read_from_the_hosts_own_field(db, monkeypatch):
+    _status(monkeypatch, _targets())
+    Hosts(monkeypatch, {H3: (202, {"session": "x", "vm_state": "RUNNING",
+                                   "already_running": True}, {"ok": True})})
+    status, body = _place(LARGE)
+    assert status == 202 and body["repeated"] is True
 
 
 def test_this_machine_is_in_the_pool_when_it_is_a_firecracker_host(db, monkeypatch):
