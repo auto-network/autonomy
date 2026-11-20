@@ -87,6 +87,7 @@ gx "hostname" | grep -qx "$VM" && ok "the hostname is the VM id, made at boot" |
 
 echo "== the session disk is kept: a second start on it finds the file (never reformatted)"
 MARK=$(python3 -c 'import uuid;print(uuid.uuid4())')
+UUID1=$(gx 'blkid -p -o value -s UUID /dev/vdb')
 gx "echo $MARK > /workspace/output/a2-kept && sync"
 hs stop --session "$SESSION" >/dev/null || bad "stop"
 hs start --session "$SESSION" --golden "$GOLDEN" --session-disk-id "$DISK" --vcpu 2 --mem-mib 2048 \
@@ -95,7 +96,10 @@ VM=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["vmid"])' "$
 for _ in $(seq 1 100); do gx true >/dev/null 2>&1 && break; sleep 0.2; done
 [ "$(gx 'cat /workspace/output/a2-kept')" = "$MARK" ] && ok "the file written before the stop is on the session disk after the next start" \
   || bad "the session disk lost the file"
-gx 'grep -c session-disk-formatted /var/log/fc-init.log' | grep -qx 0 && ok "the second start did not format the session disk" \
+# grep -c exits 1 on a count of 0, so the count is compared, not piped (pipefail).
+FMT=$(gx 'grep -c session-disk-formatted /var/log/fc-init.log'); UUID2=$(gx 'blkid -p -o value -s UUID /dev/vdb')
+echo "session disk filesystem: $UUID1 before the stop, $UUID2 after; formatted lines in the second boot's log: $FMT"
+[ "$FMT" = 0 ] && [ -n "$UUID1" ] && [ "$UUID1" = "$UUID2" ] && ok "the second start did not format the session disk (same filesystem UUID)" \
   || bad "the second start formatted the session disk"
 
 echo "== the golden holds no identity"
