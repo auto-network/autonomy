@@ -154,39 +154,70 @@ def _rank(chip) -> int:
     return LAUNCH_ORDER.index(chip) if chip in LAUNCH_ORDER else -1
 
 
+#: Every guest- or host-supplied text stored on a row is cut to this many
+#: characters, as the host cuts its own failure reasons (start_sequence).
+TEXT_LIMIT = 1000
+
+
+def _text(value) -> str:
+    return str(value)[:TEXT_LIMIT]
+
+
+def _exit_code(code) -> int | None:
+    """*code* when it is the integer contract S names, else None (a string
+    or a float such as 0.4 is not an exit code)."""
+    return code if isinstance(code, int) and not isinstance(code, bool) else None
+
+
 def _advance(row: dict, chip: str, cause: str) -> bool:
     """Move a LAUNCHING row forward to *chip*; never back, never out of
-    LAUNCHING (ACTIVE is the dashboard's: the first response)."""
+    LAUNCHING (ACTIVE is the dashboard's: the first response), and never
+    into LAUNCHING from a row that has since become FAILED or ENDED."""
     if row.get("state") != "LAUNCHING":
         return False
     if _rank(row.get("startup_state") or "requesting") >= _rank(chip):
         return False
-    return _authority().transition(row["tmux_name"], "LAUNCHING", phase=chip, cause=cause)
+    return _authority().transition(row["tmux_name"], "LAUNCHING", phase=chip, cause=cause,
+                                   only_from=("LAUNCHING",))
 
 
 def _end(row: dict, cause: str, reason: str) -> bool:
     if row.get("state") not in _LIVE:
         return False
-    return _authority().transition(row["tmux_name"], "ENDED", cause=cause, reason=reason)
+    return _authority().transition(row["tmux_name"], "ENDED", cause=cause,
+                                   reason=_text(reason), only_from=_LIVE)
 
 
 def _fail(row: dict, cause: str, reason: str, phase: str | None = None) -> bool:
     if row.get("state") not in _LIVE:
         return False
     return _authority().transition(
-        row["tmux_name"], "FAILED", cause=cause, reason=reason,
+        row["tmux_name"], "FAILED", cause=cause, reason=_text(reason),
         failed_phase=phase or row.get("startup_state") or row.get("state") or "",
-        retryable=True)
+        retryable=True, only_from=_LIVE)
 
 
 def _stopping(row: dict, cause: str) -> bool:
     if row.get("state") not in ("LAUNCHING", "ACTIVE"):
         return False
     return _authority().transition(row["tmux_name"], "STOPPING", phase="stopping",
-                                   cause=cause)
+                                   cause=cause, only_from=("LAUNCHING", "ACTIVE"))
+
+
+def _exited(row: dict, reason: str, cause: str) -> bool:
+    """The harness exited, or the VM stopped without Home asking: an ACTIVE
+    session ends (§5.2, as a container is removed when its harness exits);
+    a launch fails with the reason (§7), it does not end."""
+    if row.get("state") == "LAUNCHING":
+        return _fail(row, cause, f"{reason} during launch")
+    return _end(row, cause, reason)
 
 
 def _apply_vm_state(row: dict, vm_state, reason, cause: str) -> bool:
+    if vm_state == "GUEST_READY" and reason:
+        # The host gives GUEST_READY a reason only once the harness has
+        # exited (session_api.vm): a missed harness.exited, made up here.
+        return _exited(row, _text(reason), cause)
     if vm_state in _VM_CHIP:
         changed = _advance(row, _VM_CHIP[vm_state], cause)
         if vm_state == "RUNNING":
@@ -195,7 +226,11 @@ def _apply_vm_state(row: dict, vm_state, reason, cause: str) -> bool:
     if vm_state == "STOPPING":
         return _stopping(row, cause)
     if vm_state in ("STOPPED", "DESTROYED"):
-        return _end(row, cause, reason or f"VM {vm_state.lower()}")
+        reason = _text(reason or f"VM {vm_state.lower()}")
+        # After Home's own stop the row is STOPPING and ends; any other
+        # stop is the harness exiting (the host stops the VM on it).
+        return (_end(row, cause, reason) if row.get("state") == "STOPPING"
+                else _exited(row, reason, cause))
     if vm_state == "FAILED":
         return _fail(row, cause, reason or "the host reported the VM failed")
     return False
@@ -204,11 +239,14 @@ def _apply_vm_state(row: dict, vm_state, reason, cause: str) -> bool:
 def _setup_exited(row: dict, code, log_tail, cause: str) -> bool:
     if code is None:
         return False
-    if int(code) == 0:
+    if _exit_code(code) is None:
+        return _fail(row, cause, f"setup reported an exit code that is not an integer: "
+                                 f"{_text(repr(code))[:80]}", phase="setup_running")
+    if code == 0:
         return _advance(row, "harness_starting", cause)
     detail = f"setup exited {code}"
     if log_tail:
-        detail += f": {str(log_tail)[-1000:]}"
+        detail += f": {str(log_tail)[-TEXT_LIMIT:]}"
     return _fail(row, cause, detail, phase="setup_running")
 
 
@@ -232,7 +270,9 @@ def apply_event(host: str, topic: str, data: dict) -> bool:
         _start(_row(row["tmux_name"]) or row)
         return changed
     # harness.exited
-    return _end(row, cause, f"harness exited {data.get('code')}")
+    code = _exit_code(data.get("code"))
+    return _exited(row, f"harness exited {code if code is not None else '(no valid code)'}",
+                   cause)
 
 
 #: The guest states (§5.1) in which its boot key is known: launch secrets

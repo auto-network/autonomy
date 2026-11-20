@@ -4999,6 +4999,13 @@ class SessionMonitor:
                         "session_monitor: orphaned launch failed  %s (phase=%s)",
                         tmux_name, phase,
                     )
+                    if row.get("backend") == "microvm":
+                        # Home gave up on it: stop its VM, as a failed
+                        # container launch is torn down (auto-43u21). In
+                        # its own thread, so a slow host never holds the sweep.
+                        from tools.dashboard import microvm_lifecycle
+                        asyncio.get_running_loop().run_in_executor(
+                            None, microvm_lifecycle.stop_given_up, tmux_name)
                 continue
             if state != "ACTIVE":
                 continue

@@ -196,8 +196,16 @@ class SessionLifecycleStateWriter:
         failed_phase: str | None = None,
         retryable: bool = True,
         attempt: int = 1,
+        only_from: "frozenset[str] | tuple[str, ...] | None" = None,
     ) -> bool:
         """THE transition authority — the only writer of session state.
+
+        *only_from*: the states this caller may move the row out of, checked
+        against the row as it is now (not as the caller last read it). A
+        report-driven caller (a host's events and reconcile) passes it so a
+        row that meanwhile became FAILED or ENDED is never moved back to
+        LAUNCHING: only resume and retry enter a launch from a terminal
+        state (graph://92ed929a-3ec).
 
         Validates the move against ``_LEGAL_TRANSITIONS``, then writes the
         full column set atomically: ``state``, the chip ``startup_state``
@@ -235,6 +243,13 @@ class SessionLifecycleStateWriter:
                 ))
             return False
         current = row[0] or None
+        if only_from is not None and current not in only_from:
+            logger.info(
+                "session_lifecycle: transition skipped tmux=%s %s→%s cause=%s "
+                "(caller moves only from %s)",
+                tmux_name, current, to_state, cause, "/".join(sorted(only_from)),
+            )
+            return False
         if to_state not in _LEGAL_TRANSITIONS.get(current, frozenset()):
             logger.warning(
                 "session_lifecycle: ILLEGAL transition refused tmux=%s %s→%s cause=%s reason=%s",

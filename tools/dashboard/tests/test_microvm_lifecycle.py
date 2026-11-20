@@ -220,6 +220,52 @@ def test_a_terminal_session_stays_terminal(db):
     assert _state("auto-vm")[0] == "FAILED"
 
 
+def test_a_harness_exit_during_launch_fails_it(db):
+    """§7: a harness that exits before the session is ACTIVE is a failed
+    launch, not an ended session (auto-43u21 review item 4)."""
+    _vm("auto-vm", phase="harness_starting")
+    microvm_lifecycle.apply_event(HOST, "harness.exited", {"s": "auto-vm", "code": 1})
+    assert _state("auto-vm")[0] == "FAILED"
+    assert _detail("auto-vm")["reason"] == "harness exited 1 during launch"
+    assert _detail("auto-vm")["failed_phase"] == "harness_starting"
+
+
+@pytest.mark.parametrize("code", ["abc", 0.4, True, [0]])
+def test_a_setup_code_that_is_not_an_integer_is_a_recorded_failure(db, code):
+    """Contract S fixes setup.exited's code as an integer: "abc" no longer
+    drops the event and 0.4 no longer reads as success (item 3)."""
+    _vm("auto-vm", phase="setup_running")
+    assert microvm_lifecycle.apply_event(HOST, "setup.exited", {"s": "auto-vm", "code": code})
+    assert _state("auto-vm") == ("FAILED", "setup_failed")
+    assert "not an integer" in _detail("auto-vm")["reason"]
+
+
+def test_guest_text_is_bounded_before_it_is_stored(db):
+    _vm("auto-vm")
+    microvm_lifecycle.apply_event(HOST, "harness.exited", {"s": "auto-vm", "code": "x" * 5000})
+    assert _detail("auto-vm") == {}                     # ENDED carries no detail row
+    _vm("auto-vm2", phase="launching_container")
+    microvm_lifecycle.apply_event(HOST, "vm.state", {"s": "auto-vm2", "state": "FAILED",
+                                                     "reason": "r" * 5000})
+    assert len(_detail("auto-vm2")["reason"]) == microvm_lifecycle.TEXT_LIMIT
+
+
+def test_a_report_never_moves_a_row_that_failed_meanwhile_back_to_launching(db):
+    """The row an event handler read was LAUNCHING; by the time it writes,
+    the start job has failed it. Only resume and retry may enter a launch
+    from a terminal state (item 2)."""
+    _vm("auto-vm", phase="launching_container")
+    stale = dashboard_db.get_session("auto-vm")
+    STATE_AUTHORITY.transition("auto-vm", "FAILED", cause="start-job", failed_phase="x")
+    assert not microvm_lifecycle._advance(stale, "setup_running", "host:guest.ready")
+    assert _state("auto-vm")[0] == "FAILED"
+    STATE_AUTHORITY.transition("auto-vm", "LAUNCHING", phase="requesting", cause="t")
+    STATE_AUTHORITY.transition("auto-vm", "ACTIVE", cause="t")
+    STATE_AUTHORITY.transition("auto-vm", "ENDED", cause="t")
+    assert not microvm_lifecycle._advance(stale, "setup_running", "host:guest.ready")
+    assert _state("auto-vm")[0] == "ENDED"
+
+
 # ── reconcile on (re)connect ───────────────────────────────────────────────
 
 
@@ -284,6 +330,49 @@ async def test_any_typed_refusal_fails_the_row_and_an_untyped_answer_does_not(db
     assert _detail("auto-a")["reason"] == "the host refused: grant-revoked (grant revoked)"
     assert await microvm_lifecycle.reconcile("auto-b") is False
     assert _state("auto-b") == ("ACTIVE", None)
+
+
+@pytest.mark.asyncio
+async def test_a_reconcile_makes_up_a_missed_harness_exit(db, monkeypatch):
+    """After a reconnect the host's /vm answers GUEST_READY with a reason
+    once the harness has exited, or STOPPED once it stopped the VM for it:
+    an ACTIVE row ends, a launch fails (items 1 and 4)."""
+    _vm("auto-active")
+    _vm("auto-launch", phase="harness_starting")
+    _vm("auto-stopped-active")
+    _vm("auto-stopped-launch", phase="harness_starting")
+    exited = {"vm_state": "GUEST_READY", "reason": "harness exited with 0", "boot_id": "b",
+              "setup": {"phase": "exited", "exit_code": 0, "log_tail": ""}}
+    stopped = {"vm_state": "STOPPED", "reason": None, "boot_id": None, "setup": None}
+    VmRoute(monkeypatch, {"auto-active": (200, exited, {}), "auto-launch": (200, exited, {}),
+                          "auto-stopped-active": (200, stopped, {}),
+                          "auto-stopped-launch": (200, stopped, {})})
+    await microvm_lifecycle.on_connected(HOST)
+    assert _state("auto-active")[0] == "ENDED"
+    assert _state("auto-launch")[0] == "FAILED"
+    assert _detail("auto-launch")["reason"] == "harness exited with 0 during launch"
+    assert _state("auto-stopped-active")[0] == "ENDED"
+    assert _state("auto-stopped-launch")[0] == "FAILED"
+
+
+@pytest.mark.asyncio
+async def test_the_reaper_stops_the_vm_of_an_orphaned_launch(db, monitor, monkeypatch):
+    """The reaper's orphaned-launch belt fails the row and Home stops its VM,
+    as the start job does (review L1, reaper path)."""
+    import asyncio
+
+    _vm("auto-vm", phase="harness_starting")
+    dashboard_db.get_conn().execute(
+        "UPDATE tmux_sessions SET last_activity = 1 WHERE tmux_name = 'auto-vm'")
+    stopped = []
+    monkeypatch.setattr(microvm_lifecycle, "stop_given_up", lambda name: stopped.append(name))
+    await monitor._sweep_tmux_liveness([dashboard_db.get_session("auto-vm")], time.time())
+    for _ in range(100):
+        if stopped:
+            break
+        await asyncio.sleep(0.01)
+    assert _state("auto-vm")[0] == "FAILED"
+    assert stopped == ["auto-vm"]
 
 
 @pytest.mark.asyncio
