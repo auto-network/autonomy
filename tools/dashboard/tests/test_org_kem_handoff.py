@@ -172,7 +172,7 @@ def test_current_credential_selection_includes_store_and_excludes_removed_member
             store.accept_credential(new)
             selected = current_recovery_credentials(frontier, store, ledger.ledger.ancestry)
             assert [c.kem_key_id for c in selected] == [new.kem_key_id]
-            removed = SimpleNamespace(genesis_id=frontier.genesis_id,
+            removed = SimpleNamespace(genesis_id=frontier.genesis_id, role_defs=frontier.role_defs,
                 members={k: replace(m, roles=()) for k, m in frontier.members.items()})
             assert current_recovery_credentials(removed, store, ledger.ledger.ancestry) == ()
 
