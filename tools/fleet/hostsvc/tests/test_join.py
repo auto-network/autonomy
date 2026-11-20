@@ -173,7 +173,10 @@ def test_the_claim_carries_the_call_target_and_no_kem_credential(org, host):
     invitation = org.invite(invite_pub=host.persona(org.genesis_id).public_hex)
     host.join(invitation, Channel(org, invitation))
     with _org_root(org.root, org.slug), LedgerStore(org_ledger_db_path(org.slug)) as s:
-        claim = [e for e in s.events() if e.type == "member.claim"][-1]
+        claims = [e for e in s.events() if e.type == "member.claim"
+                  and e.payload["persona_pub"] == host.persona(org.genesis_id).public_hex]
+    assert len(claims) == 1
+    claim = claims[0]
     assert claim.payload["profile"] == {
         "kind": "host", "machine_id": host.identity.machine_id,
         "serving_pub": host.serving_pub(org.genesis_id)}
