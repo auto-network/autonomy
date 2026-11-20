@@ -383,6 +383,7 @@ def _ensure_managed_clone_locked(url: str, clone_path: Path, *, git_timeout: int
         default = _repo_default_branch(clone_path)
         if default:
             _refresh_local_branch_from_remote(clone_path, default, timeout=min(git_timeout, 15))
+        _sync_managed_clone_from_platform_checkout(clone_path, git_timeout=git_timeout)
     else:
         logger.info("workspace: cloning %s → %s", url, clone_path)
         clone_path.parent.mkdir(parents=True, exist_ok=True)
@@ -2516,6 +2517,33 @@ def _sync_managed_clone_branch_ref(
         )
     finally:
         _git_output(["update-ref", "-d", temp_ref], clone, timeout=15)
+
+
+def _sync_managed_clone_from_platform_checkout(clone: Path, *, git_timeout: int = 600) -> None:
+    """Bring a platform clone's integration branch to the live checkout's.
+
+    A landing made directly on the live checkout (not through a dashboard
+    merge path, which syncs the clone itself) would otherwise leave every
+    later launch on the clone's older base (auto-kdipb). The target is the
+    clone's resolved merge target, derived from its origin identity — never a
+    stored path. Only the platform checkout (``REPO_ROOT``) is synced from; a
+    checkout with no default branch (a detached deploy) has nothing to give.
+    Same force-set and marker as the merge paths.
+    """
+    target = _worktree_target_repo(clone)
+    if target is None or Path(target).resolve() != Path(REPO_ROOT).resolve():
+        return
+    branch = _repo_default_branch(REPO_ROOT)
+    if branch is None or _repo_branch_head(REPO_ROOT, branch) is None:
+        return
+    before = _repo_branch_head(clone, branch)
+    _sync_managed_clone_branch_ref(clone, REPO_ROOT, branch, timeout=git_timeout)
+    after = _repo_branch_head(clone, branch)
+    if after != before:
+        logger.info(
+            "workspace: managed clone %s %s moved to the live checkout's: %s -> %s",
+            clone, branch, before, after,
+        )
 
 
 _TARGET_BRANCH_UNSET = object()

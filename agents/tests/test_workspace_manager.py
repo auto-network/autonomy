@@ -2963,3 +2963,54 @@ def test_get_session_worktree_bundle_carries_exactly_the_ahead_commits(tmp_path,
         capture_output=True, text=True, check=True,
     ).stdout.split("\n")
     assert log[:2] == ["Author|add two.txt", "Author|add one.txt"]
+
+
+def _rev(repo: Path, ref: str) -> str:
+    return subprocess.run(["git", "-C", str(repo), "rev-parse", ref],
+                          capture_output=True, text=True, check=True).stdout.strip()
+
+
+def test_a_landing_on_the_live_checkout_is_the_next_launch_base(tmp_path, monkeypatch, caplog):
+    """auto-kdipb (2026-11-20): SJC-3's VM session was bundled at e748411c
+    (Nov 19) while Home's master was 72802bd69. Landings made on the live
+    checkout by hand never reached the managed clone — only the dashboard's
+    own merge paths sync it — so every later launch started on its old base.
+    A platform clone follows the live checkout at launch; a clone of another
+    repository is untouched."""
+    upstream = _make_upstream(tmp_path)
+    other = tmp_path / "other"
+    other.mkdir()
+    other_upstream = _make_upstream(other)
+    repos_dir = tmp_path / "repos"
+    monkeypatch.setattr(
+        wm, "managed_clone_path",
+        lambda u, *, repos_dir=repos_dir: repos_dir / "local" / (Path(u).parent.name + ".git"),
+    )
+    live = _make_host_checkout(tmp_path, upstream, "live")
+    monkeypatch.setattr(wm, "REPO_ROOT", live)
+
+    clone = wm.ensure_managed_clone(str(upstream), repos_dir=repos_dir)
+    other_clone = wm.ensure_managed_clone(str(other_upstream), repos_dir=repos_dir)
+    landed_before = _rev(live, "main")
+    assert _rev(clone, wm._repo_integration_base_ref(clone)) == landed_before
+
+    # A landing by plain git on the live checkout: no dashboard path runs.
+    subprocess.run(["git", "-C", str(live), "checkout", "-q", "-b", "review/x"], check=True)
+    (live / "landed.txt").write_text("landed\n")
+    subprocess.run(["git", "-C", str(live), "add", "landed.txt"], check=True)
+    subprocess.run(["git", "-C", str(live), "-c", "commit.gpgsign=false",
+                    "commit", "-q", "-m", "landed"], check=True)
+    subprocess.run(["git", "-C", str(live), "checkout", "-q", "main"], check=True)
+    subprocess.run(["git", "-C", str(live), "merge", "-q", "--ff-only", "review/x"], check=True)
+    landed = _rev(live, "main")
+    other_base = _rev(other_clone, wm._repo_integration_base_ref(other_clone))
+
+    with caplog.at_level("INFO", logger=wm.logger.name):
+        wm.ensure_managed_clone(str(upstream), repos_dir=repos_dir)
+        wm.ensure_managed_clone(str(other_upstream), repos_dir=repos_dir)
+
+    assert _rev(clone, wm._repo_integration_base_ref(clone)) == landed
+    assert f"{landed_before} -> {landed}" in caplog.text
+    # Not the platform: its base stays its origin's.
+    assert _rev(other_clone, wm._repo_integration_base_ref(other_clone)) == other_base
+    assert _rev(other_clone, "main") == _rev(other_upstream, "main")
