@@ -123,7 +123,7 @@ verbatim refusal text and the `functional_check.sh` pipeline path.
 24. Tell the operator exactly what blocks: name the one decision that stops progress, and don't list optional or later items as blockers. A list of "waiting on you" items that aren't blocking reads as stalling.
 25. CrossTalk to a session on another machine needs `@<machine>` (for example `host-1016-223939@Home`). Without it the send fails with "target session not found", which does not mean the session is dead.
 26. A session in another org can't read your run dir (the output API answers 404). Copy the file into the target's own run dir (`data/agent-runs/<session>-*/`) and tell it the path.
-27. Ruling alone on a new protection is the operator's call (see "No imagined protections"). Even for a demonstrated hole fixed with an existing mechanism, say so to the operator when ruling, and accept that he may want to have seen it first.
+27. Ruling alone on a new protection is the operator's call (see "No imagined protections"). Even for a demonstrated hole fixed with an existing mechanism, say so to the operator when ruling, and accept that they may want to have seen it first.
 
 ## Proof this works
 
