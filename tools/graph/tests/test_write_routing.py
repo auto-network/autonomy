@@ -527,6 +527,20 @@ def test_session_launcher_writes_only_the_canonical_org_in_meta(tmp_path, monkey
     # (Do NOT patch REPO_ROOT to tmp_path — that would make tmp_path itself a
     # node root and re-trigger the refusal.)
     monkeypatch.setenv("DASHBOARD_AGENT_RUNS_DIR", str(tmp_path / "data" / "agent-runs"))
+    # A launch for an org provisions that org's bead tracker under
+    # DATA_ROOT/.beads/orgs/<org> (session_launcher, ensure_org_beads_dir). The
+    # module's DATA_ROOT is the checkout's data/, so this test wrote
+    # data/.beads/orgs/anchore/ into the checkout (auto-eqbbu). It is a tmp
+    # root here, apart from the agent-runs dir so that dir is not under it.
+    real_tracker = launcher.DATA_ROOT / ".beads" / "orgs" / "anchore"
+    existed = real_tracker.exists()
+    monkeypatch.setattr(launcher, "DATA_ROOT", tmp_path / "node-data")
+    # The read-only platform snapshot clones the checkout into
+    # workspace_manager's REPOS_DIR, the checkout's data/repos (bound as a
+    # default argument at definition, so not redirectable): this test only
+    # reads the meta file, and a launch without the snapshot is the
+    # launcher's own fallback.
+    monkeypatch.setattr(launcher, "_ensure_platform_snapshot", lambda: None)
 
     # Stub credentials and docker run — we only care about the meta file.
     monkeypatch.setattr(launcher, "_resolve_credentials",
@@ -562,6 +576,9 @@ def test_session_launcher_writes_only_the_canonical_org_in_meta(tmp_path, monkey
     assert meta.get("org") == "anchore"
     assert "graph_org" not in meta
     assert "graph_project" not in meta
+    # The tracker went to the tmp root, never the checkout.
+    assert (tmp_path / "node-data" / ".beads" / "orgs" / "anchore" / "metadata.json").is_file()
+    assert real_tracker.exists() == existed
 
 
 def test_session_launcher_refuses_legacy_only_org_metadata(tmp_path, monkeypatch):
@@ -572,6 +589,8 @@ def test_session_launcher_refuses_legacy_only_org_metadata(tmp_path, monkeypatch
     import agents.session_launcher as launcher
 
     monkeypatch.setattr(launcher, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(launcher, "DATA_ROOT", tmp_path / "node-data")
+    monkeypatch.setattr(launcher, "_ensure_platform_snapshot", lambda: None)
     # Keep the refused launch's run dir out of the checkout's data/agent-runs.
     monkeypatch.setenv("DASHBOARD_AGENT_RUNS_DIR", str(tmp_path / "data" / "agent-runs"))
     monkeypatch.setattr(launcher, "_resolve_credentials",

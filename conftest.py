@@ -52,6 +52,10 @@ def _hermetic_store_defaults() -> None:
         ("DASHBOARD_WORKTREE_ROW_CACHE_STATE", "worktree_row_cache.state"),
     ):
         os.environ[env] = str(root / name)
+    # The dashboard's log channels (dashboard.log, fleet.log, http.log, ...)
+    # default to <DATA_ROOT>/logs: graph and CLI tests that configure them
+    # wrote the checkout's data/logs (auto-eqbbu).
+    os.environ["DASHBOARD_LOG_DIR"] = str(root / "logs")
     # Graph calls must never reach the live dashboard from a test.
     os.environ.pop("GRAPH_API", None)
     os.environ.pop("GRAPH_ORG", None)

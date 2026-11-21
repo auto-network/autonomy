@@ -77,8 +77,12 @@ def _argv(command: str, tmp: Path, api: str) -> list[str]:
 
 def _run(argv, api, tmp, **env):
     """The CLI as a session runs it: no $TMUX, no token unless given."""
+    # The CLI's own environment is built fresh, so the test process's store
+    # redirects do not reach it: without an orgs dir the CLI's personal store
+    # resolved to the checkout's data/personal.db and created it (auto-eqbbu).
     base = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(tmp),
-            "PYTHONPATH": str(REPO), "GRAPH_API": api, "AUTONOMY_SESSION": "auto-vm-1"}
+            "PYTHONPATH": str(REPO), "GRAPH_API": api, "AUTONOMY_SESSION": "auto-vm-1",
+            "AUTONOMY_ORGS_DIR": str(tmp / "orgs")}
     return subprocess.run([sys.executable, "-m", "tools.graph", *argv], cwd=tmp,
                           env={**base, **env}, capture_output=True, text=True, timeout=60)
 
