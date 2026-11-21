@@ -130,24 +130,33 @@ def test_global_callers_preserve_organization_deletion(
     assert calls == [("test-org", True)]
 
 
-def test_forget_refuses_while_the_orgs_channel_is_armed_unless_forced(delete_client, monkeypatch):
-    """auto-epr2e: removing an org whose sync channel this dashboard holds
-    leaves the channel running on a deleted organization. Only the dashboard
-    knows, so the refusal is here, typed; force overrides it, and
-    ``everywhere`` reaches remove_org."""
-    from tools.dashboard import org_sync_channels
+def test_forget_disarms_the_orgs_channel_in_the_same_request(delete_client):
+    """auto-ozhzm (Home, 2026-11-21): boatlore's and acme-peer's channels were
+    armed in the worker on certificates that had expired weeks earlier, so
+    Forget refused (409 org-channel-armed) and needed force. A forced forget
+    left the channel in the worker until the next sign-on, where a round
+    could re-create the org's file. Forget now disarms the org first: no
+    refusal, and nothing of the org stays armed. Another org's channel is
+    untouched."""
+    from tools.dashboard import org_sync_channels as osc
 
     client, calls = delete_client
-    monkeypatch.setattr(org_sync_channels, "armed", lambda slug: slug == "boatlore", raising=False)
-    local = {"Authorization": "Bearer local"}
-
-    refused = client.delete("/api/orgs/boatlore", headers=local)
-    assert refused.status_code == 409
-    assert refused.json()["refusal"] == "org-channel-armed"
-    assert calls == []
-
-    assert client.delete("/api/orgs/acme-peer", headers=local,
-                         params={"everywhere": "1"}).status_code == 200
-    assert client.delete("/api/orgs/boatlore", headers=local,
-                         params={"force": "1"}).status_code == 200
-    assert calls == [("acme-peer", False, "everywhere"), ("boatlore", True)]
+    with osc._lock:
+        for slug in ("boatlore", "anchore"):
+            osc._certs[slug] = {"child_pub": "c"}
+            osc._keys[slug] = object()
+            osc._channels[slug] = object()
+    try:
+        forgot = client.delete("/api/orgs/boatlore", headers={"Authorization": "Bearer local"},
+                               params={"everywhere": "1"})
+        assert forgot.status_code == 200
+        assert calls == [("boatlore", False, "everywhere")]
+        held = osc.provider()()
+        assert "boatlore" not in held and "anchore" in held
+        assert "boatlore" not in osc._certs and "boatlore" not in osc._keys
+    finally:
+        with osc._lock:
+            for slug in ("boatlore", "anchore"):
+                osc._certs.pop(slug, None)
+                osc._keys.pop(slug, None)
+                osc._channels.pop(slug, None)

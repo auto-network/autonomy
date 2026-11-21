@@ -277,12 +277,16 @@ def _build(slug: str, cert_dict: dict, machine_key, advertised) -> Any | None:
         return None
 
 
-def armed(slug: str) -> bool:
-    """Whether this process holds *slug*'s sync certificate over its key:
-    what :func:`provider` builds the org's channel from (auto-epr2e: Forget
-    refuses while it does)."""
+def disarm(slug: str) -> None:
+    """Drop *slug*'s certificate, key and built channel from this process
+    (auto-ozhzm). Forget calls it before removing the org's file, so no
+    round can reach the org afterwards (its channel's ledger reads would
+    re-create the file) and :func:`provider` cannot rebuild it. The next
+    sign-on's :func:`install` names only the orgs that still exist."""
     with _lock:
-        return slug in _certs and slug in _keys
+        _certs.pop(slug, None)
+        _keys.pop(slug, None)
+        _channels.pop(slug, None)
 
 
 def report() -> dict[str, dict]:

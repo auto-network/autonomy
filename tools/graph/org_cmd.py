@@ -266,9 +266,8 @@ def cmd_org_rename(args) -> None:
 
 def cmd_org_remove(args) -> None:
     """Forget an organization on this node, through the dashboard's
-    DELETE /api/orgs/<slug> (auto-epr2e): only the dashboard knows whether
-    the org's sync channel is armed, so the refusal and the removal are one
-    rule there. Prints the backup and every row outside the org's file that
+    DELETE /api/orgs/<slug> (auto-epr2e): only the dashboard holds the org's
+    sync channel, which it disarms in the same request (auto-ozhzm). Prints the backup and every row outside the org's file that
     exists only for it — removed with ``--everywhere``, else left."""
     _forget(args)
 
@@ -425,8 +424,7 @@ def attach_org_subparser(sub) -> None:
     p_remove.add_argument("slug")
     p_remove.add_argument(
         "--force", action="store_true",
-        help="Delete even when peer-org Settings reference the slug, or the "
-             "org's sync channel is armed in the dashboard",
+        help="Delete even when peer-org Settings reference the slug",
     )
     p_remove.add_argument(
         "--everywhere", action="store_true",
@@ -443,8 +441,7 @@ def attach_org_subparser(sub) -> None:
     p_retire.add_argument("slug")
     p_retire.add_argument(
         "--force", action="store_true",
-        help="Forget even when peer-org Settings reference the slug, or the "
-             "org's sync channel is armed in the dashboard",
+        help="Forget even when peer-org Settings reference the slug",
     )
     p_retire.add_argument(
         "--everywhere", action="store_true",

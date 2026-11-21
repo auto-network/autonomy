@@ -1,6 +1,7 @@
 """auto-epr2e: ``graph org remove`` goes through the dashboard's
-DELETE /api/orgs/<slug>, the one place that knows whether the org's sync
-channel is armed, and prints the backup and every row it left or removed.
+DELETE /api/orgs/<slug>, the one place that holds the org's sync channel
+(it disarms it, auto-ozhzm), and prints the backup and every row it left or
+removed.
 The transport (link_cmd._api_request) is stubbed; nothing touches a store."""
 
 from __future__ import annotations
@@ -59,15 +60,17 @@ def test_remove_is_the_dashboards_delete_and_prints_what_remained(monkeypatch):
     assert seen == [("DELETE", "/api/orgs/boatlore?force=1&everywhere=1")]
 
 
-def test_an_armed_channel_refusal_is_printed_and_nothing_is_removed(monkeypatch):
+def test_a_refusal_is_printed_and_nothing_is_removed(monkeypatch):
     def dashboard(method, path, **_):
-        body = json.dumps({"error": "boatlore's sync channel is armed in this dashboard",
-                           "refusal": "org-channel-armed"}).encode()
+        body = json.dumps({"error": "cannot remove org 'boatlore': 1 cross-DB reference(s)",
+                           "references": [{"org": "personal", "set_id": "s", "key": "boatlore",
+                                           "reason": "key_equals"}]}).encode()
         raise urllib.error.HTTPError(path, 409, "Conflict", {}, io.BytesIO(body))
 
     code, out, err = _run(["org", "remove", "boatlore"], dashboard, monkeypatch)
     assert code == 1
-    assert "sync channel is armed" in err and "--force" in err
+    assert "cross-DB reference" in err and "--force" in err
+    assert "personal/s key=boatlore reason=key_equals" in err
     assert "Removed" not in out
 
 
