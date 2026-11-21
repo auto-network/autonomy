@@ -17,6 +17,7 @@
  *   member.mjs admit --server URL --org S --invite-ref ID --persona PUB
  *   member.mjs invite ... --publish-link --org-uuid UUID   (also publish its join link)
  *   member.mjs join --server URL --link URL [--wait-seconds N]
+ *   member.mjs setup --server URL --org S                    (re-run the set-up phases for S)
  *
  * invite --publish-link and join go through the relay, as the browser does:
  * the link is published over the organization's own tunnel, and the joiner
@@ -42,7 +43,7 @@ const { canonicalJson, bytesToHex } = await import('../primitives.js');
 // tools/dashboard/unlock_routes.py UNLOCK_SIGNING_DOMAIN.
 const UNLOCK_DOMAIN = 'autonomy.identity.unlock.v1\n';
 
-const COMMANDS = new Set(['found', 'define-role', 'invite', 'admit', 'join']);
+const COMMANDS = new Set(['found', 'define-role', 'invite', 'admit', 'join', 'setup']);
 
 function parseArguments(argv) {
   const [command, ...rest] = argv;
@@ -316,6 +317,34 @@ function parseJoinLink(text) {
 }
 
 /*
+ * The sign-on phases for one organization, as network-join.js finishSetup and
+ * founding.js finishFoundedOrganization run them: what this machine still
+ * needs for it (checkpoint, serve certificate, storage delegate, fleet
+ * runtime, secured layer).
+ */
+async function setupPhases({ fetchImpl, opened, signon, org }) {
+  const phases = await import('../signon-phases.js');
+  const seed = new Uint8Array(opened.seed);
+  try {
+    const encrypted = await phases.fetchPreparation(fetchImpl, { org });
+    const prepared = await phases.prepareSignon(seed, encrypted,
+      { _internals: { prepareRootMaintenance: signon.prepareRootMaintenance } });
+    return await phases.submitSignon(prepared, fetchImpl);
+  } finally {
+    seed.fill(0);
+  }
+}
+
+// setup --org S: run the set-up phases again for an organization already on this node.
+async function setup({ fetchImpl, opened, options }) {
+  const org = required(options, 'org');
+  const { signon } = await browserSession(fetchImpl);
+  const report = await setupPhases({ fetchImpl, opened, signon, org });
+  const failed = (report.failed || []).filter((entry) => entry.org === org);
+  return { ok: failed.length === 0, org, setup: { ready: report.ready || [], repaired: report.repaired || [], failed } };
+}
+
+/*
  * network-join.js, without the page: resolve the link on this node, claim
  * over the org:join channel, wait for the organization to admit, fetch its
  * install material, install it here (/api/network/join/outcome), and set the
@@ -332,14 +361,11 @@ async function join({ fetchImpl, opened, options }) {
   inputs.org = resolved.org;
   inputs.inviteRef = resolved.invite_ref;
 
-  // join/ceremony.js reaches this node with a bare same-origin fetch.
-  globalThis.fetch = fetchImpl;
   const { signon } = await browserSession(fetchImpl);
   const core = await import('../../lib/relaykit-core.js');
   const { openChannel } = await import('../../join/channel-factory.js');
   const { JoinSession } = await import('../../join/accept-controller.js');
   const { makeRootCeremony } = await import('../../join/ceremony.js');
-  const phases = await import('../signon-phases.js');
 
   const session = new JoinSession({
     inputs,
@@ -394,16 +420,7 @@ async function join({ fetchImpl, opened, options }) {
     });
   }
 
-  const seed = new Uint8Array(opened.seed);
-  let report;
-  try {
-    const encrypted = await phases.fetchPreparation(fetchImpl, { org: installed.org });
-    const prepared = await phases.prepareSignon(seed, encrypted,
-      { _internals: { prepareRootMaintenance: signon.prepareRootMaintenance } });
-    report = await phases.submitSignon(prepared, fetchImpl);
-  } finally {
-    seed.fill(0);
-  }
+  const report = await setupPhases({ fetchImpl, opened, signon, org: installed.org });
   const failed = (report.failed || []).filter((entry) => entry.org === installed.org);
   return {
     ok: failed.length === 0,
@@ -469,6 +486,7 @@ const HANDLERS = {
   invite,
   admit,
   join,
+  setup,
 };
 
 async function main(argv) {
@@ -478,6 +496,11 @@ async function main(argv) {
   const passphrase = readPassphrase(options);
   if (options.insecure) process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
   const { fetchImpl, opened } = await signIn(options.server, passphrase);
+  // Shared modules reach this node with a bare same-origin fetch where the
+  // browser would (join/ceremony.js; secured-layer.js reconcileAudiences,
+  // which signon-phases.prepareSignon calls with no fetchImpl). Node cannot
+  // resolve a relative URL, so the cookie fetch stands in for the global.
+  globalThis.fetch = fetchImpl;
   try {
     return await HANDLERS[options.command]({ server: options.server, fetchImpl, opened, options });
   } finally {
