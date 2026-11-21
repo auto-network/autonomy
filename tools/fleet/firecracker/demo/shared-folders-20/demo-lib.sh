@@ -20,7 +20,7 @@ member() {
       "$STATE/t$n/password" \
     | fc-exec "$(idx "$n")" --timeout 1200 --env-stdin -- \
         docker run --rm -e AUTONOMY_PERSONAL_PASSPHRASE --network autonomy_default \
-          -v autonomy_autonomy-code:/app:ro -w /app --entrypoint node autonomy-session-platform \
+          -v autonomy-code:/app:ro -w /app --entrypoint node autonomy-session-platform \
           "$MEMBER" "$@" --server https://dashboard:8080 --insecure
 }
 
