@@ -589,4 +589,5 @@ def test_binding_generation_and_closed_policy_are_authoritative(
     )
     assert reclaimed.status_code == 201
     assert reclaimed.json()["outcome"] == "reclaimed_expired"
-    assert reclaimed.json()["binding_generation"] != generation
+    # The same root's reclaim keeps the binding (auto-0ss7w).
+    assert reclaimed.json()["binding_generation"] == generation

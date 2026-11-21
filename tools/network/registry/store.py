@@ -723,27 +723,7 @@ class RegistryStore:
         now: int,
         expires_at: int,
         endpoint_hints: Optional[list] = None,
-        replacing_expired: bool = False,
     ) -> None:
-        if replacing_expired:
-            # Expired binding reclaimed: the old org's grants and
-            # revocations died with its binding. Listings deliberately
-            # survive — they belong to the publisher KEY-CONTINUITY, not
-            # the UUID, so the reclaimer (a fresh continuity) cannot
-            # extend, revoke, or re-occupy the old chains (L1).
-            # Attestations are keyed by subject public key and never
-            # touch org bindings at all.
-            self._conn.execute("DELETE FROM orgs WHERE org_uuid = ?", (org_uuid,))
-            self._conn.execute("DELETE FROM links WHERE org_uuid = ?", (org_uuid,))
-            self._conn.execute("DELETE FROM revocations WHERE org_uuid = ?", (org_uuid,))
-            self._conn.execute("DELETE FROM topic_hints WHERE org_uuid = ?", (org_uuid,))
-            self._conn.execute("DELETE FROM topic_bundles WHERE org_uuid = ?", (org_uuid,))
-            self._conn.execute("DELETE FROM witness_log WHERE org_uuid = ?", (org_uuid,))
-            # Identity tied to the OLD binding dies with it: reclaimed UUID,
-            # new root, no carried-over sessions, attributions, or nonces.
-            self._conn.execute("DELETE FROM link_sessions WHERE org_uuid = ?", (org_uuid,))
-            self._conn.execute("DELETE FROM consumed_assertions WHERE org_uuid = ?", (org_uuid,))
-            self._conn.execute("DELETE FROM link_view_attributions WHERE org_uuid = ?", (org_uuid,))
         self._conn.execute(
             "INSERT INTO orgs (org_uuid, root_pub, recovery_policy, recovery_pub,"
             " created_at, expires_at, renewed_at, endpoint_hints, policy_epoch,"
@@ -823,8 +803,8 @@ class RegistryStore:
         ``"already_bound_self"`` (the SAME root re-registering its own live
         binding — idempotent, liveness refreshed, no rebind),
         ``"conflict_live"`` (a DIFFERENT key wants an existing binding — no
-        write), ``"reclaimed_expired"`` (an expired binding was atomically
-        replaced by the SAME root), or ``"claimed"`` (fresh). The RLock is held across the
+        write), ``"reclaimed_expired"`` (the SAME root brought its expired binding
+        back; everything the org owns is kept, auto-0ss7w), or ``"claimed"`` (fresh). The RLock is held across the
         whole body, so get_org/create_org here are one atomic transaction."""
         existing = self.get_org(org_uuid)
         # Expiration does not transfer ownership of an organization UUID.
@@ -847,13 +827,22 @@ class RegistryStore:
                 self.renew_org(org_uuid, now=now, expires_at=expires_at)
                 return "already_bound_self"
             return "conflict_live"
-        replacing = existing is not None
+        if existing is not None:
+            # An expired binding reclaimed by its OWN root (a different root
+            # was refused above). It is the same organization coming back, so
+            # nothing it owns is deleted: links, revocations, used-assertion
+            # nonces (deleting them would reopen replay), checkpoints and the
+            # binding generation all stay. The recovery policy stays too:
+            # changing or removing a recovery key needs the old recovery
+            # key's co-signature on /policy, which a registration does not
+            # carry (auto-0ss7w). Only the expiry moves.
+            self.renew_org(org_uuid, now=now, expires_at=expires_at)
+            return "reclaimed_expired"
         self.create_org(
             org_uuid, root_pub, recovery_policy, recovery_pub,
             now=now, expires_at=expires_at, endpoint_hints=endpoint_hints,
-            replacing_expired=replacing,
         )
-        return "reclaimed_expired" if replacing else "claimed"
+        return "claimed"
 
     @_locked
     def rebind_history(self, org_uuid: str) -> list:
