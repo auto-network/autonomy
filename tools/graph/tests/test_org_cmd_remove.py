@@ -117,3 +117,15 @@ def test_retire_states_the_lapse_and_forgets_only_for_the_founder(monkeypatch):
         assert ("does not hold boatlore's sealed org root" in err
                 or "not a registered organization this node founded" in err), err
         assert all(method != "DELETE" for method, _ in seen), key
+
+
+def test_a_fleet_wide_forget_says_it_kicked_the_org(monkeypatch):
+    """auto-xlzsu: RemovalReport.kicked carried the roster kick (auto-5pafd),
+    but graph org remove printed nothing about it (Home, 21:25)."""
+    kicked = dict(REPORT, kicked="ab12" * 16)
+    code, out, _ = _run(["org", "remove", "boatlore"], lambda m, p, **_: kicked, monkeypatch)
+    assert code == 0
+    assert ("kicked from the fleet org roster (ab12ab12ab12): every machine of your fleet "
+            "forgets boatlore at its next sync round") in out
+    _, plain, _ = _run(["org", "remove", "boatlore"], lambda m, p, **_: REPORT, monkeypatch)
+    assert "kicked" not in plain

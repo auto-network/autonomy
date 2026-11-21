@@ -279,6 +279,24 @@ def _build(slug: str, cert_dict: dict, machine_key, advertised) -> Any | None:
         return None
 
 
+def _drop_forgotten() -> None:
+    """Drop every slug whose organization file is gone; call under _lock.
+
+    The armed set is this process's memory, refreshed only at a sign-on's
+    install(). A Forget in another process (the connector's sync-path
+    forget, or the DELETE route in another worker) cannot disarm it here, so
+    session_presence kept reconciling the forgotten org and failing with
+    GraphDBMissing every few seconds (auto-xlzsu, auto-2rqvu). An org with no
+    file is not one this process can serve or sync."""
+    from tools.network.ledger.store import org_ledger_db_path
+
+    for slug in set(_certs) | set(_keys) | set(_channels):
+        if not org_ledger_db_path(slug).exists():
+            _certs.pop(slug, None)
+            _keys.pop(slug, None)
+            _channels.pop(slug, None)
+
+
 def disarm(slug: str) -> None:
     """Drop *slug*'s certificate, key and built channel from this process
     (auto-ozhzm). Forget calls it before removing the org's file, so no
@@ -299,6 +317,7 @@ def report() -> dict[str, dict]:
     no certificate installed in this process, so its persona cut can never
     seal here."""
     with _lock:
+        _drop_forgotten()
         slugs = set(_certs) | set(_keys)
         out: dict[str, dict] = {}
         for slug in sorted(slugs):
@@ -333,6 +352,7 @@ def provider(advertised_addresses: Callable[[], Any] | None = None):
 
     def resolve() -> dict[str, Any]:
         with _lock:
+            _drop_forgotten()
             for slug, cert in _certs.items():
                 key = _keys.get(slug)
                 if slug in _channels or key is None:

@@ -130,7 +130,7 @@ def test_global_callers_preserve_organization_deletion(
     assert calls == [("test-org", True)]
 
 
-def test_forget_disarms_the_orgs_channel_in_the_same_request(delete_client):
+def test_forget_disarms_the_orgs_channel_in_the_same_request(delete_client, tmp_path, monkeypatch):
     """auto-ozhzm (Home, 2026-11-21): boatlore's and acme-peer's channels were
     armed in the worker on certificates that had expired weeks earlier, so
     Forget refused (409 org-channel-armed) and needed force. A forced forget
@@ -141,6 +141,11 @@ def test_forget_disarms_the_orgs_channel_in_the_same_request(delete_client):
     from tools.dashboard import org_sync_channels as osc
 
     client, calls = delete_client
+    # Both are organizations with a file here; the stubbed remove_org deletes
+    # nothing, so only the route's disarm can drop boatlore.
+    monkeypatch.setenv("AUTONOMY_ORGS_DIR", str(tmp_path))
+    for slug in ("boatlore", "anchore"):
+        (tmp_path / f"{slug}.db").touch()
     with osc._lock:
         for slug in ("boatlore", "anchore"):
             osc._certs[slug] = {"child_pub": "c"}

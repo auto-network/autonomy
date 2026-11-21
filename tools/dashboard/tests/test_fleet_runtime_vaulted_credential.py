@@ -305,6 +305,11 @@ def test_a_replay_holds_the_org_key_after_a_restart(tmp_path, monkeypatch, _vaul
     _wire_runtime(tmp_path, monkeypatch, machine_id=machine_id, root=root,
                   roster_entries=(entry,), expected_entry=entry)
     serving = KeyPair.from_private_hex("77" * 32)
+    # A sync target is an organization this machine holds (sync_org_targets
+    # lists the org files); the process holds a slug only while its file
+    # exists (auto-xlzsu).
+    (tmp_path / "orgs").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "orgs" / "anchore.db").touch()
     monkeypatch.setattr(
         org_sync_channels, "sync_org_targets",
         lambda: [{"scope": "anchore", "genesis_id": "a" * 64,

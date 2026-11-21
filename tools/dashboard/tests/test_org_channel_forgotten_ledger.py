@@ -51,3 +51,31 @@ def test_a_forgotten_orgs_ledger_is_refused_and_never_recreated(orgs_root):
         assert conn.execute("SELECT name FROM sqlite_master WHERE name = 'orgs'").fetchone() is None
     finally:
         conn.close()
+
+
+def test_an_org_forgotten_in_another_process_drops_from_this_processs_armed_set(orgs_root):
+    """auto-xlzsu (SJC-2, 2026-11-21 21:30:50Z): after the connector process's
+    sync-path forget of boatlore, the dashboard worker's org_sync_channels
+    still held boatlore's certificate and key, so session_presence reconciled
+    it every few seconds and failed with GraphDBMissing. disarm() reaches only
+    the process it runs in (Home's route forget left another worker listing
+    acme-peer for 14 minutes). An org whose file is gone drops from report()
+    and provider() in every process; an org that exists stays."""
+    GraphDB.create_org_db("anchore").close()
+    GraphDB.close_all_pooled()
+    with osc._lock:
+        for slug in ("boatlore", "anchore"):          # armed; boatlore has no file
+            osc._certs[slug] = {"child_pub": "c"}
+            osc._keys[slug] = object()
+            osc._channels[slug] = object()
+    try:
+        assert sorted(osc.report()) == ["anchore"]
+        assert sorted(osc.provider()()) == ["anchore"]
+        assert "boatlore" not in osc._certs and "boatlore" not in osc._keys
+        assert not (orgs_root / "boatlore.db").exists()
+    finally:
+        with osc._lock:
+            for slug in ("boatlore", "anchore"):
+                osc._certs.pop(slug, None)
+                osc._keys.pop(slug, None)
+                osc._channels.pop(slug, None)

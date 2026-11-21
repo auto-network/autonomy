@@ -306,6 +306,10 @@ def _forget(args) -> None:
         print(f"    orphaned: {ref['org']}/{ref['set_id']} key={ref['key']} "
               f"reason={ref['reason']}")
     print(f"    backup: {report['backup']}")
+    if report.get("kicked"):
+        # auto-5pafd: the Forget is fleet-wide; say so (auto-xlzsu).
+        print(f"    kicked from the fleet org roster ({report['kicked'][:12]}): every "
+              f"machine of your fleet forgets {report['slug']} at its next sync round")
     for row in report.get("leftovers") or []:
         state = ("removed" if row["removed"] else row.get("note")
                  or "left (pass --everywhere to remove)")
