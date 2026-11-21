@@ -15,6 +15,15 @@
  *   member.mjs define-role --server URL --org S --name R [--threshold N]
  *   member.mjs invite --server URL --org S --role R --max-uses N --ttl-seconds T
  *   member.mjs admit --server URL --org S --invite-ref ID --persona PUB
+ *   member.mjs invite ... --publish-link --org-uuid UUID   (also publish its join link)
+ *   member.mjs join --server URL --link URL [--wait-seconds N]
+ *
+ * invite --publish-link and join go through the relay, as the browser does:
+ * the link is published over the organization's own tunnel, and the joiner
+ * claims, is admitted and fetches the organization's install material over
+ * the link's org:join channel, then installs and sets the organization up on
+ * its own node. While it waits for admission, join writes
+ * {"event":"pending","persona_pub":...} to stderr so a harness can admit it.
  *
  * Common options: --passphrase-fd N (else AUTONOMY_PERSONAL_PASSPHRASE) and
  * --insecure (accept the node's self-signed certificate). Each subcommand
@@ -33,7 +42,7 @@ const { canonicalJson, bytesToHex } = await import('../primitives.js');
 // tools/dashboard/unlock_routes.py UNLOCK_SIGNING_DOMAIN.
 const UNLOCK_DOMAIN = 'autonomy.identity.unlock.v1\n';
 
-const COMMANDS = new Set(['found', 'define-role', 'invite', 'admit']);
+const COMMANDS = new Set(['found', 'define-role', 'invite', 'admit', 'join']);
 
 function parseArguments(argv) {
   const [command, ...rest] = argv;
@@ -45,8 +54,8 @@ function parseArguments(argv) {
     const option = rest[index];
     if (!option.startsWith('--')) throw new Error(`unexpected argument: ${option}`);
     const name = option.slice(2);
-    if (name === 'insecure') {
-      options.insecure = true;
+    if (name === 'insecure' || name === 'publish-link') {
+      options[name] = true;
       continue;
     }
     const value = rest[index + 1];
@@ -115,6 +124,9 @@ async function expectJson(response, action) {
  * guard (attention_routes.operator_mutation_guard) requires both.
  */
 function cookieFetch(server) {
+  // Bound now: join installs this fetch as globalThis.fetch for modules that
+  // call a bare same-origin fetch, so it must not call itself.
+  const baseFetch = globalThis.fetch;
   const jar = new Map();
   const remember = (response) => {
     for (const line of response.headers.getSetCookie?.() || []) {
@@ -132,7 +144,7 @@ function cookieFetch(server) {
       }
       headers.set('Origin', server);
     }
-    const response = await globalThis.fetch(target, { ...options, headers });
+    const response = await baseFetch(target, { ...options, headers });
     if (target.origin === server) remember(response);
     return response;
   };
@@ -225,26 +237,182 @@ async function defineRoleCommand({ fetchImpl, opened, options }) {
   return { ok: true, org, role: options.name, result };
 }
 
+/*
+ * The browser session the link-signing and sign-on modules expect, in Node:
+ * network-signon.mjs publishes AutonomyNetworkSession / AutonomyNetworkSigner
+ * on `window` when one exists, so a bare window (carrying the cookie fetch)
+ * is installed before the module first loads, and the module is then
+ * reconfigured with the Node storage half and that fetch. The signon IIFE's
+ * expiry watchdog keeps a timer; main() exits explicitly.
+ */
+async function browserSession(fetchImpl) {
+  globalThis.window = globalThis.window || { fetch: fetchImpl };
+  const { createNodeStorage } = await import('../storage.js');
+  const signon = await import('../../network-signon.mjs');
+  await signon.configure({ storage: createNodeStorage(), transport: { fetch: fetchImpl } });
+  return { signon, session: globalThis.window.AutonomyNetworkSession };
+}
+
 async function invite({ fetchImpl, opened, options }) {
   const org = required(options, 'org');
   const { mintOrgInvite } = await import('../org-invite.js');
   const heads = await ledgerHeads(fetchImpl, org);
-  const minted = await mintOrgInvite({
-    fetchImpl,
-    org,
-    genesisId: heads.genesis_id,
-    personalRootSeed: opened.seed,
-    role: required(options, 'role'),
-    expiry: Date.now() + integer(options, 'ttl-seconds') * 1000,
-    maxUses: integer(options, 'max-uses', 1),
+  const role = required(options, 'role');
+  const expiry = Date.now() + integer(options, 'ttl-seconds') * 1000;
+  const maxUses = integer(options, 'max-uses', 1);
+  if (!options['publish-link']) {
+    const minted = await mintOrgInvite({
+      fetchImpl, org, genesisId: heads.genesis_id, personalRootSeed: opened.seed,
+      role, expiry, maxUses,
+    });
+    return {
+      ok: true, org, genesis_id: heads.genesis_id,
+      invite_ref: minted.inviteId, bearer: minted.bearer, expiry: minted.expiry,
+    };
+  }
+  // The Membership screen's one invite-plus-link path (org-invite-link.js):
+  // mint, prepare and sign the org:join publish with the same opened root,
+  // then carry it out over this node's operator link-operation route, which
+  // needs no approval because the requester is the operator.
+  await browserSession(fetchImpl);
+  const linkSigning = await import('../../components/link-signing.js');
+  const { prepareInviteLink, publishInviteLink } = await import('../org-invite-link.js');
+  await import('../../invitation-url.js');
+  const prepared = await prepareInviteLink({
+    fetchImpl, mintOrgInvite, linkSigning,
+    opened: { seed: new Uint8Array(opened.seed), rootPub: opened.rootPub },
+    org, orgUuid: required(options, 'org-uuid'), genesisId: heads.genesis_id,
+    role, expiry, maxUses,
   });
+  const execution = await publishInviteLink({ fetchImpl, prepared });
+  const built = globalThis.window.AutonomyInvitationUrl.build(
+    execution.url, execution.channel_pub, prepared.minted.bearer);
+  if (!built.complete) throw new Error(`the join link could not be assembled: ${built.reason}`);
   return {
-    ok: true,
-    org,
-    genesis_id: heads.genesis_id,
-    invite_ref: minted.inviteId,
-    bearer: minted.bearer,
-    expiry: minted.expiry,
+    ok: true, org, genesis_id: heads.genesis_id,
+    invite_ref: prepared.minted.inviteId, expiry: prepared.minted.expiry,
+    bearer: prepared.minted.bearer, link: built.url,
+  };
+}
+
+// accept-invitation.js parseInvitationLink, bridge form: /l/<token>#k=…&t=…
+function parseJoinLink(text) {
+  const url = new URL(text);
+  const fragment = new URLSearchParams(url.hash.replace(/^#/, ''));
+  const k = fragment.get('k') || '';
+  const bearer = fragment.get('t') || '';
+  if (!/^\/l\/[0-9a-f]{32}$/.test(url.pathname) || !/^[A-Za-z0-9_-]{43}$/.test(k)
+      || !/^[0-9a-f]{64}$/.test(bearer)) {
+    throw new Error('not a complete join link (https://<relay>/l/<token>#k=…&t=…)');
+  }
+  const raw = Buffer.from(k.replace(/-/g, '+').replace(/_/g, '/') + '=', 'base64');
+  if (raw.length !== 32) throw new Error('the link key is not 32 bytes');
+  return {
+    relayHost: url.origin,
+    channelToken: url.pathname.slice(3),
+    channelPub: raw.toString('hex'),
+    bearer,
+  };
+}
+
+/*
+ * network-join.js, without the page: resolve the link on this node, claim
+ * over the org:join channel, wait for the organization to admit, fetch its
+ * install material, install it here (/api/network/join/outcome), and set the
+ * organization up on this machine with the sign-on phases.
+ */
+async function join({ fetchImpl, opened, options }) {
+  const inputs = parseJoinLink(required(options, 'link'));
+  const resolved = await expectJson(await fetchImpl('/api/network/invite/resolve', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ relay_host: inputs.relayHost, channel_token: inputs.channelToken }),
+  }), 'resolving the join link');
+  if (!resolved || !resolved.ok) throw new Error('the organization behind this link is unreachable');
+  inputs.org = resolved.org;
+  inputs.inviteRef = resolved.invite_ref;
+
+  // join/ceremony.js reaches this node with a bare same-origin fetch.
+  globalThis.fetch = fetchImpl;
+  const { signon } = await browserSession(fetchImpl);
+  const core = await import('../../lib/relaykit-core.js');
+  const { openChannel } = await import('../../join/channel-factory.js');
+  const { JoinSession } = await import('../../join/accept-controller.js');
+  const { makeRootCeremony } = await import('../../join/ceremony.js');
+  const phases = await import('../signon-phases.js');
+
+  const session = new JoinSession({
+    inputs,
+    openChannel: (channelInputs) => openChannel(channelInputs, { core }),
+    runCeremony: makeRootCeremony({
+      openRoot: async () => ({ seed: new Uint8Array(opened.seed), rootPub: opened.rootPub }),
+    }),
+  });
+  const connected = await session.connect();
+  if (connected.state !== 'org') throw new Error(`join link refused: ${JSON.stringify(connected)}`);
+
+  let result = await session.accept();
+  if (result && result.state === 'pending') {
+    process.stderr.write(`${JSON.stringify({
+      event: 'pending', persona_pub: session.personaPub, invite_ref: inputs.inviteRef,
+    })}\n`);
+    const waitMs = integer(options, 'wait-seconds', 900) * 1000;
+    result = await session.pollUntilTerminal({
+      delay: () => new Promise((resolve) => setTimeout(resolve, 3000)),
+      maxPolls: Math.ceil(waitMs / 3000),
+    });
+  }
+  if (!result || result.state !== 'admitted') {
+    throw new Error(`not admitted: ${JSON.stringify(result)}`);
+  }
+
+  const material = await session.bootstrap();
+  const installed = await expectJson(await fetchImpl('/api/network/join/outcome', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      org_uuid: inputs.org,
+      genesis_id: session.context.genesisId,
+      invite_ref: inputs.inviteRef,
+      persona_pub: session.personaPub,
+      org_name: material.org_name || '',
+      org_byline: material.org_description || '',
+      org_color: material.org_color || '',
+      events: material.events,
+      binding: material.binding,
+      member_profiles: material.member_profiles || [],
+      reachability_rows: material.reachability_rows || [],
+      checkpoint: material.checkpoint || null,
+    }),
+  }), 'installing the organization');
+  if (!installed || !installed.org) throw new Error(`install refused: ${JSON.stringify(installed)}`);
+  if (installed.checkpoint && installed.checkpoint.ok === false) {
+    await fetchImpl('/api/network/membership-checkpoint/adopt', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ org: installed.org }),
+    });
+  }
+
+  const seed = new Uint8Array(opened.seed);
+  let report;
+  try {
+    const encrypted = await phases.fetchPreparation(fetchImpl, { org: installed.org });
+    const prepared = await phases.prepareSignon(seed, encrypted,
+      { _internals: { prepareRootMaintenance: signon.prepareRootMaintenance } });
+    report = await phases.submitSignon(prepared, fetchImpl);
+  } finally {
+    seed.fill(0);
+  }
+  const failed = (report.failed || []).filter((entry) => entry.org === installed.org);
+  return {
+    ok: failed.length === 0,
+    org: installed.org,
+    org_uuid: inputs.org,
+    genesis_id: session.context.genesisId,
+    invite_ref: inputs.inviteRef,
+    persona_pub: session.personaPub,
+    setup: { ready: report.ready || [], repaired: report.repaired || [], failed },
   };
 }
 
@@ -300,6 +468,7 @@ const HANDLERS = {
   'define-role': defineRoleCommand,
   invite,
   admit,
+  join,
 };
 
 async function main(argv) {
@@ -331,4 +500,4 @@ if (invokedPath === import.meta.url) {
   });
 }
 
-export { cookieFetch, main, parseArguments, signIn };
+export { cookieFetch, main, parseArguments, parseJoinLink, signIn };
