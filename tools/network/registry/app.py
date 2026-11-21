@@ -529,18 +529,19 @@ def _verify_signer_chain(
 
 def _apply_rebind(store: RegistryStore, binding: OrgBinding, new_root_pub: str,
                   new_policy: str, new_recovery_pub: Optional[str], t: int) -> dict:
-    """Move the binding to *new_root_pub* (and the policy, when it changes).
-    Any pending rebind is dropped: it was declared against the old root."""
-    store.rebind_org(binding.org_uuid, binding.root_pub, new_root_pub, now=t)
-    if new_policy != binding.recovery_policy or new_recovery_pub != binding.recovery_pub:
-        # Shared monotonic counter across policy-update and rebind (F1):
-        # bump the epoch so a concurrent policy envelope's CAS fails.
-        store.update_recovery_policy(
-            binding.org_uuid, new_policy, new_recovery_pub,
-            expected_epoch=binding.policy_epoch,
-            new_epoch=binding.policy_epoch + 1,
-        )
-    store.delete_pending_rebind(binding.org_uuid)
+    """Move the binding to *new_root_pub* and the policy after it, as one
+    transaction conditioned on the root and epoch *binding* was read at
+    (auto-my7mb). The epoch always advances: it is the shared counter of
+    policy and rebind (F1), so a policy envelope signed before this rebind is
+    stale after it. Any pending rebind is dropped with it. A concurrent
+    /policy or rebind that moved either first makes this a 409, with nothing
+    written."""
+    if not store.rebind_with_policy(
+            binding.org_uuid, binding.root_pub, new_root_pub, new_policy,
+            new_recovery_pub, expected_epoch=binding.policy_epoch, now=t):
+        raise HTTPException(status_code=409, detail=(
+            "rebind lost a concurrent policy update or rebind; re-read the "
+            "binding and retry"))
     rebound = store.get_org(binding.org_uuid)
     if rebound is None:
         raise HTTPException(status_code=503, detail="rebound binding is unavailable")

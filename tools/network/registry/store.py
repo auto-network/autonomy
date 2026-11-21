@@ -763,16 +763,39 @@ class RegistryStore:
         self._conn.commit()
 
     @_locked
-    def rebind_org(self, org_uuid: str, old_root_pub: str, new_root_pub: str, *, now: int) -> None:
-        self._conn.execute(
-            "UPDATE orgs SET root_pub = ? WHERE org_uuid = ?", (new_root_pub, org_uuid)
+    def rebind_with_policy(
+        self,
+        org_uuid: str,
+        old_root_pub: str,
+        new_root_pub: str,
+        recovery_policy: str,
+        recovery_pub: Optional[str],
+        *,
+        expected_epoch: int,
+        now: int,
+    ) -> bool:
+        """Move the binding to *new_root_pub* with *recovery_policy* in ONE
+        transaction, conditioned on the root and the epoch the rebind was
+        authorized at, bumping the epoch (auto-my7mb; graph://ddd75894-67c,
+        "KNOWN DEFECT - rebind/policy atomicity"). False, with nothing
+        written, when a concurrent /policy or rebind moved either."""
+        cur = self._conn.execute(
+            "UPDATE orgs SET root_pub = ?, recovery_policy = ?, recovery_pub = ?,"
+            " policy_epoch = ? WHERE org_uuid = ? AND root_pub = ? AND policy_epoch = ?",
+            (new_root_pub, recovery_policy, recovery_pub, expected_epoch + 1,
+             org_uuid, old_root_pub, expected_epoch),
         )
+        if cur.rowcount != 1:
+            self._conn.rollback()
+            return False
         self._conn.execute(
             "INSERT INTO rebinds (org_uuid, old_root_pub, new_root_pub, rebound_at)"
             " VALUES (?, ?, ?, ?)",
             (org_uuid, old_root_pub, new_root_pub, now),
         )
+        self._conn.execute("DELETE FROM pending_rebinds WHERE org_uuid = ?", (org_uuid,))
         self._conn.commit()
+        return True
 
     @_locked
     def update_recovery_policy(
