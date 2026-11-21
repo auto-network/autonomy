@@ -72,6 +72,15 @@ def _installed(root, slug):
     _raw(root.parent / "machine.db", FLEET_SYNC_BEST_KNOWN_SET_ID, slug, {})
     fleet_sync_peer_scope._write(fleet_sync_peer_scope.peer_scope_key(PEER, slug),
                                  fleet_sync_peer_scope._zero_payload(), org="machine")
+    # Fleet sync's per-scope counters (auto-2rqvu): telemetry and traffic.
+    import time
+
+    from tools.network import fleet_sync_telemetry, fleet_sync_traffic
+
+    fleet_sync_traffic.record_bytes(transport="direct", direction="sent", scope=slug, amount=10)
+    fleet_sync_telemetry.record_iteration(
+        PEER, channel="direct", direction="pull", mode="delta", outcome="success",
+        started_at_ns=time.time_ns(), duration_ms=1, scope=slug)
     GraphDB.close_all_pooled()
 
 
@@ -95,6 +104,10 @@ def test_forget_owns_the_orgs_bookkeeping_and_names_the_tracker_it_keeps(stores)
     assert [r.removed for r in by_set[ORG_INSTALL_SEED_SET_ID]] == [True]
     assert [r.removed for r in by_set[FLEET_SYNC_BEST_KNOWN_SET_ID]] == [True]
     assert [(r.key, r.removed) for r in by_set[FLEET_SYNC_PEER_SCOPE_SET_ID]] == [(f"{PEER}:boatlore", True)]
+    assert [(r.key, r.removed) for r in by_set["autonomy.machine.fleet-sync-traffic"]] == \
+        [("direct:sent:boatlore", True)]
+    assert [r.removed for r in by_set["autonomy.machine.fleet-sync-telemetry"]] == [True]
+    assert by_set["autonomy.machine.fleet-sync-telemetry"][0].key.endswith(":boatlore")
     tracker = by_set[TRACKER_HOME_SET_ID]
     assert [(r.key, r.removed) for r in tracker] == [("boatlore", False)]
     assert "bead tracker" in tracker[0].note and "data/.beads/orgs/boatlore/" in tracker[0].note
@@ -106,6 +119,7 @@ def test_forget_owns_the_orgs_bookkeeping_and_names_the_tracker_it_keeps(stores)
     assert all("boatlore" not in key for _set, key in rows), rows
     assert (ORG_INSTALL_SEED_SET_ID, f"ember:member_profile:{'ef' * 32}") in rows   # another org untouched
     assert (FLEET_SYNC_PEER_SCOPE_SET_ID, f"{PEER}:ember") in rows
+    assert ("autonomy.machine.fleet-sync-traffic", "direct:sent:ember") in rows
     assert _keys(root.parent / "personal.db", TRACKER_HOME_SET_ID) == ["boatlore", "ember"]
 
 
@@ -119,4 +133,4 @@ def test_a_genuine_reference_still_refuses_and_deletes_nothing(stores):
     assert (root / "boatlore.db").exists()
     rows = sqlite3.connect(str(root.parent / "machine.db")).execute(
         "SELECT key FROM settings WHERE key LIKE '%boatlore%'").fetchall()
-    assert len(rows) == 3
+    assert len(rows) == 5          # install seed, best-known, peer scope, traffic, telemetry

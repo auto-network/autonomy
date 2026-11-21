@@ -1422,14 +1422,22 @@ def _bookkeeping_set_ids() -> frozenset[str]:
 
 
 def _peer_scope_rows(slug: str) -> list[Leftover]:
-    """Fleet sync's per-peer rows for this org's scope (machine store, keyed
-    ``<peer machine key>:<scope>``). The reference scan matches a key equal
-    to the slug or starting with ``<slug>:``, so it never names these."""
+    """Fleet sync's per-scope machine rows for this org, whose key ENDS with
+    the scope: the per-peer positions (``<peer>:<scope>``), the per-channel
+    telemetry (``<channel>:<direction>:<peer>:<scope>``) and the byte
+    traffic (``<transport>:<direction>:<scope>``). The reference scan matches
+    a key equal to the slug or starting with ``<slug>:``, so it never names
+    these. Counters about an org mean nothing once it is forgotten
+    (auto-2rqvu: telemetry and traffic were left behind)."""
     from . import settings_ops
     from .schemas.fleet_sync_peer_scope import FLEET_SYNC_PEER_SCOPE_SET_ID
+    from .schemas.fleet_sync_telemetry import FLEET_SYNC_TELEMETRY_SET_ID
+    from .schemas.fleet_sync_traffic import FLEET_SYNC_TRAFFIC_SET_ID
 
-    return [Leftover("machine", FLEET_SYNC_PEER_SCOPE_SET_ID, member.key, member.id)
-            for member in settings_ops.read_set(FLEET_SYNC_PEER_SCOPE_SET_ID, org="machine")
+    return [Leftover("machine", set_id, member.key, member.id)
+            for set_id in (FLEET_SYNC_PEER_SCOPE_SET_ID, FLEET_SYNC_TELEMETRY_SET_ID,
+                           FLEET_SYNC_TRAFFIC_SET_ID)
+            for member in settings_ops.read_set(set_id, org="machine")
             if member.key.rpartition(":")[2] == slug]
 
 

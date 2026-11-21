@@ -408,6 +408,13 @@ class FleetSyncRuntimeConfig:
     follow_status_recorder: Callable[[str, Mapping], None] | None = None
 
 
+def _rw_uri(path) -> str:
+    """A SQLite URI that opens *path* read-write and never creates it."""
+    from urllib.parse import quote
+
+    return f"file:{quote(str(path), safe='/')}?mode=rw"
+
+
 def _store_carries_capture(path: Path) -> bool:
     """True when *path* exists and its fleet-sync capture triggers are
     installed -- the fact ``_store_for``'s activation cache stands for."""
@@ -1524,8 +1531,10 @@ class SQLiteFleetSyncStore:
 
         # 30 s busy wait: several pulls (and the local writer) share one
         # file; the 5 s default surfaced as OperationalError at N=50.
+        # mode=rw: opening never creates the file (auto-2rqvu). A store whose
+        # file is gone answers OperationalError instead of coming back empty.
         conn = sqlite3.connect(
-            self.path, factory=FleetSyncConnection, timeout=30.0,
+            _rw_uri(self.path), uri=True, factory=FleetSyncConnection, timeout=30.0,
         )
         sqlite_defaults.apply(conn)
         conn.row_factory = sqlite3.Row
@@ -1912,7 +1921,7 @@ class SQLiteFleetSyncStore:
         import sqlite3
         from tools.network.fleet_sync.policies import compatibility_digest
 
-        conn = sqlite3.connect(self.path)
+        conn = sqlite3.connect(_rw_uri(self.path), uri=True)
         try:
             return compatibility_digest(conn)
         finally:
@@ -2725,6 +2734,14 @@ class FleetSyncScheduler:
         path = paths[scope]
         if scope == "personal":
             return self.store
+        if not path.exists():
+            # A scope whose store is gone (Forgotten mid-round, or named by a
+            # stale in-memory channel) is never re-created here: GraphDB opens
+            # create by default, and a forgotten org came back as an empty
+            # fleet-activated store this way (auto-2rqvu).
+            raise FleetSyncProtocolError(
+                f"fleet sync scope {scope!r} has no local store at {path}; not creating one"
+            )
         # The cache is by path, and a path can be a NEW file: `graph follow
         # remove` then `add` deletes and recreates a followed mirror under the
         # same name (Windows signed-release node, 2026-09-26: every follow
@@ -5189,10 +5206,13 @@ class FleetSyncScheduler:
             # sat silent for an hour looking like a server fault (2026-09-08).
             logger.warning(
                 "fleet sync pull %s scope %r: asked v%d, %d watermark(s) "
-                "newest=%s, resume=%d crumb(s), bootstrap=%s",
+                "newest=%s, resume=%d crumb(s), bootstrap=%s pid=%d",
                 machine_pub[:12], scope, protocol_version, len(watermarks or {}),
                 max(watermarks.values()) if watermarks else None,
                 len(resume_trail), bootstrap,
+                # Which process asked: during a worker hand-off two
+                # schedulers run at once (auto-2rqvu).
+                os.getpid(),
             )
 
             digest = hashlib.sha256()

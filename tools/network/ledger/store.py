@@ -206,12 +206,16 @@ class LedgerStore:
 
     def __init__(self, path=":memory:"):
         self.path = str(path)
+        existed = self.path == ":memory:" or Path(self.path).exists()
         if self.path != ":memory:":
             Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(self.path)
         self.db.execute("PRAGMA foreign_keys = ON")
         if self.path != ":memory:":
             self.db.execute("PRAGMA journal_mode = WAL")
+            from tools.data_paths import note_org_file_created
+
+            note_org_file_created(self.path, existed)
             sqlite_defaults.apply(self.db)
         with self.db:
             self.db.executescript(_SCHEMA)

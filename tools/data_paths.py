@@ -471,3 +471,34 @@ def beads_client_env(beads_dir=None) -> dict:
     if beads_dir is not None:
         out["BEADS_DIR"] = str(beads_dir)
     return out
+
+
+#: Files whose frames are the open itself, not its caller.
+_OPENER_FILES = ("data_paths.py", "db.py", "store.py")
+
+
+def note_org_file_created(path: Path | str, existed: bool) -> None:
+    """Log an open that CREATED a file in the organizations directory.
+
+    A forgotten organization came back as an empty store and no log line
+    named what made it (auto-2rqvu, Home 2026-11-21 21:24:55Z). GraphDB and
+    LedgerStore both create a missing file on open; each now reports a file
+    it created under the orgs root, with the process and the calling frame,
+    so the next such creation names itself. Evidence, not a fix: the
+    creating-open hazard itself is auto-4vl0i."""
+    if existed:
+        return
+    p = Path(path)
+    try:
+        orgs = resolve_orgs_root(None, default=DATA_ROOT / "orgs").resolve()
+        if p.resolve().parent != orgs or not p.exists():
+            return
+    except OSError:
+        return
+    import logging
+    import traceback
+
+    caller = next((f for f in reversed(traceback.extract_stack()[:-1])
+                   if Path(f.filename).name not in _OPENER_FILES), None)
+    where = f"{caller.filename}:{caller.lineno} in {caller.name}" if caller else "unknown"
+    logging.getLogger(__name__).warning("created %s pid=%d from %s", p, os.getpid(), where)

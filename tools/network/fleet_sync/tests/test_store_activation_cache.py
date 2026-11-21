@@ -58,3 +58,35 @@ def test_the_inactive_store_error_names_the_file(tmp_path):
         assert str(path) in str(exc)
     else:
         raise AssertionError("an inactive store opened without the catalog")
+
+
+def test_a_forgotten_scope_is_never_recreated_by_the_pull_path(tmp_path):
+    """auto-2rqvu (Home, 2026-11-21 21:28:32Z): 23 minutes after acme-peer was
+    forgotten, data/orgs/acme-peer.db came back as an EMPTY store
+    (no orgs row, no settings, fleet catalog present) and the scheduler kept
+    pulling the scope. The pull path's opens all created a missing file:
+    _store_for's GraphDB(path), SQLiteFleetSyncStore._open, and
+    compatibility_digest. A scope whose file is gone is refused, and a store
+    obtained before the file went away does not bring it back."""
+    import sqlite3
+
+    import pytest
+
+    mirror = tmp_path / "orgs" / "autonomy.db"
+    mirror.parent.mkdir()
+    _mirror(mirror)
+    scheduler = _scheduler(tmp_path, mirror)
+    store = scheduler._store_for("autonomy")             # obtained while the org exists
+    assert store.follow_cursor() is None
+    for suffix in ("", "-wal", "-shm"):
+        p = Path(str(mirror) + suffix)
+        if p.exists():
+            p.unlink()                                   # Forget
+
+    with pytest.raises(fss.FleetSyncProtocolError, match="no local store"):
+        scheduler._store_for("autonomy")
+    with pytest.raises(sqlite3.OperationalError):
+        store.follow_cursor()
+    with pytest.raises(sqlite3.OperationalError):
+        store.compatibility_digest()
+    assert not mirror.exists()

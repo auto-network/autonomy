@@ -767,7 +767,8 @@ class GraphDB:
         raise last_error
 
     def _open_rw_once(self) -> None:
-        if not self._may_create and not self.db_path.exists():
+        existed = self.db_path.exists()
+        if not self._may_create and not existed:
             raise GraphDBMissing(
                 f"database does not exist: {self.db_path}"
             )
@@ -788,6 +789,9 @@ class GraphDB:
             self.conn, capture_fail_closed=fleet_activated,
         )
         self.conn.execute("PRAGMA journal_mode = WAL")
+        from tools.data_paths import note_org_file_created
+
+        note_org_file_created(self.db_path, existed)
         sqlite_defaults.apply(self.conn)
         self.conn.execute("PRAGMA foreign_keys = ON")
         self._fleet_catalog = None
