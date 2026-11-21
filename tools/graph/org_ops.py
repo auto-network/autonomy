@@ -266,6 +266,18 @@ def _open_org_db_ro(path: Path) -> GraphDB:
     return GraphDB(path, mode="ro", create=False, attach_fleet_sync=False)
 
 
+def is_org_file(path: Path | str) -> bool:
+    """Whether *path* is an organization store: it carries its ``orgs`` row.
+
+    ONE answer for every enumeration of the orgs directory (auto-iyv7w):
+    list_orgs, the fleet sync scheduler's scope discovery and the cross-org
+    peer listing. A file there with no orgs row is a STUB (an empty ledger
+    left by a creating open, a partial or legacy file), not an organization:
+    Home's empty boatlore.db was skipped by list_orgs but discovered as a
+    sync scope and pulled every round. Read-only, never creates."""
+    return _inventory_read(Path(path)) is not None
+
+
 def _inventory_read(path: Path) -> OrgRef | None:
     """The bootstrap row of one store, or None when the file is not (yet) a
     store: no schema, no ``orgs`` table, no row. Read-only, never creates.

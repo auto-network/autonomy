@@ -57,6 +57,15 @@ GENESIS_IDS = [
 ]
 
 
+def _org(orgs_dir, slug):
+    """A real organization store (it carries its orgs row): an empty file is
+    a stub, which no enumeration counts as an organization (auto-iyv7w)."""
+    from tools.graph.db import GraphDB
+
+    GraphDB.create_org_db(slug, path=orgs_dir / f"{slug}.db").close()
+    GraphDB.close_all_pooled()
+
+
 @pytest.fixture
 def orgs_dir(tmp_path, monkeypatch):
     """Point scope discovery at a temp orgs/ directory."""
@@ -72,7 +81,7 @@ def orgs_dir(tmp_path, monkeypatch):
 
 def test_a_real_slug_is_still_discovered(orgs_dir):
     for slug in ("anchore", "autonomy", "blindhash", "dynbench"):
-        (orgs_dir / f"{slug}.db").write_text("")
+        _org(orgs_dir, slug)
     assert sorted(fss.discover_org_sync_scopes()) == [
         "anchore", "autonomy", "blindhash", "dynbench",
     ]
@@ -80,7 +89,7 @@ def test_a_real_slug_is_still_discovered(orgs_dir):
 
 @pytest.mark.parametrize("stem", UUID_STEMS)
 def test_a_uuid_named_database_is_not_a_scope(stem, orgs_dir):
-    (orgs_dir / "anchore.db").write_text("")
+    _org(orgs_dir, "anchore")
     (orgs_dir / f"{stem}.db").write_text("")
     scopes = fss.discover_org_sync_scopes()
     assert stem not in scopes, (
@@ -143,5 +152,5 @@ def test_the_none_stem_stays_excluded(orgs_dir):
     """The other ghost, still covered by _NON_SCOPE_STEMS."""
     for stem in ("None", "none", ""):
         (orgs_dir / f"{stem}.db").write_text("")
-    (orgs_dir / "anchore.db").write_text("")
+    _org(orgs_dir, "anchore")
     assert sorted(fss.discover_org_sync_scopes()) == ["anchore"]

@@ -449,6 +449,8 @@ def _store_carries_capture(path: Path) -> bool:
 #: directory; the rest are artefacts of a path resolver that creates what it
 #: is asked to resolve.
 _NON_SCOPE_STEMS: frozenset[str] = frozenset({"personal", "machine", "None", "none", ""})
+#: Stub files already reported by discover_org_sync_scopes (once each).
+_STUBS_LOGGED: set[Path] = set()
 #: An organization slug: lowercase alphanumeric with dashes. Deliberately
 #: refuses a bare uuid, which is how the same org appeared twice.
 def discover_org_sync_scopes() -> dict[str, Path]:
@@ -464,6 +466,7 @@ def discover_org_sync_scopes() -> dict[str, Path]:
     if not orgs_dir.is_dir():
         return {}
     scopes: dict[str, Path] = {}
+    from tools.graph import org_ops
     from tools.graph.db import is_org_slug
 
     for candidate in sorted(orgs_dir.glob("*.db")):
@@ -483,6 +486,15 @@ def discover_org_sync_scopes() -> dict[str, Path]:
             # 'None.db' from a str(None) path and as a uuid-named file beside
             # the slug-named one. Surfacing those as scopes made the sync
             # engine try to pull organizations that do not exist.
+            continue
+        if not org_ops.is_org_file(candidate):
+            # A stub (no orgs row) is not a scope (auto-iyv7w): pulling it
+            # kept writing an empty ledger no inventory lists. Said once.
+            if candidate not in _STUBS_LOGGED:
+                _STUBS_LOGGED.add(candidate)
+                logger.warning(
+                    "fleet sync: %s has no orgs row; it is a stub, not an "
+                    "organization, and is not synced", candidate)
             continue
         scopes[slug] = candidate
     return scopes
@@ -506,6 +518,7 @@ def forget_kicked_org_scopes(*, disarm=None) -> list:
     if not kicked:
         return []
     reports = []
+    _remove_kicked_stubs({slug for slug, _org_id in kicked})
     for ref in org_ops.list_orgs():
         if (ref.slug, ref.id) not in kicked:
             continue
@@ -527,6 +540,31 @@ def forget_kicked_org_scopes(*, disarm=None) -> list:
                       for r in report.leftovers) or "none")
         reports.append(report)
     return reports
+
+
+def _remove_kicked_stubs(kicked_slugs: set[str]) -> list[Path]:
+    """Remove the stub file (no orgs row) of every kicked org slug
+    (auto-iyv7w). A stub carries no org id, so forget_kicked_org_scopes'
+    (slug, org id) match never reaches it, and the kick could never clear it.
+    It holds no organization, only an empty ledger, so no backup is kept;
+    the log says so. A file that IS an organization is never touched here:
+    it is the (slug, org id) path's."""
+    from tools.graph import org_ops
+    from tools.graph.db import _org_db_path
+
+    orgs_dir = Path(_org_db_path("personal")).parent / "orgs"
+    removed = []
+    for slug in sorted(kicked_slugs):
+        path = orgs_dir / f"{slug}.db"
+        if slug in _NON_SCOPE_STEMS or not path.exists() or org_ops.is_org_file(path):
+            continue
+        for suffix in ("", "-wal", "-shm"):
+            Path(f"{path}{suffix}").unlink(missing_ok=True)
+        logger.info(
+            "fleet org roster: removed %s, an empty stub (no orgs row) of the kicked "
+            "organization %s; no backup kept, it held no organization", path, slug)
+        removed.append(path)
+    return removed
 
 
 def materialize_org_scopes_from_roster() -> list[str]:

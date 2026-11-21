@@ -87,3 +87,43 @@ def test_the_same_slug_under_a_new_org_id_is_not_forgotten(machine):
     assert forget_kicked_org_scopes() == []
     assert (root / "boatlore.db").exists()
     assert fleet_org_roster.current_orgs()["boatlore"].org_id == new_id   # re-enrolled past the kick
+
+
+# auto-iyv7w (Home, 2026-11-21 23:35Z): data/orgs/boatlore.db, an EMPTY ledger
+# (no orgs row, no settings) born under the old creating scheduler, was
+# skipped by list_orgs but discovered as a sync scope by the glob, pulled
+# every round (the pulls kept writing it), and never cleared by boatlore's
+# kick: forget_kicked_org_scopes matches (slug, org id), and a stub has none.
+
+def _stub(root, slug):
+    from tools.network.ledger.store import LedgerStore
+
+    LedgerStore(root / f"{slug}.db").close()            # an empty ledger, no orgs row
+
+
+def test_a_stub_is_not_a_scope_and_is_said_once(machine, caplog):
+    from tools.network.fleet_sync_scheduler import discover_org_sync_scopes
+
+    root = machine
+    _held(root, "anchore", "22222222-3333-4444-8555-666666666666")
+    _stub(root, "boatlore")
+    with caplog.at_level(logging.WARNING):
+        assert sorted(discover_org_sync_scopes()) == ["anchore"]
+        assert sorted(discover_org_sync_scopes()) == ["anchore"]
+    stub_lines = [r for r in caplog.records if "boatlore.db has no orgs row" in r.getMessage()]
+    assert len(stub_lines) == 1
+
+
+def test_a_kicked_slugs_stub_is_removed_without_a_backup(machine, caplog):
+    from tools.network.fleet_sync_scheduler import forget_kicked_org_scopes
+
+    root = machine
+    _stub(root, "boatlore")
+    _stub(root, "ember")                               # a stub of an org nobody kicked
+    fleet_org_roster.kick_org("boatlore", ORG_ID)
+    with caplog.at_level(logging.INFO):
+        assert forget_kicked_org_scopes() == []          # no org was forgotten, a stub was removed
+    assert not (root / "boatlore.db").exists()
+    assert not list(root.glob("boatlore.db.forgotten-*"))
+    assert "removed" in caplog.text and "empty stub" in caplog.text and "no backup kept" in caplog.text
+    assert (root / "ember.db").exists()                # not kicked: untouched

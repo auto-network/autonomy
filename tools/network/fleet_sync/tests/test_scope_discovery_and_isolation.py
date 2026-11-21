@@ -25,6 +25,14 @@ def test_a_stray_file_is_not_a_scope(tmp_path, monkeypatch):
         "Weird_Name", "9leading",                    # not slug-shaped
     ):
         (orgs / f"{name}.db").write_bytes(b"")
+    # The real slugs are organization stores (an orgs row); an empty file is
+    # a stub, which is no scope (auto-iyv7w).
+    from tools.graph.db import GraphDB
+
+    for name in ("autonomy", "anchore", "widgets-ng"):
+        (orgs / f"{name}.db").unlink()
+        GraphDB.create_org_db(name, path=orgs / f"{name}.db").close()
+    GraphDB.close_all_pooled()
     monkeypatch.setattr(
         "tools.graph.db._org_db_path", lambda slug, root=None: tmp_path / "personal.db"
     )

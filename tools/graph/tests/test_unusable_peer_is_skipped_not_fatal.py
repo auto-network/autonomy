@@ -84,8 +84,13 @@ def test_a_stray_file_is_not_enumerated_as_a_peer(tmp_path, caplog):
     So the fix has to be at enumeration, not only at open: a file that is not
     named like an organization is not an organization.
     """
+    # Organization stores carry their orgs row; an empty file is a stub,
+    # which is no organization (auto-iyv7w).
+    from tools.graph.db import GraphDB
+
     for name in ("anchore", "autonomy", "widgets-ng"):
-        (tmp_path / f"{name}.db").write_text("")
+        GraphDB.create_org_db(name, path=tmp_path / f"{name}.db").close()
+    GraphDB.close_all_pooled()
     for stray in (
         "2d4b90cb-1e89-452b-82cb-68ca44fd8e52",   # the one home actually has
         "None",
