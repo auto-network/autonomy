@@ -176,9 +176,34 @@ for set_id, rev, key, payload in rows:
     out.append({"set_id": set_id, "key": key, "ok": not r.get("_status"), "response": r})
 print(json.dumps({"ok": all(x["ok"] for x in out), "rows": out}))
 '
+# Waits on node n until its own store holds the folder row (org sync), up to $3 s.
+PY_ROW_SEEN='
+import json, sys, time
+from tools.graph import ops
+slug, folder, limit, t0 = sys.argv[1], sys.argv[2], float(sys.argv[3]), float(sys.argv[4])
+row = None
+while time.time() - t0 < limit:
+    try:
+        row = ops.read_set_key("autonomy.org.shared-folder", folder, org=slug, peers=[])
+    except Exception as e:
+        row = None
+    if row:
+        break
+    time.sleep(1)
+print(json.dumps({"ok": bool(row), "seconds": round(time.time() - t0, 1), "payload": (row or {}).get("payload")}))
+'
 step_rows() {
+  local t0; t0=$(date +%s.%N)
   node_py 1 "$PY_ROWS" "$ORG" "$WS" "$FOLDER" "$MOUNT" | lastjson > "$E/rows.json"
   [ "$(jget "$E/rows.json" ok)" = True ] || fail "rows: $(cat "$E/rows.json")"; log "rows: workspace, folder and mount written in $ORG"
+  # The proof org sync works: every member reads the folder row from its own store.
+  local n; for n in $(seq 2 20); do
+    ( fc-exec "$(idx "$n")" --timeout 400 -- docker exec -u autonomy -w /app -e PYTHONPATH=/app "$DASH" \
+        python3 -c "$PY_ROW_SEEN" "$(slug_of "$n")" "$FOLDER" 300 "$t0" | lastjson > "$E/rows-seen-t$n.json" ) &
+  done; wait
+  local seen; seen=$(cat "$E"/rows-seen-t*.json | grep -c '"ok": true')
+  log "rows: $seen/19 members hold the folder row; seconds $(for n in $(seq 2 20); do python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["seconds"] if d["ok"] else "-")' "$E/rows-seen-t$n.json"; done | sort -n | tr '\n' ' ')"
+  [ "$seen" = 19 ] || fail "rows: the folder row did not reach every member within 300 s; see $E/rows-seen-t*.json"
 }
 
 # session <n> <file>: launch a session on node n in $WS (the acceptance launcher).
@@ -356,7 +381,7 @@ step_teardown() {
   fi
 }
 
-declare -A BUDGET=([warm]=120 [found]=300 [role]=120 [invite]=300 [join]=1500 [rejoin]=600 [setupall]=600 [rows]=120
+declare -A BUDGET=([warm]=120 [found]=300 [role]=120 [invite]=300 [join]=1500 [rejoin]=600 [setupall]=600 [rows]=420
                    [commit1]=900 [commit2]=1200 [bigdirect]=2400 [screens]=180 [contend]=600
                    [ruleoff]=720 [relay]=1500 [teardown]=300)
 STEPS="warm found role invite join rejoin setupall rows commit1 commit2 bigdirect screens contend ruleoff relay teardown"
