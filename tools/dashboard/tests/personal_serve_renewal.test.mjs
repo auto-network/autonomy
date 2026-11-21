@@ -43,3 +43,27 @@ test('a valid personal credential outside the window is left alone', async () =>
 test('an expired personal credential is renewed', async () => {
   assert.ok((await steps({ status: 'expired', required: true })).includes('serve-cert'));
 });
+
+// auto-4xgyi: a founder's sign-on after the org's registration lapsed posted
+// the reclaim (register) AFTER that org's checkpoint and serving credential,
+// which the registry refuses while the binding is expired: the reclaim
+// worked, this sign-on's serve-cert was still refused, and recovery took a
+// second sign-on. The binding comes first. A live binding outside its
+// renewal window posts no binding at all.
+test('an expired registration is reclaimed before the organization’s serving credential', async () => {
+  const { generateSealedOrgRoot } = await import('../static/js/ceremony/founding.js');
+  const seed = webcrypto.getRandomValues(new Uint8Array(32));
+  const { sealedOrgKey, rootPub } = await generateSealedOrgRoot({ personalRootSeed: seed });
+  const iso = s => new Date(s * 1000).toISOString().replace(/\.\d{3}Z$/, 'Z');
+  const entry = (slug, expiresS) => ({ slug, genesis_id: 'c'.repeat(64),
+    org_uuid: '7d1c0d1e-0000-4000-8000-0000000000aa', root_pub: rootPub,
+    binding_expires_at: iso(expiresS), recovery_policy: { mode: 'none' },
+    org_key: sealedOrgKey, checkpoint_work: null, serve_cert: { required: true } });
+  const now = Math.floor(Date.now() / 1000);
+  const posts = await prepareRootMaintenance(seed,
+    [entry('boatlore', now - 86400), entry('live', now + 90 * 86400)], null, null);
+  const order = posts.map(p => `${p.step}@${p.org}` + (p.error ? ':error' : ''));
+  assert.deepEqual(order.filter(o => o.endsWith('@boatlore')), ['binding@boatlore', 'serve-cert@boatlore'], order.join(' '));
+  assert.equal(posts.find(p => p.step === 'binding' && p.org === 'boatlore').url, '/api/network/register');
+  assert.deepEqual(order.filter(o => o.endsWith('@live')), ['serve-cert@live'], order.join(' '));
+});

@@ -881,6 +881,30 @@ var signRegistryRequestCore;
     }
     for (var entry of organizations) {
       var slug = entry.slug;
+      // The binding first (auto-4xgyi): a lapsed registration's reclaim must
+      // reach the registry before this org's checkpoint and serving
+      // credential, which the registry refuses (410) while it is expired.
+      // Posted after them, the reclaim worked but this sign-on's
+      // serve-cert was still refused, so recovery took a second sign-on.
+      var expiry = _isoSeconds(entry.binding_expires_at);
+      if (expiry !== null && expiry - _nowS() < BINDING_RENEW_BELOW_DAYS * 86400
+          && entry.org_key && entry.org_key.sealed_root_key) {
+        var bindingKey = null;
+        try {
+          bindingKey = await rootKeyFor(entry);
+          var expired = expiry <= _nowS();
+          var policy = entry.recovery_policy || {};
+          var payload = expired ? { org_uuid: entry.org_uuid, root_pub: entry.root_pub,
+            recovery_policy: policy.mode || 'none' } : {};
+          if (expired && policy.recovery_pub) payload.recovery_pub = policy.recovery_pub;
+          var envelope = await _signRootRequest(bindingKey, entry.root_pub, 'POST',
+            expired ? '/v1/orgs' : '/v1/orgs/' + entry.org_uuid + '/renew', payload);
+          posts.push({ step: 'binding', url: expired ? '/api/network/register' : '/api/network/renew', org: slug,
+            body: { org: slug, envelope: envelope } });
+        } catch (error) {
+          posts.push({ step: 'binding', org: slug, error: error.message || String(error) });
+        } finally { bindingKey = null; }
+      }
       var cp = entry.checkpoint_work;
       if (cp) {
         var record = Object.assign({}, cp.record);
@@ -912,25 +936,6 @@ var signRegistryRequestCore;
         } catch (error) {
           posts.push({ step: 'serve-cert', org: slug, error: error.message || String(error) });
         } finally { if (servingPersona) servingPersona.signingKey = null; }
-      }
-      var expiry = _isoSeconds(entry.binding_expires_at);
-      if (expiry !== null && expiry - _nowS() < BINDING_RENEW_BELOW_DAYS * 86400
-          && entry.org_key && entry.org_key.sealed_root_key) {
-        var bindingKey = null;
-        try {
-          bindingKey = await rootKeyFor(entry);
-          var expired = expiry <= _nowS();
-          var policy = entry.recovery_policy || {};
-          var payload = expired ? { org_uuid: entry.org_uuid, root_pub: entry.root_pub,
-            recovery_policy: policy.mode || 'none' } : {};
-          if (expired && policy.recovery_pub) payload.recovery_pub = policy.recovery_pub;
-          var envelope = await _signRootRequest(bindingKey, entry.root_pub, 'POST',
-            expired ? '/v1/orgs' : '/v1/orgs/' + entry.org_uuid + '/renew', payload);
-          posts.push({ step: 'binding', url: expired ? '/api/network/register' : '/api/network/renew', org: slug,
-            body: { org: slug, envelope: envelope } });
-        } catch (error) {
-          posts.push({ step: 'binding', org: slug, error: error.message || String(error) });
-        } finally { bindingKey = null; }
       }
     }
     return posts;
