@@ -24,6 +24,10 @@ def _org_ledger(tmp_path, monkeypatch):
     from tools.graph.db import GraphDB
     (tmp_path / "orgs").mkdir(parents=True, exist_ok=True)
     GraphDB.close_all_pooled()
+    # The org's file, as every org has one: the channel's ledger reads open
+    # only an existing organization file (auto-ozhzm, open_org_ledger).
+    GraphDB.create_org_db(ORG).close()
+    GraphDB.close_all_pooled()
     try:
         yield
     finally:

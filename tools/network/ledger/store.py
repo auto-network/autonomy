@@ -84,6 +84,12 @@ class StoreError(LedgerError):
     """The replica store refused an operation."""
 
 
+class OrgLedgerMissing(StoreError):
+    """No organization file for this slug: it is absent, or holds no
+    ``orgs`` row (auto-ozhzm). :func:`open_org_ledger` refuses rather than
+    create one."""
+
+
 class TamperError(StoreError):
     """Stored bytes do not match their content address / checkpoint."""
 
@@ -117,6 +123,34 @@ def org_ledger_db_path(slug: str, root=None) -> Path:
         # the graph side by construction, not by parallel maintenance.
         return resolve_local_store_path(slug, d)
     return d / f"{slug}.db"
+
+
+def open_org_ledger(slug: str, root=None) -> "LedgerStore":
+    """The ledger of the organization *slug*, only when its file exists and
+    carries its ``orgs`` row; otherwise :class:`OrgLedgerMissing`.
+
+    ``LedgerStore(path)`` is a write: it creates a missing file and its
+    schema (inspect_keys.py, trap 1). A reader reaching an org that was
+    forgotten would re-create ``<slug>.db`` as an empty ledger that
+    list_orgs skips and Forget can no longer find (auto-ozhzm). The check
+    opens the file ``mode=rw``, which never creates it.
+    """
+    from urllib.parse import quote
+
+    path = org_ledger_db_path(slug, root)
+    try:
+        conn = sqlite3.connect(f"file:{quote(str(path), safe='/')}?mode=rw", uri=True)
+    except sqlite3.OperationalError as exc:
+        raise OrgLedgerMissing(f"no organization file for {slug!r} at {path}") from exc
+    try:
+        row = conn.execute("SELECT 1 FROM orgs LIMIT 1").fetchone()
+    except sqlite3.OperationalError as exc:
+        raise OrgLedgerMissing(f"{path} is not an organization file: {exc}") from exc
+    finally:
+        conn.close()
+    if row is None:
+        raise OrgLedgerMissing(f"{path} has no organization row")
+    return LedgerStore(path)
 
 
 _TYPE_LIST = ", ".join(f"'{t}'" for t in sorted(EVENT_TYPES))

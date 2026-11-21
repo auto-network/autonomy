@@ -67,10 +67,10 @@ def _org_slugs() -> list[str]:
 
 
 def _genesis_id(slug: str) -> str | None:
-    from tools.network.ledger import LedgerStore, org_ledger_db_path
+    from tools.network.ledger.store import open_org_ledger
 
     try:
-        with LedgerStore(org_ledger_db_path(slug)) as store:
+        with open_org_ledger(slug) as store:
             return store.ledger.genesis_id
     except Exception:
         return None
@@ -216,9 +216,11 @@ class _SlugSource:
         return _history(self.slug)
 
     def open_ledger(self):
-        from tools.network.ledger.store import LedgerStore, org_ledger_db_path
+        # Never creates the org's file: a forgotten org's ledger is absent,
+        # not empty (auto-ozhzm).
+        from tools.network.ledger.store import open_org_ledger
 
-        return LedgerStore(org_ledger_db_path(self.slug))
+        return open_org_ledger(self.slug)
 
 
 def _members_at(slug: str, record: dict) -> tuple[str, ...]:
