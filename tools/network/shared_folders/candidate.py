@@ -257,4 +257,3 @@ def _check_sizes(head: str, current: str | None, indexes) -> None:
         if size != entry["size"]:
             raise CandidateRefused("candidate_invalid",
                                    f"{path}: its index and manifest disagree on its size")
-
