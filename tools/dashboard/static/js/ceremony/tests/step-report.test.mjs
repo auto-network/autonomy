@@ -228,3 +228,29 @@ test('a legacy message string groups by its [step/reason] tag', () => {
   assert.deepEqual(notices[2], { cause: null, step: 'vault-wake', org: null,
     reason: 'vault-keys-503', message: legacy['vault-wake'] });
 });
+
+// auto-ddlex: boatlore's and acme-peer's registry bindings expired
+// on different days; only their founders can renew them. One notice names
+// both, and each organization carries its own expiry for the line
+// "Registration expired on <date>: <orgs> — effects".
+test('an expired registration is one notice, each organization with its own expiry', () => {
+  withStubbedShell(({ storage, fetchImpl }) => {
+    reportStepOutcome('serve-cert', { status: 'failed', reason: 'registry-binding-expired',
+      expired_at: '2026-10-25T00:00:00Z' }, { fetchImpl, org: 'boatlore' });
+    reportStepOutcome('serve-cert', { status: 'failed', reason: 'registry-binding-expired',
+      expired_at: '2026-10-30T00:00:00Z' }, { fetchImpl, org: 'acme-peer' });
+    reportStepOutcome('serve-cert', { status: 'failed', reason: 'membership-seed-missing' },
+      { fetchImpl, org: 'ember' });
+    const notices = groupStepFailures(stored(storage));
+    // Notices follow the sorted entries: acme-peer's entry comes first.
+    assert.deepEqual(notices.map(n => n.cause), ['registry-binding-expired', 'membership-seed-missing']);
+    const expired = notices[0];
+    assert.equal(expired.tag, 'serve-cert/registry-binding-expired');
+    assert.equal(expired.remedy, CAUSES['registry-binding-expired'].remedy);
+    assert.deepEqual(expired.orgs.map(o => [o.slug, o.expired_at, o.remedies]), [
+      ['acme-peer', '2026-10-30T00:00:00Z', ['leave']],
+      ['boatlore', '2026-10-25T00:00:00Z', ['leave']],
+    ]);
+    assert.equal('expired_at' in notices[1].orgs[0], false);
+  });
+});

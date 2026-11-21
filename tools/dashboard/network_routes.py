@@ -2576,6 +2576,10 @@ logger = logging.getLogger(__name__)
 #: A serving credential refused because the registry holds no membership for
 #: the organization yet: its seed checkpoint was never published (auto-2msul).
 MEMBERSHIP_SEED_MISSING = "membership-seed-missing"
+#: A serving credential refused because the org's registry binding expired:
+#: the registry answers 410, and only the founder's root can renew it
+#: (auto-ddlex).
+REGISTRY_BINDING_EXPIRED = "registry-binding-expired"
 
 #: The renewal window, and the rule that consumes it, live with
 #: serve_cert_state as link_serving_supervisor.serve_cert_requirement — one
@@ -2648,14 +2652,27 @@ async def _post_serve_cert_v3(request: Request, body: dict) -> JSONResponse:
     # reports it per org, and the existing credential keeps serving.
     registry_url = binding_payload.get("registry_url")
     membership_ready = False
+    probe_status = None
     if isinstance(registry_url, str) and registry_url:
         try:
             async with httpx.AsyncClient(base_url=registry_url, verify=True,
                                          timeout=8.0) as client:
                 probe = await client.get(f"/v1/orgs/{org_uuid}/membership")
-            membership_ready = probe.status_code == 200
+            probe_status = probe.status_code
+            membership_ready = probe_status == 200
         except Exception:
             membership_ready = False
+    if probe_status == 410:
+        # The registry's answer for an expired binding: not a missing seed.
+        # Only the founder's root renews a binding (auto-ddlex).
+        expired_at = binding_payload.get("binding_expires_at")
+        return JSONResponse({"ok": False, "refusal": REGISTRY_BINDING_EXPIRED,
+                             "expired_at": expired_at, "error": (
+            f"the organization's registration on the registry expired on "
+            f"{expired_at}; only its founder can renew it, so a serving "
+            f"credential cannot be issued; the current credential keeps "
+            f"serving until it expires"
+        )}, status_code=409)
     if not membership_ready:
         # Typed, so the sign-on's step report groups every organization with
         # this one cause into one notice (auto-2msul); the text is kept.

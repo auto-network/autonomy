@@ -334,3 +334,28 @@ test('a typed refusal is the failed step’s reason, and the report names it', a
     delete globalThis.sessionStorage;
   }
 });
+
+// auto-ddlex: the registry's 410 for an expired binding reaches the step
+// report as its own typed cause, with the expiry the route names.
+test('an expired registration is the failed step’s reason, with its expiry', async () => {
+  const store = new Map();
+  globalThis.sessionStorage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => store.set(k, String(v)),
+    removeItem: (k) => store.delete(k),
+  };
+  try {
+    const fetchImpl = fetchWhere([
+      ['/api/network/serve-cert', reply(409, { ok: false, refusal: 'registry-binding-expired',
+        expired_at: '2026-10-25T00:00:00Z', error: 'the registration expired on 2026-10-25T00:00:00Z' })],
+    ]);
+    await submitSignon(prepared([
+      { step: 'serve-cert', url: '/api/network/serve-cert', org: 'boatlore', body: {} },
+    ]), fetchImpl);
+    const entry = JSON.parse(store.get('autonomy.unlock.step-failures'))['serve-cert@boatlore'];
+    assert.equal(entry.reason, 'registry-binding-expired');
+    assert.equal(entry.expired_at, '2026-10-25T00:00:00Z');
+  } finally {
+    delete globalThis.sessionStorage;
+  }
+});

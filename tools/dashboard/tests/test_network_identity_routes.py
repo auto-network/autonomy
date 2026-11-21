@@ -1446,8 +1446,8 @@ def _persona_serve_body(persona: KeyPair, *, org=ORG, org_uuid=ORG_UUID):
 class _FakeMembershipProbe:
     """Patches the v3 gate's registry probe: 200 when ready, 404 when not."""
 
-    def __init__(self, monkeypatch, ready: bool):
-        status = 200 if ready else 404
+    def __init__(self, monkeypatch, ready: bool, status: int | None = None):
+        status = status if status is not None else (200 if ready else 404)
 
         class _Resp:
             status_code = status
@@ -1479,6 +1479,33 @@ def test_persona_serve_cert_refused_until_membership_seeded(
     # Typed, so the sign-on's step report groups every organization refused
     # for this one cause into one notice (auto-2msul).
     assert r.json()["refusal"] == "membership-seed-missing"
+
+
+def test_an_expired_registry_binding_is_its_own_refusal(env, root, tmp_path, monkeypatch):
+    """auto-ddlex (Home, 2026-11-21): boatlore's and acme-peer's
+    registry bindings expired (2026-10-25, 2026-10-30) and only their founders
+    can renew them; the registry answers 410. The refusal named a missing seed
+    checkpoint, the wrong cause, so the profile told the operator to publish a
+    seed. A 410 is registry-binding-expired, naming the expiry; a registry
+    with no membership state (404) is still membership-seed-missing."""
+    _store_binding(root)
+    _serve_key_dir(monkeypatch, tmp_path)
+    expires = settings_ops.read_set_key(
+        NETWORK_BINDING_SET_ID, "auto.network", org=ORG)["payload"]["binding_expires_at"]
+    persona = KeyPair.generate()
+    _, body = _persona_serve_body(persona)
+
+    _FakeMembershipProbe(monkeypatch, ready=False, status=410)
+    expired = env.post("/api/network/serve-cert", json=body)
+    assert expired.status_code == 409
+    assert expired.json()["refusal"] == "registry-binding-expired"
+    assert expired.json()["expired_at"] == expires
+    assert expires in expired.json()["error"] and "founder" in expired.json()["error"]
+
+    _FakeMembershipProbe(monkeypatch, ready=False, status=404)
+    unseeded = env.post("/api/network/serve-cert", json=body)
+    assert unseeded.json()["refusal"] == "membership-seed-missing"
+    assert "expired_at" not in unseeded.json()
 
 
 def test_persona_serve_cert_stored_when_membership_ready(

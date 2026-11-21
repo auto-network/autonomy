@@ -51,6 +51,18 @@ export const CAUSES = {
     tag: 'serve-cert/membership-seed-missing',
     remedies: ['publish-seed', 'forget'],
   },
+  // auto-ddlex: the registry answers 410 for an expired binding, which only
+  // the founder's root renews. Each organization carries its own expiry
+  // (orgs[].expired_at); the line renders
+  // "Registration expired on <date>: <orgs> — effects".
+  'registry-binding-expired': {
+    severity: 'error',
+    title: 'Registration expired',
+    effects: 'only the founder can renew it; links stop when the certificate expires.',
+    remedy: 'Ask the founder to renew, or leave the organization.',
+    tag: 'serve-cert/registry-binding-expired',
+    remedies: ['leave'],
+  },
   'registry-checkpoint-behind': {
     severity: 'error',
     title: 'Organization link down',
@@ -154,7 +166,7 @@ const MESSAGE_TAG = /\[([^/\]]+)\/([^\]]+)\]\s*$/;
 function storedFailure(entry, value) {
   if (value && typeof value === 'object') {
     return { step: value.step, org: value.org || null, reason: value.reason,
-      message: value.message };
+      message: value.message, ...(value.expired_at ? { expired_at: value.expired_at } : {}) };
   }
   if (typeof value !== 'string' || !value) return null;
   const at = entry.indexOf('@');
@@ -197,7 +209,8 @@ export function groupStepFailures(failures) {
     }
     const slug = item.org || 'personal';
     if (!notice.orgs.some(org => org.slug === slug)) {
-      notice.orgs.push({ slug, name: slug, remedies: [...cause.remedies] });
+      notice.orgs.push({ slug, name: slug, remedies: [...cause.remedies],
+        ...(item.expired_at ? { expired_at: item.expired_at } : {}) });
     }
   }
   return [...known.values(), ...unknown];
@@ -264,7 +277,8 @@ export function reportStepOutcome(step, result, options = {}) {
     }
     if (storage) {
       const failures = loadFailures(storage);
-      failures[entry] = { step, org: org || null, reason: String(reason), message };
+      failures[entry] = { step, org: org || null, reason: String(reason), message,
+        ...(result && result.expired_at ? { expired_at: String(result.expired_at) } : {}) };
       saveFailures(storage, failures);
     }
     Promise.resolve(fetchImpl('/api/identity/ceremony-error', {
