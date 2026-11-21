@@ -38,6 +38,15 @@ def test_headers_omit_the_bearer_when_no_token(monkeypatch):
 )
 def test_every_request_site_sends_the_bearer(monkeypatch, call, path):
     monkeypatch.setenv("CROSSTALK_TOKEN", "tok-xyz")
+    # auto-rl7wk: the duration and run-result sites send only when a
+    # coordinator is configured (lease_client.coordinator_configured: a
+    # session identity or a dashboard address). Run outside an agent session
+    # (the coordinator's all-roots run on a host terminal) neither was set,
+    # those sites returned "no coordinator" without a request, and this test
+    # failed with KeyError 'auth'. The environment is the test's own.
+    for name in ("AUTONOMY_SESSION", "AGENT_TEST_DASHBOARD", "GRAPH_API"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("AGENT_TEST_DASHBOARD", "https://dashboard.test")
     seen = {}
 
     class _Resp:
