@@ -48,7 +48,17 @@ def _materialize_then_discover_org_scopes():
     The scheduler's ``sync_scopes`` callback: a fresh member first creates the
     org DB stubs its synced org roster names, so discovery returns them and the
     org databases actually synchronise (they are never created by the sync
-    layer). Idempotent; on home it creates nothing."""
+    layer). Idempotent; on home it creates nothing.
+
+    First, an org the fleet has forgotten (its roster kick) is forgotten here
+    too (auto-5pafd), so it is neither synced nor re-created."""
+    from tools.dashboard import org_sync_channels
+    from tools.network.fleet_sync_scheduler import forget_kicked_org_scopes
+
+    try:
+        forget_kicked_org_scopes(disarm=org_sync_channels.disarm)
+    except Exception:
+        logger.exception("forget_kicked_org_scopes failed; continuing")
     try:
         newly = materialize_org_scopes_from_roster()
         if newly:

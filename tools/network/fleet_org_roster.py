@@ -255,14 +255,52 @@ def current_orgs(*, org=None) -> dict[str, OrgRosterEntry]:
     return resolve(load_entries(org=org))
 
 
+def live_kicks(entries) -> dict[tuple[str, str], OrgRosterEntry]:
+    """The kicks no re-enrolment cites, by (org_slug, org_id): the orgs the
+    fleet has forgotten (auto-5pafd)."""
+    entries = list(entries)
+    cited = {e.supersedes for e in entries
+             if e.kind == EntryKind.ENROLL and e.supersedes is not None}
+    return {(e.org_slug, e.org_id): e for e in entries
+            if e.kind == EntryKind.KICK and e.entry_id not in cited}
+
+
+def kicked_orgs(*, org=None) -> set[tuple[str, str]]:
+    """(org_slug, org_id) of every org the fleet has forgotten."""
+    return set(live_kicks(load_entries(org=org)))
+
+
+def kick_org(org_slug: str, org_id: str, *, org=None, now_ms: int | None = None) -> str:
+    """Forget an org fleet-wide: write its kick (auto-5pafd). No machine then
+    materializes it, and a machine that holds it forgets its own copy at its
+    next round. Returns the kick's entry id."""
+    import time
+
+    issued = int(time.time() * 1000) if now_ms is None else now_ms
+    entry = kick(org_slug=org_slug, org_id=org_id, issued_at=issued)
+    store_entry(entry, org=org)
+    return entry.entry_id
+
+
 def publish_org(org_slug: str, org_id: str, *, org=None, now_ms: int | None = None) -> bool:
     """Ensure an org is in the roster. Idempotent — if the resolved roster
     already holds this slug, nothing is written. Returns True if it wrote a new
-    enrol. Server-side, no seed."""
+    enrol. Server-side, no seed.
+
+    A kick is absorbing, so after one a plain enrol was silently ignored: the
+    org stayed off the roster while this reported it written (auto-5pafd).
+    When the slug is kicked, the enrol is a re-enrolment citing each live kick
+    on it (a different org under the same slug included), which escapes it."""
     import time
 
-    if org_slug in current_orgs(org=org):
+    entries = load_entries(org=org)
+    if org_slug in resolve(entries):
         return False
     issued = int(time.time() * 1000) if now_ms is None else now_ms
-    store_entry(enroll(org_slug=org_slug, org_id=org_id, issued_at=issued), org=org)
+    kicks = [entry for (slug, _id), entry in live_kicks(entries).items() if slug == org_slug]
+    if not kicks:
+        store_entry(enroll(org_slug=org_slug, org_id=org_id, issued_at=issued), org=org)
+    for entry in kicks:
+        store_entry(reenroll(org_slug=org_slug, org_id=org_id, supersedes=entry.entry_id,
+                             issued_at=issued), org=org)
     return True

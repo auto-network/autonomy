@@ -1089,9 +1089,21 @@ async def post_join_outcome(request: Request) -> JSONResponse:
     # it left every earlier joiner unable to prove membership (calibration
     # TransitionDowngradeNoJoinAdopt).
     adoption = await asyncio.to_thread(_adopt_bundle_checkpoint, slug, body.get("checkpoint"))
+    # Every machine of the operator's fleet learns its organizations from the
+    # fleet org roster; joining is the moment this one comes to belong, as
+    # founding is for a founder (auto-5pafd). After a Forget, publish_org
+    # re-enrols it citing the kick, so the rejoin is fleet-wide too.
+    warnings = []
+    try:
+        from tools.network import fleet_org_roster
+
+        await asyncio.to_thread(fleet_org_roster.publish_org, slug, stable_id)
+    except Exception as exc:
+        warnings.append(f"joined, but not added to the fleet org roster: {exc}")
     return JSONResponse({"ok": True, "org": slug, "org_id": stable_id,
                          "org_uuid": org_uuid, "genesis_id": genesis_id,
-                         "events": len(events), "checkpoint": adoption})
+                         "events": len(events), "checkpoint": adoption,
+                         **({"warnings": warnings} if warnings else {})})
 
 
 async def post_ledger_claim(request: Request) -> JSONResponse:

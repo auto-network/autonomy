@@ -475,6 +475,47 @@ def discover_org_sync_scopes() -> dict[str, Path]:
     return scopes
 
 
+def forget_kicked_org_scopes(*, disarm=None) -> list:
+    """Forget every organization this machine holds that the fleet org roster
+    has kicked, matched on (slug, org id) (auto-5pafd).
+
+    A Forget on one machine writes the kick; each other machine of the fleet
+    runs the same Forget at its next round: the backup kept beside the store,
+    the org's bookkeeping removed, every leftover reported in the log. An org
+    under the same slug with a different org id is not touched. A Forget that
+    refuses (a genuine cross-DB reference) is logged and the org kept: the
+    operator resolves it. *disarm(slug)* drops the org's sync channel first
+    (org_sync_channels.disarm in the dashboard). Returns the reports."""
+    from tools.graph import org_ops
+    from tools.network import fleet_org_roster
+
+    kicked = fleet_org_roster.kicked_orgs()
+    if not kicked:
+        return []
+    reports = []
+    for ref in org_ops.list_orgs():
+        if (ref.slug, ref.id) not in kicked:
+            continue
+        if disarm is not None:
+            disarm(ref.slug)
+        try:
+            report = org_ops.remove_org(ref.slug, kick=False)
+        except org_ops.OrgReferencedError as refused:
+            logger.warning(
+                "fleet org roster: %s was forgotten on another machine, but not here: %s (%s)",
+                ref.slug, refused,
+                "; ".join(f"{r.org}/{r.set_id} key={r.key}" for r in refused.references))
+            continue
+        logger.info(
+            "fleet org roster: forgot %s (forgotten on another machine): backup %s; leftovers: %s",
+            ref.slug, report.backup,
+            "; ".join(f"{r.store}/{r.set_id} key={r.key} "
+                      f"{'removed' if r.removed else (r.note or 'left')}"
+                      for r in report.leftovers) or "none")
+        reports.append(report)
+    return reports
+
+
 def materialize_org_scopes_from_roster() -> list[str]:
     """Create the local ``orgs/<slug>.db`` stub for every org in the SYNCED
     org roster that this machine does not yet have, so ``discover_org_sync_scopes``

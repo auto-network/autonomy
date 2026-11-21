@@ -132,6 +132,9 @@ class RemovalReport:
     references: list[CrossRef] = field(default_factory=list)
     backup: str | None = None
     leftovers: list[Leftover] = field(default_factory=list)
+    #: The fleet org roster kick this Forget wrote (auto-5pafd), or None for
+    #: a Forget acting on a kick another machine wrote.
+    kicked: str | None = None
 
     def to_dict(self) -> dict:
         return {
@@ -140,6 +143,7 @@ class RemovalReport:
             "references": [r.to_dict() for r in self.references],
             "backup": self.backup,
             "leftovers": [r.to_dict() for r in self.leftovers],
+            "kicked": self.kicked,
         }
 
 
@@ -1451,10 +1455,17 @@ def remove_org(
     *,
     force: bool = False,
     everywhere: bool = False,
+    kick: bool = True,
     root: Path | str | None = None,
 ) -> RemovalReport:
     """Forget an org on this node: back its file up beside it, then delete
     the file (and WAL/SHM siblings).
+
+    A Forget is a fleet-wide fact (auto-5pafd): after the file is gone it
+    writes the fleet org roster's kick for (slug, org id), so no machine of the
+    operator's fleet materializes the org again, and every machine that holds
+    it forgets its copy at its next round. ``kick=False`` is that machine's
+    own Forget, acting on a kick already written.
 
     Refuses with :class:`OrgReferencedError` when peer-org Settings
     reference the slug, unless ``force=True``. The exception carries the
@@ -1517,8 +1528,13 @@ def remove_org(
                 leftover.setting_id, org=None if leftover.store == "personal" else "machine",
             )
             leftover.removed = True
+    kicked = None
+    if kick:
+        from tools.network import fleet_org_roster
+
+        kicked = fleet_org_roster.kick_org(slug, org.id)
     return RemovalReport(slug=slug, removed=True, references=refs,
-                         backup=str(backup), leftovers=leftovers)
+                         backup=str(backup), leftovers=leftovers, kicked=kicked)
 
 
 def rename_org(

@@ -230,3 +230,27 @@ def test_the_installed_org_is_planned_by_the_sign_on_phases_at_once(monkeypatch)
     context = org_storage_delegate.prepare(out["org"])
     assert context["genesis_id"] == sim.genesis_id and len(context["scope"]) == 2  # not a checkpointer
     assert context["delegate_metadata"] == {} or not context["delegate_metadata"].get("key_exists")
+
+
+def test_a_joined_org_is_on_the_fleet_roster_and_a_rejoin_escapes_its_kick():
+    """auto-5pafd: only founding added an org to the fleet org roster, so the
+    operator's other machines never materialized an org they joined by
+    invitation. And after a Forget's kick, a plain enrol was silently ignored
+    (the kick is absorbing). Joining adds the org to the roster, and a rejoin
+    after a kick re-enrols it citing the kick."""
+    from tools.network import fleet_org_roster
+
+    sim, founder, persona, invite_id = _joined_org()
+    r = _client().post("/api/network/join/outcome", json=_body(
+        sim, persona, invite_id, checkpoint=_state_of(sim, 1)))
+    assert r.status_code == 200, r.text
+    slug, org_id = r.json()["org"], r.json()["org_id"]
+    assert fleet_org_roster.current_orgs()[slug].org_id == org_id
+
+    fleet_org_roster.kick_org(slug, org_id)
+    assert slug not in fleet_org_roster.current_orgs()
+    again = _client().post("/api/network/join/outcome", json=_body(
+        sim, persona, invite_id, checkpoint=_state_of(sim, 1)))
+    assert again.status_code == 200, again.text
+    assert fleet_org_roster.current_orgs()[slug].org_id == org_id
+    assert fleet_org_roster.kicked_orgs() == set()
