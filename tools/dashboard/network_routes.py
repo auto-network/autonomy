@@ -2949,6 +2949,12 @@ async def get_membership_checkpoint_decision(request: Request) -> JSONResponse:
     return JSONResponse(out)
 
 
+def _mc_chain_refusals() -> tuple:
+    from tools.network.ledger.membership_commitment import CHAIN_REFUSALS
+
+    return CHAIN_REFUSALS
+
+
 async def post_membership_checkpoint(request: Request) -> JSONResponse:
     """Forward a SIGNED membership checkpoint to the registry and, on success,
     cache it as adopted (auto-tmers). The record is self-authenticating, so it
@@ -2987,17 +2993,53 @@ async def post_membership_checkpoint(request: Request) -> JSONResponse:
         return JSONResponse({"ok": False, "error": (
             f"could not reach the registry at {binding['registry_url']}: {e}"
         )}, status_code=502)
+    from tools.dashboard import membership_checkpoint as cp
     if resp.status_code != 201:
         try:
             detail = resp.json().get("detail", resp.text)
         except Exception:
             detail = resp.text
+        if resp.status_code == 403 and any(
+                marker in str(detail) for marker in _SUPERSEDED_CHECKPOINT_REFUSALS):
+            return await _adopt_and_republish(org, record, detail)
         return JSONResponse({"ok": False, "error": (
             f"registry refused the checkpoint ({resp.status_code}): {detail}"
         )}, status_code=502)
-    from tools.dashboard import membership_checkpoint as cp
     cp.record_adopted(org, record)
     return JSONResponse({"ok": True, "seq": record.get("seq")})
+
+
+#: The registry's refusals that mean it already holds a newer record than
+#: the one this sign-on built: another checkpointer, or this node's own
+#: delegate, published first; or this machine's cache was behind
+#: (auto-f9azb). The chain refusals (seq, prev) and a seed replay.
+_SUPERSEDED_CHECKPOINT_REFUSALS = (
+    *_mc_chain_refusals(),
+    "a root-signed checkpoint must advance the stored seq",
+)
+
+
+async def _adopt_and_republish(org: str, record: dict, detail) -> JSONResponse:
+    """The background path's recovery, on the sign-on's checkpoint
+    (membership_checkpoint._publish_after_membership_change): adopt the
+    registry's record, then publish this node's members on it when they still
+    differ. Nothing is unpublished: the registry already holds a newer list."""
+    from tools.dashboard import membership_checkpoint as cp
+
+    adopted = await asyncio.to_thread(_adopt_registry_checkpoint, org)
+    if not adopted.get("ok"):
+        return JSONResponse({"ok": False, "error": (
+            f"the registry holds a newer membership checkpoint ({detail}), and "
+            f"adopting it failed: {adopted.get('error')}"
+        )}, status_code=502)
+    outcome = await asyncio.to_thread(cp.publish_after_membership_change, org)
+    if outcome.get("action") in ("published", "up-to-date"):
+        return JSONResponse({"ok": True, "seq": outcome.get("seq"), "adopted_registry": True,
+                             "outcome": outcome["action"]})
+    return JSONResponse({"ok": False, "error": (
+        "the registry holds a newer membership checkpoint, now adopted; publishing "
+        f"this node's members on it: {outcome.get('reason') or outcome.get('action')}"
+    )}, status_code=502)
 
 
 async def post_serve_cert(request: Request) -> JSONResponse:

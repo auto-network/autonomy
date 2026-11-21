@@ -1668,6 +1668,41 @@ def _seed_record(root: KeyPair):
         ts=int(time.time()), root=root)
 
 
+def test_a_checkpoint_the_registry_already_superseded_is_adopted_not_failed(
+        env, registry_app, root, monkeypatch):
+    """auto-f9azb: the sign-on's checkpoint post failed when the registry
+    already held a newer record (another checkpointer or this node's
+    delegate published first, or this machine's cache was behind): the
+    operator read "not recorded" when nothing was unpublished. The background
+    path adopts the registry's record and publishes on it; the sign-on route
+    now does the same. A different refusal is still a failure, with nothing
+    adopted. The 403 is the real registry's (a seed replayed)."""
+    from tools.dashboard import membership_checkpoint as cp
+
+    _register_with_registry(registry_app, root)
+    _store_binding(root)
+    record = _seed_record(root)
+    assert env.post("/api/network/membership-checkpoint",
+                    json={"org": ORG, "record": record}).status_code == 200
+    calls = []
+    monkeypatch.setattr(network_routes, "_adopt_registry_checkpoint",
+                        lambda org: calls.append(("adopt", org)) or {"ok": True})
+    monkeypatch.setattr(cp, "publish_after_membership_change",
+                        lambda org: calls.append(("publish", org)) or {"action": "up-to-date", "seq": 0})
+
+    replayed = env.post("/api/network/membership-checkpoint", json={"org": ORG, "record": record})
+    assert replayed.status_code == 200, replayed.text
+    assert replayed.json()["ok"] is True and replayed.json()["adopted_registry"] is True
+    assert calls == [("adopt", ORG), ("publish", ORG)]
+
+    calls.clear()
+    forged = dict(record, sig="00" * 64)
+    refused = env.post("/api/network/membership-checkpoint", json={"org": ORG, "record": forged})
+    assert refused.status_code == 502
+    assert refused.json()["ok"] is False
+    assert calls == []
+
+
 def test_checkpoint_post_forwards_and_caches(env, registry_app, root):
     _register_with_registry(registry_app, root)
     _store_binding(root)
