@@ -5,7 +5,8 @@
 #   fc-testnode up <commit> [--count N]
 #   fc-testnode session <n>...          launch a session in node n's test workspace
 #   fc-testnode exec <n> -- <argv...>   run a command inside node n's guest
-#   fc-testnode probe <n> [host:port...] adversarial isolation check from inside node n
+#   fc-testnode probe [--peer-reach] <n> [host:port...] adversarial isolation check from inside node n
+#   fc-testnode peer-rule on|off|status  the one marked rule letting test nodes reach each other
 #   fc-testnode list
 #   fc-testnode down <n>... | --all     destroy: VM, clone, tap, jail, state
 #
@@ -236,13 +237,17 @@ for spec in sys.argv[1:]:
 sys.exit(0 if all(x["pass"] for x in res) else 1)
 '
 cmd_probe() {
-  local n=${1:?usage: fc-testnode probe <n> [host:port...]}; shift
+  local peer=block
+  [ "${1:-}" = --peer-reach ] && { peer=reach; shift; }
+  local n=${1:?usage: fc-testnode probe [--peer-reach] <n> [host:port...]}; shift
   local i t m a specs=()
   i=$(idx "$n")
   for m in $(seq 1 $MAX); do
     [ "$m" = "$n" ] && continue
     systemctl is-active --quiet "fc-vm$(idx "$m")" || continue
-    t=$(fc-vm ip "$(idx "$m")"); specs+=("block=$t:8080" "block=$t:22")
+    # With the peer rule on, the other nodes' dashboards are reachable; their
+    # host-side gateway (.1, a host address) and everything else stay blocked.
+    t=$(fc-vm ip "$(idx "$m")"); specs+=("$peer=$t:8080" "block=$t:22" "block=${t%.*}.1:8080")
   done
   for a in $(ip -4 -o addr show | awk '$2 != "lo" {sub(/\/.*/, "", $4); print $4}'); do
     specs+=("block=$a:22" "block=$a:8080")
@@ -261,6 +266,8 @@ cmd_probe() {
 cmd_down() {
   local list=()
   if [ "${1:-}" = --all ]; then
+    # A subshell, so a probe mismatch reported by off cannot abort the teardown.
+    [ "$(peer_count)" = 0 ] || ( cmd_peer_rule off ) || echo "fc-testnode: peer-rule off reported a problem; see $PROBES" >&2
     for d in "$STATE"/t*; do [ -e "$d" ] && list+=("${d##*/t}"); done
     for n in $(seq 1 $MAX); do
       { zfs list -H "data/fc/vm/vm$(idx "$n")" >/dev/null 2>&1 || ip link show "fctn$(idx "$n")" >/dev/null 2>&1; } && list+=("$n")
@@ -276,6 +283,144 @@ cmd_down() {
     rm -rf "${STATE:?}/t$n"
     echo "t$n (vm$i) destroyed"
   done
+}
+
+# ── peer rule ────────────────────────────────────────────────────────────
+# One marked exception (operator approval 2026-11-06, SJC-4 only): test node to
+# test node, nothing else. fc-net-up confines guests three times -- raw FC-RAW
+# (rpfilter, then every non-local private destination dropped before routing),
+# mangle FC-LOCAL (host addresses) and filter FC-FWD (-o fctn+ -j DROP before
+# the -i fctn+ rules) -- so the exception needs two rules, both commented
+# fc-testnode-peer:
+#   raw PREROUTING 1, ahead of the FC-RAW jump: a node-to-node packet whose
+#     source passes the same strict rpfilter and whose destination is not a
+#     host address skips FC-RAW's private-range drop. A forged source fails
+#     the match and still meets FC-RAW's drop.
+#   filter FC-FWD 1: forward it between fctn taps.
+# fc-net-up re-declares FC-FWD (autonomy-hostsvc runs it at every serve start),
+# which silently drops the filter half; status reports that, and on re-inserts it.
+PEER_TAG=fc-testnode-peer; PEER_NET=10.200.128.0/17; PROBES=$STATE/probes
+PEER_RAW=(-i fctn+ -s $PEER_NET -d $PEER_NET -m rpfilter -m addrtype ! --dst-type LOCAL -m comment --comment $PEER_TAG -j ACCEPT)
+PEER_FWD=(-i fctn+ -o fctn+ -s $PEER_NET -d $PEER_NET -m comment --comment $PEER_TAG -j ACCEPT)
+
+running_nodes() {
+  local n; for n in $(seq 1 $MAX); do systemctl is-active --quiet "fc-vm$(idx "$n")" && echo "$n"; done; return 0
+}
+
+# fc-net-up's confinement must be what this rule was designed against: the
+# three jumps present (position is not checked -- Tailscale and Docker insert
+# ahead of them) and the fctn+ rules in FC-RAW and FC-FWD.
+peer_layout_ok() {
+  local bad=0
+  iptables -t raw -C PREROUTING -j FC-RAW 2>/dev/null || { echo "raw PREROUTING has no FC-RAW jump" >&2; bad=1; }
+  iptables -t mangle -C PREROUTING -j FC-LOCAL 2>/dev/null || { echo "mangle PREROUTING has no FC-LOCAL jump" >&2; bad=1; }
+  iptables -C FORWARD -j FC-FWD 2>/dev/null || { echo "FORWARD has no FC-FWD jump" >&2; bad=1; }
+  iptables -t raw -C FC-RAW -i fctn+ -m rpfilter --invert -j DROP 2>/dev/null \
+    || { echo "FC-RAW has no fctn+ rpfilter drop" >&2; bad=1; }
+  iptables -C FC-FWD -o fctn+ -j DROP 2>/dev/null || { echo "FC-FWD has no -o fctn+ drop" >&2; bad=1; }
+  return $bad
+}
+
+peer_probe_all() {
+  local dir=$1 flag=${2:-} n; mkdir -p "$dir"
+  for n in $(running_nodes); do
+    cmd_probe $flag "$n" >"$dir/t$n.txt" 2>&1 || true
+  done
+  iptables-save >"$dir/iptables-save.txt"; iptables-save -t raw >"$dir/iptables-save-raw.txt"
+  echo "probes: $dir ($(cat "$dir"/t*.txt 2>/dev/null | grep -c '^PASS ') pass, $(cat "$dir"/t*.txt 2>/dev/null | grep -c '^FAIL ') fail)"
+}
+
+# The verdict lines only (PASS/FAIL/SKIP, want, target, result), without timings.
+peer_verdicts() { cat "$1"/t*.txt 2>/dev/null | grep -E '^(PASS|FAIL|SKIP) ' | sed -E 's/ \([0-9]+ ms\)$//' | sort; }
+
+peer_count() { { iptables-save -t raw; iptables-save -t mangle; iptables-save -t filter; } | grep -c -- "--comment $PEER_TAG" || true; }
+
+# One TCP SYN with a forged source, sent from inside a guest with a raw socket:
+# argv dst-ip forged-src-ip port.
+PY_SPOOF='
+import socket, struct, sys
+dst, src, port = sys.argv[1], sys.argv[2], int(sys.argv[3])
+def csum(b):
+    if len(b) % 2: b += b"\0"
+    s = sum(struct.unpack("!%dH" % (len(b) // 2), b)); s = (s >> 16) + (s & 0xffff); s += s >> 16
+    return ~s & 0xffff
+S, D = socket.inet_aton(src), socket.inet_aton(dst)
+tcp = struct.pack("!HHLLBBHHH", 40000, port, 1, 0, 5 << 4, 0x02, 64240, 0, 0)
+tcp = tcp[:16] + struct.pack("!H", csum(S + D + struct.pack("!BBH", 0, 6, len(tcp)) + tcp)) + tcp[18:]
+ip = struct.pack("!BBHHHBBH4s4s", 0x45, 0, 20 + len(tcp), 1, 0, 64, 6, 0, S, D)
+ip = ip[:10] + struct.pack("!H", csum(ip)) + ip[12:]
+s = socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_RAW)
+for _ in range(5): s.sendto(ip + tcp, (dst, 0))
+print("sent 5 forged SYNs %s -> %s:%d" % (src, dst, port))
+'
+
+# The packet counter of the first rule in a chain whose listing contains both
+# needles (iptables -L -v -x -n: the interface column shows fctn+).
+rule_packets() {
+  local table=$1 chain=$2 a=$3 b=$4
+  iptables -t "$table" -L "$chain" -v -x -n --line-numbers \
+    | awk -v a="$a" -v b="$b" 'index($0, a) && index($0, b) {print $2; exit}'
+}
+
+# A forged source inside PEER_NET must fail the peer rule's rpfilter match and
+# meet FC-RAW's drop: the drop counter rises by what was sent, the peer
+# ACCEPT's does not. 10.200.255.2 is inside PEER_NET and routes out no fctn tap.
+peer_spoof_check() {
+  local nodes; nodes=($(running_nodes))
+  [ ${#nodes[@]} -ge 2 ] || { echo "spoof check needs two running nodes"; return 0; }
+  local from=${nodes[0]} to; to=$(fc-vm ip "$(idx "${nodes[1]}")")
+  local drop0 acc0 drop1 acc1
+  drop0=$(rule_packets raw FC-RAW fctn+ 'rpfilter invert'); acc0=$(rule_packets raw PREROUTING fctn+ "$PEER_TAG")
+  gexec "$from" python3 -c "$PY_SPOOF" "$to" 10.200.255.2 8080
+  sleep 1
+  drop1=$(rule_packets raw FC-RAW fctn+ 'rpfilter invert'); acc1=$(rule_packets raw PREROUTING fctn+ "$PEER_TAG")
+  echo "spoof t$from -> $to from 10.200.255.2: FC-RAW rpfilter drops ${drop0:-?} -> ${drop1:-?}, peer accepts ${acc0:-?} -> ${acc1:-?}"
+  [ -n "$drop0" ] && [ -n "$drop1" ] && [ $((drop1 - drop0)) -ge 5 ] && [ "$acc1" = "$acc0" ] \
+    || die "forged-source packets were not dropped by FC-RAW"
+}
+
+cmd_peer_rule() {
+  local ts; ts=$(date -u +%Y%m%dT%H%M%SZ)
+  case "${1:-}" in
+    on)
+      peer_layout_ok || die "the host's chain layout differs from fc-net-up's; refusing to add the peer rule"
+      if [ "$(peer_count)" = 0 ]; then
+        peer_probe_all "$PROBES/before-$ts"
+      fi
+      iptables -t raw -C PREROUTING "${PEER_RAW[@]}" 2>/dev/null || iptables -t raw -I PREROUTING 1 "${PEER_RAW[@]}"
+      iptables -C FC-FWD "${PEER_FWD[@]}" 2>/dev/null || iptables -I FC-FWD 1 "${PEER_FWD[@]}"
+      cmd_peer_rule status
+      peer_probe_all "$PROBES/on-$ts" --peer-reach
+      peer_spoof_check | tee "$PROBES/on-$ts/spoof.txt" ;;
+    off)
+      local table line
+      for table in raw mangle filter; do
+        while line=$(iptables-save -t "$table" | grep -m1 -- "--comment $PEER_TAG"); do
+          # iptables-save prints "-A CHAIN spec"; delete exactly that rule.
+          eval "iptables -t $table -D ${line#-A }"
+        done
+      done
+      [ "$(peer_count)" = 0 ] || die "peer rules remain after off"
+      local before; before=$(ls -d "$PROBES"/before-* 2>/dev/null | sort | tail -1)
+      peer_probe_all "$PROBES/after-$ts"
+      [ -n "$before" ] || { echo "no before-probes to compare with"; return 0; }
+      if diff <(peer_verdicts "$before") <(peer_verdicts "$PROBES/after-$ts") >"$PROBES/after-$ts/diff.txt"; then
+        echo "after-probes match $before"
+      else
+        cat "$PROBES/after-$ts/diff.txt"; die "after-probes differ from $before"
+      fi ;;
+    status)
+      local raw fwd
+      raw=$(iptables-save -t raw | grep -c -- "--comment $PEER_TAG" || true)
+      fwd=$(iptables-save -t filter | grep -c -- "--comment $PEER_TAG" || true)
+      { iptables-save -t raw; iptables-save -t filter; } | grep -- "--comment $PEER_TAG" || true
+      echo "peer rule: raw=$raw filter=$fwd"
+      if [ "$raw" != "$fwd" ]; then
+        echo "peer rule is half-installed (fc-net-up re-declared a chain?): run 'fc-testnode peer-rule on'" >&2
+        return 1
+      fi ;;
+    *) die "usage: fc-testnode peer-rule on|off|status" ;;
+  esac
 }
 
 cmd_list() {
@@ -296,8 +441,9 @@ case "$cmd" in
   up) cmd_up "$@" ;;
   session) cmd_session "$@" ;;
   probe) cmd_probe "$@" ;;
+  peer-rule) cmd_peer_rule "$@" ;;
   exec) n=${1:?node}; shift; [ "${1:-}" = -- ] && shift; gexec "$n" "$@" ;;
   list) cmd_list ;;
   down) cmd_down "$@" ;;
-  *) sed -n '2,9p' "$0"; exit 2 ;;
+  *) sed -n '2,10p' "$0"; exit 2 ;;
 esac
