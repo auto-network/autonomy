@@ -79,6 +79,8 @@ if (!CryptoKeyConstructor) {
 var configureCore;
 var signOnCore;
 var signRegistryRequestCore;
+// Node callers of signon-phases.prepareSignon pass it as _internals.
+var prepareRootMaintenanceCore;
 
 (function () {
   'use strict';
@@ -2079,6 +2081,7 @@ var signRegistryRequestCore;
   configureCore = configure;
   signOnCore = signOn;
   signRegistryRequestCore = signRegistryRequest;
+  prepareRootMaintenanceCore = prepareRootMaintenance;
 
   if (typeof window !== 'undefined') {
     window.AutonomyNetworkSigner = networkSigner;
@@ -2098,4 +2101,5 @@ export {
   configureCore as configure,
   signOnCore as signOn,
   signRegistryRequestCore as signRegistryRequest,
+  prepareRootMaintenanceCore as prepareRootMaintenance,
 };
