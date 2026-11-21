@@ -159,6 +159,10 @@ verbatim refusal text and the `functional_check.sh` pipeline path.
 
 51. Never put a command in backticks inside a double-quoted shell string. Three times in one day the coordinator's `graph crosstalk send "... `graph org remove X` ..."` ran the command on its own node instead of quoting it; the third time it was a destructive verb that only failed because the target org was armed or absent (2026-11-21 20:18). Messages that mention commands are written to a file with a quoted heredoc and sent with `-c -`; a message string is never double-quoted when it contains a backtick or a $.
 
+52. Know which machine the terminal is on before attributing a measurement or deciding who can act. The coordinator reported a 75 ms "Home to relay" round trip that was measured from its own container on SJC-2, and spent a day waiting for an SSH key tap to deploy SJC-2 while sitting on SJC-2's live code volume with the Docker socket (2026-11-21 21:17). At session start, and before any claim that names a machine, read the host's hostname (`docker run --rm -v /:/host:ro alpine cat /host/etc/hostname`) and the session table's `@machine` suffixes; a session without a suffix is local. A host terminal deploys its own node by fast-forwarding the live checkout from the coordinator's verified master bundle, as `-u autonomy` inside the dashboard container.
+
+53. `bd dep add A B` means A depends on B, so a child defect goes on the parent's side: `bd dep add <parent> <child>`. Two child beads were filed depending on their parent; the first close was refused as "blocked by open issues" and the correction produced a cycle before the second edge was fixed (2026-11-21 21:21). Check `bd dep tree <parent>` once after filing.
+
 ## Proof this works
 
 First live run, both beads cross-model validated (Opus built → Codex validated):
