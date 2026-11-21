@@ -24,7 +24,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 from starlette.testclient import TestClient
 
-from tools.dashboard import link_channel_key, network_routes, unlock_routes, org_storage_delegate, signon_preparation
+from tools.dashboard import link_channel_key, network_routes, unlock_routes, org_storage_delegate, signon_preparation, vault_routes
 from tools.graph import settings_ops, org_ops
 from tools.graph.db import GraphDB
 from tools.network.idkit import KeyPair
@@ -230,6 +230,13 @@ def test_root_unlock_enables_organization_channel_key_write(tmp_path, monkeypatc
             Route("/api/network/membership-checkpoint", registry_acceptance, methods=["POST"]),
             Route("/api/identity/unlock/vault-keys", unlock_routes.post_unlock_vault_keys, methods=["POST"]),
             Route("/api/identity/personal-persona", personal_persona_binding, methods=["POST"]),
+            # The secured layer is reconciled in phase 3, signed in, through
+            # the real routes (auto-0qnj0); signed in is the session above.
+            Route("/api/vault/secured-layer", vault_routes.secured_layer_state),
+            Route("/api/vault/secured-layer/{org}/recipient", vault_routes.secured_layer_recipient,
+                  methods=["POST"]),
+            Route("/api/vault/secured-layer/{org}/generation", vault_routes.secured_layer_generation,
+                  methods=["POST"]),
         ])
         from tools.graph.schemas.network_identity import (
             NETWORK_BINDING_SET_ID, NETWORK_BINDING_REVISION,
@@ -275,7 +282,8 @@ def test_root_unlock_enables_organization_channel_key_write(tmp_path, monkeypatc
         # Exercise the actual collector and persisted persona mapping. Only
         # unrelated fleet, registry and personal policy inventory are fixtures.
         from tools.dashboard import fleet_enrollment_routes as fleet, identity_routes
-        from tools.dashboard import vault_routes, link_serving_supervisor
+        from tools.dashboard import link_serving_supervisor
+        monkeypatch.setattr(vault_routes, "_guard", lambda request: None)
         org_ops._record_persona_setting(ORG, founded[ORG].genesis_id,
                                        founded[ORG].founder_persona_pub, source="found")
         monkeypatch.setattr(identity_routes, "_personal_member",
@@ -378,7 +386,11 @@ def test_root_unlock_enables_organization_channel_key_write(tmp_path, monkeypatc
         second = "7d" * 16
         link_channel_key.mint_channel_key(second, ORG)
         with KeyControlStore(vault_db_path_for(ORG)) as kc:
-            assert len(kc.credentials_for_persona(founded[ORG].founder_persona_pub)) == credential_count == 1
+            # Founding's v1 credential, and the v2 carrying the ORG persona
+            # class recipient that the sign-on's secured layer published
+            # (auto-biqme). That step failed on every sign-in before
+            # auto-0qnj0, so the count was 1. A second mint adds none.
+            assert len(kc.credentials_for_persona(founded[ORG].founder_persona_pub)) == credential_count == 2
             assert len(kc.accepted_grants()) == len(grants)
     finally:
         GraphDB.close_all_pooled()

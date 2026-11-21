@@ -79,6 +79,7 @@ def _receiver():
         personal_inventory = signed_personal_root_inventory(
             scenario.KeyPair.from_private_hex(inputs['terms']['seed']))
         mp.setattr(vault_routes, 'root_anchor_inventory', lambda: personal_inventory)
+        mp.setattr(vault_routes, '_guard', lambda request: None)
         mp.setattr(fleet, 'runtime_preparation', lambda: JSONResponse({'enabled': False}))
         mp.setattr(fleet, '_local_completion_state', lambda: (None, None, None))
         mp.setattr(link_serving_supervisor, 'serve_cert_state', lambda org: {})
@@ -91,6 +92,15 @@ def _receiver():
             # The personal identity row is a fixture here (_personal_member above).
             Route('/api/identity/personal-persona', report, methods=['POST']),
             Route('/api/network/membership-checkpoint', unexpected_checkpoint, methods=['POST']),
+            # The secured layer is reconciled in phase 3, signed in, through
+            # the real routes, as in production (server.py ROUTES carries
+            # vault_routes.ROUTES; auto-0qnj0).
+            Route('/api/vault/secured-layer', vault_routes.secured_layer_state),
+            Route('/api/vault/secured-layer/{org}/recipient', vault_routes.secured_layer_recipient,
+                  methods=['POST']),
+            Route('/api/vault/secured-layer/{org}/generation', vault_routes.secured_layer_generation,
+                  methods=['POST']),
+            Route('/api/identity/vault-anchors', vault_routes.enroll_root_anchor, methods=['POST']),
         ])
         with pytest.MonkeyPatch.context() as delivery:
             if mode == 'late':

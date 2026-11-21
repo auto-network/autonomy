@@ -23,7 +23,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { webcrypto } from 'node:crypto';
 
-import { prepareSignon } from '../static/js/ceremony/signon-phases.js';
+import { prepareSignon, submitSignon } from '../static/js/ceremony/signon-phases.js';
 import { deriveAuditedRecipient } from '../static/js/ceremony/vault-unlock.js';
 import { sealToEncapsulationKey } from '../static/js/ceremony/sealing.js';
 import { bytesToHex } from '../static/js/ceremony/primitives.js';
@@ -157,24 +157,43 @@ test('the single mint carries every runtime field: serving seeds AND org sync ce
   assert.ok(rootSeed.some(byte => byte !== 0), 'the caller keeps its own seed');
 });
 
-test('sign-in reconciles each organization\'s secured layer while the root seed is open (auto-189ri)', async () => {
+// auto-0qnj0 (63 live rows, Oct 4 to Nov 20): the secured layer was
+// reconciled inside phase 2, which runs before the unlock page's sign-in sets
+// the session cookie, so every request answered 401 "authentication
+// required". Phase 2 has no transport: it derives only what needs the root
+// (each org's persona key, anchor, KEM seed), and the reconciliation runs in
+// phase 3, signed in, reporting through the post loop.
+test('the secured layer is reconciled signed in, after the root closes, and reports success (auto-0qnj0)', async () => {
   const genesis = 'a'.repeat(64);
   const org = { slug: 'acme', genesis_id: genesis, serve_cert: { required: false },
     storage_delegate: { organization: 'acme', genesis_id: genesis, remint_below_ms: 0,
       delegate_metadata: { key_exists: true, expires_at: Date.now() + 1e9, key_reference: 'k' } } };
   const { rootSeed, encrypted, signon } = await fixture({ orgUuid: 'o', organizations: [org] });
-  const seen = [];
   const realFetch = globalThis.fetch;
-  globalThis.fetch = async (url) => {
-    seen.push({ url, seedFirst: rootSeed[0], seedSum: rootSeed.reduce((a, b) => a + b, 0) });
-    return { ok: true, status: 200, json: async () => ({ genesis_id: genesis, heads: [], audiences: [] }) };
-  };
+  const duringPrepare = [];
+  globalThis.fetch = async (url) => { duringPrepare.push(url); throw new Error('network while root is open'); };
+  let prepared;
   try {
-    await prepareSignon(rootSeed, encrypted, signon);
+    prepared = await prepareSignon(rootSeed, encrypted, signon);
   } finally {
     globalThis.fetch = realFetch;
   }
-  const state = seen.find(s => s.url === '/api/vault/secured-layer?org=acme');
-  assert.ok(state, 'the secured layer of acme was reconciled during sign-in');
-  assert.ok(state.seedSum > 0, 'the root seed was still open');
+  assert.deepEqual(duringPrepare, [], 'phase 2 makes no request');
+  assert.ok(!prepared.failures.some(f => f.step === 'secured-layer'), JSON.stringify(prepared.failures));
+  const post = prepared.posts.find(p => p.step === 'secured-layer' && p.org === 'acme');
+  assert.ok(post && typeof post.run === 'function');
+  rootSeed.fill(0);                                   // the root closes before phase 3
+
+  const requests = [];
+  const report = await submitSignon({ ...prepared, vault: null, posts: [post] }, async (url, options = {}) => {
+    requests.push(url);
+    if (url === '/api/vault/secured-layer?org=acme') {
+      return { ok: true, status: 200, json: async () => ({ genesis_id: genesis, heads: [], audiences: [] }) };
+    }
+    return { ok: true, status: 200, json: async () => ({ ok: true }) };
+  });
+  assert.ok(requests.includes('/api/vault/secured-layer?org=acme'), requests.join(' '));
+  assert.ok(!report.failed.some(f => f.step === 'secured-layer'), JSON.stringify(report.failed));
+  assert.equal(post.keys.persona.signingKey, null, 'the persona key is dropped after submission');
+  assert.equal(post.keys.kemSeed, null);
 });

@@ -72,6 +72,7 @@ async function buildFixture() {
   SERVER.preparationFailure = null;
   SERVER.submissionFailure = null;
   SERVER.getRequests.length = 0;
+  SERVER.organizations = [];
   const kp = await crypto.subtle.generateKey('Ed25519', true, ['sign', 'verify']);
   const rootSeed = new Uint8Array(await crypto.subtle.exportKey('pkcs8', kp.privateKey)).slice(-32);
   const rootPub = bytesToHex(new Uint8Array(await crypto.subtle.exportKey('raw', kp.publicKey)));
@@ -98,6 +99,40 @@ async function buildFixture() {
   SERVER.rootSeed = new Uint8Array(rootSeed);
 }
 
+const SECURED_GENESIS = 'a'.repeat(64);
+
+// An organization for the sign-on's maintenance: its secured layer is
+// reconciled every sign-in (auto-0qnj0).
+function securedOrganization() {
+  return { slug: 'acme', genesis_id: SECURED_GENESIS,
+    org_uuid: '8a2d6c7a-498c-42ba-a4a6-b3b27a024bac',
+    serve_cert: { required: false }, checkpoint_work: null,
+    storage_delegate: { organization: 'acme', genesis_id: SECURED_GENESIS,
+      remint_below_ms: 30 * 86400000,
+      delegate_metadata: { key_exists: true, expires_at: Date.now() + 90 * 86400000,
+        key_reference: 'stored-acme' } } };
+}
+
+// The passkey as a root factor too: its PRF recipient joins its slot and the
+// policy accepts either factor, so a passkey sign-in opens the root.
+async function makePasskeyRootAuthorizing() {
+  const asrt = await authenticator.getAssertion({
+    rpId: RP, origin: ORIGIN, challenge: 'enrol', credentialId: SERVER.credId,
+    prf: prfEvalExtension().prf,
+  });
+  const prf = new Uint8Array(prfOutputFromResults(asrt.clientExtensionResults));
+  const recipient = (await deriveEncapsulationKeypair(prf, FACTOR_RECIPIENT_PURPOSE)).publicKeyHex;
+  prf.fill(0);
+  const pk = SERVER.state.factors.find(f => f.type === 'passkey');
+  pk.recipients = [{ recipient_public_key: recipient, label: 'This device', created_at: '2026-08-01T00:00:00Z' }];
+  SERVER.state.policy = canonicalExpression({ op: 'or', children: [
+    { op: 'factor', factor_id: 'legacy.password' }, { op: 'factor', factor_id: 'pk.mac' }] });
+  SERVER.armor = await buildFactorPolicyArmor({
+    rootSeed: SERVER.rootSeed, rootPub: SERVER.rootPub, generation: 1,
+    factors: SERVER.state.factors, access: SERVER.state.access, policy: SERVER.state.policy,
+  });
+}
+
 function view() {
   return {
     version: 1, armor_version: 3, generation: 1, root_pub: SERVER.rootPub,
@@ -109,7 +144,7 @@ function view() {
       }
       : {
         factor_id: f.factor_id, type: 'passkey', label: 'This device', access: 'enabled',
-        root_role: 'none', credential_id: f.credential_id, rp_id: RP,
+        root_role: f.recipients.length ? 'individual' : 'none', credential_id: f.credential_id, rp_id: RP,
         transports: ['internal'], created_at: '2026-08-01T00:00:00Z',
         backup_eligible: true, backed_up: true, recipients: f.recipients,
       })),
@@ -126,7 +161,8 @@ async function router(url, opts) {
       'autonomy/vault/delegate-audited-recipient/v1');
     const payload = { vault: { root_pub: SERVER.rootPub,
       inventory: await signedPersonalInventory(SERVER.rootSeed, SERVER.rootPub) },
-      organizations: [], runtime: { enabled: false }, completion: null, personal_serve: {} };
+      organizations: SERVER.organizations || [], runtime: { enabled: false }, completion: null,
+      personal_serve: {} };
     if (SERVER.preparationFailure === 'vault') payload.vault = { error: 'recovery-unavailable' };
     if (SERVER.preparationFailure === 'runtime') payload.runtime = { error: 'runtime-status-unreadable' };
     if (SERVER.preparationFailure === 'organization') payload.organizations = [
@@ -135,6 +171,11 @@ async function router(url, opts) {
       new TextEncoder().encode(JSON.stringify(payload)), pair.publicKeyHex,
       'autonomy/identity/sign-in-preparation/v1')) });
   }
+  if (u.startsWith('/api/vault/secured-layer?org=')) {
+    return ok({ genesis_id: SECURED_GENESIS, heads: [], audiences: [] });
+  }
+  if (u.includes('/api/identity/vault-anchors')) return ok({ org_persona_anchors: [] });
+  if (u.includes('/api/identity/ceremony-error')) { SERVER.posts.push({ route: 'ceremony-error', ...body }); return ok({ ok: true }); }
   if (u.includes('/api/identity/status')) {
     return ok({
       personal_identity: { display_name: 'Jeremy Spilman' },
@@ -533,3 +574,51 @@ test(`unlock with a recovery code: opens root, posts unlock, lands on credential
   assert.equal(nav.target, '/');
 });
 }
+
+
+// auto-0qnj0 (63 live rows, Oct 4 to Nov 20): every unlock-page sign-in
+// prepared the sign-on, and reconciled each organization's secured layer,
+// before its sign-in POST set the session cookie, so every secured-layer
+// request answered 401 and the step failed at every sign-in. Phase 2 has no
+// transport now: the secured layer is reconciled after the sign-in, and the
+// step reports success. All three unlock paths, in one run.
+test('every unlock path reconciles the secured layer after its sign-in, and reports no failure', async () => {
+  for (const way of ['password', 'recovery', 'passkey']) {
+    await buildFixture();
+    SERVER.organizations = [securedOrganization()];
+    let code = null;
+    if (way === 'recovery') {
+      code = generateRecoveryCode();
+      const { recoveryPub } = await deriveRecoveryFactors(code);
+      SERVER.armor = await addRecoverySlot(SERVER.armor, {
+        rootSeed: SERVER.rootSeed, recoveryRecipientPub: await recoveryRecipientPublicKey(code),
+        recoveryPub, createdAt: '2026-08-01T00:00:00Z',
+      });
+    }
+    if (way === 'passkey') await makePasskeyRootAuthorizing();
+    const { win, trace, dom } = await bootUnlock(path.join(JS_DIR, 'unlock.js'), { traceRoot: true });
+    try {
+      const card = win.document.getElementById('unlock-card');
+      await until(() => win.AutonomyUnlock._internals.state().factorPolicy, `${way}: factor policy loaded`);
+      if (way === 'password') await win.AutonomyUnlock._internals.unlockWithPassword('unused-here');
+      if (way === 'passkey') await win.AutonomyUnlock._internals.unlockWithPasskey();
+      if (way === 'recovery') {
+        await until(() => card.querySelector('#unlock-primary'), 'unlock button');
+        card.querySelector('#unlock-trouble-toggle').click();
+        (await until(() => card.querySelector('#unlock-use-recovery'), 'use-recovery link')).click();
+        (await until(() => card.querySelector('#unlock-recovery-input'), 'recovery input')).value =
+          await encodeRecoveryCode(code);
+        card.querySelector('#unlock-recovery-submit').click();
+      }
+      const signIn = { password: 'POST /api/identity/unlock/password',
+        recovery: 'POST /api/identity/unlock/password', passkey: 'POST /api/identity/unlock/passkey' }[way];
+      const layer = 'GET /api/vault/secured-layer?org=acme';
+      await until(() => trace.events.includes(layer), `${way}: the secured layer is read`);
+      assert.ok(trace.events.indexOf(layer) > trace.events.indexOf(signIn),
+        `${way}: read after the sign-in: ${trace.events.join(', ')}`);
+      const report = await until(() => SERVER.posts.find(post => post.route === 'report'), `${way}: report`);
+      assert.deepEqual(report.failed.filter(f => f.step === 'secured-layer'), [], way);
+      assert.deepEqual(SERVER.posts.filter(p => p.route === 'ceremony-error' && p.ceremony === 'secured-layer'), [], way);
+    } finally { dom.window.close(); }
+  }
+});

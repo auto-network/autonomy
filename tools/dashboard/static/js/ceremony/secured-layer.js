@@ -13,11 +13,12 @@
 import { buildPersonaKemCredential, deriveKemSeed } from './founding.js';
 import { hlcAfter } from './group-event.js';
 import { buildEvent, derivePersona, signEvent } from './ledger-event.js';
-import { rootPubOf, signPersonaRecord } from './persona-write.js';
+import { rootPubOf } from './persona-write.js';
 import { bytesToHex, canonicalJson, importEd25519RootSigningKey } from './primitives.js';
 import { classSealKeyPurpose, openContentKey, openWrap, wrapPurpose } from './policy-class-open.js';
 import { openRootAnchorEnvelope, orgPersonaAnchorId, resolveOrgPersonaAnchor } from './root-anchor.js';
 import { deriveEncapsulationKeypair, sealToEncapsulationKey } from './sealing.js';
+import { signSettingsRecord } from './settings-envelope.js';
 
 const POLICY = 'organization';
 const ROLE = 'single';
@@ -99,30 +100,88 @@ function state(fetchImpl, org) {
   return json(fetchImpl, '/api/vault/secured-layer?org=' + encodeURIComponent(org));
 }
 
-/** My persona and ORG persona anchor seed in the organization `genesisId`,
- * from the unlocked root `seed`; null before my anchor exists. */
-export async function openMyOrgPersona(seed, genesisId, { anchors = null, fetchImpl = fetch } = {}) {
-  return me(fetchImpl, seed, genesisId, anchors);
+/**
+ * Everything the ceremonies below need from the unlocked root, for the
+ * organization `genesisId`, computed with no transport (auto-0qnj0): the
+ * sign-on derives it in phase 2, while the root is open and nothing may go
+ * over the network, and runs the ceremony in phase 3, signed in. `anchors`
+ * are my ORG persona anchors (the vault inventory's).
+ *
+ * {persona: {publicHex, signingKey}, anchorSeedHex: my stored anchor's seed or
+ * null, kemSeed: my KEM seed (counter 0), resolved: resolveOrgPersonaAnchor's
+ * {anchor, created, recipientPublicKey}}. `forgetOrgPersonaKeys` zeroes it.
+ */
+export async function orgPersonaKeys(seed, genesisId, anchors) {
+  const keys = await personaKeys(seed, genesisId);
+  await resolveAnchor(keys, seed, anchors || []);
+  return keys;
 }
 
-async function me(fetchImpl, seed, genesisId, anchors) {
-  const known = anchors || (await json(fetchImpl, '/api/identity/vault-anchors')).org_persona_anchors;
-  const anchor = (known || []).find(a => a.anchor_id === orgPersonaAnchorId(genesisId, 0));
-  if (!anchor) return null;
-  const anchorSeed = await openRootAnchorEnvelope(anchor, seed);
-  try {
-    return { persona: (await derivePersona(seed, genesisId)).publicHex,
-      anchorSeedHex: bytesToHex(anchorSeed) };
-  } finally {
-    anchorSeed.fill(0);
+async function personaKeys(seed, genesisId) {
+  const persona = await derivePersona(seed, genesisId);
+  return { genesisId, persona: { publicHex: persona.publicHex, signingKey: persona.signingKey },
+    anchorSeedHex: null, kemSeed: await deriveKemSeed(seed, 0), resolved: null };
+}
+
+async function resolveAnchor(keys, seed, anchors) {
+  keys.resolved = await resolveOrgPersonaAnchor({ seed,
+    signingKey: await importEd25519RootSigningKey(new Uint8Array(seed)),
+    rootPub: await rootPubOf(seed) }, { genesisId: keys.genesisId, existing: anchors });
+  if (!keys.resolved.created) {
+    const anchorSeed = await openRootAnchorEnvelope(keys.resolved.anchor, seed);
+    try { keys.anchorSeedHex = bytesToHex(anchorSeed); } finally { anchorSeed.fill(0); }
   }
 }
 
+export function forgetOrgPersonaKeys(keys) {
+  if (!keys) return;
+  keys.kemSeed?.fill?.(0);
+  keys.kemSeed = null;
+  keys.persona.signingKey = null;
+  keys.anchorSeedHex = null;
+  keys.anchorOf = null;
+}
+
+// A signed-in ceremony holds the seed: it reads my anchors, and resolves my
+// anchor, only when a step needs them (as before auto-0qnj0).
+async function keysFor(fetchImpl, seed, genesisId, anchors) {
+  const keys = await personaKeys(seed, genesisId);
+  keys.anchorOf = async () => {
+    const known = anchors || (await json(fetchImpl, '/api/identity/vault-anchors')).org_persona_anchors;
+    await resolveAnchor(keys, seed, known || []);
+  };
+  return keys;
+}
+
+async function anchored(keys) {
+  if (!keys.resolved) await keys.anchorOf();
+  return keys;
+}
+
+/** My persona and ORG persona anchor seed in the organization `genesisId`,
+ * from the unlocked root `seed`; null before my anchor exists. */
+export async function openMyOrgPersona(seed, genesisId, { anchors = null, fetchImpl = fetch } = {}) {
+  const keys = await keysFor(fetchImpl, seed, genesisId, anchors);
+  try { return await me(keys); } finally { forgetOrgPersonaKeys(keys); }
+}
+
+// Null before my anchor exists. An anchor created in this unlock is mine once
+// publishRecipient has stored it; no generation can be wrapped to it yet, so
+// its seed is never needed (extendGeneration opens only my existing wraps).
+async function me(keys) {
+  await anchored(keys);
+  if (keys.resolved.created && !keys.anchorStored) return null;
+  return { persona: keys.persona.publicHex, anchorSeedHex: keys.anchorSeedHex };
+}
+
 /** Store `row`, signed by my persona: the existing prepare/commit write. */
-async function store(fetchImpl, seed, org, row) {
+async function store(fetchImpl, keys, org, row) {
   const url = '/api/vault/secured-layer/' + encodeURIComponent(org) + '/generation';
   const prepared = await json(fetchImpl, url, { record: row });
-  const signature = await signPersonaRecord(seed, prepared.sign);
+  if (prepared.sign.signing_key !== keys.persona.publicHex) {
+    throw new Error('This unlock is not the persona this write must be signed by.');
+  }
+  const signature = await signSettingsRecord(prepared.sign, keys.persona.signingKey);
   return json(fetchImpl, url, { setting_id: prepared.setting_id, signature });
 }
 
@@ -132,47 +191,45 @@ async function store(fetchImpl, seed, org, row) {
  * a version-1 credential, from before the recipient existed. The superseding
  * version-2 credential keeps my KEM key (seed counter 0), so every grant made
  * to the old one still opens; it adds the recipient of my ORG persona anchor,
- * which is created and stored first when I have none. Signed by my persona as
- * a `member.credential` ledger event. Returns the anchors, with any new one.
+ * which is stored first when I have none (`keys.resolved`, created offline).
+ * Signed by my persona as a `member.credential` ledger event. Returns my keys
+ * with the stored anchor now counted as mine.
  */
-async function publishRecipient(fetchImpl, seed, org, genesisId, anchors) {
-  const known = anchors || (await json(fetchImpl, '/api/identity/vault-anchors')).org_persona_anchors || [];
-  const resolved = await resolveOrgPersonaAnchor({ seed,
-    signingKey: await importEd25519RootSigningKey(new Uint8Array(seed)),
-    rootPub: await rootPubOf(seed) }, { genesisId, existing: known });
+async function publishRecipient(fetchImpl, keys, org, genesisId) {
+  const { resolved } = await anchored(keys);
   // The anchor is stored before the credential publishes its recipient, so no
   // published recipient lacks the envelope its seed is sealed in.
-  if (resolved.created) await json(fetchImpl, '/api/identity/vault-anchors', { anchor: resolved.anchor });
+  if (resolved.created) {
+    await json(fetchImpl, '/api/identity/vault-anchors', { anchor: resolved.anchor });
+    keys.anchorStored = true;
+  }
   const url = '/api/vault/secured-layer/' + encodeURIComponent(org) + '/recipient';
   const context = await json(fetchImpl, url, {});
   if (context.genesis_id !== genesisId) throw new Error('The organization ledger changed under this unlock.');
-  const persona = await derivePersona(seed, genesisId);
   const hlc = hlcAfter(context.hlc_floor);
-  const kemSeed = await deriveKemSeed(seed, 0);
+  const kemSeed = new Uint8Array(keys.kemSeed);
   let credential;
   try {
-    ({ credential } = await buildPersonaKemCredential({ persona, genesisId, kemSeed,
+    ({ credential } = await buildPersonaKemCredential({ persona: keys.persona, genesisId, kemSeed,
       authorityHeads: context.parents, createdHlc: hlc,
       orgPersonaClassRecipient: resolved.recipientPublicKey }));
   } finally {
     kemSeed.fill(0);
   }
-  const event = await signEvent(buildEvent({ authorKey: persona.publicHex, parents: context.parents, hlc,
-    payload: { type: 'member.credential', persona: persona.publicHex, kem_credential: credential } }),
-  persona.signingKey);
+  const event = await signEvent(buildEvent({ authorKey: keys.persona.publicHex, parents: context.parents, hlc,
+    payload: { type: 'member.credential', persona: keys.persona.publicHex, kem_credential: credential } }),
+  keys.persona.signingKey);
   await json(fetchImpl, url, { event: canonicalJson(event) });
-  return resolved.created ? [...known, resolved.anchor] : known;
 }
 
 /** The secured-layer state after publishing my recipient when my credential
- * carries none: {current, anchors}. */
-async function withMyRecipient(fetchImpl, seed, org, current, anchors) {
-  const persona = (await derivePersona(seed, current.genesis_id)).publicHex;
+ * carries none. */
+async function withMyRecipient(fetchImpl, keys, org, current) {
   const self = current.audiences.find(a => a.audience_id === current.genesis_id)
-    ?.members.find(m => m.persona === persona);
-  if (!self || self.recipient) return { current, anchors };
-  anchors = await publishRecipient(fetchImpl, seed, org, current.genesis_id, anchors);
-  return { current: await state(fetchImpl, org), anchors };
+    ?.members.find(m => m.persona === keys.persona.publicHex);
+  if (!self || self.recipient) return current;
+  await publishRecipient(fetchImpl, keys, org, current.genesis_id);
+  return state(fetchImpl, org);
 }
 
 function withRecipients(audience) {
@@ -181,7 +238,7 @@ function withRecipients(audience) {
 
 // A private group's generations cite the group's own heads, which carry its
 // private events; every other audience's cite the organization's.
-async function mintFor(fetchImpl, seed, org, current, audience) {
+async function mintFor(fetchImpl, keys, org, current, audience) {
   // A generation wrapping nobody is valid nowhere (auto-biqme): never write one.
   if (!withRecipients(audience).length) {
     throw new Error('Nobody in this audience can receive its secured key yet.');
@@ -190,7 +247,7 @@ async function mintFor(fetchImpl, seed, org, current, audience) {
     classId: audience.audience_id, frontier: audience.heads || current.heads,
     recipients: withRecipients(audience),
   });
-  await store(fetchImpl, seed, org, row);
+  await store(fetchImpl, keys, org, row);
   return { gen_id: row.gen_id, generation: audience.generations.length + 1 };
 }
 
@@ -204,27 +261,34 @@ export async function cycleAudience({ seed, org, audienceId, fetchImpl = fetch }
   const current = await state(fetchImpl, org);
   const audience = current.audiences.find(a => a.audience_id === audienceId);
   if (!audience || !audience.generations.length) return null;
-  return mintFor(fetchImpl, seed, org, current, audience);
+  const keys = await keysFor(fetchImpl, seed, current.genesis_id, null);
+  try { return await mintFor(fetchImpl, keys, org, current, audience); }
+  finally { forgetOrgPersonaKeys(keys); }
 }
 
 /** Generation 1 of `audienceId` when it has none: the first secured
  * deposit's unlock mints it in the browser (rows 12, 28). */
 export async function ensureGeneration({ seed, org, audienceId, fetchImpl = fetch }) {
-  const { current } = await withMyRecipient(fetchImpl, seed, org, await state(fetchImpl, org), null);
-  const audience = current.audiences.find(a => a.audience_id === audienceId);
-  if (audience.generations.length) {
-    const newest = audience.generations[audience.generations.length - 1];
-    return { gen_id: newest.gen_id, generation: audience.generations.length };
+  let current = await state(fetchImpl, org);
+  const keys = await keysFor(fetchImpl, seed, current.genesis_id, null);
+  try {
+    current = await withMyRecipient(fetchImpl, keys, org, current);
+    const audience = current.audiences.find(a => a.audience_id === audienceId);
+    if (audience.generations.length) {
+      const newest = audience.generations[audience.generations.length - 1];
+      return { gen_id: newest.gen_id, generation: audience.generations.length };
+    }
+    // A generation is valid only from a member of its audience (§5.7): a
+    // group admin who is not one of its members cannot mint its first key, so
+    // nothing is written that every replica would refuse.
+    if (!audience.members.some(m => m.persona === keys.persona.publicHex)) {
+      throw new Error('You are not a member of this group, so you cannot create its secured key. '
+        + 'Ask one of its members to make the first secured deposit, or ask an admin to add you.');
+    }
+    return await mintFor(fetchImpl, keys, org, current, audience);
+  } finally {
+    forgetOrgPersonaKeys(keys);
   }
-  // A generation is valid only from a member of its audience (§5.7): a
-  // group admin who is not one of its members cannot mint its first key, so
-  // nothing is written that every replica would refuse.
-  const mine = (await derivePersona(seed, current.genesis_id)).publicHex;
-  if (!audience.members.some(m => m.persona === mine)) {
-    throw new Error('You are not a member of this group, so you cannot create its secured key. '
-      + 'Ask one of its members to make the first secured deposit, or ask an admin to add you.');
-  }
-  return mintFor(fetchImpl, seed, org, current, audience);
 }
 
 /**
@@ -237,9 +301,28 @@ export async function ensureGeneration({ seed, org, audienceId, fetchImpl = fetc
  * generation wrapped someone who has left, mint a new one (§5.6).
  */
 export async function reconcileAudiences({ seed, org, anchors = null, fetchImpl = fetch }) {
-  let current;
-  ({ current, anchors } = await withMyRecipient(fetchImpl, seed, org, await state(fetchImpl, org), anchors));
-  const mine = await me(fetchImpl, seed, current.genesis_id, anchors);
+  const current = await state(fetchImpl, org);
+  const keys = await keysFor(fetchImpl, seed, current.genesis_id, anchors);
+  try { await reconcileWithKeys({ keys, org, current, fetchImpl }); }
+  finally { forgetOrgPersonaKeys(keys); }
+}
+
+/**
+ * The same reconciliation with `keys` derived beforehand (orgPersonaKeys):
+ * the sign-on's phase 3, signed in, after the root has closed (auto-0qnj0).
+ * The caller zeroes `keys`.
+ */
+export async function reconcileAudiencesWithKeys({ keys, org, fetchImpl = fetch }) {
+  const current = await state(fetchImpl, org);
+  if (current.genesis_id !== keys.genesisId) {
+    throw new Error('The organization ledger changed under this unlock.');
+  }
+  await reconcileWithKeys({ keys, org, current, fetchImpl });
+}
+
+async function reconcileWithKeys({ keys, org, current, fetchImpl }) {
+  current = await withMyRecipient(fetchImpl, keys, org, current);
+  const mine = await me(keys);
   if (!mine) return;
   for (const audience of current.audiences) {
     const members = new Set(audience.members.map(m => m.persona));
@@ -247,19 +330,20 @@ export async function reconcileAudiences({ seed, org, anchors = null, fetchImpl 
     const recipients = withRecipients(audience);
     if (!audience.generations.length) {
       if (recipients.some(r => r.persona === mine.persona)) {
-        await mintFor(fetchImpl, seed, org, current, audience);
+        await mintFor(fetchImpl, keys, org, current, audience);
       }
       continue;
     }
     for (const generation of audience.generations) {
       const wrapped = new Set(generation.wraps.map(w => w.factor_id));
       if (!wrapped.has(mine.persona) || recipients.every(r => wrapped.has(r.persona))) continue;
-      await store(fetchImpl, seed, org,
+      if (!mine.anchorSeedHex) throw new Error('my anchor seed is not available to open this generation');
+      await store(fetchImpl, keys, org,
         await extendGeneration(generation, mine, recipients, audience.heads || current.heads));
     }
     const newest = audience.generations[audience.generations.length - 1];
     if (newest.wraps.some(w => !members.has(w.factor_id))) {
-      await mintFor(fetchImpl, seed, org, current, audience);
+      await mintFor(fetchImpl, keys, org, current, audience);
     }
   }
 }

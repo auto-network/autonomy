@@ -44,6 +44,7 @@ export async function prepareSignon(rootSeed, encrypted, signon) {
     return false;
   });
   let vault = null;
+  const securedLayer = [];
   if (inputs.vault.error) {
     failures.push({ step: 'vault-wake', error: inputs.vault.error });
   } else {
@@ -55,12 +56,20 @@ export async function prepareSignon(rootSeed, encrypted, signon) {
     }
     // The next unlock of any audience member extends newcomers into the
     // secured layer and cycles it after a removal (auto-189ri, §5.5, §5.6).
-    const { reconcileAudiences } = await import('./secured-layer.js');
+    // Phase 2 has no transport: only what needs the root is derived here
+    // (each org's persona key, anchor and KEM seed); the ceremony itself runs
+    // in phase 3, signed in, as a post (auto-0qnj0: run here, before the
+    // sign-in set its cookie, every request answered 401).
+    const layer = await import('./secured-layer.js');
+    const anchors = inputs.vault.inventory?.org_persona_anchors || [];
     for (const org of organizations) {
-      const anchors = inputs.vault.inventory?.org_persona_anchors || [];
-      await reconcileAudiences({ seed: rootSeed, org: org.slug, anchors })
-        .catch(error => failures.push({ step: 'secured-layer', org: org.slug,
-          error: (error && error.message) || String(error) }));
+      if (!org.genesis_id) continue;
+      try {
+        securedLayer.push({ org: org.slug, keys: await layer.orgPersonaKeys(rootSeed, org.genesis_id, anchors) });
+      } catch (error) {
+        failures.push({ step: 'secured-layer', org: org.slug,
+          error: (error && error.message) || String(error) });
+      }
     }
   }
   const fleetError = inputs.completion?.error || inputs.runtime.error;
@@ -88,6 +97,13 @@ export async function prepareSignon(rootSeed, encrypted, signon) {
   const maintenance = await signon._internals.prepareRootMaintenance(rootSeed,
     organizations, fleetError || personalServeError ? null : runtime, inputs.personal_serve);
   posts.push(...maintenance);
+  if (securedLayer.length) {
+    const { reconcileAudiencesWithKeys } = await import('./secured-layer.js');
+    for (const { org, keys } of securedLayer) {
+      posts.push({ step: 'secured-layer', org, keys,
+        run: fetchImpl => reconcileAudiencesWithKeys({ keys, org, fetchImpl }) });
+    }
+  }
   // The root names persona_personal at every unlock, so the personal store
   // can verify a persona-signed row (auto-r2lpw.16/.15); the route stores a
   // binding only when it differs from the one held.
@@ -164,6 +180,13 @@ export async function submitSignon(prepared, fetchImpl = fetch) {
     for (const post of prepared.posts) {
       try {
         if (post.error) throw new Error(post.error);
+        if (post.run) {
+          // A ceremony of its own requests, made signed in (secured-layer,
+          // auto-0qnj0); it throws on refusal.
+          await post.run(fetchImpl);
+          reportStepOutcome(post.step, { status: 'ran' }, { fetchImpl, org: post.org });
+          continue;
+        }
         const headers = { 'Content-Type': 'application/json' };
         if (post.org) headers['X-Graph-Org'] = post.org;
         const response = await fetchImpl(post.url, {
@@ -198,6 +221,10 @@ export async function submitSignon(prepared, fetchImpl = fetch) {
     return report;
   } finally {
     if (prepared.vault) prepared.vault.keys = null;
+    if (prepared.posts.some(post => post.keys)) {
+      const { forgetOrgPersonaKeys } = await import('./secured-layer.js');
+      for (const post of prepared.posts) forgetOrgPersonaKeys(post.keys);
+    }
     prepared.posts = [];
     if (typeof window !== 'undefined') window.__autonomyServeRepair = report;
     try {
