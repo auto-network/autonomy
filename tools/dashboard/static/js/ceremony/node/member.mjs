@@ -365,19 +365,27 @@ async function join({ fetchImpl, opened, options }) {
   const core = await import('../../lib/relaykit-core.js');
   const { openChannel } = await import('../../join/channel-factory.js');
   const { JoinSession } = await import('../../join/accept-controller.js');
-  const { makeRootCeremony } = await import('../../join/ceremony.js');
+  const { makeRootCeremony, makeRootIdentityCeremony } = await import('../../join/ceremony.js');
 
+  const openRoot = async () => ({ seed: new Uint8Array(opened.seed), rootPub: opened.rootPub });
   const session = new JoinSession({
     inputs,
     openChannel: (channelInputs) => openChannel(channelInputs, { core }),
-    runCeremony: makeRootCeremony({
-      openRoot: async () => ({ seed: new Uint8Array(opened.seed), rootPub: opened.rootPub }),
-    }),
+    runCeremony: makeRootCeremony({ openRoot }),
+    runIdentityCeremony: makeRootIdentityCeremony({ openRoot }),
   });
   const connected = await session.connect();
-  if (connected.state !== 'org') throw new Error(`join link refused: ${JSON.stringify(connected)}`);
-
-  let result = await session.accept();
+  let result;
+  if (connected.state === 'org') {
+    result = await session.accept();
+  } else if (connected.state === 'closed' && connected.resumable) {
+    // The invitation is used up, but this persona's claim may already be in
+    // the ledger (a join whose channel dropped while it waited): re-derive the
+    // persona and read where it stands, as the join page's resume does.
+    result = await session.resume();
+  } else {
+    throw new Error(`join link refused: ${JSON.stringify(connected)}`);
+  }
   if (result && result.state === 'pending') {
     process.stderr.write(`${JSON.stringify({
       event: 'pending', persona_pub: session.personaPub, invite_ref: inputs.inviteRef,

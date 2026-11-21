@@ -9,6 +9,8 @@
 #   role      t1 defines role "member" (admin-ack, 1)  check: ok
 #   invite    t1 mints one 19-use invitation and publishes its join link   check: link
 #   join      t2..t20 join through the link; t1 admits each pending claim  check: 19 ok
+#   rejoin    nodes admitted but not installed join again (resume)   check: 19 installed
+#   setupall  the set-up phases on every member; reported (commit1 is the test)
 #   rows      t1 writes the workspace, folder and mount rows in $ORG       check: each 2xx
 #   commit1   a fresh session on t1 takes the lease, writes a SQLite database and
 #             files, commits; every reader reports the new generation    check: 19 at G, 19 hashes equal
@@ -122,6 +124,37 @@ step_join() {
   log "join: $ok/19 joined and set up in $(( $(date +%s) - t0 )) s"; [ "$ok" = 19 ] || fail "join: see $E/join-t*.{json,err}"
 }
 
+# slug_of <n>: the organization's slug on node n. A joining node installs it
+# under a slug of its own (from the org name), so it differs from t1's.
+slug_of() {
+  [ "$1" = 1 ] && { echo "$ORG"; return; }
+  python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("org") or "")' "$E/join-t$1.json" 2>/dev/null
+}
+
+# rejoin: nodes that were admitted but never installed the org (their channel
+# dropped while waiting) join again; member.mjs resumes an exhausted invitation.
+step_rejoin() {
+  local link n todo=(); link=$(jget "$E/invite.json" link)
+  for n in $(seq 2 20); do [ -n "$(slug_of "$n")" ] || todo+=("$n"); done
+  log "rejoin: ${#todo[@]} nodes: ${todo[*]}"
+  for n in "${todo[@]}"; do
+    ( cp "$E/join-t$n.out" "$E/join-t$n.first.out"
+      member "$n" join --link "$link" --wait-seconds 300 >"$E/join-t$n.out" 2>&1
+      lastjson < "$E/join-t$n.out" > "$E/join-t$n.json" ) &
+  done; wait
+  local miss=0; for n in $(seq 2 20); do [ -n "$(slug_of "$n")" ] || miss=$((miss+1)); done
+  log "rejoin: $((19-miss))/19 nodes have the org installed"; [ "$miss" = 0 ] || fail "rejoin: see $E/join-t*.out"
+}
+
+# setupall: the set-up phases again on every member, for its own slug.
+# Reported, not required: commit1 shows whether sync works.
+step_setupall() {
+  local n; for n in $(seq 2 20); do
+    ( member "$n" setup --org "$(slug_of "$n")" 2>&1 | lastjson > "$E/setup-t$n.json" ) &
+  done; wait
+  log "setupall: $(cat "$E"/setup-t*.json | grep -c '"ok":true')/19 ok; failures: $(cat "$E"/setup-t*.json | grep -o '"step":"[a-z-]*","org":"[^"]*","error":"[^"]*"' | sed 's/"org":"[^"]*",//' | sort | uniq -c | tr '\n' ';')"
+}
+
 PY_ROWS='
 import json, os, sys
 from tools.vault import warm_client as w
@@ -210,7 +243,7 @@ write_and_commit() {
 }
 measure() {   # measure <tag> <generation>
   local tag=$1 gen=$2 t1 n; t1=$(cat "$E/$tag-t1")
-  for n in $(seq 2 20); do ( node_py "$n" "$PY_WAIT" "$ORG" "$FOLDER" "$gen" "$t1" | lastjson > "$E/$tag-t$n.json" ) & done; wait
+  for n in $(seq 2 20); do ( node_py "$n" "$PY_WAIT" "$(slug_of "$n")" "$FOLDER" "$gen" "$t1" | lastjson > "$E/$tag-t$n.json" ) & done; wait
   fwd_bytes > "$E/$tag-fwd-after.json"
   python3 - "$E" "$tag" <<'PY'
 import json, sys, glob
@@ -276,7 +309,7 @@ w.unlock(os.environ["PW"])
 print(json.dumps(w.call("/api/orgs/" + sys.argv[1] + "/shared-folders")))
 '
 step_screens() {
-  local n; for n in 1 2 20; do node_py "$n" "$PY_VIEW" "$ORG" | lastjson > "$E/screen-t$n.json"; done
+  local n; for n in 1 2 20; do node_py "$n" "$PY_VIEW" "$(slug_of "$n")" | lastjson > "$E/screen-t$n.json"; done
   log "screens: $(for n in 1 2 20; do python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); f=(d.get("folders") or [{}])[0]; print(sys.argv[2], (f.get("head") or {}).get("generation"), (f.get("local") or {}).get("state"))' "$E/screen-t$n.json" "t$n"; done | tr '\n' ' ')"
 }
 
@@ -323,10 +356,10 @@ step_teardown() {
   fi
 }
 
-declare -A BUDGET=([warm]=120 [found]=300 [role]=120 [invite]=300 [join]=1500 [rows]=120
+declare -A BUDGET=([warm]=120 [found]=300 [role]=120 [invite]=300 [join]=1500 [rejoin]=600 [setupall]=600 [rows]=120
                    [commit1]=900 [commit2]=1200 [bigdirect]=2400 [screens]=180 [contend]=600
                    [ruleoff]=720 [relay]=1500 [teardown]=300)
-STEPS="warm found role invite join rows commit1 commit2 bigdirect screens contend ruleoff relay teardown"
+STEPS="warm found role invite join rejoin setupall rows commit1 commit2 bigdirect screens contend ruleoff relay teardown"
 one() {   # one step under its time limit
   local s=$1 b=${BUDGET[$1]}; log "== $s (limit ${b}s)"; local t0; t0=$(date +%s)
   timeout --kill-after=10 "$b" "$0" --inner "$s"; local rc=$?
