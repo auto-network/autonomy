@@ -542,9 +542,35 @@ class HarnessFleet:
         self.evidence["longest_stall_s"] = round(longest_stall, 2)
         return time.monotonic() - started
 
+    def bootstraps_complete(self) -> bool:
+        """Every machine's bootstrap is COMPLETE, or it never began one.
+
+        Equal data is not a finished bootstrap: a joiner holds every row while
+        its sweep is still pinned to the frontier F of the peer it began from.
+        A test that then kills that peer leaves it waiting for a source that
+        covers F (auto-hv2u5, the weighted_discovery gate failure)."""
+        import sqlite3
+
+        from tools.network.fleet_sync.sweep_receive import Phase, read_bootstrap
+
+        for machine in self.machines:
+            if not machine.db_path.exists():
+                return False
+            conn = sqlite3.connect(f"file:{machine.db_path}?mode=ro", uri=True)
+            try:
+                state = read_bootstrap(conn)
+            except sqlite3.Error:
+                return False
+            finally:
+                conn.close()
+            if state is not None and state.phase is not Phase.COMPLETE:
+                return False
+        return True
+
     def wait_converged(self, *, timeout: float) -> float:
         elapsed = self.wait(
-            self.converged, timeout=timeout, label="convergence"
+            lambda: self.converged() and self.bootstraps_complete(),
+            timeout=timeout, label="convergence",
         )
         self.evidence["converged_after_s"] = round(elapsed, 3)
         self.evidence["final_digest"] = self.digest(0)

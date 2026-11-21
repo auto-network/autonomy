@@ -408,6 +408,12 @@ class FleetSyncRuntimeConfig:
     follow_status_recorder: Callable[[str, Mapping], None] | None = None
 
 
+#: How long a source that cannot cover this store's pinned bootstrap
+#: frontier waits before it is pulled again (auto-hv2u5). Its own frontier can
+#: grow as it syncs, so it is retried rather than dropped.
+BOOTSTRAP_WAIT_RETRY_S = 300.0
+
+
 def _rw_uri(path) -> str:
     """A SQLite URI that opens *path* read-write and never creates it."""
     from urllib.parse import quote
@@ -2593,6 +2599,11 @@ class FleetSyncScheduler:
             require_delegation=config.require_delegation,
         )
         self.store = SQLiteFleetSyncStore(config.personal_db_path)
+        #: (scope, source) -> monotonic time before which a source that
+        #: cannot cover this store's pinned bootstrap is not pulled again,
+        #: and those already said once (auto-hv2u5).
+        self._bootstrap_waits: dict[tuple[str, str], float] = {}
+        self._bootstrap_wait_logged: set[tuple[str, str]] = set()
         self.server = FleetDirectServer(
             self.authenticator,
             self._handle,
@@ -4880,6 +4891,13 @@ class FleetSyncScheduler:
                 )
                 continue
 
+    def _bootstrap_pinned(self, scope: str) -> bool:
+        """Whether *scope*'s store still has a bootstrap in progress."""
+        try:
+            return bool(self._store_for(scope).bootstrap_in_progress())
+        except FleetSyncProtocolError:
+            return False   # no store: nothing is pinned; the pull reports it
+
     async def _sync_scope(
         self, machine_pub: str, addresses: Sequence[str], scope: str,
         *, org_channel: "OrgFleetAuthenticator | None" = None,
@@ -4892,10 +4910,37 @@ class FleetSyncScheduler:
         would repeat it per scope). Conflating those two is what let one bad
         scope starve every scope after it.
         """
+        from tools.network.fleet_sync.sweep_receive import BootstrapPhaseError
+
+        wait_key = (scope, machine_pub)
+        if self._bootstrap_waits.get(wait_key, 0.0) > time.monotonic():
+            # This source cannot complete the bootstrap this store started:
+            # not pulled again before its retry (auto-hv2u5) -- while that
+            # bootstrap is still in progress. Once it completes (from another
+            # source) nothing is pinned, and the source is pulled at once.
+            if await asyncio.to_thread(self._bootstrap_pinned, scope):
+                return "ok"
+            self._bootstrap_waits.pop(wait_key, None)
         try:
             await self._pull_scope(
                 machine_pub, addresses, scope, org_channel=org_channel
             )
+        except BootstrapPhaseError:
+            # The store's bootstrap is pinned to a frontier F this source
+            # does not cover (sweep_receive.begin_bootstrap, deliberately).
+            # Pulling it every round only repeats the refusal, so it waits
+            # BOOTSTRAP_WAIT_RETRY_S before trying this source again, said
+            # once per scope and source. Other sources are still tried; F and
+            # the refusal are unchanged.
+            self._bootstrap_waits[wait_key] = time.monotonic() + BOOTSTRAP_WAIT_RETRY_S
+            if wait_key not in self._bootstrap_wait_logged:
+                self._bootstrap_wait_logged.add(wait_key)
+                logger.warning(
+                    "fleet sync scope %r: bootstrap waits for a source that covers F; "
+                    "not pulling it from %s again for %ds",
+                    scope, machine_pub[:12], int(BOOTSTRAP_WAIT_RETRY_S),
+                )
+            return "ok"
         except FleetSyncSchemaMismatch:
             logger.info(
                 "fleet sync scope %r paused on schema mismatch", scope
@@ -4913,6 +4958,8 @@ class FleetSyncScheduler:
                 machine_pub[:12], scope, exc_info=True,
             )
             return "scope_failed"
+        self._bootstrap_waits.pop(wait_key, None)
+        self._bootstrap_wait_logged.discard(wait_key)
         # A pulled scope may carry ledger-event rows. Since the conversion
         # (d5f0558c) an event IS its Settings row, so replication delivers it
         # into the store directly and there is nothing to absorb -- the
