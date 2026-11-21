@@ -686,3 +686,21 @@ def test_deploy_entrypoint_migrates_volume_before_dashboard_start():
     start = re.search(r"^exec python3 -m \S+", entrypoint, re.MULTILINE)
     assert start is not None, "serve.sh no longer execs a python module"
     assert entrypoint.index(migrate) < start.start()
+
+
+def test_a_fleet_sync_prepared_store_snapshots(tmp_path):
+    """The node-volume snapshot copies org and personal stores with the same
+    helper as Forget (tools/sqlite_snapshot): a store carrying the
+    fleet_sha256_text() expression index must verify (Home, 2026-11-21:
+    "unknown function: fleet_sha256_text()")."""
+    from tools.portability import _sqlite_backup
+
+    source = tmp_path / "org.db"
+    db = GraphDB(source)
+    try:
+        db.migrate_fleet_sync_catalog("ab" * 32)
+    finally:
+        db.close()
+    GraphDB.close_all_pooled()
+    _sqlite_backup(source, tmp_path / "out" / "org.db")
+    assert (tmp_path / "out" / "org.db").exists()

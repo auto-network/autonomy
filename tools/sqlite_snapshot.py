@@ -21,6 +21,11 @@ class SnapshotError(RuntimeError):
 
 
 def snapshot(source: Path, target: Path) -> None:
+    """Copy *source* to *target*. A copy that cannot be made or does not
+    verify is removed before :class:`SnapshotError` is raised: an
+    unverified file beside a store must never pass for its backup."""
+    from tools.graph.db import _register_fleet_sync_sql_functions
+
     target.parent.mkdir(parents=True, exist_ok=True)
     source_uri = f"file:{quote(str(source), safe='/')}?mode=ro"
     try:
@@ -28,6 +33,11 @@ def snapshot(source: Path, target: Path) -> None:
         target_conn = sqlite3.connect(str(target))
         try:
             source_conn.backup(target_conn)
+            # The app's SQL functions, as tools.graph.db registers them: an
+            # org or personal store carries an expression index over
+            # fleet_sha256_text(), and integrity_check needs it to exist
+            # (backup_stores' integrity command, for the same reason).
+            _register_fleet_sync_sql_functions(target_conn)
             result = target_conn.execute("PRAGMA integrity_check").fetchone()
             if result is None or result[0] != "ok":
                 raise SnapshotError(
@@ -37,6 +47,9 @@ def snapshot(source: Path, target: Path) -> None:
         finally:
             target_conn.close()
             source_conn.close()
-    except sqlite3.Error as exc:
+    except (sqlite3.Error, SnapshotError) as exc:
+        target.unlink(missing_ok=True)
+        if isinstance(exc, SnapshotError):
+            raise
         raise SnapshotError(f"could not snapshot SQLite store {source}: {exc}") from exc
     shutil.copymode(source, target)

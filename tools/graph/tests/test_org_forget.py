@@ -176,3 +176,48 @@ def test_serving_keys_are_found_by_the_schemas_prefix(orgs_root, monkeypatch, st
     report = org_ops.remove_org("boatlore")
     assert [r.key for r in report.leftovers if r.set_id == MACHINE_VAULT_AUDITED_SET_ID] == \
         [f"sk.{ORG_UUID}.{'cd' * 32}"]
+
+
+def _fleet_sync_prepared(path):
+    """The shape Home's org files have: fleet sync's catalog migration adds
+    an expression index over fleet_sha256_text() (fleet_sync/streaming.py)."""
+    db = GraphDB(path)
+    try:
+        db.migrate_fleet_sync_catalog("ab" * 32)
+        assert db.conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE sql LIKE '%fleet_sha256_text%'").fetchone()
+    finally:
+        db.close()
+    GraphDB.close_all_pooled()
+
+
+def test_forget_backs_up_a_fleet_sync_prepared_org(orgs_root, monkeypatch, stores):
+    """Home, 2026-11-21 20:20Z: both forced forgets answered HTTP 500,
+    "could not snapshot SQLite store /app/data/orgs/boatlore.db: unknown
+    function: fleet_sha256_text()". The copy's integrity_check ran without
+    the app's SQL functions, and the failed copy was left beside the store."""
+    path = _boatlore(orgs_root, monkeypatch)
+    _fleet_sync_prepared(path)
+    report = org_ops.remove_org("boatlore")
+    assert not path.exists() and Path(report.backup).exists()
+
+
+def test_a_copy_that_does_not_verify_is_removed(tmp_path, monkeypatch):
+    from tools import sqlite_snapshot
+
+    source = tmp_path / "store.db"
+    sqlite3.connect(str(source)).close()
+
+    class _Refusing(sqlite3.Connection):
+        def execute(self, sql, *a):
+            if sql.startswith("PRAGMA integrity_check"):
+                return super().execute("SELECT 'page 2: corrupt'")
+            return super().execute(sql, *a)
+
+    real_connect = sqlite3.connect
+    monkeypatch.setattr(sqlite_snapshot.sqlite3, "connect",
+                        lambda target, **kw: real_connect(target, factory=_Refusing, **kw)
+                        if str(target).endswith("copy.db") else real_connect(target, **kw))
+    with pytest.raises(sqlite_snapshot.SnapshotError, match="integrity check failed"):
+        sqlite_snapshot.snapshot(source, tmp_path / "copy.db")
+    assert not (tmp_path / "copy.db").exists()
