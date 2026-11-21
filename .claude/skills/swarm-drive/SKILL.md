@@ -163,6 +163,8 @@ verbatim refusal text and the `functional_check.sh` pipeline path.
 
 53. `bd dep add A B` means A depends on B, so a child defect goes on the parent's side: `bd dep add <parent> <child>`. Two child beads were filed depending on their parent; the first close was refused as "blocked by open issues" and the correction produced a cycle before the second edge was fixed (2026-11-21 21:21). Check `bd dep tree <parent>` once after filing.
 
+54. "The full suite passed" names its roots, and the gate's roots are every tests directory under tools/ and agents/. Home's merge coordinator gated a day of landings (sign-in, forget, fleet roster, member renewal) on eight roots while about 380 test files elsewhere (fleet_sync, registry, relaykit, ledger, storagekit, idkit, the dashboard plugins, swarmkit) never ran; the registry change was the only one whose own suite was run, and only because the coordinator noticed its path was missing (2026-11-21 22:02). A landing report states the roots and per-root totals; the coordinator's root list is enumerated from the tree (`find tools agents -type d -name tests`), never hand-kept; the validator's rg-discovered consumers stay on top of it, not instead of it. When a gap is found, the missing roots run at the current tip AND at the base before the gap's landings, so a break is attributed to a landing.
+
 ## Proof this works
 
 First live run, both beads cross-model validated (Opus built → Codex validated):
