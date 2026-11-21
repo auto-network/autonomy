@@ -157,6 +157,8 @@ verbatim refusal text and the `functional_check.sh` pipeline path.
 
 50. A relayed fact is answered in the context the operator asked about, in plain words. Asked what a status line in the signed-in profile sheet can show, the coordinator forwarded a builder's full table including locked and not-signed-in states that can never appear there, and wrapped a one-sentence fact ("the button is a sign-on; the error clears at the following one") in jargon (2026-11-21 20:00). Before forwarding, strip what cannot occur in the asked context and rewrite in the operator's words; an answer that shows no understanding of its own context ends the session that produced it.
 
+51. Never put a command in backticks inside a double-quoted shell string. Three times in one day the coordinator's `graph crosstalk send "... `graph org remove X` ..."` ran the command on its own node instead of quoting it; the third time it was a destructive verb that only failed because the target org was armed or absent (2026-11-21 20:18). Messages that mention commands are written to a file with a quoted heredoc and sent with `-c -`; a message string is never double-quoted when it contains a backtick or a $.
+
 ## Proof this works
 
 First live run, both beads cross-model validated (Opus built → Codex validated):
