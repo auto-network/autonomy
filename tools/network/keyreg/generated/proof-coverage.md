@@ -62,6 +62,7 @@ counts, not a percentage of system security proved. See [MODEL.md](../../storage
 | ceremony.fleet_runtime_mint | mutation | **GAP** |
 | ceremony.member_claim_mint | mutation | **GAP** |
 | ceremony.org_found | mutation | **GAP** |
+| ceremony.org_found_prepare | mutation | **GAP** |
 | ceremony.org_invite_mint | mutation | **GAP** |
 | ceremony.organization_grant_recovery | mutation | **GAP** |
 | ceremony.organization_storage_delegate | mutation | DelegateCheckpoint: checkpoint_attributable<br>DelegateCheckpoint: no_attribution_without_grant |
@@ -127,4 +128,4 @@ counts, not a percentage of system security proved. See [MODEL.md](../../storage
 | vault.mint_secured_layer | mutation | VaultOrgPolicyClass: member_root_reaches_every_generation<br>VaultOrgPolicyClass: subset_non_member_excluded |
 | vault.revoke_class_factor | mutation | VaultPolicyClass: revoked_factor_excluded_forward<br>VaultPolicyClass: revoked_factor_keeps_old |
 
-44 of 116 entries carry at least one model reference; 72 gaps.
+44 of 117 entries carry at least one model reference; 73 gaps.

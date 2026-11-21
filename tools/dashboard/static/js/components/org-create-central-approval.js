@@ -9,6 +9,28 @@
  * calls, with the slug, type, identity and id frozen in the request. */
 import {openApprovalDialog, requestingSession} from './approval-dialog.js';
 
+// A founding that registered but did not finish (auto-awyxd), kept in this
+// page's memory per approval so Authorize again resumes it with the root
+// that registered. Gone when the page goes (the accepted cost).
+const incompleteFoundings = new Map();
+
+/* The operator-facing account of a founding that stopped part way. */
+export function foundingFailureText(error) {
+  const progress = error?.progress;
+  if (!progress) return error?.message || String(error);
+  const done = progress.succeeded.length ? progress.succeeded.join(', ') : 'nothing yet';
+  return `Registered on auto.network, but the creation stopped at ${progress.failed.error}. `
+    + `Done: ${done}. Authorize again to resume.`;
+}
+
+/* Set-up steps that did not finish after a complete founding, or ''. */
+export function setupFailureText(setup) {
+  if (!setup || setup.ready || !setup.failed?.length) return '';
+  return 'Organization created and registered, but these set-up steps did not finish: '
+    + setup.failed.map((f) => `${f.step} (${f.error || 'failed'})`).join('; ')
+    + '. Every sign-on retries them.';
+}
+
 
 async function readJson(url, init) {
   const response = await fetch(url, init);
@@ -99,16 +121,37 @@ export async function openOrgCreateCentralApproval(item, {onResolved = () => {},
       if (after.review?.application_result?.state !== 'awaiting') {
         throw new Error('Approved on another machine, which creates it.');
       }
-      created = await createOrganization({
-        slug: review.slug, type: review.type || 'shared', identity: review.identity,
-        orgId: review.org_id, approvalId: item.id,
-        // The creation's one unlock is the one the operator already gave.
-        openRoot: async () => opened,
-        transport: {fetch: (route, init) => fetch(route, init)},
-      });
+      const resume = incompleteFoundings.get(item.id) || null;
+      if (resume) {
+        // The founding keeps its own unlocked root; this unlock only
+        // authenticated the retry.
+        opened.seed?.fill?.(0);
+        opened.signingKey = null;
+      }
+      try {
+        created = await createOrganization({
+          slug: review.slug, type: review.type || 'shared', identity: review.identity,
+          orgId: review.org_id, approvalId: item.id,
+          // The creation's one unlock is the one the operator already gave.
+          openRoot: async () => opened,
+          transport: {fetch: (route, init) => fetch(route, init)},
+          resume,
+        });
+      } catch (error) {
+        if (error?.founding) incompleteFoundings.set(item.id, error.founding);
+        else incompleteFoundings.delete(item.id);
+        throw new Error(foundingFailureText(error));
+      }
+      incompleteFoundings.delete(item.id);
       return {};
     },
-    execute: async () => ({approved: true, execution: {ok: true, org: created?.org || null}}),
+    // Every step that did not finish is named (auto-awyxd (c)).
+    execute: async () => {
+      const unfinished = setupFailureText(created?.setup);
+      return unfinished
+        ? {approved: true, execution: {ok: false, error: unfinished, org: created?.org || null}}
+        : {approved: true, execution: {ok: true, org: created?.org || null}};
+    },
     decline: (view.state === 'pending' || view.state === 'exists') && (item.actions || []).includes('declined')
       ? async () => { await decide('declined'); onResolved(); } : null,
     result: {working: 'Creating the organization…', success: 'Organization created', copy: '',

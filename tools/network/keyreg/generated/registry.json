@@ -110,6 +110,14 @@
       "per_actor": true,
       "store": "personal fleet roster"
     },
+    "founding_batch": {
+      "code": [
+        "tools/dashboard/static/js/ceremony/founding.js:prepareFounding"
+      ],
+      "description": "The org root and the signed founding batch (genesis, role.define, invite, member.claim), held only in the founding browser's memory until the registry holds the binding and the seed (auto-awyxd).",
+      "home": "the founder's browser",
+      "store": "none (browser memory)"
+    },
     "install_seed_addresses": {
       "code": [
         "tools/dashboard/org_install_seed.py:seed_reachability"
@@ -334,26 +342,20 @@
         },
         {
           "actor": "founder",
-          "ceremony": false,
-          "runs": [
-            "route.org_shell_create"
-          ],
-          "step": "F0.shell"
-        },
-        {
-          "actor": "founder",
           "ceremony": true,
           "runs": [
-            "ceremony.org_found",
+            "ceremony.org_found_prepare",
             "ceremony.registration",
             "ceremony.checkpoint_seed",
+            "route.org_shell_create",
+            "ceremony.org_found",
             "ceremony.serve_cert_mint"
           ],
           "step": "F0"
         }
       ],
       "description": "The founder has founded an organization and it is live on the network: the founder holds the org ledger and its sealed org root, its storage delegate carries the checkpoint scope, the registry binds the org, the registry holds the seq-0 membership checkpoint, and the founder holds a persona serve certificate. Everything org_sync_pull's starting states assume as \"F0 done\" that founding itself must produce.",
-      "notes": "Built order (bead auto-2vseu): founding (founding.js:foundExistingOrganizationShell) keeps the in-memory org root and the held personal seed past the founding batch, signs the registration with the org root (founding.js:registerFoundedOrganization), then runs the org-scoped sign-on phases with the seed (founding.js:finishFoundedOrganization \u2192 signon-phases.js), which mint the checkpoint seed and the serve certificate; both keys are zeroed afterwards. A refused registration is reported on the success screen with a \"Register now\" action that repeats the same steps from a fresh opening (founding.js:registerFoundedOrganizationLater). The compose simulation asserts the registry holds the founding checkpoint before any invite step.",
+      "notes": "Built order (auto-awyxd, registry first, ruled 2026-11-21): one founding window (founding.js:createOrganization). In memory, the org root and the founding batch (founding.js:prepareFounding); then the registry, with nothing stored here: registration, then the seed signed by the in-memory root (founding.js:registerAndSeed); then the store and the local steps (route.org_shell_create, then ceremony.org_found); then the org-scoped sign-on phases mint the serve certificate (founding.js:finishFoundedOrganization). A refusal at registration leaves nothing anywhere; a failure after it is resumed by the same dialog. The compose simulation asserts the registry holds the founding checkpoint before any invite step.",
       "requires": [
         "ledger_heads@founder",
         "sealed_org_root",
@@ -2337,26 +2339,22 @@
       ],
       "effects": {
         "writes": [
-          "checkpoint seq 0 {v, org, seq 0, prev genesis_id, ledger_head, members_root, checkpointers_root, ts}, signed by the org root opened from its sealed armor (network-signon.mjs:812-826), at the registry; cached adopted"
+          "checkpoint seq 0 {v, org, seq 0, prev genesis_id, ledger_head, members_root, checkpointers_root, ts}, assembled from the in-memory founding batch (network_routes.py:post_founding_seed_record) and signed by the in-memory org root, at the registry (network_routes.py:post_founding_registry); adopted locally later in the same founding (POST /api/network/membership-checkpoint/adopt)"
         ]
       },
-      "notes": "Signed in the founding window right after registration (the org-scoped sign-on phases founding.js:finishFoundedOrganization runs with the held seed), and again by any later sign-on: the server assembles the record only for a committed organization (bound and founded, network_routes.py:_org_unlock_plan), and the browser signs it with the org root unsealed from sealed_org_root (network-signon.mjs:prepareRootMaintenance, rootKeyFor). The advancing form is ceremony.checkpoint_publish.",
+      "notes": "Signed in the founding window right after registration and before anything is stored (auto-awyxd, registry first). A seed the registry already holds is read back, not replayed (the registry refuses a replay). Sign-on keeps a fallback for an organization whose registry holds no seed: the server assembles the record only for a committed organization (network_routes.py:_org_unlock_plan) and the browser signs it with the org root unsealed from sealed_org_root (network-signon.mjs:prepareRootMaintenance, rootKeyFor; _publishMembershipCheckpoint). The advancing form is ceremony.checkpoint_publish.",
       "opens": "root",
-      "preconditions": [
-        "No adopted checkpoint is cached locally (membership_checkpoint.py:119-132)."
-      ],
       "produces": [
         "checkpoint_seed"
       ],
       "requires": [
-        "sealed_org_root",
-        "registry_binding",
-        "ledger_heads"
+        "founding_batch",
+        "registry_binding"
       ],
       "source": {
-        "file": "tools/dashboard/static/js/network-signon.mjs",
+        "file": "tools/dashboard/static/js/ceremony/founding.js",
         "kind": "ceremony",
-        "symbol": "_publishMembershipCheckpoint"
+        "symbol": "registerAndSeed"
       }
     },
     "ceremony.claim_approval": {
@@ -2489,16 +2487,13 @@
         "\u00a78"
       ],
       "effects": {
-        "mints": [
-          "org_root_signing_key"
-        ],
         "writes": [
           "the org root sealed to the personal root's KEM key (POST /api/network/org-key/sealed, network_routes.py:post_sealed_org_key)",
           "the founding batch genesis, role.define, invite, member.claim (POST /api/network/ledger/found, network_routes.py:post_ledger_found)",
           "the organization KEM key and the storage delegate with the membership:checkpoint scope (vault-unlock.js submitVault)"
         ]
       },
-      "notes": "One personal-root opening (\"Set up organization authority\"). The org root is minted in memory and signs the genesis; the seed and the org root stay in memory past the founding batch so the same window signs the registration (org root) and drives the checkpoint seed and serve-cert phases (held seed); both are zeroed afterwards (founding.js:foundExistingOrganizationShell, auto-2vseu).",
+      "notes": "The local half of the one founding window, after the registry holds the binding and the seed (auto-awyxd): sealed org root, org persona anchor, founding batch, vault hand-off, the binding row and the adopted seed, each step run once (founding.js:createOrganization LOCAL_STEPS). A failure here keeps the founding in memory (FoundingIncomplete) and the same dialog's retry resumes at the failed step. The seed and the org root are zeroed when it completes or is abandoned.",
       "opens": "root",
       "produces": [
         "sealed_org_root",
@@ -2506,12 +2501,49 @@
         "checkpoint_delegate_grant"
       ],
       "requires": [
+        "founding_batch",
+        "registry_binding",
+        "checkpoint_seed",
         "org_shell"
       ],
       "source": {
         "file": "tools/dashboard/static/js/ceremony/founding.js",
         "kind": "ceremony",
-        "symbol": "foundExistingOrganizationShell"
+        "symbol": "createOrganization"
+      }
+    },
+    "ceremony.org_found_prepare": {
+      "actors": [
+        "founder"
+      ],
+      "authority": [
+        "personal_root_seed",
+        "org_root_signing_key",
+        "persona_signing_key"
+      ],
+      "crib": [
+        "\u00a77"
+      ],
+      "effects": {
+        "mints": [
+          "org_root_signing_key"
+        ],
+        "writes": [
+          "nothing; the org root and the signed founding batch exist only in the browser's memory"
+        ]
+      },
+      "notes": "Founding's first step (auto-awyxd): one personal-root opening (\"Set up organization authority\") mints the org root and signs the genesis, role.define, invite and member.claim in memory. Registration and the checkpoint seed follow before anything is stored; a refusal at registration discards all of it (founding.js:discardFounding).",
+      "opens": "root",
+      "produces": [
+        "founding_batch"
+      ],
+      "requires": [
+        "personal_identity"
+      ],
+      "source": {
+        "file": "tools/dashboard/static/js/ceremony/founding.js",
+        "kind": "ceremony",
+        "symbol": "prepareFounding"
       }
     },
     "ceremony.org_invite_mint": {
@@ -2710,14 +2742,13 @@
           "including the recovery policy declaration when pinned"
         ]
       },
-      "notes": "A root-direct POST /v1/orgs {org_uuid, root_pub, recovery_policy}. An organization's registration is signed by its ORG root (network-signon.mjs:_signRootRequest, network-identity.js:signRegistration), reached in a personal-root window by unsealing sealed_org_root with the personal seed (openSealedArmor) or, inside founding, by the root the founding just minted; only the personal org's registration is signed by the personal root (provisionPersonalNetworkIdentity). The workflow fields model the organization form. A first registration never runs in sign-on maintenance: signon_preparation.organization_plans and _maintainBinding skip an organization with no binding (they renew or reclaim only).",
+      "notes": "Founding registers FIRST, before anything is stored on the machine (auto-awyxd, registry first): the in-memory founding batch's root signs the registration, and the dashboard forwards it without writing anything (network_routes.py:post_founding_registry, from founding.js:registerAndSeed); the binding row is written later in the same founding, by the same registration re-sent. A root-direct POST /v1/orgs {org_uuid, root_pub, recovery_policy}. An organization's registration is signed by its ORG root (network-signon.mjs:_signRootRequest, network-identity.js:signRegistration), reached in a personal-root window by unsealing sealed_org_root with the personal seed (openSealedArmor) or, inside founding, by the root the founding just minted; only the personal org's registration is signed by the personal root (provisionPersonalNetworkIdentity). The workflow fields model the organization form. A first registration never runs in sign-on maintenance: signon_preparation.organization_plans and _maintainBinding skip an organization with no binding (they renew or reclaim only).",
       "opens": "root",
       "produces": [
         "registry_binding"
       ],
       "requires": [
-        "sealed_org_root",
-        "ledger_heads"
+        "founding_batch"
       ],
       "source": {
         "file": "tools/network/registry/app.py",

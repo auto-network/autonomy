@@ -21,6 +21,7 @@ See the [reading guide](../GUIDE.md) and [key register](key-register.md).
 - [ceremony.fleet_runtime_mint](#workflow-ceremony-fleet_runtime_mint)
 - [ceremony.member_claim_mint](#workflow-ceremony-member_claim_mint)
 - [ceremony.org_found](#workflow-ceremony-org_found)
+- [ceremony.org_found_prepare](#workflow-ceremony-org_found_prepare)
 - [ceremony.org_invite_mint](#workflow-ceremony-org_invite_mint)
 - [ceremony.organization_grant_recovery](#workflow-ceremony-organization_grant_recovery)
 - [ceremony.organization_storage_delegate](#workflow-ceremony-organization_storage_delegate)
@@ -248,21 +249,17 @@ The persona-signed form: a full sign-in (signon_preparation.py), the scoped sign
 
 **Authority:** org_root_signing_key
 
-**Preconditions**
-
-- No adopted checkpoint is cached locally (membership_checkpoint.py:119-132).
-
 **Writes**
 
-- checkpoint seq 0 {v, org, seq 0, prev genesis_id, ledger_head, members_root, checkpointers_root, ts}, signed by the org root opened from its sealed armor (network-signon.mjs:812-826), at the registry; cached adopted
+- checkpoint seq 0 {v, org, seq 0, prev genesis_id, ledger_head, members_root, checkpointers_root, ts}, assembled from the in-memory founding batch (network_routes.py:post_founding_seed_record) and signed by the in-memory org root, at the registry (network_routes.py:post_founding_registry); adopted locally later in the same founding (POST /api/network/membership-checkpoint/adopt)
 
-**Workflow:** actors founder; opens root; requires sealed_org_root AND registry_binding AND ledger_heads; produces checkpoint_seed
+**Workflow:** actors founder; opens root; requires founding_batch AND registry_binding; produces checkpoint_seed
 
-**Source:** `tools/dashboard/static/js/network-signon.mjs:_publishMembershipCheckpoint` (ceremony)
+**Source:** `tools/dashboard/static/js/ceremony/founding.js:registerAndSeed` (ceremony)
 
 **Crib:** §8
 
-Signed in the founding window right after registration (the org-scoped sign-on phases founding.js:finishFoundedOrganization runs with the held seed), and again by any later sign-on: the server assembles the record only for a committed organization (bound and founded, network_routes.py:_org_unlock_plan), and the browser signs it with the org root unsealed from sealed_org_root (network-signon.mjs:prepareRootMaintenance, rootKeyFor). The advancing form is ceremony.checkpoint_publish.
+Signed in the founding window right after registration and before anything is stored (auto-awyxd, registry first). A seed the registry already holds is read back, not replayed (the registry refuses a replay). Sign-on keeps a fallback for an organization whose registry holds no seed: the server assembles the record only for a committed organization (network_routes.py:_org_unlock_plan) and the browser signs it with the org root unsealed from sealed_org_root (network-signon.mjs:prepareRootMaintenance, rootKeyFor; _publishMembershipCheckpoint). The advancing form is ceremony.checkpoint_publish.
 
 <a id="workflow-ceremony-claim_approval"></a>
 ## ceremony.claim_approval
@@ -353,23 +350,42 @@ Step J3.
 
 **Authority:** personal_root_seed, org_root_signing_key, persona_signing_key
 
-**Mints**
-
-- org_root_signing_key
-
 **Writes**
 
 - the org root sealed to the personal root's KEM key (POST /api/network/org-key/sealed, network_routes.py:post_sealed_org_key)
 - the founding batch genesis, role.define, invite, member.claim (POST /api/network/ledger/found, network_routes.py:post_ledger_found)
 - the organization KEM key and the storage delegate with the membership:checkpoint scope (vault-unlock.js submitVault)
 
-**Workflow:** actors founder; opens root; requires org_shell; produces sealed_org_root, ledger_heads, checkpoint_delegate_grant
+**Workflow:** actors founder; opens root; requires founding_batch AND registry_binding AND checkpoint_seed AND org_shell; produces sealed_org_root, ledger_heads, checkpoint_delegate_grant
 
-**Source:** `tools/dashboard/static/js/ceremony/founding.js:foundExistingOrganizationShell` (ceremony)
+**Source:** `tools/dashboard/static/js/ceremony/founding.js:createOrganization` (ceremony)
 
 **Crib:** §7, §8
 
-One personal-root opening ("Set up organization authority"). The org root is minted in memory and signs the genesis; the seed and the org root stay in memory past the founding batch so the same window signs the registration (org root) and drives the checkpoint seed and serve-cert phases (held seed); both are zeroed afterwards (founding.js:foundExistingOrganizationShell, auto-2vseu).
+The local half of the one founding window, after the registry holds the binding and the seed (auto-awyxd): sealed org root, org persona anchor, founding batch, vault hand-off, the binding row and the adopted seed, each step run once (founding.js:createOrganization LOCAL_STEPS). A failure here keeps the founding in memory (FoundingIncomplete) and the same dialog's retry resumes at the failed step. The seed and the org root are zeroed when it completes or is abandoned.
+
+<a id="workflow-ceremony-org_found_prepare"></a>
+## ceremony.org_found_prepare
+
+**Status:** built
+
+**Authority:** personal_root_seed, org_root_signing_key, persona_signing_key
+
+**Mints**
+
+- org_root_signing_key
+
+**Writes**
+
+- nothing; the org root and the signed founding batch exist only in the browser's memory
+
+**Workflow:** actors founder; opens root; requires personal_identity; produces founding_batch
+
+**Source:** `tools/dashboard/static/js/ceremony/founding.js:prepareFounding` (ceremony)
+
+**Crib:** §7
+
+Founding's first step (auto-awyxd): one personal-root opening ("Set up organization authority") mints the org root and signs the genesis, role.define, invite and member.claim in memory. Registration and the checkpoint seed follow before anything is stored; a refusal at registration discards all of it (founding.js:discardFounding).
 
 <a id="workflow-ceremony-org_invite_mint"></a>
 ## ceremony.org_invite_mint
@@ -507,13 +523,13 @@ Existing personal branch still emits viewer_cert; do not infer organization cont
 - registry binding
 - including the recovery policy declaration when pinned
 
-**Workflow:** actors founder; opens root; requires sealed_org_root AND ledger_heads; produces registry_binding
+**Workflow:** actors founder; opens root; requires founding_batch; produces registry_binding
 
 **Source:** `tools/network/registry/app.py` (route)
 
 **Crib:** §8, §9
 
-A root-direct POST /v1/orgs {org_uuid, root_pub, recovery_policy}. An organization's registration is signed by its ORG root (network-signon.mjs:_signRootRequest, network-identity.js:signRegistration), reached in a personal-root window by unsealing sealed_org_root with the personal seed (openSealedArmor) or, inside founding, by the root the founding just minted; only the personal org's registration is signed by the personal root (provisionPersonalNetworkIdentity). The workflow fields model the organization form. A first registration never runs in sign-on maintenance: signon_preparation.organization_plans and _maintainBinding skip an organization with no binding (they renew or reclaim only).
+Founding registers FIRST, before anything is stored on the machine (auto-awyxd, registry first): the in-memory founding batch's root signs the registration, and the dashboard forwards it without writing anything (network_routes.py:post_founding_registry, from founding.js:registerAndSeed); the binding row is written later in the same founding, by the same registration re-sent. A root-direct POST /v1/orgs {org_uuid, root_pub, recovery_policy}. An organization's registration is signed by its ORG root (network-signon.mjs:_signRootRequest, network-identity.js:signRegistration), reached in a personal-root window by unsealing sealed_org_root with the personal seed (openSealedArmor) or, inside founding, by the root the founding just minted; only the personal org's registration is signed by the personal root (provisionPersonalNetworkIdentity). The workflow fields model the organization form. A first registration never runs in sign-on maintenance: signon_preparation.organization_plans and _maintainBinding skip an organization with no binding (they renew or reclaim only).
 
 <a id="workflow-ceremony-serve_cert_mint"></a>
 ## ceremony.serve_cert_mint

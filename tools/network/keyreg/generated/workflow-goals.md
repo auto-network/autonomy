@@ -28,19 +28,20 @@ the listed mutations; the planner never re-produces it.
 | <a id="artifact-checkpoint_delegate_grant"></a>checkpoint_delegate_grant@founder | built | given | ceremony.org_found, ceremony.organization_storage_delegate | ceremony.organization_storage_delegate | delegate.checkpoint_publish, goal org_founded |
 | checkpoint_delegate_grant@joiner | built | workflow | ceremony.organization_storage_delegate | - | - |
 | <a id="artifact-checkpoint_including_joiner"></a>checkpoint_including_joiner | built | workflow | ceremony.checkpoint_publish, delegate.checkpoint_publish | - | route.checkpoint_adopt, route.join_install |
-| <a id="artifact-checkpoint_seed"></a>checkpoint_seed | built | given | ceremony.checkpoint_seed | ceremony.checkpoint_seed | ceremony.checkpoint_publish, ceremony.serve_cert_mint, delegate.checkpoint_publish, goal org_founded |
+| <a id="artifact-checkpoint_seed"></a>checkpoint_seed | built | given | ceremony.checkpoint_seed | ceremony.checkpoint_seed | ceremony.checkpoint_publish, ceremony.org_found, ceremony.serve_cert_mint, delegate.checkpoint_publish, goal org_founded |
 | <a id="artifact-claim_approval"></a>claim_approval | built | workflow | ceremony.admission_event, ceremony.claim_approval | - | - |
 | <a id="artifact-claim_staged"></a>claim_staged | built | workflow | route.claim_submit_stage | - | ceremony.admission_event, ceremony.claim_approval |
 | <a id="artifact-delegate_grant"></a>delegate_grant@founder | built | workflow | ceremony.organization_storage_delegate | - | - |
 | delegate_grant@joiner | built | workflow | ceremony.organization_storage_delegate | - | - |
 | <a id="artifact-fleet_roster"></a>fleet_roster@founder | built | given | - | fleet.enroll | ceremony.fleet_runtime_mint |
 | fleet_roster@joiner | built | given | - | fleet.enroll | ceremony.fleet_runtime_mint |
+| <a id="artifact-founding_batch"></a>founding_batch | built | workflow | ceremony.org_found_prepare | - | ceremony.checkpoint_seed, ceremony.org_found, ceremony.registration |
 | <a id="artifact-install_seed_addresses"></a>install_seed_addresses | built | workflow | route.join_install | - | goal org_sync_pull |
 | <a id="artifact-invite_event"></a>invite_event | built | workflow | ceremony.org_invite_mint | - | approval.link_publish, route.join_context |
 | <a id="artifact-invite_ref_resolved"></a>invite_ref_resolved | built | workflow | route.invite_resolve | - | route.join_context |
 | <a id="artifact-join_context"></a>join_context | built | workflow | route.join_context | - | ceremony.member_claim_mint |
 | <a id="artifact-join_link_grant"></a>join_link_grant | built | workflow | route.link_publish | - | route.invite_resolve |
-| <a id="artifact-ledger_heads"></a>ledger_heads@founder | built | given | ceremony.org_found | fold.genesis | ceremony.checkpoint_publish, ceremony.checkpoint_seed, ceremony.fleet_runtime_mint, ceremony.org_invite_mint, ceremony.organization_storage_delegate, ceremony.registration, delegate.checkpoint_publish, goal org_founded |
+| <a id="artifact-ledger_heads"></a>ledger_heads@founder | built | given | ceremony.org_found | fold.genesis | ceremony.checkpoint_publish, ceremony.fleet_runtime_mint, ceremony.org_invite_mint, ceremony.organization_storage_delegate, delegate.checkpoint_publish, goal org_founded |
 | ledger_heads@joiner | built | workflow | route.join_install | - | ceremony.fleet_runtime_mint, ceremony.organization_storage_delegate, route.checkpoint_adopt, goal org_sync_pull |
 | <a id="artifact-link_publish_approval"></a>link_publish_approval | built | workflow | approval.link_publish | - | route.link_publish |
 | <a id="artifact-member_admitted"></a>member_admitted | built | workflow | route.claim_admission, route.claim_submit_admit | - | ceremony.checkpoint_publish, delegate.checkpoint_publish, route.join_bootstrap |
@@ -48,7 +49,7 @@ the listed mutations; the planner never re-produces it.
 | <a id="artifact-org_shell"></a>org_shell | built | workflow | route.org_shell_create | - | ceremony.org_found |
 | <a id="artifact-persona_cert_fleet_sync"></a>persona_cert_fleet_sync@founder | built | given | ceremony.fleet_runtime_mint | ceremony.fleet_runtime_mint | module.org_reachability_publish, goal org_sync_pull |
 | persona_cert_fleet_sync@joiner | built | workflow | ceremony.fleet_runtime_mint | - | module.org_reachability_publish, goal org_sync_pull |
-| <a id="artifact-personal_identity"></a>personal_identity@founder | built | given | ceremony.personal_identity_create | ceremony.personal_identity_create | route.org_shell_create |
+| <a id="artifact-personal_identity"></a>personal_identity@founder | built | given | ceremony.personal_identity_create | ceremony.personal_identity_create | ceremony.org_found_prepare, route.org_shell_create |
 | personal_identity@joiner | built | given | ceremony.personal_identity_create | ceremony.personal_identity_create | - |
 | <a id="artifact-policy_approval"></a>policy_approval | built | given | - | fold.role_define | route.claim_submit_stage |
 | <a id="artifact-policy_self_admit"></a>policy_self_admit | built | given | - | fold.role_define | route.claim_submit_admit |
@@ -56,11 +57,11 @@ the listed mutations; the planner never re-produces it.
 | reachability_row@joiner | built | workflow | module.org_reachability_publish | - | - |
 | <a id="artifact-registered_serving_key"></a>registered_serving_key@founder | built | open | **none — open question** | - | - |
 | registered_serving_key@joiner | built | open | **none — open question** | - | - |
-| <a id="artifact-registry_binding"></a>registry_binding@founder | built | given | ceremony.registration | ceremony.registration | ceremony.checkpoint_seed, ceremony.serve_cert_mint, goal org_founded |
+| <a id="artifact-registry_binding"></a>registry_binding@founder | built | given | ceremony.registration | ceremony.registration | ceremony.checkpoint_seed, ceremony.org_found, ceremony.serve_cert_mint, goal org_founded |
 | registry_binding@joiner | built | workflow | route.join_install | - | ceremony.serve_cert_mint |
 | <a id="artifact-relay_slot"></a>relay_slot@founder | built | given | route.relay_connect | route.relay_connect | goal org_sync_pull |
 | relay_slot@joiner | built | workflow | route.relay_connect | - | goal org_sync_pull |
-| <a id="artifact-sealed_org_root"></a>sealed_org_root | built | workflow | ceremony.org_found | - | ceremony.checkpoint_seed, ceremony.registration, goal org_founded |
+| <a id="artifact-sealed_org_root"></a>sealed_org_root | built | workflow | ceremony.org_found | - | goal org_founded |
 | <a id="artifact-serve_cert"></a>serve_cert@founder | built | given | ceremony.serve_cert_mint | ceremony.serve_cert_mint | route.link_publish, route.relay_connect, goal org_founded |
 | serve_cert@joiner | built | workflow | ceremony.serve_cert_mint | - | route.relay_connect |
 
@@ -76,6 +77,7 @@ Artifact details:
 - **claim_staged** — A claim staged pending approvals. Code: `tools/dashboard/claim_service.py:submit`
 - **delegate_grant** — The actor's storage delegate event, persona-signed, parents = local heads. Code: `tools/dashboard/org_storage_delegate.py:accept`. Not read by _sync_org_peers; whether a pull needs it is unproven.
 - **fleet_roster** — A personal fleet roster entry for the actor's machine; required by the runtime mint (fleet_enrollment_routes.py:_runtime_context). Code: `tools/dashboard/fleet_enrollment_routes.py:_runtime_context`. For a fresh joiner with no personal fleet, unverified (graph://cde6c8c6-041 §1 J6).
+- **founding_batch** — The org root and the signed founding batch (genesis, role.define, invite, member.claim), held only in the founding browser's memory until the registry holds the binding and the seed (auto-awyxd). Code: `tools/dashboard/static/js/ceremony/founding.js:prepareFounding`
 - **install_seed_addresses** — Co-member addresses in the joiner's install seed. Code: `tools/dashboard/org_install_seed.py:seed_reachability`. Produced by route.join_install from the bootstrap's reachability_rows (fixed in b01b938e; route test test_join_outcome_route.py test_install_seeds_the_sponsor_addresses_it_was_sent).
 - **invite_event** — The persona-signed invite event. Code: `tools/network/ledger/events.py:_v_invite` · `tools/dashboard/static/js/ceremony/org-invite.js:mintOrgInvite`
 - **invite_ref_resolved** — {org, invite_ref} resolved from the registry envelope of the link. Code: `tools/dashboard/network_routes.py:post_invite_resolve`
@@ -104,15 +106,16 @@ Artifact details:
 | approval.link_publish | built | founder | root | personal_root_seed AND invite_event | link_publish_approval |
 | ceremony.admission_event | built | founder | persona | persona_signing_key AND claim_staged | claim_approval, admission_event |
 | ceremony.checkpoint_publish | built | founder | persona | persona_signing_key AND member_admitted AND ledger_heads AND checkpoint_seed | checkpoint_including_joiner, adopted_checkpoint |
-| ceremony.checkpoint_seed | built | founder | root | sealed_org_root AND registry_binding AND ledger_heads | checkpoint_seed |
+| ceremony.checkpoint_seed | built | founder | root | founding_batch AND registry_binding | checkpoint_seed |
 | ceremony.claim_approval | built | founder | persona | persona_signing_key AND claim_staged | claim_approval |
 | ceremony.fleet_runtime_mint | built | founder, joiner | root | personal_root_seed AND fleet_roster AND ledger_heads | persona_cert_fleet_sync |
 | ceremony.member_claim_mint | built | joiner | persona | persona_signing_key AND join_context | member_claim |
-| ceremony.org_found | built | founder | root | org_shell | sealed_org_root, ledger_heads, checkpoint_delegate_grant |
+| ceremony.org_found | built | founder | root | founding_batch AND registry_binding AND checkpoint_seed AND org_shell | sealed_org_root, ledger_heads, checkpoint_delegate_grant |
+| ceremony.org_found_prepare | built | founder | root | personal_identity | founding_batch |
 | ceremony.org_invite_mint | built | founder | persona | persona_signing_key AND ledger_heads | invite_event |
 | ceremony.organization_storage_delegate | built | founder, joiner | persona | persona_signing_key AND ledger_heads | delegate_grant, checkpoint_delegate_grant |
 | ceremony.personal_identity_create | built | founder, joiner | root | nothing | personal_identity |
-| ceremony.registration | built | founder | root | sealed_org_root AND ledger_heads | registry_binding |
+| ceremony.registration | built | founder | root | founding_batch | registry_binding |
 | ceremony.serve_cert_mint | built | founder, joiner | persona | persona_signing_key AND registry_binding AND checkpoint_seed | serve_cert |
 | delegate.checkpoint_publish | built | founder | delegate | agent_delegate_signing_key AND checkpoint_delegate_grant AND member_admitted AND ledger_heads AND checkpoint_seed | checkpoint_including_joiner, adopted_checkpoint |
 | module.org_reachability_publish | built | founder, joiner | none | persona_cert_fleet_sync | reachability_row |
@@ -134,7 +137,7 @@ The founder has founded an organization and it is live on the network: the found
 
 **Requires:** ledger_heads@founder AND sealed_org_root AND checkpoint_delegate_grant@founder AND registry_binding@founder AND checkpoint_seed AND serve_cert@founder
 
-Built order (bead auto-2vseu): founding (founding.js:foundExistingOrganizationShell) keeps the in-memory org root and the held personal seed past the founding batch, signs the registration with the org root (founding.js:registerFoundedOrganization), then runs the org-scoped sign-on phases with the seed (founding.js:finishFoundedOrganization → signon-phases.js), which mint the checkpoint seed and the serve certificate; both keys are zeroed afterwards. A refused registration is reported on the success screen with a "Register now" action that repeats the same steps from a fresh opening (founding.js:registerFoundedOrganizationLater). The compose simulation asserts the registry holds the founding checkpoint before any invite step.
+Built order (auto-awyxd, registry first, ruled 2026-11-21): one founding window (founding.js:createOrganization). In memory, the org root and the founding batch (founding.js:prepareFounding); then the registry, with nothing stored here: registration, then the seed signed by the in-memory root (founding.js:registerAndSeed); then the store and the local steps (route.org_shell_create, then ceremony.org_found); then the org-scoped sign-on phases mint the serve certificate (founding.js:finishFoundedOrganization). A refusal at registration leaves nothing anywhere; a failure after it is resumed by the same dialog. The compose simulation asserts the registry holds the founding checkpoint before any invite step.
 
 ### Starting states
 
@@ -146,8 +149,7 @@ Built order (bead auto-2vseu): founding (founding.js:foundExistingOrganizationSh
 | Step | Actor | Root opening | Runs | Only from |
 |---|---|---|---|---|
 | I1 | founder | yes | ceremony.personal_identity_create | fresh |
-| F0.shell | founder | no | route.org_shell_create | all |
-| F0 | founder | yes | ceremony.org_found, ceremony.registration, ceremony.checkpoint_seed, ceremony.serve_cert_mint | all |
+| F0 | founder | yes | ceremony.org_found_prepare, ceremony.registration, ceremony.checkpoint_seed, route.org_shell_create, ceremony.org_found, ceremony.serve_cert_mint | all |
 
 ### Scenario from fresh, built rules
 
@@ -155,14 +157,15 @@ Recorded: current {'founder': 2, 'joiner': 0}, minimal {'founder': 1, 'joiner': 
 
 ```text
 goal org_founded from fresh (built rules)
-root openings: founder 1, joiner 0 (total 1); steps 6
+root openings: founder 1, joiner 0 (total 1); steps 7
 
  1. ceremony.personal_identity_create[founder]       window founder#1     -> personal_identity@founder
- 2. route.org_shell_create[founder]                  machine (none)       -> org_shell
- 3. ceremony.org_found[founder]                      window founder#1     -> checkpoint_delegate_grant@founder, ledger_heads@founder, sealed_org_root
- 4. ceremony.registration[founder]                   window founder#1     -> registry_binding@founder
- 5. ceremony.checkpoint_seed[founder]                window founder#1     -> checkpoint_seed
- 6. ceremony.serve_cert_mint[founder]                window founder#1     -> serve_cert@founder
+ 2. ceremony.org_found_prepare[founder]              window founder#1     -> founding_batch
+ 3. ceremony.registration[founder]                   window founder#1     -> registry_binding@founder
+ 4. ceremony.checkpoint_seed[founder]                window founder#1     -> checkpoint_seed
+ 5. ceremony.serve_cert_mint[founder]                window founder#1     -> serve_cert@founder
+ 6. route.org_shell_create[founder]                  machine (none)       -> org_shell
+ 7. ceremony.org_found[founder]                      window founder#1     -> checkpoint_delegate_grant@founder, ledger_heads@founder, sealed_org_root
 
 goal org_founded from fresh: current order reaches the goal
 current root openings: founder 2, joiner 0
@@ -170,7 +173,7 @@ minimal root openings: founder 1, joiner 0 (built rules)
 
 
 needed I1         founder  needed: first opening of founder
-EXTRA  F0         founder  mergeable into I1: I1 closed without: checkpoint_seed (from ceremony.checkpoint_seed[founder]), ledger_heads@founder (from ceremony.org_found[founder]), org_shell (from route.org_shell_create[founder]), registry_binding@founder (from ceremony.registration[founder]), sealed_org_root (from ceremony.org_found[founder])
+EXTRA  F0         founder  mergeable into I1: I1 closed without: checkpoint_seed (from ceremony.checkpoint_seed[founder]), founding_batch (from ceremony.org_found_prepare[founder]), org_shell (from route.org_shell_create[founder]), registry_binding@founder (from ceremony.registration[founder])
 ```
 
 ### Scenario from identity_held, built rules
@@ -179,13 +182,14 @@ Recorded: current {'founder': 1, 'joiner': 0}, minimal {'founder': 1, 'joiner': 
 
 ```text
 goal org_founded from identity_held (built rules)
-root openings: founder 1, joiner 0 (total 1); steps 5
+root openings: founder 1, joiner 0 (total 1); steps 6
 
  1. route.org_shell_create[founder]                  machine (none)       -> org_shell
- 2. ceremony.org_found[founder]                      window founder#1     -> checkpoint_delegate_grant@founder, ledger_heads@founder, sealed_org_root
+ 2. ceremony.org_found_prepare[founder]              window founder#1     -> founding_batch
  3. ceremony.registration[founder]                   window founder#1     -> registry_binding@founder
  4. ceremony.checkpoint_seed[founder]                window founder#1     -> checkpoint_seed
- 5. ceremony.serve_cert_mint[founder]                window founder#1     -> serve_cert@founder
+ 5. ceremony.org_found[founder]                      window founder#1     -> checkpoint_delegate_grant@founder, ledger_heads@founder, sealed_org_root
+ 6. ceremony.serve_cert_mint[founder]                window founder#1     -> serve_cert@founder
 
 goal org_founded from identity_held: current order reaches the goal
 current root openings: founder 1, joiner 0

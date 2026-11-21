@@ -23744,11 +23744,22 @@ async def api_orgs_create(request):
     type_ = body.get("type", "shared")
     identity_payload = body.get("identity")
     org_id = body.get("org_id")
-    if org_id is not None:
+    if org_id is not None and body.get("approval_id") is None:
+        # A browser-minted id (auto-awyxd D1): founding reaches the registry
+        # before anything is stored, so onboarding and Welcome choose the id
+        # first. Accepted only when no OTHER local organization, live or
+        # forgotten, carries it; the same slug under the same id is the retry
+        # of its own unfounded shell. A malformed id is refused by the shell.
+        from tools.graph.db import _UUID_SLUG
+        if isinstance(org_id, str) and _UUID_SLUG.match(org_id) \
+                and org_ops.org_id_in_use(org_id, except_slug=slug):
+            return JSONResponse(
+                {"error": "that organization id is already used on this machine"},
+                status_code=409)
+    elif org_id is not None:
         # Only an org_create approval names the id: its Grant must be for
         # exactly this organization and must have been recorded on THIS
         # machine, so one approval founds at most one organization fleet-wide.
-        # Onboarding sends no id and the id is minted here.
         from tools.dashboard import attention_routes
         from tools.dashboard.org_create_central import OrgCreateRefused
 

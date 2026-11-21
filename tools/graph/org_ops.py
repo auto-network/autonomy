@@ -622,6 +622,25 @@ def create_org(
     )
 
 
+def org_id_in_use(org_id: str, *, except_slug: str | None = None,
+                  root: Path | str | None = None) -> bool:
+    """Whether a local organization other than *except_slug* carries
+    *org_id*, live or as a forgotten copy (``<slug>.db.forgotten-*``).
+
+    The check behind a browser-minted founding id (auto-awyxd D1): the id is
+    chosen before the store exists, so the shell route refuses one that this
+    machine has ever given to another organization."""
+    for ref in list_orgs(root=root):
+        if ref.id == org_id and ref.slug != except_slug:
+            return True
+    d = _orgs_dir(root)
+    for copy in sorted(d.glob("*.db.forgotten-*")) if d.exists() else []:
+        ref = _inventory_read(copy)
+        if ref is not None and ref.id == org_id:
+            return True
+    return False
+
+
 def create_org_shell(
     slug: str,
     *,

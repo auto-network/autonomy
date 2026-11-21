@@ -1,11 +1,12 @@
-"""Identity creation and founding as a goal (bead auto-2vseu).
+"""Identity creation and founding as a goal (beads auto-2vseu, auto-awyxd).
 
-Founding in the browser ends on its success screen having produced the
-ledger and the sealed org root, but no registration, checkpoint seed or
-serve certificate: those come from the link-publish approval and the next
-sign-on. The org_founded goal records that built order; these tests make a
-founding order that skips one of its artifacts fail, and hold the one-window
-order auto-2vseu builds to the planner's minimum.
+Founding is one window and goes to the registry first (auto-awyxd, ruled
+2026-11-21): in memory the org root and the founding batch, then the
+registration and the checkpoint seed with nothing stored, then the store and
+the local steps, then the serve certificate. The org_founded goal records
+that built order; these tests make a founding order that skips one of its
+artifacts, or stores before the registry, fail, and hold the built order to
+the planner's minimum.
 """
 
 import copy
@@ -67,30 +68,26 @@ def _step(name, runs, ceremony=True):
     return {"step": name, "actor": "founder", "ceremony": ceremony, "runs": runs}
 
 
+#: The built order (auto-awyxd): registry first, then the store.
+BUILT = ["ceremony.org_found_prepare", "ceremony.registration",
+         "ceremony.checkpoint_seed", "route.org_shell_create",
+         "ceremony.org_found", "ceremony.serve_cert_mint"]
+
+
 @pytest.mark.parametrize("dropped", [
     "ceremony.registration", "ceremony.checkpoint_seed", "ceremony.serve_cert_mint"])
 def test_a_founding_that_skips_a_phase_does_not_reach_the_goal(registry, dropped):
     """The Windows walk: founding reports success with no registration. An
     order that never runs a phase leaves its artifact missing."""
-    runs = ["ceremony.org_found", "ceremony.registration",
-            "ceremony.checkpoint_seed", "ceremony.serve_cert_mint"]
-    data = _with_order(registry, [
-        _step("F0.shell", ["route.org_shell_create"], ceremony=False),
-        _step("F0", [r for r in runs if r != dropped]),
-    ])
+    data = _with_order(registry, [_step("F0", [r for r in BUILT if r != dropped])])
     current, _minimal, _openings = keyreg.explain_current(data, GOAL, "identity_held")
     assert not current.reached
 
 
 def test_the_one_window_founding_reaches_the_goal_at_the_minimum(registry):
-    """auto-2vseu's order: founding signs the registration with the root it
-    just minted, then the org-scoped sign-on phases seed the checkpoint and
-    mint the serve certificate with the still-held seed, in one opening."""
-    data = _with_order(registry, [
-        _step("F0.shell", ["route.org_shell_create"], ceremony=False),
-        _step("F0", ["ceremony.org_found", "ceremony.registration",
-                     "ceremony.checkpoint_seed", "ceremony.serve_cert_mint"]),
-    ])
+    """auto-awyxd's order: the in-memory root registers and seeds before the
+    store, then the local steps and the serve certificate, in one opening."""
+    data = _with_order(registry, [_step("F0", BUILT)])
     current, minimal, openings = keyreg.explain_current(data, GOAL, "identity_held")
     assert current.reached
     assert current.ceremonies == {"founder": 1, "joiner": 0}
@@ -99,18 +96,20 @@ def test_the_one_window_founding_reaches_the_goal_at_the_minimum(registry):
 
 
 @pytest.mark.parametrize("order", [
-    ["ceremony.org_found", "ceremony.checkpoint_seed", "ceremony.registration",
-     "ceremony.serve_cert_mint"],
-    ["ceremony.org_found", "ceremony.registration", "ceremony.serve_cert_mint",
-     "ceremony.checkpoint_seed"],
+    # the seed before the registration
+    ["ceremony.org_found_prepare", "ceremony.checkpoint_seed", "ceremony.registration",
+     "route.org_shell_create", "ceremony.org_found", "ceremony.serve_cert_mint"],
+    # the store before the registry: the order auto-awyxd retired
+    ["ceremony.org_found_prepare", "route.org_shell_create", "ceremony.org_found",
+     "ceremony.registration", "ceremony.checkpoint_seed", "ceremony.serve_cert_mint"],
+    # the serve certificate before the seed
+    ["ceremony.org_found_prepare", "ceremony.registration", "route.org_shell_create",
+     "ceremony.org_found", "ceremony.serve_cert_mint", "ceremony.checkpoint_seed"],
 ])
 def test_the_phases_run_in_dependency_order(registry, order):
-    """Registration before the seed (the server assembles the seed only for
-    a bound organization); the seed before the serve certificate."""
-    data = _with_order(registry, [
-        _step("F0.shell", ["route.org_shell_create"], ceremony=False),
-        _step("F0", order),
-    ])
+    """Registration before the seed; both before anything is stored
+    (auto-awyxd); the seed before the serve certificate."""
+    data = _with_order(registry, [_step("F0", order)])
     current, _minimal, _openings = keyreg.explain_current(data, GOAL, "identity_held")
     assert not current.reached
 
@@ -119,7 +118,7 @@ def test_founding_produces_what_org_sync_pull_assumes_of_f0(registry):
     """Every founder-side artifact org_sync_pull's starting states take as
     "F0 done" and a founding mutation produces is required by org_founded."""
     producers = keyreg.workflow_producers(registry)
-    founding = {"ceremony.org_found", "ceremony.registration",
+    founding = {"ceremony.org_found_prepare", "ceremony.org_found", "ceremony.registration",
                 "ceremony.checkpoint_seed", "ceremony.serve_cert_mint"}
     required = set(registry["goals"][GOAL]["requires"])
     for state in registry["goals"]["org_sync_pull"]["states"].values():

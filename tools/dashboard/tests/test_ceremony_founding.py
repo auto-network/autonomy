@@ -204,12 +204,16 @@ def test_node_founding_posts_atomic_batch_and_folds_owner(
         finally:
             reopened.close()
 
+        # The identical batch again is a resumed founding (auto-awyxd D2):
+        # success, nothing appended.
         repeated = httpx.post(
             f"{server_url}/api/network/ledger/found",
             json={"org": slug, "events": founded["wires"]},
             timeout=10,
         )
-        assert repeated.status_code == 409
+        assert repeated.status_code == 200, repeated.text
+        assert repeated.json()["resumed"] is True
+        assert repeated.json()["event_ids"] == founded["eventIds"]
         assert _org_metadata(store_path) == metadata_before_founding
 
         tampered_slug = "tampered-founding"

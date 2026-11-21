@@ -15004,9 +15004,30 @@ _CREATE_ORG_JS = r"""
         (document.getElementById('create-org') || {}).textContent || '';
 
     const origFetch = window.fetch;
+    // This class tests the SCREEN. Founding itself goes to the registry
+    // before anything is stored (auto-awyxd) and is the founding e2e's
+    // (test_founding_e2e_no_passphrase.py). The screen gets a ceremony that
+    // stores the shell the way createOrganization's store step posts it, so
+    // the payload, the 409 copy and the created page stay under test.
+    const ceremony = {
+        openRoot: async () => null,
+        createOrganization: async (args) => {
+            const resp = await window.fetch('/api/orgs', {method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({slug: args.slug, type: args.type,
+                                      identity: args.identity})});
+            const body = await resp.json();
+            if (!resp.ok) {
+                const e = new Error(body.error || 'refused');
+                e.status = resp.status;
+                throw e;
+            }
+            return {org: body.org, founded: null, setup: null};
+        },
+    };
     try {
         // ── standalone entry: form state ──────────────────────────
-        CO.open({entry: 'standalone'});
+        CO.open({entry: 'standalone', ceremony});
         r.title = ((q('create-org-title') || {}).textContent || '').trim();
         r.concept_line = overlayText().indexOf(
             'group, arrange, and share your work') !== -1;
@@ -15058,13 +15079,9 @@ _CREATE_ORG_JS = r"""
                     return new Response(JSON.stringify({error: 'org exists'}),
                         {status: 409, headers: {'Content-Type': 'application/json'}});
                 }
-                // The shell reply as POST /api/orgs sends it now: the client
-                // reads shell.org.id and, when founded is false, runs the
-                // browser founding ceremony (auto-2vseu). This class tests
-                // the screen, so the shell arrives founded; the ceremony is
-                // the founding e2e's (auto-i15c4).
+                // The shell reply as POST /api/orgs sends it.
                 return new Response(JSON.stringify({
-                        slug: r.posted_body.slug, founded: true,
+                        slug: r.posted_body.slug, founded: false,
                         org: {id: 'org-sweep-0001', slug: r.posted_body.slug}}),
                     {status: 201, headers: {'Content-Type': 'application/json'}});
             }
@@ -15109,7 +15126,7 @@ _CREATE_ORG_JS = r"""
         CO.close();
 
         // ── onboarding entry: Later returns to step 3 ─────────────
-        CO.open({entry: 'onboarding'});
+        CO.open({entry: 'onboarding', ceremony});
         r.tech_detail_honest = overlayText().indexOf(
             'starts as its own database on this machine') !== -1;
         r.tech_detail_no_false_root_claim = overlayText().indexOf(
@@ -15128,7 +15145,7 @@ _CREATE_ORG_JS = r"""
         if (window.AutonomyOnboarding) window.AutonomyOnboarding.close();
 
         // ── onboarding entry: create + Finish COMPLETES the flow ──
-        CO.open({entry: 'onboarding'});
+        CO.open({entry: 'onboarding', ceremony});
         type('Finish Flow Org');
         await sleep(60);
         q('create-org-submit').click();

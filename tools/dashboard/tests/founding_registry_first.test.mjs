@@ -1,0 +1,205 @@
+// Founding goes to the registry first and stores nothing until it succeeds
+// (auto-awyxd, option 1, ruled 2026-11-21). createOrganization runs against a
+// recording fake dashboard: the order of what it sends, what a refusal leaves
+// behind, and how the same dialog's retry resumes.
+//
+//   node --test tools/dashboard/tests/founding_registry_first.test.mjs
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import { createOrganization, FoundingIncomplete } from '../static/js/ceremony/founding.js';
+import { eventId } from '../static/js/ceremony/ledger-event.js';
+import { bytesToHex, hexToBytes, importEd25519RootSigningKey } from '../static/js/ceremony/primitives.js';
+import { sealToEncapsulationKey } from '../static/js/ceremony/sealing.js';
+import { deriveAuditedRecipient } from '../static/js/ceremony/vault-unlock.js';
+
+const ROOT_SEED_HEX = '11'.repeat(32);
+const ORG_ID = '00000000-0000-4000-8000-0000000000b2';
+
+function reply(status, value) {
+  const text = JSON.stringify(value);
+  return { status, ok: status >= 200 && status < 300,
+    async json() { return JSON.parse(text); }, async text() { return text; } };
+}
+
+async function rootPub() {
+  const key = await crypto.subtle.importKey('pkcs8', new Uint8Array([
+    0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20,
+    ...hexToBytes(ROOT_SEED_HEX)]), { name: 'Ed25519' }, true, ['sign']);
+  const jwk = await crypto.subtle.exportKey('jwk', key);
+  return bytesToHex(Uint8Array.from(Buffer.from(jwk.x, 'base64url')));
+}
+
+// A fake dashboard. `overrides[route]` replaces one answer (a function of
+// the attempt number for that route).
+async function dashboard(overrides = {}) {
+  const pub = await rootPub();
+  const audited = await deriveAuditedRecipient(hexToBytes(ROOT_SEED_HEX));
+  const preparation = { vault: { root_pub: pub,
+    inventory: { anchors: [], classes: [], org_persona_anchors: [] } }, organizations: [] };
+  const sealed = await sealToEncapsulationKey(new TextEncoder().encode(JSON.stringify(preparation)),
+    audited.publicKeyHex, 'autonomy/identity/sign-in-preparation/v1');
+  const calls = [];
+  const attempts = {};
+  const fetch = async (url, options = {}) => {
+    const method = options.method || 'GET';
+    const route = `${method} ${String(url).split('?')[0]}`;
+    calls.push({ route, body: options.body ? JSON.parse(options.body) : null });
+    attempts[route] = (attempts[route] || 0) + 1;
+    if (overrides[route]) {
+      const answer = await overrides[route](attempts[route], options);
+      if (answer) return answer;
+    }
+    if (route === 'GET /api/identity/unlock/preparation') {
+      return reply(200, { sealed: Buffer.from(sealed).toString('hex') });
+    }
+    if (route === 'GET /api/orgs') return reply(200, { orgs: [{ slug: 'taken' }] });
+    if (route === 'POST /api/network/founding/seed-record') {
+      return reply(200, { ok: true, record: { v: 1, org: JSON.parse(options.body).org_uuid, seq: 0 } });
+    }
+    if (route === 'POST /api/network/founding/registry') {
+      const { registration } = JSON.parse(options.body);
+      return reply(200, { ok: true, binding: { org_uuid: registration.payload.org_uuid }, checkpoint: { seq: 0 } });
+    }
+    if (route === 'POST /api/orgs') {
+      const body = JSON.parse(options.body);
+      return reply(201, { org: { id: body.org_id, slug: body.slug }, founded: false,
+        storage_delegate_policy: { ttl_ms: 3_600_000, remint_below_ms: 0 } });
+    }
+    if (route === 'POST /api/network/org-key/sealed') return reply(200, { ok: true });
+    if (route === 'POST /api/identity/vault-anchors') {
+      return reply(201, { anchor: JSON.parse(options.body).anchor });
+    }
+    if (route === 'POST /api/network/ledger/found') {
+      const events = JSON.parse(options.body).events.map((wire) => JSON.parse(wire));
+      const ids = [];
+      for (const event of events) ids.push(await eventId(event));
+      return reply(200, { ok: true, genesis_id: ids[0], event_ids: ids,
+        persona_recorded: true, roster_recorded: true });
+    }
+    if (method === 'POST' && String(url).endsWith('/classes')) return reply(201, { policy_class: {} });
+    if (route === 'POST /api/identity/unlock/vault-keys') {
+      const org = 'acme';
+      return reply(200, { organization_recovery: { [org]: { ok: true } },
+        organization_delegates: { [org]: { ok: true } } });
+    }
+    if (route === 'POST /api/network/register') {
+      return reply(200, { ok: true, binding: { org_uuid: JSON.parse(options.body).envelope.payload.org_uuid } });
+    }
+    if (route === 'POST /api/network/membership-checkpoint/adopt') return reply(200, { ok: true });
+    return reply(503, { error: 'not served by this fake' });
+  };
+  const opened = async () => {
+    const seed = hexToBytes(ROOT_SEED_HEX);
+    return { seed, signingKey: await importEd25519RootSigningKey(seed), rootPub: pub };
+  };
+  return { calls, transport: { fetch }, openRoot: opened };
+}
+
+function create(d, extra = {}) {
+  return createOrganization({ slug: 'acme', orgId: ORG_ID, openRoot: d.openRoot,
+    transport: d.transport, now: 1_800_000_000_000, ...extra });
+}
+
+// The vault hand-off posts its own anchors before the keys.
+const LOCAL = ['POST /api/orgs', 'POST /api/network/org-key/sealed', 'POST /api/identity/vault-anchors',
+  'POST /api/network/ledger/found', 'POST /api/identity/vault-anchors', 'POST /api/identity/unlock/vault-keys',
+  'POST /api/network/register', 'POST /api/network/membership-checkpoint/adopt'];
+
+function sequence(calls) {
+  const wanted = new Set(['GET /api/orgs', 'POST /api/network/founding/seed-record',
+    'POST /api/network/founding/registry', ...LOCAL]);
+  return calls.map((c) => c.route).filter((r) => wanted.has(r));
+}
+
+test('the registry is reached before anything is stored, then the local steps in order', async () => {
+  const d = await dashboard();
+  const created = await create(d);
+  assert.equal(created.org.id, ORG_ID);
+  assert.deepEqual(sequence(d.calls), ['GET /api/orgs', 'POST /api/network/founding/seed-record',
+    'POST /api/network/founding/registry', ...LOCAL]);
+  // The seed is root-signed by the in-memory organization root.
+  const { seed, registration } = d.calls.find((c) => c.route === 'POST /api/network/founding/registry').body;
+  assert.equal(seed.signer, registration.signer);
+  assert.match(seed.sig, /^[0-9a-f]{128}$/);
+});
+
+test('a registration refusal leaves nothing anywhere and is not resumable', async () => {
+  const d = await dashboard({ 'POST /api/network/founding/registry': () =>
+    reply(502, { ok: false, step: 'registration', error: 'registry refused the registration (409)' }) });
+  await assert.rejects(create(d), (error) => {
+    assert.ok(!(error instanceof FoundingIncomplete));
+    assert.match(error.message, /409/);
+    return true;
+  });
+  assert.deepEqual(d.calls.filter((c) => LOCAL.includes(c.route)), []);
+});
+
+test('a taken name is refused before the registry is reached', async () => {
+  const d = await dashboard();
+  await assert.rejects(create(d, { slug: 'taken' }), (error) => error.status === 409);
+  assert.ok(!d.calls.some((c) => c.route.includes('/founding/')));
+  assert.ok(!d.calls.some((c) => c.route === 'GET /api/identity/unlock/preparation'));
+});
+
+test('without an approved id the browser mints one, used for the seed and the store', async () => {
+  const d = await dashboard();
+  const created = await createOrganization({ slug: 'acme', openRoot: d.openRoot,
+    transport: d.transport, now: 1_800_000_000_000 });
+  const seeded = d.calls.find((c) => c.route === 'POST /api/network/founding/seed-record').body.org_uuid;
+  assert.match(seeded, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  assert.equal(d.calls.find((c) => c.route === 'POST /api/orgs').body.org_id, seeded);
+  assert.equal(created.org.id, seeded);
+});
+
+test('registered but the seed failed: the retry re-sends the registry step, then stores', async () => {
+  const d = await dashboard({ 'POST /api/network/founding/registry': (n) => n === 1
+    ? reply(502, { ok: false, step: 'seed', error: 'registry refused the seed (503)' }) : null });
+  let incomplete;
+  await assert.rejects(create(d), (error) => { incomplete = error; return error instanceof FoundingIncomplete; });
+  assert.equal(incomplete.step, 'seed');
+  assert.deepEqual(incomplete.progress.succeeded, []);
+  assert.deepEqual(d.calls.filter((c) => LOCAL.includes(c.route)), []);
+  const opens = d.calls.filter((c) => c.route === 'GET /api/identity/unlock/preparation').length;
+  const created = await create(d, { resume: incomplete.founding });
+  assert.equal(created.org.id, ORG_ID);
+  // No second unlock: the root was kept in memory for this retry.
+  assert.equal(d.calls.filter((c) => c.route === 'GET /api/identity/unlock/preparation').length - opens, 1,
+    'only the finishing phases read the preparation again');
+  assert.equal(d.calls.filter((c) => c.route === 'POST /api/network/founding/registry').length, 2);
+});
+
+test('the persona record failing is a named step, and the retry resumes there', async () => {
+  const d = await dashboard({ 'POST /api/network/ledger/found': async (n, options) => {
+    if (n !== 1) return null;
+    const events = JSON.parse(options.body).events.map((wire) => JSON.parse(wire));
+    const ids = [];
+    for (const event of events) ids.push(await eventId(event));
+    return reply(200, { ok: true, genesis_id: ids[0], event_ids: ids, persona_recorded: false,
+      roster_recorded: true, warning: 'founded, but the owner persona was not recorded: disk full' });
+  } });
+  let incomplete;
+  await assert.rejects(create(d), (error) => { incomplete = error; return error instanceof FoundingIncomplete; });
+  assert.equal(incomplete.step, 'persona-record');
+  assert.match(incomplete.message, /disk full/);
+  assert.deepEqual(incomplete.progress.succeeded,
+    ['registry', 'store', 'vault-prepare', 'sealed-key', 'anchor']);
+  const before = d.calls.length;
+  await create(d, { resume: incomplete.founding });
+  const resumed = sequence(d.calls.slice(before));
+  // The ledger again (the same batch), then the rest; nothing done is redone.
+  assert.deepEqual(resumed, ['POST /api/network/ledger/found', 'POST /api/identity/vault-anchors',
+    'POST /api/identity/unlock/vault-keys',
+    'POST /api/network/register', 'POST /api/network/membership-checkpoint/adopt']);
+});
+
+test('a discarded founding is not resumed', async () => {
+  const d = await dashboard({ 'POST /api/network/org-key/sealed': (n) => n === 1
+    ? reply(500, { error: 'disk' }) : null });
+  let incomplete;
+  await assert.rejects(create(d), (error) => { incomplete = error; return error instanceof FoundingIncomplete; });
+  assert.equal(incomplete.step, 'sealed-key');
+  const { discardFounding } = await import('../static/js/ceremony/founding.js');
+  discardFounding(incomplete.founding);
+  assert.ok(incomplete.founding.opened.seed.every((b) => b === 0), 'the seed is zeroed');
+});

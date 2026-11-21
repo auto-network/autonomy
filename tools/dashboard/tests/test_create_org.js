@@ -63,3 +63,20 @@ describe('create-org success screen registration outcome (auto-2vseu)', () => {
     assert.match(html, /id="create-org-register"/);
   });
 });
+
+describe('create-org founding failures (auto-awyxd)', () => {
+  it('a taken name says so', () => {
+    assert.match(org.foundingErrorText({ status: 409, message: 'x' }), /already in use/);
+  });
+  it('a failure before registration is the plain error: nothing exists', () => {
+    assert.equal(org.foundingErrorText(new Error('registry refused the registration (503)')),
+      'registry refused the registration (503)');
+  });
+  it('a founding that stopped after registration names what was done and what failed', () => {
+    const text = org.foundingErrorText({ message: 'x', progress: {
+      succeeded: ['registry', 'store'], failed: { step: 'sealed-key', error: 'sealed-key: disk' } } });
+    assert.match(text, /stopped at sealed-key: disk/);
+    assert.match(text, /Done: registry, store/);
+    assert.match(text, /Create again to resume/);
+  });
+});

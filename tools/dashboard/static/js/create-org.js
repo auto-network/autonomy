@@ -179,6 +179,20 @@
       'class="mt-2 px-4 py-2 rounded-lg text-sm bg-indigo-600 text-white">Register now</button></div>';
   }
 
+  // A founding that stopped part way (auto-awyxd). Before registration
+  // nothing exists anywhere, so the plain error stands; after it, say what
+  // succeeded and what did not, and that Create again resumes it.
+  function foundingErrorText(e) {
+    if (e && e.status === 409) {
+      return 'That name is already in use here \u2014 organization names need to be unique.';
+    }
+    var progress = e && e.progress;
+    if (!progress) return (e && e.message) || 'Could not create the organization.';
+    var done = progress.succeeded.length ? progress.succeeded.join(', ') : 'nothing yet';
+    return 'Registered on auto.network, but the creation stopped at ' + progress.failed.error +
+      '. Done: ' + done + '. Create again to resume it; closing this abandons it.';
+  }
+
   function _doneHtml() {
     var markInner = S.icon
       ? '<img src="' + _esc(S.icon) + '" class="w-full h-full object-cover" alt="">'
@@ -313,7 +327,7 @@
     try {
       var identity = { name: S.name.trim(), color: S.color, type: 'shared' };
       if (S.icon) identity.favicon = S.icon;
-      var ceremony = await Promise.all([
+      var ceremony = S.ceremony ? [S.ceremony, S.ceremony] : await Promise.all([
         import('./ceremony/founding.js'),
         import('./ceremony/open-root.js'),
       ]);
@@ -323,7 +337,9 @@
         identity: identity,
         openRoot: ceremony[1].openRoot,
         transport: { fetch: function (route, options) { return fetch(route, options); } },
+        resume: S.founding || null,
       });
+      S.founding = null;
       S.setup = created.setup;
       S.slug = slug;
       S.orgId = created.org.id;
@@ -333,10 +349,9 @@
       _render();
     } catch (e) {
       S.busy = false;
+      S.founding = (e && e.founding) || null;
       if (submit) { submit.disabled = false; submit.innerHTML = 'Create organization'; }
-      _setError(e.status === 409
-        ? 'That name is already in use here — organization names need to be unique.'
-        : (e.message || 'Could not create the organization.'));
+      _setError(foundingErrorText(e));
     }
   }
 
@@ -433,11 +448,24 @@
     opts = opts || {};
     S = { entry: opts.entry === 'onboarding' ? 'onboarding' : 'standalone',
           phase: 'form', name: '', color: '', icon: '',
-          pickerOpen: false, busy: false, error: '' };
+          pickerOpen: false, busy: false, error: '',
+          // {createOrganization, openRoot}: the founding ceremony, injected
+          // only by screen tests (as org-create-central-approval.js takes
+          // it); absent, the real modules are imported at submit.
+          ceremony: opts.ceremony || null };
     _render();
   }
 
   function close() {
+    // Abandoning a founding that stopped after registration drops its root
+    // (auto-awyxd: the accepted cost).
+    if (S && S.founding) {
+      var f = S.founding;
+      if (f.opened && f.opened.seed && f.opened.seed.fill) f.opened.seed.fill(0);
+      if (f.opened) f.opened.signingKey = null;
+      if (f.generated) f.generated.rootSigningKey = null;
+      f.discarded = true;
+    }
     S = null;
     var el = document.getElementById('create-org');
     if (el) el.remove();
@@ -461,6 +489,7 @@
     module.exports = { deriveOrgSlug: deriveOrgSlug,
                       deriveOrgInitial: deriveOrgInitial,
                       deriveOrgColor: deriveOrgColor,
-                      renderSetupStatus: renderSetupStatus };
+                      renderSetupStatus: renderSetupStatus,
+                      foundingErrorText: foundingErrorText };
   }
 })();

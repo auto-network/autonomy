@@ -175,3 +175,58 @@ def test_org_id_conflicting_with_an_existing_store_is_409(client, desk):
     r = client.post("/api/orgs", json={"slug": "ember", "org_id": ORG_ID,
                                        "approval_id": "central-abc"})
     assert r.status_code == 409
+
+
+# ── a browser-minted id (auto-awyxd D1) ──────────────────────────────
+#
+# Founding goes to the registry before anything is stored, so the id must
+# exist before the store does. Onboarding and Welcome mint it in the browser;
+# the route accepts it without an approval only when it is well-formed and no
+# other local organization, live or forgotten, uses it. Central is unchanged.
+
+MINTED_ID = "5b0c4a7e-2d1f-4c3a-9e8b-7a6f5e4d3c2b"
+
+
+def test_a_browser_minted_id_creates_the_shell_under_it(client):
+    r = client.post("/api/orgs", json={"slug": "ember", "org_id": MINTED_ID})
+    assert r.status_code == 201, r.text
+    assert r.json()["org"]["id"] == MINTED_ID
+    assert org_ops.get_org("ember").id == MINTED_ID
+
+
+def test_a_malformed_minted_id_is_400_and_creates_nothing(client):
+    r = client.post("/api/orgs", json={"slug": "ember", "org_id": "not-a-uuid"})
+    assert r.status_code == 400
+    assert org_ops.get_org("ember") is None
+
+
+def test_a_minted_id_another_local_org_uses_is_409(client):
+    assert client.post("/api/orgs", json={"slug": "first", "org_id": MINTED_ID}).status_code == 201
+    r = client.post("/api/orgs", json={"slug": "second", "org_id": MINTED_ID})
+    assert r.status_code == 409
+    assert org_ops.get_org("second") is None
+
+
+def test_a_minted_id_a_forgotten_copy_carries_is_409(client):
+    assert client.post("/api/orgs", json={"slug": "first", "org_id": MINTED_ID}).status_code == 201
+    org_ops.remove_org("first", force=True)
+    assert org_ops.get_org("first") is None
+    r = client.post("/api/orgs", json={"slug": "second", "org_id": MINTED_ID})
+    assert r.status_code == 409
+    assert org_ops.get_org("second") is None
+
+
+def test_the_same_slug_and_minted_id_is_the_retry_of_an_unfounded_shell(client):
+    """A resumed founding (D2) re-sends the same slug and id."""
+    assert client.post("/api/orgs", json={"slug": "ember", "org_id": MINTED_ID}).status_code == 201
+    r = client.post("/api/orgs", json={"slug": "ember", "org_id": MINTED_ID})
+    assert r.status_code == 201, r.text
+    assert r.json()["org"]["id"] == MINTED_ID
+
+
+def test_an_approval_id_still_goes_through_the_desk(client, desk):
+    desk.refusal = "the organization approval is not granted"
+    r = client.post("/api/orgs", json={"slug": "ember", "org_id": MINTED_ID,
+                                       "approval_id": "central-abc"})
+    assert r.status_code == 409
+    assert desk.calls

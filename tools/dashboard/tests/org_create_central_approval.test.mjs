@@ -118,3 +118,34 @@ test('states: founded is final, granted-but-not-founded can be created again',as
   await openOrgCreateCentralApproval(item([]),{ceremony});
   assert.equal(q('#primary').disabled,true);
 });
+
+// auto-awyxd (c): every step that did not finish is named, and a founding
+// that registered but stopped is resumed by the next Authorize with the root
+// that registered it.
+test('a founding that stopped after registration names what was done and what failed, and resumes',async()=>{
+  const kept={done:new Set(['registry','store'])};
+  let attempt=0;const create=ceremony.createOrganization;
+  ceremony.createOrganization=async(args)=>{
+    attempt+=1;ceremony.resumes=(ceremony.resumes||[]).concat([args.resume||null]);
+    if(attempt===1){const e=new Error('sealed-key: disk');e.founding=kept;
+      e.progress={succeeded:['registry','store'],failed:{step:'sealed-key',error:'sealed-key: disk'}};throw e;}
+    return create(args);
+  };
+  await openOrgCreateCentralApproval(item(),{ceremony});q('#primary').click();
+  await until(()=>/stopped at sealed-key: disk/.test(q('#result-copy')?.textContent||''));
+  assert.match(q('#result-copy').textContent,/Done: registry, store/);
+  document.querySelector('[data-testid=approval-dialog]')?.remove();
+  result={state:'awaiting'};
+  await openOrgCreateCentralApproval(item(),{ceremony});q('#primary').click();
+  await until(()=>!q('#result').hidden&&!q('.result-mark').classList.contains('working'));
+  assert.deepEqual(ceremony.resumes,[null,kept]);
+});
+
+test('set-up steps that did not finish after a complete founding are named',async()=>{
+  ceremony.createOrganization=async(args)=>{await args.openRoot({});
+    return {org:{id:ORG_ID,slug:'ember'},founded:{},
+      setup:{ready:false,failed:[{org:'ember',step:'serve-cert',error:'refused'}]}};};
+  await openOrgCreateCentralApproval(item(),{ceremony});q('#primary').click();
+  await until(()=>/serve-cert \(refused\)/.test(q('#result-copy')?.textContent||''));
+  assert.match(q('#result-copy').textContent,/created and registered/);
+});

@@ -4,12 +4,12 @@
  * plus every request the ceremony sent, so the Python test can fold the
  * events into a real ledger and check matrix row S10 over the requests.
  *
- *   found: founding.js foundExistingOrganizationShell, end to end.
+ *   found: founding.js createOrganization, end to end.
  *   join:  join/ceremony.js makeRootCeremony -> claim.js mintMemberClaim.
  */
 import process from 'node:process';
 
-import { foundExistingOrganizationShell } from '../founding.js';
+import { createOrganization } from '../founding.js';
 import { eventId } from '../ledger-event.js';
 import { hexToBytes, importEd25519RootSigningKey } from '../primitives.js';
 import { sealToEncapsulationKey } from '../sealing.js';
@@ -63,8 +63,26 @@ if (input.action === 'found') {
     async fetch(url, options = {}) {
       record(url, options);
       const method = options.method || 'GET';
-      if (url === '/api/identity/unlock/preparation') {
+      if (url === '/api/identity/unlock/preparation' || url.startsWith('/api/identity/unlock/preparation?')) {
         return reply(200, { sealed: Buffer.from(sealed).toString('hex') });
+      }
+      // Registry first (auto-awyxd), then the store, as the dashboard answers.
+      if (method === 'GET' && url === '/api/orgs') return reply(200, { orgs: [] });
+      if (method === 'POST' && url === '/api/network/founding/seed-record') {
+        return reply(200, { ok: true, record: { v: 1, org: input.org_id, seq: 0 } });
+      }
+      if (method === 'POST' && url === '/api/network/founding/registry') {
+        return reply(200, { ok: true, binding: { org_uuid: input.org_id }, checkpoint: { seq: 0 } });
+      }
+      if (method === 'POST' && url === '/api/orgs') {
+        return reply(201, { org: { id: input.org_id, slug: input.org }, founded: false,
+          storage_delegate_policy: { ttl_ms: 3_600_000, remint_below_ms: 0 } });
+      }
+      if (method === 'POST' && url === '/api/network/register') {
+        return reply(200, { ok: true, binding: { org_uuid: input.org_id } });
+      }
+      if (method === 'POST' && url === '/api/network/membership-checkpoint/adopt') {
+        return reply(200, { ok: true });
       }
       if (method === 'POST' && url === '/api/network/org-key/sealed') return reply(200, { ok: true });
       if (method === 'POST' && url === '/api/identity/vault-anchors') {
@@ -83,18 +101,17 @@ if (input.action === 'found') {
           organization_delegates: { [input.org]: { ok: true } },
         });
       }
-      // Registration and later set-up are reported, not thrown.
+      // The later serving set-up is reported, not thrown.
       return reply(503, { error: 'not served by this fake' });
     },
   };
-  const result = await foundExistingOrganizationShell({
-    org: input.org,
+  const result = (await createOrganization({
+    slug: input.org,
     orgId: input.org_id,
-    storageDelegatePolicy: { ttl_ms: 3_600_000, remint_below_ms: 0 },
     openRoot: async () => openedRoot(input.root_seed_hex, input.root_pub),
     transport,
     now: input.now,
-  });
+  })).founded;
   process.stdout.write(JSON.stringify({
     wires: result.wires,
     kem_credential: result.kemCredential,
