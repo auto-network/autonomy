@@ -702,6 +702,36 @@ var signRegistryRequestCore;
     return { v: 1, signer: rootPubHex, ts: ts, payload: payload, sig: sig };
   }
 
+  // A MEMBER's binding renewal (auto-bs93h). The registry's renew accepts any
+  // key that verifiably belongs to the organization, so a member node keeps
+  // the binding alive without the founder: the persona certifies a fresh
+  // key for a few minutes, and that key signs the heartbeat. The dashboard's
+  // renew proxy attaches the membership rider (it holds the fold); the rider
+  // is public proof, not authority. Nothing here outlives the call.
+  var MEMBER_RENEW_CERT_TTL_S = 300;
+  async function _signMemberRenewal(personaKey, personaPub, orgUuid) {
+    var child = await crypto.subtle.generateKey(
+      { name: 'Ed25519' }, false, ['sign', 'verify']);
+    var childPub = bytesToHex(new Uint8Array(
+      await crypto.subtle.exportKey('raw', child.publicKey)));
+    var now = _nowS();
+    var cert = {
+      v: 1,
+      child_pub: childPub,
+      scope: ['registry:renew'],
+      org: orgUuid,
+      subject: { kind: 'persona', id: personaPub },
+      not_before: now - NOT_BEFORE_SKEW_S,
+      not_after: now + MEMBER_RENEW_CERT_TTL_S,
+    };
+    var certSig = bytesToHex(new Uint8Array(await crypto.subtle.sign(
+      'Ed25519', personaKey, _domainBytes(CERT_DOMAIN, canonicalJson(cert)))));
+    var envelope = await _signRootRequest(child.privateKey, childPub, 'POST',
+      '/v1/orgs/' + orgUuid + '/renew', {});
+    envelope.cert = canonicalJson(Object.assign({}, cert, { sig: certSig }));
+    return envelope;
+  }
+
   async function _postEnvelope(url, orgSlug, envelope) {
     var headers = { 'Content-Type': 'application/json' };
     if (orgSlug) headers['X-Graph-Org'] = orgSlug;
@@ -728,9 +758,11 @@ var signRegistryRequestCore;
   // ALREADY-EXPIRED one cannot be — the registry 410s a dead binding — so it
   // is reclaimed by a fresh root-direct registration (§4.1, atomic reclaim)
   // carrying the recovery policy the binding already declared. Both sign with
-  // the org root this personal unlock already holds. Never disturbs sign-on:
+  // the org root when this personal unlock holds it; a member node with no
+  // sealed root renews a live binding with its persona instead (auto-bs93h)
+  // and leaves a lapsed one alone. Never disturbs sign-on:
   // the caller reports the outcome rather than failing the session.
-  async function _maintainBinding(slug, binding, personalSeed) {
+  async function _maintainBinding(slug, binding, personalSeed, genesisId) {
     if (!(binding && binding.org_uuid && binding.root_pub && binding.registry_url)) {
       return { checked: false, action: 'unregistered' };
     }
@@ -743,9 +775,23 @@ var signRegistryRequestCore;
                daysRemaining: Math.round((expiry - now) / 86400) };
     }
     var orgQ = slug ? ('?org=' + encodeURIComponent(slug)) : '';
-    var orgKey = await _fetchJson('/api/network/org-key' + orgQ, slug);
+    // A member node holds no org key: the route answers 404, not an error.
+    var orgKey = await _fetchJsonOrNull('/api/network/org-key' + orgQ, slug);
     if (!orgKey || !orgKey.sealed_root_key) {
-      return { checked: true, action: 'no-sealed-org-key' };
+      // A member node (auto-bs93h): renew with this persona while the
+      // binding is live. A lapsed binding still needs the root to reclaim.
+      if (expired || !genesisId) {
+        return { checked: true, action: 'no-sealed-org-key' };
+      }
+      var persona = await derivePersona(personalSeed, genesisId);
+      try {
+        var memberEnv = await _signMemberRenewal(
+          persona.signingKey, persona.publicHex, binding.org_uuid);
+        await _postEnvelope('/api/network/renew' + orgQ, slug, memberEnv);
+      } finally {
+        persona.signingKey = null;
+      }
+      return { checked: true, action: 'renewed', rootOpened: false };
     }
     var rootSeed = await openSealedArmor(orgKey, personalSeed);
     var rootKey;
@@ -904,6 +950,21 @@ var signRegistryRequestCore;
         } catch (error) {
           posts.push({ step: 'binding', org: slug, error: error.message || String(error) });
         } finally { bindingKey = null; }
+      } else if (expiry !== null && expiry > _nowS()
+          && expiry - _nowS() < BINDING_RENEW_BELOW_DAYS * 86400
+          && entry.genesis_id && entry.org_uuid) {
+        // No sealed root here: renew as a member (auto-bs93h). A lapsed
+        // binding is left alone; the registry refuses to renew a dead one.
+        var renewPersona = null;
+        try {
+          renewPersona = await derivePersona(seed, entry.genesis_id);
+          var memberEnvelope = await _signMemberRenewal(renewPersona.signingKey,
+            renewPersona.publicHex, entry.org_uuid);
+          posts.push({ step: 'binding', url: '/api/network/renew', org: slug,
+            body: { org: slug, envelope: memberEnvelope } });
+        } catch (error) {
+          posts.push({ step: 'binding', org: slug, error: error.message || String(error) });
+        } finally { if (renewPersona) renewPersona.signingKey = null; }
       }
       var cp = entry.checkpoint_work;
       if (cp) {
@@ -1579,7 +1640,7 @@ var signRegistryRequestCore;
       // handed and opens nothing unless the binding is actually near death.
       when: _run,
       run: function (ctx) {
-        return _maintainBinding(ctx.slug, ctx.binding, ctx.seed);
+        return _maintainBinding(ctx.slug, ctx.binding, ctx.seed, ctx.genesisId);
       } },
     { name: 'checkpoint',
       when: function (ctx) {

@@ -2420,6 +2420,48 @@ async def post_register(request: Request) -> JSONResponse:
     })
 
 
+async def _renewal_membership_rider(client, org, org_uuid: str, cert_wire: str):
+    """The membership rider for a member's persona-certified renewal:
+    ``(rider, None)`` or ``(None, refusal)``. Built against the checkpoint the
+    registry has actually adopted, as the serving connector builds its own."""
+    from tools.dashboard import membership_plane
+    from tools.network.idkit import DelegationCert
+
+    try:
+        persona_pub = DelegationCert.from_json(cert_wire).subject.id
+    except Exception as e:
+        return None, JSONResponse({"ok": False, "error": (
+            f"renewal cert does not parse: {e}")}, status_code=400)
+    probe = await client.get(f"/v1/orgs/{org_uuid}/membership")
+    if probe.status_code != 200:
+        # Name the registry's actual cause: an expired binding (410) is not a
+        # missing seed (the auto-ddlex mislabel).
+        try:
+            detail = str(probe.json().get("detail", probe.text))
+        except Exception:
+            detail = probe.text
+        if probe.status_code == 410:
+            return None, JSONResponse({"ok": False, "expired": True, "error": (
+                f"registry refused the renewal ({probe.status_code}): {detail}"
+            )}, status_code=502)
+        if probe.status_code == 404 and detail.startswith("no membership state"):
+            return None, JSONResponse({"ok": False, "refusal": MEMBERSHIP_SEED_MISSING, "error": (
+                "the registry holds no membership for this organization, so a "
+                "member cannot renew its binding yet"
+            )}, status_code=409)
+        return None, JSONResponse({"ok": False, "error": (
+            f"could not read the registry's membership ({probe.status_code}): {detail}"
+        )}, status_code=502)
+    try:
+        rider = await asyncio.to_thread(
+            membership_plane.rider_for_org, org, persona_pub, probe.json())
+    except Exception as e:
+        return None, JSONResponse({"ok": False, "error": (
+            f"this node cannot prove its membership to the registry: {e}"
+        )}, status_code=409)
+    return rider, None
+
+
 async def post_renew(request: Request) -> JSONResponse:
     """Forward a signed binding-renewal heartbeat to the registry (§4.2).
 
@@ -2432,6 +2474,9 @@ async def post_renew(request: Request) -> JSONResponse:
     a foreign registry or a UUID the caller names. An ALREADY-EXPIRED binding
     cannot be renewed (the registry returns 410); reclaiming it is a fresh
     root-direct registration, which the sign-in path does instead.
+
+    A member's renewal is persona-certified (auto-bs93h); this route attaches
+    the node's membership rider before forwarding it.
 
     On the registry's 200 the local binding's expiry is advanced.
     """
@@ -2472,9 +2517,20 @@ async def post_renew(request: Request) -> JSONResponse:
         return JSONResponse({"ok": False, "error": "the org's binding row is malformed"},
                             status_code=500)
 
+    envelope = body["envelope"]
     try:
         async with _registry_client(registry_url) as client:
-            resp = await client.post(f"/v1/orgs/{org_uuid}/renew", json=body["envelope"])
+            if isinstance(envelope.get("cert"), str) and "membership_proof" not in envelope:
+                # A MEMBER's renewal (auto-bs93h): persona-certified, so the
+                # registry needs this node's proof that the persona is in its
+                # adopted member set. The rider is public proof built from the
+                # local fold, outside the signature; it grants nothing alone.
+                rider, refusal = await _renewal_membership_rider(
+                    client, org, org_uuid, envelope["cert"])
+                if refusal is not None:
+                    return refusal
+                envelope = {**envelope, "membership_proof": rider}
+            resp = await client.post(f"/v1/orgs/{org_uuid}/renew", json=envelope)
     except httpx.HTTPError as e:
         return JSONResponse({"ok": False, "error": (
             f"could not reach the registry at {registry_url}: {e}"
