@@ -386,3 +386,40 @@ test('an organization whose inputs were read clears its organization-preparation
     delete globalThis.sessionStorage;
   }
 });
+
+// auto-zhx1o: a first join posts the enrollment completion and then the
+// runtime, both as step `fleet` in one report slot. A refused completion
+// left the machine id unset, the runtime then failed with "this Dashboard has
+// no active Fleet roster identity", and that replaced the real cause. The
+// runtime is not sent after a refused completion; a completion that succeeds
+// still arms the runtime.
+test('a refused fleet completion is the reported cause, not the runtime that depends on it', async () => {
+  const store = new Map();
+  globalThis.sessionStorage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => store.set(k, String(v)),
+    removeItem: (k) => store.delete(k),
+  };
+  const posts = [
+    { step: 'fleet', url: '/api/fleet/enrollment/local-completion', body: {} },
+    { step: 'fleet', url: '/api/fleet/runtime', body: {} },
+  ];
+  try {
+    const seen = [];
+    const refused = fetchWhere([
+      ['/api/fleet/enrollment/local-completion', reply(400, { error: 'completion is for a different enrollment request' })],
+      ['/api/fleet/runtime', reply(400, { error: 'this Dashboard has no active Fleet roster identity' })],
+    ]);
+    const report = await submitSignon(prepared(posts), async (url, options) => { seen.push(url); return refused(url, options); });
+    assert.ok(!seen.includes('/api/fleet/runtime'), seen.join(' '));
+    const entry = JSON.parse(store.get('autonomy.unlock.step-failures')).fleet;
+    assert.match(entry.message, /completion is for a different enrollment request/);
+    assert.equal(report.fleet_arming.error, 'completion is for a different enrollment request');
+
+    seen.length = 0;
+    await submitSignon(prepared(posts), async (url, options) => { seen.push(url); return fetchWhere([])(url, options); });
+    assert.ok(seen.includes('/api/fleet/runtime'), 'a completed join arms its runtime');
+  } finally {
+    delete globalThis.sessionStorage;
+  }
+});

@@ -186,7 +186,14 @@ export async function submitSignon(prepared, fetchImpl = fetch) {
       report.failed.push({ org: 'personal', step: 'vault-wake', error: error.message });
       report.ready = [];
     }
+    // A first join posts its enrollment completion, then the runtime it
+    // completes; both are step `fleet`, in one report slot. When the
+    // completion is refused, the runtime post can only fail for want of it
+    // ("no active Fleet roster identity") and would replace the real cause
+    // (auto-zhx1o): it is not sent.
+    let fleetCompletionRefused = false;
     for (const post of prepared.posts) {
+      if (fleetCompletionRefused && post.url === '/api/fleet/runtime') continue;
       try {
         if (post.error) throw new Error(post.error);
         if (post.run) {
@@ -222,6 +229,7 @@ export async function submitSignon(prepared, fetchImpl = fetch) {
           ...(error.refusal ? { reason: error.refusal } : {}) });
         if (post.step === 'fleet') {
           report.fleet_arming = { attempted: true, outcome: 'mint-failed', error: error.message };
+          if (post.url === '/api/fleet/enrollment/local-completion') fleetCompletionRefused = true;
         }
         // Authentication already succeeded. Report maintenance failures and
         // keep processing independent work without blocking dashboard entry.
