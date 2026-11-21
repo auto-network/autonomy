@@ -153,6 +153,8 @@ verbatim refusal text and the `functional_check.sh` pipeline path.
 
 48. A landing is not done until every clone that launches from it has moved. Home's landings went onto the live checkout for a day while the managed clone's master (the base every autonomy-developer session, VM or worktree, is bundled from) stayed at the previous night's commit; the first VM session of the platform workspace ran a graph CLI older than the fix it needed (20:38). The peer-update script moves clone + synced-source marker on peers; nothing did on Home. A landing procedure names every ref a launch reads and moves them all, and the base selection should refuse a clone behind the checkout it serves.
 
+49. A UI is specified before it is mocked: every state the screen can be in, and for every control on every state, what it triggers, what changes, what the operator sees next, what failure looks like, and how a two-step control is cancelled. The profile mock reached the operator with a Forget → "Confirm forget" that had no Cancel and no stated semantics; "one line per element" requirements are not a specification (2026-11-21 19:57). The operator reads the specification, not the mock, to judge whether the UI is thought through; a mock state exists for each row of it.
+
 ## Proof this works
 
 First live run, both beads cross-model validated (Opus built → Codex validated):
