@@ -52,8 +52,8 @@ def test_remove_is_the_dashboards_delete_and_prints_what_remained(monkeypatch):
     assert code == 0
     assert seen == [("DELETE", "/api/orgs/boatlore")]
     assert "backup: /data/orgs/boatlore.db.forgotten-20261120T205000Z" in out
-    assert ("left (pass --everywhere to remove): personal/autonomy.network.storage-delegate "
-            f"key={'ab' * 32}") in out
+    assert (f"personal/autonomy.network.storage-delegate key={'ab' * 32}: "
+            "left (pass --everywhere to remove)") in out
 
     seen.clear()
     _run(["org", "remove", "boatlore", "--everywhere", "--force"], dashboard, monkeypatch)

@@ -307,8 +307,9 @@ def _forget(args) -> None:
               f"reason={ref['reason']}")
     print(f"    backup: {report['backup']}")
     for row in report.get("leftovers") or []:
-        state = "removed" if row["removed"] else "left (pass --everywhere to remove)"
-        print(f"    {state}: {row['store']}/{row['set_id']} key={row['key']}")
+        state = ("removed" if row["removed"] else row.get("note")
+                 or "left (pass --everywhere to remove)")
+        print(f"    {row['store']}/{row['set_id']} key={row['key']}: {state}")
 
 
 def cmd_org_retire(args) -> None:

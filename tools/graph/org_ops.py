@@ -119,6 +119,7 @@ class Leftover:
     key: str
     setting_id: str
     removed: bool = False
+    note: str | None = None
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -1405,6 +1406,35 @@ def _org_leftovers(genesis: str | None, org_uuids: list[str]) -> list[Leftover]:
     return found
 
 
+#: Per-organization machine bookkeeping that means nothing once the org is
+#: forgotten (auto-9oai6): the install seed its sponsor served this machine
+#: (keyed ``<slug>:<kind>:<row>``) and fleet sync's per-scope best-known
+#: cursors (keyed ``<slug>``). Forget deletes them in the same request.
+def _bookkeeping_set_ids() -> frozenset[str]:
+    from .schemas.fleet_sync_best_known import FLEET_SYNC_BEST_KNOWN_SET_ID
+    from .schemas.org_install_seed import ORG_INSTALL_SEED_SET_ID
+
+    return frozenset({ORG_INSTALL_SEED_SET_ID, FLEET_SYNC_BEST_KNOWN_SET_ID})
+
+
+def _peer_scope_rows(slug: str) -> list[Leftover]:
+    """Fleet sync's per-peer rows for this org's scope (machine store, keyed
+    ``<peer machine key>:<scope>``). The reference scan matches a key equal
+    to the slug or starting with ``<slug>:``, so it never names these."""
+    from . import settings_ops
+    from .schemas.fleet_sync_peer_scope import FLEET_SYNC_PEER_SCOPE_SET_ID
+
+    return [Leftover("machine", FLEET_SYNC_PEER_SCOPE_SET_ID, member.key, member.id)
+            for member in settings_ops.read_set(FLEET_SYNC_PEER_SCOPE_SET_ID, org="machine")
+            if member.key.rpartition(":")[2] == slug]
+
+
+def _tracker_note(slug: str) -> str:
+    return (f"kept: this records which machine holds {slug}'s bead tracker, a "
+            f"Dolt database (data/.beads/orgs/{slug}/ on that machine) that Forget "
+            f"does not delete")
+
+
 def _backup_org_db(path: Path) -> Path:
     """A verified copy of *path* beside it, ``<slug>.db.forgotten-<UTC>``
     (outside the ``*.db`` glob, so it is never listed as an org)."""
@@ -1450,21 +1480,39 @@ def remove_org(
     org = get_org(slug, root=root)
     if org is None:
         raise OrgNotFoundError(f"org not found: {slug}")
-    refs = find_references(slug, root=root)
+    from .schemas.beads_tracker_home import TRACKER_HOME_SET_ID
+
+    found = find_references(slug, root=root)
+    bookkeeping = _bookkeeping_set_ids()
+    # The org's own bookkeeping is not a reference to refuse on (auto-9oai6):
+    # every installed org has it, so every Forget was refused.
+    owned = [r for r in found if r.set_id in bookkeeping]
+    tracker = [r for r in found if r.set_id == TRACKER_HOME_SET_ID]
+    refs = [r for r in found if r not in owned and r not in tracker]
     if refs and not force:
         raise OrgReferencedError(slug, refs)
     path = Path(org.db_path)
     backup = _backup_org_db(path)
     genesis, org_uuids = _org_identity(path)
     leftovers = _org_leftovers(genesis, org_uuids)
+    bookkept = [Leftover(r.org, r.set_id, r.key, r.setting_id) for r in owned]
+    bookkept += _peer_scope_rows(slug)
+    leftovers += [Leftover(r.org, r.set_id, r.key, r.setting_id, note=_tracker_note(slug))
+                  for r in tracker]
     for suffix in ("", "-wal", "-shm"):
         sibling = path.parent / f"{path.name}{suffix}"
         if sibling.exists():
             sibling.unlink()
-    if everywhere:
-        from . import settings_ops
+    from . import settings_ops
 
+    for row in bookkept:
+        settings_ops.remove_setting(row.setting_id, org=row.store)
+        row.removed = True
+    leftovers = bookkept + leftovers
+    if everywhere:
         for leftover in leftovers:
+            if leftover.removed or leftover.note is not None:
+                continue
             settings_ops.remove_setting(
                 leftover.setting_id, org=None if leftover.store == "personal" else "machine",
             )
