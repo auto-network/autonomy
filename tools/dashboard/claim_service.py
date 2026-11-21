@@ -14,6 +14,7 @@ from tools.network.idkit.errors import IdkitError
 from tools.network.ledger import (
     Event,
     INVITE_CLAIMED,
+    INVITE_EXHAUSTED,
     INVITE_EXPIRED,
     INVITE_LIVE,
     LedgerStore,
@@ -90,6 +91,10 @@ def context(org: str, invite_ref: str) -> dict:
                 reason = "invite-expired"
             elif invite_state == INVITE_CLAIMED:
                 reason = "invite-already-claimed"
+            elif invite_state == INVITE_EXHAUSTED:
+                # A multi-use invitation at its bound: the join page resumes
+                # on this reason, as on a claimed single-use one.
+                reason = "invite-exhausted"
             else:
                 reason = "invite-not-found"
             # A consumed invitation still names its ledger: the genesis id is
