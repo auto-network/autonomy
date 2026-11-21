@@ -1446,7 +1446,7 @@ def _persona_serve_body(persona: KeyPair, *, org=ORG, org_uuid=ORG_UUID):
 class _FakeMembershipProbe:
     """Patches the v3 gate's registry probe: 200 when ready, 404 when not."""
 
-    def __init__(self, monkeypatch, ready: bool, status: int | None = None):
+    def __init__(self, monkeypatch, ready: bool, status: int | None = None, raises=None):
         status = status if status is not None else (200 if ready else 404)
 
         class _Resp:
@@ -1456,7 +1456,10 @@ class _FakeMembershipProbe:
             def __init__(self, *a, **k): pass
             async def __aenter__(self): return self
             async def __aexit__(self, *a): return False
-            async def get(self, url): return _Resp()
+            async def get(self, url):
+                if raises is not None:
+                    raise raises
+                return _Resp()
 
         import tools.dashboard.network_routes as nr
         monkeypatch.setattr(nr.httpx, "AsyncClient", _Client)
@@ -1506,6 +1509,39 @@ def test_an_expired_registry_binding_is_its_own_refusal(env, root, tmp_path, mon
     unseeded = env.post("/api/network/serve-cert", json=body)
     assert unseeded.json()["refusal"] == "membership-seed-missing"
     assert "expired_at" not in unseeded.json()
+
+
+def test_an_unreadable_registry_is_its_own_refusal_not_a_missing_seed(
+        env, root, tmp_path, monkeypatch):
+    """auto-l95i5: every non-200 membership probe, including 5xx, timeouts and
+    TLS failures, was refused as membership-seed-missing, telling the operator
+    to publish a seed when nothing was known about the seed. An unexpected
+    answer or no answer is registry-membership-unreadable, naming what
+    happened; a 404 (no membership state) is still the missing seed; and the
+    expired-registration text no longer claims the links keep serving (the
+    relay admits no tunnel for a lapsed binding)."""
+    import httpx
+
+    _store_binding(root)
+    _serve_key_dir(monkeypatch, tmp_path)
+    persona = KeyPair.generate()
+    _, body = _persona_serve_body(persona)
+    seen = {}
+    for name, probe in (("503", {"status": 503}),
+                        ("timeout", {"raises": httpx.ConnectTimeout("timed out")}),
+                        ("404", {"status": 404}), ("410", {"status": 410})):
+        _FakeMembershipProbe(monkeypatch, ready=False, **probe)
+        r = env.post("/api/network/serve-cert", json=body)
+        assert r.status_code == 409, name
+        seen[name] = r.json()
+    assert seen["503"]["refusal"] == "registry-membership-unreadable"
+    assert "HTTP 503" in seen["503"]["error"]
+    assert seen["timeout"]["refusal"] == "registry-membership-unreadable"
+    assert "ConnectTimeout" in seen["timeout"]["error"]
+    assert seen["404"]["refusal"] == "membership-seed-missing"
+    assert seen["410"]["refusal"] == "registry-binding-expired"
+    assert "keeps serving" not in seen["410"]["error"]
+    assert "no longer admits" in seen["410"]["error"]
 
 
 def test_persona_serve_cert_stored_when_membership_ready(

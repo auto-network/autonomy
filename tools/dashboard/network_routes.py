@@ -2580,6 +2580,10 @@ MEMBERSHIP_SEED_MISSING = "membership-seed-missing"
 #: the registry answers 410, and only the founder's root can renew it
 #: (auto-ddlex).
 REGISTRY_BINDING_EXPIRED = "registry-binding-expired"
+#: A serving credential refused because the registry's membership state for
+#: the organization could not be read: an unexpected answer, or no answer
+#: (auto-l95i5). Not a missing seed: nothing is known about the seed.
+REGISTRY_MEMBERSHIP_UNREADABLE = "registry-membership-unreadable"
 
 #: The renewal window, and the rule that consumes it, live with
 #: serve_cert_state as link_serving_supervisor.serve_cert_requirement — one
@@ -2651,29 +2655,40 @@ async def _post_serve_cert_v3(request: Request, body: dict) -> JSONResponse:
     # launch — the renewal window (10+ days) absorbs the refusal, the browser
     # reports it per org, and the existing credential keeps serving.
     registry_url = binding_payload.get("registry_url")
-    membership_ready = False
     probe_status = None
+    probe_failure = None
     if isinstance(registry_url, str) and registry_url:
         try:
             async with httpx.AsyncClient(base_url=registry_url, verify=True,
                                          timeout=8.0) as client:
                 probe = await client.get(f"/v1/orgs/{org_uuid}/membership")
             probe_status = probe.status_code
-            membership_ready = probe_status == 200
-        except Exception:
-            membership_ready = False
+        except httpx.HTTPError as exc:
+            # No answer (timeout, TLS, connection): its own cause, named.
+            probe_failure = type(exc).__name__
+    else:
+        probe_failure = "no registry URL in the binding"
     if probe_status == 410:
         # The registry's answer for an expired binding: not a missing seed.
-        # Only the founder's root renews a binding (auto-ddlex).
+        # Only the founder's root renews a binding (auto-ddlex), and the
+        # relay admits no tunnel for a lapsed binding (registry/relay.py,
+        # "no live binding for org"), so the links are already down.
         expired_at = binding_payload.get("binding_expires_at")
         return JSONResponse({"ok": False, "refusal": REGISTRY_BINDING_EXPIRED,
                              "expired_at": expired_at, "error": (
             f"the organization's registration on the registry expired on "
             f"{expired_at}; only its founder can renew it, so a serving "
-            f"credential cannot be issued; the current credential keeps "
-            f"serving until it expires"
+            f"credential cannot be issued, and the relay no longer admits "
+            f"this organization's links"
         )}, status_code=409)
-    if not membership_ready:
+    if probe_status not in (200, 404):
+        detail = f"HTTP {probe_status}" if probe_status is not None else probe_failure
+        return JSONResponse({"ok": False, "refusal": REGISTRY_MEMBERSHIP_UNREADABLE, "error": (
+            f"the registry's membership state for this org could not be read "
+            f"({detail}); the serving credential was not renewed, and the "
+            f"current credential keeps serving"
+        )}, status_code=409)
+    if probe_status == 404:
         # Typed, so the sign-on's step report groups every organization with
         # this one cause into one notice (auto-2msul); the text is kept.
         return JSONResponse({"ok": False, "refusal": MEMBERSHIP_SEED_MISSING, "error": (
