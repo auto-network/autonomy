@@ -151,3 +151,17 @@ def test_all_checks_run_fast(registry):
     for check in lint.ALL_CHECKS:
         check(registry)
     assert time.monotonic() - start < 5.0
+
+
+def test_the_host_serving_mint_is_anchored_by_its_own_entry(registry):
+    """auto-2v0f4: tools/network/org_serving_certs (the host's serving
+    certificates, auto-yhsbs.3) called issue_cert with no mutation entry.
+    Its entry, host.org_serving_mint, anchors it: dropped, the lint reports
+    exactly that file again, and nothing else."""
+    broken = copy.deepcopy(registry)
+    del broken["mutations"]["host.org_serving_mint"]
+    errors = lint.certificate_mints_anchored(broken)
+    assert errors == [
+        "tools/network/org_serving_certs.py calls idkit.issue_cert but none of its functions "
+        "is a mutation source symbol or a listed helper in registry.yaml"
+    ], errors

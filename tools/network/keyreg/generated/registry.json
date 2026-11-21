@@ -3646,6 +3646,34 @@
         "symbol": "rewrite_group"
       }
     },
+    "host.org_serving_mint": {
+      "authority": [
+        "host_persona_signing_key"
+      ],
+      "crib": [
+        "\u00a78",
+        "\u00a710"
+      ],
+      "effects": {
+        "mints": [
+          "serving_delegate_key"
+        ],
+        "writes": [
+          "org sync certificate (host_persona_signing_key -> host_serving_signing_key, scope fleet:sync, org = genesis id), as fleet-enrollment.js mintOrgSyncCerts",
+          "tunnel serve certificate (host_persona_signing_key -> a fresh serving delegate, scope tunnel:serve, org = registry org_uuid), as network-signon.mjs _mintServeCredentialPersona (revision 3); no serve:dns-01 sibling, a host publishes no links",
+          "both held in the host service's memory and installed on its org channel; renewed by org_serving_certs.needs_renewal, the dashboard's own rule"
+        ]
+      },
+      "notes": "Helpers: mint_fleet_sync, mint_tunnel_serve. The host's own serving certificates (auto-yhsbs.3, decision note graph://d8214670-eb6 \u00a77.3 item 4): the browser's two organization serving mints, made in Python by tools/network/org_serving_certs over idkit's issue_cert, from the host's organization persona. Recorded 2026-11-21 (auto-2v0f4), after the certificate-mint lint found the module unanchored.",
+      "preconditions": [
+        "The host joined the organization (tools/fleet/hostsvc/join.joined) and holds its host role; no person is present."
+      ],
+      "source": {
+        "file": "tools/fleet/hostsvc/org_serving.py",
+        "kind": "module-op",
+        "symbol": "arm"
+      }
+    },
     "link.mint_channel_key": {
       "authority": [
         "agent_delegate_signing_key"

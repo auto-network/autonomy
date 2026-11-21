@@ -1545,6 +1545,27 @@ mutations:
       three certificates were found absent from this registry
       (keyreg-forensics.md, session auto-0919-212441).
 
+  host.org_serving_mint:
+    source: {kind: module-op, file: tools/fleet/hostsvc/org_serving.py, symbol: arm}
+    authority: [host_persona_signing_key]
+    preconditions:
+      - The host joined the organization (tools/fleet/hostsvc/join.joined) and holds its host role; no person is present.
+    effects:
+      mints: [serving_delegate_key]
+      writes:
+        - org sync certificate (host_persona_signing_key -> host_serving_signing_key, scope fleet:sync, org = genesis id), as fleet-enrollment.js mintOrgSyncCerts
+        - tunnel serve certificate (host_persona_signing_key -> a fresh serving delegate, scope tunnel:serve, org = registry org_uuid), as network-signon.mjs _mintServeCredentialPersona (revision 3); no serve:dns-01 sibling, a host publishes no links
+        - both held in the host service's memory and installed on its org channel; renewed by org_serving_certs.needs_renewal, the dashboard's own rule
+    crib: ["§8", "§10"]
+    notes: >-
+      Helpers: mint_fleet_sync, mint_tunnel_serve.
+      The host's own serving certificates (auto-yhsbs.3, decision note
+      graph://d8214670-eb6 §7.3 item 4): the browser's two organization
+      serving mints, made in Python by tools/network/org_serving_certs over
+      idkit's issue_cert, from the host's organization persona. Recorded
+      2026-11-21 (auto-2v0f4), after the certificate-mint lint found the
+      module unanchored.
+
   ceremony.organization_storage_delegate:
     source: {kind: ceremony, file: tools/dashboard/static/js/ceremony/org-storage-delegate.js, symbol: prepareStorageDelegate}
     authority: [persona_signing_key]

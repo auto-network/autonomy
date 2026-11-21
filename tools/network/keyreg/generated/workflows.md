@@ -55,6 +55,7 @@ See the [reading guide](../GUIDE.md) and [key register](key-register.md).
 - [group.delete_row](#workflow-group-delete_row)
 - [group.remove](#workflow-group-remove)
 - [group.rewrite](#workflow-group-rewrite)
+- [host.org_serving_mint](#workflow-host-org_serving_mint)
 - [link.mint_channel_key](#workflow-link-mint_channel_key)
 - [module.org_reachability_publish](#workflow-module-org_reachability_publish)
 - [passkey.enroll](#workflow-passkey-enroll)
@@ -1198,6 +1199,33 @@ A contraction of the group's storage domain: the group's loss heads are the orga
 **Crib:** §3, §7
 
 Operator rulings 2026-11-03 and 2026-11-05 (OQ3 = (b)): a removal from a private group, or from the organization, revokes the authority to delete, not the old ciphertext; for the organization case because a tombstone signed with the old lock is valid from any source, so a remaining member could relay it. Run unattended by the remover's dashboard after the group.remove event, or after the ledger revoke for each private group the revoker is a manager or member of (no root: it needs only the epoch keys the dashboard holds), and again by any manager's or member's dashboard at refresh while a stale row remains, which covers a group the revoker is not in, an interrupted rewrite and a late old-epoch row. Nothing is re-signed; the chain is unchanged. Secured values are not re-encrypted; the removal's unlock mints the survivors' class generation (vault.cycle_secured_layer). Decision graph://cf0d6b23-7ee.
+
+<a id="workflow-host-org_serving_mint"></a>
+## host.org_serving_mint
+
+**Status:** built
+
+**Authority:** host_persona_signing_key
+
+**Preconditions**
+
+- The host joined the organization (tools/fleet/hostsvc/join.joined) and holds its host role; no person is present.
+
+**Mints**
+
+- serving_delegate_key
+
+**Writes**
+
+- org sync certificate (host_persona_signing_key -> host_serving_signing_key, scope fleet:sync, org = genesis id), as fleet-enrollment.js mintOrgSyncCerts
+- tunnel serve certificate (host_persona_signing_key -> a fresh serving delegate, scope tunnel:serve, org = registry org_uuid), as network-signon.mjs _mintServeCredentialPersona (revision 3); no serve:dns-01 sibling, a host publishes no links
+- both held in the host service's memory and installed on its org channel; renewed by org_serving_certs.needs_renewal, the dashboard's own rule
+
+**Source:** `tools/fleet/hostsvc/org_serving.py:arm` (module-op)
+
+**Crib:** §8, §10
+
+Helpers: mint_fleet_sync, mint_tunnel_serve. The host's own serving certificates (auto-yhsbs.3, decision note graph://d8214670-eb6 §7.3 item 4): the browser's two organization serving mints, made in Python by tools/network/org_serving_certs over idkit's issue_cert, from the host's organization persona. Recorded 2026-11-21 (auto-2v0f4), after the certificate-mint lint found the module unanchored.
 
 <a id="workflow-link-mint_channel_key"></a>
 ## link.mint_channel_key
