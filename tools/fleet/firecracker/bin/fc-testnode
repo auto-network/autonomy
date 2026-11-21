@@ -323,9 +323,12 @@ peer_layout_ok() {
 
 peer_probe_all() {
   local dir=$1 flag=${2:-} n; mkdir -p "$dir"
+  # In parallel: each blocked target waits out its 4 s timeout, so twenty
+  # nodes probed one after another take most of an hour.
   for n in $(running_nodes); do
-    cmd_probe $flag "$n" >"$dir/t$n.txt" 2>&1 || true
+    ( cmd_probe $flag "$n" >"$dir/t$n.txt" 2>&1 || true ) &
   done
+  wait
   iptables-save >"$dir/iptables-save.txt"; iptables-save -t raw >"$dir/iptables-save-raw.txt"
   echo "probes: $dir ($(cat "$dir"/t*.txt 2>/dev/null | grep -c '^PASS ') pass, $(cat "$dir"/t*.txt 2>/dev/null | grep -c '^FAIL ') fail)"
 }
