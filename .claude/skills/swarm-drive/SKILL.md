@@ -155,6 +155,8 @@ verbatim refusal text and the `functional_check.sh` pipeline path.
 
 49. A UI is specified before it is mocked: every state the screen can be in, and for every control on every state, what it triggers, what changes, what the operator sees next, what failure looks like, and how a two-step control is cancelled. The profile mock reached the operator with a Forget → "Confirm forget" that had no Cancel and no stated semantics; "one line per element" requirements are not a specification (2026-11-21 19:57). The operator reads the specification, not the mock, to judge whether the UI is thought through; a mock state exists for each row of it.
 
+50. A relayed fact is answered in the context the operator asked about, in plain words. Asked what a status line in the signed-in profile sheet can show, the coordinator forwarded a builder's full table including locked and not-signed-in states that can never appear there, and wrapped a one-sentence fact ("the button is a sign-on; the error clears at the following one") in jargon (2026-11-21 20:00). Before forwarding, strip what cannot occur in the asked context and rewrite in the operator's words; an answer that shows no understanding of its own context ends the session that produced it.
+
 ## Proof this works
 
 First live run, both beads cross-model validated (Opus built → Codex validated):
