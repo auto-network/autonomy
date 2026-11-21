@@ -35,7 +35,7 @@ from pathlib import Path
 from typing import Optional
 
 from fastapi import FastAPI, HTTPException, Query, Request, Response, WebSocket
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 
 from tools.network.idkit import (
     ChainVerifyError,
@@ -64,9 +64,12 @@ from .relay import (
     tunnel_endpoint,
     viewer_endpoint,
 )
+from tools.network.clock import REGISTRY_REBIND_WINDOW_S
+
 from .signing import (
     ENVELOPE_VERSION,
     MAX_CLOCK_SKEW,
+    rebind_root_cosig_input,
     recovery_succession_input,
     request_signing_input,
 )
@@ -524,7 +527,47 @@ def _verify_signer_chain(
     return AuthContext(result.leaf_pub, result.subject_kind, result.subject_id, cert)
 
 
+def _apply_rebind(store: RegistryStore, binding: OrgBinding, new_root_pub: str,
+                  new_policy: str, new_recovery_pub: Optional[str], t: int) -> dict:
+    """Move the binding to *new_root_pub* (and the policy, when it changes).
+    Any pending rebind is dropped: it was declared against the old root."""
+    store.rebind_org(binding.org_uuid, binding.root_pub, new_root_pub, now=t)
+    if new_policy != binding.recovery_policy or new_recovery_pub != binding.recovery_pub:
+        # Shared monotonic counter across policy-update and rebind (F1):
+        # bump the epoch so a concurrent policy envelope's CAS fails.
+        store.update_recovery_policy(
+            binding.org_uuid, new_policy, new_recovery_pub,
+            expected_epoch=binding.policy_epoch,
+            new_epoch=binding.policy_epoch + 1,
+        )
+    store.delete_pending_rebind(binding.org_uuid)
+    rebound = store.get_org(binding.org_uuid)
+    if rebound is None:
+        raise HTTPException(status_code=503, detail="rebound binding is unavailable")
+    result = _binding_response(rebound)
+    result["previous_root_pub"] = binding.root_pub
+    return result
+
+
+def _settle_pending_rebind(store: RegistryStore, org_uuid: str, t: int) -> None:
+    """Complete a pending rebind whose window has passed, or drop one that a
+    later root or epoch change made stale. Lazy: every read of the
+    organization's binding runs it (auto-4zwwg, REGISTRY-AFTER-WINDOW)."""
+    pending = store.get_pending_rebind(org_uuid)
+    if pending is None:
+        return
+    binding = store.get_org(org_uuid)
+    if binding is None or binding.root_pub != pending["old_root_pub"] \
+            or binding.policy_epoch != pending["policy_epoch"]:
+        store.delete_pending_rebind(org_uuid)
+        return
+    if t >= pending["completes_at"]:
+        _apply_rebind(store, binding, pending["new_root_pub"],
+                      pending["recovery_policy"], pending["recovery_pub"], t)
+
+
 def _require_binding(store: RegistryStore, org_uuid: str, now: int) -> OrgBinding:
+    _settle_pending_rebind(store, org_uuid, now)
     binding = store.get_org(org_uuid)
     if binding is None:
         raise HTTPException(status_code=404, detail="unknown org binding")
@@ -858,7 +901,8 @@ def create_app(
         payload = envelope["payload"]
         _require_fields(
             payload,
-            allowed=frozenset({"new_root_pub", "recovery_policy", "recovery_pub"}),
+            allowed=frozenset({"new_root_pub", "recovery_policy", "recovery_pub",
+                               "root_cosig"}),
             required=frozenset({"new_root_pub"}),
             what="rebind payload",
         )
@@ -888,21 +932,64 @@ def create_app(
             raise _forbidden("rebind must be signed by the declared recovery key")
         _verify_envelope_signature(envelope, "POST", str(request.url.path), t)
 
-        store.rebind_org(org_uuid, binding.root_pub, new_root_pub, now=t)
-        if new_policy != binding.recovery_policy or new_recovery_pub != binding.recovery_pub:
-            # Shared monotonic counter across policy-update and rebind (F1):
-            # bump the epoch so a concurrent policy envelope's CAS fails.
-            store.update_recovery_policy(
-                org_uuid, new_policy, new_recovery_pub,
-                expected_epoch=binding.policy_epoch,
-                new_epoch=binding.policy_epoch + 1,
-            )
-        rebound = store.get_org(org_uuid)
-        if rebound is None:
-            raise HTTPException(status_code=503, detail="rebound binding is unavailable")
-        result = _binding_response(rebound)
-        result["previous_root_pub"] = binding.root_pub
-        return result
+        # Completeness (graph://ddd75894-67c, auto-4zwwg): the declared factors
+        # are the root AND the recovery key. With the current root's
+        # co-signature over this exact transition the set is complete and the
+        # rebind applies now. With the recovery key alone it is a declaration:
+        # announced (GET .../rebind), cancellable by the current root, and
+        # completed by this registry after the window.
+        cosig = payload.get("root_cosig")
+        if cosig is not None:
+            try:
+                verify_signature(binding.root_pub, cosig, rebind_root_cosig_input(
+                    org_uuid, binding.root_pub, new_root_pub, new_policy,
+                    new_recovery_pub, binding.policy_epoch))
+            except MalformedError as exc:
+                raise _bad_request(f"root_cosig: {exc}")
+            except IdkitError:
+                raise _forbidden(
+                    "root_cosig does not verify against the current root over "
+                    "this rebind at the current policy epoch")
+            return _apply_rebind(store, binding, new_root_pub, new_policy,
+                                 new_recovery_pub, t)
+        pending = {
+            "org_uuid": org_uuid,
+            "old_root_pub": binding.root_pub,
+            "new_root_pub": new_root_pub,
+            "recovery_policy": new_policy,
+            "recovery_pub": new_recovery_pub,
+            "policy_epoch": binding.policy_epoch,
+            "declared_at": t,
+            "completes_at": t + REGISTRY_REBIND_WINDOW_S,
+        }
+        if not store.put_pending_rebind(pending):
+            raise HTTPException(status_code=409, detail=(
+                "a rebind is already pending for this organization"))
+        return JSONResponse({"pending": pending}, status_code=202)
+
+    @app.get("/v1/orgs/{org_uuid}/rebind")
+    async def get_pending_rebind(org_uuid: str):
+        """The organization's pending rebind, for anyone to read: the
+        announcement the contract requires. A due one is settled first."""
+        t = now()
+        if store.get_org(org_uuid) is None:
+            raise HTTPException(status_code=404, detail="unknown org binding")
+        _settle_pending_rebind(store, org_uuid, t)
+        return {"pending": store.get_pending_rebind(org_uuid)}
+
+    @app.post("/v1/orgs/{org_uuid}/rebind/cancel")
+    async def cancel_pending_rebind(org_uuid: str, request: Request):
+        """The current root's veto: a live root proves the rebind's premise
+        false. Root-direct only."""
+        t = now()
+        binding = _require_binding(store, org_uuid, t)
+        envelope = _parse_envelope(await _read_json(request))
+        _require_fields(envelope["payload"], allowed=frozenset(), required=frozenset(),
+                        what="rebind cancel payload")
+        if envelope.get("cert") is not None or envelope["signer"] != binding.root_pub:
+            raise _forbidden("only the current root, signing directly, cancels a rebind")
+        _verify_envelope_signature(envelope, "POST", str(request.url.path), t)
+        return {"cancelled": store.delete_pending_rebind(org_uuid)}
 
     # -- recovery-policy update (sovereign, root-signed) ----------------------
 

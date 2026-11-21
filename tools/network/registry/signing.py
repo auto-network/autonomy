@@ -43,6 +43,13 @@ ENVELOPE_VERSION = 1
 #: can never be substituted for a succession authorization and vice versa.
 RECOVERY_SUCCESSION_DOMAIN = b"autonomy.network.registry.recovery-succession.v1\n"
 
+#: Domain for the CURRENT root's co-signature on a rebind (auto-4zwwg). With
+#: it, a rebind is signed by every declared factor (old root and recovery
+#: key), so it may apply at once; without it, the registry only records a
+#: pending rebind and completes it after the window (graph://ddd75894-67c).
+#: Distinct from REQUEST_DOMAIN so neither signature can stand in for the other.
+REBIND_ROOT_COSIG_DOMAIN = b"autonomy.network.registry.rebind-root-cosig.v1\n"
+
 #: Maximum tolerated |server now - envelope ts|, seconds. Owned by
 #: tools.network.clock (a freshness gate); re-exported here for the
 #: registry-side call sites that always read it from this module.
@@ -141,3 +148,41 @@ def sign_request(
     if cert is not None:
         envelope["cert"] = cert.to_json().decode("ascii")
     return envelope
+
+
+def rebind_root_cosig_input(
+    org_uuid: str,
+    old_root_pub: str,
+    new_root_pub: str,
+    recovery_policy: str,
+    recovery_pub: Optional[str],
+    policy_epoch: int,
+) -> bytes:
+    """The exact bytes the CURRENT root co-signs to make a rebind complete:
+    this organization, from this root to that one, the policy after it, at
+    this epoch (single-use: any epoch bump makes it stale)."""
+    return REBIND_ROOT_COSIG_DOMAIN + canonical_json(
+        {
+            "org_uuid": org_uuid,
+            "old_root_pub": old_root_pub,
+            "new_root_pub": new_root_pub,
+            "recovery_policy": recovery_policy,
+            "recovery_pub": recovery_pub,
+            "policy_epoch": policy_epoch,
+        }
+    )
+
+
+def sign_rebind_root_cosig(
+    root_key: KeyPair,
+    org_uuid: str,
+    new_root_pub: str,
+    recovery_policy: str,
+    recovery_pub: Optional[str],
+    policy_epoch: int,
+) -> str:
+    """Client-side counterpart: the current root co-signs its own
+    replacement. Its public key is the ``old_root_pub`` the server checks."""
+    return root_key.sign_hex(rebind_root_cosig_input(
+        org_uuid, root_key.public_hex, new_root_pub, recovery_policy,
+        recovery_pub, policy_epoch))

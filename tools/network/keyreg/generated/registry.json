@@ -3909,7 +3909,7 @@
       },
       "notes": "A local verification has no relying party (crib section 0: the owner rewriting their own store is a feature); the load-bearing checks are the registry rebind gate (tools/network/registry/app.py, which resolves the pinned recovery key server-side) and the fleet's root-signed RosterEntry acceptance (tools/network/fleet_roster.py).",
       "preconditions": [
-        "Three signatures \u2014 old root, enrolled recovery key, and new root. The succession convinces its relying parties, not the local machine - the fleet accepts a successor only against root-signed RosterEntry material, and the auto.network registry rebinds only for a request signed by the recovery key it pinned at enrollment."
+        "Three signatures \u2014 old root, enrolled recovery key, and new root. The succession convinces its relying parties, not the local machine - the fleet accepts a successor only against root-signed RosterEntry material, and the auto.network registry rebinds only for a request signed by the recovery key it pinned at enrollment, at once when the current root co-signs the exact transition, otherwise as a pending rebind it announces and completes after a 7-day window unless the current root cancels it (auto-4zwwg)."
       ],
       "proofs": [
         {

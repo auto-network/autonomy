@@ -125,6 +125,14 @@ MAX_ATTESTATION_FUTURE_TS = MAX_CLOCK_SKEW
 #: once; this is the backstop for every path that does not.
 AUTHORIZE_CACHE_TTL_S = 1.0
 
+#: How long the registry waits before completing a rebind signed by the
+#: recovery key alone, seconds (auto-4zwwg). A permanent authority transition
+#: authorized by only one of its two declared factors must be announced and
+#: vetoable by the other for this long (graph://ddd75894-67c, the contract's
+#: default window W; graph://714ffa62-e20: 7 days). Adversarial: it is the time
+#: a live root has to notice and cancel a rebind it did not sign.
+REGISTRY_REBIND_WINDOW_S = 7 * 24 * 3600
+
 # -- Deferred-eligibility gates -----------------------------------------------
 
 #: The settings resolution plausibility window, seconds. ONE-SIDED, applied at

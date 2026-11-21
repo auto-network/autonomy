@@ -249,3 +249,20 @@ def bound_org_none(client, clock):
     response = register(client, clock, org_root, org_uuid=ORG_NONE, policy="none")
     assert response.status_code == 201, response.json()
     return org_root
+
+
+def rebind_cosigned(client, clock, recovery, root, payload, org=ORG, expect=None):
+    """A complete-set rebind (auto-4zwwg): signed by the recovery key and
+    co-signed by the current root over the exact transition, so it applies at
+    once. The co-signature binds the binding's current policy_epoch."""
+    from tools.network.registry.signing import sign_rebind_root_cosig
+
+    binding = client.app.state.store.get_org(org)
+    policy = payload.get("recovery_policy", binding.recovery_policy)
+    recovery_pub = (payload.get("recovery_pub") if "recovery_policy" in payload
+                    else binding.recovery_pub)
+    cosig = sign_rebind_root_cosig(
+        root, org, payload["new_root_pub"], policy, recovery_pub,
+        binding.policy_epoch)
+    return signed(client, "POST", f"/v1/orgs/{org}/rebind", recovery,
+                  {**payload, "root_cosig": cosig}, clock, expect=expect)

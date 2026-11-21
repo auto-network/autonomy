@@ -83,6 +83,19 @@ CREATE TABLE IF NOT EXISTS rebinds (
     rebound_at   INTEGER NOT NULL
 );
 
+-- A rebind signed by the recovery key alone, waiting out its window
+-- (auto-4zwwg). One per organization; void once the root or the epoch moves.
+CREATE TABLE IF NOT EXISTS pending_rebinds (
+    org_uuid        TEXT PRIMARY KEY,
+    old_root_pub    TEXT NOT NULL,
+    new_root_pub    TEXT NOT NULL,
+    recovery_policy TEXT NOT NULL,
+    recovery_pub    TEXT,
+    policy_epoch    INTEGER NOT NULL,
+    declared_at     INTEGER NOT NULL,
+    completes_at    INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS links (
     token        TEXT PRIMARY KEY,
     org_uuid     TEXT NOT NULL,
@@ -843,6 +856,33 @@ class RegistryStore:
             now=now, expires_at=expires_at, endpoint_hints=endpoint_hints,
         )
         return "claimed"
+
+    @_locked
+    def put_pending_rebind(self, record: dict) -> bool:
+        """Record a pending rebind; False when one is already pending."""
+        cur = self._conn.execute(
+            "INSERT OR IGNORE INTO pending_rebinds (org_uuid, old_root_pub,"
+            " new_root_pub, recovery_policy, recovery_pub, policy_epoch,"
+            " declared_at, completes_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (record["org_uuid"], record["old_root_pub"], record["new_root_pub"],
+             record["recovery_policy"], record["recovery_pub"],
+             record["policy_epoch"], record["declared_at"], record["completes_at"]),
+        )
+        self._conn.commit()
+        return cur.rowcount > 0
+
+    @_locked
+    def get_pending_rebind(self, org_uuid: str) -> Optional[dict]:
+        row = self._conn.execute(
+            "SELECT * FROM pending_rebinds WHERE org_uuid = ?", (org_uuid,)).fetchone()
+        return dict(row) if row is not None else None
+
+    @_locked
+    def delete_pending_rebind(self, org_uuid: str) -> bool:
+        cur = self._conn.execute(
+            "DELETE FROM pending_rebinds WHERE org_uuid = ?", (org_uuid,))
+        self._conn.commit()
+        return cur.rowcount > 0
 
     @_locked
     def rebind_history(self, org_uuid: str) -> list:

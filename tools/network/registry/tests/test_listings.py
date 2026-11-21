@@ -28,7 +28,7 @@ from tools.network.registry.listings import (
     sign_listing,
 )
 
-from .conftest import DAY, NOW, ORG, register, signed
+from .conftest import DAY, NOW, ORG, rebind_cosigned, register, signed
 
 ORG_B = "22222222-2222-4222-8222-222222222222"
 BUNDLE = "ab" * 32
@@ -255,8 +255,8 @@ def test_update_from_different_org_key_is_refused(client, clock, root, bound_org
 def test_rebind_continues_the_chain(client, clock, root, recovery, bound_org):
     v1 = publish(client, clock, root, make_claim(root), expect=201).json()
     new_root = KeyPair.generate()
-    signed(client, "POST", f"/v1/orgs/{ORG}/rebind", recovery,
-           {"new_root_pub": new_root.public_hex}, clock, expect=200)
+    rebind_cosigned(client, clock, recovery, root,
+                    {"new_root_pub": new_root.public_hex}, expect=200)
     # The recovery rebind is the pre-declared continuity path: the new
     # root extends the chain the old root started.
     v2 = make_claim(new_root, version="1.1.0", prev=v1["listing_id"], ts=NOW + 60)

@@ -1371,7 +1371,7 @@ Without the marker the re-key achieves nothing (the F-001 defect); the calibrati
 
 **Preconditions**
 
-- Three signatures — old root, enrolled recovery key, and new root. The succession convinces its relying parties, not the local machine - the fleet accepts a successor only against root-signed RosterEntry material, and the auto.network registry rebinds only for a request signed by the recovery key it pinned at enrollment.
+- Three signatures — old root, enrolled recovery key, and new root. The succession convinces its relying parties, not the local machine - the fleet accepts a successor only against root-signed RosterEntry material, and the auto.network registry rebinds only for a request signed by the recovery key it pinned at enrollment, at once when the current root co-signs the exact transition, otherwise as a pending rebind it announces and completes after a 7-day window unless the current root cancels it (auto-4zwwg).
 
 **Mints**
 

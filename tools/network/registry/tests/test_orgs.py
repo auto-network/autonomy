@@ -8,7 +8,7 @@ from tools.network.idkit import KeyPair, Subject, issue_cert
 from tools.network.registry.signing import sign_recovery_succession, sign_request
 from tools.network.registry.store import RegistryStore
 
-from .conftest import DAY, HOUR, NOW, ORG, ORG_NONE, SESSION_SCOPE, register, signed
+from .conftest import DAY, HOUR, NOW, ORG, ORG_NONE, SESSION_SCOPE, rebind_cosigned, register, signed
 
 
 # -- §4.1 register ------------------------------------------------------------
@@ -182,11 +182,12 @@ class TestRebindI3:
             assert response.status_code == 403
 
     def test_recovery_key_signed_rebind_accepted(self, client, clock, root, recovery, bound_org):
+        # Applied at once only as the complete set (auto-4zwwg): the recovery
+        # key signs and the current root co-signs. Recovery-only rebinds are
+        # windowed (test_rebind_window.py).
         new_root = KeyPair.generate()
-        response = signed(
-            client, "POST", f"/v1/orgs/{ORG}/rebind", recovery,
-            {"new_root_pub": new_root.public_hex}, clock,
-        )
+        response = rebind_cosigned(client, clock, recovery, root,
+                                   {"new_root_pub": new_root.public_hex})
         assert response.status_code == 200
         body = response.json()
         assert body["root_pub"] == new_root.public_hex
@@ -232,28 +233,24 @@ class TestRebindI3:
 
     def test_rebind_can_rotate_recovery_key(self, client, clock, root, recovery, bound_org):
         new_root, new_recovery = KeyPair.generate(), KeyPair.generate()
-        response = signed(
-            client, "POST", f"/v1/orgs/{ORG}/rebind", recovery,
-            {"new_root_pub": new_root.public_hex,
-             "recovery_policy": "recovery-key",
-             "recovery_pub": new_recovery.public_hex}, clock,
-        )
+        response = rebind_cosigned(client, clock, recovery, root,
+                                   {"new_root_pub": new_root.public_hex,
+                                    "recovery_policy": "recovery-key",
+                                    "recovery_pub": new_recovery.public_hex})
         assert response.status_code == 200
         # Old recovery key is dead; the new one can rebind again.
         assert signed(client, "POST", f"/v1/orgs/{ORG}/rebind", recovery,
                       {"new_root_pub": KeyPair.generate().public_hex}, clock
                       ).status_code == 403
-        assert signed(client, "POST", f"/v1/orgs/{ORG}/rebind", new_recovery,
-                      {"new_root_pub": KeyPair.generate().public_hex}, clock
-                      ).status_code == 200
+        assert rebind_cosigned(client, clock, new_recovery, new_root,
+                               {"new_root_pub": KeyPair.generate().public_hex}
+                               ).status_code == 200
 
     def test_rebind_can_burn_recovery_path(self, client, clock, root, recovery, bound_org):
         """Rebinding down to policy=none closes the door permanently (I3)."""
         new_root = KeyPair.generate()
-        response = signed(
-            client, "POST", f"/v1/orgs/{ORG}/rebind", recovery,
-            {"new_root_pub": new_root.public_hex, "recovery_policy": "none"}, clock,
-        )
+        response = rebind_cosigned(client, clock, recovery, root,
+                                   {"new_root_pub": new_root.public_hex, "recovery_policy": "none"})
         assert response.status_code == 200
         assert signed(client, "POST", f"/v1/orgs/{ORG}/rebind", recovery,
                       {"new_root_pub": KeyPair.generate().public_hex}, clock
@@ -287,10 +284,12 @@ class TestPolicyUpdate:
         assert r.status_code == 200, r.json()
         assert r.json()["recovery_policy"] == "recovery-key"
         assert r.json()["policy_epoch"] == 1
-        # ...and rebind (recovery-key path) is now available — 'none' was reversed.
+        # ...and rebind (recovery-key path) is now available — 'none' was
+        # reversed. Signed by the recovery key alone it is accepted as a
+        # pending, windowed rebind (auto-4zwwg).
         assert signed(client, "POST", f"/v1/orgs/{ORG}/rebind", recovery,
                       {"new_root_pub": KeyPair.generate().public_hex}, clock
-                      ).status_code == 200
+                      ).status_code == 202
 
     def test_root_removes_recovery_with_outgoing_cosignature(self, client, clock, root, recovery):
         # Removal is a subset-authorized transition, not sovereign: it takes
@@ -379,6 +378,8 @@ class TestRecoverySuccessionGate:
                       clock, expect=expect)
 
     def _rebind(self, client, clock, key):
+        # Recovery-key-only: an honoured key's rebind is accepted as pending
+        # (202, auto-4zwwg); a dishonoured key's is refused (403).
         return signed(client, "POST", f"/v1/orgs/{ORG}/rebind", key,
                       {"new_root_pub": KeyPair.generate().public_hex}, clock)
 
@@ -391,7 +392,7 @@ class TestRecoverySuccessionGate:
         # The swap did NOT take: the ORIGINAL recovery key still owns rebind,
         # the accomplice does not.
         assert self._rebind(client, clock, new_recovery).status_code == 403
-        assert self._rebind(client, clock, recovery).status_code == 200
+        assert self._rebind(client, clock, recovery).status_code == 202
 
     def test_succession_with_outgoing_cosignature_lands(self, client, clock, root, recovery, bound_org):
         new_recovery = KeyPair.generate()
@@ -403,12 +404,12 @@ class TestRecoverySuccessionGate:
         assert r.json()["recovery_pub"] == new_recovery.public_hex
         # Authority moved: the NEW key rebinds, the OLD key no longer can.
         assert self._rebind(client, clock, recovery).status_code == 403
-        assert self._rebind(client, clock, new_recovery).status_code == 200
+        assert self._rebind(client, clock, new_recovery).status_code == 202
 
     def test_removal_without_cosignature_refused(self, client, clock, root, recovery, bound_org):
         self._policy(client, clock, root, 1, "none", expect=403)
         # Recovery still stands: the rebind path was not silently stripped.
-        assert self._rebind(client, clock, recovery).status_code == 200
+        assert self._rebind(client, clock, recovery).status_code == 202
 
     def test_cosignature_by_wrong_key_refused(self, client, clock, root, recovery, bound_org):
         # A co-signature by the ROOT (the self-defeat the whole gate exists to
