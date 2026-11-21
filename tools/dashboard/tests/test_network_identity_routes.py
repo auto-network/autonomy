@@ -983,6 +983,53 @@ def test_provision_serve_cert_personal_scope(env, root, tmp_path, monkeypatch):
         "personal serve-cert row not written"
 
 
+def test_a_reclaim_the_registry_refuses_with_409_is_not_success(env, root, monkeypatch):
+    """auto-hic4t: the 409-is-idempotent compatibility (a registry without
+    same-root idempotency) also covered a RECLAIM. When our own binding has
+    expired, a 409 means another root now holds the organization: it was
+    reported as success, nothing was shown, and the organization stayed down.
+    It is a refusal now; a live binding's 409 is still idempotent."""
+    monkeypatch.delenv("GRAPH_ORG", raising=False)
+    _store_personal_identity(root)
+
+    class _Conflict:
+        status_code = 409
+        text = "conflict"
+
+        def json(self):
+            return {"detail": "org UUID is already bound"}
+
+    class _Client:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def post(self, *a, **k):
+            return _Conflict()
+
+    monkeypatch.setattr(network_routes, "_registry_client", lambda url: _Client())
+    outcomes = {}
+    for name, offset in (("expired", -86400), ("live", 30 * 86400)):
+        settings_ops.upsert_by_key(
+            NETWORK_BINDING_SET_ID, NETWORK_BINDING_REVISION_2, "registry.test",
+            {"org_uuid": PERSONAL_ORG_UUID, "root_pub": root.public_hex,
+             "registry_url": REGISTRY_URL, "recovery_policy": {"mode": "none"},
+             "binding_generation": "aa" * 32,
+             "binding_expires_at": time.strftime(
+                 "%Y-%m-%dT%H:%M:%SZ", time.gmtime(int(time.time()) + offset))},
+            org="personal",
+        )
+        outcomes[name] = env.post("/api/network/register", json={"envelope": _registration_envelope(
+            root, org_uuid=PERSONAL_ORG_UUID)})
+    assert outcomes["expired"].status_code == 502, outcomes["expired"].text
+    assert outcomes["expired"].json()["ok"] is False
+    assert "another key now holds this organization" in outcomes["expired"].json()["error"]
+    assert outcomes["live"].status_code == 200, outcomes["live"].text
+    assert outcomes["live"].json().get("already_registered") is True
+
+
 def test_register_treats_registry_409_as_idempotent_when_binding_matches(
     env, root, monkeypatch
 ):

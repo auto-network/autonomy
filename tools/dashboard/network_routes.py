@@ -2140,6 +2140,14 @@ def _genesis_root_pub(org: str) -> str | None:
         return store.ledger.get(genesis_id).payload.get("root_pub")
 
 
+def _binding_expired(payload: dict) -> bool:
+    """Whether a local binding row's ``binding_expires_at`` has passed."""
+    from datetime import datetime, timezone
+
+    expires = datetime.fromisoformat(payload["binding_expires_at"].replace("Z", "+00:00"))
+    return expires <= datetime.now(timezone.utc)
+
+
 async def post_register(request: Request) -> JSONResponse:
     """Forward the C1 registration envelope to the registry (§4.1).
 
@@ -2280,6 +2288,13 @@ async def post_register(request: Request) -> JSONResponse:
         # depending on the production registry being redeployed, and it is the
         # reason registration must be safe to repeat: the personal org derives a
         # deterministic org_uuid, so every unlock re-attempts it.
+        #
+        # Not for a RECLAIM (auto-hic4t): when our own binding has expired, the
+        # registry may hold a live binding only for a different root (an
+        # expired one is replaced by the same root, and a different root on
+        # an expired UUID is refused as the same conflict), so the 409 says
+        # another key now holds the organization. Calling it success left the
+        # organization down with nothing shown.
         if (
             existing_binding is not None
             and existing_binding.payload.get("org_uuid") == payload["org_uuid"]
@@ -2288,6 +2303,7 @@ async def post_register(request: Request) -> JSONResponse:
             and _BINDING_GENERATION_RE.fullmatch(
                 existing_binding.payload["binding_generation"]
             ) is not None
+            and not _binding_expired(existing_binding.payload)
         ):
             return JSONResponse({
                 "ok": True,
@@ -2296,6 +2312,11 @@ async def post_register(request: Request) -> JSONResponse:
                 "outcome": "already_bound_self",
                 "already_registered": True,
             })
+        if existing_binding is not None and _binding_expired(existing_binding.payload):
+            return JSONResponse({"ok": False, "error": (
+                "registry refused the reclaim (409): another key now holds this "
+                "organization on the registry"
+            )}, status_code=502)
     if resp.status_code != 201:
         try:
             detail = resp.json().get("detail", resp.text)
