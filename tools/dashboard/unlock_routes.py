@@ -1319,6 +1319,29 @@ def _accept_organization_delegates(items: list) -> dict:
     return results
 
 
+class _HandoffRefused(ValueError):
+    """A refusal raised by the handoff itself: its text is a fixed sentence
+    naming the check, never request data (auto-ehpfo)."""
+
+
+def _refusal_cause(exc: BaseException) -> str:
+    """What refused an organization encryption handoff, safe to show.
+
+    The handoff's own refusals name their check. Anything raised further in
+    (key parsing, fold verification, recovery) is named by its class and the
+    frame that raised it, and NEVER by its message, which may carry private
+    input. organization-encryption-refused alone, as before, left nobody
+    able to tell which of about ten sites fired (auto-ehpfo)."""
+    if isinstance(exc, _HandoffRefused):
+        return str(exc)
+    import traceback
+
+    frames = traceback.extract_tb(exc.__traceback__)
+    where = (f" at {Path(frames[-1].filename).name}:{frames[-1].lineno} in {frames[-1].name}"
+             if frames else "")
+    return f"{type(exc).__name__}{where}"
+
+
 def _accept_organization_kem_keys(items: list) -> dict:
     """Accept each organization encryption handoff; runs in a worker thread."""
     results = {}
@@ -1328,10 +1351,11 @@ def _accept_organization_kem_keys(items: list) -> dict:
         try:
             recovered = _accept_organization_kem_key(item)
             results[label] = {"ok": True, "recovered": recovered}
-        except Exception:
+        except Exception as exc:
             # Never echo request data or exception text containing private input.
-            logger.warning("organization encryption handoff refused for %s", label)
-            results[label] = {"ok": False, "error": "organization-encryption-refused"}
+            cause = _refusal_cause(exc)
+            logger.warning("organization encryption handoff refused for %s: %s", label, cause)
+            results[label] = {"ok": False, "error": f"organization-encryption-refused: {cause}"}
     return results
 
 
@@ -1344,10 +1368,10 @@ def _accept_organization_kem_key(item: dict) -> int:
 
     org = item["organization"]
     if not isinstance(org, str) or not org:
-        raise ValueError("organization required")
+        raise _HandoffRefused("organization required")
     context = organization_encryption_recovery(org)
     if item["genesis_id"] != context["genesis_id"]:
-        raise ValueError("organization genesis mismatch")
+        raise _HandoffRefused("organization genesis mismatch")
     publication = item.get("kem_credential")
     if publication is not None:
         from tools.network.ledger import LedgerStore, org_ledger_db_path
@@ -1357,21 +1381,21 @@ def _accept_organization_kem_key(item: dict) -> int:
             frontier = ledger.fold(now=int(time.time() * 1000))
             proposed = verify_against_fold(publication, frontier)
             if proposed.kem_key_id != item["kem_key_id"]:
-                raise ValueError("organization credential key id mismatch")
+                raise _HandoffRefused("organization credential key id mismatch")
             if not proposed.authority_heads or not set(proposed.authority_heads).issubset(ledger.ledger.all_ids()):
-                raise ValueError("organization credential cites unknown authority")
+                raise _HandoffRefused("organization credential cites unknown authority")
             _validate_audited_delegate_pair(item["persona_kem_private_key"], proposed.kem_public_key)
             with KeyControlStore(vault_db_path_for(org)) as key_control:
                 current = current_recovery_credentials(frontier, key_control, ledger.ledger.ancestry)
                 if any(c.persona == proposed.persona and c.kem_key_id != proposed.kem_key_id
                        for c in current):
-                    raise ValueError("initial setup cannot replace an organization credential")
+                    raise _HandoffRefused("initial setup cannot replace an organization credential")
                 key_control.accept_credential(proposed)
         context = organization_encryption_recovery(org)
     credential = next((c for c in context["credentials"]
                        if c["kem_key_id"] == item["kem_key_id"]), None)
     if credential is None:
-        raise ValueError("no current organization credential")
+        raise _HandoffRefused("no current organization credential")
     private, _ = _validate_audited_delegate_pair(
         item["persona_kem_private_key"], credential["kem_public_key"])
     # Same process-lifetime custody as the personal KEM, not a vaulted Setting.
@@ -1379,7 +1403,7 @@ def _accept_organization_kem_key(item: dict) -> int:
     held.setdefault(context["genesis_id"], {})[credential["kem_key_id"]] = private
     ledger = _fold_for(org)
     if ledger is None:
-        raise ValueError("organization ledger is not founded")
+        raise _HandoffRefused("organization ledger is not founded")
     with KeyControlStore(vault_db_path_for(org)) as key_control:
         recovered = recover_organization_generations(context["genesis_id"], {credential["kem_key_id"]: private},
                                                      key_control, _VAULT_CACHE["cache"], ledger[1:])
