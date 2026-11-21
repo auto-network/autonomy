@@ -254,3 +254,16 @@ test('an expired registration is one notice, each organization with its own expi
     assert.equal('expired_at' in notices[1].orgs[0], false);
   });
 });
+
+// auto-bl6el: the post loop reports a refusal's own words as the reason, but
+// the phrases match slug prefixes, so nearly every failure read "an
+// unexpected step failed". Free text is said as it is; a slug still maps to
+// its phrase, and an unknown slug stays generic.
+test('a refusal in words is said in those words, and a slug still maps to its phrase', () => {
+  const words = describeStepFailure('binding', 'org binding has expired.', 'boatlore');
+  assert.ok(words.includes(': org binding has expired. '), words);
+  assert.ok(!words.includes('an unexpected step failed'), words);
+  assert.ok(words.endsWith('[binding/org binding has expired.]'), words);
+  assert.ok(describeStepFailure('checkpoint', 'heads-409', 'acme').includes('the ledger heads could not be read (HTTP 409)'));
+  assert.ok(describeStepFailure('checkpoint', 'never-seen-slug', 'acme').includes('an unexpected step failed'));
+});

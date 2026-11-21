@@ -116,9 +116,18 @@ const REASON_PHRASES = [
   ['vault-keys', 'the dashboard refused the vault key material'],
 ];
 
+//: A slug (`heads-409`, `organization-preparation-unavailable`), as opposed
+//: to the free text a server refusal or an exception carries.
+const SLUG = /^[a-z0-9][a-z0-9.-]*$/;
+
 function reasonPhrase(slug) {
   const match = REASON_PHRASES.find(([prefix]) => slug.startsWith(prefix));
-  return match ? match[1] : 'an unexpected step failed';
+  if (match) return match[1];
+  // Most reasons are the refusal's own words, not a slug (auto-bl6el): say
+  // them rather than "an unexpected step failed", which every such failure
+  // read before.
+  if (!SLUG.test(slug)) return slug.trim().replace(/[.\s]+$/, '');
+  return 'an unexpected step failed';
 }
 
 /** The entry key a step's message is stored under. Per-org steps get one each. */
