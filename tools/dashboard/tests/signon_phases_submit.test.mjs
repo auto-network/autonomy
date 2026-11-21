@@ -359,3 +359,30 @@ test('an expired registration is the failed step’s reason, with its expiry', a
     delete globalThis.sessionStorage;
   }
 });
+
+// auto-vy0wl: organization-preparation reported only its failures, so an
+// organization whose sign-in inputs could not be read kept that message for
+// the rest of the tab session, after the cause was gone. A sign-in that reads
+// the organization's inputs is the step's success and clears it; another
+// organization's failure stands.
+test('an organization whose inputs were read clears its organization-preparation failure', async () => {
+  const store = new Map();
+  globalThis.sessionStorage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => store.set(k, String(v)),
+    removeItem: (k) => store.delete(k),
+  };
+  try {
+    await submitSignon({ ...prepared([]), failures: [
+      { step: 'organization-preparation', org: 'acme', error: 'organization-preparation-unavailable' },
+      { step: 'organization-preparation', org: 'other', error: 'organization-preparation-unavailable' },
+    ] }, fetchWhere([]));
+    assert.deepEqual(Object.keys(JSON.parse(store.get('autonomy.unlock.step-failures'))).sort(),
+      ['organization-preparation@acme', 'organization-preparation@other']);
+    await submitSignon({ ...prepared([]), preparedOrganizations: ['acme'] }, fetchWhere([]));
+    assert.deepEqual(Object.keys(JSON.parse(store.get('autonomy.unlock.step-failures'))),
+      ['organization-preparation@other']);
+  } finally {
+    delete globalThis.sessionStorage;
+  }
+});

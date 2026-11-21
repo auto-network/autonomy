@@ -122,6 +122,9 @@ export async function prepareSignon(rootSeed, encrypted, signon) {
       runtimeActivation(runtime, { completion: inputs.completion, bindingRegistered })));
   }
   return { vault, posts, failures,
+    // The organizations whose sign-in inputs were read: their
+    // organization-preparation step succeeded (auto-vy0wl).
+    preparedOrganizations: organizations.map(org => org.slug),
     ready: vault ? organizations.filter(org => !org.serve_cert.required
       && !failures.some(f => f.org === org.slug)).map(org => org.slug) : [],
     fleetEnabled: !fleetError && Boolean(inputs.completion || inputs.runtime.enabled) };
@@ -151,6 +154,12 @@ export async function submitSignon(prepared, fetchImpl = fetch) {
     for (const failure of report.failed) {
       reportStepOutcome(failure.step, { status: 'failed', reason: failure.error },
         { fetchImpl, org: failure.org });
+    }
+    // A step that only ever reported failures left its entry in place after
+    // the cause was gone (auto-vy0wl): an organization whose inputs were read
+    // is a success, and clears it.
+    for (const org of prepared.preparedOrganizations || []) {
+      reportStepOutcome('organization-preparation', { status: 'ran' }, { fetchImpl, org });
     }
     try {
       if (prepared.vault) {
