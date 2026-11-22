@@ -171,6 +171,21 @@ RUN curl -fsSL -o /tmp/dolt.tgz \
     && install -m 0755 /tmp/dolt-linux-amd64/bin/dolt /usr/local/bin/dolt \
     && rm -rf /tmp/dolt.tgz /tmp/dolt-linux-amd64
 
+# ── desync (org-shared folders) — fetched + checksum-pinned. The host
+#    verifies and applies every commit's candidate, and builds and applies
+#    deltas for other machines (graph://0fba493b-78d component 3; folder
+#    service). Version and checksum must match
+#    tools/network/folderkit/desync.py (VERSION, RELEASE_SHA256) and
+#    agents/Dockerfile: holders produce identical bytes only on one version.
+ARG DESYNC_VERSION=1.1.5
+ARG DESYNC_SHA256=19da8689aff8e85b90c5cafd5999087e390bc5b12982a8a9cea79c9c72c8a412
+RUN curl -fsSL -o /tmp/desync.tgz \
+      "https://github.com/folbricht/desync/releases/download/v${DESYNC_VERSION}/desync_${DESYNC_VERSION}_linux_amd64.tar.gz" \
+    && echo "${DESYNC_SHA256}  /tmp/desync.tgz" | sha256sum -c - \
+    && tar xzf /tmp/desync.tgz -C /tmp desync \
+    && install -m 0755 /tmp/desync /usr/local/bin/desync \
+    && rm -f /tmp/desync.tgz /tmp/desync
+
 WORKDIR /app
 
 # Python deps first — cache layer survives source edits.

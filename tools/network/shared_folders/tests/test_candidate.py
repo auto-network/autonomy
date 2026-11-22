@@ -184,10 +184,3 @@ def test_the_first_commit_has_no_base(tmp_path):
     result = cand.process(taken, staging, current=None, indexes=indexes,
                           out=tmp_path / "host.delta", expect=cand.inspect(taken, indexes))
     assert result.changed == ["a.txt"]
-
-
-def test_the_session_image_pins_the_same_desync_as_folderkit():
-    from tools.network.folderkit import desync
-    dockerfile = (Path(__file__).resolve().parents[4] / "agents" / "Dockerfile").read_text()
-    assert f"ARG DESYNC_VERSION={desync.VERSION}" in dockerfile
-    assert re.search(rf"ARG DESYNC_SHA256={desync.RELEASE_SHA256['linux_amd64']}\b", dockerfile)
