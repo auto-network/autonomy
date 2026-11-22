@@ -20,15 +20,14 @@ import pytest
 HERE = Path(__file__).resolve().parent
 REPO_ROOT = HERE.parents[2]
 # Older suites use the ``test_*.js`` name and plugin suites live beside their
-# plugin; both were missed by the ``*.test.mjs`` glob and never ran. The two
-# ceremony suites are named because their siblings take fixture arguments
-# from dedicated Python wrappers and cannot run bare.
+# plugin; both were missed by the ``*.test.mjs`` glob and never ran. Ceremony
+# suites are globbed too. Its argument-driven programs (fixtures from Python
+# wrappers) are named without ``.test`` (``*-parity.mjs``, ``*-vector.mjs``,
+# ``*-harness.mjs``), so every ``*.test.mjs`` there runs bare. One suite,
+# secured-body-open, had no wrapper of its own and ran nowhere before this.
 SUITES = sorted(
     [*HERE.glob("*.test.mjs"), *HERE.glob("test_*.js")]
-) + sorted(REPO_ROOT.glob("tools/dashboard/plugins/*/tests/test_*.js")) + [
-    HERE.parent / "static/js/ceremony/tests/factor-policy.test.mjs",
-    HERE.parent / "static/js/ceremony/tests/organization.test.mjs",
-]
+) + sorted(REPO_ROOT.glob("tools/dashboard/plugins/*/tests/test_*.js")) + sorted((HERE.parent / "static/js/ceremony/tests").glob("*.test.mjs"))
 
 
 def test_the_glob_finds_the_suites():
