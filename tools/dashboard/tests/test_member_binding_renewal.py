@@ -44,7 +44,10 @@ from tools.network.ledger import membership_commitment as mc
 pytestmark = pytest.mark.skipif(shutil.which("node") is None,
                                 reason="node is not on PATH")
 
-DRIVER = Path(__file__).parent / "member_binding_renewal_driver.mjs"
+# A program this test drives with a JSON argument, not a node suite: it lives
+# outside the directory's *.mjs suites so `node --test tests/*.mjs` does not
+# run it bare (it parses the missing argument "undefined" as JSON).
+DRIVER = Path(__file__).parent / "node_programs" / "member_binding_renewal_driver.mjs"
 GENESIS = "c3" * 32
 MEMBER_SEED = bytes(range(100, 132))
 

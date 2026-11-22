@@ -10,7 +10,7 @@
 globalThis.window = globalThis.window || { fetch: async () => { throw new Error('no network in this driver'); } };
 const realSetInterval = globalThis.setInterval;
 globalThis.setInterval = (...args) => realSetInterval(...args).unref();
-await import('../static/js/network-signon.mjs');
+await import('../../static/js/network-signon.mjs');
 globalThis.setInterval = realSetInterval;
 const { prepareRootMaintenance, derivePersona } = window.AutonomyNetworkSession._internals;
 
