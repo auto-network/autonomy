@@ -1788,3 +1788,43 @@ def test_checkpoint_decision_requires_params(env):
     r = env.get("/api/network/membership-checkpoint")
     assert r.status_code == 400
     assert "persona" in r.json()["error"]
+
+
+def test_a_registry_membership_read_names_the_registrys_answer(monkeypatch):
+    """auto-eztkg: _registry_membership_state named every non-200 answer
+    "registry has no membership state (<status>)". That reaches the operator:
+    founding's last step adopts through it, and a failed founding step is
+    printed on the create page and in Central (create-org.js
+    foundingErrorText, org-create-central-approval.js foundingFailureText). A
+    registry 503, an unknown org, or an expired registration is not a missing
+    membership state. Only the registry's own no-membership-state 404 says
+    so; every other answer is named by its status and detail."""
+    import tools.dashboard.network_routes as nr
+
+    def answering(status, detail):
+        class _Resp:
+            status_code = status
+            text = json.dumps({"detail": detail})
+
+            def json(self):
+                return {"detail": detail}
+
+        class _Client:
+            def __init__(self, *a, **k): pass
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def get(self, url): return _Resp()
+
+        monkeypatch.setattr(nr.httpx, "Client", _Client)
+
+    binding = {"org_uuid": "8a2d6c7a-498c-42ba-a4a6-b3b27a024bac",
+               "registry_url": "https://registry.example"}
+    for status, detail in ((503, "Service Unavailable"), (404, _UNKNOWN_ORG_BINDING),
+                           (410, "org binding has expired")):
+        answering(status, detail)
+        state, why = nr._registry_membership_state(binding)
+        assert state is None
+        assert "no membership state" not in why, (status, why)
+        assert why == f"the registry's membership state could not be read ({status}: {detail})"
+    answering(404, _NO_MEMBERSHIP_STATE)
+    assert nr._registry_membership_state(binding) == (None, "registry has no membership state")

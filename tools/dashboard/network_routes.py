@@ -735,7 +735,18 @@ def _registry_membership_state(binding: dict) -> tuple[dict | None, str | None]:
     except Exception as exc:
         return None, f"registry unreachable: {exc}"
     if probe.status_code != 200:
-        return None, f"registry has no membership state ({probe.status_code})"
+        # Only the registry's own 404 says no membership state; anything else
+        # (an unknown org, an expired registration, a 5xx) is named by its
+        # answer, since this text reaches the operator through founding's
+        # last step (auto-eztkg).
+        try:
+            detail = str(probe.json().get("detail", probe.text))
+        except Exception:
+            detail = probe.text
+        if probe.status_code == 404 and detail.startswith(_REGISTRY_NO_MEMBERSHIP_STATE):
+            return None, "registry has no membership state"
+        return None, (f"the registry's membership state could not be read "
+                      f"({probe.status_code}: {detail})")
     state = probe.json()
     if not isinstance(state, dict):
         return None, "registry membership state is malformed"
