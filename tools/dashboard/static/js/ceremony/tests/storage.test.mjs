@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { webcrypto as crypto } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 import {
   bytesToHex,
@@ -11,9 +14,14 @@ import {
   createNodeStorage,
 } from '../storage.js';
 
-const filePath = process.argv[2];
+// The Python wrapper names the session file; a bare `node --test` run gets
+// a scratch one that it removes on exit. The file must not exist beforehand,
+// so the first write proves the adapter creates it.
+let filePath = process.argv[2];
 if (!filePath) {
-  throw new Error('usage: node storage.test.mjs SESSION_FILE.json');
+  const scratch = mkdtempSync(join(tmpdir(), 'ceremony-storage-'));
+  process.on('exit', () => rmSync(scratch, { recursive: true, force: true }));
+  filePath = join(scratch, 'ceremony-session.json');
 }
 
 const METHOD_NAMES = [
