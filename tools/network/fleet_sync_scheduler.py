@@ -800,6 +800,27 @@ def materialize_follow_scopes() -> list[str]:
 RANK_POOL_FACTOR = 3
 
 
+def last_contact_weights(
+    last_success_ns: Mapping[str, int],
+    last_attempt_ns: Mapping[str, int],
+) -> dict[str, int]:
+    """Per peer, the later of its newest recorded success and its newest
+    attempt this process made: the staleness rank_peers orders on.
+
+    Ranking on success alone let a peer that always fails stay among the
+    stalest forever, so with one pull per round three unservable peers took
+    every round and no healthy peer was pulled for minutes (auto-o7dh8, SJC-4
+    2026-11-22: 31 of 41 pulls). An attempt, failed or not, moves the peer to
+    the back exactly as a success does. Successes are durable (peer state);
+    attempts are in memory, so after a restart a failing peer costs one try.
+    """
+    out = {str(k): int(v or 0) for k, v in last_success_ns.items()}
+    for key, ns in last_attempt_ns.items():
+        if int(ns or 0) > out.get(key, 0):
+            out[key] = int(ns)
+    return out
+
+
 def rank_peers(
     candidates: Sequence[str],
     last_success_ns: Mapping[str, int],
@@ -809,12 +830,14 @@ def rank_peers(
 ) -> list[str]:
     """Stalest-first bounded peer selection for one sync round.
 
-    A peer with no recorded success ever ranks ahead of every peer with
-    one, so a machine returning from a long absence — or never yet synced
-    — fills the first slot on its first eligible round. Among recorded
-    successes, oldest first. Starvation-free by construction: an
-    unselected peer's staleness only grows, monotonically raising its rank
-    until selected.
+    *last_success_ns* is each peer's last contact: the scheduler passes
+    last_contact_weights (newest success or attempt), so a peer that was
+    just tried ranks last whether or not the pull succeeded. A peer never
+    tried and never synced ranks ahead of every other, so a machine
+    returning from a long absence -- or never yet synced -- fills the first
+    slot on its first eligible round. Starvation-free because every selected
+    peer's weight advances: an unselected peer's staleness only grows,
+    monotonically raising its rank until selected.
 
     Without ``rng`` ties break on the key and rounds are deterministic
     (tests). With ``rng`` (production: each scheduler's own Random) the
@@ -2654,6 +2677,10 @@ class FleetSyncScheduler:
         self._stopping = asyncio.Event()
         self._failures: dict[str, int] = {}
         self._next_attempt: dict[str, float] = {}
+        #: scope (None for the personal round) -> peer -> wall-clock ns this
+        #: process last selected it for a pull, success or failure; merged
+        #: with the durable last success for ranking (last_contact_weights).
+        self._last_attempt_ns: dict[str | None, dict[str, int]] = {}
         #: peer -> why it could not be attempted at all, and when we will look
         #: again (auto-ieh3l acceptance 2 and 5). In memory only: the contract
         #: is explicit that a discovery miss "must not exit the service, mint a
@@ -4066,6 +4093,22 @@ class FleetSyncScheduler:
             and now >= self._next_attempt.get(machine_pub, 0.0)
         ]
 
+    def _rank_round(self, scope: str | None, eligible: Sequence[str],
+                    last_success_ns: Mapping[str, int]) -> list[str]:
+        """This round's pull targets among *eligible* for *scope*: rank_peers
+        over each peer's last contact (success or attempt), then record the
+        selection as attempted now, so a peer that fails moves to the back
+        like one that succeeded (auto-o7dh8)."""
+        attempts = self._last_attempt_ns.setdefault(scope, {})
+        selected = rank_peers(
+            eligible, last_contact_weights(last_success_ns, attempts),
+            limit=self.config.max_concurrent_pulls, rng=self._rng,
+        )
+        now_ns = time.time_ns()
+        for machine_pub in selected:
+            attempts[machine_pub] = now_ns
+        return selected
+
     def _backoff_delay(self, failures: int) -> float:
         """The one retry envelope this scheduler has: exponential from
         ``min_backoff``, saturating at ``max_backoff``. Shared by the peer's
@@ -4285,11 +4328,7 @@ class FleetSyncScheduler:
                     )
                 except Exception:
                     weights = {}
-                selected = rank_peers(
-                    eligible, weights,
-                    limit=self.config.max_concurrent_pulls,
-                    rng=self._rng,
-                )
+                selected = self._rank_round(None, eligible, weights)
                 self._last_round_selection = tuple(selected)
             if selected:
                 # Try the address that last carried a successful sync with
@@ -4551,10 +4590,7 @@ class FleetSyncScheduler:
                 weights = await asyncio.to_thread(store.peer_last_success)
             except Exception:
                 weights = {}
-            selected = rank_peers(
-                eligible, weights,
-                limit=self.config.max_concurrent_pulls, rng=self._rng,
-            )
+            selected = self._rank_round(scope, eligible, weights)
             jobs.extend(
                 (scope, machine_pub, tuple(peers[machine_pub]), channel)
                 for machine_pub in selected

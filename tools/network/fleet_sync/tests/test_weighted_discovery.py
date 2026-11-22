@@ -102,3 +102,47 @@ def test_returning_peer_is_prioritized(tmp_path: Path) -> None:
         fleet.wait_converged(timeout=120.0)
     finally:
         fleet.shutdown()
+
+
+def test_always_failing_peers_do_not_starve_healthy_ones() -> None:
+    """auto-o7dh8 (SJC-4 2026-11-22): three peers that can never be pulled
+    took every round, because ranking used last SUCCESS only. Ranked on last
+    contact (success or attempt), every healthy peer is pulled within a
+    bounded number of one-pull rounds, and the random pick and the
+    never-tried-first rule still hold."""
+    import random
+
+    from tools.network.fleet_sync_scheduler import FleetSyncScheduler
+
+    failing = [f"f{i}" + "0" * 62 for i in range(3)]
+    healthy = [f"h{i:02d}" + "0" * 61 for i in range(16)]
+    peers = failing + healthy
+    # The round's ranking step, exactly as both scheduler rounds call it.
+    sched = FleetSyncScheduler.__new__(FleetSyncScheduler)
+    sched._last_attempt_ns = {}
+    sched._rng = random.Random(7)
+    sched.config = type("C", (), {"max_concurrent_pulls": 1})()
+    successes: dict[str, int] = {pub: 1 for pub in healthy}  # synced once, long ago
+    pulled: set[str] = set()
+    clock = [10]
+
+    def fake_time_ns() -> int:
+        clock[0] += 1
+        return clock[0]
+
+    import tools.network.fleet_sync_scheduler as mod
+    real = mod.time.time_ns
+    mod.time.time_ns = fake_time_ns
+    try:
+        first = sched._rank_round("org", peers, successes)
+        # Never-tried, never-synced peers still rank first.
+        assert first[0] in failing
+        rounds = 3 * len(peers)
+        for _ in range(rounds):
+            (pub,) = sched._rank_round("org", peers, successes)
+            if pub in healthy:
+                pulled.add(pub)
+                successes[pub] = clock[0]
+    finally:
+        mod.time.time_ns = real
+    assert pulled == set(healthy), sorted(set(healthy) - pulled)
