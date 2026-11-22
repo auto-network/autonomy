@@ -220,3 +220,37 @@ def test_personal_serve_carries_the_renewal_rule(healthy, monkeypatch):
     result = signon_preparation.collect()
     assert result["personal_serve"]["status"] == "ok"
     assert result["personal_serve"]["required"] is True
+
+
+def test_an_organization_sign_in_cannot_prepare_is_reported_with_what_is_missing(monkeypatch):
+    """auto-7nsl8 (from the auto-jq9yt inventory): an organization with no
+    founded ledger, no network registration, or no recorded persona for this
+    node was skipped by organization_plans with no entry, so the sign-in
+    reported nothing for an organization whose storage key and maintenance
+    were in fact never prepared. Each is now an organization-preparation
+    failure naming that organization and the one thing missing; a fully
+    prepared organization is unchanged."""
+    from tools.graph import org_ops
+    monkeypatch.setattr(org_ops, "list_orgs", lambda: [SimpleNamespace(slug=s) for s in (
+        "unfounded", "unregistered", "no-persona", "good")])
+    monkeypatch.setattr(org_ops, "persona_pub_for_org",
+                        lambda genesis: None if genesis == "cc" * 32 else "ef" * 32)
+
+    def plan(slug, *_args):
+        entry = _entry(slug)
+        if slug == "unfounded":
+            entry.update(genesis_id=None, committed_membership_org=False)
+        if slug == "unregistered":
+            entry.update(org_uuid=None, committed_membership_org=False)
+        if slug == "no-persona":
+            entry.update(genesis_id="cc" * 32)
+        return entry
+
+    monkeypatch.setattr(network_routes, "_org_unlock_plan", plan)
+    plans = list(signon_preparation.organization_plans())
+    assert plans[:3] == [
+        ({"slug": "unfounded", "error": "org-not-founded"}, None),
+        ({"slug": "unregistered", "error": "org-not-registered"}, None),
+        ({"slug": "no-persona", "error": "org-persona-missing"}, None),
+    ]
+    assert plans[3] == (_entry("good"), "ef" * 32)

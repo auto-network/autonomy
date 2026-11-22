@@ -35,11 +35,24 @@ def organization_plans():
             continue
         try:
             entry = network_routes._org_unlock_plan(ref.slug, ref.slug, LOCAL_STORE_KEYS)
-            if not entry.get("committed_membership_org") or not entry.get("genesis_id"):
+            # An organization sign-in cannot prepare is reported, naming the
+            # one thing missing (auto-7nsl8): skipped silently, its storage
+            # key and maintenance went unprepared with nothing on screen.
+            missing = None
+            persona_pub = None
+            if not entry.get("genesis_id"):
+                missing = "org-not-founded"
+            elif not entry.get("committed_membership_org"):
+                missing = "org-not-registered"
+            else:
+                persona_pub = org_ops.persona_pub_for_org(entry["genesis_id"])
+                if not persona_pub:
+                    missing = "org-persona-missing"
+            if missing:
+                logger.info("sign-in cannot prepare organization %s: %s", ref.slug, missing)
+                yield {"slug": ref.slug, "error": missing}, None
                 continue
-            persona_pub = org_ops.persona_pub_for_org(entry["genesis_id"])
-            if persona_pub:
-                yield entry, persona_pub
+            yield entry, persona_pub
         except Exception:
             logger.exception("sign-in organization preparation unavailable: %s", ref.slug)
             yield {"slug": ref.slug, "error": "organization-preparation-unavailable"}, None

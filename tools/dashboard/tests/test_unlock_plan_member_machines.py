@@ -113,4 +113,7 @@ def test_no_recorded_persona_does_not_prepare_a_delegate(member_machine, monkeyp
     from tools.dashboard import signon_preparation
     monkeypatch.setattr(org_ops, "list_orgs", lambda: [SimpleNamespace(slug="netorg")])
     monkeypatch.setattr(org_ops, "persona_pub_for_org", lambda genesis: None)
-    assert list(signon_preparation.organization_plans()) == []
+    # Still nothing is prepared for it; since auto-7nsl8 it is reported, as
+    # the one thing missing, rather than skipped with nothing on screen.
+    assert list(signon_preparation.organization_plans()) == [
+        ({"slug": "netorg", "error": "org-persona-missing"}, None)]

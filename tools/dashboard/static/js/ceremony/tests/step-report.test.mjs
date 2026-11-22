@@ -267,3 +267,17 @@ test('a refusal in words is said in those words, and a slug still maps to its ph
   assert.ok(describeStepFailure('checkpoint', 'heads-409', 'acme').includes('the ledger heads could not be read (HTTP 409)'));
   assert.ok(describeStepFailure('checkpoint', 'never-seen-slug', 'acme').includes('an unexpected step failed'));
 });
+
+// auto-7nsl8: an organization sign-in cannot prepare is reported with what is
+// missing; the profile says that, not "an unexpected step failed" or the
+// read-failure phrase every organization-preparation reason shared.
+test('an organization sign-in cannot prepare names what is missing', () => {
+  const said = reason => describeStepFailure('organization-preparation', reason, 'acme');
+  assert.equal(said('org-not-founded'), 'The organization could not be prepared for unlock (acme): '
+    + 'this dashboard holds no founded ledger for the organization. '
+    + 'This organization’s storage key and sign-in maintenance were not prepared. '
+    + '[organization-preparation/org-not-founded]');
+  assert.match(said('org-not-registered'), /: this dashboard holds no network registration for the organization\. /);
+  assert.match(said('org-persona-missing'), /: this dashboard has no recorded identity for you in the organization\. /);
+  assert.match(said('organization-preparation-unavailable'), /: the organization’s sign-in inputs could not be read\. /);
+});

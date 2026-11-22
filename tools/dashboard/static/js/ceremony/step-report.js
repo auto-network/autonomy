@@ -103,6 +103,11 @@ const STEP_CONSEQUENCES = {
 //: must win over 'personal-root'.
 const REASON_PHRASES = [
   ['organization-preparation', 'the organization’s sign-in inputs could not be read'],
+  // An organization sign-in cannot prepare, named by what is missing
+  // (signon_preparation.organization_plans, auto-7nsl8).
+  ['org-not-founded', 'this dashboard holds no founded ledger for the organization'],
+  ['org-not-registered', 'this dashboard holds no network registration for the organization'],
+  ['org-persona-missing', 'this dashboard has no recorded identity for you in the organization'],
   ['runtime-status', 'the fleet runtime context could not be read'],
   ['fleet-completion', 'the fleet enrollment context could not be read'],
   ['serving-status', 'the serving credential status could not be read'],
