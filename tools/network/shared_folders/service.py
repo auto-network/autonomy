@@ -66,8 +66,16 @@ from .paths import folder_root
 
 logger = logging.getLogger(__name__)
 
-#: A safety sweep over every kept folder, for hints lost across a restart.
+#: How often the kept set is recomputed from the folder rows.
 SWEEP_S = 600
+#: How often every kept folder's head row is compared with this machine's
+#: copy (design graph://0fba493b-78d requirement 6: the background loop,
+#: about every 10 seconds). The arrival event is only the fast path: a head
+#: row applied by another process on this machine (a relay pull runs in the
+#: serving connector) raises no event here, and before this check such a
+#: folder waited for the 600 s sweep (SJC-4, 2026-11-22: 11 of 19 members
+#: took 363-596 s to start a 7 MB pull). One keyed read per folder.
+HEAD_CHECK_S = 10
 #: Folders applied at once on one machine.
 APPLY_CONCURRENCY = 2
 #: Retry after a failure: 30 s doubling to 10 minutes.
@@ -257,13 +265,15 @@ class FolderService:
             self._wake.set()
 
     async def _run(self) -> None:
-        last_sweep = 0.0
+        last_sweep = last_check = 0.0
         while True:
             now = self.clock()
             if now - last_sweep >= SWEEP_S:
                 self._kept_dirty = True
-                self._queue.update(self._folders)
                 last_sweep = now
+            if now - last_check >= HEAD_CHECK_S:
+                self._queue.update(self._head_check_due(now))
+                last_check = now
             try:
                 await self.run_once()
             except Exception:
@@ -274,11 +284,18 @@ class FolderService:
             except asyncio.TimeoutError:
                 pass
 
+    def _head_check_due(self, now: float) -> set:
+        """The folders whose head row is compared now: every kept folder
+        except one waiting out a failure, whose retry timer alone decides
+        its next attempt (so the check never shortens the backoff)."""
+        return {address for address, f in self._folders.items()
+                if f.kept and not (f.state == "failed" and f.retry_at > now)}
+
     def _next_wait(self) -> float:
         now = self.clock()
         pending = [f.retry_at - now for f in self._folders.values()
                    if f.kept and f.state == "failed" and f.retry_at > now]
-        return max(1.0, min([SWEEP_S, *pending]))
+        return max(1.0, min([HEAD_CHECK_S, *pending]))
 
     async def run_once(self) -> None:
         """Refresh the kept set if it may have changed, then sync every
