@@ -3,7 +3,7 @@
  *
  * The Python module tools/network/settingskit/envelope.py is the wire
  * authority; the two must produce byte-identical canonical records
- * (asserted by ceremony/tests/settings-envelope.test.mjs against
+ * (asserted by ceremony/tests/settings-envelope-parity.mjs against
  * Python-generated vectors). Keep this module free of storage and
  * transport: it only validates, canonicalizes, signs, and verifies the
  * addressed record. Design of record: graph://21a0da9e-1c2.

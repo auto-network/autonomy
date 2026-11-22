@@ -18,7 +18,7 @@ CEREMONY_TESTS = (
     / "ceremony" / "tests"
 )
 VECTOR_GENERATOR = CEREMONY_TESTS / "generate_ledger_event_vectors.py"
-NODE_TEST = CEREMONY_TESTS / "ledger-event.test.mjs"
+NODE_TEST = CEREMONY_TESTS / "ledger-event-parity.mjs"
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not on PATH")

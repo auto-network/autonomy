@@ -2,7 +2,7 @@
 
 The envelope module in tools/network/settingskit/envelope.py is the wire
 authority; ceremony/settings-envelope.js must produce byte-identical canonical
-records. settings-envelope.test.mjs consumes this file's output and asserts
+records. settings-envelope-parity.mjs consumes this file's output and asserts
 equality, per-field byte sensitivity, cross-org non-verification, and the
 structural refusals.
 """

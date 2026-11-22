@@ -20,7 +20,7 @@ CEREMONY_TESTS = (
     / "ceremony" / "tests"
 )
 VECTOR_GENERATOR = CEREMONY_TESTS / "generate_settings_envelope_vectors.py"
-NODE_TEST = CEREMONY_TESTS / "settings-envelope.test.mjs"
+NODE_TEST = CEREMONY_TESTS / "settings-envelope-parity.mjs"
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not on PATH")

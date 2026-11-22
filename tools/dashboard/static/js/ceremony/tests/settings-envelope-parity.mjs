@@ -13,7 +13,7 @@ import { bytesToHex, hexToBytes } from '../primitives.js';
 
 const fixturePath = process.argv[2];
 if (!fixturePath) {
-  throw new Error('usage: node settings-envelope.test.mjs FIXTURE.json');
+  throw new Error('usage: node settings-envelope-parity.mjs FIXTURE.json');
 }
 const fixture = JSON.parse(await readFile(fixturePath, 'utf8'));
 const textEncoder = new TextEncoder();

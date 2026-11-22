@@ -20,7 +20,7 @@ from tools.network.idkit import (
 REPO_ROOT = Path(__file__).resolve().parents[4]
 CEREMONY_DIR = REPO_ROOT / "tools/dashboard/static/js/ceremony"
 VECTOR_PATH = CEREMONY_DIR / "tests/sealing-vector.json"
-NODE_TEST = CEREMONY_DIR / "tests/sealing.test.mjs"
+NODE_TEST = CEREMONY_DIR / "tests/sealing-parity.mjs"
 VENDOR_PATH = (
     REPO_ROOT
     / "tools/dashboard/static/vendor"

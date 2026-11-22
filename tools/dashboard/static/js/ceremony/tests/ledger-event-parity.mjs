@@ -18,7 +18,7 @@ import {
 
 const fixturePath = process.argv[2];
 if (!fixturePath) {
-  throw new Error('usage: node ledger-event.test.mjs FIXTURE.json');
+  throw new Error('usage: node ledger-event-parity.mjs FIXTURE.json');
 }
 const fixture = JSON.parse(await readFile(fixturePath, 'utf8'));
 const authorSigningKey = await importEd25519RootSigningKey(
