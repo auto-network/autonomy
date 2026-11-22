@@ -32,6 +32,7 @@ graph LR
     subgraph org_authority["Org authority"]
         direction TB
         agent_delegate_signing_key["agent delegate signing key"]:::disk
+        org_recovery_signing_key["org recovery signing key"]:::cold
         org_root_signing_key["org root signing key"]:::cold
         persona_personal_signing_key["persona personal signing key ⋄"]:::cold
         persona_signing_key["persona signing key"]:::cold
@@ -111,6 +112,7 @@ graph LR
     class_key -.-> org_persona_class_recipient
     generation_secret -.-> persona_kem_private
     object_cek -.-> class_key
+    org_recovery_signing_key -.-> recovery_slot_recipient
     persona_kem_private -.-> per_machine_key
     personal_root_seed -.-> factor_recipient
     personal_root_seed -.-> recovery_slot_recipient

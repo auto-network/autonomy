@@ -399,6 +399,18 @@ def delete_locked_rows(set_id: str, deletions: list, *,
     return len(snapshots)
 
 
+class SettingExists(ValueError):
+    """``upsert_by_key(..., if_absent=True)`` found a base row already under
+    the key; nothing was written. Carries that row's id and payload, read in
+    the same transaction that refused, so a caller compares against the row
+    that actually won (auto-60mc9)."""
+
+    def __init__(self, setting_id: str, payload: Any):
+        super().__init__(f"a row already exists under this key ({setting_id})")
+        self.setting_id = setting_id
+        self.payload = payload
+
+
 class SettingsSignerRefused(PermissionError):
     """This process's signer may not sign the row it was asked to write
     (auto-qrmlg.6 S3): the organization's fold does not authorize its key
@@ -3905,8 +3917,14 @@ def upsert_by_key(
     state: str = "raw",
     _source_created_at: str | None = None,
     _source_updated_at: str | None = None,
+    if_absent: bool = False,
 ) -> str:
     """Atomic single-tx UPDATE-or-INSERT at ``(set_id, schema_revision, key)``.
+
+    ``if_absent=True`` makes it INSERT-only: when a base row already exists
+    the transaction writes nothing and raises :class:`SettingExists` with that
+    row's payload. The check and the insert share the ``BEGIN IMMEDIATE``
+    lock, so two concurrent first writers cannot both insert (auto-60mc9).
 
     Closes substrate gap #2 (``graph://dff97eec-c59``): callers that want
     a single, evolving base row per composite key get one — no
@@ -3988,6 +4006,12 @@ def upsert_by_key(
             "ORDER BY created_at DESC, id DESC LIMIT 1",
             (set_id, int(schema_revision), key),
         ).fetchone()
+        if existing is not None and if_absent:
+            held = db.conn.execute(
+                "SELECT payload FROM settings WHERE id = ?", (existing["id"],)
+            ).fetchone()
+            db.conn.execute("ROLLBACK")
+            raise SettingExists(existing["id"], json.loads(held[0]) if held else None)
         if existing is None:
             sid = str(uuid4())
             db.conn.execute(

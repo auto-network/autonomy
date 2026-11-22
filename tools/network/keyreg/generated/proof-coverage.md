@@ -30,6 +30,7 @@ counts, not a percentage of system security proved. See [MODEL.md](../../storage
 | object_wrap_key | key | **GAP** |
 | org_persona_class_anchor_seed | key | VaultOrgPolicyClass: member_root_reaches_every_generation |
 | org_persona_class_recipient | key | VaultOrgPolicyClass: member_root_reaches_every_generation<br>VaultOrgPolicyClass: subset_non_member_excluded |
+| org_recovery_signing_key | key | **GAP** |
 | org_root_signing_key | key | **GAP** |
 | pepper | key | VaultDeniability: Observational_equivalence |
 | per_credential_wrapping_key | key | VaultOpenStore: no_key_to_forged_pk |
@@ -128,4 +129,4 @@ counts, not a percentage of system security proved. See [MODEL.md](../../storage
 | vault.mint_secured_layer | mutation | VaultOrgPolicyClass: member_root_reaches_every_generation<br>VaultOrgPolicyClass: subset_non_member_excluded |
 | vault.revoke_class_factor | mutation | VaultPolicyClass: revoked_factor_excluded_forward<br>VaultPolicyClass: revoked_factor_keeps_old |
 
-44 of 117 entries carry at least one model reference; 73 gaps.
+44 of 118 entries carry at least one model reference; 74 gaps.

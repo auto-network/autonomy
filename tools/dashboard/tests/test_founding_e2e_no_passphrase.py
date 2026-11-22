@@ -163,6 +163,22 @@ def live(tmp_path, monkeypatch):
         assert parse_org_persona_anchor_id(anchor.anchor_id) is not None
         return JSONResponse({"anchor": anchor.to_dict()}, status_code=201)
 
+    # The operator's personal armor carries a recovery slot: founding seals
+    # the organization's recovery key to that code (auto-60mc9).
+    from tools.network.idkit import root_factor_policy as rfp
+    from tools.network.idkit.recovery import derive_recovery_factors, generate_recovery_code
+    recovery_code = generate_recovery_code()
+    live_registry["recovery_code"] = recovery_code
+    founder = KeyPair.from_private_hex(PERSONAL_ROOT_SEED.hex())
+    armor = rfp.emit_armored_envelope(rfp.add_recovery_slot(
+        rfp.parse_armored_envelope(rfp.mint_password_armor(founder, PERSONAL_PASSPHRASE, iterations=10_000)),
+        root_seed=PERSONAL_ROOT_SEED,
+        recovery_recipient_pub=rfp.recovery_recipient_public_key(recovery_code),
+        recovery_pub=derive_recovery_factors(recovery_code)["recovery_pub"]))
+
+    async def personal_identity(request):
+        return JSONResponse({"armored_private_key": armor, "root_pub": founder.public_hex})
+
     async def existing_personal_class(request):
         return JSONResponse(personal_inventory)
 
@@ -203,6 +219,9 @@ def live(tmp_path, monkeypatch):
         Route("/api/network/founding/registry",
               network_routes.post_founding_registry, methods=["POST"]),
         Route("/api/network/register", network_routes.post_register, methods=["POST"]),
+        Route("/api/identity/personal", personal_identity),
+        Route("/api/network/org-recovery-key",
+              network_routes.post_org_recovery_key, methods=["POST"]),
         Route("/api/network/membership-checkpoint/adopt",
               network_routes.post_membership_checkpoint_adopt, methods=["POST"]),
         Route("/api/identity/unlock/preparation", signon_preparation.get_preparation),
@@ -255,6 +274,27 @@ def test_a_browser_founds_an_organization_without_ever_sending_a_passphrase(
     from tools.graph.schemas.network_identity import NETWORK_BINDING_SET_ID
     binding = network_routes_module()._first_member(NETWORK_BINDING_SET_ID, ORG)
     assert binding is not None and binding.payload["org_uuid"] == result["org_id"]
+
+    # ── A recovery key is declared, and only the recovery code opens it ───
+    # (auto-60mc9): in the genesis, at the registry, and sealed in the
+    # operator's personal store.
+    from tools.graph.schemas.network_identity import (
+        NETWORK_ORG_RECOVERY_KEY_SET_ID, ORG_RECOVERY_KEY_PURPOSE)
+    from tools.network.idkit.recovery import derive_recovery_factors
+    from tools.network.idkit.sealing import derive_encapsulation_keypair as derive_kem
+    with LedgerStore(org_ledger_db_path(ORG)) as store:
+        declared = store.get(store.genesis_id).payload["recovery"]
+    assert declared["policy"] == "recovery-key"
+    bound = registry_store.get_org(result["org_id"])
+    assert (bound.recovery_policy, bound.recovery_pub) == ("recovery-key", declared["recovery_pub"])
+    row = settings_ops.read_set_key(NETWORK_ORG_RECOVERY_KEY_SET_ID, result["genesis_id"],
+                                       org=None, peers=[])
+    assert row is not None and row["payload"]["recovery_pub"] == declared["recovery_pub"]
+    kek = derive_recovery_factors(live_registry["recovery_code"])["kek_recovery_seed"]
+    private, _public = derive_kem(kek, "autonomy/recovery-armor/v1")
+    opened = seal_open(bytes.fromhex(row["payload"]["sealed_recovery_key"]), private,
+                       ORG_RECOVERY_KEY_PURPOSE)
+    assert KeyPair.from_private_hex(opened.hex()).public_hex == declared["recovery_pub"]
 
     # ── The ledger really is founded, with the client's own events ────────
     # The four founding events, then the one event the vault handoff appends:
@@ -355,6 +395,7 @@ def test_a_browser_founds_an_organization_without_ever_sending_a_passphrase(
         "/api/network/ledger/found",
         "/api/identity/unlock/vault-keys",
         "/api/network/register",
+        "/api/network/org-recovery-key",
         "/api/network/membership-checkpoint/adopt",
     ]
     # The first /api/orgs is the read-only name check (GET); the store is the POST.

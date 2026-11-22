@@ -25,6 +25,8 @@ import {
   sealToEncapsulationKey,
 } from './sealing.js';
 import { resolveOrgPersonaAnchor } from './root-anchor.js';
+import { parseFactorPolicyArmor } from './root-factor-policy.js';
+import { importDerivedPersonaKey } from './ledger-event.js';
 
 // Registry requests are root-direct: the organization root signs
 // {v, method, path, ts, signer, payload} under this domain (the same bytes
@@ -54,10 +56,11 @@ async function responseJson(response) {
  * founded-but-unregistered state is shown.
  */
 async function registerFoundedOrganization({
-  org, orgId, rootSigningKey, rootPub, transport, recoveryPolicy = 'none', nowS,
+  org, orgId, rootSigningKey, rootPub, transport, recoveryPolicy = 'none', recoveryPub = null, nowS,
 }) {
   if (!rootSigningKey) throw new Error('the organization root is no longer in memory');
   const payload = { org_uuid: orgId, root_pub: rootPub, recovery_policy: recoveryPolicy };
+  if (recoveryPub) payload.recovery_pub = recoveryPub;
   const envelope = await signRootRequest(rootSigningKey, rootPub, 'POST', REGISTRATION_PATH, payload, nowS);
   const response = await transport.fetch('/api/network/register', {
     method: 'POST',
@@ -372,6 +375,7 @@ async function buildFoundingBatch({
   now,
   kemSeed = null,
   personalRootPub = null,
+  recoveryPub = null,
 }) {
   if (typeof orgId !== 'string' || !orgId) {
     throw new Error('orgId must be the stable local organization id');
@@ -389,6 +393,9 @@ async function buildFoundingBatch({
       type: 'genesis',
       org: orgId,
       root_pub: rootPub,
+      // The organization's declared recovery factor (auto-60mc9): every
+      // later root rotation needs its co-signature (fold _h_key_rotate).
+      ...(recoveryPub ? { recovery: { policy: 'recovery-key', recovery_pub: recoveryPub } } : {}),
     },
   }), rootSigningKey);
   const genesisId = await eventId(genesis);
@@ -646,6 +653,55 @@ function discardFounding(state) {
   state.discarded = true;
 }
 
+// The purpose an organization recovery key is sealed under (auto-60mc9).
+// Distinct from every other seal, so material sealed for anything else can
+// never open as an organization's recovery key.
+const ORG_RECOVERY_KEY_PURPOSE = 'autonomy/org-recovery-key/v1';
+
+/** Founding needs the founder's recovery code first (auto-60mc9). */
+class RecoveryCodeRequired extends Error {
+  constructor() {
+    super('Create a recovery code before founding an organization: open your '
+      + 'identity menu, choose Manage credentials, then Recovery code. The code '
+      + 'is what lets you take the organization back if its key is ever stolen.');
+    this.name = 'RecoveryCodeRequired';
+    this.code = 'recovery-code-required';
+  }
+}
+
+// The founder's recovery-code recipient, read from their personal armor's
+// recovery slot (graph://fd418706-97e). Public: the code itself is never
+// needed, and stays offline. Read before the unlock, so a founder with no
+// code is told before being asked for anything.
+async function founderRecoveryRecipient(transport) {
+  const response = await transport.fetch('/api/identity/personal', { headers: { Accept: 'application/json' } });
+  const personal = await responseJson(response);
+  if (!response.ok || typeof personal.armored_private_key !== 'string') {
+    throw new Error('the personal identity could not be read');
+  }
+  const envelope = await parseFactorPolicyArmor(personal.armored_private_key);
+  if (!envelope.recovery) throw new RecoveryCodeRequired();
+  return { personalRootPub: envelope.root_pub, recipient: envelope.recovery.recipient_public_key };
+}
+
+// A fresh recovery key for one organization: unlinkable to every other
+// organization, sealed to the recovery code's recipient so only the printed
+// code opens it, and the plaintext dropped (graph://fb8f04e0-caa §1).
+async function mintOrgRecoveryKey(recipientHex) {
+  const pair = await webCrypto.subtle.generateKey({ name: 'Ed25519' }, true, ['sign', 'verify']);
+  const recoveryPub = bytesToHex(new Uint8Array(await webCrypto.subtle.exportKey('raw', pair.publicKey)));
+  const pkcs8 = new Uint8Array(await webCrypto.subtle.exportKey('pkcs8', pair.privateKey));
+  const seed = pkcs8.slice(ED25519_PKCS8_SEED_OFFSET);
+  try {
+    if (seed.length !== 32) throw new Error('exported Ed25519 private key was not a 32-byte seed');
+    const sealed = await sealToEncapsulationKey(seed, recipientHex, ORG_RECOVERY_KEY_PURPOSE);
+    return { recoveryPub, sealedHex: bytesToHex(sealed) };
+  } finally {
+    seed.fill(0);
+    pkcs8.fill(0);
+  }
+}
+
 // D3: the common local failure, checked before anything reaches the
 // registry. Read-only.
 async function refuseTakenName(slug, transport) {
@@ -668,6 +724,7 @@ async function prepareFounding({ slug, type, identity, orgId, approvalId, openRo
   if (typeof openRoot !== 'function') {
     throw new Error('openRoot must be the shared personal-root ceremony');
   }
+  const recovery = await founderRecoveryRecipient(transport);
   const phases = await import('./signon-phases.js');
   const fetchImpl = transport.fetch.bind(transport);
   const encrypted = await phases.fetchPreparation(fetchImpl);
@@ -683,11 +740,21 @@ async function prepareFounding({ slug, type, identity, orgId, approvalId, openRo
     if (inputs.vault.error) throw new Error(inputs.vault.error);
     state.audited = audited;
     state.inputs = inputs;
+    // The armor's recovery slot is signed by the root that armor holds; only
+    // the root just unlocked may name where this organization's recovery key
+    // is sealed, or a substituted armor would seal it to someone else's code.
+    const unlocked = await importDerivedPersonaKey(new Uint8Array(opened.seed));
+    if (unlocked.publicHex !== recovery.personalRootPub) {
+      throw new Error('the recovery code on file does not belong to the identity just unlocked');
+    }
+    state.recoveryKey = await mintOrgRecoveryKey(recovery.recipient);
+    state.recoveryKey.recipient = recovery.recipient;
     state.generated = await generateSealedOrgRoot({ personalRootSeed: opened.seed });
     kemSeed = await deriveKemSeed(opened.seed, 0);
     state.batch = await buildFoundingBatch({ orgId, rootPub: state.generated.rootPub,
       rootSigningKey: state.generated.rootSigningKey, personalRootSeed: opened.seed,
-      kemSeed, now: now == null ? Date.now() : now, personalRootPub: inputs.vault.root_pub });
+      kemSeed, now: now == null ? Date.now() : now, personalRootPub: inputs.vault.root_pub,
+      recoveryPub: state.recoveryKey.recoveryPub });
   } catch (error) {
     discardFounding(state);
     throw error;
@@ -708,7 +775,8 @@ async function registerAndSeed(state, transport) {
     generated.rootSigningKey, domainBytes(CHECKPOINT_DOMAIN, canonicalJson(record)))));
   const registration = await signRootRequest(generated.rootSigningKey, generated.rootPub,
     'POST', REGISTRATION_PATH,
-    { org_uuid: orgId, root_pub: generated.rootPub, recovery_policy: 'none' });
+    { org_uuid: orgId, root_pub: generated.rootPub, recovery_policy: 'recovery-key',
+      recovery_pub: state.recoveryKey.recoveryPub });
   const result = await postJson(transport, '/api/network/founding/registry',
     { registration, seed: record });
   if (result.binding?.org_uuid !== orgId) {
@@ -792,8 +860,19 @@ const LOCAL_STEPS = [
   // the same root's own binding, so the dashboard persists it.
   ['binding', async (state, transport) => {
     const { binding } = await registerFoundedOrganization({ org: state.slug, orgId: state.orgId,
-      rootSigningKey: state.generated.rootSigningKey, rootPub: state.generated.rootPub, transport });
+      rootSigningKey: state.generated.rootSigningKey, rootPub: state.generated.rootPub, transport,
+      recoveryPolicy: 'recovery-key', recoveryPub: state.recoveryKey.recoveryPub });
     state.binding = binding;
+  }],
+  // The sealed recovery key, kept in the operator's personal store so any of
+  // their machines can recover the organization (auto-60mc9). Ciphertext only.
+  ['recovery-key', async (state, transport) => {
+    await postJson(transport, '/api/network/org-recovery-key', {
+      org: state.slug, genesis_id: state.batch.genesisId,
+      recovery_pub: state.recoveryKey.recoveryPub,
+      recipient_public_key: state.recoveryKey.recipient,
+      sealed_recovery_key: state.recoveryKey.sealedHex,
+    }, { 'X-Graph-Org': state.slug });
   }],
   ['checkpoint', async (state, transport) => {
     await postJson(transport, '/api/network/membership-checkpoint/adopt', { org: state.slug },
@@ -893,6 +972,8 @@ export {
   discardFounding,
   finishFoundedOrganization,
   FoundingIncomplete,
+  ORG_RECOVERY_KEY_PURPOSE,
+  RecoveryCodeRequired,
   foundOrganization,
   generateSealedOrgRoot,
   ORG_ROOT_ARMOR_PURPOSE,

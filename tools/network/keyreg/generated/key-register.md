@@ -32,6 +32,7 @@ Custody describes intended storage; read each snapshot's stated conditions separ
 | [object_wrap_key](#key-object_wrap_key) | domain-storage | derived-secret | memory | built |
 | [org_persona_class_anchor_seed](#key-org_persona_class_anchor_seed) | vault-classes | seed | cold | designed |
 | [org_persona_class_recipient](#key-org_persona_class_recipient) | vault-classes | kem | cold | designed |
+| [org_recovery_signing_key](#key-org_recovery_signing_key) | org-authority | signing | cold | built |
 | [org_root_signing_key](#key-org_root_signing_key) | org-authority | signing | cold | built |
 | [pepper](#key-pepper) | sealed-stores | symmetric | memory | built |
 | [per_credential_wrapping_key](#key-per_credential_wrapping_key) | identity-armor | kem | cold | built |
@@ -159,6 +160,19 @@ Custody describes intended storage; read each snapshot's stated conditions separ
 - **bound** The audiences the member belongs to.
 - **crib** §18
 - **notes** recipient_keypair_from_seed(anchor_seed, ORGANIZATION_PERSONA_RECIPIENT): purpose autonomy/vault-policy-recipient/v1|organization-persona. The public half travels in PersonaKemCredential (version 2): published in the founder's and each joiner's claim and at the sign-in publication; a member whose credential is version 1 publishes it at their next root unlock in a member.credential ledger event that supersedes the claim's credential and keeps its KEM key (auto-biqme; the fold makes the causally newest valid one current). Never the persona_kem_private key, which the dashboard holds for unattended audited reads (graph://52d41773-fb9 §5.3).
+
+<a id="key-org_recovery_signing_key"></a>
+### org_recovery_signing_key — signing, cold (Sealed to the recovery code's recipient the moment it is minted; only the printed code opens it, so its theft model is the code's, not the root's.)
+
+- **minted** at random
+- **reaches** The organization's declared recovery factor. Its public half is in the ledger genesis (recovery.recovery_pub) and at the registry, and it co-signs every org-root rotation (recovery_continuity) and the registry rebind.
+- **snapshot** Nothing; it signs and never decrypts.
+- **live?** Yes — its signatures must reach the ledger and the registry.
+- **revoke** A dual-signed org-root rotation that declares a new recovery key.
+- **bound** The ceremony.
+- **sealed to** recovery_slot_recipient — autonomy.network.org-recovery-key row in the personal store; purpose `autonomy/org-recovery-key/v1`
+- **code** `tools/dashboard/static/js/ceremony/founding.js:mintOrgRecoveryKey` · `tools/network/ledger/fold.py:_h_key_rotate`
+- **crib** §8, §9
 
 <a id="key-org_root_signing_key"></a>
 ### org_root_signing_key — signing, cold (Constitutional acts are intent acts (crib Q0).)

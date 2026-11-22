@@ -39,11 +39,11 @@ NEW_ID = "7c6b5a49-3827-4615-9a04-b3c2d1e0f9a8"
 PERSONAL_SEED = bytes(range(32))
 
 
-def _batch(org_id: str, org_root: KeyPair):
+def _batch(org_id: str, org_root: KeyPair, recovery_pub=None):
     with LedgerStore() as store:
         founded = found_org_ledger(store, org_id=org_id, org_root=org_root,
                                    personal_root_seed=PERSONAL_SEED,
-                                   now=int(time.time()))
+                                   now=int(time.time()), recovery_pub=recovery_pub)
         ids = (founded.genesis_id, founded.role_define_id,
                founded.founding_invite_id, founded.founder_claim_id)
         wires = [store.get(i).to_json().decode("utf-8") for i in ids]
@@ -179,4 +179,53 @@ def test_a_different_batch_on_a_founded_ledger_is_still_409(env, root):
 
 def test_routes_are_registered():
     paths = {getattr(r, "path", None) for r in network_routes.ROUTES}
-    assert {"/api/network/founding/seed-record", "/api/network/founding/registry"} <= paths
+    assert {"/api/network/founding/seed-record", "/api/network/founding/registry",
+            "/api/network/org-recovery-key"} <= paths
+
+
+# ── the sealed recovery key (auto-60mc9) ────────────────────────────────
+
+
+def _recovery_body(genesis_id, recovery_pub):
+    return {"org": ORG, "genesis_id": genesis_id, "recovery_pub": recovery_pub,
+            "recipient_public_key": "ab" * 32, "sealed_recovery_key": "01" + "cd" * 80}
+
+
+def test_the_declared_recovery_key_is_stored_in_the_personal_store(env, root):
+    from tools.graph import settings_ops
+    from tools.graph.schemas.network_identity import NETWORK_ORG_RECOVERY_KEY_SET_ID
+
+    recovery = KeyPair.generate()
+    founded, wires = _batch(_local_org_with_id(), root, recovery_pub=recovery.public_hex)
+    assert env.post("/api/network/ledger/found",
+                    json={"org": ORG, "events": wires}).status_code == 200
+    r = env.post("/api/network/org-recovery-key",
+                 json=_recovery_body(founded.genesis_id, recovery.public_hex))
+    assert r.status_code == 200, r.text
+    row = settings_ops.read_set_key(NETWORK_ORG_RECOVERY_KEY_SET_ID, founded.genesis_id,
+                                    org=None, peers=[])
+    assert row["payload"]["recovery_pub"] == recovery.public_hex
+
+
+def test_a_recovery_key_the_genesis_does_not_declare_is_refused(env, root):
+    founded, wires = _batch(_local_org_with_id(), root, recovery_pub=KeyPair.generate().public_hex)
+    assert env.post("/api/network/ledger/found",
+                    json={"org": ORG, "events": wires}).status_code == 200
+    r = env.post("/api/network/org-recovery-key",
+                 json=_recovery_body(founded.genesis_id, KeyPair.generate().public_hex))
+    assert r.status_code == 409
+
+
+def test_no_recovery_key_is_stored_before_the_ledger_is_founded(env, root):
+    r = env.post("/api/network/org-recovery-key",
+                 json=_recovery_body("ee" * 32, KeyPair.generate().public_hex))
+    assert r.status_code == 409
+
+
+def test_a_plaintext_seed_is_refused_by_the_schema(env, root):
+    recovery = KeyPair.generate()
+    founded, wires = _batch(_local_org_with_id(), root, recovery_pub=recovery.public_hex)
+    env.post("/api/network/ledger/found", json={"org": ORG, "events": wires})
+    body = _recovery_body(founded.genesis_id, recovery.public_hex)
+    body["sealed_recovery_key"] = recovery.private_hex
+    assert env.post("/api/network/org-recovery-key", json=body).status_code == 400

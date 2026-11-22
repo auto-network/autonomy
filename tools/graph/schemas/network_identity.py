@@ -1703,3 +1703,78 @@ class NetworkPersonaV1(SettingSchema):
                     "row is public-only; the private half is re-derived from "
                     "the personal root seed when a signature is needed"
                 )
+
+
+# ── autonomy.network.org-recovery-key ──────────────────────────
+#: An organization's recovery key, sealed to its founder's recovery code
+#: (auto-60mc9, graph://fb8f04e0-caa §1).
+NETWORK_ORG_RECOVERY_KEY_SET_ID = "autonomy.network.org-recovery-key"
+NETWORK_ORG_RECOVERY_KEY_REVISION = 1
+#: The sealing purpose; byte-identical to founding.js ORG_RECOVERY_KEY_PURPOSE.
+ORG_RECOVERY_KEY_PURPOSE = "autonomy/org-recovery-key/v1"
+
+
+@home("personal")
+@publication_band(max="raw")
+@keyed_per_entity(key_strategy="genesis_id")
+class NetworkOrgRecoveryKeyV1(SettingSchema):
+    """One organization's recovery key, sealed to its founder's recovery code.
+
+    The key is the organization's declared recovery factor: its public half
+    is in the ledger genesis (``recovery.recovery_pub``) and at the registry,
+    and every root rotation needs its co-signature. Minted fresh per
+    organization at founding, so recovery keys never link one person's
+    organizations; its seed is sealed to the recipient key of the founder's
+    personal recovery code (the armor's recovery slot), so only the printed
+    code opens it, and a later theft of the root, the password or the
+    machine does not.
+
+    Home: the operator's own database, so every machine of theirs can recover
+    the organization. Key: the organization's genesis id, the event the
+    recovery key is declared in. Ciphertext and public halves only.
+    """
+
+    set_id = NETWORK_ORG_RECOVERY_KEY_SET_ID
+    schema_revision = NETWORK_ORG_RECOVERY_KEY_REVISION
+
+    recovery_pub: str = field(
+        required=True,
+        description=(
+            "The recovery key's Ed25519 public key (64 lowercase hex), as "
+            "declared in the genesis and at the registry."
+        ),
+    )
+    recipient_public_key: str = field(
+        required=True,
+        description=(
+            "The recovery code's X25519 recipient key the seed is sealed to "
+            "(64 lowercase hex), from the personal armor's recovery slot."
+        ),
+    )
+    sealed_recovery_key: str = field(
+        required=True,
+        description=(
+            "Hex of the idkit sealing record over the recovery key's 32-byte "
+            f"seed, sealed to recipient_public_key under {ORG_RECOVERY_KEY_PURPOSE!r}."
+        ),
+    )
+    created_at: str = field(
+        required=True,
+        description="ISO-8601 UTC timestamp of the founding that minted it.",
+    )
+
+    @classmethod
+    def validate(cls, payload: Any) -> None:
+        super().validate(payload)
+        if not isinstance(payload, dict):
+            return
+        _require_hex(payload, "recovery_pub", cls.__name__, length=NETWORK_PUB_HEX_LEN)
+        _require_hex(payload, "recipient_public_key", cls.__name__, length=NETWORK_PUB_HEX_LEN)
+        _require_iso_ts(payload, "created_at", cls.__name__)
+        sealed = _require_str(payload, "sealed_recovery_key", cls.__name__, max_len=1024)
+        if len(sealed) != _SEALED_ROOT_KEY_HEX_LEN or not _HEX_RE.match(sealed):
+            raise SchemaValidationError(
+                f"{cls.__name__}: 'sealed_recovery_key' must be the "
+                f"{_SEALED_ROOT_KEY_HEX_LEN}-char lowercase-hex idkit sealed "
+                "record of a 32-byte seed; plaintext is refused (I1)"
+            )

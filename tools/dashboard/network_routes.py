@@ -2046,6 +2046,92 @@ async def post_ledger_role_revoke(request: Request) -> JSONResponse:
     return await _append_role_event(request, "role.revoke")
 
 
+async def post_org_recovery_key(request: Request) -> JSONResponse:
+    """Store an organization's sealed recovery key in the operator's personal
+    store (auto-60mc9). Body: ``{org, genesis_id, recovery_pub,
+    recipient_public_key, sealed_recovery_key}``, minted in the founding
+    browser and sealed to the founder's recovery code. Refused unless the
+    organization's own ledger genesis declares exactly this recovery_pub, so
+    nothing but the declared recovery factor is ever stored for it, and never
+    replaces a stored one (an identical re-send succeeds). Operator-only. The
+    row holds ciphertext and public halves only."""
+    if _mock_mode():
+        return JSONResponse({"ok": False, "error": "mock dashboard stores no recovery keys"},
+                            status_code=502)
+    # Operator-only, refused BEFORE the body is read, like the sibling
+    # post_sealed_org_key: founding is an operator act, and an org-bound
+    # agent session is deliberately too narrow for it.
+    refused = require_global_api_authority(request)
+    if refused is not None:
+        return refused
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"ok": False, "error": "body must be JSON"}, status_code=400)
+    fields = {"org", "genesis_id", "recovery_pub", "recipient_public_key", "sealed_recovery_key"}
+    if not isinstance(body, dict) or set(body) != fields:
+        return JSONResponse({"ok": False, "error": (
+            f"body must carry exactly {sorted(fields)}")}, status_code=400)
+    org, refused = resolve_scoped_org(body["org"], request=request)
+    if refused is not None:
+        return refused
+
+    from tools.graph.schemas.network_identity import (
+        NETWORK_ORG_RECOVERY_KEY_REVISION,
+        NETWORK_ORG_RECOVERY_KEY_SET_ID,
+    )
+    from tools.network.ledger.store import LedgerStore, org_ledger_db_path
+
+    def _declared():
+        path = org_ledger_db_path(org)
+        if not path.exists():
+            return None
+        with LedgerStore(path) as store:
+            genesis_id = store.genesis_id
+            if genesis_id is None:
+                return None
+            recovery = store.get(genesis_id).payload.get("recovery") or {}
+            return genesis_id, recovery.get("recovery_pub")
+
+    declared = await asyncio.to_thread(_declared)
+    if declared is None:
+        return JSONResponse({"ok": False, "error": "this organization's ledger is not founded"},
+                            status_code=409)
+    genesis_id, recovery_pub = declared
+    if body["genesis_id"] != genesis_id or body["recovery_pub"] != recovery_pub:
+        return JSONResponse({"ok": False, "error": (
+            "the organization's genesis does not declare this recovery key")},
+            status_code=409)
+    payload = {
+        "recovery_pub": body["recovery_pub"],
+        "recipient_public_key": body["recipient_public_key"],
+        "sealed_recovery_key": body["sealed_recovery_key"],
+        "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    }
+    # The founder's only copy: never replaced. Insert-if-absent in ONE
+    # transaction (no read-then-write: two concurrent first writers would
+    # both see nothing). An identical re-send (a resumed founding) is a
+    # success that writes nothing; anything else is refused, operator
+    # included.
+    try:
+        await asyncio.to_thread(
+            settings_ops.upsert_by_key, NETWORK_ORG_RECOVERY_KEY_SET_ID,
+            NETWORK_ORG_RECOVERY_KEY_REVISION, genesis_id, payload, org=None,
+            if_absent=True)
+    except settings_ops.SettingExists as held:
+        stored = held.payload or {}
+        if all(stored.get(k) == payload[k]
+               for k in ("recovery_pub", "recipient_public_key", "sealed_recovery_key")):
+            return JSONResponse({"ok": True, "genesis_id": genesis_id, "already_stored": True})
+        return JSONResponse({"ok": False, "error": (
+            "a recovery key is already stored for this organization and is never replaced")},
+            status_code=409)
+    except Exception as e:
+        return JSONResponse({"ok": False, "error": f"could not store the recovery key: {e}"},
+                            status_code=400)
+    return JSONResponse({"ok": True, "genesis_id": genesis_id})
+
+
 async def post_sealed_org_key(request: Request) -> JSONResponse:
     """Persist an org root key the BROWSER sealed (I1, auto-jdba4).
 
@@ -2419,6 +2505,12 @@ async def post_founding_seed_record(request: Request) -> JSONResponse:
     if _mock_mode():
         return JSONResponse({"ok": False, "error": "mock dashboard has no registry"},
                             status_code=502)
+    # Operator-only, refused BEFORE the body is read, like the sibling
+    # post_sealed_org_key: founding is an operator act, and an org-bound
+    # agent session is deliberately too narrow for it.
+    refused = require_global_api_authority(request)
+    if refused is not None:
+        return refused
     try:
         body = await request.json()
     except Exception:
@@ -2479,6 +2571,12 @@ async def post_founding_registry(request: Request) -> JSONResponse:
     if _mock_mode():
         return JSONResponse({"ok": False, "error": "mock dashboard has no registry"},
                             status_code=502)
+    # Operator-only, refused BEFORE the body is read, like the sibling
+    # post_sealed_org_key: founding is an operator act, and an org-bound
+    # agent session is deliberately too narrow for it.
+    refused = require_global_api_authority(request)
+    if refused is not None:
+        return refused
     try:
         body = await request.json()
     except Exception:
@@ -4588,6 +4686,7 @@ ROUTES = [
     Route("/api/network/invite/resolve", post_invite_resolve, methods=["POST"]),
     Route("/api/network/register", post_register, methods=["POST"]),
     Route("/api/network/renew", post_renew, methods=["POST"]),
+    Route("/api/network/org-recovery-key", post_org_recovery_key, methods=["POST"]),
     Route("/api/network/founding/seed-record", post_founding_seed_record, methods=["POST"]),
     Route("/api/network/founding/registry", post_founding_registry, methods=["POST"]),
     Route("/api/network/serve-cert", get_serve_cert_status, methods=["GET"]),

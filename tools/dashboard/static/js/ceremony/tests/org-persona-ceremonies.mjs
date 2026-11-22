@@ -10,6 +10,8 @@
 import process from 'node:process';
 
 import { createOrganization } from '../founding.js';
+import { addRecoverySlot, mintPasswordArmor, recoveryRecipientPublicKey } from '../root-factor-policy.js';
+import { deriveRecoveryFactors, generateRecoveryCode } from '../recovery.js';
 import { eventId } from '../ledger-event.js';
 import { hexToBytes, importEd25519RootSigningKey } from '../primitives.js';
 import { sealToEncapsulationKey } from '../sealing.js';
@@ -59,10 +61,23 @@ if (input.action === 'found') {
     new TextEncoder().encode(JSON.stringify(preparation)),
     audited.publicKeyHex, 'autonomy/identity/sign-in-preparation/v1',
   );
+  // The founder's armor with a recovery slot: founding seals the org's
+  // recovery key to that code (auto-60mc9).
+  const code = generateRecoveryCode();
+  const armor = await addRecoverySlot(await mintPasswordArmor({
+    rootSeed: hexToBytes(input.root_seed_hex), rootPub: input.root_pub,
+    password: 'founder-password', iterations: 10000 }), {
+    rootSeed: hexToBytes(input.root_seed_hex),
+    recoveryRecipientPub: await recoveryRecipientPublicKey(new Uint8Array(code)),
+    recoveryPub: (await deriveRecoveryFactors(new Uint8Array(code))).recoveryPub });
   const transport = {
     async fetch(url, options = {}) {
       record(url, options);
       const method = options.method || 'GET';
+      if (method === 'GET' && url === '/api/identity/personal') {
+        return reply(200, { armored_private_key: armor, root_pub: input.root_pub });
+      }
+      if (method === 'POST' && url === '/api/network/org-recovery-key') return reply(200, { ok: true });
       if (url === '/api/identity/unlock/preparation' || url.startsWith('/api/identity/unlock/preparation?')) {
         return reply(200, { sealed: Buffer.from(sealed).toString('hex') });
       }

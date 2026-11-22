@@ -374,6 +374,11 @@ The local half of the one founding window, after the registry holds the binding 
 **Mints**
 
 - org_root_signing_key
+- org_recovery_signing_key
+
+**Seals**
+
+- org_recovery_signing_key to the founder's recovery_slot_recipient
 
 **Writes**
 
@@ -385,7 +390,7 @@ The local half of the one founding window, after the registry holds the binding 
 
 **Crib:** §7
 
-Founding's first step (auto-awyxd): one personal-root opening ("Set up organization authority") mints the org root and signs the genesis, role.define, invite and member.claim in memory. Registration and the checkpoint seed follow before anything is stored; a refusal at registration discards all of it (founding.js:discardFounding).
+Founding's first step (auto-awyxd): one personal-root opening ("Set up organization authority") mints the org root and signs the genesis, role.define, invite and member.claim in memory. Registration and the checkpoint seed follow before anything is stored; a refusal at registration discards all of it (founding.js:discardFounding). It also mints the organization's recovery key and seals it to the founder's recovery-code recipient, read from the personal armor's recovery slot and checked against the root just unlocked (auto-60mc9). A founder with no recovery code is refused before the unlock (founding.js:RecoveryCodeRequired).
 
 <a id="workflow-ceremony-org_invite_mint"></a>
 ## ceremony.org_invite_mint

@@ -66,6 +66,35 @@ keys:
       - tools/network/ledger/fold.py:_h_key_rotate
     crib: ["§8", "§9"]
 
+  org_recovery_signing_key:
+    group: org-authority
+    kind: signing
+    custody:
+      class: cold
+      forced_by: >-
+        Sealed to the recovery code's recipient the moment it is minted; only
+        the printed code opens it, so its theft model is the code's, not the
+        root's.
+    derivation: null
+    descriptor:
+      reaches: >-
+        The organization's declared recovery factor. Its public half is in
+        the ledger genesis (recovery.recovery_pub) and at the registry, and it
+        co-signs every org-root rotation (recovery_continuity) and the
+        registry rebind.
+      snapshot: Nothing; it signs and never decrypts.
+      live: "Yes — its signatures must reach the ledger and the registry."
+      revoke: A dual-signed org-root rotation that declares a new recovery key.
+      bound: The ceremony.
+    seals_to:
+      - recipient: recovery_slot_recipient
+        purpose: autonomy/org-recovery-key/v1
+        record: autonomy.network.org-recovery-key row in the personal store
+    code:
+      - tools/dashboard/static/js/ceremony/founding.js:mintOrgRecoveryKey
+      - tools/network/ledger/fold.py:_h_key_rotate
+    crib: ["§8", "§9"]
+
   recovery_code:
     group: recovery
     kind: seed
@@ -2122,7 +2151,8 @@ mutations:
     source: {kind: ceremony, file: tools/dashboard/static/js/ceremony/founding.js, symbol: prepareFounding}
     authority: [personal_root_seed, org_root_signing_key, persona_signing_key]
     effects:
-      mints: [org_root_signing_key]
+      mints: [org_root_signing_key, org_recovery_signing_key]
+      seals: [org_recovery_signing_key to the founder's recovery_slot_recipient]
       writes: [nothing; the org root and the signed founding batch exist only in the browser's memory]
     actors: [founder]
     opens: root
@@ -2134,7 +2164,12 @@ mutations:
       organization authority") mints the org root and signs the genesis,
       role.define, invite and member.claim in memory. Registration and the
       checkpoint seed follow before anything is stored; a refusal at
-      registration discards all of it (founding.js:discardFounding).
+      registration discards all of it (founding.js:discardFounding). It also
+      mints the organization's recovery key and seals it to the founder's
+      recovery-code recipient, read from the personal armor's recovery slot
+      and checked against the root just unlocked (auto-60mc9). A founder
+      with no recovery code is refused before the unlock
+      (founding.js:RecoveryCodeRequired).
 
   ceremony.org_found:
     source: {kind: ceremony, file: tools/dashboard/static/js/ceremony/founding.js, symbol: createOrganization}

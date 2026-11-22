@@ -7,7 +7,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { createOrganization, FoundingIncomplete } from '../static/js/ceremony/founding.js';
+import {
+  createOrganization, FoundingIncomplete, ORG_RECOVERY_KEY_PURPOSE, RecoveryCodeRequired,
+} from '../static/js/ceremony/founding.js';
+import { addRecoverySlot, mintPasswordArmor, recoveryRecipientPublicKey } from '../static/js/ceremony/root-factor-policy.js';
+import { deriveRecoveryFactors, generateRecoveryCode } from '../static/js/ceremony/recovery.js';
+import { deriveEncapsulationKeypair, openWithEncapsulationPrivateKey } from '../static/js/ceremony/sealing.js';
 import { eventId } from '../static/js/ceremony/ledger-event.js';
 import { bytesToHex, hexToBytes, importEd25519RootSigningKey } from '../static/js/ceremony/primitives.js';
 import { sealToEncapsulationKey } from '../static/js/ceremony/sealing.js';
@@ -22,18 +27,36 @@ function reply(status, value) {
     async json() { return JSON.parse(text); }, async text() { return text; } };
 }
 
-async function rootPub() {
+async function rootPub(seedHex = ROOT_SEED_HEX) {
   const key = await crypto.subtle.importKey('pkcs8', new Uint8Array([
     0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20,
-    ...hexToBytes(ROOT_SEED_HEX)]), { name: 'Ed25519' }, true, ['sign']);
+    ...hexToBytes(seedHex)]), { name: 'Ed25519' }, true, ['sign']);
   const jwk = await crypto.subtle.exportKey('jwk', key);
   return bytesToHex(Uint8Array.from(Buffer.from(jwk.x, 'base64url')));
 }
 
+// The founder's personal armor, with a recovery slot unless told otherwise
+// (auto-60mc9: founding seals the org recovery key to that code).
+const RECOVERY_CODE = generateRecoveryCode();
+async function personalArmor({ withRecovery = true, seedHex = ROOT_SEED_HEX } = {}) {
+  const rootSeed = hexToBytes(seedHex);
+  const pub = await rootPub(seedHex);
+  let armor = await mintPasswordArmor({ rootSeed: new Uint8Array(rootSeed), rootPub: pub,
+    password: 'founder-password', iterations: 10000 });
+  if (withRecovery) {
+    const { recoveryPub } = await deriveRecoveryFactors(new Uint8Array(RECOVERY_CODE));
+    armor = await addRecoverySlot(armor, { rootSeed: new Uint8Array(rootSeed),
+      recoveryRecipientPub: await recoveryRecipientPublicKey(new Uint8Array(RECOVERY_CODE)),
+      recoveryPub });
+  }
+  return armor;
+}
+
 // A fake dashboard. `overrides[route]` replaces one answer (a function of
 // the attempt number for that route).
-async function dashboard(overrides = {}) {
+async function dashboard(overrides = {}, armorOptions = {}) {
   const pub = await rootPub();
+  const armor = await personalArmor(armorOptions);
   const audited = await deriveAuditedRecipient(hexToBytes(ROOT_SEED_HEX));
   const preparation = { vault: { root_pub: pub,
     inventory: { anchors: [], classes: [], org_persona_anchors: [] } }, organizations: [] };
@@ -54,6 +77,8 @@ async function dashboard(overrides = {}) {
       return reply(200, { sealed: Buffer.from(sealed).toString('hex') });
     }
     if (route === 'GET /api/orgs') return reply(200, { orgs: [{ slug: 'taken' }] });
+    if (route === 'GET /api/identity/personal') return reply(200, { armored_private_key: armor, root_pub: pub });
+    if (route === 'POST /api/network/org-recovery-key') return reply(200, { ok: true });
     if (route === 'POST /api/network/founding/seed-record') {
       return reply(200, { ok: true, record: { v: 1, org: JSON.parse(options.body).org_uuid, seq: 0 } });
     }
@@ -104,7 +129,8 @@ function create(d, extra = {}) {
 // The vault hand-off posts its own anchors before the keys.
 const LOCAL = ['POST /api/orgs', 'POST /api/network/org-key/sealed', 'POST /api/identity/vault-anchors',
   'POST /api/network/ledger/found', 'POST /api/identity/vault-anchors', 'POST /api/identity/unlock/vault-keys',
-  'POST /api/network/register', 'POST /api/network/membership-checkpoint/adopt'];
+  'POST /api/network/register', 'POST /api/network/org-recovery-key',
+  'POST /api/network/membership-checkpoint/adopt'];
 
 function sequence(calls) {
   const wanted = new Set(['GET /api/orgs', 'POST /api/network/founding/seed-record',
@@ -190,7 +216,8 @@ test('the persona record failing is a named step, and the retry resumes there', 
   // The ledger again (the same batch), then the rest; nothing done is redone.
   assert.deepEqual(resumed, ['POST /api/network/ledger/found', 'POST /api/identity/vault-anchors',
     'POST /api/identity/unlock/vault-keys',
-    'POST /api/network/register', 'POST /api/network/membership-checkpoint/adopt']);
+    'POST /api/network/register', 'POST /api/network/org-recovery-key',
+    'POST /api/network/membership-checkpoint/adopt']);
 });
 
 test('a discarded founding is not resumed', async () => {
@@ -202,4 +229,47 @@ test('a discarded founding is not resumed', async () => {
   const { discardFounding } = await import('../static/js/ceremony/founding.js');
   discardFounding(incomplete.founding);
   assert.ok(incomplete.founding.opened.seed.every((b) => b === 0), 'the seed is zeroed');
+});
+
+
+// ── auto-60mc9: founding declares a recovery key ─────────────────────────
+
+test('founding declares a fresh recovery key in the genesis and the registration, sealed to the recovery code', async () => {
+  const d = await dashboard();
+  await create(d);
+  const { registration, seed } = d.calls.find((c) => c.route === 'POST /api/network/founding/registry').body;
+  const recoveryPub = registration.payload.recovery_pub;
+  assert.equal(registration.payload.recovery_policy, 'recovery-key');
+  assert.match(recoveryPub, /^[0-9a-f]{64}$/);
+  const { events } = d.calls.find((c) => c.route === 'POST /api/network/ledger/found').body;
+  const genesis = JSON.parse(events[0]);
+  assert.deepEqual(genesis.payload.recovery, { policy: 'recovery-key', recovery_pub: recoveryPub });
+  assert.notEqual(recoveryPub, genesis.payload.root_pub);
+  const local = d.calls.find((c) => c.route === 'POST /api/network/register').body.envelope.payload;
+  assert.equal(local.recovery_pub, recoveryPub);
+  // The stored blob opens with the printed code, and only to the declared key.
+  const stored = d.calls.find((c) => c.route === 'POST /api/network/org-recovery-key').body;
+  assert.equal(stored.recovery_pub, recoveryPub);
+  assert.equal(stored.genesis_id, await eventId(genesis));
+  const { kekRecoverySeed } = await deriveRecoveryFactors(new Uint8Array(RECOVERY_CODE));
+  const recipient = await deriveEncapsulationKeypair(kekRecoverySeed, 'autonomy/recovery-armor/v1');
+  assert.equal(stored.recipient_public_key, recipient.publicKeyHex);
+  const opened = await openWithEncapsulationPrivateKey(hexToBytes(stored.sealed_recovery_key),
+    recipient.privateKeyHex, ORG_RECOVERY_KEY_PURPOSE);
+  assert.equal(await rootPub(bytesToHex(opened)), recoveryPub);
+  assert.ok(seed.signer, 'the seed is still root-signed');
+});
+
+test('a founder with no recovery code is asked for one before anything is unlocked or sent', async () => {
+  const d = await dashboard({}, { withRecovery: false });
+  await assert.rejects(create(d), (error) => error instanceof RecoveryCodeRequired
+    && error.code === 'recovery-code-required' && /Recovery code/.test(error.message));
+  assert.ok(!d.calls.some((c) => c.route === 'GET /api/identity/unlock/preparation'), 'no unlock');
+  assert.ok(!d.calls.some((c) => c.route.includes('/founding/') || LOCAL.includes(c.route)));
+});
+
+test('an armor that is not the unlocked identity cannot choose where the recovery key is sealed', async () => {
+  const d = await dashboard({}, { seedHex: '22'.repeat(32) });
+  await assert.rejects(create(d), /does not belong to the identity just unlocked/);
+  assert.ok(!d.calls.some((c) => c.route.includes('/founding/') || LOCAL.includes(c.route)));
 });
