@@ -130,6 +130,7 @@ def test_node_named_imports_stay_window_free_and_unconfigured():
     output = json.loads(result.stdout)
     assert output["exports"] == [
         "configure",
+        "prepareRootMaintenance",
         "signOn",
         "signRegistryRequest",
     ]
