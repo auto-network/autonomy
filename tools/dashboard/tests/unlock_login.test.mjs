@@ -165,6 +165,12 @@ async function router(url, opts) {
       personal_serve: {} };
     if (SERVER.preparationFailure === 'vault') payload.vault = { error: 'recovery-unavailable' };
     if (SERVER.preparationFailure === 'runtime') payload.runtime = { error: 'runtime-status-unreadable' };
+    // A pending fleet completion that cannot complete: its request names
+    // another personal root (auto-1fwa2).
+    if (SERVER.preparationFailure === 'completion-mismatch') payload.completion = { request_id: '01'.repeat(32),
+      request: { machine_id: 'ab'.repeat(32), personal_root_pub: 'cc'.repeat(32), invite_id: 'cd'.repeat(32) },
+      channel_binding: 'ef'.repeat(32), approval: {}, roster_entry: { machine_pub: 'dd'.repeat(32) },
+      personal_org_uuid: '7d8c2e1a-1111-4111-8111-111111111111' };
     if (SERVER.preparationFailure === 'organization') payload.organizations = [
       { slug: 'bad', error: 'organization-preparation-unavailable' }];
     return ok({ sealed: bytesToHex(await sealToEncapsulationKey(
@@ -621,4 +627,23 @@ test('every unlock path reconciles the secured layer after its sign-in, and repo
       assert.deepEqual(SERVER.posts.filter(p => p.route === 'ceremony-error' && p.ceremony === 'secured-layer'), [], way);
     } finally { dom.window.close(); }
   }
+});
+
+// auto-1fwa2: a fleet completion that cannot complete threw inside
+// prepareSignon, before the credential POST, so the operator was not signed in
+// at all and saw the raw text. The sign-in now proceeds and reports the fleet
+// step.
+test('a fleet completion that cannot complete does not stop the password sign-in; the report names fleet', async () => {
+  await buildFixture();
+  SERVER.preparationFailure = 'completion-mismatch';
+  const { win, dom } = await bootUnlock(path.join(JS_DIR, 'unlock.js'), { traceRoot: true });
+  await until(() => win.AutonomyUnlock._internals.state().factorPolicy, 'factor policy loaded');
+  await win.AutonomyUnlock._internals.unlockWithPassword('unused-here');
+  assert.ok(SERVER.posts.some(post => post.route === 'password' && post.signature), 'signed in');
+  const report = SERVER.posts.find(post => post.route === 'report');
+  assert.ok(report, 'the sign-in report was posted');
+  assert.deepEqual(report.failed.filter(item => item.step === 'fleet').map(item => item.error),
+    ['opened personal root does not match this Fleet request']);
+  assert.equal(report.fleet_arming.attempted, false);
+  dom.window.close();
 });

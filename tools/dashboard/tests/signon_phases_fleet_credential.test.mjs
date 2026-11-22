@@ -51,7 +51,7 @@ async function deriveMachineSeed(seed, machineId) {
   }, key, 256));
 }
 
-async function fixture({ orgUuid, firstCompletion = false, organizations = [] }) {
+async function fixture({ orgUuid, firstCompletion = false, organizations = [], completionRoot = null, runtimeRoot = null }) {
   const rootSeed = webcrypto.getRandomValues(new Uint8Array(32));
   const rootPub = await ed25519PublicHex(rootSeed);
   const machineId = 'ab'.repeat(32);
@@ -65,7 +65,7 @@ async function fixture({ orgUuid, firstCompletion = false, organizations = [] })
       enabled: true,
       org_uuid: orgUuid,                                   // registered binding, or null
       personal_org_uuid: '7d8c2e1a-1111-4111-8111-111111111111',
-      personal_root_pub: rootPub, machine_id: machineId, machine_pub: machinePub,
+      personal_root_pub: runtimeRoot || rootPub, machine_id: machineId, machine_pub: machinePub,
       serving_orgs: [],
     },
   };
@@ -76,7 +76,8 @@ async function fixture({ orgUuid, firstCompletion = false, organizations = [] })
       personalRootSeed: new Uint8Array(rootSeed), rootPub, request, channelBinding,
     });
     inputs.completion = {
-      request_id: '01'.repeat(32), request, channel_binding: channelBinding,
+      request_id: '01'.repeat(32), request: completionRoot ? { ...request, personal_root_pub: completionRoot } : request,
+      channel_binding: channelBinding,
       approval: delivery.approval, roster_entry: delivery.rosterEntry,
       personal_org_uuid: inputs.runtime.personal_org_uuid,
     };
@@ -92,6 +93,9 @@ async function fixture({ orgUuid, firstCompletion = false, organizations = [] })
       return runtime && runtime.enabled && runtime.personal_org_uuid && !runtime.org_uuid
         ? [{step: 'binding', url: '/api/network/register'}] : [];
     }
+    // A completion that failed prepares no personal runtime (auto-1fwa2);
+    // network-signon.mjs posts nothing personal for a null runtime.
+    if (!runtime) return [];
     assert.equal(runtime.personal_root_pub, rootPub);
     assert.equal(runtime.machine_pub, machinePub);
     assert.equal(runtime.serves, true);
@@ -196,4 +200,33 @@ test('the secured layer is reconciled signed in, after the root closes, and repo
   assert.ok(!report.failed.some(f => f.step === 'secured-layer'), JSON.stringify(report.failed));
   assert.equal(post.keys.persona.signingKey, null, 'the persona key is dropped after submission');
   assert.equal(post.keys.kemSeed, null);
+});
+
+// auto-1fwa2: completeFleetEnrollment and fleetRuntimePost ran unguarded in
+// prepareSignon, so a fleet input that could not complete (here a pending
+// completion, or a runtime, naming another personal root) rejected the whole
+// preparation. Every caller prepares before posting the credential, so the
+// operator was not signed in at all and saw the raw text. Each throw is now
+// the sign-in's fleet step failure; the runtime post that depends on it is
+// not prepared, and everything else is.
+test('a fleet completion that cannot complete is the fleet step failure, not an aborted sign-in', async () => {
+  const { rootSeed, encrypted, signon } = await fixture({ orgUuid: null, firstCompletion: true,
+    completionRoot: 'cc'.repeat(32) });
+  const prepared = await prepareSignon(rootSeed, encrypted, signon);
+  assert.deepEqual(prepared.failures.filter(f => f.step === 'fleet'),
+    [{ step: 'fleet', error: 'opened personal root does not match this Fleet request' }]);
+  assert.equal(prepared.posts.some(p => p.step === 'fleet'), false, 'no completion and no runtime post');
+  assert.ok(prepared.posts.some(p => p.step === 'personal-persona'), 'the rest of the sign-in is prepared');
+  assert.equal(prepared.fleetEnabled, false);
+});
+
+test('a runtime that cannot be minted is the fleet step failure, not an aborted sign-in', async () => {
+  const { rootSeed, encrypted, signon } = await fixture({ orgUuid: '3f2a9c10-2222-4222-8222-222222222222',
+    runtimeRoot: 'cc'.repeat(32) });
+  const prepared = await prepareSignon(rootSeed, encrypted, signon);
+  assert.deepEqual(prepared.failures.filter(f => f.step === 'fleet'),
+    [{ step: 'fleet', error: 'opened personal root does not match this Fleet' }]);
+  assert.equal(prepared.posts.some(p => p.url === '/api/fleet/runtime'), false);
+  assert.ok(prepared.posts.some(p => p.step === 'personal-persona'));
+  assert.equal(prepared.fleetEnabled, false);
 });

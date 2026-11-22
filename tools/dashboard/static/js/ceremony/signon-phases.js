@@ -75,8 +75,15 @@ export async function prepareSignon(rootSeed, encrypted, signon) {
       }
     }
   }
-  const fleetError = inputs.completion?.error || inputs.runtime.error;
+  let fleetError = inputs.completion?.error || inputs.runtime.error;
   if (fleetError) failures.push({ step: 'fleet', error: fleetError });
+  // A fleet input that cannot complete is the sign-in's fleet step failure,
+  // never a thrown preparation: every caller prepares before it posts the
+  // credential, so a throw here signed nobody in (auto-1fwa2).
+  const fleetFailed = (error) => {
+    fleetError = (error && error.message) || String(error);
+    failures.push({ step: 'fleet', error: fleetError });
+  };
   const personalServeError = inputs.personal_serve?.error;
   if (personalServeError) failures.push({ step: 'serve-cert', error: personalServeError });
   const posts = [];
@@ -85,11 +92,18 @@ export async function prepareSignon(rootSeed, encrypted, signon) {
     const c = inputs.completion;
     // Verify completion before preparing the same personal setup as sign-in.
     // Submission completes enrollment before registration and activation.
-    posts.push({ step: 'fleet', url: '/api/fleet/enrollment/local-completion', body: await completeFleetEnrollment({
-      personalRootSeed: new Uint8Array(rootSeed), requestId: c.request_id,
-      request: c.request, channelBinding: c.channel_binding, approval: c.approval,
-      rosterEntry: c.roster_entry,
-    }) });
+    try {
+      posts.push({ step: 'fleet', url: '/api/fleet/enrollment/local-completion', body: await completeFleetEnrollment({
+        personalRootSeed: new Uint8Array(rootSeed), requestId: c.request_id,
+        request: c.request, channelBinding: c.channel_binding, approval: c.approval,
+        rosterEntry: c.roster_entry,
+      }) });
+    } catch (error) {
+      fleetFailed(error);
+    }
+  }
+  if (!fleetError && inputs.completion) {
+    const c = inputs.completion;
     runtime = {
       enabled: true, personal_root_pub: c.request.personal_root_pub,
       machine_id: c.request.machine_id, machine_pub: c.roster_entry.machine_pub,
@@ -121,8 +135,12 @@ export async function prepareSignon(rootSeed, encrypted, signon) {
     // organization's binding renewal names one (network-signon.mjs).
     const bindingRegistered = maintenance.some(post => post && post.step === 'binding'
       && !post.error && post.url && !post.org);
-    posts.push(await fleetRuntimePost(rootSeed,
-      runtimeActivation(runtime, { completion: inputs.completion, bindingRegistered })));
+    try {
+      posts.push(await fleetRuntimePost(rootSeed,
+        runtimeActivation(runtime, { completion: inputs.completion, bindingRegistered })));
+    } catch (error) {
+      fleetFailed(error);
+    }
   }
   return { vault, posts, failures,
     // The organizations whose sign-in inputs were read: their
