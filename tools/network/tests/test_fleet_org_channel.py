@@ -442,8 +442,8 @@ def test_an_idle_connection_whose_matched_record_was_evicted_must_hello_again(or
 def test_an_answer_from_another_machine_does_not_rotate_the_candidate(org):
     """A candidate address of peer A answered by machine B (for example a
     container bridge address A advertises that reaches another machine) is
-    a WrongPeerError: reported, but the rotation for A does not advance, so
-    A's next hello still proves under the root both hold."""
+    a WrongPeerError: reported as a refusal, but the rotation for A does not
+    advance, so the next hello to A still proves under the root both hold."""
     from tools.network.fleet_org_channel import WrongPeerError
 
     members = list(org.member_pubs())
@@ -459,7 +459,8 @@ def test_an_answer_from_another_machine_does_not_rotate_the_candidate(org):
             expected_machine_pub=intended.machine.public_hex,
         )
     client.auth.note_refusal(intended.machine.public_hex, wrong.value)
-    state = client.auth.hello_state()
-    assert state["peers"] == {}                          # no rotation, nothing refused
-    assert state["last_dial_error"]["peer"] == intended.machine.public_hex
+    entry = client.auth.hello_state()["peers"][intended.machine.public_hex]
+    assert "unexpected machine" in entry["last_refused"]["error"]   # still reported
+    assert entry["last_refused"]["attempt"] == 0
+    assert entry["attempts_since_completed"] == 0                    # not rotated
     _handshake(client, intended)                         # attempt 0 still completes
