@@ -430,3 +430,47 @@ def test_org_prune_holders_follow_the_membership_ruling(tmp_path: Path) -> None:
     holders = scheduler._org_ack_holders(store, a.channel, a.alpha, key, now_ns=now_ns)
     assert holders == sorted([b.machine.public_hex, fresh_unknown])
     assert c.machine.public_hex in store.peer_machines(key)
+
+
+def test_a_peer_that_keeps_failing_goes_to_the_back_of_the_line(tmp_path: Path) -> None:
+    """auto-o7dh8 (SJC-4 2026-11-22): three co-members that could not serve
+    took every one-pull round, because peers ranked on last SUCCESS and a
+    failing peer never records one. Ranked on last contact (the newer of the
+    last success and the last sync attempt), every healthy co-member is
+    pulled within a bounded number of rounds. Drives the real org round:
+    _sync_org_peers ranks, _sync_scope records the attempt and pulls."""
+    pa = KeyPair.generate()
+    a = Member(tmp_path, "a", pa, [pa.public_hex])
+    failing = [KeyPair.generate().public_hex for _ in range(3)]
+    healthy = [KeyPair.generate().public_hex for _ in range(8)]
+    peers = {pub: ["ws://127.0.0.1:1"] for pub in failing + healthy}
+    scheduler = a.scheduler(org_peers=lambda: {"alpha": peers})
+    scheduler._roster_snapshot = a.entries
+    assert scheduler.config.max_concurrent_pulls == 1
+
+    # The store's durable last success: healthy peers synced once, long ago;
+    # the failing ones never. A healthy pull records a success now.
+    success = {pub: 1 for pub in healthy}
+
+    class Store:
+        def peer_last_success(self):
+            return dict(success)
+
+    scheduler._store_for = lambda scope: Store()  # type: ignore[method-assign]
+    pulled: list[str] = []
+
+    async def fake_pull(machine_pub, addresses, scope, *, org_channel=None):
+        pulled.append(machine_pub)
+        if machine_pub in failing:
+            raise fss.FleetSyncPeerUnreachable("cannot serve")
+        success[machine_pub] = time.time_ns()
+
+    scheduler._pull_scope = fake_pull  # type: ignore[method-assign]
+    rounds = 4 * len(peers)
+    for r in range(rounds):
+        # Past every backoff: eligibility is not what is under test.
+        asyncio.run(scheduler._sync_org_peers(set(), time.monotonic() + 1e6 * (r + 1)))
+    assert len(pulled) == rounds
+    assert set(healthy) <= set(pulled), sorted(set(healthy) - set(pulled))
+    # A failing peer is tried, but no longer on most rounds.
+    assert sum(p in failing for p in pulled) < rounds // 2, pulled
