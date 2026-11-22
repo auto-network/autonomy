@@ -190,6 +190,14 @@ def _transcript(*, org: str, session: str, client_machine_pub: str,
     })).digest()
 
 
+class WrongPeerError(HandshakeError):
+    """The address answered as a different machine, or for a different
+    client. It says nothing about either side's membership, so it does not
+    rotate the candidate root (note_refusal): a candidate address that
+    reaches another machine, such as a container bridge address a machine
+    auto-detects and advertises, must not move a pair off a root both hold."""
+
+
 class MembershipStaleError(HandshakeError):
     """The peer's persona is not in the newest member set this node has
     adopted: the connection closes with CLOSE_MEMBERSHIP_STALE. Its proof
@@ -422,9 +430,10 @@ class OrgFleetAuthenticator:
         """This machine's own hello to *peer_machine* did not complete. A
         typed refusal (HandshakeError: the peer answered and refused) rotates
         the candidate root for that peer and is reported; a failed dial
-        tested nothing, so it is reported without advancing the rotation. A
-        completed hello with that peer resets it."""
-        if isinstance(error, HandshakeError):
+        tested nothing, so it is reported without advancing the rotation, and
+        so is an answer from another machine (WrongPeerError). A completed
+        hello with that peer resets it."""
+        if isinstance(error, HandshakeError) and not isinstance(error, WrongPeerError):
             attempt = self._attempts.get(peer_machine, 0) + 1
             self._attempts[peer_machine] = attempt
             self._last_refused[peer_machine] = {
@@ -537,9 +546,9 @@ class OrgFleetAuthenticator:
     ) -> tuple[str, bytes]:
         data = _parse(raw, ORG_SERVER_FIELDS, "ORG_SERVER_HELLO")
         if data["client_machine_pub"] != self.machine_pub:
-            raise HandshakeError("server hello names another client machine")
+            raise WrongPeerError("server hello names another client machine")
         if data["machine_pub"] != expected_machine_pub:
-            raise HandshakeError("server hello is from an unexpected machine")
+            raise WrongPeerError("server hello is from an unexpected machine")
         persona_pub, server_root, server_matched_seq = self._verify_peer(data, "ORG_SERVER_HELLO")
         try:
             verify_signature(data["machine_pub"], data["sig"], _payload(

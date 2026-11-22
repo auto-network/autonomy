@@ -437,3 +437,29 @@ def test_an_idle_connection_whose_matched_record_was_evicted_must_hello_again(or
     bob.admitted_at = None                               # the node cannot tell any more
     with pytest.raises(MembershipStaleError, match="must hello again"):
         bob.auth.authorize(alice.machine.public_hex)
+
+
+def test_an_answer_from_another_machine_does_not_rotate_the_candidate(org):
+    """A candidate address of peer A answered by machine B (for example a
+    container bridge address A advertises that reaches another machine) is
+    a WrongPeerError: reported, but the rotation for A does not advance, so
+    A's next hello still proves under the root both hold."""
+    from tools.network.fleet_org_channel import WrongPeerError
+
+    members = list(org.member_pubs())
+    client = Node(org.founder, members)
+    intended = Node(org.personas["bob"], members)
+    other = Node(org.personas["bob"], members)          # a different machine
+    session = "s-wrong"
+    priv, hello = client.auth.build_client_hello(session, peer=intended.machine.public_hex)
+    _peer, _spriv, server_hello, _t = other.auth.accept_client(hello, session=session)
+    with pytest.raises(WrongPeerError, match="unexpected machine") as wrong:
+        client.auth.verify_server(
+            server_hello, session=session, client_eph=json.loads(hello)["eph_pub"],
+            expected_machine_pub=intended.machine.public_hex,
+        )
+    client.auth.note_refusal(intended.machine.public_hex, wrong.value)
+    state = client.auth.hello_state()
+    assert state["peers"] == {}                          # no rotation, nothing refused
+    assert state["last_dial_error"]["peer"] == intended.machine.public_hex
+    _handshake(client, intended)                         # attempt 0 still completes

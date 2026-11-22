@@ -80,18 +80,18 @@ central() {
 # A command inside node n's session container $2.
 in_session() { local n=$1 s=$2; shift 2; fc-exec "$(idx "$n")" --timeout 1200 -- docker exec "$s" bash -lc "$*"; }
 
-# fleetdirect: the machine-local fleet-direct row on every node: listen on
-# 9410, advertise only the node's VM address (advertise_auto off: in a
-# container it adds bridge addresses that answer as another machine and
-# advance the org hello rotation, auto-071xk); then restart and re-warm.
+# fleetdirect: the machine-local fleet-direct row on every node, exactly as
+# deploy/quickstart.sh --direct-advertise writes it: listen on 9410 and
+# advertise the node's VM address; discovery stays on (its container bridge
+# addresses no longer rotate the org hello: WrongPeerError, auto-071xk).
+# Then restart and re-warm.
 PY_FLEET_DIRECT='
 import sys, json
 from tools.network import fleet_direct_config as f
 addr = sys.argv[1]
-f.store(f.FleetDirectConfig(listen_host="0.0.0.0", listen_port=9410, advertise_addrs=(addr,),
-                            advertise_auto=False, serve_in="connector", pull_direct=True))
+f.store(f.FleetDirectConfig("0.0.0.0", 9410, (addr,)))
 c = f.load()
-print(json.dumps({"ok": list(c.advertise_addrs) == [addr] and not c.advertise_auto, "advertise_addrs": list(c.advertise_addrs)}))
+print(json.dumps({"ok": c.advertise_auto and addr in c.advertise_addrs, "advertise_addrs": list(c.advertise_addrs)}))
 '
 step_fleetdirect() {
   local n; for n in $(seq 1 20); do
