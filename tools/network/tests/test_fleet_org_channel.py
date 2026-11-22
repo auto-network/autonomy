@@ -442,9 +442,11 @@ def test_an_idle_connection_whose_matched_record_was_evicted_must_hello_again(or
 def test_an_answer_from_another_machine_does_not_rotate_the_candidate(org):
     """A candidate address of peer A answered by machine B (for example a
     container bridge address A advertises that reaches another machine) is
-    a WrongPeerError: reported as a refusal, but the rotation for A does not
+    a FleetHandshakeRefused with the code peer-server-unexpected-machine:
+    reported as a refusal, but the rotation for A does not
     advance, so the next hello to A still proves under the root both hold."""
-    from tools.network.fleet_org_channel import WrongPeerError
+    from tools.network.fleet_org_channel import REFUSAL_UNEXPECTED_MACHINE
+    from tools.network.fleet_sync_channel import FleetHandshakeRefused
 
     members = list(org.member_pubs())
     client = Node(org.founder, members)
@@ -453,11 +455,12 @@ def test_an_answer_from_another_machine_does_not_rotate_the_candidate(org):
     session = "s-wrong"
     priv, hello = client.auth.build_client_hello(session, peer=intended.machine.public_hex)
     _peer, _spriv, server_hello, _t = other.auth.accept_client(hello, session=session)
-    with pytest.raises(WrongPeerError, match="unexpected machine") as wrong:
+    with pytest.raises(FleetHandshakeRefused, match="unexpected machine") as wrong:
         client.auth.verify_server(
             server_hello, session=session, client_eph=json.loads(hello)["eph_pub"],
             expected_machine_pub=intended.machine.public_hex,
         )
+    assert wrong.value.refusal == REFUSAL_UNEXPECTED_MACHINE
     client.auth.note_refusal(intended.machine.public_hex, wrong.value)
     entry = client.auth.hello_state()["peers"][intended.machine.public_hex]
     assert "unexpected machine" in entry["last_refused"]["error"]   # still reported

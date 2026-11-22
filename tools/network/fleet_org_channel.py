@@ -190,13 +190,13 @@ def _transcript(*, org: str, session: str, client_machine_pub: str,
     })).digest()
 
 
-class WrongPeerError(HandshakeError):
-    """The address answered as a different machine than the one dialled. It
-    is reported as a refusal, but says nothing about either side's
-    membership, so it does not rotate the candidate root (note_refusal): a
-    candidate address that reaches another machine, such as a container
-    bridge address a machine auto-detects and advertises, must not move a
-    pair off a root both hold."""
+#: The FleetHandshakeRefused code (fleet_sync_channel) for a server hello
+#: from a different machine than the one dialled. It says nothing about
+#: either side's membership, so note_refusal does not rotate on it: a
+#: candidate address that reaches another machine, such as a container
+#: bridge address a machine auto-detects and advertises, must not move a
+#: pair off a root both hold.
+REFUSAL_UNEXPECTED_MACHINE = "peer-server-unexpected-machine"
 
 
 class MembershipStaleError(HandshakeError):
@@ -432,12 +432,13 @@ class OrgFleetAuthenticator:
         typed refusal (HandshakeError: the peer answered and refused) rotates
         the candidate root for that peer and is reported; a failed dial
         tested nothing, so it is reported without advancing the rotation. An
-        answer from another machine (WrongPeerError) is reported as a refusal
-        at the current attempt, without advancing it. A completed hello with
+        answer from another machine (refusal code
+        REFUSAL_UNEXPECTED_MACHINE) is reported as a refusal at the current
+        attempt, without advancing it. A completed hello with
         that peer resets it."""
         if isinstance(error, HandshakeError):
             attempt = self._attempts.get(peer_machine, 0)
-            if not isinstance(error, WrongPeerError):
+            if getattr(error, "refusal", None) != REFUSAL_UNEXPECTED_MACHINE:
                 attempt += 1
                 self._attempts[peer_machine] = attempt
             self._last_refused[peer_machine] = {
@@ -552,7 +553,10 @@ class OrgFleetAuthenticator:
         if data["client_machine_pub"] != self.machine_pub:
             raise HandshakeError("server hello names another client machine")
         if data["machine_pub"] != expected_machine_pub:
-            raise WrongPeerError("server hello is from an unexpected machine")
+            from tools.network.fleet_sync_channel import FleetHandshakeRefused
+
+            raise FleetHandshakeRefused(
+                REFUSAL_UNEXPECTED_MACHINE, "server hello is from an unexpected machine")
         persona_pub, server_root, server_matched_seq = self._verify_peer(data, "ORG_SERVER_HELLO")
         try:
             verify_signature(data["machine_pub"], data["sig"], _payload(

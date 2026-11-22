@@ -83,7 +83,8 @@ in_session() { local n=$1 s=$2; shift 2; fc-exec "$(idx "$n")" --timeout 1200 --
 # fleetdirect: the machine-local fleet-direct row on every node, exactly as
 # deploy/quickstart.sh --direct-advertise writes it: listen on 9410 and
 # advertise the node's VM address; discovery stays on (its container bridge
-# addresses no longer rotate the org hello: WrongPeerError, auto-071xk).
+# addresses no longer rotate the org hello: refusal code
+# peer-server-unexpected-machine, auto-071xk).
 # Then restart and re-warm.
 PY_FLEET_DIRECT='
 import sys, json
