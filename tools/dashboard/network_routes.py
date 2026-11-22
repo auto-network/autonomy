@@ -1007,6 +1007,10 @@ async def post_join_outcome(request: Request) -> JSONResponse:
 
     try:
         events, stable_id, registry_url = await asyncio.to_thread(_verify_material)
+    except _BindingRootDisagrees as exc:
+        return JSONResponse({"ok": False, "refusal": BINDING_ROOT_DISAGREES,
+                             "error": f"organization material rejected: {exc}"},
+                            status_code=409)
     except (LedgerError, ValueError, TypeError, KeyError, IndexError) as exc:
         return JSONResponse({"ok": False, "error": f"organization material rejected: {exc}"},
                             status_code=400)
@@ -2218,18 +2222,12 @@ async def post_sealed_org_key(request: Request) -> JSONResponse:
     return JSONResponse({"ok": True, "root_pub": sealed["root_pub"]})
 
 
-def _genesis_root_pub(org: str) -> str | None:
-    """The root_pub of *org*'s genesis event, or None when it has no ledger."""
-    from tools.network.ledger import LedgerStore, org_ledger_db_path
+def _current_root_pub(org: str) -> str | None:
+    """*org*'s current root (the fold's verified chain), or None when it has
+    no ledger (auto-1k1rf)."""
+    from tools.graph import org_ops
 
-    store_path = org_ledger_db_path(org)
-    if not store_path.exists():
-        return None
-    with LedgerStore(store_path) as store:
-        genesis_id = store.ledger.genesis_id
-        if genesis_id is None:
-            return None
-        return store.ledger.get(genesis_id).payload.get("root_pub")
+    return org_ops.current_root_pub(org)
 
 
 def _binding_expired(payload: dict) -> bool:
@@ -2293,13 +2291,14 @@ async def post_register(request: Request) -> JSONResponse:
             "registration must be self-signed by the root_pub being bound"
         )}, status_code=403)
 
-    # A founded organization registers its genesis root and no other key: the
-    # stored org-key row is unsigned and arrives by sync (R3). The personal
-    # org has no ledger.
-    genesis_root = await asyncio.to_thread(_genesis_root_pub, org)
-    if genesis_root is not None and payload["root_pub"] != genesis_root:
+    # A founded organization registers its CURRENT root and no other key:
+    # the genesis root, advanced by every verified key.rotate (auto-1k1rf).
+    # The stored org-key row is unsigned and arrives by sync (R3). The
+    # personal org has no ledger.
+    current_root = await asyncio.to_thread(_current_root_pub, org)
+    if current_root is not None and payload["root_pub"] != current_root:
         return JSONResponse({"ok": False, "error": (
-            "the registration's root_pub is not the organization's genesis root"
+            "the registration's root_pub is not the organization's current root"
         )}, status_code=409)
 
     try:
@@ -2336,6 +2335,15 @@ async def post_register(request: Request) -> JSONResponse:
             {"ok": False, "error": "registration recovery policy is malformed"},
             status_code=400,
         )
+    # The local binding must AGREE with the ledger's current root (auto-1k1rf,
+    # ruled 2026-11-21): a disagreement is named, and neither side is
+    # silently followed.
+    if existing_binding is not None and current_root is not None \
+            and existing_binding.payload.get("root_pub") != current_root:
+        return JSONResponse({"ok": False, "refusal": BINDING_ROOT_DISAGREES, "error": (
+            "this organization's registry binding names a different root than "
+            "its ledger's current root; nothing was registered"
+        )}, status_code=409)
     if existing_binding is not None and (
         payload["org_uuid"] != existing_binding.payload.get("org_uuid")
         or payload["root_pub"] != existing_binding.payload.get("root_pub")
@@ -2890,6 +2898,10 @@ logger = logging.getLogger(__name__)
 #: A serving credential refused because the registry holds no membership for
 #: the organization yet: its seed checkpoint was never published (auto-2msul).
 MEMBERSHIP_SEED_MISSING = "membership-seed-missing"
+#: A registry binding names a different root than the organization's ledger
+#: (auto-1k1rf). The one typed cause for every reader that compares them.
+from tools.network.ledger.install import BindingRootDisagrees as _BindingRootDisagrees
+BINDING_ROOT_DISAGREES = _BindingRootDisagrees.code
 #: A serving credential refused because the org's registry binding expired:
 #: the registry answers 410, and only the founder's root can renew it
 #: (auto-ddlex).

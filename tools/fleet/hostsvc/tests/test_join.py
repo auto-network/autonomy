@@ -281,7 +281,7 @@ def test_bootstrap_is_refused_to_a_key_the_ledger_does_not_admit(org, host, tmp_
 
 @pytest.mark.parametrize("field, value, says", [
     ("org_uuid", "018f6b2a-7c4d-7e11-8a3b-000000000000", "different organization"),
-    ("root_pub", "ab" * 32, "not the genesis root key"),
+    ("root_pub", "ab" * 32, "the registry binding's root key is not the ledger's current root key"),
     ("registry_url", "ftp://registry.example", "no registry url"),
 ])
 def test_bootstrap_material_that_does_not_match_the_invitation_is_rejected(

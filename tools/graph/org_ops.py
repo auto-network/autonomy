@@ -1005,6 +1005,24 @@ def _validate_sealed_org_key_payload(sealed_payload: dict) -> None:
         )
 
 
+def current_root_pub(slug: str, *, root: Path | str | None = None) -> str | None:
+    """The organization's CURRENT root: the local fold's verified chain, the
+    genesis root advanced by every key.rotate that verifies under the
+    declared policy (auto-1k1rf). None when the ledger is not founded.
+
+    Ruled 2026-11-21: the ledger is the authority for which root is the
+    organization's; the registry binding must agree with it."""
+    from tools.network.ledger.store import LedgerStore, org_ledger_db_path
+
+    ledger_path = org_ledger_db_path(slug, root)
+    if not ledger_path.exists():
+        return None
+    with LedgerStore(ledger_path) as store:
+        if len(store) == 0:
+            return None
+        return store.fold().root
+
+
 def reseal_input(slug: str, sealed_payload: dict) -> bytes:
     """The binding the org root signs to authorise a re-seal.
 
@@ -1053,14 +1071,18 @@ def reseal_org_key(slug: str, sealed_payload: dict, signature_hex: str) -> None:
         raise OrgError(
             f"org {slug} has no sealed root key to re-seal; store one first"
         )
-    if sealed_payload["root_pub"] != current["root_pub"]:
+    # The root this organization's ledger currently names (auto-1k1rf): the
+    # stored seal's root, or its successor after a verified key.rotate. The
+    # seal is re-made only for that root, and only that root authorizes it.
+    committed = current_root_pub(slug) or current["root_pub"]
+    if sealed_payload["root_pub"] != committed:
         raise OrgError(
             "a re-seal may not change the org root key: this organization's "
-            f"ledger has committed to {current['root_pub'][:16]}...; replacing "
+            f"ledger has committed to {committed[:16]}...; replacing "
             "the key itself is a ledger rotation, not a re-seal"
         )
     verify_signature(
-        current["root_pub"], signature_hex, reseal_input(slug, sealed_payload)
+        committed, signature_hex, reseal_input(slug, sealed_payload)
     )
 
     from . import settings_ops
@@ -1175,9 +1197,20 @@ def store_sealed_org_key(slug: str, sealed_payload: dict) -> None:
         except Exception:
             founded = True  # unreadable ledger -> treat as founded; refuse.
     if founded:
-        raise OrgExistsError(
-            f"org {slug} is founded — its root key is locked and cannot be replaced"
+        # Locked, with one exception (auto-1k1rf): after a verified
+        # key.rotate the ledger names a new root, and the stored seal of the
+        # superseded root is replaced by the seal of exactly that root.
+        committed = current_root_pub(slug)
+        stored = _current_sealed_org_key(slug)
+        rotated_to_this = (
+            committed is not None
+            and sealed_payload["root_pub"] == committed
+            and (stored is None or stored["root_pub"] != committed)
         )
+        if not rotated_to_this:
+            raise OrgExistsError(
+                f"org {slug} is founded — its root key is locked and cannot be replaced"
+            )
 
     settings_ops.upsert_by_key(
         NETWORK_ORG_KEY_SET_ID,

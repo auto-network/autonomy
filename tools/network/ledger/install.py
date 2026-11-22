@@ -44,6 +44,14 @@ class VerifiedBootstrap:
     state: object           # the fold of exactly these events
 
 
+class BindingRootDisagrees(ValueError):
+    """The registry binding names a different root than the ledger's current
+    root (auto-1k1rf). A named refusal: the fold is the authority and the
+    registry must agree with it; neither side is silently followed."""
+
+    code = "binding-root-disagrees-with-ledger"
+
+
 def verify_bootstrap(wires, *, org_uuid: str, genesis_id: str, persona_pub: str,
                      binding: dict) -> VerifiedBootstrap:
     """The verified material, or ``ValueError`` (or a ``LedgerError``) naming
@@ -52,7 +60,8 @@ def verify_bootstrap(wires, *, org_uuid: str, genesis_id: str, persona_pub: str,
     Two identifiers are deliberately distinct: the invitation and the registry
     binding name the organization by its REGISTRY uuid (*org_uuid*); the
     genesis names it by its stable database id. The binding links them: its
-    uuid must be the invitation's and its root key must be the genesis root.
+    uuid must be the invitation's and its root key must be the ledger's
+    current root (the genesis root after any verified rotations).
     """
     events = [Event.from_json(wire.encode("utf-8")) for wire in wires]
     # The organization serves its events as a set; order them like a sync
@@ -70,14 +79,18 @@ def verify_bootstrap(wires, *, org_uuid: str, genesis_id: str, persona_pub: str,
         raise ValueError("genesis does not match the invitation's genesis id")
     if binding.get("org_uuid") != org_uuid:
         raise ValueError("the registry binding names a different organization than the invitation")
-    if binding.get("root_pub") != root_pub:
-        raise ValueError("the registry binding's root key is not the genesis root key")
     registry_url = binding.get("registry_url")
     if not isinstance(registry_url, str) or not registry_url.startswith(("https://", "http://")):
         raise ValueError("the registry binding carries no registry url")
     with LedgerStore() as candidate:
         candidate.append_bundle(events)
         state = candidate.fold(now=int(time.time() * 1000))
+    # The binding must name the ledger's CURRENT root: the genesis root
+    # advanced by every verified key.rotate (auto-1k1rf), not the genesis root.
+    root_pub = state.root
+    if binding.get("root_pub") != root_pub:
+        raise BindingRootDisagrees(
+            "the registry binding's root key is not the ledger's current root key")
     member = state.members.get(persona_pub)
     if member is None or state.valid.get(member.claim_id) is not True:
         raise ValueError("the ledger does not admit this persona")
