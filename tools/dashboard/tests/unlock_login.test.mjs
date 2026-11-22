@@ -165,6 +165,15 @@ async function router(url, opts) {
       personal_serve: {} };
     if (SERVER.preparationFailure === 'vault') payload.vault = { error: 'recovery-unavailable' };
     if (SERVER.preparationFailure === 'runtime') payload.runtime = { error: 'runtime-status-unreadable' };
+    // A stored vault anchor, or one organization's storage-key context, that
+    // cannot be prepared (auto-epaph).
+    if (SERVER.preparationFailure === 'vault-anchor-malformed') payload.vault.inventory = {
+      anchors: [{ anchor_id: 'personal-root-default', public_key: 'zz', root_pub: SERVER.rootPub }], classes: [] };
+    if (SERVER.preparationFailure === 'delegate-context-malformed') payload.organizations = [{ slug: 'acme',
+      genesis_id: null, serve_cert: { required: false },
+      encryption_recovery: { error: 'organization-encryption-unavailable' },
+      storage_delegate: { organization: 'acme', genesis_id: null, delegate_metadata: {}, remint_below_ms: 0,
+        parents: [], scope: [], ttl_ms: 1 } }];
     // A pending fleet completion that cannot complete: its request names
     // another personal root (auto-1fwa2).
     if (SERVER.preparationFailure === 'completion-mismatch') payload.completion = { request_id: '01'.repeat(32),
@@ -647,3 +656,23 @@ test('a fleet completion that cannot complete does not stop the password sign-in
   assert.equal(report.fleet_arming.attempted, false);
   dom.window.close();
 });
+
+// auto-epaph: a vault or storage-key preparation throw stopped the sign-in
+// before the credential POST. The sign-in now proceeds and reports the step.
+for (const [failure, step, error] of [
+  ['vault-anchor-malformed', 'vault-wake', 'X25519 encapsulation public key must be lowercase hexadecimal'],
+  ['delegate-context-malformed', 'organization-delegate', 'genesisId must be 64 lowercase hex chars'],
+]) {
+  test(`a ${step} preparation that throws does not stop the password sign-in; the report names it`, async () => {
+    await buildFixture();
+    SERVER.preparationFailure = failure;
+    const { win, dom } = await bootUnlock(path.join(JS_DIR, 'unlock.js'), { traceRoot: true });
+    await until(() => win.AutonomyUnlock._internals.state().factorPolicy, 'factor policy loaded');
+    await win.AutonomyUnlock._internals.unlockWithPassword('unused-here');
+    assert.ok(SERVER.posts.some(post => post.route === 'password' && post.signature), 'signed in');
+    const report = SERVER.posts.find(post => post.route === 'report');
+    assert.ok(report, 'the sign-in report was posted');
+    assert.ok(report.failed.some(item => item.step === step && item.error === error), JSON.stringify(report.failed));
+    dom.window.close();
+  });
+}

@@ -51,11 +51,32 @@ export async function prepareSignon(rootSeed, encrypted, signon) {
   if (inputs.vault.error) {
     failures.push({ step: 'vault-wake', error: inputs.vault.error });
   } else {
-    vault = await prepareVault(rootSeed, inputs.vault, audited, organizations);
+    // A vault or storage-key preparation that throws is its step's failure,
+    // never a thrown preparation: every caller prepares before it posts the
+    // credential, so a throw here signed nobody in (auto-epaph).
+    try {
+      vault = await prepareVault(rootSeed, inputs.vault, audited, organizations);
+    } catch (error) {
+      vault = null;
+      failures.push({ step: 'vault-wake', error: (error && error.message) || String(error) });
+      // No vault handoff, so no organization's storage or decryption key is
+      // activated: each is reported naming the dependency (as auto-2cs2b).
+      for (const org of organizations) {
+        failures.push({ step: 'organization-delegate', org: org.slug, error: VAULT_WAKE_FAILED });
+        failures.push({ step: 'organization-recovery', org: org.slug, error: VAULT_WAKE_FAILED });
+      }
+    }
+  }
+  if (vault) {
     failures.push(...vault.failures);
     vault.keys.organization_delegates = [];
     for (const org of organizations) {
-      vault.keys.organization_delegates.push(await prepareStorageDelegate(rootSeed, org.storage_delegate));
+      try {
+        vault.keys.organization_delegates.push(await prepareStorageDelegate(rootSeed, org.storage_delegate));
+      } catch (error) {
+        failures.push({ step: 'organization-delegate', org: org.slug,
+          error: (error && error.message) || String(error) });
+      }
     }
     // The next unlock of any audience member extends newcomers into the
     // secured layer and cycles it after a removal (auto-189ri, §5.5, §5.6).

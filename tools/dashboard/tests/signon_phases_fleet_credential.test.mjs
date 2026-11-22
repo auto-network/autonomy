@@ -51,13 +51,14 @@ async function deriveMachineSeed(seed, machineId) {
   }, key, 256));
 }
 
-async function fixture({ orgUuid, firstCompletion = false, organizations = [], completionRoot = null, runtimeRoot = null }) {
+async function fixture({ orgUuid, firstCompletion = false, organizations = [], completionRoot = null, runtimeRoot = null,
+  vaultInventory = null }) {
   const rootSeed = webcrypto.getRandomValues(new Uint8Array(32));
   const rootPub = await ed25519PublicHex(rootSeed);
   const machineId = 'ab'.repeat(32);
   const machinePub = await ed25519PublicHex(await deriveMachineSeed(rootSeed, machineId));
   const inputs = {
-    vault: { root_pub: rootPub, inventory: { anchors: [], classes: [{ governance: { form: 'root-reachable' } }] } },
+    vault: { root_pub: rootPub, inventory: vaultInventory || { anchors: [], classes: [{ governance: { form: 'root-reachable' } }] } },
     organizations,
     completion: null,
     personal_serve: {},
@@ -229,4 +230,40 @@ test('a runtime that cannot be minted is the fleet step failure, not an aborted 
   assert.equal(prepared.posts.some(p => p.url === '/api/fleet/runtime'), false);
   assert.ok(prepared.posts.some(p => p.step === 'personal-persona'));
   assert.equal(prepared.fleetEnabled, false);
+});
+
+// auto-epaph: prepareStorageDelegate and prepareVault ran unguarded in
+// prepareSignon, so one organization's malformed delegate context, or a
+// malformed stored vault anchor, rejected the whole preparation; every caller
+// prepares before it posts the credential, so nobody was signed in. Each
+// throw is now its step's failure, and everything independent of it is
+// prepared.
+const unencrypted = (slug, storage_delegate) => ({ slug, genesis_id: null, serve_cert: { required: false },
+  encryption_recovery: { error: 'organization-encryption-unavailable' }, storage_delegate });
+const reuse = slug => ({ organization: slug, delegate_metadata: { key_exists: true,
+  expires_at: Date.now() + 1e9, key_reference: 'k-' + slug }, remint_below_ms: 0 });
+
+test('one organization whose storage key cannot be prepared is that organization’s failure, not an aborted sign-in', async () => {
+  const bad = { organization: 'bad', genesis_id: null, delegate_metadata: {}, remint_below_ms: 0,
+    parents: [], scope: [], ttl_ms: 1 };
+  const { rootSeed, encrypted, signon } = await fixture({ orgUuid: 'o',
+    organizations: [unencrypted('bad', bad), unencrypted('good', reuse('good'))] });
+  const prepared = await prepareSignon(rootSeed, encrypted, signon);
+  assert.deepEqual(prepared.failures.filter(f => f.step === 'organization-delegate'),
+    [{ step: 'organization-delegate', org: 'bad', error: 'genesisId must be 64 lowercase hex chars' }]);
+  assert.deepEqual(prepared.vault.keys.organization_delegates.map(d => d.organization), ['good']);
+  assert.ok(prepared.posts.some(p => p.step === 'personal-persona'));
+});
+
+test('a vault that cannot be prepared is the vault step failure, and each organization’s key steps name it', async () => {
+  const { rootSeed, encrypted, signon } = await fixture({ orgUuid: 'o',
+    vaultInventory: { anchors: [{ anchor_id: 'personal-root-default', public_key: 'zz', root_pub: 'aa'.repeat(32) }], classes: [] },
+    organizations: [unencrypted('acme', reuse('acme'))] });
+  const prepared = await prepareSignon(rootSeed, encrypted, signon);
+  assert.equal(prepared.vault, null, 'no vault handoff is prepared');
+  assert.deepEqual(prepared.failures.filter(f => f.step === 'vault-wake'),
+    [{ step: 'vault-wake', error: 'X25519 encapsulation public key must be lowercase hexadecimal' }]);
+  assert.deepEqual(prepared.failures.filter(f => f.error === 'vault-wake-failed').map(f => f.step + '@' + f.org).sort(),
+    ['organization-delegate@acme', 'organization-recovery@acme']);
+  assert.ok(prepared.posts.some(p => p.step === 'personal-persona'));
 });
