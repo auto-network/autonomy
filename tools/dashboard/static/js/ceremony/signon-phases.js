@@ -8,6 +8,9 @@ import { reportStepOutcome } from './step-report.js';
 import { PERSONAL_PERSONA_ROUTE, personalPersonaBinding } from './persona-write.js';
 
 const PURPOSE = 'autonomy/identity/sign-in-preparation/v1';
+//: The reason an organization step is reported when the vault handoff it
+//: depends on failed (auto-2cs2b); step-report.js phrases it.
+const VAULT_WAKE_FAILED = 'vault-wake-failed';
 
 // `org` scopes the organization maintenance to one slug (the join page
 // finishing the organization it just installed); personal inputs are unchanged.
@@ -185,6 +188,20 @@ export async function submitSignon(prepared, fetchImpl = fetch) {
       reportStepOutcome('vault-wake', { ready: false, reason: error.message }, { fetchImpl });
       report.failed.push({ org: 'personal', step: 'vault-wake', error: error.message });
       report.ready = [];
+      // Each organization's storage-key and decryption-key outcome arrives
+      // only in a successful vault handoff. Without one, every organization
+      // the handoff carried has its dependent step reported, naming the
+      // dependency (auto-2cs2b); one already reported in phase 2 keeps that.
+      const keys = prepared.vault.keys || {};
+      const dependents = [
+        ...(keys.organization_delegates || []).map(item => ['organization-delegate', item && item.organization]),
+        ...(keys.organization_kem_keys || []).map(item => ['organization-recovery', item && item.organization]),
+      ];
+      for (const [step, org] of dependents) {
+        if (!org || report.failed.some(f => f.step === step && f.org === org)) continue;
+        reportStepOutcome(step, { status: 'failed', reason: VAULT_WAKE_FAILED }, { fetchImpl, org });
+        report.failed.push({ org, step, error: VAULT_WAKE_FAILED });
+      }
     }
     // A first join posts its enrollment completion, then the runtime it
     // completes; both are step `fleet`, in one report slot. When the

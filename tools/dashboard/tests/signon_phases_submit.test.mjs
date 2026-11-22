@@ -423,3 +423,50 @@ test('a refused fleet completion is the reported cause, not the runtime that dep
     delete globalThis.sessionStorage;
   }
 });
+
+// auto-2cs2b (from the auto-jq9yt inventory): each organization's storage-key
+// and decryption-key outcome comes back only in a successful vault-keys reply.
+// When the vault handoff failed, no organization step was reported at all,
+// so nothing told the operator that those organizations' keys were not
+// activated (or not confirmed). Each organization that the handoff carried
+// now has its dependent step reported, naming the dependency; nothing is
+// reported twice, and an organization the handoff did not carry is left alone.
+test('a failed vault handoff reports each dependent organization step, naming the dependency', async () => {
+  const previous = globalThis.sessionStorage;
+  const values = new Map();
+  globalThis.sessionStorage = {
+    getItem: key => values.get(key) || null,
+    setItem: (key, value) => values.set(key, value),
+    removeItem: key => values.delete(key),
+  };
+  try {
+    const fetchImpl = fetchWhere([
+      ['/api/identity/unlock/vault-keys', reply(500, { ok: false, error: 'the vault could not be brought up: boom' })],
+    ]);
+    const handoff = prepared([]);
+    handoff.ready = ['acme', 'beta'];
+    handoff.vault.keys.organization_delegates = [
+      { action: 'reuse', organization: 'acme', key_reference: 'k' },
+      { action: 'reuse', organization: 'beta', key_reference: 'k2' },
+    ];
+    handoff.vault.keys.organization_kem_keys = [{ organization: 'acme', persona_kem_private_key: 'x' }];
+    // gamma's decryption key already failed in phase 2: reported once, as that.
+    handoff.failures = [{ org: 'gamma', step: 'organization-recovery', error: 'organization-encryption-key-mismatch' }];
+    const report = await submitSignon(handoff, fetchImpl);
+    const dependent = report.failed.filter(f => f.error === 'vault-wake-failed')
+      .map(f => f.step + '@' + f.org).sort();
+    assert.deepEqual(dependent, ['organization-delegate@acme', 'organization-delegate@beta',
+      'organization-recovery@acme']);
+    assert.equal(report.failed.filter(f => f.org === 'gamma').length, 1);
+    const stored = JSON.parse(values.get('autonomy.unlock.step-failures'));
+    assert.equal(stored['organization-delegate@acme'].reason, 'vault-wake-failed');
+    assert.match(stored['organization-delegate@acme'].message,
+      /^The organization’s storage key could not be activated \(acme\): your stored secrets did not come up at this sign-in, so this step could not complete or be confirmed\. /);
+    assert.equal(stored['organization-recovery@gamma'].reason, 'organization-encryption-key-mismatch');
+    assert.deepEqual(report.ready, []);
+    assert.equal(handoff.vault.keys, null, 'key material is still released');
+  } finally {
+    if (previous === undefined) delete globalThis.sessionStorage;
+    else globalThis.sessionStorage = previous;
+  }
+});

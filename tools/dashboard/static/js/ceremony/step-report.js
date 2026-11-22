@@ -108,6 +108,9 @@ const REASON_PHRASES = [
   ['org-not-founded', 'this dashboard holds no founded ledger for the organization'],
   ['org-not-registered', 'this dashboard holds no network registration for the organization'],
   ['org-persona-missing', 'this dashboard has no recorded identity for you in the organization'],
+  // An organization step that depends on the vault handoff, which failed
+  // (signon-phases.js submitSignon, auto-2cs2b).
+  ['vault-wake-failed', 'your stored secrets did not come up at this sign-in, so this step could not complete or be confirmed'],
   ['runtime-status', 'the fleet runtime context could not be read'],
   ['fleet-completion', 'the fleet enrollment context could not be read'],
   ['serving-status', 'the serving credential status could not be read'],
