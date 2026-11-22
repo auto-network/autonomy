@@ -80,6 +80,9 @@ def _run_one_round(monkeypatch, rows, addresses=(TAILNET, BRIDGE),
         _discovery_unavailable={},
         _rng=random.Random(0),
         _last_round_selection=(),
+        # _rank_round merges this process's last sync attempts into the
+        # ranking (auto-o7dh8); a fresh scheduler has none.
+        _last_attempt_ns={},
         authenticator=types.SimpleNamespace(machine_pub=SELF),
         store=types.SimpleNamespace(peer_last_success=lambda: {}),
         config=types.SimpleNamespace(
@@ -110,6 +113,8 @@ def _run_one_round(monkeypatch, rows, addresses=(TAILNET, BRIDGE),
     stub._record_discovery_unavailable = (
         fss.FleetSyncScheduler._record_discovery_unavailable.__get__(stub)
     )
+    # The round's rank_peers call site (auto-o7dh8): real, for the same reason.
+    stub._rank_round = fss.FleetSyncScheduler._rank_round.__get__(stub)
     asyncio.run(fss.FleetSyncScheduler._run(stub))
     return seen
 
