@@ -347,6 +347,12 @@ def init_db(db_path: Path | None = None) -> None:
         _conn.execute("ALTER TABLE tmux_sessions ADD COLUMN nag_message TEXT DEFAULT ''")
         _conn.execute("ALTER TABLE tmux_sessions ADD COLUMN nag_last_sent REAL DEFAULT 0")
         _conn.commit()
+    # Migrate: the last few nag firing times (tools/dashboard/nag_density.py)
+    try:
+        _conn.execute("SELECT nag_history FROM tmux_sessions LIMIT 0")
+    except sqlite3.OperationalError:
+        _conn.execute("ALTER TABLE tmux_sessions ADD COLUMN nag_history TEXT DEFAULT '[]'")
+        _conn.commit()
     # Migrate: add dispatch_nag column if missing
     try:
         _conn.execute("SELECT dispatch_nag FROM tmux_sessions LIMIT 0")
@@ -1670,15 +1676,23 @@ def update_nag_config(
         vals.append(message)
     if not parts:
         return
+    # Setting, changing or disabling the nag starts its firing history over.
+    parts.append("nag_history='[]'")
     vals.append(tmux_name)
     conn.execute(f"UPDATE tmux_sessions SET {', '.join(parts)} WHERE tmux_name=?", vals)
     conn.commit()
 
 
-def update_nag_last_sent(tmux_name: str, ts: float) -> None:
-    """Record when the last nag was sent."""
+def update_nag_last_sent(tmux_name: str, ts: float, history: list[float] | None = None) -> None:
+    """Record when the last nag was sent, and the recent firing times."""
     conn = get_conn()
-    conn.execute("UPDATE tmux_sessions SET nag_last_sent=? WHERE tmux_name=?", (ts, tmux_name))
+    if history is None:
+        conn.execute("UPDATE tmux_sessions SET nag_last_sent=? WHERE tmux_name=?", (ts, tmux_name))
+    else:
+        conn.execute(
+            "UPDATE tmux_sessions SET nag_last_sent=?, nag_history=? WHERE tmux_name=?",
+            (ts, json.dumps(history), tmux_name),
+        )
     conn.commit()
 
 

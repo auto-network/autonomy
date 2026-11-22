@@ -38,6 +38,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from tools.dashboard import tmux_route
+from tools.dashboard import nag_density
 from typing import Any, Literal
 
 from tools.dashboard.session_lifecycle_worker import (
@@ -5172,8 +5173,11 @@ class SessionMonitor:
                     if idle_secs >= nag_interval and (now - nag_last_sent) >= nag_interval:
                         logger.info("session_monitor: nag firing for %s (idle %ds)", tmux_name, int(idle_secs))
                         nag_msg = row.get("nag_message") or f"You've been idle for {int(idle_secs // 60)}m. Status update?"
+                        firings = nag_density.append_firing(
+                            nag_density.parse_history(row.get("nag_history")), now)
+                        nag_msg = nag_density.nag_text(nag_msg, firings, nag_interval)
                         await asyncio.to_thread(_send_nag_crosstalk, tmux_name, nag_msg)
-                        update_nag_last_sent(tmux_name, now)
+                        update_nag_last_sent(tmux_name, now, firings)
                     else:
                         logger.debug("session_monitor: nag skip %s (idle=%ds interval=%ds since_nag=%ds)", tmux_name, int(idle_secs), nag_interval, int(now - nag_last_sent))
 
