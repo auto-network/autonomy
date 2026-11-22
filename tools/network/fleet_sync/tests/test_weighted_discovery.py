@@ -102,4 +102,3 @@ def test_returning_peer_is_prioritized(tmp_path: Path) -> None:
         fleet.wait_converged(timeout=120.0)
     finally:
         fleet.shutdown()
-
