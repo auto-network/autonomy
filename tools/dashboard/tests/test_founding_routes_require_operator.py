@@ -81,6 +81,8 @@ def client(tmp_path, monkeypatch):
                   network_routes.post_founding_seed_record, methods=["POST"]),
             Route("/api/network/founding/registry",
                   network_routes.post_founding_registry, methods=["POST"]),
+            Route("/api/orgs", __import__("tools.dashboard.server", fromlist=["x"]).api_orgs_create,
+                  methods=["POST"]),
         ],
         middleware=[Middleware(api_auth.ApiIdentityMiddleware,
                                authenticate_bearer=_authenticate_bearer,
@@ -236,3 +238,37 @@ def test_upsert_if_absent_refuses_an_existing_row_in_the_same_transaction(founde
             {**payload, "sealed_recovery_key": "01" + "ef" * 80}, org=None, if_absent=True)
     assert held.value.payload["sealed_recovery_key"] == "01" + "cd" * 80
     assert _stored(genesis_id) == "01" + "cd" * 80
+
+
+# ── POST /api/orgs (auto-trtji) ─────────────────────────────────────────
+#
+# Creating a local organization store is an operator act: an org-bound
+# session could otherwise take a name or an id a founding is about to use.
+# Every real caller holds operator authority: the founding ceremony runs in
+# the operator's browser (onboarding, Welcome, the Central approval dialog),
+# and the fleet acceptance harness signs in with warm_client.
+
+
+@pytest.mark.parametrize(("label", "headers", "cookies", "status"), [
+    ("no credential", {}, {}, 401),
+    ("an agent's own-org bearer", ORG_BEARER, {}, 403),
+    ("an agent bearer alongside a browser cookie", ORG_BEARER, OPERATOR, 403),
+])
+def test_a_caller_without_operator_authority_cannot_create_an_org(
+        client, enforced, label, headers, cookies, status):
+    response = client.post("/api/orgs", json={"slug": "pre-empted"}, headers=headers, cookies=cookies)
+    assert response.status_code == status, label
+    assert org_ops.get_org("pre-empted") is None
+
+
+def test_a_refused_org_create_body_is_never_read(client, enforced):
+    response = client.post("/api/orgs", content=b"not json",
+                           headers={**ORG_BEARER, "Content-Type": "application/json"})
+    assert response.status_code == 403
+
+
+@pytest.mark.parametrize("cookies, headers", [(OPERATOR, {}), ({}, {"Authorization": "Bearer local"})])
+def test_the_operator_still_creates_an_org(client, enforced, cookies, headers):
+    response = client.post("/api/orgs", json={"slug": "ember"}, cookies=cookies, headers=headers)
+    assert response.status_code == 201, response.text
+    assert org_ops.get_org("ember") is not None

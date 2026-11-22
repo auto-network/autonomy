@@ -23736,6 +23736,15 @@ async def api_orgs_create(request):
     shell, so a failed ceremony can be retried against the same org rather
     than stranding a half-created one.
     """
+    # Operator-only, refused BEFORE the body is read (auto-trtji): creating a
+    # local organization store is the operator's act, like sealing its root
+    # (post_sealed_org_key). An org-bound session could otherwise take a
+    # name or an id a founding is about to use. Every real caller holds
+    # operator authority: the founding ceremony in the operator's browser
+    # (onboarding, Welcome, the Central approval) and warm_client sign-ins.
+    refused = api_auth.require_global_api_authority(request)
+    if refused is not None:
+        return refused
     from tools.graph import org_ops
     body = await request.json()
     slug = body.get("slug")
