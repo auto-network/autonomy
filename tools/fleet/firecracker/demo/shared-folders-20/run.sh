@@ -45,8 +45,12 @@
 set -uo pipefail
 D=/opt/firecracker/testnode-7377c6a1d
 . "$D/demo-lib.sh"
-ORG=sfdemo; WS=sfdemo-app; FOLDER=demo; MOUNT=/shared/demo
-E=$D/evidence; mkdir -p "$E"
+# The org under test. Its slug must be what its name derives to (the founder's
+# convention, org_ops.local_slug_for_org), or joiners hold it under another
+# slug and the founder refuses their pulls (auto-j1n2k).
+ORG=${DEMO_ORG:-sfdemo}; ORG_NAME=${DEMO_ORG_NAME:-Shared folders demo}
+WS=${DEMO_WS:-sfdemo-app}; FOLDER=demo; MOUNT=/shared/demo
+E=${DEMO_EVIDENCE:-$D/evidence}; mkdir -p "$E"
 log() { echo "[$(date -u +%T)] $*" | tee -a "$E/run.log"; }
 fail() { log "FAIL: $*"; exit 1; }
 jget() { python3 -c 'import json,sys; d=json.load(open(sys.argv[1]));
@@ -76,6 +80,33 @@ central() {
 # A command inside node n's session container $2.
 in_session() { local n=$1 s=$2; shift 2; fc-exec "$(idx "$n")" --timeout 1200 -- docker exec "$s" bash -lc "$*"; }
 
+# fleetdirect: the machine-local fleet-direct row on every node: listen on
+# 9410, advertise only the node's VM address (advertise_auto off: in a
+# container it adds bridge addresses that answer as another machine and
+# advance the org hello rotation, auto-071xk); then restart and re-warm.
+PY_FLEET_DIRECT='
+import sys, json
+from tools.network import fleet_direct_config as f
+addr = sys.argv[1]
+f.store(f.FleetDirectConfig(listen_host="0.0.0.0", listen_port=9410, advertise_addrs=(addr,),
+                            advertise_auto=False, serve_in="connector", pull_direct=True))
+c = f.load()
+print(json.dumps({"ok": list(c.advertise_addrs) == [addr] and not c.advertise_auto, "advertise_addrs": list(c.advertise_addrs)}))
+'
+step_fleetdirect() {
+  local n; for n in $(seq 1 20); do
+    ( fc-exec "$(idx "$n")" --timeout 120 -- docker exec -u autonomy -w /app -e PYTHONPATH=/app "$DASH" \
+        python3 -c "$PY_FLEET_DIRECT" "ws://$(ip_of "$n"):9410" | lastjson > "$E/fleetdirect-t$n.json"
+      fc-exec "$(idx "$n")" --timeout 120 -- docker restart "$DASH" >/dev/null ) &
+  done; wait
+  local ok; ok=$(cat "$E"/fleetdirect-t*.json | grep -c '"ok": true'); log "fleetdirect: row set on $ok/20"
+  [ "$ok" = 20 ] || fail "fleetdirect: see $E/fleetdirect-t*.json"
+  local i up; for i in $(seq 1 60); do up=0
+    for n in $(seq 1 20); do [ "$(healthy "$n")" != 000 ] && up=$((up+1)); done; [ "$up" = 20 ] && break; sleep 2; done
+  log "fleetdirect: $up/20 dashboards answering after restart"; [ "$up" = 20 ] || fail "fleetdirect: dashboards did not come back"
+  step_warm
+}
+
 step_warm() {
   local n; for n in $(seq 1 20); do ( warm "$n" > "$E/warm-t$n.txt" 2>&1 ) & done; wait
   local ok; ok=$(grep -l "vault up: True" "$E"/warm-t*.txt | wc -l)
@@ -83,7 +114,7 @@ step_warm() {
 }
 
 step_found() {
-  member 1 found --slug "$ORG" --name "Shared folders demo" 2>"$E/found.err" | lastjson > "$E/found.json"
+  member 1 found --slug "$ORG" --name "$ORG_NAME" 2>"$E/found.err" | lastjson > "$E/found.json"
   log "found: $(cat "$E/found.json")"
   [ "$(jget "$E/found.json" ok)" = True ] || fail "found (setup.ready must be true; stderr in $E/found.err)"
 }
@@ -152,7 +183,13 @@ step_setupall() {
   local n; for n in $(seq 2 20); do
     ( member "$n" setup --org "$(slug_of "$n")" 2>&1 | lastjson > "$E/setup-t$n.json" ) &
   done; wait
-  log "setupall: $(cat "$E"/setup-t*.json | grep -c '"ok":true')/19 ok; failures: $(cat "$E"/setup-t*.json | grep -o '"step":"[a-z-]*","org":"[^"]*","error":"[^"]*"' | sed 's/"org":"[^"]*",//' | sort | uniq -c | tr '\n' ';')"
+  log "setupall: $(python3 - "$E" <<'PY'
+import json, glob, sys, collections
+rows = [json.load(open(f)) for f in sorted(glob.glob(sys.argv[1] + "/setup-t[0-9]*.json"))]
+steps = collections.Counter(f"{x.get('step')}: {x.get('error')}" for r in rows for x in (r.get("setup") or {}).get("failed") or [])
+print(f"{sum(1 for r in rows if r.get('ok'))}/{len(rows)} ok; failing steps: " + "; ".join(f"{n}x {k}" for k, n in steps.items()))
+PY
+)"
 }
 
 PY_ROWS='
@@ -381,10 +418,10 @@ step_teardown() {
   fi
 }
 
-declare -A BUDGET=([warm]=120 [found]=300 [role]=120 [invite]=300 [join]=1500 [rejoin]=600 [setupall]=600 [rows]=420
+declare -A BUDGET=([fleetdirect]=300 [warm]=120 [found]=300 [role]=120 [invite]=300 [join]=1500 [rejoin]=600 [setupall]=600 [rows]=420
                    [commit1]=900 [commit2]=1200 [bigdirect]=2400 [screens]=180 [contend]=600
                    [ruleoff]=720 [relay]=1500 [teardown]=300)
-STEPS="warm found role invite join rejoin setupall rows commit1 commit2 bigdirect screens contend ruleoff relay teardown"
+STEPS="fleetdirect warm found role invite join rejoin setupall rows commit1 commit2 bigdirect screens contend ruleoff relay teardown"
 one() {   # one step under its time limit
   local s=$1 b=${BUDGET[$1]}; log "== $s (limit ${b}s)"; local t0; t0=$(date +%s)
   timeout --kill-after=10 "$b" "$0" --inner "$s"; local rc=$?
