@@ -2887,6 +2887,14 @@ REGISTRY_BINDING_EXPIRED = "registry-binding-expired"
 #: the organization could not be read: an unexpected answer, or no answer
 #: (auto-l95i5). Not a missing seed: nothing is known about the seed.
 REGISTRY_MEMBERSHIP_UNREADABLE = "registry-membership-unreadable"
+#: A serving credential refused because the registry has no binding for the
+#: organization at all: its membership probe answers 404 "unknown org
+#: binding" (registry/app.py _require_binding). Not a missing seed: there is
+#: no registration to publish one under (auto-q7uex).
+REGISTRY_BINDING_UNKNOWN = "registry-binding-unknown"
+#: The registry's own 404 details for the membership probe.
+_REGISTRY_NO_MEMBERSHIP_STATE = "no membership state"
+_REGISTRY_UNKNOWN_ORG_BINDING = "unknown org binding"
 
 #: The renewal window, and the rule that consumes it, live with
 #: serve_cert_state as link_serving_supervisor.serve_cert_requirement — one
@@ -2960,12 +2968,18 @@ async def _post_serve_cert_v3(request: Request, body: dict) -> JSONResponse:
     registry_url = binding_payload.get("registry_url")
     probe_status = None
     probe_failure = None
+    probe_detail = ""
     if isinstance(registry_url, str) and registry_url:
         try:
             async with httpx.AsyncClient(base_url=registry_url, verify=True,
                                          timeout=8.0) as client:
                 probe = await client.get(f"/v1/orgs/{org_uuid}/membership")
             probe_status = probe.status_code
+            if probe_status == 404:
+                try:
+                    probe_detail = str(probe.json().get("detail", probe.text))
+                except Exception:
+                    probe_detail = probe.text
         except httpx.HTTPError as exc:
             # No answer (timeout, TLS, connection): its own cause, named.
             probe_failure = type(exc).__name__
@@ -2984,6 +2998,17 @@ async def _post_serve_cert_v3(request: Request, body: dict) -> JSONResponse:
             f"credential cannot be issued, and the relay no longer admits "
             f"this organization's links"
         )}, status_code=409)
+    if probe_status == 404 and probe_detail.startswith(_REGISTRY_UNKNOWN_ORG_BINDING):
+        # The registry has no registration for this org at all: no seed can
+        # be published under it, so this is not the missing seed (auto-q7uex).
+        return JSONResponse({"ok": False, "refusal": REGISTRY_BINDING_UNKNOWN, "error": (
+            "the registry has no record of this organization's registration "
+            f"({probe_detail}), so a serving credential cannot be issued"
+        )}, status_code=409)
+    if probe_status == 404 and not probe_detail.startswith(_REGISTRY_NO_MEMBERSHIP_STATE):
+        # A 404 that is neither of the registry's answers: nothing is known
+        # about the seed.
+        probe_status, probe_failure = None, f"HTTP 404: {probe_detail}"
     if probe_status not in (200, 404):
         detail = f"HTTP {probe_status}" if probe_status is not None else probe_failure
         return JSONResponse({"ok": False, "refusal": REGISTRY_MEMBERSHIP_UNREADABLE, "error": (

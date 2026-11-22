@@ -1490,14 +1490,30 @@ def _persona_serve_body(persona: KeyPair, *, org=ORG, org_uuid=ORG_UUID):
     }
 
 
-class _FakeMembershipProbe:
-    """Patches the v3 gate's registry probe: 200 when ready, 404 when not."""
+#: The registry's own 404 details (tools/network/registry/app.py): a known
+#: org with no adopted seed, and an org it has no binding for at all.
+_NO_MEMBERSHIP_STATE = ("no membership state — a root-signed seed checkpoint "
+                        "has not been adopted for this org")
+_UNKNOWN_ORG_BINDING = "unknown org binding"
 
-    def __init__(self, monkeypatch, ready: bool, status: int | None = None, raises=None):
+
+class _FakeMembershipProbe:
+    """Patches the v3 gate's registry probe: 200 when ready, 404 when not.
+    A 404 carries the registry's detail, by default its no-seed answer."""
+
+    def __init__(self, monkeypatch, ready: bool, status: int | None = None, raises=None,
+                 detail: str | None = None):
         status = status if status is not None else (200 if ready else 404)
+        if detail is None and status == 404:
+            detail = _NO_MEMBERSHIP_STATE
+        body = {"detail": detail} if detail is not None else {}
 
         class _Resp:
             status_code = status
+            text = json.dumps(body)
+
+            def json(self):
+                return body
 
         class _Client:
             def __init__(self, *a, **k): pass
@@ -1589,6 +1605,37 @@ def test_an_unreadable_registry_is_its_own_refusal_not_a_missing_seed(
     assert seen["410"]["refusal"] == "registry-binding-expired"
     assert "keeps serving" not in seen["410"]["error"]
     assert "no longer admits" in seen["410"]["error"]
+
+
+def test_an_org_the_registry_does_not_know_is_not_a_missing_seed(
+        env, root, tmp_path, monkeypatch):
+    """auto-q7uex (from the auto-jq9yt inventory, row A26): every 404 from the
+    membership probe was refused as membership-seed-missing, but the registry
+    also answers 404 "unknown org binding" when it has no registration for the
+    org at all (registry/app.py _require_binding). That is not a seed to
+    publish. Only the registry's no-membership-state 404 is the missing seed;
+    the unknown binding is its own refusal, and a 404 that says neither is
+    unreadable, since nothing is known about the seed."""
+    _store_binding(root)
+    _serve_key_dir(monkeypatch, tmp_path)
+    persona = KeyPair.generate()
+    _, body = _persona_serve_body(persona)
+
+    _FakeMembershipProbe(monkeypatch, ready=False, status=404, detail=_UNKNOWN_ORG_BINDING)
+    unknown = env.post("/api/network/serve-cert", json=body)
+    assert unknown.status_code == 409
+    assert unknown.json()["refusal"] == "registry-binding-unknown"
+    assert "no record" in unknown.json()["error"]
+    assert "seed" not in unknown.json()["error"]
+
+    _FakeMembershipProbe(monkeypatch, ready=False, status=404, detail=_NO_MEMBERSHIP_STATE)
+    unseeded = env.post("/api/network/serve-cert", json=body)
+    assert unseeded.json()["refusal"] == "membership-seed-missing"
+
+    _FakeMembershipProbe(monkeypatch, ready=False, status=404, detail="Not Found")
+    other = env.post("/api/network/serve-cert", json=body)
+    assert other.json()["refusal"] == "registry-membership-unreadable"
+    assert "Not Found" in other.json()["error"]
 
 
 def test_persona_serve_cert_stored_when_membership_ready(
