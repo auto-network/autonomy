@@ -1945,20 +1945,28 @@ def _fold_for(slug):
     organization rather than a crash naming a missing attribute.
     """
     from tools.network.ledger import LedgerStore, org_ledger_db_path
+    from tools.network.ledger.fold import fold
 
+    # The store is read once and closed here: folding needs only the
+    # in-memory ledger it hydrates. The returned fold_at used to close over
+    # the open store, and the vault key holder calls this on every
+    # organization read (the connector's channel-key requests, ~1/s), so
+    # each call left one orgs/<slug>.db connection open until the worker
+    # hit its 65,536-descriptor limit (2026-11-23).
     try:
-        store = LedgerStore(org_ledger_db_path(slug))
+        with LedgerStore(org_ledger_db_path(slug)) as store:
+            ledger = store.ledger
     except Exception:
         return None
     try:
-        frontier = store.fold()
+        frontier = fold(ledger)
     except Exception:
         # No genesis: an unfounded store, not an error worth raising here.
         return None
     return (
         frontier,
-        lambda heads: store.fold(heads=list(heads)),
-        store.ledger.ancestry,
+        lambda heads: fold(ledger, heads=list(heads)),
+        ledger.ancestry,
     )
 
 

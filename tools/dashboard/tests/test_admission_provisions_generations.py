@@ -179,3 +179,28 @@ def test_a_holders_sign_in_provisions_a_member_admission_missed(org):
         "persona_kem_private_key": org.founded.kem_private_key,
     })
     assert org.reads(newcomer) == {"value": "before-admission"}
+
+
+def _open_fds_to(path) -> int:
+    target = os.path.realpath(path)
+    n = 0
+    for fd in os.listdir("/proc/self/fd"):
+        try:
+            n += os.path.realpath(f"/proc/self/fd/{fd}") == target
+        except OSError:
+            pass
+    return n
+
+
+def test_folding_the_org_for_a_read_leaves_no_connection_open(org):
+    """The vault key holder calls _fold_for on every organization read; it
+    used to keep each LedgerStore open inside its fold_at closure, and the
+    dashboard reached 65,536 descriptors on orgs/autonomy.db (2026-11-23)."""
+    path = org_ledger_db_path(ORG)
+    before = _open_fds_to(path)
+    for _ in range(10):
+        frontier, fold_at, ancestry = unlock_routes._fold_for(ORG)
+        # Still usable once the store is closed: the ledger is in memory.
+        assert fold_at(list(frontier.heads)).genesis_id == frontier.genesis_id
+        ancestry(list(frontier.heads))
+    assert _open_fds_to(path) == before
