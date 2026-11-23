@@ -189,3 +189,42 @@ def test_t7_a_rebuild_overlapping_a_ledger_write_does_not_leave_the_old_list_in_
     assert alice.auth.is_member(carol.public_hex) is True
     _handshake(carol_node, alice)
     assert alice.auth.admitted(carol_node.machine.public_hex).persona_pub == carol.public_hex
+
+
+def test_concurrent_callers_after_a_ledger_write_rebuild_the_member_list_once(tmp_path, monkeypatch):
+    from tools.network.ledger import store as store_mod
+
+    org = _org()
+    alice = Node(tmp_path, "alice", org.founder, org.sim.ledger.events())
+    assert org.personas["bob"].public_hex in alice.auth.members()     # cached
+    before = set(org.sim.ledger.all_ids())
+    carol = org.admit("carol", "member")
+    _write(alice.path, _new_events(org, before))                      # depth changes
+
+    rebuilds = []
+    real = store_mod.ledger_from_wires
+
+    def counting(wires, **kwargs):
+        rebuilds.append(1)
+        time.sleep(0.2)                          # a rebuild long enough to overlap
+        return real(wires, **kwargs)
+
+    monkeypatch.setattr(store_mod, "ledger_from_wires", counting)
+    start = threading.Barrier(8)
+    results, errors = [], []
+
+    def caller():
+        try:
+            start.wait(10)
+            results.append(org_member_channel.member_list(alice.path))
+        except Exception as exc:                 # pragma: no cover - reported below
+            errors.append(exc)
+
+    threads = [threading.Thread(target=caller) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(30)
+    assert errors == []
+    assert len(rebuilds) == 1
+    assert len(results) == 8 and all(carol.public_hex in r for r in results)

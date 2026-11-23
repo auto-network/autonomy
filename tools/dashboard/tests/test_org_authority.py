@@ -194,6 +194,37 @@ class TestAuthorize:
         finally:
             store.close()
 
+    def test_concurrent_folds_from_threads_raise_nothing(self):
+        """Discovery threads and the event loop read and replace the fold
+        cache at once: current folds and pinned-head folds of two orgs,
+        interleaved, raise nothing."""
+        import threading
+
+        stores = [_found(slug) for slug in ("acme", "beta")]
+        try:
+            errors = []
+            start = threading.Barrier(8)
+
+            def worker(i):
+                try:
+                    start.wait(10)
+                    for n in range(40):
+                        slug, (_store, _root, result) = (("acme", "beta")[n % 2], stores[n % 2])
+                        at_head = [result.genesis_id] if (i + n) % 3 == 0 else None
+                        authorize(slug, result.founder_persona_pub, "link:publish", at_head=at_head)
+                except Exception as exc:
+                    errors.append(exc)
+
+            threads = [threading.Thread(target=worker, args=(i,)) for i in range(8)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(60)
+            assert errors == []
+        finally:
+            for store, _root, _result in stores:
+                store.close()
+
 
 def _role(store, root, name, scope_set, persona, at):
     define_id = store.append(make_event(

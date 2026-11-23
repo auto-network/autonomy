@@ -55,6 +55,7 @@ def test_a_host_is_never_a_sync_peer_a_member_is(monkeypatch):
         is_host=lambda genesis, persona: genesis == GENESIS and persona.startswith("host"))
     scheduler.authenticator = SimpleNamespace(machine_pub="my-fleet-key")
     scheduler._org_relay_locators = {}
+    scheduler._host_check_failing = {}
     scheduler._scope_paths = lambda: {"acme": "/unused"}
     scheduler._org_relay_slots = lambda: {"acme": [
         {"persona_pub": "member", "machine": "m1"},

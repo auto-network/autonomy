@@ -78,6 +78,7 @@ class _Channel:
 def _scheduler(is_host):
     scheduler = object.__new__(fss.FleetSyncScheduler)
     scheduler.config = SimpleNamespace(is_host=is_host)
+    scheduler._host_check_failing = {}
     channel = _Channel({"host-machine": "host-persona", "home-machine": "home-persona"})
     scheduler._org_channel_for_genesis = lambda genesis: channel if genesis == "G" else None
     return scheduler

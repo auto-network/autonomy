@@ -22,6 +22,7 @@ with no store open.
 
 from __future__ import annotations
 
+import threading
 from typing import Dict, Optional, Tuple
 
 from tools.network.ledger import LedgerStore, org_ledger_db_path, set_covers
@@ -32,6 +33,9 @@ from tools.network.ledger import LedgerStore, org_ledger_db_path, set_covers
 #: is opened), so a hit opens no LedgerStore; a pinned head set is keyed by
 #: the heads themselves.
 _fold_cache: Dict[Tuple[str, tuple], object] = {}
+#: Guards _fold_cache: discovery threads and the event loop read and
+#: replace entries concurrently.
+_fold_cache_lock = threading.Lock()
 
 
 def _depth(path) -> Optional[tuple]:
@@ -56,17 +60,23 @@ def _depth(path) -> Optional[tuple]:
         conn.close()
 
 
+def _cached(org: str, key: tuple):
+    with _fold_cache_lock:
+        return _fold_cache.get((org, key))
+
+
 def _remember(org: str, key: tuple, state) -> None:
-    for old in [k for k in _fold_cache if k[0] == org]:
-        del _fold_cache[old]
-    _fold_cache[(org, key)] = state
+    with _fold_cache_lock:
+        for old in [k for k in _fold_cache if k[0] == org]:
+            del _fold_cache[old]
+        _fold_cache[(org, key)] = state
 
 
 def _fold_at(org: str, at_head) -> object:
     path = org_ledger_db_path(org)
     if at_head is not None:
         key = ("heads",) + tuple(sorted(set(at_head)))
-        cached = _fold_cache.get((org, key))
+        cached = _cached(org, key)
         if cached is not None:
             return cached
         store = LedgerStore(path)
@@ -79,7 +89,7 @@ def _fold_at(org: str, at_head) -> object:
     depth = _depth(path)
     key = ("depth", str(path), depth)
     if depth is not None:
-        cached = _fold_cache.get((org, key))
+        cached = _cached(org, key)
         if cached is not None:
             return cached
     store = LedgerStore(path)

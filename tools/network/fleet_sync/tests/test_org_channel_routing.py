@@ -473,3 +473,80 @@ def test_a_discovery_round_with_no_member_list_continues(tmp_path: Path) -> None
         assert a.channel.is_member(pb.public_hex) is None
         found = scheduler._org_peer_candidates({"alpha": a.channel})
         assert found == {"alpha": {peer: ("ws://127.0.0.1:1",)}}
+
+
+def _failing_host_checks(tmp_path: Path, monkeypatch):
+    """Two real host checks (org_authority.is_host) that cannot answer: over
+    an organization with no ledger, and over one holding a tampered event
+    row."""
+
+    from tools.dashboard import org_authority
+    from tools.network.ledger import settings_bridge
+    from tools.network.ledger.tests.conftest import Sim
+
+    orgs = tmp_path / "host-check-orgs"
+    orgs.mkdir()
+    monkeypatch.setenv("AUTONOMY_ORGS_DIR", str(orgs))
+    org_authority._fold_cache.clear()
+    genesis = Sim().ledger.events()[0]
+    settings_bridge.write_event(orgs / "tampered.db", "f" * 64, genesis.to_json().decode("utf-8"))
+    return {
+        "absent": lambda g, persona: org_authority.is_host("absent", persona),
+        "tampered": lambda g, persona: org_authority.is_host("tampered", persona),
+    }
+
+
+def test_discovery_with_a_failing_host_check_still_dials_the_co_members(tmp_path: Path, monkeypatch) -> None:
+    import dataclasses
+    import json, uuid
+
+    from tools.network import fleet_org_reachability as reach
+
+    pa, pb = KeyPair.generate(), KeyPair.generate()
+    a = Member(tmp_path, "a", pa, [pa.public_hex, pb.public_hex])
+    b = Member(tmp_path, "b", pb, [pa.public_hex, pb.public_hex])
+    db = GraphDB(a.alpha)
+    try:
+        row = reach.build_row(b.machine, b.persona_cert, ["ws://10.0.0.9:1"])
+        db.conn.execute(
+            "INSERT INTO settings(id,set_id,schema_revision,key,payload,publication_state)"
+            " VALUES(?,?,?,?,?,'published')",
+            (str(uuid.uuid4()), reach.SET_ID, reach.REVISION, b.machine.public_hex, json.dumps(row)),
+        )
+        db.conn.commit()
+    finally:
+        db.close()
+    for name, check in _failing_host_checks(tmp_path, monkeypatch).items():
+        with pytest.raises(Exception):
+            check(ORG, pb.public_hex)            # the check itself cannot answer
+        base = a.scheduler()
+        scheduler = fss.FleetSyncScheduler(dataclasses.replace(base.config, is_host=check))
+        found = scheduler._org_peer_candidates({"alpha": a.channel})
+        assert found.get("alpha") == {b.machine.public_hex: ("ws://10.0.0.9:1",)}, name
+
+
+def test_a_served_request_with_a_failing_host_check_gets_the_non_host_projection(tmp_path: Path, monkeypatch) -> None:
+    import dataclasses
+
+    pa, pb = KeyPair.generate(), KeyPair.generate()
+    members = [pa.public_hex, pb.public_hex]
+    a = Member(tmp_path, "a", pa, members)
+    b = Member(tmp_path, "b", pb, members)
+    checks = _failing_host_checks(tmp_path, monkeypatch)
+
+    async def run() -> None:
+        for n, (name, check) in enumerate(checks.items()):
+            server = fss.FleetSyncScheduler(dataclasses.replace(a.scheduler().config, is_host=check))
+            await server.start()
+            addr = f"ws://127.0.0.1:{server.port}"
+            try:
+                _insert(a.alpha, f"row-{n}", name)
+                await b.scheduler()._pull_scope(
+                    a.machine.public_hex, [addr], "alpha", org_channel=b.channel)
+                # The full surface was served: a graph row, which the host
+                # projection (the ledger only) would never carry.
+                assert _has(b.alpha, f"row-{n}"), name
+            finally:
+                await server.stop()
+
+    asyncio.run(run())

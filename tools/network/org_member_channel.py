@@ -152,6 +152,18 @@ def claim_id_at(source: MembershipSource, record: dict | None, persona_pub: str)
 #: empty "no ledger" answer.
 _member_lists: dict[str, tuple[tuple, frozenset]] = {}
 _member_lists_lock = threading.Lock()
+#: database path -> the lock held across one caller's depth read and
+#: rebuild, so concurrent callers after a ledger write rebuild once: the
+#: others wait and then find the fresh list.
+_path_locks: dict[str, threading.Lock] = {}
+
+
+def _path_lock(path: str) -> threading.Lock:
+    with _member_lists_lock:
+        lock = _path_locks.get(path)
+        if lock is None:
+            lock = _path_locks[path] = threading.Lock()
+        return lock
 
 
 def member_list(path) -> frozenset | None:
@@ -164,7 +176,9 @@ def member_list(path) -> frozenset | None:
     Cached per process under the path together with the ledger depth
     (``settingskit.authority.ledger_depth``: event-row count and newest
     rowid), read BEFORE the events: each call reads the depth (one query)
-    and returns the cached list when it is unchanged, else rebuilds. A
+    and returns the cached list when it is unchanged, else rebuilds. One
+    lock per path is held across the depth read and the rebuild, so
+    concurrent callers after a ledger write rebuild once. A
     write that lands during a rebuild changes the depth, so the next call
     rebuilds again. Callers on an event loop call it through
     :func:`member_list_async` so a rebuild runs on a worker thread.
@@ -182,27 +196,28 @@ def member_list(path) -> frozenset | None:
     path = str(path)
     if not os.path.exists(path):
         return None
-    try:
-        conn = sqlite3.connect(f"file:{quote(path, safe='/')}?mode=ro", uri=True)
-    except sqlite3.Error:
-        return None
-    try:
-        depth = ledger_depth(conn)
-        if not depth[0]:
+    with _path_lock(path):
+        try:
+            conn = sqlite3.connect(f"file:{quote(path, safe='/')}?mode=ro", uri=True)
+        except sqlite3.Error:
             return None
+        try:
+            depth = ledger_depth(conn)
+            if not depth[0]:
+                return None
+            with _member_lists_lock:
+                cached = _member_lists.get(path)
+            if cached is not None and cached[0] == depth:
+                return cached[1]
+            ledger = ledger_from_wires(read_event_wires(conn), where=path)
+        finally:
+            conn.close()
+        if ledger.genesis_id is None:
+            return None
+        members = frozenset(mc.member_pubs(fold(ledger)))
         with _member_lists_lock:
-            cached = _member_lists.get(path)
-        if cached is not None and cached[0] == depth:
-            return cached[1]
-        ledger = ledger_from_wires(read_event_wires(conn), where=path)
-    finally:
-        conn.close()
-    if ledger.genesis_id is None:
-        return None
-    members = frozenset(mc.member_pubs(fold(ledger)))
-    with _member_lists_lock:
-        _member_lists[path] = (depth, members)
-    return members
+            _member_lists[path] = (depth, members)
+        return members
 
 
 async def member_list_async(path) -> frozenset | None:

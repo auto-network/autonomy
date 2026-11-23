@@ -2696,6 +2696,9 @@ class FleetSyncScheduler:
         #: scope -> {peer key: (persona_pub, machine)} relay slots for org
         #: co-members this round (see _org_peer_candidates).
         self._org_relay_locators: dict[str, dict[str, tuple[str, str]]] = {}
+        #: genesis -> the error the host check last failed with (logged once
+        #: per organization per failure state; _is_host).
+        self._host_check_failing: dict[str, str] = {}
         #: peer -> (decision, loop time until which the RELAY path is held
         #: off). Set only by a stand_down or a stop; a retry leaves the relay
         #: immediately available again and the peer's own `_next_attempt`
@@ -3042,8 +3045,30 @@ class FleetSyncScheduler:
             member = unknown
         if not member:
             return False
-        is_host = self.config.is_host
-        return not (is_host is not None and is_host(channel.org, persona))
+        return not self._is_host(channel.org, persona)
+
+    def _is_host(self, genesis: str, persona: str) -> bool:
+        """config.is_host, with a check that cannot answer (no ledger, an
+        empty or tampered one) treated as "not a host": discovery still dials
+        the organization's co-members and a served peer gets the non-host
+        projection. Logged once per organization each time the check starts
+        failing, or fails differently."""
+        check = self.config.is_host
+        if check is None:
+            return False
+        try:
+            answer = bool(check(genesis, persona))
+        except Exception as exc:
+            state = f"{type(exc).__name__}: {exc}"[:200]
+            if self._host_check_failing.get(genesis) != state:
+                self._host_check_failing[genesis] = state
+                logger.warning(
+                    "org %s: host check failed (%s); treating peers as not hosts",
+                    genesis[:12], state)
+            return False
+        if self._host_check_failing.pop(genesis, None) is not None:
+            logger.info("org %s: host check answers again", genesis[:12])
+        return answer
 
     def _org_peer_candidates(
         self, channels: Mapping[str, "OrgFleetAuthenticator"],
@@ -3187,15 +3212,14 @@ class FleetSyncScheduler:
     def _host_admission(self, genesis: str, peer_pub: str) -> bool:
         """Whether the org peer *peer_pub* (its serving key) was admitted as
         a host: its proved persona holds the host role in the fold now. A
-        check that cannot answer raises, and that peer's sync fails."""
-        check = self.config.is_host
-        if check is None:
+        check that cannot answer is "not a host" (:meth:`_is_host`)."""
+        if self.config.is_host is None:
             return False
         channel = self._org_channel_for_genesis(genesis)
         admitted = channel.admitted(peer_pub) if channel is not None else None
         if admitted is None:
             return False
-        return bool(check(genesis, admitted.persona_pub))
+        return self._is_host(genesis, admitted.persona_pub)
 
     async def _handle(
         self,
