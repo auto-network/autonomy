@@ -164,7 +164,7 @@ def org(tmp_path, monkeypatch):
     from tools.dashboard import membership_checkpoint
 
     monkeypatch.setattr(membership_checkpoint, "publish_after_membership_change",
-                        lambda org, **_: None)
+                        lambda org: None)
     return Org(tmp_path)
 
 
@@ -623,7 +623,7 @@ def test_the_organizations_report_of_its_admission_checkpoint_is_kept_and_printe
 
     said = {"action": "skipped", "reason": "no-organization-delegate"}
     monkeypatch.setattr(membership_checkpoint, "publish_after_membership_change",
-                        lambda slug, **_: dict(said))
+                        lambda slug: dict(said))
     orgs = str(tmp_path / "orgs")
     rc, out = host_join.run(
         encode_invitation(org.invite(invite_pub=host.persona(org.genesis_id).public_hex)),

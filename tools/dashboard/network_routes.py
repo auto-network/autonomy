@@ -1711,8 +1711,7 @@ async def post_ledger_revoke(request: Request) -> JSONResponse:
     # their old lock is valid from any source.
     _rewrite_private_groups(requested_org)
     from tools.dashboard import membership_checkpoint as cp
-    checkpoint = await asyncio.to_thread(
-        cp.publish_after_membership_change, requested_org, prefer=revoke_id)
+    checkpoint = await asyncio.to_thread(cp.publish_after_membership_change, requested_org)
     return JSONResponse({"ok": True, "revoke_id": revoke_id, "checkpoint": checkpoint})
 
 
@@ -1902,8 +1901,7 @@ async def _append_role_event(request: Request, kind: str) -> JSONResponse:
     # A role change can change the checkpointer set (P2 triggers on either
     # root differing from the newest retained record).
     from tools.dashboard import membership_checkpoint as cp
-    checkpoint = await asyncio.to_thread(
-        cp.publish_after_membership_change, requested_org, prefer=event_id)
+    checkpoint = await asyncio.to_thread(cp.publish_after_membership_change, requested_org)
     return JSONResponse({"ok": True, "event_id": event_id, "checkpoint": checkpoint})
 
 
@@ -3317,6 +3315,12 @@ async def post_membership_checkpoint(request: Request) -> JSONResponse:
         return JSONResponse({"ok": False, "error": (
             "checkpoint org does not match the org's binding"
         )}, status_code=400)
+    from tools.dashboard import membership_checkpoint as cp
+    # Only a record this node's ledger reproduces at its own head is forwarded.
+    why = await asyncio.to_thread(cp.forward_refusal, org, record)
+    if why is not None:
+        return JSONResponse({"ok": False, "error": f"checkpoint not forwarded: {why}"},
+                            status_code=409)
     try:
         async with _registry_client(binding["registry_url"]) as client:
             resp = await client.post(
@@ -3325,7 +3329,6 @@ async def post_membership_checkpoint(request: Request) -> JSONResponse:
         return JSONResponse({"ok": False, "error": (
             f"could not reach the registry at {binding['registry_url']}: {e}"
         )}, status_code=502)
-    from tools.dashboard import membership_checkpoint as cp
     if resp.status_code != 201:
         try:
             detail = resp.json().get("detail", resp.text)

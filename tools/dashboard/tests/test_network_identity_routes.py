@@ -1706,12 +1706,22 @@ def _register_with_registry(registry_app, root: KeyPair):
 
 
 def _seed_record(root: KeyPair):
+    """A root-signed seed for ORG over a founded ledger this node holds (the
+    forwarder only forwards a record its own ledger reproduces at its head)."""
     from tools.network.ledger import membership_commitment as mc
-    genesis = "aa" * 32
+    from tools.network.ledger.store import LedgerStore, org_ledger_db_path
+    from tools.network.ledger.tests.test_membership_commitment import org_with_owner
+    sim, _founder = org_with_owner()
+    with LedgerStore(org_ledger_db_path(ORG)) as store:
+        for event in sorted(sim.ledger.events(),
+                            key=lambda e: (e.type != "genesis", e.hlc.ts, e.hlc.count)):
+            store.append(event)
+    state = sim.fold()
+    (head,) = sim.ledger.heads()
     return mc.build_root_checkpoint(
-        org=ORG_UUID, seq=0, genesis_id=genesis, ledger_head=genesis,
-        members_root_hex=mc.compute_root([root.public_hex]),
-        checkpointers_root_hex=mc.compute_root([root.public_hex]),
+        org=ORG_UUID, seq=0, genesis_id=sim.genesis_id, ledger_head=head,
+        members_root_hex=mc.members_root(state),
+        checkpointers_root_hex=mc.checkpointers_root(state),
         ts=int(time.time()), root=root)
 
 
@@ -1761,6 +1771,38 @@ def test_checkpoint_post_forwards_and_caches(env, registry_app, root):
     # Cached as adopted, so a follow-up decision reads up-to-date.
     from tools.dashboard import membership_checkpoint as cp
     assert cp._cached_adopted(ORG)["members_root"] == record["members_root"]
+
+
+def test_a_checkpoint_the_ledger_does_not_reproduce_is_not_forwarded(
+        env, registry_app, root, monkeypatch):
+    """A browser-signed record whose roots the fold at its ledger_head does not
+    give is refused here (409) and never reaches the registry; the correct
+    record for the same ledger is forwarded."""
+    from tools.dashboard import membership_checkpoint as cp
+    from tools.network.ledger import membership_commitment as mc
+
+    _register_with_registry(registry_app, root)
+    _store_binding(root)
+    good = _seed_record(root)
+    bad = mc.build_root_checkpoint(
+        org=ORG_UUID, seq=0, genesis_id=good["prev"], ledger_head=good["ledger_head"],
+        members_root_hex=mc.compute_root([root.public_hex]),
+        checkpointers_root_hex=good["checkpointers_root"], ts=good["ts"], root=root)
+    forwarded = []
+    original = network_routes._registry_client
+
+    def counting_client(url):
+        forwarded.append(url)
+        return original(url)
+
+    monkeypatch.setattr(network_routes, "_registry_client", counting_client)
+    r = env.post("/api/network/membership-checkpoint", json={"org": ORG, "record": bad})
+    assert r.status_code == 409, r.text
+    assert "does not give its roots" in r.json()["error"]
+    assert forwarded == [] and cp._cached_adopted(ORG) is None
+    r = env.post("/api/network/membership-checkpoint", json={"org": ORG, "record": good})
+    assert r.status_code == 200, r.text
+    assert r.json() == {"ok": True, "seq": 0} and len(forwarded) == 1
 
 
 def test_checkpoint_post_org_mismatch_refused(env, registry_app, root):

@@ -994,3 +994,37 @@ def test_sequential_admissions_each_name_the_appended_event(monkeypatch):
         assert publish() == {"action": "published", "seq": seq, "sign_with": "delegate"}
         assert posts[-1]["ledger_head"] == claim_id and _reproducible(sim, posts[-1])
     assert len(posts) == 3
+
+
+def test_the_sign_on_decision_names_a_covering_head_or_skips(monkeypatch):
+    """checkpoint_due (the browser's record): with two concurrent admissions
+    no held head carries both, so it skips with the reason."""
+
+    def two_admissions(sim, founder):
+        base = sim.ledger.heads()
+        return _admit_on(sim, base), _admit_on(sim, base)
+
+    sim, founder, _publish, _posts, _ = _published_org(monkeypatch, two_admissions)
+    assert len(sim.ledger.heads()) == 2
+    d = cp.checkpoint_due(ORG, founder.public_hex, ts=TS, genesis_id=sim.genesis_id)
+    assert (d.action, d.reason, d.record) == ("skipped", cp.NO_COVERING_HEAD, None)
+
+
+def test_the_sign_on_decision_skips_an_inert_head_that_sorts_first(monkeypatch):
+    """...and with one admission plus an inert head sorting first it
+    assembles a record at the admission."""
+    from tools.network.storagekit.delegate import storage_delegate_scopes
+
+    def branch(sim, founder):
+        base = sim.ledger.heads()
+        member, claim_id = _admit_on(sim, base)
+        inert = sim.delegate(founder, KeyPair.generate(), storage_delegate_scopes("ee" * 32),
+                             ttl=90 * 86_400_000, parents=list(base))
+        return (member, claim_id, inert) if inert < claim_id else None
+
+    sim, founder, _publish, _posts, (member, claim_id, inert) = _published_org(monkeypatch, branch)
+    assert sim.ledger.heads() == (inert, claim_id)
+    d = cp.checkpoint_due(ORG, founder.public_hex, ts=TS, genesis_id=sim.genesis_id)
+    assert d.action == "assemble" and d.sign_with == cp.SIGN_WITH_PERSONA
+    assert d.record["ledger_head"] == claim_id and _reproducible(sim, d.record)
+    assert member.public_hex in mc.member_pubs(_fold_at_head(sim, claim_id))

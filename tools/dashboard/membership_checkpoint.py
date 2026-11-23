@@ -74,15 +74,13 @@ def _roots(state) -> tuple:
     return mc.members_root(state), mc.checkpointers_root(state)
 
 
-def covering_head(store: LedgerStore, prev_head: Optional[str], prefer: Optional[str] = None,
-                  *, state=None):
+def covering_head(store: LedgerStore, prev_head: Optional[str], *, state=None):
     """The head a record may name (rule A1): a held head h such that
     *prev_head* (the previous record's ledger_head, or the genesis id when
     there is none) is h or in h's ancestry, and the fold at h has exactly the
-    two Merkle roots of the fold of all current heads. Candidates: *prefer*
-    (the event the caller just appended) while it is still a head, then the
-    other heads in id order. *state* is the fold of all heads when the caller
-    already has it.
+    two Merkle roots of the fold of all current heads; the first such head in
+    id order. *state* is the fold of all heads when the caller already has
+    it.
 
     Returns (h, fold at h, None), or (None, None, reason) when no record can
     be built: the previous head is not held, or no head qualifies. Nothing is
@@ -92,8 +90,7 @@ def covering_head(store: LedgerStore, prev_head: Optional[str], prefer: Optional
     full = state if state is not None else store.fold()
     want = _roots(full)
     heads = tuple(store.heads())
-    candidates = ([prefer] if prefer in heads else []) + [h for h in heads if h != prefer]
-    for head in candidates:
+    for head in heads:
         if prev_head not in store.ledger.ancestry([head]):   # inclusive of head
             continue
         at = full if heads == (head,) else store.fold(heads=[head])
@@ -252,7 +249,7 @@ def _checkpoint_due(store: LedgerStore, org: str, record_org: str, persona_pub: 
                               sign_with=SIGN_WITH_PERSONA)
 
 
-def checkpoint_status(org: str) -> dict:
+def checkpoint_status(org: str, *, store: Optional[LedgerStore] = None, state=None) -> dict:
     """The persona-INDEPENDENT checkpoint verdict for the unlock plan.
 
     ``needed`` is true when the fold's roots differ from the last adopted
@@ -264,26 +261,31 @@ def checkpoint_status(org: str) -> dict:
     is not in it can never publish and must never attempt. No persona, no
     network, no signing here — the unlock plan carries both so the client gates
     the checkpoint step LOCALLY (needed AND my persona in checkpointer_pubs).
+
+    *store* (and *state*, the fold of all its heads) are the caller's open
+    store, read instead of opening one.
     """
-    try:
-        store = _open_ledger(org)
-    except Exception:
-        return {"needed": False, "checkpointer_pubs": [], "reason": "no-ledger"}
-    with store:
+    if store is None:
         try:
-            state = store.fold()
+            store = _open_ledger(org)
         except Exception:
             return {"needed": False, "checkpointer_pubs": [], "reason": "no-ledger"}
-        members_root = mc.members_root(state)
-        checkpointers_root = mc.checkpointers_root(state)
-        cached = _cached_adopted(org)
-        up_to_date = (cached is not None
-                      and cached.get("members_root") == members_root
-                      and cached.get("checkpointers_root") == checkpointers_root)
-        why = None
-        if not up_to_date:
-            prev_head = cached.get("ledger_head") if cached is not None else store.genesis_id
-            _head, _at, why = covering_head(store, prev_head, state=state)
+        with store:
+            return checkpoint_status(org, store=store, state=state)
+    try:
+        state = state if state is not None else store.fold()
+    except Exception:
+        return {"needed": False, "checkpointer_pubs": [], "reason": "no-ledger"}
+    members_root = mc.members_root(state)
+    checkpointers_root = mc.checkpointers_root(state)
+    cached = _cached_adopted(org)
+    up_to_date = (cached is not None
+                  and cached.get("members_root") == members_root
+                  and cached.get("checkpointers_root") == checkpointers_root)
+    why = None
+    if not up_to_date:
+        prev_head = cached.get("ledger_head") if cached is not None else store.genesis_id
+        _head, _at, why = covering_head(store, prev_head, state=state)
     out = {
         "needed": not up_to_date and why is None,
         "fold_moved": not up_to_date,
@@ -299,6 +301,29 @@ def checkpoint_status(org: str) -> dict:
     if why is not None:
         out["reason"] = why
     return out
+
+
+def forward_refusal(org: str, record: dict) -> Optional[str]:
+    """Why a browser-signed *record* must not be forwarded to the registry,
+    or None: from one open store, its ledger_head must be held, have the
+    newest adopted record's ledger_head (the genesis id when none) in its
+    ancestry, and the fold at it must give exactly the record's two roots."""
+    try:
+        store = _open_ledger(org)
+    except Exception as exc:  # noqa: BLE001
+        return f"this node has no readable ledger for the organization ({type(exc).__name__})"
+    with store:
+        head = record.get("ledger_head")
+        if not isinstance(head, str) or head not in store:
+            return "the checkpoint's ledger_head is not held here"
+        cached = _cached_adopted(org)
+        prev_head = cached.get("ledger_head") if cached is not None else store.genesis_id
+        if not isinstance(prev_head, str) or prev_head not in store.ledger.ancestry([head]):
+            return "the checkpoint's ledger_head does not descend from the adopted checkpoint's"
+        if _roots(store.fold(heads=[head])) != (record.get("members_root"),
+                                               record.get("checkpointers_root")):
+            return "the fold at the checkpoint's ledger_head does not give its roots"
+    return None
 
 
 def record_adopted(org: str, signed_record: dict) -> None:
@@ -380,9 +405,10 @@ def _post_checkpoint_to_registry(binding: dict, record: dict) -> tuple[int, str]
     return resp.status_code, resp.text
 
 
-def _delegate_signer(org: str):
+def _delegate_signer(org: str, store: Optional[LedgerStore] = None):
     """(delegate KeyPair, grant event wire) for this node's hot delegate in
-    *org* when it carries the checkpoint scope; else (None, why)."""
+    *org* when it carries the checkpoint scope; else (None, why). *store* is
+    the caller's open store (default: one opened here)."""
     from tools.dashboard import org_storage_delegate
 
     key = org_storage_delegate.signing_key(org)
@@ -392,13 +418,16 @@ def _delegate_signer(org: str):
     grant_id = metadata.get("grant_event_id")
     if not grant_id:
         return None, "the delegate's grant is not recorded"
-    store = LedgerStore(org_ledger_db_path(org))
+    own = store is None
+    if own:
+        store = LedgerStore(org_ledger_db_path(org))
     try:
         grant = store.get(grant_id)
     except KeyError:
         return None, "the delegate's grant is not in the ledger"
     finally:
-        store.close()
+        if own:
+            store.close()
     if mc.CHECKPOINT_SCOPE not in list(grant.payload.get("scope") or []):
         return None, "the delegate does not carry the checkpoint scope"
     return (key, grant.to_json().decode("utf-8")), None
@@ -427,13 +456,15 @@ def _ledger_heads(org: str) -> tuple:
         return tuple(sorted(store.heads()))
 
 
-def _log_outcome(org: str, out: dict) -> None:
+def _log_outcome(org: str, out: dict, heads: Optional[tuple] = None) -> None:
     """Every outcome that is not 'published' or 'up-to-date' at WARNING,
     with its reason and the process (auto-qltqc: four admissions were
-    skipped on Home and nothing recorded why)."""
+    skipped on Home and nothing recorded why). *heads* are the sorted
+    ledger heads when the caller has its store open."""
     action = out.get("action")
     current = action in ("published", "up-to-date")
-    key = None if current else (action, out.get("reason"), _ledger_heads(org))
+    key = None if current else (action, out.get("reason"),
+                                heads if heads is not None else _ledger_heads(org))
     with _LAST_OUTCOME_LOCK:
         previous = _LAST_OUTCOME.get(org)
         if current:
@@ -454,19 +485,26 @@ def _log_outcome(org: str, out: dict) -> None:
 
 
 def publish_after_membership_change(
-    org: str, *, prefer: Optional[str] = None, signer=None, post=None, adopt_registry=None,
-    now: Optional[int] = None,
+    org: str, *, signer=None, post=None, adopt_registry=None, now: Optional[int] = None,
 ) -> dict:
-    """:func:`_publish_after_membership_change`, its outcome logged
-    (:func:`_log_outcome`)."""
-    out = _publish_after_membership_change(
-        org, prefer=prefer, signer=signer, post=post, adopt_registry=adopt_registry, now=now)
-    _log_outcome(org, out)
+    """:func:`_publish_after_membership_change` over ONE open ledger store,
+    its outcome logged (:func:`_log_outcome`) from the same store."""
+    try:
+        store = _open_ledger(org)
+    except Exception:
+        # No readable ledger: checkpoint_status's no-ledger verdict, nothing to publish.
+        out = {"action": "up-to-date", "seq": None}
+        _log_outcome(org, out, heads=())
+        return out
+    with store:
+        out = _publish_after_membership_change(
+            org, store=store, signer=signer, post=post, adopt_registry=adopt_registry, now=now)
+        _log_outcome(org, out, heads=tuple(sorted(store.heads())))
     return out
 
 
 def _publish_after_membership_change(
-    org: str, *, prefer: Optional[str] = None, signer=None, post=None, adopt_registry=None,
+    org: str, *, store: LedgerStore, signer=None, post=None, adopt_registry=None,
     now: Optional[int] = None,
 ) -> dict:
     """The step that admits (or removes) also publishes the checkpoint that
@@ -476,9 +514,9 @@ def _publish_after_membership_change(
     fold's roots still match the newest retained record there is nothing to
     publish and nothing is read.
 
-    *prefer* is the event the caller just appended: the record names it
-    when it qualifies (:func:`covering_head`). When no head qualifies,
-    nothing is posted ("skipped", with the reason).
+    *store* is the one open ledger store every read here comes from. The
+    record names :func:`covering_head`; when no head qualifies, nothing is
+    posted ("skipped", with the reason).
 
     *signer* is (delegate KeyPair, grant wire) (default: this node's
     delegate); *post* posts a record to the registry (default: HTTP);
@@ -491,7 +529,8 @@ def _publish_after_membership_change(
     from tools.dashboard.network_routes import NETWORK_BINDING_SET_ID, _first_member
 
     try:
-        status = checkpoint_status(org)
+        state = store.fold()
+        status = checkpoint_status(org, store=store, state=state)
         if not status.get("needed"):
             if status.get("fold_moved"):
                 return {"action": "skipped", "reason": status.get("reason")}
@@ -504,7 +543,7 @@ def _publish_after_membership_change(
         if not isinstance(binding, dict) or not isinstance(binding.get("org_uuid"), str):
             return {"action": "skipped", "reason": "no registry binding"}
         if signer is None:
-            signer, why = _delegate_signer(org)
+            signer, why = _delegate_signer(org, store)
             if signer is None:
                 return {"action": "skipped", "reason": why}
         key, grant_wire = signer
@@ -524,13 +563,10 @@ def _publish_after_membership_change(
                 if chain is None:
                     return {"action": "skipped", "reason": (
                         "the newest adopted checkpoint has no signed bytes to chain from")}
-            with _open_ledger(org) as store:
-                head, at, why = covering_head(store, cached.get("ledger_head"), prefer)
-                if head is None:
-                    return {"action": "skipped", "reason": why}
-                prev_checkpointers = mc.checkpointer_pubs(
-                    store.fold(heads=[cached["ledger_head"]]))
-                genesis_id = store.genesis_id
+            head, at, why = covering_head(store, cached.get("ledger_head"), state=state)
+            if head is None:
+                return {"action": "skipped", "reason": why}
+            prev_checkpointers = mc.checkpointer_pubs(store.fold(heads=[cached["ledger_head"]]))
             if persona not in prev_checkpointers:
                 return {"action": "skipped", "reason": (
                     "the delegate's persona is not in the previous checkpointers root")}
@@ -540,7 +576,7 @@ def _publish_after_membership_change(
                 members_root_hex=mc.members_root(at),
                 checkpointers_root_hex=mc.checkpointers_root(at),
                 ts=int(now if now is not None else _time.time()), delegate=key,
-                grant_wire=grant_wire, genesis_id=genesis_id,
+                grant_wire=grant_wire, genesis_id=store.genesis_id,
                 prev_checkpointer_pubs=prev_checkpointers,
             )
             code, text = post(binding, record)
