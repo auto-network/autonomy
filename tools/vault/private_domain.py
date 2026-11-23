@@ -250,6 +250,14 @@ class _ContentStores:
     def object_count(self, storage_state_id: str) -> int:
         return self._scoped.object_count(storage_state_id)
 
+    def close(self) -> None:
+        """Close the scoped store, which the holder opened for this one read
+        (``_close_vault_key_controls``). The private store is the view's and
+        outlives the read. Without this, every read of an organization that
+        has a private view left its scoped connection open: the dashboard
+        reached 65,536 descriptors on orgs/autonomy.db in about 12 hours."""
+        self._scoped.close()
+
 
 def _locked(method):
     """Run *method* under the view's lock: a view is built at sign-in and
