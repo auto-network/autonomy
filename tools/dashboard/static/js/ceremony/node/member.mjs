@@ -442,6 +442,31 @@ async function join({ fetchImpl, opened, options }) {
 }
 
 /*
+ * The admission names the organization node's heads as its parents, and the
+ * node refuses it ("stale-heads") if any ledger event lands between the
+ * approval's answer and the submit: sync applies co-members' events at any
+ * moment (P0 run 13). Resubmitting the same approval returns admission
+ * material over the current heads, so re-sign and submit again (3 attempts).
+ */
+export async function admitWithFreshHeads({ approve, sign, submit, attempts = 3 }) {
+  let lastError = null;
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    const ready = await approve();
+    if (!ready || ready.status !== 'ready' || !ready.admission) {
+      throw new Error(`the approval did not complete the threshold: ${JSON.stringify(ready)}`);
+    }
+    const signed = await sign(ready);
+    try {
+      return { admitted: await submit(ready, signed), attempts: attempt };
+    } catch (err) {
+      if (!String(err && err.message).includes('stale-heads')) throw err;
+      lastError = err;
+    }
+  }
+  throw lastError;
+}
+
+/*
  * The countersign-and-admit sequence of lesser-role-join-vector.mjs: the
  * approval that completes the threshold yields the admission, which the
  * approver signs over the invitee's claim unchanged.
@@ -470,22 +495,25 @@ async function admit({ server, fetchImpl, opened, options }) {
     inviteRef,
     personaPub,
   });
-  const ready = await submitClaimApproval({
-    context: context(claim.heads, claim.max_hlc),
-    claimKey: await claimKey(inviteRef, personaPub),
-    inviteRef,
-    personaPub,
-    approval,
+  const key = await claimKey(inviteRef, personaPub);
+  const { admitted, attempts } = await admitWithFreshHeads({
+    approve: () => submitClaimApproval({
+      context: context(claim.heads, claim.max_hlc),
+      claimKey: key,
+      inviteRef,
+      personaPub,
+      approval,
+    }),
+    sign: (ready) => signAdmission({
+      context: context(ready.admission.parents), personalRootSeed: opened.seed,
+      admission: ready.admission,
+    }),
+    submit: (ready, signed) => submitAdmission({
+      context: context(ready.admission.parents), wire: signed.wire,
+    }),
   });
-  if (!ready || ready.status !== 'ready' || !ready.admission) {
-    throw new Error(`the approval did not complete the threshold: ${JSON.stringify(ready)}`);
-  }
-  const admissionContext = context(ready.admission.parents);
-  const signed = await signAdmission({
-    context: admissionContext, personalRootSeed: opened.seed, admission: ready.admission,
-  });
-  const admitted = await submitAdmission({ context: admissionContext, wire: signed.wire });
-  return { ok: true, org, invite_ref: inviteRef, persona_pub: personaPub, admission: admitted };
+  return { ok: true, org, invite_ref: inviteRef, persona_pub: personaPub, admission: admitted,
+           attempts };
 }
 
 const HANDLERS = {
