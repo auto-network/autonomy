@@ -640,7 +640,7 @@ class OrgFleetAuthenticator:
         """machine_pub -> addresses for every admitted peer that introduced
         any and is still a member of the newest adopted set."""
         out: dict[str, tuple[str, ...]] = {}
-        for peer in self._admitted.values():
+        for peer in self._admitted.copy().values():
             if not peer.addresses:
                 continue
             try:

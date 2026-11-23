@@ -4364,7 +4364,10 @@ class FleetSyncScheduler:
             # Fleet-first (graph://c2baad48-0a3 §3): the machine's own
             # roster is pulled above, then co-members' machines, so a fleet
             # converges internally before it presents one face outward.
-            await self._sync_org_peers(set(active), now)
+            try:
+                await self._sync_org_peers(set(active), now)
+            except Exception:
+                logger.warning("org peers: round failed", exc_info=True)
             # Followed-org mirrors (design of record graph://5f2f5a49-00d
             # §10.4): each pulls another org's public surface over its own
             # credential-free org:follow link. Independent of the fleet and org
