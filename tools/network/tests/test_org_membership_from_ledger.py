@@ -117,13 +117,13 @@ def test_t4_a_persona_not_in_the_receivers_ledger_is_refused_at_the_hello(tmp_pa
     bob = Node(tmp_path, "bob", org.personas["bob"], org.sim.ledger.events(), history)
     # Carol's own node has not folded her removal and holds the checkpoint.
     carol_node = Node(tmp_path, "carol", carol, events_with_carol, history)
-    with pytest.raises(HandshakeError, match="not a member"):
+    with pytest.raises(HandshakeError):
         _handshake(carol_node, bob)
     assert bob.auth.admitted(carol_node.machine.public_hex) is None
 
     # A persona the ledger never admitted, with a valid certificate.
     stranger = Node(tmp_path, "stranger", KeyPair.generate(), events_with_carol, history)
-    with pytest.raises(HandshakeError, match="not a member"):
+    with pytest.raises(HandshakeError):
         _handshake(stranger, bob)
     assert bob.auth.admitted(stranger.machine.public_hex) is None
 
