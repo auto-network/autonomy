@@ -128,6 +128,18 @@ const META_PREFIX = '/api/graph/settings/autonomy.schema/';
 
 Schema._clearCache();
 Schema._setFetchOverride(async (path, opts) => {
+  // schemas.js reads one key at /api/graph/settings-key/<set_id>?key=<key>
+  // (the key is a query value so it may hold any character). Serve it from
+  // the same table as the key-in-path form below.
+  const settingsKeyRead = path.match(/^\/api\/graph\/settings-key\/([^/?]+)\?(.*)$/);
+  if (settingsKeyRead) {
+    const query = new URLSearchParams(settingsKeyRead[2]);
+    const key = query.get('key');
+    query.delete('key');
+    const rest = query.toString();
+    path = '/api/graph/settings/' + settingsKeyRead[1] + '/' + encodeURIComponent(key)
+         + (rest ? '?' + rest : '');
+  }
   // 1) schema-meta fetch — returns the proxy bootstrap payload.
   if (path.indexOf(META_PREFIX) === 0) {
     const key = decodeURIComponent(path.slice(META_PREFIX.length));
