@@ -247,15 +247,6 @@ def registry_state(registry_url: str, org_uuid: str) -> dict:
         return json.loads(response.read().decode("utf-8"))
 
 
-def is_current_member(state, persona_pub: str) -> bool:
-    """Whether *persona_pub* is a live member's CURRENT key in the folded
-    *state* -- the key its hello and its grants carry -- not a key it
-    rekeyed away from (membership_commitment.member_pubs)."""
-    from tools.network.ledger import membership_commitment
-
-    return persona_pub in membership_commitment.member_pubs(state)
-
-
 class HostOrgServing:
     """Every organization the host joined, served (see the module)."""
 
@@ -456,19 +447,6 @@ class HostOrgServing:
             wires += page["events"]
             if not page.get("more"):
                 return wires
-
-    def is_member(self, genesis_id: str, persona_pub: str) -> bool:
-        """Whether *persona_pub* is a current member in this host's fold of
-        the organization's ledger (the one its join verified): what a launch
-        grant needs (auto-yhsbs.6). An organization not served is no member."""
-        org = self.served.get(genesis_id)
-        if org is None:
-            return False
-        store = org.source.open_ledger()
-        try:
-            return is_current_member(store.fold(), persona_pub)
-        finally:
-            store.close()
 
     # ---- arming --------------------------------------------------------------
     def load(self) -> list[str]:

@@ -439,24 +439,6 @@ def test_a_proof_accepted_after_refusals_is_logged_once_with_its_seq(organizatio
     assert len(refused) >= 2 and refused[-1] < lines.index(proved[0])
 
 
-def test_a_rekeyed_member_is_a_member_by_its_current_key_only():
-    """A grant carries the member's current key (the one its hello proves):
-    after member.rekey that key is admitted and the one it rotated away
-    from is not. fold.members is keyed by the original claim's persona id.
-    Review of the cutover, 2026-11-20."""
-    from tools.network.idkit import KeyPair
-    from tools.network.ledger.tests.conftest import Sim
-
-    sim = Sim()
-    sim.role_define(sim.root, "member", ["link:publish"])
-    old, new = KeyPair.generate(), KeyPair.generate()
-    sim.claim(sim.invite(sim.root, "member", invite_key=old), old, old)
-    sim.rekey(old, old, old, new)
-    state = sim.fold()
-    assert org_serving.is_current_member(state, new.public_hex) is True
-    assert org_serving.is_current_member(state, old.public_hex) is False
-
-
 class _DashboardLink(org_serving.AppLink):
     """Home answering as a dashboard does: each request through
     remote_api.org_op (the caller's kind read from Home's own fold, so a

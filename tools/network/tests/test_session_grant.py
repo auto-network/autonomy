@@ -160,14 +160,10 @@ def test_build_refuses_a_certificate_for_another_serving_key(keys):
                  size=SIZE, disk=DISK)
 
 
-def _members(*personas):
-    return lambda org, persona: (org, persona) in {(ORG, p) for p in personas}
-
-
-def test_the_callers_own_grant_from_a_current_member_is_accepted(keys):
+def test_the_callers_own_grant_is_accepted(keys):
     persona, _serving = keys
     grant = sg.verify(_grant(keys), host_machine_pub=HOST, check_expiry=True)
-    sg.check_caller(grant, persona=persona.public_hex, is_member=_members(persona.public_hex))
+    sg.check_caller(grant, persona=persona.public_hex)
 
 
 def test_a_grant_whose_persona_is_not_the_callers_is_refused(keys):
@@ -177,9 +173,3 @@ def test_a_grant_whose_persona_is_not_the_callers_is_refused(keys):
     assert exc.value.code == sg.GRANT_INVALID and "not the caller" in exc.value.detail
 
 
-def test_a_grant_whose_persona_is_not_a_current_member_is_refused(keys):
-    persona, _serving = keys
-    grant = sg.verify(_grant(keys), host_machine_pub=HOST, check_expiry=True)
-    with pytest.raises(sg.GrantRefused) as exc:
-        sg.check_caller(grant, persona=persona.public_hex, is_member=_members())
-    assert exc.value.code == sg.GRANT_INVALID and "current member" in exc.value.detail

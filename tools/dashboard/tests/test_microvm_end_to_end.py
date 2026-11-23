@@ -20,7 +20,7 @@ import pytest
 from tools.dashboard.tests import microvm_harness as mh
 from tools.dashboard.tests import remote_loopback
 from tools.fleet.hostsvc.tests.test_session_api import (  # noqa: F401 - fixture
-    MEMBERS, ORG, PERSONA, FakeMeasures, keys,
+    ORG, PERSONA, FakeMeasures, keys,
 )
 
 pytestmark = pytest.mark.skipif(not mh.can_mount_ramfs(),
@@ -83,7 +83,7 @@ def world(test_app, keys, monkeypatch, tmp_path):  # noqa: F811
     vm = life.guest(NAME)
     vm.prepare()
     host_app = session_api.build(
-        life, host_machine_pub=mh.HOST_PUB, connector=connector, members=MEMBERS,
+        life, host_machine_pub=mh.HOST_PUB, connector=connector,
         state_dir=str(tmp_path / "hoststate"), measures=FakeMeasures(),
         guest_bundle=str(vm.dirs["output"] / ".uploads" / "launch-bundle.tar"),
         guest_output=str(vm.dirs["output"]))

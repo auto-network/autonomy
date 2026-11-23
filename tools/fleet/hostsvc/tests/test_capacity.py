@@ -14,7 +14,7 @@ from tools.dashboard import remote_api
 from tools.fleet.hostsvc import capacity as cap
 from tools.fleet.hostsvc import session_api
 from tools.fleet.hostsvc.tests.test_session_api import (  # noqa: F401 - fixture
-    HOME, HOST, MEMBERS, SESSION, _caller, FakeLife, FakeMeasures, _call, _create, _grant, _launch, keys,
+    HOME, HOST, SESSION, _caller, FakeLife, FakeMeasures, _call, _create, _grant, _launch, keys,
 )
 
 GIB = 1024
@@ -168,7 +168,7 @@ def test_the_history_survives_a_restart(rule, tmp_path):
 def host(tmp_path, rule):
     capacity, measures, _clock = rule
     life = FakeLife()
-    service = session_api.SessionService(life, host_machine_pub=HOST, members=MEMBERS,
+    service = session_api.SessionService(life, host_machine_pub=HOST,
                                          state_dir=str(tmp_path / "state"), capacity=capacity)
     return service, life, measures, session_api.make_app(service)
 

@@ -222,15 +222,11 @@ def verify(grant: Any, *, host_machine_pub: str, check_expiry: bool,
     return grant
 
 
-def check_caller(grant: dict[str, Any], *, persona: str, is_member=None) -> None:
+def check_caller(grant: dict[str, Any], *, persona: str) -> None:
     """Refuse *grant* (``grant-invalid``) unless it is the caller's own: its
-    persona is the *persona* the organization hello proved, and -- when
-    *is_member* (``is_member(org, persona) -> bool`` over the host's fold of
-    the organization's ledger) is given -- a current member there
-    (auto-yhsbs.6, decision note graph://d8214670-eb6 T7, Q9). A key that
-    certifies itself is no member, so its grant is refused. Runs after
+    persona is the *persona* the organization hello proved (auto-yhsbs.6,
+    decision note graph://d8214670-eb6 T7, Q9). Membership is the hello's
+    and is not checked again here (operator ruling, 2026-11-23). Runs after
     :func:`verify`."""
     if not isinstance(persona, str) or grant.get("persona_pub") != persona:
         raise _invalid("the grant's persona is not the caller's")
-    if is_member is not None and not is_member(grant["org"], grant["persona_pub"]):
-        raise _invalid("the grant's persona is not a current member of the organization")

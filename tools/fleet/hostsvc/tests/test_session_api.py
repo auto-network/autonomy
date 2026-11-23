@@ -30,11 +30,6 @@ PERSONA = PERSONA_KEY.public_hex
 HOME = SERVING_KEY.public_hex
 
 
-def MEMBERS(org, persona):
-    """The host's fold of ORG's ledger: the one member."""
-    return (org, persona) == (ORG, PERSONA)
-
-
 def _caller(pub=HOME, persona=PERSONA, org=ORG):
     """A member's dashboard as the org channel's hello proved it."""
     return remote_api.RemoteCaller(remote_api.ORG, machine_pub=pub, persona=persona, org=org)
@@ -138,7 +133,7 @@ def keys():
 @pytest.fixture
 def svc(tmp_path):
     life = FakeLife()
-    service = session_api.SessionService(life, host_machine_pub=HOST, members=MEMBERS, state_dir=str(tmp_path),
+    service = session_api.SessionService(life, host_machine_pub=HOST, state_dir=str(tmp_path),
                                          capacity=capacity_for(tmp_path))
     return service, life, session_api.make_app(service)
 
@@ -381,7 +376,7 @@ def timed(tmp_path):
     """A SessionService on a fake clock that sleeps advance."""
     life, now = FakeLife(), [1000.0]
     service = session_api.SessionService(
-        life, host_machine_pub=HOST, members=MEMBERS, state_dir=str(tmp_path), capacity=capacity_for(tmp_path),
+        life, host_machine_pub=HOST, state_dir=str(tmp_path), capacity=capacity_for(tmp_path),
         clock=lambda: now[0], sleep=lambda s: now.__setitem__(0, now[0] + s))
     life.vms[SESSION] = {"session": SESSION, "vmid": "fcs-0", "golden": "g"}
     return service, life, now
@@ -774,7 +769,7 @@ def test_admission_runs_on_a_create_after_a_kill(keys, tmp_path):
     """L8 (§10.2): a create under the same grant after a kill is a new VM,
     admitted by the capacity rule like any other."""
     measures = FakeMeasures()
-    service = session_api.SessionService(FakeLife(), host_machine_pub=HOST, members=MEMBERS,
+    service = session_api.SessionService(FakeLife(), host_machine_pub=HOST,
                                          state_dir=str(tmp_path),
                                          capacity=capacity_for(tmp_path, measures))
     app = session_api.make_app(service)
@@ -824,7 +819,7 @@ def test_a_repeated_create_opens_the_watch_the_first_handler_never_reached(keys,
         def watch(self, name):
             self.watched.append(name)
 
-    service = session_api.SessionService(FakeLife(), host_machine_pub=HOST, members=MEMBERS,
+    service = session_api.SessionService(FakeLife(), host_machine_pub=HOST,
                                          state_dir=str(tmp_path), capacity=capacity_for(tmp_path))
     guests = Guests()
     app = session_api.make_app(service)
@@ -884,10 +879,10 @@ def _chain(persona_hex, serving_hex):
     return persona, (serving, cert)
 
 
-def _service(tmp_path, members=MEMBERS):
+def _service(tmp_path):
     life = FakeLife()
     service = session_api.SessionService(life, host_machine_pub=HOST, state_dir=str(tmp_path),
-                                         capacity=capacity_for(tmp_path), members=members)
+                                         capacity=capacity_for(tmp_path))
     return life, session_api.make_app(service)
 
 
@@ -897,7 +892,7 @@ def test_no_host_route_accepts_a_fleet_caller(tmp_path):
     even the operator's own machine (auto-yhsbs.5)."""
     from tools.fleet.hostsvc.guest_link import UnixDirConnector
 
-    app = session_api.build(FakeLife(), host_machine_pub=HOST, members=MEMBERS,
+    app = session_api.build(FakeLife(), host_machine_pub=HOST,
                             connector=UnixDirConnector({}), state_dir=str(tmp_path),
                             measures=FakeMeasures())
     rules = {route.path: remote_api.rule_of(getattr(route, "endpoint", None))
@@ -927,12 +922,11 @@ def test_a_grant_of_another_persona_than_the_callers_is_refused(keys, tmp_path):
     proved: a member's dashboard cannot start a session under another
     member's grant, nor act on one (auto-yhsbs.6)."""
     # Another member's persona certifying the very serving key the hello
-    # proved, so the grant names this dashboard; both are current members:
-    # only the persona check can refuse.
+    # proved, so the grant names this dashboard: only the persona check can
+    # refuse.
     other, other_keys = _chain("33" * 32, "22" * 32)
     assert other_keys[0].public_hex == HOME
-    life, app = _service(tmp_path, members=lambda org, persona: persona in (
-        PERSONA, other.public_hex))
+    life, app = _service(tmp_path)
     status, body = _create(app, _launch(_grant(other_keys)))
     assert (status, body["refusal"]) == (403, session_grant.GRANT_INVALID)
     assert "not the caller's" in body["error"] and life.starts == []
@@ -955,28 +949,14 @@ def _dispatch_as(app, method, path, caller):
     return run()
 
 
-def test_a_persona_that_is_not_a_current_member_is_refused_at_start(keys, tmp_path):
-    life, app = _service(tmp_path, members=lambda org, persona: False)
-    status, body = _create(app, _launch(_grant(keys)))
-    assert (status, body["refusal"]) == (403, session_grant.GRANT_INVALID)
-    assert "member" in body["error"] and life.starts == []
-
-
-def test_without_a_fold_of_the_organization_no_grant_is_taken(keys, tmp_path):
-    """A service given no membership (no ledger) refuses every grant."""
-    life, app = _service(tmp_path, members=None)
-    status, body = _create(app, _launch(_grant(keys)))
-    assert (status, body["refusal"]) == (403, session_grant.GRANT_INVALID)
-    assert life.starts == []
-
-
-def test_a_member_removed_keeps_its_running_session(keys, tmp_path):
-    """R-NOSTOP: membership gates a start, not the running session's
-    requests."""
-    member = {"now": True}
-    life, app = _service(tmp_path, members=lambda org, persona: member["now"])
+def test_membership_is_not_checked_again_after_the_hello(keys, tmp_path):
+    """Membership is decided at the caller's org hello and only there
+    (operator ruling, 2026-11-23): the host takes the caller's own grant
+    without consulting any member list, and a member removed after its hello
+    keeps its running session's requests (R-NOSTOP)."""
+    life, app = _service(tmp_path)
     assert _create(app, _launch(_grant(keys)))[0] == 202
-    member["now"] = False
+    assert life.starts
     assert _call(app, "GET", f"/api/session/{SESSION}/vm")[0] == 200
     assert _call(app, "POST", f"/api/terminal/{SESSION}/kill")[0] == 200
 

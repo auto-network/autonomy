@@ -152,12 +152,8 @@ class SessionService:
 
     def __init__(self, life, *, host_machine_pub, state_dir: str = STATE_DIR,
                  capacity, golden_for=golden_for_image, clock=time.time, sleep=time.sleep,
-                 host_key_for=None, members=None):
+                 host_key_for=None):
         self.life = life
-        #: ``members(org, persona) -> bool``: whether *persona* is a current
-        #: member in this host's fold of *org*'s ledger (auto-yhsbs.6). None
-        #: is no ledger: no grant is taken.
-        self.members = members
         #: The capacity rule (capacity.Capacity), always: admission (§6.3).
         self.capacity = capacity
         #: The key a grant names this host by: one key, or a callable giving
@@ -340,11 +336,9 @@ class SessionService:
             logger.warning("hostsvc create refused: %s: %s", exc.code, exc.detail)
             return 403, {"refusal": exc.code, "error": exc.detail}
         try:
-            # The caller's own grant, from a current member of the
-            # organization in this host's fold (auto-yhsbs.6, Q9, T7).
-            session_grant.check_caller(
-                grant, persona=getattr(caller, "persona", None),
-                is_member=self.members or (lambda org, persona: False))
+            # The caller's own grant (auto-yhsbs.6, Q9, T7). The caller's
+            # membership was decided at its org hello, and only there.
+            session_grant.check_caller(grant, persona=getattr(caller, "persona", None))
         except session_grant.GrantRefused as exc:
             logger.warning("hostsvc create refused: %s: %s", exc.code, exc.detail)
             return 403, {"refusal": exc.code, "error": exc.detail}
@@ -717,7 +711,7 @@ class CreateBody(MultipartStream):
 
 def build(life, *, host_machine_pub, connector, state_dir: str = STATE_DIR,
           guest_bundle: str | None = None, forward=None, measures=None,
-          host_key_for=None, guest_output: str | None = None, members=None) -> Starlette:
+          host_key_for=None, guest_output: str | None = None) -> Starlette:
     """The host service's whole session app, wired: the routes, the guest
     links (*connector*: ``guest_link.VsockConnector(life)`` on a host), the
     event hub, the start sequence on each guest's hello, and the session
@@ -736,7 +730,7 @@ def build(life, *, host_machine_pub, connector, state_dir: str = STATE_DIR,
         measures or host_capacity.Measures(life.run, cgroup_parent=life.cgroup_parent),
         state_dir=os.path.join(state_dir, "capacity"))
     service = SessionService(life, host_machine_pub=host_machine_pub, state_dir=state_dir,
-                             capacity=capacity, host_key_for=host_key_for, members=members)
+                             capacity=capacity, host_key_for=host_key_for)
     hub = host_events.EventHub(service)
     handlers: list = []
 

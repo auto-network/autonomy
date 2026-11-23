@@ -88,12 +88,9 @@ async def serve_organizations(life: Lifecycle, host, *, orgs_dir=None, connector
         # organization's channel (auto-yhsbs.5).
         return await serving.forward(grant, payload, request_body)
 
-    def members(genesis_id, persona_pub):
-        return serving.is_member(genesis_id, persona_pub) if serving else False
-
     app = session_api.build(life, host_machine_pub=host_pubs, host_key_for=host_key_for,
                             connector=guest_link.VsockConnector(life), measures=measures,
-                            forward=forward, members=members,
+                            forward=forward,
                             **({"state_dir": state_dir} if state_dir else {}))
     serving = org_serving.HostOrgServing(app, host, orgs_dir=orgs_dir,
                                          connector_factory=connector_factory)

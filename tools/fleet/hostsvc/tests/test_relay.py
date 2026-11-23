@@ -21,7 +21,7 @@ from tools.dashboard import api_auth, microvm_launch, remote_api
 from tools.fleet.hostsvc import guest_link, relay as host_relay, session_api
 from tools.fleet.hostsvc.tests.test_runtime_api import guest  # noqa: F401 - fixture
 from tools.fleet.hostsvc.tests.test_session_api import (  # noqa: F401 - fixture
-    BUNDLE, HOME, HOST, MEMBERS, ORG, PERSONA, _caller, SESSION, FakeLife, FakeMeasures, _grant, _launch, keys,
+    BUNDLE, HOME, HOST, ORG, PERSONA, _caller, SESSION, FakeLife, FakeMeasures, _grant, _launch, keys,
 )
 
 
@@ -121,7 +121,7 @@ def stack(keys, guest, tmp_path, monkeypatch):
         first = json.loads(await anext(pieces))
         return first, _Rest(reply, pieces)
 
-    app = session_api.build(FakeLife(), host_machine_pub=HOST, members=MEMBERS, measures=FakeMeasures(),
+    app = session_api.build(FakeLife(), host_machine_pub=HOST, measures=FakeMeasures(),
                             connector=guest_link.UnixDirConnector({SESSION: guest["vsock"]}),
                             state_dir=str(tmp_path / "state"), forward=forward)
     service = app.state.service
@@ -274,7 +274,7 @@ def test_a_restarted_host_service_reopens_a_running_sessions_relay(stack, keys, 
             ctl.sock.close()
         gone = await loop.run_in_executor(None, _from_vm, port, "GET", "/api/whoami")
         # A new one over the same records and VM, as serve() builds it.
-        again = session_api.build(service.life, host_machine_pub=HOST, members=MEMBERS, measures=FakeMeasures(),
+        again = session_api.build(service.life, host_machine_pub=HOST, measures=FakeMeasures(),
                                   connector=app.state.relay.connector,
                                   state_dir=service.state_dir,
                                   forward=app.state.relay.forward)
@@ -535,7 +535,7 @@ def test_a_failed_stop_keeps_the_relay_of_a_vm_that_may_still_run(keys, tmp_path
             self.closed.append(name)
 
     life = FakeLife()
-    service = session_api.SessionService(life, host_machine_pub=HOST, members=MEMBERS, state_dir=str(tmp_path),
+    service = session_api.SessionService(life, host_machine_pub=HOST, state_dir=str(tmp_path),
                                          capacity=capacity_for(tmp_path))
     relay = Relay()
     app = session_api.make_app(service, relay=relay)

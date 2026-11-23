@@ -40,7 +40,7 @@ NOT_NEGOTIATED = "member-message-not-negotiated"     # the relay offered no memb
 UNARMED = "member-message-unarmed"                   # no fleet runtime armed in this process
 NO_ORG_CHANNEL = "member-message-no-org-channel"     # this process holds no org hello for the organization
 NOT_ORG_ADMITTED = "member-message-not-org-admitted" # the pair was not admitted by the org hello
-NOT_A_MEMBER = "member-message-not-a-member"         # the proved persona is not a CONFIRMED current member
+NOT_A_MEMBER = "member-message-not-a-member"         # the pair was not admitted by this organization's hello
 WRONG_MEMBER = "member-message-wrong-member"         # the target's hello proved a persona other than the one addressed
 ORG_HELLO_REFUSED = "member-message-org-hello-refused" # the target's org hello check refused ours (detail names it)
 FAILED = "member-message-failed"                     # an exception no path above names
@@ -127,12 +127,13 @@ class OrgScope(Scope):
             raise MemberMessageError(UNARMED, "this process is not armed")
         channel = scheduler._org_channel_for_genesis(admitted_org)
         peer = channel.admitted(client_pub) if channel is not None else None
-        # Membership must be CONFIRMED against this node's member list
-        # (org_member_channel.member_list, cached by ledger depth): is_member
-        # answers None when this node holds no ledger, and "cannot tell"
-        # never admits a request as a member's (review of 02ed8f96).
-        if peer is None or channel.is_member(peer.persona_pub) is not True:
-            raise MemberMessageError(NOT_A_MEMBER, "the peer is not a confirmed current member")
+        # Membership was decided at this connection's org hello, and only
+        # there (operator ruling, 2026-11-23): a request on an admitted
+        # connection is not checked again. A member removed since its hello
+        # is refused at its next hello.
+        if peer is None:
+            raise MemberMessageError(
+                NOT_A_MEMBER, "the peer was not admitted by this organization's hello")
         return {"org": admitted_org, "persona_pub": peer.persona_pub}
 
 
